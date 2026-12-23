@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useMemo, useState } from 'react'
 import { ArrowUpRight, BookOpen, Check, ChevronRight, ClipboardCheck, FileCode2, FileDiff, Gauge, ListTodo, MessageSquareText, Plus, RefreshCw } from 'lucide-react'
-import { absolute, count, currentJobs, elapsed, ended, formatNum, headline, jobName, jobSays, jobWaits, needsYou, recent, time, toReview, views, waitingJobs, waits, workerName } from './model'
+import { absolute, count, currentJobs, elapsed, ended, failing, formatNum, headline, jobName, jobSays, jobWaits, needsYou, recent, running, time, toReview, views, waitingJobs, waits, workerName } from './model'
 import type { Job, Page, Snapshot } from './types'
 import type { App } from './useSpool'
 import { Bars } from './Bars'
@@ -50,7 +50,7 @@ export function Home({app,left,panels,customize}:{app:App;left:number;panels:Pan
   const agents=useMemo(()=>inventory(s,null).filter(r=>r.worker&&!r.disabled),[s]),all=useMemo(()=>atWork(s,agents),[s,agents])
   const pick=useCallback((query:string)=>navigate('agents',query),[navigate]),queue=useCallback(()=>navigate('queue'),[navigate])
   const {jobs,signIn}=needsYou(s),title=headline(agents.length,jobs+signIn.length,all.length)
-  const needs:[string,()=>void][]=[],busy=s.queue.consumer_active||app.working
+  const needs:[string,()=>void][]=[],busy=running(s)||app.working
   if(jobs)needs.push([jobs+(jobs===1?' job needs':' jobs need')+' your review.',()=>navigate('queue',s.queue.jobs.some(j=>toReview(s,j))?'review':'')])
   if(signIn.length===1)needs.push([workerName(signIn[0])+' needs you to sign in again.',()=>app.open({type:'agent',id:signIn[0]})])
   else if(signIn.length)needs.push([signIn.length+' agents need you to sign in again.',()=>pick('"needs sign-in"')])
@@ -72,7 +72,7 @@ export function Home({app,left,panels,customize}:{app:App;left:number;panels:Pan
         <Summary app={app} left={left}/></div>
       <Loop app={app} agents={agents} all={all}/>
     </div>
-    {!app.session?.access.trusted&&<button className="noticeRow" onClick={()=>app.open({type:'access'})}>These are saved results. Review access to run agents or check usage.</button>}
+    {!app.session?.access.trusted&&!app.session?.changed&&<button className="noticeRow" onClick={()=>app.open({type:'access'})}>You can only look at this factory until you trust its pool file. Review access to run agents or check usage.</button>}
     {needs.length>0&&<div className="needs">{needs.map(([text,go])=><button key={text} className="noticeRow warn" onClick={go}>{text}</button>)}</div>}
     {busy&&<WorkingNow app={app} all={all}/>}
     {panels.map(id=><Fragment key={id}>{sections[id]}</Fragment>)}
@@ -119,11 +119,13 @@ function Timeline({s,now}:{s:Snapshot;now:number}){
 /** What the queue does now, in one sentence. */
 function queueSays(s:Snapshot){
   const q=s.queue, at=q.counts.running??0, left=waitingJobs(s), wait=left===1?' waits':' wait'
+  const kept=q.kept?'The queue runs until you stop it. ':''
   if(q.paused)return 'New work is paused. Jobs at work go on, and no other starts.'
-  if(!q.consumer_active)return 'The queue is not running. '+(left?count(left,'job')+wait+' for it.':'No job waits.')
+  if(failing(s))return 'The queue failed, and Spool keeps trying until you stop it: '+failing(s)
+  if(!running(s))return 'The queue is not running. '+(left?count(left,'job')+wait+' for it.':'No job waits.')
   if(q.stopping)return 'The queue stops once the agents at work are done.'
-  if(!at)return 'The queue is running. '+(left?count(left,'job')+wait+' for an agent.':'It waits for a job.')
-  return count(at,'job')+(at===1?' is':' are')+' at work. '+(left?formatNum(left)+wait+' for an agent.':'No other waits.')
+  if(!at)return (kept||'The queue is running. ')+(left?count(left,'job')+wait+' for an agent.':'It waits for a job.')
+  return kept+count(at,'job')+(at===1?' is':' are')+' at work. '+(left?formatNum(left)+wait+' for an agent.':'No other waits.')
 }
 export function Work({app,changes=false}:{app:App;changes?:boolean}){
   const s=app.snapshot!, q=s.queue

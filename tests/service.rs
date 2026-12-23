@@ -1,0 +1,890 @@
+#![cfg(unix)]
+//! What `spool service` keeps goes on until somebody stops it, whatever ends
+//! the command, its supervisor or the computer. A script stands in for launchd
+//! and systemd, so nothing here comes near the real sign-in of this computer.
+mod support;
+
+use serde_json::{Value, json};
+use std::{
+    fs::{self, File},
+    os::unix::fs::{PermissionsExt, symlink},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+
+/// Reads an entry as the real one does, and starts what it says with hardly
+/// any environment. Once that has ended, it ends all that is in the same group.
+/// `sign-in` and `power-off` are for these tests alone.
+const SYSTEM: &str = r#"#!/usr/bin/env python3
+import json, os, plistlib, re, signal, subprocess, sys, time
+from pathlib import Path
+
+root, home = Path(__file__).parent.parent, Path(os.environ["HOME"])
+tool, args = Path(sys.argv[0]).name, sys.argv[1:]
+jobs, agents = root / "jobs", home / "Library/LaunchAgents"
+units = home / ".config/systemd/user"
+links = units / "default.target.wants"
+
+def agent(path):
+    assert path.stat().st_mode & 0o22 == 0, "others can write to it"
+    job = plistlib.loads(path.read_bytes())
+    name, argv = job.pop("Label"), job.pop("ProgramArguments")
+    assert path.name == name + ".plist"
+    assert job.pop("ProcessType") == "Interactive" and job.pop("RunAtLoad") is True
+    again = job.pop("KeepAlive") == dict(SuccessfulExit=False)
+    assert not job, job
+    return name, argv, again
+
+def unit(path):
+    text, argv = path.read_text(), []
+    assert "Environment" not in text
+    line, = re.findall("^ExecStart=(.*)$", text, re.M)
+    for quoted, plain in re.findall(r'"((?:[^"\\]|\\.)*)"|(\S+)', line):
+        word = re.sub(r"\\(.)", r"\1", quoted) or plain
+        assert "%" not in word.replace("%%", ""), "a specifier"
+        word = word.replace("%%", "%")
+        if argv:
+            assert "$" not in word.replace("$$", ""), "a variable"
+            word = word.replace("$$", "$")
+        argv.append(word)
+    return path.name, argv, "Restart=on-failure" in text
+
+def load(name, argv, again):
+    if (jobs / name).exists():
+        sys.exit("Bootstrap failed: 5: Input/output error")
+    (jobs / name).touch()
+    with (root / "said").open("a") as said:
+        subprocess.Popen([sys.executable, __file__, "keep", name, json.dumps([argv, again])],
+            stdin=subprocess.DEVNULL, stdout=said, stderr=said, start_new_session=True)
+
+def keep(name, argv, again):
+    child = None
+    def end(*_):
+        if child:
+            child.terminate()
+        os._exit(0)
+    signal.signal(signal.SIGTERM, end)
+    env = dict(HOME=str(home), PATH=f"{root}/bin:" + os.environ["PLAIN_PATH"])
+    while True:
+        child = subprocess.Popen(argv, env=env, cwd="/", start_new_session=True)
+        new = root / "job"
+        new.write_text(json.dumps([os.getpid(), child.pid]))
+        new.rename(jobs / name)
+        code = child.wait()
+        try:
+            os.killpg(child.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        with (root / "ended").open("a") as log:
+            print(code, file=log)
+        if code == 0 or not again:
+            signal.pause()
+        time.sleep(0.5)
+
+def unload(name, how=signal.SIGTERM):
+    here = jobs / name
+    if not here.exists():
+        sys.exit("Boot-out failed: 3: No such process")
+    while not (text := here.read_text()):
+        time.sleep(0.05)
+    here.unlink()
+    keeper, child = json.loads(text)
+    os.kill(keeper, how)
+    if how == signal.SIGKILL:
+        try:
+            os.kill(child, how)
+        except ProcessLookupError:
+            pass
+
+if args[0] == "keep":
+    keep(args[1], *json.loads(args[2]))
+elif args[0] == "power-off":
+    for job in list(jobs.iterdir()):
+        unload(job.name, signal.SIGKILL)
+elif args[0] == "sign-in":
+    for path in agents.glob("*.plist"):
+        load(*agent(path))
+    for path in links.glob("*"):
+        load(*unit(path))
+elif (root / "refuses").exists():
+    sys.exit((root / "refuses").read_text())
+elif tool == "launchctl":
+    domain, _, name = args[1].partition(f"gui/{os.getuid()}")
+    assert domain == "", args
+    if args[0] == "bootstrap":
+        load(*agent(Path(args[2])))
+    else:
+        assert args[0] == "bootout", args
+        unload(name[1:])
+else:
+    assert args.pop(0) == "--user", args
+    if args[0] == "enable":
+        links.mkdir(exist_ok=True)
+        if not (links / args[1]).is_symlink():
+            (links / args[1]).symlink_to(units / args[1])
+    elif args[0] == "restart":
+        if (jobs / args[1]).exists():
+            unload(args[1])
+        load(*unit(units / args[1]))
+    elif args[0] == "stop":
+        unload(args[1])
+    else:
+        assert args[0] in ("show", "daemon-reload"), args
+"#;
+
+/// Found only through the `PATH` that `start` had. It works for as long as the
+/// file `hold` is there.
+const HELPER: &str = r#"#!/usr/bin/env python3
+import json, sys, time
+from pathlib import Path
+root = Path(sys.argv[1])
+if "--probe" in sys.argv:
+    print(json.dumps(dict(version=1, state="available", evidence="worker_ready")))
+    sys.exit(0)
+json.load(sys.stdin)
+(root / "started").touch()
+while (root / "hold").exists():
+    time.sleep(0.05)
+print(json.dumps(dict(brief="done", edits={"code":"fixed\n"})))
+"#;
+
+/// A newer Spool. It notes each call and then does what the old one did. While
+/// it looks after the tools, nothing that is kept may run.
+const NEWER: &str = r#"#!/bin/sh
+here=${0%/*}
+alone() {
+    for pid in $(cat "$here/kept"); do
+        if kill -0 "$pid" 2>/dev/null; then echo "$pid" >> "$here/together"; fi
+    done
+}
+printf '%s\t%s\t%s\t%s\t%s\n' "$$" "$(umask)" "$PWD" "$PATH" "$*" >> "$here/calls"
+case "$*" in
+*" --kept "*) echo "$$" >> "$here/kept";;
+*" upkeep "*)
+    alone
+    "$here/real" "$@"
+    code=$?
+    sleep 1
+    alone
+    exit $code;;
+esac
+exec "$here/real" "$@"
+"#;
+
+struct Place(tempfile::TempDir);
+
+impl Place {
+    fn new() -> Self {
+        let place = Self(tempfile::tempdir().unwrap());
+        let root = place.0.path();
+        for folder in ["bin", "agents", "home", "jobs", "tmp"] {
+            fs::create_dir(root.join(folder)).unwrap();
+        }
+        fs::create_dir(place.pool()).unwrap();
+        fs::create_dir(place.tools()).unwrap();
+        executable(&root.join("bin/launchctl"), SYSTEM);
+        symlink("launchctl", root.join("bin/systemctl")).unwrap();
+        executable(&root.join("agents/helper"), HELPER);
+        // Its own file, because a test puts another one in its place.
+        if fs::hard_link(env!("CARGO_BIN_EXE_spool"), place.program()).is_err() {
+            support::install_cli(&place.program());
+        }
+        symlink(env!("CARGO_BIN_EXE_spool"), place.tools().join("real")).unwrap();
+        let pool = json!({"version":1,"default":"solo",
+            "resources":{"solo":{"group":"here","units":1,"context_bytes":8192,"probe":true,
+                "command":["helper",place.pool()]}},
+            "groups":{"here":{"billing":"local","slots":1,"limit":30}},
+            "actions":{"solo":{"writer":"solo"}}});
+        fs::write(place.at("pool.json"), pool.to_string()).unwrap();
+        fs::write(place.at("code"), "broken\n").unwrap();
+        let mission = json!({"version":1,"family":"repair","goal":"Fix it.","root":".",
+            "files":["code"],"writable":["code"],"verify":["grep","-qx","fixed","code"],
+            "budget":2,"timeout_ms":300_000});
+        fs::write(place.at("m.json"), mission.to_string()).unwrap();
+        place
+    }
+
+    /// All of these mean something to a shell, to XML or to systemd.
+    fn pool(&self) -> PathBuf {
+        self.0.path().join(r#"home/it's <50%h> & a "Größe" $HOME"#)
+    }
+    fn at(&self, name: &str) -> PathBuf {
+        self.pool().join(name)
+    }
+    fn tools(&self) -> PathBuf {
+        self.0.path().join(r#"100% of "Größe" & $PATH's <bin>"#)
+    }
+    fn program(&self) -> PathBuf {
+        self.tools().join("spool")
+    }
+
+    fn command(&self, program: &Path, args: &[&str]) -> Command {
+        let (root, path) = (self.0.path(), std::env::var("PATH").unwrap());
+        let (bin, agents) = (root.join("bin"), root.join("agents"));
+        let mut command = Command::new(program);
+        command
+            .current_dir(self.pool())
+            .env("HOME", root.join("home"))
+            .env_remove("XDG_CONFIG_HOME")
+            .env_remove("XDG_CACHE_HOME")
+            .env("PLAIN_PATH", &path)
+            .env(
+                "PATH",
+                format!("{}:{}:{path}", bin.display(), agents.display()),
+            )
+            .env("PROVIDER_API_KEY", "never-write-this")
+            // Nothing is kept going among temporary files, and all of this is.
+            .env("TMPDIR", root.join("tmp"))
+            .args(args);
+        command
+    }
+    fn run(&self, args: &[&str]) -> std::process::Output {
+        self.command(&self.program(), args).output().unwrap()
+    }
+    fn json(&self, args: &[&str]) -> Value {
+        let out = self.run(args);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{args:?}: {err}");
+        serde_json::from_slice(&out.stdout).unwrap()
+    }
+    fn error(&self, args: &[&str]) -> String {
+        let out = self.run(args);
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        let said: Value = serde_json::from_slice(&out.stderr).unwrap();
+        said["error"].as_str().unwrap().to_owned()
+    }
+    fn start(&self, command: &str) -> Value {
+        let mut args = vec!["service", "start"];
+        args.extend(command.split(' '));
+        self.json(&args)
+    }
+    fn status(&self) -> Value {
+        self.json(&["service", "status"])
+    }
+    /// What the app knows about it.
+    fn kept_queue(&self) -> Value {
+        self.json(&["status", "--jobs"])["queue"]["kept"].take()
+    }
+    fn kept(&self) -> Vec<String> {
+        let commands = self.status()["commands"].take();
+        commands.as_object().unwrap().keys().cloned().collect()
+    }
+    /// What the system does when nobody asks it.
+    fn system(&self, what: &str) {
+        let tool = self.0.path().join("bin/launchctl");
+        let out = self.command(&tool, &[what]).output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{what}: {err}");
+    }
+    /// All that the system would start at the next sign-in.
+    fn entries(&self) -> Vec<PathBuf> {
+        let home = self.0.path().join("home");
+        let folder = home.join(if cfg!(target_os = "macos") {
+            "Library/LaunchAgents"
+        } else {
+            ".config/systemd/user/default.target.wants"
+        });
+        let files = fs::read_dir(folder).into_iter().flatten();
+        files.map(|file| file.unwrap().path()).collect()
+    }
+    fn supervisor(&self) -> i32 {
+        let mut found = 0;
+        self.until("a supervisor", || {
+            let job = fs::read_dir(self.0.path().join("jobs")).unwrap().next();
+            let text = job.and_then(|job| fs::read(job.unwrap().path()).ok());
+            let pids: Option<[i32; 2]> = text.and_then(|raw| serde_json::from_slice(&raw).ok());
+            found = pids.map_or(0, |pids| pids[1]);
+            found > 0
+        });
+        found
+    }
+
+    /// The rows of the log about one kind of event.
+    fn events(&self, kind: &str) -> Vec<Value> {
+        let log = fs::read_to_string(self.at(".spool/service.log")).unwrap_or_default();
+        let rows = log.lines().map(|row| serde_json::from_str(row).unwrap());
+        rows.filter(|row: &Value| row["event"] == kind).collect()
+    }
+    /// The process that was started last under this name.
+    fn pid(&self, name: &str) -> i32 {
+        let rows = self.events("started");
+        let row = rows.iter().rfind(|row| row["name"] == name).unwrap();
+        row["pid"].as_i64().unwrap().try_into().unwrap()
+    }
+    /// What each supervisor ended with, one line for one.
+    fn ended(&self) -> String {
+        fs::read_to_string(self.0.path().join("ended")).unwrap_or_default()
+    }
+    fn until(&self, what: &str, mut done: impl FnMut() -> bool) {
+        let end = Instant::now() + Duration::from_secs(300);
+        while !done() {
+            let log = || fs::read_to_string(self.at(".spool/service.log"));
+            assert!(Instant::now() < end, "no {what}: {:?}", log());
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+    fn until_status(&self, name: &str, status: &str) -> Value {
+        let mut row = Value::Null;
+        self.until(&format!("{name} {status}"), || {
+            row = self.status()["commands"][name].take();
+            row["status"] == status
+        });
+        row
+    }
+
+    /// Lets the time pass that a command has to wait.
+    fn hurry(&self) {
+        let lock = File::open(self.at(".spool/service-edit.lock")).unwrap();
+        lock.lock().unwrap();
+        let mut book = self.record();
+        for kept in book["commands"].as_object_mut().unwrap().values_mut() {
+            kept["next_at"] = json!(1);
+        }
+        fs::write(self.at(".spool/service.json"), book.to_string()).unwrap();
+    }
+    fn record(&self) -> Value {
+        serde_json::from_slice(&fs::read(self.at(".spool/service.json")).unwrap()).unwrap()
+    }
+
+    /// Another program at the same path, as an update leaves it.
+    fn update(&self) {
+        let new = self.tools().join("newer");
+        fs::write(self.tools().join("kept"), "").unwrap();
+        executable(&new, NEWER);
+        fs::rename(new, self.program()).unwrap();
+    }
+    /// How the newer program was called: process, umask, folder, `PATH` and
+    /// arguments.
+    fn calls(&self, part: &str) -> Vec<[String; 5]> {
+        let calls = fs::read_to_string(self.tools().join("calls")).unwrap_or_default();
+        let calls = calls.lines().map(|line| {
+            let mut fields = line.split('\t').map(str::to_owned);
+            [(); 5].map(|()| fields.next().unwrap())
+        });
+        calls.filter(|call| call[4].contains(part)).collect()
+    }
+
+    /// A job that is at work until `hold` is removed.
+    fn hold(&self) {
+        fs::write(self.at("hold"), "").unwrap();
+        self.json(&["queue", "add", "m.json", "--id", "job"]);
+    }
+    fn job(&self) -> String {
+        let job = self.json(&["queue", "status", "job"]);
+        job["status"].as_str().unwrap_or_default().to_owned()
+    }
+
+    /// Stops all of it. Nothing may be left, now and after the next sign-in.
+    fn end(self) {
+        self.json(&["service", "stop"]);
+        assert_eq!(self.entries(), [] as [PathBuf; 0]);
+        self.until("end of the supervisor", || {
+            fs::read_dir(self.0.path().join("jobs")).unwrap().count() == 0
+        });
+        assert!(!self.at(".spool/service.json").exists());
+        let status = self.status();
+        assert_eq!(status["commands"], json!({}));
+        assert_eq!(
+            (&status["running"], &status["starts_at_sign_in"]),
+            (&json!(false), &json!(false))
+        );
+        self.system("sign-in");
+        assert_eq!(fs::read_dir(self.0.path().join("jobs")).unwrap().count(), 0);
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        // After a failed test something can still run. What was kept ends by
+        // itself once its supervisor is gone.
+        let _ = fs::remove_file(self.at("hold"));
+        let tool = self.0.path().join("bin/launchctl");
+        let mut off = self.command(&tool, &["power-off"]);
+        let _ = off.current_dir("/").output();
+    }
+}
+
+fn executable(path: &Path, text: &str) {
+    fs::write(path, text).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+/// Zero asks whether a process that this test started is still there.
+fn kill(pid: i32, signal: i32) -> bool {
+    // SAFETY: plain call without memory.
+    unsafe { libc::kill(pid, signal) == 0 }
+}
+
+fn says(row: &Value, field: &str, words: &str) -> bool {
+    row[field].as_str().unwrap_or_default().contains(words)
+}
+
+fn pause(row: &Value) -> u64 {
+    row["next_at"].as_u64().unwrap() - row["ended_at"].as_u64().unwrap()
+}
+
+#[test]
+fn each_round_starts_all_of_them_again_and_the_tools_are_renewed_in_between() {
+    let place = Place::new();
+    let first = place.start("queue work --live --all-in --for-seconds 1");
+    assert_eq!(first["command"], "spool queue work --live --all-in");
+    let linger = says(&first, "summary", "loginctl enable-linger");
+    assert_eq!(linger, cfg!(target_os = "linux"));
+    // Another pool in the same folder has the same supervisor.
+    fs::copy(place.at("pool.json"), place.at("other.json")).unwrap();
+    let phone = "--pool other.json service start --name phone remote serve --port 0";
+    place.json(&phone.split(' ').collect::<Vec<_>>());
+    assert_eq!(place.entries().len(), 1);
+    let supervisor = place.supervisor();
+    assert_eq!(place.events("renewed").len(), 0);
+    place.update();
+    let before = place.events("upkeep").len();
+    place.until("three more rounds", || {
+        place.events("upkeep").len() >= before + 3
+    });
+
+    // One that has no end of its own ends with the others, so nothing ran.
+    assert!(!place.tools().join("together").exists());
+    for name in ["queue", "phone"] {
+        let rows = place.events("started");
+        let count = rows.iter().filter(|row| row["name"] == name).count();
+        assert!(count >= 3, "{name}: {count}");
+        assert_eq!(place.record()["commands"][name]["pause"], 0);
+    }
+    let [_, mask, _, path, args] = &place.calls(" upkeep ")[0];
+    assert!(args.ends_with("upkeep maintain --if-due --all-in --live"));
+    assert!(path.contains("/agents:"));
+    assert_eq!(place.events("upkeep")[0]["status"], "disabled");
+
+    let phone = &place.calls(" --kept remote ")[0];
+    assert!(phone[4].contains("other.json --kept remote"), "{phone:?}");
+
+    // The same process became the new program, which the system cannot notice.
+    let renewed = &place.calls(" service run")[0];
+    assert_eq!(renewed[0], supervisor.to_string());
+    assert_eq!(place.ended(), "");
+
+    // An agent finds what it would find after `start`, and others may read what
+    // it writes if they may read what this person writes.
+    let work = &place.calls(" --kept queue work ")[0];
+    let own = Command::new("sh").args(["-c", "umask"]).output().unwrap();
+    let own = String::from_utf8(own.stdout).unwrap();
+    assert_eq!([mask, &renewed[1], &work[1]], [own.trim(); 3]);
+    assert_eq!(Path::new(&work[2]), place.pool().canonicalize().unwrap());
+    assert!(work[3].contains("/agents:"));
+
+    // Only `start` knew where agents are. Nobody wrote down what else it knew.
+    assert!(!renewed[3].contains("/agents:"));
+    let entry = fs::read_to_string(&place.entries()[0]).unwrap();
+    let record = place.record().to_string();
+    assert!(record.contains("/agents:") && !entry.contains("/agents"));
+    assert!(!record.contains("never-write-this") && !entry.contains("never-write-this"));
+    place.end();
+}
+
+#[test]
+fn a_crash_ends_nothing_for_good() {
+    let place = Place::new();
+    place.hold();
+    place.start("queue work --live");
+    place.until("worker", || place.at("started").exists());
+    let seconds = &place.events("started")[0]["seconds"];
+    assert_eq!(seconds, 14400, "a round takes four hours if nobody says");
+
+    // The one that supervises. What it left behind finishes its job alone, and
+    // the next one waits for that.
+    let old = place.supervisor();
+    assert!(kill(old, libc::SIGKILL));
+    let row = place.until_status("queue", "waiting");
+    assert!(says(&row, "error", "busy"));
+    assert_eq!(pause(&row), 60, "another one at work is no failure");
+    assert_ne!(place.supervisor(), old);
+    fs::remove_file(place.at("hold")).unwrap();
+    place.until("end of the shift", || {
+        place.json(&["status", "--jobs"])["queue"]["consumer_active"] == false
+    });
+    assert_eq!(place.job(), "verified");
+    place.hurry();
+    place.until_status("queue", "running");
+
+    // The one that is kept. What it printed last is not why it ended.
+    place.start("remote serve --port 0");
+    for wait in [10, 20] {
+        assert!(kill(place.pid("remote"), libc::SIGKILL));
+        let row = place.until_status("remote", "failed");
+        assert!(says(&row, "error", "signal: 9"), "{row}");
+        assert_eq!(pause(&row), wait);
+        place.hurry();
+        place.until_status("remote", "running");
+    }
+    let now = place.status();
+    assert!(says(&now, "summary", "Before that it failed: signal: 9"));
+    assert_eq!(now["commands"]["queue"]["status"], "running");
+
+    // Nobody has to start the shift after this one. As long as the supervisor
+    // is held, it has not begun.
+    let supervisor = place.supervisor();
+    assert!(kill(supervisor, libc::SIGSTOP));
+    assert!(kill(place.pid("queue"), libc::SIGKILL));
+    place.json(&["queue", "add", "m.json", "--id", "next"]);
+    let mut now = Value::Null;
+    place.until("end of the shift", || {
+        now = place.json(&["status"]);
+        now["queue"]["consumer_active"] == false
+    });
+    assert_eq!(now["next"], "between_shifts");
+    assert!(kill(supervisor, libc::SIGCONT));
+    place.end();
+}
+
+#[test]
+fn it_goes_on_after_a_restart_and_the_next_sign_in() {
+    let place = Place::new();
+    place.start("queue work --live --for-seconds=1");
+    place.start("usage --watch 60");
+    let old = place.supervisor();
+    place.system("power-off");
+    place.until("end of the old one", || !kill(old, 0));
+    let off = place.status();
+    assert_eq!(off["running"], false);
+    assert_eq!(off["starts_at_sign_in"], true);
+    assert_eq!(off["commands"]["queue"]["status"], "off");
+    assert!(place.kept_queue().is_null());
+    let answer = place.json(&["service", "stop", "usage"]);
+    assert_eq!(answer["finishing"], json!([]));
+    place.system("sign-in");
+    let count = place.events("started").len();
+    place.until("two more rounds", || {
+        place.events("started").len() >= count + 2
+    });
+    assert_eq!(place.kept(), ["queue"]);
+    place.end();
+}
+
+#[test]
+fn a_command_that_cannot_do_its_work_waits_longer_each_time() {
+    let place = Place::new();
+    let start = || {
+        let out = place.run(&["service", "start", "improve", "run", "missing.json"]);
+        assert_eq!(out.status.code(), Some(1));
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let row = start();
+    assert_eq!((&row["status"], pause(&row)), (&json!("failed"), 10));
+    assert!(says(&row, "error", "cannot find the program"));
+    assert!(says(&row, "summary", "starts again in"));
+    assert!(says(&row, "summary", "cannot find the program"));
+    // The next try has only what is left of the round.
+    thread::sleep(Duration::from_secs(1));
+    for (starts, wait) in [(2, 20), (3, 40)] {
+        place.hurry();
+        place.until("another try", || {
+            place.status()["commands"]["improve"]["starts"] == starts
+        });
+        assert_eq!(pause(&place.until_status("improve", "failed")), wait);
+    }
+    let seconds = |at: usize| place.events("started")[at]["seconds"].as_u64();
+    assert!(seconds(1) < seconds(0));
+    // Whoever asks again does not want to wait.
+    assert_eq!(pause(&start()), 10);
+
+    // It cannot even start.
+    let folder = place.at("folder");
+    fs::create_dir(&folder).unwrap();
+    let args = "--pool ../pool.json service start queue work --live";
+    let args: Vec<_> = args.split(' ').collect();
+    let mut other = place.command(&place.program(), &args);
+    let other = other.current_dir(&folder).stdout(Stdio::null());
+    assert!(other.status().unwrap().success());
+    fs::remove_dir(&folder).unwrap();
+    assert!(kill(place.pid("queue"), libc::SIGKILL));
+    place.until_status("queue", "failed");
+    place.hurry();
+    place.until("word of the folder", || {
+        says(&place.kept_queue(), "error", "cannot start")
+    });
+    place.end();
+}
+
+#[test]
+fn stop_lets_the_work_finish_and_answers_at_once() {
+    let place = Place::new();
+    place.hold();
+    place.start("remote serve --port 0");
+    let queue = place.start("--allow-sleep queue work --live");
+    assert_eq!(queue["command"], "spool --allow-sleep queue work --live");
+    place.until("worker", || place.at("started").exists());
+
+    let answer = place.json(&["service", "stop", "queue"]);
+    assert_eq!(answer["stopped"], json!(["queue"]));
+    assert_eq!(answer["finishing"], json!(["queue"]));
+    assert_eq!(place.status()["commands"]["queue"]["status"], "stopping");
+    place.until("word of it where everyone looks", || {
+        place.json(&["status", "--jobs"])["queue"]["stopping"] == true
+    });
+    assert_eq!(place.entries().len(), 1, "the phone is still served");
+
+    // Somebody changes their mind. The old one has to finish first.
+    let again = place.start("queue work --live");
+    assert_eq!(
+        (&again["status"], &again["starts"]),
+        (&json!("waiting"), &json!(0))
+    );
+    assert_eq!(place.events("started").len(), 2);
+    fs::remove_file(place.at("hold")).unwrap();
+    place.until_status("queue", "running");
+    assert_eq!(place.job(), "verified");
+
+    // Somebody else is so quick that the supervisor cannot have seen the stop.
+    let old = place.pid("queue");
+    place.json(&["service", "stop", "queue"]);
+    place.start("queue work --live");
+    place.until("a new one", || place.pid("queue") != old);
+    place.until_status("queue", "running");
+
+    // Now for good. The other one never noticed.
+    place.json(&["service", "stop", "queue"]);
+    place.until("end of the queue", || place.kept() == ["remote"]);
+    assert_eq!(place.until_status("remote", "running")["starts"], 1);
+    let error = place.error(&["service", "stop", "queue"]);
+    assert!(error.contains("This is: remote"), "{error}");
+
+    // The last one takes the entry along at once. Until the supervisor is
+    // gone, a new command finds it at work.
+    place.json(&["service", "stop"]);
+    assert_eq!(place.entries().len(), 0);
+    place.start("queue work --live");
+    assert_eq!(place.entries().len(), 1);
+    place.until_status("queue", "running");
+    place.end();
+}
+
+#[test]
+fn whoever_stops_the_queue_means_it() {
+    let place = Place::new();
+    place.start("remote serve --port 0");
+    assert!(place.kept_queue().is_null());
+    let first = place.start("--name nights queue work --live");
+    let same = place.start("--name nights queue work --live");
+    assert_eq!(
+        same["since"], first["since"],
+        "the same again changes nothing"
+    );
+    let ended = place.events("ended").len();
+    assert_eq!(ended, 0, "it waits for jobs if nobody says how long");
+    assert_eq!(place.kept_queue(), json!({"error":null}));
+    place.json(&["queue", "stop"]);
+    assert!(place.kept_queue().is_null());
+    place.until("end of the queue", || place.kept() == ["remote"]);
+    assert!(kill(place.supervisor(), libc::SIGKILL));
+    place.until("next supervisor", || place.events("began").len() == 2);
+    let row = place.until_status("remote", "running");
+    assert_eq!(row["ended"], "cut off", "nobody saw how it ended");
+    assert_eq!(place.kept(), ["remote"]);
+
+    // That stop is over for whoever starts it now.
+    place.start("queue work --live");
+    place.json(&["service", "stop", "remote"]);
+    place.until_status("queue", "running");
+    place.json(&["queue", "stop"]);
+    place.until("end of all", || place.entries().is_empty());
+    place.end();
+}
+
+#[test]
+fn there_is_never_a_second_supervisor() {
+    let place = Place::new();
+    let start = |name| {
+        let args = ["service", "start", "--name", name, "usage", "--watch", "60"];
+        place
+            .command(&place.program(), &args)
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap()
+    };
+    let all = ["a", "b", "c"];
+    for mut one in all.map(start) {
+        assert!(one.wait().unwrap().success());
+    }
+    assert_eq!(place.kept(), all);
+    assert_eq!(place.events("began").len(), 1);
+
+    let mut other = place
+        .command(&place.program(), &["service", "run"])
+        .spawn()
+        .unwrap();
+    place.start("--name a queue work --live --for-seconds 1");
+    place.json(&["service", "stop", "b"]);
+    place.json(&["service", "stop", "c"]);
+    let count = place.events("upkeep").len();
+    place.until("two more rounds", || {
+        place.events("upkeep").len() >= count + 2
+    });
+    assert_eq!(place.events("began").len(), 1);
+    assert!(other.try_wait().unwrap().is_none());
+
+    // It goes on once the first one is gone.
+    place.system("power-off");
+    place.until("the other one", || place.events("began").len() == 2);
+    place.until_status("a", "running");
+    place.json(&["service", "stop"]);
+    assert!(other.wait().unwrap().success());
+    place.end();
+}
+
+#[test]
+fn it_sorts_itself_out_after_a_power_failure() {
+    let place = Place::new();
+    let record = place.at(".spool/service.json");
+    let begin = || {
+        place.start("queue work --live --for-seconds 1");
+        place.system("power-off");
+    };
+
+    // Half a record, and one that nobody knows. The system must not try again
+    // and again.
+    for (count, text) in [(1, r#"{"version":1,"comm"#), (2, r#"{"version":2}"#)] {
+        begin();
+        fs::write(&record, text).unwrap();
+        place.system("sign-in");
+        place.until("end", || place.ended() == "0\n".repeat(count));
+        assert_eq!(place.events("unreadable").len(), count);
+        let status = place.status();
+        assert!(says(&status, "error", "service.json"));
+        assert!(says(&status, "summary", "spool service start"));
+    }
+    place.json(&["service", "stop"]);
+    assert!(place.entries().is_empty() && !record.exists());
+
+    // One that cannot be read right now, such as on a bad disk. Here the system
+    // has to try again.
+    fs::create_dir(&record).unwrap();
+    assert!(place.error(&["service", "run"]).contains("service.json"));
+    fs::remove_dir(&record).unwrap();
+
+    // An entry without a record.
+    begin();
+    fs::remove_file(&record).unwrap();
+    place.system("sign-in");
+    place.until("end", || place.entries().is_empty() && !record.exists());
+
+    // A record without an entry.
+    begin();
+    fs::remove_file(&place.entries()[0]).unwrap();
+    let status = place.status();
+    assert_eq!(status["starts_at_sign_in"], false);
+    assert!(says(&status, "summary", "does not know"));
+    place.start("queue work --live --for-seconds 1");
+    assert_eq!(place.status()["starts_at_sign_in"], true);
+    place.end();
+}
+
+#[test]
+fn a_deleted_pool_stays_deleted_and_a_late_disk_is_waited_for() {
+    let place = Place::new();
+    place.start("queue work --live");
+    let shift = place.pid("queue");
+    let away = place.0.path().join("away");
+    fs::rename(place.pool(), &away).unwrap();
+    place.until("end", || place.ended().ends_with("0\n") && !kill(shift, 0));
+    assert!(!place.pool().exists());
+
+    // The folder for a disk can be there before the disk.
+    let disk = place.0.path().join("disk");
+    fs::create_dir(&disk).unwrap();
+    let pool = disk.join("factory/pool.json");
+    let args = ["--pool", pool.to_str().unwrap(), "service", "run"];
+    let mut late = place.command(&place.program(), &args);
+    let mut late = late.current_dir("/").spawn().unwrap();
+    thread::sleep(Duration::from_secs(1));
+    assert!(late.try_wait().unwrap().is_none());
+    fs::remove_file(away.join(".spool/service.json")).unwrap();
+    fs::rename(&away, disk.join("factory")).unwrap();
+    assert!(late.wait().unwrap().success());
+
+    // A folder that is there but closed can be opened, so the system has to
+    // try again. macOS asks the person first.
+    let closed = |mode| fs::set_permissions(disk.join("factory"), fs::Permissions::from_mode(mode));
+    closed(0o000).unwrap();
+    let mut command = place.command(&place.program(), &args);
+    support::like_anyone(&mut command);
+    let code = command
+        .current_dir("/")
+        .stderr(Stdio::null())
+        .status()
+        .unwrap()
+        .code();
+    closed(0o700).unwrap();
+    assert_eq!(code, Some(2));
+}
+
+#[test]
+fn a_system_that_refuses_leaves_nothing_behind() {
+    let place = Place::new();
+    let why = "Failed to connect to bus: No medium found";
+    fs::write(place.0.path().join("refuses"), why).unwrap();
+    let error = place.error(&["service", "start", "queue", "work", "--live"]);
+    assert!(error.contains(why), "{error}");
+    assert_eq!(error.contains("needs systemd"), cfg!(target_os = "linux"));
+    assert!(place.entries().is_empty() && place.events("began").is_empty());
+    assert!(!place.at(".spool/service.json").exists());
+}
+
+#[test]
+fn only_what_can_run_for_long_is_kept() {
+    let place = Place::new();
+    place.status();
+    assert!(!place.at(".spool").exists(), "to look changes nothing");
+    for (command, why) in [
+        ("queue wrk", "there is no command wrk"),
+        ("queue work --jobs many", "invalid value 'many'"),
+        ("improve run", "<PROGRAM>"),
+        ("status", "spool status ends by itself"),
+        ("usage", "spool usage ends by itself"),
+        ("remote devices", "spool remote devices ends by itself"),
+        ("improve run improve.json --plan", "--plan only shows"),
+        (
+            "queue work --pool a.json",
+            "spool --pool POOL service start queue work",
+        ),
+        ("--name a/b queue work", "identifier"),
+    ] {
+        let args: Vec<_> = ["service", "start"]
+            .into_iter()
+            .chain(command.split(' '))
+            .collect();
+        let error = place.error(&args);
+        assert!(error.contains(why), "{command}: {error}");
+    }
+    // All other tests of Spool are in the usual place for temporary files, so
+    // no mistake in one can add anything to the sign-in of this computer.
+    let args = ["service", "start", "queue", "work"];
+    let mut usual = place.command(&place.program(), &args);
+    let out = usual.env("TMPDIR", place.0.path()).output().unwrap();
+    assert!(String::from_utf8_lossy(&out.stderr).contains("temporary files"));
+    assert!(place.entries().is_empty() && !place.at(".spool/service.json").exists());
+}
+
+#[test]
+fn a_kept_command_ends_kindly_once_nobody_holds_its_input() {
+    let place = Place::new();
+    for command in [
+        "queue work --live --for-seconds 600",
+        "remote serve --port 0",
+        "usage --watch 60",
+    ] {
+        let args: Vec<_> = ["--kept"].into_iter().chain(command.split(' ')).collect();
+        let mut kept = place.command(&place.program(), &args);
+        let mut kept = kept
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        thread::sleep(Duration::from_secs(1));
+        assert!(kept.try_wait().unwrap().is_none(), "{command}");
+        drop(kept.stdin.take());
+        assert!(kept.wait().unwrap().success(), "{command}");
+    }
+}

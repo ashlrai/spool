@@ -7,7 +7,7 @@ use crate::{
     Permissions,
     awake::Awake,
     engine::{Choice, Desk, Engine, Running, Waits},
-    health, meter, outcomes,
+    factories, health, meter, outcomes,
     storage::Keeper,
 };
 use std::{
@@ -560,13 +560,22 @@ fn prepare(
             |ledger: &Ledger| engine.choose_on(None, None, false, ledger, &mut cache.live, at);
         let Ok(mut choice) = choose(ledger) else {
             let mut roomy = ledger.clone();
-            roomy.full.clear();
-            let why = if !ledger.full.is_empty() && choose(&roomy).is_ok() {
-                "disk_full"
+            roomy.pending.clear();
+            if choose(&roomy).is_ok() {
+                // Nothing is wrong. It takes the next place that gets free.
+                let mut next = e.clone();
+                next.set(Status::Queued, None);
+                next.why = Some("Everyone who may do it is busy.".into());
+                queue.replace(e, &next, None, None)?;
             } else {
-                "no_eligible_route"
-            };
-            queue.defer(e, Status::Blocked, why)?;
+                roomy.full.clear();
+                let why = if !ledger.full.is_empty() && choose(&roomy).is_ok() {
+                    "disk_full"
+                } else {
+                    "no_eligible_route"
+                };
+                queue.defer(e, Status::Blocked, why)?;
+            }
             cache
                 .blocked
                 .insert(e.id.clone(), Blocked::new(&engine, ledger, at, at + 30));
@@ -765,6 +774,7 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
         }
         guard
     };
+    factories::remember(pool_path, pool);
     let awake = Awake::shift(pool, &opts.permissions, queue.dir.join("awake.json"));
     let file = queue.dir.join("storage.json");
     let signals = Signals {
@@ -966,6 +976,14 @@ fn consume(
             }
             if active.is_empty() {
                 waiting_for_peer.clear();
+            }
+            if !stopping && ENDED.load(Ordering::Acquire) > 0 {
+                stopping = true;
+                // Say so where everyone looks, unless somebody deleted it all.
+                if queue.dir.exists() {
+                    let _edit = queue.edit()?;
+                    queue.drain(false)?;
+                }
             }
             stopping = stopping
                 || cancelled.load(Ordering::Acquire)

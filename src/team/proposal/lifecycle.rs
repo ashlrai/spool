@@ -258,23 +258,25 @@ impl Hub<'_> {
             let Assignment { agent, id } = target;
             sub.check(assigned(team, id, agent)?)?;
             let p = team.proposals.get_mut(id).context("proposal not found")?;
-            let sha = hash(&sub)?;
+            // The same answer may come back another way. Keep the first receipt.
             let replayed = p.submission_sha256.is_some();
             if replayed {
                 ensure!(
-                    p.submission_sha256.as_ref() == Some(&sha),
+                    p.submission
+                        .as_ref()
+                        .is_some_and(|first| first.edits == sub.edits),
                     "a different proposal already exists"
                 );
             } else {
                 ensure!(p.status == Status::Offered, "proposal already claimed");
                 p.status = Status::Submitted;
                 p.source = Some(sub.source.clone());
-                p.submission_sha256 = Some(sha.clone());
+                p.submission_sha256 = Some(hash(&sub)?);
                 p.submission = Some(sub);
             }
             let row = if mcp {
                 json!({"version":1,"agent":agent,"id":id,"request_sha256":p.request_sha256,
-                       "submission_sha256":sha,"status":"submitted","replayed":replayed})
+                       "submission_sha256":p.submission_sha256,"status":"submitted","replayed":replayed})
             } else {
                 p.row(id)?
             };

@@ -1,0 +1,253 @@
+//! Whoever comes to a computer finds the factory that works there. The person's
+//! own folder is one of the test, so only its factories count.
+mod support;
+
+use serde_json::{Value, json};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::{Command, Output, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+
+const WORKER: &str = r#"
+import json, pathlib, sys, time
+root = pathlib.Path(__file__).parent
+request = json.load(sys.stdin)
+(root / "started").touch()
+deadline = time.monotonic() + 30
+while (root / "hold").exists() and time.monotonic() < deadline:
+    time.sleep(0.02)
+print(json.dumps(dict(brief="done", edits={"code": "fixed\n"})))
+"#;
+
+struct Computer(tempfile::TempDir);
+
+impl Computer {
+    fn new() -> Self {
+        Self(tempfile::tempdir().unwrap())
+    }
+
+    /// The real path, as Spool writes it down.
+    fn path(&self, name: &str) -> PathBuf {
+        self.0.path().canonicalize().unwrap().join(name)
+    }
+
+    /// A factory with one worker and a job that it can do.
+    fn factory(&self, name: &str) -> PathBuf {
+        let root = self.path(name);
+        fs::create_dir_all(&root).unwrap();
+        let python = if cfg!(windows) { "python" } else { "python3" };
+        let pool = json!({"version":1,"default":"solo",
+            "resources":{"solo":{"group":"here","units":1,"context_bytes":32768,
+                "command":[python,"-I","-S",root.join("worker.py")]}},
+            "groups":{"here":{"billing":"local","slots":1,"limit":30}},
+            "actions":{"solo":{"writer":"solo"}}});
+        let check = "import sys;sys.exit(open('code').read().replace('\\r','')!='fixed\\n')";
+        let job = json!({"version":1,"family":"repair","goal":"Fix the code file.","root":".",
+            "files":["code"],"writable":["code"],"verify":[python,"-c",check],"budget":2,
+            "timeout_ms":60000});
+        for (file, text) in [
+            ("worker.py", WORKER.into()),
+            ("code", "broken\n".into()),
+            ("pool.json", pool.to_string()),
+            ("job.json", job.to_string()),
+        ] {
+            fs::write(root.join(file), text).unwrap();
+        }
+        root
+    }
+
+    fn spool(&self, dir: &Path, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_spool"));
+        command.env("XDG_CONFIG_HOME", self.path("config"));
+        command.current_dir(dir).args(args);
+        command
+    }
+
+    fn run(&self, dir: &Path, args: &[&str]) -> Value {
+        answer(self.spool(dir, args).output().unwrap())
+    }
+
+    fn list(&self) -> Vec<Value> {
+        let list = self.run(&self.path(""), &["factories"]);
+        list["factories"].as_array().unwrap().clone()
+    }
+
+    /// What is written down.
+    fn records(&self) -> usize {
+        fs::read_dir(self.path("config/spool/factories")).map_or(0, Iterator::count)
+    }
+}
+
+fn answer(out: Output) -> Value {
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{out:?}");
+    serde_json::from_str(&text).unwrap()
+}
+
+fn until(what: &str, done: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !done() {
+        assert!(start.elapsed() < Duration::from_secs(60), "no {what}");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn the_factory_at_work_comes_first_with_what_it_does() {
+    let here = Computer::new();
+    assert!(here.list().is_empty());
+
+    let (busy, calm) = (here.factory("busy"), here.factory("calm"));
+    here.run(&calm, &["queue", "add", "job.json", "--id", "one"]);
+    here.run(&calm, &["queue", "work"]);
+    here.run(&calm, &["queue", "add", "job.json", "--id", "left"]);
+    for id in ["one", "two"] {
+        here.run(&busy, &["queue", "add", "job.json", "--id", id]);
+    }
+    // Nobody named the pool to `spool factories`. Its queue wrote it down.
+    fs::write(busy.join("hold"), "").unwrap();
+    let mut work = here.spool(&busy, &["queue", "work"]);
+    let work = work.stdout(Stdio::piped()).spawn().unwrap();
+    until("agent at work", || busy.join("started").exists());
+
+    let [first, second] = here.list().try_into().unwrap();
+    assert_eq!(
+        first,
+        json!({"name":"busy","pool":busy.join("pool.json"),"state":"working","running":1,
+            "waiting":1,"finished_at":null,"says":"The factory in busy is working: 1 job running."})
+    );
+    assert!(second["finished_at"].is_u64());
+    assert_eq!(
+        second,
+        json!({"name":"calm","pool":calm.join("pool.json"),"state":"resting","running":0,
+            "waiting":1,"finished_at":second["finished_at"]})
+    );
+
+    fs::remove_file(busy.join("hold")).unwrap();
+    let done = answer(work.wait_with_output().unwrap());
+    assert_eq!(done["counts"]["verified"], 2);
+    // Now both rest, and the one that finished something last comes first.
+    let [first, second] = here.list().try_into().unwrap();
+    assert_eq!(first["name"], "busy");
+    assert_eq!(first["state"], "resting");
+    assert!(first["finished_at"].as_u64() >= second["finished_at"].as_u64());
+    // Nobody started what waits in the other one.
+    let queue = here.run(&calm, &["queue", "status"]);
+    assert_eq!(queue["counts"], json!({"queued":1,"verified":1}));
+}
+
+#[test]
+fn a_new_factory_is_known_and_can_have_a_name() {
+    let here = Computer::new();
+    let elsewhere = here.path("");
+    let hello = || here.run(&elsewhere, &[]);
+    assert_eq!(hello()["next"], "spool up");
+    let init = ["init", "one", "--model", "test"];
+    let pool = here.run(&elsewhere, &init)["pool"].clone();
+    assert_eq!(here.list()[0]["pool"], pool);
+    // An agent that lands here finds it, whatever it types first.
+    assert_eq!(hello()["next"], "spool factories");
+    let lost = here.spool(&elsewhere, &["status"]).output().unwrap();
+    assert!(String::from_utf8_lossy(&lost.stderr).contains("`spool factories`"));
+
+    let name = |name: &str| {
+        let args = ["factories", "--name", name];
+        here.spool(&here.path("one"), &args).output().unwrap()
+    };
+    assert_eq!(
+        answer(name(" Night shift "))["factories"][0]["name"],
+        "Night shift"
+    );
+    assert_eq!(here.list()[0]["name"], "Night shift");
+    // Work writes its factory down again and leaves the name as it is.
+    here.run(&here.path("one"), &["queue", "work"]);
+    assert_eq!(here.list()[0]["name"], "Night shift");
+    for bad in ["x".repeat(61), "a\u{1b}[2Jb".into(), "a\nb".into()] {
+        let out = name(&bad);
+        assert!(String::from_utf8_lossy(&out.stderr).contains("at most 60 letters"));
+    }
+    assert_eq!(answer(name(""))["factories"][0]["name"], "one");
+    // There is nothing to name here.
+    let out = here
+        .spool(&elsewhere, &["factories", "--name", "x"])
+        .output();
+    assert!(String::from_utf8_lossy(&out.unwrap().stderr).contains("--pool"));
+}
+
+#[test]
+fn several_at_once_are_all_written_down() {
+    let here = Computer::new();
+    let factories: Vec<_> = (0..12).map(|n| here.factory(&format!("f{n}"))).collect();
+    let runs: Vec<_> = factories
+        .iter()
+        .flat_map(|dir| [dir, dir])
+        .map(|dir| {
+            let mut command = here.spool(dir, &["factories"]);
+            command.stdout(Stdio::piped()).spawn().unwrap()
+        })
+        .collect();
+    for run in runs {
+        answer(run.wait_with_output().unwrap());
+    }
+    assert_eq!(here.list().len(), 12);
+    assert_eq!(here.records(), 12);
+}
+
+#[test]
+fn a_factory_that_is_gone_or_only_for_practice_is_not_listed() {
+    let here = Computer::new();
+    let (stays, goes) = (here.factory("stays"), here.factory("goes"));
+    for dir in [&stays, &goes] {
+        here.run(dir, &["queue", "work"]);
+    }
+    assert_eq!(here.list().len(), 2);
+    fs::remove_file(goes.join("pool.json")).unwrap();
+    assert_eq!(here.list().len(), 1);
+    assert_eq!(here.records(), 1);
+
+    // One that cannot be read is still there. Its jobs are unknown, also while
+    // a newer Spool works on them.
+    fs::write(stays.join("pool.json"), "{").unwrap();
+    let mut row = json!({"name":"stays","pool":stays.join("pool.json"),"state":"unreadable",
+        "running":null,"waiting":null,"finished_at":null});
+    assert_eq!(here.list(), [row.clone()]);
+    let lock = fs::File::open(stays.join(".spool/queue/worker.lock")).unwrap();
+    lock.lock().unwrap();
+    row["state"] = json!("working");
+    row["says"] = json!("The factory in stays is working.");
+    assert_eq!(here.list(), [row]);
+    drop(lock);
+
+    let elsewhere = here.path("");
+    let practice = ["community", "prepare", "alias-3", "pilot", "--practice"];
+    here.run(&elsewhere, &practice);
+    here.run(&here.path("pilot"), &["queue", "work"]);
+    assert_eq!(here.list().len(), 1);
+    // Who stands in one still sees it.
+    let list = here.run(&here.path("pilot"), &["factories"]);
+    assert_eq!(list["factories"].as_array().unwrap().len(), 2);
+    assert_eq!(here.records(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn work_goes_on_where_nothing_can_be_written_down() {
+    use std::os::unix::fs::PermissionsExt;
+    let here = Computer::new();
+    let dir = here.factory("factory");
+    let config = here.path("config");
+    fs::create_dir(&config).unwrap();
+    fs::set_permissions(&config, fs::Permissions::from_mode(0o500)).unwrap();
+    here.run(&dir, &["queue", "add", "job.json", "--id", "one"]);
+    let run = |args: &[&str]| {
+        let mut command = here.spool(&dir, args);
+        support::like_anyone(&mut command);
+        answer(command.output().unwrap())
+    };
+    assert_eq!(run(&["queue", "work"])["counts"]["verified"], 1);
+    assert_eq!(run(&["factories"])["factories"][0]["name"], "factory");
+    assert_eq!(fs::read_dir(&config).unwrap().count(), 0);
+}

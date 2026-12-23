@@ -4,9 +4,7 @@ import json
 from pathlib import Path
 import re
 import runpy
-import subprocess
 import sys
-import tempfile
 import unittest
 from zoneinfo import ZoneInfo
 
@@ -567,21 +565,7 @@ FileHandle.standardOutput.write(try panelData(View().payload()))
 @unittest.skipUnless(sys.platform == "darwin", "macOS Swift fixture")
 class ClaudePanel(unittest.TestCase):
     def run_fixture(self, code, *flags, data=b"", source=SOURCE):
-        options = dict(cwd="/", env={"PATH": "/usr/bin:/bin"}, capture_output=True)
-        if subprocess.run(["/usr/bin/xcode-select", "--print-path"], timeout=2, **options).returncode:
-            self.skipTest("No selected Apple developer tools")
-        swift = ["/usr/bin/swift", "-D", "SPOOL_RELOAD_TEST"]
-        source += "\n" + code
-        if flags:
-            with tempfile.TemporaryDirectory() as tmp:
-                script = Path(tmp) / "panel.swift"
-                script.write_text(source, encoding="utf-8")
-                result = subprocess.run([*swift, script, *flags], input=data, timeout=45, **options)
-        else:
-            result = subprocess.run([*swift, "-"], input=source.encode(), timeout=45, **options)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stderr, b"")
-        return result.stdout
+        return together.swift(self, "SPOOL_RELOAD_TEST", source + "\n" + code, *flags, data=data)
 
     def test_exact_reload_and_racing_tabs_without_chrome(self):
         self.assertEqual(self.run_fixture(FIXTURE), b"ok\n")

@@ -292,6 +292,25 @@ time.sleep(10)
             b"online and signed in.",
         )
 
+    def test_fetch_says_when_the_cli_gives_no_usable_reading(self):
+        refusal = {"id": 1, "error": {"message": PRIVATE}}
+        for name, args, code in (
+            ("codex", CODEX, f"input()\nprint(json.dumps({refusal!r}), flush=True)"),
+            ("codex", CODEX, "raise SystemExit(1)"),
+            ("agy", AGY, "raise SystemExit(1)"),
+            ("agy", AGY, f"print(json.dumps({agy()!r}))\nraise SystemExit(1)"),
+        ):
+            with self.subTest(name=name, code=code):
+                self.fake_cli(name, code)
+                result = self.invoke({}, *args, "--fetch")
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stdout, b"")
+                self.assertEqual(
+                    result.stderr.strip(),
+                    b"No observation. The CLI stopped or sent no usable reading. Check that it "
+                    b"is signed in and up to date.",
+                )
+
     def test_fetch_says_when_the_cli_cannot_be_started(self):
         message = ("No observation. The CLI could not be started. Check that it is installed "
                    "and on PATH.")

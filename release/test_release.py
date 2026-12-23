@@ -498,6 +498,15 @@ exit "$RESULT"
         with self.assertRaises(release.ReleaseError):
             release.assemble(TAG, SHA, self.root / "platforms", self.root / "missing")
 
+    def test_a_program_that_cannot_start_is_named_with_the_reason(self):
+        gone = FileNotFoundError(2, "No such file or directory")
+        with patch.object(release, "run", self.run_command), \
+                patch.object(release.subprocess, "run", side_effect=gone):
+            with self.assertRaisesRegex(release.ReleaseError, "^gh api could not start: No such file"):
+                release.api()
+            with self.assertRaisesRegex(release.ReleaseError, "attestation for bundle.json. gh attestation could not"):
+                release.verify_asset(self.provenance, self.provenance, SHA, "0" * 64)
+
     def test_missing_bundle_keeps_draft_absent(self):
         self.provenance.unlink()
         with self.assertRaisesRegex(release.ReleaseError, "provenance"):

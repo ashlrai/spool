@@ -1,0 +1,21 @@
+Marks of the three systems
+
+They say which computer a download is for. They belong to their respective
+owners. Spool is independent. Inclusion does not imply endorsement,
+sponsorship or a partnership. Respect each owner's trademarks and usage
+guidelines when redistributing or reusing marks.
+
+The files use the original geometry and view boxes from Gil Barbara's Logos
+collection, distributed through @iconify-json/logos 1.2.21. Each entry from
+icons.json is wrapped in a standalone SVG container.
+
+Project         https://github.com/gilbarbara/logos
+License         CC0-1.0
+
+  File                    Source key
+  linux.svg               linux-tux
+  macos.svg               apple
+  windows.svg             microsoft-windows-icon
+
+Larry Ewing drew Tux, the penguin, with The GIMP. He permits use and change of
+the picture and asks to be named.

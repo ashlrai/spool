@@ -1071,3 +1071,30 @@ fn invalid_observe_readings_fail_before_creating_state() {
     }
     assert!(!f.dir.path().join(".spool").exists());
 }
+
+#[test]
+fn a_scoped_recovery_error_names_the_missing_collector() {
+    let mut f = Fixture::new();
+    f.pool["collectors"]["second"] = json!({
+        "command":["git","--version"],"windows":["other"]
+    });
+    f.usage(); // Writes pool.json.
+    let output = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(f.dir.path())
+        .args([
+            "usage",
+            "--refresh",
+            "--collector",
+            "second",
+            "--rolling-return",
+            "day",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    for text in ["day", "--collector provider", "omit --collector"] {
+        assert!(stderr.contains(text), "{stderr}");
+    }
+    assert!(!f.dir.path().join("polls").exists());
+}

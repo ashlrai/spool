@@ -138,6 +138,22 @@ pub enum Request {
     Settings {
         access: Access,
     },
+    /// Give a changed pool the access that the version before it had.
+    Allow {},
+    /// The factories of this computer. Only the bridge knows where one with this
+    /// ID is.
+    Factories {},
+    OpenFactory {
+        id: String,
+    },
+    NameFactory {
+        id: String,
+        name: String,
+    },
+    /// Say no more that this one works.
+    DismissFactory {
+        id: String,
+    },
     Snapshot {
         refresh: bool,
     },
@@ -463,6 +479,9 @@ pub enum Request {
     Work {
         jobs: u8,
         seconds: u32,
+        /// Start it again after each shift, until somebody stops it.
+        #[serde(default)]
+        keep: bool,
     },
     Control {
         action: Control,

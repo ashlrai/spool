@@ -620,7 +620,13 @@ fn own_response(t: &Team, root: &str, expect: &str, data: &Observation) -> Resul
         // else's. Bound and historical claims both retain this protection.
         let other = matches!((&sent.sender_sha256, &data.sender_sha256),
             (Some(claim), Some(author)) if claim != author);
-        if !other && stamp(&data.external_id)? > stamp(parent.inbound)? {
+        // A row from before the claim's service time cannot be its post, and
+        // could never be reconciled with it either.
+        let observed = stamp(&data.external_id)?;
+        if !other
+            && observed > stamp(parent.inbound)?
+            && sent.service_time.is_none_or(|time| observed.0 >= time)
+        {
             pending.get_or_insert(id);
         }
     }

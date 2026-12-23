@@ -231,11 +231,12 @@ def inspect(tool, deadline):
         return result(evidence="unsupported")
     group, version = COMMANDS[tool]
     with tempfile.TemporaryDirectory() as temporary:
-        folder = Path(temporary)
+        # Each command gets its own folder, so no probe sees another's files.
         identity = exe.stat()
 
         def command(*args):
             require(os.path.samestat(identity, exe.stat()))
+            folder = Path(tempfile.mkdtemp(dir=temporary))
             return run(exe, tool, args, folder, deadline)
 
         require(re.fullmatch(version, command("--version")[1]))
