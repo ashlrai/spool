@@ -238,6 +238,16 @@ class OfferReaderTests(unittest.TestCase):
                 self.assertIn(message, bad.stderr)
                 self.assertNotIn(b"PRIVATE", bad.stderr)
 
+    def test_unconfirmed_labels_say_what_to_do_next(self):
+        payload = json.dumps(dict(labels(), extra="PRIVATE")).encode()
+        bad = subprocess.run([sys.executable, "-I", "-S", "-O", SCRIPT],
+                             input=payload, capture_output=True, timeout=10)
+        self.assertEqual(bad.returncode, 1)
+        self.assertEqual(bad.stdout, b"")
+        self.assertIn(b"Could not confirm Claude offer labels.", bad.stderr)
+        self.assertIn(b"Usage dialog", bad.stderr)
+        self.assertNotIn(b"PRIVATE", bad.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -126,4 +126,5 @@ if __name__ == "__main__":
         sys.exit("Claude offer time zone was not found. Send a name such as America/New_York, "
                  "or install this computer's time zone data.")
     except Exception:
-        sys.exit("Could not confirm Claude offer labels.")
+        sys.exit("Could not confirm Claude offer labels. "
+                 "Check the Usage dialog format or update adapters/offers.py.")
