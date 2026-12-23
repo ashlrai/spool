@@ -788,3 +788,26 @@ fn removing_all_scripts_still_renews_a_noted_pool() {
         include_bytes!("../adapters/worker.py")
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn a_corrupt_scripts_note_does_not_block_script_renewal() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    starter(home, "devin-max", &[]);
+    install_devin_double(home);
+    let kit = home.join("kit");
+    fs::write(kit.join(".scripts.json"), "{broken").unwrap();
+    fs::remove_file(kit.join("fence.py")).unwrap();
+    let out = invoke(
+        &kit,
+        &["run", "mission.json", "--live", "--all-in", "--id", "first"],
+        0,
+    );
+    assert_eq!(out["status"], "verified");
+    assert_eq!(
+        fs::read(kit.join("fence.py")).unwrap(),
+        include_bytes!("../adapters/fence.py")
+    );
+    assert!(serde_json::from_slice::<Value>(&fs::read(kit.join(".scripts.json")).unwrap()).is_ok());
+}
