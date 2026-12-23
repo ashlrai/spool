@@ -3,6 +3,7 @@
 use crate::{
     Permissions,
     models::name::{self, Listed, Offer},
+    sign_ins,
     spec::*,
     store::{Ledger, change, now},
     transport,
@@ -157,9 +158,22 @@ impl Observation {
 
     fn require(&self, id: &str) -> Result<()> {
         ensure!(self.started.elapsed() < FRESH, "stale probe: {id}");
+        let step = match self.evidence.as_str() {
+            "server_unreachable" => ". Start its server.",
+            "model_missing" => ". Load its model, for Ollama with ollama pull.",
+            "cli_missing" => ". Install its program, or put it on PATH.",
+            "signed_out" => ". Sign in to its program.",
+            "placeholder" => ". Fill in what its command in pool.json leaves open.",
+            "workspace_invalid" => ". Its workspace has to be an empty folder.",
+            "settings_missing" => {
+                ". This page names its keys and settings: \
+                 https://github.com/ashlrai/spool/blob/main/docs/providers.md"
+            }
+            _ => "",
+        };
         ensure!(
             self.ready(),
-            "probe {}: {id} ({})",
+            "probe {}: {id} ({}){step}",
             self.state,
             self.evidence
         );
@@ -221,6 +235,10 @@ pub fn inspect<'a>(
             }
         });
     }
+    let out = reports
+        .iter()
+        .filter(|(_, seen)| seen.evidence == "signed_out");
+    sign_ins::none_for(pool, state, out.map(|(id, _)| id));
     // One that cannot be kept now comes along with the next check.
     let _ = keep_lists(pool, state, &reports);
     reports
@@ -289,7 +307,8 @@ pub(crate) fn diagnose(
     at: u64,
 ) -> Result<Value> {
     let mut resources = Map::new();
-    for (id, r) in &pool.resources {
+    // A starter kit holds a template of everything. Nobody asks about those.
+    for (id, r) in pool.resources.iter().filter(|(_, r)| !r.disabled) {
         let g = &pool.groups[&r.group];
         let busy = ledger
             .pending
@@ -314,7 +333,7 @@ pub(crate) fn diagnose(
             id.clone(),
             json!({
                 "group":r.group, "billing":g.billing, "host":r.host,
-                "disabled":r.disabled, "probe":r.probe, "blocked":blocked,
+                "probe":r.probe, "blocked":blocked,
                 "observation":reports.get(id), "free_slots":(g.slots as usize).saturating_sub(busy),
                 "remaining_units":remaining,"expires_at":g.expires_at,
                 "funding":crate::pace::writer(pool,ledger,at,id),

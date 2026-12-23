@@ -74,6 +74,10 @@ class Refusal(Exception):
     """A static error safe to show without leaking provider output."""
 
 
+class SignedOut(Refusal):
+    """The provider does not take this sign-in or key any more."""
+
+
 class Ended(Exception):
     """The call is over without a usable answer. Its exit code and receipt tell
     the engine how. See docs/protocol.md."""
@@ -104,9 +108,13 @@ class WorkerStopped(Ended):
 
 
 class QuotaPaused(Ended, Refusal):
-    """The provider rejected this request at its rate limit."""
+    """The provider rejected this request at its limit, and may say until when."""
 
     code, status = 75, "quota_paused"
+
+    def __init__(self, until=None):
+        super().__init__("the rate limit of the provider is reached")
+        self.until = until if type(until) is int else None
 
 
 class Reading:
@@ -388,7 +396,7 @@ class Steps:
             self.begin("model", "waiting")
 
     def feed(self, event):
-        """One event from Claude Code, Codex, Grok, Antigravity or `acp`."""
+        """One event from Claude Code, Codex, Grok, Antigravity or `acp`, or from common()."""
         with suppress(Exception):
             self.spend(event)
         kind, part = event.get("type"), event.get("subtype")
@@ -474,7 +482,10 @@ class Steps:
                     *lines, rest = (rest + data).split(b"\n")
                     for line in lines:
                         with suppress(Exception):
-                            self.feed(json.loads(line))
+                            named = re.match(r"Model: (\S+) with ", line.decode())  # Aider prints no events.
+                            self.tell(model=named and named[1])
+                            for event in common(json.loads(line)):
+                                self.feed(event)
                 self.flush()
                 if last:
                     return
@@ -762,7 +773,10 @@ def api_request(args, task, role):
         # For HTTP workers, require a status from a fixed HTTPS provider.
         # A CLI exit, a loopback server or model text cannot attest to this.
         if provider in API and response.status == 429:
-            raise QuotaPaused("the rate limit of the provider is reached")
+            wait = response.headers.get("retry-after", "")
+            raise QuotaPaused(int(time.time()) + int(wait) + 1 if wait.isdecimal() else None)
+        if provider in API and response.status == 401:
+            raise SignedOut("the provider does not take this key")
         require(response.status == 200, f"provider HTTP {response.status}")
         raw = response.read(LIMIT + 1)
         require(len(raw) <= LIMIT, "provider output too large")
@@ -926,6 +940,23 @@ def require_claude_builtins(plugins):
         allowed.remove(name)
 
 
+def claude_error(events):
+    """The fixed word that Claude Code has for why its last request failed, and
+    when the limit starts over. No model can write these two."""
+    error = until = None
+    for event in events:
+        if event.get("type") == "assistant":
+            error = event.get("error")
+        elif event.get("type") == "rate_limit_event":
+            limit = event["rate_limit_info"]
+            # A limit of one model says nothing about the others of the account.
+            if limit["status"] == "rejected" and limit.get("rateLimitType") in ("five_hour", "seven_day"):
+                until = limit.get("resetsAt")
+    if error in ("authentication_failed", "oauth_org_not_allowed"):
+        raise SignedOut("the agent is not signed in")
+    return error, until
+
+
 def shows_only(event):
     """Whether a line of Claude Code is only for a display, such as "redraw" or an
     estimate. New versions add such lines anywhere, even before the first event.
@@ -1017,6 +1048,7 @@ def claude_result(text, code, *, reading=None, expected_model=None):
     # SDKResultMessage keeps subtype=success even for a terminal API error.
     # https://code.claude.com/docs/en/agent-sdk/typescript#sdkresultmessage
     if result["is_error"] is True:
+        _, until = claude_error(events)
         # The model may have begun, or something new happened. Only a refusal without that is a pause.
         require(not shown)
         require(code == 1 and status in (None, "rejected"))
@@ -1039,7 +1071,7 @@ def claude_result(text, code, *, reading=None, expected_model=None):
         require(result["modelUsage"] == {})
         require_zero_usage(result["usage"])
         require_zero_usage(message["usage"])
-        raise QuotaPaused("the rate limit of the provider is reached")
+        raise QuotaPaused(until)
 
     require(code == 0 and result["is_error"] is False)
     require(result["num_turns"] == 1 and result["stop_reason"] == "end_turn")
@@ -1416,39 +1448,114 @@ def devin_answer(args, argv, path, cwd, env, tmp):
     return text, tokens
 
 
+def common(event):
+    """What OpenCode, Pi and Muse Code print, in the events of Claude Code and
+    Codex. Those of others stay as they are."""
+    kind, part = event.get("type"), event.get("part")
+
+    def said(role="assistant", model=None, **block):
+        return {"type": role, "message": {"model": model, "content": [block] if block else []}}
+
+    def called(key, name, given):
+        return said(type="tool_use", id=key, name=name, input=given if isinstance(given, dict) else {})
+
+    def back(key, failed):
+        return said("user", type="tool_result", tool_use_id=key, is_error=failed)
+
+    def used(key, model=None, **usage):
+        return {"type": "assistant", "message": {"id": key, "model": model, "stop_reason": "end", "content": [], "usage": usage}}
+
+    def ended(well, error=None):
+        return {"type": "turn.completed" if well else "turn.failed", "error": error}
+
+    if "method" in event and "jsonrpc" not in event:
+        method, told = event["method"], event.get("params") or {}
+        item, done = told.get("item") or {}, method == "item/completed"
+        if item.get("kind") == "toolCall" and method == "item/started":
+            given = None
+            with suppress(ValueError, KeyError):  # The model wrote it, so it can be broken.
+                given = json.loads(item["args"])
+            yield called(item["itemId"], item["tool"], given)
+        elif item.get("kind") == "toolCall" and done:
+            yield back(item["itemId"], item["status"] != "completed")
+        elif item.get("kind") in ("agentMessage", "reasoning") and done:
+            yield said(type="text" if item["kind"] == "agentMessage" else "thinking", text=item.get("text", ""))
+        elif method == "session/tokenUsage":
+            now = told["usage"]
+            yield used(told["viewCursor"], told["modelId"], input_tokens=told["promptTokens"], cached_input_tokens=now["cachedTokens"],
+                       output_tokens=now["outputTokens"], thinking_tokens=now["reasoningTokens"])
+        elif method == "turn/completed":
+            yield ended(told["terminal"] == "completed", told.get("error"))
+    elif kind == "message_end" and event["message"]["role"] == "assistant":
+        message, now = event["message"], event["message"]["usage"]
+        yield said(model=message.get("model"), type="text", text="".join(b["text"] for b in message["content"] if b["type"] == "text"))
+        yield used(message["timestamp"], message.get("model"), input_tokens=now["input"], cache_read_input_tokens=now["cacheRead"],
+                   cache_creation_input_tokens=now["cacheWrite"], output_tokens=now["output"], thinking_tokens=now.get("reasoning"))
+        yield ended(message["stopReason"] == "stop")
+    elif kind == "tool_execution_start":
+        yield called(event["toolCallId"], event["toolName"], event["args"])
+    elif kind == "tool_execution_end":
+        yield back(event["toolCallId"], event["isError"])
+    elif kind == "text" and part:
+        yield said(type="text", text=part["text"])
+    elif kind == "tool_use" and part:
+        yield called(part["id"], part["tool"], part["state"].get("input"))
+        yield back(part["id"], part["state"]["status"] == "error")
+    elif kind == "step_finish" and part:
+        now = part["tokens"]  # Its output leaves the thinking out.
+        yield used(part["id"], input_tokens=now["input"], cache_read_input_tokens=now["cache"]["read"],
+                   cache_creation_input_tokens=now["cache"]["write"], output_tokens=now["output"] + now["reasoning"], thinking_tokens=now["reasoning"])
+        yield ended(part["reason"] == "stop")
+    else:
+        yield event
+
+
 def stream_reply(provider, output):
     """The last thing the agent said and the tokens it used, from an event
     stream. None when the CLI printed only text."""
-    said = tokens = first = None
-    finished = False
+    said = first = None
+    finished, wrong, steps = False, {}, Steps()
     for line in output:
         if first is None:
             with suppress(ValueError):
                 first = json.loads(line)
-            if not isinstance(first, dict) or "type" not in first:
+            if not isinstance(first, dict) or not first.keys() & {"type", "method"}:
                 return None
-        event = decode(line.decode())
-        kind = event["type"]
-        if kind == "assistant" and event.get("parent_tool_use_id") is None:
-            said = "".join(b["text"] for b in event["message"]["content"] if b["type"] == "text") or said
-        elif kind == "item.completed" and event["item"]["type"] == "agent_message":
-            said = event["item"]["text"]
-        elif kind in ("result", "turn.completed"):
-            finished = kind == "turn.completed" or event["subtype"] == "success" and event["is_error"] is False
-            # Grok repeats everything it said on the way here.
-            said = event["result"] if provider == "claude" else said or event.get("result")
-            tokens = total(at_the_end(event))
-        elif kind == "turn.failed":
-            finished = False
+        for event in common(decode(line.decode())):
+            with suppress(Exception):
+                steps.spend(event)
+            kind = event.get("type")
+            if kind == "assistant" and event.get("parent_tool_use_id") is None:
+                said = "".join(b["text"] for b in event["message"]["content"] if b["type"] == "text") or said
+            elif kind == "item.completed" and event["item"]["type"] == "agent_message":
+                said = event["item"]["text"]
+            elif kind == "result":
+                finished = event["subtype"] == "success" and event["is_error"] is False
+                # Grok repeats everything it said on the way here.
+                said = event["result"] if provider == "claude" else said or event.get("result")
+            elif kind in ("turn.completed", "turn.failed"):
+                finished, wrong = kind == "turn.completed", event.get("error") or {}
     if first is None:
         return None
+    if not finished:
+        if wrong.get("kind") == "authRequired":
+            raise SignedOut("the agent is not signed in")
+        if wrong.get("quota"):
+            raise QuotaPaused((wrong["quota"].get("resetsAtMs") or 0) // 1000 or None)
+        output.seek(0)
+        error, until = claude_error(decode(line.decode()) for line in output)
+        if error == "rate_limit":
+            raise QuotaPaused(until)
     require(finished and isinstance(said, str) and len(said.encode()) <= LIMIT, "the agent did not finish")
-    return said, tokens
+    return said, total(steps.used())
 
 
 def own_settings(args, room, env):
     """What the agent's settings say about its model, where this call loads them.
     Nothing else is taken from these files."""
+    if args.provider in ANY:
+        named = dict(zip(args.program, args.program[1:]))
+        return {"model": named.get("--model") or named.get("-m") or env.get("GOOSE_MODEL")}
     if args.provider == "grok" and not args.model:
         text = (Path(env.get("GROK_HOME") or Path(env["HOME"], ".grok")) / "config.toml").read_text(encoding="utf-8")
         (part,) = re.findall(r"(?ms)^\[models\][ \t]*$(.*?)(?=^\[|\Z)", text)
@@ -1465,10 +1572,10 @@ def own_settings(args, room, env):
 
 
 def run_cli(args, argv, prompt, cwd, env, tmp, errors=subprocess.DEVNULL):
-    if args.provider in ANY:
-        return run_any(args, prompt.decode(), cwd, env, tmp)
     with suppress(Exception):  # Only people read it. The call goes on without.
         args.steps.tell("settings", **own_settings(args, Path(cwd), env))
+    if args.provider in ANY:
+        return run_any(args, prompt.decode(), cwd, env, tmp)
     if args.provider == "grok":
         # Its windows can share a background service, which goes on without this call.
         env = {**env, "GROK_SHARED_DAEMON": "0"}
@@ -1484,12 +1591,14 @@ def run_cli(args, argv, prompt, cwd, env, tmp, errors=subprocess.DEVNULL):
                 env=env,
                 # The alarm has to come first. It also ends what the agent started.
                 timeout=args.timeout if WINDOWS else 2 * args.timeout,
-                check=not args.quota_events,
+                check=False,
             )
         # A stream repeats the assistant reply in the final result.
         limit = 3 * LIMIT if args.quota_events else LIMIT
         output.seek(0)
         reply = None if args.quota_events else stream_reply(args.provider, output)
+        if not args.quota_events:
+            completed.check_returncode()
         if reply:
             return reply[0], completed.returncode, reply[1]
         output.seek(0)
@@ -1570,8 +1679,25 @@ def project_copy(args, request, room, agent_env):
     env = {"PATH": key("PATH"), "HOME": key("HOME"), "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
 
     def git(where, *words):
+        # A repository can name a program in its own config. Those settings
+        # stay off, including a filter an include would bring in.
+        flags = ["-c", "core.hooksPath=" + os.devnull, "-c", "core.fsmonitor=false",
+                 "-c", "core.sshCommand=ssh", "-c", "core.pager=cat", "-c", "protocol.ext.allow=never"]
+        listed = subprocess.run(
+            ["git", "-C", str(where), *flags, "config", "--name-only", "--get-regexp", r"^filter\."],
+            env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        if listed.returncode == 0:
+            drivers = set()
+            for line in listed.stdout.splitlines():
+                name = line.decode()
+                if name.startswith("filter.") and name.count(".") >= 2:
+                    drivers.add(name[len("filter."):].rsplit(".", 1)[0])
+            for driver in drivers:
+                for key in ("clean", "smudge", "process"):
+                    flags += ["-c", f"filter.{driver}.{key}="]
+                flags += ["-c", f"filter.{driver}.required=false"]
         done = subprocess.run(
-            ["git", "-C", str(where), "-c", "core.hooksPath=" + os.devnull, "-c", "core.fsmonitor=false", *words],
+            ["git", "-C", str(where), *flags, *words],
             env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True)
         return done.stdout.decode()
 
@@ -1788,9 +1914,9 @@ def run_any(args, task, room, env, tmp):
             else:
                 for _ in lines():
                     pass
-                require(agent.wait() == 0, "the agent failed")
                 output.seek(0)
                 text, tokens = stream_reply(args.provider, output) or (None, None)
+                require(agent.wait() == 0, "the agent failed")
                 if text is None:  # Not events but text. Its answer comes last.
                     output.seek(max(0, output.seek(0, os.SEEK_END) - 3000))
                     text = output.read().decode(errors="ignore")
@@ -1827,6 +1953,7 @@ def acp_step(steps, message):
         part = {"model": "model", "thought_level": "effort"}.get(option.get("category"))
         if part:
             steps.tell(**{part: option.get("currentValue")})
+    steps.tell(model=(given.get("models") or {}).get("currentModelId"))
     if message.get("method") != "session/update":
         return
     change = message["params"]["update"]
@@ -1907,7 +2034,9 @@ def acp_reply(stdin, lines, task, room, scratch):
                 send(id=message["id"], error={"code": -32601, "message": "Method not found"})
             elif not method and message["id"] == number:
                 error = message.get("error")
-                require(not error, "the agent is not signed in" if error and error["code"] == -32000 else "the agent reported an error")
+                if error and error["code"] == -32000:
+                    raise SignedOut("the agent is not signed in")
+                require(not error, "the agent reported an error")
                 return message["result"]
 
     offers = {"fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False, "session": {"tokenUsage": {}}}
@@ -2402,6 +2531,8 @@ def main():
         stage = args.reading.stage
         if isinstance(error, (TimeoutError, subprocess.TimeoutExpired)):
             stage = "deadline"
+        if isinstance(error, SignedOut):
+            stage = "signed_out"
         # Spool up to 0.1.8 refuses a receipt with a stage. Only pools made for it have this option.
         raise WorkerStopped(None if args.stop_events else stage) from error
     finally:
@@ -2426,6 +2557,8 @@ if __name__ == "__main__":
         receipt = {"version": 1, "status": end.status}
         if isinstance(end, WorkerStopped) and end.args[0]:
             receipt["stage"] = end.args[0]
+        if isinstance(end, QuotaPaused) and end.until:
+            receipt["resets_at"] = end.until
         sys.stdout.buffer.write(json.dumps(receipt, separators=(",", ":")).encode())
         print(reason(end.__cause__ or end), file=sys.stderr)
         sys.exit(end.code)

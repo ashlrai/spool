@@ -1,0 +1,46 @@
+name: Example
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  checks:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: spool
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Make the example a repository of its own
+        shell: bash
+        run: |
+          set -eu
+          cp spool/examples/checks/checks.json spool/examples/checks/*.py .
+          if ! command -v python3 >/dev/null 2>&1; then
+            mkdir -p "$RUNNER_TEMP/bin"
+            if [ "$RUNNER_OS" = Windows ]; then
+              cp "$(python -c 'import sys; print(sys.executable)')" "$RUNNER_TEMP/bin/python3.exe"
+            else
+              printf '%s\n' '#!/usr/bin/env bash' 'exec python "$@"' > "$RUNNER_TEMP/bin/python3"
+              chmod +x "$RUNNER_TEMP/bin/python3"
+            fi
+            echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          fi
+          # The checkout in spool/ is another repository. The example does not
+          # include it.
+          printf 'spool/\n' > .gitignore
+          git init -q -b main
+          git add .gitignore checks.json hello.py test_hello.py other.py test_other.py
+          git -c user.name=Op -c user.email=op@localhost -c commit.gpgsign=false commit -qm Start
+      - uses: ./spool

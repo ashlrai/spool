@@ -104,6 +104,7 @@ the files that decide whether a change is right.
 | Dependent repairs | `src/queue/advance.rs`, `tests/advance.rs` |
 | Verified Git patches | `src/patch.rs`, `tests/patch.rs` |
 | Reservations and recovery | `src/store.rs` |
+| Quick reports with thousands of jobs | `src/queue/copies.rs`, `src/store.rs`, `tests/history.rs` |
 | Commands that are kept going | `src/service.rs`, `src/service/entry.rs`, `tests/service.rs` |
 | Process limits and cleanup | `src/transport.rs` |
 | Learning and comparison | `src/lab.rs`, `training/` |

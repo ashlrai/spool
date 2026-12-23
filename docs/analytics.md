@@ -97,7 +97,7 @@ places of an account are its `slots`. A place that stands idle has one reason:
 | --- | --- |
 | `no_job`, `no_fitting_job` | Nothing waited, or nothing that may go there |
 | `waits_for_quicker` | With `--learn` a job waited for a busy agent that would still be done sooner |
-| `too_many_jobs` | As many jobs ran as `--jobs` allows |
+| `too_many_jobs` | As many jobs ran as `--jobs` allows, or so many waited for their checks that more answers would not help |
 | `limit`, `unreadable`, `off`, `unreachable`, `full_disk` | A job waited, and this account could not take it: its allowance is used up or cannot be read, it is turned off, does not answer, or its disk is full |
 | `starts`, `lost` | A job held the place without a call: before its first one, or after one that nobody heard from again |
 | `paused`, `other` | The queue was paused, or Spool knows no reason |

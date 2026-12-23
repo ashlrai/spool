@@ -1,6 +1,7 @@
 mod access;
 mod accounts;
 mod activity;
+mod agents;
 mod analytics;
 mod awake;
 mod batch;
@@ -47,6 +48,7 @@ mod report;
 mod sandbox;
 mod service;
 mod show;
+mod sign_ins;
 mod spec;
 mod storage;
 mod store;
@@ -247,6 +249,12 @@ enum Command {
         /// Give this worker calls again. Repeat for more.
         #[arg(long, value_name = "WORKER", value_delimiter = ',')]
         on: Vec<String>,
+        /// Connect one more agent. Repeat for more.
+        #[arg(long, requires = "project", value_delimiter = ',', value_parser = agents::names(), conflicts_with_all = ["off", "on"])]
+        connect: Vec<String>,
+        /// Git repository it works in, in a copy of it.
+        #[arg(long, requires = "connect", value_name = "PATH")]
+        project: Option<PathBuf>,
     },
     /// See which workers can take work now, and why others cannot.
     Doctor {
@@ -636,7 +644,7 @@ fn app(cli: Cli) -> Result<Value> {
     let forecast = matches!(cmd, Command::Plan { forecast: true, .. });
     let refresh = matches!(cmd, Command::Run { refresh: true, .. });
     let (path, route, permissions, id) = match cmd {
-        Command::Access(options) => return access::run(&pool, state, options),
+        Command::Access(options) => return sign_ins::run(&pool, state, options),
         Command::Peer(options) => return peer::run(&pool, &path, state, options),
         Command::Integrations(options) => return integrations::run(&pool, state, options),
         Command::Topology(options) => return topology::run(&pool, state, options),
@@ -702,7 +710,15 @@ fn app(cli: Cli) -> Result<Value> {
                 meter::observe(&pool, state, withdraw_on_conflict)
             };
         }
-        Command::Pool { off, on } => {
+        Command::Pool {
+            off,
+            on,
+            connect,
+            project,
+        } => {
+            if let Some(project) = project {
+                return agents::add(&path, &connect, &project);
+            }
             if !off.is_empty() || !on.is_empty() {
                 for id in off.iter().chain(&on) {
                     let r = pool
@@ -839,7 +855,7 @@ fn app(cli: Cli) -> Result<Value> {
             attempts * action.units(&pool)
         };
         let mut report = json!({"action":c.action,"why":c.why,"all_in":permissions.all_in,"next_reset":c.next_reset,"policy_sha256":c.policy,"pool_sha256":hash(&pool)?,
-            "resources":action,"max_attempts":attempts,"max_units":ceiling,"excluded":c.excluded,"observations":c.observations,"live":permissions.live,"dispatched":false});
+            "resources":action,"max_attempts":attempts,"max_units":ceiling,"excluded":engine::left_out(&pool, &m, c.excluded.clone()),"observations":c.observations,"live":permissions.live,"dispatched":false});
         models::annotate(
             &pool,
             action.readers.iter().chain([&action.writer]),
