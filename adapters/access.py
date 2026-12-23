@@ -143,7 +143,7 @@ def run(exe, tool, args, folder, deadline):
         require(0 < len(body) <= limit)
         code = child.wait(timeout=max(0, until - time.monotonic()))
         require(status or code == 0)
-        return code, re.sub(r"\x1b\[[0-9;]*m", "", body.decode("utf8")).strip()
+        return code, re.sub(r"\x1b\[[0-9;]*m", "", body.decode("utf8")).replace("\r\n", "\n").replace("\r", "\n").strip()
     except Exception:
         if child.returncode is None:
             try:

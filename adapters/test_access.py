@@ -350,6 +350,14 @@ class Readiness(unittest.TestCase):
             self.assertEqual(start.call_args.kwargs["stdin"], subprocess.DEVNULL)
             self.assertEqual(start.call_args.kwargs["stderr"], subprocess.STDOUT)
 
+    def test_crlf_help_from_agy_is_still_advertised(self):
+        fake = Mock(returncode=0, stdout=io.BytesIO(
+            b"Usage of agy:\r\nAvailable subcommands:\r\n  login           Sign in to your account\r\n"))
+        fake.wait.return_value = 0
+        with patch.object(access.subprocess, "Popen", return_value=fake):
+            text = access.run(self.root, "agy", ("--help",), self.root, time.monotonic()+2)[1]
+        self.assertTrue(access.advertised(text, "agy", "login"))
+
     def test_extra_arguments_explain_how_to_get_the_report(self):
         proc = subprocess.run([sys.executable, "-I", "-S", access.__file__, "PRIVATE"],
                               stdin=subprocess.DEVNULL, capture_output=True, timeout=16)
