@@ -1,31 +1,31 @@
 {
-  "version": "0.1.13",
+  "version": "0.1.18",
   "date": "2026-12-23",
   "notarized": false,
   "apps": {
     "aarch64-apple-darwin": {
-      "url": "https://github.com/ashlrai/spool/releases/download/v0.1.13/Spool-v0.1.13-aarch64-apple-darwin.app.zip",
-      "size": 10766191
+      "url": "https://github.com/ashlrai/spool/releases/download/v0.1.18/Spool-v0.1.18-aarch64-apple-darwin.dmg",
+      "size": 14707037
     },
     "x86_64-apple-darwin": {
-      "url": "https://github.com/ashlrai/spool/releases/download/v0.1.13/Spool-v0.1.13-x86_64-apple-darwin.app.zip",
-      "size": 11948480
+      "url": "https://github.com/ashlrai/spool/releases/download/v0.1.18/Spool-v0.1.18-x86_64-apple-darwin.dmg",
+      "size": 16013916
     },
     "x86_64-unknown-linux-gnu": {
-      "url": "https://github.com/ashlrai/spool/releases/download/v0.1.13/Spool-v0.1.13-x86_64-unknown-linux-gnu.deb",
-      "size": 11951188
+      "url": "https://github.com/ashlrai/spool/releases/download/v0.1.18/Spool-v0.1.18-x86_64-unknown-linux-gnu.deb",
+      "size": 13469370
     },
     "aarch64-unknown-linux-gnu": {
-      "url": "https://github.com/ashlrai/spool/releases/download/v0.1.13/Spool-v0.1.13-aarch64-unknown-linux-gnu.deb",
-      "size": 11464248
+      "url": "https://github.com/ashlrai/spool/releases/download/v0.1.18/Spool-v0.1.18-aarch64-unknown-linux-gnu.deb",
+      "size": 12904372
     },
     "x86_64-pc-windows-msvc": {
-      "url": "https://github.com/ashlrai/spool/releases/download/v0.1.13/Spool-v0.1.13-x86_64-pc-windows-msvc-setup.exe",
-      "size": 8188912
+      "url": "https://github.com/ashlrai/spool/releases/download/v0.1.18/Spool-v0.1.18-x86_64-pc-windows-msvc-setup.exe",
+      "size": 9246528
     },
     "aarch64-pc-windows-msvc": {
-      "url": "https://github.com/ashlrai/spool/releases/download/v0.1.13/Spool-v0.1.13-aarch64-pc-windows-msvc-setup.exe",
-      "size": 7165407
+      "url": "https://github.com/ashlrai/spool/releases/download/v0.1.18/Spool-v0.1.18-aarch64-pc-windows-msvc-setup.exe",
+      "size": 8105931
     }
   }
 }
