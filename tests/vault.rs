@@ -1083,3 +1083,23 @@ fn a_repeated_unknown_key_is_listed_once() {
     let out = good(spool(home, &["vault", "import", ".env"]).output().unwrap());
     assert_eq!(out["needs_a_host"], json!(["ACME_TOKEN"]));
 }
+
+#[test]
+fn the_last_of_two_lines_counts_when_the_vault_has_another_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    keep(home, &["OPENAI_API_KEY"], KEY);
+    let file = home.join(".env");
+    let before = format!("OPENAI_API_KEY={KEY}\nOPENAI_API_KEY=sk-other-one\n");
+    fs::write(&file, &before).unwrap();
+    let out = good(
+        spool(home, &["vault", "import", ".env", "--clean"])
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(
+        out,
+        json!({"kept": [], "already_different": ["OPENAI_API_KEY"], "needs_a_host": [], "cleaned": false})
+    );
+    assert_eq!(fs::read_to_string(&file).unwrap(), before);
+}

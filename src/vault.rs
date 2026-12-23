@@ -831,7 +831,10 @@ fn import(file: &Path, clean: bool) -> Result<Value> {
             let other = match kept.get(name) {
                 Some(&(last, _)) => last != value,
                 // A person may keep another key under this name on purpose.
-                None => vault.list.keys.contains_key(name) && vault.value(name)? != value,
+                None => {
+                    different.contains(&name)
+                        || vault.list.keys.contains_key(name) && vault.value(name)? != value
+                },
             };
             if !other {
                 kept.insert(name, (value, host));
