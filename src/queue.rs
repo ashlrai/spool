@@ -554,32 +554,13 @@ impl Queue<'_> {
                 }
             }
         }
-        // A single helper overlaps filesystem reads on large snapshots. If
-        // the OS cannot start it, finish the same scan on this thread.
-        let read = |ids: &[String], entries: &mut Vec<Entry>, unreadable: &mut Vec<String>| {
-            for id in ids {
-                // Never run a damaged submission or expose raw parser diagnostics.
-                match self.get_at(id, snapshot) {
-                    Ok(entry) => entries.push(entry),
-                    Err(_) => unreadable.push(id.to_owned()),
-                }
+        let found = spread(&ids, |id| self.get_at(id, snapshot));
+        for (id, entry) in ids.into_iter().zip(found) {
+            // Never run a damaged submission or expose raw parser diagnostics.
+            match entry {
+                Ok(entry) => entries.push(entry),
+                Err(_) => unreadable.push(id),
             }
-        };
-        if snapshot.is_some() && ids.len() >= 256 {
-            let (left, right) = ids.split_at(ids.len() / 2);
-            let (mut more, mut bad) = (Vec::new(), Vec::new());
-            std::thread::scope(|scope| {
-                let helper = std::thread::Builder::new()
-                    .spawn_scoped(scope, || read(right, &mut more, &mut bad));
-                read(left, &mut entries, &mut unreadable);
-                if helper.is_err() {
-                    read(right, &mut entries, &mut unreadable);
-                }
-            });
-            entries.extend(more);
-            unreadable.extend(bad);
-        } else {
-            read(&ids, &mut entries, &mut unreadable);
         }
         // Entries are large, so sort their keys and move each entry once.
         entries.sort_by_cached_key(|e| (Reverse(e.priority), e.submitted_ns, e.id.clone()));
@@ -650,8 +631,8 @@ impl Queue<'_> {
         let mut counts = Map::<usize>::new();
         let mut jobs = Vec::new();
         let mut units = 0u64;
-        for e in &entries {
-            let view = self.view(e, &ledger, active)?;
+        for view in spread(&entries, |e| self.view(e, &ledger, active)) {
+            let view = view?;
             let key = view["status"].as_str().context("invalid receipt status")?;
             *counts.entry(key.into()).or_default() += 1;
             units = units
@@ -1095,12 +1076,15 @@ pub(crate) fn activity(
     let mut last_verified = None;
     let mut all_counts = Map::<usize>::new();
     let mut jobs = Vec::new();
-    for e in entries {
-        let row = if include_jobs || e.in_hand(ledger) {
-            q.view(&e, ledger, active)?
+    let rows = spread(&entries, |e| {
+        if include_jobs || e.in_hand(ledger) {
+            q.view(e, ledger, active)
         } else {
-            json!({"status":e.status,"units":e.units})
-        };
+            Ok(json!({"status":e.status,"units":e.units}))
+        }
+    });
+    for (e, row) in entries.iter().zip(rows) {
+        let row = row?;
         let status = row["status"].as_str().context("invalid receipt status")?;
         *all_counts.entry(status.into()).or_default() += 1;
         if e.identity.pool_sha256 == pool_hash {
