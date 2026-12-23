@@ -598,6 +598,50 @@ class ChatTests(unittest.TestCase):
             self.assertTrue(left.wait(5))
         self.assertLessEqual(link.opens, 1)
 
+    def test_input_waits_until_the_link_is_open(self):
+        calls, sent, left = [], chat.threading.Event(), chat.threading.Event()
+
+        class Fake:
+            pause, opens = 0.01, 0
+
+            def open(self):
+                self.opens += 1
+                if self.opens == 1:
+                    time.sleep(0.2)
+                    raise chat.Trouble("offline", 0)
+                calls.append("open")
+                return dict(name="spool", link="", chat=None)
+
+            def read(self):
+                return []
+
+            def confirm(self, _cursor):
+                calls.append("ack")
+
+            def send(self, *_):
+                calls.append("send")
+                sent.set()
+
+        class Engine:
+            def reconfigure(self, **_):
+                pass
+
+            def readline(self):
+                return '{"service": "fake"}\n'
+
+            def __iter__(self):
+                yield '{"ack": "5"}\n'
+                yield '{"chat": "1", "text": "hi"}\n'
+                sent.wait(5)
+
+        with patch.dict(chat.SERVICES, fake=lambda _setup: Fake()), \
+             patch.object(chat.sys, "stdin", Engine()), \
+             patch.object(chat.os, "_exit", lambda _code: left.set()), \
+             patch.object(chat, "say"):
+            chat.main()
+            self.assertTrue(left.wait(5))
+        self.assertEqual(calls, ["open", "ack", "send"])
+
     def test_discord_rejects_a_channel_id_that_could_change_the_request_path(self):
         bot = chat.Discord(DISCORD)
         for bad in ("../users/@me", "55/pins#x", "55?limit=1", "55\n"):

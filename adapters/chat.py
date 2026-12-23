@@ -659,6 +659,7 @@ def deliver(link, row, ended):
 def serve(setup):
     link = SERVICES[setup["service"]](setup)
     outbox, ended = queue.Queue(), threading.Event()
+    opened = threading.Event()
 
     def listen():
         for line in sys.stdin:
@@ -669,7 +670,7 @@ def serve(setup):
                 # this would keep polling with nobody left to hear it.
                 continue
             # A stored cursor must not wait behind a reply that is still sending.
-            if "ack" in row:
+            if "ack" in row and opened.is_set():
                 deliver(link, row, ended)
             else:
                 outbox.put(row)
@@ -683,21 +684,26 @@ def serve(setup):
     def post():
         # Its own thread, so a reply never waits for the next poll to end.
         while (row := outbox.get()) is not None:
+            # Nothing is asked of a service before it has opened.
+            opened.wait()
             deliver(link, row, ended)
 
     if not setup.get("check"):
         poster = threading.Thread(target=post, daemon=True)
         poster.start()
         threading.Thread(target=listen, daemon=True).start()
-    ready = False
-    while not ended.is_set():
+    ready = tried = False
+    # Input that ends early still gets one attempt to open and deliver it.
+    while not (tried and ended.is_set()):
         try:
+            tried = True
             if not ready:
                 about = link.open()
                 say(event="ready", **about)
                 if setup.get("check"):
                     return
                 ready = True
+                opened.set()
             for row in link.read():
                 if row.get("event") == "cursor":
                     say(event="cursor", cursor=row["cursor"])
@@ -714,6 +720,8 @@ def serve(setup):
             if setup.get("check"):
                 return
             ended.wait(30)
+    if opened.is_set():
+        poster.join(10)
 
 
 def main():
