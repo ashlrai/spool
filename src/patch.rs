@@ -22,6 +22,9 @@ fn git(cwd: &Path, args: &[&str], input: &[u8]) -> Result<Output> {
         "--git-dir=/dev/null".into(),
         "-c".into(),
         "core.autocrlf=false".into(),
+        // The user's own attributes file must not change the patch either.
+        "-c".into(),
+        "core.attributesFile=/dev/null".into(),
     ];
     argv.extend(args.iter().map(|s| s.to_string()));
     invoke_git(&argv, cwd, input, 15_000, 8 * MAX)

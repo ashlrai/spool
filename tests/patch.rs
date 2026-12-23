@@ -240,6 +240,39 @@ fn a_repository_around_the_temporary_files_cannot_run_filters() {
 }
 
 #[test]
+fn personal_git_attributes_cannot_change_the_patch() {
+    let tmp = project();
+    let root = tmp.path();
+    let expected = spool(root, "patch");
+    assert!(expected.status.success());
+    let bin = tempfile::tempdir().unwrap();
+    fs::create_dir(bin.path().join("git")).unwrap();
+    fs::write(bin.path().join("git/attributes"), "* -diff\n").unwrap();
+    let wrapper = tempfile::tempdir().unwrap();
+    let fake = wrapper.path().join("git");
+    let path = std::env::var("PATH").unwrap();
+    // Give Git a personal attributes file, then run the real Git.
+    let script = format!(
+        "#!/bin/sh\nPATH='{path}'\nXDG_CONFIG_HOME='{}'\nexport PATH XDG_CONFIG_HOME\nexec git \"$@\"\n",
+        bin.path().display()
+    );
+    fs::write(&fake, script).unwrap();
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(root)
+        .env("PATH", format!("{}:{path}", wrapper.path().display()))
+        .args(["patch", "mission.json", "--id", "repair"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out.stdout, expected.stdout);
+}
+
+#[test]
 fn changed_inputs_say_how_to_continue() {
     let tmp = project();
     let root = tmp.path();
