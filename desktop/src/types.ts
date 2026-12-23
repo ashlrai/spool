@@ -47,6 +47,8 @@ export type Limit = {id:string; name:string; state:'current'|'used_up'|'old'|'st
   only_for?:string[]; tightest?:boolean}
 /** What somebody pays for, was given or owns. The engine names it and its limits. */
 export type Account = {id:string; name:string; kind:string; maker?:string; mark?:string; tool?:string; about?:string; state:string; note?:string; paused_until?:number
+  /** What a job takes of it, in a sentence, and from how many jobs somebody knows that. */
+  cost?:{says:string;jobs?:number}
   /** Nobody ever read a number of it. What helps is one of these. */
   never_read?:boolean; needs_key?:string; fix?:'key'|'credit'|'turn_on'|'sign_in'|'refresh'|'offers'|'page'|'program'
   free_reset?:{use_by:number;read_at:number}; groups:string[]; workers:string[]; limits:Limit[]; models?:Model[]}
