@@ -9,7 +9,7 @@
 # It compares each file with the checksum of its release. The command line goes to
 # %LOCALAPPDATA%\Programs\Spool, or to SPOOL_INSTALL_DIR. The app has a setup program,
 # which runs without questions here. Nothing else changes, and nothing at all when the
-# newest one is already there.
+# newest one, or a newer one, is already there.
 # To check who built a file, see
 # https://github.com/ashlrai/spool/blob/main/docs/releases.md
 & {
@@ -42,6 +42,10 @@
     }
   }
 
+  # Whether that version is higher than the release. For some minutes after a release,
+  # some of GitHub's servers still name the one before it.
+  $newer = { ($args[0] -as [version]) -gt [version]$version }
+
   # Download a file of the release and compare it with the checksum named there.
   $fetch = {
     param($name)
@@ -62,8 +66,11 @@
     $name = $found[2].Value
     $tag = $found[3].Value
     $version = $tag.Substring(1)
+    $has = try { "$(& "$to\spool.exe" --version)" -replace '^spool ' } catch { }
     if ((Test-Path "$to\spool.exe") -and (& $sum "$to\spool.exe") -eq $found[1].Value) {
       Write-Output "Spool $version is already here: $to\spool.exe"
+    } elseif (& $newer $has) {
+      Write-Output "Spool $has is already here, newer than $version, which GitHub names now: $to\spool.exe"
     } else {
       Write-Output "Downloading Spool $version"
       & $fetch $name
@@ -79,8 +86,9 @@
 
     if ($env:SPOOL_APP) {
       $app = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Spool'
-      if ((Get-ItemProperty $app -ErrorAction SilentlyContinue).DisplayVersion -eq $version) {
-        Write-Output "The app $version is already here: Spool, in the Start menu"
+      $has = (Get-ItemProperty $app -ErrorAction SilentlyContinue).DisplayVersion
+      if ($has -eq $version -or (& $newer $has)) {
+        Write-Output "The app $has is already here: Spool, in the Start menu"
       } elseif (Get-Process spool-desktop -ErrorAction SilentlyContinue) {
         # The setup program would end it.
         throw 'The app is running. Quit Spool, then run this line again.'
