@@ -80,10 +80,14 @@ def call(host, method, path, headers, body=None, timeout=20):
             conn.timeout = timeout
             sock = getattr(conn, "sock", None)
             if sock is not None:
-                sock.settimeout(timeout)
-                # A link the server shut while idle reads as ready and empty.
-                # A reply sent on it would be lost, so open a new one.
-                if select.select([sock], [], [], 0)[0]:
+                try:
+                    sock.settimeout(timeout)
+                    # A link the server shut while idle reads as ready and empty.
+                    # A reply sent on it would be lost, so open a new one.
+                    dead = bool(select.select([sock], [], [], 0)[0])
+                except (OSError, ValueError):
+                    dead = True
+                if dead:
                     pool.pop(host, None)
                     conn.close()
                     continue

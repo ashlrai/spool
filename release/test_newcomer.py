@@ -121,9 +121,9 @@ class IssueTests(unittest.TestCase):
                 folder.mkdir()
                 (folder / "result.json").write_text(json.dumps(row), encoding="utf-8")
             newcomer.main(["report", room])
-        self.assertEqual([call[:3] for call in calls[2:]],
+        self.assertEqual([call[:3] for call in calls[1:]],
                          [("issues/3/comments", "--method", "POST"), ("issues/3", "--method", "PATCH")])
-        self.assertIn(LINK, calls[2][3])
+        self.assertIn(LINK, calls[1][3])
 
     def test_a_result_that_was_cut_short_does_not_silence_the_report(self):
         for cut in (0, 20):
@@ -260,6 +260,30 @@ class IssueTests(unittest.TestCase):
         self.assertEqual(pages, ["issues/3/comments?page=10&per_page=100"])
         self.assertEqual(read, 1)
         self.assertEqual(sent, [])
+
+    def test_comments_are_not_read_when_closing_issues(self):
+        old = newcomer.state({FEDORA: {"demo": ""}})
+        issues = [{"number": n, "body": f"<!-- newcomer {old} -->", "comments": 900} for n in (3, 4)]
+        comment_reads, sent = [], []
+
+        def github(route, *options, **more):
+            if "input" in more:
+                sent.append(route)
+                return ""
+            if route.startswith("issues?"):
+                return "\n".join(map(json.dumps, issues))
+            comment_reads.append(route)
+            return ""
+
+        with tempfile.TemporaryDirectory() as room, patch.object(newcomer, "github", github), \
+                patch.dict(os.environ, GITHUB_RUN_ID="7"), contextlib.redirect_stdout(io.StringIO()):
+            for row in results():
+                folder = Path(room) / row["system"]
+                folder.mkdir()
+                (folder / "result.json").write_text(json.dumps(row), encoding="utf-8")
+            newcomer.main(["report", room])
+        self.assertEqual(comment_reads, [])
+        self.assertEqual(sent, ["issues/3/comments", "issues/3", "issues/4/comments", "issues/4"])
 
     def test_pull_requests_are_not_read_as_issues(self):
         seen = []

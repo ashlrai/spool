@@ -224,6 +224,21 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(len(renders), 1)
         self.assertEqual(env["PATH"], "/spool-bin")
 
+    def test_repeated_child_environments_validate_systemroot_once(self):
+        validations = []
+        fullmatch = cloud.re.fullmatch
+
+        def match(pattern, text):
+            validations.append((pattern, text))
+            return fullmatch(pattern, text)
+
+        with patch.dict(os.environ, SystemRoot=str(self.root)), \
+                patch.object(cloud, "WINDOWS", True), \
+                patch.object(cloud.re, "fullmatch", match):
+            for _ in range(16):
+                cloud.environment(self.root)
+        self.assertEqual(len(validations), 1)
+
     def test_bounded_subprocess_reader_and_invalid_arguments(self):
         together.outside(self, "Another one")
         for code, errors in [("print('x'*10000)",cloud.Invalid), ("import sys;sys.exit(4)",OSError),

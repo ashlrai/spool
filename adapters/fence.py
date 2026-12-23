@@ -23,6 +23,7 @@ a program that ends with a code of your choice first, such as sh -c "exit 7".
 import argparse
 from contextlib import suppress
 import ctypes
+import heapq
 import json
 import os
 from pathlib import Path
@@ -34,6 +35,7 @@ import socket
 import subprocess
 import sys
 import time
+import weakref
 
 # The last rule that fits counts. Whoever cannot write here can ask a program
 # outside to do it, so mounting, preferences, other apps, their sockets and
@@ -247,6 +249,7 @@ class Call:
 def serve(folders, room):
     """Give an agent the tool until its input ends. Commands start in the room."""
     calls, by_id, rest, cancelled = set(), {}, b"", object()
+    deadlines = []
 
     def say(request, **more):
         print(json.dumps({"jsonrpc": "2.0", "id": request, **more}), flush=True)
@@ -282,6 +285,8 @@ def serve(folders, room):
                 try:
                     call = Call(frame["id"], folders, room, command, seconds)
                     calls.add(call)
+                    reference = weakref.ref(call)
+                    heapq.heappush(deadlines, (call.ends, id(reference), reference))
                     if key := slot(call.request):
                         by_id.setdefault(key, set()).add(call)
                     return
@@ -296,10 +301,15 @@ def serve(folders, room):
     with suppress(BrokenPipeError, KeyboardInterrupt):  # The agent is gone.
         while True:
             now = time.monotonic()
-            for call in calls:
-                if call.ends <= now:
+            while deadlines:
+                ends, _, reference = deadlines[0]
+                call = reference()
+                if call in calls:
+                    if ends > now:
+                        break
                     call.stop()
-            wait = min([call.ends - now for call in calls] + [3600])
+                heapq.heappop(deadlines)
+            wait = min(deadlines[0][0] - now if deadlines else 3600, 3600)
             ready = select.select([0, *calls], [], [], wait)[0]
             for call in ready:
                 if call != 0 and not call.read():

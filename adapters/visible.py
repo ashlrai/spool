@@ -64,7 +64,9 @@ _PREAMBLE = r"""
     };
 """
 
-_CAPTURE = _PREAMBLE.replace("EXTRA_HIDDEN", "style.color === 'rgba(0, 0, 0, 0)'") + r"""    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+# Text whose own fill is fully transparent shows nothing, whatever its color.
+_CAPTURE = _PREAMBLE.replace("EXTRA_HIDDEN",
+    "[style.color, style.webkitTextFillColor].some(c => c && c.startsWith('rgba(') && c.endsWith(', 0)'))") + r"""    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
     const rows = [];
     const range = document.createRange();
     let previous = null, count = 0, node;

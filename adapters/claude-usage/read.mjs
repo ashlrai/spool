@@ -235,6 +235,7 @@ export async function collect(query, options, config) {
       "cc-plugin-verbs",
     ]);
     let session;
+    let answered;
     let report;
     let observed;
     for await (const event of stream) {
@@ -256,15 +257,15 @@ export async function collect(query, options, config) {
       }
       check(event.session_id === session);
       if (event.type === "assistant") {
-        check(!report && !event.error && !event.parent_tool_use_id);
-        if (!event.usage_report) throw told(NO_PLAN);
+        check(!answered && !event.error && !event.parent_tool_use_id);
+        answered = true;
         report = event.usage_report;
         // The result can follow late. Date the reading by its own arrival.
         observed = Math.floor(Date.now() / 1000);
         continue;
       }
       check(
-        report &&
+        answered &&
           event.type === "result" &&
           event.subtype === "success" &&
           event.local_command === "usage" &&
@@ -279,6 +280,7 @@ export async function collect(query, options, config) {
           empty(event.modelUsage) &&
           none(event.permission_denials),
       );
+      if (!report) throw told(NO_PLAN);
       const sample = observation(report, options, observed);
       return names ? { ...sample, models: { claude: names } } : sample;
     }

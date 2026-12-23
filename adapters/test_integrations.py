@@ -313,6 +313,7 @@ class Integrations(unittest.TestCase):
             [page(4, SERVER, cursor="")],
             [response(4, data=[SERVER])],
             [page(4, *([SERVER] * 161))],
+            [page(4, "slack")],
             [page(4, dict(SERVER, tools=[]))],
             [page(4, SERVER, cursor="z" * 4097)],
             [page(5, SERVER)],

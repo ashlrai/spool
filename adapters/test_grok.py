@@ -397,6 +397,32 @@ print(commands[tuple(sys.argv[2:])])
         json_scan.feed(b"  --json   Print Plan JSON\n")
         self.assertTrue(json_scan.end())
 
+    def test_oversized_help_output_is_rejected_even_at_match_boundary(self):
+        line = b"  usage    Show the plan\n"
+        padding = b"x" * (128 * 1024 - len(line)) + b"\n"
+        payloads = {
+            ("--version",): b"grok 1.0.0",
+            ("--help",): padding + line,
+            ("usage", "--help"): b"  --json   Print plan JSON\n",
+            ("usage", "--json"): b"{}",
+        }
+        seen = []
+
+        def spawn(command, **kwargs):
+            seen.append(tuple(command[2:]))
+            child = Mock()
+            child.stdout = io.BytesIO(payloads[tuple(command[2:])])
+            child.wait.return_value = 0
+            return child
+
+        name = "grok.exe" if grok.WINDOWS else "grok"
+        with patch("grok.shutil.which", return_value=str(self.root / name)):
+            with patch("grok.subprocess.Popen", side_effect=spawn):
+                with patch("grok.stop_child"):
+                    result = self.invoke(["inventory", "--usage"])
+        self.assertEqual((result["cli"], result["usage"]), ("ok", "failed"))
+        self.assertEqual(seen, [("--version",), ("--help",)])
+
 
 if __name__ == "__main__":
     unittest.main()

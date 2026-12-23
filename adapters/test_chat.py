@@ -913,6 +913,30 @@ class ChatTests(unittest.TestCase):
             box.send("me@gmail.com", "hi", "")
         self.assertEqual(counts, dict(opens=2, logins=2, noops=20, sent=21, closes=1))
 
+    def test_a_closed_idle_link_is_replaced_and_never_asked(self):
+        class Closed:
+            asked = 0
+
+            def __init__(self):
+                end, self.sock = socket.socketpair()
+                end.close()
+                self.sock.close()
+
+            def request(self, *_):
+                self.asked += 1
+
+            def close(self):
+                self.sock.close()
+
+        wire, on = through((200, dict(ok=True)))
+        closed = Closed()
+        with on:
+            chat._POOL.conns = {"discord.com": (wire, closed)}
+            self.assertEqual(chat.call("discord.com", "POST", "/api/v10/x", {}),
+                             (200, dict(ok=True)))
+        self.assertEqual(closed.asked, 0)
+        self.assertEqual(wire.sent, [("discord.com", "POST", "/api/v10/x", None, {})])
+
 
 if __name__ == "__main__":
     unittest.main()

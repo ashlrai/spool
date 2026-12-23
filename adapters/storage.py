@@ -454,6 +454,7 @@ class Storage:
                 os.close(hold(row.path + lock, row.path))
             except OSError:
                 row.active = True
+                break
         age = time.time() - row.used
         old = age > row.quiet if row.build and row.quiet else age >= row.quiet
         row.idle = not row.stays and not row.active and old

@@ -149,6 +149,7 @@ class SourceBuild:
         try:
             info = source.stat()
         except FileNotFoundError:
+            cls.check(not source.is_symlink(), "unsafe_dependency_cache")
             return
         cls.check(source.resolve() == source and stat.S_ISREG(info.st_mode)
                   and info.st_size <= 128 * 1024 * 1024, "unsafe_dependency_cache")

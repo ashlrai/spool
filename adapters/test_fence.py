@@ -320,6 +320,39 @@ class CommandTests(unittest.TestCase):
         self.assertTrue(all(call.stopped for call in running))
         self.assertLess(reads, 500)
 
+    def test_waiting_for_timeouts_does_not_scan_all_running_calls(self):
+        reads = 0
+
+        class Tracked:
+            def __init__(self, request):
+                self.request, self._ends = request, float("inf")
+
+            @property
+            def ends(self):
+                nonlocal reads
+                reads += 1
+                return self._ends
+
+            def read(self):
+                return b""
+
+            def stop(self):
+                pass
+
+            def result(self):
+                return {"ok": True}
+
+        running = [Tracked(number) for number in range(100)]
+        lines = b"".join(
+            json.dumps(dict(id=number, method="tools/call", params=dict(name="run", arguments=dict(command="true")))).encode() + b"\n"
+            for number in range(100)
+        )
+        ready = [([0], [], []), *[([call], [], []) for call in running], ([0], [], [])]
+        with patch("fence.Call", side_effect=running), patch("select.select", side_effect=ready), \
+                patch("os.read", side_effect=[lines, b""]), redirect_stdout(io.StringIO()):
+            fence.serve({}, 0)
+        self.assertLess(reads, 500)
+
     def test_macos_has_to_list_the_servers_that_are_there(self):
         nothing = subprocess.CompletedProcess([], 0, b",state,\nlaunchd.1,,\nudp4 *:5353<->*:*,,\n")
         with patch("subprocess.run", return_value=nothing), patch("fence.aside"), self.assertRaises(OSError):

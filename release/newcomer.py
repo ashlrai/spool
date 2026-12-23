@@ -303,7 +303,7 @@ def received(folder):
 
 def report(folder):
     failing = trouble(received(folder))
-    issues = ((row["number"], thread(row))
+    issues = ((row["number"], thread(row) if failing else [row["body"]])
               for row in written("issues?state=open&direction=asc&") if STATE.search(row["body"]))
     link = f"https://github.com/{REPO}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
     for method, route, fields in decide(failing, issues, link):

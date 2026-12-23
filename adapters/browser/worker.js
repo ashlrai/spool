@@ -70,9 +70,10 @@ chrome.tabs.onReplaced.addListener((_, oldId) => release(oldId));
 chrome.tabs.onUpdated.addListener((id, change, tab) => {
   const state = owned.get(id);
   if (!state) return;
+  const loading = !state.loaded;
   if ("groupId" in change || "pinned" in change || "mutedInfo" in change) owned.delete(id);
   else inspect(state, tab);
-  if (owned.get(id) !== state || state.loaded) wake(id);
+  if (owned.get(id) !== state || (loading && state.loaded)) wake(id);
 });
 
 async function current(state) {
@@ -109,11 +110,9 @@ async function capture({ source, account, labels, offers }, ticket, lease) {
     const deadline = Date.now() + 15000;
     for (let attempt = 0; attempt < 24; attempt++) {
       if (attempt) {
-        if (state.loaded) await new Promise(resolve => setTimeout(resolve, 500));
-        else {
-          waits += 1;
-          await waitForTab(tab.id, waits === 1 ? 5000 : 1000);
-        }
+        const left = deadline - Date.now();
+        if (left <= 0) return null;
+        await waitForTab(tab.id, Math.min(left, state.loaded ? 500 : ++waits === 1 ? 5000 : 1000));
       }
       if (ticket !== generation) return null;
       if ((attempt || state.loaded) && !await current(state)) return null;

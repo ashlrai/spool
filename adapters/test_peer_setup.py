@@ -227,6 +227,8 @@ class PeerSetupTests(unittest.TestCase):
     def test_home_under_a_traverse_only_ancestor_can_be_used(self):
         if os.geteuid() == 0:
             self.skipTest("root bypasses folder permissions")
+        if not hasattr(os, "O_PATH"):
+            self.skipTest("traverse-only folders need O_PATH")
         ancestor = self.home / "ancestor"
         place = ancestor / "place"
         ancestor.mkdir()
@@ -239,6 +241,38 @@ class PeerSetupTests(unittest.TestCase):
             self.call("installed", "absent", PAYLOAD, current=AFTER)
             self.call("current", current=AFTER)
         self.assertEqual((place / "spool-home" / "worker.py").read_bytes(), NEW)
+
+    def test_a_replaced_intermediate_component_cannot_redirect_home(self):
+        if hasattr(os, "O_PATH"):
+            o_path = os.O_PATH
+            self.addCleanup(setattr, os, "O_PATH", o_path)
+            del os.O_PATH
+        ancestor = self.home / "ancestor"
+        place = ancestor / "place"
+        outside = self.home / "outside"
+        decoy = outside / "place"
+        place.mkdir(parents=True)
+        decoy.mkdir(parents=True)
+        moved = self.home / "moved"
+
+        def swap():
+            ancestor.rename(moved)
+            ancestor.symlink_to(outside)
+
+        real_open = os.open
+
+        def race(path, flags, mode=0o777, *, dir_fd=None):
+            if path == "ancestor" and dir_fd is not None:
+                fd = real_open(path, flags, mode, dir_fd=dir_fd)
+                swap()
+                return fd
+            if path == str(place) and dir_fd is None:
+                swap()
+            return real_open(path, flags, mode, dir_fd=dir_fd)
+
+        with patch.dict(os.environ, {"HOME": str(place)}), patch.object(os, "open", race):
+            self.call("changed", "absent", PAYLOAD)
+        self.assertEqual(list(decoy.iterdir()), [])
 
     def test_directory_guards_and_lock(self):
         import fcntl

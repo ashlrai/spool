@@ -586,6 +586,17 @@ class StorageTests(unittest.TestCase):
         handle = storage.hold(str(link / "debug/.cargo-lock"))
         os.close(handle)
 
+    def test_look_stops_checking_locks_once_one_is_held(self):
+        folder = self.target()
+        locks = [folder / "debug/.cargo-lock", *(self.file(folder / f"debug/{n}/.cargo-lock", b"") for n in range(4))]
+        for lock in locks:
+            self.addCleanup(os.close, storage.hold(str(lock)))
+        told = storage.Storage(60)
+        with patch.object(storage, "hold", wraps=storage.hold) as held:
+            row = told.look(storage.Row("caches", str(folder), storage.tagged))
+        self.assertTrue(row.active)
+        self.assertEqual(held.call_count, 1)
+
     def test_a_folder_that_changed_since_the_look_is_put_back(self):
         def build_started(folder):
             self.addCleanup(os.close, storage.hold(str(folder / "debug/.cargo-lock")))

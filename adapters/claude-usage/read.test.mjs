@@ -696,6 +696,32 @@ test("a person reads why their plan has no reading and what to do", async () => 
   assert.match(await why(plan(week), { fable: true }), /without fable\./);
 });
 
+test("check the result before blaming a missing plan on an answer without a report", async () => {
+  for (const edit of [
+    (e) => {
+      e[2].local_command = "other";
+    },
+    (e) => {
+      e[2].num_turns = 1;
+      e[2].total_cost_usd = 0.01;
+      e[2].usage.input_tokens = 10;
+    },
+    (e) => {
+      e[2].session_id = "other";
+    },
+    (e) => e.splice(2, 0, { type: "assistant", session_id: "s" }),
+    (e) => e.pop(),
+  ]) {
+    const data = structuredClone(events());
+    delete data[1].usage_report;
+    edit(data);
+    await assert.rejects(
+      collect(mock([builtin], data, {}), {}, {}),
+      (err) => err.constructor === Error,
+    );
+  }
+});
+
 test("an unexpected session window blocks the weekly profile, dual requires both", () => {
   assert.deepEqual(Object.keys(observation(report(), {}, 1).windows), ["claude-week"]);
   const two = report([week, short]);

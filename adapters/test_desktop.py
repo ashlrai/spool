@@ -309,6 +309,13 @@ class DesktopTests(unittest.TestCase):
         self.killpg.assert_called_once_with(self.child.pid, signal.SIGKILL)
         self.child.kill.assert_not_called()
 
+    def test_interrupted_reader_stops_swift_child_too(self):
+        self.child.wait.side_effect = KeyboardInterrupt()
+        with self.assertRaises(KeyboardInterrupt):
+            desktop.read_rows()
+        self.killpg.assert_called_once_with(self.child.pid, signal.SIGKILL)
+        self.read.assert_not_called()
+
     def test_timed_out_reader_that_already_exited_still_reports_timeout(self):
         self.child.wait.side_effect = subprocess.TimeoutExpired(PRIVATE, 15)
         self.killpg.side_effect = ProcessLookupError()

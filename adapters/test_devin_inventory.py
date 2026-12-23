@@ -226,6 +226,8 @@ class DevinCatalogTests(unittest.TestCase):
             "swe-2--max",
             "swe-2-1-2-high",
             "swe-9999",
+            "swe-\u0662-high",
+            "swe-2-\uff11-high",
             "swe-2-1-max/secret",
             "swe-2-flash-extra",
             "swe-2-speed-high",

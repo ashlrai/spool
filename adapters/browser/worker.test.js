@@ -599,3 +599,60 @@ test("allowed Claude redirects during executeScript wait for the new page instea
   assert.deepEqual(afterSample.closed, []);
   assert.equal(afterSample.session["paused.claude"], true);
 });
+
+test("loaded tab waits wake on stop or tab loss and stay within the capture deadline", async () => {
+  const taken = worker({
+    read: ({ tab, chrome, wait, n }) => {
+      if (n !== 1) return;
+      return wait(900).then(() => {
+        wait(50).then(() => chrome.tabs.onActivated.fire({ tabId: tab.id }));
+      });
+    },
+  });
+  await taken.click();
+  assert.equal(taken.reads.length, 1);
+  assert.deepEqual(taken.closed, []);
+  assert.equal(taken.sent[0].payload.rows, null);
+  assert.equal(taken.sent[0].payload.observed_at, 2_000_000_000);
+
+  const steady = worker({
+    read: ({ tab, chrome, wait, n }) => {
+      if (n !== 1) return;
+      return wait(900).then(() => {
+        wait(50).then(() => chrome.tabs.onUpdated.fire(tab.id, { title: "Usage" }, { ...tab }));
+      });
+    },
+  });
+  await steady.click();
+  assert.deepEqual(steady.sent[0].payload.rows, rows);
+  assert.equal(steady.sent[0].payload.observed_at, 2_000_000_001);
+
+  let stopped, closedEarly;
+  const off = worker({
+    read: ({ wait, n }) => {
+      if (n !== 1) return;
+      return wait(100).then(() => {
+        wait(50).then(() => { stopped = off.click(); });
+        closedEarly = wait(200).then(() => [...off.closed]);
+      });
+    },
+  });
+  await off.click();
+  await stopped;
+  assert.deepEqual(await closedEarly, [1]);
+  assert.deepEqual(off.sent, []);
+
+  const capped = worker({
+    read: ({ tab, wait, n }) => {
+      if (n !== 1) return;
+      return wait(13_000).then(() => {
+        tab.status = "loading";
+        tab.pendingUrl = redirect;
+      });
+    },
+  });
+  await capped.click();
+  assert.equal(capped.sent[0].payload.rows, null);
+  assert.deepEqual(capped.closed, [1]);
+  assert.equal(capped.sent[0].payload.observed_at, 2_000_000_015);
+});
