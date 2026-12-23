@@ -1182,3 +1182,22 @@ fn a_trailing_slash_in_origin_url_still_names_the_project() {
     let fixed = words(&["fix", "open my project"]);
     assert_eq!(fixed["text"], "open my-project");
 }
+
+#[test]
+fn bare_list_markers_in_lexicon_are_not_aliases() {
+    let dir = tempfile::tempdir().unwrap();
+    let (code, shown) = run(dir.path(), false, &["up", "demo"]);
+    assert_eq!(code, 0, "{shown}");
+    let lexicon = dir.path().join("config/lexicon/lexicon.yaml");
+    fs::create_dir_all(lexicon.parent().unwrap()).unwrap();
+    fs::write(
+        &lexicon,
+        "- canonical: Ashlr.AI\n  aliases:\n    -\n    - ashler ai\n",
+    )
+    .unwrap();
+    let args = ["--pool", "demo/pool.json", "words"];
+    let (code, shown) = run(dir.path(), false, &args);
+    assert_eq!(code, 0, "{shown}");
+    let list: Value = serde_json::from_str(&shown).unwrap();
+    assert_eq!(list["names"]["Ashlr.AI"], json!(["ashler ai"]));
+}
