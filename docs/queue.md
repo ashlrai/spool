@@ -92,13 +92,19 @@ spend](all-in.md) first.
 | Take no new jobs for now | `spool queue pause`, then `spool queue resume` |
 | Finish what runs, then end | `spool queue stop` |
 | End sooner and go on later | `spool queue stop --checkpoint` |
-| Drop a job that waits | `spool queue cancel ID`. If it had not begun, `spool queue retry ID` puts it back |
+| Drop a job, also while its agent works | `spool queue cancel ID`. If it had not begun, `spool queue retry ID` puts it back |
 | Try a held job again | `spool queue retry ID` |
 | Ask for a finished change to be made differently | [`spool queue revise`](#send-a-patch-back) |
 | Put finished changes together on one branch | [`spool queue land`](#land-finished-changes-together) |
 
 After `stop --checkpoint`, calls that run are finished and nothing new is asked.
 Start `spool queue work` with the same options and each job goes on where it was.
+
+`cancel` ends an agent that works, with all it started. Here that takes a few seconds. On
+another computer the agent ends as soon, but its account stays taken for one more minute.
+If the worker there is older than this version of Spool, nobody can tell whether it
+ended, so the account stays taken as long as the call may last. Tests that run just then
+finish first, and if they pass, the job is done after all.
 
 ## Keep it running
 
@@ -274,6 +280,15 @@ aside and goes on with the others.
 | The command that follows a merge | 30 minutes | 30 minutes |
 | An agent whose calls only break off | 20 minutes | 4 hours |
 | The shift | 3 minutes | 15 minutes |
+
+A crash of Spool, or of a program that Spool started, counts at once, for an hour. macOS
+writes down where it happened, and Linux too if it has `coredumpctl`. Spool reads only
+reports from after the shift began, and keeps the program, the signal and the names of the
+functions. On Linux it finds only its own crashes.
+
+Home in the app and the first page on your phone begin with it too. If it lasts longer
+than 30 minutes, a [linked chat](chat.md) gets one message. The phone and the chat get
+only Spool's own words, because those of a check can name private files.
 
 A loop that usually lands less often gets three times as long as usual. Nothing counts
 while this computer sleeps, or from before the shift began. When all goes on, you see
