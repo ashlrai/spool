@@ -740,3 +740,22 @@ fn an_unclosed_call_before_a_new_dispatch_is_marked_lost() {
     assert!(calls[1]["end"].is_null());
     drop(locks);
 }
+
+#[test]
+fn changelog_rejects_malformed_versions() {
+    let dir = tempfile::tempdir().unwrap();
+    let (code, shown) = run(dir.path(), false, &["changelog", "0.1.9.foo"]);
+    assert_eq!(code, 2, "{shown}");
+    let wrong = serde_json::from_str::<Value>(&shown).unwrap()["error"].to_string();
+    assert!(
+        wrong.contains("the changelog has no 0.1.9.foo. It has "),
+        "{wrong}"
+    );
+    let file = dir.path().join("config/spool/version.json");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, r#"{"now":"bad","before":null}"#).unwrap();
+    let (code, shown) = run(dir.path(), false, &["changelog", "--json"]);
+    assert_eq!(code, 0, "{shown}");
+    let report = serde_json::from_str::<Value>(&shown).unwrap();
+    assert_eq!(report["releases"].as_array().unwrap().len(), 1, "{report}");
+}
