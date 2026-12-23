@@ -129,7 +129,10 @@ def system_root():
     return validated_system_root(os.environ.get("SystemRoot", ""))
 
 
+@lru_cache(maxsize=8)
 def environment(folder):
+    # A tool's starts share one disposable folder: build its settings once.
+    # Copy the shared mapping to add to it; never write into it.
     home = str(folder)
     clean = dict.fromkeys(
         "HOME USERPROFILE TMPDIR TMP TEMP APPDATA LOCALAPPDATA XDG_CONFIG_HOME"
@@ -152,7 +155,7 @@ def run(exe, args, cwd, deadline, *, limit=MAX_HELP, profile=None, wait=4):
         # operator's default Claude directory. HOME and cwd stay disposable.
         require(args == ["agents", "--json", "--setting-sources", ""])
         profile = Path(profile).resolve()
-        env["CLAUDE_CONFIG_DIR"] = str(profile)
+        env = {**env, "CLAUDE_CONFIG_DIR": str(profile)}
     argv = [str(exe), *args]
     if MAC and sandbox_exec(Path.is_file):
         rule = "(version 1) (allow default) (deny network*)"

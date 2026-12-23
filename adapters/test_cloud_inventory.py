@@ -226,6 +226,22 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(env["HOME"], str(home))
         self.assertEqual(env["CLAUDE_CONFIG_DIR"], str(home))
 
+    def test_repeated_child_environments_build_the_home_once(self):
+        reads = []
+        home = self.root / "home"
+
+        class Folder:
+            def __str__(self):
+                reads.append(1)
+                return str(home)
+
+        folder = Folder()
+        for _ in range(16):
+            env = cloud.environment(folder)
+        self.assertEqual(len(reads), 1)
+        self.assertEqual(env["HOME"], str(home))
+        self.assertEqual(env["CLAUDE_CONFIG_DIR"], str(home))
+
     def test_repeated_child_environments_render_the_search_path_once(self):
         renders = []
 
@@ -455,6 +471,7 @@ class InventoryTests(unittest.TestCase):
         resolved = str(real_home / ".claude")
         self.assertIn("PROFILE=" + resolved, seen["argv"])
         self.assertEqual(seen["env"]["CLAUDE_CONFIG_DIR"], resolved)
+        self.assertEqual(cloud.environment(self.root)["CLAUDE_CONFIG_DIR"], str(self.root))
 
     def test_missing_home_directory_does_not_lose_mac_report(self):
         app = Path("/Applications/ChatGPT.app/Contents/Info.plist")
