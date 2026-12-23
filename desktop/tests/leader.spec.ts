@@ -313,7 +313,7 @@ test('Auto names who would answer now, and that is who answers',async({page,nati
   await answer(page,'snapshot',s)
   await expect(line.locator('summary')).toHaveText(/^Fable 5\.2 answers\. Then Opus 5\.6\. Data on/)
   // Only when nothing is left anywhere, nobody does. Then it says who is back first.
-  const pause=(id:string,hours:number)=>{const w=s.workers[id];w.leader_blocked=w.blocked='group paused until later';s.groups[w.group].paused_until=s.as_of+hours*3600+60}
+  const pause=(id:string,hours:number)=>{const w=s.workers[id];w.leader_blocked=w.blocked=`group ${w.group} paused until later`;s.groups[w.group].paused_until=s.as_of+hours*3600+60}
   pause('fable',4);pause('claude',4);pause('agy',2)
   await answer(page,'snapshot',s)
   await expect(line.locator('summary')).toHaveText(/^Local model answers\. Data on/)
