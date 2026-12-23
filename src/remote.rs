@@ -13,7 +13,7 @@ use crate::{
     queue::{self, improve},
     show::pick,
     spec::{self, Pool, identifier},
-    store::{lock, now, save},
+    store::{held, lock, now, save},
     transport,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -484,8 +484,7 @@ fn blocks(rows: &[String]) -> String {
 }
 
 fn serving(state: &Path) -> bool {
-    fs::File::open(state.join("remote-serve.lock"))
-        .is_ok_and(|f| matches!(f.try_lock_shared(), Err(fs::TryLockError::WouldBlock)))
+    held(&state.join("remote-serve.lock"))
 }
 
 fn devices(state: &Path) -> Result<Value> {

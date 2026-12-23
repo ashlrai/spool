@@ -888,6 +888,25 @@ fn status_sees_a_loop_that_is_already_running() {
 }
 
 #[test]
+fn a_kept_loop_ends_once_nobody_holds_its_input() {
+    let f = Factory::new();
+    // While it is paused, it waits until its time is up.
+    f.json(&["improve", "pause"]);
+    let run = "--kept improve run improve.json --for-seconds 600 --interval-seconds 1";
+    let mut kept = f.spool(&run.split(' ').collect::<Vec<_>>());
+    let pipe = std::process::Stdio::piped;
+    let mut kept = kept.stdin(pipe()).stdout(pipe()).spawn().unwrap();
+    while f.json(&["improve", "status"])["running"] != true {
+        assert!(kept.try_wait().unwrap().is_none());
+        std::thread::sleep(std::time::Duration::from_millis(40));
+    }
+    drop(kept.stdin.take());
+    let out = kept.wait_with_output().unwrap();
+    let done: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(done["status"], "stopped");
+}
+
+#[test]
 fn an_unreadable_idea_does_not_stop_the_other_ideas() {
     let f = Factory::new();
     let ideas = f.root().join(".spool/improve/main/ideas");
@@ -1129,6 +1148,27 @@ impl Factory {
         let all = fs::read_to_string(self.root().join("calls")).unwrap_or_default();
         all.lines().filter(|l| l.contains(verb)).count()
     }
+    /// As if the record of the delivery said this.
+    fn recall(&self, key: &str, value: Value) {
+        let progress = self.root().join(".spool/improve/main/progress.json");
+        let mut old: Value = serde_json::from_slice(&fs::read(&progress).unwrap()).unwrap();
+        old["delivery"][key] = value;
+        fs::write(&progress, old.to_string()).unwrap();
+    }
+    /// One more check, which waits for a build and counts how often it runs.
+    fn slow(&self, text: &str) {
+        let app = self.root().join("app");
+        let mut plan: Value =
+            serde_json::from_slice(&fs::read(app.join("checks.json")).unwrap()).unwrap();
+        let slow =
+            json!({"id":"slow","first":["true"],"run":["python3","-B","slow.py"],"needs":["*.py"]});
+        plan["groups"].as_array_mut().unwrap().push(slow);
+        fs::write(app.join("checks.json"), plan.to_string()).unwrap();
+        let count = format!("open({:?}, 'a').write('x')\n", self.root().join("slow"));
+        fs::write(app.join("slow.py"), count + text).unwrap();
+        self.commit("A slow check");
+        self.git(&["push", "-q", "origin", "main"]);
+    }
     /// Somebody else adds this to what is to go in.
     fn by_somebody_else(&self, on: &str, file: &str, text: &str) {
         let other = self.root().join("other");
@@ -1196,6 +1236,108 @@ fn a_change_that_fails_only_on_github_is_found_there_and_left_out() {
         assert_eq!(f.asked_for(json!(last).to_string().trim_matches('"')), 1);
         assert_eq!(f.asked_for("fails on GitHub"), 0);
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn what_github_checks_waits_here_only_for_what_is_quick() {
+    let ready = || {
+        let f = four_are_ready("a.py", "never there", "");
+        f.slow("");
+        f
+    };
+    let f = ready();
+    let done = f.pass();
+    assert_eq!((&done["landed"], &done["broke"]), (&json!(4), &json!(0)));
+    // The quick one ran on the new commit, and once on all four. They are out
+    // in the same pass.
+    assert_eq!((f.counted("passed"), f.counted("slow")), (2, 0));
+    assert_eq!(done["delivery"]["stage"], "checking");
+    f.until("merged", json!(1));
+    assert_eq!(f.counted("slow"), 0);
+
+    // Everything runs here after a request that got no checks there, until one
+    // gets them again.
+    let f = ready();
+    f.recall("unchecked", json!(true));
+    assert_eq!(f.pass()["landed"], 4);
+    assert!(f.counted("slow") > 0);
+    let done = f.until("merged", json!(1));
+    assert_eq!(done["delivery"]["unchecked"], Value::Null);
+
+    // So it does without `ship`.
+    let f = ready();
+    let program = fs::read(f.root().join("improve.json")).unwrap();
+    let mut program: Value = serde_json::from_slice(&program).unwrap();
+    program.as_object_mut().unwrap().remove("ship");
+    fs::write(f.root().join("improve.json"), program.to_string()).unwrap();
+    assert_eq!(f.pass()["landed"], 4);
+    assert!(f.counted("slow") > 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_check_that_runs_out_of_time_here_blames_nobody() {
+    let f = four_are_ready("a.py", "never there", "");
+    let app = f.root().join("app");
+    let plan = fs::read_to_string(app.join("checks.json")).unwrap();
+    let busy = r#"[{"id":"busy","run":["sleep","60"],"needs":["*.py"],"seconds":1},{"#;
+    fs::write(app.join("checks.json"), plan.replacen("[{", busy, 1)).unwrap();
+    f.commit("One that takes too long here");
+    f.git(&["push", "-q", "origin", "main"]);
+    let done = f.until("merged", json!(1));
+    assert_eq!((&done["landed"], &done["broke"]), (&json!(4), &json!(0)));
+}
+
+#[cfg(unix)]
+#[test]
+fn what_github_does_not_check_is_all_checked_here_before_it_is_merged() {
+    let f = four_are_ready("a.py", "never there", "");
+    f.slow("import c\nassert c.value() == 0\n");
+    f.checks(json!([]));
+    assert_eq!(f.pass()["landed"], 4);
+    assert_eq!(f.counted("slow"), 0);
+
+    // It was sent long ago, so nobody looks at it there. One of them fails here.
+    f.recall("at", json!(0));
+    let done = f.pass();
+    assert_eq!(done["landed"], 3);
+    assert_eq!(done["delivery"]["merged"], 0);
+    assert!(f.counted("slow") > 0);
+    f.recall("at", json!(0));
+    assert_eq!(f.until("merged", json!(1))["landed"], 3);
+    let code = f.git(&["show", "origin/main:c.py"]);
+    assert_eq!(code, "def value():\n    return 0");
+
+    // From then on it is found before it lands.
+    f.json(&["improve", "continue"]);
+    f.turns(2);
+    assert_eq!(f.pass()["broke"], 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn the_next_request_begins_right_after_a_merge() {
+    let f = on_github();
+    f.program(json!({"ship":{"every_minutes":0}}));
+    f.ci("");
+    assert_eq!(f.round()["delivery"]["stage"], "checking");
+    let more = json!({"code_.py":format!("ANY = 1\n{FIXED}"),
+        "check.py":format!("{TEST}assert mean([]) == 0\nfrom code_ import ANY\n")});
+    let more = json!({"brief":"Name what is there. Nobody could.","edits":more});
+    fs::write(f.root().join("change"), more.to_string()).unwrap();
+    let said = json!({"verdict":"land","reason":REASON,"quote":"from code_ import ANY"});
+    let said = json!({"brief":"Judged.","edits":{"verdict.json":said.to_string()}});
+    fs::write(f.root().join("verdict"), said.to_string()).unwrap();
+    assert_eq!(f.round()["landed"], 2);
+    assert_eq!(f.called("\"create\""), 1);
+    f.ci("SUCCESS");
+    let done = f.pass();
+    assert_eq!(
+        (&done["delivery"]["merged"], &done["delivery"]["stage"]),
+        (&json!(1), &json!("checking"))
+    );
+    assert_eq!(f.called("\"create\""), 2);
 }
 
 #[cfg(unix)]
@@ -2311,6 +2453,105 @@ import feature
     assert!(out.status.success(), "{stdout}");
     std::thread::sleep(std::time::Duration::from_secs(3));
     assert!(!work.join("escaped").exists());
+}
+
+/// Cargo as far as a proof can tell. A test holds when the code has every word
+/// in it, or in the helper it names.
+#[cfg(unix)]
+const CARGO: &str = r##"#!/usr/bin/env python3
+import re, sys
+from pathlib import Path
+args = sys.argv[1:]
+with Path(__file__).with_name("built").open("a") as log:
+    print(*args, file=log)
+names = args[args.index("--") + 1:] if "--" in args else [""]
+code = Path("src/main.rs").read_text().split()
+text = Path("src/inner.rs").read_text() + Path("tests/one.rs").read_text()
+bodies = dict(re.findall(r"fn (\w+)\(\) \{(.*)\}", text))
+def holds(name):
+    return all(holds(w) if w in bodies else w in code for w in bodies[name].split())
+tests = re.findall(r"#\[test\]\nfn (\w+)", text)
+sys.exit(not all(holds(t) for t in tests if any(n in t for n in names)))
+"##;
+
+#[cfg(unix)]
+#[test]
+fn without_a_change_only_its_own_tests_are_built_and_run() {
+    use std::os::unix::fs::PermissionsExt;
+    const OLD: &str = "fn helper() { sum }\n#[test]\nfn old() { helper }\n";
+    let whole = "test --locked --bin app --test one --test two";
+    let (alone, within) = ("test --locked --test one -- new", format!("{whole} -- new"));
+    let new = |word: &str| format!("{OLD}#[test]\nfn new() {{ {word} }}\n");
+    for (code, test, text, said, built) in [
+        // The rest of the project has nothing to say about the new test.
+        (
+            "sum mean",
+            "tests/one.rs",
+            new("mean"),
+            "proven",
+            vec![alone],
+        ),
+        // A test inside the crate is in none of the named test programs.
+        (
+            "sum mean",
+            "src/inner.rs",
+            new("mean"),
+            "proven",
+            vec![&within],
+        ),
+        // It passes without the change, and so does everything else.
+        (
+            "sum mean",
+            "tests/one.rs",
+            new("sum"),
+            "test-proves-nothing",
+            vec![alone, whole],
+        ),
+        // It passes, but an older test that uses a changed helper does not.
+        (
+            "sum mean",
+            "tests/one.rs",
+            new("sum").replace("helper() { sum", "helper() { mean"),
+            "proven",
+            vec![alone, whole],
+        ),
+        ("sum", "tests/one.rs", new("mean"), "tests-fail", vec![]),
+    ] {
+        let f = Factory::new();
+        let cargo = f.root().join("cargo");
+        fs::write(&cargo, CARGO).unwrap();
+        fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755)).unwrap();
+        let place = |at: &str, name: &str, text: &str| {
+            let file = f.root().join(at).join(name);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, text).unwrap();
+        };
+        for at in ["app", "original", "work"] {
+            place(at, "src/main.rs", "sum");
+            place(at, "src/inner.rs", OLD);
+            place(at, "tests/one.rs", OLD);
+        }
+        f.commit("Sums");
+        place("work", "src/main.rs", code);
+        place("work", test, &text);
+        let [original, app, memory] = ["original", "app", "memory"].map(|n| f.root().join(n));
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(f.root().join("work"))
+            .args(["prove", "--test-file", test, "--at", "main"])
+            .args(["--original".as_ref(), original.as_os_str()])
+            .args(["--project".as_ref(), app.as_os_str()])
+            .args(["--memory".as_ref(), memory.as_os_str()])
+            .arg("--")
+            .arg(&cargo)
+            .args(whole.split(' '))
+            .output()
+            .unwrap();
+        let out = String::from_utf8(out.stdout).unwrap();
+        assert!(out.contains(said), "{code}, {text}: {out}");
+        let ran = fs::read_to_string(f.root().join("built")).unwrap();
+        let ran: Vec<_> = ran.lines().collect();
+        assert_eq!((ran[0], &ran[1..]), (whole, &built[..]), "{code}, {text}");
+    }
 }
 
 #[test]

@@ -40,7 +40,7 @@
     {
       "id": "docs",
       "run": ["python3", "-B", "tests/docs.py", "target/debug/spool"],
-      "needs": ["tests/*.py", "**/*.md", "*.json", "LICENSE", ".github/workflows/*", "docs/images/*", "site/llms.txt", "site/install.*", "desktop/src-tauri/*.plist", "src/**", "adapters/**", "!adapters/test_*", "release/**", "!release/test_*", "examples/**", "bench/**"],
+      "needs": ["tests/*.py", "**/*.md", "*.json", "LICENSE", ".github/workflows/*", "docs/images/*", "site/images/*", "site/llms.txt", "site/install.*", "desktop/src-tauri/*.plist", "src/**", "adapters/**", "!adapters/test_*", "release/**", "!release/test_*", "examples/**", "bench/**"],
       "from": "engine"
     },
     {
@@ -114,7 +114,15 @@
     {
       "id": "site",
       "run": ["python3", "-B", "-m", "unittest", "discover", "-s", "brand"],
-      "needs": ["site/**", "brand/*.py", "brand/spool-wordmark.svg", "docs/images/story*.svg", "desktop/public/brands/**", "desktop/public/fonts/**", "desktop/src/Loop.tsx", "*.md", "docs/*.md"]
+      "needs": ["site/**", "brand/*.py", "brand/spool-wordmark.svg", "docs/**", "desktop/public/brands/**", "desktop/public/fonts/**", "desktop/src/Loop.tsx", "desktop/src/markdown.mjs", "skills/spool/**", "release/newcomer.py", "*.md"]
+    },
+    {
+      "id": "page",
+      "run": ["node", "--test", "site/page.test.mjs"],
+      "needs": ["site/**", "docs/**", "desktop/src/markdown.mjs", "desktop/package.json", "skills/spool/**", "README.md"],
+      "from": "ui",
+      "env": ["SPOOL_TEST_CHROME"],
+      "cores": 2
     },
     {
       "id": "markdown",

@@ -1,17 +1,23 @@
 # Download, update and publish Spool
 
-One line gets the newest command line:
+One line puts the newest command line on your computer, and the app too if you ask for it.
+Run it again to update.
 
 ```sh
 curl -fsSL https://spool.ashlr.ai/install.sh | sh
 ```
 
-On Windows it is `irm https://spool.ashlr.ai/install.ps1 | iex`. The script for
-[macOS and Linux](../site/install.sh) or for [Windows](../site/install.ps1) takes the file
-for your system, compares it with the checksum of its release and sees that it starts. Then
-it puts it in `~/.local/bin`, on Windows in `%LOCALAPPDATA%\Programs\Spool`, or in the
-folder you name in `SPOOL_INSTALL_DIR`. It changes nothing else. Run the line again to
-update. When you have the newest one, nothing happens.
+For the app, end the line with `| sh -s -- --app`. On Windows the line is
+`irm https://spool.ashlr.ai/install.ps1 | iex`, and with the app
+`$env:SPOOL_APP = 1; irm https://spool.ashlr.ai/install.ps1 | iex`.
+
+The script for [macOS and Linux](../site/install.sh) or for [Windows](../site/install.ps1)
+takes the files for your system, compares each with the checksum of its release and sees
+that `spool` starts. It puts `spool` in `~/.local/bin`, on Windows in
+`%LOCALAPPDATA%\Programs\Spool`, or in the folder you name in `SPOOL_INSTALL_DIR`. The Mac
+app goes to `~/Applications`. On Debian and Ubuntu, apt installs the app and asks for your
+password. On Windows, its setup program runs without questions and puts it in the Start
+menu. Quit the app before you update it. When you have the newest version, nothing changes.
 
 If there is no file for your computer, or it does not open, build Spool yourself. The
 [command line](start.md#1-install-it) takes one command, the
@@ -28,9 +34,9 @@ the worker yourself.
 
 ## Choose a download
 
-To get the app, or to [check who built a file](#check-a-download-before-you-run-it), take
-the newest version from the
-[releases page](https://github.com/ashlrai/spool/releases), here `vX.Y.Z`.
+The [website](https://spool.ashlr.ai/#get) has the newest app for each system. The
+[releases page](https://github.com/ashlrai/spool/releases) has every file, here for the
+version `vX.Y.Z`.
 
 | Computer | Command line | App |
 | --- | --- | --- |
@@ -43,13 +49,32 @@ the newest version from the
 
 **About This Mac** names the chip. On Windows, look under **Settings → System → About**, on
 Linux run `uname -m`. The app has the command line inside. On a Mac it needs macOS 12.3. On
-Linux it is a package for Debian and Ubuntu, built on Ubuntu 24.04, and needs WebKitGTK 4.1
-and GTK 3. The command line needs glibc 2.34, which came with Ubuntu 22.04, Debian 12 and
-Fedora 35.
+Linux it is a package for Ubuntu 22.04, Debian 12 and newer, built on Ubuntu 24.04. It needs
+WebKitGTK 4.1 and GTK 3, which apt brings. The command line needs glibc 2.34, which came
+with Ubuntu 22.04, Debian 12 and Fedora 35.
 
-The release page says whether Apple has notarized the Mac app. If not, macOS may refuse to
-open it. The Windows packages have no signature, so Windows may warn or refuse. Leave that
-protection on and build Spool yourself then.
+### Open the app for the first time
+
+Unzip the Mac app and move it to Applications. On Windows open the setup program, on Linux
+the `.deb`. In the app, choose **Try offline** to see it work without an account.
+
+**On a Mac.** The release page says whether Apple has [notarized](signing.md) the app. If
+not, macOS stops it once. Open it and click **Done**. Then go to **System Settings →
+Privacy & Security**, click **Open Anyway** within about an hour and enter your password.
+[Apple shows how](https://support.apple.com/guide/mac-help/open-a-mac-app-from-an-unknown-developer-mh40616/mac).
+
+**On Windows.** The packages have no signature. Edge may hold the file back because few
+people have it: choose **Keep** in the list of downloads. When you open it, Windows may say
+that it protected your PC. Click **More info**, then **Run anyway**. It can ask again for
+[each new version](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/smartscreen-reputation).
+If Smart App Control is on, it blocks programs without a signature that Microsoft does not
+know, also the command line, and
+[makes no exception](https://support.microsoft.com/en-us/windows/smart-app-control-frequently-asked-questions-285ea03d-fa88-4d56-882e-6698afdb7003).
+Leave it on. Spool does not run on that computer then.
+
+Both ask about files that a browser downloaded, and not about what the line at the top of
+this page brings. Allow only a file from the pages named here. The next part says how to
+check it.
 
 ## Check a download before you run it
 
@@ -77,9 +102,6 @@ leave out `chmod` and start the last one with `&`.
 
 Then rename the file to `spool`, or `spool.exe` on Windows, and move it to a folder on your
 path. [Start](start.md#2-see-it-work) goes on from there.
-
-To install the app, unzip it and move it to Applications, or open the `.deb` or the setup
-program. Then choose **Try offline**.
 
 ## Keep Spool up to date
 
@@ -149,10 +171,10 @@ come from. That is up to you.
 
 ## Remove Spool
 
-First, stop what is running with `spool queue stop` next to its `pool.json`. If agents may
-use your keys, let Spool forget them while it is still there: `spool vault list` names
-them, `spool vault remove NAME` forgets one. If Spool reads usage in Chrome,
-[remove that](browser.md) too. Then delete these:
+First, stop what is running with `spool service stop` and `spool queue stop` next to its
+`pool.json`. If agents may use your keys, let Spool forget them while it is still there:
+`spool vault list` names them, `spool vault remove NAME` forgets one. If Spool reads usage
+in Chrome, [remove that](browser.md) too. Then delete these:
 
 | What | Mac | Linux | Windows |
 | --- | --- | --- | --- |
@@ -162,10 +184,12 @@ them, `spool vault remove NAME` forgets one. If Spool reads usage in Chrome,
 | Its pool and settings | `Spool` and `ai.ashlr.spool` in `~/Library/Application Support` | The same two in `~/.local/share` | The same two in `%APPDATA%` |
 | Accounts, key names, words | `~/.config/spool` | `~/.config/spool` | `%APPDATA%\spool` |
 | Checks that passed | `~/Library/Caches/spool` | `~/.cache/spool` | `%LOCALAPPDATA%\spool` |
+| What starts when you sign in | `ai.ashlr.spool.*` in `~/Library/LaunchAgents` | `spool-*` in `~/.config/systemd/user` | `Spool …` in `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` |
 
-The jobs and results of a pool of your own are in `.spool`, beside its `pool.json`. Nothing
-of Spool starts by itself. Your other computers keep the
-[worker you put there](three-macs.md#put-the-worker-on-each).
+The last one is there only while you [keep something running](queue.md#keep-it-running), and
+`spool service stop` takes it away. Nothing else of Spool starts by itself. The jobs and
+results of a pool of your own are in `.spool`, beside its `pool.json`. Your other computers
+keep the [worker you put there](three-macs.md#put-the-worker-on-each).
 
 ## Publish what is on main
 
@@ -178,7 +202,9 @@ python3 -B release/publish.py
 It fetches the newest `main` and takes the version in the files, or, if that is taken,
 commits the next one to `main`. It waits for the checks of that commit, tags it, starts the
 [release workflow](../.github/workflows/release.yml), waits for the packages and makes the
-release public. Nobody confirms a step. If it stops, run it again. It finishes the release
+release public. Last it writes the version, the links and the sizes of the apps into
+`site/release.json` and pushes that, and the website shows them.
+Nobody confirms a step. If it stops, run it again. It finishes the release
 it had begun, unless its build failed, and then takes up what came since. An
 [improvement loop](improve.md) can run it after each merge. It needs Python 3.11,
 a Git sign-in that may push and a `gh` sign-in that may start workflows and publish.
@@ -208,8 +234,8 @@ gh workflow run release.yml --ref YOUR_BRANCH
 
 After a release, and once a day, [another workflow](../.github/workflows/install.yml) does
 what the README tells a new person to do, on 16 systems. It installs the newest release with
-the line from the website, checks who built it, runs the line again and tries the demo. One
-issue says what fails, and it is closed when everything works. `gh workflow run install.yml`
+the line from the website, checks who built it, runs the line again and tries the demo. Then it
+installs the app, where there is one. One issue says what fails, and it is closed when everything works. `gh workflow run install.yml`
 starts it by hand. From another branch it only tries and reports nothing.
 
 ### Prepare a draft

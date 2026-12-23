@@ -47,6 +47,13 @@ img {display: block; max-width: 100%; height: auto}
 .top nav a:not(.button) {text-decoration: none}
 .top nav a:not(.button):hover {color: var(--dye)}
 .top .button {padding: .55em 1em; font-size: 16px}
+/* A mark on a bead, as everywhere on the thread. */
+.bead {display: grid; place-items: center; border: 1.5px solid var(--line); border-radius: 50%; background: var(--bead)}
+.bead img {width: 46%; height: 50%; object-fit: contain}
+.button .bead {width: 30px; height: 30px; margin: -5px 0 -5px -5px; border: 0}
+#download {display: inline-flex; align-items: center; gap: 10px}
+.system {white-space: nowrap}
+.system img {display: inline; height: 1.1em; width: auto; margin: 0 .3em 0 .25em; vertical-align: -.16em}
 
 /* The picture stays while the four texts pass beside it. */
 .story {position: relative}
@@ -55,12 +62,13 @@ img {display: block; max-width: 100%; height: auto}
 .stage canvas {display: block; width: 100%; height: 100%}
 .step {
   position: relative; z-index: 1; display: flex; flex-direction: column; justify-content: center; gap: 24px;
-  width: min(43vw, 660px); min-height: 100vh; min-height: 100svh; margin: 0 0 45vh var(--edge); padding: 90px 0 40px; pointer-events: none;
+  width: min(43vw, 660px); min-height: 100vh; min-height: 100svh; margin: 0 0 38vh var(--edge); padding: 90px 0 40px; pointer-events: none;
 }
 .step > * {pointer-events: auto}
 .step:not(:first-of-type) > * {max-width: 480px}
 .step:last-of-type {margin-bottom: 0}
-.actions {display: flex; align-items: center; gap: 26px}
+.actions {display: flex; flex-wrap: wrap; align-items: center; gap: 14px 26px}
+.actions a {white-space: nowrap}
 .quiet {font-weight: 600; font-size: 17px}
 .key {display: flex; flex-wrap: wrap; gap: 8px 22px; margin: 0; padding: 0; color: var(--soft); font-size: 15px; list-style: none}
 .key li {display: flex; align-items: center; gap: 9px}
@@ -92,16 +100,18 @@ td:nth-child(n + 2) {min-width: 130px; color: var(--soft)}
   .stage {z-index: 2; order: 1; height: 56vh; height: 56svh; overflow: visible; background: var(--paper)}
   /* The words go under it. This way no line is cut in half. */
   .stage::after {content: ''; position: absolute; inset: 100% 0 auto; height: 36px; background: linear-gradient(var(--paper), transparent); pointer-events: none}
-  .step {order: 2; justify-content: flex-start; gap: 18px; width: auto; min-height: 70vh; margin: 0 var(--edge) 12vh; padding: 28px 0 0}
+  .step {order: 2; justify-content: flex-start; gap: 18px; width: auto; min-height: 64vh; margin: 0 var(--edge) 8vh; padding: 28px 0 0}
   .step:first-of-type {order: 0; min-height: 0; margin-bottom: 0; padding: 112px 0 8px}
 }
+/* No room beside the name. The end of the page has this link, too. */
+@media (max-width: 350px) {.top nav a:not(.button) {display: none}}
 
 /* A change on its way round the makers, on the longer thread of the same mark. */
 .beside {display: grid; grid-template-columns: 1.15fr 1fr; gap: 32px 72px; align-items: end; padding: 0 var(--edge)}
-.change {display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr); gap: 0 72px; padding: 150px var(--edge); background: #3f4bd1; color: #fff}
+.change {display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr); gap: 0 72px; padding: 120px var(--edge); background: #3f4bd1; color: #fff}
 .change .beside {position: sticky; top: 110px; display: flex; flex-direction: column; align-items: start; gap: 28px; align-self: start; padding: 0}
 .change h2 {font-palette: --dye}
-.turns {position: relative; display: grid; gap: 92px; margin: 0; padding: 26px 0; list-style: none}
+.turns {position: relative; display: grid; gap: 68px; margin: 0; padding: 26px 0; list-style: none}
 .turns li {position: relative; min-height: 116px; padding-left: 196px}
 .turns img {position: absolute; z-index: 1; left: 26px; top: 26px; padding: 12px; border-radius: 50%; background: #fff}
 .turns h3 {margin: 0 0 8px; font-size: 23px; line-height: 1.25}
@@ -121,7 +131,7 @@ td:nth-child(n + 2) {min-width: 130px; color: var(--soft)}
   }
 }
 
-.app, .pool, .pair, .install {padding: 170px 0 0}
+.app, .pool, .pair, .get, .send {padding: 130px 0 0}
 .views {display: flex; flex-wrap: wrap; gap: 8px; margin: 56px var(--edge) 0}
 .views input {position: absolute; opacity: 0}
 .views label {padding: .5em 1em; border-radius: 10px; font-size: 17px; font-weight: 600; cursor: pointer}
@@ -136,7 +146,7 @@ figcaption {margin-top: 14px; color: var(--soft); font-size: 16px}
 /* The thread on a reel is as long as what is left of the plan. */
 .defs {position: absolute; width: 0; height: 0}
 .reels {display: grid; grid-template-columns: repeat(6, 1fr); gap: 24px; margin: 64px var(--edge) 30px; padding: 0; font-size: 16px; line-height: 1.4; text-align: center; list-style: none}
-.reels span {position: relative; display: grid; place-items: center; width: 172px; height: 172px; margin: 0 auto 18px}
+.reels span {position: relative; display: grid; place-items: center; width: min(172px, 100%); aspect-ratio: 1; margin: 0 auto 18px}
 .reels svg {position: absolute; inset: 0; width: 100%; height: 100%}
 .reels img {position: relative}
 .reels b {display: block; font-size: 18px}
@@ -152,27 +162,54 @@ figcaption {margin-top: 14px; color: var(--soft); font-size: 16px}
 
 .pair {display: grid; grid-template-columns: 1fr 1fr; gap: 72px; padding-inline: var(--edge)}
 .pair > div {display: grid; align-content: start; gap: 22px}
-.phone img {width: 292px; margin-top: 26px; border: 9px solid #171a3d; border-radius: 44px}
+.phone picture {height: 372px; margin-top: 18px; overflow: hidden; -webkit-mask-image: linear-gradient(#000 70%, transparent); mask-image: linear-gradient(#000 70%, transparent)}
+.phone img {width: 292px; border: 9px solid #171a3d; border-radius: 44px}
 @media (prefers-color-scheme: dark) {
   .phone img {border-color: #0b0c10}
   .ink {filter: brightness(0) invert(1)}
 }
-.keys ol {position: relative; display: grid; gap: 44px; margin: 30px 0 0; padding: 0; list-style: none}
-.keys ol::before {content: ""; position: absolute; left: 49px; top: 50px; bottom: 50px; width: 14px; background: linear-gradient(var(--behind) 50%, var(--dye) 50%)}
+.keys ol {position: relative; display: grid; gap: 30px; margin: 22px 0 0; padding: 0; list-style: none}
+.keys ol::before {content: ""; position: absolute; left: 45px; top: 50px; bottom: 50px; width: 14px; background: linear-gradient(var(--behind) 50%, var(--dye) 50%)}
 .keys li {position: relative; display: flex; align-items: center; gap: 28px; font-size: 18px; font-weight: 500}
-.keys li img {width: 112px; height: 112px; padding: 24px; border: 1.5px solid var(--line); border-radius: 50%; background: var(--bead)}
+.keys li img {width: 104px; height: 104px; padding: 22px; border: 1.5px solid var(--line); border-radius: 50%; background: var(--bead)}
 .keys figure {margin: 0}
 
-.install {padding-inline: var(--edge)}
-.install h2 {font-size: clamp(56px, 8.7vw, 136px)}
-.ways {display: grid; grid-template-columns: 1fr 1.32fr .8fr; gap: 56px; margin-top: 64px}
+/* Three beads on the thread. The visitor's own system comes first, with a button. */
+.get {padding-inline: var(--edge)}
+.systems {display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 56px; margin-top: 40px}
+.systems section {position: relative; display: grid; grid-template-rows: 148px auto auto 1fr; justify-items: start; align-items: center; align-content: start}
+.systems section:not(:last-child)::before {content: ""; position: absolute; left: 60px; right: -116px; top: 67px; height: 14px; background: var(--dye)}
+.systems section:first-child::before {background: var(--behind)}
+.systems .bead {position: relative; width: 112px; height: 112px}
+.systems h3 {margin: 14px 0 4px; font-size: 23px; line-height: 1.3}
+.files {display: flex; flex-wrap: wrap; gap: 4px 22px; font-weight: 600}
+.files span {position: absolute; left: -99em}
+.systems .small {align-self: start; margin-top: 10px}
+.mine .files {gap: 10px 22px; align-items: center; margin-top: 8px}
+.mine .button span {position: static}
+.systems.known {grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr) minmax(0, 1fr)}
+.systems .mine .bead {width: 148px; height: 148px}
+.get > .small {max-width: none; margin-top: 24px}
+.terminal {display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.32fr); gap: 24px 56px; margin-top: 48px}
+.terminal h3 {margin: 0 0 8px; font-size: 23px}
+.line {display: flex; align-items: center; padding-left: 20px}
+.line span {display: flex; gap: 8px; min-width: 52px}
+.line img {height: 22px; object-fit: contain}
+.line pre {flex: 1; padding: 20px 4px 20px 14px}
+.terminal .copy {margin-top: 0}
+.terminal .copy + .copy {margin-top: 12px}
+
+.send .ways {margin-inline: var(--edge)}
+.ways {display: grid; grid-template-columns: 1fr 1fr; gap: 40px 56px; margin-top: 40px}
+.proof {max-width: 46em; margin: 32px var(--edge) 0}
 .ways .small {margin-top: 16px}
 .ways h3 {margin: 0 0 8px; font-size: 23px}
-.copy {margin-top: 20px; padding-bottom: 20px; border-radius: 14px; background: var(--wash)}
+.copy {position: relative; margin-top: 20px; padding-right: 74px; border-radius: 14px; background: var(--wash)}
+.copy .button {position: absolute; right: 14px; top: 15px; padding: .5em .9em; font-size: 15px}
 pre {margin: 0; padding: 20px 22px; overflow: auto; font-size: 15px; line-height: 1.65; white-space: pre-wrap}
 code {font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace}
 
-footer {margin-top: 170px; padding: 0 var(--edge); overflow: hidden}
+footer {margin-top: 130px; padding: 0 var(--edge); overflow: hidden}
 footer nav {display: flex; flex-wrap: wrap; gap: 12px 30px; font-weight: 600; font-size: 17px}
 footer nav a {text-decoration: none}
 footer nav a:hover {text-decoration: underline}
@@ -181,20 +218,39 @@ footer .small {max-width: 52em; margin: 24px 0 40px}
 @media (prefers-color-scheme: dark) {.huge {font-palette: --night}}
 
 @media (max-width: 900px) {
-  .beside, .change, .pair, .ways {grid-template-columns: minmax(0, 1fr)}
-  .change {gap: 72px; padding-block: 96px}
+  .beside, .change, .pair, .terminal, .ways {grid-template-columns: minmax(0, 1fr)}
+  .change {gap: 56px; padding-block: 80px}
   .change .beside {position: static}
-  .turns {gap: 56px}
+  .turns {gap: 40px}
   .turns li {padding-left: 128px}
   .turns svg {width: 104px; stroke-width: 15}
   .turns .gap {stroke-width: 25}
   .turns img {left: 14px; top: 14px; width: 48px; height: 48px; padding: 9px}
-  .app, .pool, .pair, .install {padding-top: 110px}
+  .app, .pool, .pair, .get, .send {padding-top: 80px}
+  .phone picture {height: 340px}
+  .systems, .systems.known {grid-template-columns: minmax(0, 1fr); gap: 30px}
+  .systems section {grid-template: auto auto 1fr / 88px minmax(0, 1fr); column-gap: 22px}
+  .systems .bead, .systems .mine .bead {grid-row: 1 / 4; align-self: start; width: 88px; height: 88px}
+  .systems section:not(:last-child)::before {left: 37px; right: auto; top: 44px; bottom: -74px; width: 14px; height: auto}
+  .systems h3 {margin-top: 6px}
   .views {margin-top: 36px}
   .views label {padding: .45em .7em; font-size: 16px}
-  .reels {grid-template-columns: 1fr 1fr; gap: 40px 16px}
-  footer {margin-top: 110px}
+  .keys ol {gap: 22px}
+  .keys ol::before {left: 32px}
+  .keys li {gap: 20px}
+  .keys li img {width: 78px; height: 78px; padding: 16px}
+  .copy {padding: 0 0 16px}
+  .copy .button {position: static; margin-left: 22px}
+  .line {flex-wrap: wrap; justify-content: space-between; padding: 14px 16px 0 20px}
+  .line .button {order: -1; margin: 0}
+  .line span {order: -2}
+  .line pre {flex: 0 0 100%; padding: 10px 0 14px}
+  .reels {grid-template-columns: repeat(3, 1fr); gap: 32px 12px; margin-top: 44px; font-size: 14px}
+  .reels span {width: min(104px, 100%); margin-bottom: 12px}
+  .reels img {width: 36%; height: auto}
+  .reels b {font-size: 15px}
+  pre {font-size: 13.5px}
+  footer {margin-top: 80px}
 }
-.copy .button {display: block; margin: 0 22px; padding: .5em .9em; font-size: 15px}
 
 .lost main {display: grid; align-content: center; justify-items: start; gap: 28px; min-height: 100vh; padding: 100px var(--edge) 60px}

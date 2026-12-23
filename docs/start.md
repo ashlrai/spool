@@ -16,8 +16,9 @@ curl -fsSL https://spool.ashlr.ai/install.sh | sh
 ```
 
 On Windows, use `irm https://spool.ashlr.ai/install.ps1 | iex`. The script says where it
-put `spool`, and what to do if that folder is not on your path.
-[Download it by hand](releases.md) if you want to check who built it, or build it
+put `spool`, and what to do if that folder is not on your path. End the line with
+`| sh -s -- --app` to get the app, too, or [download it](https://spool.ashlr.ai/#get).
+[Take the files by hand](releases.md) if you want to check who built them, or build Spool
 yourself with Rust 1.89 or newer:
 
 ```sh
@@ -192,7 +193,8 @@ why. If nothing moves, see [when a job does not get done](queue.md#when-a-job-do
 - **Take the change.** In `my-project`, run `git merge spool/improve`. Spool can
   also [merge and release by itself](improve.md#give-it-full-authority).
 - **Let it run for a night.** Add areas to `improve.json`, raise `budget` and start
-  the same two commands with `--for-seconds 28800`.
+  the same two commands with `--for-seconds 28800`. Or [keep them
+  running](queue.md#keep-it-running) until you say stop.
 - **Ask for something of your own.** In `spool-home`,
   `spool improve idea mean "Skip empty rows."` goes first. For one job with its own
   check, use the [queue](queue.md).
@@ -201,6 +203,7 @@ why. If nothing moves, see [when a job does not get done](queue.md#when-a-job-do
 - **Know the limits.** Read [what all-in may spend](all-in.md) before you connect
   an account that costs money.
 
-To undo everything, delete the three folders, `~/.local/bin/spool` and
+To undo everything, run `spool service stop` in `spool-home` if you keep something
+running. Then delete the three folders, `~/.local/bin/spool` and
 `~/Library/Caches/spool`, or `~/.cache/spool` on Linux. There `spool check` keeps
 what it remembers.

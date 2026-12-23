@@ -6,6 +6,7 @@ when everything on main is already released.
 
 import argparse
 from datetime import datetime, timedelta, timezone
+import json
 from pathlib import Path
 import re
 import subprocess
@@ -14,13 +15,15 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "release"))
-from spool_release import PLATFORMS, REPO, ReleaseError, api, check_versions, require, run  # noqa: E402
+from spool_release import PLATFORMS, REPO, ReleaseError, api, check_versions, names, require, run  # noqa: E402
 
 # Two files per system, the source, the checksums and the provenance.
 ASSETS = 2 * len(PLATFORMS) + 3
 VERSIONED = ("Cargo.toml", "Cargo.lock", "desktop/src-tauri/Cargo.toml", "desktop/src-tauri/Cargo.lock",
              "desktop/src-tauri/tauri.conf.json", "desktop/package.json", "desktop/package-lock.json",
              "docs/releases.md")
+# The version, date and downloads that the website shows. `site/build.mjs` reads it.
+SITE = "site/release.json"
 
 
 def say(text):
@@ -96,6 +99,56 @@ def newest(workflow, sha, event):
     return next(iter(rows["workflow_runs"]), None)
 
 
+def newest_main():
+    """Fetch main and go to its newest commit."""
+    run("git", "fetch", "--quiet", "--tags", "origin", "main", timeout=300)
+    run("git", "merge", "--quiet", "--ff-only", "origin/main")
+    head = run("git", "rev-parse", "origin/main")
+    require(run("git", "rev-parse", "HEAD") == head, "Push your own commits first.")
+    return head
+
+
+def commit(title, files, change):
+    """Change these files on main, or leave everything as it was."""
+    head = run("git", "rev-parse", "HEAD")
+    saved = {name: (ROOT / name).read_bytes() for name in files}
+    try:
+        change()
+        # Names the files instead of staging them, so a failure leaves nothing staged.
+        run("git", "commit", "--quiet", "-m", title, "--", *files)
+    except BaseException:
+        # Also after Ctrl-C. Changes left here would block the next run.
+        for name, data in saved.items():
+            (ROOT / name).write_bytes(data)
+        raise
+    try:
+        run("git", "push", "--quiet", "origin", "HEAD:main", timeout=300)
+    except BaseException:
+        # Main may have moved on. A commit left here would block the next run.
+        run("git", "reset", "--quiet", "--keep", head)
+        raise
+    return run("git", "rev-parse", "HEAD")
+
+
+def website(release):
+    """Lead the downloads of the website to this release. Until then the old ones work."""
+    files = {asset["name"]: asset for asset in release["assets"]}
+    apps = {target: files.get(names(release["tag_name"], target)[1]) for target in PLATFORMS}
+    if None in apps.values():
+        return None  # Somebody made it by hand.
+    text = json.dumps({
+        "version": release["tag_name"][1:],
+        "date": release["published_at"][:10],
+        # The release workflow looks into the packages and says it in these words.
+        "notarized": "Apple notarized its Mac apps" in (release["body"] or ""),
+        "apps": {target: {"url": app["browser_download_url"], "size": app["size"]} for target, app in apps.items()},
+    }, indent=2) + "\n"
+    if (ROOT / SITE).read_text(encoding="utf-8") == text:
+        return None
+    return commit(f"Spool {release['tag_name']} on the website", [SITE],
+                  lambda: (ROOT / SITE).write_text(text, encoding="utf-8"))
+
+
 def notes(tag, before, given):
     if given:
         words = Path(given).read_text(encoding="utf-8").strip()
@@ -110,15 +163,15 @@ def notes(tag, before, given):
 
 def publish(given, every=0):
     require(not run("git", "status", "--porcelain", "--untracked-files=no"), "Commit or undo your changes first.")
-    run("git", "fetch", "--quiet", "--tags", "origin", "main", timeout=300)
-    run("git", "merge", "--quiet", "--ff-only", "origin/main")
-    head = run("git", "rev-parse", "origin/main")
-    require(run("git", "rev-parse", "HEAD") == head, "Push your own commits first.")
+    head = newest_main()
     rows = releases()
     known = {r["tag_name"]: r for r in rows}
     public = [r["tag_name"] for r in rows if not r["draft"] and not r["prerelease"]]
     before = public[0] if public else None
-    if before and tagged(before) == head:
+    if before:
+        # The run that published it may have been cut off before this.
+        head = website(known[before]) or head
+    if before and not run("git", "diff", "--name-only", before, head, "--", ".", f":!{SITE}"):
         return say(f"{before} is already released, and nothing changed since.")
     if before and every:
         out = datetime.strptime(known[before]["published_at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
@@ -142,23 +195,7 @@ def publish(given, every=0):
         while "v" + new in known or tagged("v" + new):
             new = successor(new)
         tag, release, at = "v" + new, known.get("v" + new), None
-        saved = {name: (ROOT / name).read_bytes() for name in VERSIONED}
-        try:
-            bump(ROOT, new)
-            # Names the files instead of staging them, so a failure leaves nothing staged.
-            run("git", "commit", "--quiet", "-m", f"Spool {tag}", "--", *VERSIONED)
-        except BaseException:
-            # Also after Ctrl-C. Changes left here would block the next run.
-            for name, data in saved.items():
-                (ROOT / name).write_bytes(data)
-            raise
-        try:
-            run("git", "push", "--quiet", "origin", "HEAD:main", timeout=300)
-        except BaseException:
-            # Main may have moved on. A commit left here would block the next run.
-            run("git", "reset", "--quiet", "--keep", head)
-            raise
-        head = run("git", "rev-parse", "HEAD")
+        head = commit(f"Spool {tag}", VERSIONED, lambda: bump(ROOT, new))
     say(f"Releasing {tag} from {head[:12]}")
     if not release:
         wait("the checks on main", lambda: newest("ci.yml", head, "push"), 90)
@@ -198,7 +235,10 @@ def publish(given, every=0):
                    input=body.encode(), cwd=ROOT, check=True, stdout=subprocess.DEVNULL, timeout=120)
     say(f"Published https://github.com/{REPO}/releases/tag/{tag}")
     if older:
-        publish(None, every)
+        return publish(None, every)
+    # Main moved on while the packages were built.
+    newest_main()
+    website(drafted(tag))
 
 
 if __name__ == "__main__":

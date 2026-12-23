@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useMemo, useState } from 'react'
 import { ArrowUpRight, BookOpen, Check, ChevronRight, ClipboardCheck, FileCode2, FileDiff, Gauge, ListTodo, MessageSquareText, Plus, RefreshCw } from 'lucide-react'
-import { absolute, count, currentJobs, elapsed, formatNum, jobName, jobWaits, needsYou, recent, time, toReview, views, waitingJobs, waits, workerName } from './model'
+import { absolute, count, currentJobs, elapsed, failing, formatNum, jobName, jobWaits, needsYou, recent, running, time, toReview, views, waitingJobs, waits, workerName } from './model'
 import type { Job, Page, Snapshot } from './types'
 import type { App } from './useSpool'
 import { Bars } from './Bars'
@@ -105,11 +105,13 @@ function Timeline({s,now}:{s:Snapshot;now:number}){
 /** What the queue does now, in one sentence. */
 function queueSays(s:Snapshot){
   const q=s.queue, at=q.counts.running??0, left=waitingJobs(s), wait=left===1?' waits':' wait'
+  const kept=q.kept?'The queue runs until you stop it. ':''
   if(q.paused)return 'New work is paused. Jobs at work go on, and no other starts.'
-  if(!q.consumer_active)return 'The queue is not running. '+(left?count(left,'job')+wait+' for it.':'No job waits.')
+  if(failing(s))return 'The queue failed, and Spool keeps trying until you stop it: '+failing(s)
+  if(!running(s))return 'The queue is not running. '+(left?count(left,'job')+wait+' for it.':'No job waits.')
   if(q.stopping)return 'The queue stops once the agents at work are done.'
-  if(!at)return 'The queue is running. '+(left?count(left,'job')+wait+' for an agent.':'It waits for a job.')
-  return count(at,'job')+(at===1?' is':' are')+' at work. '+(left?formatNum(left)+wait+' for an agent.':'No other waits.')
+  if(!at)return (kept||'The queue is running. ')+(left?count(left,'job')+wait+' for an agent.':'It waits for a job.')
+  return kept+count(at,'job')+(at===1?' is':' are')+' at work. '+(left?formatNum(left)+wait+' for an agent.':'No other waits.')
 }
 export function Work({app,changes=false}:{app:App;changes?:boolean}){
   const s=app.snapshot!, q=s.queue

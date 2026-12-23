@@ -262,6 +262,20 @@ fn a_flaky_pass_is_reported_and_has_to_be_earned_again() {
 }
 
 #[test]
+fn a_check_whose_time_was_up_gets_twice_as_long_alone() {
+    let check = |id: &str, takes: &str, seconds: u64| json!({"id":id,"run":["sleep",takes],"needs":["*"],"seconds":seconds});
+    let repo = Repo::new(
+        json!([check("busy", "2.5", 2), check("stuck", "60", 1)]),
+        &[],
+    );
+    let (ok, said) = repo.check(&[]);
+    assert!(!ok);
+    assert_eq!(said["unsteady"][0]["id"], "busy", "{said}");
+    assert_eq!(said["failed"][0]["id"], "stuck");
+    assert_eq!(said["failed"].as_array().unwrap().len(), 1);
+}
+
+#[test]
 fn whoever_watches_sees_what_ended_and_nothing_stays_stuck() {
     let repo = Repo::new(
         json!([{"id":"quick","run":["true"],"needs":["*.sh"]},

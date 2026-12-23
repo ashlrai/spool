@@ -211,6 +211,47 @@ fn failed_infrastructure_can_resume_without_a_second_worker_call() {
     assert_eq!(p.read(".spool/capacity.json")["spent"]["shared"], 1);
 }
 
+/// A real crash would put a report on the person's screen, so the check says
+/// here what a shell says about one.
+#[test]
+fn a_check_that_crashes_runs_once_more_and_then_counts() {
+    let p = Project::new();
+    let checks = |then: &str| {
+        let ran = p.root().join("ran").display().to_string();
+        let check = format!("grep -qx new code || exit 1\necho x >> '{ran}'\n{then}");
+        fs::write(p.root().join("check"), check.replace("RAN", &ran)).unwrap();
+        _ = fs::remove_file(&ran);
+        _ = fs::remove_dir_all(p.root().join(".spool"));
+    };
+    let last = || {
+        let trace = String::from_utf8(p.out(&["trace", "test"], 0).stdout).unwrap();
+        parse(trace.lines().next_back().unwrap().as_bytes())["detail"].clone()
+    };
+    let ran = || {
+        fs::read_to_string(p.root().join("ran"))
+            .unwrap()
+            .lines()
+            .count()
+    };
+    // The computer was the reason.
+    checks("[ $(wc -l < 'RAN') -gt 1 ] || exit 139");
+    assert_eq!(p.run(0)["status"], "verified");
+    assert_eq!(last()["crashed"], "segmentation fault");
+    assert_eq!(ran(), 2);
+    // The change is. Nobody has to look, and its agent could try again.
+    checks("exit 134");
+    assert_eq!(p.run(1)["status"], "failed");
+    assert_eq!(
+        (&last()["crashed"], &last()["passed"]),
+        (&json!("abort"), &json!(false))
+    );
+    assert_eq!(ran(), 2);
+    // Somebody ended it, so it said nothing.
+    checks("kill -KILL $$");
+    p.run(2);
+    assert_eq!(ran(), 1);
+}
+
 #[test]
 fn ssh_uses_fixed_arguments_and_json_stdin_only() {
     let mut p = Project::new();

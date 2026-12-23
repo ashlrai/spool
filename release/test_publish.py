@@ -1,9 +1,11 @@
 """A release states one version everywhere, and never the same one twice."""
 
 from datetime import datetime, timedelta, timezone
+import json
 from pathlib import Path
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -23,11 +25,17 @@ class PublishTests(unittest.TestCase):
         for name in publish.VERSIONED:
             (self.root / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(publish.ROOT / name, self.root / name)
+        (self.root / publish.SITE).parent.mkdir()
+        (self.root / publish.SITE).write_text("{}", encoding="utf-8")
         self.now = publish.version(self.root)
         self.did, self.tags, self.head = [], {}, NEW
         self.local_tags = {}
         self.rows, self.merges, self.out, self.building = [], [], [], None
         self.stop = self.refused = None
+        self.since = "src/main.rs"
+        # The website knows the last release, unless a test says something else.
+        with patch.multiple(publish, ROOT=self.root, commit=lambda title, files, change: change()):
+            publish.website(self.draft(f"v{self.now}", False))
 
     def test_one_version_is_written_everywhere(self):
         kept = {n: (self.root / n).read_text().splitlines() for n in publish.VERSIONED}
@@ -42,7 +50,13 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(set(re.findall(r"\bv\d+\.\d+\.\d+", page)), {"v9.8.7"})
 
     def draft(self, tag, draft=True):
-        return dict(tag_name=tag, draft=draft, prerelease=False, body="Built.", assets=[{}] * publish.ASSETS)
+        packages = [name for target in publish.PLATFORMS for name in publish.names(tag, target)]
+        return dict(tag_name=tag, draft=draft, prerelease=False, body="Built.", published_at="2026-12-22T10:55:21Z",
+                    assets=[dict(name=name, size=len(name), browser_download_url=f"https://example.com/{tag}/{name}")
+                            for name in (*packages, "SHA256SUMS", "source", "proof")])
+
+    def site(self):
+        return json.loads((self.root / publish.SITE).read_text(encoding="utf-8"))
 
     def run_all(self, checks="success", every=0):
         def run(*argv, timeout=60):
@@ -73,6 +87,8 @@ class PublishTests(unittest.TestCase):
                 self.head = argv[-1]
             if argv[1] == "commit":
                 self.head = "c" * 40
+            if argv[1] == "diff":
+                return "" if self.tags.get(argv[3]) == self.head else self.since
             if argv[1] == "ls-remote":
                 tag = argv[3].rsplit("/", 1)[1]
                 return f"{self.tags[tag]}\trefs/tags/{tag}" if tag in self.tags else ""
@@ -196,7 +212,7 @@ class PublishTests(unittest.TestCase):
     def test_a_finished_draft_is_only_published(self):
         self.rows, self.tags = [self.draft(f"v{self.now}")], {f"v{self.now}": NEW}
         self.assertEqual(self.run_all()[3], f"v{self.now}")
-        self.assertFalse([d for d in self.did if "workflow" in d or "push" in d])
+        self.assertFalse([d for d in self.did if "workflow" in d or "git tag" in d])
 
     def test_a_stop_before_the_commit_puts_every_version_back(self):
         original = {name: (self.root / name).read_bytes() for name in publish.VERSIONED}
@@ -220,6 +236,74 @@ class PublishTests(unittest.TestCase):
         self.assertTrue([d for d in self.did if "git commit" in d])
         self.assertEqual(self.head, NEW)
         self.assertFalse([d for d in self.did if "git tag" in d or "gh workflow run" in d])
+
+    def test_the_website_leads_to_a_release_as_soon_as_it_is_public(self):
+        self.rows, self.tags = [self.draft(f"v{self.now}", False)], {f"v{self.now}": OLD}
+        new = publish.successor(self.now)
+        self.assertEqual(self.run_all()[3], f"v{new}")
+        site = self.site()
+        self.assertEqual((site["version"], site["date"], site["notarized"]),
+                         (new, self.rows[0]["published_at"][:10], False))
+        self.assertEqual({target: app["url"] for target, app in site["apps"].items()},
+                         {target: f"https://example.com/v{new}/{publish.names(f'v{new}', target)[1]}"
+                          for target in publish.PLATFORMS})
+        # Last of all, on the newest main, and under a name that the list of changes leaves out.
+        self.assertEqual([d for d in self.did if d.startswith(("git fetch --quiet --tags", "git commit", "git push"))][-3:],
+                         ["git fetch --quiet --tags origin main",
+                          f"git commit --quiet -m Spool v{new} on the website -- {publish.SITE}",
+                          "git push --quiet origin HEAD:main"])
+
+    def test_a_website_that_was_cut_off_is_finished_by_the_next_run(self):
+        new = publish.successor(self.now)
+        self.rows, self.tags = [self.draft(f"v{new}", False)], {f"v{new}": NEW}
+        self.refused = publish.ReleaseError("git push failed")
+        with self.assertRaisesRegex(publish.ReleaseError, "git push failed"):
+            self.run_all(every=24)
+        self.assertEqual(self.head, NEW)
+        # Git takes the commit back. Here nobody did.
+        (self.root / publish.SITE).write_text("{}", encoding="utf-8")
+        self.refused, self.since = None, ""
+        for commits in (1, 0):
+            self.did.clear()
+            self.assertIsNone(self.run_all(every=24))
+            self.assertEqual(self.site()["version"], new)
+            self.assertEqual(len([d for d in self.did if "git commit" in d]), commits)
+
+    def test_the_new_website_alone_is_not_released(self):
+        self.rows, self.tags, self.since = [self.draft(f"v{self.now}", False)], {f"v{self.now}": OLD}, ""
+        self.assertIsNone(self.run_all())
+        looked = next(d for d in self.did if d.startswith("git diff")).replace(NEW, "HEAD").split()
+        repo = self.root / "repo"
+
+        def git(*argv):
+            return subprocess.run(["git", "-c", "user.name=a", "-c", "user.email=a@localhost", *argv], cwd=repo,
+                                  check=True, stdout=subprocess.PIPE, encoding="utf-8").stdout
+
+        (repo / publish.SITE).parent.mkdir(parents=True)
+        git("init", "--quiet")
+        for name, found in (("README.md", None), (publish.SITE, ""), ("site/index.html", "site/index.html\n")):
+            (repo / name).write_text("new")
+            git("add", ".")
+            git("commit", "--quiet", "-m", name)
+            if found is None:
+                git("tag", f"v{self.now}")
+            else:
+                self.assertEqual(git(*looked[1:]), found)
+
+    def test_a_release_without_every_package_leaves_the_website_as_it_is(self):
+        before = self.site()
+        self.rows, self.tags = [self.draft("v9.8.7", False)], {"v9.8.7": NEW}
+        self.rows[0]["assets"].pop(1)
+        self.assertIsNone(self.run_all())
+        self.assertEqual(self.site(), before)
+
+    def test_the_website_says_when_apple_has_notarized_the_app(self):
+        words = "Apple notarized its Mac apps"
+        self.assertIn(words, (publish.ROOT / "release/spool_release.py").read_text(encoding="utf-8"))
+        self.rows, self.tags, self.since = [self.draft(f"v{self.now}", False)], {f"v{self.now}": NEW}, ""
+        self.rows[0]["body"] = f"Notes.\n\n---\n\n{words}."
+        self.run_all()
+        self.assertTrue(self.site()["notarized"])
 
     def test_a_tag_left_by_a_stopped_push_is_used_on_the_next_run(self):
         self.refused = publish.ReleaseError("git push failed")
