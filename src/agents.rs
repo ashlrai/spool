@@ -106,6 +106,7 @@ pub fn connect(
             slots: 1,
             limit: LIMIT,
             billing: "subscription".into(),
+            spare: None,
             expires_at: None,
             spare: None,
         };
