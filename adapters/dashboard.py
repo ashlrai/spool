@@ -255,7 +255,13 @@ def main():
     cli.add_argument("--timezone", required=True)
     cli.add_argument("--account", help="exact organization button label for API grants")
     cli.add_argument("--grant", help="exact Anthropic API grant name")
-    cli.add_argument("--map", action="append", required=True, metavar="LABEL=WINDOW")
+    cli.add_argument(
+        "--map",
+        action="append",
+        required=True,
+        metavar="LABEL=WINDOW",
+        help="meter label=window (use credit=WINDOW for anthropic and openai)",
+    )
     try:
         args = cli.parse_args()
         require(bool(args.account) == (args.source != "claude"))
