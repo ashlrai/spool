@@ -381,7 +381,8 @@ def capture_dashboard(browser: str, source: str, account=None) -> list[list[str]
             require(all(isinstance(s, str) and s.isprintable() and len(s) <= 256 for s in row))
             if source == "claude":
                 require(row[0] in _LABELS and row[2].startswith("Resets "))
-                require(re.fullmatch(r"[0-9]{1,3}(\.[0-9]{1,9})?%( used| remaining)?", row[1]))
+                match = re.fullmatch(r"(0|[1-9][0-9]{0,2})(\.[0-9]{1,9})?%(?: (?:used|remaining))?", row[1])
+                require(match and Fraction(match[1] + (match[2] or "")) <= 100)
         return rows
     except Exception as error:
         message = _problem(error, "usage dashboard", "No matching visible usage dashboard.")
