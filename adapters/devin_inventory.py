@@ -219,8 +219,9 @@ def permit(uid, preview=None):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:]:
+        sys.exit("Devin inventory takes no arguments; run python3 -I -S devin_inventory.py")
     try:
-        require(not sys.argv[1:])
         print(json.dumps(inventory()[0], separators=(",", ":")))
     except (TimeoutError, subprocess.TimeoutExpired):
         sys.exit("Devin did not answer within 20 seconds; check the connection and try again")
