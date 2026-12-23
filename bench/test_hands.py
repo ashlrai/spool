@@ -96,7 +96,8 @@ class WorkloadTests(unittest.TestCase):
 
     def test_cli_uses_an_isolated_pool_and_leaves_the_fixture_in_place(self):
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
+            # A Mac keeps temporary folders behind a link.
+            root = Path(directory).resolve()
             fixture = root / "Demo Shop.app"
             fixture.mkdir()
             spool = root / "spool"

@@ -14,7 +14,8 @@ fn invoke(root: &Path, args: &[&str], success: bool) -> Value {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_spool"));
     cmd.current_dir(root)
         .args(args)
-        .env("HOME", root.join("remote"))
+        // A Mac keeps temporary folders behind a link, and an install refuses those.
+        .env("HOME", root.canonicalize().unwrap().join("remote"))
         .env("SPOOL_SLACK_TOKEN", PRIVATE)
         .env("ANTHROPIC_API_KEY", PRIVATE);
     #[cfg(unix)]
@@ -595,7 +596,8 @@ fn a_closed_connection_says_why_the_peer_is_unavailable() {
             ALIAS,
             "--check",
         ])
-        .env("HOME", root.join("remote"))
+        // A Mac keeps temporary folders behind a link, and an install refuses those.
+        .env("HOME", root.canonicalize().unwrap().join("remote"))
         .env(
             "PATH",
             std::env::join_paths(
