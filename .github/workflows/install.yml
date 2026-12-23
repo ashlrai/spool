@@ -19,9 +19,20 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # For some minutes after a release, some of GitHub's servers still name the one before
+  # it as the newest. One computer waits for that, not all of them.
+  wait:
+    if: github.repository == 'ashlrai/spool' && github.event_name == 'release'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - run: sleep 600
+
   try:
     name: ${{ matrix.system }}
-    if: github.repository == 'ashlrai/spool'
+    needs: wait
+    # Also when nothing had to wait.
+    if: ${{ !cancelled() && github.repository == 'ashlrai/spool' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     permissions:
