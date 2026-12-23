@@ -342,32 +342,28 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
     // post. A pending check requires an unresolved attempt, a reconcile
     // requires an attempt, and a reply scan requires a delivered thread. Do
     // not start an interpreter only to learn that from the same ledger.
-    let unclaimed_only = matches!(
-        opts.action,
-        Action::Post(_) | Action::Check { pending: false, .. }
-    );
-    let held = if unclaimed_only {
-        match delivery::preview(pool, &state, opts.id.clone()) {
-            Ok(preview) => {
-                if let Action::Post(ref review) = opts.action {
-                    if preview["expect"] != review.expect {
-                        return Ok(hold("preview_changed"));
+    let held = match &opts.action {
+        Action::Post(_) | Action::Check { pending: false, .. } => {
+            match delivery::preview(pool, &state, opts.id.clone()) {
+                Ok(preview) => {
+                    if let Action::Post(ref review) = opts.action {
+                        if preview["expect"] != review.expect {
+                            return Ok(hold("preview_changed"));
+                        }
                     }
+                    false
                 }
-                false
+                Err(_) => true,
             }
-            Err(_) => true,
         }
-    } else if matches!(opts.action, Action::Reconcile { .. }) {
-        load(pool, &state)
+        Action::Reconcile { .. } => load(pool, &state)
             .ok()
             .flatten()
-            .is_some_and(|t| !t.bus.outgoing(&opts.id))
-    } else if matches!(opts.action, Action::Replies { .. }) {
-        !delivered(pool, &state, scope, &opts.id)
-    } else {
-        matches!(opts.action, Action::Check { pending: true, .. })
-            && delivery::pending(pool, &state, &opts.id).is_err()
+            .is_some_and(|t| !t.bus.outgoing(&opts.id)),
+        Action::Replies { .. } => !delivered(pool, &state, scope, &opts.id),
+        Action::Check { pending: true, .. } => {
+            delivery::pending(pool, &state, &opts.id).is_err()
+        }
     };
     if held {
         return Ok(hold("local_hold"));
