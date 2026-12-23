@@ -1143,20 +1143,8 @@ fn decide_asks(state: &Path, path: &Path, open: &[(String, Question)]) -> Result
         if question.person || question.passed.is_some() {
             continue;
         }
-        if person_only(question.text()) {
-            let _ = pass_on(
-                state,
-                id,
-                Passed {
-                    ask: "This needs you: it is about money, an account, a key, somebody outside, the direction of the work, or what nobody can take back.".into(),
-                    why: "I would leave it as it is, within what the agent may already do.".into(),
-                    choices: vec![
-                        "Leave it as it is".into(),
-                        "Go on without that".into(),
-                        "Not now".into(),
-                    ],
-                },
-            );
+        if let Some(about) = person_only(question.text()) {
+            let _ = pass_on(state, id, theirs(question, about));
             continue;
         }
         let _ = answered(state, path, id, &told);
@@ -1174,43 +1162,89 @@ pub(crate) fn open_asks(state: &Path) -> Result<Vec<(String, Question)>> {
         .collect())
 }
 
-/// Whether only a person can decide this.
-pub(crate) fn person_only(text: &str) -> bool {
-    let text = text.to_ascii_lowercase();
-    const WORDS: &[&str] = &[
+/// What a person decides, by the words that ask for it.
+const THEIRS: [(&str, &[&str]); 6] = [
+    (
         "money",
-        "pay ",
-        "paid",
-        "spend",
-        "cost",
-        "invoice",
-        "budget",
-        "account",
-        "sign in",
-        "signin",
-        "password",
-        "api key",
-        "secret",
-        "token",
-        "credential",
-        "email",
-        "e-mail",
-        "slack",
-        "message to",
-        "tell them",
-        "publish",
-        "direction",
-        "roadmap",
-        "irreversible",
-        "cannot take back",
-        "can't take back",
-        "delete forever",
-        "wipe",
-    ];
-    WORDS.iter().any(|word| text.contains(word))
-        || text
-            .split(|c: char| !c.is_ascii_alphanumeric())
-            .any(|w| w == "key" || w == "keys")
+        &[
+            "money", "pay", "paid", "buy", "spend", "cost", "costs", "invoice", "budget",
+        ],
+    ),
+    (
+        "an account",
+        &["account", "accounts", "sign in", "signin", "password"],
+    ),
+    (
+        "a key",
+        &[
+            "key",
+            "keys",
+            "secret",
+            "secrets",
+            "token",
+            "tokens",
+            "credential",
+            "credentials",
+        ],
+    ),
+    (
+        "somebody outside",
+        &[
+            "email",
+            "e-mail",
+            "slack",
+            "message to",
+            "tell them",
+            "publish",
+        ],
+    ),
+    ("the direction of the work", &["direction", "roadmap"]),
+    (
+        "what nobody can take back",
+        &[
+            "irreversible",
+            "cannot take back",
+            "can't take back",
+            "delete forever",
+            "wipe",
+        ],
+    ),
+];
+
+/// What this asks for that only a person can decide. Agents write code about keys and
+/// accounts all day, so only a sentence that asks counts, and no name of the code.
+pub(crate) fn person_only(text: &str) -> Option<&'static str> {
+    const ASKS: &[&str] = &["i need", "please", "give me", "waiting for", "wait for"];
+    let text = text.to_ascii_lowercase();
+    let said: Vec<_> = text.split('`').step_by(2).collect();
+    let said = said.join(" ");
+    let asked = said
+        .split_inclusive(['?', '.', ';', '!', '\n'])
+        .filter(|part| part.ends_with('?') || ASKS.iter().any(|ask| part.contains(ask)));
+    let words = |part: &str| {
+        let own = |c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '\'';
+        let all: Vec<_> = part.split(own).filter(|word| !word.is_empty()).collect();
+        format!(" {} ", all.join(" "))
+    };
+    let asked: Vec<_> = asked.map(words).collect();
+    let has = |word: &&str| asked.iter().any(|part| part.contains(&format!(" {word} ")));
+    let found = THEIRS.iter().find(|(_, words)| words.iter().any(has));
+    found.map(|(about, _)| *about)
+}
+
+/// What a person hears about it if the leader found no words of its own.
+pub(crate) fn theirs(question: &Question, about: &str) -> Passed {
+    let said = fit(&question.text, 400);
+    let more = if said.len() < question.text.trim().len() {
+        "…"
+    } else {
+        ""
+    };
+    Passed {
+        ask: format!("An agent asks about {about}. What should it do?"),
+        why: format!("It wrote: “{said}{more}”"),
+        choices: vec!["Go on without it".into()],
+    }
 }
 
 /// The leader answers a question. The job hears it as the note it gets today.
@@ -1236,7 +1270,7 @@ pub(crate) fn answered(state: &Path, path: &Path, id: &str, text: &str) -> Resul
     .says
     .as_deref()
         == Some(text);
-    if person_only(question.text()) && !question.person && !yourself {
+    if person_only(question.text()).is_some() && !question.person && !yourself {
         bail!("only a person decides this");
     }
     let note = format!("{ASKED}{}\nThe operator answers: {text}", question.text);

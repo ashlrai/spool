@@ -1259,41 +1259,29 @@ pub(crate) fn ask_agents(pool: &Pool, state: &Path, path: &Path) -> Result<Value
         // What it read was written by others, so every step but an answer stays an offer.
         acts::take((pool, state, path), &id, by, value.steps, true, true)?;
         for passed in value.pass {
-            let raw = open.iter().find(|(qid, _)| *qid == passed.to);
-            let ask = match raw {
-                Some((_, q)) if passed.ask == q.text() => {
-                    "This needs you. I would leave it as it is.".to_string()
-                }
-                _ => passed.ask,
+            let mut told = inbox::Passed {
+                ask: passed.ask,
+                why: passed.why,
+                choices: passed.choices,
             };
-            inbox::pass_on(
-                state,
-                &passed.to,
-                inbox::Passed {
-                    ask,
-                    why: passed.why,
-                    choices: passed.choices,
-                },
-            )?;
+            // It only repeated the agent, so a person first hears who asks and what about.
+            let raw = open.iter().find(|(qid, _)| *qid == passed.to);
+            if let Some((_, q)) = raw.filter(|(_, q)| told.ask == q.text()) {
+                let about = inbox::person_only(q.text()).unwrap_or("something you decide");
+                let theirs = inbox::theirs(q, about);
+                told.ask = theirs.ask;
+                told.why = format!("{} {}", theirs.why, told.why);
+            }
+            inbox::pass_on(state, &passed.to, told)?;
         }
         // A question about what only a person decides is never answered here.
         for (qid, question) in &open {
-            if inbox::person_only(question.text()) {
+            if let Some(about) = inbox::person_only(question.text()) {
                 let still = inbox::open_asks(state)?;
                 if still.iter().any(|(id, _)| id == qid) {
-                    inbox::pass_on(
-                        state,
-                        qid,
-                        inbox::Passed {
-                            ask: "This needs you: it is about money, an account, a key, somebody outside, the direction of the work, or what nobody can take back.".into(),
-                            why: value.answer.clone(),
-                            choices: vec![
-                                "Leave it as it is".into(),
-                                "Go on without that".into(),
-                                "Not now".into(),
-                            ],
-                        },
-                    )?;
+                    let mut told = inbox::theirs(question, about);
+                    told.why = format!("{} {}", told.why, value.answer);
+                    inbox::pass_on(state, qid, told)?;
                 }
             }
         }

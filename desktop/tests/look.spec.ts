@@ -42,6 +42,7 @@ async function boot(page:Page,change:(s:Snapshot)=>void=()=>{},theme='light'){
     if(r.op==='activity')return {as_of:now,since:0,runs:[],unreadable:0,truncated:false,hands_stopped:false}
     if(r.op==='snapshot')return {...snapshot,queue:{...snapshot.queue,jobs:snapshot.queue.jobs.filter(j=>!['verified','failed'].includes(j.status)||j.updated_at>=(r.since??0))}}
     if(r.op==='trace')return []
+    if(r.op==='compute')return {version:1,as_of:now,pool_sha256:'b'.repeat(64),machines:{}}
     return null
   })
   await page.addInitScript(theme=>{

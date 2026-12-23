@@ -156,3 +156,26 @@ fn a_person_says_how_many_cores_checks_may_use() {
         assert_eq!(number(wrong), Err("use auto or a number of cores".into()));
     }
 }
+
+#[test]
+fn a_sample_keeps_the_model_a_person_knows_and_refuses_a_serial_or_a_user_name() {
+    let mut sample = reading(200, 100);
+    sample.model = Some("MacBook Pro, M5 Max".into());
+    sample.processor = Some("M5 Max".into());
+    assert!(sample.valid());
+    let raw = serde_json::to_value(&sample).unwrap();
+    assert_eq!(raw["model"], "MacBook Pro, M5 Max");
+    assert!(raw.get("serial").is_none());
+    sample.model = Some("serial SERIAL-PRIVATE-99".into());
+    assert!(!sample.valid());
+    sample.model = Some("MacBook Pro, M5 Max".into());
+    sample.processor = Some("username alex".into());
+    assert!(!sample.valid());
+    let old: Sample = serde_json::from_value(json!({"version":1,"platform":"linux","observed_at":200,"sample_ms":225,
+        "cpu_threads":8,"cpu_busy_bps":100,"ram_total_bytes":1<<20,"ram_available_bytes":1<<19,
+        "disk_total_bytes":1<<27,"disk_free_bytes":1<<25,"disk_pressure":"normal",
+        "swap_total_bytes":800,"swap_used_bytes":20,"memory_pressure":"normal","pressure":"normal"}))
+    .unwrap();
+    assert!(old.valid());
+    assert!(old.model.is_none());
+}

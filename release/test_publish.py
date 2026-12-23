@@ -695,6 +695,36 @@ class PublishTests(unittest.TestCase):
                 with self.assertRaisesRegex(publish.ReleaseError, "Unexpected release tag"):
                     publish.checksums(bad)
 
+    def test_merged_reads_the_git_history_in_one_call(self):
+        repo, pulls, git_calls = self.root / "repo", [], []
+        repo.mkdir()
+        git(repo, "init", "--quiet", "-b", "main")
+        git(repo, "commit", "--quiet", "--allow-empty", "-m", "Before")
+        git(repo, "tag", "v0.1.0")
+        for i in range(18):
+            git(repo, "commit", "--quiet", "--allow-empty", "-m", f"Change {i}")
+        for title in ("First PR", "Second PR"):
+            git(repo, "checkout", "--quiet", "-b", "branch")
+            git(repo, "commit", "--quiet", "--allow-empty", "-m", f"WIP {title}")
+            git(repo, "commit", "--quiet", "--allow-empty", "-m", f"Loop {title}", who="Spool")
+            git(repo, "checkout", "--quiet", "main")
+            git(repo, "merge", "--quiet", "--no-ff", "-m", f"Merge {title}", "branch")
+            git(repo, "branch", "--quiet", "-D", "branch")
+            sha = git(repo, "rev-parse", "HEAD").strip()
+            pulls.append(dict(mergeCommit=dict(oid=sha), title=title, body=f"Body of {title}.", isCrossRepository=False))
+
+        def run(*argv, **_):
+            if argv[0] == "gh":
+                return json.dumps(pulls)
+            git_calls.append(argv)
+            return git(repo, *argv[1:]).strip()
+
+        with patch.object(publish, "run", run):
+            sent, own = publish.merged("v0.1.0")
+        self.assertEqual(len(git_calls), 1)
+        self.assertEqual([c["title"] for c in sent], ["Second PR", "First PR", *(f"Change {i}" for i in range(17, -1, -1))])
+        self.assertEqual([c["title"] for c in own], ["Loop Second PR", "Loop First PR"])
+
 
 if __name__ == "__main__":
     unittest.main()

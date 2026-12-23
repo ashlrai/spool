@@ -25,25 +25,18 @@ elif name in ("verify","guard"):
 elif "--probe" in sys.argv:
     (root / (name + ".probe")).touch()
     if (root / "probe-width").exists():
+        # Each waits for all the others. Rounds of fewer never get there.
         want = int((root / "probe-width").read_text())
+        done = root / ("width-" + str(want))
         marker = root / (name + ".wide")
         marker.touch()
-        high = 0
-        quiet = 0
-        try:
-            while quiet < 300:
-                seen = len(list(root.glob("*.wide")))
-                if seen > high:
-                    high = seen
-                    (root / ("width-" + str(seen))).touch()
-                    quiet = 0
-                else:
-                    quiet += 1
-                if seen >= want:
-                    break
-                time.sleep(0.001)
-        finally:
-            marker.unlink()
+        # Before Spool stops a probe, which would leave its marker to the next round.
+        end = time.monotonic() + 4
+        while not done.exists() and time.monotonic() < end:
+            if len(list(root.glob("*.wide"))) >= want:
+                done.touch()
+            time.sleep(0.01)
+        marker.unlink()
     if name == "main" and (root / "probe-cost").exists():
         left = int((root / "remaining").read_text()) - 100
         (root / "remaining").write_text(str(left))

@@ -57,6 +57,8 @@ impl Loops {
             // It saves at the end of each round, whatever came of that.
             let round = Event {
                 since: time.as_secs(),
+                // The step before has ended, however long that took.
+                after: time.as_secs(),
                 ..Event::new("one step takes that long", "It goes on once that ends.")
             };
             rows.push(row((ROUND, round)));

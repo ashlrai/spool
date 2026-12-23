@@ -98,7 +98,8 @@ const trace=(run:string):Trace[]=>{
   return [{event:'run_started',at:now-420,seq:1,run,detail:{},calls},...['worker_started','worker_finished','verification_finished'].map((event,i)=>({event,at:now-400+i*150,seq:2+i,run,detail:{worker:'opus',step:1,...i===2&&{passed:true}}}))]
 }
 
-const sample=(host:number,ago:number):ComputeSample=>({version:1,platform:host===2?'linux':'macos',observed_at:now-ago,sample_ms:250,cpu_threads:[18,12,32][host],cpu_busy_bps:[6100,2400,8800][host]-ago%7*300,load_1m:[11,2.5,29][host],
+const sample=(host:number,ago:number):ComputeSample=>({version:1,platform:host===2?'linux':host===1?'windows':'macos',observed_at:now-ago,sample_ms:250,cpu_threads:[18,12,32][host],cpu_busy_bps:[6100,2400,8800][host]-ago%7*300,load_1m:[11,2.5,29][host],
+  model:['MacBook Pro, M5 Max','Studio Box, Ryzen 9','ThinkPad T14, Ryzen 7'][host],processor:['M5 Max','Ryzen 9','Ryzen 7'][host],spool:'0.4.0',
   ram_available_bytes:(21-ago%5)*gb,ram_total_bytes:64*gb,compressed_bytes:gb,swap_total_bytes:2*gb,swap_used_bytes:0,swap_in_bytes_per_sec:0,swap_out_bytes_per_sec:0,commit_limit_bytes:null,commit_used_bytes:null,
   disk_free_bytes:40*gb,disk_available_bytes:[29,310,120][host]*gb,disk_total_bytes:512*gb,disk_pressure:host?'normal':'elevated',memory_pressure:'normal',pressure:host===2?'elevated':'normal'})
 const hosts=['local','studio','cedar'], each=<T,>(make:(host:number)=>T)=>Object.fromEntries(hosts.map((id,host)=>[id,make(host)]))
