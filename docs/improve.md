@@ -160,8 +160,18 @@ Add `"cargo_repair_prs": "main"` to push and open Cargo repair pull
 requests. Cargo PRs record the passing `cargo test --locked` result and its
 static import evidence.
 
-Enable npm, Go, and Cargo independently. When more than one is enabled,
-the report gives totals and a separate report for each under `ecosystems`.
+For a Pipenv project at the root, use `"pypi_repairs": "dependencies"` with an
+area that allows both `Pipfile` and `Pipfile.lock`. Add
+`"pypi_repair_prs": "main"` to open PRs. They record the passing pytest run
+and the static import evidence, including whether the module name is a guess.
+
+For a Bundler project at the root, use `"rubygems_repairs": "dependencies"`
+with an area that allows both `Gemfile` and `Gemfile.lock`. Add
+`"rubygems_repair_prs": "main"` to open PRs. They record the passing
+`bundle exec rake test` run and the static import evidence.
+
+Enable each ecosystem independently. When more than one is enabled, the report
+gives totals and a separate report for each under `ecosystems`.
 
 ## Judge after or before
 
