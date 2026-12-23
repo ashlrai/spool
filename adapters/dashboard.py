@@ -259,11 +259,15 @@ def normalize(source, rows, zone, now, mappings, grant=None, account=None):
         require(isinstance(rows, (list, tuple)))
         for row in rows:
             meter_row(row)
-            by_label.setdefault(row[0], []).append(row)
+            label = row[0]
+            if label in mapped:
+                by_label[label] = None if label in by_label else row
     for key, dest in mapped.items():
         evidence = None
         if source == "claude":
-            ((_, value, reset),) = by_label.get(key, ())
+            row = by_label.get(key)
+            require(row is not None)
+            _, value, reset = row
             bps, end = claude_meter(value), next_reset(reset, zone, now)
             if key == "24-hour limit":
                 require(end <= now + 86400)

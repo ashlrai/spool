@@ -4,6 +4,7 @@ import io
 import json
 from pathlib import Path
 import runpy
+import tracemalloc
 import unittest
 from unittest import mock
 from zoneinfo import ZoneInfo
@@ -577,3 +578,23 @@ class Dashboard(unittest.TestCase):
                 self.assertRaises(SystemExit):
             D["main"]()
         self.assertIn("1-96letters,digits,'_'or'-'", "".join(output.getvalue().split()))
+
+    def test_claude_normalize_only_indexes_mapped_meters(self):
+        rows = [["This week", "0% used", "Resets Thursday 6:00 PM"]] + [
+            [f"Unused meter {i}", "0% used", "Resets Thursday 6:00 PM"]
+            for i in range(1000)
+        ]
+        D["normalize"]("claude", rows[:1], ZONE, NOW, ["This week=main"])
+        was_tracing = tracemalloc.is_tracing()
+        if not was_tracing:
+            tracemalloc.start()
+        try:
+            tracemalloc.reset_peak()
+            before, _ = tracemalloc.get_traced_memory()
+            result = D["normalize"]("claude", rows, ZONE, NOW, ["This week=main"])
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            if not was_tracing:
+                tracemalloc.stop()
+        self.assertEqual(result["windows"]["main"]["remaining_bps"], 10000)
+        self.assertLess(peak - before, 10000)
