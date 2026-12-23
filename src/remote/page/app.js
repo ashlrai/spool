@@ -141,6 +141,7 @@ async function api(path, body) {
     device = data = talk = null
     problem = sending = ''
     localStorage.clear()
+    globalThis.caches?.delete('spool')
     document.querySelector('dialog')?.remove()
     pairing('', 'This phone is no longer paired.')
   }
@@ -181,6 +182,8 @@ function pairing(code = '', message = '') {
         try {
           device = (await api('pair', { code: input.value, name: name.value })).token
           localStorage.setItem('spool.device', device)
+          // What is told here belongs to the new key from now on.
+          if (localStorage.getItem('spool.told')) localStorage.setItem('spool.told', 'again')
           start()
         } catch (err) { error.textContent = trouble(err) } finally { button.ariaDisabled = null }
       },
@@ -197,6 +200,7 @@ function start() {
   show('now')
   view.focus()
   poll()
+  listen().catch(() => {})
 }
 function show(next) {
   tab = next; read = paint = null; sure = ''
@@ -217,6 +221,7 @@ async function poll() {
   }
 }
 addEventListener('visibilitychange', poll)
+addEventListener('visibilitychange', () => document.hidden || arrived())
 ononline = poll
 async function look() {
   const mine = latest = {}
@@ -228,6 +233,7 @@ async function look() {
     // Elapsed times follow the computer's clock, which may differ from this one.
     skew = next.as_of - Date.now() / 1000
     if (before) news(before)
+    if (localStorage.getItem('spool.told')) navigator.setAppBadge?.(data.inbox.entries.length).catch(() => {})
     // Whoever opens the page, or comes back to it, begins with what waits, unless they tapped a tab already.
     const back = Date.now() - seen > 3e5
     seen = Date.now()
@@ -332,12 +338,13 @@ function drawInbox() {
   order = all.map(e => e.id)
   const news = done.map(n => h('p.told.good', { key: n.id }, icon('check', 18), n.says))
   const own = (all.length > 1 || on > 0) && h('button.quiet', { key: 'own', onclick: byItself }, on ? 'Spool does ' + count(on, 'thing') + ' by itself' : 'What Spool can do by itself')
-  if (!e) return [news, h('p.empty', { key: 'none' }, 'Nothing needs you.'), own]
+  const told = (pushes || navigator.standalone === false) && h('button.quiet', { key: 'tell', onclick: tellMe }, localStorage.getItem('spool.told') ? 'You are told on this phone' : 'Tell me when something waits')
+  if (!e) return [news, h('p.empty', { key: 'none' }, 'Nothing needs you.'), own, told]
   const pick = id => () => { asked = id; turned = Date.now(); draw(); scrollTo(0, 0); view.focus() }
   return [news, question(e, groups.find(g => g.includes(e)), always.find(k => k.kind === e.kind && !k.on)),
     all.length > 1 && h('section', { key: 'more' }, h('h2', all.length - 1 + ' more'), h('ol.panel', groups.filter(g => !g.includes(e)).map(([x, ...more]) =>
       h('li', { key: x.id }, h('button.line', { key: x.id, onclick: pick(x.id) }, about(x)[0],
-        h('span.flow', h('b', parts(x)[0]), h('small', more.length ? more.length + 1 + ' of them' : x.job ? jobName(x.job) : x.since && ago(x.since)))))))), own]
+        h('span.flow', h('b', parts(x)[0]), h('small', more.length ? more.length + 1 + ' of them' : x.job ? jobName(x.job) : x.since && ago(x.since)))))))), own, told]
 }
 function question(e, same, own) {
   const [ask, rest] = parts(e), [picture, name] = about(e), all = same.map(x => x.id).join()
@@ -364,8 +371,9 @@ function question(e, same, own) {
       own && box(own, 'From now on, ' + own.says[0].toLowerCase() + own.says.slice(1)),
       cancel && press(cancel, 'quiet bad')])
 }
+const check = (key, on, words, go) => h('button.quiet', { key, role: 'checkbox', 'aria-checked': on + '', onclick: go }, h('i.box', on && icon('check', 14)), words)
 /** A kind that Spool may answer by itself. */
-const box = (kind, words) => h('button.quiet', { key: 'own-' + kind.kind, role: 'checkbox', 'aria-checked': kind.on + '', onclick: e => act(e, 'always', { kind: kind.kind, on: !kind.on }, kind.on ? 'You are asked again' : 'Spool does this from now on') }, h('i.box', kind.on && icon('check', 14)), words)
+const box = (kind, words) => check('own-' + kind.kind, kind.on, words, e => act(e, 'always', { kind: kind.kind, on: !kind.on }, kind.on ? 'You are asked again' : 'Spool does this from now on'))
 function byItself(e) {
   const list = h('div.job')
   sheet(e, 'What Spool does by itself', list, h('p.soft', 'What does not work after three tries comes to you. Sign-ins, keys, spending, messages to others and what may run are always yours.'))
@@ -377,6 +385,77 @@ function reply(e, { id, ask, text }) {
   note.button.onclick = e => note.box.value.trim() && act(e, 'inbox', { id, text: note.box.value }, 'Answered', () => { note.write(''); dialog.close() })
   note.write(note.box.value)
   note.box.focus()
+}
+
+// ---- Told while the page is closed ----
+const pushes = 'PushManager' in window && 'serviceWorker' in navigator
+let worker, soon
+/** The browser may have moved its address since, or the person took the permission back. */
+async function listen() {
+  if (!pushes) return
+  worker = await navigator.serviceWorker.register('/worker.js')
+  arrived()
+  const known = localStorage.getItem('spool.told'), at = known && await worker.pushManager.getSubscription()
+  if (known && at?.endpoint !== known) await tellHere(at)
+}
+async function tellHere(at) {
+  // What wakes up cannot read the key where the page keeps it.
+  const kept = await caches.open('spool')
+  if (at) await kept.put('/device', new Response(device))
+  const told = await api('tell', { endpoint: at?.endpoint ?? '' })
+  if (at) localStorage.setItem('spool.told', at.endpoint)
+  else {
+    localStorage.removeItem('spool.told')
+    await kept.delete('/device')
+    await (await worker.pushManager.getSubscription())?.unsubscribe()
+  }
+  return told
+}
+/** Whoever looks at the page has seen it. */
+const arrived = () => worker?.getNotifications?.({ tag: 'inbox' }).then(all => all.forEach(n => n.close())).catch(() => {})
+async function subscribe(key) {
+  const ask = () => worker.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key })
+  // Safari wants this to be the first thing after the tap. One for another
+  // computer at this address goes first.
+  return ask().catch(async err => {
+    const old = err.name === 'InvalidStateError' && await worker.pushManager.getSubscription()
+    if (!old) throw err
+    await old.unsubscribe()
+    return ask()
+  })
+}
+async function tellMe(e) {
+  const list = h('div.job'), dialog = sheet(e, 'When something waits', list)
+  if (!pushes) return put(list, h('p', 'An iPhone or iPad tells you only from the Home Screen. Tap Share in Safari, then “Add to Home Screen”. Open Spool from there and pair it once more.'))
+  let told, why
+  const change = async (tap, body, done) => {
+    const button = tap.currentTarget
+    if (button.ariaDisabled) return
+    button.ariaDisabled = 'true'
+    try { Object.assign(told, await body()); tell(done, 'heard') } catch (err) { if (Notification.permission !== 'denied') tell(trouble(err), 'bad') } finally { button.ariaDisabled = null }
+    if (dialog.isConnected) paint()
+    draw()
+  }
+  const set = (tap, body) => change(tap, () => api('tell', body), 'Saved')
+  paint = () => {
+    const [from, to] = (told?.quiet ?? '22:00-07:00').split('-')
+    const hour = (key, words, value) => h('label', words, h('input', { key, type: 'time', value, onchange() {
+      const [from, to] = [...list.querySelectorAll('input')].map(i => i.value)
+      // The wheel of an iPhone says each hour that it passes.
+      clearTimeout(soon)
+      if (from && to) soon = setTimeout(set, 700, { currentTarget: {} }, { quiet: from + '-' + to })
+    } }))
+    put(list, !told ? h('p', why ?? 'One moment…') : Notification.permission === 'denied' ? h('p', 'This phone does not let Spool show it. Allow notifications for Spool in its settings.') : [
+      check('on', told.on, 'Tell me on this phone', tap => told.on ? change(tap, async () => ({ ...await tellHere(), on: false }), 'You are not told here any more') :
+        change(tap, async () => ({ ...await tellHere(await subscribe(told.key)), on: true }), 'You are told here')),
+      told.on && [check('stops', told.about === 'stops', 'Only what a job waits for', tap => set(tap, { about: told.about === 'stops' ? 'everything' : 'stops' })),
+        check('quiet', !!told.quiet, 'Quiet hours', tap => set(tap, { quiet: told.quiet ? 'none' : '22:00-07:00' })),
+        told.quiet && h('p.hours', { key: 'hours' }, hour('from', 'From ', from), hour('to', 'to ', to))],
+      h('p.soft', 'One notification for all of it, at most every ten minutes. It says how much waits and of what kind, never what is asked. Hours and choice are the same everywhere.')])
+  }
+  paint()
+  try { told = await api('tell') } catch (err) { why = trouble(err) + '.' }
+  if (dialog.isConnected) paint()
 }
 
 // ---- Now ----

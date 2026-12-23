@@ -40,6 +40,7 @@
     "adapters/test_models.py",
     "adapters/test_offers.py",
     "adapters/test_promotions.py",
+    "adapters/test_push.py",
     "adapters/test_slack_bus.py",
     "adapters/test_storage.py",
     "adapters/test_team_mcp.py",

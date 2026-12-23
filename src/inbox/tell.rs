@@ -126,12 +126,69 @@ impl Tell {
         self.app && (wanted.iter().any(new) || self.due(place, &wanted, now()))
     }
 
-    pub(super) fn report(&self, entries: &[Value]) -> Value {
+    fn chosen(&self) -> Value {
         let clock = |minute: u64| format!("{:02}:{:02}", minute / 60, minute % 60);
         let quiet = self.quiet;
         let quiet = quiet.map(|(from, to)| format!("{}-{}", clock(from), clock(to)));
-        json!({"about":self.about,"quiet":quiet,"app":self.app,"news":self.stirs(entries)})
+        json!({"about":self.about,"quiet":quiet})
     }
+
+    pub(super) fn report(&self, entries: &[Value]) -> Value {
+        let mut report = self.chosen();
+        report["app"] = json!(self.app);
+        report["news"] = json!(self.stirs(entries));
+        report
+    }
+
+    fn turn(&mut self, place: &str, entries: &[Value], on: bool) {
+        self.places.remove(place);
+        if on {
+            // What waits already is on the screen of whoever turns it on.
+            let known = |e: &Value| (said(e, "id").into(), (now(), true));
+            let known = entries.iter().map(known).collect();
+            self.places.insert(place.into(), Place { last: 0, known });
+        }
+    }
+}
+
+/// What a person chose, for all places.
+pub(crate) fn chosen(state: &Path) -> Result<Value> {
+    Ok(Book::load(state)?.tell.chosen())
+}
+
+pub(crate) fn set(state: &Path, about: Option<About>, quiet: Option<&str>) -> Result<()> {
+    let quiet = quiet.map(hours).transpose()?;
+    Book::edit(state, |Book { tell, .. }| {
+        tell.about = about.unwrap_or(tell.about);
+        tell.quiet = quiet.unwrap_or(tell.quiet);
+        Ok(())
+    })
+}
+
+/// Tell this phone or chat from now on, or no longer.
+pub(crate) fn turn(state: &Path, inbox: &Value, place: &str, on: bool) -> Result<()> {
+    let entries = rows(inbox, "entries");
+    Book::edit(state, |book| {
+        book.tell.turn(place, &entries, on);
+        Ok(())
+    })
+}
+
+/// It did not arrive there, so after the pause it is said again.
+pub(crate) fn again(state: &Path, place: &str) -> Result<()> {
+    Book::edit(state, |book| {
+        let place = book.tell.places.get_mut(place);
+        for (_, told) in place.into_iter().flat_map(|p| p.known.values_mut()) {
+            *told = false;
+        }
+        Ok(())
+    })
+}
+
+/// The notice for whatever waits right now, also when that is nothing any more.
+pub(crate) fn waits(state: &Path, inbox: &Value) -> Result<Value> {
+    let entries = rows(inbox, "entries");
+    Ok(notice(&Book::load(state)?.tell.wanted(&entries)))
 }
 
 pub(crate) fn choose(state: &Path, inbox: &Value, choice: Choice) -> Result<Value> {
@@ -140,30 +197,23 @@ pub(crate) fn choose(state: &Path, inbox: &Value, choice: Choice) -> Result<Valu
         let told = next(state, inbox, &[APP])?;
         return Ok(json!({"version":1,"notice":told.map(|(_, notice)| notice)}));
     }
-    let quiet = choice.quiet.as_deref().map(hours).transpose()?;
-    let change = |tell: &mut Tell| {
-        tell.about = choice.about.unwrap_or(tell.about);
-        tell.quiet = quiet.unwrap_or(tell.quiet);
-        if let Some(app) = &choice.app {
+    if !choice.looks() {
+        set(state, choice.about, choice.quiet.as_deref())?;
+    }
+    if let Some(app) = &choice.app {
+        Book::edit(state, |Book { tell, .. }| {
             tell.app = app == "on";
-            // What waits already is on the screen of whoever turns it on.
-            let known = entries
-                .iter()
-                .map(|e| (said(e, "id").into(), (now(), true)));
-            let known = known.collect();
-            tell.places.insert(APP.into(), Place { last: 0, known });
-        }
-        tell.report(&entries)
-    };
-    let mut tell = match choice.looks() {
-        true => Book::load(state)?.tell.report(&entries),
-        false => Book::edit(state, |book| Ok(change(&mut book.tell)))?,
-    };
+            tell.turn(APP, &entries, tell.app);
+            Ok(())
+        })?;
+    }
+    let mut tell = Book::load(state)?.tell.report(&entries);
     tell["version"] = json!(1);
     Ok(tell)
 }
 
 /// Which of these places have to say something now, and what. Each gets it once.
+/// The app asks for itself, and whoever asks for phones and chats names them all.
 pub(crate) fn next(
     state: &Path,
     inbox: &Value,
@@ -172,6 +222,10 @@ pub(crate) fn next(
     let (entries, at) = (rows(inbox, "entries"), now());
     Book::edit(state, |Book { tell, .. }| {
         let mut due = vec![];
+        if places != [APP] {
+            let there = |name: &String| name == APP || places.contains(&name.as_str());
+            tell.places.retain(|name, _| there(name));
+        }
         for name in places {
             let mut place = tell.places.remove(*name).unwrap_or_default();
             let wanted = tell.wanted(&entries);
@@ -280,13 +334,15 @@ fn notice(wanted: &[&Value]) -> Value {
         [_, ..] if wanted.iter().any(|e| held(e) > 0) => "Jobs wait for that.".into(),
         _ => String::new(),
     };
-    if !body.is_empty() {
-        body = format!("{body}. {held}").trim_end().into();
-    }
+    body = match wanted {
+        [] => "You hear of it here when something does.".into(),
+        _ => format!("{body}. {held}").trim_end().into(),
+    };
     // One answer for all of them, as in the list.
     let quick = |e: &Value| {
         let all = rows(e, "answers");
-        let mut quick = all.iter().filter(|a| QUICK.contains(&said(a, "id")));
+        let quick = |a: &&Value| a["away"] == true && QUICK.contains(&said(a, "id"));
+        let mut quick = all.iter().filter(quick);
         quick
             .next()
             .map(|a| (said(a, "id").to_owned(), said(a, "label").to_owned()))
@@ -310,7 +366,7 @@ mod tests {
         let entry = |kind: &str, who: Value, waiting: u64, answers: &[&str]| {
             let answers = answers
                 .iter()
-                .map(|id| json!({"id":id,"label":format!("Do {id}")}));
+                .map(|id| json!({"id":id,"label":format!("Do {id}"),"away":true}));
             json!({"id":format!("{kind}-{waiting}"),"kind":kind,"ask":"SECRET","why":"SECRET",
                 "from":who,"job":"SECRET","waiting":waiting,"answers":answers.collect::<Vec<_>>()})
         };
@@ -326,7 +382,12 @@ mod tests {
         let held = |waiting| entry("held", Value::Null, waiting, &["retry", "cancel"]);
         let mut sign_in = entry("signin", Value::Null, 4, &["open", "done", "off"]);
         sign_in["provider"] = json!("grok");
-        assert_eq!(says(&[]), "Nothing needs you |  | none");
+        let mut shut = held(1);
+        shut["answers"][0]["away"] = json!(false);
+        assert_eq!(
+            says(&[]),
+            "Nothing needs you | You hear of it here when something does. | none"
+        );
         for (entries, words) in [
             (
                 vec![ask("opus", 1)],
@@ -348,6 +409,11 @@ mod tests {
                 vec![held(0), ask("leader", 0), ask("leader", 0), sign_in],
                 "4 things need you | A job that broke off, 2 questions and a sign-in. \
                  Jobs wait for that. | none",
+            ),
+            // Nobody reviewed this version of the pool.
+            (
+                vec![shut],
+                "Something needs you | A job that broke off. 1 job waits for it. | none",
             ),
         ] {
             assert_eq!(says(&entries), words);
