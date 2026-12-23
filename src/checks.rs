@@ -24,6 +24,8 @@ mod draft;
 
 pub(crate) const FILE: &str = "checks.json";
 const DAY: u64 = 86_400;
+/// Seconds for one of many tests in a quick look.
+const BRIEF: u64 = 15;
 const NAME: &str = "{name}";
 
 #[derive(clap::Args)]
@@ -88,9 +90,8 @@ pub(crate) struct Choice<'a> {
     pub(crate) part: Option<(usize, usize)>,
     /// One failure is enough. A check in `only` that is not there cannot fail.
     pub(crate) quick: bool,
-    /// Only what waits for no shared build, and of the tests those that were
-    /// quick the last time. One whose time is up does not count. Somebody else
-    /// runs them all.
+    /// Only what waits for no shared build. One of many tests gets `BRIEF`, and
+    /// whose time is up does not count. Somebody else runs them all.
     pub(crate) light: bool,
 }
 
@@ -533,12 +534,45 @@ pub(crate) fn failed(said: &str) -> Vec<String> {
     failed.into_iter().collect()
 }
 
-/// The end of a log, where the reason is.
+/// How test programs and compilers begin the line that says what failed.
+const FAILS: &[&str] = &[
+    "not ok ",
+    "FAIL: ",
+    "ERROR: ",
+    "--- FAIL: ",
+    "FAILED ",
+    "✘ ",
+    "✖ ",
+    "error: ",
+    "error[",
+];
+
+/// Whether this line says what failed. Cargo names the test first.
+pub(crate) fn fails(line: &str) -> bool {
+    let line = line.trim();
+    FAILS.iter().any(|begin| line.starts_with(begin))
+        || line.ends_with(" FAILED")
+        || line.contains(" panicked at ")
+}
+
 fn tail(log: &Path) -> String {
     let text = fs::read(log).unwrap_or_default();
-    let text = String::from_utf8_lossy(&text);
+    reason(&String::from_utf8_lossy(&text), 30)
+}
+
+/// The lines of a log that have the reason, at most so many. They begin with the
+/// first one that says what failed. If none does, they are the end.
+fn reason(text: &str, most: usize) -> String {
     let lines: Vec<_> = text.lines().collect();
-    lines[lines.len().saturating_sub(30)..].join("\n")
+    let last = lines.len().saturating_sub(most);
+    let from = lines.iter().position(|line| fails(line)).unwrap_or(last);
+    if from >= last {
+        return lines[from..].join("\n");
+    }
+    // It can fail again later, or say at the end how many did.
+    let head = most * 2 / 3;
+    let (start, rest) = (&lines[from..from + head], &lines[last + head + 1..]);
+    [start, &["…"], rest].concat().join("\n")
 }
 
 struct Room<'a> {
@@ -1070,8 +1104,8 @@ pub(crate) fn run_all(
         });
     }
     if light {
-        let quick = |c: &Check| habits.get(&c.id).is_none_or(|h| h.seconds < QUICK);
-        checks.retain(|c| c.group.each.is_none() || quick(c));
+        let many = checks.iter_mut().filter(|c| c.group.each.is_some());
+        many.for_each(|c| c.limit = c.limit.min(BRIEF));
     }
     if choice.again {
         checks.iter_mut().for_each(|c| c.known = false);
@@ -1203,7 +1237,8 @@ pub(crate) fn run_all(
                             };
                             (outcome.passed, outcome.late) =
                                 run(check, all, kept.as_deref(), limit)?;
-                            Ok((vec![outcome], vec![]))
+                            let counts = !(light && outcome.late);
+                            Ok((counts.then_some(outcome).into_iter().collect(), vec![]))
                         })(),
                         Task::Build(group, own) => (|| {
                             let began = Instant::now();
@@ -1474,6 +1509,41 @@ mod tests {
         assert_eq!(some.keys().collect::<Vec<_>>(), ["a/x.py"]);
         assert_eq!(varying("a/test_{name}.py", "a/test_x.py"), Some("x"));
         assert_eq!(varying("a/test_{name}.py", "a/x.py"), None);
+    }
+
+    #[test]
+    fn a_reason_begins_with_the_line_that_says_what_failed() {
+        let many = |line: &str| format!("{line}\n").repeat(40);
+        for (before, says, after) in [
+            ("ok 1 - one\n", "not ok 2 - two", "  error: 1 !== 2\n"),
+            ("..F\n", "FAIL: test_a (test_b.C.test_a)", "Traceback\n"),
+            (".E\n", "ERROR: test_a (test_b.C.test_a)", "KeyError: 'a'\n"),
+            ("test a ... ok\n", "test b ... FAILED", "failures:\n"),
+            (". 1/2\n", "b --- FAILED", "failures:\n"),
+            ("", "thread 'b' (7) panicked at src/a.rs:1:2:", "left: 1\n"),
+            ("  ✓  1 a.spec.ts\n", "  ✘  2 b.spec.ts:3:1 › b", "Error\n"),
+            (
+                "   Compiling a\n",
+                "error[E0425]: cannot find `b`",
+                "--> src/a.rs\n",
+            ),
+            (
+                "   Checking a\n",
+                "error: for loop on unbounded range",
+                "--> a.rs\n",
+            ),
+        ] {
+            let short = reason(&format!("{}{says}\n{after}", many(before.trim())), 30);
+            assert_eq!(short, format!("{says}\n{}", after.trim_end()));
+            // What comes later is cut in the middle, and its end stays.
+            let long = format!("{before}{says}\n{after}{}# fail 1\n", many("ok"));
+            let long = reason(&long, 30);
+            assert!(long.starts_with(&format!("{says}\n{after}")), "{long}");
+            assert!(long.ends_with("ok\n# fail 1") && long.lines().count() == 30);
+        }
+        // Another program is not known, and then the end has to do.
+        let other = reason(&format!("Nothing here.\n{}Oh no.", many("Reading")), 30);
+        assert!(other.ends_with("Reading\nOh no.") && other.lines().count() == 30);
     }
 
     #[test]

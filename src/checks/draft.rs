@@ -89,11 +89,11 @@ fn one_of(word: &str, list: &str) -> bool {
     list.split_whitespace().any(|w| w == word)
 }
 
-/// The last lines of what a command said, where the reason is.
+/// A few lines of what a command said, with the reason.
 fn end(log: &str) -> String {
     let news = |l: &&str| !l.trim().is_empty() && !l.starts_with("npm notice");
     let lines: Vec<_> = log.lines().filter(news).collect();
-    lines[lines.len().saturating_sub(8)..].join("\n")
+    reason(&lines.join("\n"), 8)
 }
 
 fn starts(line: &str, with: &str) -> bool {
@@ -943,6 +943,9 @@ mod tests {
         let script = "a \\\n  b && c 2>&1\n# d\n\n@echo e\n\techo $F";
         assert_eq!(parts(script), ["a b", "c", "echo $F"]);
         assert_eq!(end("a\nnpm notice b\n\nc\n"), "a\nc");
+        let long = format!("ok 1\nnot ok 2\n  why\n{}1..9\n# fail 1", "ok\n".repeat(9));
+        let short = "not ok 2\n  why\nok\nok\nok\n…\n1..9\n# fail 1";
+        assert_eq!(end(&long), short);
     }
 
     #[test]
