@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Activity, ArrowRight, Boxes, ChartNoAxesCombined, ChevronDown, ChevronsUpDown, CircleCheck, CircleHelp, FolderOpen, GitFork, House, Layers3, ListTodo, Moon, PanelLeft, PanelRight, Play, Plus, RefreshCw, Search, Settings2, SlidersHorizontal, Smartphone, Square, Sun, X, type LucideIcon } from 'lucide-react'
-import { displayName, elapsed, failing, needsYou, nextStatus, running, views } from './model'
+import { displayName, elapsed, failing, nextStatus, running, views } from './model'
 import type { Page, Sheet } from './types'
 import { useSpool, type App } from './useSpool'
 import { Wordmark } from './Spools'
@@ -16,6 +16,7 @@ import { Notices } from './Factories'
 import { Customize } from './Customize'
 import { numbered, placeOf, places, tabsOf, useLayout, type LayoutState, type Place } from './layout'
 import { Mode } from './Mode'
+import { waiting } from './Inbox'
 import { Dot, IconButton, Kbd, Mark, Spin, Workers } from './ui'
 import './style.css'
 // These views change the base, so they come after it.
@@ -36,8 +37,7 @@ function Navigation({app,state,customize}:{app:App;state:LayoutState;customize:(
   const {nav}=state.layout,here=placeOf(app.page),s=app.snapshot,q=s?.queue,updates=s?.updates??0
   // A hidden place opened from search still shows where you are.
   const shown=nav.order.filter(id=>!nav.hidden.includes(id)||id===here)
-  const waiting=s?needsYou(s):{jobs:0,signIn:[]}
-  const counts:Partial<Record<Place,[number,string]>>={home:[waiting.jobs+waiting.signIn.length,' for you to settle'],live:[q?.counts.running??0,' at work'],work:[q?.counts.queued??0,' queued']}
+  const counts:Partial<Record<Place,[number,string]>>={home:[waiting(app).length,' for you to answer'],live:[q?.counts.running??0,' at work'],work:[q?.counts.queued??0,' queued']}
   const tools:[string,LucideIcon,()=>void][]=[
     ['Switch theme',app.theme==='light'?Moon:Sun,()=>app.setTheme(app.theme==='light'?state.layout.night:'light')],
     ['Phone',Smartphone,()=>{if(app.requireTrust())app.open({type:'phone'})}],
@@ -52,7 +52,7 @@ function Navigation({app,state,customize}:{app:App;state:LayoutState;customize:(
     <div className="navList" style={{'--at':shown.indexOf(here!)} as CSSProperties}>
       {shown.map(id=>{const Icon=placeIcons[id],[n,what]=counts[id]??[0,''];return <button className="railLink" key={id} onClick={()=>app.navigate(tabsOf(state.layout,id)[0])}
         aria-label={places[id]} aria-current={here===id?'page':undefined} title={n?places[id]+', '+n+what:places[id]}>
-        <Icon size={17}/><span>{places[id]}</span>{n>0&&<span className={'badge'+(id==='home'?' warn':'')}>{n}</span>}
+        <Icon size={17}/><span>{places[id]}</span>{n>0&&<span className="badge">{n}</span>}
       </button>})}
     </div>
     <div className="push"/>

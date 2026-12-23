@@ -169,7 +169,6 @@ textarea{resize:vertical}
 .railTools button:last-child::after{left:auto;right:0;transform:none}
 .railTools button:hover::after,.railTools button:focus-visible::after{opacity:1;transition:opacity .12s .2s}
 .badge{font-size:12px;color:var(--soft);font-weight:600;margin-left:auto}
-.badge.warn{color:var(--warn);background:var(--warn-bg);border-radius:9px;padding:0 6px}
 .connection{padding:6px 0 11px}
 .workbench{min-width:0;display:flex;flex-direction:column;overflow:hidden;background:var(--paper)}
 /* The line under the bar shows only once something has gone beneath it: a strip of
@@ -272,7 +271,6 @@ tr:has(.rowButton):hover td{background-color:var(--float)}
 .mini :is(.workspace,.railLink){padding:0 4px}
 .mini .modeButton .dot{width:8px;height:8px}
 .mini .railLink{position:relative}.mini .railLink .badge{display:block;position:absolute;top:0;right:-3px;min-width:16px;padding:0 4px;border-radius:8px;text-align:center;font-size:10px;line-height:16px;color:var(--brand);background:var(--tint)}
-.mini .railLink .badge.warn{color:var(--warn);background:var(--warn-bg)}
 .mini .railTools{flex-direction:column;align-items:center}
 .mini .railTools button::after{position:fixed;left:calc(var(--rail) + 2px);right:auto;bottom:auto;transform:none}
 @media(max-width:1139px){.shell.showLeader{grid-template-columns:var(--rail) minmax(0,1fr)}}

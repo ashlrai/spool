@@ -7,6 +7,7 @@ import type { App } from './useSpool'
 import { leaderRange, type LayoutState } from './layout'
 import { Empty, IconButton, Mark, WorkerMark } from './ui'
 import { Markdown } from './Reading'
+import { Inbox } from './Inbox'
 
 const actions:Record<Exclude<Action,'none'>,string>={
   status:'Open Home',queue:'Open the queue',usage:'Inspect usage',agents:'See every agent',changes:'Review changes',
@@ -99,6 +100,7 @@ export function Leader({app,state,close}:{app:App;state:LayoutState;close:()=>vo
       <IconButton text="Reload conversation" icon={RefreshCw} run={()=>app.pullHistory().catch(app.report)} disabled={!app.session?.access.trusted}/>
       <IconButton text="Close leader" icon={X} run={close}/>
     </div>
+    <Inbox app={app} first/>
     <div className="thread" ref={ref}>
       {app.history.unreadable>0&&<p className="caption warn">{app.history.unreadable===1?'1 answer':app.history.unreadable+' answers'} could not be read.</p>}
       {shown.length>0&&app.history.turns.length>4&&<button className="link" onClick={()=>setAll(!all)}>{all?'Show only recent questions':'Show earlier questions'}</button>}

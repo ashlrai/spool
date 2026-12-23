@@ -129,8 +129,8 @@ impl<'a> See<'a> {
                 }
                 ("held", "input_changed") => entry(
                     "changed",
-                    "Put a file back that the check of this job needs?",
-                    "It changed after the job was added, so no agent takes it.",
+                    "Put back a file that changed.",
+                    "The check of this job needs it as it was, so no agent takes the job.",
                     vec![retry("I put it back"), cancel],
                 ),
                 // Its question is an entry of its own.
@@ -143,8 +143,8 @@ impl<'a> See<'a> {
                 ),
                 ("paused", "requires_original_mode") => entry(
                     "mode",
-                    "Start the agents the way this job began, or cancel it.",
-                    "It began with other permissions than the agents have now.",
+                    "Start the agents the way this job began?",
+                    "They have other permissions now, so none of them goes on with it.",
                     vec![
                         Answer::open("Start the agents", "work", &["queue", "work", "--help"]),
                         cancel,
@@ -155,7 +155,7 @@ impl<'a> See<'a> {
                     text: Some(self.again(row, "Say what should change")),
                     ..entry(
                         FAILED,
-                        "This job failed. Should an agent try again?",
+                        "Let this failed job go?",
                         "No attempt passed the check, or its budget is used up.",
                         vec![
                             Answer::go("Let it go"),
@@ -167,8 +167,8 @@ impl<'a> See<'a> {
                     text: Some(self.again(row, "Say what should still change")),
                     ..entry(
                         REVIEW,
-                        "A change that you sent back is here again. Is it good now?",
-                        "Its checks pass.",
+                        "Is this change good now?",
+                        "You sent it back, and an agent made it again. Its checks pass.",
                         vec![
                             Answer::go("It is good"),
                             Answer::open("See the change", "change", &["queue", "patch", id]),
@@ -424,18 +424,10 @@ impl<'a> See<'a> {
         if workers.any(|r| !r.disabled && !r.apps.is_empty())
             && let Some(why) = hands::refused()
         {
+            // What it says is where to allow it. Then the entry goes by itself.
             out.push(Entry {
-                answers: vec![
-                    Answer::open("See how", "hands", &["hands", "status"]),
-                    Answer::go("Do without it"),
-                ],
-                ..Entry::new(
-                    "mac",
-                    "apps",
-                    "Let agents use other apps on this Mac.",
-                    // What follows says where, and the answer leads there.
-                    why.split_inclusive(". ").next().unwrap_or(&why).trim_end(),
-                )
+                answers: vec![Answer::go("Do without it")],
+                ..Entry::new("mac", "apps", "Let agents use other apps on this Mac.", why)
             });
         }
         out
@@ -501,15 +493,18 @@ impl<'a> See<'a> {
                     job: Some(said(row, "id").into()),
                     waiting: 1,
                     since: row["updated_at"].as_u64(),
-                    answers: vec![Answer::new(
-                        "cancel",
-                        "Cancel it",
-                        &["queue", "cancel", said(row, "id")],
-                    )],
+                    answers: vec![
+                        Answer::open("Connect an account", "factory", &["providers"]),
+                        Answer::new(
+                            "cancel",
+                            "Cancel it",
+                            &["queue", "cancel", said(row, "id")],
+                        ),
+                    ],
                     ..Entry::new(
                         "nobody",
                         said(row, "id"),
-                        "Add an agent that can do this job, or cancel it.",
+                        "Add an agent for this job?",
                         "It needs one that this pool does not have.",
                     )
                 }));
@@ -652,8 +647,9 @@ impl<'a> See<'a> {
                     ..Entry::new(
                         CLOSED,
                         &format!("{name}-{}", d["number"]),
-                        "Somebody closed a pull request of the improvement loop. Is that right?",
-                        "Everything in it goes out again with the next change that lands.",
+                        "Leave this pull request closed?",
+                        "Somebody closed it without a merge. What is in it goes out again with the \
+                         next change that lands.",
                     )
                 });
             // Agents repair what fails in an open one.

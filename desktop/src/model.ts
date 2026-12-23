@@ -110,7 +110,7 @@ export const running=(s:Snapshot)=>s.queue.consumer_active||!!s.queue.kept
 export const failing=({queue:q}:Snapshot)=>q.consumer_active?null:q.kept?.error
 /** Nobody takes a job whose pool changed after it was added. */
 export const outdated=(s:Snapshot,j:Job)=>j.pool_sha256!==s.pool_sha256&&[...waits,'held'].includes(j.status)
-/** Whether a person has to settle this job, as needsYou counts them. */
+/** Whether a person has to settle this job. */
 export const toReview=(s:Snapshot,j:Job)=>j.status==='held'||outdated(s,j)
 const answers:Record<string,string>={
   no_new_change:'The last answer was the earlier change again, or none.',
@@ -125,8 +125,10 @@ export function jobSays(s:Snapshot,j:Job){
     case 'queued':return j.why?named(j.why,s):paused?'It starts when you allow new work.':on?'It waits for its turn.':'It starts when you run the queue.'
     case 'paused':return (j.reason==='checkpoint_requested'?'You stopped the queue. ':'No account has room for it now. ')+again
     case 'blocked':return j.reason==='disk_full'?'The computers that could take it have no space left. It goes on once there is room.'
+      :j.reason==='no_agent_allowed'?'Nobody who is on may do it. Home says what would help.'
       :'No agent may or can take it now. Resources says what each one waits for.'
-    case 'held':return j.reason==='input_changed'?'A file it names changed after it was added. Put it back and try again, or cancel this job and add it anew.'
+    case 'held':return j.reason==='asked'?'Its agent asked you something. Answer on Home, and it goes on.'
+      :j.reason==='input_changed'?'A file it names changed after it was added. Put it back and try again, or cancel this job and add it anew.'
       :'The check itself broke. Repair it, then try again.'
     case 'uncertain':return 'An agent call broke off'+(j.pending?', and the agent may still work. ':'. ')+(j.pending&&!j.until?'':
       on&&!paused&&(j.until??0)>s.as_of?'It goes on by itself in '+until(j.until!,s.as_of)+' at the latest.':again)
@@ -204,15 +206,8 @@ export const tones:Record<Mode,string>={working:'blue',ready:'good',busy:'dim',u
 const states:Record<string,Mode>={Working:'working',Busy:'busy',Ready:'ready','Not checked':'unread',Limited:'limited','Needs sign-in':'signin',Configured:'idle','Needs all-in':'off','Not allowed':'off',Disabled:'off',Off:'off'}
 export const modeOf=(state:string):Mode=>states[state]??'look'
 export const agentColor=(state:string)=>tones[modeOf(state)]
-/** What only a person can settle: jobs to review and tools to sign in to. A job
- * whose call broke off is not among them, as it goes on by itself. */
-export function needsYou(s:Snapshot){
-  const {counts:c,unreadable,other_pool_pending}=s.queue
-  return {jobs:(c.held??0)+unreadable+other_pool_pending,
-    signIn:Object.keys(s.workers).filter(id=>workerState(s,id,s.workers[id])==='Needs sign-in')}
-}
-/** What is going on, in a few words. What needs a person comes first. */
-export const headline=(agents:number,needs:number,atWork:number)=>!agents?'No agents yet':needs?formatNum(needs)+(needs===1?' needs you':' need you'):atWork?formatNum(atWork)+' at work':'All at rest'
+/** What is going on, in a few words. */
+export const headline=(agents:number,atWork:number)=>!agents?'No agents yet':atWork?formatNum(atWork)+' at work':'All at rest'
 /** Jobs that start or go on once the queue gets to them. */
 export const waitingJobs=(s:Snapshot)=>waits.reduce((n,state)=>n+(s.queue.counts[state]??0),0)
 export function soloWriters(s:Snapshot){

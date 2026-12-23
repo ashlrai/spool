@@ -23,12 +23,13 @@ export function differences(changed:Changed){
 /** Lines above every page: what is wrong with this factory, and which other one works while it rests. */
 export function Notices({app}:{app:App}){
   const {session,snapshot,readError}=app
-  const changed=session?.changed,other=snapshot?.elsewhere
+  // Home asks about it itself.
+  const changed=app.page==='overview'?null:session?.changed,other=snapshot?.elsewhere
   if(!readError&&!changed&&!other)return null
   return <div className="notices">
     {readError&&<button className="noticeRow warn" onClick={app.choose}>{readError} Choose pool <ArrowRight size={15}/></button>}
     {changed&&<div className="notice warn" role="status">
-      <p title={session.file}><b>The pool file changed since you allowed it, so you can only look for now.</b> {differences(changed)}</p>
+      <p title={session?.file}><b>The pool file changed since you allowed it, so you can only look for now.</b> {differences(changed)}</p>
       <button className="btn" disabled={app.pendingOp} onClick={app.allow}>Allow this version</button></div>}
     {other&&<div className="notice" role="status"><p>{other.says}</p>
       <button className="link" disabled={app.pendingOp} onClick={()=>app.openFactory(other.id)}>Open it</button>
