@@ -464,8 +464,10 @@ class Storage:
         """Folders made for one program. The lock of one is free when its maker is gone."""
         for base in {os.path.realpath(path) for path in (GIVEN["WORK"] or "/tmp", GIVEN["TEMP"] or TEMPS[0])}:
             for item in folders(base):
-                if (item.name.startswith("spool-") or ASIDE.fullmatch(item.name)) and noted(item.path):
+                if item.name.startswith("spool-") and noted(item.path):
                     yield Row("work", item.path, noted, quiet=600, dead=True)
+                elif ASIDE.fullmatch(item.name) and noted(item.path):
+                    yield Row("work", item.path, noted, dead=True)
 
     def checks(self):
         """The caches of `spool check`: a whole one when its repository is gone,

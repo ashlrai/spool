@@ -814,6 +814,15 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(report["work"]["items"], 1)
         self.assertNotIn("leftovers", report)
 
+    def test_an_interrupted_work_removal_is_finished_without_waiting(self):
+        folder = self.made()
+        told, row = self.seen(folder, "work")
+        with patch.object(storage.shutil, "rmtree", side_effect=KeyboardInterrupt), \
+                self.assertRaises(KeyboardInterrupt):
+            told.remove(row)
+        self.assertEqual(self.freed("--free", 0, hours=0), {"work"})
+        self.assertEqual(list(self.temp.iterdir()), [])
+
     def pulled(self, store, name, *layers, tree="manifests/registry.ollama.ai"): 
         """What Ollama leaves of a model whose layers have these names and sizes."""
         layers = [dict(digest=digest, size=size) for digest, size in layers]
