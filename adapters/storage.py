@@ -290,7 +290,10 @@ class Models:
         stores = [usual, SERVICE + "/.ollama/models", *(folder for _, folder in given), os.environ.get("OLLAMA_MODELS")]
         if MAC and not stores[-1]:  # The app finds it only here.
             asked = ["/bin/launchctl", "getenv", "OLLAMA_MODELS"]
-            stores.append(subprocess.run(asked, capture_output=True, text=True, timeout=10).stdout.strip())
+            try:
+                stores.append(subprocess.run(asked, capture_output=True, text=True, timeout=10).stdout.strip())
+            except (OSError, subprocess.SubprocessError):
+                pass
         named = {}
         for store in sorted({os.path.realpath(self.full(at)) for at in stores if at}):
             folder, owner = None if store == usual else store.replace(self.home, "~", 1), {}
