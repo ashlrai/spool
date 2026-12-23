@@ -81,7 +81,7 @@ _CAPTURE = r"""
         for (let p = el; p && !shown.has(p); p = p.parentElement) shown.add(p);
         const match = /^(?:(.+?)(?:\s*:\s*|\s+))?(\$[0-9,.]+|[0-9.]+%(?: (?:used|remaining))?)$/.exec(line);
         if (!match) {
-            previous = {text:line.replace(/:$/, ''), el:el, rect:r};
+            previous = {text:line.replace(/\s*:$/, ''), el:el, rect:r};
             continue;
         }
         let name = match[1];
