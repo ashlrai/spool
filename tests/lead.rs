@@ -1516,6 +1516,27 @@ fn a_claimed_response_says_how_to_continue_without_a_new_call() {
 }
 
 #[test]
+fn resume_explains_when_a_team_response_has_no_saved_turn() {
+    let f = Fixture::new();
+    f.cli(&["team", "init", "--share-all"], "", 0);
+    f.send("fresh", "operator", "primary", None, "Please review.");
+    let err = f.cli(
+        &[
+            "team", "respond", "--id", "fresh", "--resume", "--all-in", "--live",
+        ],
+        "",
+        2,
+    );
+    let message = err["error"].as_str().unwrap();
+    assert!(
+        message.contains("no saved team response to resume"),
+        "{message}"
+    );
+    assert!(message.contains("omit --resume"), "{message}");
+    assert!(f.calls().is_empty());
+}
+
+#[test]
 fn explicit_team_fallback_has_a_single_verified_writer_and_two_charges() {
     let f = Fixture::new();
     f.cli(&["team", "init", "--share-all"], "", 0);
