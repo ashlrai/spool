@@ -36,6 +36,7 @@ if not globals().get("READY"):
 MAX_BYTES = 256 * 1024
 WINDOWS = os.name == "nt"
 DURATIONS = {"5h": 5 * 3600, "weekly": 7 * 86400}
+NO_READING = "The quota service did not return a reading. Try again later."
 # Spool shows a reason to somebody who never started this script.
 LOOK = "Look at both with python3 -I glm_usage.py --fetch --summary in the folder of pool.json."
 
@@ -83,7 +84,7 @@ def fetch():
         response = connection.getresponse()
         refuse(response.status)
         if response.status != 200:
-            raise QuotaError("The quota service did not return a reading. Try again later.")
+            raise QuotaError(NO_READING)
         size = response.length
         require(size is None or 0 < size <= MAX_BYTES)
         try:
@@ -134,7 +135,8 @@ def limits(raw):
     if "code" in data:
         require(type(data["code"]) is int)
         refuse(data["code"])
-        require(data["code"] in (0, 200))
+        if data["code"] not in (0, 200):
+            raise QuotaError(NO_READING)
     require(data.get("success", True) is True)
     rows = data["data"]["limits"]
     require(isinstance(rows, list) and 1 <= len(rows) <= 32)

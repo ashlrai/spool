@@ -242,6 +242,11 @@ class GlmTests(unittest.TestCase):
                 self.invoke(data, "--summary", reason=reason)
                 self.invoke(data, "--fetch", *MAPS, reason=reason)
 
+    def test_service_failure_inside_a_successful_http_reply_says_to_retry(self):
+        data = {"code": 500, "msg": PRIVATE, "success": False}
+        self.invoke(data, "--summary", reason="Try again later")
+        self.invoke(data, "--fetch", *MAPS, reason="Try again later")
+
     def test_a_plan_that_nobody_used_yet_has_all_of_it(self):
         """Its times start with the first use, so there is no end to read before."""
         row = dict(SHORT, percentage=0)
