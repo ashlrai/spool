@@ -531,6 +531,32 @@ fn forecast_reports_a_failed_job_whose_saved_check_passed() {
 }
 
 #[test]
+fn forecast_reports_a_failed_check_with_a_trailing_event() {
+    let mut f = Fleet::new();
+    f.pool["groups"]["a"]["limit"] = json!(20);
+    fs::write(f.dir.path().join("bad"), "").unwrap();
+    f.add("two", &["a"]);
+    f.drain();
+    assert_eq!(f.cli(&["queue", "status", "two"])["status"], "failed");
+    let args = ["plan", "m.json", "--forecast", "--all-in", "--live"];
+    assert_eq!(f.cli(&args)["forecast"]["unreadable"], 0);
+    let record = f.dir.path().join(".spool/runs/q-two/record.json");
+    let mut data: Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+    let events = data["events"].as_array_mut().unwrap();
+    let mut extra = events[0].clone();
+    extra["seq"] = json!(events.len());
+    events.push(extra);
+    fs::write(&record, data.to_string()).unwrap();
+    let plan = f.cli(&args);
+    assert_eq!(plan["forecast"]["actions"]["a"]["tasks"], 0);
+    assert_eq!(plan["forecast"]["unreadable"], 1);
+    let next = plan["forecast"]["next"].as_str().unwrap();
+    assert!(next.contains("saved jobs: two. Inspect"), "{next}");
+    // Other permissions still make the run incomparable, not damaged.
+    assert_eq!(f.cli(&args[..4])["forecast"]["unreadable"], 0);
+}
+
+#[test]
 fn forecast_explains_unreadable_queue_entries() {
     let f = Fleet::new();
     f.add("broken", &["a"]);
