@@ -133,3 +133,16 @@ window:
 ```powershell
 python -B -m unittest discover -s bench -p test_hands_windows.py
 ```
+
+On an interactive Windows test desktop, opt into the separate UI Automation
+check. It displays Shop, reads only that process's window, sends no input,
+and closes Shop when the test ends:
+
+```powershell
+$env:SPOOL_TEST_UIA = '1'
+try {
+    python -B -m unittest discover -s bench -p test_hands_windows.py
+} finally {
+    Remove-Item Env:SPOOL_TEST_UIA
+}
+```
