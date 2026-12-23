@@ -17,7 +17,7 @@ required-features = ["window"]
 # tests use it that way.
 [features]
 default = ["window"]
-window = ["dep:rfd", "dep:tauri", "dep:tauri-build"]
+window = ["dep:block2", "dep:objc2", "dep:objc2-foundation", "dep:rfd", "dep:tauri", "dep:tauri-build"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [], optional = true }
@@ -30,6 +30,20 @@ serde_json = "1"
 sha2 = "0.10"
 tauri = { version = "2", features = ["tray-icon"], optional = true }
 tempfile = "3"
+
+# For the notification on a Mac. Tauri brings all three anyway.
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = { version = "0.6", optional = true }
+objc2 = { version = "0.6", optional = true }
+objc2-foundation = { version = "0.3", default-features = false, features = [
+    "std",
+    "NSArray",
+    "NSBundle",
+    "NSDictionary",
+    "NSObject",
+    "NSSet",
+    "NSString",
+], optional = true }
 
 # A change should be tried in seconds. For a debugger, set
 # CARGO_PROFILE_DEV_DEBUG=2.

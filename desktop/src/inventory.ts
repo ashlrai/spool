@@ -103,8 +103,7 @@ const reasons:[RegExp,string,string?][]=[
   [/probe_failed|invalid_probe/,'The last check failed','Choose Check now to try again.'],
 ]
 /** Why a worker gets no work now: in a few words, and what helps. */
-export function why(s:Snapshot,id:string,w:Worker):[string?,string?]{
-  const state=workerState(s,id,w)
+export function why(s:Snapshot,id:string,w:Worker,state=workerState(s,id,w)):[string?,string?]{
   if(state==='Working'||state==='Ready'||state==='Off')return []
   if(state==='Busy')return [w.slot_limit===1?'Its slot is in use':'All '+w.slot_limit+' slots are in use','It takes more when a call ends.']
   if(state==='Needs sign-in')return [signIn(w.provider,w.peer)]
