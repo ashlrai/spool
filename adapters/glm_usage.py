@@ -54,6 +54,19 @@ def deadline(*_):
     raise TimeoutError()
 
 
+def windows_fetch(timeout):
+    # Windows has no SIGALRM. Keep the one-shot process bounded even if the
+    # server keeps sending just enough bytes to reset the socket timeout.
+    connections = []
+    pending = background(lambda: fetch(connections))
+    try:
+        return pending.result(timeout=timeout)
+    except FutureTimeout:
+        for connection in connections:
+            connection.close()
+        raise
+
+
 def refuse(status):
     """Explain a refusal, sent as the HTTP status or as the envelope code."""
     if status in (401, 403):
@@ -209,6 +222,9 @@ def readings(rows, now, *, summary=False):
         require(type(used) in (int, Decimal) and 0 <= used <= 100)
         remaining = int((100 - Fraction(used)) * 100)
         reset = reset_time(row.get("nextResetTime"), now, period)
+        if remaining == 10000 and row.get("nextResetTime") is None and not summary:
+            # Its time starts with the first use. This stands in until the next reading.
+            reset = now + 900
         windows[period] = {"remaining_bps": remaining, "reset_at": reset}
         if summary:
             windows[period]["state"] = summary_state(row, used, reset, now, period)
@@ -259,16 +275,7 @@ def observe(argv):
         mappings[period] = target
 
     if args.fetch and WINDOWS:
-        # Windows has no SIGALRM. Keep the one-shot process bounded even if the
-        # server keeps sending just enough bytes to reset the socket timeout.
-        connections = []
-        pending = background(lambda: fetch(connections))
-        try:
-            raw = pending.result(timeout=10)
-        except FutureTimeout:
-            for connection in connections:
-                connection.close()
-            raise
+        raw = windows_fetch(10)
     elif args.fetch:
         # A socket timeout alone would restart on every incoming byte.
         previous = signal.signal(signal.SIGALRM, deadline)

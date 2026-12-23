@@ -498,6 +498,29 @@ test("a full model list is read in one pass instead of rescanning for every mode
   });
 });
 
+test("1M suffixes and skipped rows still match and check effort levels", async () => {
+  const rows = [
+    { value: "opus[1m]", resolvedModel: "claude-opus-5-6[1m]", supportedEffortLevels: ["low", "max"] },
+    { value: "claude-sonnet-5-5[1m]", supportedEffortLevels: ["low", "high"] },
+    { value: "haiku", resolvedModel: "claude-haiku-latest", supportedEffortLevels: ["low"] },
+    { value: "haiku", resolvedModel: "claude-haiku-5-5", supportedEffortLevels: ["medium", "high"] },
+  ];
+  const sample = await collect(mock([builtin], events(), {}, rows), { names: true }, {});
+  assert.deepEqual(sample.models, {
+    claude: {
+      opus: { model: "claude-opus-5-6", place: 0, efforts: ["low", "max"] },
+      "claude-sonnet-5-5": { model: "claude-sonnet-5-5", place: 1, efforts: ["low", "high"] },
+      haiku: { model: "claude-haiku-5-5", place: 2, efforts: ["medium", "high"] },
+    },
+  });
+  const broken = [
+    { value: "opus[1m]", resolvedModel: "claude-opus-5-6[1m]", supportedEffortLevels: ["--print"] },
+  ];
+  const plain = await collect(mock([builtin], events(), {}, broken), { names: true }, {});
+  assert.equal(plain.windows["claude-week"].remaining_bps, 3998);
+  assert.ok(!("models" in plain));
+});
+
 test("a late result does not make the usage report look newer", async (t) => {
   let clock = 1893456000000;
   t.mock.method(Date, "now", () => clock);

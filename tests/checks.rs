@@ -1454,6 +1454,26 @@ fn a_first_plan_names_a_broken_package_and_still_finds_the_rest() {
 }
 
 #[test]
+fn a_first_plan_names_a_package_whose_scripts_field_is_not_an_object() {
+    let repo = Repo::plain(&[
+        ("package.json", "{\"scripts\":[\"cat a\"]}\n"),
+        ("Makefile", "test:\n\tcat a\n"),
+        ("a", "\n"),
+    ]);
+    let (ok, said) = repo.check(&["--write", "--list"]);
+    assert!(ok && ids(&said) == ["make-test"], "{said}");
+    assert!(left(&said, "package.json").contains("`scripts` is not a JSON object"));
+}
+
+#[test]
+fn a_first_plan_keeps_valid_scripts_when_one_is_not_a_string() {
+    let package = json!({"scripts":{"test":"cat a","note":["not a string"],"empty":null}});
+    let repo = Repo::plain(&[("package.json", &package.to_string()), ("a", "\n")]);
+    let (ok, said) = repo.check(&["--write", "--list"]);
+    assert!(ok && ids(&said) == ["npm-test"], "{said}");
+}
+
+#[test]
 fn a_first_plan_leaves_out_what_watches_by_its_short_option() {
     // For npm the same option names a workspace.
     let package = json!({"scripts":{"test":"tsc -w","check":"npm run tsc -w web"}});
@@ -1655,6 +1675,42 @@ fn a_first_plan_list_works_when_a_plan_is_already_there() {
     assert!(ok && said["status"] == "listed", "{said}");
     assert_eq!(ids(&said), ["make-test"]);
     assert_eq!(fs::read(repo.root().join("checks.json")).unwrap(), before);
+}
+
+#[test]
+fn a_first_plan_ignores_workflow_install_flags_with_values() {
+    let package = json!({"scripts":{"test":"cat a.js"},"devDependencies":{"tool":"1"}});
+    let repo = Repo::plain(&[
+        ("package.json", &package.to_string()),
+        ("package-lock.json", "{}\n"),
+        ("a.js", "\n"),
+        (
+            ".github/workflows/ci.yml",
+            "steps:\n  - run: npm ci --prefix=../outside\n  - run: npm install --global=true\n",
+        ),
+    ]);
+    let (ok, said) = repo.check(&["--write", "--list"]);
+    assert!(ok, "{said}");
+    assert_eq!(said["checks"][0]["first"], "npm ci");
+}
+
+#[test]
+fn a_first_plan_prepares_node_packages_for_direct_js_tools() {
+    let package = json!({"devDependencies":{"eslint":"1"}});
+    let repo = Repo::plain(&[
+        ("package.json", &package.to_string()),
+        ("package-lock.json", "{}\n"),
+        ("pyproject.toml", "[tool.pytest.ini_options]\n"),
+        (
+            ".github/workflows/ci.yml",
+            "steps:\n  - run: |\n      eslint .\n      vitest run\n",
+        ),
+    ]);
+    let (ok, said) = repo.check(&["--write", "--list"]);
+    assert!(ok, "{said}");
+    assert_eq!(ids(&said), ["eslint", "vitest-run", "pytest"]);
+    assert_eq!(said["checks"][0]["first"], "npm ci");
+    assert_eq!(said["checks"][1]["first"], "npm ci");
 }
 
 fn holding(repo: &Repo) {

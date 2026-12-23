@@ -158,11 +158,6 @@ fn check(
         "{} is empty. Write a pool file or pass one with --pool",
         path.display()
     );
-    ensure!(
-        std::str::from_utf8(&raw).is_ok(),
-        "{} is not valid UTF-8. Pass the pool file with --pool",
-        path.display()
-    );
     // Parser errors can quote private pool values. Name only the file.
     let pool = read::<Pool>(path).ok().with_context(|| {
         format!(

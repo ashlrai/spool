@@ -1337,6 +1337,23 @@ fn project_import_takes_identical_files_once_however_many_copies_exist() {
 }
 
 #[test]
+fn project_import_takes_crlf_and_lf_copies_once() {
+    let f = Fixture::new();
+    f.init();
+    fs::create_dir(f.path("docs")).unwrap();
+    let count = |preview: &Value| preview["memories"].as_array().unwrap().len();
+    let lf = "Run the tests.\n".repeat(600);
+    let crlf = lf.replace('\n', "\r\n");
+    f.write("docs/AGENTS.md", &lf);
+    let single = count(&f.ok(&["project", "docs"]));
+    assert!(single > 1);
+    f.write("docs/CLAUDE.md", &crlf);
+    f.write("docs/GEMINI.md", &crlf);
+    let copies = f.ok(&["project", "docs"]);
+    assert_eq!(count(&copies), single);
+}
+
+#[test]
 fn an_offline_worker_is_checked_once_however_many_requests_are_queued() {
     let mut checks = Vec::new();
     for count in [1, 3] {

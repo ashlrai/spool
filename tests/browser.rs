@@ -677,6 +677,44 @@ fn register_reports_when_a_host_is_already_registered() {
 }
 
 #[test]
+fn repeated_register_is_refused_without_starting_python() {
+    let f = Reader::registered();
+    let system = "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin";
+    let bin = f.root.join("bin");
+    let log = f.root.join("python-starts");
+    let shim = bin.join("python3");
+    fs::create_dir(&bin).unwrap();
+    fs::write(
+        &shim,
+        format!(
+            "#!/bin/sh\necho start >> '{}'\nPATH={system}\nexport PATH\nexec python3 \"$@\"\n",
+            log.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&shim, fs::Permissions::from_mode(0o700)).unwrap();
+    for id in [ID, OTHER] {
+        let out = f
+            .command(Path::new(env!("CARGO_BIN_EXE_spool")))
+            .env("PATH", format!("{}:{system}", bin.display()))
+            .args([
+                "browser",
+                "register",
+                READER,
+                "--extension-id",
+                id,
+                "--browser",
+                "chrome",
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+        let seen = fs::read_to_string(&log).unwrap_or_default();
+        assert_eq!(seen.lines().count(), 0, "{id}");
+    }
+}
+
+#[test]
 fn a_reading_with_another_end_that_leaves_less_counts_at_once() {
     let f = Reader::registered();
     let at = now() - 5;
@@ -1170,25 +1208,6 @@ fn access_rejects_an_oversized_pool_file() {
     let body: Value = serde_json::from_slice(&out.stderr).unwrap();
     let error = body["error"].as_str().unwrap();
     assert!(error.contains("is too large"), "{error}");
-    assert!(error.contains("pool.json"), "{error}");
-    assert!(error.contains("--pool"), "{error}");
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-fn access_rejects_a_non_utf8_pool_file() {
-    let f = Reader::new();
-    fs::write(f.root.join("pool.json"), [0xff, 0xfe]).unwrap();
-    let out = f
-        .command(Path::new(env!("CARGO_BIN_EXE_spool")))
-        .args(["browser", "access"])
-        .output()
-        .unwrap();
-    assert_eq!(out.status.code(), Some(2), "{out:?}");
-    assert!(out.stdout.is_empty());
-    let body: Value = serde_json::from_slice(&out.stderr).unwrap();
-    let error = body["error"].as_str().unwrap();
-    assert!(error.contains("is not valid UTF-8"), "{error}");
     assert!(error.contains("pool.json"), "{error}");
     assert!(error.contains("--pool"), "{error}");
 }

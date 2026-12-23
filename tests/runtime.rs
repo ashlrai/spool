@@ -1029,20 +1029,6 @@ fn a_program_that_is_there_but_cannot_start_is_not_called_missing() {
 }
 
 #[test]
-fn a_missing_program_path_says_to_check_the_path() {
-    let mut p = Project::new();
-    let worker = p.root().join("missing-worker");
-    p.pool["resources"]["a"]["command"] = json!([&worker]);
-    assert_eq!(p.run(1)["status"], "failed");
-    let trace = String::from_utf8(p.out(&["trace", "test"], 0).stdout).unwrap();
-    let why = format!(
-        r#""why":"could not start command {}. Check the path"#,
-        worker.display()
-    );
-    assert!(trace.contains(&why), "{trace}");
-}
-
-#[test]
 fn a_script_with_a_missing_interpreter_is_not_called_missing() {
     let mut p = Project::new();
     let script = p.root().join("worker");

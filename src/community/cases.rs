@@ -257,16 +257,15 @@ impl Challenge {
                  s must enable exactly one more B call while leaving A unchanged."
             ),
             Busy => format!(
-                "B costs at least two units. A costs exactly {n} units more than B. Set c to cover \
+                "B costs at least two units. A costs exactly {n} more than B. Set c to cover \
                  at least two A calls and s to cover at least twice c. A week's worth of units \
                  divided by 168 hours rounds up to one unit. The hourly budget rises to the \
                  cheapest available call. Only B can run until its slot is occupied, then only A."
             ),
             Grant => format!(
-                "A costs more than B (a > b) and B costs at least two units (b >= 2). A spends \
-                 first from c expiring credits. B uses the remaining shared units. Increasing c \
-                 by one must give A one more call and cost B exactly {n} calls. Both still run \
-                 at least once."
+                "A costs more than B and B costs at least two units. A spends first from c \
+                 expiring credits. B uses the remaining shared units. Increasing c by one must \
+                 give A one more call and cost B exactly {n} calls. Both still run at least once."
             ),
             Tie => format!(
                 "A costs less than B. Both must be able to afford the same whole number of calls \
@@ -282,7 +281,7 @@ impl Challenge {
             ),
             Checks => {
                 return format!(
-                    "A project has files 1 to a (a is 1..150). File k imports file k+b, if there is \
+                    "A project has files 1 to a (a <= 150). File k imports file k+b, if there is \
                      one (b is 1..4). Each file has one check. It runs when that file changed or \
                      any file that it leads to, over any number of imports. Files c and d are two \
                      different ones (each 1..a). Changing only file c must run exactly {n} checks, \
@@ -478,27 +477,11 @@ impl Rule {
 }
 
 impl Challenge {
-    fn find_example(self, mut fits: impl FnMut(Numbers) -> bool) -> Option<Numbers> {
-        match self.rule {
-            Checks => u8::try_from(self.n * 3)
-                .ok()
-                .map(|a| [a, 2, (self.n * 2 - 1) as u8, (self.n * 2) as u8])
-                .filter(|&v| self.rule.covers(v) && fits(v)),
-            Pause => u8::try_from(self.n)
-                .ok()
-                .map(|n| match n {
-                    150 => [17, 8, 75, 24],
-                    _ => [9, 8, n, 16],
-                })
-                .filter(|&v| self.rule.covers(v) && fits(v)),
-            _ => self.rule.inputs(fits),
-        }
-    }
-
     // The bundled offline worker searches the public input space. It never
     // runs the engine, reads the answer file or supplies expected results.
     pub(super) fn example(self) -> Result<Numbers> {
-        let found = self.find_example(|v| self.rule.expected(v).is_some_and(|(n, _)| n == self.n));
+        let fits = |v| self.rule.expected(v).is_some_and(|(n, _)| n == self.n);
+        let found = self.rule.inputs(fits);
         found.context("no example for this challenge")
     }
 
@@ -898,32 +881,5 @@ mod tests {
         assert_eq!(conflicts, 0);
         let merged = parse(&text).unwrap();
         assert_eq!([merged[&one], merged[&other]], [Some(first), Some([1; 4])]);
-    }
-
-    #[test]
-    fn checks_example_does_not_scan_smaller_file_counts() {
-        let c = Challenge {
-            rule: Checks,
-            n: 50,
-        };
-        let mut checked = 0;
-        let found = c.find_example(|v| {
-            checked += 1;
-            c.rule.expected(v).is_some_and(|(n, _)| n == c.n)
-        });
-        assert_eq!(found, Some([150, 2, 99, 100]));
-        assert_eq!(checked, 1);
-    }
-
-    #[test]
-    fn pause_example_does_not_scan_the_input_space() {
-        let c = Challenge { rule: Pause, n: 1 };
-        let mut checked = 0;
-        let found = c.find_example(|v| {
-            checked += 1;
-            c.rule.expected(v).is_some_and(|(n, _)| n == c.n)
-        });
-        assert_eq!(found, Some([9, 8, 1, 16]));
-        assert_eq!(checked, 1);
     }
 }

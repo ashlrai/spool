@@ -1531,7 +1531,9 @@ class Keeper:
                 return self.report("not_due")
             if when in ("now", "check"):
                 for row in places.values():
+                    # Its day begins again, too, or the next pass would forget what follows.
                     row.pop("tries", None)
+                    row.pop("since", None)
                 self.data.update(held=None, held_for=None)
             # GitHub is asked again before every exchange, but not twice in a row.
             asked = 0 <= now - self.data.get("checked_at", 0) < 900

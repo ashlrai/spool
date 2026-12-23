@@ -263,17 +263,27 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
     let policy: Option<Policy> = options.policy.as_deref().map(read).transpose()?;
     if let Some(p) = &policy {
         ensure!(
-            p.version == 1
-                && p.pool_sha256 == hash(pool)?
-                && p.routes.values().all(|a| pool.actions.contains_key(a)),
-            "invalid batch policy"
+            p.version == 1,
+            "unsupported batch policy version {}",
+            p.version
         );
+        ensure!(
+            p.pool_sha256 == hash(pool)?,
+            "batch policy does not match the current pool"
+        );
+        for (family, action) in &p.routes {
+            ensure!(
+                pool.actions.contains_key(action),
+                "batch policy routes family {} to unknown action {}",
+                family,
+                action
+            );
+        }
     }
     let base = options.file.parent().unwrap();
     // A bare file name has an empty parent, which cannot be resolved.
     let home = base.join(".").canonicalize()?;
     let mut seen = BTreeSet::new();
-    let mut roots: Vec<(PathBuf, &str)> = vec![];
     let mut missions = vec![];
     for job in &batch.jobs {
         identifier(&job.id)?;
@@ -319,15 +329,6 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
             "root of job {} is outside the batch file's folder",
             job.id
         );
-        for (other, other_id) in &roots {
-            ensure!(
-                !root.starts_with(other) && !other.starts_with(&root),
-                "root of job {} overlaps job {}",
-                job.id,
-                other_id
-            );
-        }
-        roots.push((root, &job.id));
         mission.check_public(dir)?;
         missions.push((mission, real));
     }
@@ -369,7 +370,7 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
     let dir = state.join("batches").join(&options.id);
     let path = dir.join("manifest.json");
     let _guard = if options.resume {
-        ensure!(dir.try_exists()?, "batch does not exist");
+        ensure!(dir.try_exists()?, "batch {} does not exist", options.id);
         Some(lock(&dir.join("lock"))?)
     } else {
         None
@@ -387,7 +388,8 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
     } else {
         ensure!(
             options.resume || !dir.try_exists()?,
-            "batch exists, inspect runs or use --resume"
+            "batch {} exists, inspect runs or use --resume",
+            options.id
         );
         Manifest {
             binding,

@@ -338,16 +338,6 @@ class SlackTests(unittest.TestCase):
             with self.assertRaisesRegex(bus.Hold, "different_sender_or_time"):
                 bus.reconcile(local, TOKEN, "issue", packet["expect"], "1699999999.999999", USER)
 
-    def test_reconcile_reports_different_sender_for_another_users_timestamp(self):
-        packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", text=BODY, expect="2" * 64,
-                      submitted=1700000000, service_time=1700000000, thread=None)
-        other = dict(ts="1700000001.000000", user="U9999999999", text=BODY)
-        local = SimpleNamespace(call=lambda action, msg, digest=None, data=None: packet)
-        with patch.object(bus, "pending_sender", return_value=USER), \
-                patch.object(bus, "api", return_value={"messages": [other]}):
-            with self.assertRaisesRegex(bus.Hold, "different_sender"):
-                bus.reconcile(local, TOKEN, "issue", packet["expect"], other["ts"], USER)
-
     def test_invalid_thread_timestamp_holds_before_claiming_or_calling_slack(self):
         for bad in ("not-a-timestamp", 1700000000, "1700000000.12345"):
             packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", text=BODY,

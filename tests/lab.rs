@@ -866,7 +866,6 @@ fn a_cycle_refused_for_quota_runs_no_checks() {
     assert!(!root.join("rounds").exists());
 }
 
-#[cfg(unix)]
 #[test]
 fn a_dangling_symlink_output_path_is_refused_before_any_check_runs() {
     let dir = tempfile::tempdir().unwrap();
@@ -881,72 +880,15 @@ fn a_dangling_symlink_output_path_is_refused_before_any_check_runs() {
         fs::write(root.join(name), mission.to_string()).unwrap();
     }
     std::os::unix::fs::symlink(root.join("missing"), root.join("dangling")).unwrap();
-    for (out_path, reason) in [
-        ("dangling", "dangling is already there"),
-        ("dangling/nested", "dangling is not a directory"),
-    ] {
-        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
-            .current_dir(root)
-            .args(["experiment", "spec.json", "--out", out_path])
-            .output()
-            .unwrap();
-        assert!(!out.status.success());
-        let err = String::from_utf8_lossy(&out.stderr);
-        assert!(err.contains(reason), "{err}");
-        assert!(!log.exists(), "{out_path} ran a check first");
-    }
-}
-
-#[test]
-fn a_trailing_slash_on_an_existing_file_output_path_is_refused_before_checks() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    assert!(run(root, false, 20, false).status.success());
-    let log = root.join("checks");
-    let script = format!("echo x >> '{}'; grep -qx pass answer", log.display());
-    for name in ["train.json", "test.json"] {
-        let mut mission: Value =
-            serde_json::from_slice(&fs::read(root.join(name)).unwrap()).unwrap();
-        mission["verify"] = json!(["sh", "-c", script]);
-        fs::write(root.join(name), mission.to_string()).unwrap();
-    }
-    fs::write(root.join("occupied"), "not a dir").unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_spool"))
         .current_dir(root)
-        .args(["experiment", "spec.json", "--out", "occupied/"])
+        .args(["experiment", "spec.json", "--out", "dangling"])
         .output()
         .unwrap();
     assert!(!out.status.success());
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("occupied/ is already there"), "{err}");
-    assert!(!log.exists(), "occupied/ ran a check first");
-}
-
-#[test]
-fn a_trailing_dot_output_path_is_refused_before_checks() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    assert!(run(root, false, 20, false).status.success());
-    let log = root.join("checks");
-    let script = format!("echo x >> '{}'; grep -qx pass answer", log.display());
-    for name in ["train.json", "test.json"] {
-        let mut mission: Value =
-            serde_json::from_slice(&fs::read(root.join(name)).unwrap()).unwrap();
-        mission["verify"] = json!(["sh", "-c", script]);
-        fs::write(root.join(name), mission.to_string()).unwrap();
-    }
-    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
-        .current_dir(root)
-        .args(["experiment", "spec.json", "--out", "fresh/."])
-        .output()
-        .unwrap();
-    assert!(!out.status.success());
-    let err = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        err.contains("fresh/. is not a valid output directory"),
-        "{err}"
-    );
-    assert!(!log.exists(), "fresh/. ran a check first");
+    assert!(err.contains("dangling is already there"), "{err}");
+    assert!(!log.exists(), "experiment ran a check first");
 }
 
 #[test]

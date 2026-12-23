@@ -99,11 +99,8 @@ fn setting() -> Result<PathBuf> {
 }
 
 fn allowed() -> usize {
-    let file = setting().ok();
-    let said = file.as_ref().and_then(|file| read(file).ok());
-    let broken = file.is_some_and(|file| file.exists());
-    said.unwrap_or(if broken { 1 } else { all() - all() / 4 })
-        .clamp(1, all())
+    let said = setting().and_then(|file| read(&file)).ok();
+    said.unwrap_or(all() - all() / 4).clamp(1, all())
 }
 
 /// Zero goes back to the usual share.
@@ -151,30 +148,20 @@ fn ready(cores: usize, shared: bool) -> Vec<File> {
     turn.flatten().unwrap_or_default()
 }
 
-fn turn(cores: usize, locks: Vec<File>) -> Turn {
-    MINE.set(match locks.len() {
-        0 => cores.clamp(1, jobs()),
-        locked => locked,
-    });
-    Turn {
-        before: 0,
-        _cores: locks,
-    }
-}
-
 /// Wait until there is room for work that keeps so many cores busy. A quarter of
 /// them is a fair guess for a check that does not say.
 pub(crate) fn take(cores: Option<usize>) -> Turn {
-    let before = MINE.get();
-    if before > 0 {
-        return Turn {
-            before,
-            _cores: vec![],
-        };
+    let (before, mut locks) = (MINE.get(), vec![]);
+    if before == 0 {
+        let own = OWN.load(Ordering::Relaxed);
+        let cores = cores.unwrap_or(if own > 0 { own } else { all() / 4 });
+        locks = ready(cores, own == 0);
+        MINE.set(cores.clamp(1, jobs()));
     }
-    let own = OWN.load(Ordering::Relaxed);
-    let cores = cores.unwrap_or(if own > 0 { own } else { all() / 4 });
-    turn(cores, ready(cores, own == 0))
+    Turn {
+        before,
+        _cores: locks,
+    }
 }
 
 /// Wait like `take`, for work that another computer may do meanwhile. None when
@@ -195,7 +182,11 @@ pub(crate) fn take_unless(cores: usize, gone: impl Fn() -> bool) -> Option<Turn>
             other => break other.unwrap_or_default(),
         }
     };
-    Some(turn(cores, locks))
+    MINE.set(cores.clamp(1, jobs()));
+    Some(Turn {
+        before: 0,
+        _cores: locks,
+    })
 }
 
 /// Whether this computer has no room for more work: some of it waits for cores, or

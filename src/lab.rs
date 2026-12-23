@@ -433,29 +433,11 @@ fn load_round(pool: &Pool, path: &Path, seen: &mut BTreeSet<String>) -> Result<R
 
 // Checks and probes can be slow, so refuse a used directory before them.
 fn check_fresh(out: &Path) -> Result<()> {
-    let raw = out.as_os_str().as_encoded_bytes();
-    let trimmed = &raw[..raw.iter().rposition(|&b| b != b'/').map_or(0, |i| i + 1)];
     ensure!(
-        !trimmed.ends_with(b"/."),
-        "{} is not a valid output directory. Name another output directory.",
-        out.display()
-    );
-    let path: PathBuf = out.components().collect();
-    ensure!(
-        path.symlink_metadata().is_err(),
+        out.symlink_metadata().is_err(),
         "{} is already there. Name another output directory.",
         out.display()
     );
-    // The leaf stat is NotFound when a parent is missing or dangling.
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            ensure!(
-                parent.is_dir(),
-                "{} is not a directory. Name another output directory.",
-                parent.display()
-            );
-        }
-    }
     Ok(())
 }
 

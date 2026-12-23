@@ -181,13 +181,17 @@ fn accepted(
         if err.state == "reconcile_required" {
             // Only a real unresolved local reply to this exact root may
             // appear in an error. Never echo arbitrary interpreter strings.
-            let id = err.id.filter(|id| {
-                err.check_local_receipt
-                    && matches!(opts.action, Action::Replies { .. })
-                    && key(id)
-                    && delivery::pending(pool, state, id)
-                        .is_ok_and(|p| p["pool_sha256"] == scope && p["thread_root"] == opts.id)
-            })?;
+            let id = err.id?;
+            if !err.check_local_receipt
+                || !matches!(opts.action, Action::Replies { .. })
+                || !key(&id)
+            {
+                return None;
+            }
+            let pending = delivery::pending(pool, state, &id).ok()?;
+            if pending["pool_sha256"] != scope || pending["thread_root"] != opts.id {
+                return None;
+            }
             return Some(json!({"state":"reconcile_required","check_local_receipt":true,"id":id}));
         }
         return (err.check_local_receipt
@@ -335,29 +339,26 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
     }
     let _lease = crate::upkeep::using_tools(&state)?;
     // A claimed message can never be posted again, nor checked for a first
-    // post. A pending check requires an unresolved attempt, a reconcile
-    // requires an attempt, and a reply scan requires a delivered thread. Do
-    // not start an interpreter only to learn that from the same ledger.
-    let held = match &opts.action {
-        Action::Post(_) | Action::Check { pending: false, .. } => {
-            match delivery::preview(pool, &state, opts.id.clone()) {
-                Ok(preview) => {
-                    if let Action::Post(ref review) = opts.action {
-                        if preview["expect"] != review.expect {
-                            return Ok(hold("preview_changed"));
-                        }
-                    }
-                    false
-                }
-                Err(_) => true,
-            }
-        }
-        Action::Reconcile { .. } => !load(pool, &state)
+    // post. A pending check requires an unresolved attempt, and a reconcile
+    // requires an attempt. Do not start an interpreter only to learn that
+    // from the same ledger.
+    let unclaimed_only = matches!(
+        opts.action,
+        Action::Post(_) | Action::Check { pending: false, .. }
+    );
+    let held = if unclaimed_only {
+        load(pool, &state)
             .ok()
             .flatten()
-            .is_some_and(|t| t.bus.outgoing(&opts.id)),
-        Action::Replies { .. } => !delivered(pool, &state, scope, &opts.id),
-        Action::Check { pending: true, .. } => delivery::pending(pool, &state, &opts.id).is_err(),
+            .is_some_and(|t| t.bus.outgoing(&opts.id))
+    } else if matches!(opts.action, Action::Reconcile { .. }) {
+        load(pool, &state)
+            .ok()
+            .flatten()
+            .is_some_and(|t| !t.bus.outgoing(&opts.id))
+    } else {
+        matches!(opts.action, Action::Check { pending: true, .. })
+            && delivery::pending(pool, &state, &opts.id).is_err()
     };
     if held {
         return Ok(hold("local_hold"));

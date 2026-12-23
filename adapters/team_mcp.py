@@ -327,11 +327,13 @@ class Native:
         self.proposal = getattr(args, "proposal", None)
         require(self.proposal is None or (matches(self.proposal, KEY) and self.actor != "leader"))
 
-    def call(self, command, body, fields, cancelled):
+    def call(self, name, fields, cancelled, checked=None):
+        catalog = TOOLS if self.proposal is None else PROPOSAL
+        require(name in catalog and (self.contribute or catalog[name][0] in READS))
+        command, body = checked or arguments(name, fields, self.actor, self.proposal)
         public = command[0] in PUBLIC
         argv = [self.spool, "--pool", self.pool, *([] if public else ["team", "--expect-pool", self.scope]), *command]
-        require(program(self.spool) and self.spool.resolve(strict=True) == self.spool
-                and self.pool.resolve(strict=True) == self.pool
+        require(program(self.spool) and self.pool.resolve(strict=True) == self.pool
                 and self.pool.is_file() and not cancelled.is_set())
         env = {"SYSTEMROOT": os.environ["SYSTEMROOT"]} if os.name == "nt" else {}
         child = subprocess.Popen(argv, cwd=self.spool.parent, env=env, shell=False, stdin=subprocess.PIPE,
@@ -425,10 +427,10 @@ class Server:
             work = self.jobs.get()
             if work is None:
                 return
-            request_id, modern, name, fields, cancelled, (command, body) = work
+            request_id, modern, name, fields, cancelled, checked = work
             try:
                 if not cancelled.is_set() and not self.disconnected:
-                    view = self.native.call(command, body, fields, cancelled)
+                    view = self.native.call(name, fields, cancelled, checked)
                     text = view if isinstance(view, str) else encode(view).decode("utf8")
                     value = dict(isError=False, content=[dict(type="text", text=text)])
                     if self.structured and text is not view:

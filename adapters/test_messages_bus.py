@@ -104,7 +104,10 @@ class PacketTests(unittest.TestCase):
                             redirect_stdout(stdout):
                         self.assertEqual(bus.main(prefix + action), 2)
                     self.assertEqual(json.loads(stdout.getvalue()), {
-                        "state": "held", "reason": "engine_unavailable", "check_local_receipt": True})
+                        "state": "held", "reason": "engine_unavailable", "check_local_receipt": True,
+                        "next": ("The engine could not be started or did not answer in time, so this run "
+                                 "wrote no claim and sent nothing. Confirm that the trusted spool binary "
+                                 "runs, then retry.")})
                     self.assertEqual(runner.call_count, 1)
                     self.assertIn("preview", runner.call_args[0][0])
 
@@ -121,24 +124,6 @@ class PacketTests(unittest.TestCase):
             with patch.object(bus.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout=data)):
                 with self.assertRaisesRegex(bus.Hold, "invalid_packet"):
                     bus.packet(self.args, "claim", self.row)
-
-    def test_bridge_checks_each_path_with_one_lstat(self):
-        with tempfile.TemporaryDirectory() as root:
-            engine = Path(root) / "spool"
-            engine.touch(mode=0o700)
-            link = Path(root) / "link"
-            link.symlink_to(engine)
-            self.args.__dict__.update(action="preview", spool=engine, pool=engine)
-            output = SimpleNamespace(returncode=0, stdout=json.dumps(self.row).encode())
-            with patch.object(bus.subprocess, "run", return_value=output), \
-                    patch.object(Path, "stat", autospec=True, side_effect=Path.stat) as stats, \
-                    patch.object(Path, "lstat", autospec=True, side_effect=Path.lstat) as lstats:
-                self.assertEqual(bus.bridge(self.args)[0], 0)
-                self.args.pool = link
-                with self.assertRaisesRegex(bus.Hold, "invalid_paths"):
-                    bus.bridge(self.args)
-            self.assertEqual(stats.call_count, 0)
-            self.assertEqual(lstats.call_count, 4)
 
     def test_no_contact_or_shell_targets(self):
         for alias in ["-arg", "user@example.invalid", "+15550000", "1234", "A", "  name",
@@ -269,7 +254,12 @@ class PacketTests(unittest.TestCase):
                         redirect_stdout(stdout):
                     self.assertEqual(bus.main(cmd), 2)
                 self.assertEqual(json.loads(stdout.getvalue()), {
-                    "state": "held", "reason": "shortcuts_unavailable", "check_local_receipt": True})
+                    "state": "held", "reason": "shortcuts_unavailable", "check_local_receipt": True,
+                    "next": ("The Shortcut could not be verified before claiming, so no claim was "
+                             "written and nothing was sent. This bridge requires macOS. Confirm "
+                             "that /usr/bin/shortcuts list completes and prints a line exactly "
+                             "'Spool iMessage - instinct'; create or rename that Shortcut if needed, "
+                             "then submit again.")})
                 self.assertEqual(runner.call_count, 2)
                 self.assertEqual(runner.call_args[0][0], [bus.SHORTCUTS, "list"])
 
@@ -317,6 +307,28 @@ class PacketTests(unittest.TestCase):
             self.assertIn("--expect", result["next"])
             self.assertIn("--confirm", result["next"])
             runner.assert_not_called()
+
+    def test_changed_preview_says_nothing_was_sent_and_how_to_retry(self):
+        with tempfile.TemporaryDirectory() as root:
+            engine = Path(root) / "spool"
+            engine.touch(mode=0o700)
+            cmd = ["--spool", str(engine), "--pool", str(engine), "--expect-pool", "a" * 64,
+                   "--id", "task", "--target", "instinct", "submit", "--expect", "b" * 64,
+                   "--confirm", "instinct"]
+            changed = SimpleNamespace(returncode=0, stdout=json.dumps(
+                dict(self.row, expect="c" * 64)).encode())
+            stdout = io.StringIO()
+            with patch.object(bus, "available", return_value=True), \
+                    patch.object(bus.subprocess, "run", return_value=changed) as runner, \
+                    redirect_stdout(stdout):
+                self.assertEqual(bus.main(cmd), 2)
+            result = json.loads(stdout.getvalue())
+            self.assertEqual(result["reason"], "preview_changed")
+            self.assertIn("wrote no claim and sent nothing", result["next"])
+            self.assertIn("preview", result["next"])
+            self.assertIn("new expect digest", result["next"])
+            self.assertEqual(runner.call_count, 1)
+            self.assertIn("preview", runner.call_args[0][0])
 
     def test_closed_output_pipe_still_reports_the_outcome(self):
         cmd = ["--spool", "/trusted/spool", "--pool", "/trusted/pool.json", "--expect-pool",

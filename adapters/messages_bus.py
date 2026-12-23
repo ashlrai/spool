@@ -9,7 +9,6 @@ import json
 import os
 from pathlib import Path
 import re
-import stat
 import subprocess
 import sys
 import unicodedata
@@ -64,12 +63,12 @@ def packet(args, action, reviewed=None):
         row = json.loads(completed.stdout.decode("utf-8"), object_pairs_hook=unique)
     except (ValueError, RecursionError):
         raise Hold("invalid_packet") from None
-    check(isinstance(row, dict) and row.keys() == FIELDS and type(row["version"]) is int
-          and row["version"] == 1)
     if reviewed is not None:
         # The reviewed packet already passed every check below.
-        check(row == reviewed)
+        check(row == reviewed and type(row["version"]) is int)
         return reviewed
+    check(isinstance(row, dict) and row.keys() == FIELDS and type(row["version"]) is int
+          and row["version"] == 1)
     check(row["pool_sha256"] == args.expect_pool and row["id"] == args.id
           and row["transport"] == "imessage" and row["workspace"] == "local"
           and row["target"] == args.target, "route_changed")
@@ -99,11 +98,8 @@ def available(name):
 def bridge(args):
     check(re.fullmatch(KEY, args.id) and re.fullmatch(DIGEST, args.expect_pool)
           and re.fullmatch(ALIAS, args.target), "invalid_scope")
-    try:
-        for path in (args.spool, args.pool):
-            check(path.is_absolute() and stat.S_ISREG(path.lstat().st_mode), "invalid_paths")
-    except OSError:
-        raise Hold("invalid_paths") from None
+    for path in (args.spool, args.pool):
+        check(path.is_absolute() and path.is_file() and not path.is_symlink(), "invalid_paths")
     check(args.spool.name == "spool" and os.access(args.spool, os.X_OK), "invalid_engine")
     name = "Spool iMessage - " + args.target
     if args.action == "preview":
@@ -153,10 +149,24 @@ def main(argv=None):
         if str(reason) == "local_hold":
             result["next"] = ("The engine refused and this run sent nothing. To see why, run: spool --pool POOL "
                               "bus --expect-pool POOL_SHA256 preview --id ID")
+        if str(reason) == "engine_unavailable":
+            result["next"] = ("The engine could not be started or did not answer in time, so this run "
+                              "wrote no claim and sent nothing. Confirm that the trusted spool binary "
+                              "runs, then retry.")
         if str(reason) == "review_required":
             result["next"] = ("The reviewed values were not confirmed, so this run sent nothing. "
                               "Run preview again, then pass its expect digest as --expect "
                               "and its target as --confirm.")
+        if str(reason) == "preview_changed":
+            result["next"] = ("The queued message no longer matches --expect, so this run wrote "
+                              "no claim and sent nothing. Run preview again, review the current "
+                              "message, and submit with the new expect digest.")
+        if str(reason) == "shortcuts_unavailable":
+            result["next"] = ("The Shortcut could not be verified before claiming, so no claim was "
+                              "written and nothing was sent. This bridge requires macOS. Confirm "
+                              "that /usr/bin/shortcuts list completes and prints a line exactly "
+                              "'Spool iMessage - %s'; create or rename that Shortcut if needed, "
+                              "then submit again." % args.target)
     except (Exception, KeyboardInterrupt):
         code, result = 2, {"state": "unavailable", "check_local_receipt": True}
     try:
