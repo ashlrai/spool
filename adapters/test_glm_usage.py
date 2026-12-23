@@ -519,6 +519,23 @@ class GlmTests(unittest.TestCase):
         self.invoke(envelope(SHORT), "--fetch", reason="too large")
         self.assertEqual(self.response.read.call_count, 1)
 
+    def test_observe_reuses_argument_parser_across_calls(self):
+        data = envelope(SHORT, WEEK)
+        short = {"remaining_bps": 8765, "reset_at": NOW + 600}
+        week = {"remaining_bps": 0, "reset_at": NOW + 4 * 86400}
+        with patch.object(glm_usage, "Parser", wraps=glm_usage.Parser) as make_parser:
+            self.invoke(data, expected={"5h": short, "weekly": week})
+            self.invoke(data, *MAPS, expected={"short": short, "week": week})
+            self.invoke(
+                data,
+                "--summary",
+                expected={
+                    "5h": dict(short, state="reported"),
+                    "weekly": dict(week, state="exhausted"),
+                },
+            )
+        self.assertEqual(make_parser.call_count, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

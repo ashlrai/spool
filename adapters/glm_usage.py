@@ -220,7 +220,7 @@ class Parser(argparse.ArgumentParser):
         raise QuotaError("Use --summary for display or --map PERIOD=WINDOW for collection.")
 
 
-def observe(argv):
+def _parser():
     parser = Parser(
         description=__doc__,
         allow_abbrev=False,
@@ -230,7 +230,14 @@ def observe(argv):
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--map", action="append", default=[], metavar="PERIOD=WINDOW")
     mode.add_argument("--summary", action="store_true", help="show both periods and reset issues")
-    args = parser.parse_args(argv)
+    return parser
+
+
+PARSER = _parser()
+
+
+def observe(argv):
+    args = PARSER.parse_args(argv)
     mappings = {}
     for mapping in args.map:
         period, _, target = mapping.partition("=")
