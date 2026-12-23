@@ -46,6 +46,7 @@ class CiPlanTests(unittest.TestCase):
                 env = {"GITHUB_EVENT_NAME": event, "GITHUB_REF": "refs/heads/main", "GITHUB_OUTPUT": str(out), "SPOOL_MEMORY": tmp}
                 everything = list(ci_plan.LINUX_SHARDS)
                 with patch.dict(ci_plan.os.environ, env), \
+                        patch.object(ci_plan, "git_tree", return_value="treesha"), \
                         patch.object(ci_plan, "needed_linux_shards", return_value=everything), \
                         patch.object(ci_plan, "same_tree_verified", return_value=same_tree):
                     ci_plan.main()
