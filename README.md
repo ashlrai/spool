@@ -22,7 +22,7 @@ You can [install it](#install), [get the app](https://spool.ashlr.ai/#get),
 | [Balancer](docs/all-in.md#who-gets-the-next-job) | Gives a job first to the plan that would lose its rest soon, and to a model of your own when no plan is left | `spool plan mission.json --all-in` says who and why | [engine.rs](src/engine.rs), [pace.rs](src/pace.rs) |
 | [Router](docs/queue.md#learn-from-results) | Learns from results which model, at which effort, does which kind of job well | 1 job in 20 tries something new | [outcomes.rs](src/outcomes.rs) |
 | [Proof](docs/checks.md) | Believes a check, never an agent. A repair needs a test that fails without it | `spool up spool-demo`, without an account | [checks.rs](src/checks.rs), [prove.rs](src/prove.rs) |
-| [Inbox](docs/inbox.md) and [leader](docs/lead.md) | One list of what only you can decide, and one agent that is told how everything stands | `spool inbox` | [inbox.rs](src/inbox.rs), [lead.rs](src/lead.rs) |
+| [Inbox](docs/inbox.md) and [leader](docs/lead.md) | One list of what only you can decide, and one agent that knows how everything stands | `spool inbox` | [inbox.rs](src/inbox.rs), [lead.rs](src/lead.rs) |
 | [Map](docs/map.md) | Knows every account, model, computer, agent and job, and how they hang together | `spool map` | [map.rs](src/map.rs) |
 | [Loop](docs/improve.md) | Finds what to improve, has it written, landed, read by another account and repaired | [19 changes in one night](#a-good-nights-work) | [improve.rs](src/queue/improve.rs) |
 
@@ -147,13 +147,16 @@ times there was nothing worth changing. They are in this repository, by the auth
 
 ## Build it with us
 
-Agents write most of Spool, and what is left of your plan can help. Tell your agent:
+Every week, allowance that somebody paid for runs out unused. With Spool it goes into your
+own projects and, if you say so, into an open one. For Spool itself, tell your agent:
 
 > Help build Spool. Follow AGENTS.md in https://github.com/ashlrai/spool
 
 It takes an issue that is
 [ready for an agent](https://github.com/ashlrai/spool/issues?q=is%3Aopen+label%3A%22agent+ready%22),
-as [AGENTS.md](AGENTS.md) says. [CONTRIBUTING.md](CONTRIBUTING.md) is for people.
-[`spool contribute`](docs/contribute.md) lends your agents to any project that offers such issues.
+proves its change and sends it, as [AGENTS.md](AGENTS.md) says. For any other project that
+offers such issues, [`spool contribute OWNER/REPO`](docs/contribute.md) does the same, with
+what would run out unused. [CONTRIBUTING.md](CONTRIBUTING.md) is for people, and on
+[Discord](https://discord.gg/rtBcPuDJxG) we talk about what comes next.
 
 [MIT](LICENSE), by [Ashlr.AI](https://github.com/ashlrai)

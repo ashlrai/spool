@@ -25,12 +25,16 @@ only you can decide.
   ([checks.rs](../src/checks.rs), [prove.rs](../src/prove.rs))
 - **You are asked in one place.** What only you can decide lies in [one list](inbox.md), and an
   answer does at once what has to be done. The [leader](lead.md) is one of your own agents.
-  It is told how everything stands, answers and suggests, and never acts.
+  It looks up [in the map](lead.md#it-looks-things-up) how everything stands, answers and
+  suggests, and never acts.
   ([inbox.rs](../src/inbox.rs), [lead.rs](../src/lead.rs))
 - **You can see everything and have to watch nothing.** [One map](map.md) knows what there is
   and how it goes. You can follow [each step of a call](live.md), see [what it
   costs](analytics.md#see-what-it-costs), and [steer a job](queue.md#steer-a-job-with-a-note)
   while it runs. ([map.rs](../src/map.rs), [trace.rs](../src/trace.rs))
+- **What is left should not be lost.** Every week, allowance that somebody paid for runs out
+  unused. It goes into your own projects and, if you say so, into [an open
+  one](contribute.md), Spool first of all. ([contribute.rs](../src/contribute.rs))
 - **It has to work on itself.** Agents [write, land, read and repair](improve.md) most of Spool,
   and the traces of that work say what to improve next. A tool that cannot keep its own
   project going would not keep yours. ([improve.rs](../src/queue/improve.rs))
@@ -87,8 +91,8 @@ known](all-in.md#what-a-handoff-preserves).
 - **Agents elsewhere.** Spool shows what [an agent with a computer of its
   own](team.md#agents-with-a-computer-of-their-own) works on or waits for. It does not hand
   it jobs yet, nor a session in a maker's cloud, and its questions are not in the inbox.
-- **A leader that looks things up.** Today it knows only what it is told with your question.
-- **Checks on another computer** when this one is full.
+- **Help that lands by itself.** `spool contribute` opens a pull request. Somebody of the
+  project still has to merge it.
 
 ## Is it getting better?
 
