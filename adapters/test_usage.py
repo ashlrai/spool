@@ -221,6 +221,16 @@ if asked:
         self.fake_cli("codex", answer % (report, {"id": 3, "error": {"message": PRIVATE}}))
         self.env["SPOOL_MODELS"] = "1"
         self.check(*args, short=4500)
+        # Unsafe model or effort names are dropped without leaking earlier rows.
+        valid = row("gpt-6.3-astra", True)
+        for bad in (
+            dict(valid, model="--config=" + PRIVATE),
+            dict(valid, defaultReasoningEffort="medium\n" + PRIVATE),
+            dict(valid, supportedReasoningEfforts=[{"reasoningEffort": "--flag"}]),
+        ):
+            self.fake_cli("codex", answer % (report, {"id": 3, "result": {"data": [valid, bad]}}))
+            self.env["SPOOL_MODELS"] = "1"
+            self.check(*args, short=4500)
 
     def test_what_is_left_of_metas_plan_is_asked_for_without_a_prompt(self):
         # The frames follow the protocol that Meta publishes. Nobody here has an account.

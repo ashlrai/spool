@@ -398,18 +398,25 @@ def read_codex(child):
         # the settings of its user, so it takes the default of this list. The
         # limits count without it.
         with suppress(Exception):
+            found = {}
             # Spool's worker always goes to OpenAI, whatever the settings name.
             for place, row in enumerate(ask("model/list", 3, {"modelProvider": "openai"})["data"]):
+                model = row["model"]
+                effort = row["defaultReasoningEffort"]
+                require(isinstance(model, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,95}", model))
+                require(isinstance(effort, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,31}", effort))
                 fast = row.get("defaultServiceTier") in ("fast", "priority")
-                uses = {"model": row["model"], "effort": row["defaultReasoningEffort"], "fast": fast, "place": place}
+                uses = {"model": model, "effort": effort, "fast": fast, "place": place}
                 levels = [level["reasoningEffort"] for level in row.get("supportedReasoningEfforts") or ()]
+                require(all(isinstance(level, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,31}", level) for level in levels))
                 # Ultra is max with helpers, and Spool's worker lets Codex start none.
                 # Persistent works on for hours.
                 uses["efforts"] = [level for level in levels if level not in ("ultra", "persistent")]
                 uses["faster"] = not fast and any(tier["id"] == "priority" for tier in row.get("serviceTiers") or ())
-                models[row["model"]] = uses
+                found[model] = uses
                 if row["isDefault"] is True:
-                    models["default"] = uses
+                    found["default"] = uses
+            models = found
     return limits, models
 
 
