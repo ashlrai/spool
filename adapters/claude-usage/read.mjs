@@ -218,11 +218,14 @@ export async function collect(query, options, config) {
   let timer;
   const run = async () => {
     const commands = await stream.supportedCommands();
-    const matches = commands.filter(
-      (item) => item.name === "usage" || item.aliases?.includes("usage"),
-    );
-    if (!matches.length) throw told(NO_PLAN);
-    check(matches.length === 1 && matches[0].name === "usage" && matches[0].builtin === true);
+    let usage;
+    for (const item of commands) {
+      const exact = item.name === "usage";
+      if (!exact && !item.aliases?.includes("usage")) continue;
+      check(!usage && exact && item.builtin === true);
+      usage = true;
+    }
+    if (!usage) throw told(NO_PLAN);
     const names = options.names && (await aliases(stream));
     approve(true);
     const allowed = new Set([

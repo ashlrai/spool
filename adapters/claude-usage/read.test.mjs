@@ -578,6 +578,36 @@ test("unsupported, custom and shadowed names close input without submitting a pr
   }
 });
 
+test("stop scanning supported commands as soon as usage is custom or shadowed", async () => {
+  const rest = Array.from({ length: 200 }, (_, i) => ({ name: `cmd-${i}`, aliases: ["other"] }));
+  for (const [head, limit] of [
+    [[{ ...builtin, builtin: false }], 1],
+    [[{ name: "other", aliases: ["usage"] }], 1],
+    [[builtin, { name: "other", aliases: ["usage"] }], 2],
+    [[builtin, builtin], 2],
+  ]) {
+    let reads = 0;
+    const commands = [...head, ...rest].map((item) => ({
+      ...item,
+      get name() {
+        reads++;
+        return item.name;
+      },
+    }));
+    const state = {};
+    await assert.rejects(
+      collect(mock(commands, events(), state), {}, {}),
+      (err) => err.constructor === Error,
+    );
+    assert.equal(reads, limit);
+    assert.deepEqual(state, { closed: true });
+  }
+  await assert.rejects(
+    collect(mock([builtin, ...rest, { name: "other", aliases: ["usage"] }], events(), {}), {}, {}),
+    (err) => err.constructor === Error,
+  );
+});
+
 test("reject mixed sessions, tools, credit fallback and any model execution", async () => {
   for (const edit of [
     (e) => e[0].tools.push("shell"),
