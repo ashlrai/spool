@@ -22,7 +22,7 @@ with (root/'calls').open('a') as log:
 end = time.monotonic() + 15
 while any((root/h).exists() for h in ('hold', 'hold-'+job, 'hold '+name)) and time.monotonic() < end:
     time.sleep(0.02)
-if (root/'twice').exists() and (root/'calls').read_text().count(job + ' ') == 1:
+if name == 'bad' or (root/'twice').exists() and (root/'calls').read_text().count(job + ' ') == 1:
     print(json.dumps(dict(brief='edit', edits={'code':'wrong'})))
     sys.exit()
 if name == 'flaky':
@@ -949,6 +949,8 @@ fn another_try_goes_back_to_its_agent_once_that_has_a_place() {
                 pool["resources"][name]["probe"] = json!(true);
             }
         });
+        // Who is known to be good at it gets the next try too.
+        f.remember(&[("mine", 5, true)]);
         fs::write(f.root().join("twice"), "").unwrap();
         f.add_slow_check("one", 2);
         for hold in ["hold", "hold-wrong"] {
@@ -1046,6 +1048,29 @@ fn what_failed_its_check_goes_to_whoever_does_best() {
 }
 
 #[test]
+fn while_nobody_is_good_at_it_somebody_new_gets_the_next_try() {
+    let f = Fleet::new(&["bad", "good"]);
+    let args = [&WORK[..], &["--all-in"]].concat();
+    for (id, calls) in [("one", "one bad\none good\n"), ("two", "two good\n")] {
+        f.mission(id);
+        f.change("m.json", |mission| mission["attempts"] = json!(2));
+        f.json(&["queue", "add", "m.json", "--id", id]);
+        f.json(&args);
+        assert_eq!(f.calls(), calls);
+        fs::remove_file(f.root().join("calls")).unwrap();
+        assert_eq!(f.json(&["queue", "status", id])["status"], "verified");
+    }
+    let why = f.json(&["queue", "status", "two"])["why"].to_string();
+    let said = "good gets a try first: with bad, 0 of 1 such jobs succeeded";
+    assert!(why.contains(said), "{why}");
+    // When all of them failed, whoever failed less goes first.
+    f.remember(&[("bad", 1, false), ("bad", 1, false), ("good", 9, false)]);
+    f.add("three");
+    f.json(&args);
+    assert_eq!(f.calls(), "three good\n");
+}
+
+#[test]
 fn whoever_does_best_comes_next_when_somebody_gives_no_answer() {
     let f = Fleet::new(&["flaky", "other", "quick"]);
     let tries = [
@@ -1112,6 +1137,32 @@ fn a_worker_without_a_model_works_with_what_did_best() {
         let second = if gone { "one codex\n" } else { first };
         assert_eq!(f.calls(), [first, second].concat());
         assert_eq!(f.json(&["queue", "status", "one"])["status"], "verified");
+    }
+}
+
+#[test]
+fn while_no_model_is_good_at_it_the_one_that_failed_least_works() {
+    let f = codex(&["gpt-6.2-sol", "gpt-6.3-astra"]);
+    let (sol, astra) = ((SOL.0, 60, false), (ASTRA.0, 10, false));
+    let new = " --model gpt-6.3-astra --effort low";
+    let why = "With GPT-6.2-Sol low, 0 of 1 such jobs succeeded.";
+    for (id, tries, model, says) in [
+        ("one", &[sol][..], new, why),
+        ("two", &[sol, astra], "", "Only"),
+        (
+            "three",
+            &[sol, astra, sol],
+            new,
+            "With GPT-6.2-Sol low, 0 of 2",
+        ),
+    ] {
+        f.remember(tries);
+        f.add(id);
+        f.json(&WORK);
+        let calls = f.calls();
+        assert!(calls.ends_with(&format!("{id} codex{model}\n")), "{calls}");
+        let job = f.json(&["queue", "status", id]);
+        assert!(job["why"].as_str().unwrap().contains(says), "{job}");
     }
 }
 

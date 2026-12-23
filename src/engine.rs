@@ -332,6 +332,8 @@ pub struct Choice {
     /// Who does best at this kind of job alone. Each try after a failed check goes
     /// there first. Kept with the plan, so that a resume decides the same.
     pub best: Option<String>,
+    /// Nobody did this kind of job well yet, so such a try goes to who had none.
+    pub unproven: bool,
     pub next_reset: Option<u64>,
     pub pace: Option<pace::Pace>,
     pub action: String,
@@ -705,7 +707,8 @@ impl Engine<'_> {
 
     /// An action that lately needed more than twice as long as the best for
     /// each good result of this kind of job goes after the others. Among the
-    /// rest the usual order decides.
+    /// rest the usual order decides. While nobody had one, whoever failed least
+    /// goes first.
     pub(crate) fn rank_queue_choice(
         &self,
         choice: &mut Choice,
@@ -721,10 +724,8 @@ impl Engine<'_> {
         let free = pool.actions.keys().filter(|id| !out.contains_key(*id));
         let free: Vec<_> = free.collect();
         let best = free.iter().map(|id| costs.ms[*id]).min().unwrap_or(0);
-        let slow: Vec<_> = free
-            .into_iter()
-            .filter(|id| costs.ms[*id] > best * SLOW)
-            .collect();
+        let most = if costs.unproven() { best } else { best * SLOW };
+        let slow: Vec<_> = free.into_iter().filter(|id| costs.ms[*id] > most).collect();
         let Some(slowest) = slow.iter().max_by_key(|id| (costs.ms[**id], **id)) else {
             return Ok(());
         };
@@ -1079,6 +1080,7 @@ impl Engine<'_> {
             placement: None,
             learning: None,
             best: None,
+            unproven: false,
             next_reset: self.deadline(&pool.actions[&name], ledger, at),
             pace: self
                 .permissions
@@ -1701,6 +1703,9 @@ impl Engine<'_> {
         }
         if let Some(best) = c.best {
             plan["best"] = json!(best);
+        }
+        if c.unproven {
+            plan["unproven"] = json!(true);
         }
         let workers = self.pool.resources.iter();
         let picks: Map<_> = workers

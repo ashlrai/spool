@@ -597,6 +597,7 @@ fn prepare(
         };
         let (history, desk) = (&cache.history, &mut cache.desk);
         let known = |pool| history.costs(&outcomes::ways(pool, ledger), family, at);
+        choice.unproven = opts.learn && known(&picked).is_none_or(|costs| costs.unproven());
         // Nobody waits for a job without a priority, so it may try something new. A judge
         // has one: every verdict it gives counts as good, which says nothing about it.
         let open = if e.priority == 0 { &open[..] } else { &[] };
@@ -615,8 +616,10 @@ fn prepare(
             if let Some(costs) = &costs {
                 engine.rank_queue_choice(&mut choice, costs, ledger, at)?;
                 choice.best = engine.best(costs);
-                let more = history.took_over((pool, &picked), &choice.action, ledger, family, at);
-                choice.why += &more.unwrap_or_default();
+            }
+            let more = history.took_over((pool, &picked), &choice.action, ledger, family, at);
+            choice.why += &more.unwrap_or_default();
+            if let Some(costs) = &costs {
                 // Nobody waits for what the improvement loop writes, but a place of a plan
                 // that stays empty is lost.
                 let at_once = e.priority == 0
