@@ -15,7 +15,8 @@ cd my-pool
 ```
 
 The first command writes the files and contacts nobody. Enter the new folder before
-running commands that use `pool.json`. Then follow the steps printed by `spool init`.
+running commands that use `pool.json`. Skip the printed `cd` step if you are already
+inside that folder; follow the remaining steps.
 [Start](start.md) shows the whole way with real output.
 
 ## Choose the accounts
@@ -183,10 +184,13 @@ spool init my-pool --connect muse --project /absolute/path/to/repository
 It is started as `muse exec --json` in a copy of your project, inside Spool's fence and without
 its own sandbox, because macOS starts none inside another. Spool reads its steps, its model and
 its tokens, and tells apart that it is not signed in and that its plan is used up. Contributor
-mode is off for these calls, so Meta does not train on them. That mode would make them cost
-less of your plan. To choose a model, add
-`"--model", "muse-spark-1.3"` and `"--reasoning-effort", "high"` before `{prompt}` in
-`pool.json`.
+mode is off for these calls, so Meta does not train on them. With it, Meta gives you more
+usage for the same plan. [Choose its model](#choose-its-model) in `pool.json`.
+
+With `--track muse` in the same command, Spool reads what is left of the plan for these hours
+and for the week, and gives Muse Code work only while there is something. It asks
+`muse serve`, which costs no prompt. Meta calls that part of its protocol experimental. Without
+`--track` it gets 20 calls.
 
 All of this follows [Meta's documentation](https://dev.meta.ai/docs/muse-code) and the
 [protocol it publishes](https://github.com/meta-models/muse-code-sdk). It was tried with a
@@ -204,8 +208,8 @@ Keys come from the environment or [the vault](vault.md), and on
 [another computer](three-macs.md#use-a-coding-agent-there) from its own environment.
 OpenAI needs `OPENAI_API_KEY` and `OPENAI_ORGANIZATION_ID`, and may need
 `OPENAI_PROJECT_ID`. Anthropic needs `ANTHROPIC_API_KEY` and `ANTHROPIC_WORKSPACE_ID`.
-A key for xAI, `XAI_API_KEY`, works with the worker `xai`, which you add
-[by hand](protocol.md#the-pool).
+`XAI_API_KEY` works with the worker `xai`, and `META_API_KEY` for Meta's Muse models with
+the worker `meta`. You add these two [by hand](protocol.md#the-pool).
 
 A provider may go on charging after credits run out. Set a hard limit there.
 
@@ -352,6 +356,17 @@ or [WSL2](#on-windows).
 An agent that was not tried is started the way its maker documents, and nobody here has seen
 it finish a job. [Hand in its first run](#hand-in-a-first-run) if it works for you.
 
+### Choose its model
+
+An agent works with the model of its own settings. Muse Code, OpenCode, Goose, Aider and Pi
+also take one from the pool. Put it before `--` in the worker's `command` in `pool.json`:
+
+```json
+["--model", "muse-spark-1.3", "--effort", "high", "--", "muse", "exec"]
+```
+
+`--effort` says how hard to think, in the agent's own word. Muse Code, Aider and Pi take it.
+
 ### Connect one by hand
 
 An agent that is not in the table works too. For one that speaks the
@@ -379,7 +394,8 @@ calls in all. [Others](usage.md#limits-of-your-own) start over each week or mont
 
 An agent without the protocol works too, if it takes a task and does it in the current
 folder. Write `command` in place of `acp`. It gets the task on standard input, or where one
-of its arguments says `{prompt}`. Spool reads the answer, the model and the tokens from the
+of its arguments says `{prompt}`. The worker's `--model` and `--effort` go where they say
+`{model}` and `{effort}`. Without them, the argument before goes too. Spool reads the answer, the model and the tokens from the
 events of Claude Code, Codex, OpenCode, Pi and Muse Code. From any other it takes the last
 lines as its answer.
 

@@ -224,44 +224,48 @@ exit "$RESULT"
 
     def test_native_jobs_match_the_updater_and_the_six_target_matrix(self):
         runners = {
-            "ubuntu-24.04": ("x86_64-unknown-linux-gnu", "x64", "deb"),
-            "ubuntu-24.04-arm": ("aarch64-unknown-linux-gnu", "arm64", "deb"),
-            "macos-latest": ("aarch64-apple-darwin", "arm64", "app"),
-            "macos-26-intel": ("x86_64-apple-darwin", "x64", "app"),
-            "windows-latest": ("x86_64-pc-windows-msvc", "x64", "nsis"),
-            "windows-11-arm": ("aarch64-pc-windows-msvc", "arm64", "nsis"),
+            "x86_64-unknown-linux-gnu": ("ubuntu-24.04", "x64", "deb"),
+            "aarch64-unknown-linux-gnu": ("ubuntu-24.04-arm", "arm64", "deb"),
+            "aarch64-apple-darwin": ("macos-latest", "arm64", "app"),
+            "x86_64-apple-darwin": ("macos-latest", "arm64", "app"),
+            "x86_64-pc-windows-msvc": ("windows-latest", "x64", "nsis"),
+            "aarch64-pc-windows-msvc": ("windows-11-arm", "arm64", "nsis"),
         }
         self.assertEqual(set(release.PLATFORMS), set(updater.DESKTOP))
-        self.assertEqual(set(release.PLATFORMS), {row[0] for row in runners.values()})
+        self.assertEqual(set(release.PLATFORMS), set(runners))
         text = (release.ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
         rows = re.findall(r"- os: (\S+)\s+target: (\S+)\s+arch: (\S+)\s+bundle: (\S+)"
                           r"\s+standalone: (\S+)", text)
         self.assertEqual(len(rows), 6)
-        self.assertEqual({os: tuple(row[:-1]) for os, *row in rows}, runners)
+        self.assertEqual({target: (os, arch, kind) for os, target, arch, kind, _ in rows}, runners)
         for _, target, _, kind, engine in rows:
             exe = ".exe" if kind == "nsis" else ""
-            self.assertEqual(engine, "../target/desktop-engine/release/spool" + exe)
+            expected = ("../target/desktop-engine/x86_64-apple-darwin/release/spool"
+                        if target == "x86_64-apple-darwin"
+                        else "../target/desktop-engine/release/spool" + exe)
+            self.assertEqual(engine, expected)
             self.assertEqual(release.PLATFORMS[target], (kind, updater.DESKTOP[target]))
             self.assertEqual(release.names(TAG, target), tuple(
                 updater.names(role, target, TAG)[0] for role in ("cli", "desktop")))
+        self.assertNotIn("macos-26-intel", text)
+        self.assertIn("rustup target add", text)
+        self.assertIn("lipo -archs", text)
+        self.assertIn("softwareupdate --install-rosetta --agree-to-license", text)
+        self.assertIn("--target x86_64-apple-darwin", text)
         self.assertIn("working-directory: target/release-checkout/desktop", text)
         self.assertIn("release/spool_release.py stage ${{ matrix.target }}", text)
         # Every package has to open on a clean computer before it is published.
-        self.assertIn("../tests/desktop_launch.py ${{ matrix.bundle }} --hosted-runner", text)
+        self.assertIn("../tests/desktop_launch.py ${{ matrix.bundle }} --hosted-runner --target ${{ matrix.target }}",
+                      text)
+        install = (release.ROOT / ".github/workflows/install.yml").read_text(encoding="utf-8")
+        self.assertIn("os: macos-26-intel", install)
 
     def test_the_gate_waits_for_every_job_that_checks_a_change(self):
-        import importlib.util
-        spec = importlib.util.spec_from_file_location("ci_plan", release.ROOT / "tests/ci_plan.py")
-        ci_plan = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(ci_plan)
         text = (release.ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         rows = re.findall(r"\{name: ([\w ]+), .*part: (\d)/(\d)", text)
-        for shard in ci_plan.LINUX_SHARDS:
-            k, n = shard["part"].split("/")
-            rows.append((shard["name"], k, n))
-        count = len(ci_plan.WINDOWS_PARTS)
+        count = len(re.search(r"part: \[(.*?)\]", text)[1].split(","))
         self.assertIn(f"tests/windows.py ${{{{ matrix.part }}}}/{count}", text)
-        rows += [(f"Windows {k}", k, count) for k in ci_plan.WINDOWS_PARTS]
+        rows += [(f"Windows {k}", k, count) for k in range(1, count + 1)]
         self.assertEqual(release.REQUIRED_CI, {name for name, *_ in rows})
         # No share of the checks is left out.
         for where in ("Linux", "macOS", "Interface", "Windows"):
@@ -311,7 +315,7 @@ exit "$RESULT"
             with patch.object(sys, "argv", ["spool_release.py", "sign"]), patch.object(release, "sign") as sign:
                 release.main()
             sign.assert_called_once_with(env.environ, checkout / "desktop",
-                                         checkout / "target/desktop-engine/release/spool")
+                                         checkout / "target/desktop-engine/release/spool", None)
             for triple, (kind, _) in release.PLATFORMS.items():
                 with patch.object(sys, "argv", ["spool_release.py", "stage", triple]):
                     release.main()
@@ -319,6 +323,19 @@ exit "$RESULT"
                 stage.assert_called_with(TAG, triple, checkout / "desktop/src-tauri/target/release",
                                          checkout / "target/desktop-engine/release" / exe,
                                          target / "release-assets")
+            intel = checkout / "target/desktop-engine/x86_64-apple-darwin/release/spool"
+            intel.parent.mkdir(parents=True)
+            intel.write_bytes(b"intel")
+            app = checkout / "desktop/src-tauri/target/x86_64-apple-darwin/release/bundle/macos/Spool.app"
+            app.mkdir(parents=True)
+            with patch.object(sys, "argv", ["spool_release.py", "sign"]), patch.object(release, "sign") as sign:
+                release.main()
+            sign.assert_called_once_with(env.environ, checkout / "desktop", intel, "x86_64-apple-darwin")
+            with patch.object(sys, "argv", ["spool_release.py", "stage", "x86_64-apple-darwin"]):
+                release.main()
+            stage.assert_called_with(TAG, "x86_64-apple-darwin",
+                                     checkout / "desktop/src-tauri/target/x86_64-apple-darwin/release",
+                                     intel, target / "release-assets")
 
     def test_stage_checks_the_uploaded_cli_and_native_package_for_every_host(self):
         for target, (kind, suffix) in release.PLATFORMS.items():
@@ -369,10 +386,12 @@ exit "$RESULT"
         output = self.root / "assets"
         engine = self.root / "engine"
         engine.write_bytes(b"standalone")
-        with patch.object(release, "run", return_value="host: aarch64-apple-darwin"):
+        with patch.object(release, "run", return_value="host: x86_64-unknown-linux-gnu"):
             with self.assertRaisesRegex(release.ReleaseError, "Expected Rust host"):
                 release.stage(TAG, target, self.root, engine, output)
         self.assertFalse(output.exists())
+        self.assertTrue(release.intel_cross(target, "aarch64-apple-darwin"))
+        self.assertFalse(release.intel_cross("aarch64-apple-darwin", "aarch64-apple-darwin"))
 
         def change(*argv, **_):
             if argv == ("rustc", "-vV"):

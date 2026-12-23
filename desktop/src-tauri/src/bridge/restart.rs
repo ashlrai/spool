@@ -108,7 +108,7 @@ mod tests {
         let calls = root.path().join("calls");
         // As the engine does it: a look that failed ends with 1, and says why.
         let script = format!(
-            "#!/bin/sh\necho \"$SPOOL_FROM_APP $*\" >> '{}'\ncase \"$*\" in\n*'self update') echo '{{\"status\":\"error\"}}'; exit 1;;\n\
+            "#!/bin/sh\necho \"$SPOOL_FROM_APP $*\" >> '{}'\ncase \"$*\" in\n*'self update'*) echo '{{\"status\":\"error\"}}'; exit 1;;\n\
              *) echo '{{\"spool\":{{\"on\":false}}}}';;\nesac\n",
             calls.display()
         );
@@ -116,6 +116,7 @@ mod tests {
         fs::set_permissions(&app.engine.0, fs::Permissions::from_mode(0o700))?;
         let off = ask(&app, "", json!({"op":"updateItself","on":false}))?;
         assert_eq!(off, json!({"on":false}));
+        ask(&app, "", json!({"op":"updateItself"}))?;
 
         let pool = root.path().join("pool.json");
         fs::write(&pool, "{}")?;
@@ -126,7 +127,7 @@ mod tests {
         assert_eq!(checked["spool"]["on"], false);
         let pool = format!("1 --pool {}", ws.file.display());
         let expected = format!(
-            "1 upkeep self off\n1 upkeep status\n{pool} upkeep self update\n{pool} upkeep check\n{pool} upkeep status"
+            "1 upkeep self off\n1 upkeep status\n1 upkeep self update\n1 upkeep status\n{pool} upkeep self update --unasked\n{pool} upkeep check\n{pool} upkeep status"
         );
         let called = fs::read_to_string(calls)?;
         let called: Vec<_> = called.lines().filter(|l| l.contains(" upkeep ")).collect();

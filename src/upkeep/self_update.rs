@@ -32,6 +32,9 @@ pub struct Options {
     /// Activate a developer desktop built locally from attested release source.
     #[arg(long)]
     source: bool,
+    /// For the app. With update, leave what a person has to be there for.
+    #[arg(long, hide = true)]
+    unasked: bool,
 }
 
 fn installed_digest(value: &str) -> std::result::Result<String, &'static str> {
@@ -52,11 +55,20 @@ impl Options {
             self.expect_installed.is_some() == (self.action == "replace-local"),
             "--expect-installed is only valid with replace-local"
         );
+        ensure!(
+            !self.unasked || self.updates(),
+            "--unasked is only valid with update"
+        );
         Ok(())
     }
 
     pub fn updates(&self) -> bool {
         self.action == "update"
+    }
+
+    /// What install.py calls it.
+    pub fn when(&self) -> &'static str {
+        if self.unasked { "check" } else { "now" }
     }
 
     pub fn activates(&self) -> bool {
