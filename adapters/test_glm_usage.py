@@ -387,6 +387,20 @@ class GlmTests(unittest.TestCase):
         self.stdin.buffer.read.assert_not_called()
         self.https.assert_not_called()
 
+    def test_fetch_does_not_displace_an_existing_alarm(self):
+        self.mock(
+            "glm_usage.signal.getitimer", create=True, return_value=(4.0, 0.0)
+        )
+        alarm = self.mock("glm_usage.signal.alarm", create=True)
+        handler = self.mock("glm_usage.signal.signal")
+        self.invoke(
+            envelope(SHORT),
+            "--fetch",
+            expected={"5h": {"remaining_bps": 8765, "reset_at": NOW + 600}},
+        )
+        alarm.assert_not_called()
+        handler.assert_not_called()
+
     def test_windows_result_timeout_closes_the_connection(self):
         class Pending:
             def result(self, timeout):
