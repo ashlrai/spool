@@ -196,6 +196,7 @@ export type Operation =
   | {op:'nameFactory';id:string;name:string}
   | {op:'snapshot';refresh:boolean;since?:number}
   | {op:'menuBar';on?:boolean}
+  | {op:'companion';on?:boolean}
   | {op:'tell';about?:Told['about'];quiet?:string;app?:boolean}
   | {op:'restart';page:{kept:Record<string,unknown>;scroll?:number};seen:boolean}
   | {op:'resumed'}
