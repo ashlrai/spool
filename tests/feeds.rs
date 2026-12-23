@@ -259,6 +259,36 @@ fn identical_clean_inputs_are_checked_once_across_feeds() {
 }
 
 #[test]
+fn identical_broken_inputs_are_checked_once_across_feeds() {
+    let d = Fixture::new();
+    d.profile("one", &["noisy"], 2);
+    d.profile("two", &["b", "noisy"], 2);
+    d.profile("other", &["noisy"], 2);
+    let mut mission: Value =
+        serde_json::from_slice(&fs::read(d.0.path().join("other.mission")).unwrap()).unwrap();
+    mission["goal"] = json!("A different goal.");
+    d.write("other.mission", &mission.to_string());
+    let result = d.queue(&[
+        "work",
+        "--feed",
+        "one=one",
+        "--feed",
+        "two=two",
+        "--feed",
+        "other=other",
+    ]);
+    assert_eq!(result["feeds"]["one"]["counts"], json!({"check_error":1}));
+    assert_eq!(
+        result["feeds"]["two"]["counts"],
+        json!({"queued":1,"check_error":1})
+    );
+    assert_eq!(result["feeds"]["other"]["counts"], json!({"check_error":1}));
+    // One shared failure, plus one for the mission that differs.
+    assert_eq!(d.checks("noisy"), 2);
+    assert_eq!(result["counts"], json!({"verified":1}));
+}
+
+#[test]
 fn timed_feeds_rotate_on_release_without_waiting_an_hour_and_respect_pause() {
     let d = Fixture::new();
     d.profile("broken", &["noisy"], 1);

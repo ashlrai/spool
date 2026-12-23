@@ -303,6 +303,7 @@ function drawNow() {
   const disks = Object.values(q.storage ?? {}).map(hold => hold.words).join(' ')
   return [
     h('section.hero', h('h1', title), h('p', facts), controls()),
+    data.elsewhere && h('p.soft', { key: 'elsewhere' }, data.elsewhere + ' Open it in Spool on your computer.'),
     disks && h('p.notice', { key: 'disks' }, disks),
     live.length > 0 && h('section.cards', { key: 'live', 'aria-label': 'Working now' }, live.map(({ run, call }) => h('article.panel', { key: run.run }, mark(call.worker, 32),
       h('div.flow', h('div', h('b', workerName(call.worker)), h('p', call.role === 'reader' ? 'Reviewing ' : 'Writing ', run.job ? jobName(run.job) : 'a leader reply')),

@@ -146,6 +146,7 @@ def connected(token, workspace, target, labels=None, *, posting=False):
     info = response.get("channel")
     check(isinstance(info, dict) and info.get("id") == target and info.get("is_member") is True
           and info.get("is_archived") is False and info.get("is_ext_shared") is False
+          and not info.get("is_pending_ext_shared")
           and not info.get("is_im") and not info.get("is_mpim"), "channel_not_approved")
     _label(labels, "channel_name", info.get("name"))
     if posting:

@@ -7,7 +7,7 @@ use crate::{
     Permissions,
     awake::Awake,
     engine::{Choice, Desk, Engine, Running, Waits},
-    health, meter, outcomes,
+    factories, health, meter, outcomes,
     storage::Keeper,
 };
 use std::{
@@ -774,6 +774,7 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
         }
         guard
     };
+    factories::remember(pool_path, pool);
     let awake = Awake::shift(pool, &opts.permissions, queue.dir.join("awake.json"));
     let file = queue.dir.join("storage.json");
     let signals = Signals {
@@ -975,6 +976,14 @@ fn consume(
             }
             if active.is_empty() {
                 waiting_for_peer.clear();
+            }
+            if !stopping && ENDED.load(Ordering::Acquire) > 0 {
+                stopping = true;
+                // Say so where everyone looks, unless somebody deleted it all.
+                if queue.dir.exists() {
+                    let _edit = queue.edit()?;
+                    queue.drain(false)?;
+                }
             }
             stopping = stopping
                 || cancelled.load(Ordering::Acquire)

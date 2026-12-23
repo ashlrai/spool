@@ -1,0 +1,253 @@
+/* Makes the website in `out`: the page with the newest downloads, every page of
+   `docs`, all of it again as Markdown for agents, and the lists that search
+   engines read. Vercel runs this before it publishes. It needs Node and nothing
+   installed. Run `node site/build.mjs FOLDER` to look at the result. */
+import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { cpSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname, join, posix } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { parse, plain } from '../desktop/src/markdown.mjs'
+
+const ROOT = fileURLToPath(new URL('..', import.meta.url))
+const OUT = process.argv[2] ?? join(ROOT, 'site/out')
+const SITE = 'https://spool.ashlr.ai'
+const REPO = 'https://github.com/ashlrai/spool'
+
+const read = name => readFileSync(join(ROOT, name), 'utf8')
+function write(name, text) {
+  mkdirSync(dirname(join(OUT, name)), { recursive: true })
+  writeFileSync(join(OUT, name), text)
+}
+const git = (...words) => {
+  try {
+    return execFileSync('git', words, { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 2 ** 28 }).trim()
+  } catch { return '' }
+}
+const safe = text => text.replace(/[&<>"]/g, sign => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[sign])
+/** Puts each value where its name stands. A name without a value stops the build. */
+const fill = (text, values) => text.replace(/\{\{([\w -]+)\}\}/g, (_, name) => {
+  if (values[name] === undefined) throw new Error(`Nothing to put in place of {{${name}}}`)
+  return values[name]
+})
+
+/* What only the history can tell: when a page changed, and how many changes
+   Spool wrote itself. Vercel brings the last few commits, so get the others.
+   Without them the page leaves this out. */
+const changed = {}
+let all = 0, written = 0
+if (process.env.VERCEL && git('rev-parse', '--is-shallow-repository') === 'true') git('fetch', '--quiet', '--unshallow', REPO, 'HEAD')
+if (git('rev-parse', '--is-shallow-repository') === 'false') {
+  let day
+  const trailer = '%(trailers:key=Written-By,valueonly,separator=%x2C)'
+  for (const line of git('log', '--no-merges', '--name-only', `--format=@%cs${trailer}`).split('\n')) {
+    if (line[0] !== '@') changed[line] ??= day
+    else {
+      day = line.slice(1, 11)
+      all++
+      if (line[11]) written++
+    }
+  }
+}
+
+/* Every page: the Markdown it is made from, its address and its place in the list. */
+const list = parse(read('docs/README.md')).find(block => block.type === 'table').rows.slice(1).map(([subject, links]) => ({
+  subject: plain(subject),
+  pages: links.filter(node => node.type === 'link').map(node => ({ file: `docs/${node.to}`, name: plain(node.children) })),
+}))
+const pages = new Map([
+  ['README.md', '/'], ['site/agents.md', '/agents'], ['docs', '/docs'], ['docs/README.md', '/docs'],
+  ...list.flatMap(({ pages }) => pages.map(({ file }) => [file, `/${file.slice(0, -3)}`])),
+])
+
+/** What the website has of its own folder as it is. */
+const kept = name => !/^\.|\.(mjs|json|md)$|^(out|index\.html)$/.test(name)
+
+/** Where a link in a file of the repository leads on the website. What is not here is on GitHub,
+    also the parts of the README, because the first page has others. */
+function place(link, from, readme = false) {
+  if (/^[a-z]+:/.test(link)) return link
+  const [path, part] = link.split('#')
+  const file = path ? posix.join(posix.dirname(from), path) : from
+  const here = file === 'README.md' && part && !readme ? null : pages.get(file) ?? (/^site\//.test(file) && kept(file.slice(5)) ? file.slice(4) : /^docs\/images\//.test(file) ? `/${file}` : null)
+  return (here ?? `${REPO}/blob/main/${file}`) + (part ? `#${part}` : '')
+}
+/** The same for Markdown, which may be read far from here. */
+function away(link, from) {
+  const to = place(link, from, true)
+  if (to[0] !== '/') return to
+  const [path, part] = to.split('#')
+  return SITE + (path === '/' ? '/index' : path) + (path.includes('.') ? '' : '.md') + (part ? `#${part}` : '')
+}
+
+/* Pictures are written as HTML, one for light and one for dark. */
+const PICTURE = /^<picture>\n(?:.*\n)*?<\/picture>$/gm
+
+/** A page for people. @returns {{ title: string, about: string, parts: string[][], body: string }} */
+function toHtml(file) {
+  const names = {}, parts = []
+  const id = text => {
+    const name = text.toLowerCase().replace(/[^\p{L}\p{N}_ -]/gu, '').trim().replace(/ /g, '-')
+    names[name] = (names[name] ?? -1) + 1
+    return names[name] ? `${name}-${names[name]}` : name
+  }
+  const line = nodes => nodes.map(node =>
+    typeof node === 'string' ? safe(node)
+      : node.type === 'break' ? '\n'
+      : node.type === 'code' ? `<code>${safe(node.text).replace(/[\\/]\b/g, '$&<wbr>')}</code>` // A path may go on in the next line.
+      : node.type === 'link' ? `<a href="${safe(place(node.to, file))}">${line(node.children)}</a>`
+      : `<${node.type}>${line(node.children)}</${node.type}>`).join('')
+  const row = (cells, tag) => `<tr>${cells.map(cell => `<${tag}>${line(cell)}</${tag.slice(0, 2)}>`).join('')}</tr>`
+  const html = blocks => blocks.map(block => {
+    if (block.type === 'heading') {
+      const name = id(plain(block.text))
+      if (block.level === 2) parts.push([name, plain(block.text)])
+      return block.level === 1 ? `<h1>${line(block.text)}</h1>`
+        : `<h${block.level} id="${name}"><a href="#${name}">${line(block.text)}</a></h${block.level}>`
+    }
+    if (block.type === 'paragraph') return `<p>${line(block.text)}</p>`
+    if (block.type === 'code') return `<div class="${!block.info || block.info === 'sh' ? 'copy' : 'code'}"><pre><code>${safe(block.text)}</code></pre></div>`
+    if (block.type === 'quote') return `<blockquote>${html(block.blocks)}</blockquote>`
+    if (block.type === 'table') return `<div class="scroll"><table><thead>${row(block.rows[0], 'th scope="col"')}</thead><tbody>${block.rows.slice(1).map(cells => row(cells, 'td')).join('')}</tbody></table></div>`
+    if (block.type === 'list') {
+      const tag = block.start === null ? 'ul' : 'ol'
+      const items = block.items.map(({ blocks }) =>
+        `<li>${blocks.length === 1 && blocks[0].type === 'paragraph' ? line(blocks[0].text) : html(blocks)}</li>`)
+      return `<${tag}${block.start > 1 ? ` start="${block.start}"` : ''}>${items.join('')}</${tag}>`
+    }
+    return '<hr>'
+  }).join('\n')
+  const text = read(file), pictures = text.match(PICTURE) ?? []
+  const body = text.split(PICTURE).map((part, i) => html(parse(part)) + (pictures[i] ?? '')
+    .replace(/(src|srcset)="([^"]+)"/g, (_, name, to) => `${name}="${place(to, file)}"`)
+    .replace(/^[^]* src="([^"]+)[^]*$/, (html, src) => `<a class="shot" href="${src}">${html.replace('<img', '<img loading="lazy"')}</a>`)).join('\n')
+  const blocks = parse(text)
+  let about = ''
+  for (const sentence of plain(blocks.find(block => block.type === 'paragraph').text).split(/(?<=[.?]) /)) {
+    if (about && (about.length + sentence.length > 180 || sentence.endsWith(':'))) break
+    about += (about && ' ') + sentence
+  }
+  return { title: plain(blocks[0].text), about, parts, body }
+}
+
+/** The same page for agents. Every link and picture has its full address. */
+function toMarkdown(file) {
+  const text = read(file).replace(PICTURE, html =>
+    `![${html.match(/alt="([^"]*)"/)[1]}](${html.match(/<img[^>]* src="([^"]*)"/)[1]})`)
+  return `> Every page of Spool: ${SITE}/llms.txt\n\n` + text.split(/(^ *```[^]*?^ *```$|`[^`]+`)/m).map((part, i) =>
+    i % 2 ? part : part.replace(/\]\(([^)\s]+)\)/g, (_, to) => `](${away(to, file)})`)).join('')
+}
+
+const release = JSON.parse(read('site/release.json'))
+const day = new Date(release.date).toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric', timeZone: 'UTC' })
+const apps = Object.entries(release.apps), sizes = apps.map(([, { size }]) => Math.round(size / 1e6))
+const facts = {
+  version: release.version,
+  day,
+  sizes: `${Math.min(...sizes)} to ${Math.max(...sizes)} MB`,
+  ...Object.fromEntries(apps.map(([target, { url }]) => [target, url])),
+  'macos first': release.notarized
+    ? 'Unzip it and move Spool to Applications. macOS asks once whether you want to open it.'
+    : `Unzip it and move Spool to Applications. Apple has not checked this app, so macOS stops it once: open it, click <b>Done</b>, then <a href="https://support.apple.com/en-us/102445">Open Anyway</a> in System Settings, under Privacy &amp; Security.`,
+  written: written
+    ? `Spool’s own agents wrote <a href="${REPO}/commits/main?author=spool@localhost">${written.toLocaleString('en-US')} of its ${all.toLocaleString('en-US')} changes</a> so far.`
+    : 'Agents write most of Spool.',
+}
+
+const made = { '@type': 'Organization', '@id': `${SITE}/#maker`, name: 'Ashlr', url: 'https://ashlr.ai/', sameAs: ['https://github.com/ashlrai'] }
+const about = 'Spool runs Claude Code, Codex, Grok, Devin, Gemini and local models as one team that checks its own work. A free, open-source software factory.'
+const data = [
+  { '@type': 'WebSite', '@id': `${SITE}/#site`, name: 'Spool', alternateName: ['Ashlr Spool', 'spool.ashlr.ai'], url: `${SITE}/`, publisher: { '@id': made['@id'] } },
+  made,
+  {
+    '@type': 'SoftwareApplication', '@id': `${SITE}/#spool`, name: 'Spool', description: about, url: `${SITE}/`, image: `${SITE}/og.png`,
+    applicationCategory: 'DeveloperApplication', operatingSystem: 'macOS, Windows, Linux',
+    softwareVersion: release.version, dateModified: release.date, releaseNotes: `${REPO}/releases/tag/v${release.version}`,
+    downloadUrl: apps.map(([, { url }]) => url), softwareHelp: { '@type': 'CreativeWork', url: `${SITE}/docs` },
+    isAccessibleForFree: true, offers: { '@type': 'Offer', price: 0, priceCurrency: 'USD' }, license: `${REPO}/blob/main/LICENSE`,
+    publisher: { '@id': made['@id'] }, sameAs: [REPO],
+    keywords: ['software factory', 'coding agents', 'agent orchestration', 'multi-agent', 'Claude Code', 'Codex', 'MCP', 'open source'],
+  },
+  { '@type': 'SoftwareSourceCode', name: 'Spool', codeRepository: REPO, programmingLanguage: ['Rust', 'Python', 'TypeScript'], license: `${REPO}/blob/main/LICENSE`, targetProduct: { '@id': `${SITE}/#spool` } },
+]
+const graph = nodes => JSON.stringify({ '@context': 'https://schema.org', '@graph': nodes }).replace(/</g, '\\u003c')
+
+/** Writes a page and its Markdown. The first page, without its middle, is the frame of all others. */
+const frame = read('site/index.html'), map = []
+function page(file, address, { title, about, nodes, main }) {
+  const name = address === '/' ? 'index' : address.slice(1)
+  write(`${name}.html`, fill(main ? frame.replace(/<main[^]*<\/main>/, () => main) : frame, {
+    ...facts, title: safe(title), about: safe(about), address: SITE + address, markdown: `/${name}.md`, data: graph(nodes),
+  }))
+  write(`${name}.md`, toMarkdown(file))
+  map.push({ address, day: changed[file] })
+}
+
+page('README.md', '/', { title: 'Spool: Claude Code, Codex, Grok and local models as one team', about, nodes: data })
+
+const link = (file, name, here) => `<a href="${pages.get(file)}"${file === here ? ' aria-current="page"' : ''}>${safe(name)}</a>`
+const paper = (here, { body, parts }) => {
+  const item = ({ file, name }) => `<li>${link(file, name, here)}${file === here && parts.length > 1 ? `<ul>${parts.map(([id, text]) => `<li><a href="#${id}">${safe(text)}</a></li>`).join('')}</ul>` : ''}</li>`
+  return `<link rel="stylesheet" href="/docs.css">
+<main id="content" class="doc">
+<article>
+${body}
+<p class="small end"><a href="${REPO}/edit/main/${here}">Change this page</a> <a href="${pages.get(here)}.md">Read it as Markdown</a></p>
+</article>
+<nav class="pages" aria-label="Documentation">
+<ul>${item({ file: 'docs/README.md', name: 'All pages' })}${item({ file: 'site/agents.md', name: 'For agents' })}</ul>
+${list.map(({ subject, pages }) => `<p>${safe(subject)}</p><ul>${pages.map(item).join('')}</ul>`).join('\n')}
+</nav>
+</main>`
+}
+const crumbs = (...steps) => [{ '@type': 'BreadcrumbList', itemListElement: steps.map(([name, address], i) => ({ '@type': 'ListItem', position: i + 1, name, item: SITE + address })) }]
+
+const texts = new Map(['site/agents.md', ...list.flatMap(({ pages }) => pages.map(({ file }) => file))].map(file => [file, toHtml(file)]))
+for (const [file, text] of texts) {
+  const address = pages.get(file), { title, about } = text
+  page(file, address, {
+    title: title.includes('Spool') ? title : `${title} - Spool`, about, main: paper(file, text),
+    nodes: crumbs(['Spool', '/'], ...address === '/agents' ? [] : [['Documentation', '/docs']], [title, address]),
+  })
+}
+/* The list of pages gets a line about each. */
+const front = toHtml('docs/README.md')
+page('docs/README.md', '/docs', {
+  title: 'Documentation - Spool', about: 'How to set up Spool, connect coding agents and models, give out jobs, watch them, keep keys safe and build on it.',
+  main: paper('docs/README.md', { parts: [], body: front.body.replace(/<div class="scroll">[^]*?<\/table><\/div>/, () => list.map(({ subject, pages }) =>
+    `<h2>${safe(subject)}</h2>\n<dl>${pages.map(({ file, name }) => `<dt>${link(file, name)}</dt><dd>${safe(texts.get(file).about)}</dd>`).join('')}</dl>`).join('\n')) }),
+  nodes: crumbs(['Spool', '/'], ['Documentation', '/docs']),
+})
+
+/* What the pages show, and the rest of the folder as it is. */
+const pictures = new Set([...pages.keys()].filter(file => file.endsWith('.md')).flatMap(file =>
+  [...read(file).matchAll(/(?:src|srcset)="([^"]+)"/g)].map(([, to]) => place(to, file))).filter(to => to.startsWith('/docs/')))
+for (const name of pictures) cpSync(join(ROOT, name), join(OUT, name))
+for (const name of readdirSync(join(ROOT, 'site'))) {
+  if (kept(name)) cpSync(join(ROOT, 'site', name), join(OUT, name), { recursive: true })
+}
+
+/* For agents: a list of the pages, all of them in one file, and the skill where `npx skills add` looks. */
+const everything = [...pages.keys()].filter(file => file.endsWith('.md'))
+const full = everything.map(file => `<!-- ${SITE}${pages.get(file)} -->\n\n${toMarkdown(file).replace(/^>.*\n\n/, '')}`).join('\n\n')
+write('llms-full.txt', full)
+write('llms.txt', fill(read('site/llms.txt'), {
+  size: `${Math.round(full.length / 1000)} KB`,
+  pages: list.flatMap(({ pages }) => pages.map(({ file, name }) => `- [${name}](${away(file, '')}): ${texts.get(file).about}`)).join('\n'),
+}))
+write('404.md', `# There is no page at this address\n\nEvery page of Spool: ${SITE}/llms.txt\nThe documentation: ${SITE}/docs.md\n`)
+const skill = read('skills/spool/SKILL.md'), skillAt = '/.well-known/agent-skills/spool/SKILL.md'
+write(skillAt, skill)
+write('.well-known/agent-skills/index.json', JSON.stringify({
+  $schema: 'https://schemas.agentskills.io/discovery/0.2.0/schema.json',
+  skills: [{
+    name: 'spool', type: 'skill-md', description: skill.match(/^description: (.*)$/m)[1], url: skillAt,
+    digest: `sha256:${createHash('sha256').update(skill).digest('hex')}`,
+  }],
+}, null, 2))
+write('sitemap.xml', `<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+${map.map(({ address, day }) => `<url><loc>${SITE}${address}</loc>${day ? `<lastmod>${day}</lastmod>` : ''}</url>`).join('\n')}
+</urlset>
+`)
+console.log(`${map.length} pages and Spool ${release.version} in ${OUT}`)

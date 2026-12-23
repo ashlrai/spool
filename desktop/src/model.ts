@@ -1,5 +1,5 @@
 import names from './labels.json'
-import type { ExecutionTarget, Job, Page, Reading, Snapshot, Uses, Worker, Workspace } from './types'
+import type { ExecutionTarget, Job, Page, Reading, Snapshot, Uses, Worker } from './types'
 
 // The item in the menu bar reads the same file, so both use the same names.
 const {workers:providers,meters:labels}: Record<string,Record<string,string>> = names
@@ -35,7 +35,7 @@ export function named(text:string,s:Snapshot){
   return text.replace(/[\w-]+/g,id=>Object.hasOwn(s.workers,id)||Object.hasOwn(s.actions,id)?workerName(id):id)
 }
 export function meterName(id:string){return Object.hasOwn(labels,id)?labels[id]:id}
-export function displayName(ws:Workspace){return ws.name==='pool'?'My factory': /-\d{16,}$/.test(ws.name)?'Practice factory':ws.name}
+export function displayName({name}:{name:string}){return name==='pool'?'My factory': /-\d{16,}$/.test(name)?'Practice factory':name}
 export function shortId(id:string){return id.replace(/([a-f0-9]{8})[a-f0-9]{25,}/g,'$1…')}
 export function jobName(id:string){return id.startsWith('find-')?'Repair '+id.slice(5,13):id.startsWith('community-')?'Community · '+id.slice(10):shortId(id)}
 /** A free name for the job that makes this change again, such as parser-42-r2. */
@@ -108,6 +108,10 @@ export function jobState(state:string){
   if(state==='running'||state==='queued')return 'blue'
   return 'dim'
 }
+/** One that goes on until somebody stops it also counts while its next shift is about to begin. */
+export const running=(s:Snapshot)=>s.queue.consumer_active||!!s.queue.kept
+/** Why such a queue cannot do its work now, though it is tried again and again. */
+export const failing=({queue:q}:Snapshot)=>q.consumer_active?null:q.kept?.error
 /** Nobody takes a job whose pool changed after it was added. */
 export const outdated=(s:Snapshot,j:Job)=>j.pool_sha256!==s.pool_sha256&&[...waits,'held'].includes(j.status)
 /** Whether a person has to settle this job, as needsYou counts them. */
@@ -119,7 +123,7 @@ const answers:Record<string,string>={
 /** What the state of a job means and what to do about it. */
 export function jobSays(s:Snapshot,j:Job){
   if(outdated(s,j))return 'The pool changed after it was added, so nobody takes it.'+(j.pending?'':' Cancel it, and add it again if you still want it.')
-  const {consumer_active:on,paused}=s.queue
+  const {paused}=s.queue,on=running(s)
   const again=paused?'It goes on when you allow new work.':on?'It goes on by itself.':'It goes on when you run the queue.'
   switch(j.status){
     case 'queued':return j.why?named(j.why,s):paused?'It starts when you allow new work.':on?'It waits for its turn.':'It starts when you run the queue.'
@@ -227,7 +231,7 @@ export function leaderRouting(s:Snapshot,chosen:string[]|null){
 }
 export function nextStatus(s:Snapshot){
   const q=s.queue
-  return q.stopping?'Draining':q.paused?'Paused':q.consumer_active?(q.counts.running?'Working':'Listening'):'Idle'
+  return q.stopping?'Draining':q.paused?'Paused':failing(s)?'Failing':running(s)?(q.counts.running?'Working':'Listening'):'Idle'
 }
 export const views:Record<Page,string> = { overview:'Home', live:'Live', queue:'Queue', changes:'Changes', agents:'Everything', usage:'Usage', models:'Models', compute:'Compute', integrations:'Connections',
   routes:'Routes', memory:'Shared memory', network:'Network', analytics:'Analytics', improve:'Improve', updates:'Updates', community:'Contribute' }

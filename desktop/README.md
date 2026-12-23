@@ -61,7 +61,7 @@ The window offers these until you open a pool.
   [sign-ins](../docs/providers.md#see-who-is-signed-in), billing and limits before live use.
 - **Open pool** attaches to an existing `pool.json`. Choose a private
   directory controlled by your OS user. Read the worker and verifier
-  commands before trusting a pool. Review any changed configuration again.
+  commands before trusting a pool.
 
 ## Find your way
 
@@ -95,6 +95,21 @@ On the map, a thread runs from Spool to a computer, the tool on it and the
 model the tool calls. It moves only during a call. Select a card to see its
 accounts. In the list, drag a provider by its heading to move it, or hide it.
 
+## Switch factory
+
+The button at the top of the sidebar lists the factories of this computer, the one at
+work first. One press opens one. You can give each a name, which stays on this computer
+and out of its pool file. `spool factories` shows an agent the same list.
+
+Until you choose one, the app opens the factory at work. If the open one rests while
+another one works, a line on every page and in the menu bar says so. Once dismissed, it
+comes back only for another factory.
+
+You trust each factory by itself, and exactly the pool file that you saw. Any other one
+opens to look at. When the file changes, the app says what is different and has one
+button to allow the new version. Lower limits or another order let nobody do more than
+you allowed, so they need no answer.
+
 ## Keep it in the menu bar
 
 Spool has an item in the menu bar of a Mac, the notification area of Windows
@@ -110,10 +125,12 @@ then be without a current reading.
 
 On a Mac, closing the window leaves Spool in the menu bar. Quit with `Cmd+Q`
 or in the menu. If a shift runs, Spool first says what stops. The shift itself
-goes on until it is done. Quit in the Dock and logging out do not ask. A Mac
-hides items that do not fit, but the Dock still opens the window. Windows
-hides new items and some Linux desktops have no tray, so there closing the
-window quits Spool and asks the same question.
+goes on until it is done. A queue that accepts work **Until I stop it** [keeps
+running](../docs/queue.md#keep-it-running), also after a restart. Quit in the
+Dock and logging out do not ask. A Mac hides items that do not fit, but the
+Dock still opens the window. Windows hides new items and some Linux desktops
+have no tray, so there closing the window quits Spool and asks the same
+question.
 
 A switch in **Settings** turns the item off. Then closing the window quits
 Spool everywhere, without a question.

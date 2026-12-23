@@ -172,7 +172,7 @@ impl Review {
             active()
         });
         self.recheck()?;
-        Ok(result?.0)
+        Ok(result?.passed)
     }
 
     #[cfg(test)]

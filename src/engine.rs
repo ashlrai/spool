@@ -208,6 +208,25 @@ fn receipt(raw: &[u8], status: &str) -> Option<Receipt> {
     (said.version == 1 && said.status == status && known).then_some(said)
 }
 
+/// What the check of a mission said about some files.
+pub(crate) struct Verdict {
+    pub passed: bool,
+    /// The hints that fit what it printed.
+    pub hints: Vec<String>,
+    /// How its program crashed, even if it passed when it ran again.
+    pub crash: Option<&'static str>,
+}
+
+impl Verdict {
+    fn new(passed: bool, crash: Option<&'static str>) -> Self {
+        Self {
+            passed,
+            hints: vec![],
+            crash,
+        }
+    }
+}
+
 pub struct Engine<'a> {
     pub pool: &'a Pool,
     pub state: &'a Path,
@@ -1180,10 +1199,10 @@ impl Engine<'_> {
     }
 
     pub fn check(&self, files: &Map<String>) -> Result<bool> {
-        Ok(self.assess(files)?.0)
+        Ok(self.assess(files)?.passed)
     }
 
-    pub(crate) fn assess(&self, files: &Map<String>) -> Result<(bool, Vec<String>)> {
+    pub(crate) fn assess(&self, files: &Map<String>) -> Result<Verdict> {
         self.assess_while(files, &|| Ok(()))
     }
 
@@ -1193,8 +1212,8 @@ impl Engine<'_> {
         &self,
         files: &Map<String>,
         admitted: &dyn Fn() -> Result<()>,
-    ) -> Result<(bool, Vec<String>)> {
-        let out = self.test_command(
+    ) -> Result<Verdict> {
+        let (out, crash) = self.test_command(
             files,
             &self.mission.verify,
             self.mission.timeout_ms,
@@ -1210,24 +1229,28 @@ impl Engine<'_> {
                     }),
                     "expected failure line missing"
                 );
-                return Ok((false, self.mission.verify_hints.keys().cloned().collect()));
+                return Ok(Verdict {
+                    hints: self.mission.verify_hints.keys().cloned().collect(),
+                    ..Verdict::new(false, crash)
+                });
             }
-            return Ok((
-                false,
-                feedback::select(&self.mission.verify_hints, &out.stdout),
-            ));
+            return Ok(Verdict {
+                hints: feedback::select(&self.mission.verify_hints, &out.stdout),
+                ..Verdict::new(false, crash)
+            });
         }
         // Run guards in independent directories. Never relay a regression
         // check's diagnostics or interpret them as the current goal's hints.
+        let mut verdict = Verdict::new(true, crash);
         for guard in &self.mission.guards {
-            if !self
-                .test_command(files, &guard.verify, guard.timeout_ms, admitted)?
-                .success
-            {
-                return Ok((false, vec![]));
+            let (out, crash) =
+                self.test_command(files, &guard.verify, guard.timeout_ms, admitted)?;
+            verdict = Verdict::new(out.success, crash.or(verdict.crash));
+            if !out.success {
+                break;
             }
         }
-        Ok((true, vec![]))
+        Ok(verdict)
     }
 
     fn test_command(
@@ -1236,14 +1259,24 @@ impl Engine<'_> {
         command: &[String],
         timeout_ms: u64,
         admitted: &dyn Fn() -> Result<()>,
-    ) -> Result<crate::transport::Output> {
+    ) -> Result<(crate::transport::Output, Option<&'static str>)> {
         self.verify_inputs()?;
-        let dir = crate::storage::Folder::new()?;
-        materialize(dir.path(), files)?;
-        admitted()?;
-        let out = sandbox::run(self.pool, command, dir.path(), timeout_ms)?;
+        let once = || {
+            let dir = crate::storage::Folder::new()?;
+            materialize(dir.path(), files)?;
+            admitted()?;
+            let out = sandbox::run(self.pool, command, dir.path(), timeout_ms)?;
+            Ok::<_, anyhow::Error>((dir, out))
+        };
+        let (mut dir, mut out) = once()?;
+        let crash = out.crash();
+        // The computer can be the reason that a program crashes. The second time
+        // in a row it is the change, and that is an answer.
+        if crash.is_some() {
+            (dir, out) = once()?;
+        }
         ensure!(
-            matches!(out.code, Some(0 | 1)),
+            matches!(out.code, Some(0 | 1)) || out.crash().is_some(),
             "verifier infrastructure failure: {:?}",
             out.code
         );
@@ -1282,7 +1315,7 @@ impl Engine<'_> {
                 "verifier modified its inputs: {name}"
             );
         }
-        Ok(out)
+        Ok((out, crash))
     }
 
     pub fn execute(&self, id: &str, choice: Option<Choice>) -> Result<Record> {
@@ -1474,20 +1507,23 @@ impl Engine<'_> {
         sandbox::prove(self.pool)?;
         let sandboxed = self.pool.check_inside.is_some();
         if !rec.events.iter().any(|e| e["event"] == "baseline") {
-            let (passed, ids) = self.assess(&self.files)?;
-            let hint_count = ids.len();
-            if hint_count > 0 {
-                rec.hint_ids.insert(0, ids);
+            let Verdict {
+                passed,
+                hints,
+                crash,
+            } = self.assess(&self.files)?;
+            let mut detail = json!({"passed":passed,"snapshot_sha256":hash(&self.files)?,
+                "hint_count":hints.len(),"sandboxed":sandboxed});
+            if let Some(how) = crash {
+                detail["crashed"] = json!(how);
+            }
+            if !hints.is_empty() {
+                rec.hint_ids.insert(0, hints);
             }
             if passed {
                 rec.status = "already_passing".into();
             }
-            rec.event(
-                dir,
-                "baseline",
-                json!({"passed":passed,"snapshot_sha256":hash(&self.files)?,"hint_count":hint_count,
-                    "sandboxed":sandboxed}),
-            )?;
+            rec.event(dir, "baseline", detail)?;
             if passed {
                 return Ok(rec);
             }
@@ -1529,16 +1565,23 @@ impl Engine<'_> {
             let same = revision.is_some_and(|r| r.candidate_sha256 == sha);
             let changed = files != self.files && !same;
             let check = || self.assess(&files);
-            let (passed, ids) = if changed {
+            let Verdict {
+                passed,
+                hints,
+                crash,
+            } = if changed {
                 queue.map_or_else(check, |queue| queue.between_calls(&rec.id, check))?
             } else {
                 // Exact original bytes already failed the frozen baseline.
                 let known = rec.hint_ids.get(&0).filter(|_| !same);
-                (false, known.cloned().unwrap_or_default())
+                Verdict {
+                    hints: known.cloned().unwrap_or_default(),
+                    ..Verdict::new(false, None)
+                }
             };
-            let hint_count = ids.len();
+            let hint_count = hints.len();
             if hint_count > 0 {
-                rec.hint_ids.insert(step, ids);
+                rec.hint_ids.insert(step, hints);
             }
             if passed {
                 let staged = tempfile::tempdir_in(dir)?;
@@ -1559,6 +1602,9 @@ impl Engine<'_> {
             // Unchanged files are not checked again.
             if changed {
                 detail["sandboxed"] = json!(sandboxed);
+            }
+            if let Some(how) = crash {
+                detail["crashed"] = json!(how);
             }
             // Freeze the recommendation with the rejection. A resume must
             // not recalculate it against another job's newer history.

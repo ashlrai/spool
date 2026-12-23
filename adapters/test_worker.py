@@ -15,7 +15,7 @@ import time
 import together
 from types import SimpleNamespace
 import unittest
-from unittest.mock import ANY, patch
+from unittest.mock import ANY, Mock, patch
 
 import worker
 
@@ -1796,11 +1796,12 @@ print("You are not authenticated.")
                 http = factory.return_value
                 result = http.getresponse.return_value
                 result.status = 200
-                result.read.return_value = json.dumps(response).encode()
+                result.read.return_value = json.dumps({**response, "model": "exact"}).encode()
                 args = worker.argparse.Namespace(
-                    provider=name, model="test", timeout=3, max_tokens=123, replace=False
+                    provider=name, model="test", timeout=3, max_tokens=123, replace=False, steps=Mock()
                 )
                 content, usage = worker.api_request(args, "data", "writer")
+                args.steps.tell.assert_called_once_with(model="exact")
                 self.assertEqual(json.loads(content), ANSWER)
                 self.assertEqual(usage, 11)
                 factory.assert_called_once_with(host, timeout=3, context=ANY)

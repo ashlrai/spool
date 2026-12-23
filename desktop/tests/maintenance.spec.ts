@@ -66,6 +66,7 @@ function factory(){
     switch(req.op){
       case 'bootstrap':return workspace
       case 'catalog':return {open:0,covered:0,challenges:[]}
+      case 'menuBar':return true
       case 'history':return {turns:[],unreadable:0}
       case 'snapshot':
         if(state.lost&&req.refresh)throw Error('Connection lost')
@@ -106,6 +107,12 @@ function factory(){
         workspace.maintenance=req.policy?approval:null
         return workspace
       case 'maintain':return {version:1,status:'deferred',reason:'busy'}
+      case 'work':
+        Object.assign(snapshot.queue,{consumer_active:true,kept:req.keep?{error:null}:null})
+        return {}
+      case 'control':
+        Object.assign(snapshot.queue,{consumer_active:false,kept:null})
+        return {}
       case 'compute':return compute
       case 'topology':return {...header,nodes:[],edges:[]}
       case 'keys':return {keys:[],accounts:[]}
@@ -456,6 +463,13 @@ test('each state of a job says what it means and what to do',async({page,fixture
     await expect(sheet.locator('.modalActions .btn')).toHaveText([...offers.filter(o=>o!=='Run queue'),'Close',...offers.filter(o=>o==='Run queue')])
     await page.keyboard.press('Escape')
   }
+  // Between two shifts of a queue that goes on, nobody has to run it.
+  queue.kept={error:null}
+  await button(page,'Refresh usage and probes').click()
+  await row('next').getByRole('button').click()
+  await expect(sheet.locator('.hint')).toContainText('It waits for its turn.')
+  await expect(sheet.locator('.modalActions .btn')).toHaveText(['Cancel job','Close'])
+  await page.keyboard.press('Escape')
   // One that is over needs no advice. Why its agent got it stands with the rest about the job.
   await row('done').getByRole('button').click()
   await expect(sheet).toContainText('Why this agentOnly local can start this job now.')
@@ -471,6 +485,51 @@ test('each state of a job says what it means and what to do',async({page,fixture
   await page.setViewportSize({width:480,height:800})
   await expect(row('old').locator('td:visible')).toHaveText(['old','Verified',/ago|now/,''])
   expect(await page.locator('.tableWrap').evaluate(e=>e.scrollWidth-e.clientWidth)).toBeLessThan(2)
+})
+
+test('the queue can go on until somebody stops it',async({page,fixture})=>{
+  const {queue}=fixture.snapshot,sheet=page.getByRole('dialog')
+  await page.goto('/')
+  await visit(page,'Work queue')
+  await button(page,'Run queue').click()
+  await expect(sheet).not.toContainText('after a restart')
+  await sheet.getByLabel('Accept work').selectOption('Until I stop it')
+  await expect(sheet).toContainText('The queue goes on while Spool is closed, and after a restart once you sign in. All that time this computer stays awake.')
+  await shot(page,'queue-for-good')
+  await button(page,'Start queue').click()
+  await expect(page.locator('.systemState')).toHaveText('Listening')
+  expect(fixture.calls.filter(c=>c.op==='work')).toEqual([{op:'work',jobs:3,seconds:0,keep:true}])
+  // Between two shifts nothing runs, but the next one is about to begin.
+  queue.consumer_active=false
+  queue.units=1
+  await button(page,'Refresh usage and probes').click()
+  await expect(page.getByText('The queue runs until you stop it. It waits for a job.')).toBeVisible()
+  await expect(page.locator('.systemState')).toHaveText('Listening')
+  await shot(page,'queue-between-shifts')
+  // One that cannot do its work says so. What failed before a shift that runs is over.
+  queue.kept={error:'No space left.'}
+  await button(page,'Refresh usage and probes').click()
+  await expect(page.getByText('The queue failed, and Spool keeps trying until you stop it: No space left.')).toBeVisible()
+  await expect(page.locator('.systemState')).toHaveText('Failing')
+  await shot(page,'queue-fails')
+  queue.consumer_active=true
+  await button(page,'Refresh usage and probes').click()
+  await expect(page.locator('.systemState')).toHaveText('Listening')
+  queue.consumer_active=false
+  // It keeps the access that it started with.
+  await page.getByRole('button',{name:/^Spending mode/}).click()
+  await expect(page.getByRole('group',{name:'Spending mode'})).toContainText('Stop the queue before switching.')
+  await expect(page.getByRole('button',{name:/^Local only/})).toBeDisabled()
+  await button(page,'More settings').click()
+  for(const name of [/^Trust this pool/,/^All-in mode/])await expect(sheet.getByRole('checkbox',{name})).toBeDisabled()
+  await expect(sheet.getByRole('checkbox',{name:/^Keep readings current/})).toBeEnabled()
+  await page.keyboard.press('Escape')
+  await button(page,'Stop').click()
+  await expect(sheet).toContainText('Then it stays off, also after a restart, until you start it again.')
+  await sheet.getByText('Finish the jobs at work').click()
+  await expect(page.getByText('The queue is not running. No job waits.')).toBeVisible()
+  expect(fixture.calls.filter(c=>c.op==='control')).toEqual([{op:'control',action:'drain'}])
+  await expect(button(page,'Run queue')).toBeVisible()
 })
 
 test('a maintenance receipt tells what was freed, and an older one does not guess',async({page,fixture})=>{

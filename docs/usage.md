@@ -19,6 +19,11 @@ repeats it every two minutes, and `--collector codex` reads only that source. Th
 shows what is left in **Resources → Usage**, and whether it lasts at the pace so far.
 An old reading is pale there.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/usage-dark.webp">
+  <img src="images/usage.webp" alt="The Usage page of the app. Two spools show what is left of a plan, one for its window of a few hours and one for its week, and when each starts over.">
+</picture>
+
 A **window** is one limit, such as a week. The percentage comes from the provider. A
 **unit** is Spool's own measure: a full window has 10,000 units in an all-in pool and
 100 in any other, and a call takes one unless you raise `units` for that worker. A long

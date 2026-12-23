@@ -117,6 +117,21 @@ class Readiness(unittest.TestCase):
                                      [("--version",), ("--help",), (group, "--help"), last][:stop+1])
                     self.assertTrue(all(call.args[0] == exe for call in run.call_args_list))
 
+    def test_each_probe_starts_in_an_empty_folder(self):
+        self.stub("codex")
+        steps = iter([VERSIONS["codex"], "Usage: codex\nCommands:\n  login  Sign in",
+                      "Usage: codex login\nCommands:\n  status  Show status", "Logged in using ChatGPT"])
+        seen = []
+
+        def fake(exe, tool, args, folder, deadline):
+            seen.append([path.name for path in folder.iterdir()])
+            (folder / "settings.json").touch()
+            return 0, next(steps)
+
+        with patch.object(access, "run", side_effect=fake):
+            self.assertEqual(access.inspect("codex", 100), IN)
+        self.assertEqual(seen, [[], [], [], []])
+
     def test_missing_and_unverified_providers_never_start_a_prompt(self):
         with patch.object(access, "run") as run:
             self.assertEqual(access.observe()["providers"], {tool: MISSING for tool in access.PROVIDERS})

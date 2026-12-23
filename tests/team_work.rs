@@ -1033,6 +1033,24 @@ fn a_message_cannot_hide_its_reading_order_from_the_operator() {
 }
 
 #[test]
+fn a_request_sent_before_the_clock_moved_back_can_still_be_acknowledged() {
+    let f = Fixture::new();
+    f.init();
+    f.send("one", "operator", "a", None);
+    let path = f.state();
+    let mut saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let at = saved["messages"]["one"]["at"].as_u64().unwrap() + 3600;
+    saved["messages"]["one"]["at"] = json!(at);
+    fs::write(&path, saved.to_string()).unwrap();
+    f.error(&["ack", "--agent", "b", "--id", "one"]);
+    f.ok(&["ack", "--agent", "a", "--id", "one"]);
+    let status = f.ok(&["status"]);
+    assert_eq!(status["messages"][0]["acknowledged_at"], at, "{status}");
+    assert_eq!(f.ok(WORK)["eligible"], 0);
+    assert!(f.events("calls").is_empty());
+}
+
+#[test]
 fn a_mailbox_cannot_take_the_name_of_a_disabled_worker() {
     let mut f = Fixture::new();
     f.pool["resources"]["off"]["disabled"] = json!(true);

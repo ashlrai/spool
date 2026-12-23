@@ -23,7 +23,7 @@ jobs:
     name: ${{ matrix.system }}
     if: github.repository == 'ashlrai/spool'
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
+    timeout-minutes: 40
     permissions:
       contents: read
       attestations: read

@@ -237,6 +237,14 @@ class WatchTests(unittest.TestCase):
                 )
         self.assertFalse(self.calls.exists())
 
+    def test_file_as_source_root_is_not_reported_as_drift(self):
+        spec = json.loads(self.mission.read_text())
+        self.mission.write_text(json.dumps(dict(spec, root="guard.py")))
+        (refusal,) = self.once(code=2)
+        self.assertEqual(refusal["reason"], "missing")
+        self.assertEqual(refusal["component"], "source_root")
+        self.assertFalse(self.calls.exists())
+
     def test_expect_input_race_and_private_errors(self):
         self.mock_spool(before="if action == 'add': source.write_text('after inspection')")
         self.assertEqual(self.once(code=17)[0]["event"], "add_failed")

@@ -161,6 +161,25 @@ for (const bad of [
 """
         self.node(harness, body)
 
+    def test_account_offered_in_an_open_menu_is_not_the_selected_one(self):
+        harness = r"""
+const button = (value, role) => ({value, getAttribute:()=>null, querySelector:()=>null,
+    closest:s => role && s.includes('[role="' + role + '"]') ? {} : null});
+function project(...buttons) {
+    const visible = () => true, text = b => b.value, accounts = [];
+    const document = {querySelectorAll:() => buttons};
+    BODY
+    return JSON.stringify(accounts);
+}
+if (project(button("Selected Org")) !== '["Selected Org"]') process.exit(1);
+for (const role of ["menu", "listbox"]) {
+    const items = [button("Selected Org", role), button("Another Org", role)];
+    if (project(button("Selected Org"), ...items) !== '["Selected Org"]') process.exit(2);
+    if (project(...items) !== "[]") process.exit(3);
+}
+"""
+        self.node(harness, visible._BUTTONS)
+
     def test_meter_without_a_reset_does_not_hide_the_only_known_one(self):
         harness = r"""
 const all = e => [e, ...e.kids.flatMap(all)];

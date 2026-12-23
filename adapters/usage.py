@@ -469,6 +469,12 @@ def fetch(provider, timeout):
             result = decode(child.stdout.read(MAX_BYTES + 1))
             require(child.wait() == 0)
             return result, {}
+        except TimeoutError:
+            raise
+        except Exception:
+            # Never echo the reply, which may contain private data.
+            sys.exit("No observation. The CLI stopped or sent no usable reading. Check that it "
+                     "is signed in and up to date.")
         finally:
             if WINDOWS:
                 timer.cancel()

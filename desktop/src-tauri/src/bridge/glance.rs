@@ -179,6 +179,7 @@ fn only(line: &str) -> View {
 /// and `trusted` says whether the app may pause the queue.
 pub fn view(report: &Value, checked: &Value, trusted: bool) -> View {
     let (queue, now) = (&report["queue"], number(&report["as_of"]));
+    let other = &report["elsewhere"];
     let count = |state: &str| number(&queue["counts"][state]);
     // The oldest first. Jobs of an earlier version of the pool are only counted.
     let jobs = |states: &[&str]| {
@@ -277,6 +278,9 @@ pub fn view(report: &Value, checked: &Value, trusted: bool) -> View {
     let tip = format!("Spool · {line}{sign}");
 
     let mut rows = vec![];
+    if let (Some(says), id) = (other["says"].as_str(), &other["id"]) {
+        rows.push(row(json!({ "factory": id }), format!("{says} Open it")));
+    }
     for (title, most, mut list) in [
         ("Running", MOST, work.collect()),
         ("Needs you", MOST, waits),
@@ -319,7 +323,12 @@ impl Bridge {
         if look.asked.elapsed() >= EVERY {
             look.asked = Instant::now();
             drop(look);
-            let selected = self.selected();
+            let mut selected = self.selected();
+            if selected.is_err() {
+                // Its file changed. Go on with the new version.
+                let _ = self.handle("", Request::Bootstrap {});
+                selected = self.selected();
+            }
             if let Ok(Some(ws)) = &selected {
                 // The answer comes through `tell`, whoever asked.
                 let _ = self.handle(&ws.token, Request::Snapshot { refresh: false });
