@@ -208,6 +208,7 @@ class AccessibilityBusTests(unittest.TestCase):
                 self.check_preview(shop, Atspi)
                 self.check_details(desktop, process, shop, Atspi)
                 self.check_confirmation(shop, Atspi)
+                self.check_reset_menu(shop, self.find_window(desktop, process, "Order details"), Atspi)
             finally:
                 process.terminate()
                 try:
@@ -314,6 +315,33 @@ class AccessibilityBusTests(unittest.TestCase):
                 press(dialog, button)
                 wait_for(lambda: not dialogs(), f"{button} did not close the confirmation dialog")
                 self.assertIn(status, labels(shop))
+
+    def check_reset_menu(self, shop, details, atspi):
+        def has_status(window, status):
+            return any(node.get_name() == status and node.get_role() == atspi.Role.LABEL
+                       for node in self.tree(window))
+
+        self.assertTrue(has_status(details, "Small for Sample"))
+        bar, = (node for node in self.tree(shop) if node.get_role() == atspi.Role.MENU_BAR)
+        order, = (node for node in children(bar) if node.get_name() == "Order")
+        reset, = (node for node in self.tree(order)
+                  if node.get_name() == "Reset summary" and node.get_role() == atspi.Role.MENU_ITEM)
+        self.assertEqual(order.get_n_actions(), 1)
+        self.assertTrue(order.do_action(0))
+        deadline = time.monotonic() + 5
+        while not reset.get_state_set().contains(atspi.StateType.SHOWING):
+            if time.monotonic() >= deadline:
+                self.fail("the Order menu did not show Reset summary")
+            time.sleep(0.05)
+        self.assertEqual(reset.get_n_actions(), 1)
+        self.assertTrue(reset.do_action(0))
+
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            if has_status(shop, "No order") and has_status(details, "No order"):
+                return
+            time.sleep(0.05)
+        self.fail("the Order menu did not reset the summary in both windows")
 
 
 if __name__ == "__main__":
