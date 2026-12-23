@@ -1,0 +1,57 @@
+/* Everything that answers a hand, in one place. The times are in style.css: --fast
+   for an answer, --move for what goes somewhere, --slow for what opens. Nothing
+   moves without a cause, and with reduced motion nothing moves at all. */
+
+/* A press goes in at once and comes back with a little weight. A small thing gives
+   way as a whole. A long row would jump, so it only sinks. */
+button{transition:background-color var(--fast),border-color var(--fast),color var(--fast),box-shadow var(--fast),scale var(--slow) var(--land),translate var(--slow) var(--land)}
+@media(prefers-reduced-motion:no-preference){
+  button:active:not(:disabled){translate:0 1px;transition-duration:var(--fast),var(--fast),var(--fast),var(--fast),40ms,40ms}
+  :is(.btn,.iconButton,.send,.segmented button,.tabs button,.bead,.standing button,.switch):active:not(:disabled){translate:none;scale:.94}
+}
+
+/* The mark in a button shows what a press will do. */
+button>svg.lucide{transition:rotate var(--slow) var(--land),translate var(--slow) var(--land),scale var(--slow) var(--land)}
+@media(hover:hover) and (prefers-reduced-motion:no-preference){
+  button:hover:not(:disabled)>svg.lucide{scale:1.12}
+  button:hover:not(:disabled)>:is(.lucide-refresh-cw,.lucide-rotate-ccw){scale:1;rotate:50deg}
+  button:hover:not(:disabled)>:is(.lucide-plus,.lucide-x){scale:1;rotate:90deg}
+  button:hover:not(:disabled)>:is(.lucide-chevron-right,.lucide-arrow-right){scale:1;translate:2px 0}
+  button:hover:not(:disabled)>.lucide-chevron-down{scale:1;translate:0 2px}
+  button:hover:not(:disabled)>:is(.lucide-chevron-up,.lucide-arrow-up){scale:1;translate:0 -2px}
+  .bead:hover,.standing button:hover{scale:1.1}
+}
+.bead,.standing button{transition:scale var(--slow) var(--land)}
+
+/* What is chosen in a row of choices goes from one to the next, see motion.ts. */
+.segmented{isolation:isolate}
+:is(.segmented,.tabs) button::before{transform-origin:left}
+.switch::after{transition:transform var(--move) var(--land),width var(--fast)}
+.switch:active:not(:disabled)::after{width:13px}
+.switch:active[aria-checked=true]:not(:disabled)::after{transform:translateX(9px)}
+
+/* Opening. A sheet comes up from below, a menu out of what opened it. */
+dialog[open]{animation:sheetIn var(--slow) var(--ease)}
+dialog[open]::backdrop{animation:fadeIn var(--slow) var(--ease)}
+.leaving dialog[open]{animation:sheetOut var(--fast) ease-in forwards}
+.leaving dialog[open]::backdrop{animation:fadeOut var(--fast) ease-in forwards}
+dialog.picker[open],.poolMenu{animation:fadeIn var(--fast) var(--ease)}
+.leader{animation:asideIn var(--slow) var(--ease)}
+.leaderLeft .leader{animation-name:asideInLeft}
+.toast{animation:toastIn var(--slow) var(--land)}
+main>.view{animation:pageIn var(--move) var(--ease)}
+@keyframes fadeIn{from{opacity:0}}
+@keyframes fadeOut{to{opacity:0}}
+@keyframes sheetIn{from{opacity:0;translate:0 16px;scale:.985}}
+@keyframes sheetOut{to{opacity:0;translate:0 8px;scale:.99}}
+@keyframes asideIn{from{opacity:0;translate:24px 0}}
+@keyframes asideInLeft{from{opacity:0;translate:-24px 0}}
+@keyframes toastIn{from{opacity:0;translate:0 16px}}
+@keyframes pageIn{from{opacity:.3;translate:0 6px}}
+
+/* A number that changes comes from where it goes: up when it grows. */
+.count{display:inline-block}
+.count.up{animation:countUp var(--slow) var(--ease)}
+.count.down{animation:countDown var(--slow) var(--ease)}
+@keyframes countUp{from{opacity:0;translate:0 .6em}}
+@keyframes countDown{from{opacity:0;translate:0 -.6em}}

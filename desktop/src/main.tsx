@@ -20,6 +20,7 @@ import { Mode } from './Mode'
 import { asks, want } from './Inbox'
 import { useLasting, stood } from './lasting'
 import { Tips } from './Tip'
+import { Count, useLeaving } from './motion'
 import { Pool } from './Pool'
 import { shortcut, Dot, IconButton, Kbd, Mark, placeIcons, Spin, Workers } from './ui'
 import { RenewalLine, UpdateFor } from './Renewal'
@@ -56,7 +57,7 @@ function Navigation({app,state,customize}:{app:App;state:LayoutState;customize:(
     <div className="navList" style={{'--at':shown.indexOf(here!)} as CSSProperties}>
       {shown.map(id=>{const Icon=placeIcons[id],[n,what]=counts[id]??[0,''];return <button className="railLink" key={id} onClick={()=>app.navigate(tabsOf(state.layout,id)[0])}
         aria-label={places[id]} aria-current={here===id?'page':undefined} title={n?places[id]+'\n'+n+' '+what:places[id]}>
-        <Icon size={17}/><span>{places[id]}</span>{n>0&&<span className={'badge'+(id==='home'?' asks':'')}><b>{n}</b><span> {what}</span></span>}
+        <Icon size={17}/><span>{places[id]}</span>{n>0&&<span className={'badge'+(id==='home'?' asks':'')}><b><Count n={n}/></b><span> {what}</span></span>}
       </button>})}
     </div>
     <Pool app={app} state={state}/>
@@ -159,6 +160,7 @@ function Desktop(){
   const state=useLayout(),left=useLeft(app.now)
   const [editing,setEditing]=useLasting('customize',false)
   const customize=()=>setEditing(true)
+  const [sheet,leaves]=useLeaving(app.sheet)
   const stopEditing=()=>{setEditing(false);document.getElementById('customize')?.focus()}
   // In a small window it lies over the page, so the focus goes into it and back to its button.
   const showLeader=()=>leaderPart(app,'leader-message')?.focus()
@@ -209,7 +211,7 @@ function Desktop(){
         {app.panel&&<><button className="panelBackdrop" aria-label="Dismiss leader" onClick={hideLeader}/><Leader key={app.session.token} app={app} state={state} close={hideLeader}/></>}
         {editing&&<Customize app={app} state={state} close={stopEditing}/>}
       </div>}
-    {app.sheet&&<Sheets key={app.sheet.type} app={app} sheet={app.sheet}/>}
+    {sheet&&<div className={leaves?'leaving':undefined}><Sheets key={sheet.type} app={app} sheet={sheet}/></div>}
     {message&&!app.sheet&&<div className={'toast '+(app.error?'toastError':'')} role={app.error?'alert':'status'}>
       {app.error?<CircleHelp size={18}/>:<CircleCheck size={18}/>}<span>{message}</span>
       <UpdateFor app={app} why={app.error}/><IconButton icon={X} text="Dismiss" run={()=>app.tell('')}/></div>}

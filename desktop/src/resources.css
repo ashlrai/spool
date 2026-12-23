@@ -3,7 +3,7 @@
 .rsStates button{gap:8px;padding:4px 8px;border-radius:8px;font-size:13px;line-height:20px;color:var(--soft)}
 .rsList,.rsGrid{display:flex;flex-direction:column;gap:24px}
 .rsGroup>header{display:flex;align-items:center;gap:8px;min-height:32px;cursor:grab}
-.rsGroup>header .iconButton{opacity:0;transition:opacity .14s}
+.rsGroup>header .iconButton{opacity:0;transition:opacity var(--fast)}
 .rsGroup>header .rsGrip{position:absolute;right:100%;width:20px;color:var(--quiet);cursor:grab}
 .rsGroup:hover>header .iconButton,.rsGroup>header .iconButton:focus-visible{opacity:1}
 .rsGroup[data-drop]::after{content:"";position:absolute;left:0;right:0;top:-12px;height:2px;background:var(--brand)}
@@ -43,7 +43,7 @@
 .rs-off .rsName{color:var(--soft)}
 .switch{width:28px;height:16px;flex:none;position:relative;border-radius:8px;background:var(--rule)}
 .switch::before{content:"";position:absolute;inset:-6px}
-.switch::after{content:"";position:absolute;left:3px;top:3px;width:10px;height:10px;border-radius:50%;background:var(--quiet);transition:transform .14s ease}
+.switch::after{content:"";position:absolute;left:3px;top:3px;width:10px;height:10px;border-radius:50%;background:var(--quiet)}
 .switch[aria-checked=true]{background:var(--tint-edge)}
 .switch[aria-checked=true]::after{background:var(--brand);transform:translateX(12px)}
 .switch:hover:not(:disabled){box-shadow:0 0 0 3px var(--hover)}

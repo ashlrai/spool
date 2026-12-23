@@ -33,6 +33,8 @@ const accounts:Account[]=([['claude','Claude subscription','Anthropic','claude-c
   ['zai','GLM Lite subscription','Z.ai','zai',['glm'],[limit('glm-week','Weekly',{tightest:true})]],['studio','studio',undefined,'qwen',['qwen'],[]],['cedar','cedar',undefined,'gemma',['local'],[]]] as [string,string,string|undefined,string,string[],Limit[]][])
   .map(([id,name,maker,mark,workers,limits])=>({id,name,maker,mark,workers,limits,kind:maker?'Subscription':'Local model',state:id==='zai'?'signed_out':id==='openai'?'used_up':'ready',groups:[id]}))
 for(const a of accounts)if(a.maker)for(const id of a.workers)Object.assign(workers[id],{account:a.name,provider:{'claude-code':'claude',antigravity:'agy',zai:'glm'}[a.mark!]??a.mark})
+// One keeps a part for the person, and one gives only what would be lost.
+for(const a of accounts)if(a.maker)a.may_use={...a.id==='claude'?{how:'share',percent:80,own:true,says:'Up to 80%'}:a.id==='google'?{how:'leftover',own:true,says:'Only what would be lost, nothing now'}:{how:'all',own:false,says:'Everything'}}
 // Three that no worker belongs to: an old reading, one that was never read, and one without a limit.
 accounts.push({id:'claude-duet',name:'Claude Duet',kind:'Persistent agent',maker:'Anthropic',mark:'claude-duet',state:'old',groups:[],workers:[],limits:[{id:'duet-week',name:'Weekly credit',state:'old',percent_left:74,resets_at:now+2*day,read_at:now-21*hour,tightest:true}]},
   {id:'openai',name:'OpenAI organization',kind:'Organization',maker:'OpenAI',mark:'openai',state:'unread',fix:'page',groups:[],workers:[],limits:[{id:'openai-grant',name:'Credit',state:'unread',tightest:true}]},
@@ -59,7 +61,7 @@ const solo=Object.fromEntries(Object.keys(workers).map(writer=>[writer,{readers:
 const slots=(billing:string,used:number,limit:number,windows:string[]=[])=>({active:1,slots:4,used,limit,billing,windows,expires_at:null,paused_until:null})
 const inbox:Inbox={done:[],always:kinds.map((k,i)=>({...k,on:!i})),entries:several.map(e=>({...e,since:e.since&&e.since+now-today}))}
 const snapshot:Snapshot={...head,inbox,all_in:true,live:true,status:'ok',message:'',next:'',pending_reservations:0,updates:2,model_sources:['codex','claude'],recovery_windows:[],collectors:{},
-  accounts,windows,
+  accounts,windows,may_use:{how:'all'},
   groups:{claude:slots('subscription',420,9000,['claude-week','claude-short']),openai:slots('subscription',610,9000,['codex-primary']),xai:slots('subscription',120,9000,['grok-week']),
     google:slots('subscription',75,9000,['google-week','google-short']),'claude-cloud':slots('subscription',9,100,['claude-week']),cognition:slots('subscription',40,9000,['devin-pro-week']),zai:slots('subscription',0,9000,['glm-week']),studio:slots('local',900,0),cedar:slots('local',300,0)},
   workers,disabled_workers:{haiku:{billing:'subscription',group:'claude',remote:false,windows:['claude-week']}},
@@ -171,6 +173,9 @@ const storage={...head,machines:each(host=>({leftovers:false,since:now-2*hour,gr
 
 const keys={keys:[['OPENAI_API_KEY','api.openai.com',9],['LINEAR_API_KEY','api.linear.app',null],['MAIL_TOKEN','mail.example.com',400]].map(([name,host,used])=>({name,hosts:[host],kept:'keychain',since:now-40*day,used_at:used===null?null:now-Number(used)*minute,given:'stand_in'})),
   accounts:[{account:'mailbox',owners:['opus','grok'],email:'agents@example.com',ssh_key:null,signed_in:['mail.example.com'],problem:null}]}
+const offers={...head,native:true,supported:true,state:'none',offer:null,more:([['You have a plan','Anthropic',''],['You have a plan','OpenAI','old'],['You maintain an open project','xAI','gone'],['You maintain an open project','Google','ends']] as const).map(([part,from,state],i)=>({
+  part,from,name:(i<2?'Credits with a plan of ':'A plan for maintainers from ')+from,for:'Everybody whose plan is seven days old',get:'$'+(i+1)*10+' of made-up credit each month, which expires with the billing cycle',
+  give:i%2?'What you send and what comes back, for training':'No data',read_at:now-(state==='old'?90:9)*24*hour,old:state==='old',until:state==='ends'?now+16*24*hour:null,gone:state==='gone'?['$30']:[]}))}
 const phone={policy:{start:true,leaders:['opus']},running:true,error:null,address:'https://workshop.example.net',pairing_expires_at:null,devices:[{id:'d1',name:'Phone',login:null,chat:false,paired_at:now-9*day,seen_at:now-300},{id:'d2',name:'Tablet',login:null,chat:false,paired_at:now-2*day,seen_at:now-day}]}
 const chatApps={serving:true,services:[['telegram','Telegram'],['discord','Discord'],['slack','Slack'],['email','Email']].map(([service,name],i)=>({service,name,link:i?'':'https://example.com/bot',state:i?'off':'on',problem:null,linked:i?[]:[{id:'c1',paired_at:now-day,seen_at:now-600,muted:false}]}))}
 const patch='diff --git a/src/dates.py b/src/dates.py\n--- a/src/dates.py\n+++ b/src/dates.py\n@@ -4,5 +4,7 @@ def parse(text):\n     day, month, year = text.split(".")\n-    return date(int(year), int(month), int(day))\n+    year = int(year)\n+    if year < 100:\n+        year += 2000\n+    return date(year, int(month), int(day))\n'
@@ -193,7 +198,7 @@ function answer(r:Operation):unknown{
     case 'chooseMission':return {id:'round-the-totals',token:sha(8),file:'/work/workshop/mission.json',poolHash:sha(3),inputHash:sha(9),root:'/work/workshop',family:'repair',goal:'Round each total once, after it is added up.',
       files:['src/totals.py','tests/test_totals.py'],writable:['src/totals.py'],resources:null,attempts:3,budget:3,guards:1,verify:['python3','-m','unittest','tests.test_totals'],verifyFiles:['tests/test_totals.py'],guardCommands:[['python3','-m','compileall','src']]}
     case 'proposalList':return {proposals:[]}
-    default:return ({traceSummary,topology,integrations,accessReport,compute,models,providers,improve,team,bus,news,upkeep,storage,keys,phone,chatApps} as Record<string,unknown>)[r.op]??null
+    default:return ({traceSummary,topology,integrations,accessReport,compute,models,providers,improve,team,bus,news,upkeep,storage,keys,phone,chatApps,offers} as Record<string,unknown>)[r.op]??null
   }
 }
 

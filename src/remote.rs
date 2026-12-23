@@ -28,7 +28,7 @@ use std::{
     io::{BufRead, BufReader, ErrorKind, IsTerminal, Read, Write},
     net::{Ipv4Addr, TcpListener},
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::{Command, Stdio},
     sync::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
@@ -109,6 +109,9 @@ pub struct Serve {
     /// and stop when stdin closes.
     #[arg(long, hide = true)]
     attached: bool,
+    /// For the app. A shift from away uses only the pool that a person allowed in there.
+    #[arg(long, hide = true, value_name = "FILE")]
+    allowed_pool: Option<PathBuf>,
     /// Stand-in for the chat adapter, for tests.
     #[arg(long, hide = true)]
     chat_adapter: Option<PathBuf>,
@@ -563,7 +566,8 @@ struct Server {
     /// The pool as the parent reviewed it. In a terminal nobody has to.
     reviewed: Option<String>,
     cache: Mutex<Option<(Instant, Vec<u8>)>>,
-    shift: Mutex<Option<Child>>,
+    /// Whoever starts one now.
+    shift: Mutex<()>,
     asking: Mutex<Option<Question>>,
     /// The chat services that are connected now.
     lines: chat::Lines,
@@ -621,7 +625,7 @@ fn serve(options: Serve, state: &Path, pool: &Path) -> Result<Value> {
         pool: pool.canonicalize()?,
         reviewed: attached.then(|| spec::hash(&config)).transpose()?,
         cache: Mutex::new(None),
-        shift: Mutex::new(None),
+        shift: Mutex::new(()),
         asking: Mutex::new(None),
         lines: Default::default(),
         numbers: Default::default(),
@@ -1221,7 +1225,7 @@ impl Server {
             "Starting work from away is turned off on your computer"
         );
         ensure!(hours <= self.options.max_hours, "That shift is too long");
-        let mut shift = self.shift.lock().expect("remote shift");
+        let _one = self.shift.lock().expect("remote shift");
         ensure!(!self.working()?, "The queue is already running");
         let seconds = |hours: u8| (u32::from(hours) * 3600).to_string();
         let mut command = self.spool(&[
@@ -1233,34 +1237,22 @@ impl Server {
             "--at-most",
             &seconds(self.options.max_hours),
             "--learn",
+            "--background",
         ])?;
         if let Some(jobs) = self.options.jobs {
             command.args(["--jobs", &jobs.to_string()]);
         }
-        self.permit(&mut command);
-        let log = self.state.join("remote-shift.log");
-        let mut child = command
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(fs::File::create(&log)?)
-            .spawn()?;
-        self.log(&device.id, "start", None);
-        // Say so now if it cannot run. A short queue may already be finished.
-        let end = Instant::now() + Duration::from_secs(5);
-        while Instant::now() < end && !self.working()? {
-            if let Some(status) = child.try_wait()? {
-                if status.success() {
-                    break;
-                }
-                let said = fs::read_to_string(&log).unwrap_or_default();
-                let line = said.lines().find(|l| !l.trim().is_empty());
-                bail!("{}", line.unwrap_or("The shift could not start"));
-            }
-            thread::sleep(Duration::from_millis(50));
+        if let Some(file) = &self.options.allowed_pool {
+            command.arg("--allowed-pool").arg(file);
         }
-        // Collect an earlier shift, and keep this one so it can be collected.
-        if let Some(mut old) = shift.replace(child) {
-            let _ = old.try_wait();
+        self.permit(&mut command);
+        self.log(&device.id, "start", None);
+        // It says so if it cannot run.
+        let out = command.stdin(Stdio::null()).output()?;
+        if !out.status.success() {
+            let said = String::from_utf8_lossy(&out.stderr);
+            let line = said.lines().find(|l| !l.trim().is_empty());
+            bail!("{}", line.unwrap_or("The shift could not start"));
         }
         Ok(json!({"started":true}))
     }

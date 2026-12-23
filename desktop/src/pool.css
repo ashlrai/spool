@@ -75,7 +75,7 @@
 .strand{position:relative;height:var(--thread-width,4px)}
 .strand::before,.strand i{position:absolute;top:0;bottom:0;left:0;border-radius:3px;background:var(--thread-left)}
 .strand::before{content:"";right:0;background:var(--thread-used)}
-.strand i{width:calc(var(--left)*1%);min-width:var(--thread-width,4px);transition:width .4s cubic-bezier(.2,.7,.2,1)}
+.strand i{width:calc(var(--left)*1%);min-width:var(--thread-width,4px);transition:width var(--slow) var(--ease)}
 /* Nobody knows how much there is: only the stitches. */
 .strand.none::before{top:calc(50% - 1px);bottom:calc(50% - 1px);background:repeating-linear-gradient(90deg,var(--faint) 0 4px,var(--clear) 4px 8px);opacity:.75}
 
@@ -94,7 +94,7 @@
 .mini .poolMore{gap:0;justify-content:center;padding:0}
 .mini .account:focus-visible{outline-offset:-1px}
 .pool .ring{display:grid;place-items:center}
-.pool .ring .left{transition:stroke-dasharray .4s cubic-bezier(.2,.7,.2,1)}
+.pool .ring .left{transition:stroke-dasharray var(--slow) var(--ease)}
 .pool .ring g:not(:only-child) circle{stroke-width:2}
 .pool .ring em{position:absolute;right:-2px;top:-2px;width:16px;height:16px;border-radius:50%;background:var(--warn);color:var(--bg);font-size:12px;font-style:normal;font-weight:630;line-height:16px;text-align:center}
 

@@ -31,7 +31,12 @@ pub fn find(path: &Path) -> Result<PathBuf> {
 pub fn read<T: DeserializeOwned>(path: &Path) -> Result<T> {
     let bytes = fs::read(path).with_context(|| format!("read {}", path.display()))?;
     crate::io_counts::read(bytes.len());
-    serde_json::from_slice(&bytes)
+    parse(path, &bytes)
+}
+
+/// `path` is only for the error.
+pub(crate) fn parse<T: DeserializeOwned>(path: &Path, bytes: &[u8]) -> Result<T> {
+    serde_json::from_slice(bytes)
         .map_err(foreign)
         .with_context(|| format!("parse {}", path.display()))
 }
