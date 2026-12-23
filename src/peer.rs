@@ -156,7 +156,7 @@ impl<'a> Report<'a> {
         fleet::allowed(pool, &opts.host)?;
         ensure!(
             opts.expect.as_deref().is_none_or(valid),
-            "invalid peer review"
+            "invalid peer review: pass the 64-character lowercase hex review_sha256 from --check"
         );
         let workers: Vec<_> = pool
             .resources
