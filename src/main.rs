@@ -44,6 +44,7 @@ mod numbers;
 mod odd;
 mod offers;
 mod outcomes;
+mod outside;
 mod overview;
 mod pace;
 mod patch;
@@ -171,6 +172,8 @@ enum Command {
     Team(team::Options),
     /// See the agents that work on their own, and their last sign.
     Teammates(teammates::Options),
+    /// See the sessions you have with agents outside Spool.
+    Outside(outside::Options),
     /// Connect an MCP client to the team of this factory.
     Mcp(mcp::Options),
     /// Let agents use the apps you list, in the background.
@@ -516,6 +519,9 @@ fn app(cli: Cli) -> Result<Value> {
     }
     if let Command::Browser { command } = cmd {
         return browser::run(command, &cli.pool);
+    }
+    if let Command::Outside(options) = cmd {
+        return outside::run(&options);
     }
     if let Command::Mcp(options) = cmd {
         return mcp::run(&cli.pool, options);
