@@ -247,6 +247,25 @@ fn a_deleted_receipt_is_not_credited_and_does_not_block_the_others() {
     assert_eq!(fs::read(&ledger).unwrap(), before);
 }
 
+#[test]
+fn an_unfinished_receipt_is_not_credited_and_does_not_block_the_others() {
+    let tmp = fixture();
+    let root = tmp.path();
+    let ledger = root.join(".spool/capacity.json");
+    let receipt = root.join(".spool/queue/jobs/good/receipt.json");
+    let before = fs::read(&ledger).unwrap();
+    let full = cli(root, INSPECT, 0);
+    // The receipt was only partly written.
+    let raw = fs::read(&receipt).unwrap();
+    fs::write(&receipt, &raw[..raw.len() / 2]).unwrap();
+    let report = cli(root, INSPECT, 0);
+    assert_eq!(report["accepted_jobs"], 1);
+    assert_eq!(report["audit"]["proven_unrelated_units"], 4);
+    assert_eq!(report["audit"]["proposed_bound"], 9);
+    apply(root, full["preview_sha256"].as_str().unwrap(), 2);
+    assert_eq!(fs::read(&ledger).unwrap(), before);
+}
+
 #[cfg(unix)]
 #[test]
 fn an_aliased_run_without_a_record_is_refused_and_not_skipped() {
