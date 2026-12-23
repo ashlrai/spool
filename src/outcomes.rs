@@ -60,9 +60,7 @@ pub(crate) fn proof(pool: &Pool, engine: &Engine<'_>, rec: &Record) -> Option<u8
     {
         return None;
     }
-    let mut charged = 0;
     for step in 1..=attempts {
-        charged += initial.units(pool);
         for (role, workers) in [
             ("reader", initial.readers.as_slice()),
             ("writer", std::slice::from_ref(&initial.writer)),
@@ -123,7 +121,8 @@ pub(crate) fn proof(pool: &Pool, engine: &Engine<'_>, rec: &Record) -> Option<u8
             return None;
         }
     }
-    (events.next().is_none() && charged == rec.units).then_some(attempts)
+    (events.next().is_none() && rec.units == u64::from(attempts) * initial.units(pool))
+        .then_some(attempts)
 }
 
 /// An operator's note or comment helped this agent. Its result says nothing
