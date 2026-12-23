@@ -357,10 +357,8 @@ class MemoryStatus(c.Structure):
 
 
 def windows_memory(stats, pagefiles):
-    total = pages(stats.physical, stats.page_size)
-    available = pages(stats.available, stats.page_size)
-    limit = pages(stats.limit, stats.page_size)
-    used = pages(stats.committed, stats.page_size)
+    total, available, limit, used = (pages(count, stats.page_size) for count in
+                                     (stats.physical, stats.available, stats.limit, stats.committed))
     signal = memory_signal(total, available)
     if limit and used is not None:
         signal = strongest(signal, memory_signal(limit, max(0, limit - used)))
@@ -368,9 +366,9 @@ def windows_memory(stats, pagefiles):
     # remaining observations if the pair is temporarily inconsistent.
     if used is not None and (limit is None or used > limit):
         used = None
+    swap_total, swap_used = (pages(count, stats.page_size) for count in pagefiles or (None, None))
     return dict(ram_total_bytes=total, ram_available_bytes=available,
-                swap_total_bytes=pages(pagefiles[0], stats.page_size) if pagefiles else None,
-                swap_used_bytes=pages(pagefiles[1], stats.page_size) if pagefiles else None,
+                swap_total_bytes=swap_total, swap_used_bytes=swap_used,
                 commit_limit_bytes=limit, commit_used_bytes=used, memory_pressure=signal)
 
 
