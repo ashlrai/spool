@@ -732,11 +732,19 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     let mut report = report.finalize()?;
     report["spend"] = spend;
     // Always the last day, because they say what is slow now.
-    let (way, places) = (flow::report(state), flow::places::report(state)?);
     let requests = flow::requests::report(state);
-    let says = [&way, &requests, &places]
-        .into_iter()
-        .filter_map(|part| part["says"].as_str());
+    let (mut way, places) = (flow::report(state), flow::places::report(state)?);
+    let longest = way["longest"].as_str();
+    if let Some(does) = longest.and_then(|part| crate::queue::improve::does(state, part)) {
+        way["does"] = does.into();
+    }
+    let says = [
+        &way["says"],
+        &way["does"],
+        &requests["says"],
+        &places["says"],
+    ];
+    let says = says.into_iter().filter_map(Value::as_str);
     let says = says.collect::<Vec<_>>().join(" ");
     if !says.is_empty() {
         report["says"] = says.into();
