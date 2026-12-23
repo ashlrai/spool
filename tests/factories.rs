@@ -539,3 +539,22 @@ fn ten_factories_without_readable_state_are_listed_without_opening_their_pools()
     assert_eq!(rows.len(), 10);
     assert!(rows.iter().all(|row| row["state"] == "unreadable"));
 }
+
+#[test]
+fn a_factory_record_with_the_wrong_pool_is_repaired_when_seen_again() {
+    let here = Computer::new();
+    let dir = here.factory("repair");
+    here.run(&dir, &["factories"]);
+    let record = fs::read_dir(here.path("config/spool/factories"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    fs::write(&record, json!({"pool": "pool.json", "name": null}).to_string()).unwrap();
+
+    here.run(&dir, &["factories"]);
+    let [row] = here.list().try_into().unwrap();
+    assert_eq!(row["name"], "repair");
+    assert_eq!(row["pool"], json!(dir.join("pool.json")));
+}

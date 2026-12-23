@@ -78,7 +78,7 @@ pub fn run(options: Options, pool: &Path) -> Result<Value> {
 /// waits for this and never fails with it.
 pub(crate) fn remember(path: &Path, pool: &Pool) {
     if let Ok(file) = record(path, pool) {
-        if read::<Factory>(&file).is_err() {
+        if !read::<Factory>(&file).is_ok_and(|one| one.pool == path) {
             let _ = write(&file, path, None);
         }
         docs::seen();
