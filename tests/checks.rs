@@ -949,24 +949,24 @@ signals = Path({signals:?}).resolve()
 held = signals / "held"
 failed = signals / "failed"
 twice = signals / "twice"
-deadline = time.monotonic() + 30
+retried = signals / "retried"
 
 def wait_for(marker):
     while not marker.exists():
-        if time.monotonic() >= deadline:
-            sys.exit(f"missing {{marker}}")
         time.sleep(0.02)
 
-if Path.cwd().is_relative_to(signals / "cache"):
-    if sys.argv[1] == "holder":
+if sys.argv[1] == "holder":
+    if not twice.exists():
         held.touch()
         wait_for(twice)
         held.unlink()
-    else:
-        wait_for(held if not twice.exists() else twice)
-        if held.exists():
-            (twice if failed.exists() else failed).touch()
-            sys.exit("shared resource busy")
+elif not twice.exists():
+    wait_for(held)
+    (twice if failed.exists() else failed).touch()
+    sys.exit("shared resource busy")
+else:
+    assert not held.exists()
+    retried.touch()
 assert Path("code.txt").read_text().strip() == "hello"
 "#,
             signals = repo.0.path().to_str().unwrap(),
@@ -974,6 +974,7 @@ assert Path("code.txt").read_text().strip() == "hello"
     );
     let (ok, said) = repo.check(&["--write", "--jobs", "2"]);
     assert!(repo.0.path().join("twice").exists(), "{said}");
+    assert!(repo.0.path().join("retried").exists(), "{said}");
     assert!(
         ok && ids(&said) == ["make-test-holder", "make-test-waiter"],
         "{said}"
