@@ -62,8 +62,40 @@ function capture() {
 }
 const {styles, names} = capture();
 if (names.length !== 28 || names.includes("Grant 1") || names.includes("Grant 2")) process.exit(1);
-// 21 shared ancestors, 28 visible parents, and two checks per faded text.
-if (styles !== 53) process.exit(2);
+// 21 shared ancestors, 28 visible parents, and three checks in the faded branch.
+if (styles !== 52) process.exit(2);
+"""
+        self.node(harness, body)
+
+    def test_text_in_one_faded_branch_is_styled_once(self):
+        body = visible._CAPTURE.replace("EXPECTED_URL", '"page"')
+        harness = r"""
+function capture() {
+    let styles = 0, next = 0, current = null;
+    const location = {href:"page"}, window = {}, top = window;
+    const innerWidth = 100, innerHeight = 100, NodeFilter = {SHOW_TEXT:4};
+    const root = {parentElement:null, opacity:"1", closest:()=>null};
+    const faded = {parentElement:root, opacity:"0", closest:()=>null};
+    const rect = {left:0, top:0, right:10, bottom:10, width:10, height:10};
+    const nodes = [];
+    for (let i = 0; i < 20; i++) {
+        const data = "Grant " + i + ": $" + i;
+        nodes.push({data, length:data.length, parentElement:faded});
+    }
+    const getComputedStyle = el => {
+        styles++;
+        return {visibility:"visible", opacity:el.opacity, color:"black"};
+    };
+    const document = {visibilityState:"visible", hasFocus:()=>true, body:root,
+        createTreeWalker:()=>({nextNode:()=>current = nodes[next++]}),
+        createRange:()=>({selectNodeContents:()=>null, getClientRects:()=>[rect]}),
+        elementFromPoint:()=>current.parentElement};
+    const result = BODY;
+    return {styles, result};
+}
+const {styles, result} = capture();
+if (result !== "[]") process.exit(1);
+if (styles !== 1) process.exit(2);
 """
         self.node(harness, body)
 
@@ -93,8 +125,8 @@ function capture() {
 }
 const {styles, names} = capture();
 if (names.length !== 28 || names.includes("Grant 1") || names.includes("Grant 2")) process.exit(1);
-// 21 shared ancestors, 28 visible cells, and two checks per faded cell.
-if (styles !== 53) process.exit(2);
+// 21 shared ancestors, 28 visible cells, and three checks in the faded branch.
+if (styles !== 52) process.exit(2);
 """
         self.node(harness, body)
 
