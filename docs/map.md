@@ -68,7 +68,8 @@ stopped the call.
 | uses | used by | An agent uses a model and a tool. |
 | offers | offered by | A tool lists a model that one can ask for. |
 | runs on | runs | An agent runs on a computer. |
-| works on | done by | An agent works on a job, or did it. |
+| works on | worked on by | An agent works on a job at this moment. |
+| did | done by | An agent did a job, well or not. |
 
 `spool schema map` prints them with every fact that a thing can have.
 

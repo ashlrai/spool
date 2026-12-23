@@ -7,13 +7,20 @@ use serde_json::{Value, json};
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::Command,
-    time::{SystemTime, UNIX_EPOCH},
+    process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 const WORKER: &str = r#"
-import json, sys
+import json, sys, time
+from pathlib import Path
 json.load(sys.stdin)
+here = Path(__file__).parent
+(here/'asked').touch()
+end = time.monotonic() + 15
+while (here/'hold').exists() and time.monotonic() < end:
+    time.sleep(0.02)
 right = 'gpt-6.2-sol' in sys.argv
 print(json.dumps(dict(brief='PRIVATE', edits={'PRIVATE_FILE':'fixed' if right else 'wrong'})))
 "#;
@@ -105,7 +112,7 @@ impl Factory {
     fn add(&self, id: &str, agent: &str) {
         let mission = json!({"version":1,"family":"PRIVATE","goal":"PRIVATE","root":".",
             "files":["PRIVATE_FILE"],"writable":["PRIVATE_FILE"],"timeout_ms":20000,"budget":1,
-            "attempts":1,"allow_resources":[agent],
+            "attempts":2,"allow_resources":[agent],
             "verify":["sh","-c","grep -qx fixed PRIVATE_FILE || { echo PRIVATE; exit 1; }"]});
         self.write("mission.json", &mission);
         self.ask(&["queue", "add", "mission.json", "--id", id]);
@@ -138,6 +145,61 @@ impl Factory {
         let args: Vec<_> = questions.iter().flat_map(|q| ["--ask", q]).collect();
         self.map(&args)
     }
+}
+
+/// Another process does this, and it stays at it until the file `hold` is gone.
+fn wait(what: &str, ready: impl Fn() -> bool) {
+    let end = Instant::now() + Duration::from_secs(15);
+    while !ready() {
+        assert!(Instant::now() < end, "{what}");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn an_agent_at_work_says_so_however_it_is_asked_about() {
+    let f = Factory::new().worked();
+    // What is over is not worked on any more.
+    let good = &f.map(&["agent:good", "job:done"])["path"];
+    assert_eq!(good, &json!(["agent:good", "did", "job:done"]));
+    fs::remove_file(f.root().join("asked")).unwrap();
+    fs::write(f.root().join("hold"), "").unwrap();
+    let mut work = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .args(["queue", "work", "--allow", "subscription"])
+        .current_dir(f.root())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    wait("a call", || f.root().join("asked").exists());
+    let seen = ["agent:good", "agents --by good", "job:waits good"].map(|asked| {
+        let all = f.map(&asked.split(' ').collect::<Vec<_>>())["things"].take();
+        let mut all = all.as_array().unwrap().clone().into_iter();
+        all.find(|t| t["id"] == "agent:good").unwrap()
+    });
+    let job = f.map(&["job:waits"])["things"][0].take();
+    fs::remove_file(f.root().join("hold")).unwrap();
+    assert!(work.wait().unwrap().success());
+    for agent in seen {
+        assert_eq!(agent["state"], "working", "{agent}");
+        assert_eq!(linked(&agent, "works on"), ["job:waits"]);
+    }
+    assert_eq!(linked(&job, "worked on by"), ["agent:good"], "{job}");
+    let after = &f.map(&["agent:good"])["things"][0];
+    assert_eq!(after["state"], "free");
+}
+
+#[test]
+fn an_effort_in_the_id_of_a_model_makes_no_second_model() {
+    let f = Factory::new().worked();
+    let file = f.root().join(".spool/capacity.json");
+    let mut ledger: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    let offer = |id: &str| json!({"model":id,"efforts":[]});
+    ledger["listed"] = json!({"agy":{"at":now(),"models":{
+        "a":offer("gemini-4-neon-high"),"b":offer("gemini-4-neon-low")}}});
+    fs::write(&file, ledger.to_string()).unwrap();
+    let models = f.map(&["models", "--by", "tool:agy"]);
+    assert_eq!(ids(&models), ["model:gemini-4-neon"]);
+    assert_eq!(models["things"][0]["efforts"], json!(["high", "low"]));
 }
 
 fn ids(answer: &Value) -> Vec<&str> {

@@ -275,6 +275,11 @@ impl<'a> Asker<'a> {
     }
 
     fn ask(&mut self, options: &Options) -> Result<Result<Found, Unknown>> {
+        // A list of jobs says nothing about the agents, so it can do without.
+        let jobs = |name: &String| words::kind(name).is_some_and(|k| k.one == "job");
+        if !options.names.first().is_some_and(jobs) {
+            self.world.at_work();
+        }
         // The name of a thing can have spaces.
         let whole = options.names.join(" ");
         let names = match self.resolve(&whole)? {
@@ -289,7 +294,6 @@ impl<'a> Asker<'a> {
         };
         Ok(match &names[..] {
             [] => {
-                self.world.at_work();
                 let numbers = Some(self.world.numbers("")?);
                 let shown = |t: &&Thing| match t.kind() {
                     "account" => !matches!(t.says("state"), "off" | "needs_key"),
@@ -479,9 +483,6 @@ impl<'a> Asker<'a> {
             let changed = if state.is_none() { " that changed" } else { "" };
             says += &format!("{changed} in the last {time}");
         }
-        if kind.one != "job" {
-            self.world.at_work();
-        }
         let things = match kind.one {
             "job" => self.world.jobs()?,
             _ => {
@@ -612,7 +613,7 @@ pub fn text(answer: &Value) -> String {
                         week[name].clone();
                 }
             }
-            for word in ["done by", "works on"] {
+            for word in ["done by", "worked on by", "works on"] {
                 let names = links(thing).filter(|l| l.0 == word).map(|l| l.1);
                 let names: Vec<_> = names
                     .map(|id| id.split_once(':').map_or(id, |l| l.1))

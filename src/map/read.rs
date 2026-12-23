@@ -149,8 +149,10 @@ impl<'a> World<'a> {
     pub fn enter(&mut self, job: Thing) {
         let (id, links) = (job.id.clone(), job.links.clone());
         self.add(job);
-        for (_, agent) in links {
-            self.link(&agent, Relation::WorksOn, &id);
+        for (word, agent) in links {
+            let mut both = [Relation::Did, Relation::WorksOn].into_iter();
+            let relation = both.find(|r| r.words()[1] == word).expect("relation");
+            self.link(&agent, relation, &id);
         }
     }
 
@@ -179,9 +181,15 @@ impl<'a> World<'a> {
         self.link(&id, Relation::Made, of);
     }
 
+    fn tool(&mut self, id: &str) -> String {
+        let name = crate::agents::get(id).map_or(id, |a| &a.name);
+        self.add(Thing::new("tool", id, json!({"name":name})));
+        format!("tool:{id}")
+    }
+
     fn model(&mut self, id: &str, words: &Value) -> String {
         let facts = json!({"name":words["name"]});
-        let model = Thing::new("model", name::bare(id), facts);
+        let model = Thing::new("model", without(id, words["effort"].as_str()), facts);
         let own = model.id.clone();
         self.add(model);
         if let Some(maker) = words["mark"].as_str().and_then(name::maker) {
@@ -275,9 +283,8 @@ impl<'a> World<'a> {
                 self.link(&own, Relation::Uses, &model);
             }
             if let Some(tool) = integrations::adapter(r, &group.billing).1 {
-                let name = crate::agents::get(tool).map_or(tool, |a| &a.name);
-                self.add(Thing::new("tool", tool, json!({"name":name})));
-                self.link(&own, Relation::Uses, &format!("tool:{tool}"));
+                let tool = self.tool(tool);
+                self.link(&own, Relation::Uses, &tool);
             }
         }
         for row in accounts.as_array().into_iter().flatten() {
@@ -350,14 +357,29 @@ impl<'a> World<'a> {
     fn offers(&mut self) {
         let listed = self.ledger.listed.clone();
         for (tool, list) in listed {
-            let own = format!("tool:{tool}");
+            let own = self.tool(&tool);
             for (alias, offer) in list.models {
                 let id = offer.usual.model.as_deref().unwrap_or(&alias);
                 let words = name::noted(&json!({"model":id})).unwrap_or_default();
                 let model = self.model(id, &words);
+                // Some tools have an ID for each effort of one model.
+                let one = words["effort"]
+                    .as_str()
+                    .filter(|_| offer.efforts.is_empty());
+                let efforts = offer.efforts.iter().map(String::as_str).chain(one);
                 let thing = self.things.iter_mut().find(|t| t.id == model);
-                if let Some(thing) = thing.filter(|_| !offer.efforts.is_empty()) {
-                    thing.facts.insert("efforts".into(), json!(offer.efforts));
+                if let Some(thing) = thing {
+                    let known = thing.facts.remove("efforts").unwrap_or_default();
+                    let known = known.as_array().into_iter().flatten();
+                    let mut all: Vec<_> = known.filter_map(Value::as_str).collect();
+                    for effort in efforts {
+                        if !all.contains(&effort) {
+                            all.push(effort);
+                        }
+                    }
+                    if !all.is_empty() {
+                        thing.facts.insert("efforts".into(), json!(all));
+                    }
                     thing.facts.insert("at".into(), json!(list.at));
                     thing.facts.insert("from".into(), json!("list of its tool"));
                 }
@@ -460,7 +482,13 @@ impl<'a> World<'a> {
             "handoffs":(e.handoffs > 0).then_some(e.handoffs),"again_from":e.identity.revises,
         });
         costs(&mut facts, &e.spent);
-        let agent = self.who(e).map(|id| ("done by", format!("agent:{id}")));
+        let relation = match e.status.finished() {
+            true => Some(Relation::Did),
+            // One that waits again names who had it before.
+            false => (self.ledger.pending.contains_key(&e.run)).then_some(Relation::WorksOn),
+        };
+        let agent = relation.zip(self.who(e));
+        let agent = agent.map(|(r, id)| (r.words()[1], format!("agent:{id}")));
         Thing {
             links: agent.into_iter().collect(),
             run: run_dir(self.state, &e.run).ok(),
@@ -596,10 +624,18 @@ impl<'a> World<'a> {
             .filter(|l| ["paid by", "runs on"].contains(&l.0));
         let mut ids: Vec<_> = there.map(|l| l.1.clone()).collect();
         // The one that answered then, and not the one that the agent has now.
-        ids.extend(words.next().map(|model| format!("model:{model}")));
+        let (model, effort) = (words.next(), words.next());
+        ids.extend(model.map(|model| format!("model:{}", without(model, effort))));
         ids.extend([agent, String::new()]);
         ids
     }
+}
+
+/// The bare ID of a model, without the effort that some tools write behind it.
+fn without<'a>(id: &'a str, effort: Option<&str>) -> &'a str {
+    let id = name::bare(id);
+    let short = effort.and_then(|effort| id.strip_suffix(effort)?.strip_suffix('-'));
+    short.unwrap_or(id)
 }
 
 /// Sums over all agents of a job.
@@ -619,20 +655,24 @@ fn cause(rec: &Record, calls: &[activity::Call]) -> Option<String> {
     if rec.status != "failed" {
         return None;
     }
-    let checks = rec.events.iter().filter(|e| e["event"] == "check");
-    let tries = checks.count() as u64;
-    if rec.events.iter().rfind(|e| e["event"] != "paused")?["event"] == "check" {
-        let tries = trace::many(tries, "attempt");
+    // An attempt ends with a check, or without anything to check.
+    let ends = |e: &&Value| matches!(e["event"].as_str(), Some("check" | "no_valid_edit"));
+    let last = rec.events.iter().rfind(ends);
+    if last.is_some_and(|e| e["event"] == "check") {
+        let checks = rec.events.iter().filter(|e| e["event"] == "check");
+        let tries = trace::many(checks.count() as u64, "attempt");
         return Some(format!("Its change did not pass the check, after {tries}."));
     }
-    let last = calls.last()?;
+    let Some(last) = calls.last() else {
+        return Some("No agent was asked.".into());
+    };
     let why = last.why.as_deref().unwrap_or(match last.outcome {
         "quota" => "its limit was used up",
         "declined" => "it was not free to start",
         "rejected" => "its answer could not be used",
         "stopped" => "it stopped before it was done",
         "lost" => "nobody knows how its call ended",
-        _ => return None,
+        _ => "nothing says why it was not enough",
     });
     Some(format!("{}: {why}.", last.worker))
 }

@@ -241,6 +241,7 @@ pub enum Relation {
     Offers,
     RunsOn,
     WorksOn,
+    Did,
 }
 
 /// Each from both ends, and what it means.
@@ -277,8 +278,13 @@ pub const RELATIONS: &[(Relation, [&str; 2], &str)] = &[
     ),
     (
         Relation::WorksOn,
-        ["works on", "done by"],
-        "An agent works on a job, or did it.",
+        ["works on", "worked on by"],
+        "An agent works on a job at this moment.",
+    ),
+    (
+        Relation::Did,
+        ["did", "done by"],
+        "An agent did a job, well or not.",
     ),
 ];
 
