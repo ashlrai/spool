@@ -1164,6 +1164,106 @@ fn a_mac_that_forbids_other_apps_says_so_where_agents_may_use_some() {
     assert_eq!(f.kinds().contains(&"mac".into()), !ready, "{state}");
 }
 
+/// Let what the app knows be older by this much, and what it was told last.
+fn later(f: &Factory, seconds: u64) {
+    f.change(".spool/inbox.json", |book| {
+        let app = &mut book["tell"]["places"]["app"];
+        let back = |at: &mut Value| *at = json!(at.as_u64().unwrap().saturating_sub(seconds));
+        back(&mut app["last"]);
+        for (_, known) in app["known"].as_object_mut().unwrap() {
+            back(&mut known[0]);
+        }
+    });
+}
+
+#[test]
+fn what_waits_is_told_once_together_and_only_to_who_turned_it_on() {
+    let f = Factory::new(&["codex"]);
+    let ask = |text: &str| f.json(&["ask", text, "--from", "claude"]);
+    let next = || f.json(&["inbox", "tell", "--next"])["notice"].take();
+    let news = || f.json(&["inbox"])["tell"]["news"] == true;
+    ask("Is the launch on Monday?");
+    assert_eq!((next(), news()), (Value::Null, false));
+    // What waits already is on the screen of whoever turns it on.
+    let tell = f.json(&["inbox", "tell", "--app", "on"]);
+    assert_eq!(
+        tell,
+        json!({"version":1,"about":"everything","quiet":null,"app":true,"news":false})
+    );
+    later(&f, 3600);
+    assert_eq!((next(), news()), (Value::Null, false));
+
+    // Two come, and it waits a moment for more.
+    ask("Is the launch on Tuesday?");
+    assert!(news());
+    assert_eq!((next(), news()), (Value::Null, false));
+    later(&f, 61);
+    ask("Is it later?");
+    assert!(news());
+    let notice = next();
+    assert_eq!(notice["title"], "3 things need you");
+    assert_eq!(notice["body"], "3 questions.");
+    assert_eq!(notice["answer"]["id"], "yourself");
+    assert!(!notice.to_string().contains("launch"), "{notice}");
+    assert_eq!((next(), news()), (Value::Null, false));
+
+    // One answer for all of them, and the next one is told after a while.
+    let ids = notice["ids"].as_str().unwrap();
+    f.json(&["inbox", "answer", ids, "yourself"]);
+    ask("Then on Friday?");
+    next();
+    later(&f, 61);
+    assert_eq!((next(), news()), (Value::Null, false));
+    later(&f, 600);
+    assert_eq!(next()["title"], "Claude Code asks something");
+    f.json(&["inbox", "tell", "--app", "off"]);
+    ask("Or never?");
+    later(&f, 3600);
+    assert_eq!((next(), news()), (Value::Null, false));
+}
+
+#[test]
+fn a_person_chooses_what_they_are_told_and_when_not() {
+    let f = Factory::new(&["codex"]);
+    let next = || f.json(&["inbox", "tell", "--next"])["notice"].take();
+    let calm = |args: &[&str]| {
+        f.json(&[&["inbox", "tell"], args].concat());
+        next();
+        later(&f, 3600);
+    };
+    f.json(&["inbox", "tell", "--app", "on"]);
+    f.json(&["ask", "Which color?", "--from", "claude"]);
+    calm(&["--about", "stops"]);
+    assert_eq!(next(), Value::Null);
+
+    // Quiet at any time but one that is not now, wherever this runs: the hour of a
+    // place differs from this one by whole quarters.
+    let loud = (now() / 60 + 7) % (24 * 60);
+    let clock = |minute: u64| format!("{:02}:{:02}", minute / 60 % 24, minute % 60);
+    let hours = format!("{}-{}", clock(loud + 1), clock(loud));
+    calm(&["--about", "everything", "--quiet", &hours]);
+    assert_eq!(f.json(&["inbox", "tell"])["quiet"], json!(hours));
+    assert_eq!(next(), Value::Null);
+    // It is not lost.
+    f.json(&["inbox", "tell", "--quiet", "none"]);
+    assert_eq!(next()["title"], "Claude Code asks something");
+    assert!(
+        f.refused(&["inbox", "tell", "--quiet", "22"])
+            .contains("22:00-07:00")
+    );
+
+    for args in [["--next", ""], ["--app", "off"], ["--quiet", "none"]] {
+        let args = args.iter().filter(|arg| !arg.is_empty());
+        let args: Vec<_> = ["inbox", "tell"].iter().chain(args).copied().collect();
+        let mut agent = f.command(&args);
+        agent.env("SPOOL_WORKER", "1");
+        assert_eq!(
+            why(&agent.output().unwrap()),
+            "an agent cannot answer for a person"
+        );
+    }
+}
+
 #[test]
 fn the_status_has_the_list_and_a_person_can_read_it() {
     let f = Factory::new(&["a"]);

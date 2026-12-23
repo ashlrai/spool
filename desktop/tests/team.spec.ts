@@ -64,6 +64,8 @@ async function workspace(page:Page,mode:'off'|'private'|'team'='team',worker?:{b
     if(r.op==='catalog')return {open:0,covered:0,challenges:[]}
     if(frame.token!==token)errors.push('Wrong factory')
     if(r.op==='history')return {turns,unreadable:0}
+    // Nothing to see yet of an answer.
+    if(r.op==='trace')return []
     if(r.op==='snapshot'){sender.snapshots++;return snapshot}
     if(r.op==='team')return report
     if(r.op==='bus'&&network.data)return network.data
