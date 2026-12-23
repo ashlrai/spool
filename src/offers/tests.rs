@@ -250,6 +250,7 @@ fn what_keeps_duet_from_being_read_is_remembered() {
     assert!(why(&|_| (), true).0);
     for (change, current, part) in [
         (&|v: &mut Panel| v.duet.clear(), true, "shows no numbers"),
+        (&|v| v.duet.clear(), false, "shows no numbers"),
         (&|v| v.remaining_bps = 1000, true, "different numbers"),
         (
             &|v| v.remaining_bps = 1000,
@@ -261,7 +262,7 @@ fn what_keeps_duet_from_being_read_is_remembered() {
             true,
             "do not fit",
         ),
-    ] as [(&dyn Fn(&mut Panel), _, _); 4]
+    ] as [(&dyn Fn(&mut Panel), _, _); 5]
     {
         let (read, said) = why(change, current);
         assert!(!read && said.contains(part), "{said}");

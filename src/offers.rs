@@ -375,10 +375,12 @@ pub(crate) fn tracks_duet(pool: &Pool) -> bool {
 
 /// Why a page that was read did not say what Duet has left.
 fn unread(p: &Panel, e: &Evidence, current: bool) -> &'static str {
-    if !current {
-        "Claude Code did not say how much of the plan is left. Spool only takes Duet's numbers when both agree."
-    } else if !e.matched {
-        "The usage page and Claude Code show different numbers. Are both signed in to the same account?"
+    if !e.matched {
+        if !current {
+            "Claude Code did not say how much of the plan is left. Spool only takes Duet's numbers when both agree."
+        } else {
+            "The usage page and Claude Code show different numbers. Are both signed in to the same account?"
+        }
     } else if p.duet.is_empty() {
         "Claude's usage page shows no numbers for Duet."
     } else {
