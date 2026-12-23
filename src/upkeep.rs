@@ -715,6 +715,7 @@ pub fn run(pool: &Pool, state: &Path, cmd: Action) -> Result<Value> {
 mod tests {
     use super::*;
     use crate::store::now;
+    #[cfg(unix)]
     use std::thread;
 
     #[cfg(unix)]

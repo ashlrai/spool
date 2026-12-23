@@ -8,11 +8,17 @@ use sha2::{Digest, Sha256};
 use std::{
     env,
     fs::{self, File},
-    io::Read,
     path::{Path, PathBuf},
-    process::{Child, Command, Output, Stdio},
+    process::{Command, Output},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+#[cfg(unix)]
+use std::{
+    io::Read,
+    process::{Child, Stdio},
     thread,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
 const DAY: u64 = 86_400;
@@ -309,6 +315,7 @@ impl Pool {
         serde_json::from_slice(&out.stdout).unwrap()
     }
 
+    #[cfg(unix)]
     fn spawn(&self, args: &[&str]) -> Child {
         let root = self.root();
         #[cfg(unix)]
