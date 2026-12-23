@@ -1042,3 +1042,37 @@ fn early_wake_and_unrelated_updates_share_one_wait_budget() {
         assert!(elapsed < woken + wait, "wait restarted: {elapsed:?}");
     });
 }
+
+#[test]
+fn resume_names_the_run_with_a_missing_or_mismatched_checkpoint() {
+    let batch = Batch::new(&[("one", "a"), ("two", "b")]);
+    batch.run(&[], 0);
+    let record = batch.root().join(".spool/runs/tasks-two/record.json");
+    let mut bad: Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+    bad["action"] = json!("alias");
+    fs::write(&record, bad.to_string()).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(batch.root())
+        .args(["batch", "queue/jobs.json", "--id", "tasks", "--resume"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.contains("batch checkpoint mismatch for tasks-two"),
+        "{stderr}"
+    );
+    fs::remove_file(&record).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(batch.root())
+        .args(["batch", "queue/jobs.json", "--id", "tasks", "--resume"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.contains("missing child checkpoint for tasks-two"),
+        "{stderr}"
+    );
+    assert_eq!(batch.calls().lines().count(), 2);
+}

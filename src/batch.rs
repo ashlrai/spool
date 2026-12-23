@@ -83,8 +83,9 @@ struct Task<'a> {
 impl Task<'_> {
     fn receipt(&self, manifest: &Manifest) -> Result<(Record, Value)> {
         let dir = run_dir(self.engine.state, &self.run)?;
-        let record: Record =
-            read(&dir.join("record.json")).context("missing child checkpoint, refusing replay")?;
+        let record: Record = read(&dir.join("record.json")).with_context(|| {
+            format!("missing child checkpoint for {}, refusing replay", self.run)
+        })?;
         ensure!(
             record.id == self.run
                 && record.batch_sha256.as_ref() == Some(&manifest.binding)
@@ -93,7 +94,8 @@ impl Task<'_> {
                 && record.live == self.engine.permissions.live
                 && record.all_in() == self.engine.permissions.all_in
                 && manifest.started.get(&self.run) == Some(&record.action),
-            "batch checkpoint mismatch"
+            "batch checkpoint mismatch for {}",
+            self.run
         );
         let mut value = record.summary(&dir)?;
         if record.unclear() {
