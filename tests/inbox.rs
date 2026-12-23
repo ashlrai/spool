@@ -996,6 +996,15 @@ fn a_tool_without_a_sign_in_is_one_entry_for_all_its_agents() {
         (&workers["b"]["off"], &workers["c"]["off"]),
         (&json!(true), &json!(true))
     );
+    // Undo turns the same agents on again, and their sign-in is asked for once more.
+    f.json(&["inbox", "answer", entry["id"].as_str().unwrap(), "undo"]);
+    let workers = f.json(&["status"])["workers"].take();
+    assert_eq!(
+        (&workers["b"]["off"], &workers["c"]["off"]),
+        (&json!(false), &json!(false))
+    );
+    assert_eq!(f.entry("signin")["id"], entry["id"]);
+    f.answer(&entry, "off");
     assert!(!f.kinds().contains(&"signin".into()));
 }
 
