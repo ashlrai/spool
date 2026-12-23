@@ -1025,3 +1025,14 @@ fn empty_lexicon_entries_do_not_erase_words() {
     let fixed = words(&["fix", "ask orphan and ashler ai"]);
     assert_eq!(fixed["text"], "ask orphan and Ashlr.AI");
 }
+
+#[test]
+fn a_broken_pool_symlink_is_reported_as_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink("missing.json", dir.path().join("pool.json")).unwrap();
+    let (code, shown) = run(dir.path(), false, &[]);
+    assert_eq!(code, 2, "{shown}");
+    let wrong = serde_json::from_str::<Value>(&shown).unwrap();
+    let error = wrong["error"].as_str().unwrap();
+    assert!(error.contains("pool.json"), "{error}");
+}

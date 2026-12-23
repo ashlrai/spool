@@ -335,7 +335,11 @@ pub fn make() -> String {
 /// What `spool` alone says: what it is, and what to do next in this folder.
 pub fn hello(path: &Path) -> Result<Value> {
     let about = "Spool turns the coding agents, models and computers you have into one team.";
-    if path == Path::new("pool.json") && !path.exists() {
+    let missing = matches!(
+        path.symlink_metadata(),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound
+    );
+    if path == Path::new("pool.json") && missing {
         let (known, next) = if factories::known(None).is_empty() {
             ("", "spool up")
         } else {
