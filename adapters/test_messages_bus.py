@@ -341,6 +341,25 @@ class PacketTests(unittest.TestCase):
             self.assertEqual(runner.call_count, 1)
             self.assertIn("preview", runner.call_args[0][0])
 
+    def test_invalid_paths_says_nothing_was_sent_and_how_to_fix_paths(self):
+        with tempfile.TemporaryDirectory() as root:
+            engine = Path(root) / "spool"
+            engine.touch(mode=0o700)
+            link = Path(root) / "link"
+            link.symlink_to(engine)
+            for spool, pool in [(Path("spool"), engine), (link, engine), (engine, link)]:
+                cmd = ["--spool", str(spool), "--pool", str(pool), "--expect-pool", "a" * 64,
+                       "--id", "task", "--target", "instinct", "preview"]
+                stdout = io.StringIO()
+                with patch.object(bus.subprocess, "run") as runner, redirect_stdout(stdout):
+                    self.assertEqual(bus.main(cmd), 2)
+                result = json.loads(stdout.getvalue())
+                self.assertEqual(result["reason"], "invalid_paths")
+                self.assertIn("wrote no claim and sent nothing", result["next"])
+                self.assertIn("not symlinks", result["next"])
+                self.assertIn("Resolve both paths", result["next"])
+                runner.assert_not_called()
+
     def test_closed_output_pipe_still_reports_the_outcome(self):
         cmd = ["--spool", "/trusted/spool", "--pool", "/trusted/pool.json", "--expect-pool",
                "a" * 64, "--id", "task", "--target", "instinct", "preview"]

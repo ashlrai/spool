@@ -169,6 +169,10 @@ def main(argv=None):
                               "that /usr/bin/shortcuts list completes and prints a line exactly "
                               "'Spool iMessage - %s'; create or rename that Shortcut if needed, "
                               "then submit again." % args.target)
+        if str(reason) == "invalid_paths":
+            result["next"] = ("--spool and --pool must be absolute paths to existing regular files, "
+                              "not symlinks, so this run wrote no claim and sent nothing. Resolve "
+                              "both paths to real files, then retry.")
     except (Exception, KeyboardInterrupt):
         code, result = 2, {"state": "unavailable", "check_local_receipt": True}
     try:
