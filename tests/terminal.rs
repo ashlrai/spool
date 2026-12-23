@@ -482,7 +482,8 @@ fn activity_says_why_the_last_failed_call_ended_and_where_to_look() {
     let at = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
-        .as_secs();
+        .as_secs()
+        + 2;
     let events = json!([
         {"event":"dispatch","at":at,"detail":{"step":1,"role":"writer","workers":["a"]}},
         {"event":"worker_stopped","at":at,

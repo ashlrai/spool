@@ -1360,8 +1360,25 @@ def project_copy(args, request, room, agent_env):
     env = {"PATH": key("PATH"), "HOME": key("HOME"), "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
 
     def git(where, *words):
+        # A repository can name a program in its own config. Those settings
+        # stay off, including a filter an include would bring in.
+        flags = ["-c", "core.hooksPath=" + os.devnull, "-c", "core.fsmonitor=false",
+                 "-c", "core.sshCommand=ssh", "-c", "core.pager=cat", "-c", "protocol.ext.allow=never"]
+        listed = subprocess.run(
+            ["git", "-C", str(where), *flags, "config", "--name-only", "--get-regexp", r"^filter\."],
+            env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        if listed.returncode == 0:
+            drivers = set()
+            for line in listed.stdout.splitlines():
+                name = line.decode()
+                if name.startswith("filter.") and name.count(".") >= 2:
+                    drivers.add(name[len("filter."):].rsplit(".", 1)[0])
+            for driver in drivers:
+                for key in ("clean", "smudge", "process"):
+                    flags += ["-c", f"filter.{driver}.{key}="]
+                flags += ["-c", f"filter.{driver}.required=false"]
         done = subprocess.run(
-            ["git", "-C", str(where), "-c", "core.hooksPath=" + os.devnull, "-c", "core.fsmonitor=false", *words],
+            ["git", "-C", str(where), *flags, *words],
             env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True)
         return done.stdout.decode()
 

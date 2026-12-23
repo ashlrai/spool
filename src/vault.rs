@@ -582,11 +582,70 @@ mod signals {
     }
 }
 
+/// Common ways a program writes a key besides the bytes themselves.
+fn forms(secret: &str) -> Vec<String> {
+    let raw = secret.as_bytes();
+    let mut out = vec![secret.to_owned()];
+    let hex: String = raw.iter().map(|b| format!("{b:02x}")).collect();
+    out.push(hex.clone());
+    out.push(hex.to_ascii_uppercase());
+    out.push(base64(raw, false));
+    out.push(base64(raw, true));
+    out.push(
+        raw.iter()
+            .map(|b| match b {
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                    (*b as char).to_string()
+                }
+                _ => format!("%{b:02X}"),
+            })
+            .collect(),
+    );
+    out.retain(|form| form.len() >= 6);
+    out.sort();
+    out.dedup();
+    out
+}
+
+fn base64(raw: &[u8], pad: bool) -> String {
+    const T: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for chunk in raw.chunks(3) {
+        let n = (u32::from(chunk[0]) << 16)
+            | (u32::from(*chunk.get(1).unwrap_or(&0)) << 8)
+            | u32::from(*chunk.get(2).unwrap_or(&0));
+        out.push(T[(n >> 18) as usize] as char);
+        out.push(T[((n >> 12) & 63) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(T[((n >> 6) & 63) as usize] as char);
+        } else if pad {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(T[(n & 63) as usize] as char);
+        } else if pad {
+            out.push('=');
+        }
+    }
+    out
+}
+
+fn expanded(keys: &[(String, String)]) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for (name, secret) in keys {
+        for form in forms(secret) {
+            out.push((name.clone(), form));
+        }
+    }
+    out
+}
+
 /// Copy, with each key replaced by its name. Only an ending that could be the
 /// start of a key waits for more.
 pub(crate) fn scrub(mut from: impl Read, mut to: impl Write, keys: &[(String, String)]) {
     // One key may begin another. The longer one is looked for first, so that
-    // its rest does not stay readable.
+    // its rest does not stay readable. Encoded copies count as the same key.
+    let keys = expanded(keys);
     let mut keys: Vec<_> = keys.iter().collect();
     keys.sort_by_key(|(_, key)| std::cmp::Reverse(key.len()));
     let (mut held, mut out) = (Vec::new(), Vec::new());

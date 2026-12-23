@@ -383,7 +383,11 @@ impl Source<'_> {
             #[cfg(unix)]
             if mode == "120000" {
                 use std::os::unix::ffi::OsStrExt;
-                let target = std::ffi::OsStr::from_bytes(body);
+                let target = Path::new(std::ffi::OsStr::from_bytes(body));
+                ensure!(
+                    stays_inside(dir, &to, target),
+                    "check symlink leaves its folder: {path}"
+                );
                 std::os::unix::fs::symlink(target, &to)?;
                 continue;
             }
@@ -398,6 +402,35 @@ impl Source<'_> {
         }
         Ok(())
     }
+}
+
+/// A link in a check folder may only name a place still inside that folder.
+#[cfg(unix)]
+fn stays_inside(root: &Path, link: &Path, target: &Path) -> bool {
+    if target.is_absolute() {
+        return false;
+    }
+    let mut held = Vec::new();
+    let Some(parent) = link.parent() else {
+        return false;
+    };
+    let Ok(rel) = parent.strip_prefix(root) else {
+        return false;
+    };
+    held.extend(rel.components());
+    for part in target.components() {
+        match part {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                if held.pop().is_none() {
+                    return false;
+                }
+            }
+            std::path::Component::Normal(name) => held.push(std::path::Component::Normal(name)),
+            std::path::Component::RootDir | std::path::Component::Prefix(_) => return false,
+        }
+    }
+    true
 }
 
 /// The files each file names. A name counts where it is written in full, or on
