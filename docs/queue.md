@@ -256,7 +256,12 @@ spool compute --cores 8
 
 This lets them use eight cores from now on, and `auto` goes back to the usual share.
 **Spool** in the answer says how many are in use, how many always stay free and whether
-work waits. `spool check --jobs 4` uses its own four cores and waits for nobody.
+work waits. In the app this is the first line of the page Compute, with the number to choose
+beside it. `spool check --jobs 4` uses its own four cores and waits for nobody.
+
+A model server can hold much memory long after its last answer. If one that Spool knows,
+such as Ollama, did not work for two hours, `spool compute` names it and says how to get
+the memory back. The samples of a shift tell. Spool itself stops no server.
 
 ## Learn from results
 
@@ -287,12 +292,12 @@ A job went well when its check passed. In a [loop of improvements](improve.md) i
 must not have broken the project either, nor had a fault that somebody had to repair, and
 each language is a `family` of its own.
 
-None of this moves a job past a limit or to a paid API you did not allow. Spool leaves out
-what says nothing about an agent: a used-up plan, a refusal, an unknown end, a job with a
-note or one you sent back, and an attempt that already had help from a failed check. An
-agent counts by its name and model. A new model begins anew, another limit in the pool
-changes nothing. An agent that got the longer jobs of a `family` still looks slower than
-it is.
+None of this moves a job past a limit, to a paid API you did not allow or from a plan to a
+[model of your own](all-in.md#models-of-your-own). Spool leaves out what says nothing about
+an agent: a used-up plan, a refusal, an unknown end, a job with a note or one you sent
+back, and an attempt that already had help from a failed check. An agent counts by its name
+and model. A new model begins anew, another limit in the pool changes nothing. An agent
+that got the longer jobs of a `family` still looks slower than it is.
 
 **Why** in `spool queue status ID` says what decided, with the model and its effort: what
 gets a try, or what took over and how it did before and after. **Learned** there

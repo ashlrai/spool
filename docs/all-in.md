@@ -44,13 +44,13 @@ the limits they have.
 
 ## Who gets the next job
 
-1. Whoever may have something left when its plan starts over. A plan that is [used up
+1. A plan or credit before [a model of your own](#models-of-your-own).
+2. Whoever may have something left when its plan starts over. A plan that is [used up
    before that anyway](usage.md#what-will-be-left) goes after the others, also after
    one that nobody has a number for.
-2. Then whoever loses capacity first. A plan with only one call left for the week does
+3. Then whoever loses capacity first. A plan with only one call left for the week does
    not hurry because its five hours are nearly over. Spool compares what a wait
    would really lose, and shows it with `spool usage --refresh --pace`.
-3. At the same moment, a plan or credit before a model of your own.
 4. Then the default of the pool, then the cheaper way. Someone who costs the same and
    has more to use up in the next hour goes before them.
 
@@ -58,13 +58,35 @@ With `--learn`, an agent that lately [needed more than twice as
 long](queue.md#learn-from-results) as the best goes after the others, even if its plan
 starts over sooner. There is one exception. If the quick ones are all used up before
 their reset anyway, what a [loop of improvements](improve.md) writes goes to a slower one
-that would have something left. So they can do more of what somebody waits for. A queue looks ahead as well. If the next jobs can only go to A or B,
-a job that could go anywhere goes to C.
+that would have something left. So the quick ones can do more of what somebody waits for.
+
+A queue looks ahead as well. If the next jobs can only go to A or B, a job that could go
+anywhere goes to C.
 
 **Why** in `spool plan` and `spool queue status ID` says in one sentence what decided.
 
 You cannot combine `--all-in` with a fixed `--action`, a `--policy` or an
 experiment. Those are for when you decide.
+
+### Models of your own
+
+They are there for what your plans leave. A local model gets a job when every plan that
+could do it is used up, resting or off. If a plan is only busy, the job waits for it.
+
+Small jobs of [the loop](improve.md) that only have to leave less code go to the local
+model first. Small means at most 48 KiB to read. If the model is busy, a plan takes them.
+With `--learn` it gets no more of them once it did five within two weeks and none well.
+
+On each computer one model works at a time. It gets nothing while that computer runs on its
+battery, its memory is short or its processors are 90 percent busy.
+
+A model that has nothing to do should leave the memory. Ollama unloads it after 5 minutes,
+and LM Studio after an hour if a request had loaded it. oMLX keeps it until you set an Idle
+Timeout. `spool compute` names a server that holds memory without working for two hours.
+
+On a computer with GPUs to spare the opposite can be right. With `"spare": false` in the
+group of the model, it gets jobs like a plan, and as many at once as the group has slots.
+The same goes for a pool without any plan.
 
 ## What a handoff preserves
 

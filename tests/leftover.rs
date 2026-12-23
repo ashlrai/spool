@@ -281,57 +281,68 @@ fn what_would_be_lost_goes_before_what_is_used_up_early_anyway() {
 
 #[test]
 fn work_that_nobody_waits_for_saves_a_quick_plan_that_runs_out() {
-    // Opus is quick, grok is slow, and this computer is slow and good.
-    let writer = |claude, grok, family: &str, priority: &str, good: usize, mode: &[&str]| {
+    // Opus is quick, grok is slow, and devin is slow and mostly fails.
+    let job = |claude, grok, family: &str, priority: &str, good: usize, mode: &str| {
         let plan = two_plans(claude, grok);
-        let tries = [("opus", 10, 6), ("grok", 600, good), ("local", 700, 6)];
-        let tries = tries
-            .into_iter()
-            .flat_map(|(way, s, good)| (0..6).map(move |n| (way, s, n, n < good)));
-        let lines = tries.map(|(way, s, n, passed)| {
-            let line = json!({"job":format!("{way}-{n}"),"family":family,"way":way,"at":now(),
-                "ms":s * 1000,"passed":passed});
-            format!("{line}\n")
-        });
-        fs::create_dir_all(plan.0.path().join(".spool/queue")).unwrap();
-        plan.write(".spool/queue/results.jsonl", &lines.collect::<String>());
-        let path = plan.0.path().join("mission.json");
-        let mission = fs::read_to_string(&path).unwrap();
+        let edit = |name: &str, changes: &[(&str, &str)]| {
+            let path = plan.0.path().join(name);
+            let text = fs::read_to_string(&path).unwrap();
+            let edited = changes
+                .iter()
+                .fold(text, |t, (old, new)| t.replace(old, new));
+            fs::write(path, edited).unwrap();
+        };
+        let third = (r#""billing":"local""#, r#""billing":"subscription""#);
+        edit("pool.json", &[third, (r#""local""#, r#""devin""#)]);
         let of_family = format!(r#""family":"{family}""#);
-        fs::write(&path, mission.replace(r#""family":"fix""#, &of_family)).unwrap();
-        plan.cli(&[
-            "queue",
-            "add",
-            "mission.json",
-            "--id",
-            "one",
-            "--priority",
-            priority,
-        ]);
-        let work = plan.cli(&[&["queue", "work", "--learn"], mode].concat());
-        if work["jobs"][0]["writer"] == "grok" {
-            let why = &plan.cli(&["queue", "status", "one"])["why"];
-            let saves =
-                "grok goes first because the plan of opus is used up before its reset anyway.";
-            assert_eq!(why, saves);
+        edit("mission.json", &[(r#""family":"fix""#, &of_family)]);
+        let mut lines = String::new();
+        for (way, seconds, good) in [("opus", 10, 6), ("grok", 600, good), ("devin", 700, 1)] {
+            for n in 0..6 {
+                let line = json!({"job":format!("{way}-{n}"),"family":family,"way":way,
+                    "at":now(),"ms":seconds * 1000,"passed":n < good});
+                lines += &format!("{line}\n");
+            }
         }
-        work["jobs"][0]["writer"].as_str().unwrap().to_owned()
+        fs::create_dir_all(plan.0.path().join(".spool/queue")).unwrap();
+        plan.write(".spool/queue/results.jsonl", &lines);
+        let add = ["queue", "add", "mission.json", "--id", "one", "--priority"];
+        plan.cli(&[&add[..], &[priority]].concat());
+        plan.cli(&["queue", "work", "--learn", "--allow", "subscription", mode]);
+        plan.cli(&["queue", "status", "one"])
     };
-    let all_in = &["--all-in"][..];
+    let writer = |claude, grok, family, priority, good, mode| {
+        let job = job(claude, grok, family, priority, good, mode);
+        job["writer"].as_str().unwrap().to_owned()
+    };
     let later = Some((7000, 10, 4));
-    assert_eq!(writer(GONE, later, "improve-rs", "0", 6, all_in), "grok");
-    assert_eq!(writer(GONE, None, "improve-rs", "0", 3, all_in), "grok");
+    let saved = job(GONE, later, "improve-rs", "0", 6, "--all-in");
+    assert_eq!(saved["writer"], "grok");
+    let why = "grok goes first because the plan of opus is used up before its reset anyway.";
+    assert_eq!(saved["why"], why);
+    // Nobody has a number for grok or devin. Who mostly fails does not save anything.
+    assert_eq!(writer(GONE, None, "improve-rs", "0", 3, "--all-in"), "grok");
+    assert_eq!(writer(GONE, None, "improve-rs", "0", 2, "--all-in"), "opus");
     // The quick one has something left as well, so it stays with it.
     let sooner = Some((7000, 10, 1));
-    assert_eq!(writer(LASTS, sooner, "improve-rs", "0", 6, all_in), "opus");
+    assert_eq!(
+        writer(LASTS, sooner, "improve-rs", "0", 6, "--all-in"),
+        "opus"
+    );
     let gone_too = Some((3000, 200, 1));
-    assert_eq!(writer(GONE, gone_too, "improve-rs", "0", 6, all_in), "opus");
-    // Without all-in nobody asked to use every plan up.
-    let some = &["--allow", "subscription"];
-    assert_eq!(writer(GONE, later, "improve-rs", "0", 6, some), "opus");
+    assert_eq!(
+        writer(GONE, gone_too, "improve-rs", "0", 6, "--all-in"),
+        "opus"
+    );
     // Somebody waits for these.
-    assert_eq!(writer(GONE, later, "fix", "0", 6, all_in), "opus");
-    assert_eq!(writer(GONE, later, "improve-rs", "1", 6, all_in), "opus");
-    // It mostly fails, so the quick one would have to do it anyway.
-    assert_eq!(writer(GONE, later, "improve-rs", "0", 2, all_in), "opus");
+    assert_eq!(writer(GONE, later, "fix", "0", 6, "--all-in"), "opus");
+    assert_eq!(
+        writer(GONE, later, "improve-rs", "1", 6, "--all-in"),
+        "opus"
+    );
+    // Without all-in nobody asked to use every plan up.
+    assert_eq!(
+        writer(GONE, later, "improve-rs", "0", 6, "--refresh"),
+        "opus"
+    );
 }

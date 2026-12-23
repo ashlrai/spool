@@ -413,7 +413,7 @@ fn running(slot: &Slot, history: &outcomes::History, ledger: &Ledger, at: u64) -
     Some(Running {
         groups: ledger.pending.get(&slot.entry.run)?.groups.clone(),
         past: at.saturating_sub(slot.entry.updated_at) * 1000,
-        usual: history.usual(&slot.family, slot.way.as_ref()?, at)?,
+        usual: history.usual(&slot.family, slot.way.as_ref()?, at),
     })
 }
 
@@ -595,13 +595,14 @@ fn prepare(
                 .insert(e.id.clone(), Blocked::new(&engine, ledger, at, at + 30));
             return Ok(None);
         };
-        let history = &cache.history;
+        let (history, desk) = (&cache.history, &mut cache.desk);
         let known = |pool| history.costs(&outcomes::ways(pool, ledger), family, at);
         // Nobody waits for a job without a priority, so it may try something new. A judge
         // has one: every verdict it gives counts as good, which says nothing about it.
         let open = if e.priority == 0 { &open[..] } else { &[] };
         // What the improvement loop writes can wait for a slower agent as well.
         let unhurried = e.priority == 0 && family.split('-').next() == Some("improve");
+        let mut waits = None;
         if let Some((action, pool, why)) =
             history.untried(&engine, open, &choice.excluded, ledger, &e.id, at)
         {
@@ -611,27 +612,33 @@ fn prepare(
             choice.learning = Some(json!({"default_action":choice.action,"preferred":action}));
             choice.why = why;
             engine.update_choice(&mut choice, action, ledger, at);
-        } else if let Some(costs) = known(&picked) {
-            engine.rank_queue_choice(&mut choice, &costs, unhurried, ledger, at)?;
-            choice.best = engine.best(&costs);
-            let more = history.took_over((pool, &picked), &choice.action, ledger, family, at);
-            choice.why += &more.unwrap_or_default();
-            let desk = &mut cache.desk;
-            // A place of a plan that stays empty is lost.
-            let at_once = unhurried && engine.suits(&choice.action, &costs);
-            if !at_once
-                && let Some(waits) = engine.worth_waiting(&choice, &costs, ledger, at, desk)?
-            {
-                let mut next = e.clone();
-                next.set(Status::Queued, None);
-                next.why = Some(waits.why.clone());
-                queue.replace(e, &next, None, None)?;
-                *desk.waiting.entry(waits.group.clone()).or_default() += waits.work;
-                let mut blocked = Blocked::new(&engine, ledger, at, waits.until);
-                blocked.waits = Some(waits);
-                cache.blocked.insert(e.id.clone(), blocked);
-                return Ok(None);
+        } else {
+            let costs = known(&picked);
+            if let Some(costs) = &costs {
+                engine.rank_queue_choice(&mut choice, costs, unhurried, ledger, at)?;
+                choice.best = engine.best(costs);
+                let more = history.took_over((pool, &picked), &choice.action, ledger, family, at);
+                choice.why += &more.unwrap_or_default();
+                // A place of a plan that stays empty is lost.
+                let at_once = unhurried && engine.suits(&choice.action, costs);
+                if !at_once {
+                    waits = engine.worth_waiting(&choice, costs, ledger, at, desk)?;
+                }
             }
+            if waits.is_none() {
+                waits = engine.stands_back(&choice, costs.as_ref(), ledger, at, desk)?;
+            }
+        }
+        if let Some(waits) = waits {
+            let mut next = e.clone();
+            next.set(Status::Queued, None);
+            next.why = Some(waits.why.clone());
+            queue.replace(e, &next, None, None)?;
+            *desk.waiting.entry(waits.group.clone()).or_default() += waits.work;
+            let mut blocked = Blocked::new(&engine, ledger, at, waits.until);
+            blocked.waits = Some(waits);
+            cache.blocked.insert(e.id.clone(), blocked);
+            return Ok(None);
         }
         peers.place(queue, &engine, &mut choice, ledger, at)?;
         task.entry.action = Some(choice.action.clone());
@@ -676,7 +683,7 @@ struct Checks {
 // Include projected debits and slots. An already-passing peer releases its
 // slot without changing the durable ledger at all.
 struct Blocked {
-    /// Set when the job could start, but waits for a quicker agent.
+    /// Set when the job could start, but waits for a better agent.
     waits: Option<Waits>,
     until: u64,
     off: BTreeSet<String>,
