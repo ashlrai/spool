@@ -248,21 +248,35 @@ With `"offer": 6` it goes the other way too: Spool opens issues of its own, for 
 elsewhere](hosted.md), and merges what they prove. They may take the other issues as well, so
 Spool then writes `Taking this. Spool` where it begins. Whoever wrote that first has a day.
 
-## Find out what helps a second try
+## Find out what helps a request
 
-A change whose test failed gets a second try. That goes to the agent that does best at
-this kind of work, and it sees what the first one changed. Whether this helps in your
-project, a trial can tell:
+Beside the task, a request tells what happened here before. Each part costs words, and
+perhaps it helps nobody. A trial of one part finds out:
 
 ```json
-"trial": true
+"trial": "refused"
 ```
 
-By lot, half of the jobs then have a second try as it was before: with the names of the
-changed files only, and mostly by the same agent. Under **Trial**, `spool improve status`
-says how many passed in each half. The trial ends by itself once the difference is clear,
-or after 150 second tries in each half, and all go on with what was better. If you take the
-setting out, there is no second half anymore.
+| Part | What it tells |
+| --- | --- |
+| `measured` | Where agents lost time and tokens on these files in the last month |
+| `refused` | The last six changes that a judge refused, and why |
+| `landed` | The last six improvements of this area |
+| `last_time` | The last six changes that broke other parts of the project, and how |
+
+By lot, half of the jobs do without that part. A job for which it has nothing to say is in
+neither half. A change counts a day after it ended, and as good if it landed and was neither
+taken back nor repaired by then. What was overtaken does not count.
+
+Under `trial`, `spool improve status` says how both halves do, each with its 95% range.
+The trial ends by itself: once the ranges are clearly apart and each half has 150 changes,
+or at 1,300 in each half. That is enough to show a difference of five points in about two of
+three trials. A part that made changes better stays. Any other part is left out from then on.
+
+One part is on trial at a time. If you name another one, it begins when the first is
+decided. Take the setting out to give up a trial. Then every request has all parts again.
+
+`spool queue status` with the ID of a job says in which half it is.
 
 ## Checks
 
