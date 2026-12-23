@@ -361,6 +361,10 @@ pub(in crate::queue) fn claimable(q: &Queue, e: &Entry, pool: &Pool) -> Result<b
     let Some(id) = &e.plan else { return Ok(true) };
     let begun = e.binding.is_some();
     let Ok(mut t) = ticket(q, id) else {
+        if path(q, id)?.symlink_metadata().is_ok() {
+            cancel_child(q, e)?;
+            return Ok(false);
+        }
         return Ok(begun);
     };
     if matches!(t.progress.status, State::Cancelled | State::Invalid) {

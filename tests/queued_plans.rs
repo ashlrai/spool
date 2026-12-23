@@ -559,6 +559,28 @@ fn nobody_is_asked_again_for_the_uncertain_child_of_a_closed_plan() {
 }
 
 #[test]
+fn a_damaged_registration_cannot_resume_a_begun_child() {
+    let d = Shift::losing();
+    d.run(&["work", "--all-in"]);
+    fs::write(
+        d.root().join(".spool/queue/registered/fix.json"),
+        "{\"id\":",
+    )
+    .unwrap();
+    d.time_is_up();
+    fs::write(d.root().join("fix/found"), "").unwrap();
+    let report = d.run(&["work", "--all-in"]);
+    assert_eq!(report["plans"]["fix"]["status"], "invalid");
+    assert_eq!(report["counts"], json!({"cancelled":1}));
+    let job = &report["jobs"][0];
+    assert_eq!(
+        (&job["reason"], &job["units"]),
+        (&json!("plan_closed"), &json!(1))
+    );
+    assert_eq!(d.calls(), 1);
+}
+
+#[test]
 fn the_paused_child_of_a_cancelled_plan_does_not_go_on_with_new_capacity() {
     let d = Shift::losing();
     let worker = d.root().join("fix/worker.py");
