@@ -107,10 +107,15 @@ def identity(text):
     return text
 
 
+def token(name):
+    key = os.environ.get(name, "")
+    return key if re.fullmatch(r"[\w.-]{8,512}", key) else None
+
+
 def api(host, name, method, path, body=None, headers=None):
     """One request to a maker's own service. No redirect is followed."""
-    key = os.environ.get(name, "")
-    if not re.fullmatch(r"[\w.-]{8,512}", key):
+    key = token(name)
+    if not key:
         raise Refused(f"{name} is not set.")
     line = http.client.HTTPSConnection(host, timeout=30, context=trust())
     try:
@@ -219,11 +224,11 @@ def lacks(args):
     if maker == "codex" and not shutil.which(maker):
         return "cli_missing"
     ready = {
-        "claude": os.environ.get(CLAUDE_KEY) and re.fullmatch(r"trig_[\w-]{1,120}", args.routine or ""),
+        "claude": token(CLAUDE_KEY) and re.fullmatch(r"trig_[\w-]{1,120}", args.routine or ""),
         "codex": re.fullmatch(r"asenvcfg_[\w-]{1,112}", args.environment or ""),
-        "devin": (os.environ.get(DEVIN_KEY) and re.fullmatch(r"[\w-]{1,128}", args.organization or "")
+        "devin": (token(DEVIN_KEY) and re.fullmatch(r"[\w-]{1,128}", args.organization or "")
                   and (args.most_acus or 0) > 0),
-        "grok": os.environ.get(GROK_KEY),
+        "grok": token(GROK_KEY),
     }
     return None if ready[maker] else "settings_missing"
 

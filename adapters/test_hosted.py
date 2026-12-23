@@ -267,6 +267,17 @@ class ServiceTests(unittest.TestCase):
         self.replies = [(401, {})]
         self.assertEqual(self.say(*self.DEVIN, "look")["state"], "unknown")
 
+    def test_a_probe_rejects_malformed_api_keys(self):
+        for key, args in [
+            (hosted.CLAUDE_KEY, ["claude", "--routine", ROUTINE]),
+            (hosted.DEVIN_KEY, self.DEVIN),
+            (hosted.GROK_KEY, ["grok"]),
+        ]:
+            for bad in ("short", "bad key"):
+                with self.subTest((key, bad)), patch.dict(os.environ, {key: bad}):
+                    self.assertEqual(self.say(*args, "--probe"),
+                                     dict(version=1, state="unavailable", evidence="settings_missing"))
+
 
 if __name__ == "__main__":
     unittest.main()
