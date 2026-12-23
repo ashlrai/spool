@@ -250,20 +250,26 @@ ACTIONS = {
 }
 
 
+def missing_settings(args):
+    checks = {
+        "claude": [(token(CLAUDE_KEY), CLAUDE_KEY),
+                   (re.fullmatch(r"trig_[\w-]{1,120}", args.routine or ""), "--routine (trig_...)")],
+        "codex": [(re.fullmatch(r"asenvcfg_[\w-]{1,112}", args.environment or ""), "--environment (asenvcfg_...)"),
+                  ((args.seconds or 0) > 0, "--seconds (> 0)")],
+        "devin": [(token(DEVIN_KEY), DEVIN_KEY),
+                  (re.fullmatch(r"[\w-]{1,128}", args.organization or ""), "--organization"),
+                  ((args.most_acus or 0) > 0, "--most-acus (> 0)")],
+        "grok": [(token(GROK_KEY), GROK_KEY)],
+    }
+    return [name for ok, name in checks[args.maker] if not ok]
+
+
 def lacks(args):
     """What is missing for a start. A missing sign-in shows only there, because
     to ask for it can take longer than a probe may."""
-    maker = args.maker
-    if maker == "codex" and not shutil.which(maker):
+    if args.maker == "codex" and not shutil.which(args.maker):
         return "cli_missing"
-    ready = {
-        "claude": token(CLAUDE_KEY) and re.fullmatch(r"trig_[\w-]{1,120}", args.routine or ""),
-        "codex": re.fullmatch(r"asenvcfg_[\w-]{1,112}", args.environment or "") and (args.seconds or 0) > 0,
-        "devin": (token(DEVIN_KEY) and re.fullmatch(r"[\w-]{1,128}", args.organization or "")
-                  and (args.most_acus or 0) > 0),
-        "grok": token(GROK_KEY),
-    }
-    return None if ready[maker] else "settings_missing"
+    return "settings_missing" if missing_settings(args) else None
 
 
 def answer(args):
@@ -279,8 +285,11 @@ def answer(args):
         try:
             missing = lacks(args)
             if missing:
-                raise Refused(f"`{args.maker}` is not installed." if missing == "cli_missing" else
-                              f"A setting for {args.maker} is missing. See docs/hosted.md.")
+                raise Refused(
+                    f"`{args.maker}` is not installed." if missing == "cli_missing" else
+                    f"Missing or invalid {args.maker} setting: {', '.join(missing_settings(args))}. "
+                    "See docs/hosted.md."
+                )
             # A routine or an environment has a repository of its own, and that can be another one.
             job["task"] = (f"This is about {repository(job['remote'])} on GitHub. If that is not the repository "
                            f"you have, change nothing.\n\n{job['task']}")

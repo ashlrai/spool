@@ -412,6 +412,12 @@ class ServiceTests(unittest.TestCase):
             with self.subTest(bad), self.assertRaises(hosted.Refused):
                 hosted.repository(bad)
 
+    def test_refused_start_names_the_missing_or_invalid_setting(self):
+        with patch.dict(os.environ, {hosted.GROK_KEY: ""}):
+            self.assertIn(hosted.GROK_KEY, self.say("grok", "start")["why"])
+        self.assertIn("--routine", self.say("claude", "--routine", "main", "start")["why"])
+        self.assertIn("--most-acus", self.say("devin", "--organization", "org-1", "start")["why"])
+
 
 if __name__ == "__main__":
     unittest.main()
