@@ -1,0 +1,7 @@
+.leaderAvatar{display:inline-grid;place-items:center;flex:none;border-radius:50%;overflow:hidden;background:#3b477b;color:#fff;vertical-align:middle}
+.leaderAvatar[data-avatar=moon]{background:#62456d}
+.leaderAvatar[data-avatar=sprout]{background:#285952}
+.leaderAvatar img{object-fit:cover}
+.leaderProfile label{display:grid;gap:8px;font-size:13px}
+.leaderProfile :is(.segmented,.btn,.leaderImage){align-self:flex-start}
+.leaderImage{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--soft)}

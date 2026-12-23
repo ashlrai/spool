@@ -81,7 +81,7 @@ function retainProbes(now: Snapshot, prev: Snapshot|null) {
   return now
 }
 
-export function useSpool(){
+export function useSpool(initialPanel=window.innerWidth>=1140){
   const [last]=useState(takeLast)
   // It opens the factory of last time, so everything else waits for its answer.
   const [opened]=useState(()=>dispatch<Opened>('',{op:'bootstrap'}))
@@ -95,7 +95,7 @@ export function useSpool(){
   const [history,setHistory]=useState<History>(emptyHistory)
   const [sheet,setSheet]=useState<Sheet|null>(null)
   const [page,setPage]=useLasting<Page>('page','overview')
-  const [panel,setPanel]=useLasting('panel',window.innerWidth>=1140)
+  const [panel,setPanel]=useLasting('panel',initialPanel)
   const [theme,setTheme]=useState<Theme>(()=>{
     const saved=localStorage.getItem('theme')
     if(saved==='light'||saved==='dim'||saved==='dark')return saved
