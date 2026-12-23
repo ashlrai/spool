@@ -482,6 +482,31 @@ fn what_answers_a_job_is_proven_and_merged_without_a_person() {
 }
 
 #[test]
+fn an_offered_change_cannot_use_an_unchanged_timeout_as_proof() {
+    let mut offered = area("mean", "code_.py", "check.py");
+    offered["parallel_proof_seconds"] = json!(1);
+    let f = Outside::new(json!({"areas":[offered]}));
+    f.pass();
+    f.hand_in(50, json!({}), |project| {
+        good(project);
+        fs::write(
+            project.join("check.py"),
+            "import time\nfrom pathlib import Path\nif 'if rows else' not in Path('code_.py').read_text():\n    time.sleep(3)\n    raise SystemExit(1)\n",
+        )
+        .unwrap();
+    });
+    f.pass();
+    f.pass();
+    assert_eq!(f.state(50), "OPEN");
+    let said = f.said(50);
+    assert!(
+        said.iter()
+            .any(|note| note.contains("does not come to an end")),
+        "{said:?}"
+    );
+}
+
+#[test]
 fn a_merge_queue_gets_a_request_once_and_may_give_it_back() {
     let f = Outside::new(json!({}));
     f.write("queue", &json!([]));

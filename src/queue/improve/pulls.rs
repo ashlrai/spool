@@ -535,7 +535,9 @@ impl Desk<'_, '_> {
             let path = path.to_str().map(str::to_owned);
             path.context("expected a UTF-8 path")
         };
-        let seconds = p.program.timeout_ms.div_ceil(1000);
+        let seconds = area
+            .parallel_proof_seconds
+            .unwrap_or_else(|| p.program.timeout_ms.div_ceil(1000));
         let mut command = vec![path(&std::env::current_exe()?)?, "prove".into()];
         for (flag, value) in [
             ("--original", path(&was)?),
@@ -546,14 +548,22 @@ impl Desk<'_, '_> {
         ] {
             command.extend([flag.to_owned(), value]);
         }
+        if area.parallel_proof_seconds.is_some() {
+            command.push("--parallel".into());
+        }
         for test in area.tests.iter().filter(|t| fit.with.contains_key(*t)) {
             command.extend(["--test-file".to_owned(), test.clone()]);
         }
         command.push("--".into());
         command.extend(area.test.clone());
         let pool = p.pool.clone();
-        // It runs twice, and the project has to be copied for that.
-        let most = 1000 * (2 * seconds + 600);
+        // Leave room for a changed-side retry, fallback to serial, and checkout setup.
+        let runs = if area.parallel_proof_seconds.is_some() {
+            3
+        } else {
+            2
+        };
+        let most = 1000 * (runs * seconds + 600);
         let run = spawn(move || {
             sandbox::prove(&pool)?;
             let out = sandbox::run(&pool, &command, &with, most)?;
