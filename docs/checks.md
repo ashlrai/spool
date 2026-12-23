@@ -143,8 +143,9 @@ for by themselves, so splitting them is up to you.
   file leads to: those it names or imports, and what they name in turn. If it fails
   with these, it gets all of `needs`. So a change to one module does not run every
   test. It goes by the names of files, so all that are called `types.ts` count as
-  one. Keep tests that look for files by themselves, as with `glob("cases/*.json")`,
-  in a group without `each`. They would find none, and pass.
+  one. A pattern such as `glob("cases/*.json")` leads to every file with that ending.
+  Keep tests that look for files in another way, as with `os.listdir("cases")`, in a
+  group without `each`. They would find none, and pass.
 
   ```json
   { "id": "tests", "each": "tests/test_{name}.py", "needs": ["**/*.py", "pyproject.toml"],
@@ -194,6 +195,10 @@ spool --pool ~/spool-home/pool.json check
 computer is full, or has nothing free for it, and they are likely to be done sooner. It
 learns how long each check takes on each computer. `--away` leaves everything they can do to
 them, also when there is room here.
+
+A factory with this pool also lets them [prove its changes](improve.md#checks) while this
+computer is full, unless its checks run [in a sandbox](sandbox.md). A change that is not
+proven there is proven here before anything is said about it.
 
 - **What it needs there.** The same system and kind of processor, Python, Git and an SSH
   connection that asks for nothing. Spool sends itself and the files that the checks use,

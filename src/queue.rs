@@ -333,7 +333,9 @@ impl Snapshot {
     pub(crate) fn capture(path: &Path, pool: &Pool) -> Result<Self> {
         let path = find(path)?;
         let parent = path.parent().context("missing parent")?;
-        Self::frozen(read(&path)?, parent, pool)
+        let mission: Mission = read(&path)?;
+        mission.check_public(parent)?;
+        Self::frozen(mission, parent, pool)
     }
 
     fn frozen(mut mission: Mission, parent: &Path, pool: &Pool) -> Result<Self> {
@@ -892,6 +894,10 @@ impl Queue<'_> {
     ) -> Result<Value> {
         let path = find(mission)?;
         let mut mission: Mission = read(&path)?;
+        // The loop of improvements has asked GitHub already.
+        if project.is_none() {
+            mission.check_public(path.parent().context("missing parent")?)?;
+        }
         ensure!(
             (project.is_some() || !tests.is_empty())
                 && tests.iter().all(|t| mission.writable.contains(t)),
