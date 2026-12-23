@@ -50,14 +50,10 @@ def codex_log(job):
     return Path(job["folder"], identity(job["job"]) + ".jsonl")
 
 
-def codex_events(path, most=None):
-    with path.open("rb") as log:
-        if most:
-            log.seek(max(0, os.fstat(log.fileno()).st_size - most))
-        text = log.read().decode("utf-8", "replace")
-    for line in text.splitlines():
+def codex_events(lines):
+    for line in lines:
         try:
-            event = json.loads(line)
+            event = json.loads(line.decode("utf-8", "replace"))
         except ValueError:
             continue
         if isinstance(event, dict):
@@ -89,12 +85,8 @@ def codex_start(args, job):
                 pending += chunk
                 lines = pending.splitlines(True)
                 pending = b"" if over or lines[-1].endswith(b"\n") else lines.pop()
-                for line in lines:
-                    try:
-                        event = json.loads(line.decode("utf-8", "replace"))
-                    except ValueError:
-                        continue
-                    if isinstance(event, dict) and event.get("type") == "thread.started":
+                for event in codex_events(lines):
+                    if event.get("type") == "thread.started":
                         return dict(state="started", id=identity(event["thread_id"]), url=PAGES["codex"])
             if over:
                 break
@@ -111,7 +103,9 @@ def codex_start(args, job):
 
 def codex_look(args, job):
     # How a turn ended is said last, so a long log need not be read again at every look.
-    said = {event.get("type") for event in codex_events(codex_log(job), 1 << 16)}
+    with codex_log(job).open("rb") as log:
+        log.seek(max(0, os.fstat(log.fileno()).st_size - (1 << 16)))
+        said = {event.get("type") for event in codex_events(log.read().splitlines())}
     return dict(state="ended" if said & {"turn.completed", "turn.failed"} else "working")
 
 
