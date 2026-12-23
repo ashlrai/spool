@@ -119,6 +119,24 @@ class OfferReaderTests(unittest.TestCase):
         self.assertEqual(zone_calls, 1)
         self.assertEqual(ts_calls, 3)
 
+    def test_matching_claim_by_reuses_parsed_weekly_reset(self):
+        calls = 0
+        parse_globals = D["parse"].__globals__
+        original = parse_globals["end_time"]
+
+        def counted(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            return original(*args, **kwargs)
+
+        parse_globals["end_time"] = counted
+        self.addCleanup(parse_globals.__setitem__, "end_time", original)
+        panel = labels()
+        for step in range(5):
+            result = D["parse"](panel, START + step * 60)
+            self.assertTrue(result["holiday_weekly"])
+        self.assertEqual(calls, 10)
+
     def test_blank_duet_label_does_not_hide_the_weekly_meter(self):
         for row in (1, 2):
             for cell in (1, 2):

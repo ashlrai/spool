@@ -89,7 +89,8 @@ def parse(panel, now):
     boost = deadline = None
     if panel["boost_until"] or panel["claim_by"]:
         boost = end_time(panel["boost_until"], zone, now, pacific=True)
-        deadline = end_time(panel["claim_by"], zone, now)
+        deadline = (expires if expires is not None and panel["claim_by"] == panel["weekly_reset"]
+                    else end_time(panel["claim_by"], zone, now))
         require(deadline <= boost)
         require(expires in (None, deadline))
     # Both Duet windows are required. They are separate from the account's
