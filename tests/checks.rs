@@ -1060,3 +1060,28 @@ fn a_first_plan_leaves_nothing_else_behind_and_never_writes_over_one() {
     assert_eq!(left(&said, "npm run test"), why);
     assert_eq!(said["left_out"][0]["end"], "offline");
 }
+
+#[test]
+fn a_first_plan_asks_a_tool_for_its_version_once() {
+    let repo = Repo::plain(&[
+        ("go.mod", "module example.com/sums\n"),
+        ("sums.go", "package sums\n"),
+        (
+            ".github/workflows/ci.yml",
+            "steps:\n  - run: |\n      go vet ./...\n      go test ./...\n",
+        ),
+    ]);
+    let calls = repo.0.path().join("calls");
+    let text = format!(
+        "#!/bin/sh\ncase \"$*\" in\n--version) echo \"$*\" >> '{}'; exit 1 ;;\n\
+         version) echo 'go version go1.22' ;;\n'mod download') exec cat go.mod ;;\n\
+         *) exec cat sums.go go.mod ;;\nesac\n",
+        calls.display()
+    );
+    repo.program("go", &text);
+    let (ok, said) = repo.check(&["--write"]);
+    assert!(ok && said["status"] == "written", "{said}");
+    assert_eq!(ids(&said), ["go-vet", "go-test"]);
+    let calls = fs::read_to_string(&calls).unwrap();
+    assert_eq!(calls.lines().count(), 1, "{calls}");
+}

@@ -767,9 +767,10 @@ fn tools(repo: &Path, files: &Files, drafts: &[Draft]) -> Vec<Vec<String>> {
         [&draft.group.run[..words], &argv("--version")].concat()
     });
     let mut out: Vec<Vec<String>> = vec![];
+    let mut tried = BTreeSet::new();
     for tool in languages.map(|(_, tool)| argv(tool)).chain(own) {
         let answer = || transport::invoke(&tool, repo, &[], 30_000, 1 << 16, &[]);
-        if !out.contains(&tool) && answer().is_ok_and(|o| o.success) {
+        if tried.insert(tool.clone()) && answer().is_ok_and(|o| o.success) {
             out.push(tool);
         }
     }
