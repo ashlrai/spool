@@ -55,9 +55,22 @@ mod native {
         let shown = Command::new("/usr/bin/open").arg(PAGE).status();
         shown.is_ok_and(|status| status.success())
     }
+
+    /// Shows a page in this person's own browser.
+    pub fn page(url: &str) -> bool {
+        let (program, first) = if cfg!(target_os = "macos") {
+            ("/usr/bin/open", None)
+        } else if cfg!(windows) {
+            ("rundll32.exe", Some("url.dll,FileProtocolHandler"))
+        } else {
+            ("xdg-open", None)
+        };
+        let shown = Command::new(program).args(first).arg(url).status();
+        shown.is_ok_and(|status| status.success())
+    }
 }
 #[cfg(feature = "window")]
-pub use native::{any_file, confirm, file, folder, privacy, save};
+pub use native::{any_file, confirm, file, folder, page, privacy, save};
 
 #[cfg(not(feature = "window"))]
 pub fn file(_: &str, _: &str) -> Option<PathBuf> {
@@ -82,5 +95,9 @@ pub fn confirm(_: &str, _: &str, _: &str) -> bool {
 }
 #[cfg(not(feature = "window"))]
 pub fn privacy() -> bool {
+    false
+}
+#[cfg(not(feature = "window"))]
+pub fn page(_: &str) -> bool {
     false
 }

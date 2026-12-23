@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
-import { ArrowUp, Check, ChevronDown, CircleAlert, ListRestart, LoaderCircle, MessageSquareText, RefreshCw, X } from 'lucide-react'
+import { ArrowUp, Check, ChevronDown, CircleAlert, ListRestart, LoaderCircle, MessageSquareText, RefreshCw, Search, X } from 'lucide-react'
 import { count, ms, ownName, pretty, time, usesOf, workerName } from './model'
 import type { Action, Trace, TraceCall, Turn } from './types'
 import { useSeconds, type App } from './useSpool'
@@ -34,9 +34,14 @@ function took({elapsed_ms,bills,units,handoffs}:Turn){
     spent((bills??[]).map(b=>({...b,end:1}))),handoffs>0&&count(handoffs,'handoff')].filter(Boolean).join(', ')
 }
 
+/** What it asked the map before it answered, in words. */
+function Looked({up}:{up?:string[]|null}){
+  return up?.length?<div className="turnMeta"><Search size={13}/><span>Looked up: {up.join(', ')}</span></div>:null
+}
+
 /** An answer while it grows. It has the shape of the finished one, so nothing jumps when that comes. */
 function Growing({app,grew}:{app:App;grew:()=>void}){
-  const {id,message,at,of}=app.pending!,{call}=app,[seen,setSeen]=useState<TraceCall>(),now=useSeconds()
+  const {id,message,at,of}=app.pending!,{call}=app,[seen,setSeen]=useState<TraceCall>(),[up,setUp]=useState<string[]>([]),now=useSeconds()
   useEffect(()=>{
     let done=false,timer:ReturnType<typeof setTimeout>|undefined
     async function look(){
@@ -44,6 +49,7 @@ function Growing({app,grew}:{app:App;grew:()=>void}){
       const events=await call<Trace[]>({op:'trace',run:id}).catch(()=>[] as Trace[]),last=events.flatMap(e=>e.calls??[]).at(-1)
       if(done)return
       if(last)setSeen(last)
+      setUp(events.filter(e=>e.event==='looked').flatMap(e=>e.detail.says as string[]))
       timer=setTimeout(look,500)
     }
     void look()
@@ -52,10 +58,11 @@ function Growing({app,grew}:{app:App;grew:()=>void}){
   useLayoutEffect(grew,[seen])
   const chosen=of&&find(app.snapshot,{...of,name:''})[0],step=seen?.steps?.filter(s=>s.end==null).at(-1)
   const uses=chosen?{...chosen.way,mark:chosen.m.mark,name:chosen.m.name}:seen&&usesOf(seen.worker)
-  const does=!seen?chosen?'Asking if it can answer':'Looking who can answer':seen.end!=null?seen.outcome==='replied'?'Checking the answer':'Going on to the next one':
+  const does=!seen?chosen?'Asking if it can answer':'Looking who can answer':seen.end!=null?seen.outcome==='replied'?'Reading what it said':'Going on to the next one':
     step&&step.kind!=='waiting'?kinds[step.kind].label+(step.target?' '+step.target:''):seen.text?'Finishing':'Waiting for the first word'
   return <div className="turn"><div className="question">{message}</div>
     <Speaker id={seen?.worker} uses={uses} at={ms(Math.max(1,Math.floor(now-at/1000))*1000)}/>
+    <Looked up={up}/>
     {seen?.text?<div className="answer"><Markdown app={app} text={seen.text} title="The answer so far"/></div>:
       seen?.thought&&<div className="thought"><p>{seen.thought.replace(/\*\*/g,'')}</p></div>}
     <div className="turnMeta"><LoaderCircle size={13} className="spin"/><span role="status">{does}</span></div>
@@ -78,6 +85,7 @@ function Reply({app,turn}:{app:App;turn:Turn}){
     {turn.focus&&<div className="turnMeta" title={turn.focus.id}><MessageSquareText size={13}/>With a message from {turn.focus.from==='operator'?'you':ownName(turn.focus.from)}</div>}
     {turn.message&&<div className="question">{turn.message}</div>}
     <Speaker id={turn.writer} uses={uses} at={time(turn.at)}/>
+    <Looked up={turn.looked}/>
     {turn.status==='verified'&&turn.answer?<div className="answer"><Markdown app={app} text={turn.answer} title={'Reply from '+(uses?.name??(turn.writer?workerName(turn.writer):'the leader'))}/></div>:<div className="held">
       <CircleAlert size={16}/><div><strong>{pretty(turn.status)}</strong>
         <p>{turn.status==='uncertain'?'The call broke off, and its agent may still work. You can resume this turn once it has ended.':'There is no checked reply for this turn.'}</p>

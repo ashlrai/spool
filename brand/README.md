@@ -52,6 +52,25 @@ The tile of the mark is `#3F4BD1` on light and on dark. The thread in front of i
 white and the one behind `#8F9BFF`. The app has accent colors to choose from, in
 `desktop/src/accents.css`.
 
+## In the app
+
+| Where | What of the brand |
+| --- | --- |
+| The answer a page opens with, a page's name, a dialog's name, the welcome, big figures | Spool's letters, from 22 px. Below that they are hard to read |
+| Everything else | Hanken Grotesk, which the app brings along |
+| Home | The loop, with a mark for each job at work. It turns only while agents work |
+| Beside the places at the left, below the tabs, and through the steps of a change | A thread that marks where you are |
+| An allowance | A thread in the color of its provider |
+| Buttons, links and what is chosen | The dye |
+
+At night the loop and the line below the tabs are `#5A68DD`, so that the marks
+on them are brighter than the thread. An account shows the mark of its tool, and a
+model the mark of who makes it: Claude Code's figure for a Claude plan, Claude's
+spark for Opus.
+
+[`desktop/DESIGN.md`](../desktop/DESIGN.md) has the sizes, weights and distances,
+and a test measures them on every page.
+
 ## Allowance spools
 
 Each provider has a thread color in the app. The thickness of the thread is
