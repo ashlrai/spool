@@ -878,6 +878,14 @@ fn demo_with_an_output_path_ending_in_a_slash_skips_the_offline_worker() {
 }
 
 #[test]
+fn deadline_tie_prompts_state_the_cost_inequality() {
+    let tmp = tempfile::tempdir().unwrap();
+    let raw = invoke(tmp.path(), &["community", "prompt", "tie-1"], 0);
+    let prompt = String::from_utf8(raw).unwrap();
+    assert!(prompt.contains("A costs less than B (a < b)."), "{prompt}");
+}
+
+#[test]
 fn export_refuses_a_directory_as_the_mission_without_leaking_paths() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
