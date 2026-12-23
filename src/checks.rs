@@ -1192,7 +1192,7 @@ pub(crate) struct Kept {
     _guard: File,
 }
 
-const PROOF_BUILD: &str = "proof-tree";
+const PROOF_BUILD: &str = ".proof-tree";
 
 impl Kept {
     fn proof_copy(&self) -> std::io::Result<tempfile::TempDir> {
@@ -2121,6 +2121,22 @@ fn run_now(opts: Options, pool: &Path) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn proof_build_slots_are_separate_from_check_groups() {
+        let memory = tempfile::tempdir().unwrap();
+        let group = "proof-tree";
+        crate::spec::identifier(group).unwrap();
+        let kept = Kept::take(memory.path(), group, &[]).unwrap();
+        let checkout = kept.dir.join("checkout");
+        fs::write(&checkout, "a check's output").unwrap();
+        drop(kept);
+
+        let proof = Kept::take_proof(memory.path(), &[]).unwrap();
+        assert!(proof.dir.is_dir());
+        assert_eq!(fs::read_to_string(checkout).unwrap(), "a check's output");
+        assert!(crate::spec::identifier(PROOF_BUILD).is_err());
+    }
 
     #[test]
     fn a_proof_copy_cannot_resolve_packages_from_a_previous_checkout() {
