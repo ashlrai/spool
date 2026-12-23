@@ -146,7 +146,9 @@ class SourceBuild:
             with dest.open("rb") as stream:
                 for chunk in iter(lambda: stream.read(128 * 1024), b""):
                     digest.update(chunk)
-            cls.check(digest.hexdigest() == checksum, "dependency_digest_mismatch")
+            if digest.hexdigest() != checksum:
+                dest.unlink(missing_ok=True)
+                raise SourceError("dependency_digest_mismatch")
 
     @classmethod
     def npm_cache(cls, lock, home, fresh):
