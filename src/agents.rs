@@ -124,6 +124,7 @@ pub fn connect(
             slots: 1,
             billing: "subscription".into(),
             spare: None,
+            shared: false,
             expires_at: None,
         };
         let resource = Resource {

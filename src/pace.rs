@@ -77,11 +77,7 @@ impl Source<'_> {
             }
             Self::Live(l) => (
                 group.limit.saturating_sub(*l.spent.get(id).unwrap_or(&0)),
-                l.pending
-                    .values()
-                    .flat_map(|r| &r.groups)
-                    .filter(|k| *k == id)
-                    .count() as u64,
+                l.taken().filter(|k| *k == id).count() as u64,
                 l.paused_until(id, at).is_some(),
             ),
         };

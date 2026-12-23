@@ -4,7 +4,7 @@ Any assistant that can run a command can work with Spool. Give it the
 [Spool skill](../skills/spool/SKILL.md), which says how to look, plan, run and
 report. It installs nothing and opens no account.
 
-> Read skills/spool/SKILL.md. Run one community demo offline and check its result in a
+> Read skills/spool/SKILL.md. Run `spool community demo` offline and check its result in a
 > new file. Tell me which worker got more calls and why. Leave my pool alone.
 
 To set up Spool for a project, give it this:

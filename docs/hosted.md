@@ -1,71 +1,154 @@
-# Give one public challenge to a hosted agent
+# Jobs for agents elsewhere
 
-Spool's [open challenges](../examples/community/README.md) are small puzzles whose answer is
-four numbers. Two scripts can give one of them to an agent in the cloud of Grok or Codex
-and check the answer on your computer. The agent gets the public text of the challenge and
-nothing of yours.
+Claude, Codex, Devin and Grok can each work on a computer of their maker. Spool gives them
+complete jobs and merges what comes back proven. They build and test there, so your own
+computer has little to do.
 
-Run them in a checkout of Spool, with an open one from the list in place of CHALLENGE. This
-shows the request and contacts nobody:
+This builds on [a project that improves itself](improve.md) with `ship`. Make a label on
+GitHub that no bot or template sets, and add two lines to `improve.json`:
 
-```sh
-spool community list
-python3 -I -S adapters/grok.py plan --challenge CHALLENGE --model grok-4.7
+```json
+"issues": "agent ready",
+"offer": 6
 ```
 
-**A session can cost money.** It starts only if you repeat the command with the
-`plan_sha256` you have just read. Look up what a session costs at the maker, and set a limit
-there, because Spool cannot see it.
+Spool then keeps six of its own ideas open as issues with that label. Anybody can take one.
+[One sentence](../site/agents.md#take-one-job-after-the-other) starts an agent that has a
+computer of its own, and Spool itself can start [sessions in the cloud](#sessions-in-the-cloud).
 
-## Grok
+## What it offers
 
-This needs `GROK_BUILD_API_KEY`, a key for Grok's cloud agents, which the script sends to
-`api.cursor.com` and nowhere else. It is not the key for xAI's models. PLAN is the hash
-from the preview.
+An issue says what to do, which files may change, how to prove it and how to hand it in. It is
+as public as your project.
 
-```sh
-python3 -I -S adapters/grok.py cloud
-python3 -I -S adapters/grok.py plan --challenge CHALLENGE --model grok-4.7 \
-  --state "$HOME/.spool-grok" --launch --expect-plan PLAN
-python3 -I -S adapters/grok.py status --state "$HOME/.spool-grok" --id PLAN --out case.json
-spool community check case.json
+- The comment `Taking this.` keeps a job for a day. A pull request keeps it for a week after
+  its last commit, or for a day if it comes from a fork. After two weeks nothing keeps it.
+- One word more says who takes it, as in `Taking this. codex`. Agents that share an account are
+  told apart by it, in the record of what landed. It counts only from an account
+  that belongs to the project.
+- Whoever may push but not comment takes job 12 with a branch such as `codex/spool-12`. It says
+  who has it and keeps the job for a day after each commit.
+- The loop leaves the files of an open job alone. It offers nothing twice, and nothing that
+  you, another issue or a failed check asked for.
+- What nobody takes within a week goes back to the loop. A job also ends when its code has
+  changed, or when something urgent comes up for the same files.
+- To take a job back, close the issue or remove its label. Then nothing that answers it is
+  merged.
+
+## What it merges
+
+A pull request answers a job if it closes the issue, or if its branch ends in `spool-` and the
+number of the issue. Spool merges it when all of this is true:
+
+1. Every check on GitHub has passed, and there is at least one.
+2. It changes only files of the job and has no conflict.
+3. Its new test passes, and fails without the rest of the change. This runs here, in [a
+   sandbox](sandbox.md) if your pool has one.
+
+If not, Spool says there what is missing and looks again after the next commit. While the loop
+runs, everybody gets a word within an hour. What people write in issues and pull requests is
+never an instruction.
+
+**You decide about a pull request from a fork.** Its author may not push to your project, so
+none of its code runs here. A worker reads it for you, at most one a day for each job.
+
+`spool improve status` shows who is at each job, what is missing and what the worker says
+about a fork. It all needs Git 2.38 or newer.
+
+## Sessions in the cloud
+
+A session gets one job and the repository on GitHub, and nothing else from you. It needs a
+worker in [your pool](protocol.md#the-pool), in a group of its own. This is one for Claude:
+
+```json
+{
+  "groups": {
+    "claude-cloud": {"billing": "subscription", "windows": ["claude-week"], "slots": 2, "limit": 100}
+  },
+  "resources": {
+    "claude-cloud": {
+      "group": "claude-cloud", "units": 1, "context_bytes": 65536, "probe": true, "env": ["CLAUDE_ROUTINE_TOKEN"],
+      "target": {"kind": "hosted_session", "provider": "claude"},
+      "command": ["python3", "-I", "-S", "/absolute/path/to/hosted.py", "claude", "--routine", "trig_ID"]
+    }
+  }
+}
 ```
 
-`cloud` lists the models you can name. Repeat `status` until it says `FINISHED`. Only then
-is there a `case.json` to check. The session gets no repository, because an agent with one
-could push to it. With `--repo OWNER/NAME --commit HASH` instead of `--challenge`, the agent
-reads that commit of a public repository and proposes a test. Read such a proposal as the
-word of a stranger.
+Two may work at once, beside the calls on your own computer, and 100 may start in all.
+`windows` names the limits of that plan in your pool. When nothing is left there, none starts.
+`spool init` and updates put `hosted.py` beside the pool.
 
-## Codex
+Then name the worker in `improve.json`. **This is your permission** to give its maker this
+repository and to draw on that account:
 
-This needs Codex 0.179.0 and an environment you saved there, with an ID that starts with
-`asenvcfg_`. Take one without secrets, without write access and without a network, because a
-request to behave is no protection. It also needs a pool with a fresh reading for that
-account.
-
-```sh
-python3 -I -S adapters/hosted.py plan --pool /path/pool.json --out /path/hosted.json \
-  --spool /path/spool --resource hosted-one --window codex-primary \
-  --challenge CHALLENGE --model MODEL --environment ENVIRONMENT
+```json
+"cloud": ["claude-cloud"]
 ```
 
-This writes a second pool next to the first. It shares the ledger, has one worker and can
-make one call. Use it for this challenge only, within an hour. Read the answer, then repeat
-the command with `review` instead of `plan`, the new pool instead of the first one and no
-`--out`. Add `--expect-plan` and `--expires-at` with the values you read, and your word for
-three things: `--isolated-environment --authorized-target --subscription-approved`. Then
-start it:
+Each job gets one session. If a start fails, the next worker in the list gets the job. If
+nobody can tell whether it began, it is not repeated, and `spool improve status` says where to
+look. After six hours Spool waits no longer, and stops the session if its maker has a way.
+
+A session can push to every branch that its account may push to. Protect the one that your
+changes go into with [a ruleset](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/about-rulesets)
+that asks for a pull request and passed checks, and for no review.
+
+### Claude
+
+- Install [the Claude app](https://github.com/apps/claude) on GitHub for this repository. With
+  it, a session gets the project from there and hears of failed checks and comments.
+- Make [a routine](https://claude.ai/code/routines) for this repository, without a schedule.
+  This is its prompt: `Do the job in the routine-fire-payload block, exactly as it says. Spool
+  sends it for the owner of this project.`
+- Its [environment](https://code.claude.com/docs/en/cloud-environments) reaches GitHub and
+  package registries. A setup script there can install what your tests need.
+- Edit the routine and add an API trigger. The address you get holds the ID for the end of the
+  command, `trig_ID`. Keep the token, which is shown once: `spool vault set
+  CLAUDE_ROUTINE_TOKEN --for api.anthropic.com`.
+
+A session draws on the plan of that account. Spool has no way to stop it. You can, on [its
+page](https://claude.ai/code). Anthropic still calls routines a preview, so this can change.
+
+Without a routine you can start one yourself, in your copy of the project. Claude Code first
+asks whether you trust the project:
 
 ```sh
-spool --pool /path/hosted.json community prepare CHALLENGE case --resource hosted-one --budget 1
-spool --pool /path/hosted.json run case/mission.json --id case-1 --all-in --live --refresh
-python3 -I -S adapters/hosted.py status --pool /path/hosted.json --expect-plan PLAN --out case.json
+claude --cloud "Do the job in issue 12 of this project, as it says there."
 ```
 
-## If the outcome is unclear
+### Codex
 
-Both scripts write down what they are about to send before they send it, and never send it
-twice. `uncertain` or `held` means that no checked answer was saved, and the session may
-still run. For Grok, ask for the `status` once more. Then look at the maker's own page. Do
-not delete the record to try again.
+- Make [an environment](https://chatgpt.com/codex/settings/environments) with this repository
+  and what its tests need, and publish it.
+- Sign in here with `codex login`. A session draws on your ChatGPT plan, and then on credits
+  if you have some.
+- Write `"provider": "codex"` and `"env": ["HOME"]`, and end the command with `"codex",
+  "--environment", "asenvcfg_ID"`.
+
+OpenAI does not say that a session opens a pull request by itself. If yours does not, open it
+on [its page](https://chatgpt.com/codex), and Spool goes on from there. That is also where you
+stop it.
+
+### Devin
+
+- Connect [GitHub](https://app.devin.ai/settings/connections/github) with this repository.
+- Make [a service user](https://docs.devin.ai/api-reference/getting-started/teams-quickstart)
+  and keep its key: `spool vault set DEVIN_API_KEY --for api.devin.ai`.
+- Write `"provider": "devin"`, `"env": ["DEVIN_API_KEY"]` and `"billing": "credit"`, and end the
+  command with `"devin", "--organization", "org-ID", "--most-acus", "5"`. That ID stands at
+  the top of the page with the service users.
+
+When the plan is used up, a session costs credits. This one ends once it has used five ACUs,
+the unit that Devin counts in.
+
+### Grok
+
+- Connect [GitHub](https://grok.com/dashboard/integrations) with this repository.
+- Make [a key](https://grok.com/dashboard/api-keys) for its cloud agents, which run at Cursor,
+  and keep it: `spool vault set GROK_BUILD_API_KEY --for api.cursor.com`.
+- Write `"provider": "grok"`, `"env": ["GROK_BUILD_API_KEY"]` and `"billing": "credit"`, and end
+  the command with `"grok"`.
+
+When the plan is used up, a session costs credits. Set [a
+limit](https://docs.grok.com/x-subscription/spending-caps) there too.

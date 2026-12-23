@@ -23,8 +23,8 @@ command. Then it tries each one:
 3. What passes goes into `checks.json`. The result says what was left out and why.
 
 This takes a while, once. Each check runs at least twice, the first time one after
-the other, and installs its own packages, with `npm ci` for one. A `checks.json`
-that is there stays as it is.
+the other. Packages of Node are [installed once](#install-packages-once) for all of
+them. A `checks.json` that is there stays as it is.
 
 **What it runs.** It knows tools such as `cargo test` and `ruff check`. A script or a
 target counts by its name, such as `test`, `lint` or `format:check`. Before Spool
@@ -82,6 +82,7 @@ One check for each of four languages:
 | `each` | One check for every file like this one. `{name}` is the part that varies. |
 | `fix` | How to repair what it finds. |
 | `first` | A build that the whole group shares. It runs once, before the checks. |
+| `first_needs` | The files that `first` is made from, such as a lock file. While they stay the same, `first` [does not run again](#install-packages-once). |
 | `keep` | Folders to hold on to between runs, such as `target`. |
 | `from` | Another group whose build these checks use, such as the program in it. `needs` then lists only what they read themselves. |
 | `env` | Variables to pass on. Only `PATH`, `SPOOL_CORES` and a temp folder are there by themselves. |
@@ -111,6 +112,28 @@ branch and worktree, and after you go back to an older version. It is kept for 3
 days. A failure is never remembered. A check that failed first and passed alone
 is reported as unsteady and has to pass again.
 
+## Install packages once
+
+A check of a Node project needs its packages, and they rarely change. Name the files
+that decide which ones these are, and Spool installs them once:
+
+```json
+{ "id": "lint", "run": ["npm", "run", "lint"], "needs": ["**"],
+  "first": ["npm", "ci"], "first_needs": ["package.json", "package-lock.json", ".npmrc"],
+  "keep": ["node_modules"] }
+```
+
+`first` runs again when one of these files changes, or the version of Node or of the
+command itself, if `tools` names it. It also runs again after a check failed, because
+the packages can be the reason. On a Mac, groups that install the same way get a copy
+of the same packages, which takes about a second. Elsewhere each group installs them
+once for itself.
+
+Name every file that `first` reads, also a `package.json` in a workspace and a script
+that runs after the install. Spool does not notice one that is missing here. The list
+that `spool check --write` makes has every file that the disk saw it read. Leave
+`first_needs` out where `first` also builds your own code.
+
 ## Split a slow check
 
 The first list has one check for each command. Only you know what your tests look
@@ -120,8 +143,9 @@ for by themselves, so splitting them is up to you.
   file leads to: those it names or imports, and what they name in turn. If it fails
   with these, it gets all of `needs`. So a change to one module does not run every
   test. It goes by the names of files, so all that are called `types.ts` count as
-  one. Keep tests that look for files by themselves, as with `glob("cases/*.json")`,
-  in a group without `each`. They would find none, and pass.
+  one. A pattern such as `glob("cases/*.json")` leads to every file with that ending.
+  Keep tests that look for files in another way, as with `os.listdir("cases")`, in a
+  group without `each`. They would find none, and pass.
 
   ```json
   { "id": "tests", "each": "tests/test_{name}.py", "needs": ["**/*.py", "pyproject.toml"],

@@ -8,13 +8,14 @@ name does. Figures all take the same room, so they stand in columns. Needs
 fontTools and brotli for the font, and nothing for `site/letters.json`, the
 same shapes for the pictures that the website draws.
 """
+import base64
 import json
 import math
 import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-OUT = ROOT / "site/spool.woff2", ROOT / "desktop/public/fonts/spool.woff2"
+OUT, APP = ROOT / "site/spool.woff2", ROOT / "desktop/src/fonts.css"
 UNIT = 5  # The x-height is 104 in the drawing and 520 in the font.
 TALL, LOW = 148, -50
 FIGURE = 110  # The room that each figure takes.
@@ -266,9 +267,10 @@ def main():
     font.setupCOLR({"o_o": [("front", 0), ("behind", 1)]}, version=0)
     font.setupCPAL([[tuple(int(c[i : i + 2], 16) / 255 for i in (0, 2, 4)) + (1,) for c in pair] for pair in COLORS])
     font.font.flavor = "woff2"
-    for file in OUT:
-        font.save(file)
-        print(file.relative_to(ROOT), file.stat().st_size, "bytes")
+    font.save(OUT)
+    print(OUT.relative_to(ROOT), OUT.stat().st_size, "bytes")
+    data = base64.b64encode(OUT.read_bytes()).decode()
+    APP.write_text(re.sub(r"(font-family:Spool;[^\n]*base64,)[^)]+", lambda m: m[1] + data, APP.read_text()))
 
 
 if __name__ == "__main__":

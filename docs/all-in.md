@@ -35,7 +35,8 @@ may charge for the call that crosses the line. **Use accounts that stop by
 themselves**, or set a hard limit there before you connect them.
 
 A mission can narrow this down: `allow_resources` names the only workers that may
-see its files.
+see its files. An account that [shares its
+traffic](providers.md#an-account-that-shares-its-traffic) gets only what is public.
 
 In `spool init`, `--all-in` also sets the limits of the pool. A full week counts as
 10,000 units and a call as one, so that even the last hundredth of a percent gets
