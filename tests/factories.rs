@@ -275,3 +275,24 @@ fn a_pool_folder_does_not_share_its_default_name_with_a_named_factory() {
     assert_ne!(default_row["name"], "My factory");
     assert!(default_row["name"].as_str().unwrap().ends_with("pool"));
 }
+
+#[test]
+fn a_corrupt_factory_record_is_repaired_when_seen_again() {
+    let here = Computer::new();
+    let dir = here.factory("repair");
+    here.run(&dir, &["factories"]);
+    assert_eq!(here.records(), 1);
+    let record = fs::read_dir(here.path("config/spool/factories"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    fs::write(&record, "{").unwrap();
+    assert!(here.list().is_empty());
+
+    here.run(&dir, &["factories"]);
+    let [row] = here.list().try_into().unwrap();
+    assert_eq!(row["name"], "repair");
+    assert_eq!(row["pool"], json!(dir.join("pool.json")));
+}

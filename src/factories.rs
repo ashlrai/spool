@@ -63,7 +63,7 @@ pub fn run(options: Options, pool: &Path) -> Result<Value> {
 /// waits for this and never fails with it.
 pub(crate) fn remember(path: &Path, pool: &Pool) {
     if let Ok(file) = record(path, pool) {
-        if !file.exists() {
+        if read::<Factory>(&file).is_err() {
             let _ = write(&file, path, None);
         }
         docs::seen();

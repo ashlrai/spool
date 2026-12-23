@@ -233,14 +233,17 @@ def python_sdks():
     # -S skips site initialization. Resolve the interpreter's own standard
     # locations without adding them to sys.path, processing .pth or importing SDKs.
     roots = {
-        sysconfig.get_path("purelib"),
-        sysconfig.get_path("platlib"),
-        site.getusersitepackages(),
+        os.path.realpath(root)
+        for root in (
+            sysconfig.get_path("purelib"),
+            sysconfig.get_path("platlib"),
+            site.getusersitepackages(),
+        )
+        if root and os.path.isabs(root)
     }
     return sdks(
         PYTHON[name]
         for root in roots
-        if root and os.path.isabs(root)
         for path in Path(root).glob("*-[0-9]*.dist-info")
         for name, _, version in [os.path.normcase(path.name).partition("-")]
         if name in PYTHON and "0" <= version[:1] <= "9" and path.is_dir()
