@@ -1,8 +1,8 @@
 {
   "agent": "kilo",
-  "display_name": "Kilo Code CLI",
+  "kind": "command",
+  "program": "kilo",
   "version": "7.11.2",
-  "worker_kind": "command",
   "argv": [
     "kilo",
     "run",
@@ -15,22 +15,9 @@
   "exit_code": 0,
   "stdout": "{\"type\":\"step_start\",\"timestamp\":1797998373525,\"sessionID\":\"ses_d5ef3c02effeSk0xVjW8eTuL5J\",\"part\":{\"id\":\"prt_2a10dea810010TB6VmeNLUr2JY\",\"sessionID\":\"ses_d5ef3c02effeSk0xVjW8eTuL5J\",\"messageID\":\"msg_2a10c5001001urstiNp8HC2nHE\",\"type\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1797998376431,\"sessionID\":\"ses_d5ef3c02effeSk0xVjW8eTuL5J\",\"part\":{\"id\":\"prt_2a10dea8c001A8wmElF7r0aYSY\",\"sessionID\":\"ses_d5ef3c02effeSk0xVjW8eTuL5J\",\"messageID\":\"msg_2a10c5001001urstiNp8HC2nHE\",\"type\":\"text\",\"text\":\"```json\\n{\\n  \\\"name\\\": \\\"reply\\\",\\n  \\\"arguments\\\": {\\n    \\\"text\\\": \\\"OK\\\"\\n  }\\n}\\n```\",\"time\":{\"start\":1797998373516,\"end\":1797998376419}}}\n{\"type\":\"step_finish\",\"timestamp\":1797998376477,\"sessionID\":\"ses_d5ef3c02effeSk0xVjW8eTuL5J\",\"part\":{\"id\":\"prt_2a10df5f8001SFdEbpmcdFQq3F\",\"sessionID\":\"ses_d5ef3c02effeSk0xVjW8eTuL5J\",\"messageID\":\"msg_2a10c5001001urstiNp8HC2nHE\",\"type\":\"step-finish\",\"reason\":\"stop\",\"metrics\":{\"generation\":9.501187648456057,\"source\":\"computed\"},\"time\":{\"start\":1797998373491,\"end\":1797998376438,\"elapsed\":2947},\"cost\":0,\"tokens\":{\"total\":15662,\"input\":15634,\"output\":28,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}}}}\n",
   "stderr": "",
-  "model_answered": "local/qwen2.5-coder-1.5b-instruct (from the -m argument; the JSON events do not name the model)",
-  "usage_or_quota": {
-    "tokens": {
-      "total": 15662,
-      "input": 15634,
-      "output": 28,
-      "reasoning": 0,
-      "cache": {
-        "read": 0,
-        "write": 0
-      }
-    },
-    "cost": 0
-  },
-  "source_url": "https://kilo.ai/docs/code-with-ai/platforms/cli",
-  "setup": "kilo.json in the working folder defines provider local with @ai-sdk/openai-compatible and baseURL http://local-model/v1; local llama.cpp server (b13638) on http://local-model serving Qwen2.5-Coder-1.5B-Instruct Q4_K_M. The small model answered with a JSON code block whose arguments hold the text OK, not the bare word OK.",
-  "prompt": "Reply with exactly OK",
-  "working_folder": "work (an empty folder)"
+  "env": {},
+  "expect": {
+    "model": "local/qwen2.5-coder-1.5b-instruct",
+    "mark": null
+  }
 }

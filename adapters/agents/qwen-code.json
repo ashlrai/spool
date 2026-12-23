@@ -1,8 +1,8 @@
 {
   "agent": "qwen-code",
-  "display_name": "Qwen Code",
+  "kind": "command",
+  "program": "qwen",
   "version": "0.31.0",
-  "worker_kind": "command",
   "argv": [
     "qwen",
     "--auth-type",
@@ -18,15 +18,9 @@
   "exit_code": 0,
   "stdout": "[{\"type\":\"system\",\"subtype\":\"init\",\"uuid\":\"b9c93ff8-a7df-49f8-b736-5fa6076aa0eb\",\"session_id\":\"b9c93ff8-a7df-49f8-b736-5fa6076aa0eb\",\"cwd\":\"work\",\"tools\":[\"cron_list\",\"cron_delete\",\"read_mcp_resource\",\"list_agents\",\"skill\",\"record_artifact\",\"task_stop\",\"send_message\",\"grep_search\",\"glob\",\"report_findings\",\"enter_worktree\",\"exit_worktree\",\"read_file\",\"search_memory\",\"zoom_image\",\"web_fetch\",\"prune_tool_result\",\"tool_search\",\"get_goal\",\"update_goal\",\"tool_call\",\"cron_create\",\"agent\",\"loop_wakeup\",\"manage_memory\"],\"mcp_servers\":[],\"model\":\"qwen2.5-coder-1.5b-instruct\",\"permission_mode\":\"auto\",\"slash_commands\":[\"advisor\",\"agent-delegation\",\"auth\",\"autofix-pr\",\"batch\",\"batch-api\",\"bug\",\"clear\",\"compress\",\"compress-fast\",\"config\",\"context\",\"coordinate\",\"curator\",\"dataviz\",\"diff\",\"docs\",\"doctor\",\"effort\",\"export\",\"extension-creator\",\"extensions\",\"goal\",\"goal-draft\",\"hooks\",\"import-config\",\"init\",\"insight\",\"language\",\"loop\",\"model\",\"output-style\",\"pr\",\"qc-helper\",\"review\",\"simplify\",\"stats\",\"status\",\"stuck\",\"summary\",\"tasks\",\"update\",\"workflow-authoring\",\"workflow-creator\",\"workflows\",\"zvec-grep-install\"],\"qwen_code_version\":\"0.31.0\",\"agents\":[\"general-purpose\",\"Explore\",\"statusline-setup\",\"review-agent\",\"claude-code\",\"codex\"]},{\"type\":\"assistant\",\"uuid\":\"db0c9477-5d78-4ad7-84d2-7db8432f344e\",\"session_id\":\"b9c93ff8-a7df-49f8-b736-5fa6076aa0eb\",\"parent_tool_use_id\":null,\"message\":{\"id\":\"db0c9477-5d78-4ad7-84d2-7db8432f344e\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"qwen2.5-coder-1.5b-instruct\",\"content\":[{\"type\":\"text\",\"text\":\"OK\"}],\"stop_reason\":null,\"usage\":{\"input_tokens\":6440,\"output_tokens\":2,\"cache_read_input_tokens\":0,\"total_tokens\":6442}}},{\"type\":\"result\",\"subtype\":\"success\",\"uuid\":\"7c87ba77-6bf0-4170-9cdb-b64cbec1fd50\",\"session_id\":\"b9c93ff8-a7df-49f8-b736-5fa6076aa0eb\",\"is_error\":false,\"terminal_reason\":\"completed\",\"duration_ms\":27649,\"duration_api_ms\":27567,\"num_turns\":1,\"result\":\"OK\",\"usage\":{\"input_tokens\":6440,\"output_tokens\":2,\"cache_read_input_tokens\":0,\"total_tokens\":6442},\"permission_denials\":[],\"stats\":{\"models\":{\"qwen2.5-coder-1.5b-instruct\":{\"api\":{\"totalRequests\":1,\"totalErrors\":0,\"totalLatencyMs\":27490},\"tokens\":{\"prompt\":6440,\"candidates\":2,\"total\":6442,\"cached\":0,\"thoughts\":0},\"bySource\":{\"main\":{\"api\":{\"totalRequests\":1,\"totalErrors\":0,\"totalLatencyMs\":27490},\"tokens\":{\"prompt\":6440,\"candidates\":2,\"total\":6442,\"cached\":0,\"thoughts\":0}}}}},\"tools\":{\"totalCalls\":0,\"totalSuccess\":0,\"totalFail\":0,\"totalDurationMs\":0,\"totalDecisions\":{\"accept\":0,\"reject\":0,\"modify\":0,\"auto_accept\":0},\"byName\":{}},\"files\":{\"totalLinesAdded\":0,\"totalLinesRemoved\":0},\"skills\":{\"totalCalls\":0,\"totalSuccess\":0,\"totalFail\":0,\"byName\":{}},\"billableOutputTokens\":{\"qwen2.5-coder-1.5b-instruct\":{\"total\":2,\"bySource\":{\"main\":2}}},\"generation\":{\"timedRequests\":1,\"totalTtftMs\":27345,\"totalGenerationDurationMs\":0,\"totalThroughputOutputTokens\":0,\"totalTimedGenerationDurationMs\":0,\"totalOutputSpeedTokens\":2,\"totalOutputSpeedDurationMs\":27345,\"last\":{\"model\":\"qwen2.5-coder-1.5b-instruct\",\"ttftMs\":27345,\"generationDurationMs\":0,\"outputTokens\":2}}}}]\n",
   "stderr": "",
-  "model_answered": "qwen2.5-coder-1.5b-instruct",
-  "usage_or_quota": {
-    "input_tokens": 6440,
-    "output_tokens": 2,
-    "cache_read_input_tokens": 0,
-    "total_tokens": 6442
-  },
-  "source_url": "https://qwenlm.github.io/qwen-code-docs/en/users/overview/",
-  "setup": "OPENAI_BASE_URL=http://local-model/v1 and OPENAI_MODEL=qwen2.5-coder-1.5b-instruct, OPENAI_API_KEY set to the dummy value local; local llama.cpp server (b13638) on http://local-model serving Qwen2.5-Coder-1.5B-Instruct Q4_K_M. Earlier runs without --max-session-turns 1 retried and joined the answer as OKOKOKOK.",
-  "prompt": "Reply with exactly OK",
-  "working_folder": "work (an empty folder)"
+  "env": {},
+  "expect": {
+    "model": "qwen2.5-coder-1.5b-instruct",
+    "mark": null
+  }
 }

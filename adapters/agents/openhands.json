@@ -1,8 +1,8 @@
 {
   "agent": "openhands",
-  "display_name": "OpenHands CLI",
+  "kind": "command",
+  "program": "openhands",
   "version": "OpenHands CLI 1.16.0",
-  "worker_kind": "command",
   "argv": [
     "openhands",
     "--headless",
@@ -15,10 +15,11 @@
   "exit_code": 0,
   "stdout": "Initializing agent...\n✓ Agent initialized with model: openai/qwen2.5-coder-1.5b-instruct\n{\"id\": \"d3af58c0-d49b-47c2-97fd-33d5c7242cce\", \"timestamp\": \"2026-12-22T23:08:18.628985\", \"source\": \"user\", \"llm_message\": {\"role\": \"user\", \"content\": [{\"cache_prompt\": false, \"type\": \"text\", \"text\": \"Reply with exactly OK\"}], \"tool_calls\": null, \"tool_call_id\": null, \"name\": null, \"reasoning_content\": null, \"thinking_blocks\": [], \"responses_reasoning_item\": null}, \"llm_response_id\": null, \"activated_skills\": [], \"extended_content\": [], \"sender\": null, \"critic_result\": null, \"kind\": \"MessageEvent\"}\nAgent is working\n{\"id\": \"a748e5a2-bca4-4a43-a0b2-f944d5153b76\", \"timestamp\": \"2026-12-22T23:09:44.388217\", \"source\": \"agent\", \"llm_message\": {\"role\": \"assistant\", \"content\": [{\"cache_prompt\": false, \"type\": \"text\", \"text\": \"OK\"}], \"tool_calls\": null, \"tool_call_id\": null, \"name\": null, \"reasoning_content\": null, \"thinking_blocks\": [], \"responses_reasoning_item\": null}, \"llm_response_id\": \"chatcmpl-QqxmwCieSUo72WREaBt2ig15P3r6gYda\", \"activated_skills\": [], \"extended_content\": [], \"sender\": null, \"critic_result\": null, \"kind\": \"MessageEvent\"}\nAgent finished\n\n───────────────────────────── CONVERSATION SUMMARY ─────────────────────────────\nNumber of agent messages: 2\nLast message sent by the agent:\n╭─ Agent ─╮\n│ OK      │\n╰─────────╯\n────────────────────────────────────────────────────────────────────────────────\nGoodbye! 👋\nConversation ID: 10806c3ea0bc49f6adddba5631d0ce07\nHint: run openhands --resume 10806c3e-a0bc-49f6-addd-ba5631d0ce07 to resume this\nconversation.\n",
   "stderr": "tools/uvtools/openhands/lib/python3.13/site-packages/openhands/sdk/llm/auth/openai.py:25: AuthlibDeprecationWarning: authlib.jose module is deprecated, please use joserfc instead.\nIt will be compatible before version 2.0.0.\n  from authlib.jose import JsonWebKey, jwt\n",
-  "model_answered": "openai/qwen2.5-coder-1.5b-instruct (from LLM_MODEL; the output does not name the model)",
-  "usage_or_quota": null,
-  "source_url": "https://docs.openhands.dev/openhands/usage/cli/headless",
-  "setup": "LLM_MODEL=openai/qwen2.5-coder-1.5b-instruct, LLM_BASE_URL=http://local-model/v1, LLM_API_KEY set to the dummy value local, OPENHANDS_SUPPRESS_BANNER=1; local llama.cpp server (b13638) on http://local-model serving Qwen2.5-Coder-1.5B-Instruct Q4_K_M",
-  "prompt": "Reply with exactly OK",
-  "working_folder": "work (an empty folder)"
+  "env": {
+    "LLM_MODEL": "openai/qwen2.5-coder-1.5b-instruct"
+  },
+  "expect": {
+    "model": "openai/qwen2.5-coder-1.5b-instruct",
+    "mark": null
+  }
 }
