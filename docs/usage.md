@@ -238,7 +238,7 @@ and `spool usage --refresh` says why.
 
 ## Devin from another source
 
-Models that are free on your plan need no reading. If you have an exact source of your own
+Models that Devin lists as free on your plan need no reading. If you have an exact source of your own
 for the others, pass it on, in the folder of a pool made with `--track devin-pro` or
 `devin-max`. This shows the form, with an old example that gives no capacity:
 

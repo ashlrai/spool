@@ -15,8 +15,8 @@ spool usage --refresh
 ```
 
 In `pool.json`, set `"default": "claude"`. The default begins where nothing else decides.
-A model on your own computer costs nothing, but it does not begin. It [gets what your plans
-leave](all-in.md#models-of-your-own).
+A model on your own computer uses up no plan, but it takes memory, power and time. It does
+not begin. It [gets what your plans leave](all-in.md#models-of-your-own).
 
 ## Let Spool get to know them
 
