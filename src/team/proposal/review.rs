@@ -11,6 +11,7 @@ pub(super) struct Review {
     offer: Offer,
     mission: Mission,
     verifier: Map<String>,
+    source: Map<String>,
     candidate: Map<String>,
     patch: String,
     candidate_sha256: String,
@@ -35,7 +36,8 @@ pub(super) fn capture(pool: &Pool, path: &Path, offer: &Offer) -> Result<Snapsho
             && snap.identity.definition_sha256 == offer.definition_sha256
             && snap.mission.goal == offer.goal
             && snap.mission.writable == offer.writable
-            && snap.files == offer.files,
+            && file_digests(&snap.files) == offer.expected_file_sha256()
+            && snap.files.values().all(|body| visible(body)),
         "the offered mission, files or verifier changed"
     );
     Ok(snap)
@@ -81,7 +83,8 @@ pub(super) fn inspect(
         hash(&(&snap.mission, &snap.files, &verifier))? == offer.input_sha256,
         "the verifier changed during review"
     );
-    let mut candidate = snap.files;
+    let source = snap.files;
+    let mut candidate = source.clone();
     ensure!(
         candidate.keys().all(|name| portable_path(name)),
         "expected portable source paths"
@@ -97,7 +100,7 @@ pub(super) fn inspect(
         candidate.values().map(String::len).sum::<usize>() <= spec::MAX,
         "proposal exceeds the mission size limit"
     );
-    let patch = diff(&offer.files, &candidate)?;
+    let patch = diff(&source, &candidate)?;
     let patch_sha256 = digest(patch.as_bytes());
     let candidate_sha256 = hash(&candidate)?;
     let review_sha256 = hash(&(
@@ -115,6 +118,7 @@ pub(super) fn inspect(
         offer: offer.clone(),
         mission: snap.mission,
         verifier,
+        source,
         candidate,
         patch,
         candidate_sha256,
@@ -159,7 +163,7 @@ impl Review {
             state: &self.state,
             permissions: &Permissions::default(),
             mission,
-            files: self.offer.files.clone(),
+            files: self.source.clone(),
             verifier: self.verifier.clone(),
         };
         let result = engine.assess_while(files, &|| {
@@ -179,7 +183,7 @@ impl Review {
         // A failing regression guard alone is not evidence of the target bug.
         let mut primary = self.mission.clone();
         primary.guards.clear();
-        if self.check(&primary, &self.offer.files, &active)? {
+        if self.check(&primary, &self.source, &active)? {
             return Ok(false);
         }
         self.check(&self.mission, &self.candidate, &active)
@@ -205,6 +209,7 @@ mod tests {
         pool: Pool,
         offer: Offer,
         submission: Submission,
+        files: Map<String>,
     }
 
     impl Fixture {
@@ -237,9 +242,10 @@ mod tests {
                 input_sha256: snapshot.identity.input_sha256,
                 definition_sha256: snapshot.identity.definition_sha256,
                 request_sha256: digest(b"example request"),
-                goal: snapshot.mission.goal,
-                files: snapshot.files,
-                writable: snapshot.mission.writable,
+                goal: snapshot.mission.goal.clone(),
+                files: Default::default(),
+                file_sha256: Some(file_digests(&snapshot.files)),
+                writable: snapshot.mission.writable.clone(),
                 mission_path,
                 mission_sha256: digest(&bytes),
             };
@@ -254,6 +260,7 @@ mod tests {
                 pool,
                 offer,
                 submission,
+                files: snapshot.files,
             })
         }
 
@@ -285,7 +292,7 @@ mod tests {
             row["verify_files"][expected.to_str().unwrap()],
             digest(AFTER.as_bytes())
         );
-        let mut candidate = f.offer.files.clone();
+        let mut candidate = f.files.clone();
         candidate.extend(f.submission.edits.clone());
         assert_eq!(row["candidate_sha256"], hash(&candidate)?);
         assert!(review.verify()?);
@@ -348,8 +355,8 @@ mod tests {
             assert!(f.inspect().is_err());
         }
         assert!(visible("ok\r\n\tline\n"));
-        assert!(diff(&f.offer.files, &Map::from([(TARGET.into(), "bad".into())])).is_err());
-        let mut large = f.offer.files.clone();
+        assert!(diff(&f.files, &Map::from([(TARGET.into(), "bad".into())])).is_err());
+        let mut large = f.files.clone();
         large.insert(TARGET.into(), "x".repeat(MAX_PATCH));
         assert!(diff(&f.offer.files, &large).is_err());
         let binary = Map::from([(TARGET.into(), "a\0b".into())]);

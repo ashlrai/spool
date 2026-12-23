@@ -654,6 +654,30 @@ exec git "$@"
 }
 
 #[test]
+fn an_open_proposal_does_not_keep_a_second_copy_of_shared_sources() {
+    let t = Lab::new();
+    t.write("context.txt", "x".repeat(128 * 1024));
+    let mut mission: Value =
+        serde_json::from_slice(&fs::read(t.path("mission.json")).unwrap()).unwrap();
+    mission["files"] = json!(["slot.txt", "expected.txt", "context.txt"]);
+    t.write("mission.json", mission.to_string());
+    let preview = t.get(OFFER);
+    let pin = preview["offer_sha256"].as_str().unwrap();
+    let response = t.get(&[OFFER, &["--expect", pin]].concat());
+    assert_eq!(response["status"], "offered");
+    let request = t.get(READ);
+    assert_eq!(request["files"].as_object().unwrap().len(), 3);
+    let body = json!({"version":1,"request_sha256":request["request_sha256"],"edits":{"slot.txt":"CASE_CORRECT\n"}});
+    let submitted = t.proposal(SUBMIT, Some(&body.to_string()), 0);
+    assert_eq!(submitted["status"], "submitted");
+    let state = fs::metadata(t.path(".spool/team").join(&t.scope).join("state.json"))
+        .unwrap()
+        .len();
+    assert!(state * 10 < 128 * 1024, "{state}");
+    t.clean();
+}
+
+#[test]
 fn an_unknown_or_closed_proposal_creates_no_lock_file() {
     let t = Lab::new();
     let dir = t.path(".spool/team").join(&t.scope);

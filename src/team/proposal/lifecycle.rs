@@ -220,10 +220,10 @@ impl Hub<'_> {
                 < 16,
             "close an earlier proposal before sharing another"
         );
-        let (offer, pin) = Offer::create(self.pool, &before, path, target)?;
+        let (offer, pin, packet) = Offer::create(self.pool, &before, path, target)?;
         let Some(expected) = expect else {
             return Ok(
-                json!({"pool_sha256":before.pool_sha256,"offer_sha256":pin,"request":offer.packet()}),
+                json!({"pool_sha256":before.pool_sha256,"offer_sha256":pin,"request":packet}),
             );
         };
         ensure!(pin == expected, "packet changed, review the current offer");
