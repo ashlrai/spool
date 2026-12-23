@@ -589,7 +589,7 @@ fn app(cli: Cli) -> Result<Value> {
         Command::Topology(opts) => opts.refresh,
         Command::Offers(opts) => opts.refresh,
         Command::Status(opts) => opts.online(),
-        Command::Lead(opts) => !opts.history,
+        Command::Lead(opts) => opts.asks(),
         Command::Plan { .. }
         | Command::Doctor { .. }
         | Command::Run { .. }
@@ -716,7 +716,7 @@ fn app(cli: Cli) -> Result<Value> {
         Command::Credit(options) => return credit::run(options, &pool, state),
         Command::Status(options) => return overview::run(&pool, state, options),
         Command::Map(options) => return map::run(&pool, state, &options),
-        Command::Lead(options) => return lead::run(&pool, state, options),
+        Command::Lead(options) => return lead::run(&pool, state, &path, options),
         Command::Doctor { permissions } => {
             return health::doctor(&pool, state, &permissions);
         }
