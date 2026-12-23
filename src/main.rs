@@ -175,7 +175,7 @@ enum Command {
     Topology(topology::Options),
     /// See the plans, meters and models of each provider.
     Providers(providers::Options),
-    /// See offers, and watch for a free Claude reset.
+    /// See what your makers offer you on top, and watch for a free Claude reset.
     Offers(offers::Options),
     /// Keep Spool and your agents up to date.
     Upkeep {

@@ -175,3 +175,33 @@ fn a_duet_day_reset_before_its_reading_does_not_panic() {
         .unwrap();
     assert_eq!(day["state"], "started_over");
 }
+
+#[test]
+fn offers_are_named_only_to_those_who_have_an_account_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("pool.json"), pool().to_string()).unwrap();
+    let more = || spool(root, &["offers"], &Value::Null).unwrap()["more"].clone();
+    let before = more();
+    let rows = before.as_array().unwrap();
+    assert!(!rows.is_empty() && rows.iter().all(|row| row["from"] == "Anthropic"));
+    // It is a plan, so nothing is said about paid calls.
+    assert!(rows.iter().all(|row| row["part"] != "You pay for an API"));
+    // What this computer saw of the first page counts, and only for that one.
+    let look = json!({"looked_at":now(),"read_at":now(),"gone":["$100"]});
+    let page = rows[0]["page"].as_str().unwrap();
+    fs::create_dir_all(root.join(".spool")).unwrap();
+    fs::write(
+        root.join(".spool/offer-pages.json"),
+        json!({page:look}).to_string(),
+    )
+    .unwrap();
+    let mut after = more();
+    assert_eq!(after[0]["gone"], json!(["$100"]));
+    assert_eq!(
+        (&after[0]["read_at"], &after[0]["old"]),
+        (&look["read_at"], &json!(false))
+    );
+    after[0] = before[0].clone();
+    assert_eq!(after, before);
+}

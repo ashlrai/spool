@@ -211,6 +211,8 @@ add `--apply-shared-history` with the **Preview sha256** it printed.
 
 ## Use a free Claude reset
 
+What else your makers give you on top stands in [Get more out of what you pay for](offers.md).
+
 Claude sometimes offers a free reset that ends on a certain day. This needs a Mac, a
 pool with `--track claude-cli`, the Claude usage page signed in in Chrome, and both
 [permissions](browser.md#on-a-mac-without-an-extension) for this program:

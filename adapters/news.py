@@ -4,6 +4,7 @@ npm packages of a project have a known vulnerability.
 
   python3 -I -S news.py codex claude-code
   python3 -I -S news.py --advisories package-lock.json
+  python3 -I -S news.py --offers < pages.json
 
 Fixed official pages over HTTPS. No redirects, cookies, proxy settings or
 accounts. Every title and text returned is data written by somebody else. It
@@ -451,6 +452,23 @@ def read(source):
     return {"ok": True, "url": page, "entries": list(rows.values())}
 
 
+def gone(url, words):
+    """What the page of an offer no longer shows."""
+    if not url.startswith("https://"):
+        raise ValueError("not a web page")
+    # Without the space, a word would stick to the one in the next tag.
+    text = " ".join(plain(fetch(url).replace("<", " <"), LIMIT).lower().split())
+    # $100 is not in $100,000, and not in US$100.
+    return [word for word in words
+            if not re.search(rf"(?<![\w$]){re.escape(word.lower())}(?!\w|[,.]\d)", text)]
+
+
+def offers(pages):
+    jobs = {url: background(gone, url, words) for url, words in pages.items()}
+    done, _ = wait(jobs.values(), timeout=TIMEOUT)
+    return {url: job.result() for url, job in jobs.items() if job in done and not job.exception()}
+
+
 def start(source):
     # A daemon thread bounds DNS and a slow response alike.
     return background(read, source)
@@ -465,6 +483,9 @@ def main(names):
         except (OSError, http.client.HTTPException):
             report = {"error": "cannot connect to OSV"}
         print(json.dumps(report))
+        return 0
+    if names == ["--offers"]:
+        print(json.dumps(offers(json.load(sys.stdin))))
         return 0
     unknown = [repr(n) for n in names if n not in SOURCES]
     if not names or unknown or len(set(names)) != len(names):

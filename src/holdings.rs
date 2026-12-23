@@ -107,6 +107,20 @@ fn plan<'a>(pool: &'a Pool, id: &'a str) -> Option<(usize, &'a str)> {
     }
 }
 
+/// Who makes the accounts of a pool, and whether each is a plan.
+pub(crate) fn makers(pool: &Pool) -> BTreeSet<(&'static str, bool)> {
+    let groups = pool.groups.iter().filter(|(_, g)| g.billing != "local");
+    let row = |id: &String| {
+        // Its name says nothing, so what its workers run does.
+        let mut own = pool.resources.values().filter(|r| r.group == *id);
+        let by_tool = || known(own.find_map(|r| integrations::adapter(r, "").1)?);
+        Some(&KNOWN[plan(pool, id).or_else(by_tool)?.0])
+    };
+    groups
+        .filter_map(|(id, g)| Some((row(id)?.maker, g.billing == "subscription")))
+        .collect()
+}
+
 /// `claude` and `week` of `claude-week`.
 pub(crate) fn parts(window: &str) -> (&str, &str) {
     if window == "fable" {
