@@ -1827,7 +1827,10 @@ fn a_first_plan_keeps_workflow_checks_that_pass_no_install() {
 fn a_first_plan_joins_crlf_line_continuations_in_makefiles_and_scripts() {
     let package = json!({"scripts":{"test":"sh run.sh"}});
     let repo = Repo::plain(&[
-        ("Makefile", "test: \\\r\n  setup\r\n\tcat a\r\nsetup:\r\n\tpsql\r\n"),
+        (
+            "Makefile",
+            "test: \\\r\n  setup\r\n\tcat a\r\nsetup:\r\n\tpsql\r\n",
+        ),
         ("package.json", &package.to_string()),
         ("run.sh", "jest \\\r\n  -u\r\n"),
         ("a", "\n"),
