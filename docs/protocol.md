@@ -1,4 +1,4 @@
-# Build on it
+# Use Spool from your own program
 
 This page is for programs and agents that give Spool work, and for workers you
 write yourself. Files go in as JSON, and a pipe gets one JSON object back:

@@ -1,4 +1,4 @@
-# Connect what you have
+# Connect your coding agents and models
 
 Spool works with the coding agents, plans, API credits and models you already
 have. Each one becomes a **worker** in your **pool**, the file `pool.json`. It
