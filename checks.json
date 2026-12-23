@@ -119,12 +119,12 @@
     {
       "id": "site",
       "run": ["python3", "-B", "-m", "unittest", "discover", "-s", "brand"],
-      "needs": ["site/**", "brand/*.py", "brand/spool-wordmark.svg", "docs/**", "desktop/public/brands/**", "desktop/public/fonts/**", "desktop/src/Loop.tsx", "desktop/src/markdown.mjs", "skills/spool/**", "release/newcomer.py", "*.md"]
+      "needs": ["site/**", "brand/*.py", "brand/spool-wordmark.svg", "docs/**", "adapters/agents.json", "desktop/public/brands/**", "desktop/public/fonts/**", "desktop/src/Loop.tsx", "desktop/src/markdown.mjs", "skills/spool/**", "release/newcomer.py", "*.md"]
     },
     {
       "id": "page",
       "run": ["node", "--test", "site/page.test.mjs"],
-      "needs": ["site/**", "docs/**", "desktop/src/markdown.mjs", "desktop/public/fonts/*.woff2", "desktop/package.json", "skills/spool/**", "README.md", "CHANGELOG.md"],
+      "needs": ["site/**", "docs/**", "adapters/agents.json", "desktop/public/brands/**", "desktop/src/markdown.mjs", "desktop/public/fonts/*.woff2", "desktop/package.json", "skills/spool/**", "README.md", "CHANGELOG.md"],
       "from": "types",
       "env": ["SPOOL_TEST_CHROME"],
       "cores": 2

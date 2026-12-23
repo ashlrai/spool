@@ -124,7 +124,7 @@ times there was nothing worth changing. They are in this repository, by the auth
 
 | | |
 | --- | --- |
-| Agents | Claude Code, Codex, Grok Build, Devin, Antigravity, and [any agent that speaks the Agent Client Protocol](docs/providers.md#use-any-other-agent), such as Cursor |
+| Agents | Claude Code, Codex, Grok Build, Devin and Antigravity. [By their name](docs/providers.md#use-any-other-agent) also Muse Code, Cursor, GitHub Copilot, OpenCode, Goose and many more, and any that speaks the Agent Client Protocol |
 | Models by key | OpenAI, Anthropic, xAI and Z.ai's coding plan |
 | Models at home | Ollama, and anything that speaks the OpenAI protocol, such as LM Studio or vLLM |
 | Computers | macOS, Linux and Windows, and every other Mac or Linux computer you reach [over SSH](docs/three-macs.md) |
