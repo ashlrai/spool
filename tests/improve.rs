@@ -675,12 +675,30 @@ fn simplifies(code: &str) -> Factory {
         json!({"verdict":"land","reason":REASON,"quote":"def mean(rows):","next":""}).to_string();
     let answer = json!({"brief":"Judged.","edits":{"verdict.json":said}});
     fs::write(f.root().join("verdict"), answer.to_string()).unwrap();
+    question(&f, 6);
+    f
+}
+
+/// The only area gets this question next.
+fn question(f: &Factory, next: usize) {
     let dir = f.root().join(".spool/improve/main");
     fs::create_dir_all(&dir).unwrap();
     let last = json!({"serial":0,"granted":0,"log":[],
-        "areas":{"mean":{"source":"","next":6,"tried":0,"asked_at":0}}});
+        "areas":{"mean":{"source":"","next":next,"tried":0,"asked_at":0}}});
     fs::write(dir.join("progress.json"), last.to_string()).unwrap();
-    f
+}
+
+#[test]
+fn one_question_asks_for_a_leap_and_a_test_that_counts_it() {
+    let f = Factory::new();
+    question(&f, 7);
+    let plan = f.json(&["improve", "run", "improve.json", "--plan"]);
+    let next = &plan["next"][0];
+    assert_eq!(next["angle"], "tenfold");
+    let goal = next["goal"].as_str().unwrap();
+    assert!(goal.contains("ten times better, not ten percent"), "{goal}");
+    assert!(goal.contains("as large as that takes") && !goal.contains("smallest change"));
+    assert!(goal.contains("Add a test in check.py"), "{goal}");
 }
 
 #[test]
