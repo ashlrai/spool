@@ -2,10 +2,16 @@ use super::*;
 use crate::{lead::acts, spec::identifier};
 use std::collections::BTreeMap;
 
+pub(in crate::map) fn decision_id(id: &str) -> Option<usize> {
+    let (turn, n) = id.rsplit_once('.')?;
+    identifier(turn).ok()?;
+    n.parse::<usize>().ok().filter(|n| (1..=8).contains(n))
+}
+
 impl World<'_> {
-    pub fn changes(&mut self) {
-        if std::mem::replace(&mut self.changes_read, true) {
-            return;
+    pub fn changes(&mut self) -> Result<()> {
+        if self.changes_read {
+            return Ok(());
         }
         let mut rows = BTreeMap::new();
         for (job, mut facts, repairs, undo) in improve::map_changes(self.state) {
@@ -17,6 +23,15 @@ impl World<'_> {
                 *old = row;
             }
         }
+        if !rows.is_empty() {
+            self.read_jobs()?;
+        }
+        let jobs: BTreeSet<_> = self
+            .jobs
+            .iter()
+            .flatten()
+            .map(|(j, _)| j.id.as_str())
+            .collect();
         let repairs: Vec<_> = rows
             .iter()
             .filter(|(job, (thing, target, _))| {
@@ -29,7 +44,7 @@ impl World<'_> {
             .collect();
         let known: BTreeSet<_> = self.things.iter().map(|t| t.id.clone()).collect();
         for (job, (thing, _, undo)) in &mut rows {
-            if !*undo {
+            if !*undo && jobs.contains(job.as_str()) {
                 thing
                     .links
                     .push((Relation::Brought.words()[1], format!("job:{job}")));
@@ -69,6 +84,8 @@ impl World<'_> {
             }
         }
         self.things.extend(rows.into_values().map(|(t, _, _)| t));
+        self.changes_read = true;
+        Ok(())
     }
 
     pub fn decisions(&mut self) -> Result<()> {
@@ -90,13 +107,7 @@ impl World<'_> {
             .collect();
         let mut things = vec![];
         for (id, row) in rows {
-            let Some((turn, n)) = id.rsplit_once('.') else {
-                continue;
-            };
-            if identifier(turn).is_err()
-                || !(1..=8).contains(&row.n)
-                || n.parse::<usize>().ok() != Some(row.n)
-            {
+            if decision_id(&id) != Some(row.n) {
                 continue;
             }
             let mut facts = row.map_facts();
@@ -152,8 +163,9 @@ impl World<'_> {
         for (word, other) in thing.links.clone() {
             if let Some(job) = other.strip_prefix("job:") {
                 if self.find(&other).is_none()
-                    && let Ok(job) = self.job(job)
+                    && let Ok(mut job) = self.job(job)
                 {
+                    self.detail(&mut job, true);
                     self.enter(job);
                 }
                 self.history_links(&other);

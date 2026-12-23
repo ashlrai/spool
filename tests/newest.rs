@@ -1,0 +1,548 @@
+//! A loop changes its own program only after it has proved itself.
+#![cfg(unix)]
+
+use serde_json::{Value, json};
+use std::{
+    fs::{self, File},
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+    process::{Command, Output, Stdio},
+    thread,
+    time::{Duration, Instant, UNIX_EPOCH},
+};
+
+const SPOOL: &str = env!("CARGO_BIN_EXE_spool");
+const GH: &str = r#"#!/bin/sh
+case "$2" in
+    */check-runs*) printf 'Linux\tsuccess\n' ;;
+    list) echo '[]' ;;
+    *) echo '[]' ;;
+esac
+"#;
+const BUILD: &str = r#"#!/bin/sh
+set -eu
+git rev-parse HEAD > "$TEST_ROOT/built"
+cp src/program made
+"#;
+const PROGRAM: &str = r#"#!/bin/sh
+set -eu
+if [ "$1" = --kept ]; then shift; fi
+case "$1 ${2-}" in
+    'queue work'|'improve run')
+        printf '%s\n' "$1 $2" >> "$TEST_ROOT/changed"
+        if [ -f "$TEST_ROOT/ends" ]; then exit 7; fi
+        if [ "$1" = improve ]; then "$TEST_SPOOL" "$@" --plan > /dev/null; fi
+        exit 0 ;;
+    'queue status')
+        if [ -f "$TEST_ROOT/unreadable" ]; then
+            echo "Cannot read the queue"
+            exit 2
+        fi ;;
+    'activity ')
+        test ! -e .spool/runs/working/record.json
+        if [ -f .spool/runs/legacy/record.json ]; then
+            echo "Cannot read the old run"
+            exit 2
+        fi ;;
+    'up example')
+        test -f .spool/known
+        echo "Tried the job" > "$TEST_ROOT/tried" ;;
+esac
+exec "$TEST_SPOOL" "$@"
+"#;
+const TERMINAL: &str = r#"
+import os, select, subprocess, sys
+ours, theirs = os.openpty()
+run = subprocess.Popen(sys.argv[1:], stdout=theirs)
+while run.poll() is None:
+    if select.select([ours], [], [], 0.01)[0]:
+        sys.stdout.buffer.write(os.read(ours, 4096))
+while select.select([ours], [], [], 0)[0]:
+    sys.stdout.buffer.write(os.read(ours, 4096))
+raise SystemExit(run.returncode)
+"#;
+
+fn now() -> u64 {
+    UNIX_EPOCH.elapsed().unwrap().as_secs()
+}
+
+fn executable(path: &Path, text: &str) {
+    fs::write(path, text).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+fn success(out: Output) -> String {
+    assert!(
+        out.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap()
+}
+
+struct Factory(tempfile::TempDir);
+
+impl Factory {
+    fn new() -> Self {
+        let f = Self(tempfile::tempdir().unwrap());
+        for dir in ["bin", "repo/src", ".spool"] {
+            fs::create_dir_all(f.root().join(dir)).unwrap();
+        }
+        executable(&f.root().join("bin/gh"), GH);
+        executable(&f.root().join("repo/src/program"), PROGRAM);
+        executable(&f.root().join("repo/build"), BUILD);
+        fs::create_dir_all(f.root().join("repo/src/queue")).unwrap();
+        fs::write(f.root().join("repo/src/queue/work.rs"), "").unwrap();
+        f.git(&["init", "-q", "-b", "main"]);
+        f.git(&["add", "build", "src/queue/work.rs"]);
+        f.git(&["commit", "-qm", "Start"]);
+        f.git(&["add", "src/program"]);
+        f.git(&["commit", "-qm", "Change the program"]);
+        f.git(&["clone", "-q", "--bare", ".", "../hub.git"]);
+        let hub = f.root().join("hub.git");
+        f.git(&["remote", "add", "origin", hub.to_str().unwrap()]);
+        f.save(
+            "pool.json",
+            json!({"version":1,"default":"one",
+                "resources":{"one":{"group":"one","units":1,"context_bytes":65536,"command":["true"]},
+                    "two":{"group":"two","units":1,"context_bytes":65536,"command":["true"]}},
+                "groups":{"one":{"billing":"local","slots":1,"limit":90},
+                    "two":{"billing":"local","slots":1,"limit":90}},
+                "actions":{"one":{"writer":"one"},"two":{"writer":"two"}}}),
+        );
+        fs::write(f.root().join(".spool/known"), "A record to copy.").unwrap();
+        f.json(&["improve", "pause"]);
+        f
+    }
+
+    fn root(&self) -> &Path {
+        self.0.path()
+    }
+
+    fn tool(&self, program: &str) -> Command {
+        let path = std::env::var("PATH").unwrap_or_default();
+        let mut command = Command::new(program);
+        command
+            .current_dir(self.root())
+            .env("HOME", self.root())
+            .env("XDG_CONFIG_HOME", self.root().join("config"))
+            .env("XDG_CACHE_HOME", self.root().join("cache"))
+            .env(
+                "PATH",
+                format!("{}:{path}", self.root().join("bin").display()),
+            )
+            .env("TEST_ROOT", self.root())
+            .env("TEST_SPOOL", SPOOL)
+            .env_remove("DISABLE_UPDATES")
+            .env_remove("SPOOL_TEST_UPDATES");
+        command
+    }
+
+    fn git(&self, args: &[&str]) -> String {
+        success(
+            self.tool("git")
+                .current_dir(self.root().join("repo"))
+                .args([
+                    "-c",
+                    "user.name=Writer",
+                    "-c",
+                    "user.email=writer@localhost",
+                ])
+                .args(["-c", "commit.gpgsign=false"])
+                .args(args)
+                .output()
+                .unwrap(),
+        )
+        .trim()
+        .into()
+    }
+
+    fn spool(&self, args: &[&str]) -> Output {
+        self.tool(SPOOL).args(args).output().unwrap()
+    }
+
+    fn json(&self, args: &[&str]) -> Value {
+        serde_json::from_str(&success(self.spool(args))).unwrap()
+    }
+
+    fn words(&self, args: &[&str]) -> String {
+        success(
+            self.tool("python3")
+                .args(["-c", TERMINAL, SPOOL])
+                .args(args)
+                .output()
+                .unwrap(),
+        )
+    }
+
+    fn save(&self, name: &str, value: Value) {
+        let path = self.root().join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, value.to_string()).unwrap();
+    }
+
+    fn read(&self, name: &str) -> Value {
+        serde_json::from_slice(&fs::read(self.root().join(name)).unwrap()).unwrap()
+    }
+
+    fn config(&self, switch: bool) {
+        let mut program = json!({"version":1,"repo":"repo","budget":90,
+            "areas":[{"id":"shift","files":["src/program","src/queue/work.rs"],"tests":["build"],"test":["true"]}],
+            "ship":{"every_minutes":0,"remote":"origin"}});
+        if switch {
+            program["newest"] = json!({"every_hours":1,"build":["./build"],"program":"made"});
+        }
+        self.save("improve.json", program);
+    }
+
+    fn run(&self, seconds: &str) -> Output {
+        self.spool(&[
+            "improve",
+            "run",
+            "improve.json",
+            "--for-seconds",
+            seconds,
+            "--interval-seconds",
+            "1",
+        ])
+    }
+
+    fn newest(&self) -> Value {
+        self.json(&["improve", "status"])["newest"].clone()
+    }
+
+    fn build(&self) {
+        self.config(true);
+        let mut loop_ = self
+            .tool(SPOOL)
+            .args([
+                "improve",
+                "run",
+                "improve.json",
+                "--for-seconds",
+                "30",
+                "--interval-seconds",
+                "1",
+            ])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let began = Instant::now();
+        let record = self.root().join(".spool/newest/record.json");
+        while began.elapsed() < Duration::from_secs(25) && loop_.try_wait().unwrap().is_none() {
+            let result: Value = fs::read(&record)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+                .unwrap_or_default();
+            if result["stage"] == "ready" || result["why"].is_string() {
+                self.json(&["queue", "stop"]);
+                break;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        success(loop_.wait_with_output().unwrap());
+        let green = self.git(&["rev-parse", "main"]);
+        assert_eq!(
+            fs::read_to_string(self.root().join("built"))
+                .unwrap()
+                .trim(),
+            green
+        );
+    }
+
+    fn ready(&self) {
+        self.landings(4);
+        self.build();
+        let record = self.newest();
+        assert_eq!(record["stage"], "ready", "{record}");
+        assert_eq!(record["before"]["landed"], 4);
+        assert!(self.root().join("tried").is_file());
+        assert!(!self.root().join(".spool/newest/trial").exists());
+    }
+
+    fn shift(&self) -> Output {
+        self.spool(&["queue", "work", "--for-seconds", "2"])
+    }
+
+    fn change(&self, edit: impl FnOnce(&mut Value)) {
+        let file = ".spool/newest/record.json";
+        let mut record = self.read(file);
+        edit(&mut record);
+        self.save(file, record);
+    }
+
+    fn age(&self) {
+        self.change(|row| row["since"] = json!(now() - 5401));
+    }
+
+    fn lock_loop(&self) -> File {
+        let lock = File::open(self.root().join(".spool/improve/main/lock")).unwrap();
+        lock.lock().unwrap();
+        lock
+    }
+
+    fn landings(&self, count: usize) {
+        let log: Vec<_> = (0..count)
+            .map(|i| {
+                json!({"job":format!("made-{i}"),"area":"shift","angle":"A change",
+                "state":"landed","at":now(),"title":"A made-up change"})
+            })
+            .collect();
+        self.save(
+            ".spool/improve/record/progress.json",
+            json!({"serial":count,"granted":0,"areas":{},"log":log}),
+        );
+    }
+
+    fn changed(&self) -> String {
+        fs::read_to_string(self.root().join("changed")).unwrap_or_default()
+    }
+
+    fn another_shift(&self) {
+        let path = ".spool/again/queue.json";
+        let mut note = self.read(path);
+        note["back"] = json!(0);
+        self.save(path, note);
+        assert_eq!(self.json(&["queue", "again"])["started"], json!(["queue"]));
+    }
+
+    fn candidate(&self) -> PathBuf {
+        PathBuf::from(
+            self.read(".spool/newest/record.json")["to"]
+                .as_str()
+                .unwrap(),
+        )
+    }
+}
+
+#[test]
+fn the_shift_changes_first_then_the_loop_and_both_can_go_back() {
+    let f = Factory::new();
+    f.ready();
+    success(f.shift());
+    assert_eq!(f.changed(), "queue work\n");
+    assert_eq!(f.newest()["stage"], "shift");
+    f.age();
+    success(f.spool(&["queue", "work"]));
+    assert_eq!(f.newest()["stage"], "loop_ready");
+    f.age();
+    success(f.spool(&["queue", "work"]));
+    assert_eq!(f.newest()["stage"], "loop_ready");
+    success(f.run("4"));
+    assert_eq!(f.changed(), "queue work\nimprove run\n");
+    assert_eq!(f.newest()["stage"], "loop");
+    assert!(f.newest()["loop_since"].as_u64().unwrap() >= now() - 5);
+
+    // The loop ended after the change, before it proved itself. Its old program
+    // starts again with the same arguments and leaves a normal report.
+    let path = ".spool/again/improve-main.json";
+    let mut note = f.read(path);
+    note["program"] = json!(f.candidate());
+    note["back"] = json!(0);
+    f.save(path, note);
+    assert_eq!(
+        f.json(&["queue", "again"])["started"],
+        json!(["improve-main"])
+    );
+    assert_eq!(f.newest()["stage"], "back");
+    f.another_shift();
+    assert_eq!(f.changed(), "queue work\nimprove run\n");
+}
+
+#[test]
+fn a_program_that_ends_at_once_is_left_out() {
+    let f = Factory::new();
+    f.ready();
+    fs::write(f.root().join("ends"), "").unwrap();
+    assert_eq!(f.shift().status.code(), Some(7));
+    f.another_shift();
+    let record = f.newest();
+    assert_eq!(record["stage"], "back");
+    assert_eq!(record["why"], "its shift ended without being told to");
+    assert_eq!(f.changed(), "queue work\n");
+    f.change(|row| row["looked"] = json!(0));
+    fs::remove_file(f.root().join("built")).unwrap();
+    success(f.run("2"));
+    assert!(!f.root().join("built").exists());
+}
+
+#[test]
+fn a_supervised_shift_does_not_restart_the_trial_that_crashed() {
+    let f = Factory::new();
+    f.ready();
+    fs::write(f.root().join("ends"), "").unwrap();
+    let supervised = || {
+        let mut child = f
+            .tool(SPOOL)
+            .args(["--kept", "queue", "work", "--for-seconds", "2"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let _parent = child.stdin.take().unwrap();
+        child.wait_with_output().unwrap()
+    };
+    assert_eq!(supervised().status.code(), Some(7));
+    success(supervised());
+    assert_eq!(f.newest()["stage"], "back");
+    assert_eq!(f.changed(), "queue work\n");
+}
+
+#[test]
+fn a_program_that_cannot_read_the_state_never_gets_work() {
+    let f = Factory::new();
+    fs::write(f.root().join("unreadable"), "").unwrap();
+    f.build();
+    let record = f.newest();
+    assert_eq!(record["stage"], "rest");
+    assert_eq!(
+        record["why"],
+        "`spool queue status` failed: Cannot read the queue"
+    );
+    success(f.shift());
+    assert!(f.changed().is_empty());
+}
+
+#[test]
+fn a_trial_reads_old_runs_without_taking_live_ones() {
+    let f = Factory::new();
+    for id in ["legacy", "working"] {
+        f.save(&format!(".spool/runs/{id}/record.json"), json!({}));
+    }
+    let lock = File::create(f.root().join(".spool/runs/working/lock")).unwrap();
+    lock.lock().unwrap();
+    f.build();
+    let record = f.newest();
+    assert_eq!(record["stage"], "rest");
+    assert_eq!(
+        record["why"],
+        "`spool activity` failed: Cannot read the old run"
+    );
+}
+
+#[test]
+fn a_bad_hour_brings_the_former_program_back_and_gives_the_loop_an_idea() {
+    let f = Factory::new();
+    f.ready();
+    success(f.shift());
+    // Keep restart out of this comparison: there is no missing shift in the
+    // hour we are measuring.
+    fs::remove_file(f.root().join(".spool/again/queue.json")).unwrap();
+    f.landings(1);
+    f.age();
+    {
+        let _loop = f.lock_loop();
+        success(f.spool(&["queue", "work"]));
+    }
+    let record = f.newest();
+    assert_eq!(record["stage"], "back");
+    assert_eq!(record["before"]["landed"], 4);
+    assert_eq!(record["after"]["landed"], 1);
+    let status = f.words(&["status"]);
+    assert!(
+        status.contains("Spool went back to its former version"),
+        "{status}"
+    );
+    success(f.run("1"));
+    let progress = fs::read_to_string(f.root().join(".spool/improve/main/progress.json")).unwrap();
+    assert!(
+        progress.contains("Find the cause and repair it"),
+        "{progress}"
+    );
+}
+
+#[test]
+fn a_paused_queue_explains_a_bad_hour() {
+    let f = Factory::new();
+    f.ready();
+    success(f.shift());
+    fs::remove_file(f.root().join(".spool/again/queue.json")).unwrap();
+    f.landings(1);
+    f.age();
+    f.json(&["queue", "pause"]);
+    let _loop = f.lock_loop();
+    success(f.spool(&["queue", "work"]));
+    let record = f.newest();
+    assert_eq!(record["stage"], "shift");
+    assert_eq!(record["after"]["landed"], 1);
+    assert!(
+        f.read(".spool/newest/record.json")["not_before"]
+            .as_u64()
+            .unwrap()
+            > now()
+    );
+}
+
+#[test]
+fn without_the_switch_the_loop_says_nothing_about_new_programs() {
+    let f = Factory::new();
+    f.config(false);
+    success(f.run("1"));
+    assert!(!f.root().join("built").exists());
+    assert!(f.newest().is_null());
+    assert!(!f.words(&["improve", "status"]).contains("Hour before"));
+}
+
+#[test]
+fn turning_updates_off_prevents_a_staged_switch() {
+    let f = Factory::new();
+    f.ready();
+    success(
+        f.tool(SPOOL)
+            .env("DISABLE_UPDATES", "1")
+            .args(["queue", "work", "--for-seconds", "1"])
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(f.newest()["stage"], "ready");
+    assert!(f.changed().is_empty());
+}
+
+#[test]
+fn a_loop_with_nothing_left_to_improve_finishes_its_build() {
+    let f = Factory::new();
+    f.config(true);
+    let mut config = f.read("improve.json");
+    config["budget"] = json!(0);
+    f.save("improve.json", config);
+    f.json(&["improve", "continue"]);
+    success(f.run("20"));
+    assert_eq!(f.newest()["stage"], "ready");
+}
+
+#[test]
+fn status_says_what_runs_and_when_and_what_both_hours_gave() {
+    let f = Factory::new();
+    f.ready();
+    success(f.shift());
+    let ready = f.words(&["improve", "status"]);
+    assert!(ready.contains("Hour after: Not measured yet."), "{ready}");
+    f.age();
+    success(f.run("4"));
+    let status = f.words(&["improve", "status"]);
+    let commit = f.git(&["rev-parse", "main"]);
+    assert!(
+        status.contains(&format!("The shift began running commit {commit}")),
+        "{status}"
+    );
+    assert!(
+        status
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .contains("The loop joined it less than a minute ago."),
+        "{status}"
+    );
+    let hour = "4 changes landed, 0 calls ended and 0 calls failed.";
+    for label in ["Hour before", "Hour after"] {
+        assert!(status.contains(&format!("{label}: {hour}")), "{status}");
+    }
+    let forced = f.words(&["improve", "status", "--json"]);
+    assert_eq!(
+        serde_json::from_str::<Value>(&forced).unwrap()["newest"]["commit"],
+        commit
+    );
+}

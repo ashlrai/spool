@@ -1,126 +1,106 @@
-# Lend your agents to an open project
+# Give what you would lose to an open project
 
-What is left of a plan when its week starts over is lost. `spool contribute` gives it to a
-project on GitHub that offers jobs to agents. It takes one, does it with an agent of yours,
-checks the change and opens the pull request.
+A plan starts over every week. What you paid for and did not use by then is gone.
+`spool usage` [says how much that will be](usage.md#what-will-be-left).
+
+It could repair something instead. An open project offers small jobs to agents as issues with
+the label `agent ready`. `spool contribute` takes one, does it with an agent of yours, checks
+the change and opens a pull request. Spool itself is such a project and the usual choice.
+[Its open jobs](https://github.com/ashlrai/spool/issues?q=is%3Aopen+label%3A%22agent+ready%22)
+are what gets better first.
+
+## Say yes once
 
 ```sh
-spool contribute OWNER/REPO -- python3 -m unittest
+spool contribute --weekly
 ```
 
-You need
+It lists which of your agents take part, how much they may use, what others will see and under
+whose name. Nothing goes out before you say yes. From then on it goes on by itself, week after
+week, but only while the forecast says that a plan would lose something and no job of your own
+waits. The app has it on the Usage page, under "Where leftovers go".
 
-- [`gh`](https://cli.github.com), signed in to GitHub,
-- a [pool](../README.md#connect-what-you-have) and [a sandbox for checks](sandbox.md), because
-  the project's code runs on your computer. A configured `check_inside` takes precedence.
-  Otherwise Spool uses `bwrap` on Linux or `sandbox-exec` on macOS if it is on your `PATH`.
-  If there is no working sandbox, Spool stops,
-- a worker on a plan or a local model, on this computer and without `--project`.
+```sh
+spool contribute YOU/YOUR-APP ashlrai/spool --weekly --most 30% --accounts claude,codex
+spool contribute --results
+```
 
-First it lists what will happen: which of your agents take part, what they may use, what
-others will see and under whose name. Nothing goes out before you say yes. For a script,
-`--yes` says it.
+- The projects get their jobs in this order. Your own can come first.
+- `--most` is how many percent of each plan it takes in seven days, 50 if you do not say. It
+  begins no job beyond that.
+- `--accounts` names who takes part. Without it that is every plan. A credit takes part only
+  if you name it. An account that is paid for each use never does.
+- While three of your pull requests are open in a project, it gets no other.
+  `--max-open-prs` changes that.
+- `--results` shows what came of it: what landed, by which model, and how much of each plan it
+  took. That is measured before and after, so it also has what you used meanwhile.
 
-## What it does
+Without `--weekly` it does one job, or as many as `--limit` says. Then `--use-plan` lets it take
+what would not be lost, and a local model takes part too.
 
-1. It copies the project. If `AGENTS.md` or `CONTRIBUTING.md` says that agents are not wanted,
-   it stops there.
-2. It takes the oldest open issue with the label `agent ready` that nobody has taken in the
-   last day. `--label` names another label. An issue that an agent of yours tried before
-   waits until its text changes. `.spool/contribute.json` remembers these.
-3. It runs the project's check without any change. If that does not pass, it stops, and
-   nobody hears of it.
-4. It writes `Taking this.` under the issue. If somebody else was faster, or nothing comes of
-   the job, it deletes that comment again.
-5. One agent gets the issue and the project's files, once. When not all of them fit, those
-   that the issue names come first.
-6. The check runs on a fresh copy with the change. Only if it passes, the change goes to a
-   fork in your account, or to the project if you may write there, and a pull request opens.
-   Spool does not merge it.
+You need [`gh`](https://cli.github.com), signed in to GitHub, a
+[pool](../README.md#connect-what-you-have), and [a sandbox](sandbox.md), because the project's
+code runs on your computer. Without `check_inside` in the pool, Spool uses `sandbox-exec` on a
+Mac and `bwrap` on Linux. If neither works, it stops.
 
-One job is the usual limit, and `--limit 5` allows five. It checks before taking an issue and
-again before pushing: if three pull requests from you or from Spool are open in the project,
-it stops. `--max-open-prs` changes that limit.
+## What others see
 
-## What it uses
+A comment, `Taking this.`, under the issue, and a pull request in your name, from a fork if you
+cannot write to the project. It says that nobody has read the change yet. Read it yourself,
+because your name is on it. If nothing comes of a job, the comment goes away again.
 
-From a plan it takes only what the [forecast](usage.md#what-will-be-left) expects to expire
-unused. Without a forecast that is nothing. `--use-plan` takes a job from the plan anyway. A
-local model always may. A worker that is paid for each use, or from credit, never takes part.
+Below that stand the agent, its model and effort, the minutes, the tokens, the tries and the
+check. They help everybody to pick the right agent for a job. There is no path, no command and
+no name in it. `--no-numbers` leaves it out. Spool has no server that hears of any of this.
 
-## How it is checked
+After your first change landed, `--results` and the app say so, with your place among the people
+whose changes are in the project. For Spool, come and say hello on
+[Discord](https://discord.gg/rtBcPuDJxG).
 
-The command after `--` checks the change. Without one, Spool checks itself with
-[`spool check`](checks.md). For other projects it uses the first match:
+## Stop
 
-| File | Command |
-| --- | --- |
-| `Cargo.toml` | `cargo test --locked` |
-| `go.mod` | `go test ./...` |
-| `package.json` with a non-empty `scripts.test` string other than npm's default placeholder | `npm test` |
-| `pytest.ini` or `pyproject.toml` with a `[tool.pytest]` table or subtable | `python3 -m pytest` |
-| `Makefile` with a `test` target | `make test` |
-| Other `pyproject.toml` | `python3 -m pytest` |
+```sh
+spool contribute --stop
+```
 
-A check may take 30 minutes.
+One press on Stop in the app does the same. A job at work then ends without sending anything.
+What is open on GitHub stays there.
 
-The check has no network in the sandbox and finds only packages that are on your computer
-already. Tests that need more do not pass there, so step 3 ends it. Name a smaller check then.
-Tests of Spool that start a server are such a case in the [sandbox for a Mac](sandbox.md#on-a-mac).
+## What the makers allow
 
-The default sandbox gives each check a fresh writable cache for Go builds and tools that
-use `XDG_CACHE_HOME`, instead of writing to your home directory.
+Your accounts work only in the makers' own tools, on your own computers and in your own name.
+Spool never pools, forwards or shares a sign-in or a key, and never gives anybody else's job to
+your account without your yes. We read the makers' pages on 23 December 2026:
+
+| Maker | An agent on your plan for an open project | Not allowed |
+| --- | --- | --- |
+| [Anthropic](https://code.claude.com/docs/en/legal-and-compliance) | Yes, in Claude Code itself and for ordinary use of one person, as we read it | Its sign-in in another product, to share an account, to pass credits on |
+| [OpenAI](https://learn.chatgpt.com/docs/auth/ci-cd-auth) | Yes, with `codex exec` on your computer, as we read it | Your ChatGPT sign-in on a build server of a public project |
+| [Google](https://antigravity.google/terms) | Yes, Antigravity says so | The sign-in of Gemini CLI in other software |
+| [xAI](https://docs.x.ai/build/enterprise) | With a key. For a plan it is not said | |
+| [Cognition](https://cognition.com/legal/platform-terms-of-service) | Not said. The terms speak of your own business | |
+| [Z.ai](https://docs.z.ai/legal-agreement/subscription-terms) | Not said. One person, in the tools it lists | |
+
+None of them allows to share or sell an account, or to use several to get around a limit. GitHub
+allows it in modest numbers, and you answer for what goes out in your name.
 
 ## What strangers can do with it
 
-Whoever can edit an issue decides what your agent reads. So
+Whoever can edit an issue decides what your agent reads. So it has no tools: it answers with
+text and cannot open a file, run a command or reach the network. A worker with
+[tools of its own](providers.md#let-an-agent-use-its-own-tools) is not asked. A change may touch
+only files that are there already, no hidden ones and no rules for agents such as `AGENTS.md`.
+The project's code runs only in your sandbox, on a copy. The usual sandboxes stop the network
+and writing, but do not hide your files.
 
-- the agent has no tools. It answers with text and cannot open a file, run a command or
-  reach the network. A worker with [its own tools](providers.md#let-an-agent-use-its-own-tools)
-  could read what your account can, so it is not asked,
-- characters that nobody sees are taken out of the issue,
-- a change may touch only files that are there already. Hidden files and folders, such as
-  `.github`, and rules for agents and people, such as `AGENTS.md`, are left out,
-- the project's code runs only in your sandbox, on a copy, and hears nothing about your keys
-  from Spool. The default sandboxes for a Mac and Linux restrict network access and writes,
-  but do not hide your files. Configure a more restrictive sandbox if needed,
-- nothing of what the agent says goes out, only the files it changed.
+## How a change is checked
 
-A change can still be wrong, or harmful to the project, and pass its check. Its pull request
-says that nobody has read it yet. Read it yourself, because your name is on it.
+The check runs once without the change, before anybody hears of it, and once with it. For Spool
+it is [`spool check`](checks.md). Elsewhere it is `cargo test --locked`, `go test ./...`,
+`npm test`, `python3 -m pytest` or `make test`, whichever the
+project has first, or what you write after `--`. It has
+no network and 30 minutes.
 
-## The numbers in a pull request
-
-```text
-<!-- spool-numbers -->
-Agent: claude
-Model: Opus 5.6
-Effort: high
-Minutes: 3.4
-Tokens: 48210
-Tries: 1
-Checks: cargo test
-```
-
-They help everybody to pick the right agent for a job. There is nothing else in them: no path,
-no command and no name. A model that Spool does not know stays `not known`. `--no-numbers`
-leaves them out.
-
-## What it says at the end
-
-`status` has how it ended, and `why` says it in a sentence. `opened` lists the pull requests.
-`skipped` and `failed` list the other issues, each with its `reason`.
-
-| `status` | |
-| --- | --- |
-| `limit_reached` | As many jobs as you allowed, or nothing left that it may use |
-| `done` | No other job is open |
-| `no_jobs` | No job is open that nobody has taken |
-| `failed` | Nothing was sent |
-| `open_pr_limit` | The project has enough open pull requests from you or from Spool |
-| `check_does_not_pass` | The check fails here even without a change |
-| `agents_not_allowed` | The project wants no agents |
-| `cancelled` | You did not say yes |
-
-If you stop it with Ctrl-C during a job, its comment stays under the issue. Delete it, or it
-holds the issue for a day.
+`status` says how it ended and `why` says it in a sentence. A project that says in `AGENTS.md`
+or `CONTRIBUTING.md` that it wants no agents gets nothing. An issue that was tried waits until
+its text changes, and a project without jobs is looked at again after an hour.

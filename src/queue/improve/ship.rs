@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
     fs,
-    path::Path,
+    path::{Path, PathBuf},
     process::Command,
     thread::JoinHandle,
     time::{Duration, Instant},
@@ -382,6 +382,13 @@ pub struct Seen<'a> {
     pub checks: Vec<&'a Value>,
     /// Runs that need not end, because a check in them holds nothing up.
     excused: Vec<&'a str>,
+}
+
+impl Watch {
+    /// Whether nothing of it runs now.
+    pub fn quiet(&self) -> bool {
+        self.then.is_none() && self.here.is_none() && self.all.is_none() && self.mend.is_none()
+    }
 }
 
 impl<'a> Seen<'a> {
@@ -1290,9 +1297,30 @@ impl<'a> Hub<'a> {
         Ok(!log.iter().any(|c| c.unread() || look::faulty(&log, c)))
     }
 
-    /// A clean copy of what was merged, for the follow-up to run in.
-    fn then(&self, commit: &str, dir: &Path) -> Result<JoinHandle<Result<bool>>> {
-        let room = dir.join("shipped");
+    /// The newest commit there that is `wanted` and has passed all its checks, but none
+    /// from before one that is not.
+    pub fn green(&self, wanted: impl Fn(&str) -> bool) -> Result<Option<String>> {
+        let args = ["git", "rev-list", "--first-parent", "-12", &self.there()];
+        let log = self.text(&args, &[])?;
+        for commit in log.lines().take_while(|commit| wanted(commit)) {
+            let path = format!("repos/{{owner}}/{{repo}}/commits/{commit}/check-runs?per_page=100");
+            let each = ".check_runs[] | [.name, .conclusion // \"\"] | @tsv";
+            let said = self.text(&["gh", "api", &path, "--paginate", "--jq", each], &[])?;
+            let passed = |line: &str| {
+                let (name, said) = line.split_once('\t').unwrap_or((line, ""));
+                ["success", "skipped", "neutral"].contains(&said)
+                    || self.ship.ignore.iter().any(|ignored| ignored == name)
+            };
+            if !said.is_empty() && said.lines().all(passed) {
+                return Ok(Some(commit.into()));
+            }
+        }
+        Ok(None)
+    }
+
+    /// A clean copy of a commit, beside the progress of the loop.
+    pub fn copy(&self, commit: &str, name: &str) -> Result<PathBuf> {
+        let room = self.dir.join(name);
         let path = room.to_str().context("expected a UTF-8 path")?;
         if room.join(".git").exists() {
             transport::project_git(&room, &["reset", "--hard", commit], &[], None)?;
@@ -1306,6 +1334,12 @@ impl<'a> Hub<'a> {
             String::from_utf8_lossy(&at.stdout).trim() == commit,
             "cannot prepare what was merged"
         );
+        Ok(room)
+    }
+
+    /// The follow-up runs in a clean copy of what was merged.
+    fn then(&self, commit: &str, dir: &Path) -> Result<JoinHandle<Result<bool>>> {
+        let room = self.copy(commit, "shipped")?;
         let keep: Vec<String> = std::env::vars().map(|(name, _)| name).collect();
         let mut command = transport::command(&self.ship.then, &room, &keep)?;
         command.env("SPOOL_COMMIT", commit);

@@ -219,6 +219,48 @@ It uses `git` and [`gh`](https://cli.github.com) as you, or as the
 owner. Spool gives the workers no sign-in for GitHub, but one that uses its own
 tools [can read what you can](providers.md#let-an-agent-use-its-own-tools).
 
+## Run the Spool that this loop improves
+
+For a loop that improves Spool itself, add `"newest": {}` beside `ship`, which it
+needs. Without `newest`, the factory keeps running the program it started with.
+These are the defaults:
+
+```json
+"newest": {
+  "every_hours": 6,
+  "build": ["cargo", "build", "--release", "--locked", "--bin", "spool"],
+  "program": "target/release/spool"
+}
+```
+
+The loop builds a commit from the branch named in `ship` after its checks pass,
+when the program's source has changed. The build runs in a clean copy beside the
+loop's other work. `program` is the path to what the build makes, inside that
+copy. If the file is the same as the one running, nothing restarts.
+
+First the new program reads a copy of the factory's state and runs a job with a
+made-up agent in its own folder. The former program must still be able to read
+the state the new one writes. No job that could still be worked on is copied.
+Then the shift lets its calls end and changes programs. The loop keeps running
+the former program until the shift has had a good hour; then the loop follows.
+The first half hour after each change does not count, so calls can begin again.
+
+Spool goes back if the new program ends unexpectedly during the trial in the
+factory, or if far fewer changes land or far more calls fail. An hour with fewer
+than half as many landings counts against the version only if at least four
+landed before. Half or more calls failing counts only if fewer than half failed
+before. If something else could account for a bad hour, such as a
+paused queue, plans that are used up or a GitHub standstill, the next hour counts
+instead. A commit that Spool went back from is not tried again.
+
+`spool improve status` shows which commit runs, when the shift and loop changed,
+and the landed changes, calls and failed calls in the hours before and after.
+Going back also appears in `spool status` and becomes an idea for the loop.
+
+Only this factory changes programs. It does not replace an installed Spool or
+send the build to other computers. The switch does nothing on Windows or when
+automatic updates are turned off with `spool upkeep`.
+
 ## Take work from issues
 
 Name a label in `improve.json`, and every open issue that has it becomes an idea, ahead
