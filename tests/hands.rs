@@ -320,6 +320,19 @@ fn a_refusal_on_the_command_line_is_plain_text() {
 }
 
 #[test]
+fn a_missing_app_says_where_it_should_be_installed() {
+    let project = Project::new();
+    let pool = project.path().join("pool.json");
+    let text = fs::read_to_string(&pool).unwrap();
+    fs::write(&pool, text.replace("/Applications/Notes.app", "/no/such/Notes.app")).unwrap();
+    let (_, _, why) = project.spool(&["hands", "--worker", "maker", "see", "Notes"]);
+    assert!(
+        why.contains("Notes is not installed at /no/such/Notes.app") && why.contains("pool file"),
+        "{why}"
+    );
+}
+
+#[test]
 fn text_to_find_can_start_with_a_dash_on_the_command_line() {
     let project = Project::new();
     for text in ["-5 %", "--total"] {

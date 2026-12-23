@@ -430,7 +430,13 @@ impl Hands {
             path
         } else {
             let path = listed.canonicalize();
-            path.with_context(|| format!("{name} is not installed here"))?
+            path.with_context(|| {
+                format!(
+                    "{name} is not installed at {}. Install it, or change this worker's apps \
+                     in the pool file.",
+                    listed.display()
+                )
+            })?
         };
         let id = self.desk()?.id(&path)?.to_lowercase();
         ensure!(
