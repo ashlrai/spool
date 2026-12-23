@@ -109,7 +109,10 @@ def version(tool, value):
 
 
 def number(value):
-    return tuple(int(part) for part in value.split("-")[0].replace("+", ".").split("."))
+    parts = [int(part) for part in value.split("-")[0].replace("+", ".").split(".")]
+    while len(parts) > 1 and parts[-1] == 0:
+        parts.pop()
+    return tuple(parts)
 
 
 def decode(raw, *, allow_empty_error=False):
