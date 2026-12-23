@@ -509,6 +509,15 @@ exit "$RESULT"
             with self.assertRaisesRegex(release.ReleaseError, "^git ls-tree could not start: No such file"):
                 release.git_bytes("ls-tree", SHA)
 
+    def test_a_tag_that_cannot_be_read_is_reported_with_the_reason(self):
+        late = release.subprocess.TimeoutExpired("gh", 60)
+        gone = FileNotFoundError(2, "No such file or directory")
+        for error, reason in ((late, "took more than 60 seconds"), (gone, "could not start: No such file")):
+            with self.subTest(reason=reason), patch.object(release, "run", self.run_command), \
+                    patch.object(release.subprocess, "run", side_effect=error), \
+                    self.assertRaisesRegex(release.ReleaseError, f"^Cannot read {TAG}. gh api {reason}"):
+                release.check_tag(TAG, SHA)
+
     def test_missing_bundle_keeps_draft_absent(self):
         self.provenance.unlink()
         with self.assertRaisesRegex(release.ReleaseError, "provenance"):

@@ -1,7 +1,7 @@
 //! Evidence for open-ended work. "Use this new feature" has no failing check
 //! to start from, so the change must bring one: a test that fails without it.
 //! "Say this in less code" is measured instead.
-use crate::{checks, spec::Map, storage::Folder};
+use crate::{checks, cores, spec::Map, storage::Folder};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::{
@@ -146,7 +146,8 @@ fn passes(command: &[String], dir: &Path, seconds: Option<u64>) -> Result<bool> 
         .current_dir(dir)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .stderr(Stdio::null())
+        .envs(cores::given());
     #[cfg(unix)]
     if seconds.is_some() {
         use std::os::unix::process::CommandExt;
@@ -304,6 +305,7 @@ fn refusal(opts: &Options) -> Result<Option<&'static str>> {
     } else if !changed {
         return Ok(Some("no-new-test"));
     }
+    let _turn = cores::take(None);
     if opts.project.is_some() {
         return within(opts, &here);
     }

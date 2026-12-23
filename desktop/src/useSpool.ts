@@ -8,6 +8,19 @@ function dispatch<T>(token:string,request:Operation){
   return invoke<T>('dispatch',{token,request})
 }
 const seconds=()=>Math.floor(Date.now()/1000)
+/** The time, every second. Only what counts seconds asks for it, as all of it is drawn again each time. */
+export function useSeconds(every=1000){
+  const [now,setNow]=useState(seconds)
+  useEffect(()=>{
+    const look=()=>{if(!document.hidden)setNow(seconds())}, timer=setInterval(look,every)
+    document.addEventListener('visibilitychange',look)
+    return()=>{clearInterval(timer);document.removeEventListener('visibilitychange',look)}
+  },[every])
+  return now
+}
+/** Whether two answers say the same. */
+const same=(a:unknown,b:unknown):boolean=>a===b||!!a&&!!b&&typeof a==='object'&&typeof b==='object'&&Object.keys(a).length===Object.keys(b).length&&
+  Object.entries(a).every(([key,value])=>same(value,(b as Record<string,unknown>)[key]))
 const errorText=(e:unknown)=>e instanceof Error ? e.message : String(e)
 const emptyHistory: History = {turns:[],unreadable:0}
 
@@ -39,7 +52,7 @@ export function useSpool(){
   const [notice,setNotice]=useState('')
   const [error,setError]=useState('')
   const [readError,setReadError]=useState('')
-  const [now,setNow]=useState(seconds)
+  const now=useSeconds(10_000)
   const [working,setWorking]=useState(false)
   const [refreshing,setRefreshing]=useState(false)
   const [chosen,setChosen]=useState<string[]|null>(null)
@@ -70,10 +83,6 @@ export function useSpool(){
     localStorage.setItem('theme',theme)
   },[theme])
   useEffect(()=>{if(notice){const t=setTimeout(()=>setNotice(''),4400);return()=>clearTimeout(t)}},[notice])
-  useEffect(()=>{
-    const t=setInterval(()=>{if(!document.hidden)setNow(seconds())},1000)
-    return()=>clearInterval(t)
-  },[])
 
   const select=useCallback((ws:Workspace,reset=true)=>{
     epoch.current++
@@ -115,8 +124,16 @@ export function useSpool(){
     try{
       const result=await call<Snapshot>({op:'snapshot',refresh})
       if(generation!==epoch.current)return
-      setSnapshot(prev=>prev&&prev.as_of>result.as_of?prev:retainProbes(result,prev))
-      setReadError('');setNow(seconds())
+      setSnapshot(prev=>{
+        if(prev&&prev.as_of>result.as_of)return prev
+        const next=retainProbes(result,prev)
+        // Most readings say what the last one did, and nothing is drawn for those.
+        if(!prev||!same({...prev,as_of:0},{...next,as_of:0}))return next
+        prev.as_of=next.as_of
+        return prev
+      })
+      setReadError('')
+      return result.queue.jobs.length
     }catch(e){
       if(generation!==epoch.current)return
       if(refresh){if(asked)report(e);return}
@@ -138,14 +155,16 @@ export function useSpool(){
       if(done||checking)return
       clearTimeout(timer)
       checking=true
+      let jobs=0
       if(!document.hidden){
-        await pull()
+        jobs=await pull()??0
         if(!done && session?.access.autoRefresh && !workingRef.current && seconds()-lastLive.current>=60)void pull(true,false)
       }
       checking=false
-      if(!done)timer=setTimeout(tick,workingRef.current||asking.current?1300:3500)
+      // A reading opens every job there is. Where they are thousands, it comes less often.
+      if(!done)timer=setTimeout(tick,Math.min(30_000,Math.max(workingRef.current||asking.current?1300:3500,jobs*6)))
     }
-    const visible=()=>{if(!document.hidden){setNow(seconds());void tick()}}
+    const visible=()=>{if(!document.hidden)void tick()}
     void tick()
     void pullHistory().catch(report)
     document.addEventListener('visibilitychange',visible)

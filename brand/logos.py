@@ -25,6 +25,9 @@ def picture():
         body = re.sub(r'\bid="([^"]+)"', rf'id="{i}-\1"', body)
         body = re.sub(r"url\(#([^)]+)\)", rf"url(#{i}-\1)", body)
         body = re.sub(r'href="#([^"]+)"', rf'href="#{i}-\1"', body)
+        # A mark is small on a page. Nobody sees a third decimal, and all marks load on the first visit.
+        body = re.sub(r' d="[^"]+"', lambda path: re.sub(
+            r"\.\d{3,}", lambda part: f"{min(float(part[0]), .99):.2f}"[1:], path[0]), body)
         rule = ' fill-rule="evenodd"' if "evenodd" in head else ""
         fill = re.search(r'fill="([^"]+)"', head)
         fill = f' fill="{fill[1]}"' if fill and fill[1] != "currentColor" else ""

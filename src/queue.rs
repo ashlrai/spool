@@ -14,7 +14,6 @@ mod work;
 pub use advance::Plan;
 pub(crate) use attribution::open_receipt;
 pub use discover::Discovery;
-pub(crate) use discover::retry_scope;
 
 use crate::{patch, show, spec::*, store::*};
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -201,8 +200,6 @@ struct Entry {
     learned: bool,
     #[serde(default)]
     evidence_recorded: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    recovery_recorded: Option<bool>,
     /// Why its first agent got the job, or what the job waits for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     why: Option<String>,
@@ -597,13 +594,24 @@ impl Queue<'_> {
     }
 
     fn view(&self, e: &Entry, ledger: &Ledger, active: bool) -> Result<Value> {
-        let mut view = serde_json::to_value(e)?;
-        // Only a count. A damaged notes file must not hide the whole queue.
-        if let Ok(notes) = self.notes(&e.id)
+        let mut view = self.bare_view(e, ledger, active)?;
+        self.count_notes(&mut view);
+        Ok(view)
+    }
+
+    /// Only a count. A damaged notes file must not hide the whole queue.
+    fn count_notes(&self, view: &mut Value) {
+        if let Some(id) = view["id"].as_str()
+            && let Ok(notes) = self.notes(id)
             && !notes.is_empty()
         {
             view["notes"] = json!(notes.len());
         }
+    }
+
+    /// A view that has not read the notes.
+    fn bare_view(&self, e: &Entry, ledger: &Ledger, active: bool) -> Result<Value> {
+        let mut view = serde_json::to_value(e)?;
         // Only a call whose agent may still work is in there.
         let call = ledger.pending.get(&e.run);
         view["pending"] = json!(call.is_some());
@@ -651,7 +659,7 @@ impl Queue<'_> {
         let mut jobs = Vec::new();
         let mut units = 0u64;
         for e in &entries {
-            let view = self.view(e, &ledger, active)?;
+            let view = self.bare_view(e, &ledger, active)?;
             let key = view["status"].as_str().context("invalid receipt status")?;
             *counts.entry(key.into()).or_default() += 1;
             units = units
@@ -665,6 +673,10 @@ impl Queue<'_> {
         advance::inbox::summarize(self, &mut report)?;
         if !all {
             brief(&mut report);
+        }
+        // Only now is it clear which jobs are shown.
+        for job in report["jobs"].as_array_mut().into_iter().flatten() {
+            self.count_notes(job);
         }
         self.computers(active, &mut report);
         // The lock, not a leftover report from a previous process, establishes liveness.
@@ -953,7 +965,6 @@ impl Queue<'_> {
             candidate_sha256: None,
             learned: false,
             evidence_recorded: false,
-            recovery_recorded: None,
             why: None,
         };
         save(&stage.path().join("receipt.json"), &e)?;

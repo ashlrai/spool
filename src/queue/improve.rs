@@ -23,7 +23,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// What a change can set out to do. All but the last have to prove it with a
+/// What a change can set out to do. All but less code have to prove it with a
 /// test. Each area goes through all of them, and rests once none finds
 /// anything new in the same source.
 const ANGLES: &[(&str, &str)] = &[
@@ -55,8 +55,13 @@ const ANGLES: &[(&str, &str)] = &[
         SIMPLIFY,
         "Say the same thing in clearly less code. Remove what is repeated, unused or more general than anything needs. Nothing may behave differently. It has to be easier to read, not just denser, so keep the comments and messages that help.",
     ),
+    (
+        TENFOLD,
+        "Choose one number of this code that a person or an agent feels as its use grows, such as steps, calls, reads, kept bytes or messages. Make it ten times better, not ten percent. If the design is in the way, change the design. Nothing the code promises may be lost. The test must count, never measure time.",
+    ),
 ];
 const SIMPLIFY: &str = "simplify";
+const TENFOLD: &str = "tenfold";
 const VERDICT: &str = "verdict.json";
 const DIFF: &str = "change.diff";
 const LOG: usize = 400;
@@ -394,6 +399,9 @@ struct Change {
     /// The next time that counts.
     #[serde(default, skip_serializing_if = "crate::spec::is_false")]
     suspect: bool,
+    /// The queue knows that it broke the project, for its choice of later writers.
+    #[serde(default, skip_serializing_if = "crate::spec::is_false")]
+    told: bool,
 }
 
 impl Change {
@@ -401,6 +409,14 @@ impl Change {
         self.state = state;
         self.at = now();
     }
+}
+
+/// How well an agent does depends most on the language, so each is a kind of job.
+fn kind(area: &Area) -> String {
+    let language = area.files.first().map(Path::new).and_then(Path::extension);
+    let kind = language.map(|language| format!("improve-{}", language.to_string_lossy()));
+    kind.filter(|kind| identifier(kind).is_ok())
+        .unwrap_or_else(|| "improve".into())
 }
 
 #[derive(Deserialize)]
@@ -647,8 +663,12 @@ impl Round<'_> {
                  Start your brief with one plain sentence of at most 70 characters saying what is simpler now, such as \"Read every setting in one place\". It becomes the commit title. Then say why nothing behaves differently."
             )
         } else {
+            let size = match next.angle {
+                TENFOLD => "The change may be as large as that takes. Say the number before and after in your brief.",
+                _ => "Make the smallest change that fully solves it. Prefer a real problem you can name over a likely one.",
+            };
             format!(
-                "Make the smallest change that fully solves it. Prefer a real problem you can name over a likely one.\n\
+                "{size}\n\
                  Add a test in {tests} that fails without your change and passes with it.\n\
                  Start your brief with one plain sentence of at most 70 characters saying what the project does now, such as \"Resume a paused job after the computer restarts\". It becomes the commit title. Then say which input or state went wrong before."
             )
@@ -704,7 +724,7 @@ impl Round<'_> {
         read.retain(|name| self.tree.dir.join(name).is_file());
         let mission = Mission {
             version: 1,
-            family: "improve".into(),
+            family: kind(area),
             goal: self.goal(next),
             root: self.tree.dir.clone(),
             files: [&area.files[..], &area.tests, &read].concat(),
@@ -759,6 +779,7 @@ impl Round<'_> {
             commit: None,
             lines: None,
             suspect: false,
+            told: false,
         });
         self.save()?;
         let at = self.tree.head()?;
@@ -1388,6 +1409,13 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         for change in landed.filter(|c| c.state == State::Landed) {
             if change.commit.as_ref().is_some_and(|c| left.contains(c)) {
                 change.state = State::Overtaken;
+            }
+        }
+        // A change that broke the project was no good result. A refusal says as
+        // much about who judges as about who wrote.
+        for change in &mut p.progress.log {
+            if !change.told && change.state == State::Broke {
+                change.told = crate::outcomes::lost(state, &change.job).is_ok();
             }
         }
         let extra = p.progress.log.len().saturating_sub(LOG);

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { ArrowUp, Check, Clock3, MessageSquareText } from 'lucide-react'
-import { absolute, elapsed, formatNum, jobName, revisionId } from './model'
+import { absolute, elapsed, formatNum, jobTitle, revisionId } from './model'
 import { Empty, Spin, WorkerLabel } from './ui'
 import './notes.css'
 import type { App } from './useSpool'
@@ -102,6 +102,6 @@ export function ReviseBar({app,job:j}:{app:App;job:Job}){
       const newId=revisionId(j.id,app.snapshot!.queue.jobs)
       await app.call({op:'revise',id:j.id,newId,text})
       app.close()
-      return 'Sent back as '+jobName(newId)+'. It waits in the queue.'
+      return 'Sent back as '+jobTitle(newId)+'. It waits in the queue.'
     }}/>
 }

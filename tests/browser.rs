@@ -282,6 +282,36 @@ fn private_prepare_and_reversible_registration_are_scoped_to_the_temp_home() {
 }
 
 #[test]
+fn repeated_prepare_is_refused_without_starting_python() {
+    let f = Reader::new();
+    let system = "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin";
+    let bin = f.root.join("bin");
+    let log = f.root.join("python-starts");
+    let shim = bin.join("python3");
+    fs::create_dir(&bin).unwrap();
+    fs::write(
+        &shim,
+        format!(
+            "#!/bin/sh\necho start >> '{}'\nPATH={system}\nexport PATH\nexec python3 \"$@\"\n",
+            log.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&shim, fs::Permissions::from_mode(0o700)).unwrap();
+    // Only the first call can succeed, so only it may start Python.
+    for expected in [0, 2, 2] {
+        let out = f
+            .command(Path::new(env!("CARGO_BIN_EXE_spool")))
+            .env("PATH", format!("{}:{system}", bin.display()))
+            .args(PREPARE)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(expected), "{out:?}");
+        assert_eq!(fs::read_to_string(&log).unwrap().lines().count(), 1);
+    }
+}
+
+#[test]
 fn status_is_a_private_read_only_check_and_never_guesses_extension_state() {
     let f = Reader::new();
     let status = || f.cli(&["browser", "status"], 0);

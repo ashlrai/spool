@@ -21,6 +21,9 @@ export async function visit(page: Page, name: string) {
   await page.keyboard.press('Enter')
 }
 
+/** Home, whatever its headline says now. */
+export const home=(page:Page)=>page.getByRole('group',{name:'Agents at work'})
+
 // A page looks again after some seconds. This moves its clock there, so a test
 // waits only for the change itself. The clock must be installed before the page.
 const quick=expect.configure({timeout:400})

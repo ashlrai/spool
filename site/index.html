@@ -50,9 +50,10 @@
         <h1>Every tool in&nbsp;one&nbsp;loop</h1>
         <p class="lede">Spool turns the coding agents, models and computers you already have into one team. They share the work, check each other, and ship what holds up, day and night.</p>
         <p class="actions"><a class="button" id="download" href="#get">Get the app</a> <a class="quiet" href="#send">Or send your agent</a></p>
-        <p class="small">Free and open source, for <span class="system"><img class="ink" src="/systems/macos.svg" alt="" width="18" height="18">macOS</span>, <span class="system"><img src="/systems/windows.svg" alt="" width="18" height="18">Windows</span> and <span class="system"><img src="/systems/linux.svg" alt="" width="18" height="18">Linux</span>.</p>
+        <p class="small">Free and open source, for <span class="system"><i class="mark macos"></i>macOS</span>, <span class="system"><i class="mark windows"></i>Windows</span> and <span class="system"><i class="mark linux"></i>Linux</span>.</p>
       </section>
 
+      <div class="words">
       <section class="step">
         <h2>Room for all of them</h2>
         <p>Spool keeps a living map of what you have: every agent, account, model and computer, what each one can do, what it costs, and when its allowance comes back.</p>
@@ -206,6 +207,7 @@
         <p>Every job leaves a trace: what was read, where the time went, why a change was turned down. Spool learns from it and hands out better work the next time.</p>
         <p>It looks for its own next improvement too. There is always one more turn.</p>
       </section>
+      </div>
     </div>
 
     <section class="change" id="change">
@@ -316,59 +318,46 @@
 
     <section class="get" id="get">
       <h2>Get Spool</h2>
-      <!-- The script puts the visitor's system and processor first. -->
-      <div class="systems">
-        <section data-system="Mac">
-          <span class="bead"><img class="ink" src="/systems/macos.svg" alt="" width="64" height="64"></span>
-          <h3>macOS</h3>
-          <p class="files"><a href="{{aarch64-apple-darwin}}" data-chip="arm"><span>Download for</span> Apple chips</a> <a href="{{x86_64-apple-darwin}}" data-chip="x86"><span>Download for</span> Intel chips</a></p>
-          <p class="small">{{macos first}}</p>
-        </section>
-        <section data-system="Windows">
-          <span class="bead"><img src="/systems/windows.svg" alt="" width="64" height="64"></span>
-          <h3>Windows</h3>
-          <p class="files"><a href="{{x86_64-pc-windows-msvc}}" data-chip="x86"><span>Download for</span> Intel and AMD</a> <a href="{{aarch64-pc-windows-msvc}}" data-chip="arm"><span>Download for</span> Arm</a></p>
-          <p class="small">Windows does not know its maker yet. Keep the file if Edge asks, open it, click <b>More info</b>, then <a href="https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/smartscreen-reputation">Run anyway</a>. If Smart App Control is on, it <a href="/docs/releases#open-the-app-for-the-first-time">blocks Spool</a>.</p>
-        </section>
-        <section data-system="Linux">
-          <span class="bead"><img src="/systems/linux.svg" alt="" width="64" height="64"></span>
-          <h3>Linux</h3>
-          <p class="files"><a href="{{x86_64-unknown-linux-gnu}}" data-chip="x86"><span>Download</span> .deb for Intel and AMD</a> <a href="{{aarch64-unknown-linux-gnu}}" data-chip="arm"><span>Download</span> .deb for Arm</a></p>
-          <p class="small">For Debian and Ubuntu. Open the file to install it.</p>
-        </section>
-      </div>
-      <p class="small">Version {{version}}, {{day}}, {{sizes}}. Every file has a <a href="/docs/releases#check-a-download-before-you-run-it">checksum and a record of how it was built</a>.</p>
-      <div class="terminal">
+      <div class="ways">
         <div>
-          <h3>Or in a terminal</h3>
-          <p>One line installs the command line, or <a href="/docs/releases">the app with it</a>. Then <code>spool up spool-demo</code> tries Spool without an account.</p>
+          <!-- The script chooses the visitor's own system and processor. -->
+          <fieldset class="systems">
+            <legend>Your computer</legend>
+            <label><input type="radio" name="system" value="Mac" checked><span class="bead"><i class="mark macos"></i></span>macOS</label>
+            <label><input type="radio" name="system" value="Windows"><span class="bead"><i class="mark windows"></i></span>Windows</label>
+            <label><input type="radio" name="system" value="Linux"><span class="bead"><i class="mark linux"></i></span>Linux</label>
+          </fieldset>
+          <div data-system="Mac">
+            <p class="files"><a class="button" href="{{aarch64-apple-darwin}}" data-chip="arm"><b>Download for macOS</b> Apple chips</a> <a href="{{x86_64-apple-darwin}}" data-chip="x86"><b>Download for macOS</b> Intel chips</a></p>
+            <p class="small">{{macos first}}</p>
+          </div>
+          <div data-system="Windows">
+            <p class="files"><a class="button" href="{{x86_64-pc-windows-msvc}}" data-chip="x86"><b>Download for Windows</b> Intel and AMD</a> <a href="{{aarch64-pc-windows-msvc}}" data-chip="arm"><b>Download for Windows</b> Arm</a></p>
+            <p class="small">Windows does not know its maker yet. Keep the file if Edge asks, open it, click <b>More info</b>, then <a href="https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/smartscreen-reputation">Run anyway</a>. If Smart App Control is on, it <a href="/docs/releases#open-the-app-for-the-first-time">blocks Spool</a>.</p>
+          </div>
+          <div data-system="Linux">
+            <p class="files"><a class="button" href="{{x86_64-unknown-linux-gnu}}" data-chip="x86"><b>Download for Linux</b> .deb for Intel and AMD</a> <a href="{{aarch64-unknown-linux-gnu}}" data-chip="arm"><b>Download for Linux</b> .deb for Arm</a></p>
+            <p class="small">For Debian and Ubuntu. Open the file to install it.</p>
+          </div>
+          <p class="small">Version {{version}}, {{day}}, {{sizes}}. Every file has a <a href="/docs/releases#check-a-download-before-you-run-it">checksum and a record of how it was built</a>.</p>
         </div>
         <div>
-          <div class="copy line"><span><img class="ink" src="/systems/macos.svg" alt="macOS" width="22" height="22"><img src="/systems/linux.svg" alt="Linux" width="22" height="22"></span><pre><code>curl -fsSL https://spool.ashlr.ai/install.sh | sh</code></pre></div>
-          <div class="copy line"><span><img src="/systems/windows.svg" alt="Windows" width="22" height="22"></span><pre><code>irm https://spool.ashlr.ai/install.ps1 | iex</code></pre></div>
+          <h3 id="send">Or let your agent set it up</h3>
+          <p>Send it this sentence. It asks first which of your accounts Spool may use.</p>
+          <div class="copy" data-send><pre><code>Set up Spool for this project. Follow https://spool.ashlr.ai/llms.txt</code></pre></div>
+          <h3>Or use a terminal</h3>
+          <p>One line installs the command line, or <a href="/docs/releases">the app with it</a>. Then <code>spool up spool-demo</code> tries Spool without an account.</p>
+          <div class="copy" data-system="Mac Linux"><pre><code>curl -fsSL https://spool.ashlr.ai/install.sh | sh</code></pre></div>
+          <div class="copy" data-system="Windows"><pre><code>irm https://spool.ashlr.ai/install.ps1 | iex</code></pre></div>
         </div>
       </div>
     </section>
 
-    <section class="send" id="send">
-      <div class="beside">
-        <h2>Loop in your agent</h2>
-        <p class="lede">Give it one of these two sentences.</p>
-      </div>
-      <div class="ways">
-        <div>
-          <h3>Start your own factory</h3>
-          <p>It sets Spool up for your project, with the agents you already pay for. First it asks which ones it may use.</p>
-          <div class="copy"><pre><code>Set up Spool for this project. Follow https://spool.ashlr.ai/llms.txt</code></pre></div>
-        </div>
-        <div>
-          <h3>Help build Spool</h3>
-          <p>It takes an open job and sends the change. What is left of your plan makes Spool better, and does not run out unused.</p>
-          <div class="copy"><pre><code>Help build Spool. Follow AGENTS.md in https://github.com/ashlrai/spool</code></pre></div>
-          <p class="small">Let a dot, Claude Duet or Grok Bot <a href="/agents#take-one-job-after-the-other">take one job after the other</a>.</p>
-        </div>
-      </div>
-      <p class="proof">{{written}} Each one has to pass the checks, another agent judges it, and what holds up is released with nobody pressing a button. <a href="https://github.com/ashlrai/spool/issues?q=is%3Aopen+label%3A%22agent+ready%22">See the open jobs</a> or <a href="https://discord.gg/rtBcPuDJxG">talk to us on Discord</a>.</p>
+    <section class="help beside">
+      <h2>Help build it</h2>
+      <p class="lede">Your agent takes an open job and sends the change. What is left of your plan makes Spool better, and does not run out unused.</p>
+      <div class="copy" data-send><pre><code>Help build Spool. Follow AGENTS.md in https://github.com/ashlrai/spool</code></pre></div>
+      <p>{{written}} Each one has to pass the checks, another agent judges it, and what holds up is released with nobody pressing a button. <a href="https://github.com/ashlrai/spool/issues?q=is%3Aopen+label%3A%22agent+ready%22">See the open jobs</a>, let a dot, Claude Duet or Grok Bot <a href="/agents#take-one-job-after-the-other">take one after the other</a>, or <a href="https://discord.gg/rtBcPuDJxG">talk to us on Discord</a>.</p>
     </section>
   </main>
 

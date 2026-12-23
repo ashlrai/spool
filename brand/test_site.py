@@ -222,14 +222,15 @@ class Site(unittest.TestCase):
         for system, name, logo, target in (("Mac", "macOS", "macos", "apple-darwin"),
                                            ("Windows", "Windows", "windows", "pc-windows-msvc"),
                                            ("Linux", "Linux", "linux", "unknown-linux-gnu")):
-            part = re.search(f'<section data-system="{system}">(.*?)</section>', text)[1]
-            self.assertIn(f"<h3>{name}</h3>", part)
-            self.assertIn(f'src="/systems/{logo}.svg"', part)
+            part = re.search(f'<div data-system="{system}">(.*?)</div>', text)[1]
             self.assertEqual(dict(re.findall(r'href="([^"]+)" data-chip="(\w+)"', part)),
                              {RELEASE["apps"][f"{cpu}-{target}"]["url"]: chip
                               for cpu, chip in (("aarch64", "arm"), ("x86_64", "x86"))})
-            # Beside the button, in this section and at the line for the terminal.
-            self.assertGreaterEqual(text.count(f'src="/systems/{logo}.svg"'), 3)
+            self.assertEqual(part.count(f"<b>Download for {name}</b>"), 2)
+            self.assertIn(f'value="{system}"', re.search(f'<label>(?:(?!</label>).)*class="mark {logo}"></i></span>{name}</label>', text)[0])
+            # Its mark has the color of the words beside it, so it has none of its own.
+            self.assertEqual(set(re.findall("#[0-9a-f]{3,6}\\b", (SITE / f"systems/{logo}.svg").read_text())) - {"#fff", "#000"}, set())
+            self.assertIn(f".{logo} {{--mark: url(/systems/{logo}.svg)}}", (SITE / "site.css").read_text())
             self.assertIn(f"  {logo}.svg ", (SITE / "systems/NOTICE.txt").read_text())
         sizes = [round(file["size"] / 1e6) for file in RELEASE["apps"].values()]
         day = datetime.fromisoformat(RELEASE["date"])
@@ -321,7 +322,7 @@ class Site(unittest.TestCase):
                 self.assertFalse(tag == "style" or tag == "script" and "src" not in attrs and not data, page.name)
                 self.assertFalse([a for a in attrs if a == "style" or a.startswith("on")], attrs)
         for target in re.findall(r"url\(([^)]*)\)", "".join(p.read_text() for p in OUT.glob("*.css"))):
-            self.assertRegex(target, r"^/[a-z0-9.]+$")
+            self.assertRegex(target, r"^/[a-z0-9][a-z0-9./]*$")
         policy = json.loads((SITE / "vercel.json").read_text())["headers"][0]["headers"][0]["value"]
         self.assertTrue(policy.startswith("default-src 'none'"))
         self.assertNotRegex(policy, "unsafe|https:|data:|\\*")

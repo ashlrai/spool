@@ -1,6 +1,7 @@
 //! Live host pressure is a short-lived routing hint, never budget authority.
 //! Cached status is offline and never starts an SSH connection.
 use crate::{
+    cores,
     fleet::{self, Scope},
     spec::{Map, Pool, hash, read, unique_map},
     storage::Disk,
@@ -26,9 +27,25 @@ pub struct Options {
     /// Include the samples before the last one.
     #[arg(long)]
     all: bool,
+    /// Let checks and builds of Spool keep so many cores of this computer busy, all
+    /// together. auto leaves a quarter of them free.
+    #[arg(long, value_name = "N", value_parser = number)]
+    cores: Option<usize>,
     #[command(flatten)]
     scope: Scope,
 }
+
+/// Zero stands for auto, and more than there are for all of them.
+fn number(text: &str) -> Result<usize, String> {
+    match text {
+        "auto" => Ok(0),
+        _ => match text.parse() {
+            Ok(n) if n > 0 => Ok(n),
+            _ => Err("use auto or a number of cores".into()),
+        },
+    }
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, Ord, PartialEq, PartialOrd)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Pressure {
@@ -198,7 +215,9 @@ impl History {
             fs::metadata(file)?.len() <= 4 * 1024 * 1024,
             "invalid machine history"
         );
-        let data: Self = read(file)?;
+        // The parser quotes what it rejects, and that may be private.
+        let data: Self = read(file)
+            .map_err(|_| anyhow!("invalid machine history: unreadable or duplicate entries"))?;
         ensure!(
             data.machines.len() <= 65
                 && data
@@ -263,6 +282,9 @@ impl History {
 }
 
 pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
+    if let Some(cores) = opts.cores {
+        cores::allow(cores)?;
+    }
     let mut report = report(pool, state, opts.scope.select(pool)?, opts.refresh)?;
     if !opts.all {
         for (_, machine) in report["machines"].as_object_mut().into_iter().flatten() {
@@ -330,7 +352,8 @@ pub fn report(pool: &Pool, state: &Path, hosts: Vec<String>, refresh: bool) -> R
         machines.insert(host,json!({"sample":m.trend.last(),"trend":m.trend,"fresh":m.current(at).is_some(),"workers":workers,
             "scan_failed":m.scan_failed,"disk_forecast":m.forecast()}));
     }
-    let mut view = json!({"version":1,"as_of":at,"pool_sha256":hash(pool)?,"machines":machines});
+    let mut view = json!({"version":1,"as_of":at,"pool_sha256":hash(pool)?,"machines":machines,
+        "spool":cores::report()});
     if let Some(error) = unsaved {
         view["history_error"] = json!(error);
     }
