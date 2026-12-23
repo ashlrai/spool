@@ -400,10 +400,7 @@ impl Engine<'_> {
                 !(best == Some(id.as_str()) && cost(key) <= cost(&initial.writer)
                     || unproven && a.readers.is_empty() && !self.paid(a) && !tried(key)),
                 *id != &rec.action,
-                self.early(a, &ledger),
-                pace.spend_by.is_none(),
-                pace.spend_by.unwrap_or(u64::MAX),
-                !included,
+                self.priority(a, &ledger, at),
                 cost(key),
                 std::cmp::Reverse(included.then_some((pace.next_hour, pace.expiring_windows))),
             )
@@ -491,7 +488,7 @@ impl Engine<'_> {
             // Outside of a queue nobody would bring it back.
             if spare(action)
                 && attempt.queue.is_some()
-                && (plan_busy || self.crowded(action, now()))
+                && (plan_busy || self.crowded(action, &self.ledger(now())?))
             {
                 pending.push(vec![key]);
                 continue;

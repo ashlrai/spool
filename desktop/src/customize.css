@@ -21,7 +21,7 @@
 .leaderSides{padding:0 16px 12px}
 .leaderSides .segmented{width:100%}
 .leaderSides .segmented span{display:none}
-[aria-label="Leader position"] button{flex:1;gap:4px;padding:0 4px}
+[aria-label="Leader position"] button{flex:1;gap:4px;padding:4px}
 /* Four words fill the row in a small window. */
 .customizeBody [aria-label="Leader position"] svg{display:none}
 .resizing{cursor:col-resize;user-select:none;-webkit-user-select:none}
