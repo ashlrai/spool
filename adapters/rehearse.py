@@ -22,7 +22,7 @@ from threading import Thread
 
 PROGRAMS = {"claude": "claude", "glm": "claude", "codex": "codex", "grok": "grok"}
 # What only counts in a project, and the number of words that belong to it.
-OWN = {"--project": 2, "--at": 2, "--setup": 2, "--setup-timeout": 2, "--carry": 2, "--shell": 1, "--timeout": 2}
+OWN = {"--project": 2, "--at": 2, "--setup": 2, "--setup-timeout": 2, "--carry": 2, "--shell": 1, "--no-subagents": 1, "--timeout": 2}
 MARK = "Two jobs wait."
 BEFORE, AFTER = "Nobody knows.", MARK + '\nNothing "is" stuck 🙂.'
 WHOLE = {"edits": {"answer.txt": AFTER}}

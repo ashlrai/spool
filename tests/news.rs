@@ -353,6 +353,28 @@ printf '%s\n' '{"Require":null}'
     let report: Value = serde_json::from_slice(&batch.stdout).unwrap();
     assert_eq!(report["checked"], 0);
     assert_eq!(report["repairs"], json!([]));
+    fs::write(
+        root.path().join("improve.json"),
+        r#"{"version":1,"repo":".","budget":1,"go_repairs":"dependencies",
+            "areas":[{"id":"dependencies","files":["go.mod","go.sum"],
+                      "tests":["project_test.go"],"test":["go","test","./..."]}]}"#,
+    )
+    .unwrap();
+    let proposals = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(root.path())
+        .env("PATH", &path)
+        .args(["improve", "repairs", "improve.json"])
+        .output()
+        .unwrap();
+    assert!(
+        proposals.status.success(),
+        "{}",
+        String::from_utf8_lossy(&proposals.stderr)
+    );
+    let report: Value = serde_json::from_slice(&proposals.stdout).unwrap();
+    assert_eq!(report["checked"], 0);
+    assert_eq!(report["proposed"], 0);
+    assert_eq!(report["proposals"], json!([]));
     assert!(!root.path().join(".spool").exists());
 }
 
