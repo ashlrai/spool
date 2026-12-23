@@ -172,6 +172,10 @@ pub(crate) fn trace(record: &Record, alive: bool) -> (Vec<Call>, Vec<Mark>) {
         }
         match kind {
             "dispatch" => {
+                for call in calls[open..].iter_mut().filter(|c| c.end.is_none()) {
+                    call.outcome = "lost";
+                    call.end = Some(call.start);
+                }
                 open = calls.len();
                 for worker in detail["workers"].as_array().into_iter().flatten() {
                     calls.push(Call {

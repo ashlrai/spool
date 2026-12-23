@@ -639,3 +639,63 @@ fn the_changelog_starts_after_the_version_that_worked_here_before() {
     );
     assert_eq!(noted(), json!({"now": now, "before": "0.1.8"}));
 }
+
+#[test]
+fn an_unclosed_call_before_a_new_dispatch_is_marked_lost() {
+    let dir = tempfile::tempdir().unwrap();
+    let (code, shown) = run(dir.path(), false, &["up", "demo"]);
+    assert_eq!(code, 0, "{shown}");
+    let mut folders = vec![dir.path().to_path_buf()];
+    let mut runs = Vec::new();
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(&folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            }
+        }
+        if folder.ends_with("runs") {
+            runs.push(folder);
+        }
+    }
+    assert!(!runs.is_empty(), "the demo made no runs");
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let events = json!([
+        {"event":"dispatch","at":at - 60,"detail":{"step":1,"role":"writer","workers":["a"]}},
+        {"event":"dispatch","at":at,"detail":{"step":2,"role":"writer","workers":["b"]}},
+    ]);
+    let record = json!({
+        "id":"q-live","input_sha256":"","pool_sha256":"","policy_sha256":"","action":"",
+        "status":"running","units":1,"events":events,"candidate_sha256":null,"replies":{}
+    });
+    let mut locks = Vec::new();
+    for folder in runs {
+        let live = folder.join("q-live");
+        fs::create_dir_all(&live).unwrap();
+        fs::write(live.join("record.json"), record.to_string()).unwrap();
+        let lock = fs::File::create(live.join("lock")).unwrap();
+        lock.lock().unwrap();
+        locks.push(lock);
+    }
+    let args = ["--pool", "demo/pool.json", "activity", "--all"];
+    let (code, piped) = run(dir.path(), false, &args);
+    assert_eq!(code, 0, "{piped}");
+    let report: Value = serde_json::from_str(&piped).unwrap();
+    let live = report["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["run"] == "q-live")
+        .unwrap_or_else(|| panic!("{piped}"));
+    let calls = live["calls"].as_array().unwrap();
+    assert_eq!(calls[0]["worker"], "a");
+    assert_eq!(calls[0]["outcome"], "lost");
+    assert_eq!(calls[0]["end"], at - 60);
+    assert_eq!(calls[1]["worker"], "b");
+    assert_eq!(calls[1]["outcome"], "working");
+    assert!(calls[1]["end"].is_null());
+    drop(locks);
+}
