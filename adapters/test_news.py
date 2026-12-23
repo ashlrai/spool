@@ -154,6 +154,16 @@ class NpmRepairTests(unittest.TestCase):
         self.assertEqual((result["status"], result["tested_repairs"]), ("tests_failed", 0))
         self.assertNotIn("patch", result)
 
+    def test_patch_applies_when_git_marks_the_lockfile_binary(self):
+        (self.root / ".gitattributes").write_text("package-lock.json -diff\n", encoding="utf-8")
+        self.command(self.root, ["git", "add", "--", ".gitattributes"])
+        self.command(self.root, ["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                                 "commit", "-qm", "Mark lockfile binary"])
+        result = self.repair()
+        applied = subprocess.run(["git", "apply", "--check"], cwd=self.root, input=result["patch"].encode(),
+                                 capture_output=True)
+        self.assertEqual(applied.returncode, 0, applied.stderr.decode())
+
     def test_batch_repairs_pins_independently_and_reports_no_fix(self):
         manifest, lock = news.npm_repair_files(self.root)
         for name in ("other", "broken", "unfixed", "unknown"):

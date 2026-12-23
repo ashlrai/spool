@@ -562,7 +562,7 @@ def npm_test_pin(clone, relative, before, name, fixed):
     if (npm_pin(after, name) != (group, fixed)
             or npm_without_pin(before, name, group) != npm_without_pin(after, name, group)):
         raise ValueError("npm changed more than the selected dependency pin")
-    diff = ["git", "diff", "--no-ext-diff", "HEAD", "--"]
+    diff = ["git", "diff", "--binary", "--no-ext-diff", "HEAD", "--"]
     changed = repair_command(clone, ["git", "diff", "--name-only", "-z", "HEAD", "--"], capture=True).stdout
     expected = {os.fsencode((relative / file).as_posix()) for file in ("package.json", "package-lock.json")}
     if set(changed.split(b"\0")) != expected | {b""}:
