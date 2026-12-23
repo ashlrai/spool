@@ -64,6 +64,10 @@ class Reading(unittest.TestCase):
         (self.home / "ssh").write_text('#!/bin/sh\nfor order; do :; done\nexec /bin/sh -c "$order"\n')
         (self.home / "ssh").chmod(0o700)
         (self.home / "spool-home/devin").mkdir(parents=True)
+        # There the reader finds a tool where people have their own.
+        (self.home / ".local/bin").mkdir(parents=True)
+        for name in ("devin", "how"):
+            (self.home / ".local/bin" / name).symlink_to(self.home / name)
 
     def read(self, how, *words, seconds=None):
         (self.home / "how").write_text(how)
@@ -87,10 +91,6 @@ class Reading(unittest.TestCase):
                 self.assertTrue(before < week["reset_at"] <= before + 7 * 86400)
 
     def test_on_another_computer(self):
-        # The reader finds a tool over there where people have their own.
-        (self.home / ".local/bin").mkdir(parents=True)
-        for name in ("devin", "how"):
-            (self.home / ".local/bin" / name).symlink_to(self.home / name)
         done = self.read("fine", "devin", "--map", "weekly=week", "--host", "studio", "--folder", str(self.home / "spool-home/devin"))
         self.assertEqual((done.returncode, done.stderr), (0, ""))
         self.assertEqual(json.loads(done.stdout)["windows"]["week"]["remaining_bps"], 7200)

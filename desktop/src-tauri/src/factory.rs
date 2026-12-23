@@ -33,7 +33,11 @@ impl Factory {
         let tracked = |id: &str| self.track.iter().any(|s| s == id);
         let claude = tracked("claude-cli") || tracked("claude-cli-dual");
         ensure!(
-            self.track.iter().filter(|s| s.starts_with("devin-")).count() < 2,
+            self.track
+                .iter()
+                .filter(|s| s.starts_with("devin-"))
+                .count()
+                < 2,
             "Choose one Devin profile"
         );
         for worker in &self.connect {
