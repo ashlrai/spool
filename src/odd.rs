@@ -11,8 +11,6 @@ use std::{
 pub(crate) const MANY: usize = 20_000;
 /// Far longer than the work takes. A busy computer is not a reader that hangs.
 const PATIENCE: Duration = Duration::from_secs(60);
-/// How many bytes of a text go to the log. The seed gives the rest again.
-const SHOWN: usize = 4096;
 
 /// Ends of lines and strings, broken and unusual characters, and names that
 /// mean something.
@@ -128,8 +126,8 @@ pub(crate) fn word(text: &[u8], at: usize) -> Range<usize> {
 }
 
 /// Give a reader a lot of odd text. It says whether it took each one. The one
-/// that makes it panic, or never come back, is named. A text that comes up again
-/// keeps its first answer and is not read again.
+/// that makes it panic, or never come back, is named by number, never by bytes.
+/// A text that comes up again keeps its first answer and is not read again.
 pub(crate) fn each(valid: Vec<String>, read: impl FnMut(&[u8]) -> bool + Send + 'static) {
     each_from(valid, read);
 }
@@ -140,7 +138,7 @@ pub(crate) fn each_from<S: AsRef<[u8]> + Send + 'static>(
 ) {
     assert!(!valid.is_empty(), "need at least one valid example");
     let valid: Vec<Vec<u8>> = valid.iter().map(|text| text.as_ref().to_vec()).collect();
-    let given = Arc::new(Mutex::new(Vec::new()));
+    let given = Arc::new(Mutex::new(0usize));
     let (done, end) = mpsc::channel();
     let now = given.clone();
     std::thread::spawn(move || {
@@ -149,7 +147,7 @@ pub(crate) fn each_from<S: AsRef<[u8]> + Send + 'static>(
             if known.contains(&text) {
                 return None;
             }
-            text.clone_into(&mut now.lock().unwrap());
+            *now.lock().unwrap() += 1;
             let took = read(&text);
             known.insert(text);
             Some(took)
@@ -165,12 +163,7 @@ pub(crate) fn each_from<S: AsRef<[u8]> + Send + 'static>(
             .count();
         done.send(Some(took))
     });
-    let last = || {
-        let given = given.lock().unwrap().clone();
-        let shown = given.len().min(SHOWN);
-        let start = given[..shown].escape_ascii();
-        format!("{start} ({shown} of {} bytes)", given.len())
-    };
+    let last = || format!("text {}", *given.lock().unwrap());
     let took = match end.recv_timeout(PATIENCE) {
         Ok(Some(took)) => took,
         Ok(None) => panic!("an example is no longer valid: {}", last()),
