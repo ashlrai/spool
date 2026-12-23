@@ -1203,9 +1203,10 @@ fn project_import_refuses_a_linked_folder_however_its_path_ends() {
     let f = Fixture::new();
     f.init();
     fs::create_dir(f.path("outside")).unwrap();
+    fs::create_dir(f.path("outside/sub")).unwrap();
     f.write("outside/AGENTS.md", "Run the tests.\n");
     std::os::unix::fs::symlink(f.path("outside"), f.path("linked")).unwrap();
-    for path in ["linked", "linked/", "linked/.", "linked/.."] {
+    for path in ["linked", "linked/", "linked/.", "linked/..", "linked/sub/.."] {
         let out = f
             .child(&["project", path], None)
             .wait_with_output()
