@@ -1,6 +1,10 @@
 #![cfg(unix)]
 //! A shift keeps its computers awake and lets go of them however it ends.
 //! A fake SSH client stands in for the peer. Nothing leaves this computer.
+#[path = "support/fenced.rs"]
+mod fenced;
+
+use fenced::{fenced, skipped};
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -186,6 +190,9 @@ fn a_live_shift_holds_its_peers_and_releases_them_when_it_ends() {
 
 #[test]
 fn a_killed_shift_cannot_leave_a_computer_awake() {
+    if fenced() {
+        return skipped("a sandbox hides the other processes");
+    }
     let shift = Shift::new();
     let mut work = shift.work(&["--live"]);
     // Killed any sooner, the peer finds nobody to tell and lets go at once.

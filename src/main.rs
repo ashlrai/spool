@@ -58,6 +58,7 @@ mod service;
 mod show;
 mod sign_ins;
 mod spec;
+mod still;
 mod storage;
 mod store;
 mod team;
@@ -395,6 +396,9 @@ enum Command {
     CheckReading,
     #[command(hide = true)]
     CheckVerdict,
+    /// Runs checks for the Spool on another computer, which starts it over SSH.
+    #[command(hide = true)]
+    Away,
     /// Read the log of one run, or see where recent time was spent.
     Trace(trace::Options),
     /// Give up an unclear run after its workers have stopped.
@@ -442,7 +446,8 @@ fn app(cli: Cli) -> Result<Value> {
         return news::check_reading();
     }
     let cmd = match cmd {
-        Command::Check(options) => return checks::run(options),
+        Command::Check(options) => return checks::run(options, &cli.pool),
+        Command::Away => return checks::serve(),
         Command::Vault { action } => return vault::run(action),
         Command::Account { action } => return accounts::run(action),
         Command::As(options) => return accounts::act(options),
@@ -450,8 +455,8 @@ fn app(cli: Cli) -> Result<Value> {
         Command::Docs(options) => return docs::run(&options, cli.json),
         Command::Changelog(options) => return docs::changes(&options, cli.json),
         Command::News {
-            action: news::Action::Advisories { lockfile },
-        } => return news::advisories(&lockfile),
+            action: news::Action::Advisories { lockfile, fixes },
+        } => return news::advisories(&lockfile, fixes),
         other => other,
     };
     if matches!(cmd, Command::CheckVerdict) {
@@ -1024,6 +1029,7 @@ fn serve() -> std::process::ExitCode {
         Some(
             Command::Check(_)
                 | Command::Prove(_)
+                | Command::Away
                 | Command::Run { .. }
                 | Command::Resume { .. }
                 | Command::Batch(_)

@@ -103,14 +103,15 @@ fn advisory_check_needs_no_pool_or_worker() {
         r#"{"lockfileVersion":3,"packages":{"":{"name":"project"},"node_modules/local":{"link":true}}}"#,
     )
     .unwrap();
-    let run = || {
+    let run = |options: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_spool"))
             .current_dir(root.path())
             .args(["news", "advisories", "package-lock.json"])
+            .args(options)
             .output()
             .unwrap()
     };
-    let out = run();
+    let out = run(&[]);
     assert!(
         out.status.success(),
         "{}",
@@ -120,9 +121,12 @@ fn advisory_check_needs_no_pool_or_worker() {
         serde_json::from_slice::<Value>(&out.stdout).unwrap(),
         json!({"version":1,"source":"osv","checked":0,"skipped":1,"findings":[]})
     );
+    let with_fixes = run(&["--fixes"]);
+    assert!(with_fixes.status.success());
+    assert_eq!(with_fixes.stdout, out.stdout);
     assert!(!root.path().join(".spool").exists());
     fs::write(root.path().join("package-lock.json"), "{}").unwrap();
-    let out = run();
+    let out = run(&[]);
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("version 2 or 3"));
 }

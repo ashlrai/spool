@@ -1370,6 +1370,7 @@ time.sleep(30)
 
     def gone(self, name):
         """The process whose number is in this file has ended."""
+        together.outside(self, "ps")
         pid = (self.home / name).read_text().strip()
         state = subprocess.run(["ps", "-o", "stat=", "-p", pid], capture_output=True, text=True)
         self.assertIn(state.stdout.strip()[:1], ("", "Z"), name)
@@ -1714,6 +1715,94 @@ print("You are not authenticated.")
             self.assertNotIn("think", body)
             if name == "ollama":
                 self.assertEqual(body["format"], "json")
+
+    def models(self, name="m:7b"):
+        """An Ollama that is not running, with one model in a folder of its own."""
+        family, tag = name.split(":")
+        manifest = self.home / "models/manifests/registry.ollama.ai/library" / family / tag
+        manifest.parent.mkdir(parents=True)
+        manifest.write_text("{}")
+        with socket.socket() as free:
+            free.bind(("127.0.0.1", 0))
+            port = free.getsockname()[1]
+        return port, ("ollama", "--port", str(port), "--models", str(self.home / "models"), "--model")
+
+    @unittest.skipIf(worker.WINDOWS, "a stand-in for Ollama needs a shebang")
+    def test_ollama_is_started_when_nothing_answers_and_serves_the_next_call_too(self):
+        self.fake_cli("ollama", f"""
+import json, os, sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+assert sys.argv[1:] == ["serve"] and "TMPDIR" not in os.environ
+class Handler(BaseHTTPRequestHandler):
+    def do_POST(self):
+        self.rfile.read(int(self.headers["Content-Length"]))
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(json.dumps(dict(
+            done=True, message=dict(content={json.dumps(ANSWER)!r}), prompt_eval_count=9, eval_count=2)).encode())
+    def log_message(self, *_): pass
+with open(os.environ["HOME"] + "/started", "a") as log:
+    print(os.getppid(), os.environ["OLLAMA_MODELS"], file=log)
+host, port = os.environ["OLLAMA_HOST"].split(":")
+HTTPServer((host, int(port)), Handler).serve_forever()
+""")
+        port, args = self.models()
+        self.env["TMPDIR"] = str(self.home)
+        self.observe("local", "available", "model_listed", *args, "m:7b")
+        self.observe("local", "unavailable", "model_missing", *args, "m:8b")
+        self.assertFalse((self.home / "started").exists())
+        for _ in range(2):
+            self.expect_ok(self.invoke(*args, "m:7b"), tokens=11)
+        ((keeper, models),) = map(str.split, (self.home / "started").read_text().splitlines())
+        self.assertEqual(models, str(self.home / "models"))
+        # What is asked to stop takes along the server that it started.
+        os.kill(int(keeper), signal.SIGTERM)
+        for _ in range(500):
+            if not worker.answers(port):
+                break
+            time.sleep(0.01)
+        self.assertFalse(worker.answers(port))
+
+    def test_ollama_that_somebody_else_started_is_used_and_never_ended(self):
+        port, requests = self.serve({"done": True, "message": {"content": json.dumps(ANSWER)}})
+        _, args = self.models()
+        args = [port if word == args[2] else word for word in args]
+        self.expect_ok(self.invoke(*args, "m:7b"))
+        self.assertEqual([path for path, *_ in requests], ["/api/chat"])
+        self.assertTrue(worker.answers(int(port)))
+
+    def test_a_server_ends_after_three_looks_without_a_model(self):
+        port, args = self.models()
+        with patch.object(sys, "argv", ["worker", *args, "m:7b", "--serve"]):
+            args = worker.options()
+        for looks, waits in (([True, False, False, True, False, False, False], 7), ([False] * 3, 3)):
+            with patch.object(worker, "ollama_program", return_value="ollama"), \
+                    patch.object(worker.signal, "signal"), patch.object(worker.time, "sleep") as sleep, \
+                    patch.object(worker, "holds_model", side_effect=looks), \
+                    patch.object(worker.subprocess, "Popen") as start:
+                start.return_value.poll.return_value = None
+                worker.serve(args)
+                self.assertEqual(sleep.call_count, waits)
+                start.return_value.terminate.assert_called_once()
+        port, _ = self.serve({"models": [{"name": "m:7b", "size": 9}]})
+        self.assertTrue(worker.holds_model(int(port)))
+        port, _ = self.serve({"models": []})
+        self.assertFalse(worker.holds_model(int(port)))
+
+    def test_a_server_of_its_own_needs_ollama_and_another_port(self):
+        with patch.object(worker, "answers", return_value=False), \
+                patch.object(worker, "ollama_program", return_value=None):
+            _, args = self.models()
+            with patch.object(sys, "argv", ["worker", *args, "m:7b"]):
+                self.assertEqual(worker.prerequisites(worker.options()), ("unavailable", "server_unreachable"))
+        for wrong in (
+            ("ollama", "--models", "/models"), ("ollama", "--models", "/models", "--port", "11434"),
+            ("local", "--models", "/models", "--port", "8001"), ("ollama", "--port", "11435", "--serve"),
+            ("ollama", "--models", "models", "--port", "11435"),
+        ):
+            with self.subTest(wrong=wrong), patch.object(sys, "argv", ["worker", *wrong, "--model", "m"]):
+                with self.assertRaises(worker.Refusal):
+                    worker.options()
 
     def test_ollama_generation_flags_are_provider_specific(self):
         for name in {"local", *worker.API, *worker.CLI} - {*worker.ANY}:
@@ -2226,6 +2315,10 @@ def load_tests(loader, tests, pattern):
             "test_api_probe_reports_presence_only",
             "test_deadline_during_probe_cleanup_is_still_a_probe_result",
             "test_ollama_generation_flags_are_provider_specific",
+            # Another test could get the port that this one found free.
+            "test_ollama_is_started_when_nothing_answers_and_serves_the_next_call_too",
+            "test_a_server_ends_after_three_looks_without_a_model",
+            "test_a_server_of_its_own_needs_ollama_and_another_port",
             "test_mock_org_apis",
         ),
     )

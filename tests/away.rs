@@ -1,0 +1,309 @@
+//! Checks on another computer: a second home folder stands in for it, and a
+//! stand-in for SSH starts there what Spool sends. No test uses the network.
+#![cfg(unix)]
+use serde_json::{Value, json};
+use std::{
+    fs,
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+    process::Command,
+    thread,
+    time::{Duration, Instant},
+};
+
+/// Runs a command in the other home. It notes how much was sent, says nothing while
+/// there is a file `silent`, and breaks the connection once there is a file `cut`.
+const SSH: &str = r#"
+import os, subprocess, sys, threading, time
+from pathlib import Path
+top = Path(__file__).resolve().parents[1]
+with open(top / "calls", "a") as log:
+    print(sys.argv[-2], file=log)
+if (top / "silent").exists():
+    time.sleep(60)
+    sys.exit()
+env = dict(HOME=str(top / "there"), PATH="/usr/bin:/bin")
+child = subprocess.Popen(["/bin/sh", "-c", sys.argv[-1]], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env)
+def give():
+    while data := os.read(0, 1 << 16):
+        with open(top / "sent", "a") as log:
+            print(len(data), file=log)
+        child.stdin.write(data)
+        child.stdin.flush()
+    child.stdin.close()
+def cut():
+    while not (top / "cut").exists():
+        time.sleep(0.05)
+    os._exit(255)
+for work in give, cut:
+    threading.Thread(target=work, daemon=True).start()
+while data := os.read(child.stdout.fileno(), 1 << 16):
+    os.write(1, data)
+"#;
+
+/// Says how busy the other computer is, and is Python for everything else.
+const PYTHON: &str = r#"
+import json, os, sys, time
+from pathlib import Path
+if sys.argv[1:4] != ["-I", "-S", "-"]:
+    os.execv(sys.executable, [sys.executable, *sys.argv[1:]])
+sys.stdin.read()
+print(json.dumps(dict(dict(
+    version=1, platform="linux", observed_at=int(time.time()), sample_ms=250, cpu_threads=4, cpu_busy_bps=1000,
+    load_1m=1.0, ram_total_bytes=1 << 36, ram_available_bytes=1 << 35, pressure="normal", memory_pressure="normal",
+    disk_total_bytes=1 << 40, disk_free_bytes=1 << 39, disk_available_bytes=1 << 39, disk_pressure="normal",
+), **json.loads(Path(__file__).with_name("state").read_text()))))
+"#;
+
+struct Place(tempfile::TempDir);
+
+impl Place {
+    /// A project whose checks are shell scripts. In them, `there` tells where they run.
+    fn new(checks: &[(&str, &str)]) -> Self {
+        let place = Self(tempfile::tempdir().unwrap());
+        let real = Command::new("python3")
+            .args(["-c", "import sys; print(sys.executable)"])
+            .output()
+            .unwrap();
+        let real = String::from_utf8(real.stdout).unwrap();
+        for (name, text) in [("bin/ssh", SSH), ("there/.local/bin/python3", PYTHON)] {
+            let at = place.write(name, &format!("#!{}\n{text}", real.trim()));
+            fs::set_permissions(at, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        place.state(json!({}));
+        let group = json!({"id":"t","each":"{name}.sh","run":["sh","{name}.sh"],
+            "needs":["*.sh","*.dat"]});
+        let plan = json!({"version":1,"groups":[group]});
+        place.write("app/checks.json", &plan.to_string());
+        for (name, text) in checks {
+            let at = format!("app/{name}.sh");
+            let there =
+                "there() { case \"$HOME\" in */spool-home/checks/home) ;; *) false ;; esac; }";
+            place.write(&at, &format!("top='{}'\n{there}\n{text}\n", place.top()));
+        }
+        let worker = |host: Value| json!({"host":host,"group":"cpu","units":1,"context_bytes":8192,"command":["true"]});
+        let pool = json!({"version":1,"checks":["other"],"default":"here",
+            "groups":{"cpu":{"billing":"local","slots":4,"limit":50}},
+            "resources":{"here":worker(Value::Null),"there":worker(json!("other"))},
+            "actions":{"here":{"writer":"here"}}});
+        // Also where a project of somebody else could have one.
+        for at in ["mine.json", "app/pool.json"] {
+            place.write(at, &pool.to_string());
+        }
+        place.git(&["init", "-q", "-b", "main"]);
+        place.git(&["add", "-A"]);
+        place.git(&["commit", "-qm", "Start"]);
+        place
+    }
+    fn top(&self) -> std::path::Display<'_> {
+        self.0.path().display()
+    }
+    fn at(&self, name: &str) -> PathBuf {
+        self.0.path().join(name)
+    }
+    fn write(&self, name: &str, text: &str) -> PathBuf {
+        let path = self.at(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, text).unwrap();
+        path
+    }
+    /// What the other computer says about itself.
+    fn state(&self, state: Value) {
+        self.write("there/.local/bin/state", &state.to_string());
+    }
+    fn git(&self, args: &[&str]) {
+        let git = Command::new("git")
+            .current_dir(self.at("app"))
+            .args(["-c", "user.name=Op", "-c", "user.email=op@localhost"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .status();
+        assert!(git.unwrap().success(), "{args:?}");
+    }
+    fn check(&self, args: &[&str]) -> Value {
+        let path = std::env::var("PATH").unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .args(args)
+            .current_dir(self.at("app"))
+            .env("PATH", format!("{}:{path}", self.at("bin").display()))
+            .env("XDG_CACHE_HOME", self.at("cache"))
+            // With a core of its own, the load of this computer decides nothing.
+            .env("SPOOL_CORES", "1")
+            .env("HOME", self.at("here"))
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        let mut said: Value =
+            serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{err}"));
+        said["told"] = json!(err);
+        said
+    }
+    /// With the pool named, and everything given away that can go.
+    fn away(&self, args: &[&str]) -> Value {
+        let pool = self.at("mine.json");
+        let first = ["--pool", pool.to_str().unwrap(), "check", "--away"];
+        self.check(&[&first, args].concat())
+    }
+    fn read(&self, name: &str) -> String {
+        fs::read_to_string(self.at(name)).unwrap_or_default()
+    }
+}
+
+fn until(what: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !what() {
+        assert!(start.elapsed() < Duration::from_secs(30), "it never came");
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn a_pass_there_counts_here_and_only_new_files_travel() {
+    let place = Place::new(&[("one", "there # and it reads big.dat and small.dat")]);
+    let big: String = (0..40_000).map(|n| format!("{n:x}{}", n * 7919)).collect();
+    place.write("app/big.dat", &big);
+    let first = place.away(&[]);
+    assert_eq!(first["status"], "passed", "{first}");
+    assert_eq!(first["elsewhere"][0]["computer"], "other", "{first}");
+    assert_eq!(first["elsewhere"][0]["passed"], 1, "{first}");
+    assert!(first["told"].as_str().unwrap().contains("other ✓ t/one"));
+
+    // Known now, so nobody is asked.
+    let calls = place.read("calls");
+    let again = place.away(&[]);
+    assert_eq!((&again["ran"], &again["known"]), (&json!(0), &json!(1)));
+    assert_eq!(place.read("calls"), calls);
+
+    // Neither the program nor the files that are there already are sent twice.
+    fs::remove_file(place.at("sent")).unwrap();
+    place.write("app/small.dat", "new");
+    let third = place.away(&[]);
+    assert_eq!(third["elsewhere"][0]["passed"], 1, "{third}");
+    let sent: usize = place
+        .read("sent")
+        .lines()
+        .map(|n| n.parse::<usize>().unwrap())
+        .sum();
+    assert!(sent < 20_000, "{sent} bytes");
+}
+
+#[test]
+fn what_fails_there_runs_here_and_stays_here() {
+    let place = Place::new(&[("one", "! there"), ("two", "there"), ("bad", "false")]);
+    let said = place.away(&[]);
+    assert_eq!(said["status"], "failed", "{said}");
+    assert_eq!(said["failed"].as_array().unwrap().len(), 1, "{said}");
+    assert_eq!(said["failed"][0]["id"], "t/bad");
+    assert_eq!(
+        (&said["ran"], &said["elsewhere"][0]["passed"]),
+        (&json!(3), &json!(1))
+    );
+    // The one that failed in both places can go there again. The other one cannot.
+    let again = place.away(&["--all"]);
+    let told = again["told"].as_str().unwrap();
+    assert!(told.contains("other ✗ t/bad"), "{told}");
+    assert!(!told.contains("other ✗ t/one"), "{told}");
+}
+
+#[test]
+fn what_fails_there_with_a_build_comes_back_together_and_is_built_once_here() {
+    let place = Place::new(&[("one", "! there"), ("two", "! there"), ("six", "there")]);
+    let plan = json!({"version":1,"groups":[{"id":"t","each":"{name}.sh","run":["sh","{name}.sh"],
+        "needs":["*.sh"],"first":["sh","-c","mkdir -p out && echo built >> out/log"],"keep":["out"]}]});
+    place.write("app/checks.json", &plan.to_string());
+    let said = place.away(&[]);
+    assert_eq!(
+        (&said["status"], &said["ran"]),
+        (&json!("passed"), &json!(3)),
+        "{said}"
+    );
+    assert_eq!(said["elsewhere"][0]["passed"], 1, "{said}");
+    assert_eq!(said["builds"].as_array().unwrap().len(), 1, "{said}");
+}
+
+#[test]
+fn a_pool_in_the_folder_sends_nothing() {
+    let place = Place::new(&[("one", "! there")]);
+    assert_eq!(place.check(&["check"])["status"], "passed");
+    assert!(!place.at("calls").exists());
+}
+
+#[test]
+fn a_broken_connection_leaves_nothing_there_and_the_check_runs_here() {
+    let work = "there || exit 0\necho $$ > \"$top/pid\"\npwd > \"$top/folder\"\nsleep 60";
+    let place = Place::new(&[("one", work)]);
+    thread::scope(|scope| {
+        let run = scope.spawn(|| place.away(&[]));
+        until(|| place.read("folder").ends_with('\n'));
+        place.write("cut", "");
+        let said = run.join().unwrap();
+        assert_eq!(said["status"], "passed", "{said}");
+        assert_eq!(said["ran"], 1, "{said}");
+        assert_eq!(
+            said["elsewhere"][0]["ended"], "the connection broke",
+            "{said}"
+        );
+    });
+    let folder = place.read("folder");
+    until(|| !Path::new(folder.trim()).exists());
+    let alive = Command::new("kill")
+        .args(["-0", place.read("pid").trim()])
+        .output();
+    assert!(!alive.unwrap().status.success());
+}
+
+#[test]
+fn a_computer_that_is_silent_or_in_use_keeps_nothing_waiting() {
+    let place = Place::new(&[("one", "! there")]);
+    place.write("silent", "");
+    let start = Instant::now();
+    let said = place.away(&[]);
+    assert_eq!(said["status"], "passed", "{said}");
+    assert!(start.elapsed() < Duration::from_secs(30));
+    fs::remove_file(place.at("silent")).unwrap();
+    for (state, why) in [
+        (json!({"idle_seconds":20}), "somebody is using it"),
+        (json!({"on_battery":true}), "it runs on its battery"),
+        (
+            json!({"disk_available_bytes":1 << 30}),
+            "its disk has no room",
+        ),
+    ] {
+        fs::remove_dir_all(place.at("cache/spool/away")).unwrap();
+        place.state(state);
+        let said = place.away(&["--all"]);
+        assert_eq!(said["status"], "passed", "{said}");
+        assert_eq!(said["elsewhere"][0]["ended"], why, "{said}");
+    }
+}
+
+#[test]
+fn a_computer_with_room_gives_away_only_what_is_sooner_elsewhere() {
+    let work = "there && sleep 0.5 || sleep 3";
+    let place = Place::new(&[("one", work), ("two", work)]);
+    let pool = place.at("mine.json");
+    let check = |more: &[&str]| {
+        let first = ["--pool", pool.to_str().unwrap(), "check", "--all"];
+        place.check(&[&first, more].concat())
+    };
+    // Now both know how long it takes.
+    assert_eq!(place.check(&["check"])["status"], "passed");
+    assert_eq!(check(&["--away"])["elsewhere"][0]["passed"], 2);
+    // One core here takes the first one, and the other computer the rest.
+    let said = check(&[]);
+    assert_eq!(
+        (&said["status"], &said["ran"]),
+        (&json!("passed"), &json!(2)),
+        "{said}"
+    );
+    assert_eq!(said["elsewhere"][0]["passed"], 1, "{said}");
+}
+
+#[test]
+fn the_other_side_works_only_from_its_own_folder() {
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .arg("away")
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+}
