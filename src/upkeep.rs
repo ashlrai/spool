@@ -22,7 +22,7 @@ use crate::{
 use anyhow::{Context, Result, bail, ensure};
 #[cfg(windows)]
 pub(crate) use keep::ORIGINAL;
-pub(crate) use keep::{begin, go_on, pause, program, text};
+pub(crate) use keep::{asks, begin, go_on, pause, program, text};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -666,7 +666,7 @@ pub fn standalone(action: Action, path: &Path) -> Result<Value> {
         Action::Keep => return Ok(keep::keep(known)),
         Action::FinishDesktop(app) => return keep::finish(&app, known),
         Action::Status(_) => Value::Null,
-        Action::SelfUpdate(opts) if opts.updates() => keep::pass("now", known),
+        Action::SelfUpdate(opts) if opts.updates() => keep::pass(opts.when(), known),
         Action::SelfUpdate(opts) => {
             // A step by hand uses the same idle barrier as tools in the selected
             // coordinator. Whoever has only the command line has nothing to wait for.
