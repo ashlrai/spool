@@ -62,7 +62,7 @@ fn proposal(tree: &Tree, base: &str, area: &str, repair: &Value) -> Result<Value
     };
     let (package, version, fixed) = (field("package")?, field("version")?, field("fixed")?);
     let patch = field("patch")?;
-    let id = hash(&(package, version))?;
+    let id = hash(&(base, package, version, fixed))?;
     let branch = format!("spool/npm-repairs/{id}");
     let reference = format!("refs/heads/{branch}");
     let mut row = json!({"area":area, "package":package, "version":version, "branch":branch});
@@ -113,8 +113,8 @@ mod tests {
             Ok(String::from_utf8(out.stdout)?.trim_end().to_owned())
         };
         git(&["init", "-q"])?;
-        let text = |a, b| format!("{{\n  \"a\": \"{a}\",\n  \"b\": \"{b}\"\n}}\n");
-        let write = |a, b| -> Result<()> {
+        let text = |a: &str, b: &str| format!("{{\n  \"a\": \"{a}\",\n  \"b\": \"{b}\"\n}}\n");
+        let write = |a: &str, b: &str| -> Result<()> {
             for file in FILES {
                 fs::write(root.join(file), text(a, b))?;
             }
@@ -193,6 +193,34 @@ mod tests {
                 .count(),
             1
         );
+
+        let try_repair = |parent: &str, fixed: &str| -> Result<()> {
+            write(fixed, "1.0.0")?;
+            let patch = format!("{}\n", git(&["diff", "--binary", "HEAD"])?);
+            let scan = |_: &Path| {
+                Ok(json!({"base":parent,"repairs":[
+                    {"status":"tested","package":"a","version":"1.0.0","fixed":fixed,"patch":patch}
+                ]}))
+            };
+            let result = prepare(&program, scan)?;
+            assert_eq!(result["proposed"], 1, "{result}");
+            let row = &result["proposals"][0];
+            let branch = row["branch"].as_str().unwrap();
+            assert_eq!(git(&["rev-parse", &format!("{branch}^")])?, parent);
+            assert_eq!(
+                git(&["show", &format!("{branch}:package.json")])?,
+                text(fixed, "1.0.0").trim_end()
+            );
+            let repeat = prepare(&program, scan)?;
+            assert_eq!(repeat["proposals"][0]["status"], "already_proposed");
+            assert_eq!(git(&["rev-parse", branch])?, row["commit"]);
+            Ok(())
+        };
+        try_repair(&base, "1.0.2")?;
+        write("1.0.0", "1.0.0")?;
+        git(&["commit", "--allow-empty", "-qm", "New baseline"])?;
+        try_repair(&git(&["rev-parse", "HEAD"])?, "1.0.1")?;
+        assert_eq!(refs()?.lines().count(), 4);
         Ok(())
     }
 }
