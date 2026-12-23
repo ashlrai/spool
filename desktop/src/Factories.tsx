@@ -30,8 +30,9 @@ export function Standstill({app}:{app:App}){
   return rows.length>0&&<div className="notice warn still" role="status">{rows.map(({id,kind,key,what,says},i)=>{
     const [page,label]=cause[kind]??['improve','See the loop']
     return <div key={id}><p>{i?what:<b>{what}</b>}{says.slice(what.length)}</p>
-      {/* A crash is over, and no page tells more of it. */}
-      {kind!=='crash'&&<button className="link" onClick={()=>app.navigate(page,kind==='worker'?key:undefined)}>{label}</button>}</div>})}</div>
+      {/* No page tells more of a crash or of macOS. */}
+      {kind==='ended'?<button className="link" disabled={app.pendingOp} onClick={()=>app.control('again')}>Start it now</button>:
+        kind!=='crash'&&kind!=='closed'&&<button className="link" onClick={()=>app.navigate(page,kind==='worker'?key:undefined)}>{label}</button>}</div>})}</div>
 }
 
 /** What keeps Spool from a factory, and what a person can do about it. */

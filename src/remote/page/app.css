@@ -33,7 +33,7 @@ svg,img,i{flex-shrink:0}
 i{display:grid;place-items:center;border-radius:50%}
 button,input,textarea{font:inherit;color:inherit}
 button,.button,.compose,:is(.pair,.hours) input{border:1px solid var(--edge);border-radius:12px;background:var(--paper)}
-button,.button{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:44px;padding:8px 18px;font-weight:580;touch-action:manipulation}
+button,.button{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:44px;padding:8px 18px;font-weight:580;text-decoration:none;touch-action:manipulation}
 button:active{background:var(--hover)}
 [aria-disabled]{opacity:.5}
 :focus-visible{outline:2px solid var(--brand);outline-offset:2px}

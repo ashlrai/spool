@@ -1,0 +1,336 @@
+//! A shift or a loop that ended without being told to: it is named at once, and
+//! whichever of the two still runs starts the other one again. While one runs, a
+//! note says how it was started. At its proper end it takes that away. One in a
+//! terminal leaves no note: somebody sees its end there, or ended it.
+use crate::{
+    queue::{Queue, improve},
+    service,
+    spec::{Map, read},
+    still::{ENDED, Event, known},
+    store::{now, save},
+};
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    env,
+    fs::{self, File},
+    io::{self, IsTerminal},
+    path::{Path, PathBuf},
+    process::{Child, Stdio},
+    sync::OnceLock,
+    thread,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+/// The shift. A loop has the name of its folder after `improve-`.
+pub(crate) const SHIFT: &str = "queue";
+/// Ran longer than this, and the next end is not the fault of the last start.
+const LONG: u64 = 600;
+/// The longest pause for a new version.
+const PAUSE: u64 = 900;
+/// Minutes before each try. A repair that lands meanwhile waits no longer than that.
+const PAUSES: [u64; 6] = [0, 1, 2, 4, 8, 10];
+
+/// The note of this process.
+static OWN: OnceLock<PathBuf> = OnceLock::new();
+
+/// How one was started. What is missing comes from another version of Spool.
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Run {
+    program: PathBuf,
+    /// What follows the program, without its time.
+    args: Vec<String>,
+    folder: PathBuf,
+    /// Agents are often found only through this.
+    path: Option<String>,
+    began: u64,
+    /// Then its time is up.
+    ends: u64,
+    /// Then it starts nothing new, if somebody set that apart.
+    most: Option<u64>,
+    /// It makes a pause for a new version, and is back before this.
+    back: u64,
+    /// How often somebody had stopped the queue. One more stop is meant for it, too.
+    stops: u64,
+    /// `spool service` started it.
+    kept: bool,
+    /// When it ended without being told to, and why, if it could still say so.
+    ended: Option<u64>,
+    error: Option<String>,
+    /// How often it was started again since it last ran for long, and when.
+    tries: usize,
+    tried: u64,
+}
+
+fn folder(state: &Path) -> PathBuf {
+    state.join("again")
+}
+
+fn note(state: &Path, name: &str) -> PathBuf {
+    folder(state).join(format!("{name}.json"))
+}
+
+fn runs(state: &Path, name: &str) -> bool {
+    match name.strip_prefix("improve-") {
+        Some(id) => improve::running(&state.join("improve").join(id)),
+        None => Queue::new(state).consumer_active().unwrap_or(false),
+    }
+}
+
+/// Say that this process has to go on for so many seconds. It has its lock by now.
+/// The work matters more than this note, so a failure stops nothing.
+pub(crate) fn begin(state: &Path, name: &str, seconds: u64, most: Option<u64>, stops: u64) {
+    if seconds == 0 || io::stderr().is_terminal() {
+        return;
+    }
+    let path = note(state, name);
+    let last = read::<Run>(&path).unwrap_or_default();
+    let run = Run::typed().map(|run| Run {
+        ends: now() + seconds,
+        most: most.map(|most| now() + most),
+        stops,
+        tries: last.tries,
+        tried: last.tried,
+        ..run
+    });
+    let left = run.and_then(|run| {
+        fs::create_dir_all(folder(state))?;
+        save(&path, &run)
+    });
+    if left.is_ok() {
+        let _ = OWN.set(path);
+    }
+}
+
+fn change(change: impl FnOnce(&mut Run)) {
+    let Some(path) = OWN.get() else { return };
+    if let Ok(mut run) = read::<Run>(path) {
+        change(&mut run);
+        let _ = save(path, &run);
+    }
+}
+
+/// It lets go of its lock, and the new version takes it.
+pub(crate) fn pause() {
+    change(|run| run.back = now() + PAUSE);
+}
+
+/// This process ends now, as it should or with an error.
+pub(crate) fn end<T>(result: &Result<T>) {
+    match (result, OWN.get()) {
+        (Ok(_), Some(path)) => drop(fs::remove_file(path)),
+        (Err(error), _) => change(|run| {
+            (run.back, run.ended) = (0, Some(now()));
+            run.error = Some(format!("{error:#}"));
+        }),
+        _ => {}
+    }
+}
+
+/// It still runs. What ended without a word did so soon after this.
+pub(crate) fn alive() {
+    let own = OWN.get().map(|own| File::options().append(true).open(own));
+    if let Some(Ok(own)) = own {
+        let _ = own.set_modified(SystemTime::now());
+    }
+}
+
+impl Run {
+    /// Whatever somebody typed to start this process.
+    fn typed() -> Result<Self> {
+        let args = env::args_os().skip(1).map(|arg| arg.into_string());
+        let args = args.collect::<Result<Vec<_>, _>>();
+        let mut args = args.map_err(|_| anyhow::anyhow!("an option is not text"))?;
+        let kept = args.iter().any(|arg| arg == "--kept");
+        args.retain(|arg| !["--kept", "--background", "--wait"].contains(&arg.as_str()));
+        Ok(Self {
+            program: crate::upkeep::program()?,
+            args: service::without_time(args),
+            folder: env::current_dir()?,
+            path: env::var("PATH").ok(),
+            began: now(),
+            kept,
+            ..Self::default()
+        })
+    }
+
+    /// How often it was started again in vain. One that ran for long has a new start.
+    fn vain(&self) -> usize {
+        let long = self.ended.is_some_and(|end| end > self.began + LONG);
+        if long && self.tried <= self.began {
+            0
+        } else {
+            self.tries
+        }
+    }
+
+    /// When it can be tried again.
+    fn next(&self) -> u64 {
+        self.tried + 60 * PAUSES[self.vain().min(PAUSES.len() - 1)]
+    }
+
+    /// Start it on its own, so whatever happens to this process does not reach it.
+    /// Returns once it works or had little to do, and says why if it does not.
+    fn start(&self, state: &Path, name: &str, seconds: u64) -> Result<Child> {
+        ensure!(!runs(state, name), "it is already running");
+        fs::create_dir_all(folder(state))?;
+        let file = |end: &str| File::create(folder(state).join(name.to_owned() + end));
+        let mut command = service::apart(&self.program);
+        // The last one of each counts.
+        command.args(&self.args);
+        command.args(["--for-seconds", &seconds.to_string()]);
+        if let Some(most) = self.most {
+            let left = most.saturating_sub(now());
+            command.args(["--at-most", &left.to_string()]);
+        }
+        if let Some(path) = &self.path {
+            command.env("PATH", path);
+        }
+        command.current_dir(&self.folder).stdin(Stdio::null());
+        command.env_remove("SPOOL_FROM_APP");
+        let mut child = command
+            .stdout(file(".out")?)
+            .stderr(file(".log")?)
+            .spawn()?;
+        let began = Instant::now();
+        while !runs(state, name) && began.elapsed() < Duration::from_secs(20) {
+            if let Some(status) = child.try_wait()? {
+                ensure!(status.success(), "{}", last_words(state, name));
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        Ok(child)
+    }
+}
+
+/// Why it ended.
+fn last_words(state: &Path, name: &str) -> String {
+    let said = fs::read_to_string(folder(state).join(name.to_owned() + ".log"));
+    let said = said.unwrap_or_default();
+    let last = said.lines().rfind(|line| !line.trim().is_empty());
+    let last = last.unwrap_or("it ended without a word");
+    let error = serde_json::from_str::<Value>(last).ok();
+    let error = error.as_ref().and_then(|error| error["error"].as_str());
+    error.unwrap_or(last).to_owned()
+}
+
+/// Start what was typed on its own. Whoever waits for it can end before it does.
+pub(crate) fn background(state: &Path, name: &str, seconds: u64, waits: bool) -> Result<Value> {
+    let mut child = Run::typed()?.start(state, name, seconds)?;
+    if waits {
+        ensure!(child.wait()?.success(), "{}", last_words(state, name));
+        let said = fs::read(folder(state).join(name.to_owned() + ".out"))?;
+        return Ok(serde_json::from_slice(&said)?);
+    }
+    Ok(json!({"version":1, "started":true,
+        "summary":"It goes on without this terminal and the program that started it. \
+            See it with spool status, and end it with spool queue stop."}))
+}
+
+/// What ended without being told to and should still run.
+fn gone(state: &Path) -> Map<Run> {
+    let stops = Queue::new(state).stop_generation().unwrap_or(0);
+    let files = fs::read_dir(folder(state)).into_iter().flatten().flatten();
+    let files = files.map(|file| file.path());
+    let at = now();
+    let gone = files.filter_map(|path| {
+        let name = path.file_name()?.to_str()?.strip_suffix(".json")?;
+        let mut run: Run = read(&path).ok()?;
+        if run.stops != stops || run.ends <= at || run.back > at || runs(state, name) {
+            return None;
+        }
+        let last = || path.metadata().and_then(|note| note.modified()).ok();
+        let last = || Some(last()?.duration_since(UNIX_EPOCH).ok()?.as_secs());
+        run.ended = run.ended.or_else(last);
+        Some((name.to_owned(), run))
+    });
+    gone.collect()
+}
+
+/// Every ten seconds, in a shift and in a loop.
+pub(crate) fn look(state: &Path) {
+    alive();
+    for (name, run) in gone(state) {
+        if !kept(state, &run) && run.next() <= now() {
+            let state = state.to_owned();
+            // It takes a moment, and this one has work to do.
+            thread::spawn(move || {
+                again(&state, &name, run)?
+                    .wait()
+                    .map_err(anyhow::Error::from)
+            });
+        }
+    }
+}
+
+fn kept(state: &Path, run: &Run) -> bool {
+    run.kept && service::alive(state)
+}
+
+fn again(state: &Path, name: &str, mut run: Run) -> Result<Child> {
+    run.tries = run.vain() + 1;
+    run.tried = now();
+    let seconds = run.ends.saturating_sub(now()).max(1);
+    save(&note(state, name), &run)?;
+    let started = run.start(state, name, seconds);
+    if let Err(error) = &started
+        && !runs(state, name)
+    {
+        run.error = Some(format!("{error:#}"));
+        save(&note(state, name), &run)?;
+    }
+    started
+}
+
+/// Start all of it now, because somebody asked for that.
+pub(crate) fn all(state: &Path) -> Result<Value> {
+    let gone = gone(state);
+    for (name, run) in &gone {
+        let what = if name == SHIFT { "shift" } else { "loop" };
+        let started = again(state, name, run.clone());
+        started.with_context(|| format!("the {what} could not start"))?;
+    }
+    let names: Vec<_> = gone.keys().collect();
+    let summary = match names.len() {
+        0 => "Nothing ended without being told to, so there is nothing to start again",
+        _ => "It goes on with the options and the time it had",
+    };
+    Ok(json!({"version":1, "started":names, "summary":summary}))
+}
+
+pub(crate) fn events(state: &Path) -> Vec<Event> {
+    let gone = gone(state);
+    let left = |name: &str| name != SHIFT && runs(state, SHIFT) || improve::still::any(state);
+    let event = |(name, run): (&String, &Run)| {
+        let does = match (kept(state, run), left(name), run.vain()) {
+            (true, ..) => "spool service starts it again.",
+            (_, true, 0) => "Spool starts it again.",
+            (_, true, _) => "Spool tries it again every few minutes.",
+            _ => "Nothing runs that could start it again. spool queue again does.",
+        };
+        let ended = run.ended.unwrap_or_else(now);
+        let why = match run.error {
+            Some(_) => "an error ended it",
+            None => "nobody told it to, and it left no word",
+        };
+        Event {
+            kind: ENDED.into(),
+            key: name.clone(),
+            since: ended,
+            file: Some(match name == SHIFT {
+                true => "src/queue/work.rs".into(),
+                false => "src/queue/improve.rs".into(),
+            }),
+            evidence: known([
+                ("tries", json!(run.vain())),
+                ("ran_seconds", json!(ended.saturating_sub(run.began))),
+            ]),
+            ..Event::new(why, does)
+        }
+        .said("Spool", run.error.as_deref())
+    };
+    gone.iter().map(event).collect()
+}

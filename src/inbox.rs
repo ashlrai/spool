@@ -75,7 +75,10 @@ use std::{
     io::Write as _,
     path::Path,
     process::{Command, Stdio},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -107,7 +110,6 @@ const NEWS: u64 = 300;
 const SIGN_IN: &str = "signin";
 const CODE: &str = "Asking for a code…";
 const HELD: &str = "held";
-const STALE: &str = "stale";
 const FAILED: &str = "failed";
 const REVIEW: &str = "review";
 const QUESTION: &str = "question";
@@ -121,12 +123,8 @@ const STEP: &str = "step";
 /// that is how it begins, but not for `PAGE`: that uses the browser of a person, so
 /// they say so first. Nothing that signs in, spends, sends, cancels or permits
 /// something is in here.
-const SAFE: [(&str, &str); 8] = [
+const SAFE: [(&str, &str); 7] = [
     (HELD, "Try a job that broke off again, up to three times."),
-    (
-        STALE,
-        "Add jobs again when the pool changed after they were.",
-    ),
     (
         QUESTION,
         "Tell agents to decide their questions themselves.",
@@ -967,12 +965,13 @@ pub(crate) fn begin(state: &Path, all_in: bool) -> Result<()> {
 }
 
 /// Do that for as long as a shift goes on.
-pub(crate) fn follow(pool: &Pool, state: &Path, path: &Path, over: &AtomicBool) {
+pub(crate) fn follow(pool: &Mutex<&Pool>, state: &Path, path: &Path, over: &AtomicBool) {
     let mut next = Instant::now();
     while !over.load(Ordering::Acquire) {
         if Instant::now() >= next {
             // No reason to end the shift. What went wrong stays in the list.
-            let _ = by_itself(pool, state, path);
+            let now = *pool.lock().expect("pool of the shift");
+            let _ = by_itself(now, state, path);
             next = Instant::now() + Duration::from_secs(30);
         }
         thread::sleep(Duration::from_millis(100));

@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use std::{
     fs,
     io::{BufRead, BufReader, Read},
+    path::Path,
     process::Child,
     sync::{Mutex, mpsc},
     thread,
@@ -60,7 +61,7 @@ pub(super) struct Phone {
 }
 pub(super) type Gate = Mutex<Phone>;
 
-fn arguments(ws: &Workspace, policy: &PhonePolicy) -> Result<Vec<String>> {
+fn arguments(ws: &Workspace, policy: &PhonePolicy, allowed: &Path) -> Result<Vec<String>> {
     let mut args: Vec<&str> = vec!["remote", "serve", "--attached"];
     let leaders;
     if policy.start || !policy.leaders.is_empty() {
@@ -69,7 +70,7 @@ fn arguments(ws: &Workspace, policy: &PhonePolicy) -> Result<Vec<String>> {
         ws.rolling(&mut args);
     }
     if policy.start {
-        args.push("--start");
+        args.extend(["--start", "--allowed-pool", path_str(allowed)?]);
     }
     if !policy.leaders.is_empty() {
         leaders = names(&policy.leaders, 16)?;
@@ -139,7 +140,7 @@ impl Bridge {
         };
         let wanted = self
             .phone_policy(ws)
-            .and_then(|policy| arguments(ws, &policy).ok());
+            .and_then(|policy| arguments(ws, &policy, &self.access(&ws.file)).ok());
         if let Some(server) = &mut phone.server
             && matches!(server.child.try_wait(), Ok(None))
             && (self.phone_waits(ws, &server.token)
@@ -188,7 +189,7 @@ impl Bridge {
         let path = self.data.join("phone.json");
         match policy {
             Some(policy) => {
-                arguments(ws, &policy)?;
+                arguments(ws, &policy, &self.access(&ws.file))?;
                 let saved = Consent {
                     token: ws.token.clone(),
                     policy,
