@@ -405,5 +405,14 @@ class SourceBuild:
             cls.check(sums.is_file() and not sums.is_symlink()
                       and sums.read_bytes() == f"{checksum}  Spool.app.zip\n".encode("ascii"),
                       "digest_mismatch")
-            shutil.copyfile(package, destination)
+            staged = destination.with_name(destination.name + "." + secrets.token_hex(16) + ".tmp")
+            try:
+                shutil.copyfile(package, staged)
+                with staged.open("rb") as stream:
+                    cls.check(hashlib.file_digest(stream, "sha256").hexdigest() == checksum,
+                              "digest_mismatch")
+                os.replace(staged, destination)
+            except BaseException:
+                staged.unlink(missing_ok=True)
+                raise
             return checksum

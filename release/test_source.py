@@ -396,6 +396,30 @@ class SourceTests(unittest.TestCase):
                 Builder.build(self.root, self.source, {"sha": SHA, "tag": TAG}, self.output)
         self.assertFalse(self.output.exists())
 
+    @unittest.skipUnless(os.name == "posix" and sys.version_info >= (3, 11), "macOS source build")
+    def test_the_final_copy_does_not_write_through_a_linked_destination(self):
+        self.source.write_bytes(Builder.pack(self.files, TAG, SHA))
+        package = b"fixture-local-zip"
+        digest = hashlib.sha256(package).hexdigest()
+        outside = self.root / "outside"
+        outside.write_bytes(b"keep")
+        self.output.symlink_to(outside)
+
+        def simulate(root, env, argv, reason, timeout):
+            if "tests/desktop_bundle.py" in argv:
+                folder = Path(argv[-1])
+                folder.mkdir()
+                (folder / "Spool.app.zip").write_bytes(package)
+                (folder / "SHA256SUMS").write_text(f"{digest}  Spool.app.zip\n")
+
+        with patch.object(source.sys, "platform", "darwin"), patch.object(Builder, "preflight"), \
+                patch.object(Builder, "run", side_effect=simulate):
+            result = Builder.build(self.root, self.source, {"sha": SHA, "tag": TAG}, self.output)
+        self.assertEqual(result, digest)
+        self.assertFalse(self.output.is_symlink())
+        self.assertEqual(self.output.read_bytes(), package)
+        self.assertEqual(outside.read_bytes(), b"keep")
+
     @unittest.skipUnless(os.name == "posix", "process groups")
     def test_an_interrupted_build_does_not_leave_its_command_running(self):
         children = []
