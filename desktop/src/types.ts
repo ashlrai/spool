@@ -47,10 +47,12 @@ export type Limit = {id:string; name:string; state:'current'|'used_up'|'old'|'st
   only_for?:string[]; tightest?:boolean}
 /** What somebody pays for, was given or owns. The engine names it and its limits. */
 export type Account = {id:string; name:string; kind:string; maker?:string; mark?:string; tool?:string; about?:string; state:string; note?:string; paused_until?:number
+  /** What helps, where it is signed out or nobody ever read a number of it. */
+  needs_key?:string; fix?:'key'|'credit'|'turn_on'|'sign_in'|'refresh'|'offers'|'page'|'program'|'agent'
+  /** How a persistent agent is, and the account it draws from. */
+  teammate?:Teammate; uses?:string
   /** What a job takes of it, in a sentence, and from how many jobs somebody knows that. */
   cost?:{says:string;jobs?:number}
-  /** Nobody ever read a number of it. What helps is one of these. */
-  never_read?:boolean; needs_key?:string; fix?:'key'|'credit'|'turn_on'|'sign_in'|'refresh'|'offers'|'page'|'program'
   free_reset?:{use_by:number;read_at:number}; groups:string[]; workers:string[]; limits:Limit[]; models?:Model[]}
 /** Whom a message is for: a worker, and what it is told where another model is asked for than its own. */
 export type Asked = {worker:string; pick?:{model:string;effort?:string;fast?:boolean}}
@@ -152,7 +154,9 @@ export type Case = {challenge:string; values:number[]; case_sha256:string;eviden
 export type Control = 'pause'|'resume'|'drain'|'checkpoint'|'retry'|'cancel'|'handsStop'|'handsResume'
 export type Action = 'status'|'queue'|'agents'|'usage'|'changes'|'refresh'|'none'|'pause'|'resume'|'checkpoint'|'drain'
 export type LeadFocus = {id:string;revision:number;sha256:string;poolSha256:string}
-export type Turn = {id:string;uses?:Omit<Uses,'from'>;focus?:{id:string;from:string};message:string;answer:string|null;at:number;action:Action|null;writer:string|null;units:number;elapsed_ms?:number|null;bills?:Pick<ActivityCall,'tokens'|'micro_usd'|'billing'>[]|null;looked?:string[]|null;handoffs:number;status:string;resume:{allIn:boolean;live:boolean}|null}
+export type Turn = {id:string;uses?:Omit<Uses,'from'>;focus?:{id:string;from:string};message:string;answer:string|null;at:number;action:Action|null;writer:string|null;units:number;elapsed_ms?:number|null;bills?:Pick<ActivityCall,'tokens'|'micro_usd'|'billing'>[]|null;looked?:string[]|null;steps?:Deed[];quoted?:boolean;handoffs:number;status:string;resume:{allIn:boolean;live:boolean}|null}
+/** Something the leader wants to do or did, and why. */
+export type Deed = {id:string;n:number;says:string;why:string;text?:string;asks?:string;failed?:string;state:'offered'|'began'|'done'|'failed'|'undone';undo?:boolean}
 export type History = {turns:Turn[];unreadable:number}
 export type StarterProvider = 'codex'|'claude'|'devin'|'agy'
 export type Setup = {workspace:Workspace;enabled:string[];tracking:boolean;steps:{id:string;why:string;command:string;contacts:string[]}[]}
@@ -268,4 +272,5 @@ export type Operation =
   | {op:'credit';window:string;left:number;of:number;ends?:string;monthly:boolean;next?:number;blockedUntil?:string;because?:string}
   | {op:'save';kind:'patch'|'contribution'|'contributionPatch';id:string}
   | {op:'saveCheckedCase';caseSha256:string;format:'json'|'patch'}
-  | {op:'lead';id:string;focus?:LeadFocus;message:string;resources:string[];pick?:Asked['pick'];history:{role:string;text:string}[]}
+  | {op:'lead';id:string;focus?:LeadFocus;message:string;resources:string[];pick?:Asked['pick'];history:{role:string;text:string;quoted?:true}[]}
+  | {op:'leadStep';id:string;n:number;undo:boolean}

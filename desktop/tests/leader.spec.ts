@@ -171,6 +171,38 @@ test('what the leader looks up stands above its answer, from the moment it knows
   await expect(up).toHaveText(said!)
 })
 
+test('what the leader does stands below its answer with the reason, and a person can take it back',async({page,native})=>{
+  const say=await asking(page,native),turn=panel(page).locator('.turn'),step=(says:string)=>turn.locator('.deeds li').filter({hasText:says})
+  const paused=()=>(native.cli('queue','status') as {paused:boolean}).paused
+  native.cli('queue','add','mission.json','--id','old')
+  // Somebody worked on it, so it cannot be put back.
+  mkdirSync(join(native.root,'.spool','runs','q-old'),{recursive:true})
+  writeFileSync(join(native.root,'steps'),JSON.stringify([
+    {do:'pause',why:'The checks on main are red.'},{do:'off',to:'agy',why:'It fails each call.'},
+    {do:'cancel',to:'old',why:'A newer job does the same.'},{do:'on',to:'nobody',why:'It made that up.'}]))
+  say({text:start+'The local'},'done')
+  await answered(page,1)
+  await expect(turn.locator('.deeds li')).toHaveCount(4)
+  await expect(step('Paused the queue')).toContainText('The checks on main are red.')
+  // An agent has its name for people here.
+  await expect(step('Turned Antigravity off')).toBeVisible()
+  await expect(step('Turn nobody on')).toContainText('That did not work: there is no agent nobody')
+  expect(paused()).toBe(true)
+  await turn.getByRole('button',{name:'Undo: Paused the queue'}).click()
+  await expect(step('Pause the queue').or(step('Paused the queue'))).toContainText('You took this back.')
+  expect(paused()).toBe(false)
+  // What nobody can take back waits, and stands on the home page as well.
+  await expect(step('Cancel old')).toContainText('It cannot be put back.')
+  await expect(page.getByRole('heading',{name:'Cancel old?'})).toBeVisible()
+  await turn.getByRole('button',{name:'Cancel old'}).click()
+  await expect(step('Cancelled old')).toBeVisible()
+  await expect(page.getByRole('heading',{name:'Cancel old?'})).toHaveCount(0)
+  await page.reload()
+  await expect(step('Cancelled old')).toBeVisible()
+  // It says what it does. One more button for the same would be one too many.
+  await expect(turn.getByRole('button',{name:'Open the queue'})).toHaveCount(0)
+})
+
 test('a long answer is read from its start, and who scrolls away stays there',async({page,native})=>{
   const say=await asking(page,native),thread=panel(page).locator('.thread'),lines=(n:number)=>Array.from({length:n},(_,i)=>'Line '+i+'.\\\\n\\\\n').join('')
   const at=()=>thread.evaluate(e=>e.scrollTop),top=()=>panel(page).locator('.question').evaluate(e=>Math.round(e.getBoundingClientRect().top-e.closest('.thread')!.getBoundingClientRect().top))

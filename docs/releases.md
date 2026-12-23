@@ -42,6 +42,10 @@ as soon as nothing uses them. A script that you changed stays as it is, and in a
 Spool names it once. Delete it, and the new one takes its place. `pool.json`, limits and
 jobs stay as they are. Your [other computers](three-macs.md#keep-them-up-to-date) follow.
 
+A newer Spool can write something into your pool that an older one does not know. The older
+one then says what it is and does nothing with that pool. `spool upkeep self update` brings
+the newer one, and so does the button **Update Spool** in the app.
+
 ## Choose a download
 
 The [website](https://spool.ashlr.ai/#get) has the newest app for each system. The
@@ -96,7 +100,7 @@ GitHub notes for each file which workflow built it from which commit. Download o
 example is for a Mac with an Apple chip. The table above has the names of the other files:
 
 ```sh
-tag=v0.1.12
+tag=v0.1.13
 file="spool-$tag-aarch64-apple-darwin"
 curl -fLO "https://github.com/ashlrai/spool/releases/download/$tag/$file"
 ```
@@ -125,7 +129,7 @@ only exit code 0 tells. Stop if it fails or a file is missing. `commit` comes fr
 repository, not from the page you are checking. If it is empty, `:?` stops, because the
 check would pass without it.
 
-In PowerShell, write `curl.exe`, `$tag = 'v0.1.12'` and `$file = "..."`, put the first word
+In PowerShell, write `curl.exe`, `$tag = 'v0.1.13'` and `$file = "..."`, put the first word
 that `git ls-remote` prints in place of `"${commit:?}"`, and each command on one line.
 
 Then make a downloaded file executable with `chmod +x`, except on Windows. Rename it to
@@ -217,7 +221,7 @@ To choose the moment for each version, turn the rest `off` and run this. Next to
 `pool.json`, `install` is refused while agents work there.
 
 ```sh
-tag=v0.1.12
+tag=v0.1.13
 spool upkeep self check
 spool upkeep self stage --tag "$tag"
 spool upkeep self install --tag "$tag"
