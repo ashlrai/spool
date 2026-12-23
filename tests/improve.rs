@@ -237,12 +237,7 @@ fn an_accepted_change_lands_on_its_own_branch_and_the_checkout_never_moves() {
     // Without a pull request its way ends here.
     let way = &f.json(&["analytics"])["way"];
     assert_eq!(way["changes"], 1, "{way}");
-    assert!(
-        way["says"]
-            .as_str()
-            .unwrap()
-            .contains(" to spool/improve. ")
-    );
+    assert!(way["says"].as_str().unwrap().contains(" to spool/improve."));
 
     let log = f.git(&["log", "--format=%an|%s", "spool/improve"]);
     assert_eq!(log, "Spool|Return zero for an empty list\nOp|Start");
