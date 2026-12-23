@@ -292,6 +292,7 @@ pub(super) const WORDS: &[Words] = &[
     Words { of: "signin.key", several: "",
         ask: "", why: "",
         answers: &[
+            way("open", "", "Spool keeps the new key. The next call shows whether it works.", ""),
             way("done", "", "Spool looks whether it works.", ""),
             way("off", "", "Its agents get no work until you turn them on again.", "Its agents are off."),
         ],

@@ -20,9 +20,9 @@ function Page({app,page,at}:{app:App;page:ProviderPage;at:string}){
 }
 
 /** An account that has no command to sign in with. Its provider hands out a key, and Spool tries it at once. */
-export function ConnectSheet({app,account}:Props){
-  const [name]=useState(account.needs_key!),[kept,setKept]=useState(false),[round,setRound]=useState(0)
-  const a=app.snapshot?.accounts?.find(a=>a.id===account.id)??account,way=ways[a.mark!]!
+export function ConnectSheet({app,account,replacement}:Props&{replacement?:string}){
+  const [name]=useState(replacement??account.needs_key!),[kept,setKept]=useState(false),[round,setRound]=useState(0)
+  const a=app.snapshot?.accounts?.find(a=>a.id===account.id)??account,way=ways[a.mark??'']
   const read=a.limits.filter(l=>l.percent_left!=null)
   function save(e:FormEvent<HTMLFormElement>){
     e.preventDefault()
@@ -30,29 +30,34 @@ export function ConnectSheet({app,account}:Props){
     const field=e.currentTarget.elements.namedItem('secret') as HTMLInputElement,secret=field.value.trim()
     field.value='';setRound(round+1)
     void app.perform(async()=>{
-      await app.call({op:'keyAdd',name,hosts:[known[name]!],open:false,secret})
+      await app.call({op:'keyAdd',name,hosts:replacement?[]:[known[name]!],open:false,...replacement&&{replace:true},secret})
+      if(replacement){
+        app.close();app.tell('The next call shows whether the new key works.')
+        await app.pull()
+        return
+      }
       await app.pull(true)
       // No provider tells a program what is left of a credit. A person reads it once.
-      if(way.credit&&!a.limits[0]?.dollars)return app.open({type:'credit',account:a})
+      if(way?.credit&&!a.limits[0]?.dollars)return app.open({type:'credit',account:a})
       setKept(true)
     })
   }
   const busy=app.pendingOp||app.refreshing
-  return <Modal app={app} title={'Connect '+a.name}>
+  return <Modal app={app} title={replacement?'Replace the key of '+a.name:'Connect '+a.name}>
     {kept&&!busy&&read.length?<><div className="body">
         <p>It is connected.</p>
         {read.map(l=><Detail key={l.id} label={l.name}>{said(l,false)}{l.resets_at&&', resets in '+until(l.resets_at,app.now)}</Detail>)}
       </div><div className="modalActions"><button className="btn primary" onClick={app.close}>Done</button></div></>:
     <form onSubmit={save}>
       <div className="body">
-        <p>{way.step} Spool keeps it in {navigator.platform.startsWith('Mac')?'the keychain':'a private file'}.</p>
-        <p><Page app={app} page={way.page} at={way.at}/></p>
+        <p>{way?.step??'Make a new key at the provider and copy it.'} Spool keeps it in {navigator.platform.startsWith('Mac')?'the keychain':'a private file'}.</p>
+        {way&&<p><Page app={app} page={way.page} at={way.at}/></p>}
         <label className="field">Paste it here<input key={round} name="secret" type="password" required minLength={8} data-focus autoComplete="off" autoCorrect="off"
           autoCapitalize="none" spellCheck={false} data-1p-ignore data-bwignore data-lpignore="true"/></label>
         {kept&&!busy&&!app.error&&<p role="alert">Spool keeps it, but could not read what is left of the plan. {a.note??a.limits.find(l=>l.note)?.note} Look whether you copied the key of this plan, and paste it again.</p>}
       </div>
       <div className="modalActions"><button type="button" className="btn" onClick={app.close}>Cancel</button>
-        <button className="btn primary" disabled={busy}>{busy?<Spin text="Connecting"/>:'Connect'}</button></div>
+        <button className="btn primary" disabled={busy}>{busy?<Spin text={replacement?'Saving':'Connecting'}/>:replacement?'Save':'Connect'}</button></div>
     </form>}
   </Modal>
 }

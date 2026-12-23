@@ -1,21 +1,17 @@
 use super::*;
-use crate::news::RepairEcosystem;
+use crate::news::RepairEcosystem as Ecosystem;
 
 const NPM_FILES: &[&str] = &["package-lock.json", "package.json"];
 const GO_FILES: &[&str] = &["go.mod", "go.sum"];
-const ECOSYSTEMS: [Ecosystem; 2] = [Ecosystem::Npm, Ecosystem::Go];
-
-#[derive(Clone, Copy)]
-enum Ecosystem {
-    Npm,
-    Go,
-}
+const CARGO_FILES: &[&str] = &["Cargo.lock", "Cargo.toml"];
+const ECOSYSTEMS: [Ecosystem; 3] = [Ecosystem::Npm, Ecosystem::Go, Ecosystem::Cargo];
 
 impl Ecosystem {
     fn name(self) -> &'static str {
         match self {
             Self::Npm => "npm",
             Self::Go => "go",
+            Self::Cargo => "cargo",
         }
     }
 
@@ -29,6 +25,10 @@ impl Ecosystem {
                 program.go_repairs.as_deref(),
                 program.go_repair_prs.as_deref(),
             ),
+            Self::Cargo => (
+                program.cargo_repairs.as_deref(),
+                program.cargo_repair_prs.as_deref(),
+            ),
         }
     }
 
@@ -36,6 +36,7 @@ impl Ecosystem {
         match self {
             Self::Npm => NPM_FILES,
             Self::Go => GO_FILES,
+            Self::Cargo => CARGO_FILES,
         }
     }
 
@@ -47,6 +48,7 @@ impl Ecosystem {
         match self {
             Self::Npm => "npm test",
             Self::Go => "go test -mod=readonly -count=1 -json ./...",
+            Self::Cargo => "cargo test --locked --color never",
         }
     }
 }
@@ -115,15 +117,7 @@ fn reachability(repair: &Value) -> String {
 }
 
 pub(crate) fn run(path: &Path) -> Result<Value> {
-    prepare(path, |repo, ecosystem| {
-        crate::news::repair_batch(
-            repo,
-            match ecosystem {
-                Ecosystem::Npm => RepairEcosystem::Npm,
-                Ecosystem::Go => RepairEcosystem::Go,
-            },
-        )
-    })
+    prepare(path, crate::news::repair_batch)
 }
 
 fn prepare(path: &Path, scan: impl Fn(&Path, Ecosystem) -> Result<Value>) -> Result<Value> {
@@ -328,6 +322,9 @@ fn proposal(
         let reached = match ecosystem {
             Ecosystem::Npm => reachability(repair),
             Ecosystem::Go => "Reached: unknown. No Go reachability analysis was performed.".into(),
+            Ecosystem::Cargo => {
+                "Reached: unknown. No Cargo reachability analysis was performed.".into()
+            }
         };
         let body = format!(
             "OSV advisories: {}\n\nFixed version: `{fixed}` (was `{version}`).\n\nTest: `{}` passed (exit 0) on the isolated repair.\n\n{reached}",
@@ -708,6 +705,7 @@ esac
         let combined = super::prepare(&program, |repo, ecosystem| match ecosystem {
             Ecosystem::Npm => anyhow::bail!("npm scan failed"),
             Ecosystem::Go => go_scan(repo, ecosystem),
+            Ecosystem::Cargo => anyhow::bail!("Cargo was not enabled"),
         })?;
         assert_eq!(combined["status"], "error");
         assert_eq!(combined["ecosystems"]["npm"]["reason"], "npm scan failed");
@@ -718,6 +716,107 @@ esac
                 .len(),
             2
         );
+
+        let cargo_toml = "[dependencies]\nalpha = \"=1.0.0\"\nbeta = \"=1.0.0\"\n";
+        let cargo_lock = "version = 4\n\n[[package]]\nname = \"alpha\"\nversion = \"1.0.0\"\n\n[[package]]\nname = \"beta\"\nversion = \"1.0.0\"\n";
+        fs::write(root.join("Cargo.toml"), cargo_toml)?;
+        fs::write(root.join("Cargo.lock"), cargo_lock)?;
+        git(&["add", "--", "Cargo.toml", "Cargo.lock"])?;
+        git(&["commit", "-qm", "Cargo fixture"])?;
+        git(&["push", "-q", "origin", "main"])?;
+        let cargo_base = git(&["rev-parse", "HEAD"])?.trim().to_owned();
+        let cargo_patch = |name: &str| -> Result<String> {
+            fs::write(
+                root.join("Cargo.toml"),
+                cargo_toml.replace(
+                    &format!("{name} = \"=1.0.0\""),
+                    &format!("{name} = \"=1.0.1\""),
+                ),
+            )?;
+            fs::write(
+                root.join("Cargo.lock"),
+                cargo_lock.replace(
+                    &format!("name = \"{name}\"\nversion = \"1.0.0\""),
+                    &format!("name = \"{name}\"\nversion = \"1.0.1\""),
+                ),
+            )?;
+            git(&["diff", "--binary", "HEAD", "--", "Cargo.lock", "Cargo.toml"])
+        };
+        let first_cargo = cargo_patch("alpha")?;
+        let second_cargo = cargo_patch("beta")?;
+        let cargo_scan = |_: &Path, ecosystem| {
+            assert!(matches!(ecosystem, Ecosystem::Cargo));
+            Ok(json!({"base":cargo_base,"repairs":[
+                {"status":"tested","package":"alpha","version":"1.0.0","fixed":"1.0.1","patch":first_cargo,
+                 "advisories":["RUSTSEC-2026-0001"],"test_exit":0,"reachability":"unknown"},
+                {"status":"tested","package":"beta","version":"1.0.0","fixed":"1.0.1","patch":second_cargo,
+                 "advisories":["RUSTSEC-2026-0002"],"test_exit":0,"reachability":"unknown"},
+                {"status":"tests_failed","package":"gamma"}
+            ]}))
+        };
+        for key in ["npm_repairs", "go_repairs", "go_repair_prs"] {
+            config.as_object_mut().unwrap().remove(key);
+        }
+        config["cargo_repair_prs"] = json!("main");
+        save(&program, &config)?;
+        assert!(
+            Program::project(&program)
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("`cargo_repair_prs` needs `cargo_repairs`")
+        );
+        config.as_object_mut().unwrap().remove("cargo_repair_prs");
+        config["areas"].as_array_mut().unwrap().push(json!({
+            "id":"cargo-deps","files":CARGO_FILES,"tests":["src/lib.rs"],"test":["cargo","test"]
+        }));
+        config["cargo_repairs"] = json!("cargo-deps");
+        save(&program, &config)?;
+        let cargo_remotes = || {
+            git(&[
+                "ls-remote",
+                "--heads",
+                "origin",
+                "refs/heads/spool/cargo-repair-prs/*",
+            ])
+        };
+        let local = super::prepare(&program, cargo_scan)?;
+        assert_eq!(local["proposed"], 2);
+        assert!(local.get("opened").is_none());
+        assert!(cargo_remotes()?.is_empty());
+        config["cargo_repair_prs"] = json!("main");
+        save(&program, &config)?;
+        let delivered = super::prepare(&program, cargo_scan)?;
+        assert_eq!(delivered["opened"], 2);
+        assert_eq!(cargo_remotes()?.lines().count(), 2);
+        for (row, (name, other, advisory)) in
+            delivered["proposals"].as_array().unwrap().iter().zip([
+                ("alpha", "beta", "RUSTSEC-2026-0001"),
+                ("beta", "alpha", "RUSTSEC-2026-0002"),
+            ])
+        {
+            let head = row["delivery"]["branch"].as_str().unwrap();
+            let remote = |file| git(&["--git-dir=remote.git", "show", &format!("{head}:{file}")]);
+            let manifest = remote("Cargo.toml")?;
+            assert!(manifest.contains(&format!("{name} = \"=1.0.1\"")));
+            assert!(manifest.contains(&format!("{other} = \"=1.0.0\"")));
+            let lock = remote("Cargo.lock")?;
+            assert!(lock.contains(&format!("name = \"{name}\"\nversion = \"1.0.1\"")));
+            assert!(lock.contains(&format!("name = \"{other}\"\nversion = \"1.0.0\"")));
+            let body = fs::read_to_string(
+                root.join(format!("main.{}.body", head.rsplit('/').next().unwrap())),
+            )?;
+            for evidence in [
+                advisory,
+                "Fixed version: `1.0.1`",
+                "cargo test --locked --color never` passed",
+                "Reached: unknown. No Cargo reachability analysis was performed.",
+            ] {
+                assert!(body.contains(evidence), "{body}");
+            }
+        }
+        assert_eq!(super::prepare(&program, cargo_scan)?["opened"], 0);
+        assert!(git(&["ls-remote", "--heads", "origin", "main"])?.starts_with(&cargo_base));
         Ok(())
     }
 

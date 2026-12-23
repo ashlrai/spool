@@ -157,8 +157,8 @@ and build directory. Spool reports a lockfile format upgrade from 3 to 4 if
 Cargo makes one. It rejects patches if another locked package changes or if
 `cargo test --locked` fails or runs no passing tests. Run this only if
 you trust the project's tests. The report suggests removing or replacing the
-crate when OSV lists no fix and says reachability is unknown. Cargo repair
-proposals and PR delivery are not supported yet.
+crate when OSV lists no fix and says reachability is unknown. To propose or
+publish passing patches, see [Improve](improve.md#propose-tested-npm-repairs).
 
 ## Have it read for you
 
