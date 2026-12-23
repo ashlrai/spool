@@ -787,6 +787,29 @@ fn nobody_elses_sign_in_gets_through() {
 }
 
 #[test]
+fn an_account_added_again_unchanged_writes_no_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let list = home.join("config/spool/accounts.json");
+    // Each write puts a new file in place of the old one.
+    let inode = || fs::metadata(&list).map(|m| m.ino()).ok();
+    let writes = |owner: &str| {
+        let before = inode();
+        let add = ["account", "add", "work", "--owner", owner];
+        good(spool(home, &add).output().unwrap());
+        inode() != before
+    };
+    assert_eq!(
+        [writes("acme"), writes("acme"), writes("acme")],
+        [true, false, false]
+    );
+    // A real change is still kept.
+    assert!(writes("acme2"));
+    let all = good(spool(home, &["account", "list"]).output().unwrap());
+    assert_eq!(all["accounts"][0]["owners"], json!(["acme2"]));
+}
+
+#[test]
 fn an_account_says_which_tools_have_a_sign_in() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path();
