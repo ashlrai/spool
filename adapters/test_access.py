@@ -311,6 +311,10 @@ class Readiness(unittest.TestCase):
                     access.run(self.root, tool, args, folder, time.monotonic()+2)
             start.assert_not_called()
 
+    def test_status_environment_rejects_a_relative_working_folder(self):
+        with self.assertRaises(access.Unavailable):
+            access.environment(Path("relative"), True)
+
     @unittest.skipIf(access.WINDOWS, "POSIX identity")
     def test_a_uid_that_no_passwd_entry_names_still_probes(self):
         import pwd

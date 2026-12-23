@@ -84,7 +84,7 @@ def environment(folder, status):
     # Identity and help probes use an empty home. Only the exact documented
     # status command can see the host's default profile via the official CLI.
     home = Path.home() if status else folder
-    require(home.is_absolute())
+    require(folder.is_absolute() and home.is_absolute())
     env = dict(PATH=os.pathsep.join(map(str, SEARCH)), HOME=str(home), USERPROFILE=str(home),
                TMPDIR=str(folder), TMP=str(folder), TEMP=str(folder), LANG="C", CI="true",
                DISABLE_AUTOUPDATER="1", DISABLE_UPDATES="1", DISABLE_TELEMETRY="1",
