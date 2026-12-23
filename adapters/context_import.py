@@ -269,14 +269,17 @@ def selected_text(args, raw):
     if args.lines is None and args.heading is None:
         # Only a line or heading selector needs each line.
         note = text.strip(" \t\r\n")
+    elif args.lines is not None:
+        bounds = re.fullmatch(r"([1-9][0-9]{0,5})-([1-9][0-9]{0,5})", args.lines)
+        require(bounds, "invalid_lines")
+        start, end = int(bounds[1]), int(bounds[2])
+        require(start <= end, "invalid_lines")
+        # Stop splitting once the selected range ends.
+        lines = text.split("\n", end)
+        require(end <= len(lines), "invalid_lines")
+        note = "\n".join(lines[start - 1:end]).strip(" \t\r\n")
     else:
-        lines = text.split("\n")
-        if args.lines is not None:
-            bounds = re.fullmatch(r"([1-9][0-9]{0,5})-([1-9][0-9]{0,5})", args.lines)
-            require(bounds and int(bounds[1]) <= int(bounds[2]) <= len(lines), "invalid_lines")
-            lines = lines[int(bounds[1]) - 1:int(bounds[2])]
-        else:
-            lines = section(lines, args.heading)
+        lines = section(text.split("\n"), args.heading)
         note = "\n".join(lines).strip(" \t\r\n")
     safe_text(note)
     return source, note

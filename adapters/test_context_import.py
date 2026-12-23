@@ -315,6 +315,35 @@ class Import(unittest.TestCase):
         self.assertEqual(converter.selected_text(ranged, Raw(b"one\ntwo\n"))[1], "one")
         self.assertEqual(Text.splits, 1)
 
+    def test_line_range_stops_splitting_after_end_line(self):
+        class Text(str):
+            parts = 0
+
+            def split(self, sep=None, maxsplit=-1):
+                result = str.split(self, sep, maxsplit)
+                if sep == "\n":
+                    Text.parts = len(result)
+                return result
+
+        class Raw(bytes):
+            def decode(self, encoding="utf-8", errors="strict"):
+                return Text(bytes.decode(self, encoding, errors))
+
+        raw = Raw(("# Summary\n" + ANS + "\n" + "\n".join(f"line {i}" for i in range(3, 201))).encode())
+        ranged = converter.parse(self.args("markdown", self.note, "--lines", "2-2"))
+        Text.parts = 0
+        self.assertEqual(converter.selected_text(ranged, raw)[1], ANS)
+        self.assertEqual(Text.parts, 3)
+        last = converter.parse(self.args("markdown", self.note, "--lines", "200-200"))
+        self.assertEqual(converter.selected_text(last, raw)[1], "line 200")
+        for bad in ("4-1", "200-201"):
+            Text.parts = 0
+            invalid = converter.parse(self.args("markdown", self.note, "--lines", bad))
+            with self.subTest(bad=bad), self.assertRaisesRegex(converter.Refused, "invalid_lines"):
+                converter.selected_text(invalid, raw)
+            if bad == "4-1":
+                self.assertEqual(Text.parts, 0)
+
     def test_surrogate_in_message_is_control_characters(self):
         self.chat.write_bytes(self.chat.read_bytes().replace(ANS.encode(), b"A\\uD800B"))
         args = self.args("chatgpt", self.chat, *SCOPE)
