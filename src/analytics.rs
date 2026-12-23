@@ -24,6 +24,7 @@ const RECORD_LIMIT: usize = 10_000;
 const MAX_BODY: u64 = 8 * 1024 * 1024;
 const MAX_CALLS: u64 = 100_000;
 const MAX_SERIES: usize = 1024;
+const READ_BATCH: usize = 16;
 
 #[derive(clap::Args)]
 pub struct Options {
@@ -469,6 +470,7 @@ impl Stats {
 #[derive(Default, Serialize)]
 struct Coverage {
     records: usize,
+    records_read: usize,
     unreadable: usize,
     truncated: bool,
     ungrouped_calls: u64,
@@ -682,35 +684,38 @@ fn scan(report: &mut Report, pool: &Pool, state: &Path) -> Result<()> {
     let (since, as_of) = (report.since, report.as_of);
     let revision = report.pool_sha256.clone();
     // Don't leak parse diagnostics, raw identifiers or filesystem paths.
-    let read = spread(&records, |(_, id)| -> Result<_> {
-        let dir = runs.join(id);
-        ensure!(dir.symlink_metadata()?.is_dir());
-        let receipt: Receipt = record_head(&dir.join("record.json"), MAX_BODY)?;
-        let previous = receipt.pool_sha256 != revision;
-        let mut calls = receipt.calls(id, (!previous).then_some(pool))?;
-        calls.retain(|c| (since..=as_of).contains(&c.at));
-        let qualification = receipt.qualification(&control);
-        // The marker only decides where calls in the window are counted.
-        // The receipt alone already decides that for a qualification.
-        let lead = !calls.is_empty()
-            && !qualification
-            && match dir.join("lead.json").symlink_metadata() {
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
-                meta => {
-                    ensure!(meta?.is_file());
-                    true
+    'scan: for chunk in records.chunks(READ_BATCH) {
+        let read = spread(chunk, |(_, id)| -> Result<_> {
+            let dir = runs.join(id);
+            ensure!(dir.symlink_metadata()?.is_dir());
+            let receipt: Receipt = record_head(&dir.join("record.json"), MAX_BODY)?;
+            let previous = receipt.pool_sha256 != revision;
+            let mut calls = receipt.calls(id, (!previous).then_some(pool))?;
+            calls.retain(|c| (since..=as_of).contains(&c.at));
+            let qualification = receipt.qualification(&control);
+            // The marker only decides where calls in the window are counted.
+            // The receipt alone already decides that for a qualification.
+            let lead = !calls.is_empty()
+                && !qualification
+                && match dir.join("lead.json").symlink_metadata() {
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
+                    meta => {
+                        ensure!(meta?.is_file());
+                        true
+                    }
+                };
+            Ok((calls, previous, lead, qualification))
+        });
+        report.coverage.records_read += read.len();
+        for row in read {
+            match row {
+                Ok((calls, previous, lead, qualification)) => {
+                    if !report.include(calls, previous, lead, qualification) {
+                        break 'scan;
+                    }
                 }
-            };
-        Ok((calls, previous, lead, qualification))
-    });
-    for row in read {
-        match row {
-            Ok((calls, previous, lead, qualification)) => {
-                if !report.include(calls, previous, lead, qualification) {
-                    break;
-                }
+                Err(_) => report.coverage.unreadable += 1,
             }
-            Err(_) => report.coverage.unreadable += 1,
         }
     }
     Ok(())
