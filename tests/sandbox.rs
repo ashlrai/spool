@@ -578,6 +578,21 @@ fn a_sandbox_in_which_writes_fail_uses_no_units() {
 }
 
 #[test]
+#[cfg(unix)]
+fn a_sandbox_without_sh_says_so_and_uses_no_units() {
+    let mut lab = Lab::new();
+    let empty = lab.root().join("empty");
+    fs::create_dir(&empty).unwrap();
+    lab.pool["check_inside"] = json!(["env", format!("PATH={}", empty.display())]);
+    let err = lab.text(&["run", "m.json", "--id", "run"], 2);
+    assert!(
+        err.contains("it could not find sh inside the sandbox"),
+        "{err}"
+    );
+    assert_eq!((lab.asked(), lab.left()), (0, json!(9)));
+}
+
+#[test]
 fn a_pool_without_a_sandbox_is_what_it_was() {
     let mut lab = Lab::new();
     lab.pool.as_object_mut().unwrap().remove("check_inside");

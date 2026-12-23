@@ -185,6 +185,7 @@ pub(crate) fn prove(pool: &Pool) -> Result<()> {
                 Some(72) => "it could not read the file in the check's folder".into(),
                 Some(73) => "it could not write in the check's folder".into(),
                 Some(74) => "it could not write in its temp folder".into(),
+                Some(127) => "it could not find sh inside the sandbox (code 127)".into(),
                 Some(n) => format!("it ended with code {n}"),
                 None => "it ended with a signal".into(),
             },
