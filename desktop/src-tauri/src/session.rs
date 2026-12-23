@@ -69,7 +69,10 @@ pub struct Access {
     pub monitor_offers: bool,
     #[serde(default)]
     pub redeem_free: bool,
-    pub rolling: Vec<String>,
+    // Up to 0.1.18 a person had to choose which plans may start over early. Their other
+    // choices still count.
+    #[serde(default, rename = "rolling", skip_serializing)]
+    pub _rolling: serde::de::IgnoredAny,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
@@ -198,12 +201,6 @@ impl Workspace {
         }
     }
 
-    pub fn rolling<'a>(&'a self, args: &mut Vec<&'a str>) {
-        for id in &self.access.rolling {
-            args.extend(["--rolling-return", id.as_str()]);
-        }
-    }
-
     pub fn configure(&mut self, access: Access) -> Result<()> {
         ensure!(
             access.trusted
@@ -211,13 +208,8 @@ impl Workspace {
                     && !access.monitor_compute
                     && !access.monitor_offers
                     && !access.redeem_free
-                    && !access.all_in
-                    && access.rolling.is_empty()),
+                    && !access.all_in),
             "Trust the pool before enabling workers or polling"
-        );
-        ensure!(
-            access.all_in || access.rolling.is_empty(),
-            "Rolling returns require all-in mode"
         );
         ensure!(
             !access.redeem_free || access.monitor_offers && access.all_in,
@@ -227,14 +219,6 @@ impl Workspace {
             !access.monitor_offers || cfg!(target_os = "macos"),
             "Use the browser reader for offers on this platform"
         );
-        ensure!(access.rolling.len() <= 128, "Too many windows");
-        for (i, window) in access.rolling.iter().enumerate() {
-            identifier(window)?;
-            ensure!(
-                !access.rolling[..i].contains(window),
-                "Repeated recovery window"
-            );
-        }
         if !access.trusted || (self.access.all_in && !access.all_in) {
             self.maintenance = None;
         }
@@ -262,18 +246,6 @@ impl Workspace {
                 self.grok_binding = prior.grok_binding.filter(|pin| digest(pin));
                 self.grant_bindings = prior.grant_bindings;
             }
-        }
-        Ok(())
-    }
-
-    pub fn validate_rolling(&self, status: &Value) -> Result<()> {
-        for window in &self.access.rolling {
-            ensure!(
-                status["recovery_windows"]
-                    .as_array()
-                    .is_some_and(|ids| ids.iter().any(|id| id.as_str() == Some(window.as_str()))),
-                "Choose an eligible subscription window for early resets"
-            );
         }
         Ok(())
     }

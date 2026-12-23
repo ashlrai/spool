@@ -16,8 +16,7 @@ use std::path::Path;
 #[derive(clap::Args)]
 pub struct Options {
     /// Return only this run's existing JSON receipt.
-    #[arg(conflicts_with_all = ["table", "refresh", "live", "all_in", "allow", "jobs",
-        "recover_window", "rolling_return"])]
+    #[arg(conflicts_with_all = ["table", "refresh", "live", "all_in", "allow", "jobs"])]
     pub id: Option<String>,
     /// Include the queue's job receipts in the same JSON snapshot.
     #[arg(long, conflicts_with = "table")]
@@ -31,12 +30,6 @@ pub struct Options {
     /// Read configured usage collectors before reporting.
     #[arg(long)]
     refresh: bool,
-    /// Confirm one return in this subscription period. Repeat per window.
-    #[arg(long, requires = "refresh", value_name = "ID", value_delimiter = ',')]
-    recover_window: Vec<String>,
-    /// Confirm each return after exhaustion in this subscription period.
-    #[arg(long, requires = "refresh", value_name = "ID", value_delimiter = ',')]
-    rolling_return: Vec<String>,
     #[command(flatten)]
     permissions: Permissions,
 }
@@ -154,8 +147,6 @@ impl Options {
             since: 0,
             table: false,
             refresh: false,
-            recover_window: vec![],
-            rolling_return: vec![],
             permissions: Permissions::default(),
         }
     }
@@ -186,7 +177,7 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
                 && group["remaining"]
                     .as_u64()
                     .is_some_and(|left| left >= r.units as u64)
-                && group["active"].as_u64().unwrap_or(0) < g.slots as u64
+                && group["active"].as_u64() < group["places"].as_u64()
                 && (opts.refresh
                     || windows.all(|id| {
                         let window = &usage["windows"][id];
@@ -195,14 +186,7 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
                     }))
         }),
     );
-    let collectors = meter::collect_usage(
-        pool,
-        state,
-        opts.refresh,
-        &opts.recover_window,
-        &opts.rolling_return,
-        &[],
-    )?;
+    let collectors = meter::collect_usage(pool, state, opts.refresh, &[])?;
     if opts.refresh {
         // What went wrong there is said with each of them.
         let _ = teammates::look(pool, state);
@@ -282,7 +266,7 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
             json!({
                 "group":r.group,"billing":row["billing"],"state":state,"blocked":row["blocked"],"leader_blocked":row["leader_blocked"],
                 "observation":row["observation"],"funding":row["funding"],"windows":windows,"remote":r.host.is_some(),
-                "peer":r.host,"target":r.target,"capabilities":r.capabilities,"slot_limit":g.slots,
+                "peer":r.host,"target":r.target,"capabilities":r.capabilities,"slot_limit":crate::extra::places(&ledger, pool, &r.group, at),
                 "probe":r.probe,"context_bytes":r.input_limit(),"units":r.units,
                 "kind":kind,"provider":provider,"tool":tool,"model":model,"uses":uses,
                 "account":account(&r.group),
@@ -325,7 +309,6 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
         "live":p.live,"all_in":p.all_in,"refreshed":opts.refresh,"dispatched":false,
         "collectors":usage["collectors"],"accounts":accounts,"may_use":ledger.for_all(at),"leftovers":crate::contribute::told(pool, state),
         "windows":usage["windows"],"groups":usage["groups"],
-        "recovery_windows":crate::quota::recovery::Policy::supported_windows(pool),
         "leftover":usage["leftover"],
         "pending_reservations":ledger.pending.len(),"workers":workers,"disabled_workers":disabled,
         "actions":pool.actions,"eligible_actions":actions,"mix":mix,"next":next,"message":message,

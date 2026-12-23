@@ -10,7 +10,7 @@ use crate::{
     awake::Awake,
     compute,
     engine::{self, Choice, Desk, Engine, Running, Waits, workers},
-    factories,
+    extra, factories,
     flow::places::{self, Places},
     health, inbox, meter,
     models::pick,
@@ -77,12 +77,6 @@ pub struct Options {
     /// would still be first and, in all-in mode, give the best one what failed its check.
     #[arg(long)]
     learn: bool,
-    /// Confirm one return per subscription period across two fresh polls. Repeat per window.
-    #[arg(long, requires = "all_in", value_name = "ID", value_delimiter = ',')]
-    recover_window: Vec<String>,
-    /// Confirm each return after exhaustion in the same subscription period. Repeat per window.
-    #[arg(long, requires = "all_in", value_name = "ID", value_delimiter = ',')]
-    rolling_return: Vec<String>,
     /// Run this trusted discovery profile alongside the whole queue.
     #[arg(long, requires = "campaign", value_name = "PROFILE")]
     discover: Option<PathBuf>,
@@ -180,6 +174,15 @@ impl Task {
             let revision = read(&root.join("revision.json"))?;
             ensure!(hash(&revision)? == *expected, "changed revision");
             mission.revision = Some(revision);
+        }
+        mission.source.at.clone_from(&entry.identity.origin);
+        if let Some((dir, _)) = &mut mission.source.at
+            && !dir.is_dir()
+        {
+            *dir = root;
+        }
+        if queue.closed().contains(&entry.run) {
+            mission.source.close();
         }
         Ok(Self {
             mission,
@@ -298,8 +301,15 @@ impl Task {
             .lock()
             .expect("review projections")
             .remove(&entry.run);
+        if mission.source.closed() {
+            queue.closed().insert(entry.run.clone());
+        }
         if reconcile(&mut entry, &engine, options, completed.is_ok()).is_err() {
             entry.set(Status::Held, Some("checkpoint_mismatch"));
+        }
+        // Nobody can repair what they are not told. Who got the job says less now.
+        if let (Err(error), Some("execution_error")) = (completed, entry.reason.as_deref()) {
+            entry.why = Some(improve::line(&format!("{error:#}"), 600));
         }
         entry
     }
@@ -368,6 +378,10 @@ fn reconcile(e: &mut Entry, engine: &Engine, options: &Options, ok: bool) -> Res
 }
 
 impl Queue<'_> {
+    fn closed(&self) -> std::sync::MutexGuard<'_, BTreeSet<String>> {
+        self.closed.lock().expect("runs that are not public")
+    }
+
     fn replace(
         &self,
         old: &Entry,
@@ -594,7 +608,10 @@ fn prepare(
         }
         let (at, family) = (now(), &task.mission.family);
         let open = pick::open(pool, ledger, at);
-        let picked = cache.history.picked(pool, &open, ledger, family, at);
+        // A judge has a priority, as has what a person puts first.
+        let ordinary = e.priority == 0 && e.units == 0 && e.identity.revises.is_none();
+        let history = &cache.history;
+        let picked = history.picked(pool, &open, ledger, family, (at, ordinary));
         let tried;
         let mut engine = Engine {
             state: queue.state,
@@ -629,7 +646,7 @@ fn prepare(
                 // Nothing is wrong. It takes the next place that gets free.
                 let mut next = e.clone();
                 next.set(Status::Queued, None);
-                next.why = Some("Everyone who may do it is busy.".into());
+                next.why = Some(BUSY.into());
                 queue.replace(e, &next, None, None)?;
             }
             cache
@@ -686,6 +703,12 @@ fn prepare(
             return Ok(None);
         }
         peers.place(queue, &engine, &mut choice, ledger, at)?;
+        if workers(&pool.actions[&choice.action]).any(|id| engine.may_get(id).is_err())
+            && task.mission.source.closed()
+        {
+            queue.closed().insert(e.run.clone());
+            return prepare(queue, pool, opts, e, ledger, cache, peers);
+        }
         task.entry.action = Some(choice.action.clone());
         task.entry.learned = choice.learning.is_some();
         task.entry.why = Some(choice.why.clone());
@@ -735,12 +758,12 @@ struct Blocked {
     uses: crate::share::Choices,
     full: BTreeSet<String>,
     signed_out: sign_ins::AllEnded,
-    groups: Map<(u64, usize, Option<u64>)>,
+    groups: Map<(u64, usize, u32, Option<u64>)>,
     windows: Map<(bool, Option<u64>, Option<u64>)>,
 }
 
 impl Blocked {
-    fn group(ledger: &Ledger, id: &str, at: u64) -> (u64, usize, Option<u64>) {
+    fn group(pool: &Pool, ledger: &Ledger, id: &str, at: u64) -> (u64, usize, u32, Option<u64>) {
         let busy = ledger
             .pending
             .values()
@@ -750,6 +773,7 @@ impl Blocked {
         (
             ledger.spent.get(id).copied().unwrap_or_default(),
             busy,
+            extra::places(ledger, pool, id, at),
             ledger.paused_until(id, at),
         )
     }
@@ -779,7 +803,7 @@ impl Blocked {
             let id = &resource.group;
             groups
                 .entry(id.clone())
-                .or_insert_with(|| Self::group(ledger, id, at));
+                .or_insert_with(|| Self::group(pool, ledger, id, at));
             for window in pool.groups[id].windows.iter().chain(&resource.windows) {
                 windows
                     .entry(window.clone())
@@ -814,7 +838,7 @@ impl Blocked {
             || self
                 .groups
                 .iter()
-                .any(|(id, old)| *old != Self::group(ledger, id, at))
+                .any(|(id, old)| *old != Self::group(pool, ledger, id, at))
             || self
                 .windows
                 .iter()
@@ -887,7 +911,6 @@ impl Drop for Cancel<'_> {
 pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) -> Result<Value> {
     let profiles = opts.profiles()?;
     let source = Source::new(pool_path, opts, pool)?;
-    let meters = meter::QueueMeters::new(pool, &opts.recover_window, &opts.rolling_return)?;
     fs::create_dir_all(&queue.dir)?;
     let (consumer, stops) = {
         // Clear a past stop only after we hold exclusive ownership. A stop
@@ -961,7 +984,7 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
                 .spawn(|| inbox::follow(&signals.pool, queue.state, pool_path, &signals.cancelled));
         }
         let cancel = Cancel(&signals.cancelled);
-        let report = consume(queue, source, opts, end, &signals, meters, beside);
+        let report = consume(queue, source, opts, end, &signals, beside);
         if opts.for_seconds == 0 {
             // Questions asked in this pass are answered before the command returns.
             // Held jobs stay as consume left them; the next pass retries those.
@@ -1043,6 +1066,8 @@ impl PoolStamp {
     }
 }
 
+pub(super) const BUSY: &str = "Everyone who may do it is busy.";
+
 /// How many agents could take a job now and have none.
 fn idle(pool: &Pool, ledger: &Ledger) -> u32 {
     let at = now();
@@ -1063,7 +1088,7 @@ fn idle(pool: &Pool, ledger: &Ledger) -> u32 {
         {
             counted.insert(group);
             let working = working.get(group).copied().unwrap_or(0);
-            free += pool.groups[group].slots.saturating_sub(working);
+            free += extra::places(ledger, pool, group, at).saturating_sub(working);
         }
     }
     free
@@ -1155,7 +1180,6 @@ fn consume(
     opts: &Options,
     end: Instant,
     signals: &Signals,
-    mut meters: meter::QueueMeters,
     mut beside: Beside,
 ) -> Result<Drain> {
     let cancelled = &signals.cancelled;
@@ -1168,6 +1192,7 @@ fn consume(
     let mut digest = hash(pool)?;
     let timed = opts.for_seconds != 0;
     let watching = timed && (opts.discover.is_some() || !opts.feed.is_empty());
+    let mut meters = meter::QueueMeters::default();
     let mut meter_keys = Map::new();
     let mut cache = Checks::default();
     let mut timeouts = outcomes::History::default();
@@ -1332,8 +1357,7 @@ fn consume(
                         pool = Box::leak(Box::new(next));
                         digest = hash(pool)?;
                         *signals.pool.lock().expect("pool of the shift") = pool;
-                        let (once, always) = (&opts.recover_window, &opts.rolling_return);
-                        meters = meter::QueueMeters::new(pool, once, always)?;
+                        meters = Default::default();
                         readers.clear();
                         beside.awake = Awake::default();
                         beside = Beside::new(queue, pool, opts);
@@ -1498,15 +1522,18 @@ fn consume(
                     let mut seen = BTreeSet::new();
                     let mut observed = Ledger::load(queue.state)?;
                     let mut actual = hash(&observed)?;
-                    let (early, given) = if opts.permissions.all_in {
-                        let at = now();
-                        (
-                            crate::leftover::early(pool, queue.state, &observed, at),
-                            crate::leftover::given(pool, queue.state, &observed, at),
-                        )
-                    } else {
-                        Default::default()
+                    let standing = match opts.permissions.all_in {
+                        true => crate::leftover::standing(pool, queue.state, &observed, now()),
+                        false => Default::default(),
                     };
+                    if extra::look(pool, queue.state, &mut observed, &standing.unused)? {
+                        actual = hash(&observed)?;
+                    }
+                    if opts.jobs.is_none() {
+                        most_now.set(extra::all(&observed, pool, now()));
+                    }
+                    // Work that runs keeps its place, and nothing new comes on top.
+                    let no_more = crate::cores::crowded();
                     let crowded = compute::History::all_crowded(queue.state, pool, now());
                     let project = |observed: &Ledger, slots: &[Slot<'_>]| {
                         let mut ledger = observed.clone();
@@ -1516,8 +1543,12 @@ fn consume(
                         // After the jobs that already run, which may finish.
                         ledger.full = beside.disks.full();
                         ledger.crowded = crowded.clone();
-                        ledger.early = early.clone();
-                        ledger.given = given.clone();
+                        ledger.early = standing.early.clone();
+                        ledger.given = standing.given.clone();
+                        ledger.last = standing.last.clone();
+                        if no_more {
+                            extra::only_fewer(&mut ledger);
+                        }
                         ledger
                     };
                     let mut ledger = project(&observed, &active);
@@ -1606,6 +1637,11 @@ fn consume(
                             entries: jobs.as_slice(),
                             slots: room(&active),
                         };
+                        // A judge has a priority, as has what a person puts first.
+                        ledger.leaves_last = e.priority == 0
+                            && e.units == 0
+                            && e.binding.is_none()
+                            && e.identity.revises.is_none();
                         let Some(task) =
                             prepare(queue, pool, opts, &e, &ledger, &mut cache, peers)?
                         else {
@@ -1636,7 +1672,7 @@ fn consume(
                                 .iter()
                                 .filter(|slot| slot.resume_group.as_ref() == Some(group))
                                 .count()
-                                >= pool.groups[group].slots as usize
+                                >= extra::places(&ledger, pool, group, now()) as usize
                         {
                             // Recheck after a peer exits even if its reservation
                             // never made it to disk, for example on probe failure.
@@ -1657,6 +1693,7 @@ fn consume(
                             continue;
                         }
                         meter_keys.remove(&e.id);
+                        ledger.leaves_last = false;
                         reserve_projection(queue, &mut ledger, pool, &task.entry, now());
                         let planned = engine::planned(pool, &ledger, queue.state, &task.entry.run);
                         let history = if opts.learn {

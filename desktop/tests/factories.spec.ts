@@ -229,7 +229,7 @@ test('the window says what macOS asks and where a person changes the answer',asy
   await expect.poll(()=>calls).toEqual(['settings'])
 
   // From another factory it is a line that a person can send away.
-  says.openFactory={name:'website',file:'/work/website/pool.json',token:'c'.repeat(64),access:{trusted:true,allIn:false,autoRefresh:false,rolling:[]}}
+  says.openFactory={name:'website',file:'/work/website/pool.json',token:'c'.repeat(64),access:{trusted:true,allIn:false,autoRefresh:false}}
   says.factories=[{id:'f2',name:'website',pool:'/work/website/pool.json',open:false,state:'unread',running:null,waiting:null,finished_at:null}]
   await button(page,'Switch factory').click()
   const website=page.getByRole('dialog').getByRole('button',{name:/^website/})

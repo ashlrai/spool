@@ -358,7 +358,7 @@ mod tests {
             json!({"op":"grantUsage","source":"openai","poolSha256":pool,"ifDue":true}),
             json!({"op":"grantUsage","source":"openai","poolSha256":pool,"profile":"private"}),
             json!({"op":"grantMonitor","source":"anthropic","poolSha256":pool,"bindingSha256":pin,"openUsage":true}),
-            json!({"op":"settings","access":{"trusted":true,"allIn":true,"autoRefresh":false,"rolling":[],"grantBindings":{"openai":pin}}}),
+            json!({"op":"settings","access":{"trusted":true,"allIn":true,"autoRefresh":false,"grantBindings":{"openai":pin}}}),
         ] {
             assert!(serde_json::from_value::<Request>(bad).is_err());
         }
@@ -655,7 +655,7 @@ esac
             json!({"op":"grokUsage","poolSha256":"a".repeat(64),"ifDue":true}),
             json!({"op":"grokUsage","poolSha256":"a".repeat(64),"profile":"alternate"}),
             json!({"op":"grokMonitor","poolSha256":"a".repeat(64),"openUsage":true}),
-            json!({"op":"settings","access":{"trusted":true,"allIn":true,"autoRefresh":false,"rolling":[],"grokBinding":"a".repeat(64)}}),
+            json!({"op":"settings","access":{"trusted":true,"allIn":true,"autoRefresh":false,"grokBinding":"a".repeat(64)}}),
         ] {
             assert!(serde_json::from_value::<Request>(raw).is_err());
         }

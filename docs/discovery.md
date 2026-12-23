@@ -50,22 +50,31 @@ spool queue patch "$job"
 
 ## Many checks, again and again
 
-A profile, here `profile.json`, lists missions of yours and how much they may cost
-together. One without [`verify_hints`](#what-a-check-has-to-do) is refused:
-
-```json
-{"version": 1, "missions": ["mission.json", "../docs/mission.json"], "max_jobs": 12, "budget": 24, "backlog": 3}
-```
+Write a [mission](protocol.md#the-mission) for each check, here for the one above. Its
+`verify_hints` say what an agent hears when the check [fails](#what-a-check-has-to-do). A
+profile lists the missions and how much they may cost together:
 
 ```sh
+check=$(cd ../my-project && pwd)/check_mean.py
+cat > ../my-project/mission.json <<JSON
+{"version": 1, "family": "math", "root": ".", "budget": 2,
+ "goal": "mean([]) should return 0. Keep every other result.",
+ "files": ["mean.py"], "writable": ["mean.py"],
+ "verify": ["python3", "$check"], "verify_files": ["$check"],
+ "verify_failure_line": "FAIL empty list",
+ "verify_hints": {"empty": "An empty list must give 0."}}
+JSON
+cat > ../my-project/profile.json <<'JSON'
+{"version": 1, "missions": ["mission.json"], "max_jobs": 12, "budget": 24, "backlog": 3}
+JSON
 spool queue discover ../my-project/profile.json --id night --plan
 spool queue work --discover ../my-project/profile.json --campaign night \
   --all-in --live --learn --for-seconds 28800
 ```
 
-The first command checks everything and hands in nothing. While agents work, the
-second one checks every 30 seconds what has changed, and hands in what fails. It
-serves the whole queue, not only these jobs.
+`discover` checks everything and hands in nothing. While agents work, `work`
+checks every 30 seconds what has changed, and hands in what fails. It serves
+the whole queue, not only these jobs.
 
 | Field | What it says |
 | --- | --- |

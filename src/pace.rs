@@ -66,16 +66,18 @@ impl Source<'_> {
     }
     fn group(self, pool: &Pool, id: &str, at: u64) -> (u64, u64, bool) {
         let group = &pool.groups[id];
-        let (units, active, paused) = match self {
+        let (places, units, active, paused) = match self {
             Self::Report(data) => {
                 let row = &data["groups"][id];
                 (
+                    row["places"].as_u64().unwrap_or(group.slots.into()),
                     row["remaining"].as_u64().unwrap_or(0),
                     row["active"].as_u64().unwrap_or(u64::MAX),
                     row["paused_until"].is_u64(),
                 )
             }
             Self::Live(l, occupancy) => (
+                crate::extra::places(l, pool, id, at).into(),
                 group.limit.saturating_sub(*l.spent.get(id).unwrap_or(&0)),
                 occupancy.map_or_else(
                     || l.busy(pool, id) as u64,
@@ -88,7 +90,7 @@ impl Source<'_> {
         let free = if paused || expired {
             0
         } else {
-            u64::from(group.slots).saturating_sub(active)
+            places.saturating_sub(active)
         };
         let none = expired || self.closed(pool, id, at);
         (if none { 0 } else { units }, free, paused)

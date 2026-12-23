@@ -72,7 +72,7 @@ use std::{
     collections::BTreeSet,
     fmt::Write as _,
     fs::{self, File},
-    io::Write as _,
+    io::{self, IsTerminal, Write as _},
     path::Path,
     process::{Command, Stdio},
     sync::{
@@ -462,6 +462,16 @@ impl Entry {
             .or_else(|| self.answers.iter().find(named))
     }
 
+    /// What a person can type, in the words of the list.
+    fn choices(&self) -> String {
+        let answers = self.answers.iter().zip(1..);
+        let mut ways: Vec<_> = answers.map(|(a, n)| format!("{n} ({})", a.label)).collect();
+        if self.text.is_some() {
+            ways.push("your own words in quotes".into());
+        }
+        format!("choose an answer: {}", ways.join(", "))
+    }
+
     /// What Spool answers where it may.
     fn own(&self) -> Option<&Answer> {
         match self.kind {
@@ -748,7 +758,21 @@ pub(crate) fn answer(
     let ids: Vec<_> = ids.split(',').map(str::trim).collect();
     wanted.retain(|e| ids.contains(&e.id.as_str()) && !book.gone.contains_key(&e.id));
     // One of several can be settled another way meanwhile.
-    ensure!(!wanted.is_empty(), "this is settled already");
+    if wanted.is_empty() {
+        let known = |id: &&str| {
+            book.gone.contains_key(*id)
+                || book.runs.contains_key(*id)
+                || book.questions.contains_key(*id)
+        };
+        ensure!(!away && !ids.iter().any(known), "this is settled already");
+        bail!(
+            "nothing waits as {}. `spool inbox` shows what does",
+            ids.join(", ")
+        );
+    }
+    if matches!(said, Said::Words(text) if text.trim().is_empty()) {
+        bail!("{}", wanted[0].choices());
+    }
     let (mut done, mut failed) = (vec![], vec![]);
     for entry in &wanted {
         match give((pool, state, path), entry, said, away) {
@@ -800,6 +824,14 @@ fn give(
     let picked = picked.as_ref();
     let (Said::Answer(text) | Said::Words(text)) = said;
     let (run, text) = match (picked, &entry.text) {
+        (
+            Some(Answer {
+                open: Some(_), run, ..
+            }),
+            _,
+        ) if !away && !run.is_empty() => {
+            bail!("only you can do this, with `spool {}`", run.join(" "))
+        }
         (Some(Answer { open: Some(_), .. }), _) => {
             bail!("only you can do this. `spool inbox` says where")
         }
@@ -808,10 +840,7 @@ fn give(
             (&answer.run, answer.says.as_deref())
         }
         (None, Some(field)) => (&field.run, Some(text.trim())),
-        (None, None) => {
-            let names: Vec<_> = entry.answers.iter().map(|a| a.id.as_str()).collect();
-            bail!("choose one of these answers: {}", names.join(", "))
-        }
+        (None, None) => bail!("{}", entry.choices()),
     };
     let id = &entry.id;
     Book::edit(state, |book| {
@@ -1620,6 +1649,8 @@ pub fn run(pool: &Pool, state: &Path, path: &Path, options: Options) -> Result<V
             by_a_person()?;
             let said = match said {
                 Some(name) => Said::Answer(name),
+                // Nobody types JSON here. Say what the answers are instead of waiting for it.
+                None if io::stdin().is_terminal() => Said::Words(String::new()),
                 None => Said::Words(notes::stdin()?),
             };
             answer((pool, state, path), &id, &said, false)
@@ -1790,18 +1821,36 @@ pub fn text(data: &Value) -> String {
         }
         out.push('\n');
     }
-    let taken: Vec<_> = rows(data, "always");
-    let taken: Vec<_> = taken.iter().filter(|row| row["on"] == true).collect();
-    if !taken.is_empty() {
-        out += "Spool does this by itself. Add --off to take one back:\n";
-    }
-    for row in taken {
-        let _ = writeln!(
-            out,
-            "    {}  spool inbox always {}",
-            said(row, "says"),
-            said(row, "kind")
-        );
+    let (taken, asked): (Vec<_>, Vec<_>) = rows(data, "always")
+        .into_iter()
+        .partition(|row| row["on"] == true);
+    // The list of what waits is long enough without what Spool could do.
+    let asked = if data["entries"].is_array() {
+        vec![]
+    } else {
+        asked
+    };
+    for (title, off, kinds) in [
+        ("Spool does this by itself, until you say:", " --off", taken),
+        ("You are asked about this, until you say:", "", asked),
+    ] {
+        if kinds.is_empty() {
+            continue;
+        }
+        if out.contains("until you say:") {
+            out.push('\n');
+        }
+        let _ = writeln!(out, "{title}");
+        let wide = kinds.iter().map(|row| said(row, "kind").len()).max();
+        let wide = wide.unwrap_or(0) + off.len();
+        for row in kinds {
+            let how = format!("{}{off}", said(&row, "kind"));
+            let _ = writeln!(
+                out,
+                "  spool inbox always {how:wide$}  {}",
+                said(&row, "says")
+            );
+        }
     }
     out
 }
@@ -2071,10 +2120,19 @@ Sign in to B.
   It ended.
     Checking…
 
-Spool does this by itself. Add --off to take one back:
-    Keep the scripts.  spool inbox always script
+Spool does this by itself, until you say:
+  spool inbox always script --off  Keep the scripts.
 ";
         assert_eq!(text(&report), told);
+        // Asked for alone, the list has what a person turned off, too.
+        let told = "\
+Spool does this by itself, until you say:
+  spool inbox always script --off  Keep the scripts.
+
+You are asked about this, until you say:
+  spool inbox always held  Try again.
+";
+        assert_eq!(text(&json!({"always":report["always"]})), told);
         let none = json!({"entries":[],"always":[]});
         assert_eq!(text(&none), "Nothing needs you.\n\n");
         assert_eq!(text(&json!({"answered":["a","b"]})), "Answered: 2.\n");

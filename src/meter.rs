@@ -2,7 +2,7 @@
 //! allowlisted envelope. They never receive the mission, ledger, or other meters.
 use crate::{
     models::name,
-    quota::{Reading, Window, recovery::Policy},
+    quota::{self, Reading, Window},
     spec::*,
     store::*,
     trace,
@@ -180,6 +180,7 @@ impl Sample {
         // and commit. Never open another grant across either case.
         let settled = ledger.pending.is_empty()
             && poll.is_none_or(|before| before.pending.is_empty() && before.spent == ledger.spent);
+        let mut early = vec![];
         for (id, value) in &self.windows {
             if let Some(failure) = ledger.failures.get(id) {
                 // Only a new poll started after a failed poll can prove
@@ -194,9 +195,19 @@ impl Sample {
             }
             let unchanged =
                 settled && poll.is_none_or(|before| window_unchanged(before, ledger, id));
-            usage.apply_reading(pool, id, value, self.observed_at, at, unchanged)?;
+            let end = usage.apply_reading(pool, id, value, self.observed_at, at, unchanged)?;
+            early.extend(end.map(|end| (id, end)));
         }
         ledger.usage = usage;
+        // Whoever rests until an end that came early can work again.
+        for (id, end) in early {
+            for (group, _) in quota::users(pool, id) {
+                let rests = ledger.cooldowns.get(group);
+                if rests.is_some_and(|until| until.abs_diff(end) <= quota::CLOSE) {
+                    ledger.cooldowns.remove(group);
+                }
+            }
+        }
         for id in self.windows.keys() {
             ledger.clear_window(id);
         }
@@ -388,13 +399,7 @@ type Polled = Result<u64, String>;
 
 // Snapshot just before launching this command. Commit as soon as it finishes
 // so a slow peer cannot keep a failed window spendable or age out a reading.
-fn poll(
-    pool: &Pool,
-    state: &Path,
-    name: &str,
-    collector: &Collector,
-    policy: &Policy,
-) -> Result<Polled> {
+fn poll(pool: &Pool, state: &Path, name: &str, collector: &Collector) -> Result<Polled> {
     let before = Ledger::load(state)?;
     let last = before.asked.get(name).zip(collector.every_seconds);
     if let Some(((at, why), every)) = last
@@ -415,13 +420,6 @@ fn poll(
                 ids.any(|id| ledger.usage.charged_after(id, s.observed_at))
             }
         };
-        // The sample may still lower the balance after a concurrent poll.
-        // Never let it confirm a return across a race or disabled sibling.
-        let complete = answer.as_ref().is_ok_and(|s| s.disabled_windows.is_empty())
-            && collector
-                .windows
-                .iter()
-                .all(|id| window_unchanged(&before, ledger, id));
         polled = match answer {
             Ok(sample) => sample
                 .apply(pool, ledger, at, &before)
@@ -433,13 +431,7 @@ fn poll(
             let last = (at, polled.as_ref().err().cloned());
             ledger.asked.insert(name.to_owned(), last);
         }
-        if polled.is_ok() {
-            if complete {
-                for id in &collector.windows {
-                    policy.consider(id, &before, ledger, at);
-                }
-            }
-        } else {
+        if polled.is_err() {
             for key in &collector.windows {
                 // A disabled window has no balance, but its reading counts as long.
                 let disabled = ledger.failures.get(key).is_some_and(|f| {
@@ -474,12 +466,12 @@ fn poll(
 /// Poll up to four sources concurrently. Each source commits all its windows
 /// together, and the capacity lock never spans a command or a thread join.
 pub fn refresh(pool: &Pool, state: &Path) -> Result<Map<Polled>> {
-    refresh_with(pool, state, &Policy::default(), &[])
+    refresh_with(pool, state, &[])
 }
 
 /// A reset uses an independent, authenticated CLI reading. An offer label
 /// itself can neither supply this balance nor approve additional spend.
-pub(crate) fn claude(pool: &Pool, state: &Path, rolling: bool) -> Result<bool> {
+pub(crate) fn claude(pool: &Pool, state: &Path) -> Result<bool> {
     let Some(c) = pool
         .collectors
         .get("claude")
@@ -487,12 +479,7 @@ pub(crate) fn claude(pool: &Pool, state: &Path, rolling: bool) -> Result<bool> {
     else {
         return Ok(false);
     };
-    let policy = if rolling {
-        Policy::configured(pool, &[], &c.windows)?
-    } else {
-        Policy::default()
-    };
-    Ok(poll(pool, state, "claude", c, &policy)?.is_ok())
+    Ok(poll(pool, state, "claude", c)?.is_ok())
 }
 
 pub(crate) struct GrantReview<'a> {
@@ -592,12 +579,7 @@ pub(crate) fn duet(
     sample.apply(pool, ledger, at, None)
 }
 
-fn refresh_with(
-    pool: &Pool,
-    state: &Path,
-    policy: &Policy,
-    selected: &[String],
-) -> Result<Map<Polled>> {
+fn refresh_with(pool: &Pool, state: &Path, selected: &[String]) -> Result<Map<Polled>> {
     let sources = if selected.is_empty() {
         pool.collectors.iter().collect()
     } else {
@@ -619,7 +601,7 @@ fn refresh_with(
             })
             .collect::<Result<Vec<_>>>()?
     };
-    collect(pool, state, sources, policy)
+    collect(pool, state, sources)
 }
 
 fn join<T>(reader: thread::ScopedJoinHandle<'_, Result<T>>) -> Result<T> {
@@ -627,12 +609,7 @@ fn join<T>(reader: thread::ScopedJoinHandle<'_, Result<T>>) -> Result<T> {
     result.map_err(|_| anyhow::anyhow!("collector panicked"))?
 }
 
-fn collect(
-    pool: &Pool,
-    state: &Path,
-    sources: Vec<(&String, &Collector)>,
-    policy: &Policy,
-) -> Result<Map<Polled>> {
+fn collect(pool: &Pool, state: &Path, sources: Vec<(&String, &Collector)>) -> Result<Map<Polled>> {
     let mut outcomes = Map::new();
     if sources.is_empty() {
         return Ok(outcomes);
@@ -642,7 +619,7 @@ fn collect(
         thread::scope(|scope| -> Result<()> {
             let threads: Vec<_> = chunk
                 .iter()
-                .map(|&(id, c)| (id, scope.spawn(move || poll(pool, state, id, c, policy))))
+                .map(|&(id, c)| (id, scope.spawn(move || poll(pool, state, id, c))))
                 .collect();
             for (id, reader) in threads {
                 outcomes.insert(id.clone(), join(reader)?);
@@ -657,47 +634,17 @@ pub(crate) fn collect_usage(
     pool: &Pool,
     state: &Path,
     collect: bool,
-    recovery: &[String],
-    rolling: &[String],
     selected: &[String],
 ) -> Result<Map<Polled>> {
     if collect {
-        if !selected.is_empty() {
-            for id in recovery.iter().chain(rolling) {
-                if !selected.iter().any(|name| collected_by(pool, name, id)) {
-                    if let Some((collector, _)) = pool
-                        .collectors
-                        .iter()
-                        .find(|(_, c)| c.windows.iter().any(|w| w == id))
-                    {
-                        anyhow::bail!(
-                            "recovery window {id} needs --collector {collector} (or omit --collector)"
-                        );
-                    }
-                    anyhow::bail!("select the collector for every recovery window");
-                }
-            }
-        }
-        refresh_with(
-            pool,
-            state,
-            &Policy::configured(pool, recovery, rolling)?,
-            selected,
-        )
+        refresh_with(pool, state, selected)
     } else {
         Ok(Map::new())
     }
 }
 
-pub fn usage(
-    pool: &Pool,
-    state: &Path,
-    collect: bool,
-    recovery: &[String],
-    rolling: &[String],
-    selected: &[String],
-) -> Result<Value> {
-    let collectors = collect_usage(pool, state, collect, recovery, rolling, selected)?;
+pub fn usage(pool: &Pool, state: &Path, collect: bool, selected: &[String]) -> Result<Value> {
+    let collectors = collect_usage(pool, state, collect, selected)?;
     let ledger = Ledger::load(state)?;
     let mut usage = snapshot(pool, &ledger, now(), collectors)?;
     crate::leftover::add_report(pool, state, &mut usage);
@@ -727,6 +674,7 @@ pub(crate) fn snapshot(
         let expired=g.expires_at.is_some_and(|t|t<=at);
         (id.clone(),json!({"billing":g.billing,"windows":g.windows,"used":used,"limit":g.limit,
             "remaining":if expired{0}else{g.limit.saturating_sub(used)},"active":active,"slots":g.slots,
+            "places":crate::extra::places(ledger,pool,id,at),"places_why":crate::extra::why(ledger,pool,id,at),
             "expires_at":g.expires_at,"expired":expired,"paused_until":ledger.paused_until(id,at),
             "may_use":ledger.told(pool,id,at)}))
     }).collect();

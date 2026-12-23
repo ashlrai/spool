@@ -121,6 +121,86 @@ fn a_terminal_gets_words_and_a_pipe_gets_json() {
     );
 }
 
+#[test]
+fn a_person_reads_what_happened_in_a_run_and_a_program_gets_every_event() {
+    let dir = tempfile::tempdir().unwrap();
+    run(dir.path(), false, &["up", "demo"]);
+    let pool = dir.path().join("demo/pool.json");
+    let with = |args: &[&'static str]| [&["--pool", pool.to_str().unwrap()], args].concat();
+
+    let (code, raw) = run(dir.path(), false, &with(&["trace", "next"]));
+    assert_eq!(code, 0, "{raw}");
+    let events: Vec<Value> = raw
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(events[0]["event"], "plan");
+    let (_, asked) = run(dir.path(), true, &with(&["trace", "next", "--json"]));
+    assert_eq!(asked, raw);
+
+    let (code, shown) = run(dir.path(), true, &with(&["trace", "next"]));
+    assert_eq!(code, 0, "{shown}");
+    let place = |text: &str| {
+        shown
+            .find(text)
+            .unwrap_or_else(|| panic!("{text}: {shown}"))
+    };
+    let order = [
+        place("next: verified, "),
+        place("0s       Chose "),
+        place("The check failed before anything was changed, as it should\n"),
+        place(" to read. It answered after "),
+        place(" to write. It answered after "),
+        place("The check passed"),
+    ];
+    assert!(order.is_sorted(), "{shown}");
+    assert!(!shown.contains('{') && !shown.contains("sha256"), "{shown}");
+}
+
+#[test]
+fn a_person_reads_why_a_check_failed_and_a_program_gets_the_same_as_json() {
+    let dir = tempfile::tempdir().unwrap();
+    let memory = tempfile::tempdir().unwrap();
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(dir.path())
+            .output();
+        assert!(out.unwrap().status.success());
+    };
+    git(&["init", "-q"]);
+    let list = json!({"version":1,"groups":[
+        {"id":"words","run":["sh","-c","echo first; echo 'say \"why\"'; exit 1"],"needs":["**"]},
+        {"id":"fine","run":["true"],"needs":["**"]}]});
+    fs::write(dir.path().join("checks.json"), list.to_string()).unwrap();
+    git(&["add", "."]);
+    let check = |terminal, args: &[&str]| {
+        let memory = ["check", "--memory", memory.path().to_str().unwrap()];
+        run(dir.path(), terminal, &[&memory, args].concat())
+    };
+    let (code, shown) = check(true, &[]);
+    assert_eq!(code, 1, "{shown}");
+    let (before, after) = shown.split_once("\nwords failed:\n\n").expect(&shown);
+    assert!(
+        before.contains("Status") && before.contains("failed"),
+        "{shown}"
+    );
+    assert!(
+        after.starts_with("  first\n  say \"why\"\n\nAll that it said is in "),
+        "{shown}"
+    );
+    assert!(!shown.contains('{'), "{shown}");
+    for (terminal, args) in [(true, &["--json"][..]), (false, &[])] {
+        let (code, raw) = check(terminal, args);
+        assert_eq!(code, 1, "{raw}");
+        // Beside it is what stderr says, before or after.
+        let from = &raw[raw.find("{\n").unwrap()..];
+        let mut values = serde_json::Deserializer::from_str(from).into_iter::<Value>();
+        let said = values.next().unwrap().unwrap();
+        assert_eq!(said["failed"][0]["id"], "words");
+    }
+}
+
 /// Presses a key once the picture is there. Prints all that was written, whether the
 /// terminal is as it was, and how Spool ended.
 const PICTURE: &str = r#"
@@ -152,6 +232,48 @@ while not over:
     while select.select([ours], [], [], 0.01)[0]: out += os.read(ours, 4096)
 print(json.dumps([out.decode(), termios.tcgetattr(theirs) == before, run.returncode]))
 "#;
+
+#[test]
+fn a_new_job_an_empty_list_and_a_missing_file_say_what_to_do() {
+    let dir = tempfile::tempdir().unwrap();
+    let at = |name: &str| dir.path().join(name);
+    let mission = json!({"version":1,"family":"fix","goal":"Fix it.","root":".","files":["a.txt"],
+        "writable":["a.txt"],"verify":["false"],"budget":1,"timeout_ms":5000});
+    let worker = json!({"group":"cpu","units":1,"context_bytes":8192,"command":["true"]});
+    let pool = json!({"version":1,"default":"one","groups":{"cpu":{"billing":"local","slots":1,"limit":5}},
+        "resources":{"one":worker},"actions":{"one":{"writer":"one"}}});
+    fs::write(at("a.txt"), "a\n").unwrap();
+    fs::write(at("mission.json"), mission.to_string()).unwrap();
+    fs::write(at("pool.json"), pool.to_string()).unwrap();
+    let run = |args: &[&str]| run(dir.path(), true, args);
+
+    let add = |id| run(&["queue", "add", "mission.json", "--id", id]);
+    let next = "`spool queue work --all-in --live` starts a shift.\n";
+    assert_eq!(add("one"), (0, format!("one is in the queue. {next}")));
+    // Who adds it again sees how far it is.
+    let (code, again) = add("one");
+    assert!(
+        code == 0 && again.contains("Duplicate          yes\n"),
+        "{again}"
+    );
+    run(&["queue", "pause"]);
+    let (_, paused) = add("two");
+    assert!(paused.contains("`spool queue resume`"), "{paused}");
+
+    let (code, said) = run(&["improve", "run", "improve.json", "--plan"]);
+    assert_eq!(code, 2);
+    assert!(
+        said.starts_with("spool: cannot find improve.json: "),
+        "{said}"
+    );
+
+    let (code, off) = run(&["outside", "--off"]);
+    assert_eq!(code, 0);
+    assert_eq!(
+        off,
+        "Spool does not look. `spool outside --on` turns it on again.\n"
+    );
+}
 
 #[test]
 fn a_picture_leaves_the_terminal_as_it_was() {
@@ -766,6 +888,46 @@ fn activity_says_why_the_last_failed_call_ended_and_where_to_look() {
     assert_eq!(code, 0, "{shown}");
     let told = "a: it ran out of time (see spool status q-slow)";
     assert!(shown.contains(told), "{shown}");
+}
+
+#[test]
+fn an_answer_that_is_missing_or_unknown_shows_which_there_are() {
+    let dir = tempfile::tempdir().unwrap();
+    let (code, shown) = run(dir.path(), false, &["up", "demo"]);
+    assert_eq!(code, 0, "{shown}");
+    let inbox = |args: &[&str]| {
+        let args = [&["--pool", "demo/pool.json"], args].concat();
+        run(dir.path(), true, &args)
+    };
+    let ask = [
+        "ask",
+        "Which name?",
+        "--choice",
+        "quiet",
+        "--from",
+        "builder",
+    ];
+    assert_eq!(inbox(&ask).0, 0);
+    let list = run(dir.path(), false, &["--pool", "demo/pool.json", "inbox"]);
+    let list: Value = serde_json::from_str(&list.1).unwrap();
+    let id = list["entries"][0]["id"].as_str().unwrap();
+    // Without an answer it used to wait for JSON and say nothing.
+    let (code, shown) = inbox(&["inbox", "answer", id]);
+    assert_eq!(code, 2, "{shown}");
+    let ways = "choose an answer: 1 (quiet), 2 (You decide), your own words in quotes";
+    assert!(shown.contains(ways), "{shown}");
+    let (code, shown) = inbox(&["inbox", "answer", "question-0", "1"]);
+    assert_eq!(code, 2, "{shown}");
+    let none = "nothing waits as question-0. `spool inbox` shows what does";
+    assert!(shown.contains(none), "{shown}");
+
+    // What was turned off is still there to be turned on.
+    assert_eq!(inbox(&["inbox", "always", "held"]).0, 0);
+    let (_, shown) = inbox(&["inbox", "always"]);
+    assert!(shown.contains("inbox always held --off  "), "{shown}");
+    assert_eq!(inbox(&["inbox", "always", "held", "--off"]).0, 0);
+    let (_, shown) = inbox(&["inbox", "always"]);
+    assert!(shown.contains("inbox always held      "), "{shown}");
 }
 
 #[test]

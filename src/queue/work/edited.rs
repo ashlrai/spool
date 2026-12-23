@@ -66,7 +66,6 @@ impl<'a> Source<'a> {
         // Not from the file again: that may be another version by now.
         let pool: Pool = crate::spec::parse(self.path, raw)?;
         pool.validate()?;
-        meter::QueueMeters::new(&pool, &self.opts.recover_window, &self.opts.rolling_return)?;
         Ok(pool)
     }
 

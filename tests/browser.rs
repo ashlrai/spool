@@ -715,17 +715,17 @@ fn repeated_register_is_refused_without_starting_python() {
 }
 
 #[test]
-fn rejected_reset_withdraws_the_previous_positive_balance() {
+fn a_reading_with_another_end_that_leaves_less_counts_at_once() {
     let f = Reader::registered();
     let at = now() - 5;
     f.message(grok(at), true);
     let mut changed = grok(at + 86400);
     changed["observed_at"] = json!(at + 1);
     changed["rows"][0][1] = json!("100% used");
-    f.message(changed, false);
+    f.message(changed, true);
     let usage = f.cli(&["usage"], 0);
     assert_eq!(usage["windows"]["g-week"]["remaining"], 0);
-    assert_eq!(usage["windows"]["g-week"]["unavailable_at"], at + 1);
+    assert_eq!(usage["windows"]["g-week"]["doubt"], true);
     assert!(usage["windows"]["unbound"]["unavailable_at"].is_null());
     f.message(grok(at + 2), true);
     f.message(grok(at), false);

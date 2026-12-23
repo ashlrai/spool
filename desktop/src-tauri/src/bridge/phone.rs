@@ -67,7 +67,6 @@ fn arguments(ws: &Workspace, policy: &PhonePolicy, allowed: &Path) -> Result<Vec
     if policy.start || !policy.leaders.is_empty() {
         args.push("--live");
         ws.flags(&mut args);
-        ws.rolling(&mut args);
     }
     if policy.start {
         args.extend(["--start", "--allowed-pool", path_str(allowed)?]);

@@ -9,31 +9,33 @@ use serde_json::{Value, json};
 use std::{collections::BTreeSet, fs, path::Path};
 
 const PAGE: &str = include_str!("../../docs/offers.md");
-const NEWS: &str = include_str!("../../adapters/news.py");
+pub(super) const NEWS: &str = include_str!("../../adapters/news.py");
 const DAY: u64 = 86_400;
 /// After so long without a look, an offer says that it is old.
 const OLD: u64 = 60 * DAY;
 
-struct Offer {
-    part: &'static str,
-    page: &'static str,
+pub(super) struct Offer<'a> {
+    part: &'a str,
+    pub(super) page: &'a str,
     /// Name, maker, for whom, what one gets, what one gives, day it was read, last day.
-    cells: [&'static str; 7],
+    pub(super) cells: [&'a str; 7],
+    /// The whole line.
+    pub(super) line: &'a str,
 }
 
 /// What this computer saw when it last looked at the page of an offer.
 #[derive(Default, Serialize, Deserialize)]
-struct Look {
+pub(super) struct Look {
     looked_at: u64,
     /// When the page last showed all it must.
     #[serde(default)]
     read_at: u64,
     /// What it no longer shows.
     #[serde(default)]
-    gone: Vec<String>,
+    pub(super) gone: Vec<String>,
 }
 
-fn table(text: &'static str) -> impl Iterator<Item = Offer> {
+pub(super) fn table(text: &str) -> impl Iterator<Item = Offer<'_>> {
     let mut part = "";
     text.lines().filter_map(move |line| {
         part = line.strip_prefix("## ").unwrap_or(part);
@@ -44,19 +46,25 @@ fn table(text: &'static str) -> impl Iterator<Item = Offer> {
         for (cell, text) in cells[1..].iter_mut().zip(row.split(" | ")) {
             *cell = text.trim();
         }
-        Some(Offer { part, page, cells })
+        Some(Offer {
+            part,
+            page,
+            cells,
+            line,
+        })
     })
 }
 
-impl Offer {
-    fn must_show(&self) -> BTreeSet<&'static str> {
+impl<'a> Offer<'a> {
+    pub(super) fn must_show(&self) -> BTreeSet<&'a str> {
         let get = self.cells[3];
         let bold = get.split("**").skip(1).step_by(2);
         let amounts = get
             .split_whitespace()
             .filter(|word| word.starts_with('$'))
             .map(|word| word.trim_end_matches(['.', ',']));
-        bold.chain(amounts).collect()
+        let shown = bold.chain(amounts);
+        shown.filter(|word| !word.trim().is_empty()).collect()
     }
 
     fn row(&self, look: Option<&Look>, at: u64) -> Value {
@@ -76,7 +84,7 @@ impl Offer {
 }
 
 /// Only the offers of makers whose plan or API is in this pool, and only until they end.
-fn fitting(text: &'static str, pool: &Pool, at: u64) -> impl Iterator<Item = Offer> {
+fn fitting<'a>(text: &'a str, pool: &Pool, at: u64) -> impl Iterator<Item = Offer<'a>> {
     let mine = holdings::makers(pool);
     table(text).filter(move |offer| {
         let of = |plan| mine.contains(&(offer.cells[1], plan));
@@ -90,7 +98,7 @@ fn fitting(text: &'static str, pool: &Pool, at: u64) -> impl Iterator<Item = Off
     })
 }
 
-fn looks(state: &Path) -> Map<Look> {
+pub(super) fn looks(state: &Path) -> Map<Look> {
     let raw = fs::read(state.join("offer-pages.json"));
     raw.ok()
         .and_then(|raw| serde_json::from_slice(&raw).ok())
@@ -105,11 +113,11 @@ pub(super) fn rows(pool: &Pool, state: &Path, at: u64) -> Vec<Value> {
 }
 
 /// What to look for on which page. Each one is read at most once a day.
-fn due(
-    offers: impl Iterator<Item = Offer>,
+fn due<'a>(
+    offers: impl Iterator<Item = Offer<'a>>,
     looks: &Map<Look>,
     at: u64,
-) -> Map<BTreeSet<&'static str>> {
+) -> Map<BTreeSet<&'a str>> {
     let seen = |page| {
         looks
             .get(page)

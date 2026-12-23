@@ -128,7 +128,7 @@ impl Template {
         let files = mission.snapshot(base)?;
         ensure!(
             !mission.verify_hints.is_empty(),
-            "discovery mission {} requires approved verifier hints",
+            "discovery mission {} needs verify_hints, the words that agents get when its check fails",
             source.display()
         );
         ensure!(
@@ -200,6 +200,7 @@ impl Template {
             definition_sha256,
             input_sha256: hash(&(&mission, &files, &verifier))?,
             pool_sha256: pool_sha256.to_owned(),
+            origin: origin(&mission, &root),
             ..Identity::default()
         };
         Ok(Snapshot {

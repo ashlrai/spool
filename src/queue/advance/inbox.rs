@@ -211,6 +211,10 @@ pub(super) fn register(p: &Producer) -> Result<Value> {
 
 pub(in crate::queue) fn cancel(q: &Queue, id: &str) -> Result<Value> {
     let _edit = q.edit()?;
+    ensure!(
+        path(q, id)?.symlink_metadata().is_ok(),
+        "there is no plan called {id}. `spool queue status` lists them"
+    );
     let mut t = match ticket(q, id) {
         Ok(t) => t,
         // A damaged registration publishes nothing, but a begun child could go on.
@@ -222,7 +226,10 @@ pub(in crate::queue) fn cancel(q: &Queue, id: &str) -> Result<Value> {
         }
         Err(e) => return Err(e),
     };
-    ensure!(t.active() || t.closed(), "plan is already terminal");
+    ensure!(
+        t.active() || t.closed(),
+        "{id} has ended already. `spool queue status` says how"
+    );
     if t.active() {
         t.progress.status = State::Cancelled;
         save(&path(q, id)?, &t)?;

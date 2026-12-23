@@ -456,6 +456,11 @@ fn page(host: &str, row: &Value, look: Option<&Look>, free: bool) -> Result<Stri
     if !free && !look.busy && can("checks") + can("caches") + can("work") + others > 0 {
         write!(text, "\n  Free it now: spool storage --free{place}")?;
     }
+    // Something is there, and none of it goes.
+    let caches = look.kinds.get("caches").filter(|k| k.bytes >= 1_000_000);
+    if caches.is_some_and(|k| k.removable + k.freed == 0) {
+        text += "\n  A tagged cache can go once nobody used it for 3 hours";
+    }
     let left = look.kinds.get("leftovers").map_or(0, |kind| kind.bytes);
     if left > 0 && row["leftovers"] == false {
         write!(

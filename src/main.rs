@@ -18,6 +18,7 @@ mod crashes;
 mod credit;
 mod docs;
 mod engine;
+mod extra;
 mod factories;
 mod feedback;
 mod fleet;
@@ -348,12 +349,6 @@ enum Command {
         /// Poll only these collectors, retaining other readings. Repeat per source.
         #[arg(long, requires = "refresh", value_name = "NAME", value_delimiter = ',')]
         collector: Vec<String>,
-        /// Confirm one return per subscription period across two fresh polls. Repeat per window.
-        #[arg(long, requires = "refresh", value_name = "ID", value_delimiter = ',')]
-        recover_window: Vec<String>,
-        /// Confirm each return after exhaustion in the same subscription period. Repeat per window.
-        #[arg(long, requires = "refresh", value_name = "ID", value_delimiter = ',')]
-        rolling_return: Vec<String>,
     },
     /// Say what is left of a credit that ends, as its page shows it.
     Credit(credit::Options),
@@ -419,6 +414,8 @@ enum Command {
     CheckLead,
     #[command(hide = true)]
     CheckReading,
+    #[command(hide = true)]
+    CheckOffer { original: PathBuf },
     #[command(hide = true)]
     CheckVerdict,
     /// Runs checks for the Spool on another computer, which starts it over SSH.
@@ -489,8 +486,14 @@ fn app(cli: Cli) -> Result<Value> {
     if matches!(cmd, Command::CheckReading) {
         return news::check_reading();
     }
+    if let Command::CheckOffer { original } = &cmd {
+        return offers::check(original);
+    }
     let cmd = match cmd {
-        Command::Check(options) => return checks::run(options, &cli.pool),
+        Command::Check(options) => {
+            let person = std::io::IsTerminal::is_terminal(&std::io::stdout()) && !cli.json;
+            return checks::run(options, &cli.pool, person);
+        }
         Command::Hands(ref options) if options.computer_only()? => return options.run_computer(),
         Command::Away => return checks::serve(),
         Command::Vault { action } => return vault::run(action, &cli.pool),
@@ -608,7 +611,8 @@ fn app(cli: Cli) -> Result<Value> {
             hands_outcomes,
             ..
         }) => {
-            trace::print(state, id, *hands_outcomes)?;
+            let person = std::io::IsTerminal::is_terminal(&std::io::stdout()) && !cli.json;
+            trace::print(state, id, *hands_outcomes, person)?;
             return Ok(Value::Null);
         }
         Command::Status(overview::Options { id: Some(id), .. }) => {
@@ -803,21 +807,12 @@ fn app(cli: Cli) -> Result<Value> {
         Command::Usage {
             refresh,
             collector,
-            recover_window,
-            rolling_return,
             watch,
             table,
             pace,
         } => {
             let snapshot = || -> Result<Value> {
-                let mut value = meter::usage(
-                    &pool,
-                    state,
-                    refresh,
-                    &recover_window,
-                    &rolling_return,
-                    &collector,
-                )?;
+                let mut value = meter::usage(&pool, state, refresh, &collector)?;
                 if pace {
                     pace::add_report(&pool, &mut value);
                 }
@@ -1070,6 +1065,7 @@ impl Command {
                 Self::Prove(_)
                     | Self::CheckLead
                     | Self::CheckReading
+                    | Self::CheckOffer { .. }
                     | Self::CheckVerdict
                     | Self::Hands(_)
             ),
@@ -1184,6 +1180,7 @@ fn serve() -> std::process::ExitCode {
             options.table.then_some(overview::table)
         }
         Some(Command::Activity(_)) if person => Some(activity::table),
+        Some(Command::Check(_)) if person => Some(checks::text),
         Some(Command::Improve {
             action: queue::improve::Action::Status { .. },
         }) if person => Some(queue::improve::newest::text),

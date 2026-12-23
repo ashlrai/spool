@@ -69,6 +69,15 @@ if '--probe' not in sys.argv:
         text
     }
 
+    /// What it says to whoever asks for something that does not work.
+    fn refused(&self, args: &[&str]) -> String {
+        let mut spool = Command::new(env!("CARGO_BIN_EXE_spool"));
+        let out = spool.current_dir(self.root()).arg("queue").args(args);
+        let out = out.output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "{args:?} {out:?}");
+        String::from_utf8(out.stderr).unwrap()
+    }
+
     fn run(&self, args: &[&str]) -> Value {
         serde_json::from_str(&self.invoke(args, 0)).unwrap()
     }
@@ -289,6 +298,13 @@ fn cancellation_and_input_drift_cannot_create_work() {
     d.enqueue("cancel", false);
     d.enqueue("drift", false);
     d.run(&["cancel-plan", "cancel"]);
+    let none = d.refused(&["cancel-plan", "other"]);
+    assert!(none.contains("there is no plan called other. `spool queue status` lists them"));
+    let drift = ["advance", "drift/plan.json", "--id", "drift", "--patch"];
+    let early = d.refused(&drift);
+    assert!(early.contains("drift has no result yet"), "{early}");
+    let step = d.refused(&drift[..4]);
+    assert!(step.contains("drift was given to the queue"), "{step}");
     fs::write(d.root().join("drift/solution.py"), "PRIVATE_CHANGED\n").unwrap();
     d.invoke(
         &["advance", "drift/plan.json", "--id", "drift", "--enqueue"],

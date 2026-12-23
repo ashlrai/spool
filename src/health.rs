@@ -377,7 +377,7 @@ pub fn doctor(pool: &Pool, state: &Path, permissions: &Permissions) -> Result<Va
             .clone()
             .stage_at(pool, std::slice::from_ref(id), at)
             .is_err_and(|e| e.to_string() == format!("{id} is turned off"));
-        !off && busy < g.slots as usize
+        !off && busy < crate::extra::places(&ledger, pool, &r.group, at) as usize
             && remaining as u128 >= r.units as u128
             && g.expires_at.is_none_or(|t| t > at)
             && g.windows.iter().chain(&r.windows).all(|w| {
@@ -432,7 +432,7 @@ pub(crate) fn diagnose(
             json!({
                 "group":r.group, "billing":g.billing, "host":r.host,
                 "probe":r.probe, "blocked":blocked, "leader_blocked":leads,
-                "observation":reports.get(id), "free_slots":(g.slots as usize).saturating_sub(busy),
+                "observation":reports.get(id), "free_slots":(crate::extra::places(ledger,pool,&r.group,at) as usize).saturating_sub(busy),
                 "remaining_units":remaining,"expires_at":g.expires_at,
                 "funding":crate::pace::writer(pool,ledger,at,id),
                 "authentication":"unknown","provider_quota":"unknown","credit_balance":"unknown",

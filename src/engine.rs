@@ -448,12 +448,20 @@ fn nobody(pool: &Pool, m: &Mission, excluded: Map<String>) -> String {
     }
     let mut text = "Nobody can take this job now.".to_owned();
     for (id, why) in &on {
+        // The app knows them by these names.
+        let why = if let Some(window) = why.strip_prefix("collector unavailable for ") {
+            format!("how much is left of {window} could not be read")
+        } else if let Some(window) = why.strip_prefix("missing observation for ") {
+            format!("nobody has read yet how much is left of {window}")
+        } else {
+            why.clone()
+        };
         text += &format!("\n  {id}: {why}");
     }
     if text.contains("resource disabled") {
         text += &format!("\n{switch}");
     }
-    if text.contains("observation for") || text.contains("collector unavailable") {
+    if text.contains("observation for") || text.contains("how much is left of") {
         text += "\nspool usage --refresh says why a reading is missing.";
     }
     text
@@ -516,12 +524,26 @@ impl Engine<'_> {
             m.requires.iter().all(|need| r.capabilities.contains(need)),
             "capability missing: {id}"
         );
-        // What the operator said of an earlier change is not public, even if the files are.
         ensure!(
-            !self.pool.groups[&r.group].shared || m.public && m.revision.is_none(),
-            "{id} shares what it gets with its maker, and this job is not public"
+            !self.pool.groups[&r.group].shared || m.shareable(),
+            "{id} shares what it gets with its maker, and {}",
+            if m.source.closed() {
+                "GitHub does not say anymore that this repository is public"
+            } else {
+                "this job is not public"
+            }
         );
         Ok(())
+    }
+
+    /// Whether it may get this job now. For an account that is shared that is up to
+    /// GitHub, because a repository can become private while its jobs wait.
+    pub(crate) fn may_get(&self, id: &str) -> Result<()> {
+        self.allowed(id)?;
+        if self.pool.groups[&self.pool.resources[id].group].shared {
+            self.mission.shareable_now();
+        }
+        self.allowed(id)
     }
 
     fn request(
@@ -662,8 +684,8 @@ impl Engine<'_> {
         let mut ledger = self.books()?;
         ledger.crowded = crate::compute::History::all_crowded(self.state, self.pool, at);
         if self.permissions.all_in {
-            ledger.early = crate::leftover::early(self.pool, self.state, &ledger, at);
-            ledger.given = crate::leftover::given(self.pool, self.state, &ledger, at);
+            let standing = crate::leftover::standing(self.pool, self.state, &ledger, at);
+            (ledger.early, ledger.given) = (standing.early, standing.given);
         }
         Ok(ledger)
     }
@@ -1404,7 +1426,7 @@ impl Engine<'_> {
         }
         let mut units = 0;
         for key in keys {
-            self.allowed(key)?;
+            self.may_get(key)?;
             let r = &self.pool.resources[key];
             ensure!(
                 input.len() <= r.input_limit(),
@@ -1419,7 +1441,7 @@ impl Engine<'_> {
         // Recheck the writer before paying for readers and again at handoff.
         // Never wait for a process while holding the shared capacity lock.
         if let Some(writer) = projected_writer {
-            self.allowed(writer)?;
+            self.may_get(writer)?;
         }
         let required = || keys.iter().chain(projected_writer);
         // In a queue, somebody else can take the place right before this.
@@ -1649,6 +1671,8 @@ impl Engine<'_> {
                     // Keep the reservation charged. Record the group pause
                     // before joining so a crash can only leave a held call.
                     change(self.state, |l| {
+                        let group = &self.pool.resources[key].group;
+                        crate::extra::refused(l, self.pool, group, until, now());
                         l.pause_group(self.pool, key, until, now());
                         Ok(())
                     })?;
@@ -1689,6 +1713,10 @@ impl Engine<'_> {
         let hear = |l: &mut Ledger| {
             for (key, answered, ms, first) in heard {
                 rests::heard(l, &with, key, &self.mission.family, answered, ms);
+                if answered == Some(true) {
+                    let group = &self.pool.resources[key].group;
+                    crate::extra::worked(l, self.pool, group, now());
+                }
                 if let Some((worker, first_ms)) = first {
                     l.calls.first_step(key, worker, first_ms);
                 }
@@ -1719,11 +1747,12 @@ impl Engine<'_> {
             json!({"step":step,"role":role,"elapsed_ms":start.elapsed().as_millis()}),
         )?;
         change(self.state, |l| {
-            l.pending.remove(&rec.id);
             for (key, works) in told {
                 sign_ins::heard(l, self.pool, key, works);
             }
+            // This also asks how many calls ran at once, and this one is among them.
             hear(l);
+            l.pending.remove(&rec.id);
             for (key, cost) in costs {
                 l.usage.settle(self.pool, key, sent, cost, now())?;
             }
@@ -1837,17 +1866,19 @@ impl Engine<'_> {
         ((!own || proof) && !crate::storage::trial(self.state)).then(|| cores::take(None))
     }
 
-    /// The same, or false when another computer proved the change meanwhile. A
+    /// The same, or how the proof of the change ended on another computer meanwhile. A
     /// sandbox is set up for this computer alone, so its checks stay here.
-    fn room(&self, files: &Map<String>, command: &[String]) -> (Option<cores::Turn>, bool) {
+    fn room(
+        &self,
+        files: &Map<String>,
+        command: &[String],
+    ) -> Result<Option<cores::Turn>, crate::checks::Said> {
         let hosts = crate::fleet::checkers(self.pool);
         let alone = hosts.is_empty() || self.pool.check_inside.is_some();
         if alone || !self.proves(files, command).1 {
-            return (self.turn(files, command), true);
+            return Ok(self.turn(files, command));
         }
-        let turn = crate::checks::elsewhere(hosts, command, files);
-        let here = turn.is_some();
-        (turn, here)
+        crate::checks::elsewhere(hosts, command, files).map(Some)
     }
 
     fn test_command(
@@ -1858,18 +1889,25 @@ impl Engine<'_> {
         admitted: &dyn Fn() -> Result<()>,
     ) -> Result<(crate::transport::Output, Option<&'static str>)> {
         // It can take a while, so it is no part of the time for the check.
-        let (_turn, here) = self.room(files, command);
+        let room = self.room(files, command);
         self.verify_inputs()?;
-        if !here {
-            admitted()?;
-            let proven = crate::transport::Output {
-                success: true,
-                code: Some(0),
-                signal: None,
-                stdout: vec![],
-            };
-            return Ok((proven, None));
-        }
+        let _turn = match room {
+            Ok(turn) => turn,
+            Err(why) => {
+                admitted()?;
+                // As `spool prove` answers here.
+                let stdout = why.as_ref().map_or(vec![], |why| {
+                    json!({"version":1,"failed":[why]}).to_string().into_bytes()
+                });
+                let proven = crate::transport::Output {
+                    success: why.is_none(),
+                    code: Some(why.is_some().into()),
+                    signal: None,
+                    stdout,
+                };
+                return Ok((proven, None));
+            }
+        };
         let once = || {
             let dir = crate::storage::Folder::new()?;
             materialize(dir.path(), files)?;

@@ -90,7 +90,14 @@ pub fn run(options: &Options) -> Result<Value> {
     if let Some(id) = &options.brief {
         return brief::run(brief::find(&sessions, id)?);
     }
-    Ok(json!({"version":1,"as_of":at,"on":on,"sessions":sessions}))
+    let mut seen = json!({"version":1,"as_of":at,"on":on,"sessions":sessions});
+    if !on {
+        seen["summary"] = json!("Spool does not look. `spool outside --on` turns it on again.");
+    } else if sessions.is_empty() {
+        seen["summary"] =
+            json!("You have no session outside Spool, and had none in the last hour.");
+    }
+    Ok(seen)
 }
 
 fn look(at: u64) -> Vec<Session> {
