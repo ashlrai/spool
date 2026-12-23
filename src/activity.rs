@@ -355,6 +355,7 @@ pub(crate) fn scan_dirs<T: Send>(
     for (_, path, size) in found.into_iter().take(most) {
         if size > left {
             truncated = true;
+            unreadable += usize::from(size > MAX_BODY);
             continue;
         }
         // Its size alone refuses it, so it costs no read and no limit.

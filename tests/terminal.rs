@@ -657,6 +657,7 @@ fn activity_says_when_a_run_cannot_be_read_or_is_left_out() {
         .find(|row| row["run"] == "q-old")
         .unwrap_or_else(|| panic!("{piped}"));
     assert_eq!(old["calls"][0]["outcome"], "replied");
+    assert_eq!(report["unreadable"].as_u64(), Some(2), "{report}");
 }
 
 #[test]
