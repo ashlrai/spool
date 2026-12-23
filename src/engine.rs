@@ -205,10 +205,13 @@ impl Outcome {
         }
     }
 
-    /// Whether it stopped before its model said anything, and nobody knows why.
+    /// Whether it stopped and nobody knows why, or its answer could not be read.
     fn unexplained(&self) -> bool {
         match self {
-            Self::Rejected("worker_stopped", Some(("stage", stage))) => stage == "transport",
+            Self::Rejected("worker_stopped", Some(("stage", stage))) => !matches!(
+                stage.as_str(),
+                "deadline" | "setup" | "reply_size" | "no_answer" | "signed_out"
+            ),
             Self::Rejected("worker_stopped" | "dispatch_declined", _) => true,
             _ => false,
         }
