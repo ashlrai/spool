@@ -2476,6 +2476,46 @@ fn resume_explains_what_to_do_when_a_leader_receipt_changed() {
     assert_eq!(f.calls(), calls);
 }
 
+#[test]
+fn resume_explains_which_leader_option_changed_and_how_to_continue() {
+    let f = Fixture::new();
+    f.cli(
+        &[
+            "lead",
+            "--id",
+            "turn",
+            "--resource",
+            "api",
+            "--allow",
+            "api",
+            "--all-in",
+            "--live",
+        ],
+        TURN,
+        0,
+    );
+    let calls = f.calls();
+    let err = f.cli(RESUME, "", 2);
+    let message = err["error"].as_str().unwrap();
+    assert!(message.contains("--allow api"), "{message}");
+    assert!(message.contains("under a new --id"), "{message}");
+    let err = f.cli(
+        &[RESUME, &["--allow", "api", "--resource", "primary"]].concat(),
+        "",
+        2,
+    );
+    let message = err["error"].as_str().unwrap();
+    assert!(message.contains("omit --resource"), "{message}");
+    let err = f.cli(
+        &[RESUME, &["--allow", "api", "--budget", "9"]].concat(),
+        "",
+        2,
+    );
+    let message = err["error"].as_str().unwrap();
+    assert!(message.contains("omit --budget"), "{message}");
+    assert_eq!(f.calls(), calls);
+}
+
 /// Its first worker is one that came with Spool, for Claude Code.
 fn with_claude() -> Fixture {
     let mut f = Fixture::new();
