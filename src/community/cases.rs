@@ -917,10 +917,7 @@ mod tests {
 
     #[test]
     fn pause_example_does_not_scan_the_input_space() {
-        let c = Challenge {
-            rule: Pause,
-            n: 1,
-        };
+        let c = Challenge { rule: Pause, n: 1 };
         let mut checked = 0;
         let found = c.find_example(|v| {
             checked += 1;
