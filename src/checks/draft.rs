@@ -668,7 +668,6 @@ impl<'a> Project<'a> {
     /// Prepare the whole folder, sharing the install before trying any checks.
     fn stage(&mut self, room: &Room, draft: &mut Draft) -> Result<Result<Probe, Rejection>> {
         let (files, group) = (self.files, &mut draft.group);
-        self.prepare(group);
         let programs = [&group.first, &group.run].map(|run| run.first());
         if let Some(none) = programs.into_iter().flatten().find(|p| !found(p)) {
             return Ok(Err((lacks(std::slice::from_ref(none)), String::new())));
@@ -940,6 +939,18 @@ fn page(plan: &Plan) -> Result<String> {
     Ok(out.trim_start().to_owned() + "\n")
 }
 
+fn batch(found: &mut std::iter::Peekable<impl Iterator<Item = Draft>>, jobs: usize) -> Vec<Draft> {
+    let (mut batch, mut left) = (vec![], jobs.max(1));
+    while let Some(next) = found.peek() {
+        if !batch.is_empty() && next.group.cores > left {
+            break;
+        }
+        left = left.saturating_sub(next.group.cores);
+        batch.extend(found.next());
+    }
+    batch
+}
+
 pub(super) fn write(repo: &Path, memory: &Path, jobs: usize, list: bool) -> Result<Value> {
     let began = Instant::now();
     let at = repo.join(FILE);
@@ -997,10 +1008,13 @@ pub(super) fn write(repo: &Path, memory: &Path, jobs: usize, list: bool) -> Resu
         }
     }
     let mut drafts = vec![];
-    let mut found = found.into_iter();
+    for draft in &mut found {
+        project.prepare(&mut draft.group);
+    }
+    let mut found = found.into_iter().peekable();
     loop {
         let mut staged = vec![];
-        for mut draft in found.by_ref().take(jobs.max(1)) {
+        for mut draft in batch(&mut found, jobs) {
             let probe = project.stage(&room, &mut draft)?;
             staged.push((draft, probe));
         }
@@ -1130,6 +1144,31 @@ fn nothing(mut out: Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn discovery_batches_fit_the_core_budget_in_order() {
+        let found = [4, 1, 4, 8, 1, 1].into_iter().map(|cores| Draft {
+            group: Group {
+                cores,
+                ..group("test", argv("true"), vec![])
+            },
+            from: String::new(),
+            seconds: 0.0,
+            note: "",
+        });
+        let mut found = found.peekable();
+        let sizes = |found: &mut _| {
+            batch(found, 5)
+                .into_iter()
+                .map(|draft| draft.group.cores)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(sizes(&mut found), [4, 1]);
+        assert_eq!(sizes(&mut found), [4]);
+        assert_eq!(sizes(&mut found), [8]);
+        assert_eq!(sizes(&mut found), [1, 1]);
+        assert!(sizes(&mut found).is_empty());
+    }
 
     /// What is found in a project with these files, and why the rest is not.
     fn look(text: &[(&str, &str)]) -> (Vec<String>, String) {
