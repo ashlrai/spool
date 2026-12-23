@@ -23,9 +23,17 @@ from threading import Thread
 import time
 
 
+if not globals().get("READY"):
+    import runpy
+    from pathlib import Path
+
+    _runtime = runpy.run_path(str(Path(__file__).resolve().with_name("runtime.py")))
+    globals().update((key, _runtime[key]) for key in _runtime if not key.startswith("_"))
+
 # The public goal and prompt of each kind of challenge, without the size, so
 # that the list can grow. Coverage and mutable labels do not count. Changes to
 # the wording require a fresh review. See hosted.md.
+
 CATALOG = "2cfcd49bfc03ae7f388a8d2bf5c93b78f1f168b5194e575aa0a631cabd751591"
 # The largest number in an answer to each kind.
 KINDS = dict(alias=64, busy=64, checks=150, grant=64, pause=149, tie=64, turn=250, weekly=64)
@@ -398,12 +406,7 @@ def directory(path, private=False):
 
 
 def sync(path):
-    if not WINDOWS:
-        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            os.fsync(fd)
-        finally:
-            os.close(fd)
+    sync_directory(path)
 
 
 def once(path, obj):

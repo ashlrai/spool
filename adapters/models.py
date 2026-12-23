@@ -12,7 +12,7 @@ inventory uses the current local installation. Public catalogs are hints
 only. A listed model does not establish account access or a usable quota.
 """
 
-from concurrent.futures import Future, wait
+from concurrent.futures import wait
 from contextlib import suppress
 import http.client
 import json
@@ -20,14 +20,20 @@ import os
 import re
 import shutil
 import signal
-import ssl
 import subprocess
 import sys
 import tempfile
-from threading import Thread
 import time
 from urllib.parse import urlsplit
 
+
+
+if not globals().get("READY"):
+    import runpy
+    from pathlib import Path
+
+    _runtime = runpy.run_path(str(Path(__file__).resolve().with_name("runtime.py")))
+    globals().update((key, _runtime[key]) for key in _runtime if not key.startswith("_"))
 
 LIMIT = 2 * 1024 * 1024
 MAX_MODELS = 256
@@ -72,16 +78,7 @@ def decode(raw):
 def task(fn, *args):
     # A socket timeout alone cannot bound DNS or a slowly trickling response.
     # Daemon workers never keep a finished one-shot adapter alive.
-    future = Future()
-
-    def run():
-        try:
-            future.set_result(fn(*args))
-        except Exception as exc:
-            future.set_exception(exc)
-
-    Thread(target=run, daemon=True).start()
-    return future
+    return background(fn, *args)
 
 
 def inventory(rows):
@@ -358,20 +355,6 @@ def candidates(source, text):
         require(len(ids) <= MAX_MODELS)
     return [row["id"] for row in inventory([(name, []) for name in ids])]
 
-
-def trust():
-    """Verify every certificate, without SSLKEYLOGFILE."""
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-    context.load_default_certs()
-    # Python from python.org comes to a Mac with no root certificates. Use the
-    # set that macOS itself maintains, so a fresh computer can connect.
-    if (
-        sys.platform == "darwin"
-        and not context.cert_store_stats()["x509_ca"]
-        and not ssl.get_default_verify_paths().capath
-    ):
-        context.load_verify_locations("/etc/ssl/cert.pem")
-    return context
 
 
 def catalog(source):

@@ -12,7 +12,7 @@ docs/integrations.md for the supported managers and update boundaries.
 from __future__ import annotations
 
 import argparse
-from concurrent.futures import Future, TimeoutError as FutureTimeout, wait
+from concurrent.futures import TimeoutError as FutureTimeout, wait
 from contextlib import closing
 from dataclasses import dataclass
 import hashlib
@@ -24,14 +24,21 @@ import platform
 import plistlib
 import re
 import shutil
-import ssl
 import stat
 import subprocess
 import sys
 import tarfile
 import tempfile
-from threading import Lock, Thread
+from threading import Lock
 import time
+
+
+if not globals().get("READY"):
+    import runpy
+    from pathlib import Path
+
+    _runtime = runpy.run_path(str(Path(__file__).resolve().with_name("runtime.py")))
+    globals().update((key, _runtime[key]) for key in _runtime if not key.startswith("_"))
 
 PLATFORM = "windows" if os.name == "nt" else "macos" if sys.platform == "darwin" else "linux"
 HOME = Path.home()
@@ -132,41 +139,7 @@ def bounded(path):
 
 
 def read_bounded(stream):
-    data = bytearray()
-    while len(data) <= LIMIT:
-        chunk = stream.read(min(65536, LIMIT + 1 - len(data)))
-        if not chunk:
-            break
-        data.extend(chunk)
-    return bytes(data)
-
-
-def background(fn, *args):
-    future = Future()
-
-    def run():
-        try:
-            future.set_result(fn(*args))
-        except Exception as exc:
-            future.set_exception(exc)
-
-    Thread(target=run, daemon=True).start()
-    return future
-
-
-def trust():
-    """Verify every certificate, without SSLKEYLOGFILE."""
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-    context.load_default_certs()
-    # Python from python.org comes to a Mac with no root certificates. Use the
-    # set that macOS itself maintains, so a fresh computer can connect.
-    if (
-        sys.platform == "darwin"
-        and not context.cert_store_stats()["x509_ca"]
-        and not ssl.get_default_verify_paths().capath
-    ):
-        context.load_verify_locations("/etc/ssl/cert.pem")
-    return context
+    return read_upto(stream, LIMIT)
 
 
 def get(conn, path):

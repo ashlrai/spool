@@ -4,11 +4,11 @@
   python3 -I -S integrations.py                # standard SDK locations only
   python3 -I -S integrations.py --refresh      # also ask local CLIs for metadata
 
-Single file so the Rust binary can supply it over stdin. Never echo provider
+The engine supplies this over stdin, with the shared runtime in front. Never echo provider
 diagnostics, argv, arbitrary names, server URLs, credentials or tool schemas.
 """
 
-from concurrent.futures import FIRST_COMPLETED, Future, wait
+from concurrent.futures import FIRST_COMPLETED, wait
 from contextlib import suppress
 import json
 import os
@@ -21,9 +21,16 @@ import subprocess
 import sys
 import sysconfig
 import tempfile
-from threading import Thread
 import time
 
+
+
+if not globals().get("READY"):
+    import runpy
+    from pathlib import Path
+
+    _runtime = runpy.run_path(str(Path(__file__).resolve().with_name("runtime.py")))
+    globals().update((key, _runtime[key]) for key in _runtime if not key.startswith("_"))
 
 WINDOWS = os.name == "nt"
 LIMIT = 16 * 1024 * 1024
@@ -348,16 +355,7 @@ def server(child, found):
 
 
 def task(fn, *args):
-    future = Future()
-
-    def run():
-        try:
-            future.set_result(fn(*args))
-        except Exception as exc:
-            future.set_exception(exc)
-
-    Thread(target=run, daemon=True).start()
-    return future
+    return background(fn, *args)
 
 
 def run_cli(command, cwd, env, deadline, found=None):
