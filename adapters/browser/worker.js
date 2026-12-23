@@ -90,6 +90,8 @@ async function bounded(promise, ms) {
 
 async function capture({ source, account, labels, offers }, ticket, lease) {
   if (!Object.hasOwn(pages, source)) return null;
+  // Only Claude's page has an offer panel. The host takes an offer from no other source.
+  offers = offers === true && source === "claude";
   const url = pages[source];
   const origins = [new URL(url).origin + "/*"];
   if (!await chrome.permissions.contains({ origins })) {

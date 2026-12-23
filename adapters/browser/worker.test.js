@@ -410,6 +410,24 @@ test("an offer reaches the host only with its known fields", async () => {
   }
 });
 
+test("offers belong to Claude alone, as in the host", async () => {
+  const usage = [["weekly", "12% used", "Resets Mar 4, 2031 (UTC)"]];
+  const w = worker({
+    profiles: [{ source: "grok", account: "Example Org", labels: ["weekly"], offers: true }],
+    read: ({ result }) => { result.result = usage; },
+  });
+  await w.click();
+  assert.deepEqual(w.reads[0].args, ["grok", "Example Org", ["weekly"]]);
+  assert.deepEqual(w.sent[0].payload, { version: 1, source: "grok", observed_at: 2_000_000_000, rows: usage });
+  assert.match(w.titles.at(-1), /grok: accepted/);
+
+  const truthy = worker({ profiles: [{ ...profile, offers: "yes" }] });
+  await truthy.click();
+  assert.deepEqual(truthy.reads[0].args, ["claude", null, ["This week"]]);
+  assert.deepEqual(truthy.sent[0].payload.rows, rows);
+  assert.equal("offer" in truthy.sent[0].payload, false);
+});
+
 test("activation during the last ownership check invalidates even two matching reads", async () => {
   const w = worker({ get(tab) {
     if (w.reads.length === 2 && w.finalCheck) w.chrome.tabs.onActivated.fire({ tabId: tab.id });
