@@ -583,6 +583,13 @@ class Import(unittest.TestCase):
             self.convert(*note_args)
         self.assertEqual(self.run_adapter(note_args, ok=False)["reason"], "unsupported_format")
 
+    def test_oversized_json_integer_reports_unsupported_format(self):
+        self.chat.write_bytes(b"[" + b"9" * 5000 + b"]")
+        args = self.args("chatgpt", self.chat, *SCOPE)
+        with self.assertRaisesRegex(converter.Refused, "unsupported_format"):
+            self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "unsupported_format")
+
     def test_malformed_chatgpt_conversation_reports_refused_reason(self):
         args = self.args("chatgpt", self.chat, *SCOPE)
         for mutate, reason in (

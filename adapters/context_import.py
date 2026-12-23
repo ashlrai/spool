@@ -83,7 +83,7 @@ def decode(raw):
     try:
         return json.loads(raw.decode("utf-8-sig"), object_pairs_hook=unique,
                           parse_constant=lambda _: require(False))
-    except (UnicodeDecodeError, json.JSONDecodeError):
+    except (UnicodeDecodeError, ValueError):
         raise Refused("unsupported_format")
 
 
