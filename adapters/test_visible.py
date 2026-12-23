@@ -379,6 +379,16 @@ if (run(["safari", URLS]) !== "") process.exit(1);
 """.replace("URLS", json.dumps(visible._PROFILES["claude"][0]))
         self.node(harness, visible._PROGRAMS["claude", False])
 
+    def test_missing_frontmost_application_returns_empty(self):
+        harness = r"""
+const ObjC = {import() {}, unwrap:x => x};
+const $ = {NSWorkspace:{sharedWorkspace:{frontmostApplication:null}}};
+const Application = () => { process.exit(2); };
+BODY
+if (run(["safari", URLS]) !== "") process.exit(1);
+""".replace("URLS", json.dumps(visible._PROFILES["claude"][0]))
+        self.node(harness, visible._PROGRAMS["claude", False])
+
 
 class VisibleTests(unittest.TestCase):
     def setUp(self):

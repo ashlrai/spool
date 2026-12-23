@@ -221,7 +221,8 @@ function run(argv) {
     const chrome = argv[0] === 'chrome', urls = argv[1].split(' '), label = argv[2];
     const bundle = chrome ? 'com.google.Chrome' : 'com.apple.Safari';
     function foreground() {
-        return ObjC.unwrap($.NSWorkspace.sharedWorkspace.frontmostApplication.bundleIdentifier) === bundle;
+        const front = $.NSWorkspace.sharedWorkspace.frontmostApplication;
+        return !!front && ObjC.unwrap(front.bundleIdentifier) === bundle;
     }
     if (!foreground()) return '';
     const app = Application(bundle);
