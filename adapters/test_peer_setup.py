@@ -690,3 +690,22 @@ class PeerSetupTests(unittest.TestCase):
             with patch.object(peer, "FENCE", bad):
                 self.call("unsafe", "absent", PAYLOAD)
         self.assertEqual(list(self.home.iterdir()), [])
+
+    def test_upgrade_scans_folder_once_to_prune_stale_files(self):
+        self.prior()
+        stage = self.folder / f".worker-stage-{'0' * 32}"
+        old_backup = self.folder / f".worker-{'0' * 64}.bak"
+        stage.write_bytes(b"stale")
+        old_backup.write_bytes(b"old")
+        original = os.scandir
+        scans = 0
+
+        def count(path):
+            nonlocal scans
+            scans += 1
+            return original(path)
+
+        with patch.object(os, "scandir", count):
+            self.call("upgraded", BEFORE, PAYLOAD, current=AFTER, backup=BEFORE)
+        self.assertEqual(scans, 1)
+        self.assertEqual(set(self.folder.iterdir()), {self.worker, self.backup})

@@ -266,21 +266,24 @@ def setup(worker_sha256, expected, payload_hex):
         unchanged(expected == (old or "absent") and (stale or old != worker_sha256))
         if works():
             return "busy", None, None
-        def prune(match):
-            with os.scandir(folder) as entries:
-                for entry in entries:
-                    if match(entry.name):
-                        with suppress(OSError):
-                            if entry.is_file(follow_symlinks=False):
-                                os.unlink(entry.name, dir_fd=folder)
-
-        # A killed install leaves its stage file. Nobody else holds the lock.
-        prune(lambda name: name.startswith(".worker-stage-"))
+        backup_name = None
         if previous and old != worker_sha256:
             backup_name = f".worker-{old}.bak"
             # An interrupted upgrade leaves a valid backup. Reuse only an exact copy.
             saved = read(folder, backup_name)
             unchanged(saved is None or saved[1] == previous[1])
+        # A killed install leaves its stage file, and earlier upgrades leave old backups.
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                name = entry.name
+                stale_stage = name.startswith(".worker-stage-")
+                old_backup = (backup_name is not None and name != backup_name
+                              and name.startswith(".worker-") and name.endswith(".bak")
+                              and DIGEST.fullmatch(name[8:-4]))
+                if stale_stage or old_backup:
+                    with suppress(OSError):
+                        if entry.is_file(follow_symlinks=False):
+                            os.unlink(name, dir_fd=folder)
         if not previous:
             # A crash must not lose a new folder, even one left by an earlier attempt.
             os.fsync(root)
@@ -298,9 +301,6 @@ def setup(worker_sha256, expected, payload_hex):
                 # The earlier attempt may have stopped before syncing its backup.
                 os.fsync(folder)
         publish(folder, WORKER, payload, previous, guard)
-        if previous:
-            prune(lambda name: name != backup_name and name.startswith(".worker-")
-                  and name.endswith(".bak") and DIGEST.fullmatch(name[8:-4]))
         return "upgraded" if old else "installed", worker_sha256, old
 
 
