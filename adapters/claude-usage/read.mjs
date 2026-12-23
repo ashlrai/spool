@@ -316,9 +316,13 @@ export async function collect(query, options, config) {
 export function executable(directories, windows) {
   // Never select a .cmd or .bat shim for direct native execution. Check
   // the final target as well as the name supplied by the PATH directory.
+  const seen = new Set();
   for (const dir of directories) {
     if (!isAbsolute(dir)) continue;
     const candidate = join(dir, windows ? "claude.exe" : "claude");
+    const key = windows ? candidate.toLowerCase() : candidate;
+    if (seen.has(key)) continue;
+    seen.add(key);
     try {
       const path = windows ? realpathSync.native(candidate) : candidate;
       if (windows && !path.toLowerCase().endsWith(".exe")) continue;

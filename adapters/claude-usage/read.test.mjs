@@ -1,9 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import {
+import fs, {
   copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync,
 } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { collect, executable, observation } from "./read.mjs";
@@ -198,6 +199,58 @@ test("Windows lookup skips cmd, bat, directories and links to non-exe files", (t
   const native = join(programs, "claude.exe");
   writeFileSync(native, "", { mode: 0o700 });
   assert.equal(executable([root, programs], true), realpathSync.native(native));
+});
+
+test("PATH lookup checks each directory once when entries repeat", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "spool-dup-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const empty = join(root, "empty");
+  const programs = join(root, "programs");
+  mkdirSync(empty);
+  mkdirSync(programs);
+  const unix = join(programs, "claude");
+  const exe = join(programs, "claude.exe");
+  writeFileSync(unix, "", { mode: 0o700 });
+  writeFileSync(exe, "", { mode: 0o700 });
+  const { accessSync, realpathSync: realpath } = fs;
+  let checks = 0;
+  let resolves = 0;
+  fs.accessSync = (...args) => {
+    checks++;
+    return accessSync(...args);
+  };
+  fs.realpathSync = Object.assign((...args) => realpath(...args), {
+    native: (...args) => {
+      resolves++;
+      return realpath.native(...args);
+    },
+  });
+  syncBuiltinESMExports();
+  let foundUnix;
+  let unixChecks;
+  let foundWin;
+  let winResolves;
+  let winChecks;
+  try {
+    foundUnix = executable([...Array(10).fill(empty), empty + "/", empty + "/.", programs], false);
+    unixChecks = checks;
+    checks = 0;
+    foundWin = executable(
+      [...Array(10).fill(empty), empty + "/", empty.toUpperCase(), programs],
+      true,
+    );
+    winResolves = resolves;
+    winChecks = checks;
+  } finally {
+    fs.accessSync = accessSync;
+    fs.realpathSync = realpath;
+    syncBuiltinESMExports();
+  }
+  assert.equal(foundUnix, unix);
+  assert.equal(unixChecks, 2);
+  assert.equal(foundWin, realpathSync.native(exe));
+  assert.equal(winResolves, 2);
+  assert.equal(winChecks, 1);
 });
 
 function mock(commands, data, state, models) {
