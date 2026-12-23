@@ -104,6 +104,7 @@ a{text-underline-offset:.2em}
 .ship a{min-height:44px}
 /* Each maker keeps one thread color, as in the app. */
 [data-thread=claude]{--thread:#d97757}
+[data-thread=claude-duet]{--thread:#d97757;--second:var(--ink)}
 [data-thread=anthropic]{--thread:#b9836b}
 [data-thread=gemini],[data-thread=antigravity]{--thread:#3d86f5}
 [data-thread=codex]{--thread:#7469f2}
@@ -118,7 +119,7 @@ a{text-underline-offset:.2em}
 .spools .words{font-size:.9375rem;font-weight:500;letter-spacing:0}
 .gauge{width:44px;height:48.4px}
 .core{fill:var(--rule)}.flange{fill:var(--faint)}
-.thread{fill:var(--thread,var(--brand))}.thread rect:nth-child(even){opacity:.8}
+.thread{fill:var(--thread,var(--brand))}.thread rect:nth-child(even){fill:var(--second,var(--thread,var(--brand)));opacity:.8}
 .unread .core{fill:none;stroke:var(--faint);stroke-dasharray:3 3}
 .old{opacity:.45}
 dialog{position:fixed;inset:auto 0 0;width:100%;max-width:640px;max-height:88dvh;margin:0 auto;padding:0;border:0;border-radius:22px 22px 0 0;background:var(--bg);color:inherit;overflow:auto;overscroll-behavior:contain}

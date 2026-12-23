@@ -84,10 +84,9 @@ check it.
 
 ## Check a download before you run it
 
-GitHub notes for each file which workflow built it from which commit. With
-[GitHub's command line](https://cli.github.com) 2.88.1 or newer, signed in.
-Choose the command line filename for your system from the table above. This example is
-for a Mac with an Apple chip:
+GitHub notes for each file which workflow built it from which commit. To see it, you
+need [GitHub's command line](https://cli.github.com) 2.88.1 or newer, signed in. This
+example is for a Mac with an Apple chip. The table above has the names of the other files:
 
 ```sh
 tag=v0.1.10

@@ -39,6 +39,39 @@ fn digest(text: &str) -> Result<String> {
     Ok(text.to_owned())
 }
 
+impl Permissions {
+    fn obstacle(&self) -> Option<&'static str> {
+        Some(match self.chrome {
+            _ if !self.accessibility => {
+                "Spool needs Accessibility to read Claude's usage page. Allow it in System Settings, under Privacy & Security."
+            }
+            Automation::Allowed => return None,
+            Automation::Prompt => {
+                "macOS has to let Spool find pages in Google Chrome. Request it in Usage, under Offers."
+            }
+            Automation::Denied => {
+                "Switch on Google Chrome for Spool in System Settings, under Privacy & Security, Automation."
+            }
+            Automation::Closed => {
+                "Google Chrome is closed. Spool reads this on Claude's usage page there."
+            }
+            Automation::Ambiguous => "More than one Google Chrome is running. Quit all but one.",
+            Automation::Unavailable => "Google Chrome does not answer. Start it again.",
+        })
+    }
+}
+
+/// What keeps this launcher from reading Claude's usage page, if anything does.
+pub(crate) fn obstacle() -> Option<String> {
+    if !cfg!(target_os = "macos") {
+        return Some("Here only Spool's Chrome extension can read Claude's usage page.".into());
+    }
+    match probe(None) {
+        Ok(access) => access.obstacle().map(Into::into),
+        Err(error) => Some(format!("{error}.")),
+    }
+}
+
 fn probe(request: Option<&str>) -> Result<Permissions> {
     let dir = tempfile::tempdir()?;
     let mut args = vec!["-"];
@@ -150,6 +183,29 @@ mod tests {
             ok()
         })?;
         Ok(())
+    }
+
+    #[test]
+    fn each_obstacle_says_what_helps() {
+        let words = |accessibility, chrome| {
+            Permissions {
+                accessibility,
+                chrome,
+            }
+            .obstacle()
+        };
+        assert_eq!(words(true, Automation::Allowed), None);
+        for (accessibility, chrome, part) in [
+            (false, Automation::Allowed, "Allow it in System Settings"),
+            (true, Automation::Prompt, "Request it in Usage"),
+            (true, Automation::Denied, "Switch on Google Chrome"),
+            (true, Automation::Closed, "is closed"),
+            (true, Automation::Ambiguous, "Quit all but one"),
+            (true, Automation::Unavailable, "Start it again"),
+        ] {
+            let said = words(accessibility, chrome).unwrap();
+            assert!(said.contains(part), "{said}");
+        }
     }
 
     #[test]

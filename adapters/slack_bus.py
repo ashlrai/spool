@@ -339,7 +339,8 @@ def receive(local, token, msg, after=None, replay=False):
     for index, row in enumerate(rows):
         check(isinstance(row, dict))
         if row.get("ts") == thread:
-            check(index == 0 and not row.get("edited")
+            # Only our own post must stay unedited. Another author may edit theirs.
+            check(index == 0 and not (thread == root and row.get("edited"))
                   and row.get("thread_ts") in (None, thread))
             continue
         item = proof(packet, row, True)

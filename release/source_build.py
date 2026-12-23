@@ -256,6 +256,9 @@ class SourceBuild:
         except (AttributeError, KeyError, TypeError, ValueError) as error:
             # Old formats lack whole tables. Damaged files may not parse.
             raise SourceError("unsupported_lockfile") from error
+        except PermissionError as error:
+            # A past sudo npm or cargo can leave files only root may read.
+            raise SourceError("unsafe_dependency_cache") from error
         cls.run(desktop, env, ["npm", "ci", "--offline", "--ignore-scripts", "--no-fund", "--no-audit"],
                 "offline_npm_cache_required")
         for tree in (root, desktop / "src-tauri"):

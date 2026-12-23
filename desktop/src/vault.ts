@@ -9,7 +9,7 @@ export const known:Record<string,string>={
   GROQ_API_KEY:'api.groq.com', HF_TOKEN:'huggingface.co', LINEAR_API_KEY:'api.linear.app', MISTRAL_API_KEY:'api.mistral.ai',
   NOTION_API_KEY:'api.notion.com', OPENAI_API_KEY:'api.openai.com', OPENROUTER_API_KEY:'openrouter.ai', RESEND_API_KEY:'api.resend.com',
   SENTRY_AUTH_TOKEN:'sentry.io', SLACK_BOT_TOKEN:'slack.com', STRIPE_SECRET_KEY:'api.stripe.com', SUPABASE_ACCESS_TOKEN:'api.supabase.com',
-  VERCEL_TOKEN:'api.vercel.com', XAI_API_KEY:'api.x.ai',
+  VERCEL_TOKEN:'api.vercel.com', XAI_API_KEY:'api.x.ai', ZAI_CODING_PLAN_KEY:'api.z.ai',
 }
 /** The service behind each tool that can be signed in to an account. */
 const services:Record<string,string>={aws:'AWS',az:'Azure',docker:'Docker',gcloud:'Google Cloud',gh:'GitHub',kubectl:'Kubernetes',npm:'npm'}

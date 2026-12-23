@@ -117,7 +117,7 @@ test('launch hosts, execution targets and shared slots stay distinct on the map 
   await expect(page.getByText(/3 agents on 2 computers\. 3 ready\./)).toBeVisible()
   await expect(spot(/^This computer, 2 agents/)).toBeVisible()
   await expect(spot(/^Studio, 1 agent/)).toBeVisible()
-  await expect(spot(/^Hosted session · Example, on Studio, 2 of 2 left, Ready/)).toBeVisible()
+  await expect(spot(/^Hosted session · Example, on Studio, Ready/)).toBeVisible()
   expect(calls).toEqual([])
   await spot(/^VM · Devin, on This computer/).press('Enter')
   await expect(page.getByRole('searchbox',{name:'Filter accounts'})).toHaveValue('"VM · Devin" "This computer"')
