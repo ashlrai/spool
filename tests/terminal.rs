@@ -992,7 +992,7 @@ fn blank_lines_and_comments_in_lexicon_are_not_aliases() {
     fs::create_dir_all(lexicon.parent().unwrap()).unwrap();
     fs::write(
         &lexicon,
-        "- canonical: Ashlr.AI\n  aliases:\n    - ashler ai\n    # a note\n\n- canonical: GitHub\n",
+        "- canonical: Ashlr.AI\n  aliases:\n    - ashler ai\n    # a note\n    - # another note\n\n- canonical: GitHub\n",
     )
     .unwrap();
     let words = |args: &[&str]| {

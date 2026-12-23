@@ -92,11 +92,10 @@ fn known(mut book: Book, state: &Path) -> Book {
     let lexicon = lexicon.and_then(|path| Ok(fs::read_to_string(path)?));
     let (mut aliases, mut listing) = (None, false);
     for line in lexicon.iter().flat_map(|text| text.lines()) {
-        let line = line.trim();
+        let line = line.trim().trim_start_matches("- ").trim();
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        let line = line.trim_start_matches("- ");
         let value = |s: &str| s.trim().trim_matches(['"', '\'']).to_owned();
         if let Some(canonical) = line.strip_prefix("canonical:") {
             let canonical = value(canonical);
