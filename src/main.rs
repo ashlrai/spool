@@ -666,7 +666,7 @@ fn app(cli: Cli) -> Result<Value> {
     if let Command::Ask(asked) = cmd {
         return inbox::ask(state, asked);
     }
-    let pool: Pool = read(&path)?;
+    let mut pool: Pool = read(&path)?;
     if matches!(cmd, Command::Contribute(_))
         && pool.check_inside.as_ref().is_some_and(Vec::is_empty)
     {
