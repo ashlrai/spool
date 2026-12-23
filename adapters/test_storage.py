@@ -123,12 +123,12 @@ class StorageTests(unittest.TestCase):
         objects = self.root / "clones/app/.git/objects"
         objects.mkdir(parents=True)
         cache = self.cache(objects)
-        self.assertEqual(self.freed("--free", 0), set())
+        self.assertEqual(self.freed("--free", 0, hours=1), set())
         shutil.rmtree(self.root / "clones/app")
         self.assertEqual(self.freed(), set())
         self.assertEqual(self.freed("--free", 0, hours=0), set(), "it was used a moment ago")
         self.assertTrue(cache.exists())
-        self.assertEqual(self.freed("--free", 0), {"checks"})
+        self.assertEqual(self.freed("--free", 0, hours=1), {"checks"})
         self.assertEqual(list(self.checks.iterdir()), [])
 
     def test_a_check_cache_stays_unless_its_repository_is_known_to_be_gone(self):
@@ -142,7 +142,7 @@ class StorageTests(unittest.TestCase):
             self.cache(os.path.relpath(self.root / "clones/gone/objects")),
         ]
         self.assertFalse(any(storage.gone(str(path), path.name) for path in kept))
-        self.assertEqual(self.freed("--free", 0), set())
+        self.assertEqual(self.freed("--free", 0, hours=1), set())
         self.assertTrue(all(path.exists() for path in kept))
 
     def test_what_else_lies_beside_the_check_caches_stays(self):
@@ -178,6 +178,16 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(self.freed("--free", "all"), {"checks"})
         self.assertEqual({p.name for p in built.iterdir()}, {"0.lock", "1.lock"})
         self.assertTrue((built.parent.parent / "objects/ab/cdef").exists())
+
+    def test_builds_from_a_busier_time_go_even_while_there_is_room(self):
+        (self.root / "clones/app").mkdir(parents=True)
+        built = self.cache(self.root / "clones/app") / "built/unit"
+        self.assertEqual(self.freed("--free", 0, hours=1), set())
+        handle = storage.hold(str(built / "1.lock"))  # a check uses it
+        self.assertEqual(self.freed("--free", 0, hours=3), set())
+        os.close(handle)
+        self.assertEqual(self.freed("--free", 0, hours=3), {"checks"})
+        self.assertEqual({p.name for p in built.iterdir()}, {"0", "0.lock", "0.json", "1.lock"})
 
     def test_a_folder_for_one_program_goes_once_nobody_holds_its_lock(self):
         folder = self.made()
@@ -559,7 +569,7 @@ class StorageTests(unittest.TestCase):
                     self.assertRaises(KeyboardInterrupt):
                 told.remove(row)
             self.assertFalse(path.exists())
-        self.assertEqual(self.freed("--free", 0), {"work", "checks"})
+        self.assertEqual(self.freed("--free", 0, hours=1), {"work", "checks"})
         self.assertEqual(self.freed("--free", 1, "--leftovers", hours=0), {"caches"})
         self.assertEqual(self.freed("--free", "all", "--leftovers", hours=0), {"checks", "leftovers"})
         self.assertEqual(list(self.root.rglob(".spool-removing-*")), [])
