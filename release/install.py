@@ -381,14 +381,19 @@ def verify(path, bundle, row):
         "--predicate-type", PREDICATE, "--format", "json",
     ], "attestation_failed", timeout=60)
     valid = False
-    for attestation in parse(result):
-        statement = attestation["verificationResult"]["statement"]
-        if statement["predicateType"] != PREDICATE:
-            continue
-        for subject in statement["subject"]:
-            if (subject["name"] == path.name
-                    and subject["digest"].get("sha256") == row["asset"]):
-                valid = True
+    try:
+        attestations = parse(result)
+        require(isinstance(attestations, list), "invalid_metadata")
+        for attestation in attestations:
+            statement = attestation["verificationResult"]["statement"]
+            if statement["predicateType"] != PREDICATE:
+                continue
+            for subject in statement["subject"]:
+                if (subject["name"] == path.name
+                        and subject["digest"].get("sha256") == row["asset"]):
+                    valid = True
+    except (AttributeError, KeyError, TypeError) as error:
+        raise Stop("invalid_metadata") from error
     require(valid, "subject_mismatch")
     require(digest(path) == row["asset"], "digest_mismatch")
 

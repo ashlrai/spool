@@ -1562,6 +1562,25 @@ class UpdateTests(unittest.TestCase):
                 with self.assertRaisesRegex(updater.Stop, "invalid_metadata"):
                     self.app().run("check", None)
 
+    def test_malformed_attestation_output_reports_invalid_metadata(self):
+        cases = (
+            b"{}",
+            b"[{}]",
+            json.dumps([{"verificationResult": {"statement": {
+                "predicateType": updater.PREDICATE, "subject": None,
+            }}}]).encode(),
+            json.dumps([{"verificationResult": {"statement": {
+                "predicateType": updater.PREDICATE,
+                "subject": [{"name": self.asset, "digest": None}],
+            }}}]).encode(),
+        )
+        for body in cases:
+            with self.subTest(body=body), \
+                 patch.object(updater, "execute", side_effect=[(0, b"gh version 2.88.1"), (0, body)]):
+                with self.assertRaisesRegex(updater.Stop, "invalid_metadata"):
+                    self.app().run("stage", None)
+        self.assertIsNone(self.app().run("status", None)["staged"])
+
 
 if __name__ == "__main__":
     unittest.main()
