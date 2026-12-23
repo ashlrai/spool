@@ -15,11 +15,13 @@ use std::{
 };
 
 const SSH: &str = r#"#!/bin/sh
+args="$*"
 while [ "$1" != "--" ]; do shift; done
 echo "$2" >> "$SPOOL_FAKE/hosts"
 shift 2
 case "$*" in
   *caffeinate*)
+    echo "$args" >> "$SPOOL_FAKE/options"
     [ -e "$SPOOL_FAKE/down" ] && exit 255
     [ -e "$SPOOL_FAKE/killed" ] && kill -9 $$
     printf 'Welcome to the \377 peer\n'
@@ -253,6 +255,25 @@ fn a_banner_without_a_final_newline_cannot_hide_a_held_peer() {
     let work = shift.work(&["--live"]);
     shift.file("started");
     shift.until("held peer", || shift.awake()["hosts"]["studio"] == "held");
+    shift.finish(work);
+    shift.file("released");
+}
+
+#[test]
+fn a_holder_forwards_nothing_to_its_peer() {
+    let shift = Shift::new();
+    let work = shift.work(&["--live"]);
+    shift.file("started");
+    shift.until("held peer", || shift.awake()["hosts"]["studio"] == "held");
+    let args = fs::read_to_string(shift.root().join("options")).unwrap();
+    let options = args.split(" -- ").next().unwrap();
+    for off in [
+        "-oForwardAgent=no",
+        "-oForwardX11=no",
+        "-oClearAllForwardings=yes",
+    ] {
+        assert!(options.contains(off), "{off}: {options}");
+    }
     shift.finish(work);
     shift.file("released");
 }

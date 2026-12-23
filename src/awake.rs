@@ -281,7 +281,14 @@ fn start(host: Option<&str>, stop: &AtomicBool, slot: &Slot) -> Option<Receiver<
         Some(alias) => {
             let mut argv = transport::ssh(alias);
             // Notice a peer that lost power within about a minute.
-            let options = ["-oServerAliveInterval=15", "-oServerAliveCountMax=4"];
+            // It lasts all shift, so it lends the peer no key, display or port.
+            let options = [
+                "-oServerAliveInterval=15",
+                "-oServerAliveCountMax=4",
+                "-oForwardAgent=no",
+                "-oForwardX11=no",
+                "-oClearAllForwardings=yes",
+            ];
             argv.splice(1..1, options.map(String::from));
             argv.push(format!("/bin/sh -c 'linger=600; {hold}'"));
             transport::holder(&argv, &transport::SSH_ENV.map(String::from)).ok()?
