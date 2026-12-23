@@ -312,6 +312,14 @@ print(json.dumps(packet))
         self.assertTrue(all(packet["result"]["isError"] for packet in replies))
         self.native.call.assert_not_called()
 
+    def test_docs_reject_oversized_find_and_page_before_calling_native(self):
+        replies = self.exchange(
+            request(1, "tools/call", name="spool_docs", arguments={"find": "a" * 257}),
+            request(2, "tools/call", name="spool_docs", arguments={"page": "a" * 129}),
+        )
+        self.assertEqual([packet["result"]["isError"] for packet in replies], [True, True])
+        self.native.call.assert_not_called()
+
     def test_untrusted_tool_input_stays_outside_native_args(self):
         self.native.contribute = True
         bad = [
