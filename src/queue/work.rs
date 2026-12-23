@@ -15,6 +15,7 @@ use crate::{
     report::countdown,
     sign_ins,
     storage::Keeper,
+    teammates,
 };
 use std::{
     collections::BTreeSet,
@@ -30,7 +31,7 @@ use std::{
 #[derive(clap::Args)]
 pub struct Options {
     /// How many jobs agents work on at once, by default as many as the pool has places. As
-    /// many again can be checked meanwhile.
+    /// many again can be checked meanwhile. With 1, each job waits for the end of the last.
     #[arg(long,value_parser=clap::value_parser!(u8).range(1..))]
     jobs: Option<u8>,
     /// Accept arrivals and reconsider blocked work for this long, then drain in-flight jobs.
@@ -603,6 +604,8 @@ fn prepare(
         // Nobody waits for a job without a priority, so it may try something new. A judge
         // has one: every verdict it gives counts as good, which says nothing about it.
         let open = if e.priority == 0 { &open[..] } else { &[] };
+        // What the improvement loop writes can wait for a slower agent as well.
+        let unhurried = e.priority == 0 && family.split('-').next() == Some("improve");
         let mut waits = None;
         if let Some((action, pool, why)) =
             history.untried(&engine, open, &choice.excluded, ledger, &e.id, at)
@@ -616,18 +619,14 @@ fn prepare(
         } else {
             let costs = known(&picked);
             if let Some(costs) = &costs {
-                engine.rank_queue_choice(&mut choice, costs, ledger, at)?;
+                engine.rank_queue_choice(&mut choice, costs, unhurried, ledger, at)?;
                 choice.best = engine.best(costs);
             }
             let more = history.took_over((pool, &picked), &choice.action, ledger, family, at);
             choice.why += &more.unwrap_or_default();
             if let Some(costs) = &costs {
-                // Nobody waits for what the improvement loop writes, but a place of a plan
-                // that stays empty is lost.
-                let at_once = e.priority == 0
-                    && family.split('-').next() == Some("improve")
-                    && engine.included(&pool.actions[&choice.action])
-                    && costs.mostly_good(&choice.action);
+                // A place of a plan that stays empty is lost.
+                let at_once = unhurried && engine.suits(&choice.action, costs);
                 if !at_once {
                     waits = engine.worth_waiting(&choice, costs, ledger, at, desk)?;
                 }
@@ -844,6 +843,7 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
     }
     let awake = Awake::shift(pool, &opts.permissions, queue.dir.join("awake.json"));
     let _sign_ins = sign_ins::follow(pool, &opts.permissions, queue.state);
+    let _teammates = teammates::follow(pool, queue.state);
     let file = queue.dir.join("storage.json");
     let signals = Signals {
         disks: Keeper::shift(pool, &opts.permissions, queue.state, file),
@@ -1051,14 +1051,16 @@ fn consume(
     let most = opts.jobs.map_or_else(places, usize::from);
     // A job that is only checked needs no agent. If as many of them wait here as agents
     // work, this computer is what holds up the rest, and more answers would not help.
+    // Who asks for one at a time wants each to know how the last one went.
+    let all = if opts.jobs == Some(1) { 1 } else { 2 * most };
     let room = |active: &[Slot]| {
         let checking = queue.checking.lock().expect("runs between calls");
         let checked = |slot: &&Slot| checking.contains(&slot.entry.run);
         let checked = active.iter().filter(checked).count();
         most.saturating_sub(active.len() - checked)
-            .min(2 * most - active.len())
+            .min(all - active.len())
     };
-    let (sender, notices) = mpsc::sync_channel(2 * most + MAX_PRODUCERS);
+    let (sender, notices) = mpsc::sync_channel(all + MAX_PRODUCERS);
     thread::scope(|scope| -> Result<()> {
         let mut active: Vec<Slot> = Vec::new();
         let mut producers: Vec<(String, thread::ScopedJoinHandle<'_, Result<()>>)> = vec![];
@@ -1266,7 +1268,11 @@ fn consume(
                     let mut seen = BTreeSet::new();
                     let mut observed = Ledger::load(queue.state)?;
                     let mut actual = hash(&observed)?;
-                    let early = crate::leftover::early(pool, queue.state, &observed, now());
+                    let early = if opts.permissions.all_in {
+                        crate::leftover::early(pool, queue.state, &observed, now())
+                    } else {
+                        BTreeSet::new()
+                    };
                     let project = |observed: &Ledger, slots: &[Slot<'_>]| {
                         let mut ledger = observed.clone();
                         for slot in slots {

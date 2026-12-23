@@ -18,6 +18,7 @@ use super::{
 };
 use crate::{checks, flow, transport};
 pub(super) use issues::unlinked;
+pub(crate) use ship::Hub;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::mpsc::{Receiver, channel},
@@ -536,7 +537,7 @@ pub fn check_verdict() -> Result<Value> {
 }
 
 /// One plain line. A worker's words become a commit title or part of a request.
-pub(super) fn line(text: &str, max: usize) -> String {
+pub(crate) fn line(text: &str, max: usize) -> String {
     let words: Vec<_> = text
         .split_whitespace()
         .map(|w| w.chars().filter(|c| !c.is_control()).collect::<String>())
