@@ -1148,9 +1148,13 @@ impl Engine<'_> {
         role: &str,
         ear: crate::trace::Ear,
     ) -> Outcome {
-        let r = &self.pool.resources[id];
+        let mut r = self.pool.resources[id].clone();
+        let ledger = Ledger::load(self.state).ok();
+        if let Some(old) = ledger.and_then(|all| crate::rehearsal::fits(&all, self.pool, id)) {
+            r.command.extend(["--release".into(), old]);
+        }
         let out = hands::offer(self.pool, id, run)
-            .and_then(|hands| worker(r, Some(request), Some(ear), hands));
+            .and_then(|hands| worker(&r, Some(request), Some(ear), hands));
         // A worker here has ended by now, and all it started with it. One
         // elsewhere has if its own exit code arrived. ssh says 255 when the
         // connection broke, a shell more than 128 when somebody killed the worker,
