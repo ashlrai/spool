@@ -108,10 +108,9 @@ fn record(path: &Path, pool: &Pool) -> Result<PathBuf> {
 fn temporary(pool: &Path, home: &Path) -> bool {
     let places = [env::temp_dir(), "/tmp".into()];
     let within = |path: &Path| {
-        let is = |dir: &PathBuf| {
+        places.iter().any(|dir| {
             path.starts_with(dir) || dir.canonicalize().is_ok_and(|dir| path.starts_with(dir))
-        };
-        places.iter().any(is)
+        })
     };
     within(pool) && !within(home)
 }
