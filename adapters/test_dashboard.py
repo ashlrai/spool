@@ -598,3 +598,8 @@ class Dashboard(unittest.TestCase):
                 tracemalloc.stop()
         self.assertEqual(result["windows"]["main"]["remaining_bps"], 10000)
         self.assertLess(peak - before, 10000)
+
+    def test_destinations_malformed_mappings_raise_value_error(self):
+        for mappings in (123, "This week=main", [None], ["This week=main", 1]):
+            with self.subTest(mappings=mappings), self.assertRaises(ValueError):
+                D["destinations"]("claude", mappings)

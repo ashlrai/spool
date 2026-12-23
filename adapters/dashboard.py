@@ -238,8 +238,9 @@ def destinations(source, mappings):
     """Check everything about the mappings that does not need a page."""
     found = {}
     used = set()
-    require(mappings)
+    require(isinstance(mappings, (list, tuple)) and mappings)
     for mapping in mappings:
+        require(isinstance(mapping, str))
         key, dest = mapping.split("=")
         require_text(key, compact=True)
         require(re.fullmatch("[a-zA-Z0-9_-]{1,96}", dest))
