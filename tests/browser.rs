@@ -660,6 +660,44 @@ fn register_reports_when_a_host_is_already_registered() {
 }
 
 #[test]
+fn repeated_register_is_refused_without_starting_python() {
+    let f = Reader::registered();
+    let system = "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin";
+    let bin = f.root.join("bin");
+    let log = f.root.join("python-starts");
+    let shim = bin.join("python3");
+    fs::create_dir(&bin).unwrap();
+    fs::write(
+        &shim,
+        format!(
+            "#!/bin/sh\necho start >> '{}'\nPATH={system}\nexport PATH\nexec python3 \"$@\"\n",
+            log.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&shim, fs::Permissions::from_mode(0o700)).unwrap();
+    for id in [ID, OTHER] {
+        let out = f
+            .command(Path::new(env!("CARGO_BIN_EXE_spool")))
+            .env("PATH", format!("{}:{system}", bin.display()))
+            .args([
+                "browser",
+                "register",
+                READER,
+                "--extension-id",
+                id,
+                "--browser",
+                "chrome",
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+        let seen = fs::read_to_string(&log).unwrap_or_default();
+        assert_eq!(seen.lines().count(), 0, "{id}");
+    }
+}
+
+#[test]
 fn rejected_reset_withdraws_the_previous_positive_balance() {
     let f = Reader::registered();
     let at = now() - 5;
