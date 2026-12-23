@@ -164,7 +164,7 @@ pub(crate) fn prove(pool: &Pool) -> Result<()> {
                     && dir
                         .path()
                         .join("made")
-                        .metadata()
+                        .symlink_metadata()
                         .is_ok_and(|m| m.is_file() && m.len() > 0) =>
             {
                 *proved = Some((inside.clone(), Instant::now(), None));

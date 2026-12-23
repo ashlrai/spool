@@ -425,6 +425,20 @@ fn a_sandbox_that_leaves_an_empty_probe_file_uses_no_units() {
 }
 
 #[test]
+#[cfg(unix)]
+fn a_sandbox_that_symlinks_the_probe_file_uses_no_units() {
+    let mut lab = Lab::new();
+    let link = "import os, sys; os.symlink(sys.argv[1], 'made'); sys.exit(7)";
+    lab.pool["check_inside"] = json!([PYTHON, "-c", link, lab.root().join("code")]);
+    let err = lab.text(&["run", "m.json", "--id", "run"], 2);
+    assert!(
+        err.contains("code 7 without writing in the folder"),
+        "{err}"
+    );
+    assert_eq!((lab.asked(), lab.left()), (0, json!(9)));
+}
+
+#[test]
 fn a_sandbox_that_hides_the_folder_uses_no_units() {
     let mut lab = Lab::new();
     // It starts, but every check runs in another folder than its own.
