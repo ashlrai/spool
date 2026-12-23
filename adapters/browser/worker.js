@@ -124,10 +124,21 @@ async function capture({ source, account, labels, offers }, ticket, lease) {
       // A busy computer can need seconds for a look. Date it from before, so
       // that a reset in between cannot move old usage into the next window.
       const observed_at = Math.floor(Date.now() / 1000);
-      const result = await bounded(chrome.scripting.executeScript({
-        target, func: readDashboard, args: offers ? [source, account, labels, true] : [source, account, labels],
-      }), deadline - Date.now());
-      if (ticket !== generation || !await current(state) || !state.loaded) return null;
+      const page = state.url;
+      let result;
+      try {
+        result = await bounded(chrome.scripting.executeScript({
+          target, func: readDashboard, args: offers ? [source, account, labels, true] : [source, account, labels],
+        }), deadline - Date.now());
+      } catch {
+        result = null;
+      }
+      if (ticket !== generation || !await current(state) || ticket !== generation) return null;
+      if (!state.loaded || state.url !== page) {
+        if (Date.now() >= deadline) return null;
+        continue;
+      }
+      if (!result) return null;
       const entry = result[0];
       if (result.length !== 1 || entry?.frameId !== 0 || typeof entry.documentId !== "string" || !entry.documentId ||
           (documentId && entry.documentId !== documentId)) {

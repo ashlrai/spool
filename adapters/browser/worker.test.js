@@ -540,3 +540,62 @@ test("loading tab updates that keep ownership do not burn read attempts", async 
     assert.equal(lost.sent[0].payload.observed_at, 2_000_000_000);
   }
 });
+
+test("allowed Claude redirects during executeScript wait for the new page instead of aborting", async () => {
+  const slow = worker({
+    read: ({ tab, result, chrome, wait, n }) => {
+      if (n !== 1) return;
+      result.result = [["This week", "99% used", rows[0][2]]];
+      tab.status = "loading";
+      tab.pendingUrl = redirect;
+      chrome.tabs.onUpdated.fire(tab.id, { status: "loading" }, { ...tab });
+      wait(200).then(() => {
+        tab.url = redirect;
+        tab.status = "complete";
+        delete tab.pendingUrl;
+        chrome.tabs.onUpdated.fire(tab.id, { status: "complete", url: redirect }, { ...tab });
+      });
+    },
+  });
+  await slow.click();
+  assert.deepEqual(slow.sent[0].payload.rows, rows);
+  assert.deepEqual(slow.closed, [1]);
+  assert.equal(slow.reads.length, 3);
+
+  for (const settled of [false, true]) {
+    const interrupted = worker({
+      read: ({ tab, chrome, wait, n }) => {
+        if (n !== 1) return;
+        if (settled) {
+          tab.url = redirect;
+        } else {
+          tab.status = "loading";
+          tab.pendingUrl = redirect;
+          wait(200).then(() => {
+            tab.url = redirect;
+            tab.status = "complete";
+            delete tab.pendingUrl;
+            chrome.tabs.onUpdated.fire(tab.id, { status: "complete", url: redirect }, { ...tab });
+          });
+        }
+        throw Error("frame navigated");
+      },
+    });
+    await interrupted.click();
+    assert.deepEqual(interrupted.sent[0].payload.rows, rows);
+    assert.deepEqual(interrupted.closed, [1]);
+    assert.equal(interrupted.reads.length, 3);
+  }
+
+  const afterSample = worker({
+    read: ({ tab, n }) => {
+      if (n !== 2) return;
+      tab.url = redirect;
+      throw Error("frame navigated");
+    },
+  });
+  await afterSample.click();
+  assert.equal(afterSample.sent[0].payload.rows, null);
+  assert.deepEqual(afterSample.closed, []);
+  assert.equal(afterSample.session["paused.claude"], true);
+});
