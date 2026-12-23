@@ -106,7 +106,8 @@ impl Mapping {
         })?;
         let profile: Profile = serde_json::from_slice(&bytes)
             .map_err(|_| anyhow::anyhow!("Invalid browser profile"))?;
-        let pool: Pool = read(path)?;
+        let pool: Pool = read(path)
+            .map_err(|_| anyhow::anyhow!("Cannot read a valid pool at {}", path.display()))?;
         profile.checked(&pool)?;
         let (site, key) = match options.grant {
             None => ("grok", "weekly"),

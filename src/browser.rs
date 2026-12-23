@@ -274,7 +274,8 @@ fn prepare(profile: &Path, out: &Path, pool: &Path) -> Result<Value> {
     ensure!(meta.is_file(), "invalid browser profile");
     let profile: Profile = read(profile).map_err(|_| anyhow::anyhow!("invalid browser profile"))?;
     let pool = pool.canonicalize()?;
-    let selected: Pool = read(&pool)?;
+    let selected: Pool = read(&pool)
+        .map_err(|_| anyhow::anyhow!("Cannot read a valid pool at {}", pool.display()))?;
     // Refuse a bad mapping before starting Python.
     profile.checked(&selected)?;
     let binding = Binding {
@@ -395,7 +396,9 @@ fn link(opts: Link, register: bool) -> Result<Value> {
         }
         let binding = load_binding(&dir)?;
         // A changed pool or reader is refused before starting Python.
-        let files = binding.files(&read(&binding.pool)?)?;
+        let pool: Pool = read(&binding.pool)
+            .map_err(|_| anyhow::anyhow!("pool changed, prepare a fresh reader"))?;
+        let files = binding.files(&pool)?;
         verify_reader_files(&dir, files)?;
         ensure!(
             binding.binary == std::env::current_exe()?

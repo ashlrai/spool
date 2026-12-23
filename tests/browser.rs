@@ -1456,3 +1456,25 @@ fn prepare_refuses_an_unusable_output_parent_without_starting_python() {
         assert_eq!(seen.lines().count(), 0, "{target}");
     }
 }
+
+#[test]
+fn prepare_register_and_native_review_never_quote_a_corrupted_pool() {
+    let f = Reader::new();
+    f.cli(PREPARE, 0);
+    let path = f.root.join("pool.json");
+    let mut pool = read(&path);
+    pool["version"] = json!("PRIVATE_POOL_TOKEN");
+    save(&path, pool);
+    fs::set_permissions(
+        f.root.join("profile.json"),
+        fs::Permissions::from_mode(0o600),
+    )
+    .unwrap();
+
+    f.cli(&["browser", "prepare", "profile.json", "--out", "second"], 2);
+    assert!(!f.root.join("second").exists());
+    f.link("register", "chrome", ID, 2);
+    assert!(!f.registry("chrome").exists());
+    f.cli(&["browser", "grok", "--profile", "profile.json"], 2);
+    assert!(!f.root.join(".spool").exists());
+}
