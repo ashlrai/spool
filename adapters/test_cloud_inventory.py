@@ -379,6 +379,7 @@ class InventoryTests(unittest.TestCase):
         with patch.object(cloud, "MAC", True), patch.object(cloud, "WINDOWS", False), \
                 patch.object(Path, "is_file", lambda p: p.as_posix() == "/usr/bin/sandbox-exec"), \
                 patch.object(os, "killpg", create=True), \
+                patch.object(cloud.signal, "SIGKILL", 9, create=True), \
                 patch.object(subprocess, "Popen", side_effect=popen):
             self.assertEqual(cloud.run(self.root / "claude", list(ACTIVE), self.root,
                                        time.monotonic() + 5, profile=link_home / ".claude"), "[]")
