@@ -25,7 +25,7 @@ const LOOK: Duration = Duration::from_secs(60);
 
 /// What the project's own tools did to many changes at once is a commit, but no
 /// change of anyone's.
-const ORDER: &str = "Put the latest changes in order";
+pub(super) const ORDER: &str = "Put the latest changes in order";
 
 impl Tree {
     pub(super) fn git(&self, args: &[&str], input: &[u8]) -> Result<transport::Output> {
@@ -494,6 +494,16 @@ impl Tree {
             .iter()
             .map(|r| (text(&r["id"]), text(&r["end"])))
             .collect())
+    }
+
+    /// What the project's own tools change on a commit to repair these checks.
+    pub(super) fn mended(&self, commit: &str, ids: &[String]) -> Result<Vec<u8>> {
+        let tree = self.beside("mending", commit)?;
+        checks::mend(&tree.dir, ids)?;
+        tree.text(&["add", "-u"])?;
+        let files = tree.text(&["write-tree"])?;
+        let args = ["diff-tree", "-p", "--binary", commit, &files];
+        Ok(tree.git(&args, &[])?.stdout)
     }
 
     /// Which of these commits a log points at. It names a file of the change and

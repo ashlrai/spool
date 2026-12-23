@@ -1827,6 +1827,45 @@ fn a_change_that_fails_only_on_github_is_found_there_and_left_out() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn what_a_tool_can_repair_is_nobodys_fault() {
+    let f = four_wait("import a, b, c, d");
+    let app = f.root().join("app");
+    let mut plan: Value =
+        serde_json::from_slice(&fs::read(app.join("checks.json")).unwrap()).unwrap();
+    // It needs what the check keeps between two runs.
+    let fix = "echo > kept/built && sed 's/return 1/return 0 + 1/' c.py > new && cat new > c.py";
+    let lint =
+        json!({"id":"lint","run":["true"],"fix":["sh","-c",fix],"needs":["*.py"],"keep":["kept"]});
+    plan["groups"].as_array_mut().unwrap().push(lint);
+    fs::write(app.join("checks.json"), plan.to_string()).unwrap();
+    f.commit("A linter");
+    f.ships();
+    f.checks(json!([{"name":"Linux","with":["c.py", "return 1"],
+        "detailsUrl":"https://github.com/acme/app/actions/runs/1/job/22"}]));
+    fs::write(
+        f.root().join("said"),
+        "\u{2717} lint 3.0 s\ncheck_c.py: case_of_c",
+    )
+    .unwrap();
+    assert_eq!(count(&f.pass()), [4, 0, 0]);
+    // It did not run for the landing, only now that GitHub says that it fails.
+    assert!(!f.git(&["show", "spool/improve:c.py"]).contains("0 + 1"));
+    let run = ["improve", "run", "improve.json", "--for-seconds", "9"];
+    f.json(&[&run[..], &["--interval-seconds", "1"]].concat());
+    let done = f.until("merged", json!(1));
+    assert_eq!(count(&done), [4, 0, 0], "{done}");
+    assert!(
+        f.git(&["show", "origin/main:c.py"])
+            .ends_with("return 0 + 1")
+    );
+    // Sent twice, and nothing was only run again or looked for.
+    assert_eq!((f.tried(), f.called("rerun")), (2, 0));
+    let mending = f.root().join(".spool/improve/main/mending");
+    assert!(mending.join("c.py").exists() && !mending.join("kept").exists());
+}
+
 /// How many landed, wait to land and broke something.
 #[cfg(unix)]
 fn count(done: &Value) -> [usize; 3] {
