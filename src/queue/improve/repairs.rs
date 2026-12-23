@@ -59,9 +59,17 @@ fn propose(repo: &Path, area: &str, into: Option<&str>, report: &Value) -> Resul
         let ship = into.map(ship::Ship::repair_prs);
         let hub = ship.as_ref().map(|ship| ship::Hub::new(ship, tree, repo));
         let forge = hub.as_ref().map(|hub| hub.repair_repo(base)).transpose()?;
-        repairs
-            .map(|repair| proposal(tree, base, area, repair, hub.as_ref().zip(forge.as_deref())))
-            .collect()
+        Ok(repairs
+            .map(|repair| {
+                proposal(tree, base, area, repair, hub.as_ref().zip(forge.as_deref()))
+                    .unwrap_or_else(|error| {
+                        json!({
+                            "area":area, "package":repair["package"], "version":repair["version"],
+                            "status":"failed", "reason":format!("{error:#}")
+                        })
+                    })
+            })
+            .collect())
     })
 }
 
@@ -143,7 +151,7 @@ fn proposal(
                 .collect::<Vec<_>>()
                 .join(", ")
         );
-        let cause = hash(&(package, version))?;
+        let cause = hash(&(hub.target(), package, version))?;
         let head = format!("spool/npm-repair-prs/{cause}");
         row["delivery"] = hub.offer_repair(repo, &head, &on, &title, &body)?;
         row["delivery"]["branch"] = json!(head);
@@ -177,22 +185,22 @@ case "$1 $2" in
     while [ "$#" -gt 0 ]; do
       case "$1" in
         --head) branch=$2;;
-        --base) test "$2" = main;;
+        --base) target=$2;;
         --repo) test "$2" = github.example/fixture/project;;
       esac
       shift 2
     done
     id=${branch##*/}
     if [ "$op" = list ]; then
-      if [ -f "$id.body" ]; then
+      if [ -f "$target.$id.body" ]; then
         echo '[{"number":7,"url":"https://github.example/fixture/project/pull/7","isCrossRepository":false}]'
       else
         echo '[]'
       fi
     else
       git --git-dir=remote.git show-ref --quiet --verify "refs/heads/$branch"
-      test ! -f "$id.body"
-      cat > "$id.body"
+      test ! -f "$target.$id.body"
+      cat > "$target.$id.body"
       echo 'https://github.example/fixture/project/pull/7'
     fi;;
   *) exit 1;;
@@ -296,7 +304,7 @@ esac
             let local = git(&["rev-parse", row["branch"].as_str().unwrap()])?;
             assert!(git(&["ls-remote", "--heads", "origin", branch])?.starts_with(local.trim()));
             let body = fs::read_to_string(
-                root.join(format!("{}.body", branch.rsplit('/').next().unwrap())),
+                root.join(format!("main.{}.body", branch.rsplit('/').next().unwrap())),
             )?;
             for evidence in [
                 advisory,
@@ -321,6 +329,31 @@ esac
         assert_eq!(updated["proposed"], 2);
         assert_eq!(updated["opened"], 0);
         assert_eq!(branch_count()?, 2);
+
+        git(&["push", "-q", "origin", "HEAD:other"])?;
+        config["npm_repair_prs"] = json!("other");
+        save(&program, &config)?;
+        let against_other = |repo: &Path| {
+            let mut report = scan(repo)?;
+            report["base"] = json!(newer);
+            Ok(report)
+        };
+        let other = prepare(&program, against_other)?;
+        assert_eq!(other["opened"], 2);
+        assert_eq!(branch_count()?, 4);
+
+        git(&["push", "-q", "origin", "HEAD:mixed"])?;
+        config["npm_repair_prs"] = json!("mixed");
+        save(&program, &config)?;
+        let mixed = prepare(&program, |repo| {
+            let mut report = against_other(repo)?;
+            report["repairs"][0]["patch"] = json!("not a Git patch");
+            Ok(report)
+        })?;
+        assert_eq!(mixed["proposals"][0]["status"], "failed");
+        assert_eq!(mixed["proposals"][0]["package"], "a");
+        assert_eq!(mixed["opened"], 1);
+        assert_eq!(branch_count()?, 5);
         Ok(())
     }
 
