@@ -22,15 +22,18 @@
 //! doing     {says, since} while an answer that takes a while is carried out
 //! failed    why the last answer did not work
 //! answers   one for each button, the best first
-//! text      {label, run} where words of a person are an answer, too
+//! text      {label, then, run} where words of a person are an answer, too
+//! best      why the first answer is the first
+//! nothing   what happens without an answer
+//! all       {ask, why, nothing, answers} for a question about all that are like it
 //! ```
 //!
 //! What is due within the hour comes first, then what most jobs wait for.
 //!
 //! # An answer
 //!
-//! It has an `id`, a `label`, `away` if it needs nobody at the computer, and one
-//! of these:
+//! It has an `id`, a `label`, `then` for what follows from it, `away` if it needs
+//! nobody at the computer, and one of these:
 //!
 //! - `run`, the arguments of a command of this program.
 //! - `open`, a page of the app or a link. Only a person can do it there.
@@ -47,15 +50,17 @@
 //!
 //! Each is a method in `inbox/sources.rs`. It reads what Spool knows already,
 //! contacts nobody, and returns nothing once a thing is settled, however that
-//! came about. Nobody has to take an entry away.
+//! came about. Nobody has to take an entry away. What a person reads about its kind
+//! stands in `inbox/words.rs`.
 mod sources;
 pub(crate) mod tell;
+mod words;
 use crate::{
-    overview,
+    activity, overview,
     queue::{improve, notes},
     report, show,
     spec::{Map, Mission, Pool, digest, read},
-    store::{now, save},
+    store::{Record, now, run_dir, save},
     transport,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -210,6 +215,20 @@ pub(crate) struct Entry {
     /// Where words are an answer, too.
     #[serde(skip_serializing_if = "Option::is_none")]
     text: Option<Field>,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    best: &'static str,
+    nothing: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    all: Option<Value>,
+    /// Its row in the table of words, for a kind that has several.
+    #[serde(skip)]
+    case: &'static str,
+    /// What it is about, unless that is a job.
+    #[serde(skip)]
+    about: Option<String>,
+    /// How many tokens the last tries took.
+    #[serde(skip)]
+    cost: Option<u64>,
 }
 
 #[derive(Clone, Serialize)]
@@ -217,6 +236,8 @@ struct Answer {
     /// What to type instead of its number.
     id: String,
     label: String,
+    /// What follows from it.
+    then: String,
     /// The command for it. Without one there is nothing to do.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     run: Vec<String>,
@@ -237,6 +258,8 @@ struct Answer {
 #[derive(Clone, Serialize)]
 struct Field {
     label: &'static str,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    then: &'static str,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     run: Vec<String>,
 }
@@ -250,6 +273,7 @@ impl Answer {
         Self {
             id: id.into(),
             label: label.into(),
+            then: String::new(),
             run: words(run),
             says: None,
             doing: None,
@@ -337,7 +361,80 @@ impl Entry {
             failed: None,
             answers: vec![],
             text: None,
+            best: "",
+            nothing: "",
+            all: None,
+            case: kind,
+            about: None,
+            cost: None,
         }
+    }
+
+    /// Say it in the words of the table: about this one, or about so many like it.
+    fn say(&self, many: Option<usize>, cost: Option<u64>) -> (String, String, Vec<[String; 3]>) {
+        let words = words::of(self.case);
+        let one = self.about.clone();
+        let one = one.or_else(|| self.job.as_deref().map(words::work));
+        let work = match many {
+            Some(n) => format!("{n} {}", words.several),
+            None => one.unwrap_or_default(),
+        };
+        let (it, is) = if many.is_some() {
+            ("them", "are")
+        } else {
+            ("it", "is")
+        };
+        let cost = cost.map_or(String::new(), |n| {
+            format!(" The last tries took {} tokens.", show::tokens(n))
+        });
+        let with = [("work", &*work), ("it", it), ("is", is), ("cost", &*cost)];
+        let or = |text: &str, own: &str| match text {
+            "" => own.to_owned(),
+            text => words::fill(text, &with),
+        };
+        let answer = |answer: &Answer| match words.way(&answer.id) {
+            Some(way) => [
+                or(way.label, &answer.label),
+                or(way.then, ""),
+                or(way.done, answer.done.as_deref().unwrap_or_default()),
+            ],
+            None => [answer.label.clone(), String::new(), String::new()],
+        };
+        // Words of a person are the last of them.
+        let own = self
+            .text
+            .as_ref()
+            .map(|text| Answer::new("text", text.label, &[]));
+        (
+            or(words.ask, &self.ask),
+            or(words.why, &self.why),
+            self.answers.iter().chain(&own).map(answer).collect(),
+        )
+    }
+
+    /// What to say after this answer. Nothing after one in words means the last.
+    fn after(&self, picked: Option<&Answer>, many: Option<usize>) -> Option<String> {
+        let (_, _, mut said) = self.say(many, None);
+        let at = picked.and_then(|a| self.answers.iter().position(|b| b.id == a.id));
+        let [_, _, done] = said.swap_remove(at.unwrap_or(said.len() - 1));
+        (!done.is_empty()).then_some(done)
+    }
+
+    fn dress(mut self) -> Self {
+        let words = words::of(self.case);
+        let (ask, why, answers) = self.say(None, self.cost);
+        (self.ask, self.why) = (ask, why);
+        for (answer, [label, then, _]) in self.answers.iter_mut().zip(answers) {
+            (answer.label, answer.then) = (label, then);
+        }
+        if let (Some(text), Some(way)) = (&mut self.text, words.way("text")) {
+            text.then = way.then;
+            if !way.label.is_empty() {
+                text.label = way.label;
+            }
+        }
+        (self.best, self.nothing) = (words.best, words.nothing);
+        self
     }
 
     fn order(&self, now: u64) -> impl Ord + use<> {
@@ -363,12 +460,14 @@ impl Entry {
 
     /// What Spool answers where it may.
     fn own(&self) -> Option<&Answer> {
-        // No choice of an agent is taken for it. The last answer leaves it to the agent,
-        // or lets it go when its job has ended.
-        if self.kind == QUESTION {
-            return self.answers.last();
+        match self.kind {
+            // No choice of an agent is taken for it. The last answer leaves it to the
+            // agent, or lets it go when its job has ended.
+            QUESTION => self.answers.last(),
+            // To try it again costs something, and that can go on without end.
+            FAILED | REVIEW | CLOSED => self.answer("go"),
+            _ => self.answers.iter().find(|a| a.open.is_none()),
         }
-        self.answers.iter().find(|a| a.open.is_none())
     }
 }
 
@@ -502,15 +601,59 @@ pub(crate) fn list(pool: &Pool, state: &Path, data: &Value) -> Value {
             entry.failed = Some(why.clone());
         }
     }
+    for entry in entries.iter_mut().filter(|e| e.kind == FAILED) {
+        let run = entry.job.as_deref().map(|job| format!("q-{job}"));
+        entry.cost = run.and_then(|run| took(state, &run));
+        let (_, _, answers) = entry.say(None, entry.cost);
+        for (answer, [_, then, _]) in entry.answers.iter_mut().zip(answers) {
+            answer.then = then;
+        }
+    }
     let at = now();
     entries.sort_by_key(|e| e.order(at));
+    // One answer can be for all of a kind. Then there is one question about them.
+    let mut like = Map::<Vec<usize>>::new();
+    for (n, entry) in entries.iter().enumerate() {
+        if !words::of(entry.case).several.is_empty() {
+            let ways: Vec<_> = entry.answers.iter().map(|a| &*a.id).collect();
+            let key = format!("{} {}", entry.case, ways.join(" "));
+            like.entry(key).or_default().push(n);
+        }
+    }
+    for these in like.into_values().filter(|these| these.len() > 1) {
+        let costs = these.iter().filter_map(|n| entries[*n].cost);
+        let cost = costs.reduce(u64::saturating_add);
+        let (ask, why, answers) = entries[these[0]].say(Some(these.len()), cost);
+        let answer = |[label, then, _]: &[String; 3]| json!({"label":label,"then":then});
+        let own = entries[these[0]].answers.len();
+        let answers: Vec<_> = answers.iter().take(own).map(answer).collect();
+        let all = json!({"ask":ask,"why":why,"answers":answers});
+        for n in these {
+            entries[n].all = Some(all.clone());
+        }
+    }
     let fresh = |(state, _, last): &(State, String, u64)| *state == State::Done && at < last + NEWS;
     let done = book.runs.iter().filter(|(_, run)| fresh(run));
-    let done = done.map(|(id, (_, says, at))| json!({"id":id,"says":says,"at":at}));
+    let mut done: Vec<_> = done.map(|(id, (_, says, at))| (at, says, id)).collect();
+    // Whoever answers ten questions in a row does not need ten lines about it.
+    done.sort_by_key(|(at, ..)| std::cmp::Reverse(**at));
+    let mut said = BTreeSet::new();
+    done.retain(|(_, says, _)| said.insert(*says));
+    let done = done.into_iter().take(3);
+    let done = done.map(|(at, says, id)| json!({"id":id,"says":says,"at":at}));
     let done: Vec<_> = done.collect();
     let entries: Vec<_> = entries.iter().map(|entry| json!(entry)).collect();
     let tell = book.tell.report(&entries);
     json!({"entries":entries,"done":done,"always":book.kinds(pool),"tell":tell})
+}
+
+/// How many tokens the calls of a run took, as far as its agents said it.
+fn took(state: &Path, run: &str) -> Option<u64> {
+    let dir = run_dir(state, run).ok()?;
+    let record: Record = read(&dir.join("record.json")).ok()?;
+    let (calls, _) = activity::calls(&record, &dir, false);
+    let tokens = calls.iter().filter_map(|call| call.bill.tokens);
+    tokens.reduce(u64::saturating_add).filter(|n| *n > 0)
 }
 
 fn everything(pool: &Pool, state: &Path) -> Result<(Book, Vec<Entry>)> {
@@ -545,6 +688,21 @@ pub(crate) fn answer(
             Ok(()) => done.push(&entry.id),
             Err(why) => failed.push(why),
         }
+    }
+    // One press gets one line about all of it.
+    if let (Said::Answer(name), [first, _, ..]) = (said, &done[..])
+        && let Some(entry) = wanted.iter().find(|e| e.id == **first)
+        && !words::of(entry.case).several.is_empty()
+        && let Some(says) = entry.after(entry.answer(name), Some(done.len()))
+    {
+        Book::edit(state, |book| {
+            for id in &done {
+                book.runs.remove(*id);
+            }
+            book.runs
+                .insert((*first).clone(), (State::Done, says, now()));
+            Ok(())
+        })?;
     }
     let all = wanted.len();
     match (failed.len(), failed.pop()) {
@@ -589,16 +747,18 @@ fn give(
         }
         Ok(())
     })?;
-    let done = picked.and_then(|a| a.done.as_ref());
+    let slow = picked.is_some_and(|a| a.doing.is_some());
     let result = act(state, path, entry, run, text).and_then(|()| {
         let left = |entries: &[Entry]| entries.iter().any(|e| e.id == *id);
-        let helped = done.is_none() || !left(&everything(pool, state)?.1);
+        let helped = !slow || !left(&everything(pool, state)?.1);
         ensure!(helped, "it still does not work");
         Ok(())
     });
     Book::edit(state, |book| {
         let said = match &result {
-            Ok(()) => done.map(|done| (State::Done, done.clone(), now())),
+            Ok(()) => entry
+                .after(picked, None)
+                .map(|done| (State::Done, done, now())),
             Err(why) => Some((State::Failed, why.to_string(), now())),
         };
         book.runs.remove(id);
@@ -839,6 +999,7 @@ impl Question {
                 let own = own.then(|| {
                     Answer::yourself(&Field {
                         label: "",
+                        then: "",
                         run: vec![],
                     })
                     .says
@@ -891,6 +1052,7 @@ pub(crate) fn away(state: &Path, inbox: &Value, reviewed: bool) -> Value {
                 out["doing"] = json!(CODE);
             }
             out["label"] = clean(answer, "label");
+            out["then"] = clean(answer, "then");
             out["away"] = json!(reviewed && answer["away"] == true);
             out
         };
@@ -898,7 +1060,13 @@ pub(crate) fn away(state: &Path, inbox: &Value, reviewed: bool) -> Value {
         out["why"] = clean(entry, "why");
         out["answers"] = rows(entry, "answers").iter().map(answer).collect();
         if reviewed && entry["text"].is_object() {
-            out["text"] = show::pick(&entry["text"], &["label"]);
+            out["text"] = show::pick(&entry["text"], &["label", "then"]);
+        }
+        for key in ["best", "nothing"] {
+            out[key] = json!(yours(said(entry, key)));
+        }
+        if entry["all"].is_object() {
+            out["all"] = entry["all"].clone();
         }
         // What a command says can name a file as well.
         if let Some(why) = entry["failed"].as_str() {
@@ -1160,16 +1328,27 @@ pub fn text(data: &Value) -> String {
                     Some(_) => format!("spool {}", run.join(" ")),
                     None => format!("spool inbox answer {id} {at}"),
                 };
-                (said(answer, "label").to_owned(), how)
+                (
+                    said(answer, "label").to_owned(),
+                    how,
+                    said(answer, "then").to_owned(),
+                )
             })
             .collect();
         if let Some(label) = entry["text"]["label"].as_str() {
-            ways.push((label.into(), format!("spool inbox answer {id} \"…\"")));
+            let then = said(&entry["text"], "then").to_owned();
+            ways.push((label.into(), format!("spool inbox answer {id} \"…\""), then));
         }
-        let wide = ways.iter().map(|(label, _)| label.chars().count());
+        let wide = ways.iter().map(|(label, ..)| label.chars().count());
         let wide = wide.max().unwrap_or(0);
-        for (label, how) in ways {
+        for (label, how, then) in ways {
             let _ = writeln!(out, "    {label:wide$}  {how}");
+            if !then.is_empty() {
+                let _ = writeln!(out, "    {:wide$}  {then}", "");
+            }
+        }
+        if let Some(nothing) = entry["nothing"].as_str() {
+            let _ = writeln!(out, "  {nothing}");
         }
         out.push('\n');
     }
@@ -1192,6 +1371,71 @@ pub fn text(data: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_kind_says_what_each_answer_does_and_what_happens_without_one() {
+        // These take a while, and then the source says what came of it.
+        let slow = ["signin", "done", "restart", "install", "read"];
+        for words in words::WORDS {
+            let of = words.of;
+            assert_eq!(words.ask.is_empty(), words.why.is_empty(), "{of}");
+            assert!(!words.nothing.is_empty(), "{of} needs a line for no answer");
+            assert!(!words.answers.is_empty(), "{of} needs an answer");
+            for way in words.answers {
+                assert!(!way.then.is_empty(), "{of}: what does {} do?", way.id);
+                let looks = way.id == "open" || slow.contains(&way.id);
+                assert!(
+                    looks || !way.done.is_empty(),
+                    "{of}: what did {} do?",
+                    way.id
+                );
+            }
+            if !words.several.is_empty() {
+                assert!(words.ask.contains("{work}"), "{of}: how many?");
+            }
+        }
+        // No source has a kind without a row.
+        let named = [
+            ("QUESTION", "question.waits"),
+            ("STEP", STEP),
+            ("FAILING", FAILING),
+            ("PAGE", PAGE),
+            ("MESSAGE", MESSAGE),
+            ("CLOSED", CLOSED),
+            ("SCRIPT", SCRIPT),
+            ("SIGN_IN", SIGN_IN),
+        ];
+        let source = include_str!("inbox/sources.rs");
+        let made = source.split("Entry::new(").skip(1);
+        let made = made.filter_map(|rest| rest.split([',', ')']).next());
+        let made = made.map(|kind| kind.trim().trim_matches('"'));
+        let kinds = made.filter(|kind| *kind != "kind");
+        let kinds: Vec<_> = kinds
+            .chain(["held", "failed", "review", "stale", "off", "allow"])
+            .collect();
+        assert!(kinds.len() > 25, "{kinds:?}");
+        for kind in kinds {
+            let known = named.iter().find(|(name, _)| *name == kind);
+            let kind = known.map_or(kind, |(_, kind)| kind);
+            let of = |words: &&words::Words| {
+                words.of == kind || words.of.starts_with(&format!("{kind}."))
+            };
+            assert!(
+                words::WORDS.iter().any(|words| of(&words)),
+                "{kind} has no words"
+            );
+        }
+    }
+
+    #[test]
+    fn work_has_the_name_that_a_person_gave_it() {
+        assert_eq!(words::work("review-awake-r3"), "“Review awake”");
+        assert_eq!(words::work("fix_the_parser"), "“Fix the parser”");
+        assert_eq!(
+            words::work("find-0123456789abcdef"),
+            "a repair that Spool found"
+        );
+    }
 
     #[test]
     fn all_in_never_uses_the_browser_of_a_person_unasked() {

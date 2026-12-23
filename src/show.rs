@@ -199,6 +199,10 @@ pub(crate) fn size(bytes: u64) -> String {
     scaled(bytes, " bytes", [" kB", " MB", " GB", " TB", " PB", " EB"])
 }
 
+pub(crate) fn tokens(n: u64) -> String {
+    scaled(n, "", ["K", "M", "B", "T", "P", "E"])
+}
+
 fn scaled(n: u64, one: &str, more: [&str; 6]) -> String {
     let (mut size, mut unit, mut digits) = (n as f64, one, 0);
     for next in more {

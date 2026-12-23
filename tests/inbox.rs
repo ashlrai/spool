@@ -687,15 +687,33 @@ fn a_job_that_failed_is_let_go_or_done_again_with_new_words() {
         assert_eq!(f.job(id)["status"], "failed");
     }
     assert_eq!(f.kinds(), ["failed"; 2]);
+    // It is about the work, and each answer says what follows. One can be for both.
+    let one = &f.inbox()[0];
+    assert_eq!(one["ask"], "No agent could finish “One”. Try again?");
+    assert_eq!(
+        one["all"]["ask"],
+        "No agent could finish 2 jobs. Try again?"
+    );
+    assert_eq!(one["all"]["answers"][1]["label"], "Drop them");
+    let then = one["answers"][1]["then"].as_str().unwrap();
+    assert!(then.starts_with("Nothing is lost"), "{then}");
+    let nothing = one["nothing"].as_str().unwrap();
+    assert!(nothing.contains("goes away after a week"), "{nothing}");
     // The app gets no job again that is over. It still hears what waits.
     let few = f.json(&["status", "--jobs", "--since", &u64::MAX.to_string()]);
     assert_eq!(few["queue"]["jobs"], json!([]));
     assert_eq!(few["inbox"], f.json(&["status", "--jobs"])["inbox"]);
     assert_eq!(few["inbox"]["entries"].as_array().unwrap().len(), 2);
     f.json(&["inbox", "answer", "failed-one", "go"]);
+    let done = f.json(&["inbox"])["done"][0]["says"].take();
+    assert_eq!(done, "You dropped “One”.");
     let entry = f.entry("failed");
+    assert_eq!(entry["all"], json!(null));
     assert_eq!(entry["job"], "two");
-    assert_eq!(labels(&entry), ["Let it go", "See what happened"]);
+    assert_eq!(
+        labels(&entry),
+        ["Try it again", "Drop it", "See what happened"]
+    );
     // Nothing has to be read before it, so the words can come from anywhere.
     let id = entry["id"].as_str().unwrap();
     f.say(&["inbox", "answer", id], "Write fixed.");
@@ -722,8 +740,20 @@ fn a_job_that_failed_is_let_go_or_done_again_with_new_words() {
         entry["text"]["run"],
         json!(["queue", "revise", "two-r2", "--id", "two-r4"])
     );
-    f.answer(&entry, "1");
+    f.answer(&entry, "go");
     assert_eq!(f.kinds(), [""; 0]);
+    // Another try needs no words. Whoever makes it hears that the others failed.
+    f.add("again", json!({"budget":1}));
+    f.says(&[json!({"brief":"edit","edits":{"code":"wrong"}})]);
+    f.work();
+    f.answer(&f.entry("failed"), "again");
+    f.says(&[]);
+    f.work();
+    assert_eq!(f.job("again-r2")["status"], "verified");
+    let calls = f.calls();
+    let goal = calls.last().unwrap()["goal"].as_str().unwrap();
+    assert!(goal.contains("Nobody could finish this so far."), "{goal}");
+    f.answer(&f.entry("review"), "go");
     // After a week nobody comes back to it.
     f.add("three", json!({"budget":1}));
     f.says(&[json!({"brief":"edit","edits":{"code":"wrong"}})]);

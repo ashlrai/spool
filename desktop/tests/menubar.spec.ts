@@ -54,7 +54,7 @@ test('the item says what the window shows, and each row opens its place',async({
   expect(idle).toMatchObject({running:0,waits:true,tip:'Spool: Nothing is running, 1 waiting. Needs you'})
   expect(below(idle,'Running')).toEqual([])
   const needs=below(idle,'Needs you'),plans=below(idle,'Plans')
-  expect(needs.map(r=>r.text)).toEqual(['next-job: Has the agent of this job stopped?','broken-check: Try this job again?'])
+  expect(needs.map(r=>r.text)).toEqual(['Has the agent of “Next job” stopped?','The check of “Broken check” broke. Try again?'])
   expect(plans.map(r=>r.text.split(', resets in ')[0]))
     .toEqual(['Google weekly, 7.5% left','Claude weekly, 28% left','Claude Fable, 38% left','Codex, 57% left'])
   expect(plans[1].text).toMatch(/, resets in 1d [23]h$/)
@@ -63,8 +63,8 @@ test('the item says what the window shows, and each row opens its place',async({
   await native.load(page)
   await page.getByRole('button',{name:'Refresh usage and probes'}).click()
   const main=page.getByRole('main')
-  await expect(main.getByRole('region',{name:'Needs you'}).getByRole('heading')).toHaveText('Has the agent of this job stopped?')
-  await expect(main.getByRole('region',{name:'Also waits'}).getByRole('row')).toHaveText([/^Try this job again\?broken-check/])
+  await expect(main.getByRole('region',{name:'Needs you'}).getByRole('heading')).toHaveText('Has the agent of “Next job” stopped?')
+  await expect(main.getByRole('region',{name:'Also waits'}).getByRole('row')).toHaveText([/^The check of “Broken check” broke\. Try again\?/])
   const spools=main.getByRole('list',{name:'Allowance left by provider'})
   for(const {text} of plans)await expect(spools).toContainText(/[\d.]+% left/.exec(text)![0])
 
@@ -75,7 +75,7 @@ test('the item says what the window shows, and each row opens its place',async({
   await expect(page.getByRole('dialog')).toHaveCount(0)
   await expect(main.getByRole('heading',{level:1})).toHaveText('Usage')
   // The one that was chosen is the question, on another page and on its own.
-  for(const [row,ask] of [[needs[1],'Try this job again?'],[needs[0],'Has the agent of this job stopped?']] as const){
+  for(const [row,ask] of [[needs[1],'The check of “Broken check” broke. Try again?'],[needs[0],'Has the agent of “Next job” stopped?']] as const){
     await choose(row)
     await expect(main.getByRole('region',{name:'Needs you'}).getByRole('heading')).toHaveText(ask)
   }
