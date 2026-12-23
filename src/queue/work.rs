@@ -942,16 +942,16 @@ impl Drop for Completion<'_> {
     }
 }
 
-/// What each place of an account does at this moment, and why it does nothing.
+/// What each place of an account does at this moment, and why it does nothing. The
+/// jobs under way come with whether no other may begin beside them.
 fn look(
     queue: &Queue,
     pool: &Pool,
     opts: &Options,
-    active: &[Slot],
+    (active, full): (&[Slot], bool),
     cache: &Checks,
     signals: &Signals,
     terminal: &BTreeSet<String>,
-    full: bool,
 ) -> Result<Vec<(String, &'static str, u64)>> {
     let mut ledger = Ledger::load(queue.state)?;
     for slot in active {
@@ -1449,8 +1449,8 @@ fn consume(
             }
             if record.due() || started {
                 // A look that fails now must not end the shift.
-                let full = room(&active) == 0;
-                let seen = look(queue, pool, opts, &active, &cache, signals, &terminal, full);
+                let jobs = (&active[..], room(&active) == 0);
+                let seen = look(queue, pool, opts, jobs, &cache, signals, &terminal);
                 record.turn(seen.unwrap_or_default());
             }
             // A drain without an end waits only for room that is being made.
