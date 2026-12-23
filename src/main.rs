@@ -602,8 +602,12 @@ fn app(cli: Cli) -> Result<Value> {
             patch::emit(state, mission, id)?;
             return Ok(Value::Null);
         }
-        Command::Trace(trace::Options { id: Some(id), .. }) => {
-            trace::print(state, id)?;
+        Command::Trace(trace::Options {
+            id: Some(id),
+            hands_outcomes,
+            ..
+        }) => {
+            trace::print(state, id, *hands_outcomes)?;
             return Ok(Value::Null);
         }
         Command::Status(overview::Options { id: Some(id), .. }) => {

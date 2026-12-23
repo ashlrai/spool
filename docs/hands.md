@@ -82,6 +82,12 @@ the [steps of a call](live.md#follow-a-call-step-by-step), and `spool trace ID`
 between the other events of a run. The last picture stays with the run as
 `hands.png`.
 
+Use `spool trace ID --hands-outcomes` to include a `hands_result` after a
+press or type when Spool could compare the app's views. `changed: false`
+means Spool saw no change in the window text it could read. Failures and menu
+previews do not get a result. Neither the window text nor what was typed is
+saved in these results.
+
 ## What it never does
 
 - It fills in no password and shows none. But after **Show password**, which an
