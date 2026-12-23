@@ -39,11 +39,10 @@ shell is a terminal: add --json.
    spool init spool-home --all-in --track claude-cli,codex --connect claude,codex
 
    Run the commands under "steps", in that order. The last table shows what is left
-   of each plan. "unavailable" means signed out, paid extra usage switched on, or a
-   plan with a limit for a few hours too: then start over in a new folder with
-   claude-cli-dual or codex-dual. Step 6 needs two accounts, or one and a model in
-   Ollama: add --model NAME. A request holds up to 32 KB. For larger files, raise
-   each `context_bytes` in pool.json.
+   of each plan. If a row says "unavailable", the lines below the table say why and
+   what to do. Step 6 needs two accounts, or one and a model in Ollama: add
+   --model NAME. A request holds up to 32 KB. For larger files, raise each
+   `context_bytes` in pool.json.
 
 4. In the project, let Spool write `checks.json` from the tests it finds there. The
    first command lists them, the second runs each of them at least twice. Then run
@@ -81,7 +80,7 @@ shell is a terminal: add --json.
    is uncertain, its agent may still work. Once you are sure that this agent has
    ended, the second gives the job up.
 
-   spool plan .spool/queue/jobs/JOB/mission.json --all-in --live
+   spool queue status JOB
    spool settle q-JOB --workers-stopped
 
 7. Show the person the result. Their checkout was not touched. Only they decide which

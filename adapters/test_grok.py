@@ -98,7 +98,9 @@ print(commands[tuple(sys.argv[2:])])
         exe.chmod(0o700)
         result = subprocess.run(
             [sys.executable, "-I", "-S", "-", "inventory", "--usage"],
-            input=Path(grok.__file__).read_bytes(),
+            input=Path(__file__).with_name("runtime.py").read_bytes()
+            + b"\n"
+            + Path(grok.__file__).read_bytes(),
             capture_output=True,
             check=True,
             env=dict(os.environ, XAI_API_KEY=PRIVATE, CLOAK=PRIVATE),

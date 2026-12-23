@@ -1,5 +1,6 @@
 import { type Page } from '@playwright/test'
 import { expect, home, test, visit } from './app'
+import { demo } from './demo'
 import { headline, jobName, jobNumber, jobTitle, revisionId } from '../src/model'
 import type { Job, Operation, Reading, Snapshot, Worker } from '../src/types'
 
@@ -241,6 +242,22 @@ test('a job of the loop reads as its kind and its area, and its ID stays in reac
     return [front.scrollWidth>front.clientWidth,end.getBoundingClientRect().right<=el.closest('td')!.getBoundingClientRect().right]})).toEqual([true,true])
   await results.getByTitle('judge-main-work-1950').click()
   await expect(page.getByRole('dialog',{name:'Judge work 1950'})).toBeVisible()
+})
+
+test('only a worker goes by its model, and a tool or a member of the team by its own name',async({page})=>{
+  await demo(page)
+  // This factory has a worker called codex, and one called devin.
+  const main=page.locator('main'),models=/GPT|SWE|Gemini 4|GLM 5|Grok 4/
+  await visit(page,'Models')
+  await expect(page.getByRole('button',{name:'Devin and Grok'})).toBeVisible()
+  const offered=main.locator('.modelSources summary .inlineName')
+  await expect(offered).toHaveText(['Codex','Claude','Codex','Antigravity','Claude','GLM','Grok'])
+  for(const view of ['Network','Shared memory']){
+    await visit(page,view)
+    if(view==='Shared memory')await main.getByRole('button',{name:/^Members/}).click()
+    await expect(main).toContainText('Devin')
+    await expect(main).not.toContainText(models)
+  }
 })
 
 test('recent work is what came out, the latest first and a line each',async({page})=>{

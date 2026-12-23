@@ -14,7 +14,6 @@ import os
 from pathlib import Path
 import re
 import shutil
-import ssl
 import subprocess
 import sys
 import time
@@ -30,23 +29,14 @@ DEVIN, DEVIN_KEY = "api.devin.ai", "DEVIN_API_KEY"
 GROK, GROK_KEY = "api.cursor.com", "GROK_BUILD_API_KEY"
 
 
+if not globals().get("READY"):
+    import runpy
+    _runtime = runpy.run_path(str(Path(__file__).resolve().with_name("runtime.py")))
+    globals().update((key, _runtime[key]) for key in _runtime if not key.startswith("_"))
+
+
 class Refused(Exception):
     """Nothing was started, so the job can still go to somebody else."""
-
-
-def trust():
-    """Verify every certificate, without SSLKEYLOGFILE."""
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-    context.load_default_certs()
-    # Python from python.org comes to a Mac with no root certificates. Use the
-    # set that macOS itself maintains, so a fresh computer can connect.
-    if (
-        sys.platform == "darwin"
-        and not context.cert_store_stats()["x509_ca"]
-        and not ssl.get_default_verify_paths().capath
-    ):
-        context.load_verify_locations("/etc/ssl/cert.pem")
-    return context
 
 
 def repository(remote):

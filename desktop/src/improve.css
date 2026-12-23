@@ -40,7 +40,7 @@
 .imStands>:last-child{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .imList details[open] svg~.imStands>.inlineName+span{display:none}
 .imList p{max-width:80ch;padding:0 0 12px 22px;font-size:12.5px;color:var(--text);overflow-wrap:anywhere}
-.imRates{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,250px),1fr));gap:4px 28px;margin:0;padding:0;list-style:none;font-size:12.5px}
+.imRates{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));gap:4px 28px;margin:0;padding:0;list-style:none;font-size:12.5px}
 .imRates li{display:grid;grid-template-columns:minmax(0,1fr) 52px 66px;align-items:center;gap:10px;min-height:28px}
 .imRates li>:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ink)}
 .imRates b{text-align:right;font-weight:510;color:var(--text);white-space:nowrap;font-variant-numeric:tabular-nums}
