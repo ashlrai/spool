@@ -28,7 +28,7 @@ const today:Record<string,Partial<Record<Rule,number>>>={
   Analytics:{size:3, weight:3, distance:21, line:1, press:8},
   Improve:{size:13, weight:6, distance:19, line:1},
   Updates:{size:12, weight:1, distance:29},
-  Trace:{size:3, weight:3, distance:9},
+  Trace:{size:3, weight:3, distance:6},
 }
 /** What the factory says otherwise in a view. */
 const others:Record<string,Record<string,unknown>>={Welcome:{bootstrap:null},'Nothing waits':calm,'Choose who answers':{snapshot:offered},

@@ -112,6 +112,22 @@ fn no_report_reads_the_runs_of_jobs_that_ended_long_ago() {
         assert!(*before == after, "{command} read what the agents answered");
     }
 
+    // Who has seen the jobs before asks only for those that changed since.
+    let jobs = |command: &str| report(&factory, command)["queue"]["jobs"].take();
+    let every = jobs("status --jobs");
+    let every = every.as_array().unwrap();
+    let at = |job: &Value| job["updated_at"].as_u64().unwrap();
+    let since = every.iter().map(at).max().unwrap() - 7 * DAY.as_secs();
+    let last: Vec<_> = every.iter().filter(|job| at(job) >= since).collect();
+    assert!(!last.is_empty() && last.len() < 40);
+    assert_eq!(jobs(&format!("status --jobs --since {since}")), json!(last));
+    let counts = |command: &str| report(&factory, command)["queue"]["all_counts"].take();
+    let later = format!("status --jobs --since {}", u64::MAX);
+    assert_eq!(
+        (jobs(&later), counts(&later)),
+        (json!([]), counts("status"))
+    );
+
     // With so few jobs it is as quick to open each receipt.
     assert!(!factory.join(".spool/queue/receipts.copy").exists());
 

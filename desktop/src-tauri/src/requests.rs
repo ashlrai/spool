@@ -167,6 +167,9 @@ pub enum Request {
     },
     Snapshot {
         refresh: bool,
+        /// Leave out jobs that were over before this Unix time.
+        #[serde(default)]
+        since: u64,
     },
     /// Open the page of System Settings that says what Spool may read.
     PrivacySettings {},
