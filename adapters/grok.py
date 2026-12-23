@@ -102,7 +102,12 @@ def inventory(usage):
         reset_at=None,
     )
     try:
-        binary = shutil.which("grok.exe" if WINDOWS else "grok")
+        path = os.pathsep.join(
+            entry
+            for entry in os.environ.get("PATH", "").split(os.pathsep)
+            if os.path.isabs(entry)
+        )
+        binary = shutil.which("grok.exe" if WINDOWS else "grok", path=path)
         if not binary:
             info["cli"] = "missing"
             if usage:
@@ -114,7 +119,7 @@ def inventory(usage):
             require(binary.lower().endswith(".exe"))
         deadline = time.monotonic() + 14
         with tempfile.TemporaryDirectory(prefix="spool-grok-") as cwd:
-            env = {"HOME": cwd, "PATH": os.environ["PATH"]}
+            env = {"HOME": cwd, "PATH": path}
             if WINDOWS:
                 env.update(USERPROFILE=cwd, SYSTEMROOT=os.environ["SYSTEMROOT"])
 
