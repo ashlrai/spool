@@ -1,5 +1,5 @@
 import { memo, useMemo, useState, type KeyboardEvent } from 'react'
-import { Box, ChevronsDownUp, ChevronsUpDown, CircleAlert, Cpu, Laptop, Server } from 'lucide-react'
+import { Bot, Box, ChevronsDownUp, ChevronsUpDown, CircleAlert, Cpu, Laptop, Server } from 'lucide-react'
 import { Brand, brandKey } from './brands'
 import { bestMode, inventory, stateOf, tally, type Row } from './inventory'
 import { currentJobs, duration, jobName, modes, nextStatus, tones, type Mode } from './model'
@@ -107,10 +107,8 @@ export const FleetMap=memo(function FleetMap({s,outside,query='',shown,onPick,on
     const brief=width<900?state.replace(/ of \d+/,''):state
     if(!column)return {mode,state,brief,text:state?'':agents(rows.length)}
     const bad=rows.filter(r=>tones[r.mode]==='warn'&&r.mode!==mode),own=rows.map(r=>yours.get(r.key)).find(Boolean)
-    // Whether Spool may use the account is another thing, so its state stays, after what the person does.
-    if(own&&!jobs.length)return {mode,state:own.words,brief:own.words,bad,own,text:[own.agents?agents(own.agents):'',mode==='ready'||mode==='idle'?'':'jobs '+state.toLowerCase()].filter(Boolean).join(', ')}
     const left=row.left?.old||row.left?.own||row.mode==='signin'||(row.mode==='limited'&&row.until)?'':row.left?.share==null?row.left?.text??'No limit set':row.left.text+' left'
-    return {mode,state,brief,bad,own,text:jobs.length>1?jobs.length+' jobs'+(own?', and you':''):jobs.length?jobName(jobs[0].id)+(own?', and you':''):rows.length===1?left:all?agents(rows.length):'',
+    return {mode,state,brief,bad,own,text:jobs.length>1?jobs.length+' jobs':jobs.length?jobName(jobs[0].id):rows.length===1?left:all?agents(rows.length):'',
       since:jobs.length===1?'for '+duration(s.as_of-jobs[0].calling!.at):''}
   }
   function keys(e:KeyboardEvent){
@@ -147,12 +145,14 @@ export const FleetMap=memo(function FleetMap({s,outside,query='',shown,onPick,on
           const tool=n.column===1&&first.account&&first.tool!==first.account?'through '+first.tool:''
           // A local server has no maker. The model it runs has one.
           const maker=n.column===2?brandKey(first.uses?.mark??n.name)??(own?brandKey(first.mark):null):null
+          // What Spool may do with an account and what the person does there are two things.
+          // Both stand on the card, and the name of the job is left to the title.
           return <button key={n.key} data-spot={i} tabIndex={i===Math.min(active,spots.length-1)?0:-1} className={'tpSpot tp-'+mode+(n.column===2?' tpModel':'')+faded(n.rows)}
             style={{left:at(n).x,top:n.y,width:at(n).width}} aria-pressed={!!query&&query===n.query}
-            aria-label={[n.column===2?first.model:n.name,tool,n.column===1?'on '+(on.size>1?on.size+' computers':first.host):'',n.column===2?'used by '+agents(n.rows.length):text,state,since,look,you?.say].filter(Boolean).join(', ')}
-            title={[n.column===2?first.uses?.model??first.model:n.name,tool,state,n.column===2?'':text,since,look,you?.say].filter(Boolean).join(', ')} onPointerEnter={()=>setOver(n)} onFocus={()=>{setActive(i);setOver(n)}} onBlur={()=>setOver(null)} onClick={()=>onPick(query===n.query?'':n.query)}>
+            aria-label={[n.column===2?first.model:n.name,tool,n.column===1?'on '+(on.size>1?on.size+' computers':first.host):'',n.column===2?'used by '+agents(n.rows.length):text,state,since,look,you?.words,you?.say].filter(Boolean).join(', ')}
+            title={[n.column===2?first.uses?.model??first.model:n.name,tool,state,n.column===2?'':text,since,look,you?.words,you?.say].filter(Boolean).join(', ')} onPointerEnter={()=>setOver(n)} onFocus={()=>{setActive(i);setOver(n)}} onBlur={()=>setOver(null)} onClick={()=>onPick(query===n.query?'':n.query)}>
             {!n.column&&slim?null:n.column===1&&!(own&&first.model)?<WorkerMark id={first.worker!} of="account" size={20}/>:maker?<Brand id={maker} size={16}/>:<Icon size={n.column===1?20:16}/>}
-            <span><b>{n.name}</b>{(state||text)&&<small>{state&&<em className={you&&state===you.words?'blue':tones[mode]}><Dot tone={you&&state===you.words?'blue':tones[mode]}/>{brief}</em>}{text&&!(state&&slim)&&<i>{text}</i>}</small>}</span>
+            <span><b>{n.name}</b>{(state||text)&&<small>{state&&<em className={tones[mode]}><Dot tone={tones[mode]}/>{you?brief.replace(/ until .*/,''):brief}</em>}{you?<><em className="blue"><Dot tone="blue"/>You</em>{you.agents>0&&!slim&&<em><Bot size={12}/>{you.agents}</em>}</>:text&&!(state&&slim)&&<i>{text}</i>}</small>}</span>
             {look&&<em className="warn"><CircleAlert size={12}/>{bad.length}</em>}
           </button>
         })}

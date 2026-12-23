@@ -101,20 +101,23 @@ test('the fleet map shows what the person does with an account beside what Spool
   await page.setViewportSize({width:1280,height:1400})
   await demo(page,{outside:{...beside,sessions:[claude,{...codex,seen:claude.seen,working:true,agents:2}]}})
   // Spool cannot use Codex now, and the person works there all the same. Both can be read.
-  await expect(card('Codex')).toContainText('You work here')
-  await expect(card('Codex')).toContainText(/2 agents, jobs [a-z]/)
-  await expect(card('Codex')).toHaveAttribute('title',/shop, Codex in a terminal, For 1h 0m, last sign .*, 2 agents of its own at work/)
+  await expect(card('Codex').locator('small')).toHaveText('LimitedYou2')
+  await expect(card('Codex')).toHaveAttribute('title',/Limited until .*, You work here, shop, Codex in a terminal, For 1h 0m, last sign .*, 2 agents of its own at work/)
   await expect(own).toHaveCount(1)
   // Where a job of Spool runs, its thread is there already, and the card names both.
-  await expect(card('Claude')).toContainText('and you')
-  await expect(card('Grok')).not.toContainText(/you/i)
+  await expect(card('Claude').locator('small')).toHaveText('WorkingYou3')
+  await expect(card('Grok').locator('small')).not.toContainText('You')
+  // Nothing of it is cut off, neither here nor in a narrow window.
+  const cut=()=>page.locator('.tpSpot small').filter({hasText:'You'}).evaluateAll(all=>all.filter(e=>e.scrollWidth>e.clientWidth).length)
+  expect(await cut()).toBe(0)
+  await page.setViewportSize({width:820,height:1400})
+  expect(await cut()).toBe(0)
 })
 
 test('a session without a sign of life leaves the account on the map as it is',async({page})=>{
   await demo(page,{outside:beside})
-  await expect(page.locator('.tpSpot').filter({hasText:'and you'})).not.toHaveCount(0)
+  await expect(page.locator('.tpSpot small').filter({hasText:'You'})).toHaveCount(1)
   await expect(page.locator('.tpMap .tpYou')).toHaveCount(0)
-  await expect(page.locator('.tpSpot').filter({hasText:'You work here'})).toHaveCount(0)
 })
 
 real('the engine answers both questions of the app',async({page:_,native})=>{
