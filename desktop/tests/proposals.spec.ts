@@ -385,7 +385,7 @@ test('save packet opens one picker at a time and keeps cancellation local to the
   }finally{release()}
   const text=JSON.stringify(packet,null,2)+'\n'
   expect(sha(text)).not.toBe(requestSha256)
-  await expect(dialog).toContainText('Packet saved · '+Buffer.byteLength(text)+' bytes')
+  await expect(dialog).toContainText('Packet saved, '+Buffer.byteLength(text)+' bytes')
   await expect(save).toBeEnabled()
   fixture.saveGate=null
   fixture.tamper='malformed'
@@ -406,7 +406,7 @@ test('save verified patch pins each export, including UTF-8 and original CRLF by
   await expect(save).toBeEnabled()
   await expect(button('Save packet')).toHaveCount(0)
   await expect(dialog).toContainText('exact line endings')
-  const message='Verified patch saved · '+Buffer.byteLength(fixture.diff)+' bytes'
+  const message='Verified patch saved, '+Buffer.byteLength(fixture.diff)+' bytes'
   await save.click()
   await expect(dialog).toContainText(message)
   fixture.cancel=true

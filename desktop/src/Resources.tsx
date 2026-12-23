@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useState, type KeyboardEvent } from 'react'
-import { ArrowRight, Bot, EyeOff, GripVertical, Laptop, LayoutGrid, List, Plug, RefreshCw, Server, Star, Waypoints, Workflow } from 'lucide-react'
+import { Bot, EyeOff, GripVertical, Laptop, LayoutGrid, List, Plug, RefreshCw, Server, Star, Waypoints, Workflow, ChevronRight } from 'lucide-react'
 import { useLasting } from './lasting'
 import { Brand, brandKey } from './brands'
 import { Bus } from './Bus'
@@ -117,7 +117,7 @@ export function Resources({app,state}:{app:App;state:LayoutState}){
         <button key={c.mode} aria-pressed={mode===c.mode} onClick={()=>setMode(mode===c.mode?'':c.mode)}><Dot tone={tones[c.mode]}/>{c.text}</button>)}</div></div>
       <button className="btn" disabled={checking} title="Read usage, sign-ins and what is installed on each computer. This may start MCP servers you have set up."
         onClick={()=>void check()}><RefreshCw size={14} className={checking?'spin':''}/>{checking?'Checking…':'Check now'}</button></div>
-    {!app.session?.access.trusted&&<button className="noticeRow" onClick={()=>app.open({type:'access'})}>Review this pool to see the tools, keys and agents on its computers.<ArrowRight size={15}/></button>}
+    {!app.session?.access.trusted&&<button className="noticeRow" onClick={()=>app.open({type:'access'})}>Review this pool to see the tools, keys and agents on its computers.<ChevronRight size={16}/></button>}
     {error&&<p role="alert" className="errorBox">{error}</p>}
     {tools&&<div className="filterRow">
       <div className="segmented" role="group" aria-label="Kind">{(['',...Object.keys(kinds)] as (Kind|'')[]).map(id=>{

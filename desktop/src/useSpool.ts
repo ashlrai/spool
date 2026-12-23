@@ -329,7 +329,7 @@ export function useSpool(){
       const op=call<{finished:number}>({op:'work',jobs,seconds:duration,keep})
       void pull()
       const result=await op
-      tell(keep?'The queue runs until you stop it.':'Queue stopped · '+result.finished+' finished')
+      tell(keep?'The queue runs until you stop it.':'Queue stopped, '+result.finished+' finished')
     }catch(e){report(e)}finally{setWorking(false);workingRef.current=false;await pull()}
   }
   function saveRouting(list:string[]){

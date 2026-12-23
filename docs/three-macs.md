@@ -102,6 +102,11 @@ group of its own.
 A worker that needs a key reads it from the environment of its own computer, as a
 command over SSH finds it there. Spool sends no key with a job.
 
+## Let them run your checks
+
+Builds and tests can keep one computer busy while the others rest. With the names of these
+in `checks`, they [run some of them](checks.md#use-another-computer).
+
 ## See how busy each one is
 
 ```sh

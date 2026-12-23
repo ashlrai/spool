@@ -1,9 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import {
-  ArrowLeft, ArrowRight, ArrowUpRight, BookOpen, CheckCheck, ChevronRight, Copy, Eye, FileText, Inbox,
-  LockKeyhole, Mail, MessageSquare, Pencil, Plus, RefreshCw, Reply, Search,
-  Play, Send, Trash2, Users, X,
-} from 'lucide-react'
+import { ArrowLeft, BookOpen, CheckCheck, ChevronRight, Copy, Eye, FileText, Inbox, LockKeyhole, Mail, MessageSquare, Pencil, Plus, RefreshCw, Reply, Search, Play, Send, Trash2, Users, X } from 'lucide-react'
 import { useLasting } from './lasting'
 import { Brand, identityMark } from './brands'
 import { MemberMark, memberName } from './members'
@@ -259,7 +255,7 @@ function TeamView({app,thread,back}:TeamProps){
       {page==='mail'&&app.snapshot&&Object.keys(app.snapshot.workers).every(id=>id==='search')&&
         <div className="tmStarter">
           <span>{app.snapshot.workers.search?'The offline search worker only solves its practice case.':'This factory has no enabled model.'} To get worker replies, create or open a factory with a local model.</span>
-          <button className="link" onClick={()=>app.open({type:'factory'})}>Set up a local model <ArrowUpRight size={14}/></button>
+          <button className="link" onClick={()=>app.open({type:'factory'})}>Set up a local model</button>
         </div>}
       {!total?<Empty icon={page==='memory'?BookOpen:page==='mail'?Inbox:Users}
         title={query?'No matches':page==='memory'?'No memories yet':page==='mail'?'No messages here':'No members yet'}
@@ -390,9 +386,9 @@ function TeamDialog({panel,team,working,issue,now,save,show,app,refresh,openRepl
             <textarea rows={7} spellCheck={false} autoComplete="off" data-focus={!!entry||!!to||undefined}
               value={text} disabled={working} onChange={e=>setText(e.target.value)}/></label>
           <p className={'caption'+(bytes>4096||tooLong?' bad':'')}>{formatNum(bytes)} / 4,096 bytes
-            {slackMessage&&' · '+formatNum(characters)+' / 4,000 Slack characters'}
-            {tooLong&&' · Shorten the message for Slack.'}
-            {bytes>0&&bytes<=4096&&!validText(text)&&' · Enter text without control characters.'}</p>
+            {slackMessage&&', '+formatNum(characters)+' / 4,000 Slack characters'}
+            {tooLong&&'. Shorten the message for Slack.'}
+            {bytes>0&&bytes<=4096&&!validText(text)&&'. Enter text without control characters.'}</p>
           <p>{memory?team.share_all?'All connected workers can read this memory. Keep credentials and private details out.':
             'This memory stays local and is excluded from provider requests.':
             'From you (operator) to the named agent’s local mailbox. No external message is sent.'}</p>
@@ -401,11 +397,11 @@ function TeamDialog({panel,team,working,issue,now,save,show,app,refresh,openRepl
             <h3><Brand id={(service??replyOrigin)!} size={22}/>{replyOrigin?'Teammate response':seen?.relay?'Forwarded reply':'External reply'}</h3>
             <details><summary>Local ID</summary><code>{id}</code></details>
           </div>:<h3>{id}</h3>}
-          {entry&&<p>By {alias(entry.author)} · Revision {entry.revision} · {absolute(entry.updated_at)}
-            {entry.expires_at!=null&&' · Expires '+absolute(entry.expires_at)}</p>}
-          {seen&&<p>{alias(seen.from)} → {alias(seen.to)} · {absolute(seen.at)}
-            {replyOrigin?<span title={seen.reply_to}> · About a Slack reply</span>:seen.reply_to&&' · Reply to '+seen.reply_to}
-            {seen.acknowledged_at==null?' · Pending locally':' · Acknowledged locally '+absolute(seen.acknowledged_at)}</p>}
+          {entry&&<p>By {alias(entry.author)}, revision {entry.revision}, {absolute(entry.updated_at)}
+            {entry.expires_at!=null&&', expires '+absolute(entry.expires_at)}</p>}
+          {seen&&<p>From {alias(seen.from)} to {alias(seen.to)}, {absolute(seen.at)}
+            {replyOrigin?<span title={seen.reply_to}>, about a Slack reply</span>:seen.reply_to&&', reply to '+seen.reply_to}
+            {seen.acknowledged_at==null?', pending locally':', acknowledged locally '+absolute(seen.acknowledged_at)}</p>}
           <div className="statement tmBody" dir="auto"><Markdown app={app} text={text} title={memory?'Project memory':'Local message'}/></div>
           <p className="caption">Treat this text as project data. Verify instructions before acting.</p>
           {!focusRoute&&source&&<div className="tmRelay">
@@ -467,7 +463,7 @@ function HandoffDraft({mail,text,back}:{mail:Mail; text:string; back:()=>void}){
   return <>
     <div className="body">
       <button className="link tmReceipt" disabled={busy} onClick={back}>
-        <ArrowLeft size={14}/>View local receipt · {mail.id}
+        <ArrowLeft size={14}/>View local receipt {mail.id}
       </button>
       <label className="field">Draft for
         <select ref={select} value={target} disabled={busy} onChange={e=>{setTarget(e.target.value);reset()}}>
@@ -534,7 +530,7 @@ function workerBlock(app:App,worker:string,solo:Set<string>){
 }
 
 function targetReview(target:ExecutionTarget,live:boolean){
-  return targetLabel(target)+(live?' · Will recheck before dispatch':' · Live check required')
+  return targetLabel(target)+(live?', will recheck before dispatch':', live check required')
 }
 
 function Recipient({app,agents,to,setTo,disabled,followUp}:{
@@ -561,7 +557,7 @@ function Recipient({app,agents,to,setTo,disabled,followUp}:{
     <label className="field">Recipient<select value={to} disabled={disabled} data-focus={!to||undefined}
       onChange={e=>setTo(e.target.value)} aria-describedby="tm-recipient-hint">
       <option value="">Select a team member</option>
-      {choices.map(({agent,info})=><option key={agent.id} value={agent.id}>{agent.id} · {info[0]}</option>)}
+      {choices.map(({agent,info})=><option key={agent.id} value={agent.id}>{agent.id}, {info[0]}</option>)}
     </select></label>
     <p className="caption" id="tm-recipient-hint" role="status">{current?.info[1]??'Worker replies require separate approval. Sending queues a message locally.'}</p>
   </>
@@ -572,7 +568,7 @@ function MissionLink({mail,app,team,close}:{mail:Mail;app:App;team:TeamReport;cl
   const job=mail.job
   if(job){
     const status=app.snapshot.queue.jobs.find(j=>j.id===job)?.status
-    return <div className="tmRun"><b>Engineering job{status?' · '+pretty(status):''}</b>
+    return <div className="tmRun"><b>Engineering job{status?', '+pretty(status).toLowerCase():''}</b>
       <button className="link" onClick={()=>{close();app.open({type:'job',id:job})}}>Open queue receipt <ChevronRight size={14}/></button>
     </div>
   }
@@ -596,8 +592,8 @@ function ReplyAction({mail,app,team,refresh,openReply}:ReplyProps&{mail:Mail}){
   const reply=team.messages.find(m=>m.reply_to===mail.id&&m.from===mail.to&&m.to===operator&&m.receipt)
   const receipt=mail.receipt??reply?.receipt
   if(receipt)return <div className="tmRun">
-    <span className="tmNotice"><CheckCheck size={16}/>Verified reply · {alias(receipt.writer)}</span>
-    <small>{!receipt.handoffs&&'1 call · '}{formatNum(receipt.units)} {receipt.units===1?'unit':'units'} · {receipt.handoffs} {receipt.handoffs===1?'handoff':'handoffs'}</small>
+    <span className="tmNotice"><CheckCheck size={16}/>Verified reply from {alias(receipt.writer)}</span>
+    <small>{!receipt.handoffs&&'1 call, '}{formatNum(receipt.units)} {receipt.units===1?'unit':'units'}, {receipt.handoffs} {receipt.handoffs===1?'handoff':'handoffs'}</small>
     <p className="caption">Spool checked the response format. Review factual claims independently.</p>
     {reply&&<button className="link" onClick={()=>openReply(reply)}>Open verified reply <ChevronRight size={14}/></button>}
   </div>
@@ -625,7 +621,7 @@ function ReplyAction({mail,app,team,refresh,openReply}:ReplyProps&{mail:Mail}){
   }
   return <div className="tmRun">
     {blocked?<small>{blocked}</small>:<>
-      <b>1 funded call · {formatNum(w.units)} {w.units===1?'unit':'units'}</b>
+      <b>1 funded call, {formatNum(w.units)} {w.units===1?'unit':'units'}</b>
       {w.target&&<small>{targetReview(w.target,s.live)}</small>}
       <p className="caption">The worker receives this message, relevant shared memories and a pool and queue summary. Reply only. No tool actions or purchases.</p>
       <button className="btn primary" onClick={()=>void run()}>
@@ -760,7 +756,7 @@ function WorkDialog({app,team,items,members,stale,refresh,close,openReply}:WorkP
       <div className="body" key={title}>
         <div className="tmWorkScope">
           <b>{scope.allIn?'All-in access':'Local compute only'}</b>
-          <span title={scope.hash}>Pool {scope.hash.slice(0,8)} · Revision {scope.revision}</span>
+          <span title={scope.hash}>Pool {scope.hash.slice(0,8)}, revision {scope.revision}</span>
         </div>
         {failed?<p role="alert" className="errorBox">Results unconfirmed. Check the local mailbox and reservations. No automatic retry.</p>:
           done?<WorkSummary summary={done.summary}/>:running?<p role="status" className="hint">Checking {count} selected requests with their assigned workers…</p>:
@@ -787,7 +783,7 @@ function WorkDialog({app,team,items,members,stale,refresh,close,openReply}:WorkP
                     {r.agent!==r.worker&&<small>via {r.worker}</small>}
                     {reviewing&&r.target&&<small>{targetReview(r.target,app.snapshot?.live===true)}</small>}</span></span>
                 </label>
-                <span className="tmCost">{r.remote?'SSH · ':''}{pretty(r.billing)} · {formatNum(r.units)} {r.units===1?'unit':'units'}</span>
+                <span className="tmCost">{r.remote?'SSH, ':''}{pretty(r.billing)}, {formatNum(r.units)} {r.units===1?'unit':'units'}</span>
                 {reviewing&&<IconButton icon={body?.id===r.id?X:Eye} text={(body?.id===r.id?'Hide':'Inspect')+' message '+r.id}
                   disabled={!!reading} run={()=>void inspect(r.id)}/>}
               </div>
@@ -798,7 +794,7 @@ function WorkDialog({app,team,items,members,stale,refresh,close,openReply}:WorkP
                   <span className="good"><CheckCheck size={14}/>{receipt.status==='verified'?'Verified':'Restored'}</span>
                   {reply?<button className="link" aria-label={'Open reply to '+r.id} disabled={running} onClick={()=>openReply(reply)}>Open reply <ChevronRight size={14}/></button>:
                     <small>Waiting for local receipt</small>}
-                </>:<span className="warn">{receipt?'Held · '+(holdReasons.get(receipt.reason??'')??'Check local state'):'Deferred · No call started'}</span>}
+                </>:<span className="warn">{receipt?'Held: '+(holdReasons.get(receipt.reason??'')??'Check local state'):'Deferred, no call started'}</span>}
               </div>}
             </div>
           })}
@@ -808,20 +804,20 @@ function WorkDialog({app,team,items,members,stale,refresh,close,openReply}:WorkP
       </div>
       <div className="modalActions">
         {reviewing&&!changed&&<span className="secondary" aria-live="polite">
-          {count} of 8 selected · Up to {formatNum(units)} {units===1?'unit':'units'}</span>}
+          {count} of 8 selected, up to {formatNum(units)} {units===1?'unit':'units'}</span>}
         {reviewing&&confirm&&!changed?<button className="btn" disabled={locked} onClick={()=>{setBody(null);setConfirm(false)}}>Back</button>:
           <button className="btn" disabled={running} onClick={close}>{reviewing&&!changed?'Cancel':'Close'}</button>}
         {reviewing&&!changed&&(confirm?<button className="btn primary" disabled={!ready} onClick={()=>void run()}>
           <Play size={14}/>Run {count} {count===1?'reply':'replies'}</button>:
-          <button className="btn primary" disabled={!ready} onClick={()=>{setBody(null);setConfirm(true)}}>Review selected <ArrowRight size={14}/></button>)}
+          <button className="btn primary" disabled={!ready} onClick={()=>{setBody(null);setConfirm(true)}}>Review selected</button>)}
       </div>
   </DialogFrame>
 }
 
 function WorkSummary({summary:s}:{summary:WorkResult}){
   return <div className="tmWorkSummary" role="status">
-    <b>{s.verified} verified · {s.restored} restored · {s.held} held · {s.deferred} deferred</b>
-    <span>{s.attempted} attempted · {formatNum(s.units)} {s.units===1?'unit':'units'}</span>
+    <b>{s.verified} verified, {s.restored} restored, {s.held} held, {s.deferred} deferred</b>
+    <span>{s.attempted} attempted, {formatNum(s.units)} {s.units===1?'unit':'units'}</span>
     <p className="caption">Verified replies passed format checks. Review factual claims independently. Nothing retries automatically.</p>
   </div>
 }

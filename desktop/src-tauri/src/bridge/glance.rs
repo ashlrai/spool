@@ -108,7 +108,7 @@ fn pretty(id: &str) -> String {
 }
 fn worker_name(id: &str) -> String {
     let known = &NAMES["workers"];
-    let of = |kind: &str, own: &str| Some(format!("{} · {}", known.get(kind)?, pretty(own)));
+    let of = |kind: &str, own: &str| Some(format!("{} {}", known.get(kind)?, pretty(own)));
     let first = id.split_once('-').and_then(|(kind, own)| of(kind, own));
     let last = id.rsplit_once('-').and_then(|(own, kind)| of(kind, own));
     let name = known.get(id).cloned().or(first).or(last);
@@ -119,7 +119,7 @@ fn job_name(id: &str) -> String {
         return format!("Repair {}", finding.get(..8).unwrap_or(finding));
     }
     if let Some(case) = id.strip_prefix("community-") {
-        return format!("Community · {case}");
+        return format!("Community {case}");
     }
     // A long digest says nothing to a person.
     let digest =
@@ -187,7 +187,7 @@ fn menu(line: Row, more: Vec<Row>) -> Vec<Row> {
 pub const LOST: &str = "Spool cannot read this factory";
 /// The menu while there is no report.
 fn only(line: &str) -> View {
-    let (tip, rows) = (format!("Spool · {line}"), menu(row("open", line), vec![]));
+    let (tip, rows) = (format!("Spool: {line}"), menu(row("open", line), vec![]));
     View {
         tip,
         rows,
@@ -217,7 +217,7 @@ pub fn view(report: &Value, checked: &Value, trusted: bool) -> View {
         let age = duration(now.saturating_sub(number(&job["updated_at"])));
         let mut parts = vec![job_name(id), names.join(", "), age];
         parts.retain(|part| !part.is_empty());
-        sheet("job", id, parts.join(" · "))
+        sheet("job", id, parts.join(", "))
     });
 
     let mut waits = vec![];
@@ -246,7 +246,7 @@ pub fn view(report: &Value, checked: &Value, trusted: bool) -> View {
     }
     for job in jobs(&["held"]) {
         let (id, status) = (text(&job["id"]), pretty(text(&job["status"])));
-        waits.push(sheet("job", id, format!("{} · {status}", job_name(id))));
+        waits.push(sheet("job", id, format!("{}: {status}", job_name(id))));
     }
     let more = number(&queue["unreadable"]) + number(&queue["other_pool_pending"]);
     if more > 0 {
@@ -261,12 +261,12 @@ pub fn view(report: &Value, checked: &Value, trusted: bool) -> View {
             let left = left(reading, now)?;
             let time = |key| Some(duration(reading[key].as_u64()? - now));
             let end = match (time("reset_at"), time("expires_at")) {
-                (Some(time), _) => format!(" · resets in {time}"),
-                (_, Some(time)) => format!(" · ends in {time}"),
+                (Some(time), _) => format!(", resets in {time}"),
+                (_, Some(time)) => format!(", ends in {time}"),
                 _ => String::new(),
             };
-            let name = NAMES["meters"].get(id).unwrap_or(id);
-            let words = format!("{name} · {}% left{end}", left as f64 / 100.0);
+            let name = NAMES["meters"].get(id).unwrap_or(id).replace(" · ", " ");
+            let words = format!("{name}, {}% left{end}", left as f64 / 100.0);
             Some((left, page("usage", words)))
         })
         .collect();
@@ -296,8 +296,8 @@ pub fn view(report: &Value, checked: &Value, trusted: bool) -> View {
         line = format!("Updating. {line}");
     }
     let needed = !waits.is_empty();
-    let sign = if needed { " · Needs you" } else { "" };
-    let tip = format!("Spool · {line}{sign}");
+    let sign = if needed { ". Needs you" } else { "" };
+    let tip = format!("Spool: {line}{sign}");
 
     let mut rows = vec![];
     if let (Some(says), id) = (other["says"].as_str(), &other["id"]) {
@@ -310,7 +310,7 @@ pub fn view(report: &Value, checked: &Value, trusted: bool) -> View {
     ] {
         let title = match list.len() {
             0 => continue,
-            all if all > most => format!("{title} · {most} of {all}"),
+            all if all > most => format!("{title}, {most} of {all}"),
             _ => title.into(),
         };
         list.truncate(most);
@@ -467,19 +467,19 @@ mod tests {
             [
                 "6 running, 8 waiting",
                 "",
-                "Running · 5 of 6",
-                "Repair 01234567 · Devin · Swe 1 · 1d 1h",
-                "fix-01234567… · Qwen · Studio · 1h 2m",
-                "a_job · Antigravity · 5m",
-                "unknown · 1m",
-                "Community · pace · Local model, Claude Opus · 59s",
+                "Running, 5 of 6",
+                "Repair 01234567, Devin Swe 1, 1d 1h",
+                "fix-01234567…, Qwen Studio, 1h 2m",
+                "a_job, Antigravity, 5m",
+                "unknown, 1m",
+                "Community pace, Local model, Claude Opus, 59s",
                 "",
                 "Needs you",
                 "1 more job to review",
                 "",
                 "Plans",
-                "mine · 0% left",
-                "Grok · weekly · 66.67% left · ends in 1m",
+                "mine, 0% left",
+                "Grok weekly, 66.67% left, ends in 1m",
                 "No current reading for 3 plans",
                 "",
                 "Open Spool",
