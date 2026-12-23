@@ -63,6 +63,8 @@ One job, with everything needed to do it and to judge it:
 }
 ```
 
+`timeout_ms` and `attempts` may be missing, and so may each field below that is not here.
+
 | Field | What it says |
 | --- | --- |
 | `family` | A name for this kind of job. Spool learns per family who is good at it |
@@ -71,7 +73,7 @@ One job, with everything needed to do it and to judge it:
 | `writable` | Which of them it may change |
 | `verify` | The command that decides. It runs in a fresh copy of the files. 0 is a pass, 1 a wrong answer, anything else an error that stops the job |
 | `verify_files` | Absolute paths of other files the check reads. If one changes, the job stops |
-| `timeout_ms` | The most one agent call or one check may take, up to an hour. A bundled worker stops its agent a little earlier, to say how it went |
+| `timeout_ms` | The most one agent call or one check may take, up to an hour. Ten minutes without it. A bundled worker stops its agent a little earlier, to say how it went |
 | `budget` | Units this job may spend in all. A call costs one unless the pool says more |
 | `attempts` | How often to try, 1 to 8. One without it. An attempt in which nobody gave a usable answer counts too |
 | `allow_resources` | Only these workers may do it |
