@@ -301,6 +301,8 @@ a Git sign-in that may push and a `gh` sign-in that may start workflows and publ
 
 - `--every 24` does nothing if the last release is younger than 24 hours. What came since
   waits for the next one.
+- When a loop runs it, a new version waits while `main` has changes of that loop that no
+  judge has read yet.
 - It raises only the last number. For a bigger step, first change the version in the files
   that `VERSIONED` in `release/publish.py` lists.
 - A release has 15 files: two for each of six systems, the source, the checksums and the
@@ -310,8 +312,9 @@ a Git sign-in that may push and a `gh` sign-in that may start workflows and publ
   more, and whoever has it gets the next one. Do not delete it. Spool replaces only what it
   can compare with the release it came from.
 
-All packages come from one archive of the tagged commit. Each is built and opened on its own
-system by a job that cannot publish. The last job compares everything with the commit
+All packages come from one archive of the tagged commit. Each is built and opened by a job
+that cannot publish. The Intel Mac package is built on an Apple chip and opened there
+through Rosetta. The last job compares everything with the commit
 and the proof before it uploads a draft. After renaming a check in CI, change
 `REQUIRED_CI` in `release/spool_release.py` too. [Sign the Mac app](signing.md) says what
 Apple needs.
