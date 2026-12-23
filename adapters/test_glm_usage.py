@@ -247,6 +247,18 @@ class GlmTests(unittest.TestCase):
         self.invoke(data, "--summary", reason="Try again later")
         self.invoke(data, "--fetch", *MAPS, reason="Try again later")
 
+    def test_error_field_does_not_hide_envelope_refusal_or_service_failure(self):
+        for code, reason in (
+            (401, "Plan Overview"),
+            (403, "Plan Overview"),
+            (429, "rate limited"),
+            (500, "Try again later"),
+        ):
+            with self.subTest(code=code):
+                data = {"code": code, "error": PRIVATE, "success": False}
+                self.invoke(data, "--summary", reason=reason)
+                self.invoke(data, "--fetch", *MAPS, reason=reason)
+
     def test_a_plan_that_nobody_used_yet_has_all_of_it(self):
         """Its times start with the first use, so there is no end to read before."""
         row = dict(SHORT, percentage=0)

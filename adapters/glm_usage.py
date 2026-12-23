@@ -143,14 +143,14 @@ def limits(raw):
         parse_float=Real,
         parse_constant=constant,
     )
-    require(isinstance(data, dict) and "error" not in data)
+    require(isinstance(data, dict))
     require("code" in data or "success" in data)
     if "code" in data:
         require(type(data["code"]) is int)
         refuse(data["code"])
         if data["code"] not in (0, 200):
             raise QuotaError(NO_READING)
-    require(data.get("success", True) is True)
+    require("error" not in data and data.get("success", True) is True)
     rows = data["data"]["limits"]
     require(isinstance(rows, list) and len(rows) <= 32)
     return rows
