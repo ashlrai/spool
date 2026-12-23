@@ -948,3 +948,40 @@ fn a_trailing_dot_output_path_is_refused_before_checks() {
     );
     assert!(!log.exists(), "fresh/. ran a check first");
 }
+
+#[test]
+fn insufficient_samples_names_the_split_and_counts() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    // Too little quota, so this only writes the files.
+    assert!(!run(root, false, 3, false).status.success());
+    fs::create_dir(root.join("train2")).unwrap();
+    fs::write(root.join("train2/answer"), "another").unwrap();
+    let mut train2: Value =
+        serde_json::from_slice(&fs::read(root.join("train.json")).unwrap()).unwrap();
+    train2["root"] = json!("train2");
+    fs::write(root.join("train2.json"), train2.to_string()).unwrap();
+    fs::write(
+        root.join("spec.json"),
+        json!({
+            "train":["train.json","train2.json"],
+            "test":["test.json"],
+            "minimum_per_family":2
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(root)
+        .args(["experiment", "spec.json", "--out", "result"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains(
+            "insufficient samples for words in test: found 1, need 2. Add tasks or lower minimum_per_family."
+        ),
+        "{err}"
+    );
+}

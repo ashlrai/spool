@@ -389,10 +389,11 @@ fn check_samples(pool: &Pool, floor: usize, train: &[Task], test: &[Task]) -> Re
         .map(|t| t.mission.family.clone())
         .collect();
     for family in families {
-        for split in [train, test] {
+        for (name, split) in [("train", train), ("test", test)] {
+            let count = split.iter().filter(|t| t.mission.family == family).count();
             ensure!(
-                split.iter().filter(|t| t.mission.family == family).count() >= floor,
-                "insufficient samples for {family}"
+                count >= floor,
+                "insufficient samples for {family} in {name}: found {count}, need {floor}. Add tasks or lower minimum_per_family."
             );
         }
     }
