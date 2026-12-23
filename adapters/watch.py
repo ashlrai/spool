@@ -204,7 +204,9 @@ class Mission:
         source, pool, definition = [data[k] for k in FIELDS]
         require(pins.pool_hash in (None, pool) and self.definition in (None, definition))
         pins.pool_hash, self.definition = pool, definition
-        if self.sample() != current:
+        # Rust hashed content, so a touch during inspection is not a change.
+        after = self.sample()
+        if after is None or [digest for _, digest in after] != [digest for _, digest in current]:
             self.previous = None
             return "unstable", 1
         # Rust owns the content hashes and checks all three again at publication.
