@@ -435,7 +435,14 @@ fn configure(pool: &Pool, state: &Path, c: Configure) -> Result<Value> {
     };
     policy.validate(pool)?;
     let _guard = admin(state)?;
-    save(&Policy::path(state, pool)?, &policy)?;
+    let path = Policy::path(state, pool)?;
+    save(&path, &policy)?;
+    for old in Policy::all(state) {
+        if old != path {
+            fs::remove_file(old)?;
+        }
+    }
+    crate::store::sync_directory(state)?;
     Ok(json!({"version":1,"status":"configured","policy":policy,"policy_sha256":hash(&policy)?}))
 }
 

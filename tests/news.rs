@@ -1067,3 +1067,24 @@ fn self_build_and_install_require_an_exact_release_tag() {
         assert!(err.contains("v1.2.3"), "{bad}: {err}");
     }
 }
+
+#[test]
+fn reconfiguring_maintenance_replaces_policies_from_earlier_pools() {
+    let f = Factory::new();
+    let pool_path = f.root().join("pool.json");
+    let pool = fs::read_to_string(&pool_path).unwrap();
+    for limit in [30, 40, 50] {
+        fs::write(
+            &pool_path,
+            pool.replace("\"limit\":30", &format!("\"limit\":{limit}")),
+        )
+        .unwrap();
+        f.json(&["upkeep", "configure", "--models"]);
+    }
+    let policies = fs::read_dir(f.root().join(".spool"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .filter(|name| name.to_string_lossy().starts_with("upkeep-policy-"))
+        .count();
+    assert_eq!(policies, 1);
+}
