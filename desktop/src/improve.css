@@ -1,54 +1,52 @@
 .imHolds{display:grid;gap:8px}
 .imHolds:empty{display:none}
-.imFlow{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));margin:0;padding:0;list-style:none;border:1px solid var(--rule);border-radius:12px;overflow:hidden}
-.imFlow li{position:relative;min-width:0;padding:13px 16px 14px;border-left:1px solid var(--rule)}
-.imFlow li:first-child{border-left:0}
-.imFlow h2{display:flex;align-items:center;justify-content:space-between;font-size:12.5px;font-weight:540;letter-spacing:0;color:var(--soft)}
-.imFlow h2 svg{color:var(--faint);margin-right:-5px}
-.imFlow b{display:block;margin:4px 0 5px;font-size:26px;font-weight:590;letter-spacing:-.8px;line-height:1.15;color:var(--quiet)}
-.imFlow .now b{color:var(--brand)}
-.imFlow .done b{color:var(--good)}
-.imFlow p{font-size:12px;line-height:1.5}
-.imFlow small{display:block;margin-top:6px;font-size:12px;color:var(--text);overflow-wrap:anywhere}
-.imDelivery{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:0}
-.imDelivery>div{min-width:0;padding-top:9px;border-top:2px solid var(--rule)}
-.imDelivery>div.done{border-color:var(--good)}
-.imDelivery>div.now{border-color:var(--brand)}
-.imDelivery>div.bad{border-color:var(--bad)}
-.imDelivery dt{font-size:11.5px;color:var(--soft)}
-.imDelivery dd{margin:2px 0 0;color:var(--ink);font-size:13.5px;overflow-wrap:anywhere}
+.imHolds .hint{margin:0}
+/* The way of a change is a thread. It is filled where something is on it. */
+.imFlow,.imDelivery{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px 4px;margin:0;padding:0;list-style:none}
+:is(.imFlow,.imDelivery)>*{position:relative;min-width:0;padding:12px 12px 0 0}
+:is(.imFlow,.imDelivery)>::before{content:"";position:absolute;left:0;right:0;top:0;height:var(--thread-width);border-radius:2px;background:var(--thread-used)}
+:is(.imFlow,.imDelivery)>:is(.now,.done)::before{background:var(--thread-left)}
+.imDelivery>.bad::before{background:var(--bad)}
+.imFlow h2,.imDelivery dt{font-size:12px;font-weight:430;color:var(--soft)}
+.imFlow b{display:block;font-size:22px;font-weight:550;line-height:28px;color:var(--soft)}
+.imFlow :is(.now,.done) b{color:var(--ink)}
+.imFlow small{display:block;font-size:12px;color:var(--soft);overflow-wrap:anywhere}
+.imDelivery dd{margin:0;color:var(--ink);overflow-wrap:anywhere}
 .imDelivery a::first-letter{text-transform:uppercase}
-.improve .sectionHead{margin-bottom:3px}
-.improve section>.caption{margin-bottom:12px;max-width:80ch}
-.improve a:not(.btn){display:inline-block;color:var(--brand);font-weight:540}
+.improve .sectionHead{margin-bottom:4px}
+.improve section>.caption{margin-bottom:12px}
+.improve a:not(.btn){display:inline-block;color:var(--brand);font-weight:550}
 .improve a:not(.btn):hover{text-decoration:underline}
 .improve a.btn{display:inline-flex;align-items:center;text-decoration:none}
-.imList{margin:0;padding:0;list-style:none}
-.imList li+li{border-top:1px solid var(--rule)}
-.imList summary{display:grid;grid-template-columns:14px minmax(0,1fr) max-content;gap:2px 9px;align-items:baseline;padding:9px 0;cursor:pointer;list-style:none}
+.imList{margin:0;padding:0;list-style:none;border-top:1px solid var(--rule)}
+.imList li{border-bottom:1px solid var(--rule)}
+.imList summary{display:grid;grid-template-columns:20px minmax(0,5fr) minmax(0,2fr) minmax(0,3fr) 72px 80px;gap:8px;align-items:center;min-height:43px;cursor:pointer;list-style:none}
 .imList summary::-webkit-details-marker{display:none}
 .imList summary:hover b{color:var(--brand)}
-.imList summary>svg{align-self:start;margin-top:3px;color:var(--quiet)}
+.imList summary>svg{color:var(--soft)}
 .imList details[open] summary>svg{transform:rotate(90deg)}
-.imList b{font-weight:540;font-size:13.5px;line-height:1.4;overflow-wrap:anywhere}
-.imList time{font-size:12px;color:var(--soft);font-variant-numeric:tabular-nums}
-.imList summary>span{grid-column:2/-1;display:flex;flex-wrap:wrap;gap:3px 12px;font-size:12px;color:var(--soft)}
-.imList summary>span>span{display:inline-flex;align-items:center;gap:5px;min-width:0}
-.imList p{max-width:80ch;padding:0 0 13px 23px;font-size:12.5px;color:var(--text);overflow-wrap:anywhere}
-.imRates{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));gap:4px 28px;margin:0;padding:0;list-style:none;font-size:12.5px}
-.imRates li{display:grid;grid-template-columns:minmax(0,1fr) 52px 66px;align-items:center;gap:10px;min-height:28px}
+.imList :is(b,summary>span){font-weight:430;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.imList b{font-weight:550;color:var(--ink)}
+.imList summary>span:not(:nth-of-type(2)),.imList time{font-size:12px;color:var(--soft)}
+.imList summary>.warnText:not(:nth-of-type(2)){color:var(--warn)}
+.imList time{text-align:right;font-variant-numeric:tabular-nums}
+.imList p{padding-left:28px;color:var(--text);overflow-wrap:anywhere}
+.imList details>small{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;padding:4px 0 12px 28px;font-size:12px;color:var(--soft)}
+.imRates{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));gap:0 32px;align-items:start;margin:0;padding:0;list-style:none}
+.imRates li{display:grid;grid-template-columns:minmax(0,1fr) 52px 64px;grid-template-rows:32px;align-items:center;gap:0 12px}
 .imRates li>:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ink)}
-.imRates b{text-align:right;font-weight:510;color:var(--text);white-space:nowrap;font-variant-numeric:tabular-nums}
+.imRates b{text-align:right;font-weight:430;color:var(--text);white-space:nowrap;font-variant-numeric:tabular-nums}
 .imRates b.secondary{grid-column:2/-1;color:var(--soft)}
-.imRates small{grid-column:1/-1;margin:-8px 0 6px;overflow-wrap:anywhere;font-size:11.5px;color:var(--soft)}
-.improve .more{margin-top:10px}
-.imForm{display:grid;gap:10px;max-width:640px}
-.imForm>.caption{margin-top:-10px}
+.imRates small{grid-column:1/-1;margin-bottom:8px;overflow-wrap:anywhere;font-size:12px;color:var(--soft)}
+.improve .more{margin-top:12px}
+.imForm{display:grid;gap:12px;max-width:640px}
+.imForm>.sectionHead{margin-bottom:-8px}
 .imField{display:grid;gap:4px;color:var(--soft);font-size:12px}
-.imField textarea{min-height:74px;resize:vertical;line-height:1.45}
-.imNoted{margin:0;color:var(--good);font-size:12.5px}
+.imField textarea{min-height:72px;resize:vertical}
+.imNoted{margin:0;color:var(--good)}
 @container(max-width:640px){
   .imFlow,.imDelivery{grid-template-columns:repeat(2,minmax(0,1fr))}
-  .imFlow li:nth-child(3){border-left:0}
-  .imFlow li:nth-child(n+3){border-top:1px solid var(--rule)}
+  .imList summary{grid-template-columns:20px minmax(0,1fr) auto;padding:4px 0}
+  .imList summary>span{display:none}
+  .imList summary>span:nth-of-type(2){display:block;grid-column:2;grid-row:2}
 }
