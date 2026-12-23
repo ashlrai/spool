@@ -150,9 +150,8 @@ def read_source(args):
     elif args.source == "project":
         require(name in PROJECT, "project_file")
     else:
-        ext = Path(name).suffix.lower()
-        require(ext in (".md", ".txt") and (args.source != "markdown" or ext == ".md")
-                and (args.source != "text" or ext == ".txt"), "text_file")
+        allowed = {"markdown": (".md",), "text": (".txt",)}.get(args.source, (".md", ".txt"))
+        require(Path(name).suffix.lower() in allowed, "text_file")
     data = source_file(path, ARCHIVE_LIMIT if archive else limit)
     return archive_member(data, args.member, limit) if archive else data
 
@@ -294,8 +293,8 @@ def convert(args):
     require((args.expect is None) == (args.out is None), "review_required")
     if args.out is not None:
         check_output(Path(args.out))
-    # An existing packet can never be replaced, so do not read the source again.
-    require(args.out is None or not os.path.lexists(args.out), "output_exists_choose_new_path")
+        # An existing packet can never be replaced, so do not read the source again.
+        require(not os.path.lexists(args.out), "output_exists_choose_new_path")
     raw = read_source(args)
     source, text = selected_text(args, raw)
     # The contributor supplies a stable public topic. Re-importing a changed
