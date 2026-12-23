@@ -439,8 +439,9 @@ fn check(pool: &Pool, state: &Path, source: Vec<String>, all: bool) -> Result<Va
         source
     };
     ensure!(!ids.is_empty(), "no followed tools, use --all or --source");
+    let script = transport::with_runtime(SCRIPT);
     let mut child =
-        transport::isolated_python(SCRIPT).context("Python 3.9 or later is required")?;
+        transport::isolated_python(&script).context("Python 3.9 or later is required")?;
     child.args(&ids);
     let out = transport::run(child, b"", 40_000, 4 * 1024 * 1024)?;
     ensure!(out.success, "the changelogs could not be read");

@@ -396,7 +396,7 @@ class Steps:
             self.begin("model", "waiting")
 
     def feed(self, event):
-        """One event from Claude Code, Codex, Grok, Antigravity or `acp`."""
+        """One event from Claude Code, Codex, Grok, Antigravity or `acp`, or from common()."""
         with suppress(Exception):
             self.spend(event)
         kind, part = event.get("type"), event.get("subtype")
@@ -482,7 +482,10 @@ class Steps:
                     *lines, rest = (rest + data).split(b"\n")
                     for line in lines:
                         with suppress(Exception):
-                            self.feed(json.loads(line))
+                            named = re.match(r"Model: (\S+) with ", line.decode())  # Aider prints no events.
+                            self.tell(model=named and named[1])
+                            for event in common(json.loads(line)):
+                                self.feed(event)
                 self.flush()
                 if last:
                     return
@@ -1445,44 +1448,114 @@ def devin_answer(args, argv, path, cwd, env, tmp):
     return text, tokens
 
 
+def common(event):
+    """What OpenCode, Pi and Muse Code print, in the events of Claude Code and
+    Codex. Those of others stay as they are."""
+    kind, part = event.get("type"), event.get("part")
+
+    def said(role="assistant", model=None, **block):
+        return {"type": role, "message": {"model": model, "content": [block] if block else []}}
+
+    def called(key, name, given):
+        return said(type="tool_use", id=key, name=name, input=given if isinstance(given, dict) else {})
+
+    def back(key, failed):
+        return said("user", type="tool_result", tool_use_id=key, is_error=failed)
+
+    def used(key, model=None, **usage):
+        return {"type": "assistant", "message": {"id": key, "model": model, "stop_reason": "end", "content": [], "usage": usage}}
+
+    def ended(well, error=None):
+        return {"type": "turn.completed" if well else "turn.failed", "error": error}
+
+    if "method" in event and "jsonrpc" not in event:
+        method, told = event["method"], event.get("params") or {}
+        item, done = told.get("item") or {}, method == "item/completed"
+        if item.get("kind") == "toolCall" and method == "item/started":
+            given = None
+            with suppress(ValueError, KeyError):  # The model wrote it, so it can be broken.
+                given = json.loads(item["args"])
+            yield called(item["itemId"], item["tool"], given)
+        elif item.get("kind") == "toolCall" and done:
+            yield back(item["itemId"], item["status"] != "completed")
+        elif item.get("kind") in ("agentMessage", "reasoning") and done:
+            yield said(type="text" if item["kind"] == "agentMessage" else "thinking", text=item.get("text", ""))
+        elif method == "session/tokenUsage":
+            now = told["usage"]
+            yield used(told["viewCursor"], told["modelId"], input_tokens=told["promptTokens"], cached_input_tokens=now["cachedTokens"],
+                       output_tokens=now["outputTokens"], thinking_tokens=now["reasoningTokens"])
+        elif method == "turn/completed":
+            yield ended(told["terminal"] == "completed", told.get("error"))
+    elif kind == "message_end" and event["message"]["role"] == "assistant":
+        message, now = event["message"], event["message"]["usage"]
+        yield said(model=message.get("model"), type="text", text="".join(b["text"] for b in message["content"] if b["type"] == "text"))
+        yield used(message["timestamp"], message.get("model"), input_tokens=now["input"], cache_read_input_tokens=now["cacheRead"],
+                   cache_creation_input_tokens=now["cacheWrite"], output_tokens=now["output"], thinking_tokens=now.get("reasoning"))
+        yield ended(message["stopReason"] == "stop")
+    elif kind == "tool_execution_start":
+        yield called(event["toolCallId"], event["toolName"], event["args"])
+    elif kind == "tool_execution_end":
+        yield back(event["toolCallId"], event["isError"])
+    elif kind == "text" and part:
+        yield said(type="text", text=part["text"])
+    elif kind == "tool_use" and part:
+        yield called(part["id"], part["tool"], part["state"].get("input"))
+        yield back(part["id"], part["state"]["status"] == "error")
+    elif kind == "step_finish" and part:
+        now = part["tokens"]  # Its output leaves the thinking out.
+        yield used(part["id"], input_tokens=now["input"], cache_read_input_tokens=now["cache"]["read"],
+                   cache_creation_input_tokens=now["cache"]["write"], output_tokens=now["output"] + now["reasoning"], thinking_tokens=now["reasoning"])
+        yield ended(part["reason"] == "stop")
+    else:
+        yield event
+
+
 def stream_reply(provider, output):
     """The last thing the agent said and the tokens it used, from an event
     stream. None when the CLI printed only text."""
-    said = tokens = first = None
-    finished = False
+    said = first = None
+    finished, wrong, steps = False, {}, Steps()
     for line in output:
         if first is None:
             with suppress(ValueError):
                 first = json.loads(line)
-            if not isinstance(first, dict) or "type" not in first:
+            if not isinstance(first, dict) or not first.keys() & {"type", "method"}:
                 return None
-        event = decode(line.decode())
-        kind = event["type"]
-        if kind == "assistant" and event.get("parent_tool_use_id") is None:
-            said = "".join(b["text"] for b in event["message"]["content"] if b["type"] == "text") or said
-        elif kind == "item.completed" and event["item"]["type"] == "agent_message":
-            said = event["item"]["text"]
-        elif kind in ("result", "turn.completed"):
-            finished = kind == "turn.completed" or event["subtype"] == "success" and event["is_error"] is False
-            # Grok repeats everything it said on the way here.
-            said = event["result"] if provider == "claude" else said or event.get("result")
-            tokens = total(at_the_end(event))
-        elif kind == "turn.failed":
-            finished = False
+        for event in common(decode(line.decode())):
+            with suppress(Exception):
+                steps.spend(event)
+            kind = event.get("type")
+            if kind == "assistant" and event.get("parent_tool_use_id") is None:
+                said = "".join(b["text"] for b in event["message"]["content"] if b["type"] == "text") or said
+            elif kind == "item.completed" and event["item"]["type"] == "agent_message":
+                said = event["item"]["text"]
+            elif kind == "result":
+                finished = event["subtype"] == "success" and event["is_error"] is False
+                # Grok repeats everything it said on the way here.
+                said = event["result"] if provider == "claude" else said or event.get("result")
+            elif kind in ("turn.completed", "turn.failed"):
+                finished, wrong = kind == "turn.completed", event.get("error") or {}
     if first is None:
         return None
     if not finished:
+        if wrong.get("kind") == "authRequired":
+            raise SignedOut("the agent is not signed in")
+        if wrong.get("quota"):
+            raise QuotaPaused((wrong["quota"].get("resetsAtMs") or 0) // 1000 or None)
         output.seek(0)
         error, until = claude_error(decode(line.decode()) for line in output)
         if error == "rate_limit":
             raise QuotaPaused(until)
     require(finished and isinstance(said, str) and len(said.encode()) <= LIMIT, "the agent did not finish")
-    return said, tokens
+    return said, total(steps.used())
 
 
 def own_settings(args, room, env):
     """What the agent's settings say about its model, where this call loads them.
     Nothing else is taken from these files."""
+    if args.provider in ANY:
+        named = dict(zip(args.program, args.program[1:]))
+        return {"model": named.get("--model") or named.get("-m") or env.get("GOOSE_MODEL")}
     if args.provider == "grok" and not args.model:
         text = (Path(env.get("GROK_HOME") or Path(env["HOME"], ".grok")) / "config.toml").read_text(encoding="utf-8")
         (part,) = re.findall(r"(?ms)^\[models\][ \t]*$(.*?)(?=^\[|\Z)", text)
@@ -1499,10 +1572,10 @@ def own_settings(args, room, env):
 
 
 def run_cli(args, argv, prompt, cwd, env, tmp, errors=subprocess.DEVNULL):
-    if args.provider in ANY:
-        return run_any(args, prompt.decode(), cwd, env, tmp)
     with suppress(Exception):  # Only people read it. The call goes on without.
         args.steps.tell("settings", **own_settings(args, Path(cwd), env))
+    if args.provider in ANY:
+        return run_any(args, prompt.decode(), cwd, env, tmp)
     if args.provider == "grok":
         # Its windows can share a background service, which goes on without this call.
         env = {**env, "GROK_SHARED_DAEMON": "0"}
@@ -1606,8 +1679,25 @@ def project_copy(args, request, room, agent_env):
     env = {"PATH": key("PATH"), "HOME": key("HOME"), "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
 
     def git(where, *words):
+        # A repository can name a program in its own config. Those settings
+        # stay off, including a filter an include would bring in.
+        flags = ["-c", "core.hooksPath=" + os.devnull, "-c", "core.fsmonitor=false",
+                 "-c", "core.sshCommand=ssh", "-c", "core.pager=cat", "-c", "protocol.ext.allow=never"]
+        listed = subprocess.run(
+            ["git", "-C", str(where), *flags, "config", "--name-only", "--get-regexp", r"^filter\."],
+            env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        if listed.returncode == 0:
+            drivers = set()
+            for line in listed.stdout.splitlines():
+                name = line.decode()
+                if name.startswith("filter.") and name.count(".") >= 2:
+                    drivers.add(name[len("filter."):].rsplit(".", 1)[0])
+            for driver in drivers:
+                for key in ("clean", "smudge", "process"):
+                    flags += ["-c", f"filter.{driver}.{key}="]
+                flags += ["-c", f"filter.{driver}.required=false"]
         done = subprocess.run(
-            ["git", "-C", str(where), "-c", "core.hooksPath=" + os.devnull, "-c", "core.fsmonitor=false", *words],
+            ["git", "-C", str(where), *flags, *words],
             env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True)
         return done.stdout.decode()
 
@@ -1824,9 +1914,9 @@ def run_any(args, task, room, env, tmp):
             else:
                 for _ in lines():
                     pass
-                require(agent.wait() == 0, "the agent failed")
                 output.seek(0)
                 text, tokens = stream_reply(args.provider, output) or (None, None)
+                require(agent.wait() == 0, "the agent failed")
                 if text is None:  # Not events but text. Its answer comes last.
                     output.seek(max(0, output.seek(0, os.SEEK_END) - 3000))
                     text = output.read().decode(errors="ignore")
@@ -1863,6 +1953,7 @@ def acp_step(steps, message):
         part = {"model": "model", "thought_level": "effort"}.get(option.get("category"))
         if part:
             steps.tell(**{part: option.get("currentValue")})
+    steps.tell(model=(given.get("models") or {}).get("currentModelId"))
     if message.get("method") != "session/update":
         return
     change = message["params"]["update"]

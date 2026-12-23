@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { ArrowUp, Check, ChevronDown, CircleAlert, ListRestart, LoaderCircle, MessageSquareText, RefreshCw, X } from 'lucide-react'
-import { count, pretty, time, workerName } from './model'
+import { count, ownName, pretty, time, workerName } from './model'
 import type { Action, Turn } from './types'
 import type { App } from './useSpool'
 import { leaderRange, type LayoutState } from './layout'
@@ -32,7 +32,7 @@ function Reply({app,turn}:{app:App;turn:Turn}){
   }
   const known=action&&action!=='none'&&Object.hasOwn(actions,action),{uses}=turn
   return <div className="turn">
-    {turn.focus&&<div className="turnMeta" title={turn.focus.id}><MessageSquareText size={13}/>With a message from {turn.focus.from==='operator'?'you':workerName(turn.focus.from)}</div>}
+    {turn.focus&&<div className="turnMeta" title={turn.focus.id}><MessageSquareText size={13}/>With a message from {turn.focus.from==='operator'?'you':ownName(turn.focus.from)}</div>}
     {turn.message&&<div className="question">{turn.message}</div>}
     <div className="speaker">{uses?<Who mark={uses.mark} name={uses.name} way={uses} size={19}/>:
       <>{turn.writer?<WorkerMark id={turn.writer} size={20}/>:<Mark size={16}/>}<b>{turn.writer?workerName(turn.writer):'Leader'}</b></>}<small>{time(turn.at)}</small></div>

@@ -31,9 +31,10 @@ const accounts:Account[]=([['claude','Claude subscription','Anthropic','claude-c
   ['zai','GLM Lite','Z.ai','zai',['glm'],[limit('glm-week','Weekly',{tightest:true})]],['studio','studio',undefined,'qwen',['qwen'],[]],['cedar','cedar',undefined,'gemma',['local'],[]]] as [string,string,string|undefined,string,string[],Limit[]][])
   .map(([id,name,maker,mark,workers,limits])=>({id,name,maker,mark,workers,limits,kind:maker?'Subscription':'Local model',state:id==='zai'?'signed_out':id==='openai'?'used_up':'ready',groups:[id]}))
 for(const a of accounts)if(a.maker)for(const id of a.workers)Object.assign(workers[id],{account:a.name,provider:{'claude-code':'claude',antigravity:'agy',zai:'glm'}[a.mark!]??a.mark})
-// Two that no agent works with: an old reading, and one that was never read.
+// Three that no worker belongs to: an old reading, one that was never read, and one without a limit.
 accounts.push({id:'claude-duet',name:'Claude Duet',kind:'Persistent agent',maker:'Anthropic',mark:'claude-duet',state:'old',groups:[],workers:[],limits:[{id:'duet-week',name:'Weekly credit',state:'old',percent_left:74,resets_at:now+2*day,read_at:now-21*hour,tightest:true}]},
-  {id:'openai',name:'OpenAI organization',kind:'API credit',maker:'OpenAI',mark:'openai',state:'unread',never_read:true,fix:'page',groups:[],workers:[],limits:[{id:'openai-grant',name:'Credit',state:'unread',tightest:true}]})
+  {id:'openai',name:'OpenAI organization',kind:'API credit',maker:'OpenAI',mark:'openai',state:'unread',never_read:true,fix:'page',groups:[],workers:[],limits:[{id:'openai-grant',name:'Credit',state:'unread',tightest:true}]},
+  {id:'chatgpt-dot',name:'OpenAI Dot',kind:'Persistent agent',maker:'OpenAI',mark:'chatgpt-dot',state:'no_limit',groups:[],workers:[],limits:[]})
 
 const areas=['csv-import','date-parser','search','invoices','login','export','tax-rules','printer','undo','shortcuts','backup','calendar','attachments-of-old-messages','themes','units']
 const job=(i:number,status:string,ago:number,more:Partial<Job>={}):Job=>{
@@ -85,7 +86,9 @@ const sample=(host:number,ago:number):ComputeSample=>({version:1,platform:host==
   disk_free_bytes:40*gb,disk_available_bytes:[29,310,120][host]*gb,disk_total_bytes:512*gb,disk_pressure:host?'normal':'elevated',memory_pressure:'normal',pressure:host===2?'elevated':'normal'})
 const hosts=['local','studio','cedar'], each=<T,>(make:(host:number)=>T)=>Object.fromEntries(hosts.map((id,host)=>[id,make(host)]))
 const compute={...head,machines:each(host=>({sample:sample(host,20),workers:[['opus','grok','agy'],['qwen'],['local']][host],fresh:true,scan_failed:false,trend:Array.from({length:30},(_,i)=>sample(host,(30-i)*60)),
-  disk_forecast:host?null:{bytes_per_hour:3*gb,full_at:now+9*hour}}))}
+  disk_forecast:host?null:{bytes_per_hour:3*gb,full_at:now+9*hour},
+  idle_models:host?[]:['oMLX holds 19.3 GB of memory and has not worked for 3h 12m. With an Idle Timeout in its settings it gives that back by itself.']})),
+  spool:{cores_in_use:6,cores_allowed:14,cores_left:4,work_waits:false}}
 const tool=(current:string|null,available:string|null=current,manager='npm')=>({manager,current,available,state:!current?'missing':current===available?'current':'available',detail:current===available?'':'newer_release',observed_at:now-900})
 const software=(host:number)=>({version:1,observed_at:now-900,platform:host===2?'linux':'macos',tools:{codex:tool('1.2.3',host?'1.2.3':'1.2.4'),claude:tool('2.1.350','2.1.354','native'),grok:tool('0.9.1'),gemini:tool(null),ollama:tool('0.21.0','0.21.0','homebrew-formula')}})
 const item=(id:string,auth:string,tools:number|null=null)=>({id,enabled:true,callable:null,reachable:null,auth,tools})
@@ -96,8 +99,9 @@ const signedIn=(state:string,...workers:string[])=>({state,evidence:'status',wor
 const accessReport={...head,machines:each(host=>({scan_failed:false,fresh:true,observed_at:now-600,platform:host===2?'linux':'macos',providers:{claude:signedIn('signed_in','opus','sonnet'),codex:signedIn(host?'signed_out':'signed_in','codex'),
   grok:signedIn('signed_in','grok'),agy:signedIn('signed_in','agy'),devin:signedIn(host?'missing':'signed_in','devin'),gemini:signedIn('missing')}}))}
 const topology={...head,nodes:[...hosts.map(id=>({id:'host:'+id,kind:'host',label:id,state:'fresh',observed_at:now-60,evidence:['observed']})),
-  ...['codex','claude','grok','ollama'].map(id=>({id:'tool:local:'+id,kind:'tool',label:id,provider:id,surface:'cli',state:id==='codex'?'signed_out':'signed_in',evidence:['found'],observed_at:now-900}))],
-  edges:['codex','claude','grok','ollama'].map(id=>({from:'tool:local:'+id,to:'host:local',relation:'runs_on'}))}
+  ...['codex','claude','grok','ollama'].map(id=>({id:'tool:local:'+id,kind:'tool',label:id,provider:id,surface:'cli',state:id==='codex'?'signed_out':'signed_in',evidence:['found'],observed_at:now-900})),
+  {id:'channel:dot',kind:'channel',label:'dot',state:'configured',evidence:[]},{id:'agent:planner',kind:'agent',label:'Planner',provider:'openai',surface:'agent',state:'observed',observed_at:now-300,evidence:[]}],
+  edges:[...['codex','claude','grok','ollama'].map(id=>({from:'tool:local:'+id,to:'host:local',relation:'runs_on'})),{from:'agent:planner',to:'channel:dot',relation:'uses'}]}
 
 const models={...head,checks:{},release_checked_at:now-7200,release_fresh:true,release_failed:false,
   releases:{version:1,observed_at:now-7200,providers:Object.fromEntries(['codex','agy','claude','glm','grok'].map(id=>[id,{ids:[id+'-next',id+'-small'],ok:true}]))},
