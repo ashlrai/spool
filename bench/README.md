@@ -102,6 +102,8 @@ measure the ten-project target in #108.
 of sixty items, a confirmation dialog and a second window that reflects the
 current status. Drag **Sample order** onto **Drop here** to update the status.
 The fixture uses synthetic data and needs no account or network.
+Choose **Load preview** to see **Loading…** change to **Preview ready** after
+two seconds without changing the order status.
 Run it with `python3 -B bench/hands_linux.py` on X11 or Wayland. On Debian
 and Ubuntu the program needs `python3-gi` and `gir1.2-gtk-3.0`; use
 `/usr/bin/python3` if those packages are installed for the system Python.

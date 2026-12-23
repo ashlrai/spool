@@ -20,8 +20,9 @@ class LaunchTests(unittest.TestCase):
         self.assertIn("Python PyGObject and GTK 3", error.getvalue())
 
     def test_missing_display_is_reported(self):
-        with patch.object(hands_linux, "toolkit") as toolkit:
-            toolkit.return_value.init_check.return_value = (False, [])
+        gtk = Mock()
+        gtk.init_check.return_value = (False, [])
+        with patch.object(hands_linux, "toolkit", return_value=(gtk, Mock())):
             with contextlib.redirect_stderr(io.StringIO()) as error:
                 self.assertEqual(hands_linux.main(), 1)
         self.assertIn("needs a display", error.getvalue())
@@ -31,12 +32,12 @@ class LaunchTests(unittest.TestCase):
 class ShopTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.gtk = hands_linux.toolkit()
+        cls.gtk, cls.glib = hands_linux.toolkit()
         if not cls.gtk.init_check()[0]:
             raise RuntimeError("GTK fixture needs a display")
 
     def setUp(self):
-        self.shop = hands_linux.Shop(self.gtk)
+        self.shop = hands_linux.Shop(self.gtk, self.glib)
         self.addCleanup(self.shop.window.destroy)
         self.shop.window.show_all()
 
@@ -84,6 +85,44 @@ class ShopTests(unittest.TestCase):
         shop.details.clicked()
         self.assertIsNot(shop.second, second)
         self.assertEqual(shop.second.get_child().get_text(), "Selected Item 60")
+
+    def test_preview_is_empty_then_loads_without_changing_order_status(self):
+        shop = self.shop
+        self.assertEqual(shop.preview.get_text(), "")
+        shop.load.clicked()
+        self.assertEqual(shop.preview.get_text(), "Loading…")
+        self.assertFalse(shop.load.get_sensitive())
+        timer = shop.preview_timer
+        shop.load.clicked()
+        self.assertEqual(shop.preview_timer, timer)
+
+        loop = self.glib.MainLoop()
+
+        def stop(*_):
+            loop.quit()
+            return True
+
+        guard = self.glib.timeout_add(5000, stop)
+        handler = shop.preview.connect("notify::label", stop)
+        try:
+            loop.run()
+        finally:
+            shop.preview.disconnect(handler)
+            self.glib.source_remove(guard)
+
+        self.assertEqual(shop.preview.get_text(), "Preview ready")
+        self.assertTrue(shop.load.get_sensitive())
+        self.assertIsNone(shop.preview_timer)
+        self.assertEqual(shop.status.get_text(), "No order")
+
+    def test_closing_shop_cancels_pending_preview(self):
+        self.shop.load.clicked()
+        timer = self.shop.preview_timer
+        context = self.glib.MainContext.default()
+        self.assertIsNotNone(context.find_source_by_id(timer))
+        self.shop.window.destroy()
+        self.assertIsNone(context.find_source_by_id(timer))
+        self.assertIsNone(self.shop.preview_timer)
 
     def test_drag_source_and_drop_target_copy_only_the_sample_order(self):
         from gi.repository import Gdk
