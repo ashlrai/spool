@@ -676,6 +676,26 @@ fn relay_rejects_reserved_names_and_damaged_source_or_copy() {
 }
 
 #[test]
+fn a_reply_cannot_hide_bidirectional_controls_in_operator_output() {
+    let s = Workspace::new();
+    let args = s.message("work");
+    let sent = s.ok("bus pending --id work")["submitted"].clone();
+    let mut packet = route();
+    packet["external_id"] = json!(format!("{sent}.000001"));
+    packet["text"] = json!("PRIVATE_HANDOFF");
+    s.input(&format!("bus deliver {args}"), packet.clone(), true);
+    packet["thread"] = packet["external_id"].clone();
+    packet["external_id"] = json!(format!("{sent}.000002"));
+    packet["text"] = json!("PRIVATE_\u{202e}INBOUND");
+    s.input(&format!("bus receive {args}"), packet.clone(), false);
+    assert_eq!(s.ok("team inbox --agent operator")["total"], 0);
+    packet["text"] = json!("PRIVATE_INBOUND");
+    let inbound = s.input(&format!("bus receive {args}"), packet, true);
+    assert_eq!(inbound["state"], "received");
+    assert_eq!(s.ok("team inbox --agent operator")["total"], 1);
+}
+
+#[test]
 fn service_receipt_thread_and_local_ack_are_independent_idempotent_events() {
     let s = Workspace::new();
     let args = s.message("work");

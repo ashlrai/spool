@@ -210,6 +210,15 @@ pub(super) fn confirmed_inbound<'a>(
     ))
 }
 
+fn without_bidi_controls(text: &str) -> bool {
+    !text.chars().any(|c| {
+        matches!(
+            c as u32,
+            0x061c | 0x200e..=0x200f | 0x202a..=0x202e | 0x2066..=0x2069
+        )
+    })
+}
+
 fn inbound_id(digest: &str, remote: &str) -> Result<String> {
     Ok(format!(
         "inbound-{}",
@@ -518,6 +527,10 @@ fn apply(
     }
     let local_id;
     if inbound {
+        ensure!(
+            without_bidi_controls(&data.text),
+            "reply contains bidirectional controls"
+        );
         ensure!(
             t.share_all
                 && d.external_id.is_some()
