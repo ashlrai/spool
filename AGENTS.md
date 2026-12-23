@@ -11,9 +11,9 @@ job.
    that nobody took in the last day. Comment `Taking this.` so nobody does it
    twice.
 2. Branch from `main`. Do what the issue asks and nothing beside it.
-3. Prove it with the check the issue names. GitHub runs every other check on Linux in
-   about three minutes, and after the merge on Windows and a Mac. To run what your
-   change can affect on your own computer:
+3. Prove it with the check the issue names. GitHub runs every other check in about
+   three minutes, on Linux and Windows, and after the merge on a Mac. To run what your change can affect on
+   your own computer:
 
    ```sh
    cargo build --locked && ./target/debug/spool check
@@ -26,7 +26,7 @@ job.
    you are not sure of.
 5. Can you write to this repository? Then run `gh pr merge --auto --merge` right
    after opening it, and go on with the next job. When `Verified` is
-   green, GitHub compiles it once more together with what lands before it, and merges
+   green, GitHub checks it once more together with what lands before it, and merges
    it. Nobody has to look at it first. If it is red, a comment names the check
    and the command that repeats it: repair it and push. If you cannot write here,
    one of us merges it.

@@ -3,12 +3,9 @@ use crate::{
     spec::digest,
     transport::{self, PYTHON},
 };
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
-use std::{
-    env, fs,
-    path::{Path, PathBuf},
-};
+use std::{env, fs};
 
 const INSTALL: &str = concat!(
     include_str!("../../release/source_build.py"),
@@ -65,47 +62,8 @@ impl Options {
     }
 }
 
-/// True when this process is the `spool` that Homebrew put in its Cellar.
-/// `current_exe` may be the prefix symlink; the resolved path is the keg.
-fn cellar_spool(path: &Path) -> bool {
-    let mut parts = path.components();
-    while let Some(part) = parts.next() {
-        if part.as_os_str() == "Cellar" {
-            return parts.next().is_some_and(|name| name.as_os_str() == "spool");
-        }
-    }
-    false
-}
-
-fn running_paths() -> Vec<PathBuf> {
-    let Ok(exe) = env::current_exe() else {
-        return Vec::new();
-    };
-    let mut paths = vec![exe.clone()];
-    if let Ok(resolved) = exe.canonicalize()
-        && resolved != exe
-    {
-        paths.push(resolved);
-    }
-    paths
-}
-
-pub fn homebrew() -> bool {
-    running_paths().iter().any(|path| cellar_spool(path))
-}
-
-fn refuse_homebrew() -> Result<()> {
-    if homebrew() {
-        bail!("Homebrew manages this spool. Run: brew upgrade spool");
-    }
-    Ok(())
-}
-
 pub fn run(opts: Options) -> Result<Value> {
     opts.validate()?;
-    if opts.activates() {
-        refuse_homebrew()?;
-    }
     call(
         &opts.action,
         opts.kind.as_deref().unwrap_or("cli"),
@@ -344,16 +302,6 @@ pub fn maintain(
     finish: bool,
     rest: impl FnOnce() -> Result<fs::File>,
 ) -> Value {
-    if homebrew() {
-        let cli = json!({"version":1,"kind":"cli","status":"unmanaged","reason":"homebrew",
-            "next":"brew upgrade spool"});
-        let app = if desktop {
-            safe_call("status", "desktop")
-        } else {
-            Value::Null
-        };
-        return json!({"cli":cli,"desktop":app});
-    }
     let disabled = env::var_os("DISABLE_UPDATES").is_some_and(|v| v == "1");
     let prepare = |kind: &str, build: bool| {
         if !finish && !disabled {
