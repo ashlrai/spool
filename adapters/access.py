@@ -152,6 +152,8 @@ def run(exe, tool, args, folder, deadline):
                 child.kill() if WINDOWS else os.killpg(child.pid, signal.SIGKILL)
             with suppress(OSError, subprocess.TimeoutExpired):
                 child.wait(timeout=0.25)
+        with suppress(OSError):
+            child.stdout.close()
         raise
 
 

@@ -451,6 +451,15 @@ class Readiness(unittest.TestCase):
             self.assertEqual(start.call_args.kwargs["stdin"], subprocess.DEVNULL)
             self.assertEqual(start.call_args.kwargs["stderr"], subprocess.STDOUT)
 
+    def test_run_closes_stdout_when_reader_thread_cannot_start(self):
+        fake = Mock(returncode=0, stdout=io.BytesIO(b"Not logged in"))
+        thread = Mock(start=Mock(side_effect=RuntimeError("can't start new thread")))
+        with patch.object(access.subprocess, "Popen", return_value=fake), \
+                patch.object(access, "Thread", return_value=thread):
+            with self.assertRaises(RuntimeError):
+                access.run(self.root, "codex", ("login", "status"), self.root, time.monotonic()+2)
+        self.assertTrue(fake.stdout.closed)
+
     def test_crlf_help_from_agy_is_still_advertised(self):
         fake = Mock(returncode=0, stdout=io.BytesIO(
             b"Usage of agy:\r\nAvailable subcommands:\r\n  login           Sign in to your account\r\n"))
