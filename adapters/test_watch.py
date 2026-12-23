@@ -449,6 +449,22 @@ class WatchTests(unittest.TestCase):
             [json.loads(x)["event"] for x in output.getvalue().splitlines()], ["queued"] * 2
         )
 
+    def test_idle_ticks_do_not_rehash_settled_sources(self):
+        ticks = iter(range(1, 6))
+        clock = SimpleNamespace(sleep=lambda _: next(ticks))
+        output = io.StringIO()
+        with patch.object(sys, "argv", self.command()), contextlib.redirect_stdout(output):
+            with patch.object(watch, "time", clock), patch.object(
+                watch.hashlib, "sha256", wraps=watch.hashlib.sha256
+            ) as digest:
+                with self.assertRaises(StopIteration):
+                    watch.main()
+        # 5 startup fingerprints + 1 content hash + 1 job id; idle ticks add none.
+        self.assertEqual(digest.call_count, 7)
+        self.assertEqual(
+            [json.loads(x)["event"] for x in output.getvalue().splitlines()], ["queued"]
+        )
+
     def test_no_symlink_escape_or_undeclared_reads(self):
         self.source.unlink()
         self.source.symlink_to(self.guard)
