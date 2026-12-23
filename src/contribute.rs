@@ -637,8 +637,22 @@ fn check(options: &Options, repo: &str, clone: &Path) -> Result<Check> {
         new("go test", &["go", "test", "./..."])
     } else if has("package.json") {
         new("npm test", &["npm", "test"])
-    } else if has("pyproject.toml") || has("pytest.ini") {
-        new("pytest", &["pytest"])
+    } else if has("pytest.ini")
+        || has("pyproject.toml")
+            && (!has("Makefile")
+                || fs::read_to_string(clone.join("pyproject.toml")).is_ok_and(|text| {
+                    text.lines().any(|line| {
+                        line.trim_start()
+                            .strip_prefix('[')
+                            .and_then(|line| line.split_once(']'))
+                            .is_some_and(|(table, _)| {
+                                let table = table.trim();
+                                table == "tool.pytest" || table.starts_with("tool.pytest.")
+                            })
+                    })
+                }))
+    {
+        new("python3 -m pytest", &["python3", "-m", "pytest"])
     } else if has("Makefile") {
         new("make test", &["make", "test"])
     } else {
