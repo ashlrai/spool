@@ -612,8 +612,8 @@ def npm_checkout(project):
         yield clone, relative
 
 
-def js_import_target(tokens, index):
-    if tokens[index].startswith(("'", '"')):
+def js_import_target(tokens, index, keyword):
+    if keyword == "import" and tokens[index].startswith(("'", '"')):
         return tokens[index]
     if JS_WORD.fullmatch(tokens[index]):
         index += 1
@@ -621,6 +621,8 @@ def js_import_target(tokens, index):
             index += 1
     if tokens[index:index + 2] == ["*", "as"] and JS_WORD.fullmatch(tokens[index + 2]):
         index += 3
+    elif keyword == "export" and tokens[index] == "*":
+        index += 1
     elif tokens[index] == "{":
         index += 1
         while tokens[index] and tokens[index] not in ("}", "{", ";"):
@@ -650,17 +652,21 @@ def js_imports(source):
     found = {}
     for index, number in enumerate(lines):
         keyword, next_ = tokens[index:index + 2]
-        if keyword not in ("import", "require") or (index and tokens[index - 1] == "."):
+        if keyword not in ("import", "require", "export") or (index and tokens[index - 1] == "."):
+            continue
+        if keyword == "export" and next_ not in ("{", "*"):
             continue
         if next_ == "(":
             target, close = tokens[index + 2:index + 4]
             if close != ")" and not (keyword == "import" and close == ","):
                 complete = False
                 continue
-        elif keyword == "import" and next_ != ".":
+        elif keyword in ("import", "export") and next_ != ".":
             if next_ == "type" and tokens[index + 2] not in ("from", ","):
                 continue
-            target = js_import_target(tokens, index + 1)
+            target = js_import_target(tokens, index + 1, keyword)
+            if keyword == "export" and not target:
+                continue
         else:
             continue
         if not target.startswith(("'", '"')) or "\\" in target:

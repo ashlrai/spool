@@ -340,6 +340,13 @@ class NpmRepairTests(unittest.TestCase):
         self.assertEqual(report["decoy"]["reached"], "unknown")
         self.assertNotIn("reachability_location", report["decoy"])
 
+    def test_package_reexports_are_import_evidence(self):
+        source = ("export { local };\n"
+                  "export { value as named } from 'first/subpath';\n"
+                  "export * from 'second';\n"
+                  "export * as ns from '@scope/third';\n")
+        self.assertEqual(news.js_imports(source), ({"first": 2, "second": 3, "@scope/third": 4}, True))
+
     def test_repairs_a_nested_project_and_reports_repository_relative_paths(self):
         project = self.root / "desktop"
         project.mkdir()
