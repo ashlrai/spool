@@ -19,7 +19,10 @@ use std::{
     fs,
     io::{BufRead, BufReader, PipeReader, Read, Write},
     path::{Path, PathBuf},
-    sync::mpsc,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     time::Instant,
 };
 
@@ -649,8 +652,13 @@ pub(crate) fn last_time(state: &Path, run: &str, mission: &Mission, files: &Map<
         .iter()
         .filter_map(|n| Some((n.clone(), files.get(n)?.clone())))
         .collect();
+    let found = AtomicBool::new(false);
     let notes = scan(state, since(30), 100, |dir, record, alive| {
-        if record.open() || record.id == run || !same_work(state, &record.id, &files) {
+        if found.load(Ordering::Relaxed)
+            || record.open()
+            || record.id == run
+            || !same_work(state, &record.id, &files)
+        {
             return None;
         }
         let mut sum = Sum::default();
@@ -658,6 +666,7 @@ pub(crate) fn last_time(state: &Path, run: &str, mission: &Mission, files: &Map<
         if sum.workers.is_empty() {
             return None;
         }
+        found.store(true, Ordering::Relaxed);
         slow.retain(|s| s.target.is_some() && s.ms() >= 10_000);
         slow.sort_by_key(|s| std::cmp::Reverse(s.ms()));
         let mut note = format!(
