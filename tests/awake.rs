@@ -25,6 +25,7 @@ case "$*" in
     [ -e "$SPOOL_FAKE/down" ] && exit 255
     [ -e "$SPOOL_FAKE/killed" ] && kill -9 $$
     printf 'Welcome to the \377 peer\n'
+    [ -e "$SPOOL_FAKE/banner" ] && { head -c 65501 /dev/zero; echo; }
     [ -e "$SPOOL_FAKE/prompt" ] && printf 'peer: '
     [ -e "$SPOOL_FAKE/leak" ] && { sleep 60 & }
     [ -e "$SPOOL_FAKE/plain" ] && exit 1
@@ -478,4 +479,18 @@ fn output_after_a_peer_is_held_is_not_read() {
     assert!(got < 4 * 1024 * 1024 / 10, "{got}");
     shift.finish(work);
     shift.file("released");
+}
+
+#[test]
+fn a_full_banner_cannot_truncate_a_refused_answer() {
+    let shift = Shift::new();
+    fs::write(shift.root().join("banner"), "").unwrap();
+    fs::write(shift.root().join("strict"), "").unwrap();
+    let work = shift.work(&["--live"]);
+    shift.file("started");
+    shift.until("settled peer", || {
+        shift.awake()["hosts"]["studio"] != "starting"
+    });
+    assert_eq!(shift.awake()["hosts"]["studio"], "refused");
+    shift.finish(work);
 }

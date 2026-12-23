@@ -324,11 +324,12 @@ fn start(
         // A login banner can come first. Read a bounded amount of it, and never
         // take a line without this holder's tag for the answer.
         let own = format!("spool{tag} ");
-        let mut said = BufReader::new(stdout.take(64 * 1024 + tag.len() as u64));
+        let words = ["held", "killed", "refused", "unsupported"];
+        let max = words.into_iter().map(str::len).max().unwrap_or(0);
+        let mut said = BufReader::new(stdout.take((64 * 1024 + own.len() + max + 1) as u64));
         let mut lines = said.by_ref().split(b'\n').map_while(Result::ok);
         let word = lines.find_map(|line| {
             let answer = line.trim_ascii().strip_prefix(own.as_bytes())?;
-            let words = ["held", "killed", "refused", "unsupported"];
             words.into_iter().find(|word| word.as_bytes() == answer)
         });
         if word.is_some_and(|word| send.send(word).is_ok()) {
