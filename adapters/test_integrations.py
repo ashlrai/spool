@@ -370,6 +370,27 @@ class Integrations(unittest.TestCase):
         self.assertEqual(requests[4]["params"], {"detail": "toolsAndAuthOnly", "limit": 160})
         self.assertEqual(found["codex_mcp"], {"state": "ok", "items": [], "other": 160})
 
+    def test_mcp_rows_are_not_scanned_again_after_validation(self):
+        child = wire(
+            response(2, apps=[]),
+            response(3, marketplaces=[]),
+            page(4, SERVER),
+        )
+        found, passes = {}, []
+        collect = scan.collect
+
+        def count(rows, project):
+            passes.append(len(rows))
+            return collect(rows, project)
+
+        with patch("integrations.collect", side_effect=count):
+            scan.server(child, found)
+        self.assertEqual(passes, [0, 0])
+        self.assertEqual(
+            found["codex_mcp"],
+            {"state": "ok", "items": [scan.item("slack", reachable=True, tools=1)], "other": 0},
+        )
+
     def test_apps_unsupported_preserves_a_working_mcp_probe(self):
         child = wire(
             dict(id=2, error=dict(code=-32601, message=PRIVATE)),

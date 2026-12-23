@@ -148,25 +148,33 @@ def source(state):
     return dict(state=state, items=[], other=0)
 
 
+def merge(known, record):
+    key = record["id"]
+    if not key:
+        return 1
+    if key not in known:
+        known[key] = record
+    else:
+        # Multiple scopes may disagree. Never mix positive evidence from
+        # distinct installations to invent a single working connection.
+        for field, value in record.items():
+            if known[key][field] != value:
+                known[key][field] = "unknown" if field == "auth" else None
+    return 0
+
+
+def finish(known, other):
+    require(len(known) <= MAX_ITEMS)
+    return dict(state="ok", items=[known[key] for key in sorted(known)], other=other)
+
+
 def collect(rows, project):
     require(isinstance(rows, list) and len(rows) <= MAX_ROWS)
     known, other = {}, 0
     for row in rows:
         require(isinstance(row, dict))
-        record = project(row)
-        key = record["id"]
-        if not key:
-            other += 1
-        elif key not in known:
-            known[key] = record
-        else:
-            # Multiple scopes may disagree. Never mix positive evidence from
-            # distinct installations to invent a single working connection.
-            for field, value in record.items():
-                if known[key][field] != value:
-                    known[key][field] = "unknown" if field == "auth" else None
-    require(len(known) <= MAX_ITEMS)
-    return dict(state="ok", items=[known[key] for key in sorted(known)], other=other)
+        other += merge(known, project(row))
+    return finish(known, other)
 
 
 def app(row):
@@ -327,16 +335,18 @@ def server(child, found):
                 found[key] = source("failed")
 
     params = dict(detail="toolsAndAuthOnly", limit=160)
-    rows, seen = [], set()
+    known, other, total, seen = {}, 0, 0, set()
     for _ in range(MAX_PAGES):
         page = request("mcpServerStatus/list", params)
         require(isinstance(page["data"], list) and len(page["data"]) <= params["limit"])
-        require(len(rows) + len(page["data"]) <= MAX_ROWS)
+        total += len(page["data"])
+        require(total <= MAX_ROWS)
         # One bad row fails the whole listing, so check before asking for more.
-        rows.extend(map(mcp, page["data"]))
+        for row in page["data"]:
+            other += merge(known, mcp(row))
         cursor = page["nextCursor"]
         if cursor is None:
-            found["codex_mcp"] = collect(rows, dict)
+            found["codex_mcp"] = finish(known, other)
             return
         require(isinstance(cursor, str) and 0 < len(cursor) <= 4096 and cursor not in seen)
         seen.add(cursor)
