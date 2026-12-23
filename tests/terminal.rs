@@ -1149,3 +1149,36 @@ fn a_plain_name_written_as_one_word_is_heard_in_several_words() {
     let fixed = words(&["fix", "Fixauth is a word"]);
     assert_eq!(fixed["text"], "Fixauth is a word");
 }
+
+#[test]
+fn a_trailing_slash_in_origin_url_still_names_the_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let (code, shown) = run(dir.path(), false, &["up", "demo"]);
+    assert_eq!(code, 0, "{shown}");
+    let demo = dir.path().join("demo");
+    for args in [
+        &["init", "-q"][..],
+        &[
+            "config",
+            "remote.origin.url",
+            "https://example.com/org/my-project/",
+        ],
+    ] {
+        let status = Command::new("git")
+            .args(args)
+            .current_dir(&demo)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+    let words = |args: &[&str]| {
+        let args = [&["--pool", "demo/pool.json", "words"], args].concat();
+        let (code, shown) = run(dir.path(), false, &args);
+        assert_eq!(code, 0, "{shown}");
+        serde_json::from_str::<Value>(&shown).unwrap()
+    };
+    let list = words(&[]);
+    assert!(list["names"].get("my-project").is_some(), "{list}");
+    let fixed = words(&["fix", "open my project"]);
+    assert_eq!(fixed["text"], "open my-project");
+}
