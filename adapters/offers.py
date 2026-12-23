@@ -42,11 +42,8 @@ def end_time(label, zone, now, *, pacific=False):
             local = datetime.strptime(
                 f"{year} {day} {hour}{minutes or ':00'} {am_pm}", "%Y %b %d %I:%M %p"
             )
-        except ValueError:
-            continue
-        if not pacific and tz not in METER["zone_names"](local, zone):
-            continue
-        try:
+            if not pacific and tz not in METER["zone_names"](local, zone):
+                continue
             end = METER["timestamp"](local, zone)
         except ValueError:
             continue  # A clock change in one year must not reject the other.
