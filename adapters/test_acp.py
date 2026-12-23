@@ -263,7 +263,7 @@ update("token_usage", model="model-3", usage="much")
                 # An agent that has ended must not be waited for until the time is up.
                 done = copy.worker("--timeout", "4" if name == "no answer" else "120", do="leave()\n" + do, program=("agent", name))
                 said = "".join(line for line in done.stderr.splitlines() if not line.startswith("{"))
-                stage = "deadline" if name == "no answer" else "transport"
+                stage = {"no answer": "deadline", "signed out": "signed_out"}.get(name, "transport")
                 copy.assertEqual((done.returncode, json.loads(done.stdout), said),
                                  (68, {"version": 1, "status": "worker_stopped", "stage": stage}, reason))
                 if FENCE and name != "newer":

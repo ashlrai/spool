@@ -3,6 +3,7 @@
 use crate::{
     Permissions,
     models::name::{self, Listed, Offer},
+    sign_ins,
     spec::*,
     store::{Ledger, change, now},
     transport,
@@ -217,6 +218,10 @@ pub fn inspect<'a>(
             }
         });
     }
+    let out = reports
+        .iter()
+        .filter(|(_, seen)| seen.evidence == "signed_out");
+    sign_ins::none_for(pool, state, out.map(|(id, _)| id));
     // One that cannot be kept now comes along with the next check.
     let _ = keep_lists(pool, state, &reports);
     reports

@@ -47,6 +47,7 @@ mod report;
 mod sandbox;
 mod service;
 mod show;
+mod sign_ins;
 mod spec;
 mod storage;
 mod store;
@@ -642,7 +643,7 @@ fn app(cli: Cli) -> Result<Value> {
     let forecast = matches!(cmd, Command::Plan { forecast: true, .. });
     let refresh = matches!(cmd, Command::Run { refresh: true, .. });
     let (path, route, permissions, id) = match cmd {
-        Command::Access(options) => return access::run(&pool, state, options),
+        Command::Access(options) => return sign_ins::run(&pool, state, options),
         Command::Peer(options) => return peer::run(&pool, &path, state, options),
         Command::Integrations(options) => return integrations::run(&pool, state, options),
         Command::Topology(options) => return topology::run(&pool, state, options),

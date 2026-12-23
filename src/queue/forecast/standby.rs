@@ -38,7 +38,7 @@ pub(super) fn project(
     let mut stopped = ledger.clone();
     stopped.stage_at(pool, &primary.readers, at)?;
     stopped.stage_at(pool, std::slice::from_ref(original), at)?;
-    stopped.pause_group(pool, original, at);
+    stopped.pause_group(pool, original, None, at);
 
     let mut alternatives = Map::new();
     let mut eligible_groups = BTreeSet::new();

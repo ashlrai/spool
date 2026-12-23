@@ -45,6 +45,8 @@
     "adapters/test_usage.py",
     "adapters/test_visible.py",
     "adapters/test_watch.py",
+    "action/run.py",
+    "action/test_run.py",
     "adapters/test_windows.py",
     "adapters/test_worker.py",
     "bench/check.py",

@@ -331,6 +331,15 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(self.freed("--free", "all"), set())
         self.assertTrue((self.root / "elsewhere/unit/0/target/debug/spool").exists())
 
+    def test_windows_is_asked_again_while_something_reads_a_file_in_the_folder(self):
+        said = [PermissionError(13, "in use"), PermissionError(13, "in use"), "moved"]
+        with patch.object(storage.time, "sleep") as sleep, patch.object(storage.os, "rename", side_effect=said):
+            with patch.object(storage, "WINDOWS", False), self.assertRaises(PermissionError):
+                storage.patiently(storage.os.rename, "a", "b")
+            with patch.object(storage, "WINDOWS", True):
+                self.assertEqual(storage.patiently(storage.os.rename, "a", "b"), "moved")
+        self.assertEqual(sleep.call_count, 1)
+
     @unittest.skipIf(POSIX, "junctions")
     def test_a_junction_leads_nowhere(self):
         from _winapi import CreateJunction

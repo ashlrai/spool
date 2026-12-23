@@ -112,6 +112,9 @@ fn no_report_reads_the_runs_of_jobs_that_ended_long_ago() {
         assert!(*before == after, "{command} read what the agents answered");
     }
 
+    // With so few jobs it is as quick to open each receipt.
+    assert!(!factory.join(".spool/queue/receipts.copy").exists());
+
     // Only a list of jobs says how many notes each has. A pipe holds up whoever
     // reads it, so without the list `status` would never end.
     #[cfg(unix)]
@@ -141,4 +144,81 @@ fn no_report_reads_the_runs_of_jobs_that_ended_long_ago() {
             "it read the notes"
         );
     }
+}
+
+/// In a large pool, receipts of finished jobs are opened once. After that one
+/// file has them all, and it can be lost or damaged without anyone noticing.
+#[test]
+fn a_large_pool_opens_the_receipt_of_a_finished_job_only_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let factory = factory(dir.path(), "300");
+    let copies = factory.join(".spool/queue/receipts.copy");
+    let receipt = |n: usize| factory.join(format!(".spool/queue/jobs/job-{n:05}/receipt.json"));
+    let list = || report(&factory, "queue status --all")["jobs"].take();
+    let first = list();
+    // How many jobs look different from the first time.
+    let changed = || {
+        let (first, now) = (first.as_array().unwrap(), list());
+        let now = now.as_array().unwrap();
+        assert_eq!(now.len(), 300);
+        first.iter().zip(now).filter(|(a, b)| a != b).count()
+    };
+    let saved = |n: usize, at: SystemTime| {
+        let file = File::options().write(true).open(receipt(n)).unwrap();
+        file.set_modified(at).unwrap();
+    };
+    let good = fs::read(&copies).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = copies.metadata().unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "receipts are private");
+    }
+
+    // Whatever became of the copies, the answer is the same.
+    let strange = [b"\xff\0{ no copy".as_slice(), &good[good.len() / 3..]].concat();
+    for damaged in [&good[..good.len() / 2], &strange, b"{", b""] {
+        fs::write(&copies, damaged).unwrap();
+        assert_eq!(changed(), 0);
+        assert_eq!(changed(), 0);
+    }
+    // Copies that are of no use any more do not pile up.
+    fs::write(&copies, good.repeat(3)).unwrap();
+    for n in 1..=40 {
+        saved(n, SystemTime::now() - 90 * DAY);
+    }
+    assert_eq!(changed(), 0);
+    assert!(copies.metadata().unwrap().len() <= good.len() as u64);
+    assert_eq!(changed(), 0);
+
+    // Only whoever opens one of these finds nine units in it.
+    for n in 1..=294 {
+        swap(&receipt(n), |text| {
+            text.replace("\"units\": 1,", "\"units\": 9,")
+        });
+    }
+    assert_eq!(changed(), 0, "receipts were opened again");
+    for n in [7, 70] {
+        saved(n, SystemTime::now() - DAY);
+    }
+    assert_eq!(changed(), 2, "receipts that were saved again count");
+    // Two saves in one moment look the same, so nobody relies on the first. With
+    // a clock that was set back, that moment lasts.
+    let soon = SystemTime::now() + DAY;
+    for (old, new) in [(9, 2), (2, 3)] {
+        for n in 101..=140 {
+            let text = fs::read_to_string(receipt(n)).unwrap();
+            let units = |n| format!("\"units\": {n},");
+            fs::write(receipt(n), text.replace(&units(old), &units(new))).unwrap();
+            saved(n, soon);
+        }
+        let now = list();
+        let now = now.as_array().unwrap().iter();
+        assert_eq!(now.filter(|job| job["units"] == new).count(), 40);
+    }
+    let size = copies.metadata().unwrap().len();
+    list();
+    assert_eq!(copies.metadata().unwrap().len(), size);
+    fs::remove_file(&copies).unwrap();
+    assert_eq!(changed(), 294, "without copies, receipts are opened");
 }
