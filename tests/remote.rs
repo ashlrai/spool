@@ -1,5 +1,9 @@
 //! Phones reach a factory only through a pairing code, a known address and a
 //! fixed list of actions. Everything here stays on this computer.
+#[path = "support/fenced.rs"]
+mod fenced;
+
+use fenced::{fenced, skipped};
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -868,7 +872,9 @@ fn a_phone_starts_work_with_the_operators_permissions_and_talks_to_the_leader() 
     assert_eq!(start(0), (200, json!({"started":true})));
     factory.until("call", || factory.root().join("started").exists());
     // Without hours it ends with the queue, and no later than the operator said.
-    if cfg!(unix) {
+    if fenced() {
+        skipped("a sandbox hides the other processes");
+    } else if cfg!(unix) {
         let folder = factory.root().file_name().unwrap().to_str().unwrap();
         let limited = format!("{folder}/pool.json queue work .*--at-most 7200 ");
         let found = Command::new("pgrep").args(["-f", &limited]).output();

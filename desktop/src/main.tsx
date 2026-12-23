@@ -1,6 +1,6 @@
 import { memo, useEffect, useLayoutEffect, useRef, type CSSProperties } from 'react'
 import { createRoot } from 'react-dom/client'
-import { Activity, ArrowRight, Boxes, ChartNoAxesCombined, ChevronDown, ChevronsUpDown, CircleCheck, CircleHelp, FolderOpen, GitFork, House, Layers3, ListTodo, Moon, PanelLeft, PanelRight, Play, Plus, RefreshCw, Search, Settings2, SlidersHorizontal, Smartphone, Square, Sun, X, type LucideIcon } from 'lucide-react'
+import { Boxes, ChevronDown, ChevronsUpDown, CircleCheck, CircleHelp, FolderOpen, GitFork, Layers3, Moon, PanelLeft, PanelRight, Play, Plus, RefreshCw, Search, Settings2, SlidersHorizontal, Smartphone, Square, Sun, X, type LucideIcon, ChevronRight } from 'lucide-react'
 import { displayName, elapsed, failing, nextStatus, running, views } from './model'
 import type { Page, Sheet } from './types'
 import { useSpool, type App } from './useSpool'
@@ -20,7 +20,7 @@ import { asks, want } from './Inbox'
 import { useLasting, stood } from './lasting'
 import { Pool } from './Pool'
 import { RenewalLine } from './Renewal'
-import { Dot, IconButton, Kbd, Mark, Spin, Workers } from './ui'
+import { Dot, IconButton, Kbd, Mark, placeIcons, Spin, Workers } from './ui'
 import './style.css'
 // These views change the base, so they come after it.
 import './access-matrix.css'
@@ -35,7 +35,6 @@ import './providers.css'
 import './team.css'
 import './Updates.css'
 
-const placeIcons:Record<Place,LucideIcon>={home:House,live:Activity,work:ListTodo,resources:Boxes,insights:ChartNoAxesCombined}
 function Navigation({app,state,customize}:{app:App;state:LayoutState;customize:()=>void}){
   const {nav}=state.layout,here=placeOf(app.page),s=app.snapshot,q=s?.queue,updates=s?.updates??0
   // A hidden place opened from search still shows where you are.
@@ -98,8 +97,8 @@ function Welcome({app}:{app:App}){
       <div className="welcomeCopy"><h1>Bring your agents<br/>to the same queue.</h1>
         <p>Connect your accounts and computers. Give them a task, a budget and a test to pass.</p></div>
       <div className="welcomeOptions">
-        <button onClick={()=>app.open({type:'factory'})}><Boxes/><strong>Create a factory</strong><p>Start with local models or connected subscriptions.</p><ArrowRight size={17}/></button>
-        <button onClick={()=>app.navigate('community')}><GitFork/><strong>Join the project</strong><p>Pick a public scheduling challenge and contribute a test case.</p><ArrowRight size={17}/></button>
+        <button onClick={()=>app.open({type:'factory'})}><Boxes/><strong>Create a factory</strong><p>Start with local models or connected subscriptions.</p><ChevronRight size={16}/></button>
+        <button onClick={()=>app.navigate('community')}><GitFork/><strong>Join the project</strong><p>Pick a public scheduling challenge and contribute a test case.</p><ChevronRight size={16}/></button>
       </div>
       <div className="welcomeActions"><button className="btn primary" disabled={app.pendingOp||!challenge} onClick={()=>challenge&&app.practice(challenge.id)}><Play size={15}/>Try offline</button>
         <button className="btn" onClick={app.choose} disabled={app.pendingOp}><FolderOpen size={16}/>Open pool</button></div>
