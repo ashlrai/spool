@@ -74,7 +74,8 @@ def measure(spool, control=False):
         writers = ("primary", "reserve")
         write_json(root / "pool.json", {
             "version": 1, "default": "primary",
-            "groups": {name: {"billing": "local", "slots": 1, "limit": 10} for name in writers},
+            "groups": {name: {"billing": "local", "slots": 2 if name == "primary" else 1,
+                              "limit": 10} for name in writers},
             "resources": {name: {"group": name, "units": 1, "context_bytes": 8192,
                                  "command": [sys.executable, "-I", "-S", str(worker)]} for name in writers},
             "actions": {name: {"writer": name} for name in writers},
@@ -119,7 +120,7 @@ def measure(spool, control=False):
         standby = ready(root / "standby.started", cut / 1_000_000_000 + TARGET_SECONDS)
         handback = None
         if not control:
-            add("returned", "reserve", 1)
+            add("returned", "primary", 1)
             restored = time.monotonic_ns()
             command("work", "--jobs", "1")
             handback = elapsed(restored, ready(root / "returned.started", restored / 1_000_000_000 + TARGET_SECONDS))
@@ -132,9 +133,11 @@ def measure(spool, control=False):
             row = rows.get(job, {})
             record = root / f".spool/runs/q-{job}/record.json"
             events = json.loads(record.read_text(encoding="utf-8"))["events"] if record.exists() else []
+            dispatches = [event for event in events if event["event"] == "dispatch"]
             jobs[job] = {
                 "status": row.get("status"),
-                "dispatches": sum(event["event"] == "dispatch" for event in events),
+                "dispatches": len(dispatches),
+                "writers": [writer for dispatch in dispatches for writer in dispatch["detail"]["workers"]],
                 "pending": f"q-{job}" in ledger["pending"],
             }
         failover = elapsed(cut, standby)

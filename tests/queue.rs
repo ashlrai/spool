@@ -2194,12 +2194,12 @@ fn the_standby_clock_counts_dispatches_and_keeps_the_interrupted_call_visible() 
     assert_eq!(report["completed_local_rehearsal"], false);
     assert_eq!(
         report["jobs"]["interrupted"],
-        json!({"status":"uncertain","dispatches":1,"pending":true})
+        json!({"status":"uncertain","dispatches":1,"writers":["primary"],"pending":true})
     );
-    for job in ["standby", "returned"] {
+    for (job, writer) in [("standby", "reserve"), ("returned", "primary")] {
         assert_eq!(
             report["jobs"][job],
-            json!({"status":"verified","dispatches":1,"pending":false})
+            json!({"status":"verified","dispatches":1,"writers":[writer],"pending":false})
         );
     }
     for phase in ["failover_seconds", "handback_seconds"] {
