@@ -5,11 +5,13 @@ on:
   pull_request:
   # Each request once more, compiled together with those that land before it.
   merge_group:
+  schedule:
+    - cron: '17 3 * * *'
 permissions:
   contents: read
 concurrency:
   # A release waits for its own commit, so nothing that comes after it stops that run.
-  group: verify-${{ startsWith(github.event.head_commit.message, 'Spool v') && github.sha || github.ref }}
+  group: verify-${{ github.event_name == 'schedule' && 'mac-daily' || startsWith(github.event.head_commit.message, 'Spool v') && github.sha || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 env:
   CARGO_TERM_COLOR: never
@@ -21,6 +23,7 @@ env:
 jobs:
   linux:
     name: ${{ matrix.name }}
+    if: github.event_name != 'schedule'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
@@ -77,7 +80,7 @@ jobs:
       - run: |
           set -o pipefail
           part="${{ github.event_name == 'merge_group' && '1/1' || matrix.part }}"
-          groups="${{ github.event_name == 'merge_group' && '--only style --only lint' || matrix.groups }}"
+          groups="${{ github.event_name == 'schedule' && '--all --only unit --only engine --only adapters --only adapters-with-engine' || github.event_name == 'merge_group' && '--only style --only lint' || matrix.groups }}"
           target/debug/spool check --jobs 6 --memory "$RUNNER_TEMP/checks" --part $part $groups | tee "$RUNNER_TEMP/check-report-${{ matrix.name }}.json"
         env:
           SPOOL_TEST_CHROME: ${{ runner.os == 'Linux' && '/usr/bin/google-chrome' || '' }}
@@ -104,7 +107,7 @@ jobs:
             ${{ runner.temp }}/checks/built
           key: built-${{ runner.os }}-${{ matrix.build }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'desktop/src-tauri/Cargo.*', 'desktop/package-lock.json') }}-${{ github.sha }}
       # After a failure too, so the next try runs only what failed.
-      - if: always() && github.event_name != 'merge_group'
+      - if: always() && github.event_name != 'merge_group' && github.event_name != 'schedule'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -114,7 +117,7 @@ jobs:
 
   interface:
     name: ${{ matrix.name }}
-    if: github.event_name != 'merge_group'
+    if: github.event_name != 'merge_group' && github.event_name != 'schedule'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
@@ -129,11 +132,12 @@ jobs:
 
   # Macs and Windows check what is on `main`: a release needs them green,
   # and a red `main` opens a "Repair main" issue.
+  # The daily Mac run also checks every engine and adapter area, away from PRs.
   mac:
     name: ${{ matrix.name }}
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' || github.event_name == 'schedule'
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: ${{ github.event_name == 'schedule' && 45 || 15 }}
     strategy:
       fail-fast: false
       matrix:
