@@ -1,5 +1,6 @@
 """The website keeps its promises: every link leads somewhere, nothing comes from
 another server, and what it shows is what is really in this repository."""
+import base64
 import gzip
 import hashlib
 import itertools
@@ -462,10 +463,10 @@ class Site(unittest.TestCase):
             self.assertLess(sum(len(gzip.compress((OUT / name).read_bytes())) for name in names), most)
 
     def test_the_app_has_the_same_letters_and_the_same_loop(self):
-        fonts = ROOT / "desktop/public/fonts"
-        self.assertEqual((fonts / "spool.woff2").read_bytes(), (SITE / "spool.woff2").read_bytes(), "run brand/type.py")
-        for font in fonts.glob("*.woff2"):
-            self.assertIn(font.name, (fonts / "NOTICE.txt").read_text())
+        fonts = dict(re.findall(r'font-family:"?([^";]+)[^\n]*base64,([^)]+)', (ROOT / "desktop/src/fonts.css").read_text()))
+        self.assertEqual(base64.b64decode(fonts["Spool"]), (SITE / "spool.woff2").read_bytes(), "run brand/type.py")
+        for name in fonts:
+            self.assertIn(name, (ROOT / "desktop/public/fonts/NOTICE.txt").read_text())
         loop = (ROOT / "desktop/src/Loop.tsx").read_text()
         for path in re.findall(' d="(M242[^"]+)"', (ROOT / "brand/spool-wordmark.svg").read_text()):
             self.assertIn(path, loop)

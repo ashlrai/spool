@@ -1,14 +1,18 @@
 // The built page, straight from disk. No server to start, no port to share, so
 // any number of test files can run side by side.
 import { expect, test as base, type Page } from '@playwright/test'
+import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 export { expect }
+/** What the app may load. The page gets the same here, so a test sees what it forbids. */
+const policy = JSON.parse(readFileSync('src-tauri/tauri.conf.json', 'utf8')).app.security.csp
 export const test = base.extend({
   context: async ({context, baseURL}, use) => {
     await context.route(baseURL+'/**', route => {
       const {pathname} = new URL(route.request().url())
-      return route.fulfill({path: join('dist', pathname === '/' ? 'index.html' : decodeURIComponent(pathname))})
+      return route.fulfill({path: join('dist', pathname === '/' ? 'index.html' : decodeURIComponent(pathname)),
+        headers: {'Content-Security-Policy': policy}})
     })
     await use(context)
   },

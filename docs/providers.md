@@ -66,7 +66,7 @@ spool access --refresh
 ```
 
 Run it in the folder with your `pool.json`. Spool asks each tool's own status
-command and never starts a sign-in. Antigravity's asks Google. Add `--fleet`
+command, which starts no sign-in. Antigravity's asks Google. Add `--fleet`
 for your other computers.
 
 | Tool | Sign in with | Spool can see |
@@ -82,8 +82,21 @@ for your other computers.
 `missing` means the tool is not on the path. `unknown` means it gave no clear
 answer. A sign-in says nothing about the plan, its limits or its models.
 
+Where nobody is signed in, your [inbox](inbox.md) has one entry for the tool and the
+computer. **Sign in** opens a terminal with the tool's own command, also for another
+computer, through SSH. You sign in with the provider. Then Spool asks the tool, the entry
+goes, and the jobs that wait go on. The same without the inbox:
+
+```sh
+spool access --sign-in codex
+spool access --sign-in codex --host studio
+```
+
+This needs macOS, or a Linux with `xdg-terminal-exec`. Elsewhere Spool says which command
+to run yourself.
+
 Claude Code also tells when its sign-in ends, however much you use it. `ends_at` is the
-moment from which that can happen. Sign in again before it.
+moment from which that can happen. Seven days before, there is an entry for it too.
 
 Spool also asks by itself. It does so when a call ended and nobody knows why, and now and
 then while `queue work` runs. Where nobody is signed in, no more calls go until somebody
@@ -110,7 +123,7 @@ Antigravity and Devin cannot be led to a stand-in. How a tool behaves on a whole
 at a limit or signed out is not tried. On a Mac the tool can reach nothing but the
 stand-in, and nothing can write into your home folder.
 
-People sign in themselves, on the computer that does the work. Spool copies no
+People sign in themselves, for each computer that does the work. Spool copies no
 sign-in, opens no credential store and prints no account names.
 
 ## What is special about each

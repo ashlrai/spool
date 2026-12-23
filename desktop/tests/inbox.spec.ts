@@ -161,11 +161,26 @@ test('an answer that takes a while says so, and then whether it helped',async({p
 })
 
 test('what only a person can do is one press away and waits until it is done',async({page,native})=>{
-  await show(page,native,several)
+  const list=await show(page,native,several),opened='Sign in in the window that opened. Spool goes on when you are done.'
   const pick=async(ask:string)=>{await rows(page).filter({hasText:ask}).getByRole('button').click();await expect(title(page)).toHaveText(ask)}
   await expect(title(page)).toHaveText('Sign in to Codex on this computer.')
+  await answer(page,'answer',{version:1,answered:[]})
+  list.entries=[{...several[0],doing:{says:opened,since:now}},...several.slice(1)]
   await button(page,'Sign in').click()
-  await expect(page.getByRole('dialog',{name:'Codex'})).toBeVisible()
+  await expect(page.getByRole('status').getByText(opened)).toBeVisible()
+  // The agent itself has the same press, and says the same.
+  await page.keyboard.press('ControlOrMeta+k')
+  await page.getByRole('dialog').getByRole('textbox').or(page.getByRole('combobox')).first().fill('codex')
+  await page.keyboard.press('Enter')
+  const codex=page.getByRole('dialog',{name:'Codex'})
+  await expect(codex.getByRole('status')).toHaveText(opened)
+  await shots(page,'sign-in-opened')
+  list.entries=[{...several[0],failed:'the sign-in was not finished'},...several.slice(1)]
+  await soon(page,expect=>expect(codex.getByRole('alert')).toHaveText('That did not work: the sign-in was not finished'))
+  await shots(page,'sign-in')
+  await answer(page,'answer','somebody does this already',true)
+  await codex.getByRole('button',{name:'Sign in'}).click()
+  await expect(codex.getByRole('alert')).toHaveText('That did not work: somebody does this already')
   await page.keyboard.press('Escape')
   await pick('Let this failed job go?')
   await expect(button(page,'See what happened')).toBeVisible()
