@@ -105,8 +105,10 @@ python3 -B bench/hands.py target/debug/spool /path/to/Demo.app
 The six jobs in `hands-shop.json` are smoke cases, not the twenty-job target.
 They check the empty order, the size popup, the embedded page, finding the
 last item beyond the short view, and adding and replacing an order summary.
-The opt-in native test also checks that the Shop's second window shows
-updates from the main window. Run it on a Mac with Hands allowed:
+The opt-in native test also checks that the Shop's second window shows updates
+from the main window and that Hands can wait for delayed page content. The page
+is loaded from local HTML, without a server. Run the test on a Mac with Hands
+allowed:
 
 ```sh
 cargo test --locked --test hands -- --ignored a_real_app_is_read_and_used_out_of_sight

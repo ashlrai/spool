@@ -875,13 +875,14 @@ final class Shop: NSObject, NSApplicationDelegate, NSTableViewDataSource, NSTabl
         size.setAccessibilityLabel("Size")
         let add = NSButton(title: "Add", target: self, action: #selector(sum))
         let show = NSButton(title: "Show details", target: self, action: #selector(showDetails))
+        let load = NSButton(title: "Load preview", target: self, action: #selector(loadPreview(_:)))
         page.loadHTMLString("<button>Order</button>", baseURL: nil)
         page.heightAnchor.constraint(equalToConstant: 99).isActive = true
         menu.addItem(withTitle: "Drop", action: #selector(drop), keyEquivalent: "").target = self
         items.addTableColumn(NSTableColumn())
         (items.dataSource, items.delegate, items.menu) = (self, self, menu)
         window.styleMask = [.titled, .closable]
-        window.contentView = NSStackView(views: [name, secret, size, add, count, show, page, items])
+        window.contentView = NSStackView(views: [name, secret, size, add, count, show, load, page, items])
         window.title = "Shop"
         detailWindow.title = "Order details"
         detailWindow.isReleasedWhenClosed = false
@@ -894,6 +895,12 @@ final class Shop: NSObject, NSApplicationDelegate, NSTableViewDataSource, NSTabl
     }
     @objc func sum() { status("\(size.titleOfSelectedItem!) for \(name.stringValue)") }
     @objc func showDetails() { detailWindow.orderBack(nil) }
+    @objc func loadPreview(_ sender: NSButton) {
+        sender.isEnabled = false
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+            self.page.loadHTMLString("<button>Order</button><button>Preview ready</button>", baseURL: nil)
+        }
+    }
     func numberOfRows(in _: NSTableView) -> Int { 60 }
     func tableView(_: NSTableView, viewFor _: NSTableColumn?, row: Int) -> NSView? {
         NSTextField(labelWithString: "Item \(row)")
@@ -972,6 +979,15 @@ fn a_real_app_is_read_and_used_out_of_sight() {
     assert!(done(&["see", "Demo", "Item 59"]).contains("row \"Item 59\""));
     // Another process draws the page, but it belongs to the app.
     assert!(done(&["wait", "Demo", "Order"]).contains("button \"Order\" @"));
+    let (code, _, why) = hands(&["wait", "Demo", "Preview ready", "--seconds", "1"]);
+    assert_ne!(code, 0);
+    assert!(
+        why.contains("The text did not appear within 1 seconds."),
+        "{why}"
+    );
+    done(&["press", "Demo", "Load preview"]);
+    let preview = done(&["wait", "Demo", "Preview ready"]);
+    assert!(preview.contains("button \"Preview ready\" @"), "{preview}");
     assert!(done(&["type", "Demo", "Name", "Ada"]).contains("= \"Ada\""));
     assert_eq!(
         done(&["press", "Demo", "Size"]),
