@@ -188,3 +188,52 @@ fn what_cannot_be_a_credit_is_refused() {
         assert!(said["error"].as_str().unwrap().contains(why), "{said}");
     }
 }
+
+#[test]
+fn a_credit_gives_its_share_of_a_day_and_a_plan_with_more_time_goes_first() {
+    let f = Fixture::new();
+    let root = f.0.path();
+    let mut pool: Value =
+        serde_json::from_slice(&fs::read(root.join("pool.json")).unwrap()).unwrap();
+    pool["windows"]["week"] = json!({"kind":"expires","limit":2,"expires_at":now() + 3 * DAY});
+    pool["groups"]["plan"] =
+        json!({"billing":"subscription","slots":1,"limit":100,"windows":["week"]});
+    pool["resources"]["plan"] = pool["resources"]["api"].clone();
+    pool["resources"]["plan"]["group"] = json!("plan");
+    pool["actions"]["plan"] = json!({"writer":"plan"});
+    fs::write(root.join("pool.json"), pool.to_string()).unwrap();
+    // Of two dollars for 20 days, ten cents go on a day. This call costs 20.
+    f.enter("2", now() + 20 * DAY, &[]);
+    f.uses(json!([{"model":"claude-opus-5-6","input":1000,"output":10_000}]));
+    let who = |id: &str| {
+        let (fine, said) = f.run(id);
+        (fine, said["action"].clone())
+    };
+    // The plan has less time, so it goes first until it is used up.
+    assert_eq!(who("first"), (true, json!("plan")));
+    assert_eq!(who("second"), (true, json!("plan")));
+    assert_eq!(f.left(), 2_000_000);
+    assert_eq!(who("third"), (true, json!("api")));
+    let left = f.left();
+    let (fine, why) = f.run("fourth");
+    assert!(
+        !fine && why.to_string().contains("gave its share for today"),
+        "{why}"
+    );
+    assert_eq!((f.left(), f.calls()), (left, 3));
+    let (_, usage) = f.cli(&["usage"]);
+    let window = &usage["windows"]["anthropic-grant"];
+    assert_eq!(window["gave_share"], true);
+    assert!(
+        window["summary"]
+            .as_str()
+            .unwrap()
+            .contains("its share for today")
+    );
+    // Whoever does not ask for all plans to be used up decides alone.
+    assert!(
+        f.cli(&["run", "mission.json", "--id", "fifth", "--allow", "credit"])
+            .0
+    );
+    assert_eq!(f.calls(), 4);
+}
