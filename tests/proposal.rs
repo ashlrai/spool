@@ -897,3 +897,26 @@ fn closing_proposals_removes_their_lock_files() {
     assert_eq!(locks(), 0);
     t.clean();
 }
+
+#[test]
+fn a_mismatched_review_digest_says_to_run_proposal_review() {
+    let t = Lab::new();
+    let review = t.stage("CASE_CORRECT\n");
+    let pin = review["review_sha256"].as_str().unwrap();
+    let wrong = "a".repeat(64);
+    for bad in ["REVIEW_SHA256", wrong.as_str()] {
+        let err = t.with_pin("verify", bad, 2);
+        let text = err.as_str().unwrap();
+        assert!(text.contains("review_sha256 does not match"), "{text}");
+        assert!(text.contains("run proposal review"), "{text}");
+    }
+    assert_eq!(t.with_pin("verify", pin, 0)["status"], "verified");
+    for bad in ["REVIEW_SHA256", wrong.as_str()] {
+        let err = t.with_pin("patch", bad, 2);
+        let text = err.as_str().unwrap();
+        assert!(text.contains("review_sha256 does not match"), "{text}");
+        assert!(text.contains("run proposal review"), "{text}");
+    }
+    assert_eq!(t.with_pin("patch", pin, 0)["patch"], review["patch"]);
+    t.clean();
+}
