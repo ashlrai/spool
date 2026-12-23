@@ -524,16 +524,15 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
         } else {
             (vec![], vec![])
         };
-        if let Some(before) = before {
-            if chosen.len() < usize::from(options.jobs)
-                && (!pending.is_empty() || !handoffs.is_empty())
-            {
-                projection = before;
-                crate::meter::refresh(pool, state)?;
-                refreshed = Some(Instant::now());
-                resuming = std::mem::take(&mut paused);
-                continue;
-            }
+        if let Some(before) = before
+            && chosen.len() < usize::from(options.jobs)
+            && (!pending.is_empty() || !handoffs.is_empty())
+        {
+            projection = before;
+            crate::meter::refresh(pool, state)?;
+            refreshed = Some(Instant::now());
+            resuming = std::mem::take(&mut paused);
+            continue;
         }
         if chosen.is_empty() {
             // Waiting cannot help when no remaining or paused job has a granted
