@@ -440,7 +440,7 @@ class Email:
             raise Trouble("bad_person")
         self.tagged = f"{name}+spool-{tag}@{domain}"
         # A cursor from before generations were stored is just the UID.
-        self.validity, self.after, self.misses = None, 0, {}
+        self.validity, self.after, self.misses, self.box = None, 0, {}, None
         raw = setup.get("cursor")
         if raw:
             text = str(raw)
@@ -452,6 +452,15 @@ class Email:
         self.subjects = {}
 
     def inbox(self):
+        if self.box is not None:
+            try:
+                # Re-selecting refreshes UIDVALIDITY and UIDNEXT on the same link.
+                if self.box.select("INBOX", readonly=True)[0] == "OK":
+                    return self.box
+            except (imaplib.IMAP4.error, OSError):
+                pass
+            self.leave(self.box)
+            self.box = None
         box = None
         try:
             box = imaplib.IMAP4_SSL(self.imap, 993, ssl_context=trust(),
@@ -461,6 +470,7 @@ class Email:
             if box.select("INBOX", readonly=True)[0] != "OK":
                 self.leave(box)
                 raise Trouble("offline")
+            self.box = box
             return box
         except imaplib.IMAP4.error as e:
             if box:
@@ -562,9 +572,15 @@ class Email:
                     self.after = nxt - 1
                     yield dict(event="cursor", cursor=self.position())
         except (imaplib.IMAP4.error, OSError):
-            raise Trouble("offline") from None
-        finally:
             self.leave(box)
+            if self.box is box:
+                self.box = None
+            raise Trouble("offline") from None
+        except BaseException:
+            self.leave(box)
+            if self.box is box:
+                self.box = None
+            raise
 
     def parse(self, raw):
         m = email.message_from_bytes(raw, policy=email.policy.default)

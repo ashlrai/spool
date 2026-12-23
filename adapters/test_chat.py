@@ -764,6 +764,47 @@ class ChatTests(unittest.TestCase):
             chat.main()
             self.assertTrue(left.wait(1))
 
+    def test_email_reuses_imap_connection_across_polls(self):
+        counts = dict(opens=0, logins=0, selects=0, logouts=0)
+        created = []
+
+        class FakeIMAP:
+            def __init__(self):
+                self.broken = False
+
+            def login(self, *_):
+                counts["logins"] += 1
+                return ("OK", [b"logged in"])
+
+            def select(self, *_args, **_kwargs):
+                counts["selects"] += 1
+                if self.broken:
+                    raise chat.imaplib.IMAP4.abort("gone")
+                return ("OK", [b"1"])
+
+            def response(self, name):
+                values = {"UIDVALIDITY": b"8", "UIDNEXT": b"41"}
+                return ("OK", [values.get(name)])
+
+            def logout(self):
+                counts["logouts"] += 1
+
+        def connect(*_args, **_kwargs):
+            counts["opens"] += 1
+            mail = FakeIMAP()
+            created.append(mail)
+            return mail
+
+        box = chat.Email(dict(EMAIL, cursor="8:40"))
+        with patch.object(chat.imaplib, "IMAP4_SSL", side_effect=connect):
+            for _ in range(20):
+                self.assertEqual(list(box.read()), [])
+            self.assertEqual(counts, dict(opens=1, logins=1, selects=20, logouts=0))
+            # A link dropped while idle is closed and replaced on the next poll.
+            created[0].broken = True
+            self.assertEqual(list(box.read()), [])
+        self.assertEqual(counts, dict(opens=2, logins=2, selects=22, logouts=1))
+
 
 if __name__ == "__main__":
     unittest.main()
