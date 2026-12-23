@@ -586,13 +586,22 @@ fn earlier_peers_take_precedence_when_the_whole_wave_cannot_fit() {
 
 #[test]
 fn a_leftover_plan_cannot_widen_who_may_take_a_job() {
-    for (writer, conflict) in [("a", false), ("b", true)] {
-        let f = Fleet::new();
+    for (writer, allow, conflict) in [
+        ("a", vec!["a"], false),
+        ("b", vec!["a"], true),
+        ("b", vec![], true),
+    ] {
+        let mut f = Fleet::new();
+        if allow.is_empty() {
+            // The mission allows this writer, but its budget does not.
+            f.pool["resources"]["b"]["units"] = json!(2);
+            f.pool["groups"]["b"]["limit"] = json!(2);
+        }
         let root = f.dir.path();
         // The check passes at once, so the first drain leaves an unspent plan.
         f.submit(
             "private",
-            json!({"allow_resources":["a"],"verify":["sh","-c","grep -qx broken code"]}),
+            json!({"allow_resources":allow,"verify":["sh","-c","grep -qx broken code"]}),
         );
         let copied = Command::new("cp")
             .current_dir(root)

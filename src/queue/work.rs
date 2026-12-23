@@ -162,8 +162,8 @@ impl Task {
         })
     }
 
-    // Static candidates for meter selection and placement hints. Neither
-    // operation probes a worker or grants permission to dispatch it.
+    // Static candidates for meters, placement hints and leftover plans. None
+    // of these probes a worker or grants permission to dispatch it.
     fn candidates<'a>(&self, pool: &'a Pool, permissions: &Permissions) -> Result<Vec<&'a Action>> {
         let m = &self.mission;
         let InputSizes { writer, reader } = InputSizes::minimum(m, &self.files)?;
@@ -530,7 +530,9 @@ fn prepare(
                 && rec.live == opts.permissions.live
                 && rec.all_in() == opts.permissions.all_in
                 && let Some(action) = pool.actions.get(&rec.action)
-                && task.permits(pool, action)
+                && task
+                    .candidates(pool, &opts.permissions)
+                    .is_ok_and(|all| all.iter().any(|a| std::ptr::eq(*a, action)))
                 && rec.events.len() == 1
                 && rec.events[0]["event"] == "plan"
                 && rec.events[0]["run"] == e.run
