@@ -2,7 +2,7 @@
 //! starts it. What it keeps out is up to that command.
 use crate::{
     spec::{MAX, Pool},
-    transport::{Output, invoke},
+    transport::{Output, invoke, runs},
 };
 use anyhow::{Context, Result, bail};
 use std::{
@@ -34,55 +34,50 @@ exec "$@"
 ];
 
 pub(crate) fn default_fence() -> Option<Vec<String>> {
-    let (tool, args): (&str, &[&str]) = match std::env::consts::OS {
-        "linux" => (
+    let fence: &[&str] = match std::env::consts::OS {
+        "linux" => &[
             "bwrap",
-            &[
-                "--ro-bind",
-                "/",
-                "/",
-                "--dev",
-                "/dev",
-                "--proc",
-                "/proc",
-                "--tmpfs",
-                "/run",
-                "--tmpfs",
-                "/tmp",
-                "--bind",
-                "{dir}",
-                "{dir}",
-                "--chdir",
-                "{dir}",
-                "--unshare-all",
-                "--die-with-parent",
-                "--new-session",
-                "--",
-                "env",
-                "TMPDIR=/tmp",
-            ],
-        ),
-        "macos" => (
+            "--ro-bind",
+            "/",
+            "/",
+            "--dev",
+            "/dev",
+            "--proc",
+            "/proc",
+            "--tmpfs",
+            "/run",
+            "--tmpfs",
+            "/tmp",
+            "--bind",
+            "{dir}",
+            "{dir}",
+            "--chdir",
+            "{dir}",
+            "--unshare-all",
+            "--die-with-parent",
+            "--new-session",
+            "--",
+            "env",
+            "TMPDIR=/tmp",
+        ],
+        "macos" => &[
             "sandbox-exec",
-            &[
-                "-D",
-                "DIR={dir}",
-                "-p",
-                r#"(version 1) (allow default) (deny network*) (deny mach-lookup) (allow mach-lookup (global-name "com.apple.system.opendirectoryd.libinfo")) (deny file-write*) (allow file-write* (subpath (param "DIR")) (literal "/dev/null"))"#,
-                "env",
-                "TMPDIR={dir}",
-            ],
-        ),
+            "-D",
+            "DIR={dir}",
+            "-p",
+            r#"(version 1) (allow default) (deny network*) (deny mach-lookup) (allow mach-lookup (global-name "com.apple.system.opendirectoryd.libinfo")) (deny file-write*) (allow file-write* (subpath (param "DIR")) (literal "/dev/null"))"#,
+            "env",
+            "TMPDIR={dir}",
+        ],
         _ => return None,
     };
-    let path = std::env::var_os("PATH")?;
-    let bin = std::env::split_paths(&path)
+    let bin = std::env::split_paths(&std::env::var_os("PATH")?)
         .filter(|dir| dir.is_absolute())
-        .map(|dir| dir.join(tool))
-        .find(|bin| crate::transport::runs(bin))?;
+        .map(|dir| dir.join(fence[0]))
+        .find(|bin| runs(bin))?;
     Some(
         std::iter::once(bin.to_str()?.to_owned())
-            .chain(args.iter().chain(WITH_CACHES).map(|&s| s.to_owned()))
+            .chain(fence[1..].iter().chain(WITH_CACHES).map(|&s| s.to_owned()))
             .collect(),
     )
 }
