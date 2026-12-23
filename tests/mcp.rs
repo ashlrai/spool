@@ -1050,3 +1050,53 @@ fn unknown_changelog_version_tells_client_to_omit_version() {
     assert_eq!(all["result"]["isError"], false, "{all}");
     s.finish();
 }
+
+#[cfg(unix)]
+#[test]
+fn repeated_public_mcp_calls_reuse_cached_output_until_the_binary_changes() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut f = Fixture::new();
+    f.install();
+    f.init(true);
+    let mut s = f.server(&[]);
+    let real = f.exe.with_extension("real");
+    fs::rename(&f.exe, &real).unwrap();
+    let log = f.root.path().join("calls.log");
+    let write_wrapper = || {
+        let script = format!(
+            "#!/bin/sh\necho call >> '{}'\nexec '{}' \"$@\"\n",
+            log.display(),
+            real.display()
+        );
+        let tmp = f.exe.with_extension("next");
+        fs::write(&tmp, script).unwrap();
+        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::rename(&tmp, &f.exe).unwrap();
+    };
+    write_wrapper();
+    let mut first_text = String::new();
+    for id in 1..=4 {
+        let res = s.modern(
+            id,
+            "tools/call",
+            json!({"name":"spool_changelog","arguments":{}}),
+        );
+        assert_eq!(res["result"]["isError"], false, "{res}");
+        let text = res["result"]["content"][0]["text"].as_str().unwrap();
+        if id == 1 {
+            first_text = text.to_owned();
+        } else {
+            assert_eq!(text, first_text);
+        }
+    }
+    assert_eq!(fs::read_to_string(&log).unwrap().lines().count(), 1);
+    write_wrapper();
+    let refreshed = s.modern(
+        5,
+        "tools/call",
+        json!({"name":"spool_changelog","arguments":{}}),
+    );
+    assert_eq!(refreshed["result"]["isError"], false, "{refreshed}");
+    assert_eq!(fs::read_to_string(&log).unwrap().lines().count(), 2);
+    s.finish();
+}
