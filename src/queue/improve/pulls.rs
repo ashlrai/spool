@@ -319,17 +319,13 @@ impl Desk<'_, '_> {
             at: now(),
             state: State::Landed,
             issue: Some(number),
-            judge: None,
-            first_judge: None,
             title: Some(pull.title.clone()),
             why: Some(format!("It came in as #{id}, for the job in #{number}.")),
             by: Some(pull.by.clone()),
-            judged_by: None,
             commit: Some(commit.into()),
             lines: Some(pull.lines),
             pull: Some(id),
-            suspect: false,
-            told: false,
+            ..Change::default()
         });
         offer.merged = Some(commit.into());
         offer.done = Some(id);

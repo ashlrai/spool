@@ -111,7 +111,8 @@ class EntryTests(unittest.TestCase):
         self.assertIn("[More](https://github.com/ashlrai/spool/blob/v0.2.0/docs/queue.md)\n- **See", text)
 
     def test_the_newest_version_stands_first_and_the_others_stay_as_they_are(self):
-        old = (publish.ROOT / publish.CHANGELOG).read_text(encoding="utf-8")
+        old = ("# Changelog\n\nAbout it.\n\n## v0.1.10 (2026-01-02)\n\nNew.\n\n### New\n\n- One.\n\n"
+               "## v0.1.8 (2026-01-01)\n\nOld.\n\n### Repaired\n\n- Two.\n")
         new = changelog.add(old, "v99.0.0", "2030-01-01", "It is better.")
         self.assertEqual(changelog.find(new, "v99.0.0"), "It is better.")
         self.assertLess(new.index("## v99.0.0 (2030-01-01)\n"), new.index("## v0.1.10"))

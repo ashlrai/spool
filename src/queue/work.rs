@@ -6,10 +6,10 @@ use super::*;
 use crate::{
     Permissions,
     awake::Awake,
-    engine::{self, Choice, Desk, Engine, Running, Waits},
+    engine::{self, Choice, Desk, Engine, Running, Waits, workers},
     factories, health, meter,
     models::pick,
-    outcomes,
+    outcomes, sign_ins,
     storage::Keeper,
 };
 use std::{
@@ -574,6 +574,8 @@ fn prepare(
                 roomy.full.clear();
                 let why = if !ledger.full.is_empty() && choose(&roomy).is_ok() {
                     "disk_full"
+                } else if signed_out(&engine, ledger) {
+                    "signed_out"
                 } else {
                     "no_eligible_route"
                 };
@@ -604,7 +606,15 @@ fn prepare(
             let more = history.took_over((pool, &picked), &choice.action, ledger, family, at);
             choice.why += &more.unwrap_or_default();
             let desk = &mut cache.desk;
-            if let Some(waits) = engine.worth_waiting(&choice, &costs, ledger, at, desk)? {
+            // Nobody waits for what the improvement loop writes, but a place of a plan that
+            // stays empty is lost.
+            let at_once = e.priority == 0
+                && family.split('-').next() == Some("improve")
+                && engine.included(&pool.actions[&choice.action])
+                && costs.mostly_good(&choice.action);
+            if !at_once
+                && let Some(waits) = engine.worth_waiting(&choice, &costs, ledger, at, desk)?
+            {
                 let mut next = e.clone();
                 next.set(Status::Queued, None);
                 next.why = Some(waits.why.clone());
@@ -637,6 +647,15 @@ fn prepare(
     Ok(Some(task))
 }
 
+/// Whether somebody who signs in again could get this job going.
+fn signed_out(engine: &Engine, ledger: &Ledger) -> bool {
+    let out = sign_ins::needed(engine.pool, ledger);
+    let may = |id: &String| engine.allowed(id).is_ok() && !ledger.off.contains(id);
+    let mut teams = engine.pool.actions.values();
+    !out.is_empty()
+        && teams.any(|team| workers(team).all(may) && workers(team).any(|id| out.contains(id)))
+}
+
 #[derive(Default)]
 struct Checks {
     // Positive observations are shared only within one placement snapshot.
@@ -655,6 +674,7 @@ struct Blocked {
     until: u64,
     off: BTreeSet<String>,
     full: BTreeSet<String>,
+    signed_out: sign_ins::AllEnded,
     groups: Map<(u64, usize, Option<u64>)>,
     windows: Map<(bool, Option<u64>, Option<u64>)>,
 }
@@ -712,6 +732,7 @@ impl Blocked {
             until,
             off: ledger.off.clone(),
             full: ledger.full.clone(),
+            signed_out: ledger.signed_out.clone(),
             groups,
             windows,
         }
@@ -721,6 +742,7 @@ impl Blocked {
         at >= self.until
             || self.off != ledger.off
             || self.full != ledger.full
+            || self.signed_out != ledger.signed_out
             || self
                 .groups
                 .iter()
@@ -793,6 +815,7 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
     };
     factories::remember(pool_path, pool);
     let awake = Awake::shift(pool, &opts.permissions, queue.dir.join("awake.json"));
+    let _sign_ins = sign_ins::follow(pool, &opts.permissions, queue.state);
     let file = queue.dir.join("storage.json");
     let signals = Signals {
         disks: Keeper::shift(pool, &opts.permissions, queue.state, file),

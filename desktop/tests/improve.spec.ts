@@ -46,7 +46,7 @@ function plant(root:string){
   git(app,'add','-A')
   git(app,'commit','-qm','Start')
   writeFileSync(join(root,'improve.json'),JSON.stringify({version:1,repo:'app',aim:'Small, exact sums.',
-    areas:[{id:'mean',files:['code_.py'],tests:['check.py'],test:[python,'-B','check.py']}],budget:90,timeout_ms:30000}))
+    areas:[{id:'mean',files:['code_.py'],tests:['check.py'],test:[python,'-B','check.py']}],budget:90,timeout_ms:30000,judge:'before'}))
 }
 function change(root:string,code:string,brief:string){
   writeFileSync(join(root,'change'),JSON.stringify({brief,edits:{'code_.py':code,'check.py':TEST+'assert mean([]) == 0\n'}}))
@@ -241,7 +241,7 @@ test('a long record starts with the newest, and says what is under way and what 
   await native.load(page)
   await visit(page,'Improve')
   await expect(step(page,'Being written')).toContainText(/2.*mean, spare$/)
-  await expect(step(page,'In review')).toContainText(/1.*parse$/)
+  await expect(step(page,'In review')).toContainText(/^In review1.*1 of them before landing$/)
   await expect(step(page,'Being checked')).toContainText(/1.*print$/)
   await expect(step(page,'Landed today')).toContainText('2 wait to go out')
   await expect(page.getByRole('region',{name:'Delivery'})).toContainText('2 changes wait to go out. The last 1 went out')
@@ -312,6 +312,38 @@ test('a session in the cloud is one more agent at work, and says where to look',
     await expect(list(page,'Issues',job).locator('img')).toHaveAttribute('data-brand','chatgpt-dot')
   }
   await expect(list(page,'Issues')).toHaveCount(5)
+})
+
+test('a review after the landing says what is wrong, and what became of it',async({page,native})=>{
+  createFleet(native.root)
+  await native.trust()
+  const row=(n:number,more={})=>({job:'improve-main-mean-'+n,area:'mean',angle:'defect',at:1700000000+n,state:'landed',title:'Change '+n,by:'ann',commit:String(n).repeat(40),...more})
+  const fault='A list of one: It is counted twice.'
+  record(native.root,[row(1,{judged_by:'bob',fault}),row(2,{judged_by:'bob',fault}),row(3,{judged_by:'bob',fault,why:'Nobody could repair it.'}),
+    row(4,{judged_by:'bob',repairs:'improve-main-mean-1',title:'Count each once'}),row(5),row(6),row(7,{why:'No worker on another account could judge it.'}),
+    row(8,{by:undefined,angle:'undo',repairs:'gone',why:'It has a fault that nobody could repair.'})],{faults:[4,2]})
+  await native.load(page)
+  await visit(page,'Improve')
+  await expect(step(page,'In review')).toContainText(/^In review2.*1 fault to repair$/)
+  await expect(page.getByRole('region',{name:'How it goes'})).toContainText('Reviews found 4 faults in what landed. Repaired or taken back so far: 2.')
+  await expect(page.getByRole('region',{name:'Refused'})).toHaveCount(0)
+  for(const [title,who,says] of [
+    ['Change 1',/by ann.*fault found by bob/,fault+' Count each once came after that.'],
+    ['Change 2',/by ann.*fault found by bob/,fault+' Its repair comes next.'],
+    ['Change 3',/by ann.*fault found by bob/,fault+' Nobody could repair it.'],
+    ['Count each once',/by ann.*reviewed by bob/,'The reviewer found nothing wrong with it.'],
+    ['Change 5',/by ann.*not reviewed/,'Nobody else has read it yet.'],
+    ['Change 7',/by ann.*not reviewed/,'No worker on another account could judge it.'],
+    ['Change 8',/mean.*not reviewed/,'It has a fault that nobody could repair.'],
+  ] as const){
+    const change=list(page,'Landed').filter({has:page.locator('b',{hasText:title})})
+    await expect(change.locator('summary')).toContainText(who)
+    await change.locator('summary').click()
+    await expect(change.locator('p')).toHaveText(says)
+  }
+  // No worker wrote what takes a change back.
+  await expect(list(page,'Landed',/Change 8/)).not.toContainText('by')
+  await shot(page,'improve-review')
 })
 
 test('a scripted loop shows what landed, what was refused, and takes an idea',async({page,native})=>{
