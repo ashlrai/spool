@@ -1266,6 +1266,46 @@ fn a_changed_preview_cannot_publish_and_an_untrusted_pool_cannot_execute() -> Re
 }
 
 #[test]
+fn a_person_enters_what_is_left_of_a_credit() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let app = setup(root.path())?;
+    let ws = local_workspace(root.path(), &app)?;
+    rewrite(&ws.file, |pool| {
+        pool["windows"]["openai-grant"] =
+            json!({"kind":"observed","limit":10000,"max_age_seconds":300});
+    })?;
+    let mut ws = Workspace::open(&ws.file)?;
+    ws.configure(all_in())?;
+    app.select(ws.clone())?;
+    let enter = |because: &str| {
+        let data = json!({"op":"credit","window":"openai-grant","left":-0.5,"of":300,
+            "ends":"2030-02-01","monthly":true,"next":400,"blockedUntil":"2030-01-01","because":because});
+        app.handle(&ws.token, request(data))
+    };
+    let empty = json!({"op":"credit","window":"openai-grant","left":0,"of":300,"monthly":false});
+    app.handle(&ws.token, request(empty))?;
+    // No word of a person becomes an option.
+    enter("--monthly")?;
+    let snapshot = app.handle(&ws.token, request(json!({"op":"snapshot","refresh":false})))?;
+    let credit = &snapshot["windows"]["openai-grant"]["credit"];
+    assert_eq!(
+        (
+            &credit["left_micro_usd"],
+            &credit["of_micro_usd"],
+            &credit["next_micro_usd"],
+            &credit["blocked_by"]
+        ),
+        (
+            &json!(0),
+            &json!(300_000_000),
+            &json!(400_000_000),
+            &json!("--monthly")
+        )
+    );
+    Ok(())
+}
+
+#[test]
 fn a_person_sets_how_many_cores_checks_and_builds_may_use() -> Result<()> {
     let root = tempfile::tempdir()?;
     let app = setup(root.path())?;

@@ -5,6 +5,7 @@ import { inventory, isCredit, kinds, linksOf, nodeStates, ownLimit, readAt, ties
 import { numbered, placeOf, places } from './layout'
 import { absolute, count, currentJobs, duration, elapsed, formatNum, jobSays, jobsOf, jobTitle, lastUsed, meterName, modelName, named, otherCapabilities, outdated, percent, plain, pretty, readingValid, recent, runName, running, shortId, targetLabel, targetReady, tones, until, views, waits, workerName, workerState } from './model'
 import { hostIn, hostName, loginOf } from './names'
+import { ConnectSheet, CreditSheet } from './Connect'
 import { KeySheet } from './Keys'
 import { RowMark } from './Resources'
 import { AddJob, LeaderOrder, NewFactory, Review, Settings, SetupGuide, WorkControls } from './Factory'
@@ -302,6 +303,8 @@ export function Sheets({app,sheet}:{app:App;sheet:Sheet}){
     case 'phone':return <PhoneAccess app={app}/>
     case 'add':return <AddJob app={app}/>
     case 'setup':return <SetupGuide app={app} setup={sheet.setup}/>
+    case 'connect':return <ConnectSheet key={sheet.account.id} app={app} {...sheet}/>
+    case 'credit':return <CreditSheet app={app} {...sheet}/>
     case 'keys':return <KeySheet app={app} {...sheet}/>
     case 'work':return <WorkControls app={app}/>
     case 'alone':return <Alone app={app}/>

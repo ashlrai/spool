@@ -601,13 +601,13 @@ test('a queue with thousands of jobs shows the newest and more on request',async
   await page.goto('/')
   await visit(page,'Work queue')
   const rows=page.locator('table.jobs tbody tr')
-  await expect(rows).toHaveCount(50)
+  await expect(rows).toHaveCount(25)
   await expect(rows.first()).toContainText('job-0')
   await button(page,'Show 50 more').click()
-  await expect(rows).toHaveCount(100)
+  await expect(rows).toHaveCount(75)
   // Another view of the list starts at its top again.
   await page.getByRole('button',{name:/^Verified/}).click()
-  await expect(rows).toHaveCount(50)
+  await expect(rows).toHaveCount(25)
   await expect(rows.first()).toContainText('job-1')
 })
 

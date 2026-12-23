@@ -42,7 +42,7 @@ export type Uses = {words:string; name:string; more?:string|null; exact:boolean;
 export type Limit = {id:string; name:string; state:'current'|'used_up'|'old'|'started_over'|'ended'|'unread'|'blocked'; percent_left?:number; units_left?:number; units?:number;
   resets_at?:number; ends_at?:number; read_at?:number; tried_at?:number; lasts_until_reset?:boolean; runs_out_at?:number; counted_by_spool?:boolean; note?:string; help?:string
   /** Of a credit in dollars, and whether Spool counted on from what a person read. */
-  dollars_left?:number; dollars?:number; estimated?:boolean
+  dollars_left?:number; dollars?:number; estimated?:boolean; monthly?:boolean; next_dollars?:number; next_at?:number
   /** The workers it holds for, where that is not all of them. */
   only_for?:string[]; tightest?:boolean}
 /** What somebody pays for, was given or owns. The engine names it and its limits. */
@@ -50,7 +50,7 @@ export type Account = {id:string; name:string; kind:string; maker?:string; mark?
   /** What a job takes of it, in a sentence, and from how many jobs somebody knows that. */
   cost?:{says:string;jobs?:number}
   /** Nobody ever read a number of it. What helps is one of these. */
-  never_read?:boolean; needs_key?:string; fix?:'key'|'turn_on'|'sign_in'|'refresh'|'offers'|'page'|'program'
+  never_read?:boolean; needs_key?:string; fix?:'key'|'credit'|'turn_on'|'sign_in'|'refresh'|'offers'|'page'|'program'
   free_reset?:{use_by:number;read_at:number}; groups:string[]; workers:string[]; limits:Limit[]; models?:Model[]}
 /** Whom a message is for: a worker, and what it is told where another model is asked for than its own. */
 export type Asked = {worker:string; pick?:{model:string;effort?:string;fast?:boolean}}
@@ -170,6 +170,7 @@ export type Sheet =
   | {type:'challenge'; challenge:Challenge}
   | {type:'case'; item:Case; job?:string}
   | {type:'setup'; setup:Setup}
+  | {type:'credit'|'connect'; account:Account}
   | {type:'keys'; vault:Vault; item?:VaultKey|VaultAccount; forget?:boolean; start?:string}
 export type DeviceLink =
   | {kind:'connected';host:string;agents:string[]}
@@ -177,6 +178,9 @@ export type DeviceLink =
   | {kind:'share';owner:string;agents:string[]}
 /** Only local identifiers travel from a delivery receipt to its inbox view. */
 export type InboxThread = {root:string; agent:string; pool:string; session:string; draftId?:string}
+
+/** A page of a provider that Spool may show. */
+export type ProviderPage = 'glm'|'openai'|'anthropic'|'openaiCredit'|'anthropicCredit'
 
 export type Operation =
   | {op:'bootstrap'|'catalog'|'choose'|'history'|'chooseMission'|'firstMission'|'checkCase'|'allow'|'factories'|'privacySettings'}
@@ -262,6 +266,8 @@ export type Operation =
   | {op:'describe'|'notes'|'export'|'patch'|'resumeLead';id:string}
   | {op:'answer';ids:string;answer?:string;text?:string}
   | {op:'always';kind:string;on:boolean}
+  | {op:'openPage';page:ProviderPage}
+  | {op:'credit';window:string;left:number;of:number;ends?:string;monthly:boolean;next?:number;blockedUntil?:string;because?:string}
   | {op:'save';kind:'patch'|'contribution'|'contributionPatch';id:string}
   | {op:'saveCheckedCase';caseSha256:string;format:'json'|'patch'}
   | {op:'lead';id:string;focus?:LeadFocus;message:string;resources:string[];pick?:Asked['pick'];history:{role:string;text:string}[]}

@@ -76,7 +76,7 @@ test('tracking keeps credentials, workspace paths and worker-specific settings o
 
 test('a combined factory maps exact model IDs to the right account and tracks Claude once',async({page})=>{
   const {dialog,check,submit,valid}=await openFactory(page)
-  for(const name of [/^Codex /,/^Google Antigravity/,/^Claude Fable/,/^Devin CLI/,/^Grok /,/^GLM Coding Plan/,/^OpenAI credits/,/^Anthropic credits/]){
+  for(const name of [/^Codex /,/^Google Antigravity/,/^Claude Fable/,/^Devin CLI/,/^Grok /,/^GLM subscription/,/^OpenAI credits/,/^Anthropic credits/]){
     await check(name).first().check()
   }
   await dialog.getByLabel('Devin plan').selectOption('devin-max')
