@@ -406,7 +406,12 @@ impl View {
             lines: vec![],
             items: vec![],
             parts: vec![],
-            titles: look.menus.iter().map(|m| quote(&m.name, 80)).collect(),
+            titles: look
+                .menus
+                .iter()
+                .filter(|m| !m.foreign)
+                .map(|m| quote(&m.name, 80))
+                .collect(),
             open: look.open().iter().map(|m| m.key).collect(),
             again: Read::Short,
             front: look.front,

@@ -531,6 +531,28 @@ fn a_foreign_menu_hides_its_items() {
 }
 
 #[test]
+fn a_foreign_menu_title_is_not_shown() {
+    let foreign = view::Part {
+        role: "MenuBarItem".into(),
+        name: "Secret".into(),
+        foreign: true,
+        ..Default::default()
+    };
+    let own = view::Part {
+        role: "MenuBarItem".into(),
+        name: "File".into(),
+        ..Default::default()
+    };
+    let look = view::Look {
+        menus: vec![foreign, own],
+        ..Default::default()
+    };
+    let shown = view::View::new(look, 200).show(None);
+    assert!(!shown.contains("Secret"), "{shown}");
+    assert!(shown.contains("menus: \"File\"\n"), "{shown}");
+}
+
+#[test]
 fn target_only_quotes_the_name_on_error() {
     let button = view::Part {
         role: "Button".into(),
