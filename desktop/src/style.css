@@ -67,10 +67,10 @@ h1,h2,h3{font-weight:630;line-height:1.25}
 h2{font-size:16px;letter-spacing:-.1px}
 h3{font-size:14px}
 b,strong{font-weight:580}
-/* Where a page speaks, it does so in Spool's letters: its name, the first line of
-   a dialog and of what is empty, and the big figures. They are never small text,
-   and the name of a person's own thing stays as they wrote it. */
-h1,.topbar h2,.leaderTitle h2,.modalTitle h2:not(.own),.empty strong,.summary b{font-family:var(--letters);font-weight:400;font-palette:var(--threads);letter-spacing:0;line-height:1.1}
+/* Where a page speaks, it does so in Spool's letters: its name, its answer, the
+   first line of a dialog and of what is empty, and the big figures. They are never
+   small text, and the name of a person's own thing stays as they wrote it. */
+h1,.computeShare h2,.topbar h2,.leaderTitle h2,.modalTitle h2:not(.own),.empty strong,.summary b{font-family:var(--letters);font-weight:400;font-palette:var(--threads);letter-spacing:0;line-height:1.1}
 h1{font-size:34px}
 small,.small{font-size:11.5px;color:var(--soft)}
 p{line-height:1.6;color:var(--soft)}

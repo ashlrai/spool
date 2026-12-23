@@ -369,25 +369,29 @@ test('one computer stands without a list, and before the first check the page as
 })
 
 test('the page says what Spool takes of this computer, and a person sets how much that may be',async({page,fixture})=>{
-  const words='oMLX holds 18.8 GB of memory and has not worked for 3h 12m. Quit it to get that back.'
+  const words='oMLX holds 18.8 GB of memory and has not worked for 3h 12m. With an Idle Timeout in its settings it gives that back by itself.'
   fixture.compute.machines.local={...fixture.compute.machines.local,idle_models:[words]}
   await page.goto('/')
   await visit(page,'Compute')
   await expect(page.getByRole('region',{name:'This computer details'})).toContainText(words)
-  const work=page.getByRole('region',{name:'Checks and builds'}),cores=work.getByRole('combobox',{name:'Cores for checks and builds'})
-  await expect(work).toContainText('Those of Spool use 5 of 6 cores now and leave 2 free. Some wait until there is room.')
+  const work=page.getByRole('region',{name:'What Spool uses'}),cores=work.getByRole('combobox',{name:'Cores that Spool may use'})
+  const answer=work.getByRole('heading')
+  await expect(answer).toHaveText('Spool uses 5 of 6 cores, 2 stay yours')
+  await expect(work).toContainText('Some wait until there is room.')
   await expect(cores.locator('option')).toHaveCount(8)
   await expect(cores.locator('option:checked')).toHaveText('6 cores, as usual')
-  await work.scrollIntoViewIfNeeded()
   await shot(page,'compute-work')
   await cores.selectOption('1 core')
-  await expect(work).toContainText('Those of Spool use 0 of 1 core now and leave 7 free. What you do')
+  await expect(answer).toHaveText('Spool uses 0 of 1 core, 7 stay yours')
+  await expect(work).not.toContainText('Some wait')
+  await cores.selectOption('7 cores')
+  await expect(answer).toHaveText('Spool uses 0 of 7 cores, 1 stays yours')
   await cores.selectOption('8 cores')
-  await expect(work).toContainText('Those of Spool use 0 of 8 cores now. What you do')
+  await expect(answer).toHaveText('Spool uses 0 of 8 cores')
   await cores.selectOption('6 cores, as usual')
-  await expect(work).toContainText('0 of 6 cores')
+  await expect(answer).toHaveText('Spool uses 0 of 6 cores, 2 stay yours')
   expect(fixture.calls.flatMap(c=>c.op==='compute'&&c.cores!==undefined?[c]:[])).toEqual(
-    [1,8,0].map(cores=>({op:'compute',refresh:false,cores})))
+    [1,7,8,0].map(cores=>({op:'compute',refresh:false,cores})))
 })
 
 test('storage tells what takes the space and frees it on one computer when asked',async({page,fixture})=>{

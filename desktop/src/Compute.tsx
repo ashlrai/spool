@@ -208,16 +208,13 @@ function History({rows,latest,forecast}:{rows:ComputeSample[];latest:boolean;for
 function Work({share,busy,onCores}:{share:Share;busy:boolean;onCores:(cores:number)=>void}){
   const {cores_in_use:used,cores_allowed:allowed,cores_left:left}=share
   const all=allowed+left,usual=all-Math.floor(all/4)
-  return <section className="storagePanel" aria-label="Checks and builds">
-    <div className="sectionHead">
-      <h2>Checks and builds</h2>
-      <select aria-label="Cores for checks and builds" disabled={busy} value={allowed===usual?0:allowed} onChange={e=>onCores(Number(e.target.value))}>
-        {Array.from({length:all},(_,i)=>i+1).map(n=>
-          <option key={n} value={n===usual?0:n}>{count(n,'core')}{n===usual&&', as usual'}</option>)}
-      </select>
-    </div>
-    <p className="caption">Those of Spool use {used} of {count(allowed,'core')} now{left>0&&' and leave '+left+' free'}.
-      {share.work_waits&&' Some wait until there is room.'} What you do yourself goes first.</p>
+  return <section className="computeShare" aria-label="What Spool uses">
+    <div><h2>Spool uses {used} of {count(allowed,'core')}{left>0&&<>, <span>{left} {left===1?'stays':'stay'} yours</span></>}</h2>
+      <p>For checks and builds on this computer.{share.work_waits&&' Some wait until there is room.'} What you do yourself goes first.</p></div>
+    <select aria-label="Cores that Spool may use" disabled={busy} value={allowed===usual?0:allowed} onChange={e=>onCores(Number(e.target.value))}>
+      {Array.from({length:all},(_,i)=>i+1).map(n=>
+        <option key={n} value={n===usual?0:n}>{count(n,'core')}{n===usual&&', as usual'}</option>)}
+    </select>
   </section>
 }
 
@@ -232,8 +229,10 @@ export function Compute({app,data,snapshot,busy,onRefresh,onSettings,onCores,mon
   const selected=machines.find(item=>item.id===focus)??machines[0]
   const agents=(m:Machine)=>{const n=m.workers.filter(id=>Object.hasOwn(snapshot.workers,id)).length;return n+(n===1?' agent':' agents')}
   return <div className="view computeView">
+    <h1>Compute</h1>
+    {report?.spool&&<Work share={report.spool} busy={busy} onCores={onCores}/>}
     <div className="intro">
-      <div><h1>Compute</h1><p>{read?'Read '+elapsed(read,now)+'.':'Not read yet.'} {!monitoring&&
+      <div><p>{read?'Read '+elapsed(read,now)+'.':'Not read yet.'} {!monitoring&&
         <button className="link" onClick={onSettings}>Monitor connected computers</button>}</p></div>
       <button className="btn" onClick={onRefresh} disabled={busy}>
         <RefreshCw size={15} className={busy?'spin':''}/>{busy?'Checking…':'Check computers'}
@@ -277,7 +276,6 @@ export function Compute({app,data,snapshot,busy,onRefresh,onSettings,onCores,mon
         {selected.m.idle_models?.map(words=><p key={words} className="caption">{words}</p>)}
       </section>
     </>}
-    {report?.spool&&<Work share={report.spool} busy={busy} onCores={onCores}/>}
     <Storage key={[app.session?.token,snapshot.pool_sha256,app.session?.access.allIn,app.session?.access.trusted].join('/')}
       app={app} poolHash={snapshot.pool_sha256}/>
   </div>
