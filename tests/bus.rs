@@ -390,6 +390,53 @@ fn a_receipt_survives_a_clock_that_steps_back_after_the_claim() {
 }
 
 #[test]
+fn saved_receipts_and_replies_replay_after_the_clock_steps_back() {
+    let s = Workspace::new();
+    let args = s.message("work");
+    let sent = s.ok("bus pending --id work")["submitted"].as_u64().unwrap();
+    let mut packet = route();
+    packet["external_id"] = json!(format!("{sent}.000001"));
+    packet["text"] = json!("PRIVATE_HANDOFF");
+    s.input(&format!("bus deliver {args}"), packet.clone(), true);
+    packet["thread"] = packet["external_id"].clone();
+    packet["external_id"] = json!(format!("{sent}.000002"));
+    packet["text"] = json!("PRIVATE_INBOUND");
+    let inbound = s.input(&format!("bus receive {args}"), packet, true);
+    let local = inbound["id"].as_str().unwrap().to_owned();
+    let status = s.ok("bus status");
+    let state =
+        s.0.path()
+            .join(".spool/team")
+            .join(status["pool_sha256"].as_str().unwrap())
+            .join("state.json");
+    let mut saved: Value = serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
+    let future = now() + 3600;
+    let root_ts = format!("{future}.000001");
+    let reply_ts = format!("{future}.000002");
+    let delivery = &mut saved["bus"]["deliveries"]["work"];
+    delivery["submitted"] = json!(future);
+    delivery["delivered"] = json!(future);
+    delivery["external_id"] = json!(root_ts);
+    delivery["received"] = json!({reply_ts.clone(): local});
+    fs::write(&state, saved.to_string()).unwrap();
+    let mut receipt = route();
+    receipt["external_id"] = json!(root_ts);
+    receipt["text"] = json!("PRIVATE_HANDOFF");
+    let delivered = s.input(&format!("bus deliver {args}"), receipt.clone(), true);
+    assert_eq!(delivered["state"], "delivered");
+    receipt["thread"] = json!(root_ts);
+    receipt["external_id"] = json!(reply_ts);
+    receipt["text"] = json!("PRIVATE_INBOUND");
+    assert_eq!(
+        s.input(&format!("bus receive {args}"), receipt.clone(), true),
+        inbound
+    );
+    // A new, unrecorded reply from far in the future is still rejected.
+    receipt["external_id"] = json!(format!("{future}.000003"));
+    s.input(&format!("bus receive {args}"), receipt, false);
+}
+
+#[test]
 fn a_claim_survives_a_clock_that_steps_back_after_sending() {
     let s = Workspace::new();
     s.input(

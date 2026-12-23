@@ -493,8 +493,14 @@ fn apply(
     );
     if d.transport == "slack" {
         let sent = stamp(&data.external_id)?;
+        let known = if inbound {
+            d.received.contains_key(&data.external_id)
+        } else {
+            d.external_id.as_ref() == Some(&data.external_id)
+        };
         ensure!(
-            sent.0 >= d.service_time.unwrap_or(d.submitted) && sent.0 <= at.saturating_add(30),
+            sent.0 >= d.service_time.unwrap_or(d.submitted)
+                && (known || sent.0 <= at.saturating_add(30)),
             "service receipt outside this submission"
         );
         if inbound {
