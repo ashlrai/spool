@@ -1032,4 +1032,18 @@ sys.exit(code)
         assert!(!f.root.path().join("runtime/starts").exists());
         f.unclaimed();
     }
+
+    #[test]
+    fn an_unbound_claim_holds_without_starting_the_adapter() {
+        let f = Fixture::simulated();
+        f.get(&format!("bus claim --id handoff --expect {}", f.digest));
+        let pending = f.get("bus pending --id handoff");
+        let reconcile = format!(
+            "reconcile --sender {SENDER} --expect {} --timestamp {}.001234",
+            f.digest, pending["submitted"]
+        );
+        assert_eq!(f.call("check --pending", "ok", 1), hold("sender_unbound"));
+        assert_eq!(f.call(&reconcile, "ok", 1), hold("sender_unbound"));
+        assert!(!f.root.path().join("runtime/starts").exists());
+    }
 }
