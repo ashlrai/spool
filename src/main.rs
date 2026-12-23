@@ -168,7 +168,7 @@ enum Command {
     Team(team::Options),
     /// See the agents that work on their own, and their last sign.
     Teammates(teammates::Options),
-    /// See the sessions you have with agents outside Spool, such as in Claude Code.
+    /// See the sessions you have with agents outside Spool.
     Outside(outside::Options),
     /// Connect an MCP client to the team of this factory.
     Mcp(mcp::Options),
