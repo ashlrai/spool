@@ -174,7 +174,7 @@ class Site(unittest.TestCase):
             self.assertEqual(len(page.all("h1")), 1, address)
             self.assertEqual(len(page.ids), len(set(page.ids)), address)
             self.assertTrue(all("alt" in image for image in page.all("img")), address)
-            self.assertNotIn("{{", page.source)
+            self.assertNotRegex(page.source, r"(?<!\$)\{\{")  # GitHub's own begin with $.
         for address, page in LISTED.items():
             self.assertEqual(page.link("canonical"), OURS + address)
 
@@ -219,9 +219,10 @@ class Site(unittest.TestCase):
             self.assertEqual(text.split("\n\n", 1)[1] in full, address != "/changelog", twin)
             if address not in ("/", "/docs"):
                 self.assertIn(f"]({OURS}{twin})", lists)
-            self.assertNotIn("<picture>", text)
+            words = re.sub(r"(?s)```.*?```|`[^`]*`", "", text)
+            self.assertNotIn("<picture>", words)
             # Nobody can follow a short link in a text that is read somewhere else.
-            for link in re.findall(r"\]\(([^)\s]+)\)", re.sub(r"(?s)```.*?```|`[^`]*`", "", text)):
+            for link in re.findall(r"\]\(([^)\s]+)\)", words):
                 self.assertRegex(link, "^https://", twin)
                 if link.startswith(OURS):
                     path, _, part = link[len(OURS):].partition("#")
