@@ -1,3 +1,4 @@
+import { useLasting } from './lasting'
 import { Brand, brandKey, workerMarks } from './brands'
 import { createContext, useContext, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
@@ -84,7 +85,7 @@ export function Mark({size=26}:{size?:number}){
 /** How much of a long list to show, and the button for more, right after the list.
  * It starts over when `of` changes, such as a filter. */
 export function useMore(first:number,step=first,of=''){
-  const [at,setAt]=useState({of,shown:first}), shown=at.of===of?at.shown:first
+  const [at,setAt]=useLasting('more/'+first+of,{of,shown:first}), shown=at.of===of&&at.shown||first
   const more=(total:number)=>total>shown&&<button type="button" className="btn more" onClick={e=>{
     const list=e.currentTarget.previousElementSibling, rows=(list?.querySelector('tbody')??list)?.children, inside='button,summary,a'
     flushSync(()=>setAt({of,shown:shown+step}))

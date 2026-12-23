@@ -168,6 +168,9 @@ export type Operation =
   | {op:'nameFactory';id:string;name:string}
   | {op:'snapshot';refresh:boolean;since?:number}
   | {op:'menuBar';on?:boolean}
+  | {op:'restart';page:{kept:Record<string,unknown>;scroll?:number};seen:boolean}
+  | {op:'resumed'}
+  | {op:'updateItself';on:boolean}
   | {op:'switch';worker:string;on:boolean}
   | {op:'analytics';days:number}
   | {op:'activity';minutes:number}

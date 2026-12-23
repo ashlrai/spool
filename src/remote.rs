@@ -767,6 +767,7 @@ impl Server {
                 );
             }
             (false, "/api/leader") => self.leader(),
+            (false, "/api/cost") => self.cost().map(|words| json!({"words":words})),
             (false, path) => match path.strip_prefix("/api/jobs/") {
                 Some(id) => self.job(id),
                 None => return fail(404, "Not found"),
@@ -933,6 +934,11 @@ impl Server {
         let body = self.collect()?.to_string().into_bytes();
         *cache = Some((Instant::now(), body.clone()));
         Ok(body)
+    }
+
+    /// It reads the runs of a day, so it is no part of what a phone asks for all the time.
+    fn cost(&self) -> Result<String> {
+        crate::analytics::last_day(&spec::read(&self.pool)?, &self.state)
     }
 
     fn working(&self) -> Result<bool> {
@@ -1153,10 +1159,10 @@ impl Server {
         inbox::always((&pool, &self.state, &self.pool), kind, on)
     }
 
-    /// This program again, for work that outlives a request.
+    /// Spool again, for work that outlives a request. A newer one if it came.
     fn spool(&self, args: &[&str]) -> Result<Command> {
         self.reviewed()?;
-        let mut command = Command::new(std::env::current_exe()?);
+        let mut command = Command::new(crate::upkeep::program()?);
         command
             .current_dir(self.pool.parent().context("pool folder")?)
             .arg("--pool")

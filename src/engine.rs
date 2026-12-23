@@ -577,8 +577,16 @@ impl Engine<'_> {
         (rank, deadline.unwrap_or(u64::MAX), all_in && !included)
     }
 
-    /// Whether it needs a plan that is used up before its reset anyway. Only known when
-    /// all plans are to be used up.
+    /// The ledger and, when all plans are to be used up, which of them end too early.
+    fn ledger(&self, at: u64) -> Result<Ledger> {
+        let mut ledger = Ledger::load(self.state)?;
+        if self.permissions.all_in {
+            ledger.early = crate::leftover::early(self.pool, self.state, &ledger, at);
+        }
+        Ok(ledger)
+    }
+
+    /// Whether it needs a plan that is used up before its reset anyway.
     fn early(&self, action: &Action, ledger: &Ledger) -> bool {
         workers(action).any(|key| ledger.early.contains(&self.pool.resources[key].group))
     }
@@ -950,10 +958,8 @@ impl Engine<'_> {
         policy: Option<&Policy>,
         planner: bool,
     ) -> Result<Choice> {
-        let (mut ledger, at) = (Ledger::load(self.state)?, now());
-        if self.permissions.all_in {
-            ledger.early = crate::leftover::early(self.pool, self.state, &ledger, at);
-        }
+        let at = now();
+        let ledger = self.ledger(at)?;
         self.choose_on(forced, policy, planner, &ledger, &mut Map::new(), at)
     }
 
