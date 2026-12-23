@@ -124,7 +124,7 @@ impl Options {
             for arg in self
                 .verify
                 .iter_mut()
-                .filter(|arg| root.join(arg.as_str()) == root.join(name))
+                .filter(|arg| root.join(arg.as_str()).canonicalize().is_ok_and(|p| p == file))
             {
                 *arg = path.into();
             }

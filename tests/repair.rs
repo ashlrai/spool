@@ -287,7 +287,12 @@ fn pinned_checker_matches_the_command_however_its_path_is_written() {
     };
     let plain = preview("check.py", "check.py");
     assert_eq!(plain["state"], "finding");
-    for (pin, arg) in [("check.py", "./check.py"), ("./check.py", "check.py")] {
+    for (pin, arg) in [
+        ("check.py", "./check.py"),
+        ("./check.py", "check.py"),
+        ("check.py", "src/../check.py"),
+        ("src/../check.py", "check.py"),
+    ] {
         let got = preview(pin, arg);
         assert_eq!(got["state"], "finding", "{pin} {arg}");
         assert_eq!(got["job"], plain["job"], "{pin} {arg}");
