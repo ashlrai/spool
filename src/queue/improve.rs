@@ -1494,6 +1494,21 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
                 fs::remove_file(note.path())?;
             }
         }
+        // What Spool noticed about itself goes first to the area with that file.
+        crate::rehearsal::hand_over(p.q.state, |file, text| {
+            let has = |area: &&Area| area.files.iter().any(|name| name == file);
+            let Some(area) = p.program.areas.iter().find(has) else {
+                return Ok(false);
+            };
+            let idea = Idea {
+                text: line(text, 2000),
+                ..Idea::default()
+            };
+            let track = p.progress.areas.entry(area.id.clone()).or_default();
+            track.ideas.insert(0, idea);
+            p.save()?;
+            Ok(true)
+        })?;
         let mut moved = p.collect()?;
         moved |= look::hear(&mut p)?;
         // A pause finishes what is already out and asks for nothing new.
