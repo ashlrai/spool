@@ -1,7 +1,7 @@
 # From nothing to a first proven change
 
 Install Spool, see it work without an account, connect the agents you already
-use, and let them make one change that a test and a second agent have checked.
+use, and let them make one change that a test has proven and a second agent has read.
 
 You need Git and Python 3.9 or newer, plus curl, trusted CA certificates
 and a SHA-256 checksum tool for the installer. From step 3 on you need two agents
@@ -80,11 +80,9 @@ codex-primary    31.00%    69.00%        6900      4d 14h  0s ago
 Percentages come from providers. Units include local reservations.
 ```
 
-Does a row say `unavailable`? Then that reading failed. Check that you are signed
-in and that paid extra usage is off. If so, your plan may have other limits than
-you named. If it also has one for a few hours, delete `spool-home` and make it again
-with `claude-cli-dual` or `codex-dual`. [Accounts and models](providers.md) has every
-other choice.
+Does a row say `unavailable`? Then that reading failed, and the lines below the
+table say why and what to do. To start over, delete `spool-home` and make it again.
+[Accounts and models](providers.md) has every other choice.
 
 ## 4. Take a project
 
@@ -161,9 +159,10 @@ spool queue work --all-in --live --for-seconds 3600 > work.log &
 spool improve run improve.json --for-seconds 3600
 ```
 
-One agent writes a change with a test. The other one judges it. Spool runs your
-checks on the result and commits it to a branch of its own. With the budget used
-up, the loop ends. Stop the workers and read what they made:
+One agent writes a change with a test. Spool runs your checks on the result and
+commits it to a branch of its own. The other agent then reads it and looks for
+faults. With the budget used up, the loop ends. Stop the workers and read what they
+made:
 
 ```sh
 spool queue stop
@@ -175,9 +174,6 @@ git -C ../my-project log -p main..spool/improve
 
     Return 0 for an empty list. Dividing by a length of zero raised ZeroDivisionError.
 
-    Reviewed by codex: An empty list raised ZeroDivisionError before. It now returns
-    0, other lists are unchanged, and the new test covers it.
-
     Spool-Job: improve-main-mean-1
     Written-By: claude
 
@@ -187,9 +183,9 @@ git -C ../my-project log -p main..spool/improve
      return sum(rows) / len(rows)
 ```
 
-The agents here were stand-ins with fixed answers. Yours will find something else,
-or refuse a change. `spool improve status` says what landed, what was refused and
-why. If nothing moves, see [when a job does not get done](queue.md#when-a-job-does-not-get-done).
+The agents here were stand-ins with fixed answers. Yours will find something else.
+`spool improve status` says what landed, what is wrong with it and what came to
+nothing. If nothing moves, see [when a job does not get done](queue.md#when-a-job-does-not-get-done).
 
 ## 6. Keep going
 

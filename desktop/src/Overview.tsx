@@ -1,7 +1,8 @@
 import { Fragment, useCallback, useMemo, useState } from 'react'
 import { ArrowUpRight, BookOpen, Check, ClipboardCheck, FileDiff, Gauge, Hourglass, ListTodo, MessageSquareText, Plus, RefreshCw } from 'lucide-react'
-import { absolute, count, currentJobs, duration, elapsed, ended, failing, formatNum, headline, jobName, jobSays, needsYou, recent, running, time, toReview, views, waiting, waitingJobs, waits, workerName, type Wait } from './model'
-import type { Job, Page, Snapshot } from './types'
+import { absolute, count, currentJobs, duration, elapsed, ended, failing, formatNum, headline, jobName, jobSays, needsYou, ownName, recent, running, time, toReview, views, waiting, waitingJobs, waits, workerName, type Wait } from './model'
+import type { Account, Job, Page, Snapshot } from './types'
+import { roughly } from './accounts'
 import type { App } from './useSpool'
 import { Bars } from './Bars'
 import { atWork, inventory, ownLimit, tally, type Row } from './inventory'
@@ -188,16 +189,26 @@ export function Work({app,changes=false}:{app:App;changes?:boolean}){
   </div>
 }
 
+/** Which allowance is gone first, and what else is to know. */
+function lasts(s:Snapshot,now:number):[string,string?]|undefined{
+  const all=(s.accounts??[]).filter(a=>a.limits.some(l=>l.state==='current'||l.state==='used_up'))
+  const soon=all.flatMap(a=>a.limits.flatMap(l=>l.runs_out_at?{name:a.name,at:l.runs_out_at}:[])).sort((a,b)=>a.at-b.at)
+  const gone=all.filter(a=>a.limits.some(l=>l.state==='used_up')),more=new Set(soon.map(x=>x.name)).size-1
+  if(soon.length)return [soon[0].name+' runs out in '+roughly(soon[0].at-now),[more>0&&formatNum(more)+' more '+(more===1?'runs':'run')+' out early.',gone.length>0&&usedUpSays(gone)+'.'].filter(Boolean).join(' ')]
+  return all.length?[gone.length?usedUpSays(gone):'Nothing runs out early']:undefined
+}
+const usedUpSays=(gone:Account[])=>gone.length>1?gone.length+' accounts are used up':gone[0].name+' is used up'
+
 export function Usage({app,children,show=true,showRefresh=true}:{app:App;children?:React.ReactNode;show?:boolean;showRefresh?:boolean}){
   const s=app.snapshot!,mix=Object.entries(s.mix.calls),most=Math.max(...mix.map(x=>x[1]))
-  const windows=Object.values(s.windows),read=Math.max(0,...windows.map(r=>r.observed_at??0))
+  const [says,more]=lasts(s,app.now)??[],windows=Object.values(s.windows),read=Math.max(0,...windows.map(r=>r.observed_at??0))
   const own=Object.entries(s.groups).flatMap(([id,g])=>{
     const limit=ownLimit(g),workers=Object.keys(s.workers).filter(w=>s.workers[w].group===id)
     return limit&&workers.length?[{id,workers,names:workers.map(workerName),...limit}]:[]
   }).sort((a,b)=>a.share-b.share)
   return <div className="view">
-    <div className="intro"><div><h1>Usage</h1>
-      {windows.length>0&&<p>{read?'Read '+elapsed(read,app.now).toLowerCase()+'.':'Nothing was read yet.'} {!app.session?.access.autoRefresh&&
+    <div className="intro"><div><h1>Usage</h1>{says&&<p className="lead">{says}</p>}
+      {windows.length>0&&<p>{more} {read?'Read '+elapsed(read,app.now).toLowerCase()+'.':'Nothing was read yet.'} {!app.session?.access.autoRefresh&&
         <button className="link" onClick={()=>app.open({type:'access'})}>Keep readings current</button>}</p>}</div>
       {/* Keeps its room, so the tabs below stay where they are. */}
       {windows.length>0&&<button className="btn" style={showRefresh?undefined:{visibility:'hidden'}} disabled={app.refreshing} onClick={()=>app.pull(true)}><RefreshCw size={15} className={app.refreshing?'spin':''}/>{app.refreshing?'Checking…':'Check usage'}</button>}</div>
@@ -209,7 +220,7 @@ export function Usage({app,children,show=true,showRefresh=true}:{app:App;childre
     {own.length>0&&<section><div className="sectionHead"><h2>Spool’s own limits</h2></div>
       <div className="mixList">{own.map(({id,workers,names,share,text})=><div key={id}>
         <button className="rowButton inlineName" title={names.join(', ')} onClick={()=>app.navigate('agents','"'+id+'"')}><WorkerMark id={workers[0]} size={19}/>
-          <span>{names.length<3?names.join(', '):workerName(id)+' · '+names.length+' agents'}</span></button>
+          <span>{names.length<3?names.join(', '):ownName(id)+', '+names.length+' agents'}</span></button>
         <MetricBar value={share}/><b className={share<=10?'warn':''}>{text} left</b>
       </div>)}</div>
       <p className="caption">The pool file sets them. Each call counts, and they do not start over.</p></section>}

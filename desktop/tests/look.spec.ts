@@ -1,5 +1,6 @@
 import { type Page } from '@playwright/test'
 import { expect, home, test, visit } from './app'
+import { demo } from './demo'
 import { headline, jobName, jobNumber, jobTitle, revisionId } from '../src/model'
 import type { Job, Operation, Reading, Snapshot, Worker } from '../src/types'
 
@@ -16,7 +17,7 @@ const job=(id:string,worker:string,calling=true)=>({id,run:'q-'+id,pool_sha256:'
 
 /** Starts the app on this fleet. What it returns is what the page asked so far. */
 async function boot(page:Page,change:(s:Snapshot)=>void=()=>{},theme='light'){
-  const asked:string[]=[]
+  const asked:Operation[]=[]
   const snapshot={pool_sha256:'b'.repeat(64),as_of:now,all_in:true,live:false,status:'ok',message:'',next:'',pending_reservations:0,
     model_sources:[],recovery_windows:[],collectors:{},disabled_workers:{},mix:{calls:{}},actions:{},eligible_actions:{},groups:{},
     windows:{'claude-week':reading(5400),'codex-primary':reading(0)},
@@ -26,7 +27,7 @@ async function boot(page:Page,change:(s:Snapshot)=>void=()=>{},theme='light'){
   change(snapshot)
   await page.exposeFunction('lookFixture',(frame:{request:Operation})=>{
     const r=frame.request
-    asked.push(r.op)
+    asked.push(r)
     if(r.op==='bootstrap')return {name:'Demo factory',file:'/test/pool.json',token:'a'.repeat(64),access:{trusted:true,allIn:true,autoRefresh:false,rolling:[]}}
     if(r.op==='catalog')return {open:0,covered:0,challenges:[]}
     if(r.op==='history')return {turns:[],unreadable:0}
@@ -42,7 +43,7 @@ async function boot(page:Page,change:(s:Snapshot)=>void=()=>{},theme='light'){
   },theme)
   await page.goto('/')
   await expect(home(page)).toBeVisible()
-  return {snapshot,times:(op:string)=>asked.filter(x=>x===op).length}
+  return {snapshot,asked,times:(op:string)=>asked.filter(x=>x.op===op).length}
 }
 const beads=(page:Page)=>home(page).getByRole('button')
 const beside=(page:Page)=>page.getByRole('list',{name:'Agents beside it'}).getByRole('button')
@@ -223,6 +224,22 @@ test('a job of the loop reads as its kind and its area, and its ID stays in reac
   await expect(page.getByRole('dialog',{name:'Judge work 1950'})).toBeVisible()
 })
 
+test('only a worker goes by its model, and a tool or a member of the team by its own name',async({page})=>{
+  await demo(page)
+  // This factory has a worker called codex, and one called devin.
+  const main=page.locator('main'),models=/GPT|SWE|Gemini 4|GLM 5|Grok 4/
+  await visit(page,'Models')
+  await expect(page.getByRole('button',{name:'Devin and Grok'})).toBeVisible()
+  const offered=main.locator('.modelSources summary .inlineName')
+  await expect(offered).toHaveText(['Codex','Claude','Codex','Antigravity','Claude','GLM','Grok'])
+  for(const view of ['Network','Shared memory']){
+    await visit(page,view)
+    if(view==='Shared memory')await main.getByRole('button',{name:/^Members/}).click()
+    await expect(main).toContainText('Devin')
+    await expect(main).not.toContainText(models)
+  }
+})
+
 test('recent work is what came out, the latest first and a line each',async({page})=>{
   const row=(id:string,status:string,ago:number):Job=>({...job(id,'grok',false),status,updated_at:now-ago*60})
   await boot(page,s=>{s.queue.jobs=[job('at-work','claude'),row('waits','queued',0),row('stuck','held',0),row('given-up','cancelled',0),row('parser','verified',9),row('lexer','failed',3),
@@ -295,6 +312,50 @@ test('Home asks little while agents work, and draws only what changed',async({pa
   expect(times('snapshot')).toBe(many)
   await page.clock.runFor(2000)
   await expect.poll(()=>times('snapshot')).toBe(many+1)
+})
+
+test('the last state is there at once, while the engine still starts',async({page})=>{
+  const {snapshot:s,asked,times}=await boot(page,s=>{s.queue.jobs[1].status='verified'})
+  // Little shows the public cases, so nobody asks for them here.
+  expect(times('catalog')).toBe(0)
+  const work=page.getByRole('table',{name:'Recent work'}), kept=()=>page.evaluate(()=>localStorage.getItem('spool.last'))
+  await expect(work).toContainText('second')
+  await expect.poll(kept).toContain('second')
+  // From here on the engine starts only when it is told to.
+  let start=()=>{}, begun:string[]=[]
+  await page.exposeFunction('engineStarts',(op:string)=>{begun.push(op);return new Promise<void>(done=>{const last=start;start=()=>{last();done()}})})
+  await page.addInitScript(()=>{
+    const w=window as unknown as {engineStarts:(op:string)=>Promise<void>;__TAURI_INTERNALS__:{invoke:(name:string,frame:{request:Operation})=>Promise<unknown>}},shell=w.__TAURI_INTERNALS__,ask=shell.invoke
+    let first=true
+    shell.invoke=async(name,frame)=>{if(first||frame.request.op==='bootstrap'){first=false;await w.engineStarts(frame.request.op)}return ask(name,frame)}
+  })
+  s.queue.jobs[1].id='another'
+  const before=asked.length
+  await page.reload()
+  await expect(work).toContainText('second')
+  // Whatever else the page wants waits until the factory is open.
+  await page.waitForTimeout(300)
+  expect([begun,asked.length]).toEqual([['bootstrap'],before])
+  start()
+  await expect(work).toContainText('another')
+  await expect(work).not.toContainText('second')
+  // How old it is shows only when that matters.
+  await expect(page.getByText(/, read .* ago/)).toHaveCount(0)
+  begun=[]
+  await page.evaluate(()=>{const last=JSON.parse(localStorage.getItem('spool.last')!);last.snapshot.as_of-=780;localStorage.setItem('spool.last',JSON.stringify(last))})
+  await page.reload()
+  await expect(page.getByText(', read 13m ago')).toBeVisible()
+  start()
+  await expect(page.getByText(', read 13m ago')).toHaveCount(0)
+  // The state of another version is not looked at.
+  await page.evaluate(()=>localStorage.setItem('spool.last',localStorage.getItem('spool.last')!.replace(/"of":"[^"]*"/,'"of":"another version"').replaceAll('another','stale')))
+  begun=[]
+  await page.reload()
+  await expect.poll(()=>begun).toEqual(['bootstrap'])
+  await expect(page.getByText('stale')).toHaveCount(0)
+  await expect(work).toHaveCount(0)
+  start()
+  await expect(work).toContainText('another')
 })
 
 test('the letters and the text face come with the app, and figures stand in columns',async({page})=>{

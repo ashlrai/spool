@@ -23,18 +23,14 @@ type Breaks=Record<string,{rule:Rule;where:string;say:string}>
 // How often a view breaks a rule today. A number may only go down: whoever repairs something writes the lower one here.
 // A new view begins with what the parts it uses still break.
 const today:Record<string,Partial<Record<Rule,number>>>={
-  Frame:{size:1, weight:4, distance:6, rows:1},
   Live:{size:7, weight:6, distance:9, rows:1, box:1, press:3},
-  Everything:{size:7, weight:1, contrast:2, distance:12, press:4},
   Models:{size:2, weight:2, distance:9, press:1},
   Compute:{size:17, weight:11, distance:17},
-  Connections:{size:6, weight:1, distance:9},
   'Shared memory':{size:5, weight:4, distance:7},
   Network:{size:10, weight:3, distance:22, press:1},
   Analytics:{size:4, weight:3, distance:24, line:1, press:8},
-  Improve:{size:15, weight:8, distance:21, cut:1, line:1},
+  Improve:{size:15, weight:8, distance:21, line:1},
   Updates:{size:12, weight:1, distance:29},
-  'Sign-ins':{size:6, weight:2, distance:13},
   Mailbox:{size:5, weight:4, distance:8},
   Members:{size:5, weight:4, distance:8, press:2},
   Trace:{size:3, weight:3, distance:9},
@@ -68,6 +64,8 @@ const all:[name:string,part:string,open:(page:Page)=>Promise<void>][]=[
   ['New factory',dialog,then('Switch factory',/^Create a factory/)],
   ['Challenge',dialog,then('Contribute',/^An empty list/)],
   ['Customize','[aria-label="Customize Spool"]',page=>press(page,'Customize')],
+  ['Resource pool','.poolMenu',page=>press(page,'Arrange the resource pool')],
+  ['Account','.tip',async page=>{await page.mouse.move(0,0);await page.locator('.pool .account').first().hover()}],
   ['Welcome','main',async()=>{}],
 ]
 
@@ -102,7 +100,7 @@ for(const [name,part,open] of all)test(name,async({page})=>{
 test('each rule finds what breaks it, and only that',async({page})=>{
   await page.setContent(`<style>:root{--solid:#3f4bd1;font:430 13px/1.5 sans-serif}*{margin:0}ul{padding:0}main{background:linear-gradient(#fff,#fff)}button{height:32px;border:0;padding:0 12px;font:inherit}</style><main class="page">
     <p class="size" style="font-size:14px">Text</p><p class="weight" style="font-weight:700">Text</p><p class="contrast" style="color:#888">Text</p><p class="distance" style="padding:7px 8px">Text</p>
-    <ul class="rows"><li>Row<li>Row<li style="height:40px">Row</ul><p class="cut" style="width:30px;overflow:hidden;white-space:nowrap">A long name</p><p class="line" style="width:900px">${'Some words to read. '.repeat(20)}</p>
+    <ul class="rows"><li>Row<li>Row<li style="height:40px">Row</ul><p class="cut" style="width:30px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${'A long name. '.repeat(8)}</p><p class="line" style="width:900px">${'Some words to read. '.repeat(20)}</p>
     <div class="outer" style="border:1px solid"><p class="box" style="border:1px solid">Text</p></div><button style="background:var(--solid);color:#fff">First</button>
     <button class="filled" style="background:var(--solid);color:#fff">Second</button><button class="press" style="height:20px">Small</button></main>`)
   const found=Object.values(await page.evaluate(look,'main'))
@@ -194,7 +192,8 @@ async function look(part:string):Promise<Breaks>{
       if(!e.closest('[title]')&&!a.querySelector('[title]'))note('cut',e,'is cut and has no title',says)
       break
     }
-    const x=at.left+Math.min(at.width/2,20), y=at.top+at.height/2, front=document.elementsFromPoint(x,y)
+    // What lets a press through is never found at its own place.
+    const x=at.left+Math.min(at.width/2,20), y=at.top+at.height/2, front=css(e).pointerEvents==='none'?[]:document.elementsFromPoint(x,y)
     const cover=front.slice(0,Math.max(0,front.findIndex(h=>h.contains(e)||e.contains(h)))).find(h=>rgb(css(h).backgroundColor)[3]>.1)
     if(cover)note('cut',e,'is behind '+where(cover),says)
     if(at.right>innerWidth+1)note('cut',e,'leaves the window',says)

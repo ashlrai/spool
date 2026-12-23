@@ -50,7 +50,7 @@ export const share=(l:Limit,used:boolean)=>l.percent_left==null?'':about(used?10
 /** What stands in place of a number that nobody has, or that says nothing any more. */
 export const instead=(l:Limit,now:number)=>l.state==='used_up'&&l.resets_at?'back in '+roughly(l.resets_at-now):words[l.state]??''
 
-const states:Record<string,string>={signed_out:'signed out',too_new:'too new for this Spool',unread:'not read yet',unchecked:'not checked yet',needs_key:'needs a key'}
+const states:Record<string,string>={signed_out:'signed out',too_new:'too new for this Spool',unread:'not read yet',unchecked:'not checked yet',needs_key:'needs a key',no_limit:'no limit for conversations'}
 /** What stands in place of a number: nothing where the limits say it all. */
 export function stateOf(a:Account,now:number){
   if(a.state==='paused')return 'paused'+(a.paused_until?', '+until(a.paused_until,now):'')

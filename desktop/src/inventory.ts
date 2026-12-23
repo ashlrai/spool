@@ -24,7 +24,7 @@ export type Row={
   worker?:string;node?:TopologyNode;disabled?:boolean;words:string[]
 }
 
-const makers:Record<string,Owner>={anthropic:'anthropic',claude:'anthropic','claude-code':'anthropic',openai:'openai',codex:'openai',
+const makers:Record<string,Owner>={anthropic:'anthropic',claude:'anthropic','claude-code':'anthropic','claude-duet':'anthropic',openai:'openai',codex:'openai','chatgpt-dot':'openai',
   gemini:'google','gemini-cli':'google',antigravity:'google',grok:'xai',grokbot:'xai',xai:'xai',devin:'cognition',zai:'zai'}
 
 function kindOf(w:WorkerInfo):Kind{
@@ -158,7 +158,7 @@ function found(s:Snapshot,report:TopologyReport):Row[]{
   const home=(n:TopologyNode,deep=true):string|null=>{
     const all=links.get(n.id)!,host=all.find(l=>l.node.kind==='host')
     const parent=deep&&all.find(l=>l.relation==='exposes'&&!l.out)
-    return host?host.node.label:parent?home(parent.node,false):null
+    return host?hostName(host.node.label):parent?home(parent.node,false):null
   }
   return report.nodes.flatMap((node):Row[]=>{
     const {surface,provider=''}=node,tied=links.get(node.id)!,hosted=node.id.startsWith('computer:agent:')
@@ -168,15 +168,15 @@ function found(s:Snapshot,report:TopologyReport):Row[]{
     if(!kind||tied.some(l=>l.relation==='uses'&&l.node.kind==='worker')||
       (kind==='local'&&Object.values(s.workers).some(w=>w.provider===provider&&hostName(w.peer)===host)))return []
     const channel=tied.find(l=>l.node.kind==='channel')?.node.label
-    // What an agent is called says nothing about who made it. Its provider
-    // does, or the one worker it works through.
+    // What an agent is called says nothing about who made it. The channel of a dot
+    // or of Duet does, its provider, or the one worker it works through.
     const works=tied.filter(l=>l.out&&l.relation==='operates'&&l.node.kind==='worker')
-    const maker=identityMark(provider)??(works.length===1?identityMark(works[0].node.provider,works[0].node.id.slice(7)):null)
+    const maker=(channel==='dot'||channel==='duet'?identityMark(channel):identityMark(provider))??(works.length===1?identityMark(works[0].node.provider,works[0].node.id.slice(7)):null)
     const mark=kind==='agent'?maker??'':(kind==='sdk'?null:workerMarks('',provider).tool)??(provider||node.label)
     const [mode,state]=nodeStates[node.state]??['idle',kind==='agent'?'Registered':'Not in use']
     return [{key:node.id,node,kind,mode,state,why:noteOf(node,host,s.as_of),mark,host,tool:'',owner:kind==='local'?'local':hosted?'computers':makers[maker??'']??'other',
       name:kind==='api'?nameOf(provider)+' key':kind==='sdk'?nameOf(node.label)+' SDK':node.kind==='agent'||hosted?node.label:nameOf(node.label),
-      detail:kind==='api'?node.label:kind==='sdk'?(node.evidence[0]?.startsWith('python')?'Python':'Node.js'):channel?nameOf(channel):null,
+      detail:kind==='api'?node.label:kind==='sdk'?(node.evidence[0]?.startsWith('python')?'Python':'Node.js'):mark==='chatgpt-dot'?'Model chosen by OpenAI':channel?nameOf(channel):null,
       words:[node.label,provider,...node.evidence]}]
   })
 }
@@ -189,7 +189,7 @@ function computers(s:Snapshot,report:TopologyReport|null):Row[]{
     const [mode,state]:[Mode,string]=here.some(([k,w])=>workerState(s,k,w)==='Working')?['working','Working']:
       id==='local'?['ready','Ready']:nodeStates[node?.state??'']??['idle','Not checked']
     const [load,threads]=node?.evidence.find(line=>line.includes('CPU'))?.split(' · ')??[]
-    return {key:'host:'+id,name:node?.label??hostName(id),kind:'computer',owner:'computers',mark:'',tool:'',host:null,mode,state,why:node&&noteOf(node,null,s.as_of),node,
+    return {key:'host:'+id,name:hostName(node?.label??id),kind:'computer',owner:'computers',mark:'',tool:'',host:null,mode,state,why:node&&noteOf(node,null,s.as_of),node,
       detail:here.length===1?'1 agent':here.length+' agents',left:load?{share:null,text:load,title:threads,at:null}:undefined,words:[]}
   })
 }

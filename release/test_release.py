@@ -249,11 +249,18 @@ exit "$RESULT"
         self.assertIn("../tests/desktop_launch.py ${{ matrix.bundle }} --hosted-runner", text)
 
     def test_the_gate_waits_for_every_job_that_checks_a_change(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("ci_plan", release.ROOT / "tests/ci_plan.py")
+        ci_plan = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(ci_plan)
         text = (release.ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         rows = re.findall(r"\{name: ([\w ]+), .*part: (\d)/(\d)", text)
-        count = len(re.search(r"part: \[(.*?)\]", text)[1].split(","))
+        for shard in ci_plan.LINUX_SHARDS:
+            k, n = shard["part"].split("/")
+            rows.append((shard["name"], k, n))
+        count = len(ci_plan.WINDOWS_PARTS)
         self.assertIn(f"tests/windows.py ${{{{ matrix.part }}}}/{count}", text)
-        rows += [(f"Windows {k}", k, count) for k in range(1, count + 1)]
+        rows += [(f"Windows {k}", k, count) for k in ci_plan.WINDOWS_PARTS]
         self.assertEqual(release.REQUIRED_CI, {name for name, *_ in rows})
         # No share of the checks is left out.
         for where in ("Linux", "macOS", "Interface", "Windows"):
@@ -485,24 +492,38 @@ exit "$RESULT"
                            ("head_branch", "fork"), ("event", "pull_request"), ("path", "other.yml")]:
             with self.subTest(key=key), patch.dict(self.workflow, {key: value}):
                 with self.assertRaises(release.ReleaseError):
-                    release.gate(TAG, SHA)
+                    release.check_ci(SHA)
         for job in self.jobs:
             for key, value in [("conclusion", "skipped"), ("head_sha", MOVED), ("status", "queued")]:
                 with self.subTest(name=job["name"], key=key), patch.dict(job, {key: value}):
                     with self.assertRaisesRegex(release.ReleaseError, "Missing successful"):
-                        release.gate(TAG, SHA)
+                        release.check_ci(SHA)
         self.jobs.append(self.jobs[0])
         with self.assertRaisesRegex(release.ReleaseError, "ambiguous"):
-            release.gate(TAG, SHA)
+            release.check_ci(SHA)
         self.assertIsNone(self.uploaded)
 
     def test_a_failed_verify_run_says_to_fix_or_rerun_instead_of_waiting(self):
         with patch.dict(self.workflow, {"conclusion": "failure"}):
             with self.assertRaisesRegex(release.ReleaseError, "ended with failure.*Fix or rerun"):
-                release.gate(TAG, SHA)
+                release.check_ci(SHA)
         with patch.dict(self.workflow, {"status": "in_progress", "conclusion": None}):
-            with self.assertRaisesRegex(release.ReleaseError, "Wait for the latest Verify"):
-                release.gate(TAG, SHA)
+            with self.assertRaisesRegex(release.Unfinished, "has not finished"):
+                release.wait_ci(SHA, minutes=0)
+
+    def test_a_draft_waits_for_the_checks_of_its_commit(self):
+        running = dict(self.workflow, status="in_progress", conclusion=None)
+        done, tries = dict(self.workflow), []
+
+        def sleep(_):
+            tries.append(self.uploaded)
+            self.workflow.update(done)
+
+        self.workflow.update(running)
+        with patch.object(release.time, "sleep", sleep):
+            release.draft(TAG, SHA, self.root)
+        self.assertEqual(tries, [None])
+        self.assertIsNotNone(self.uploaded)
 
     def test_tag_moving_after_build_stops_before_create(self):
         self.tag_object["sha"] = MOVED

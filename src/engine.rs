@@ -367,6 +367,38 @@ pub(crate) fn planned<'a>(
     planned
 }
 
+/// Those who cannot take a job, without the ones that the pool has switched
+/// off, unless the job asks for them by name.
+pub fn left_out(pool: &Pool, m: &Mission, mut excluded: Map<String>) -> Map<String> {
+    let counts = |key: &String| !pool.resources[key].disabled || m.allow_resources.contains(key);
+    excluded.retain(|id, _| workers(&pool.actions[id]).all(counts));
+    excluded
+}
+
+/// Why nobody can take a job, for the person who added it.
+fn nobody(pool: &Pool, m: &Mission, excluded: Map<String>) -> String {
+    let switch = "To switch one on, name it with spool init --connect in a new folder, or take \
+                  \"disabled\" from it in pool.json.";
+    if pool.resources.values().all(|r| r.disabled) {
+        return format!("Every worker in the pool is switched off. {switch}");
+    }
+    let mut on = left_out(pool, m, excluded.clone());
+    if on.is_empty() {
+        on = excluded;
+    }
+    let mut text = "Nobody can take this job now.".to_owned();
+    for (id, why) in &on {
+        text += &format!("\n  {id}: {why}");
+    }
+    if text.contains("resource disabled") {
+        text += &format!("\n{switch}");
+    }
+    if text.contains("observation for") || text.contains("collector unavailable") {
+        text += "\nspool usage --refresh says why a reading is missing.";
+    }
+    text
+}
+
 /// How the account of this worker is paid.
 fn billing<'a>(pool: &'a Pool, key: &str) -> &'a str {
     &pool.groups[&pool.resources[key].group].billing
@@ -509,19 +541,30 @@ impl Engine<'_> {
         choice.action = name;
     }
 
-    fn priority(&self, action: &Action, ledger: &Ledger, at: u64) -> (bool, u64, bool) {
+    /// With all plans in use, first what would be lost at a reset, then plans that nobody
+    /// has a number for, and then what is used up before its reset anyway.
+    fn priority(&self, action: &Action, ledger: &Ledger, at: u64) -> (u8, u64, bool) {
         let deadline = if self.permissions.all_in {
             pace::action(self.pool, ledger, at, action).spend_by
         } else {
             self.deadline(action, ledger, at)
         };
+        let included = self.included(action);
+        let all_in = self.permissions.all_in;
+        let early = |key: &String| ledger.early.contains(&self.pool.resources[key].group);
+        let rank = match deadline {
+            _ if all_in && workers(action).any(early) => 2,
+            Some(_) => 0,
+            None if all_in && included => 1,
+            None => 3,
+        };
+        (rank, deadline.unwrap_or(u64::MAX), all_in && !included)
+    }
+
+    /// Whether it draws on a plan or a credit that is there anyway.
+    pub(crate) fn included(&self, action: &Action) -> bool {
         let plan = |key: &String| matches!(billing(self.pool, key), "subscription" | "credit");
-        let included = workers(action).any(plan);
-        (
-            deadline.is_none(),
-            deadline.unwrap_or(u64::MAX),
-            self.permissions.all_in && !included,
-        )
+        workers(action).any(plan)
     }
 
     pub(crate) fn paid(&self, action: &Action) -> bool {
@@ -530,7 +573,7 @@ impl Engine<'_> {
 
     // Among otherwise eligible routes, draw down the earliest expiring
     // allowance first. A pin always outranks this heuristic.
-    fn order(&self, id: &String, ledger: &Ledger, at: u64) -> ((bool, u64, bool), bool, u64) {
+    fn order(&self, id: &String, ledger: &Ledger, at: u64) -> ((u8, u64, bool), bool, u64) {
         let a = &self.pool.actions[id];
         let other = *id != self.pool.default;
         (self.priority(a, ledger, at), other, a.units(self.pool))
@@ -559,10 +602,14 @@ impl Engine<'_> {
         let Some(next) = self.next(&others, ledger, at) else {
             return format!("Only {who} can start this job now.");
         };
-        let ((late, end, extra), other, units) = self.order(id, ledger, at);
-        let ((next_late, next_end, next_extra), _, next_units) = self.order(next, ledger, at);
+        let ((rank, end, extra), other, units) = self.order(id, ledger, at);
+        let ((next_rank, next_end, next_extra), _, next_units) = self.order(next, ledger, at);
         let (id, next) = (who, called(self.pool, next, ledger));
-        if (late, end) != (next_late, next_end) {
+        if rank < 2 && next_rank == 2 {
+            format!(
+                "{id} goes first because the plan of {next} is used up before its reset anyway."
+            )
+        } else if end != next_end {
             format!("{id} goes first because its allowance resets soonest.")
         } else if extra != next_extra {
             format!("{id} draws on a plan that is already paid for, {next} does not.")
@@ -753,14 +800,11 @@ impl Engine<'_> {
         policy: Option<&Policy>,
         planner: bool,
     ) -> Result<Choice> {
-        self.choose_on(
-            forced,
-            policy,
-            planner,
-            &Ledger::load(self.state)?,
-            &mut Map::new(),
-            now(),
-        )
+        let (mut ledger, at) = (Ledger::load(self.state)?, now());
+        if self.permissions.all_in {
+            ledger.early = crate::leftover::early(self.pool, self.state, &ledger, at);
+        }
+        self.choose_on(forced, policy, planner, &ledger, &mut Map::new(), at)
     }
 
     pub fn choose_on(
@@ -884,7 +928,7 @@ impl Engine<'_> {
             (
                 id.clone(),
                 hash(&if self.permissions.all_in {
-                    "all-in-v2"
+                    "all-in-v3"
                 } else {
                     "earliest-reset-v1"
                 })?,
@@ -892,10 +936,8 @@ impl Engine<'_> {
         };
         ensure!(pool.actions.contains_key(&name), "unknown proposed action");
         if let Some(reason) = excluded.get(&name) {
-            bail!(
-                "ineligible action {name}: {reason}. Exclusions: {}",
-                serde_json::to_string(&excluded)?
-            );
+            ensure!(pin.is_none(), "{name} cannot take this job now: {reason}");
+            bail!(nobody(pool, self.mission, excluded));
         }
         Ok(Choice {
             why: match (pin, &compute) {

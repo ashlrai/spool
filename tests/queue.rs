@@ -1021,7 +1021,12 @@ fn priority_skips_blocked_work_and_pause_and_cancellation_survive_restart() {
     assert_eq!(q.calls(), "high a\nlow a\n");
     q.status("paid", "blocked", 0);
     q.status("removed", "cancelled", 0);
-    q.invoke(&["retry", "paid"], 2);
+    let refused = q.command(&["retry", "paid"]).output().unwrap();
+    let said = String::from_utf8(refused.stderr).unwrap();
+    assert!(
+        said.contains("One that waits goes on with spool queue work"),
+        "{said}"
+    );
     q.invoke(&["cancel", "high"], 2);
     q.json(&["work", "--allow", "subscription"]);
     q.status("paid", "verified", 1);
@@ -1217,11 +1222,18 @@ print(json.dumps(dict(version=1,observed_at=now,windows=dict(week=dict(remaining
     fs::remove_file(&marker).unwrap();
     let changed_mode = q.json(&["work", "--refresh"]);
     assert_eq!(changed_mode["skipped"]["quota"], "requires_original_mode");
+    assert!(changed_mode["note"].is_null());
     assert!(!marker.exists());
     pool["groups"]["a"]["limit"] = json!(31);
     fs::write(path, pool.to_string()).unwrap();
     let changed_pool = q.json(&["work", "--all-in"]);
     assert_eq!(changed_pool["skipped"]["quota"], "pool_changed");
+    // Whoever has just repaired the pool hears how the job goes on.
+    let note = changed_pool["note"].as_str().unwrap();
+    assert!(note.contains("Add them again\nwith new IDs"), "{note}");
+    let add = ["add", "quota/m.json", "--id", "quota", "--priority", "1"];
+    let refused = String::from_utf8(q.command(&add).output().unwrap().stderr).unwrap();
+    assert!(refused.contains("Use a new ID"), "{refused}");
     assert!(!marker.exists());
     q.add("fresh", &["t"], 0);
     q.json(&["work", "--all-in"]);
@@ -1463,7 +1475,10 @@ fn held_verifier_failure_requires_explicit_retry_and_reuses_the_confirmed_reply(
     q.invoke(&["retry", "repair"], 0);
     q.json(&["work"]);
     q.status("repair", "verified", 1);
-    q.invoke(&["retry", "repair"], 2);
+    let refused = q.command(&["retry", "repair"]).output().unwrap();
+    assert_eq!(refused.status.code(), Some(2));
+    let said = String::from_utf8(refused.stderr).unwrap();
+    assert!(said.contains("one that has ended needs a new ID"), "{said}");
     assert_eq!(q.calls(), "repair a\n");
 }
 

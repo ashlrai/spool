@@ -551,6 +551,19 @@ impl<'a> View<'a> {
     }
 }
 
+/// The accounts whose plan is used up before it starts over, if it goes on like this.
+pub(crate) fn early(pool: &Pool, state: &Path, ledger: &Ledger, at: u64) -> BTreeSet<String> {
+    let data = json!({"windows":ledger.balances(pool, at)});
+    let view = View::new(pool, load(state), &data, at);
+    let gone = |id: &String| {
+        let longest = view.chain(id).first().and_then(|id| view.forecast(id));
+        longest.is_some_and(|f| f.sure() && f.used_up_at.is_some())
+    };
+    let groups = pool.groups.iter();
+    let early = groups.filter(|(_, group)| group.windows.first().is_some_and(gone));
+    early.map(|(id, _)| id.clone()).collect()
+}
+
 /// Adds to a usage report what will be left of each window and how its last periods
 /// ended: as numbers for agents, and as sentences for people.
 pub(crate) fn add_report(pool: &Pool, state: &Path, data: &mut Value) {
