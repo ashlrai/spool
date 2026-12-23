@@ -238,6 +238,22 @@ class Dashboard(unittest.TestCase):
                 D["grants"](source, table, ZONE, NOW, "Promo")
             self.assertNotIsInstance(raised.exception, D["NoEligibleGrant"])
 
+    def test_grant_table_rows_are_scanned_once_each(self):
+        scans = 0
+
+        class Row(list):
+            def __iter__(self):
+                nonlocal scans
+                scans += 1
+                return super().__iter__()
+
+        row = Row(["Dec 1, 2029", "Active", "$40 / $40", "Jan 5, 2030"])
+        self.assertEqual(
+            D["grants"]("openai", [row], ZONE, NOW, None),
+            (10000, NOW + 3 * 86400 + 43200),
+        )
+        self.assertEqual(scans, 1)
+
     def test_command_says_when_a_readable_table_has_no_usable_grant(self):
         closed = ["Nov 1, 2029", "Inactive", "$0.00 / $120.00", "-"]
         argv = [

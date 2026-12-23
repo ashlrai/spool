@@ -164,10 +164,11 @@ def grants(source, rows, zone, now, grant, *, evidence=None):
     issued = {}
     for row in rows:
         require(isinstance(row, list) and len(row) == (5 if source == "anthropic" else 4))
+        row = tuple(row)
         for cell in row:
             require_text(cell, 256)
-        require(tuple(row) not in seen)
-        seen.add(tuple(row))
+        require(row not in seen)
+        seen.add(row)
         if source == "anthropic":
             name, balance, scope, expires, received = row
             left, total = cents_pair(balance, " of ")
