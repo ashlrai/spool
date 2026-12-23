@@ -351,8 +351,12 @@ impl<'a> Project<'a> {
         let mut scripts = vec![];
         for (path, body) in &text {
             let all = if path.ends_with("package.json") {
-                let all = serde_json::from_value(json(body)["scripts"].clone());
-                Vec::from_iter(all.unwrap_or(BTreeMap::new()))
+                json(body)["scripts"]
+                    .as_object()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned())))
+                    .collect()
             } else if makes(path) {
                 targets(body)
             } else if path.ends_with("sh") || body.starts_with("#!") {
