@@ -5,7 +5,7 @@
 use crate::{
     Permissions,
     engine::Engine,
-    lead, meter,
+    lead, meter, offers,
     queue::Queue,
     spec::{Map, Mission, Pool, digest, hash},
     store::{Ledger, lock, now, run_dir, save},
@@ -131,11 +131,16 @@ pub enum Action {
         #[arg(long, conflicts_with = "source")]
         all: bool,
     },
-    /// Look up exact npm dependency versions in OSV. No account or pool is needed.
+    /// Look up exact npm, RubyGems, crates.io, PyPI or Go versions in OSV. No account or pool is needed.
     Advisories {
-        /// The package-lock.json to scan. Sends npm registry names and versions to OSV.
+        /// An npm, Bundler, Cargo or Pipenv lockfile, go.mod or go.sum. Sends names and versions to OSV.
         lockfile: PathBuf,
+        /// Also report fixed versions listed in each advisory.
+        #[arg(long)]
+        fixes: bool,
     },
+    /// Test npm security pins in temporary copies and report their patches.
+    Repair(Repair),
     /// Have one worker read the new entries and pick out what matters.
     Read {
         /// Solo workers in order of preference. One call each time.
@@ -152,6 +157,22 @@ pub enum Action {
     },
     /// Hide a finding.
     Dismiss { id: String },
+}
+
+#[derive(clap::Args)]
+pub struct Repair {
+    /// The local Git project. Only its committed files are used.
+    project: PathBuf,
+    #[arg(required_unless_present = "all")]
+    package: Option<String>,
+    #[arg(required_unless_present = "all")]
+    advisory: Option<String>,
+    /// The exact version listed by OSV.
+    #[arg(required_unless_present = "all")]
+    fixed: Option<String>,
+    /// Check and try repairs for all eligible direct npm pins.
+    #[arg(long, conflicts_with_all = ["package", "advisory", "fixed"])]
+    all: bool,
 }
 
 /// The operator's mission decides everything a job may touch or run.
@@ -320,6 +341,9 @@ impl News {
                 let recent = row.at.map(|t| t >= since);
                 let wanted = recent.unwrap_or(n < fresh);
                 // The content id is the identity. The same title can be two notes.
+                let mut text = row.text;
+                let keep = floor(&text, excerpt(BATCH));
+                text.truncate(keep);
                 self.entries.insert(
                     row.id,
                     Entry {
@@ -328,7 +352,7 @@ impl News {
                         title: row.title.chars().filter(|c| !hidden(*c)).collect(),
                         at: row.at,
                         url: safe_url(row.url),
-                        text: wanted.then_some(row.text),
+                        text: wanted.then_some(text),
                         found_at: at,
                         rank: n,
                     },
@@ -440,6 +464,7 @@ fn check(pool: &Pool, state: &Path, source: Vec<String>, all: bool) -> Result<Va
         "unknown source, choose from {}",
         SOURCES.iter().map(|s| s.id).collect::<Vec<_>>().join(", ")
     );
+    let chosen = !source.is_empty();
     let ids: Vec<String> = if all {
         SOURCES.iter().map(|s| s.id.into()).collect()
     } else if source.is_empty() {
@@ -463,6 +488,11 @@ fn check(pool: &Pool, state: &Path, source: Vec<String>, all: bool) -> Result<Va
     save(&state.join("news.json"), &news)?;
     let mut view = news.view(pool);
     view["status"] = json!("checked");
+    if !chosen {
+        // The changelogs were read, whatever happens to these pages.
+        view["offers"] =
+            offers::look(pool, state).unwrap_or_else(|error| json!({"error":error.to_string()}));
+    }
     Ok(view)
 }
 
@@ -634,7 +664,8 @@ fn read(pool: &Pool, state: &Path, by: &[String], permissions: &Permissions) -> 
             "Spool runs coding agents headless and in parallel, and routes work by usage left. \
              changes.json holds new entries from official changelogs. factory.json says how Spool \
              uses each tool. Pick the few changes that matter to that use: something will break or \
-             be retired, a limit or price moved, a better model or a feature worth adopting arrived. \
+             be retired, a limit or price moved, an offer gives more usage or credit, a better model \
+             or a feature worth adopting arrived. \
              Skip interface polish and anything unrelated. Fill findings.json with one field, \
              findings: a list of 0–12 objects, most important first. Each has exactly: change (its \
              number), kind (one of {}), summary (what changed, 1–300 characters), advice (what the \
@@ -659,6 +690,7 @@ fn read(pool: &Pool, state: &Path, by: &[String], permissions: &Permissions) -> 
         attempts: 1,
         requires: vec![],
         allow_resources: by.to_vec(),
+        public: false,
         last_time: String::new(),
         limits: Map::new(),
         revision: None,
@@ -807,13 +839,85 @@ pub(crate) fn maintain(
     Ok(out)
 }
 
-pub fn advisories(lockfile: &Path) -> Result<Value> {
+pub fn advisories(lockfile: &Path, fixes: bool) -> Result<Value> {
+    let flag = if fixes {
+        "--advisory-fixes"
+    } else {
+        "--advisories"
+    };
+    security_report(
+        |child| {
+            child.arg(flag).arg(lockfile);
+        },
+        60_000,
+        4 * 1024 * 1024,
+        "the advisory check did not finish",
+    )
+}
+
+pub fn repair(options: &Repair) -> Result<Value> {
+    if options.all {
+        return repair_all(&options.project);
+    }
+    let (Some(package), Some(advisory), Some(fixed)) =
+        (&options.package, &options.advisory, &options.fixed)
+    else {
+        anyhow::bail!("the npm repair needs a package, advisory and fixed version, or --all");
+    };
+    npm_repair(
+        &options.project,
+        "--npm-repair",
+        &[package, advisory, fixed],
+        20 * 60_000,
+        4 * 1024 * 1024,
+    )
+}
+
+pub(crate) fn repair_all(project: &Path) -> Result<Value> {
+    npm_repair(
+        project,
+        "--npm-repair-all",
+        &[],
+        60 * 60_000,
+        32 * 1024 * 1024,
+    )
+}
+
+fn npm_repair(
+    project: &Path,
+    flag: &str,
+    pins: &[&str],
+    timeout: u64,
+    limit: usize,
+) -> Result<Value> {
+    ensure!(
+        cfg!(unix),
+        "the npm repair needs Git and npm on macOS or Linux"
+    );
+    let path = std::env::var_os("PATH").context("the npm repair needs Git and npm on PATH")?;
+    let path = std::env::join_paths(std::env::split_paths(&path).filter(|dir| dir.is_absolute()))?;
+    ensure!(!path.is_empty(), "the npm repair needs Git and npm on PATH");
+    security_report(
+        |child| {
+            child.env("PATH", path).arg(flag).arg(project).args(pins);
+        },
+        timeout,
+        limit,
+        "the npm repair did not finish",
+    )
+}
+
+fn security_report(
+    args: impl FnOnce(&mut std::process::Command),
+    timeout: u64,
+    limit: usize,
+    unfinished: &'static str,
+) -> Result<Value> {
     let script = transport::with_runtime(SCRIPT);
     let mut child =
         transport::isolated_python(&script).context("Python 3.9 or later is required")?;
-    child.arg("--advisories").arg(lockfile);
-    let unfinished = "the advisory check did not finish";
-    let out = transport::run(child, b"", 60_000, 4 * 1024 * 1024).context(unfinished)?;
+    args(&mut child);
+    let out = transport::run(child, b"", timeout, limit).context(unfinished)?;
     ensure!(out.success, unfinished);
     let report: Value = transport::object(&out.stdout).context("invalid advisory report")?;
     if let Some(error) = report["error"].as_str() {
@@ -827,7 +931,8 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     match action {
         Action::Status => Ok(News::load(state)?.view(pool)),
         Action::Check { source, all } => check(pool, state, source, all),
-        Action::Advisories { lockfile } => advisories(&lockfile),
+        Action::Advisories { lockfile, fixes } => advisories(&lockfile, fixes),
+        Action::Repair(options) => repair(&options),
         Action::Read {
             resource,
             permissions,

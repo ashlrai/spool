@@ -4,7 +4,10 @@
 use crate::{
     activity::calls,
     engine::{Engine, SLOW, called, workers},
-    models::{name, pick::Way},
+    models::{
+        name,
+        pick::{self, Way},
+    },
     spec::{Map, Pool, digest, hash},
     store::{Ledger, Record, now},
     trace::long,
@@ -14,10 +17,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     borrow::Cow,
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::File,
     io::{Read, Seek, SeekFrom, Write},
     path::Path,
+    time::SystemTime,
 };
 
 // Require a clean sequence of completed attempts. In particular, the initial
@@ -204,6 +208,8 @@ fn needed(rec: &Record) -> Vec<(&str, u64, bool)> {
         match e["event"].as_str().unwrap_or("") {
             "handoff" => (step, action) = (d["step"].as_u64(), d["action"].as_str().unwrap_or("")),
             "dispatch" if helped(d) => return vec![],
+            // Its first agent left the pool, so the record names another one.
+            "pool_changed" if !d["original_action"].is_null() => return vec![],
             "dispatch" => {
                 if d["step"].as_u64() != step {
                     (step, action) = (d["step"].as_u64(), &rec.action);
@@ -249,11 +255,15 @@ fn add(state: &Path, lines: &[Line]) -> Result<()> {
     if file.metadata()?.len() > 0 {
         file.seek(SeekFrom::End(-1))?;
         let mut last = [0];
-        if file.read(&mut last)? == 1 && last[0] != b'\n' {
+        let read = file.read(&mut last)?;
+        crate::io_counts::read(read);
+        if read == 1 && last[0] != b'\n' {
             text.insert(0, '\n');
         }
     }
-    Ok(file.write_all(text.as_bytes())?)
+    file.write_all(text.as_bytes())?;
+    crate::io_counts::written(text.len());
+    Ok(())
 }
 
 /// Remember how a finished job went.
@@ -291,37 +301,41 @@ pub(crate) fn lost(state: &Path, job: &str) -> Result<()> {
     add(state, &[Line::Lost { lost: job.into() }])
 }
 
-/// How many milliseconds a call of each worker may take for such a job. One that did
-/// too few of them is known by its other jobs whose kind has the same first word. For
-/// a worker that is not known at all, only the mission has a limit.
-pub(crate) fn limits(state: &Path, pool: &Pool, family: &str) -> Map<u64> {
-    let mut history = History::default();
-    // Without readable results, the limit of the mission is enough.
-    let _ = history.refresh(state);
-    let first = |family: &str| family.split('-').next().map(str::to_owned);
-    let usual = |id: &str, same: &dyn Fn(&str) -> bool| {
-        let all = history.tries.iter().filter(|((kind, way), _)| {
-            // The time of a team is that of all its workers.
-            same(kind) && way.split(' ').next() == Some(id) && !way.contains(", ")
-        });
-        let good = all.flat_map(|(_, tries)| tries).filter(|t| t.passed);
-        let recent = good.filter(|t| t.at.saturating_add(WEEKS) > now());
-        let (jobs, ms) = recent.fold((0, 0), |(jobs, ms), t| (jobs + 1, ms + t.ms));
-        (jobs >= ENOUGH).then(|| ms / jobs)
-    };
-    let limit = |id: &String| {
-        let own = usual(id, &|kind| kind == family);
-        let ms = own.or_else(|| usual(id, &|kind| first(kind) == first(family)))?;
-        Some((id.clone(), (FAR * ms).max(SHORTEST)))
-    };
-    pool.resources.keys().filter_map(limit).collect()
-}
-
 /// The latest results of each kind of job and way. Only new lines are read again.
 #[derive(Default)]
 pub(crate) struct History {
     tries: BTreeMap<(String, String), Vec<Try>>,
     read: u64,
+    file: Option<HistoryFile>,
+}
+
+#[derive(PartialEq, Eq)]
+struct HistoryFile {
+    len: u64,
+    modified: Option<SystemTime>,
+    #[cfg(unix)]
+    identity: (u64, u64),
+}
+
+impl HistoryFile {
+    fn new(meta: &std::fs::Metadata) -> Self {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        Self {
+            len: meta.len(),
+            modified: meta.modified().ok(),
+            #[cfg(unix)]
+            identity: (meta.dev(), meta.ino()),
+        }
+    }
+
+    fn replaced(&self, old: &Self) -> bool {
+        #[cfg(unix)]
+        if self.identity != old.identity {
+            return true;
+        }
+        self.len < old.len || self.len == old.len && self.modified != old.modified
+    }
 }
 
 /// What one way lately did of one kind: how many jobs, how many of them went well,
@@ -371,12 +385,6 @@ impl Costs {
     /// Whether an action lately had a good result of this kind.
     pub(crate) fn delivers(&self, action: &str) -> bool {
         self.sums.get(action).is_some_and(|sum| sum.passed > 0)
-    }
-
-    /// Whether it had none, although it did enough jobs to tell.
-    pub(crate) fn fails(&self, action: &str) -> bool {
-        let failed = |sum: &Sum| sum.jobs >= ENOUGH && sum.passed == 0;
-        self.sums.get(action).is_some_and(failed)
     }
 
     /// Whether at least half of its results of this kind were good lately. One without
@@ -445,20 +453,27 @@ impl History {
     }
 
     pub(crate) fn refresh(&mut self, state: &Path) -> Result<()> {
-        let path = state.join(FILE);
-        if !path.try_exists()? {
+        let mut file = match File::open(state.join(FILE)) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                *self = Self::default();
+                return Ok(());
+            }
+            Err(e) => return Err(e.into()),
+        };
+        let stamp = HistoryFile::new(&file.metadata()?);
+        if self.file.as_ref() == Some(&stamp) {
             return Ok(());
         }
-        let mut file = File::open(path)?;
-        let size = file.metadata()?.len();
-        if size < self.read {
-            // It is another file now.
+        if self.file.as_ref().is_some_and(|old| stamp.replaced(old)) {
             *self = Self::default();
         }
-        let from = self.read.max(size.saturating_sub(MOST));
+        let from = self.read.max(stamp.len.saturating_sub(MOST));
         file.seek(SeekFrom::Start(from))?;
         let mut raw = vec![];
-        file.take(MOST).read_to_end(&mut raw)?;
+        file.take(stamp.len - from).read_to_end(&mut raw)?;
+        crate::io_counts::read(raw.len());
+        self.file = Some(stamp);
         let whole = raw.iter().rposition(|b| *b == b'\n').map_or(0, |n| n + 1);
         self.read = from + whole as u64;
         // A damaged line costs only what it said.
@@ -468,6 +483,28 @@ impl History {
             }
         }
         Ok(())
+    }
+
+    /// Timeout of a worker from its own recent jobs, or those in the same family.
+    pub(crate) fn limits(&self, pool: &Pool, family: &str) -> Map<u64> {
+        let at = now();
+        let first = |family: &str| family.split('-').next().map(str::to_owned);
+        let usual = |id: &str, same: &dyn Fn(&str) -> bool| {
+            let all = self.tries.iter().filter(|((kind, way), _)| {
+                // The time of a team is that of all its workers.
+                same(kind) && way.split(' ').next() == Some(id) && !way.contains(", ")
+            });
+            let good = all.flat_map(|(_, tries)| tries).filter(|t| t.passed);
+            let recent = good.filter(|t| t.at.saturating_add(WEEKS) > at);
+            let (jobs, ms) = recent.fold((0, 0), |(jobs, ms), t| (jobs + 1, ms + t.ms));
+            (jobs >= ENOUGH).then(|| ms / jobs)
+        };
+        let limit = |id: &String| {
+            let own = usual(id, &|kind| kind == family);
+            let ms = own.or_else(|| usual(id, &|kind| first(kind) == first(family)))?;
+            Some((id.clone(), (FAR * ms).max(SHORTEST)))
+        };
+        pool.resources.keys().filter_map(limit).collect()
     }
 
     fn recent(&self, family: &str, way: &str, at: u64) -> Sum {
@@ -633,6 +670,37 @@ impl History {
         Some((action.clone(), tried, why))
     }
 
+    /// How the agents lately did each kind of job alone, a row for each model and effort
+    /// they did it with: the one they go on with, those they try and those they left.
+    pub(crate) fn work(&self, pool: &Pool, ledger: &Ledger, at: u64) -> Vec<Value> {
+        let open = pick::open(pool, ledger, at);
+        let kinds: BTreeSet<_> = self.tries.keys().map(|(kind, _)| kind).collect();
+        let mut rows = vec![];
+        for kind in kinds {
+            let fleet = name::fleet(&self.picked(pool, &open, ledger, kind, at), ledger);
+            // Two that did a job together say nothing about one of them.
+            let alone = |(of, way): &&(String, String)| of == kind && !way.contains(", ");
+            for (_, way) in self.tries.keys().filter(alone) {
+                let sum = self.recent(kind, way, at);
+                let (worker, with) = name::told(way);
+                let (Some(now), Some(usual_ms)) = (fleet.get(worker), sum.ms.checked_div(sum.jobs))
+                else {
+                    continue;
+                };
+                let state = match name::way(worker, now) == *way {
+                    true => "used",
+                    false if sum.jobs < TRIED && open.iter().any(|new| new.id() == *way) => "tried",
+                    false => "left",
+                };
+                rows.push(json!({
+                    "kind":kind, "worker":worker, "model":with, "state":state,
+                    "jobs":sum.jobs, "succeeded":sum.passed, "usual_ms":usual_ms,
+                }));
+            }
+        }
+        rows
+    }
+
     /// Why somebody does not work as the pool has it, for a person.
     pub(crate) fn took_over(
         &self,
@@ -791,6 +859,47 @@ mod tests {
 
     fn costing(pool: &Pool, tries: &[(&str, u64, u64, bool)], at: u64) -> Option<Costs> {
         history(pool, tries).costs(&ways(pool, &Ledger::default()), "fix", at)
+    }
+
+    #[test]
+    fn timeout_history_tracks_appends_and_drops_removed_results() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        fs::create_dir(temp.path().join("queue"))?;
+        let pool = accounts();
+        let mut history = History::default();
+        history.refresh(temp.path())?;
+        assert!(history.limits(&pool, "repair-lint").is_empty());
+
+        let at = now();
+        let line = |n| {
+            Line::Try(Try {
+                job: format!("job-{n}"),
+                family: "repair-check".into(),
+                way: "fast".into(),
+                at,
+                ms: 180_000,
+                passed: true,
+                micro_usd: None,
+            })
+        };
+        add(temp.path(), &(0..4).map(line).collect::<Vec<_>>())?;
+        history.refresh(temp.path())?;
+        assert!(history.limits(&pool, "repair-lint").is_empty());
+        add(temp.path(), &[line(4)])?;
+        history.refresh(temp.path())?;
+        assert_eq!(history.limits(&pool, "repair-lint")["fast"], 900_000);
+        assert!(history.limits(&pool, "review").is_empty());
+
+        lost(temp.path(), "job-4")?;
+        history.refresh(temp.path())?;
+        assert!(history.limits(&pool, "repair-lint").is_empty());
+        add(temp.path(), &[line(5)])?;
+        history.refresh(temp.path())?;
+        assert_eq!(history.limits(&pool, "repair-lint")["fast"], 900_000);
+        fs::remove_file(temp.path().join(FILE))?;
+        history.refresh(temp.path())?;
+        assert!(history.limits(&pool, "repair-lint").is_empty());
+        Ok(())
     }
 
     #[test]
@@ -1136,10 +1245,51 @@ mod tests {
             let history = results(rows);
             let picked = history.picked(&pool, &open, &ledger, FAMILY, AT);
             assert_eq!(ways(&picked, &ledger)["fast"], works, "{rows:?}");
-            assert_eq!(ways(&picked, &ledger)["slow"], "slow claude-opus-5-6");
+            assert_eq!(
+                ways(&picked, &ledger)["slow"],
+                "slow claude-opus-5-6 medium"
+            );
             let told = history.took_over((&pool, &picked), "fast", &ledger, FAMILY, AT);
             assert_eq!(told.as_deref(), why, "{rows:?}");
         }
+    }
+
+    #[test]
+    fn a_person_sees_what_each_agent_uses_tries_and_left() {
+        let (pool, ledger) = tools();
+        let rows = results(&[
+            ("fast gpt-6.2-sol low", 9, 8, 30),
+            ("fast gpt-6.3-astra high", 3, 2, 40),
+            ("fast gpt-6.1 low", 9, 9, 10),
+            ("fast gpt-6.2-sol low, slow claude-opus-5-6", 4, 4, 10),
+            ("gone gpt-6.2-sol", 4, 4, 10),
+        ])
+        .work(&pool, &ledger, AT);
+        let row = |model: &str, state: &str, (jobs, succeeded, usual_ms): (u64, u64, u64)| {
+            json!({"kind":FAMILY, "worker":"fast", "model":model, "state":state,
+                "jobs":jobs, "succeeded":succeeded, "usual_ms":usual_ms})
+        };
+        assert_eq!(
+            rows,
+            [
+                row("GPT-6.1 low", "left", (9, 9, 10_000)),
+                row("GPT-6.2-Sol low", "used", (9, 8, 30_000)),
+                row("GPT-6.3-Astra high", "tried", (3, 2, 40_000)),
+            ]
+        );
+        let offered = pick::offered(&pool, &ledger);
+        let models: Vec<_> = offered
+            .iter()
+            .filter(|row| row["account"] == json!(pool.resources["fast"].group))
+            .map(|row| (&row["model"], &row["efforts"]))
+            .collect();
+        assert_eq!(
+            models,
+            [
+                (&json!("GPT-6.2-Sol"), &json!(["low", "high"])),
+                (&json!("GPT-6.3-Astra"), &json!(["high"])),
+            ]
+        );
     }
 
     #[test]
@@ -1283,6 +1433,7 @@ mod tests {
                     role: "writer".into(),
                     total_units: 1,
                     until: None,
+                    first: false,
                 };
                 ledger.pending.insert(run.into(), call);
             };

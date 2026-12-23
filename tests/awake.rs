@@ -1,6 +1,10 @@
 #![cfg(unix)]
 //! A shift keeps its computers awake and lets go of them however it ends.
 //! A fake SSH client stands in for the peer. Nothing leaves this computer.
+#[path = "support/fenced.rs"]
+mod fenced;
+
+use fenced::{fenced, skipped};
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -11,11 +15,13 @@ use std::{
 };
 
 const SSH: &str = r#"#!/bin/sh
+args="$*"
 while [ "$1" != "--" ]; do shift; done
 echo "$2" >> "$SPOOL_FAKE/hosts"
 shift 2
 case "$*" in
   *caffeinate*)
+    echo "$args" >> "$SPOOL_FAKE/options"
     [ -e "$SPOOL_FAKE/down" ] && exit 255
     [ -e "$SPOOL_FAKE/killed" ] && kill -9 $$
     printf 'Welcome to the \377 peer\n'
@@ -186,6 +192,9 @@ fn a_live_shift_holds_its_peers_and_releases_them_when_it_ends() {
 
 #[test]
 fn a_killed_shift_cannot_leave_a_computer_awake() {
+    if fenced() {
+        return skipped("a sandbox hides the other processes");
+    }
     let shift = Shift::new();
     let mut work = shift.work(&["--live"]);
     // Killed any sooner, the peer finds nobody to tell and lets go at once.
@@ -246,6 +255,25 @@ fn a_banner_without_a_final_newline_cannot_hide_a_held_peer() {
     let work = shift.work(&["--live"]);
     shift.file("started");
     shift.until("held peer", || shift.awake()["hosts"]["studio"] == "held");
+    shift.finish(work);
+    shift.file("released");
+}
+
+#[test]
+fn a_holder_forwards_nothing_to_its_peer() {
+    let shift = Shift::new();
+    let work = shift.work(&["--live"]);
+    shift.file("started");
+    shift.until("held peer", || shift.awake()["hosts"]["studio"] == "held");
+    let args = fs::read_to_string(shift.root().join("options")).unwrap();
+    let options = args.split(" -- ").next().unwrap();
+    for off in [
+        "-oForwardAgent=no",
+        "-oForwardX11=no",
+        "-oClearAllForwardings=yes",
+    ] {
+        assert!(options.contains(off), "{off}: {options}");
+    }
     shift.finish(work);
     shift.file("released");
 }
@@ -349,7 +377,11 @@ fn a_killed_inhibit_is_not_reported_as_refused() {
     shift.until("settled peer", || {
         shift.awake()["hosts"]["studio"] != "starting"
     });
-    assert_ne!(shift.awake()["hosts"]["studio"], "refused");
+    assert_eq!(shift.awake()["hosts"]["studio"], "killed");
+    assert_eq!(
+        shift.awake()["next"]["killed"],
+        "Check what ended the sleep lock, or turn off automatic sleep on each such computer."
+    );
     assert_eq!(
         fs::read_to_string(shift.root().join("asked")).unwrap(),
         "--what=idle:sleep:handle-lid-switch\n"

@@ -7,7 +7,8 @@ use std::{
 };
 
 const DAY: u64 = 86_400;
-/// What the file `used` says goes where the worker of the API tells its tokens.
+/// What the file `used` says goes where the worker of the API tells its tokens. It gets
+/// the job wrong once if there is a file `wrong`.
 const WORKER: &str = r#"
 import json, sys
 from pathlib import Path
@@ -16,7 +17,10 @@ assert json.load(sys.stdin)["role"] == "writer"
 with (root / "calls").open("a") as log:
     print("call", file=log)
 print((root / "used").read_text(), file=sys.stderr)
-print(json.dumps(dict(brief="done", edits=dict(code="fixed"))))
+wrong = root / "wrong"
+code = "wrong" if wrong.exists() else "fixed"
+wrong.unlink(missing_ok=True)
+print(json.dumps(dict(brief="done", edits=dict(code=code))))
 "#;
 
 struct Fixture(tempfile::TempDir);
@@ -98,6 +102,20 @@ impl Fixture {
         self.cli(&["run", "mission.json", "--id", id, "--all-in"])
     }
 
+    /// Beside the credit a plan with so many calls, which ends sooner.
+    fn plan(&self, calls: u64) {
+        let file = self.0.path().join("pool.json");
+        let mut pool: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        pool["windows"]["week"] =
+            json!({"kind":"expires","limit":calls,"expires_at":now() + 3 * DAY});
+        pool["groups"]["plan"] =
+            json!({"billing":"subscription","slots":1,"limit":100,"windows":["week"]});
+        pool["resources"]["plan"] = pool["resources"]["api"].clone();
+        pool["resources"]["plan"]["group"] = json!("plan");
+        pool["actions"]["plan"] = json!({"writer":"plan"});
+        fs::write(file, pool.to_string()).unwrap();
+    }
+
     fn left(&self) -> u64 {
         let (_, usage) = self.cli(&["usage"]);
         let credit = &usage["windows"]["anthropic-grant"]["credit"];
@@ -108,6 +126,35 @@ impl Fixture {
         let log = fs::read_to_string(self.0.path().join("calls"));
         log.unwrap_or_default().lines().count()
     }
+}
+
+#[test]
+fn a_credit_is_not_entered_beside_a_shift_that_could_not_read_it() {
+    let f = Fixture::new();
+    let queue = f.0.path().join(".spool/queue");
+    fs::create_dir_all(&queue).unwrap();
+    // Only a shift of 0.1.12 or older says nothing about itself.
+    let shift = fs::File::create(queue.join("worker.lock")).unwrap();
+    shift.lock().unwrap();
+    let ends = (now() + 20 * DAY).to_string();
+    let args = [
+        "credit",
+        "anthropic",
+        "--left",
+        "$1",
+        "--of",
+        "200",
+        "--ends",
+        &ends,
+    ];
+    let (fine, said) = f.cli(&args);
+    assert!(!fine);
+    assert!(said.to_string().contains("spool queue stop"), "{said}");
+    assert!(!f.0.path().join(".spool/capacity.json").exists());
+    fs::write(queue.join("worker.json"), "{}").unwrap();
+    assert!(f.cli(&args).0);
+    fs::remove_file(queue.join("worker.json")).unwrap();
+    assert!(f.cli(&args).0, "it is there already");
 }
 
 #[test]
@@ -160,6 +207,16 @@ fn nothing_goes_beyond_a_credit() {
         assert!(!fine, "{left} until {ends}: {why}");
         assert_eq!(f.calls(), 0);
     }
+    let (fine, said) = f.cli(&["credit", "anthropic", "--left", "0", "--of", "200"]);
+    assert!(fine && said["ends_at"].is_null(), "{said}");
+    let text = said["summary"].as_str().unwrap();
+    assert!(text.ends_with("$0 of $200 left."), "{text}");
+    assert!(!f.run("empty").0);
+    assert_eq!(
+        f.cli(&["usage"]).1["windows"]["anthropic-grant"]["remaining"],
+        0
+    );
+    assert_eq!(f.calls(), 0);
     f.enter("0.19", later, &[]);
     assert!(f.run("last").0);
     assert_eq!(f.calls(), 1);
@@ -187,4 +244,162 @@ fn what_cannot_be_a_credit_is_refused() {
         assert!(!fine);
         assert!(said["error"].as_str().unwrap().contains(why), "{said}");
     }
+    // The next one comes with the next month, if nothing else is known.
+    let empty = [
+        "credit",
+        "anthropic",
+        "--left",
+        "0",
+        "--of",
+        "2",
+        "--monthly",
+        "--next",
+        "4",
+    ];
+    let (fine, said) = f.cli(&empty);
+    let (comes, at) = (said["ends_at"].as_u64().unwrap(), now());
+    assert!(
+        fine && comes > at && comes <= at + 31 * DAY && comes % DAY == 0,
+        "{said}"
+    );
+    assert_eq!(said["credit"]["next_micro_usd"], 4_000_000);
+    let text = said["summary"].as_str().unwrap();
+    assert!(
+        text.contains("$0 of $2.00 left. The next one is $4.00 and comes in "),
+        "{text}"
+    );
+    let (fine, said) = f.cli(&["credit", "anthropic", "--left", "1", "--of", "2"]);
+    assert!(!fine);
+    assert!(said["error"].as_str().unwrap().contains("--ends"), "{said}");
+}
+
+#[test]
+fn a_credit_gives_its_share_of_a_day_and_a_plan_with_more_time_goes_first() {
+    let f = Fixture::new();
+    f.plan(2);
+    // Of two dollars for 20 days, ten cents go on a day. This call costs 20.
+    f.enter("2", now() + 20 * DAY, &[]);
+    f.uses(json!([{"model":"claude-opus-5-6","input":1000,"output":10_000}]));
+    let who = |id: &str| {
+        let (fine, said) = f.run(id);
+        (fine, said["action"].clone())
+    };
+    // The plan has less time, so it goes first until it is used up.
+    assert_eq!(who("first"), (true, json!("plan")));
+    assert_eq!(who("second"), (true, json!("plan")));
+    assert_eq!(f.left(), 2_000_000);
+    assert_eq!(who("third"), (true, json!("api")));
+    let left = f.left();
+    let (fine, why) = f.run("fourth");
+    assert!(
+        !fine && why.to_string().contains("gave its share for today"),
+        "{why}"
+    );
+    assert_eq!((f.left(), f.calls()), (left, 3));
+    let (_, usage) = f.cli(&["usage"]);
+    let window = &usage["windows"]["anthropic-grant"];
+    assert_eq!(window["gave_share"], true);
+    assert!(
+        window["summary"]
+            .as_str()
+            .unwrap()
+            .contains("its share for today")
+    );
+    // Whoever does not ask for all plans to be used up decides alone.
+    assert!(
+        f.cli(&["run", "mission.json", "--id", "fifth", "--allow", "credit"])
+            .0
+    );
+    assert_eq!(f.calls(), 4);
+}
+
+#[test]
+fn a_credit_that_gave_its_share_gets_no_job_of_a_queue_and_no_second_try() {
+    let f = Fixture::new();
+    f.plan(1);
+    f.enter("2", now() + 20 * DAY, &[]);
+    f.uses(json!([{"model":"claude-opus-5-6","input":1000,"output":10_000}]));
+    // Somebody took the share of this day by hand.
+    let by_hand = ["run", "mission.json", "--id", "hand", "--action", "api"];
+    assert!(f.cli(&[&by_hand[..], &["--allow", "credit"]].concat()).0);
+    let left = f.left();
+    let file = f.0.path().join("mission.json");
+    let mut mission: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    mission["attempts"] = json!(2);
+    fs::write(&file, mission.to_string()).unwrap();
+    // The plan has one call and gets it wrong. Only the credit could try again.
+    fs::write(f.0.path().join("wrong"), "").unwrap();
+    let (fine, said) = f.run("twice");
+    assert!(!fine || said["status"] != "verified", "{said}");
+    assert_eq!((f.left(), f.calls()), (left, 2));
+    assert!(f.cli(&["queue", "add", "mission.json", "--id", "later"]).0);
+    f.cli(&["queue", "work", "--all-in"]);
+    assert_eq!((f.left(), f.calls()), (left, 2));
+}
+
+#[test]
+fn a_job_that_began_with_a_credit_ends_with_it() {
+    let f = Fixture::new();
+    f.enter("2", now() + 20 * DAY, &[]);
+    f.uses(json!([{"model":"claude-opus-5-6","input":1000,"output":10_000}]));
+    let file = f.0.path().join("mission.json");
+    let mut mission: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    mission["attempts"] = json!(2);
+    fs::write(&file, mission.to_string()).unwrap();
+    // The first try takes the share of the day and is wrong.
+    fs::write(f.0.path().join("wrong"), "").unwrap();
+    let (fine, said) = f.run("twice");
+    assert!(fine && said["status"] == "verified", "{said}");
+    assert_eq!(f.calls(), 2);
+}
+
+#[test]
+fn the_next_monthly_credit_is_asked_for_once_it_should_be_there() {
+    let f = Fixture::new();
+    let came = ["credit", "anthropic", "--came"];
+    assert!(!f.cli(&came).0);
+    let entry = || {
+        let all = f.cli(&["inbox"]).1["entries"].clone();
+        let mut all = all.as_array().unwrap().clone().into_iter();
+        all.find(|entry| entry["kind"] == "credit")
+    };
+    let enter = [
+        "credit",
+        "anthropic",
+        "--left",
+        "0",
+        "--of",
+        "2",
+        "--monthly",
+    ];
+    assert!(f.cli(&[&enter[..], &["--next", "4"]].concat()).0);
+    assert_eq!(entry(), None);
+
+    // The day has come.
+    let ended = now() - 60;
+    let path = f.0.path().join(".spool/capacity.json");
+    let mut ledger: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    ledger["usage"]["anthropic-grant"]["credit"]["ends_at"] = json!(ended);
+    fs::write(&path, ledger.to_string()).unwrap();
+    let asks = entry().unwrap();
+    assert_eq!(asks["ask"], "Is Anthropic's credit there again?");
+    assert_eq!(asks["answers"][0]["label"], "Yes, $4.00");
+    let id = asks["id"].as_str().unwrap();
+    let (fine, said) = f.cli(&["inbox", "answer", id, "came"]);
+    assert!(fine, "{said}");
+    assert_eq!(entry(), None);
+    let ledger: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let credit = &ledger["usage"]["anthropic-grant"]["credit"];
+    assert_eq!(
+        (&credit["left"], &credit["of"]),
+        (&json!(4_000_000), &json!(4_000_000))
+    );
+    assert_eq!(credit["ends_at"], ended + 30 * DAY);
+    // There is something left, so nothing came in its place.
+    let (fine, said) = f.cli(&came);
+    assert!(!fine);
+    assert!(
+        said["error"].as_str().unwrap().contains("not used up"),
+        "{said}"
+    );
 }

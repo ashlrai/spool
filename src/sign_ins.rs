@@ -4,26 +4,47 @@
 use crate::{
     Permissions, access,
     fleet::LOCAL,
-    health, integrations, rehearsal,
+    health, inbox, integrations, rehearsal,
     spec::{Map, Pool},
     storage::trial,
     store::{Ledger, change, now},
+    topology,
 };
-use anyhow::Result;
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
+    fs,
+    io::Read,
     path::Path,
+    process::{Command, Stdio},
     sync::mpsc::{RecvTimeoutError, Sender, channel},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 /// Those with a command that says whether somebody is signed in.
 const TELL: [&str; 5] = ["codex", "claude", "devin", "grok", "agy"];
+const CODE: &str = " --device-auth";
+/// How a person signs in, and what that needs where no browser can open.
+const HOW: [(&str, &str, &str); 6] = [
+    ("codex", "codex login", CODE),
+    ("claude", "claude auth login", ""),
+    // It can end well without a sign-in, so the status has the last word.
+    (
+        "claude-console",
+        "claude auth login --console && claude auth status",
+        "",
+    ),
+    ("devin", "devin auth login", " --force-manual-token-flow"),
+    ("grok", "grok login", CODE),
+    ("agy", "agy login", " --no-browser"),
+];
 const MINUTE: u64 = 60;
 const HOUR: u64 = 60 * MINUTE;
+/// So long a person may take to sign in.
+const PATIENCE: Duration = Duration::from_secs(10 * MINUTE);
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Ended {
@@ -55,6 +76,22 @@ fn ended<'a>(ledger: &'a Ledger, pool: &Pool, id: &str) -> Option<&'a Ended> {
 /// Whether a call of this worker may find out how it is.
 pub(crate) fn may(ledger: &Ledger, pool: &Pool, id: &str, at: u64) -> bool {
     ended(ledger, pool, id).is_none_or(|ended| ended.again <= at)
+}
+
+/// Whether a person signs in to this tool. Others need a key.
+pub(crate) fn signs_in(tool: &str) -> bool {
+    HOW.iter().any(|(id, ..)| *id == tool)
+}
+
+/// Whether Spool can open the sign-in of this tool.
+pub(crate) fn opens(tool: &str) -> bool {
+    cfg!(unix) && signs_in(tool)
+}
+
+/// Whether a person can finish this sign-in on a phone, with a code that the tool shows.
+pub(crate) fn by_code(tool: &str) -> bool {
+    let has = |(id, _, elsewhere): &(&str, &str, &str)| *id == tool && *elsewhere == CODE;
+    cfg!(unix) && HOW.iter().any(has)
 }
 
 /// Workers that need somebody to sign in.
@@ -174,11 +211,17 @@ pub(crate) fn ask(pool: &Pool, state: &Path, hosts: &[String]) -> Map<Value> {
 /// What `spool access` answers.
 pub fn run(pool: &Pool, state: &Path, opts: access::Options) -> Result<Value> {
     let refresh = opts.refresh;
+    if let Some(tool) = &opts.sign_in {
+        let hosts = opts.scope.select(pool)?;
+        ensure!(hosts.len() == 1, "choose one computer with --host");
+        let open = if opts.code { sign_in_by_code } else { sign_in };
+        return open(pool, state, tool, &hosts[0]);
+    }
     if refresh {
         // A person asks after signing in, so what a provider refused may work now.
         edit(state, |all| {
             for tools in all.values_mut() {
-                tools.retain(|_, ended| ended.told);
+                tools.retain(|tool, ended| ended.told && TELL.contains(&tool.as_str()));
             }
         });
     }
@@ -187,6 +230,176 @@ pub fn run(pool: &Pool, state: &Path, opts: access::Options) -> Result<Value> {
         keep(pool, state, machines.iter());
     }
     Ok(report)
+}
+
+/// The command for a terminal on this computer.
+fn command(pool: &Pool, tool: &str, host: &str, code: bool) -> Result<String> {
+    let (_, here, elsewhere) = HOW.iter().find(|(id, ..)| *id == tool).with_context(|| {
+        let known = HOW.map(|(id, ..)| id).join(", ");
+        format!("Spool can open the sign-in of {known}")
+    })?;
+    let mut command = here.to_string();
+    if tool == "claude-console" {
+        let mut workers = pool.resources.iter();
+        let folder = workers.find_map(|(id, worker)| {
+            let here = place(pool, id) == Some((host, tool));
+            worker.argument(|a| a == "--console").filter(|_| here)
+        });
+        let folder = folder.context("no worker there has --console")?;
+        let plain = |c: char| c.is_ascii_alphanumeric() || "/~._-".contains(c);
+        ensure!(folder.chars().all(plain), "sign in to {folder} yourself");
+        command = format!(
+            "CLAUDE_CONFIG_DIR={folder}; ANTHROPIC_CONFIG_DIR={folder}; \
+             export CLAUDE_CONFIG_DIR ANTHROPIC_CONFIG_DIR; {command}"
+        );
+    }
+    if code || host != LOCAL {
+        command += elsewhere;
+    }
+    if host != LOCAL {
+        // The shell of its owner finds the tool.
+        let there = format!("exec \"$SHELL\" -lic \"{command}\"");
+        command = format!("ssh -t -oForwardAgent=no -- {host} '{there}'");
+    }
+    Ok(command)
+}
+
+/// Open a terminal in which a person signs in, and wait until that is over. Spool sees
+/// only how the command ended. Whether it helped, the tool says afterwards.
+fn sign_in(pool: &Pool, state: &Path, tool: &str, host: &str) -> Result<Value> {
+    let command = command(pool, tool, host, false)?;
+    let name = topology::title(tool);
+    let on = if host == LOCAL { "this computer" } else { host };
+    let room = tempfile::tempdir()?;
+    // A terminal shows the name of the file.
+    let (file, over) = (
+        room.path().join("Sign in.command"),
+        room.path().join("over"),
+    );
+    let script = format!(
+        "#!/bin/sh\ncd \"$(dirname \"$0\")\"\ntrap 'echo $? > over' EXIT\ntrap 'exit 1' HUP INT TERM\nclear\n\
+         echo 'Sign in to {name} on {on}. Spool goes on when this is done.'\n{command}\n"
+    );
+    save_program(&file, &script)?;
+    let open = if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-terminal-exec"
+    };
+    let opened = Command::new(open).arg(&file).output();
+    ensure!(
+        opened.is_ok_and(|done| done.status.success()),
+        "no terminal opened. Run this in one: {command}"
+    );
+    let until = Instant::now() + PATIENCE;
+    let code = loop {
+        match fs::read_to_string(&over) {
+            Ok(code) if code.ends_with('\n') => break code,
+            _ => ensure!(
+                Instant::now() < until,
+                "nobody signed in within ten minutes"
+            ),
+        }
+        thread::sleep(Duration::from_millis(200));
+    };
+    signed_in(pool, state, tool, host, code.trim() == "0")
+}
+
+/// The same for somebody at a phone. The tool names a page and a code, the inbox shows
+/// both, and the person enters the code there.
+fn sign_in_by_code(pool: &Pool, state: &Path, tool: &str, host: &str) -> Result<Value> {
+    ensure!(
+        by_code(tool),
+        "sign in at your computer, this needs a window there"
+    );
+    let command = command(pool, tool, host, true)?;
+    let mut child = Command::new("sh")
+        .args(["-c", &format!("exec 2>&1; exec {command}")])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let mut out = child.stdout.take().context("output")?;
+    let (state_too, id) = (state.to_owned(), format!("signin-{tool}-{host}"));
+    thread::spawn(move || {
+        // Kept here only. What it says is for the person and for no file.
+        let (mut said, mut part, mut told) = (vec![], [0; 1024], false);
+        while let Ok(some @ 1..) = out.read(&mut part) {
+            if told || said.len() > 64 * 1024 {
+                continue;
+            }
+            said.extend(&part[..some]);
+            if let Some((page, code)) = page_and_code(&String::from_utf8_lossy(&said)) {
+                let says = format!("Enter {code} on {page} and Spool goes on when you are done.");
+                told = inbox::says(&state_too, &id, &says).is_ok();
+            }
+        }
+    });
+    let until = Instant::now() + PATIENCE;
+    let done = loop {
+        if let Some(status) = child.try_wait()? {
+            break status.success();
+        }
+        if Instant::now() > until {
+            child.kill()?;
+            child.wait()?;
+            anyhow::bail!("nobody signed in within ten minutes");
+        }
+        thread::sleep(Duration::from_millis(200));
+    };
+    signed_in(pool, state, tool, host, done)
+}
+
+/// The page and the code in what a tool says, however it words that.
+fn page_and_code(said: &str) -> Option<(String, String)> {
+    // Without colors. The last line can still be on its way.
+    let parts = said[..said.rfind('\n')?].split('\x1b').enumerate();
+    let bare: String = parts
+        .map(
+            |(at, part)| match part.find(|c: char| c.is_ascii_alphabetic()) {
+                Some(end) if at > 0 => &part[end + 1..],
+                _ => part,
+            },
+        )
+        .collect();
+    let page = bare
+        .split_whitespace()
+        .find(|word| word.starts_with("https://"))?;
+    let after = bare.to_ascii_lowercase().find("code")?;
+    let code = bare[after..].split_whitespace().find(|word| {
+        let sign = |c: char| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '-';
+        (6..=12).contains(&word.len()) && word.chars().all(sign)
+    })?;
+    Some((page.into(), code.into()))
+}
+
+/// The command is over. Whether that helped, the tool says.
+fn signed_in(pool: &Pool, state: &Path, tool: &str, host: &str, done: bool) -> Result<Value> {
+    ensure!(done, "the sign-in was not finished");
+    let name = topology::title(tool);
+    edit(state, |all| {
+        if let Some(tools) = all.get_mut(host) {
+            tools.retain(|id, ended| id != tool || ended.told && TELL.contains(&tool));
+        }
+    });
+    let machines = ask(pool, state, &[host.to_owned()]);
+    let said = machines[host]["providers"][tool]["state"].clone();
+    ensure!(said != "signed_out", "{name} says that nobody is signed in");
+    Ok(json!({"version":1,"tool":tool,"host":host,"state":said}))
+}
+
+#[cfg(unix)]
+fn save_program(file: &Path, script: &str) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::write(file, script)?;
+    Ok(fs::set_permissions(
+        file,
+        fs::Permissions::from_mode(0o700),
+    )?)
+}
+#[cfg(not(unix))]
+fn save_program(_: &Path, _: &str) -> Result<()> {
+    anyhow::bail!("sign in in a terminal of your own")
 }
 
 /// Calls of these workers ended without a cause. Their tools say for free whether
@@ -244,4 +457,23 @@ pub(crate) fn follow(pool: &Pool, permissions: &Permissions, state: &Path) -> Se
         }
     });
     stop
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_page_and_a_code_are_found_however_a_tool_words_that() {
+        let both = |said: &str| page_and_code(said).map(|(page, code)| page + " " + &code);
+        let codex = "Welcome to Codex\nFollow these steps to sign in using device code authorization:\n\n\
+            1. Open this link\n   \x1b[94mhttps://auth.example/codex/device\x1b[0m\n\n\
+            2. Enter this one-time code \x1b[90m(expires in 15 minutes)\x1b[0m\n   \x1b[94mABCD-12345\x1b[0m\n";
+        let expected = "https://auth.example/codex/device ABCD-12345";
+        assert_eq!(both(codex).as_deref(), Some(expected));
+        // Half of a code is none.
+        assert_eq!(both(&codex[..codex.len() - 8]), None);
+        assert_eq!(both("Open https://auth.example/device\n"), None);
+        assert_eq!(both("Enter this code: ABCD1234\n"), None);
+    }
 }

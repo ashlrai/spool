@@ -1,7 +1,7 @@
 //! How people and agents find the right command: help in groups, an example
 //! for every command, and answers to mistakes that say what to type instead.
 use crate::spec::{Pool, read};
-use crate::{Cli, Permissions, docs, factories, models, overview, service, show};
+use crate::{Cli, Permissions, docs, factories, overview, service, show};
 use anyhow::Result;
 use clap::builder::styling::{Style, Styles};
 use clap::error::{ContextKind, ErrorKind};
@@ -22,7 +22,7 @@ const GROUPS: [(&str, &str); 9] = [
     ("Work", "queue service run plan patch batch resume settle"),
     (
         "Watch",
-        "status map inbox activity factories trace analytics remote",
+        "status map inbox activity outside factories trace analytics numbers remote",
     ),
     ("Talk", "lead team teammates ask words"),
     (
@@ -351,10 +351,9 @@ pub fn hello(path: &Path) -> Result<Value> {
         );
         return Ok(json!({"summary": summary, "next": next}));
     }
-    let mut pool: Pool = read(path)?;
+    let pool: Pool = read(path)?;
     pool.validate()?;
     let state = path.canonicalize()?.with_file_name(".spool");
-    models::attach(&mut pool, &state)?;
     let allowed = Permissions {
         all_in: true,
         ..Permissions::default()
@@ -410,6 +409,7 @@ spool queue describe first
 spool queue pause
 spool queue stop
 spool queue resume
+spool queue again
 spool queue cancel first
 spool queue cancel-plan bounds
 spool queue retry first
@@ -446,6 +446,7 @@ spool inbox always held --off
 spool inbox tell --about stops --quiet 22:00-07:00
 spool activity
 spool activity --minutes 60
+spool activity --still
 spool factories
 spool factories --name "Night shift"
 spool trace first
@@ -483,6 +484,10 @@ spool team sync --grok-bot
 spool team --expect-pool=DIGEST promote --id ask --mission mission.json --revision 1
 spool teammates
 spool teammates --refresh
+spool teammates --hand dot --issue 12
+spool outside
+spool outside --brief ID
+spool outside --off
 spool team proposal offer mission.json --agent desk --id slots
 spool team proposal list
 spool team proposal review --id slots
@@ -503,11 +508,12 @@ spool credit anthropic --left 180 --of 200 --ends 2030-01-20 --monthly
 spool pool
 spool pool --off codex
 spool pool --on codex
+spool pool --use 80%
+spool pool --use claude=leftover
 spool pool --connect opencode --project /absolute/path/to/repository
 spool providers
 spool providers --refresh --fleet
 spool models
-spool models --refresh
 spool integrations
 spool integrations --refresh --fleet
 spool offers
@@ -535,6 +541,7 @@ spool hands stop
 spool hands resume
 spool hands serve --worker maker --in .
 spool improve run improve.json --plan
+spool improve repairs improve.json
 spool improve status
 spool improve idea parser "Read each file once"
 spool improve run improve.json --for-seconds 21600
@@ -548,6 +555,8 @@ spool check --list
 spool prove --original ../before --test-file test_app.py -- python3 -m unittest
 spool news check
 spool news advisories package-lock.json
+spool news repair . example-package GHSA-xxxx-yyyy-zzzz 1.2.3
+spool news repair . --all
 spool news status
 spool news read --resource claude --all-in --live
 spool news improve FINDING --mission mission.json --test-file test_app.py
@@ -574,6 +583,9 @@ spool community prepare alias-3 pilot --practice
 spool community check case.json
 spool community export first --out replay.json
 spool contribute OWNER/REPO -- python3 -m unittest
+spool numbers
+spool numbers --publish
+spool numbers --check "build and test"
 spool vault set OPENAI_API_KEY
 spool vault run -- claude
 spool vault list
@@ -676,6 +688,7 @@ mod tests {
         // A comma can be part of a sentence or the name of a file.
         let whole = [
             "ask",
+            "check",
             "choice",
             "context",
             "feed",

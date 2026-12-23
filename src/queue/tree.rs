@@ -18,6 +18,8 @@ pub(super) struct Tree {
     /// Everything is checked on GitHub before it is merged. So nothing waits for
     /// a check here, and a landing gets no more than a short look.
     pub(super) elsewhere: bool,
+    /// Other computers of this person that may run some of the checks.
+    pub(super) hosts: Vec<String>,
 }
 
 /// How long that may take, however busy this computer is.
@@ -35,6 +37,31 @@ impl Tree {
         let out = self.git(args, &[])?;
         ensure!(out.success, "git {} failed on {}", args[0], self.branch);
         Ok(String::from_utf8(out.stdout)?.trim().to_owned())
+    }
+
+    pub(super) fn detached<T>(
+        repo: &Path,
+        base: &str,
+        use_tree: impl FnOnce(&Self) -> Result<T>,
+    ) -> Result<T> {
+        let room = tempfile::tempdir()?;
+        let dir = room.path().join("tree");
+        let path = dir.to_str().context("expected a UTF-8 path")?;
+        let git = |args| transport::project_git(repo, args, &[], None);
+        let args = ["worktree", "add", "--detach", path, base];
+        ensure!(git(&args)?.success, "cannot check out the repair baseline");
+        let tree = Self {
+            dir: dir.clone(),
+            branch: base.into(),
+            strict: true,
+            elsewhere: false,
+            hosts: vec![],
+        };
+        let answer = use_tree(&tree);
+        let removed = git(&["worktree", "remove", "--force", path]);
+        let answer = answer?;
+        ensure!(removed?.success, "cannot remove the repair worktree");
+        Ok(answer)
     }
 
     /// A worktree of Spool's own, on its own branch. Everything in it is a
@@ -60,6 +87,7 @@ impl Tree {
             branch: branch.into(),
             strict,
             elsewhere: false,
+            hosts: vec![],
         };
         if !tree.dir.join(".git").exists() {
             let full = format!("refs/heads/{branch}");
@@ -393,6 +421,7 @@ impl Tree {
             only,
             again: !only.is_empty(),
             quick: self.strict || !only.is_empty(),
+            hosts: &self.hosts,
             ..Default::default()
         };
         let jobs = crate::cores::jobs();
@@ -499,6 +528,7 @@ impl Tree {
     fn look(&self, commit: &str, until: Instant) -> Result<Vec<(String, String)>> {
         let choice = checks::Choice {
             until: Some(until),
+            hosts: &self.hosts,
             ..Default::default()
         };
         let memory = checks::home(&self.dir)?;

@@ -13,6 +13,7 @@ import shutil
 import ssl
 import sys
 import tempfile
+import tracemalloc
 import unittest
 from unittest.mock import patch
 import zipfile
@@ -30,12 +31,13 @@ def asset_hash(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def mac_app(notarized):
+def mac_app(notarized, icon="Assets.car"):
     """An empty Mac package. Apple's tool leaves its ticket in a file beside Info.plist."""
     data = io.BytesIO()
     with zipfile.ZipFile(data, "w") as app:
         for name in ("Info.plist", "CodeResources")[:1 + notarized]:
             app.writestr("Spool.app/Contents/" + name, "")
+        app.writestr("Spool.app/Contents/Resources/" + icon, "")
     return data.getvalue()
 
 
@@ -299,9 +301,9 @@ exit "$RESULT"
         self.assertEqual({target: (os, arch, kind) for os, target, arch, kind, _ in rows}, runners)
         for _, target, _, kind, engine in rows:
             exe = ".exe" if kind == "nsis" else ""
-            expected = ("../target/desktop-engine/x86_64-apple-darwin/release/spool"
-                        if target == "x86_64-apple-darwin"
-                        else "../target/desktop-engine/release/spool" + exe)
+            expected = (f"../target/linux-cli/{target.replace('-gnu', '-musl')}/release/spool"
+                        if kind == "deb" else "../target/desktop-engine/x86_64-apple-darwin/release/spool"
+                        if target == "x86_64-apple-darwin" else "../target/desktop-engine/release/spool" + exe)
             self.assertEqual(engine, expected)
             self.assertEqual(release.PLATFORMS[target], (kind, updater.DESKTOP[target]))
             self.assertEqual(release.names(TAG, target), tuple(
@@ -379,9 +381,10 @@ exit "$RESULT"
                 with patch.object(sys, "argv", ["spool_release.py", "stage", triple]):
                     release.main()
                 exe = "spool.exe" if kind == "nsis" else "spool"
+                engine = (checkout / "target/linux-cli" / triple.replace("-gnu", "-musl") / "release/spool"
+                          if kind == "deb" else checkout / "target/desktop-engine/release" / exe)
                 stage.assert_called_with(TAG, triple, checkout / "desktop/src-tauri/target/release",
-                                         checkout / "target/desktop-engine/release" / exe,
-                                         target / "release-assets")
+                                         engine, target / "release-assets")
             intel = checkout / "target/desktop-engine/x86_64-apple-darwin/release/spool"
             intel.parent.mkdir(parents=True)
             intel.write_bytes(b"intel")
@@ -406,6 +409,7 @@ exit "$RESULT"
                 engine.write_bytes(b"standalone")
                 output = checkout / "release-assets"
                 cli, desktop = (output / name for name in release.names(TAG, target))
+                body = mac_app(False) if kind == "app" else b"packaged"
                 ran = []
 
                 def simulate(*argv, **_):
@@ -423,19 +427,23 @@ exit "$RESULT"
                         folder = argv[-1]
                         folder.mkdir()
                         package = folder / ("tested" + suffix)
-                        package.write_bytes(b"packaged")
-                        (folder / "SHA256SUMS").write_text(f"{asset_hash(b'packaged')}  {package.name}\n")
+                        package.write_bytes(body)
+                        (folder / "SHA256SUMS").write_text(f"{asset_hash(body)}  {package.name}\n")
                         return f"How {target} is signed"
                     else:
                         ran.append("standalone")
                         self.assertEqual(argv[4:], (release.ROOT / "tests/platform_smoke.py", cli))
 
-                with patch.object(release, "run", side_effect=simulate):
+                def image(package, to):
+                    self.assertEqual(package, desktop)
+                    to.write_bytes(b"disk")
+
+                with patch.object(release, "run", side_effect=simulate), patch.object(release, "disk_image", image):
                     release.stage(TAG, target, native, engine, output)
                 self.assertEqual(ran, ["bundle", "version", "standalone"])
                 self.assertIn(f"How {target} is signed", self.said.getvalue())
                 self.assertEqual(set(output.iterdir()), {output / name for name in release.asset_names(TAG, target)})
-                self.assertEqual(desktop.read_bytes(), b"packaged")
+                self.assertEqual(desktop.read_bytes(), body)
                 compressed = release.compressed_name(TAG, target)
                 if compressed:
                     self.assertEqual(gzip.decompress((output / compressed).read_bytes()), b"standalone")
@@ -459,12 +467,39 @@ exit "$RESULT"
             argv[argv.index("--standalone") + 1].write_bytes(b"changed")
             folder = argv[-1]
             folder.mkdir()
-            (folder / "Spool.app.zip").write_bytes(b"zip")
-            (folder / "SHA256SUMS").write_text(f"{asset_hash(b'zip')}  Spool.app.zip\n")
+            (folder / "Spool.app.zip").write_bytes(package)
+            (folder / "SHA256SUMS").write_text(f"{asset_hash(package)}  Spool.app.zip\n")
 
-        with patch.object(release, "run", side_effect=change):
-            with self.assertRaisesRegex(release.ReleaseError, "after architecture verification"):
-                release.stage(TAG, target, self.root, engine, output)
+        for package, reason in ((mac_app(False), "after architecture verification"),
+                                (mac_app(False, icon="icon.icns"), "needs Xcode 26")):
+            with patch.object(release, "run", side_effect=change), patch.object(release, "disk_image"):
+                with self.assertRaisesRegex(release.ReleaseError, reason):
+                    release.stage(TAG, target, self.root, engine, self.root / reason)
+
+    @unittest.skipUnless(sys.platform == "darwin", "Only a Mac makes disk images.")
+    def test_a_mac_app_comes_on_a_disk_that_opens_as_a_window(self):
+        app, package, image = self.root / "Spool.app", self.root / "Spool.app.zip", self.root / "Spool.dmg"
+        (app / "Contents/MacOS").mkdir(parents=True)
+        shutil.copy("/usr/bin/true", app / "Contents/MacOS/Spool")
+        (app / "Contents/Info.plist").write_bytes(plistlib.dumps(
+            {"CFBundleExecutable": "Spool", "CFBundleIdentifier": "test.spool", "CFBundlePackageType": "APPL"}))
+        self.run_command("/usr/bin/codesign", "--force", "--sign", "-", app)
+        self.run_command("/usr/bin/ditto", "-c", "-k", "--keepParent", app, package)
+        disk = self.root / "disk"
+        with patch.object(release, "run", self.run_command):
+            release.disk_image(package, image)
+            with release.mounted(image, disk, "-readonly"):
+                self.assertEqual({path.name for path in disk.iterdir()} - {".Trashes", ".fseventsd"},
+                                 {"Spool.app", "Applications", ".background", ".DS_Store", ".VolumeIcon.icns"})
+                self.assertEqual(os.readlink(disk / "Applications"), "/Applications")
+                flags = self.run_command("/usr/bin/xattr", "-px", "com.apple.FinderInfo", disk).split()
+                self.assertTrue(int(flags[8], 16) & 4, "The disk does not show its own icon.")
+            # An app that changed after it was signed does not go on a disk.
+            (app / "Contents/Info.plist").write_bytes(plistlib.dumps({"CFBundleExecutable": "Spool"}))
+            package.unlink()
+            self.run_command("/usr/bin/ditto", "-c", "-k", "--keepParent", app, package)
+            with self.assertRaisesRegex(release.ReleaseError, "codesign"):
+                release.disk_image(package, self.root / "changed.dmg")
 
     def test_dispatch_is_pinned_to_repository_branch_workflow_and_checkout(self):
         env = {
@@ -539,7 +574,7 @@ exit "$RESULT"
         self.tag_object = {"type": "tag", "sha": MOVED}
         release.draft(TAG, SHA, self.root)
         self.assertEqual(self.uploaded, {**self.files, f"spool-{TAG}.intoto.jsonl": self.provenance.read_bytes()})
-        self.assertEqual(len(self.uploaded), 17)
+        self.assertEqual(len(self.uploaded), 19)
         verified = [c[3].name for c in self.call if c[:3] == ("gh", "attestation", "verify")]
         self.assertEqual(sorted(verified), sorted(self.files))
         self.assertEqual(sum(c[:3] == ("gh", "release", "create") for c in self.call), 1)
@@ -671,7 +706,7 @@ exit "$RESULT"
         self.cut_off = False
         shutil.rmtree(self.root / "release-assets")
         release.draft(TAG, SHA, self.root)
-        self.assertEqual(len(self.uploaded), 17)
+        self.assertEqual(len(self.uploaded), 19)
 
     def test_a_tag_that_moves_during_the_upload_leaves_no_draft_in_the_way_of_a_retry(self):
         def move(*args, **_):
@@ -687,7 +722,7 @@ exit "$RESULT"
         self.tag_object = {"type": "commit", "sha": SHA}
         shutil.rmtree(self.root / "release-assets")
         release.draft(TAG, SHA, self.root)
-        self.assertEqual(len(self.uploaded), 17)
+        self.assertEqual(len(self.uploaded), 19)
 
     def test_an_interrupt_or_a_malformed_reply_leaves_no_draft_in_the_way_of_a_retry(self):
         def interrupt(*args, **_):
@@ -707,7 +742,7 @@ exit "$RESULT"
                 self.assertIsNone(self.uploaded)
                 shutil.rmtree(self.root / "release-assets")
                 release.draft(TAG, SHA, self.root)
-                self.assertEqual(len(self.uploaded), 17)
+                self.assertEqual(len(self.uploaded), 19)
                 self.uploaded = None
                 shutil.rmtree(self.root / "release-assets")
 
@@ -735,6 +770,42 @@ exit "$RESULT"
             release.draft(TAG, SHA, self.root)
         self.assertFalse(self.call)
         self.assertIsNone(self.uploaded)
+
+    def test_stage_streams_linux_gzip_verification_in_bounded_memory(self):
+        target = "x86_64-unknown-linux-gnu"
+        checkout = self.root / "stream-linux"
+        native = checkout / "desktop/src-tauri/target/release"
+        engine = checkout / "target/desktop-engine/release/spool"
+        engine.parent.mkdir(parents=True)
+        size = 16 * 1024 * 1024
+        with engine.open("wb") as stream:
+            for _ in range(size // 65536):
+                stream.write(b"\x00" * 65536)
+        output = checkout / "release-assets"
+        cli, _ = (output / name for name in release.names(TAG, target))
+
+        def simulate(*argv, **_):
+            if argv == ("rustc", "-vV"):
+                return f"host: {target}"
+            if argv == (cli, "--version"):
+                return "spool " + TAG[1:]
+            if argv[4] == release.ROOT / "tests/desktop_bundle.py":
+                folder = argv[-1]
+                folder.mkdir()
+                package = folder / "tested.deb"
+                package.write_bytes(b"packaged")
+                (folder / "SHA256SUMS").write_text(f"{asset_hash(b'packaged')}  {package.name}\n")
+                return "signed"
+            return ""
+
+        tracemalloc.start()
+        try:
+            with patch.object(release, "run", side_effect=simulate):
+                release.stage(TAG, target, native, engine, output)
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        self.assertLess(peak, 1024 * 1024)
 
 
 if __name__ == "__main__":

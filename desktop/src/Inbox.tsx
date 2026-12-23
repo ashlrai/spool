@@ -1,11 +1,13 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { Check, LoaderCircle } from 'lucide-react'
+import { helpFor } from './accounts'
 import { Brand } from './brands'
 import { differences } from './Factories'
 import { absolute, count, duration, elapsed, named, workerName } from './model'
+import { Slide } from './motion'
 import { nameOf, services } from './names'
 import { CheckRow, JobName, Kbd, Mark, Modal, useMore, WorkerMark } from './ui'
-import type { Entry, Told } from './types'
+import type { Decided as Decision, Entry, Told } from './types'
 import type { App } from './useSpool'
 import './inbox.css'
 
@@ -32,10 +34,11 @@ function about({snapshot}:App,{from,provider,account,job}:Entry,size:number):[Re
   return provider?[<Brand id={tool?.mark??provider} size={size}/>,account?nameOf(account):tool?.label]:[null]
 }
 const brief=(seconds:number)=>duration(seconds).split(' ')[0]
-const alike=(a:Entry,b:Entry)=>a.kind===b.kind&&a.ask===b.ask&&a.answers.map(x=>x.label).join()===b.answers.map(x=>x.label).join()
+/** Whether one answer can be for both. The engine says so for all that have a question in common. */
+const alike=(a:Entry,b:Entry)=>a.kind===b.kind&&(a.all?.ask??a.ask)===(b.all?.ask??b.ask)&&a.answers.map(x=>x.label).join()===b.answers.map(x=>x.label).join()
 
 /** Where a person does what Spool cannot. */
-function go(app:App,{job,provider,host}:Entry,to:string){
+function go(app:App,{job,account,provider,host}:Entry,to:string){
   const {navigate,open,snapshot,session}=app
   if(to==='pool')return session?.changed?void app.allow():open({type:'access'})
   // The app opens no browser.
@@ -48,6 +51,15 @@ function go(app:App,{job,provider,host}:Entry,to:string){
       const id=Object.keys(snapshot!.workers).find(id=>{const w=snapshot!.workers[id];return w.provider===provider&&(w.peer??'local')===host})
       return id?open({type:'agent',id}):navigate('agents')
     }
+    case 'credit':{
+      const of=snapshot!.accounts?.find(a=>a.id===account)
+      return of?open({type:'credit',account:of}):navigate('usage')
+    }
+    case 'key':{
+      const of=snapshot!.accounts?.find(a=>a.id===account)
+      return of?.fix==='key'?helpFor(of)![2](app,of):open({type:'factory'})
+    }
+    case 'offers':return navigate('usage','Offers')
     case 'queue':case 'improve':case 'updates':return navigate(to)
     default:navigate(({disk:'compute',proposal:'memory',outbox:'network'} as const)[to]??'overview')
   }
@@ -57,11 +69,16 @@ type Said={answer:string}|{text:string}
 /** How an answer goes: what it says meanwhile, or why it did not work. */
 type Try={says?:string;failed?:string}
 
+/** An answer, and below it what follows from it. */
+const Way=({then,children}:{then?:string;children:ReactNode})=><div className="ibWay">{children}{then&&<small>{then}</small>}</div>
+
 /** One question, with everything that answers it. */
-function Ask({app,entry:e,same,tried,give,small,draft}:{app:App;entry:Entry;same:Entry[];tried?:Try;give:(all:Entry[],said:Said,says?:string)=>void;small:boolean;draft:Record<string,string>}){
+function Ask({app,entry,same,tried,give,small,draft,each}:{app:App;entry:Entry;same:Entry[];tried?:Try;give:(all:Entry[],said:Said,says?:string)=>void;small:boolean;draft:Record<string,string>;each:()=>void}){
+  // A question about several has only the answers that can be for all of them.
+  const all=same.length>1?entry.all:undefined,e:Entry=all?{...entry,...all,text:undefined,answers:entry.answers.map((a,i)=>({...a,...all.answers[i]})).filter(a=>!a.open)}:entry
   // Where words are the real answer, there is room for them from the start.
   const [typing,setTyping]=useState<boolean|'now'>(!!e.text&&e.answers.length<2||!!draft[e.id]),[text,setText]=useState(draft[e.id]??'')
-  const [question,rest]=parts(app,e),[mark,name]=about(app,e,19),H=small?'h3':'h1',s=app.snapshot
+  const [question,rest]=parts(app,e),[mark,name]=about(app,e,20),H=small?'h3':'h1',s=app.snapshot
   const doing=tried?.says??e.doing?.says,failed=tried?.failed??e.failed,busy=!!tried&&tried.failed===undefined
   const first=e.answers.find(a=>!a.open),own=s?.inbox?.always.find(k=>k.kind===e.kind&&!k.on),label=(text:string)=>s&&e.kind!=='question'?named(text,s):text
   const best=small?'btn':'btn primary',send=()=>{if(text.trim()&&!busy)give([e],{text:text.trim()})}
@@ -69,23 +86,24 @@ function Ask({app,entry:e,same,tried,give,small,draft}:{app:App;entry:Entry;same
     <H className={rest===undefined?'':'theirs'} aria-live="polite">{question}</H>
     {rest&&<p className="ibRest">{rest}</p>}
     <p>{e.why}</p>
-    <p className="ibFacts">{name?<span className="inlineName">{mark}<span>{name}</span></span>:mark}
+    {all?<p className="ibFacts">{same.slice(0,3).map(x=>x.job&&<span key={x.id}><JobName id={x.job}/></span>)}<button className="link" onClick={each}>{same.length>3?'Show all '+same.length:'One by one'}</button></p>:<p className="ibFacts">{name?<span className="inlineName">{mark}<span>{name}</span></span>:mark}
       {e.job&&<button className="link" onClick={()=>go(app,e,'job')}><JobName id={e.job}/></button>}
       {e.waiting>(e.job?1:0)&&<span>{count(e.waiting,'job')+(e.waiting===1?' waits':' wait')}</span>}
       {e.since&&app.now-e.since>59&&<span title={absolute(e.since)}>for {brief(app.now-e.since)}</span>}
-      {e.due&&<b className="warn">{e.due>app.now?'due in '+brief(e.due-app.now):'due now'}</b>}</p>
+      {e.due&&<b className="warn">{e.due>app.now?'due in '+brief(e.due-app.now):'due now'}</b>}</p>}
     {failed&&<p className="bad" role="alert">That did not work: {failed}</p>}
     {doing?<p className="ibDoing" role="status"><LoaderCircle size={16} className="spin"/>{doing}</p>:<>
       {typing&&<textarea aria-label={e.text!.label} placeholder={e.text!.label} rows={small?2:3} value={text} autoFocus={typing==='now'} disabled={busy}
         onChange={x=>{setText(x.target.value);draft[e.id]=x.target.value}} onKeyDown={x=>{if(x.key==='Enter'&&!x.shiftKey&&!x.nativeEvent.isComposing){x.preventDefault();send()}}}/>}
       <div className="ibAnswers">
-        {typing&&<button className={best} disabled={busy||!text.trim()} onClick={send}>Send</button>}
-        {e.answers.map((a,i)=><button key={a.id} className={!i&&!typing?best:a.id==='cancel'?'btn apart':'btn'} disabled={busy}
-          onClick={()=>a.open?go(app,e,a.open):give([e],{answer:a.id},a.doing)}>{a.open?.startsWith('https://')?'Copy its link':label(a.label)}{!i&&!typing&&!small&&<span aria-hidden><Kbd>Y</Kbd></span>}</button>)}
-        {e.text&&!typing&&<button className="btn" disabled={busy} onClick={()=>setTyping('now')}>{e.text.label}</button>}
+        {typing&&<Way then={e.text!.then}><button className={best} disabled={busy||!text.trim()} onClick={send}>Send</button></Way>}
+        {e.answers.map((a,i)=><Way key={a.id} then={[a.then,!i&&e.best].filter(Boolean).join(' ')}><button className={!i&&!typing?best:a.id==='cancel'?'btn apart':'btn'} disabled={busy}
+          onClick={()=>a.open?go(app,e,a.open):give(all?same:[e],{answer:a.id},a.doing)}>{a.open?.startsWith('https://')?'Copy its link':label(a.label)}{!i&&!typing&&!small&&<span aria-hidden><Kbd>Y</Kbd></span>}</button></Way>)}
+        {e.text&&!typing&&<Way then={e.text.then}><button className="btn" disabled={busy} onClick={()=>setTyping('now')}>{e.text.label}</button></Way>}
       </div>
-      {(same.length>1||own)&&<div className="ibAlways">
-        {same.length>1&&first&&<button className="link" disabled={busy} onClick={()=>give(same,{answer:first.id},first.doing)}>“{label(first.label)}” for all {same.length}</button>}
+      {e.nothing&&<p>{e.nothing}</p>}
+      {(same.length>1&&!all||own)&&<div className="ibAlways">
+        {same.length>1&&!all&&first&&<button className="link" disabled={busy} onClick={()=>give(same,{answer:first.id},first.doing)}>“{label(first.label)}” for all {same.length}</button>}
         {own&&<label className="inlineCheck"><input type="checkbox" checked={false} disabled={busy||app.pendingOp} onChange={()=>always(app,e.kind,true)}/>From now on, {own.says[0].toLowerCase()+own.says.slice(1)}</label>}</div>}
     </>}
   </>
@@ -139,22 +157,46 @@ export function Tell({app}:{app:App}){
 }
 /** What an answer brought about some minutes ago. */
 function News({app}:{app:App}){
-  return <>{app.snapshot?.inbox?.done.map(n=><p key={n.id} className="ibNews"><Check size={15}/>{n.says}</p>)}</>
+  const undo=(id:string)=>{
+    if(!app.requireTrust())return
+    void app.call({op:'answer',ids:id,answer:'undo'}).then(()=>app.pull())
+  }
+  return <>{app.snapshot?.inbox?.done.map(n=><p key={n.id} className="ibNews"><Check size={15}/>{n.says}
+    {n.undo&&<button className="link" onClick={()=>undo(n.id)}>Undo</button>}</p>)}</>
+}
+/** What the leader decided, from the list Home reads alone. Undo asks the question again. */
+function Decided({app}:{app:App}){
+  const rows=app.snapshot?.inbox?.decided??[]
+  if(!rows.length)return null
+  const undo=(row:Decision)=>{
+    if(!app.requireTrust())return
+    void app.leadStep(row.id.slice(0,row.id.lastIndexOf('.')),row.n,true)
+  }
+  return <div className="ibDecided" aria-label="What the leader decided">{rows.map(row=><div key={row.id}>
+    <p className="ibNews"><Check size={15}/>{app.snapshot?named(row.says,app.snapshot):row.says}
+      {row.undo&&<button className="link" disabled={app.pendingOp} onClick={()=>undo(row)}>Undo</button>}</p>
+    {row.text&&<q>{row.text}</q>}
+    {row.why&&<p className="caption">{row.why}</p>}
+  </div>)}</div>
 }
 /** For a page on which nothing waits. */
-export function Calm({app}:{app:App}){
-  return <><News app={app}/><p className="ibCalm"><b>Nothing needs you.</b> <Own app={app}/></p></>
+export function Calm({app,children}:{app:App;children?:ReactNode}){
+  return <><News app={app}/><p className="ibCalm"><b>Nothing needs you.</b> <Own app={app}/></p>{children}<Decided app={app}/></>
 }
+
+/** The question that the menu bar asks for. Its page may open only after that. */
+let wanted=''
+export function want(id:string){wanted=id;window.dispatchEvent(new Event('spool-want'))}
 
 /** What waits for this person, one question at a time, and nothing at all while nothing waits.
  *
  * On its page `children` stand beside the question, and the rest are lines below. With `first` it is only
  * the question and how many more there are, for a narrow place such as above a conversation. */
 export function Inbox({app,first=false,children}:{app:App;first?:boolean;children?:ReactNode}){
-  const [at,setAt]=useState(''),[tries,setTries]=useState<Record<string,Try|undefined>>({}),[fresh,setFresh]=useState(false),[shown,more]=useMore(6,30)
+  const [at,setAt]=useState(''),[tries,setTries]=useState<Record<string,Try|undefined>>({}),[fresh,setFresh]=useState(false),[apart,setApart]=useState<string[]>([]),[shown,more]=useMore(6,30)
   const section=useRef<HTMLElement>(null),draft=useRef<Record<string,string>>({}),before=useRef<string[]>([]),mine=useRef(false)
   const groups:Entry[][]=[]
-  for(const e of asks(app)){const like=groups.find(([x])=>alike(x,e));if(like)like.push(e);else groups.push([e])}
+  for(const e of asks(app)){const like=apart.includes(e.kind)?undefined:groups.find(([x])=>alike(x,e));if(like)like.push(e);else groups.push([e])}
   const order=groups.flat(),find=(id:string)=>order.find(e=>e.id===id)
   // It stays until it is answered, also when something more urgent comes: no button changes under a finger.
   // Then the one after it follows.
@@ -170,6 +212,11 @@ export function Inbox({app,first=false,children}:{app:App;first?:boolean;childre
     await app.pull();note(failed===undefined?undefined:{failed})
   }
   const pick=(id:string)=>{setAt(id);section.current?.focus()}
+  useEffect(()=>{
+    if(first)return
+    const take=()=>{if(wanted)setAt(wanted);wanted=''}
+    take();window.addEventListener('spool-want',take);return()=>window.removeEventListener('spool-want',take)
+  },[first])
   const next=()=>pick(order[(order.indexOf(e)+1)%order.length].id)
   useLayoutEffect(()=>{before.current=order.map(e=>e.id)})
   useLayoutEffect(()=>{
@@ -194,14 +241,15 @@ export function Inbox({app,first=false,children}:{app:App;first?:boolean;childre
   if(!e||!app.snapshot)return null
   const rest=groups.filter(g=>!g.includes(e)),left=order.length-1
   const ask=<section className={'inbox'+(first?' first':'')+(fresh?' fresh':'')} aria-label="Needs you" ref={section} tabIndex={-1}><News app={app}/>
-    <Ask key={e.id} app={app} entry={e} same={groups.find(g=>g.includes(e))!} tried={tries[e.id]} give={give} small={first} draft={draft.current}/>
+    <Ask key={e.id} app={app} entry={e} same={groups.find(g=>g.includes(e))!} tried={tries[e.id]} give={give} small={first} draft={draft.current} each={()=>setApart([...apart,e.kind])}/>
     {first&&left>0&&<button className="link ibLeft" onClick={()=>app.navigate('overview')}>{left} more</button>}</section>
   if(first)return ask
+  const one=(x:Entry,others:Entry[])=>others.length&&x.all?x.all.ask:parts(app,x)[0]
   return <><div className="intro hero asking">{ask}<div>{children}</div></div>
     {left>0&&<section className="ibMore" aria-label="Also waits"><div className="sectionHead"><h2>{left} more</h2><button className="link" onClick={next}>Next<span aria-hidden><Kbd>N</Kbd></span></button></div>
-      {rest.length>0&&<><div className="tableWrap"><table className="results asks"><tbody>{rest.slice(0,shown).map(([x,...others])=><tr key={x.id} onClick={()=>pick(x.id)}>
-        <td>{about(app,x,19)[0]??<Mark size={19}/>}</td><td><button className="rowButton">{parts(app,x)[0]}</button></td>
-        <td>{others.length?others.length+1+' of them':x.job?<JobName id={x.job}/>:about(app,x,19)[1]}</td><td>{x.waiting>1&&count(x.waiting,'job')}</td>
-        <td title={absolute(x.since??null)}>{x.since&&elapsed(x.since,app.now)}</td></tr>)}</tbody></table></div>{more(rest.length)}</>}</section>}
+      {rest.length>0&&<><div className="tableWrap"><table className="results asks"><Slide as="tbody">{rest.slice(0,shown).map(([x,...others])=><tr key={x.id} onClick={()=>pick(x.id)}>
+        <td>{about(app,x,20)[0]??<Mark size={20}/>}</td><td><button className="rowButton" title={one(x,others)}>{one(x,others)}</button></td>
+        <td>{others.length?others.length+1+' of them':x.job?<JobName id={x.job}/>:about(app,x,20)[1]}</td><td>{x.waiting>1&&count(x.waiting,'job')}</td>
+        <td title={absolute(x.since??null)}>{x.since&&elapsed(x.since,app.now)}</td></tr>)}</Slide></table></div>{more(rest.length)}</>}</section>}
     <Own app={app} offer={left>0}/></>
 }

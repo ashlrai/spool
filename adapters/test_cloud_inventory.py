@@ -12,6 +12,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import cloud_inventory as cloud
+import together
 
 VERSION = {
     "codex": "codex-cli 0.179.0", "claude": "2.1.354 (Claude Code)",
@@ -195,7 +196,22 @@ class InventoryTests(unittest.TestCase):
         with self.assertRaises(cloud.Invalid):
             cloud.run("never",["--help"],self.root,time.monotonic()+5,profile=self.root)
 
+    def test_environment_resolves_the_home_folder_once(self):
+        reads = []
+        home = self.root / "home"
+
+        class Folder:
+            def __str__(self):
+                reads.append(1)
+                return str(home)
+
+        env = cloud.environment(Folder())
+        self.assertEqual(len(reads), 1)
+        self.assertEqual(env["HOME"], str(home))
+        self.assertEqual(env["CLAUDE_CONFIG_DIR"], str(home))
+
     def test_bounded_subprocess_reader_and_invalid_arguments(self):
+        together.outside(self, "Another one")
         for code, errors in [("print('x'*10000)",cloud.Invalid), ("import sys;sys.exit(4)",OSError),
                              ("import time;time.sleep(10)",(TimeoutError,FutureTimeout,subprocess.TimeoutExpired))]:
             with self.assertRaises(errors):
@@ -208,6 +224,7 @@ class InventoryTests(unittest.TestCase):
 
     @unittest.skipIf(cloud.WINDOWS, "process groups are POSIX only")
     def test_helper_left_by_an_exited_cli_is_stopped(self):
+        together.outside(self, "Another one")
         for status in (0, 4):
             late = f"import time;time.sleep(1);open('late{status}','w')"
             code = ("import subprocess,sys;"
@@ -337,6 +354,13 @@ class InventoryTests(unittest.TestCase):
                 patch.object(cloud, "executable", return_value=self.root / "codex"):
             row = cloud.probe("codex", time.monotonic() + 16)
         self.assertEqual(row, {**cloud.empty("ok"), "cli_version": "0.179.0"})
+
+    def test_argument_refusal_says_how_to_run_again(self):
+        r = subprocess.run([sys.executable, "-I", "-S", cloud.__file__, "PRIVATE_prompt"], cwd=self.root,
+                           env=cloud.environment(self.root), capture_output=True, timeout=30, check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn(b"run it again without any", r.stderr)
+        self.assertNotIn(b"PRIVATE", r.stderr)
 
     def test_crlf_help_output_is_parsed(self):
         flags, commands = cloud.help_fields(

@@ -17,11 +17,17 @@ const SCRIPT: &[u8] = include_bytes!("../adapters/access.py");
 
 #[derive(clap::Args)]
 pub struct Options {
-    /// Run supported, non-interactive status commands. Never starts a login.
+    /// Ask each tool with its own status command. That starts no sign-in.
     #[arg(long)]
     pub refresh: bool,
+    /// Open a terminal in which you sign in to this tool, and wait until you are done.
+    #[arg(long, value_name = "TOOL", conflicts_with = "refresh")]
+    pub sign_in: Option<String>,
+    /// Open no terminal. The inbox shows the page and the code with which you sign in on a phone.
+    #[arg(long, requires = "sign_in")]
+    pub code: bool,
     #[command(flatten)]
-    scope: Scope,
+    pub scope: Scope,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -113,6 +119,12 @@ fn refresh_host(pool: &Pool, state: &Path, host: &str) -> Result<(Access, Option
         fs::remove_file(failed)?;
     }
     Ok((row, cache_error))
+}
+
+/// From when on a sign-in can end at any moment, by the last report.
+pub(crate) fn ends_at(pool: &Pool, state: &Path, host: &str, tool: &str) -> Option<u64> {
+    let said = Access::cached(state, pool, host).ok()??;
+    said.providers.get(tool)?.ends_at
 }
 
 fn modified(path: &Path) -> Option<std::time::SystemTime> {

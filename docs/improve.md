@@ -26,10 +26,14 @@ characters of code, not counting comments, and whoever judges it looks for any
 input that would now end differently. `lines` in `spool improve status` is what
 landed changes added or removed.
 
-What was refused or taken back goes into the next request with the reason, so that
-the same idea does not come back. A part rests once no question finds anything new, and wakes up when
+What failed, was refused or taken back goes into the next request with the reason, so that
+the same idea does not come back. When several fail for one reason, the [leader](lead.md#when-the-loop-fails-for-one-reason) hears of it. A part rests once no question finds anything new, and wakes up when
 its files change. If one of them is gone or not there yet, that part waits and the
 others go on. `missing` in `spool improve status` names the file.
+
+With [`ship`](#give-it-full-authority), parts whose files somebody else changes on a pushed
+branch come last, until that branch is merged or had no commit for a day. Whoever lands
+second mostly has to begin again. What you, an issue or a fault asks for does not wait.
 
 Each request also says what was measured. Spool records [what agents do in a
 call](live.md#follow-a-call-step-by-step), so a request lists how long recent
@@ -90,6 +94,10 @@ the workers that [use their own tools](providers.md#let-an-agent-use-its-own-too
 `"capabilities": ["tools"]` in the pool and that area `"requires": ["tools"]`.
 An area can have its own `aim`.
 
+If the project has an `AGENTS.md` with a section `## What we want now`, every request and
+every judge gets that too, from the newest commit on the loop's branch. So agents that
+work there by themselves and those of the loop want the same, and one commit changes it.
+
 Have an idea of your own? It goes first:
 
 ```sh
@@ -106,6 +114,39 @@ spool improve continue
 
 `continue` does not start the loop.
 
+## Propose tested npm repairs
+
+For a standalone npm project at the root of the repository, name the area
+allowed to change both `package.json` and `package-lock.json`:
+
+```json
+"npm_repairs": "dependencies"
+```
+
+Run `spool improve repairs improve.json` to use
+[`spool news repair --all`](news.md#test-npm-repairs). The command does nothing
+without `npm_repairs`. Run it only if you trust the project's `npm test` script.
+It creates one local `spool/npm-repairs/…` branch per tested vulnerable pin.
+Every branch starts from the same tested commit and contains only its own
+repair. A repeat does not overwrite an existing proposal. Pins without a
+tested repair still appear in the report, including mitigation when available.
+
+The command does not need workers or run the improvement loop. By default it
+only creates local branches, even when the program sets `ship`. To also push
+each proposal to GitHub and open a separate pull request, add:
+
+```json
+"npm_repair_prs": "main"
+```
+
+Name the target branch on `origin` and run from its exact committed tip. Sign in
+to GitHub with `gh` before running the command. Each pull request lists the
+advisories, the fixed version, and the test result, and says reachability is
+unknown. Each affected pin has a stable branch on GitHub, so testing against a
+newer commit does not reopen or replace its pull request.
+This command never queues or merges repair pull requests, even with `ship`.
+The patches were tested separately, not together.
+
 ## Judge after or before
 
 A change lands on its own proof, and is judged after that. One call reads up to 20
@@ -118,11 +159,17 @@ the code now breaks a promise. Each fault becomes the next request for that part
 before any other idea, with the judge's words as information. If two tries bring no
 repair that passes, Spool takes the change back with a commit of its own. If that no
 longer fits either, the change stays, and its row in `spool improve status` says what
-is wrong with it.
+is wrong with it. A job that you cancel before an agent had it is no try. It counts as
+overtaken, and the repair or the issue goes out again.
 
-There, `unread` counts the landed changes that nobody has judged yet, and `since` is
-when the first of them landed. `faults` says how many were found, repaired or taken
-back, and are still open.
+A judge that says nothing about a change is followed by one more, and then by nobody. It
+does not count if its calls ended within five seconds, its limit was used up or nobody is
+signed in to it. Then another account is asked.
+
+In `spool improve status`, `unread` counts the landed changes that nobody has judged yet,
+and `since` is when the first of them landed. `unheard` of them had a judge that did not
+count. `given_up` counts those that nobody will judge any more. `faults` says how many
+were found, repaired or taken back, and are still open.
 
 Where one fault would cost more than a slower start, have each change judged before it
 may land:
@@ -205,6 +252,52 @@ It uses `git` and [`gh`](https://cli.github.com) as you, or as the
 owner. Spool gives the workers no sign-in for GitHub, but one that uses its own
 tools [can read what you can](providers.md#let-an-agent-use-its-own-tools).
 
+## Run the Spool that this loop improves
+
+For a loop that improves Spool itself, add `"newest": {}` beside `ship`, which it
+needs. Without `newest`, the factory keeps running the program it started with.
+These are the defaults:
+
+```json
+"newest": {
+  "every_hours": 6,
+  "build": ["cargo", "build", "--release", "--locked", "--bin", "spool"],
+  "program": "target/release/spool"
+}
+```
+
+The loop builds a commit from the branch named in `ship` after its checks pass,
+when the program's source has changed. The build runs in a clean copy beside the
+loop's other work. `program` is the path to what the build makes, inside that
+copy. If the file is the same as the one running, nothing restarts.
+
+First the new program reads a copy of the factory's state and runs a job with a
+made-up agent in its own folder. The former program must still be able to read
+the state the new one writes. No job that could still be worked on is copied.
+Then the shift lets its calls end and changes programs. The loop keeps running
+the former program until the shift has had a good hour; then the loop follows.
+Both of them compare the hours, so a new version is never the only one that judges
+itself. The first half hour after each change does not count, so calls can begin again.
+
+Spool goes back if the new program ends unexpectedly during the trial in the
+factory, or if far fewer changes land or far more calls fail. An hour with fewer
+than half as many landings counts against the version only if at least four
+landed before. Half or more calls failing counts only if there were at least eight,
+and fewer than a quarter failed before. If something else could account for a bad hour, such as a
+paused queue, plans that are used up or a GitHub standstill, the next hour counts
+instead. A commit that Spool went back from is not tried again.
+
+`spool improve status` shows which commit runs, when the shift and loop changed,
+and the landed changes, calls and failed calls in the hours before and after.
+Going back also appears in `spool status` and becomes an idea for the loop.
+
+Only this factory changes programs. It does not replace an installed Spool or
+send the build to other computers. While the shift works with a version of the loop, the
+app and an older Spool leave its scripts beside the pool as they are. The switch does nothing on Windows or when
+automatic updates are turned off with `spool upkeep`. To turn it off, take `newest`
+out and start the loop again. The shift and the loop then go back to the former
+program.
+
 ## Take work from issues
 
 Name a label in `improve.json`, and every open issue that has it becomes an idea, ahead
@@ -225,10 +318,67 @@ for the next until its time is up.
 When the change ships, the pull request says `Closes #12`. A judge reads the change
 together with the issue. What it leaves out is repaired then, but the issue stays
 closed. If no change lands, the issue stays open and is left alone until its text
-changes. Nothing is written to an issue.
+changes. Nothing is written to it.
 In a worker's own words `#12` becomes `# 12`, so that it closes no issue.
 
 `spool improve status` shows each issue and what it waits for.
+
+With `"offer": 6` it goes the other way too: Spool opens issues of its own, for [agents
+elsewhere](hosted.md), and merges what they prove. They may take the other issues as well, so
+Spool then writes `Taking this. Spool` where it begins. Whoever wrote that first has a day.
+
+## Find out what helps a request
+
+Beside the task, a request tells what happened here before. Each part costs words, and
+perhaps it helps nobody. A trial of one part finds out:
+
+```json
+"trial": "refused"
+```
+
+| Part | What it tells |
+| --- | --- |
+| `measured` | Where agents lost time and tokens on these files in the last month |
+| `refused` | The last six changes that a judge refused, and why |
+| `landed` | The last six improvements of this area |
+| `last_time` | The last six jobs that came to nothing and the last six changes that broke other parts of the project, and why |
+
+By lot, half of the jobs do without that part. A job for which it has nothing to say is in
+neither half. A change counts a day after it ended, and as good if it landed and was neither
+taken back nor repaired by then. What was overtaken does not count.
+
+Under `trial`, `spool improve status` says how both halves do, each with its 95% range.
+The trial ends by itself: once the ranges are clearly apart and each half has 150 changes,
+or at 1,300 in each half. That is enough to show a difference of five points in about two of
+three trials. A part that made changes better stays. Any other part is left out from then on.
+
+One part is on trial at a time. If you name another one, it begins when the first is
+decided. Take the setting out to give up a trial. Then every request has all parts again.
+
+`spool queue status` with the ID of a job says in which half it is.
+
+## Shorten what takes the longest
+
+The loop measures [what a change waits for](analytics.md#see-what-a-change-waits-for)
+from the idea to its branch. Say which area has the code for a part, and once a day the
+longest part becomes the next job of that area:
+
+```json
+"owns": ["sending", "repair"]
+```
+
+The request has the numbers and the three jobs that waited longest. A part that takes
+twice as long as the day before, and a tenth of the way or more, does not wait for the
+next day. With fewer than ten changes in a day the loop chooses nothing.
+
+A day after the change landed its number stands beside the old one, and only then the
+same part can get another. If several areas own a part, they take turns. Once three
+changes in a row did not make it a tenth shorter, the loop goes on with the next part
+and your [inbox](inbox.md) has an entry: it may need another computer, a bigger plan or
+a bigger goal. After a month the part gets another chance.
+
+`spool analytics` says after its first sentence what is done about the longest part.
+If no area owns it, it says that.
 
 ## Checks
 

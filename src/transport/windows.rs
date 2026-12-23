@@ -1,6 +1,6 @@
 //! Supervise native Windows commands in a private, non-inheritable job.
 
-use super::Output;
+use super::{End, Output, Silence};
 use anyhow::{Context, Result, ensure};
 use std::io::{self, Read, Write};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
@@ -156,6 +156,11 @@ pub(crate) fn ended(note: &Path) -> bool {
     note.exists()
 }
 
+/// The job is already gone with the Spool that made it.
+pub(crate) fn end(note: &Path) {
+    let _ = note;
+}
+
 fn read_output(mut stdout: impl Read, limit: usize) -> Result<Vec<u8>> {
     let mut output = Vec::new();
     let mut buf = [0; 16384];
@@ -201,6 +206,8 @@ pub(super) fn run(
     timeout_ms: u64,
     limit: usize,
     started: impl FnOnce(u32),
+    end: Option<End>,
+    silence: Option<Silence>,
 ) -> Result<Output> {
     let start = Instant::now();
     let timeout = Duration::from_millis(timeout_ms);
@@ -221,7 +228,7 @@ pub(super) fn run(
         thread::Builder::new().spawn_scoped(scope, move || {
             let _ = writer.send(write_input(stdin, input).map(|()| None));
         })?;
-        let mut output = None;
+        let (mut output, mut looked) = (None, start);
         let status = loop {
             let status = group.child.try_wait().context("observe command status")?;
             if let Some(status) = status {
@@ -230,6 +237,14 @@ pub(super) fn run(
             // Spool itself may have been paused past the limit. A command that
             // finished meanwhile has a result, so only a running one is too late.
             ensure!(start.elapsed() < timeout, "command timed out");
+            if looked.elapsed() >= End::EVERY {
+                looked = Instant::now();
+                ensure!(!end.as_ref().is_some_and(End::wanted), End::TOLD);
+            }
+            ensure!(!super::stopped(), "stopped");
+            if let Some(silence) = &silence {
+                silence.check(start.elapsed(), end.as_ref())?;
+            }
             let delay = Duration::from_millis(10);
             match results.recv_timeout(delay) {
                 Ok(result) => output = result?.or(output),
@@ -342,12 +357,20 @@ mod tests {
         let program = "print('ok', end='', flush=True); open('done', 'w')";
         let argv = [PYTHON, "-I", "-S", "-c", program].map(String::from);
         let command = command(&argv, dir.path(), &[])?;
-        let result = run(command, b"", 1, 2, |_| {
-            while !dir.path().join("done").exists() {
-                thread::sleep(Duration::from_millis(10));
-            }
-            thread::sleep(Duration::from_secs(1));
-        })?;
+        let result = run(
+            command,
+            b"",
+            1,
+            2,
+            |_| {
+                while !dir.path().join("done").exists() {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                thread::sleep(Duration::from_secs(1));
+            },
+            None,
+            None,
+        )?;
         assert!(result.success);
         assert_eq!(result.stdout, b"ok");
         Ok(())

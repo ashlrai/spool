@@ -6,6 +6,7 @@ import json
 import ssl
 import subprocess
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -40,6 +41,8 @@ class GlmTests(unittest.TestCase):
     def setUp(self):
         self.mock("glm_usage.time.time", return_value=NOW)
         self.stdin = self.mock("glm_usage.sys.stdin")
+        self.stdin.isatty.return_value = False
+        self.stdin.fileno.return_value = -1  # Not a file.
         self.tls = self.mock("glm_usage.ssl.SSLContext")
         self.https = self.mock("glm_usage.http.client.HTTPSConnection")
         self.connection = self.https.return_value
@@ -210,8 +213,8 @@ class GlmTests(unittest.TestCase):
 
     def test_fixed_fetch_guidance_never_returns_exception_or_provider_details(self):
         for status, reason in (
-            (401, "authorized"),
-            (403, "authorized"),
+            (401, "Plan Overview"),
+            (403, "Plan Overview"),
             (429, "rate limited"),
             (500, "later"),
         ):
@@ -233,11 +236,21 @@ class GlmTests(unittest.TestCase):
         self.invoke(envelope(WEEK), "--fetch", "--summary", reason="ZAI_CODING_PLAN_KEY")
 
     def test_refusal_inside_a_successful_http_reply_names_the_cause(self):
-        for code, reason in ((401, "authorized"), (403, "authorized"), (429, "rate limited")):
+        for code, reason in ((401, "Plan Overview"), (403, "Plan Overview"), (429, "rate limited")):
             with self.subTest(code=code):
                 data = {"code": code, "msg": PRIVATE, "success": False}
                 self.invoke(data, "--summary", reason=reason)
                 self.invoke(data, "--fetch", *MAPS, reason=reason)
+
+    def test_a_plan_that_nobody_used_yet_has_all_of_it(self):
+        """Its times start with the first use, so there is no end to read before."""
+        row = dict(SHORT, percentage=0)
+        del row["nextResetTime"]
+        full = {"remaining_bps": 10000, "reset_at": NOW + 900}
+        self.invoke(envelope(row), expected={"5h": full})
+        self.invoke(envelope(dict(row, nextResetTime=None)), expected={"5h": full})
+        # A time that cannot be right says nothing about that.
+        self.invoke(envelope(dict(row, nextResetTime=NOW)), "--map", "5h=short")
 
     def test_missing_stale_mistyped_or_implausible_reset_never_admits(self):
         unknown = {"5h": {"remaining_bps": 8765, "reset_at": None}}
@@ -434,6 +447,12 @@ class GlmTests(unittest.TestCase):
             },
         )
 
+    def test_terminal_stdin_is_refused_before_waiting_for_input(self):
+        self.stdin.isatty.return_value = True
+        self.invoke(b"", reason="terminal")
+        self.invoke(b"", "--summary", reason="terminal")
+        self.stdin.buffer.read.assert_not_called()
+
     def test_empty_stdin_says_nothing_arrived_and_offers_fetch(self):
         for args in ((), ("--summary",), MAPS):
             with self.subTest(args=args):
@@ -461,6 +480,14 @@ class GlmTests(unittest.TestCase):
         for row in (dict(SHORT, number=1), dict(WEEK, number=2)):
             self.invoke(envelope(row), reason="unrecognized")
             self.invoke(envelope(row), "--summary", reason="unrecognized")
+
+    def test_saved_file_on_stdin_is_not_a_fresh_reading(self):
+        with tempfile.TemporaryFile() as saved:
+            self.stdin.fileno.return_value = saved.fileno()
+            for args in ((), ("--summary",), MAPS):
+                with self.subTest(args=args):
+                    self.invoke(envelope(SHORT, WEEK), *args, reason="saved file")
+        self.stdin.buffer.read.assert_not_called()
 
 
 if __name__ == "__main__":

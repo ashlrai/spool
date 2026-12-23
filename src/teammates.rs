@@ -1,6 +1,9 @@
 //! Agents that live on a computer of their own, such as a bot in a chat. Spool
 //! starts none of them, and nobody can ask them how they are. So it says only what
 //! they left themselves: a branch, a pull request, a signed comment or a file.
+mod talk;
+pub(crate) use talk::claims;
+
 use crate::{
     agents,
     queue::improve::{Hub, line},
@@ -30,15 +33,18 @@ const FAILED: &str =
 
 const QUERY: &str = "query($owner: String!, $name: String!) {
   repository(owner: $owner, name: $name) {
-    pullRequests(first: 60, orderBy: {field: UPDATED_AT, direction: DESC}) { nodes {
-      number title url state headRefName isCrossRepository createdAt
-      commits(last: 5) { nodes { commit { committedDate parents { totalCount } } } }
-      comments(last: 20) { nodes { createdAt bodyText url authorAssociation } } } }
+    pullRequests(first: 60, orderBy: {field: UPDATED_AT, direction: DESC}) { nodes { ...pull } }
     issues(first: 40, orderBy: {field: UPDATED_AT, direction: DESC}) { nodes {
-      number title url state
+      number title url state createdAt bodyText authorAssociation
       comments(last: 20) { nodes { createdAt bodyText url authorAssociation } } } }
     BRANCHES
   }
+  PULLS
+}
+fragment pull on PullRequest {
+  number title url state headRefName isCrossRepository createdAt bodyText authorAssociation
+  commits(last: 5) { nodes { commit { committedDate parents { totalCount } statusCheckRollup { state } } } }
+  comments(last: 20) { nodes { createdAt bodyText url authorAssociation } }
 }";
 
 /// One of them, as a pool names it. The key is its name in one word.
@@ -63,6 +69,15 @@ pub struct Teammate {
     /// The full path of a file that only it writes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     file: Option<PathBuf>,
+    /// Its number or mail address in Messages. With it Spool may write to it from this Mac.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    messages: Option<String>,
+    /// The label of the issues that Spool hands it there by itself, one after the other.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    work: Option<String>,
+    /// Whether it may merge its own pull requests once every check has passed.
+    #[serde(default, skip_serializing_if = "crate::spec::is_false")]
+    merges: bool,
 }
 
 impl Teammate {
@@ -95,10 +110,35 @@ impl Teammate {
             "the file of teammate {name} has to be a full path"
         );
         ensure!(
+            self.messages.as_deref().is_none_or(talk::address),
+            "`messages` of teammate {name} has to be a number such as +15550100000 or a mail address"
+        );
+        ensure!(
+            self.work.is_none()
+                || self
+                    .work()
+                    .is_some_and(|(_, l, _)| line(l, 50) == l && !l.is_empty()),
+            "`work` of teammate {name} is a label of at most 50 letters, and needs `project` and `messages` too"
+        );
+        ensure!(
             self.project.is_some() || self.file.is_some(),
             "teammate {name} needs a project or a file, where its work can be seen"
         );
         Ok(())
+    }
+
+    /// Where it leaves its signs. The rest of the entry says nothing about them.
+    fn leaves(&self) -> (&Option<String>, &[String], &Option<PathBuf>) {
+        (&self.project, &self.branches, &self.file)
+    }
+
+    /// The project, the label there and the address, for one that Spool keeps supplied.
+    fn work(&self) -> Option<(&str, &str, &str)> {
+        Some((
+            self.project.as_deref()?,
+            self.work.as_deref()?,
+            self.messages.as_deref()?,
+        ))
     }
 
     fn branches<'a>(&'a self, name: &'a String) -> &'a [String] {
@@ -162,7 +202,7 @@ impl Seen {
 }
 
 /// The seconds of a time as GitHub writes it, such as 2026-01-02T08:00:00Z.
-fn seconds(time: &Value) -> Option<u64> {
+pub fn seconds(time: &Value) -> Option<u64> {
     let part = |at: usize, long: usize| time.as_str()?.get(at..at + long)?.parse::<u64>().ok();
     let (year, month, day) = (part(0, 4)?, part(5, 2)?, part(8, 2)?);
     // A year that begins in March has its leap day at the end.
@@ -199,7 +239,13 @@ fn ask(dir: &Path, project: &str, branches: &[&String]) -> Result<Value> {
     let refs = branches.iter().enumerate().map(|(n, branch)| {
         format!("b{n}: refs(refPrefix: \"refs/heads/{branch}/\", first: 100) {{ nodes {{ name target {{ ... on Commit {{ committedDate }} }} }} }}\n")
     });
-    let query = QUERY.replace("BRANCHES", &refs.collect::<String>());
+    // Where many work, those that changed last are all of the last hour.
+    let pulls = branches.iter().enumerate().map(|(n, branch)| {
+        format!("p{n}: search(query: \"repo:{project} is:pr head:{branch}/ sort:updated-desc\", type: ISSUE, first: 10) {{ nodes {{ ...pull }} }}\n")
+    });
+    let query = QUERY
+        .replace("BRANCHES", &refs.collect::<String>())
+        .replace("PULLS", &pulls.collect::<String>());
     let fields = [
         format!("owner={owner}"),
         format!("name={name}"),
@@ -208,10 +254,12 @@ fn ask(dir: &Path, project: &str, branches: &[&String]) -> Result<Value> {
     let mut argv = vec!["gh", "api", "graphql"];
     argv.extend(fields.iter().flat_map(|field| ["-f", field]));
     let out = Hub::call(dir, &argv, &[]).ok().filter(|out| out.success);
-    let said: Value = serde_json::from_slice(&out.context(FAILED)?.stdout).context(FAILED)?;
-    let found = &said["data"]["repository"];
-    ensure!(found.is_object(), FAILED);
-    Ok(found.clone())
+    let mut said: Value = serde_json::from_slice(&out.context(FAILED)?.stdout).context(FAILED)?;
+    let mut found = said["data"]["repository"].take();
+    let pulls = found["pullRequests"]["nodes"].as_array_mut();
+    let own = (0..branches.len()).map(|n| &said["data"][format!("p{n}")]);
+    pulls.context(FAILED)?.extend(own.flat_map(nodes).cloned());
+    Ok(found)
 }
 
 /// What one of them left in a repository, and what it has open there.
@@ -250,15 +298,23 @@ fn signs(found: &Value, project: &str, name: &String, of: &Teammate) -> (Vec<Sig
             let at = &last["commit"]["committedDate"];
             sign(at, format!("Pushed to #{number}"), &url, None);
         }
-        if pull["state"] == "OPEN" {
-            open.push(work(pull));
+        let mut work = work(pull);
+        // Then it is somebody else's turn.
+        if let Some(last) = nodes(&pull["commits"]).last()
+            && last["commit"]["statusCheckRollup"]["state"] == "SUCCESS"
+        {
+            work["green"] = json!(true);
+        }
+        if pull["state"] == "OPEN" && !open.contains(&work) {
+            open.push(work);
         }
     }
     for (kind, row) in ["pullRequests", "issues"]
         .iter()
         .flat_map(|kind| nodes(&found[*kind]).map(move |row| (*kind, row)))
     {
-        for comment in nodes(&row["comments"]) {
+        // The first words there are those of whoever opened it.
+        for comment in std::iter::once(row).chain(nodes(&row["comments"])) {
             let said = comment["bodyText"].as_str().unwrap_or_default();
             let trusted = comment["authorAssociation"].as_str();
             let trusted = matches!(trusted, Some("OWNER" | "MEMBER" | "COLLABORATOR"));
@@ -270,7 +326,11 @@ fn signs(found: &Value, project: &str, name: &String, of: &Teammate) -> (Vec<Sig
                 let start = said.trim_start().get(..with.len());
                 start.is_some_and(|start| start.eq_ignore_ascii_case(with))
             };
-            let what = if begins(TAKES) { "Took" } else { "Wrote in" };
+            let what = match begins(TAKES) {
+                _ if std::ptr::eq(comment, row) => "Opened",
+                true => "Took",
+                false => "Wrote in",
+            };
             let asks =
                 begins(WAITS).then(|| line(said.trim_start().lines().next().unwrap_or(""), 300));
             sign(at, format!("{what} #{number}"), &text(comment, "url"), asks);
@@ -301,7 +361,10 @@ pub fn look(pool: &Pool, state: &Path) -> Result<()> {
     // `gh` starts there.
     fs::create_dir_all(state)?;
     let mut all: Map<Seen> = read(&path(state)).unwrap_or_default();
-    all.retain(|name, seen| pool.teammates.get(name) == Some(&seen.of));
+    all.retain(|name, seen| {
+        let of = pool.teammates.get(name);
+        of.is_some_and(|of| of.leaves() == seen.of.leaves())
+    });
     let mut projects = Map::<Vec<&String>>::new();
     for (name, of) in &pool.teammates {
         let seen = all.entry(name.clone()).or_insert_with(|| Seen {
@@ -353,7 +416,7 @@ pub fn view(pool: &Pool, state: &Path, at: u64) -> Value {
     };
     let rows = pool.teammates.iter().map(|(name, of)| {
         let none = Seen::default();
-        let seen = all.get(name).filter(|seen| seen.of == *of).unwrap_or(&none);
+        let seen = all.get(name).filter(|seen| seen.of.leaves() == of.leaves()).unwrap_or(&none);
         let last = seen.last.as_ref();
         let known = agents::ALL.iter().find(|agent| agent.id == of.kind);
         let row = json!({
@@ -374,11 +437,38 @@ pub struct Options {
     /// Look now. Otherwise this is what the queue saw in the last minutes.
     #[arg(long)]
     refresh: bool,
+    /// Write the words that hand one issue to this one. You send them, or --send does.
+    #[arg(long, value_name = "NAME", requires = "issue", conflicts_with_all = ["refresh", "talk"])]
+    pub hand: Option<String>,
+    /// The number of that issue.
+    #[arg(long, value_name = "NUMBER", requires = "hand")]
+    issue: Option<u64>,
+    /// Send them from Messages on this Mac, to the address in the pool.
+    #[arg(long, requires = "hand")]
+    send: bool,
+    /// Look, then thank, hand over the next issue and ask where nothing moves, as the
+    /// queue does every five minutes. This can send messages.
+    #[arg(long, conflicts_with_all = ["hand", "talk"])]
+    go_on: bool,
+    /// Read all that was said with this one.
+    #[arg(long, value_name = "NAME", conflicts_with = "refresh")]
+    talk: Option<String>,
 }
+pub use talk::text;
 
 pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
-    if options.refresh {
+    if let (Some(name), Some(issue)) = (&options.hand, options.issue) {
+        fs::create_dir_all(state)?;
+        return talk::hand(pool, state, name, issue, options.send);
+    }
+    if let Some(name) = &options.talk {
+        return talk::said(pool, state, name);
+    }
+    if options.refresh || options.go_on {
         look(pool, state)?;
+    }
+    if options.go_on {
+        talk::go_on(pool, state)?;
     }
     Ok(json!({"teammates":view(pool, state, now())}))
 }
@@ -392,7 +482,7 @@ pub fn follow(pool: &Pool, state: &Path) -> Sender<()> {
     let (pool, state) = (pool.clone(), state.to_owned());
     thread::spawn(move || {
         loop {
-            let _ = look(&pool, &state);
+            let _ = look(&pool, &state).and_then(|()| talk::go_on(&pool, &state));
             if stopped.recv_timeout(EVERY) != Err(RecvTimeoutError::Timeout) {
                 break;
             }

@@ -72,7 +72,7 @@ export function WhatsNew({app,locked}:{app:App;locked:boolean}){
     {error&&<div className="upLine upError" role="alert">{error}</div>}
     {!news?!error&&<Spin text="Reading what’s new…"/>:<>
       {!!news.unread&&<div className="newsUnread" role="status">
-        <WorkerMark id={readers[0]} of="model" size={26}/>
+        <WorkerMark id={readers[0]} of="model" size={24}/>
         <div><b>{news.unread} new {news.unread===1?'entry':'entries'}</b>
           <small>{readers.length?`${workerName(readers[0]!)} can read them and pick out what affects this factory. One call.`:'Enable a worker that can write alone to have them read.'}</small></div>
         <button className="btn primary" disabled={!!busy||locked||!readers.length} onClick={()=>void act('read',()=>call<News>({op:'newsRead',resources:readers}))}>

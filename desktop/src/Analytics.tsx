@@ -18,7 +18,7 @@ type Stats = {
 type Day = Stats & {day_start:number}
 export type AnalyticsReport = {
   version:number; pool_sha256:string; days:number; since:number; as_of:number
-  workload:Stats; current:Stats; previous:Stats; lead:Stats; qualifications:Stats; trend:Day[]
+  workload:Stats; current:Stats; previous:Stats; lead:Stats; trend:Day[]
   workers:Record<string,Stats>; groups:Record<string,Stats>; models:Record<string,Stats>
   coverage:{records:number; unreadable:number; truncated:boolean; ungrouped_calls:number; unmodeled_calls:number; unattributed_units:number}
   spend?:Spending
@@ -170,7 +170,7 @@ function Compare({report,snapshot,onWorker}:Loaded){
       <span className="push"/>
       <label className="search"><Search size={16}/><input type="search" value={query}
         onChange={e=>setQuery(e.target.value)} aria-label={'Filter '+dimensions[dim].toLowerCase()}
-        placeholder={'Filter '+dimensions[dim].toLowerCase()}/></label>
+        placeholder="Filter"/></label>
     </div>
     {unknown>0&&rows.length>0&&<p className="caption">{formatNum(unknown)} of {count(report.workload.calls,'call')} {dim==='models'?'did not name a model':'have no account'} and are missing here.</p>}
     {rows.length?<div className="tableWrap">
@@ -209,7 +209,7 @@ function Compare({report,snapshot,onWorker}:Loaded){
 
 function Coverage({report:r}:{report:AnalyticsReport}){
   const c=r.coverage
-  const rows:[string,Stats][]=[['With the pool as it is now',r.current],['Before the pool changed',r.previous],['Chats with the leader',r.lead],['Tests of models',r.qualifications]]
+  const rows:[string,Stats][]=[['With the pool as it is now',r.current],['Before the pool changed',r.previous],['Chats with the leader',r.lead]]
   return <details className="anCoverage">
     <summary><ChevronRight size={16}/>About these numbers<span>{count(c.records,'record')} read</span></summary>
     <div>

@@ -3,7 +3,7 @@
 mod standby;
 use super::*;
 use crate::engine::{Choice, Engine};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 const LOOKBACK: usize = 128;
 const MIN_VERIFIED: usize = 3;
@@ -118,18 +118,21 @@ pub(crate) fn forecast(
         .filter(|id| !choice.excluded.contains_key(*id))
         .map(|id| (id.clone(), Samples::default()))
         .collect();
-    let (mut entries, unreadable) = queue.entries(&BTreeSet::new())?;
+    let (mut entries, unreadable) = queue.entries()?;
     entries.retain(|e| {
         e.evidence_recorded
-            && matches!(e.status, Status::Verified | Status::Failed)
+            && matches!(
+                e.status,
+                Status::Verified | Status::Failed | Status::Unanswered
+            )
             && e.identity.pool_sha256 == pool_hash
             && e.handoffs == 0
             && e.action.as_ref().is_some_and(|id| samples.contains_key(id))
     });
     entries.sort_unstable_by_key(|e| std::cmp::Reverse((e.updated_at, e.submitted_ns)));
     let mut damaged = Vec::new();
-    // Inputs already found to belong to another family.
-    let mut others: BTreeSet<&str> = BTreeSet::new();
+    // Inputs whose family has already been read from mission.json.
+    let mut families: BTreeMap<&str, bool> = BTreeMap::new();
     for e in entries.iter().take(LOOKBACK) {
         let Some(group) = e.action.as_ref().and_then(|id| samples.get_mut(id)) else {
             continue;
@@ -139,18 +142,22 @@ pub(crate) fn forecast(
         // family. Do not read their files.
         let input = &e.identity.input_sha256;
         let seen = group.inputs.get(input);
-        if others.contains(input.as_str())
-            || seen.is_some_and(|timed| *timed || e.status == Status::Failed)
+        let family_match = families.get(input.as_str()).copied();
+        if family_match == Some(false)
+            || seen.is_some_and(|timed| *timed || e.status != Status::Verified)
         {
             continue;
         }
-        let Ok(family) = read::<Family>(&queue.path(&e.id).join("mission.json")) else {
-            damaged.push(e.id.as_str());
-            continue;
-        };
-        if family.family != engine.mission.family {
-            others.insert(input.as_str());
-            continue;
+        if family_match.is_none() {
+            let Ok(family) = read::<Family>(&queue.path(&e.id).join("mission.json")) else {
+                damaged.push(e.id.as_str());
+                continue;
+            };
+            let matched = family.family == engine.mission.family;
+            families.insert(input.as_str(), matched);
+            if !matched {
+                continue;
+            }
         }
         if ledger.pending.contains_key(&e.run) {
             continue;

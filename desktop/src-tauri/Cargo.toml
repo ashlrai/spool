@@ -1,6 +1,6 @@
 [package]
 name = "spool-desktop"
-version = "0.1.11"
+version = "0.1.18"
 edition = "2024"
 rust-version = "1.92"
 license = "MIT"
@@ -28,7 +28,7 @@ rfd = { version = "0.18", default-features = false, features = ["gtk3", "common-
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
-tauri = { version = "2", features = ["tray-icon"], optional = true }
+tauri = { version = "2", features = ["macos-private-api", "tray-icon"], optional = true }
 tempfile = "3"
 
 # For the notification on a Mac. Tauri brings all three anyway.

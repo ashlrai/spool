@@ -162,7 +162,16 @@ pub(super) fn register(p: &Producer) -> Result<Value> {
             "plan job ID already used"
         );
     }
-    fs::create_dir_all(open_dir(q))?;
+    let open = open_dir(q);
+    if !open.try_exists()? {
+        // Index every earlier plan too, and publish the index only once it is whole.
+        let next = open.with_extension("next");
+        fs::create_dir_all(&next)?;
+        for earlier in ids(q)? {
+            fs::write(next.join(earlier), b"")?;
+        }
+        fs::rename(next, &open)?;
+    }
     fs::write(open_path(q, id)?, b"")?;
     save(&dest, &item)?;
     reply(&item, false)
@@ -228,7 +237,8 @@ fn ids(q: &Queue) -> Result<BTreeSet<String>> {
 }
 
 fn open_dir(q: &Queue) -> PathBuf {
-    q.dir.join("registered").join("open")
+    // An `open` directory may be partial. Never trust one; this index replaces it.
+    q.dir.join("registered").join("open-v2")
 }
 
 fn open_path(q: &Queue, id: &str) -> Result<PathBuf> {
@@ -263,7 +273,11 @@ fn open_ids(q: &Queue) -> Result<BTreeSet<String>> {
     Ok(names)
 }
 
-pub(in crate::queue) fn summarize(q: &Queue, summary: &mut Value) -> Result<()> {
+pub(in crate::queue) fn summarize(
+    q: &Queue,
+    summary: &mut Value,
+    omitted: impl Fn(&str) -> Result<Option<Value>>,
+) -> Result<()> {
     let mut plans = Map::new();
     let jobs: Map<_> = summary["jobs"]
         .as_array()
@@ -277,10 +291,22 @@ pub(in crate::queue) fn summarize(q: &Queue, summary: &mut Value) -> Result<()> 
             continue;
         };
         let mut row = t.report();
-        if let Some(job) = t.progress.job.as_ref().and_then(|name| jobs.get(name)) {
-            row["job_status"] = job["status"].clone();
-            if let (Some(spent), Some(units)) = (t.progress.promoted_units, job["units"].as_u64()) {
-                row["units"] = json!(spent.saturating_add(units));
+        if let Some(name) = t.progress.job.as_ref() {
+            let extra;
+            let job = match jobs.get(name) {
+                Some(job) => Some(*job),
+                None => {
+                    extra = omitted(name)?;
+                    extra.as_ref()
+                }
+            };
+            if let Some(job) = job {
+                row["job_status"] = job["status"].clone();
+                if let (Some(spent), Some(units)) =
+                    (t.progress.promoted_units, job["units"].as_u64())
+                {
+                    row["units"] = json!(spent.saturating_add(units));
+                }
             }
         }
         plans.insert(id, row);
@@ -310,7 +336,13 @@ impl Inbox {
             if self.done.contains(&id) {
                 continue;
             }
-            let Ok(t) = ticket(q, &id) else { continue };
+            let Ok(t) = ticket(q, &id) else {
+                if path(q, &id)?.symlink_metadata().is_ok() {
+                    ready.push(id.clone());
+                    self.done.insert(id);
+                }
+                continue;
+            };
             if !matches!(
                 t.progress.status,
                 State::Queued | State::Waiting | State::Stopped
@@ -341,7 +373,17 @@ pub(in crate::queue) fn step(
     deadline: Option<Instant>,
     cancelled: &AtomicBool,
 ) -> Result<()> {
-    let mut t = ticket(q, id)?;
+    let mut t = match ticket(q, id) {
+        Ok(t) => t,
+        Err(_) if path(q, id)?.symlink_metadata().is_ok() => {
+            let _edit = q.edit()?;
+            if cancel_children(q, id, 32)? {
+                close_open(q, id)?;
+            }
+            return Ok(());
+        }
+        Err(e) => return Err(e),
+    };
     if t.closed() {
         let _edit = q.edit()?;
         if cancel_children(q, id, t.checks)? {

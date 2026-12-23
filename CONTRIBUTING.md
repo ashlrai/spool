@@ -65,10 +65,16 @@ cargo build --locked
 This runs every check in [`checks.json`](checks.json) that your change can
 affect, several at once, and remembers what passed. The first run takes all of
 them. `--list` shows what would run and `--only ID` runs one. A pull request
-runs the same checks on Linux, except `app`, which needs a Mac, and
-[`tests/windows.py`](tests/windows.py) on Windows. What differs on a Mac runs after
-the merge. If that fails, an issue says so until `main` is repaired, and nothing is
-released before.
+runs the same checks on Linux and compiles for Windows. What needs a Mac, and
+[`tests/windows.py`](tests/windows.py) on Windows, runs after the merge. If that
+fails, an issue says so until `main` is repaired, and nothing is released before.
+
+If a change touches paths, processes, files that are open or line ends, try it on
+Windows before it lands, in this project or in your fork:
+
+```sh
+gh workflow run windows.yml --ref YOUR-BRANCH
+```
 
 Some tests are left out, because they need a download: training with the
 [weights](training/README.md), SSH to test servers on your own computer with
@@ -119,6 +125,9 @@ the files that decide whether a change is right.
 jobs of a factory to two versions of Spool and says how soon each had checked
 results. Stand-ins take as long and end as the agents did, so nobody is asked, and
 the factory stays as it is.
+`python3 bench/ways.py --help` tells how to give changes that landed once more, to
+several models and ways of working. It asks real agents, up to a share of a plan that
+you name.
 
 Report the exact command, task count and budget for a performance claim.
 Distinguish offline fixtures, loopback tests and live provider results.

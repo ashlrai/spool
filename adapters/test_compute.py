@@ -10,10 +10,12 @@ import subprocess
 import sys
 import tempfile
 import time
+import tracemalloc
 import unittest
 from unittest.mock import Mock, patch
 
 import compute as m
+import together
 
 
 FIELDS = {
@@ -22,7 +24,7 @@ FIELDS = {
     "swap_in_bytes_per_sec", "swap_out_bytes_per_sec", "load_1m", "compressed_bytes",
     "commit_limit_bytes", "commit_used_bytes", "memory_pressure", "pressure",
     "disk_total_bytes", "disk_free_bytes", "disk_available_bytes", "disk_pressure", "model_servers",
-    "on_battery",
+    "on_battery", "idle_seconds",
 }
 
 
@@ -50,6 +52,10 @@ def sample(machine, seconds=0.25, programs=()):
         result = m.sample(machine)
     sleep.assert_called_once_with(0.25)
     return result
+
+
+def listing(text=b""):
+    return contextlib.nullcontext(Mock(stdout=io.BytesIO(text), returncode=0))
 
 
 class ComputeTests(unittest.TestCase):
@@ -138,6 +144,7 @@ class ComputeTests(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform == "darwin", "CoreFoundation")
     def test_the_real_reading_of_a_mac_is_at_least_what_is_free(self):
+        together.outside(self, "The Mac's own answer")
         usage = self.usage(Path.home())
         room = m.mac_available(Path.home())
         self.assertTrue(usage.free - m.GIB <= room <= usage.total, (usage, room))
@@ -148,9 +155,11 @@ class ComputeTests(unittest.TestCase):
         env = {k: os.environ[k] for k in ("SystemRoot", "WINDIR", "PATH", "TEMP", "TMP") if k in os.environ}
         env["SPOOL_PRIVATE_FIXTURE"] = "never include my private context"
         start = int(time.time())
-        result = subprocess.run(
-            [sys.executable, "-I", "-S", "-"], input=raw, env=env, capture_output=True, timeout=10,
-        )
+        with tempfile.TemporaryDirectory() as home:  # The Spool installed here would add its version.
+            result = subprocess.run(
+                [sys.executable, "-I", "-S", "-"], input=raw, env={**env, "HOME": home, "USERPROFILE": home},
+                capture_output=True, timeout=10,
+            )
         self.assertEqual(result.returncode, 0)
         self.assertFalse(result.stderr)
         self.assertLess(len(result.stdout), 1024)
@@ -216,10 +225,46 @@ class ComputeTests(unittest.TestCase):
     def test_programs_are_read_as_macos_and_linux_print_them(self):
         text = (b"  1024     0:01.50 /sbin/launchd\n1048576   90:12.42 omlx-server  -a b\n"
                 b"  2048 1-02:03:04 ollama serve\n     0 00:00:00 \n")
-        with patch.object(m.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, text)):
+        with patch.object(m.subprocess, "Popen", return_value=listing(text)):
             rows = list(m.running())
         self.assertEqual(rows, [(1024**2, 1.5, "/sbin/launchd"), (m.GIB, 5412.42, "omlx-server  -a b"),
                                 (2 * 1024**2, 93784, "ollama serve"), (0, 0, "")])
+
+    def test_the_list_of_programs_is_never_held_whole(self):
+        child = "for _ in range(4000): print('1024 0:01.00 cc ' + 'x' * 1000)"
+        real = subprocess.Popen
+
+        def ps(_command, **kwargs):
+            kwargs.pop("env")
+            return real([sys.executable, "-I", "-S", "-c", child], **kwargs)
+
+        tracemalloc.start()
+        try:
+            with patch.object(m.subprocess, "Popen", side_effect=ps):
+                self.assertEqual(sum(1 for _ in m.running()), 4000)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        self.assertLess(peak, 400_000)
+
+    def test_system_probes_do_not_inherit_the_callers_environment(self):
+        seen = []
+
+        def run(argv, **kwargs):
+            seen.append((argv[0], kwargs.get("env", "inherited")))
+            return subprocess.CompletedProcess([], 0, b"")
+
+        def popen(argv, **kwargs):
+            run(argv, **kwargs)
+            return listing()
+
+        mac = m.Mac.__new__(m.Mac)
+        with patch.object(m.subprocess, "run", side_effect=run), \
+                patch.object(m.subprocess, "Popen", side_effect=popen):
+            self.assertEqual(list(m.running()), [])
+            self.assertIsNone(m.optional(mac.idle))
+        clean = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin"}
+        self.assertEqual(seen, [("ps", clean), ("ioreg", clean)])
 
     def test_each_system_says_whether_it_runs_on_its_battery(self):
         def new(kind):
@@ -248,6 +293,14 @@ class ComputeTests(unittest.TestCase):
                 self.assertIs(host.on_battery(), battery, name)
         if sys.platform == "darwin":
             self.assertIn(m.Mac().on_battery(), (True, False))
+
+    def test_a_mac_says_how_long_nobody_touched_it(self):
+        mac = m.Mac.__new__(m.Mac)
+        for said, idle in ((b'  "HIDIdleTime" = 9000000000\n  "HIDIdleTime" = 61500000000\n', 9), (b"", None)):
+            with patch.object(m.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, said)):
+                self.assertEqual(m.optional(mac.idle), idle)
+        # No other system tells it, and that is not zero seconds.
+        self.assertIsNone(sample(Fixture())["idle_seconds"])
 
     def test_gaps_regressions_and_suspend_never_invent_an_idle_sample(self):
         for last in (None, (99, 150), (150, 50), (100, 100)):

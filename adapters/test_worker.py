@@ -7,6 +7,8 @@ import os
 import signal
 import socket
 from pathlib import Path
+import runpy
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -69,7 +71,7 @@ with patch("http.client.HTTPSConnection") as remote, patch("http.client.HTTPConn
             assert '"replacements":' in prompt and '"edits":' not in prompt
         conn.getresponse.assert_called_once()
         conn.close.assert_called_once()
-        if status != 200:
+        if status != 200 and (status, sys.argv[1]) != (400, "anthropic"):
             response.read.assert_not_called()
 """
 FAKE_CLI = """
@@ -325,19 +327,26 @@ class AdapterTests(unittest.TestCase):
     def test_a_call_can_ask_for_an_effort_and_codex_for_its_fast_mode(self):
         for name, extra, passed in [
             ("claude", ["--effort", "max"], ["--effort", "max"]),
+            ("glm", ["--effort", "high"], ["--effort", "high"]),
             ("grok", ["--effort", "high"], ["--reasoning-effort", "high"]),
             ("codex", ["--effort", "xhigh", "--fast"], ["-c", 'model_reasoning_effort="xhigh"', "-c", 'service_tier="fast"']),
         ]:
             with self.subTest(provider=name):
-                self.fake_cli(name, FAKE_CLI)
+                self.fake_cli("claude" if name == "glm" else name, FAKE_CLI)
+                if name == "glm":
+                    self.env["ZAI_CODING_PLAN_KEY"] = "KEY_STUB"
                 self.expect_ok(self.invoke(name, "--allow-remote", "--model", "test", *extra))
                 argv = json.loads((self.home / "called").read_text())[1]
                 at = argv.index("--model")
                 self.assertEqual(argv[at:at + 2 + len(passed)], ["--model", "test", *passed])
                 (self.home / "called").unlink()
+        self.assertEqual(
+            worker.agy_command("gemini-4-neon", "high")[worker.agy_command("gemini-4-neon", "high").index("--effort"):][:2],
+            ["--effort", "high"],
+        )
         # What a tool does not know, or could read as more than one word, never reaches it.
         for name, *extra in [
-            ("agy", "--model", "gemini-4-test", "--effort", "high"),
+            ("agy", "--model", "gemini-4-test", "--effort", 'high" x="'),
             ("claude", "--fast"),
             ("codex", "--effort", 'high" x="'),
             ("codex", "--effort", ""),
@@ -417,7 +426,7 @@ else:
             ANTHROPIC_BASE_URL="https://example.invalid",
             ZAI_CODING_PLAN_KEY="glm-stub",
         )
-        args = SimpleNamespace(provider="claude", model=None, effort=None, fast=False, timeout=2, quota_events=False, replace=False, steps=worker.Steps(), reading=worker.Reading())
+        args = SimpleNamespace(provider="claude", model=None, effort=None, fast=False, timeout=2, quota_events=False, replace=False, console=None, release=None, steps=worker.Steps(), reading=worker.Reading())
         with (
             patch.dict(os.environ, self.env, clear=True),
             patch.object(sys, "platform", "darwin"),
@@ -447,7 +456,7 @@ else:
             lookup.assert_not_called()
 
     def test_invalid_macos_username_is_private_and_stops_before_dispatch(self):
-        args = SimpleNamespace(provider="claude", model=None, effort=None, fast=False, timeout=2, quota_events=True, replace=False, steps=worker.Steps())
+        args = SimpleNamespace(provider="claude", model=None, effort=None, fast=False, timeout=2, quota_events=True, replace=False, console=None, release=None, steps=worker.Steps())
         with (
             patch.dict(os.environ, self.env, clear=True),
             patch.object(sys, "platform", "darwin"),
@@ -1370,6 +1379,7 @@ time.sleep(30)
 
     def gone(self, name):
         """The process whose number is in this file has ended."""
+        together.outside(self, "ps")
         pid = (self.home / name).read_text().strip()
         state = subprocess.run(["ps", "-o", "stat=", "-p", pid], capture_output=True, text=True)
         self.assertIn(state.stdout.strip()[:1], ("", "Z"), name)
@@ -1715,6 +1725,107 @@ print("You are not authenticated.")
             if name == "ollama":
                 self.assertEqual(body["format"], "json")
 
+    def models(self, name="m:7b"):
+        """An Ollama that is not running, with one model in a folder of its own."""
+        family, tag = name.split(":")
+        manifest = self.home / "models/manifests/registry.ollama.ai/library" / family / tag
+        manifest.parent.mkdir(parents=True)
+        manifest.write_text("{}")
+        with socket.socket() as free:
+            free.bind(("127.0.0.1", 0))
+            port = free.getsockname()[1]
+        return port, ("ollama", "--port", str(port), "--models", str(self.home / "models"), "--model")
+
+    @unittest.skipIf(worker.WINDOWS, "a link needs special rights there")
+    def test_a_running_call_keeps_the_folder_it_began_with(self):
+        for kit in ("old", "new"):
+            (self.home / kit).mkdir()
+            for name in ("worker.py", "devin_inventory.py"):
+                shutil.copy(Path(worker.__file__).with_name(name), self.home / kit)
+        link = self.home / "kit"
+        link.symlink_to("old")
+        running = runpy.run_path(str(link / "worker.py"))
+        link.unlink()
+        link.symlink_to("new")
+        self.assertEqual(running["devin_companion"](), (self.home / "old/devin_inventory.py").resolve())
+
+    @unittest.skipIf(worker.WINDOWS, "a stand-in for Ollama needs a shebang")
+    def test_ollama_is_started_when_nothing_answers_and_serves_the_next_call_too(self):
+        self.fake_cli("ollama", f"""
+import json, os, sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+assert sys.argv[1:] == ["serve"] and "TMPDIR" not in os.environ
+class Handler(BaseHTTPRequestHandler):
+    def do_POST(self):
+        self.rfile.read(int(self.headers["Content-Length"]))
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(json.dumps(dict(
+            done=True, message=dict(content={json.dumps(ANSWER)!r}), prompt_eval_count=9, eval_count=2)).encode())
+    def log_message(self, *_): pass
+with open(os.environ["HOME"] + "/started", "a") as log:
+    print(os.getppid(), os.environ["OLLAMA_MODELS"], file=log)
+host, port = os.environ["OLLAMA_HOST"].split(":")
+HTTPServer((host, int(port)), Handler).serve_forever()
+""")
+        port, args = self.models()
+        self.env["TMPDIR"] = str(self.home)
+        self.observe("local", "available", "model_listed", *args, "m:7b")
+        self.observe("local", "unavailable", "model_missing", *args, "m:8b")
+        self.assertFalse((self.home / "started").exists())
+        for _ in range(2):
+            self.expect_ok(self.invoke(*args, "m:7b"), tokens=11)
+        ((keeper, models),) = map(str.split, (self.home / "started").read_text().splitlines())
+        self.assertEqual(models, str(self.home / "models"))
+        # What is asked to stop takes along the server that it started.
+        os.kill(int(keeper), signal.SIGTERM)
+        for _ in range(500):
+            if not worker.answers(port):
+                break
+            time.sleep(0.01)
+        self.assertFalse(worker.answers(port))
+
+    def test_ollama_that_somebody_else_started_is_used_and_never_ended(self):
+        port, requests = self.serve({"done": True, "message": {"content": json.dumps(ANSWER)}})
+        _, args = self.models()
+        args = [port if word == args[2] else word for word in args]
+        self.expect_ok(self.invoke(*args, "m:7b"))
+        self.assertEqual([path for path, *_ in requests], ["/api/chat"])
+        self.assertTrue(worker.answers(int(port)))
+
+    def test_a_server_ends_after_three_looks_without_a_model(self):
+        port, args = self.models()
+        with patch.object(sys, "argv", ["worker", *args, "m:7b", "--serve"]):
+            args = worker.options()
+        for looks, waits in (([True, False, False, True, False, False, False], 7), ([False] * 3, 3)):
+            with patch.object(worker, "ollama_program", return_value="ollama"), \
+                    patch.object(worker.signal, "signal"), patch.object(worker.time, "sleep") as sleep, \
+                    patch.object(worker, "holds_model", side_effect=looks), \
+                    patch.object(worker.subprocess, "Popen") as start:
+                start.return_value.poll.return_value = None
+                worker.serve(args)
+                self.assertEqual(sleep.call_count, waits)
+                start.return_value.terminate.assert_called_once()
+        port, _ = self.serve({"models": [{"name": "m:7b", "size": 9}]})
+        self.assertTrue(worker.holds_model(int(port)))
+        port, _ = self.serve({"models": []})
+        self.assertFalse(worker.holds_model(int(port)))
+
+    def test_a_server_of_its_own_needs_ollama_and_another_port(self):
+        with patch.object(worker, "answers", return_value=False), \
+                patch.object(worker, "ollama_program", return_value=None):
+            _, args = self.models()
+            with patch.object(sys, "argv", ["worker", *args, "m:7b"]):
+                self.assertEqual(worker.prerequisites(worker.options()), ("unavailable", "server_unreachable"))
+        for wrong in (
+            ("ollama", "--models", "/models"), ("ollama", "--models", "/models", "--port", "11434"),
+            ("local", "--models", "/models", "--port", "8001"), ("ollama", "--port", "11435", "--serve"),
+            ("ollama", "--models", "models", "--port", "11435"),
+        ):
+            with self.subTest(wrong=wrong), patch.object(sys, "argv", ["worker", *wrong, "--model", "m"]):
+                with self.assertRaises(worker.Refusal):
+                    worker.options()
+
     def test_ollama_generation_flags_are_provider_specific(self):
         for name in {"local", *worker.API, *worker.CLI} - {*worker.ANY}:
             argv = ["worker", name, "--allow-remote", "--model", "gemini-fixture"]
@@ -1814,6 +1925,7 @@ print("You are not authenticated.")
             version=1,
             stage="retry",
             hints=["Handle zero."],
+            proposal_rejections=["The proposal did not include any edits."],
             previous_edits={"x.py": "rejected"},
             extra="DO_NOT_FORWARD",
         )
@@ -1823,12 +1935,16 @@ print("You are not authenticated.")
             self.assertEqual(task["files"], REQUEST["files"])
             self.assertNotIn("DO_NOT_FORWARD", json.dumps(task))
             self.assertEqual(task["feedback"]["verifier_hints"], ["Handle zero."])
+            self.assertEqual(task["feedback"]["proposal_rejections"], feedback["proposal_rejections"])
             self.assertEqual("rejected_edits" in task["feedback"], role == "writer")
         # Long edits come as a diff. Without a hint, a message says what happened.
         told = dict(version=1, stage="retry", hints=[], previous_diff="-old\n+bad\n", message="It was unchanged.")
         shown = json.loads(worker.task_text(dict(REQUEST, feedback=json.dumps(told))))["feedback"]
         self.assertEqual((shown["rejected_diff"], shown["message"]), ("-old\n+bad\n", "It was unchanged."))
-        for bad in (dict(previous_edits={"other": "bad"}), dict(previous_diff=["bad"]), dict(message=1)):
+        for bad in (
+            dict(previous_edits={"other": "bad"}), dict(previous_diff=["bad"]),
+            dict(message=1), dict(proposal_rejections=["valid", 1]),
+        ):
             with self.assertRaises(worker.Refusal):
                 worker.task_text(dict(REQUEST, feedback=json.dumps(dict(feedback, **bad))))
         old = dict(REQUEST, feedback="Previous proposal failed.")
@@ -1884,6 +2000,82 @@ print("You are not authenticated.")
             capture_output=True,
             timeout=5,
         )
+
+    LIMITED = dict(type="error", error=dict(type="invalid_request_error", message="You have reached your specified "
+                   "API usage limits. You will regain access on 2030-01-01 at 00:00 UTC."))
+
+    def test_an_organization_that_reached_its_own_limit_says_until_when(self):
+        until = b',"resets_at":1893456000}'
+        self.expect_end(self.invoke_mock_http("anthropic", 400, self.LIMITED), 75, QUOTA_RECEIPT[:-1] + until)
+        # Nothing says when somebody pays.
+        low = dict(error=dict(message="Your credit balance is too low to access the Anthropic API."))
+        self.expect_end(self.invoke_mock_http("anthropic", 400, low), 75, QUOTA_RECEIPT)
+        for text in ("PRIVATE", self.LIMITED["error"]["message"].replace("2030-01-01", "2030-13-41")):
+            self.expect_failure(self.invoke_mock_http("anthropic", 400, dict(error=dict(message=text))))
+        # Nobody else says it, and their answer is not even read.
+        self.expect_failure(self.invoke_mock_http("openai", 400, self.LIMITED))
+
+    @unittest.skipIf(worker.WINDOWS, "fake CLIs are scripts")
+    def test_claude_code_works_for_the_organization_of_another_folder(self):
+        args = ("claude", "--console", "~/organization", "--allow-remote", "--timeout", "9")
+        model = ("--model", "claude-sonnet-5-6")
+        self.env["ANTHROPIC_API_KEY"] = "KEY_STUB"
+        self.fake_cli("claude", """
+import json, os, pathlib, sys
+env, home = os.environ, pathlib.Path(os.environ["HOME"])
+assert env["CLAUDE_CONFIG_DIR"] == env["ANTHROPIC_CONFIG_DIR"] == str(home / "organization")
+assert "ANTHROPIC_API_KEY" not in env
+if sys.argv[1:] != ["auth", "status"]:
+    sys.stdin.read()
+    (home / "most").write_text(env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"])
+print((home / "says").read_text())
+sys.exit(int((home / "code").read_text()))
+""")
+
+        def says(*lines, code=0, more=()):
+            (self.home / "says").write_text("\n".join(map(json.dumps, lines)))
+            (self.home / "code").write_text(str(code))
+            return self.invoke(*args, *model, *more)
+
+        for evidence, said in (
+            ("cli_present", dict(loggedIn=True, authMethod="api_key", orgName="PRIVATE")),
+            ("signed_out", dict(loggedIn=False, authMethod="none")),
+            # That is the plan of a person.
+            ("signed_out", dict(loggedIn=True, authMethod="claude.ai")),
+            ("inventory_unknown", ["PRIVATE"]),
+        ):
+            about = json.loads(says(said, more=["--probe"]).stdout)
+            self.assertEqual((about["evidence"], about["billing_class"]), (evidence, "api"), said)
+
+        session = lambda *events: [dict(event, session_id="one") for event in events]
+        init, assistant, result = claude_completed(json.dumps(ANSWER))
+        init["model"] = assistant["message"]["model"] = model[1]
+        result["modelUsage"] = {model[1]: dict(inputTokens=12, outputTokens=9)}
+        done = session(init, assistant, result)
+        self.expect_ok(says(*done), tokens=21)
+        self.assertEqual((self.home / "most").read_text(), "32768")
+        self.expect_ok(says(*done, more=["--max-tokens", "900"]), tokens=21)
+        self.assertEqual((self.home / "most").read_text(), "900")
+
+        # What Claude Code 2.1.355 makes of these refusals of the API.
+        init, _, assistant, result = claude_refusal()
+        for error, text, receipt in (
+            ("unknown", "API Error: 400 " + self.LIMITED["error"]["message"],
+             QUOTA_RECEIPT[:-1] + b',"resets_at":1893456000}'),
+            ("billing_error", "Credit balance is too low", QUOTA_RECEIPT),
+        ):
+            assistant.update(error=error)
+            assistant["message"]["content"][0]["text"] = text
+            result.update(result=text, api_error_status=400, stop_reason="stop_sequence")
+            self.expect_end(says(*session(init, assistant, result), code=1), 75, receipt)
+        result.update(result="PRIVATE")
+        assistant["message"]["content"][0]["text"] = "PRIVATE"
+        self.expect_stopped(says(*session(init, assistant, result), code=1), "terminal")
+
+        # Nothing says what these would cost at most.
+        for wrong in (args, (*args, "--model", "sonnet"), (*args, *model, "--project", str(self.home)),
+                      ("glm", *args[1:], *model), ("claude", "--console", "organization", *args[3:], *model)):
+            self.assertNotEqual(self.invoke(*wrong).returncode, 0, wrong)
 
     def test_replacement_http_transports(self):
         text = json.dumps(REPLACEMENT)
@@ -1997,7 +2189,8 @@ print("You are not authenticated.")
                 result.status = 200
                 result.read.return_value = json.dumps({**response, "model": "exact"}).encode()
                 args = worker.argparse.Namespace(
-                    provider=name, model="test", timeout=3, max_tokens=123, replace=False, steps=Mock(spent={})
+                    provider=name, model="test", timeout=3, max_tokens=123, replace=False, steps=Mock(spent={}),
+                    key="OPENAI_API_KEY",
                 )
                 content, usage = worker.api_request(args, "data", "writer")
                 args.steps.tell.assert_called_once_with(model="exact")
@@ -2012,6 +2205,20 @@ print("You are not authenticated.")
                 self.assertEqual(json.loads(raw)[token_key], 123)
                 self.assertNotIn("tools", json.loads(raw))
                 http.close.assert_called_once()
+
+    @patch.dict(os.environ, {"OPENAI_API_KEY": "k1", "OPENAI_SHARED_KEY": "k2"}, clear=True)
+    def test_a_second_project_of_openai_has_a_key_of_its_own(self):
+        for words, sent in [([], "k1"), (["--key", "OPENAI_SHARED_KEY"], "k2")]:
+            with patch("http.client.HTTPSConnection") as factory:
+                result = factory.return_value.getresponse.return_value
+                result.status = 200
+                result.read.return_value = json.dumps(CHAT).encode()
+                with patch.object(sys, "argv", ["worker.py", "openai", "--allow-remote", "--model", "test", *words]):
+                    args = worker.options()
+                args.steps = Mock(spent={})
+                worker.api_request(args, "data", "writer")
+                headers = factory.return_value.request.call_args.args[3]
+                self.assertEqual(headers["Authorization"], "Bearer " + sent)
 
     def test_an_api_tells_what_its_answer_used_even_when_that_is_useless(self):
         self.env["LC_SPOOL_TRACE"] = "1"
@@ -2226,6 +2433,10 @@ def load_tests(loader, tests, pattern):
             "test_api_probe_reports_presence_only",
             "test_deadline_during_probe_cleanup_is_still_a_probe_result",
             "test_ollama_generation_flags_are_provider_specific",
+            # Another test could get the port that this one found free.
+            "test_ollama_is_started_when_nothing_answers_and_serves_the_next_call_too",
+            "test_a_server_ends_after_three_looks_without_a_model",
+            "test_a_server_of_its_own_needs_ollama_and_another_port",
             "test_mock_org_apis",
         ),
     )

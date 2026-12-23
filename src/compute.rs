@@ -8,11 +8,13 @@ use crate::{
     spec::{Map, Pool, hash, read, unique_map},
     storage::Disk,
     store::{lock, now, save},
+    transport,
 };
 use anyhow::{Result, anyhow, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
 };
@@ -20,6 +22,8 @@ use std::{
 const SAMPLE: &[u8] = include_bytes!("../adapters/compute.py");
 const HISTORY: usize = 30;
 const FRESH: u64 = 45;
+/// Disk that work for another computer leaves free.
+const SPARE: u64 = 5 << 30;
 
 #[derive(clap::Args)]
 pub struct Options {
@@ -102,8 +106,36 @@ pub(crate) struct Sample {
     model_servers: Vec<Server>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     on_battery: Option<bool>,
+    /// Since when nobody used the keyboard or the mouse, where the system tells.
+    // Only true at that moment, so no history keeps it.
+    #[serde(default, skip_serializing)]
+    idle_seconds: Option<u64>,
 }
 impl Sample {
+    /// Disk that work for another computer may fill.
+    pub(crate) fn room(&self) -> u64 {
+        let free = self.disk_available_bytes.or(self.disk_free_bytes);
+        free.unwrap_or_default().saturating_sub(SPARE)
+    }
+
+    /// Why this computer does nothing for another one now. What has begun ends only
+    /// for a person, or before memory or disk run out.
+    pub(crate) fn refuses(&self, begun: bool) -> Option<&'static str> {
+        let quiet = if begun { 60 } else { 300 };
+        let short = |p: Pressure| p == Pressure::Critical || !begun && p == Pressure::Elevated;
+        if self.idle_seconds.is_some_and(|idle| idle < quiet) {
+            Some("somebody is using it")
+        } else if self.on_battery == Some(true) {
+            Some("it runs on its battery")
+        } else if short(self.memory_pressure) {
+            Some("its memory is short")
+        } else if self.room() == 0 {
+            Some("its disk has no room")
+        } else {
+            let busy = self.cpu_busy_bps.is_some_and(|busy| busy > 5000);
+            (busy && !begun).then_some("it is busy")
+        }
+    }
     pub(crate) fn valid(&self) -> bool {
         let pair = |used: Option<u64>, total: Option<u64>| {
             used.is_none_or(|n| total.is_some_and(|t| n <= t))
@@ -300,13 +332,22 @@ impl History {
         }
         Self::load(&Self::path(state, pool).ok()?).ok()
     }
-    /// Whether a computer had no room for a model a moment ago: it was busy, short
-    /// of memory or on its battery. A shift takes a sample every minute.
-    pub(crate) fn crowded(&self, host: &str, at: u64) -> bool {
+    /// The computers that had no room for more work a moment ago.
+    pub(crate) fn all_crowded(state: &Path, pool: &Pool, at: u64) -> BTreeSet<String> {
+        let seen = Self::for_route(state, pool).unwrap_or_default();
+        let hosts = seen.machines.keys().filter(|host| seen.crowded(host, at));
+        hosts.cloned().collect()
+    }
+    /// Whether a computer had no room for more work a moment ago: it was busy, had more
+    /// to run than cores, was short of memory or on its battery. A shift takes a sample
+    /// every minute.
+    fn crowded(&self, host: &str, at: u64) -> bool {
         let last = self.machines.get(host).and_then(|m| m.trend.last());
         let last = last.filter(|s| at.saturating_sub(s.observed_at) <= 120);
         last.is_some_and(|s| {
             s.cpu_busy_bps.is_some_and(|busy| busy >= 9000)
+                || s.load_1m
+                    .is_some_and(|load| load > f64::from(s.cpu_threads))
                 || matches!(s.memory_pressure, Pressure::Elevated | Pressure::Critical)
                 || s.on_battery == Some(true)
         })
@@ -319,44 +360,6 @@ impl History {
         let one = servers.windows(2).all(|two| two[0].name == two[1].name);
         let most = servers.iter().map(|server| server.memory_bytes).max();
         most.filter(|_| one)
-    }
-    fn metric(&self, host: &str, at: u64) -> Option<(Pressure, u16)> {
-        let s = self.machines.get(host)?.current(at)?;
-        let cpu = s.cpu_busy_bps?;
-        if s.pressure == Pressure::Unknown || s.memory_pressure == Pressure::Unknown {
-            return None;
-        }
-        let disk = s
-            .disk_pressure
-            .filter(|p| *p != Pressure::Unknown)
-            .unwrap_or(Pressure::Normal);
-        Some((s.pressure.max(s.memory_pressure).max(disk), cpu))
-    }
-    // Require a material difference before moving an otherwise equivalent
-    // action away from its default. No speculative moves to unknown hosts.
-    pub fn prefer<'a>(
-        &self,
-        default: &'a String,
-        peers: impl Iterator<Item = &'a String>,
-        pool: &Pool,
-        at: u64,
-    ) -> Option<(&'a String, Value)> {
-        let host = |id: &String| pool.resources[&pool.actions[id].writer].computer();
-        let from = host(default)?;
-        let first = self.metric(from, at)?;
-        let (score, id) = peers
-            .filter_map(|id| Some((self.metric(host(id)?, at)?, id)))
-            .min()?;
-        if score.0 >= first.0 && (score.0 != first.0 || first.1.saturating_sub(score.1) < 1500) {
-            return None;
-        }
-        let to = host(id)?;
-        Some((
-            id,
-            json!({"default_action":default,"preferred":id,"from":from,"to":to,
-            "from_pressure":first.0,"to_pressure":score.0,"from_cpu_bps":first.1,"to_cpu_bps":score.1,
-            "from_at":self.machines[from].current(at)?.observed_at,"to_at":self.machines[to].current(at)?.observed_at}),
-        ))
     }
 }
 
@@ -373,6 +376,15 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     }
     Ok(report)
 }
+/// This computer at this moment, for a Spool without a pool.
+pub(crate) fn here() -> Option<Sample> {
+    let argv = [transport::PYTHON, "-I", "-S", "-"].map(str::to_owned);
+    let script = transport::with_runtime_bytes(SAMPLE);
+    let (at, env) = (std::env::temp_dir(), ["HOME".to_owned()]);
+    let out = transport::invoke(&argv, &at, &script, 12_000, 1 << 19, &env).ok()?;
+    transport::object::<Sample>(&out.stdout).filter(Sample::valid)
+}
+
 /// A new sample of each computer, with the time when it arrived.
 type Readings = Map<(Option<Sample>, u64)>;
 fn measure(pool: &Pool, hosts: &[String]) -> Readings {

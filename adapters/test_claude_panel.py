@@ -61,6 +61,7 @@ precondition([raise,dedicated].allSatisfy { $0.contains("(count of tabs of w) is
 
 precondition((try? PanelAction(["--reload"])) == .reload)
 precondition((try? PanelAction(["--open","--reload"])) == .focusAndReload)
+precondition((try? PanelAction(["--behind","--reload"])) == .reloadBehind)
 precondition((try? PanelAction(["--redeem-free","15","5"])) == .redeemFree(deadline:15,remaining:5))
 for flags in [[],["--open"],["--reload","--open"],["--reload","--reload"],["--reload","--redeem-free","1","2"],
               ["--open","--reload","--redeem-free"],["--redeem-free","1","--reload"],["--reload",route]] {
@@ -146,6 +147,12 @@ opening([others[1]],[])
 opening([tab,busy],[fresh])
 opening([tab,others[0]],[fresh])
 opening([],[])
+for (flags,site) in [(["--reload"],"Claude"),(["--grok","--reload"],"Grok"),
+                     (["--grant","openai","--reload"],"organization grant")] {
+    let message = panelFailure(flags)
+    precondition(message.hasPrefix("No unique \(site) Usage panel. Run `spool browser access`, then "))
+    precondition(message.hasSuffix("not minimized.\n"))
+}
 print("ok")
 """
 
@@ -544,10 +551,13 @@ let sheet = node("AXSheet")
 fields[page]!["AXChildren"] = try children(page) + [sheet]
 fields[sheet]!["AXParent"] = page
 precondition((try? View(at:UsageSite.claude.urls[0])) == nil)
-// Two walks, the search for the heading, and one read for meters and offers.
+// Two walks read each role. Heading, meters and offers reuse the second.
 let note = node("AXStaticText",["AXValue":"Note"])
+var spare = [AXUIElement]()
+for _ in 0..<24 { spare.append(node("AXStaticText",["AXValue":"Spare"])) }
 reads = [:]
-precondition(rows([week],[note]) == [week] && reads[note] == 4)
+precondition(rows([week],[note]+spare) == [week])
+precondition(reads[note] == 2 && spare.allSatisfy { reads[$0] == 2 })
 // A page that says it is loading can show 0% before the real number.
 fields = [:]
 _ = rows([week])

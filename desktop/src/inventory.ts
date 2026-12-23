@@ -41,14 +41,17 @@ export function toolOf(id:string,w:WorkerInfo&Partial<Worker>){
 /** A credit is gone when its window ends. A plan starts over. */
 export const isCredit=(id:string,r:Reading)=>!r.reset_at||!!r.grant_check||id.endsWith('-grant')
 export const readAt=(r:Reading,now:number)=>r.observed_at?'Read '+elapsed(r.observed_at,now).toLowerCase():'Counted by Spool'
-/** What a group may still use by Spool's own count, or nothing where it sets no limit. */
-export function ownLimit(g:Snapshot['groups'][string]|undefined){
+/** What a group may still use of the limit that a person set for Spool. Where the limit of its maker is
+    known, this one counts only once it holds all work back. */
+export function ownLimit(s:Snapshot,id:string){
+  const g=s.groups[id]
   // The largest number the engine can hold stands for no limit.
   if(!g||g.limit>=4294967295||g.limit<=0)return undefined
-  const left=Math.max(0,g.limit-g.used)
+  const left=Math.max(0,g.limit-g.used),known=(w:string)=>!!s.windows[w]&&lastUsed(s.windows[w],s.as_of)!==null
+  if(left&&Object.values(s.workers).some(w=>w.group===id&&w.windows.some(known)))return undefined
   return {share:left*100/g.limit,text:formatNum(left)+' of '+formatNum(g.limit)}
 }
-/** The tightest reading of what a worker draws from, or else the last one. Without any, Spool's own limit. */
+/** The tightest reading of what a worker draws from, or else the last one. Without any, the limit a person set. */
 function leftOf(s:Snapshot,w:WorkerInfo):Left|undefined{
   // An old reading that ran past its end says nothing about what comes next.
   if(w.windows.some(id=>s.windows[id]?.expired&&!s.windows[id].error))return {share:0,text:'0%',at:null,title:'Its credit has ended'}
@@ -58,8 +61,8 @@ function leftOf(s:Snapshot,w:WorkerInfo):Left|undefined{
   }).sort((a,b)=>Number(!!a.old)-Number(!!b.old)||a.left-b.left)
   if(read)return {share:read.left,text:about(read.left),exact:percent(read.left),at:read.old?null:read.at,ends:read.ends,old:read.old,title:meterName(read.id)}
   if(w.windows.length)return {share:null,text:'No reading yet',at:null,old:'Never read'}
-  const g=s.groups[w.group],own=ownLimit(g)
-  return own&&{...own,own:true,at:g.expires_at,ends:true,title:'Spool’s own limit'}
+  const own=ownLimit(s,w.group)
+  return own&&{...own,own:true,at:s.groups[w.group].expires_at,ends:true,title:'Your limit for Spool'}
 }
 
 function workers(s:Snapshot):Row[]{
@@ -67,9 +70,9 @@ function workers(s:Snapshot):Row[]{
     const on=Object.hasOwn(s.workers,id)?s.workers[id]:null
     const kind=kindOf(w),mark=workerMarks(id,w.provider??w.tool,w.model).tool??id,tool=toolOf(id,w)
     const uses=w.uses??undefined,model=uses?.words??(w.model&&modelName(w.model)),state=on?workerState(s,id,on):'Off',owner=w.billing==='local'||kind==='local'?'local':makers[identityMark(w.provider,id)??'']??'other'
-    return {key:'worker:'+id,name:workerName(id),kind,owner,mark,tool,host:hostName(w.peer),model,uses,account:w.account??undefined,detail:model??(on?.channel?'Awaiting qualification':on?.target?targetLabel(on.target):null),
+    return {key:'worker:'+id,name:workerName(id),kind,owner,mark,tool,host:hostName(w.peer),model,uses,account:w.account??undefined,detail:model??(on?.target?targetLabel(on.target):null),
       mode:modeOf(state),state,until:on&&state==='Limited'?limitedUntil(s,on):null,why:on?why(s,id,on)[0]:'In the pool file',left:leftOf(s,w),worker:id,disabled:!on,
-      words:[id,w.group,w.account??'',w.model??'',uses?.model??'',...on?otherCapabilities(on):[],on?.target?.accelerator??'',on?.channel??'']}
+      words:[id,w.group,w.account??'',w.model??'',uses?.model??'',...on?otherCapabilities(on):[],on?.target?.accelerator??'']}
   })
 }
 
@@ -81,13 +84,12 @@ const reasons:[RegExp,string,string?][]=[
   [/^disabled by provider/,'Waits for another limit'],
   [/^no eligible grant/,'No credit to use now'],
   [/^quota exhausted in window|paused until/,'Its allowance is used up'],
-  [/^quota exhausted/,'Spool’s own limit is used up','That limit does not start over. The pool file sets it.'],
+  [/^quota exhausted/,'Your limit for Spool is used up','That limit does not start over. The pool file sets it.'],
   [/^expired/,'Its credit has ended'],
   [/disk is full/,'Its disk is full','Compute shows what can go.'],
   [/rests until/,'Its last calls broke off','It rests for a while. Then one job tries it again.'],
   [/--allow api$/,'Each call costs money','All-in leaves it out. spool queue work --allow api uses it for one shift.'],
   [/--allow/,'Turn on all-in to use it'],
-  [/^model requires/,'Its model needs a check','Open Models to check it.'],
   [/server_unreachable/,'Its server does not answer','Start it, then choose Check now.'],
   [/cli_missing/,'It is not installed','Install it, then choose Check now.'],
   [/model_missing/,'Its model was not found','Load it, or name another one in the pool file.'],
@@ -131,7 +133,7 @@ function noteOf(node:TopologyNode,host:string|null,now:number){
 
 /** What one node is to another, read from either end. */
 export const ties:Record<string,[string,string]>={runs_on:['Runs on','Runs'],launched_from:['Started from','Starts'],draws_from:['Draws from','Pays for'],limited_by:['Limited by','Limits'],
-  executes_in:['Works in','Gives a place to'],provided_by:['Provided by','Provides'],uses:['Uses','Used by'],qualified_for:['Qualified for','Qualified'],reserves:['Reserves from','Reserved by'],
+  executes_in:['Works in','Gives a place to'],provided_by:['Provided by','Provides'],uses:['Uses','Used by'],reserves:['Reserves from','Reserved by'],
   installed_on:['Installed on','Has'],local_cli_on:['Installed on','Has'],possible_on:['Possible on','Could run'],available_on:['Available on','Has'],exposes:['Brings','Comes with'],
   operates:['Works through','Operated by'],reports_to:['Reports to','Leads'],member_of:['Member of','Has member'],awaiting_receipt:['Waits for','Awaited by'],
   advertises:['Offers','Offered by'],supports_handoff:['Can hand over to','Can take over from'],reported_access:['Reported access to','Reported by'],

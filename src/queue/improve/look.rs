@@ -2,6 +2,7 @@
 //! landed, many changes in one call, and names only what is really wrong. Each
 //! fault is the next idea of its area. What nobody can repair is taken back.
 use super::*;
+use crate::rests::UNREAD_MS;
 
 /// What a judge fills in.
 pub const FAULTS: &str = "faults.json";
@@ -132,8 +133,9 @@ pub fn ask(p: &mut Round) -> Result<bool> {
         }
         let out = pile.iter().any(|index| log[*index].judge.is_some());
         let first = pile.iter().map(|index| log[*index].at).min();
+        let judges = p.awake(&judges);
         let due = idle || pile.len() >= MANY || first.is_some_and(|at| now() >= at + WAIT);
-        if !out && due && p.affords(0) {
+        if !out && due && !judges.is_empty() && p.affords(0) {
             // The largest changes can hide the most.
             pile.sort_by_key(|index| p.progress.log[*index].angle != TENFOLD);
             // One that no judge can answer about keeps few others back.
@@ -206,18 +208,51 @@ fn cut(text: &mut String, most: usize) {
     }
 }
 
+/// Whether a judge had this job long enough to read what is in it. Accounts whose
+/// calls ended sooner get no other one for some minutes.
+pub fn had(p: &mut Round, job: &str) -> Result<bool> {
+    if !p.q.has_job(job)? {
+        return Ok(false);
+    }
+    let entry = p.q.get(job)?;
+    let Some(record) = p.q.record(&entry) else {
+        return Ok(entry.units > 0);
+    };
+    let (mut had, mut sent) = (false, 0);
+    for event in &record.events {
+        let (at, detail) = (event["at"].as_u64().unwrap_or(0), &event["detail"]);
+        let soon = at < sent + UNREAD_MS / 1000 || detail["stage"] == "signed_out";
+        match event["event"].as_str() {
+            Some("dispatch") => sent = at,
+            Some("worker_stopped" | "unknown") if soon => {
+                let worker = detail["worker"].as_str().unwrap_or_default();
+                if let Some(worker) = p.pool.resources.get(worker) {
+                    let until = now() + WAIT;
+                    p.progress.silent.insert(worker.group.clone(), until);
+                }
+            }
+            Some(
+                "worker_stopped" | "unknown" | "reply" | "asked" | "edit_rejected"
+                | "proposal_rejected",
+            ) => had = true,
+            _ => {}
+        }
+    }
+    Ok(had)
+}
+
 /// Take in what judges say about what landed, and see to what is wrong.
 pub fn hear(p: &mut Round) -> Result<bool> {
     let out = p.progress.log.iter().filter(|c| c.unread());
     let out: BTreeSet<_> = out.filter_map(|c| c.judge.clone()).collect();
     let mut moved = false;
     for job in out {
-        let Some(ended) = p.over(&job)? else {
+        let Some(ended) = p.over(&job, false)? else {
             continue;
         };
         moved = true;
-        // One that never began says nothing about what it was to read.
-        let began = p.q.has_job(&job)? && p.q.get(&job)?.units > 0;
+        // One that never read them says nothing about them.
+        let had = had(p, &job)?;
         let (mut said, mut by) = (Map::new(), None);
         if let Some(entry) = ended {
             let (files, answer, _) = p.q.verified(&entry)?;
@@ -231,12 +266,14 @@ pub fn hear(p: &mut Round) -> Result<bool> {
                 change.judged_by.clone_from(&by);
                 change.fault = Some(fault).filter(|f| !f.is_empty());
                 faults.0 += usize::from(change.fault.is_some());
-            } else if began && change.first_judge.is_some() {
+            } else if had && change.first_judge.is_some() {
                 change.why = Some(UNFINISHED.into());
             } else {
                 let judge = change.judge.take();
-                if began {
+                if had {
                     change.first_judge = judge;
+                } else {
+                    change.unheard = true;
                 }
             }
         }

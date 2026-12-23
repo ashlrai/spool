@@ -97,6 +97,20 @@ pub fn typed(command: &[String]) -> Vec<OsString> {
     ["spool"].into_iter().chain(words).map(Into::into).collect()
 }
 
+/// The same command, for another time.
+pub(crate) fn without_time(command: Vec<String>) -> Vec<String> {
+    let mut args = vec![];
+    let mut rest = command.into_iter();
+    while let Some(arg) = rest.next() {
+        if arg == "--for-seconds" {
+            rest.next();
+        } else if !arg.starts_with("--for-seconds=") {
+            args.push(arg);
+        }
+    }
+    args
+}
+
 impl Order {
     /// What to keep going, and what it is called if nobody says.
     fn new(command: Vec<String>, state: &Path, pool: &Path) -> Result<(String, Self)> {
@@ -124,15 +138,7 @@ impl Order {
                 "spool {line} ends by itself, so there is nothing to keep going. Name a command that can run for long, such as queue work, improve run or remote serve"
             ),
         };
-        let mut args = vec![];
-        let mut rest = command.into_iter();
-        while let Some(arg) = rest.next() {
-            if arg == "--for-seconds" {
-                rest.next();
-            } else if !arg.starts_with("--for-seconds=") {
-                args.push(arg);
-            }
-        }
+        let args = without_time(command);
         // These end when somebody stops the queue.
         let stops = matches!(words[0], "queue" | "improve");
         let stops = stops.then(|| Queue::new(state).stop_generation());
@@ -294,6 +300,11 @@ fn edit(state: &Path, change: impl FnOnce(&mut Book)) -> Result<Book> {
     Ok(book)
 }
 
+/// Whether the supervisor of this pool lives.
+pub(crate) fn alive(state: &Path) -> bool {
+    held(&state.join(LIFE))
+}
+
 /// For a queue that starts again after each shift, and with the reason if its
 /// last one failed. `stops` says how often somebody has stopped the queue.
 pub(crate) fn kept_queue(state: &Path, stops: u64) -> Option<Value> {
@@ -301,6 +312,17 @@ pub(crate) fn kept_queue(state: &Path, stops: u64) -> Option<Value> {
     let mut wanted = book.wanted();
     let (_, kept) = wanted.find(|(_, kept)| kept.is_queue() && !kept.halted(stops))?;
     Some(json!({"error":kept.failure()}))
+}
+
+/// Whether somebody still has to stop this, also if nothing runs at the moment.
+pub(crate) fn knows(state: &Path, name: &str) -> bool {
+    load(state).is_ok_and(|book| book.commands.contains_key(name))
+}
+
+/// Whether this is started again and again until somebody stops it.
+pub(crate) fn keeps(state: &Path, name: &str) -> bool {
+    held(&state.join(LIFE))
+        && load(state).is_ok_and(|book| book.commands.get(name).is_some_and(|kept| !kept.stopped))
 }
 
 /// What is started again and again without success: its name, why it failed,
@@ -471,7 +493,7 @@ fn stop(name: Option<&str>, entry: &Entry, state: &Path) -> Result<Value> {
     if let Some(name) = name
         && !book.commands.contains_key(name)
     {
-        let names: Vec<_> = book.commands.into_keys().collect();
+        let names: Vec<_> = book.wanted().map(|(id, _)| id.as_str()).collect();
         let names = match names.join(", ") {
             none if none.is_empty() => "Nothing is".into(),
             names => format!("This is: {names}"),
@@ -552,9 +574,26 @@ pub fn follow(command: &Typed) {
     });
 }
 
-/// A program that is not hit by what happens to this one.
-fn apart(program: impl AsRef<Path>) -> Command {
+/// A program that is not hit by what happens to this one, and that nobody waits for.
+pub(crate) fn apart(program: impl AsRef<Path>) -> Command {
     let mut command = Command::new(program.as_ref());
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
+        let (input, output, errors) = (io::stdin(), io::stdout(), io::stderr());
+        let mine = [
+            input.as_raw_handle(),
+            output.as_raw_handle(),
+            errors.as_raw_handle(),
+        ];
+        for handle in mine {
+            // It would have these too, and whoever reads what this one prints
+            // would wait until that one ends.
+            // SAFETY: a plain call, which fails without a handle.
+            unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) };
+        }
+    }
     #[cfg(unix)]
     {
         std::os::unix::process::CommandExt::process_group(&mut command, 0);
@@ -570,23 +609,6 @@ fn apart(program: impl AsRef<Path>) -> Command {
 
 /// Starts a supervisor that nobody waits for. Only Windows needs this.
 fn release(program: &Path, pool: &Path, more: &[&str]) -> Result<()> {
-    #[cfg(windows)]
-    {
-        use std::os::windows::io::AsRawHandle;
-        use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
-        let (input, output, errors) = (io::stdin(), io::stdout(), io::stderr());
-        let mine = [
-            input.as_raw_handle(),
-            output.as_raw_handle(),
-            errors.as_raw_handle(),
-        ];
-        for handle in mine {
-            // It would have these too, and whoever reads what this one prints
-            // would wait until the supervisor ends.
-            // SAFETY: a plain call, which fails without a handle.
-            unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) };
-        }
-    }
     let mut command = apart(program);
     // The app can end, and this goes on.
     command.env_remove("SPOOL_FROM_APP");

@@ -35,14 +35,49 @@ may charge for the call that crosses the line. **Use accounts that stop by
 themselves**, or set a hard limit there before you connect them.
 
 A mission can narrow this down: `allow_resources` names the only workers that may
-see its files.
+see its files. An account that [shares its
+traffic](providers.md#an-account-that-shares-its-traffic) gets only what is public.
 
 In `spool init`, `--all-in` also sets the limits of the pool. A full week counts as
 10,000 units and a call as one, so that even the last hundredth of a percent gets
 used. If your calls are large, raise `units` of that worker. Existing pools keep
 the limits they have.
 
+## How much it may use
+
+All-in does not have to be everything. One choice holds for the whole pool, and an
+account can have its own:
+
+```sh
+spool pool --use 80%
+spool pool --use claude=50%,codex=leftover
+spool pool --use claude=pool
+```
+
+| | |
+| --- | --- |
+| `all` | Everything, to the end. This holds until you choose something else |
+| `80%` | Until 80% of a limit is used, by you or by Spool. The last 20% stays yours, in the five hours as in the week |
+| `leftover` | Only what would be lost. It begins when [the forecast](usage.md#what-will-be-left) is sure that something is left when the plan starts over, and stops at that reset, or as soon as you use more yourself |
+| `pool` | For an account: the same as the pool again |
+
+It counts from the next call on, also for a queue that runs. `--until 18:00` or
+`--until 6h` takes it back by itself. `spool usage --table` names every account that does
+not give everything, and in the app it is in the mode at the bottom left and on the page
+**Usage**.
+
+A call is not cut off in the middle, so a long one can take a little of your part. If
+nobody can read what is left of an account, Spool cannot keep a part of it, and with
+`80%` that account gets no work. A model of your own is never held back, and an API key
+loses nothing, so with `leftover` it is not used. [The leader](lead.md) still answers you
+with `leftover`, because you ask it yourself. A share such as `80%` holds for it too.
+
 ## Who gets the next job
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/spools-dark.svg">
+  <img src="images/spools.svg" alt="Spools of thread, one for each limit of the plans and credits in the factory that builds Spool. A full spool has all of its limit left, a thin one little, and an empty one shows its bare core. Beside each stands what is left, when it starts over and whether it lasts until then.">
+</picture>
 
 1. A plan or credit before [a model of your own](#models-of-your-own).
 2. Whoever may have something left when its plan starts over. A plan that is [used up
@@ -72,10 +107,6 @@ experiment. Those are for when you decide.
 
 They are there for what your plans leave. A local model gets a job when every plan that
 could do it is used up, resting or off. If a plan is only busy, the job waits for it.
-
-Small jobs of [the loop](improve.md) that only have to leave less code go to the local
-model first. Small means at most 48 KiB to read. If the model is busy, a plan takes them.
-With `--learn` it gets no more of them once it did five within two weeks and none well.
 
 On each computer one model works at a time. It gets nothing while that computer runs on its
 battery, its memory is short or its processors are 90 percent busy.

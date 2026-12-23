@@ -1,11 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { Check, ChevronDown, Search } from 'lucide-react'
-import { arranged, helpFor, resting, said, standing, usedUp } from './accounts'
+import { arranged, helpFor, resting, roughly, said, standing, usedUp } from './accounts'
 import { Brand } from './brands'
 import { why } from './inventory'
 import type { LayoutState } from './layout'
-import { limitedUntil, soloWriters, stateForMore, usesOf, workerName, workerState } from './model'
-import type { Account, Asked, Model, Snapshot, Way } from './types'
+import { limitedUntil, soloWriters, stateForMore, usesOf, workerName } from './model'
+import type { Account, Asked, Model, Snapshot, Way, Worker } from './types'
 import { Mark, openDialog } from './ui'
 import type { App } from './useSpool'
 
@@ -30,26 +30,30 @@ export function Who({mark,name,way,size}:{mark?:string|null;name:string;way:{eff
   return <><Brand id={mark??'local'} size={size}/><b>{name}</b>{manner(way)&&<span>{manner(way)}</span>}</>
 }
 
-const works=['Working','Ready','Busy','Not checked','No reading','Unknown','Unverified']
+const works=['Ready','Busy','Not checked','No reading','Unknown','Unverified']
+/** An agent as the leader finds it. It has a place beside the jobs, and one that gets no jobs still answers. */
+const leading=(w:Worker):Worker=>({...w,off:false,blocked:w.leader_blocked??null})
 /** Why a model cannot answer now, and when it can. Nothing, if it can. */
 export function obstacle(s:Snapshot,{a,m,way:{worker}}:Choice,now:number){
-  const w=s.workers[worker],state=w&&workerState(s,worker,w)
-  // One that still works on its last job has no room for a question either. The limit of another model does not count.
+  const w=s.workers[worker]&&leading(s.workers[worker])
+  // The limit of another model does not count.
   const out=a.limits.filter(l=>l.state==='used_up'&&(l.id===m.window||(l.only_for?.includes(worker)??!a.models!.some(x=>x.window===l.id))))
   if(out.length)return usedUp(Math.max(...out.map(l=>l.resets_at??0)),now)
-  return w?hindrance(s,worker,state,works,now):'turned off'
+  return w?hindrance(s,worker,w,works,now):'turned off'
 }
-function hindrance(s:Snapshot,id:string,state:string,able:string[],now:number){
-  const w=s.workers[id]
+function hindrance(s:Snapshot,id:string,w:Worker,able:string[],now:number){
+  const state=stateForMore(s,w)
   if(state==='Limited')return usedUp(limitedUntil(s,w),now)
-  return able.includes(state)?'':state==='Off'?'turned off':state==='Needs sign-in'?'signed out':why(s,id,w,state)[0]??state.toLowerCase()
+  return able.includes(state)?'':state==='Needs sign-in'?'signed out':why(s,id,w,state)[0]??state.toLowerCase()
 }
-/** Whom Auto would ask now, in this order, and why it passes over the others. The engine
- * decides it the same way, once it has read the limits and checked the sign-ins again. */
+/** Whom Auto would ask now, in this order, why it passes over the others, and who of them is
+ * back first. The engine decides it the same way, once it has read the limits and checked the
+ * sign-ins again. */
 export function order(s:Snapshot,leaders:string[],now:number){
-  const all=leaders.map(id=>({name:usesOf(id)?.name??workerName(id),
-    why:hindrance(s,id,stateForMore(s,s.workers[id]),['Ready','Not checked','Unknown','Unverified'],now)}))
-  return {next:[...new Set(all.filter(x=>!x.why).map(x=>x.name))],passed:all.filter(x=>x.why)}
+  const all=leaders.map(id=>{const w=leading(s.workers[id]);return {name:usesOf(id)?.name??workerName(id),
+    why:hindrance(s,id,w,['Ready','Not checked','Unknown','Unverified'],now),until:limitedUntil(s,w)??0}})
+  const passed=all.filter(x=>x.why),[first]=passed.filter(x=>x.until>now).sort((x,y)=>x.until-y.until)
+  return {next:[...new Set(all.filter(x=>!x.why).map(x=>x.name))],passed,back:first?first.name+' is back in '+roughly(first.until-now)+'.':''}
 }
 
 /** Whom this person asks in this factory: Spool picks, or it is the last of their own choices.
@@ -108,7 +112,7 @@ export function Picker({app,state,asked,near,close}:{app:App;state:LayoutState;a
     const rows=(a.models??[]).flatMap(m=>row(a.id,a,m,asked.last.find(old=>old.m===m)?.way)).sort((x,y)=>Number(!!x.dim)-Number(!!y.dim)),more=rows.length-4
     if(!rows.length)continue
     // One that cannot answer at all is a single line at the end, which leads to what helps.
-    if(rows[0].dim)out.push({...rows[0],id:a.id,name:a.name,mark:a.mark??'local',note:resting(a)?standing(a,now,used):rows[0].note,run:helpFor(a)?()=>helpFor(a)![1](app,a):rows[0].run})
+    if(rows[0].dim)out.push({...rows[0],id:a.id,name:a.name,mark:a.mark??'local',note:resting(a)?standing(a,now,used):rows[0].note,run:helpFor(a)?()=>helpFor(a)![2](app,a):rows[0].run})
     else groups.push({name:a.name,a,rows:words.length||wide===a.id||more<2?rows:[...rows.slice(0,4),{id:a.id+'-more',name:more+' more models',dim:true,run:()=>{setWide(a.id);setAt(rows[4].id)}}]})
   }
   if(out.length)groups.push({name:'Cannot answer now',rows:out})
@@ -135,11 +139,11 @@ export function Picker({app,state,asked,near,close}:{app:App;state:LayoutState;a
     <label className="pickFind"><Search size={15}/><input type="search" data-focus placeholder="Find a model or an account" aria-label="Find a model or an account" value={query}
       role="combobox" aria-expanded aria-controls="picks" aria-activedescendant={here&&'pick-'+here.id} onKeyDown={keys} onChange={e=>{setQuery(e.target.value);setAt('');setTurned(undefined)}}/></label>
     <div className="picks" id="picks" role="listbox" aria-label="Who can answer">{groups.map(g=><div role="group" aria-label={g.a?g.name+', '+standing(g.a,now,used):g.name||'Spool'} key={g.a?.id??g.name}>
-      {g.name&&<header>{g.a?<><Brand id={g.a.mark??'local'} size={18}/><b>{g.name}</b><small>{standing(g.a,now,used)}</small></>:<span>{g.name}</span>}</header>}
+      {g.name&&<header>{g.a?<><Brand id={g.a.mark??'local'} size={20}/><b>{g.name}</b><small>{standing(g.a,now,used)}</small></>:<span>{g.name}</span>}</header>}
       {g.rows.map(r=>{
         const way=wayOf(r),many=!r.dim&&(r.ways?.length??0)>1,own=!r.dim&&r.a?.limits.find(l=>l.id===r.m!.window)
         return <div role="option" id={'pick-'+r.id} key={r.id} aria-selected={r===here} aria-label={label(r)} className={'pick'+(r===here?' on':'')+(r.dim?' dim':'')} onClick={()=>take(r)}>
-          {r.id==='auto'?<Mark size={20}/>:r.mark&&<Brand id={r.mark} size={18}/>}
+          {r.id==='auto'?<Mark size={20}/>:r.mark&&<Brand id={r.mark} size={20}/>}
           <span>{r.name}{r.id==='auto'?<small>{r.note}</small>:own&&<small>{said(own,used)}</small>}</span>
           {r.dim?<small>{r.note}</small>:way&&(many?r!==here&&<button type="button" tabIndex={-1} onClick={e=>{e.stopPropagation();go(r)}}>{manner(way)}</button>:<small>{manner(way)}</small>)}
           <i>{r.mine?<Check size={15}/>:many&&r!==here&&<ChevronDown size={13}/>}</i>

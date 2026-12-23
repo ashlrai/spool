@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
-import { ArrowDown, ArrowRight, ArrowUp, Check, Copy, FileCode, FolderOpen, Gauge, Layers3, Play, Plus, Server, ShieldCheck, Users, X } from 'lucide-react'
-import { commandLine, count, displayName, meterName, running, soloWriters, waitingJobs, workerName } from './model'
-import { CheckRow, Detail, IconButton, Modal, RadioItem, State, WorkerLabel, WorkerNames, ResourceName } from './ui'
+import { ArrowDown, ArrowUp, Check, ChevronRight, Copy, FileCode, FolderOpen, Gauge, Layers3, Play, Plus, Server, ShieldCheck, Users, X } from 'lucide-react'
+import { commandLine, count, displayName, running, soloWriters, waitingJobs, workerName } from './model'
+import { TextSizes } from './Customize'
+import { CheckRow, Detail, IconButton, MeterName, Modal, RadioItem, State, WorkerLabel, WorkerNames, ResourceName } from './ui'
 import { Tell } from './Inbox'
 import { mac } from './MacAccess'
 import { Markdown, Phrase } from './Reading'
@@ -19,6 +20,22 @@ function MenuBar({app:{call,report}}:{app:App}){
     onChange={on=>void call<boolean>({op:'menuBar',on}).then(setOn,report)}
     detail={'See what runs and what needs you without this window.'+(mac?' Closing the window then keeps Spool open.':'')+' Changes at once, for every factory.'}/>
 }
+/** For every factory too, as it is about what this person does beside Spool. */
+function Beside({app:{lookOutside,report}}:{app:App}){
+  const [on,setOn]=useState<boolean>()
+  useEffect(()=>{lookOutside().then(setOn,()=>undefined)},[lookOutside])
+  return <CheckRow title="Show what you work on outside Spool" checked={!!on} disabled={on===undefined}
+    onChange={on=>void lookOutside(on).then(setOn,report)}
+    detail="Finds the sessions you have in Claude Code, Codex, Grok and Antigravity on this computer: which project, since when and how many helpers. What you say there is never shown or sent. Changes at once, for every factory."/>
+}
+/** Its window opens and closes at once, whatever this one does. */
+function Companion({app:{call,report}}:{app:App}){
+  const [on,setOn]=useState<boolean>()
+  useEffect(()=>{call<boolean>({op:'companion'}).then(setOn,()=>undefined)},[call])
+  return <CheckRow title="Show the companion on the desktop" checked={!!on} disabled={on===undefined}
+    onChange={on=>void call<boolean>({op:'companion',on}).then(setOn,report)}
+    detail="A small spool above your other windows. Each job at work is a thread, a change that passed ends in a knot and one that failed in a frayed end. Drag it where you like."/>
+}
 export function Settings({app}:{app:App}){
   const ws=app.session!
   const s=app.snapshot
@@ -33,13 +50,16 @@ export function Settings({app}:{app:App}){
   const disabled=app.pendingOp||app.working||app.sending||app.refreshing, kept=!!s?.queue.kept
   return <Modal app={app} title="Factory settings">
     <div className="body">
-      {!!s?.updates&&<button className="noticeRow" onClick={()=>app.navigate('updates')}>{s.updates===1?'1 update waits':s.updates+' updates wait'} for you.<ArrowRight size={15}/></button>}
-      <div className="miniHeader"><Layers3 size={19}/><b>{displayName(ws)}</b></div>
+      {!!s?.updates&&<button className="noticeRow" onClick={()=>app.navigate('updates')}>{s.updates===1?'1 update waits':s.updates+' updates wait'} for you.<ChevronRight size={16}/></button>}
+      <div className="miniHeader"><Layers3 size={16}/><b>{displayName(ws)}</b></div>
       <code className="wrap">{ws.file}</code>
+      <section className="formSection"><h3>Access</h3>
       <p>A pool file names the programs that Spool runs. Trust it only if you control the file and those programs. When it changes, you are asked again, unless only limits went down.</p>
       <CheckRow title="Trust this pool" detail="Lets Spool run its agents and checks, read usage and show the details of jobs." checked={trusted} disabled={kept} onChange={setTrust}/>
       <CheckRow title="All-in mode" checked={trusted&&allIn} disabled={!trusted||kept} onChange={setAllIn}
         detail="Also uses your subscriptions, credits and other computers. Each job keeps its limits. An API that charges for each call stays out."/>
+      {(app.working||kept)&&<p>Stop the active queue before switching its access.</p>}</section>
+      <section className="formSection"><h3>Readings</h3>
       <CheckRow title="Monitor connected computers" checked={trusted&&monitor} disabled={!trusted} onChange={setMonitor}
         detail="Reads processor, memory and disk every 20 seconds while Spool is open. With all-in, on your other computers too."/>
       {s?.windows['claude-week']&&mac&&<>
@@ -50,19 +70,19 @@ export function Settings({app}:{app:App}){
       </>}
       <CheckRow title="Keep readings current" checked={trusted&&autoRefresh} disabled={!trusted} onChange={setAuto}
         detail={`Checks sign-ins and usage every minute while this window is visible, or closed with Spool in the ${bar}.`}/>
-      {ws.grokBinding&&<p>{trusted?'Regular checks of Grok are set in Usage → Grok.':'Saving also stops the regular checks of Grok.'}</p>}
-      {(ws.grantBindings?.anthropic||ws.grantBindings?.openai)&&<p>{trusted?'Regular checks of API credits are set in Usage → Grants.':'Saving also stops the regular checks of API credits.'}</p>}
+      {ws.grokBinding&&<p>{trusted?'Regular checks of Grok are set under Usage, Grok.':'Saving also stops the regular checks of Grok.'}</p>}
+      {(ws.grantBindings?.anthropic||ws.grantBindings?.openai)&&<p>{trusted?'Regular checks of API credits are set under Usage, Grants.':'Saving also stops the regular checks of API credits.'}</p>}
+      </section>
       {trusted&&allIn&&supported.length>0&&<section className="formSection">
         <div className="between"><h3>Early resets</h3><button className="link" disabled={kept} onClick={()=>setRolling(rolling.length===supported.length?[]:supported)}>
           {rolling.length===supported.length?'Clear':'Select all'}</button></div>
         <p>A plan can get room back before its reset. Once two fresh checks say so, Spool works with it again.</p>
-        <div className="choiceGrid">{supported.map(id=><CheckRow key={id} title={<ResourceName id={id}>{meterName(id)}</ResourceName>} checked={rolling.includes(id)} disabled={kept} onChange={()=>setRolling(toggle(rolling,id))}/>)}</div>
+        <div className="choiceGrid">{supported.map(id=><CheckRow key={id} title={<MeterName id={id} s={s}/>} checked={rolling.includes(id)} disabled={kept} onChange={()=>setRolling(toggle(rolling,id))}/>)}</div>
       </section>}
-      {(app.working||kept)&&<p>Stop the active queue before switching its access.</p>}
-      <section className="formSection"><h3>This app</h3><MenuBar app={app}/><Tell app={app}/></section>
+      <section className="formSection"><h3>This app</h3><div className="choice textSize"><span>Text size</span><TextSizes app={app}/></div><MenuBar app={app}/><Companion app={app}/><Beside app={app}/><Tell app={app}/></section>
     </div>
     <div className="modalActions"><button className="link" onClick={()=>app.navigate('updates')}>Updates</button><button className="link" onClick={()=>app.navigate('community')}>Contribute</button><span className="push"/>
-      <button className="btn" onClick={app.choose} disabled={disabled}><FolderOpen size={15}/>Open another pool</button>
+      <button className="btn" onClick={app.choose} disabled={disabled}><FolderOpen size={16}/>Open another pool</button>
       <button className="btn primary" disabled={disabled||(!s&&trusted)} onClick={()=>app.settings({trusted,allIn:trusted&&allIn,autoRefresh:trusted&&autoRefresh,monitorCompute:trusted&&monitor,monitorOffers:trusted&&offers,redeemFree:trusted&&allIn&&offers&&redeem,rolling:trusted&&allIn?rolling.filter(id=>supported.includes(id)):[]})}>Save access</button></div>
   </Modal>
 }
@@ -74,7 +94,7 @@ const options=[
   ['agy','Google Antigravity','A Google plan'],
   ['grok','Grok','A Grok plan'],
   ['devin','Devin CLI','Pro or Max'],
-  ['glm','GLM Coding Plan','A Z.ai plan and its key'],
+  ['glm','GLM subscription','Your Z.ai plan, in Claude Code'],
   ['openai','OpenAI credits','A key. The credit is read from its page'],
   ['anthropic','Anthropic credits','A key. The credit is read from its page'],
 ]
@@ -90,14 +110,12 @@ export function NewFactory({app,starter}:{app:App; starter?:StarterProvider}){
   const [dual,setDual]=useState(false)
   const [claudeDual,setClaudeDual]=useState(false)
   const [opus,setOpus]=useState(false)
-  const [follow,setFollow]=useState(false)
   const [devinPlan,setDevinPlan]=useState('')
   const [metered,setMetered]=useState(false)
   const [pins,setPins]=useState<Record<string,string>>({})
   const enabled=allIn&&providers.length>0
   const has=(id:string)=>providers.includes(id)
   const active=(id:string)=>enabled&&has(id)
-  const canFollow=active('codex')||active('agy')||active('claude')||(active('devin')&&!metered)
   function select(id:string){
     const next=toggle(providers,id)
     if(id==='fable'&&next.includes('fable')&&!next.includes('claude'))next.push('claude')
@@ -126,7 +144,7 @@ export function NewFactory({app,starter}:{app:App; starter?:StarterProvider}){
     if(active('claude')&&opus)connect.push('opus')
     const selected=(id:string)=>active(id)?pins[id]?.trim()??'':''
     void app.create({name,model:model.trim(),port:model&&port?Number(port):null,peers:model?peers.trim().split(/\s+/).filter(Boolean):[],
-      track,connect,allIn:enabled,followModels:canFollow&&follow,glmModel:selected('glm'),
+      track,connect,allIn:enabled,glmModel:selected('glm'),
       openaiModel:selected('openai'),anthropicModel:selected('anthropic'),devinModel:metered?selected('devin'):''})
   }
   const hasWorker=enabled||!!model.trim()
@@ -140,7 +158,7 @@ export function NewFactory({app,starter}:{app:App; starter?:StarterProvider}){
         <div className="formSection"><h3>Your accounts</h3>
           <p>Spool uses the tools on this computer that you are signed in to.</p>
           <div className="choiceGrid">{options.map(([id,title,detail])=>
-            <CheckRow key={id} title={<ResourceName id={id}>{title}</ResourceName>} detail={detail}
+            <CheckRow key={id} title={<ResourceName id={id==='claude'||id==='fable'?'claude-code':id}>{title}</ResourceName>} detail={detail}
               checked={has(id)} onChange={()=>select(id)}/>)}</div>
         </div>
         {providers.length>0&&<div className="formSection" ref={access}>
@@ -150,8 +168,8 @@ export function NewFactory({app,starter}:{app:App; starter?:StarterProvider}){
           {has('devin')&&<label className="field">Devin plan
             <select value={devinPlan} required onChange={e=>setDevinPlan(e.currentTarget.value)}>
               <option value="" disabled>Choose the signed-in plan</option>
-              <option value="devin-pro">Pro · Daily and weekly usage</option>
-              <option value="devin-max">Max · Weekly usage</option>
+              <option value="devin-pro">Pro, daily and weekly usage</option>
+              <option value="devin-max">Max, weekly usage</option>
             </select>
           </label>}
           {has('codex')&&<CheckRow title="Codex also has a limit for a few hours" detail="If its usage shows two limits." checked={dual} onChange={setDual}/>}
@@ -168,8 +186,6 @@ export function NewFactory({app,starter}:{app:App; starter?:StarterProvider}){
           {active('glm')&&pin('glm','Included GLM model','Exact name on your Coding Plan','[gG][lL][mM]-[a-zA-Z0-9.\\-]+')}
           {active('openai')&&pin('openai','OpenAI grant model','gpt-…','gpt-[a-z0-9][a-z0-9._\\-]*')}
           {active('anthropic')&&pin('anthropic','Anthropic grant model','claude-…','claude-[a-z0-9][a-z0-9._\\-]*')}
-          {canFollow&&<CheckRow title="Follow new models" checked={follow} onChange={setFollow}
-            detail="Claude, Codex, Antigravity and the included Devin move to a newer model once it has passed a small repair. They get no work before the first one has, so check them on the Models page."/>}
         </div>}
         <div className="formSection"><h3>A model on this computer</h3>
           <div className="inputRow">
@@ -198,7 +214,6 @@ export function SetupGuide({app,setup}:{app:App;setup:Setup}){
           setup.tracking?'Spool shows what is left of your plans. For agents that work, create a factory and choose “Let these agents work”.':
           'You can keep notes for your team here. For agents that work, create a factory with an account or a local model.'}</p></div>
       <Detail label="Pool file"><code>{setup.workspace.file}</code></Detail>
-      {setup.steps.some(step=>step.id==='qualify-models')&&<p>Agents that follow new models wait for a first check. <button className="link" onClick={()=>app.navigate('models')}>Open Models</button></p>}
       {installs.length>0&&<p>This is left to do in a terminal:</p>}
       {installs.map(step=><div key={step.id} className="codeBlock"><div className="between">
         <b>{step.why}</b><IconButton text="Copy step" icon={Copy} run={()=>app.copy(step.command)}/></div>
@@ -257,8 +272,8 @@ export function Review({app,draft:d}:{app:App;draft:Draft}){
     <form onSubmit={e=>{e.preventDefault();if(confirmed&&!app.pendingOp)void app.submit(d,id,priority)}}>
       <div className="body">
         {d.handoff&&<div className="tmRun">
-          <b>From your request · {d.handoff.id}</b>
-          <span><WorkerNames ids={[d.handoff.worker]}/> · Team revision {d.handoff.revision}</span>
+          <b>From your request {d.handoff.id}</b>
+          <span><WorkerNames ids={[d.handoff.worker]}/>, team revision {d.handoff.revision}</span>
           <p className="caption">Queueing acknowledges the request. Spool uses this mission and its checks. It can choose any eligible route from the workers below.</p>
           <p className="caption">Turning off sharing leaves submitted jobs in the queue. You can cancel a waiting job there.</p>
         </div>}
@@ -266,7 +281,7 @@ export function Review({app,draft:d}:{app:App;draft:Draft}){
         {d.handoff?<Detail label="Bound job"><code>{d.id}</code></Detail>:
           <div className="inputRow"><label className="field">Job ID<input required pattern="[a-z0-9_][a-z0-9_\-]{0,93}" value={id} onChange={e=>setId(e.target.value)} data-focus/></label>
             <label className="field">Priority<input type="number" min={0} max={255} required value={priority} onChange={e=>setPriority(Number(e.target.value))}/></label></div>}
-        <Detail label="Kind of work">{d.family}</Detail><Detail label="Budget">{count(d.budget,'unit')} · up to {count(d.attempts,'attempt')}</Detail>
+        <Detail label="Kind of work">{d.family}</Detail><Detail label="Budget">{count(d.budget,'unit')}, up to {count(d.attempts,'attempt')}</Detail>
         <Detail label="Agents">{d.resources?.length?<WorkerNames ids={d.resources}/>:'Any that can do it'}</Detail>
         <Detail label="Source folder"><code>{d.root}</code></Detail>
         <Detail label="May read">{d.files.join(', ')}</Detail><Detail label="May change">{d.writable.join(', ')}</Detail>

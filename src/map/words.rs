@@ -32,6 +32,73 @@ pub const COMMON: &[(&str, For, &str)] = &[
 
 pub const KINDS: &[Kind] = &[
     Kind {
+        one: "change",
+        many: "changes",
+        also: &[],
+        about: "What became of a change in the improvement loop.",
+        facts: &[
+            ("area", Model, "The area named by the job."),
+            ("angle", Model, "The kind of work it set out to do."),
+            ("commit", Model, "The commit recorded for it."),
+            (
+                "outcome",
+                Model,
+                "Whether it is faulty, repaired or taken back.",
+            ),
+            ("outcome_at", Model, "When a repair or reversal landed."),
+            (
+                "approved_at",
+                Model,
+                "When a judge approved it, if recorded.",
+            ),
+            ("issue", Model, "The number of the issue it came from."),
+            ("pull", Model, "The number of its pull request."),
+            ("title", For::Person, "The title of the change."),
+            ("why", For::Person, "The recorded reason."),
+            ("fault", For::Person, "What a judge found wrong."),
+            (
+                "outside_writer",
+                For::Person,
+                "The writer is not an agent in this pool.",
+            ),
+            (
+                "outside_reviewer",
+                For::Person,
+                "The reviewer is not an agent in this pool.",
+            ),
+            ("took_ms", Model, "Time spent on the writer's job."),
+            ("tokens", Model, "Tokens spent on the writer's job."),
+            (
+                "cost_micro_usd",
+                Model,
+                "The cost of the writer's job at API prices.",
+            ),
+            (
+                "unpriced_calls",
+                Model,
+                "Calls of the writer's job with no known price.",
+            ),
+        ],
+    },
+    Kind {
+        one: "decision",
+        many: "decisions",
+        also: &[],
+        about: "A step the leader offered or took.",
+        facts: &[
+            ("action", Model, "The known step the leader tried to take."),
+            (
+                "said",
+                For::Person,
+                "Words from a turn that read what others wrote.",
+            ),
+            ("text", For::Person, "What the leader wrote."),
+            ("why", For::Person, "Why the leader proposed it."),
+            ("expect", For::Person, "What the leader expected."),
+            ("failed", For::Person, "What went wrong carrying it out."),
+        ],
+    },
+    Kind {
         one: "account",
         many: "accounts",
         also: &["group", "plan", "subscription", "credit"],
@@ -211,6 +278,26 @@ pub const KINDS: &[Kind] = &[
             ("again_from", Model, "The job it does once more."),
         ],
     },
+    Kind {
+        one: "fault",
+        many: "faults",
+        also: &["problem", "error", "breakdown"],
+        about: "Something that goes wrong again and again, with its reason as far as it is known.",
+        facts: &[
+            ("why", Model, "What is known of the reason."),
+            ("calls", Model, "How many calls it cost so far."),
+            (
+                "pool_changed",
+                Model,
+                "Whether it began when the pool changed.",
+            ),
+            (
+                "shares",
+                Model,
+                "What these agents have in common and nobody has who answered since.",
+            ),
+        ],
+    },
 ];
 
 /// What is counted for the last hour, day and week, and for the day before.
@@ -241,10 +328,48 @@ pub enum Relation {
     Offers,
     RunsOn,
     WorksOn,
+    Did,
+    Stops,
+    Brought,
+    Wrote,
+    Judged,
+    Repaired,
+    TookBack,
+    About,
 }
 
 /// Each from both ends, and what it means.
 pub const RELATIONS: &[(Relation, [&str; 2], &str)] = &[
+    (
+        Relation::Brought,
+        ["brought", "brought by"],
+        "A job brought a change.",
+    ),
+    (
+        Relation::Wrote,
+        ["wrote", "written by"],
+        "An agent wrote a change.",
+    ),
+    (
+        Relation::Judged,
+        ["judged", "judged by"],
+        "An agent judged a change.",
+    ),
+    (
+        Relation::Repaired,
+        ["repaired", "repaired by"],
+        "A landed change repaired another.",
+    ),
+    (
+        Relation::TookBack,
+        ["took back", "taken back by"],
+        "A landed change reversed another.",
+    ),
+    (
+        Relation::About,
+        ["about", "subject of"],
+        "A leader decision names a job or agent.",
+    ),
     (
         Relation::Made,
         ["made", "made by"],
@@ -277,8 +402,18 @@ pub const RELATIONS: &[(Relation, [&str; 2], &str)] = &[
     ),
     (
         Relation::WorksOn,
-        ["works on", "done by"],
-        "An agent works on a job, or did it.",
+        ["works on", "worked on by"],
+        "An agent works on a job at this moment.",
+    ),
+    (
+        Relation::Did,
+        ["did", "done by"],
+        "An agent did a job, well or not.",
+    ),
+    (
+        Relation::Stops,
+        ["stops", "stopped by"],
+        "A fault keeps an agent from its work.",
     ),
 ];
 
@@ -337,7 +472,7 @@ pub fn told() -> String {
          - a name: that thing and what hangs on it, such as `account:claude` or `job:ID`\n\
          - two names: how they hang together, such as `job:ID account:devin`\n\
          A list takes --failed, --state WORD, --since 30m, 6h or 2d, --by AGENT, ACCOUNT or \
-         MODEL, --on COMPUTER and --limit N.\n\
+         MODEL, --on COMPUTER, --area AREA for jobs and changes, and --limit N.\n\
          Money is in millionths of a dollar at API prices. What is missing is not known.\n",
         words.join(", ")
     )

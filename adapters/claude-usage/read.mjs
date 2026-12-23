@@ -125,7 +125,7 @@ export function observation(report, options, now) {
 
 // Only supportedModels() picker values are evidence. Free-form descriptions,
 // deployment aliases and unresolved aliases never become model IDs.
-function inventory(rows, now) {
+function inventory(rows) {
   check(Array.isArray(rows) && rows.length <= 256);
   const ids = new Set();
   const aliases = new Map();
@@ -149,11 +149,7 @@ function inventory(rows, now) {
     ids.add(id);
   }
   check(ids.size > 0);
-  const models = [...ids].map((id) => ({
-    id,
-    channels: order.filter((name) => aliases.get(name) === id),
-  }));
-  return { version: 1, observed_at: now, models };
+  return [...ids].map((id) => [id, order.filter((name) => aliases.get(name) === id)]);
 }
 
 // What opus, sonnet and the others stand for today, and how hard each can think.
@@ -163,8 +159,8 @@ async function aliases(stream) {
     const rows = await stream.supportedModels();
     const efforts = (name) => rows.find((row) => row.value === name)?.supportedEffortLevels;
     return Object.fromEntries(
-      inventory(rows, 0).models.flatMap(({ id, channels }, place) =>
-        (channels.length ? channels : [id]).map((name) => [
+      inventory(rows).flatMap(([id, short], place) =>
+        (short.length ? short : [id]).map((name) => [
           name,
           { model: id, place, efforts: efforts(name) },
         ]),
@@ -211,11 +207,6 @@ export async function collect(query, options, config) {
   });
   let timer;
   const run = async () => {
-    if (options.models) {
-      check(!options.dual && !options.fable);
-      const rows = await stream.supportedModels();
-      return inventory(rows, Math.floor(Date.now() / 1000));
-    }
     const commands = await stream.supportedCommands();
     const matches = commands.filter(
       (item) => item.name === "usage" || item.aliases?.includes("usage"),
@@ -320,11 +311,7 @@ export function executable(directories, windows) {
 
 async function main() {
   const args = process.argv.slice(2);
-  const models = args.length === 1 && args[0] === "--models";
-  check(
-    models ||
-      (args.every((a) => a === "--dual" || a === "--fable") && new Set(args).size === args.length),
-  );
+  check(args.every((a) => a === "--dual" || a === "--fable") && new Set(args).size === args.length);
   const windows = process.platform === "win32";
   const { PATH, SYSTEMROOT } = process.env;
   const HOME = process.env.HOME || (windows && process.env.USERPROFILE);
@@ -349,7 +336,6 @@ async function main() {
       {
         dual: args.includes("--dual"),
         fable: args.includes("--fable"),
-        models,
         // Set by Spool, which shows people what an agent works with.
         names: Boolean(process.env.SPOOL_MODELS),
       },

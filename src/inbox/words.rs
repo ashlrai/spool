@@ -1,0 +1,492 @@
+//! All that Spool says about what waits for a person, one row for each kind. Every
+//! surface shows these words, so a question reads the same wherever it is answered.
+//!
+//! Whoever reads a question knows the work, but not how Spool calls its states. So it
+//! is about the work, each answer says what follows from it, and there is a line for
+//! doing nothing at all. It says only what the code does.
+
+/// `{work}` is the work by its name, or how many of it for a question about several.
+/// `{it}` and `{is}` go with that. `{cost}` is what the last tries took, where that is known.
+pub(super) struct Words {
+    /// The kind, and behind a dot which case of it.
+    pub of: &'static str,
+    /// The question. Nothing where a source says it, since it knows more.
+    pub ask: &'static str,
+    /// Why a person has to say it.
+    pub why: &'static str,
+    /// The best one first.
+    pub answers: &'static [Way],
+    /// Why the first one is the best.
+    pub best: &'static str,
+    /// What happens without an answer.
+    pub nothing: &'static str,
+    /// What several of it are called, where one answer can be for all of them.
+    pub several: &'static str,
+}
+
+pub(super) struct Way {
+    /// The answer. A star stands for all whose names a source gives, and "text" for
+    /// words of the person.
+    pub id: &'static str,
+    /// Nothing where the source says it.
+    pub label: &'static str,
+    /// What follows from it.
+    pub then: &'static str,
+    /// What to say afterwards. Nothing where a person only looks at something, or where
+    /// the source says it.
+    pub done: &'static str,
+}
+
+const fn way(id: &'static str, label: &'static str, then: &'static str, done: &'static str) -> Way {
+    Way {
+        id,
+        label,
+        then,
+        done,
+    }
+}
+
+const CANCEL: Way = way(
+    "cancel",
+    "Cancel {it}",
+    "Nobody does this work, and nothing of it is used.",
+    "You canceled {work}.",
+);
+const NOT_NOW: Way = way(
+    "go",
+    "Not now",
+    "It all stays as it is.",
+    "You left it as it is.",
+);
+const GOES_ON: &str = "If you do nothing, it goes on without your answer.";
+const NO_AGENT: &str = "If you do nothing, no agent begins this work.";
+const YOURSELF: Way = way(
+    "yourself",
+    "You decide",
+    "It decides within what it may already do, and says how.",
+    "The agent decides this itself.",
+);
+const ANSWERED: &str = "Your answer went to the agent.";
+
+#[rustfmt::skip]
+pub(super) const WORDS: &[Words] = &[
+    // Work that did not end as it should.
+    Words { of: "failed", several: "jobs",
+        ask: "No agent could finish {work}. Try again?",
+        why: "Every try failed its check or used up its budget. Only you know whether you still want it.",
+        answers: &[
+            way("again", "Try {it} again", "An agent starts over as soon as one is free.{cost}", "An agent tries {work} again."),
+            way("go", "Drop {it}", "Nothing is lost, since no change was made. You find {it} under Work, Failed.", "You dropped {work}."),
+            way("open", "See what happened", "Each try, and what its check said.", ""),
+            way("text", "Say what should change", "An agent starts over with your words.", "An agent tries {work} again, with your words."),
+        ],
+        best: "It comes first because the work is still missing.",
+        nothing: "If you do nothing, this question goes away after a week and the work stays undone." },
+    Words { of: "review", several: "changes",
+        ask: "Is {work} good now?",
+        why: "You sent it back, and an agent made it again. Only you know whether it is what you meant.",
+        answers: &[
+            way("go", "It is good", "It stays under Changes, ready to use.", "You said that {work} {is} good."),
+            way("open", "See the change", "Every line that is new or gone.", ""),
+            way("text", "Say what should still change", "An agent makes it once more with your words.", "An agent makes {work} again, with your words."),
+        ],
+        best: "It comes first because all its checks pass.",
+        nothing: "If you do nothing, this question goes away after a week. The change stays." },
+    Words { of: "held", several: "jobs",
+        ask: "The check of {work} broke. Try again?",
+        why: "The check itself did not run through, so nobody knows whether the change is good.",
+        answers: &[
+            way("retry", "Try again", "The next agent with room goes on with {it}.", "{work} {is} in line again."),
+            CANCEL,
+        ],
+        best: "It comes first because the change may be good already.",
+        nothing: "If you do nothing, the work waits." },
+    Words { of: "stale", several: "jobs",
+        ask: "Cancel {work}?",
+        why: "It was approved for the pool as it was, and only you can approve it again.",
+        answers: &[
+            CANCEL,
+            way("go", "Leave {it}", "It stays in the list, and no agent takes it.", "You left {work} as it was."),
+        ],
+        best: "It comes first because no agent takes it as it is.",
+        nothing: NO_AGENT },
+    Words { of: "unclear", several: "",
+        ask: "Has the agent of {work} stopped?",
+        why: "Its call broke off. Only somebody at the computer can see whether it still works.",
+        answers: &[
+            way("stopped", "It stopped, so give this job up", "The job ends, and its place is free for others.", "You gave {work} up."),
+        ],
+        best: "Press it only once you see that nothing works on it any more.",
+        nothing: "If you do nothing, the job goes on by itself once the time of that call is up." },
+    Words { of: "changed", several: "",
+        ask: "Put back a file that {work} needs.",
+        why: "Its check needs the file as it was, and Spool does not touch your files.",
+        answers: &[
+            way("retry", "I put it back", "The next agent with room goes on with it.", "{work} {is} in line again."),
+            CANCEL,
+        ],
+        best: "It comes first because the work can go on after it.",
+        nothing: "If you do nothing, the work waits." },
+    Words { of: "mode", several: "",
+        ask: "Start the agents the way {work} began?",
+        why: "They may do something else now, and only you give them permissions.",
+        answers: &[
+            way("open", "Start the agents", "You choose what they may do before they start.", ""),
+            CANCEL,
+        ],
+        best: "It comes first because the work goes on where it stopped.",
+        nothing: "If you do nothing, the work waits." },
+
+    // What an agent asks. The question and its choices are its own words.
+    Words { of: "question.waits", several: "",
+        ask: "", why: "",
+        answers: &[
+            way("*", "", "It goes on with this.", ANSWERED),
+            YOURSELF,
+            way("text", "", "It goes on with your words.", ANSWERED),
+        ],
+        best: "",
+        nothing: "If you do nothing, this job waits. All others go on." },
+    Words { of: "question.meanwhile", several: "",
+        ask: "", why: "",
+        answers: &[
+            way("*", "", "Its next call hears this.", ANSWERED),
+            YOURSELF,
+            way("text", "", "Its next call hears your words.", ANSWERED),
+        ],
+        best: "",
+        nothing: GOES_ON },
+    Words { of: "question.loop", several: "",
+        ask: "", why: "",
+        answers: &[
+            way("*", "", "The next request begins with this.", "Your answer comes first in the next request."),
+            YOURSELF,
+            way("text", "", "The next request begins with your words.", "Your answer comes first in the next request."),
+        ],
+        best: "",
+        nothing: GOES_ON },
+    Words { of: "question.ended", several: "",
+        ask: "", why: "",
+        answers: &[
+            way("*", "", "An agent does the job again with this.", "An agent does the job again with your answer."),
+            way("go", "", "What the job brought stays.", "You left it as it is."),
+            way("text", "", "An agent does the job again with your words.", "An agent does the job again with your answer."),
+        ],
+        best: "",
+        nothing: "If you do nothing, what the job brought stays." },
+    Words { of: "decision", several: "",
+        ask: "", why: "",
+        answers: &[
+            way("*", "", "It goes on with this.", ANSWERED),
+            YOURSELF,
+            way("text", "", "It goes on with your words.", ANSWERED),
+        ],
+        best: "",
+        nothing: "If you do nothing, this job waits. All others go on." },
+    Words { of: "question.elsewhere", several: "",
+        ask: "", why: "",
+        answers: &[
+            way("*", "", "It reads this when it asks again.", ANSWERED),
+            YOURSELF,
+            way("text", "", "It reads your words when it asks again.", ANSWERED),
+        ],
+        best: "",
+        nothing: GOES_ON },
+    Words { of: "step", several: "",
+        ask: "", why: "",
+        answers: &[
+            way("yes", "", "Spool does it at once.", "Done, as the leader asked."),
+            way("go", "", "Nothing changes.", "You said no to the leader."),
+        ],
+        best: "It comes first because the leader would do it.",
+        nothing: "If you do nothing, the leader's offer ends after a day." },
+    Words { of: "message", several: "",
+        ask: "", why: "",
+        answers: &[
+            way("done", "", "It gets no answer.", "You read this message."),
+            way("text", "", "It gets your words.", ANSWERED),
+        ],
+        best: "",
+        nothing: "If you do nothing, the message goes from here after a week." },
+
+    // Nobody works on what waits.
+    Words { of: "paused", several: "",
+        ask: "", why: "",
+        answers: &[
+            way("resume", "", "Agents with room begin at once.", "New jobs start again."),
+            way("go", "", "The queue stays paused.", "The queue stays paused."),
+        ],
+        best: "It comes first because work waits.",
+        nothing: NO_AGENT },
+    Words { of: "start", several: "",
+        ask: "", why: "",
+        answers: &[
+            way("open", "", "You see what they may do before they start.", ""),
+            NOT_NOW,
+        ],
+        best: "It comes first because work waits.",
+        nothing: NO_AGENT },
+    Words { of: "off", several: "",
+        ask: "", why: "",
+        answers: &[
+            way("*", "", "It takes this work as soon as it is free.", "It takes this work next."),
+            NOT_NOW,
+        ],
+        best: "",
+        nothing: NO_AGENT },
+    Words { of: "allow", several: "",
+        ask: "", why: "",
+        answers: &[
+            way("open", "", "You see who may work, and what that can cost.", ""),
+            NOT_NOW,
+        ],
+        best: "It comes first because work waits.",
+        nothing: NO_AGENT },
+    Words { of: "nobody", several: "",
+        ask: "Add an agent that can do {work}?",
+        why: "It needs one that you do not have here.",
+        answers: &[
+            way("open", "Connect an account", "You choose a plan, a key or a computer.", ""),
+            CANCEL,
+        ],
+        best: "It comes first because somebody wanted this work.",
+        nothing: NO_AGENT },
+    Words { of: "failing", several: "",
+        ask: "", why: "",
+        answers: &[
+            way("open", "", "What it does now, and since when.", ""),
+            way("stop", "", "Spool tries no more until you start it again.", "Spool does not try this any more."),
+        ],
+        best: "",
+        nothing: "If you do nothing, Spool keeps trying." },
+    Words { of: "unreadable", several: "",
+        ask: "", why: "",
+        answers: &[
+            way("open", "", "It says which one it is.", ""),
+            way("go", "", "Nothing is deleted.", "You left it as it is."),
+        ],
+        best: "",
+        nothing: "If you do nothing, all other work goes on." },
+
+    // Accounts, keys and this computer.
+    Words { of: "disk", several: "",
+        ask: "", why: "",
+        answers: &[way("open", "", "The largest folders. Nothing is deleted without you.", "")],
+        best: "",
+        nothing: "If you do nothing, no new work starts there." },
+    Words { of: "mac", several: "",
+        ask: "", why: "",
+        answers: &[way("go", "", "Agents work without other apps.", "Agents do without other apps.")],
+        best: "",
+        nothing: "If you do nothing, agents work without other apps." },
+    Words { of: "signin", several: "",
+        ask: "", why: "",
+        answers: &[
+            way("signin", "", "Its agents work again after it.", ""),
+            way("open", "", "It says what to type in a terminal.", ""),
+            way("done", "", "Spool looks whether it worked.", ""),
+            way("off", "", "Its agents get no work until you turn them on again.", "Its agents are off."),
+        ],
+        best: "",
+        nothing: "If you do nothing, its agents rest and others do the work." },
+    Words { of: "signin.key", several: "",
+        ask: "", why: "",
+        answers: &[
+            way("done", "", "Spool looks whether it works.", ""),
+            way("off", "", "Its agents get no work until you turn them on again.", "Its agents are off."),
+        ],
+        best: "",
+        nothing: "If you do nothing, its agents rest and others do the work." },
+    Words { of: "signin.soon", several: "",
+        ask: "", why: "",
+        answers: &[
+            way("signin", "", "Its agents go on without a break.", ""),
+            way("open", "", "It says what to type in a terminal.", ""),
+            way("go", "", "You are asked again once it has ended.", "You are asked again once it has ended."),
+        ],
+        best: "",
+        nothing: "If you do nothing, its agents rest once it has ended." },
+    Words { of: "credit", several: "",
+        ask: "", why: "",
+        answers: &[
+            way("came", "", "Its agents work with it from now on.", "Spool counts on the new credit."),
+            way("open", "", "Type the number from its page.", ""),
+            way("go", "", "You are asked again tomorrow.", "You are asked again tomorrow."),
+        ],
+        best: "",
+        nothing: "If you do nothing, its agents rest." },
+    Words { of: "page", several: "",
+        ask: "", why: "",
+        answers: &[
+            way("read", "", "Spool opens the page in Google Chrome and reads the number.", ""),
+            way("open", "", "What this Mac has to allow first.", ""),
+            way("go", "", "Spool goes by the last number.", "Spool goes by the last number."),
+        ],
+        best: "",
+        nothing: "If you do nothing, Spool goes by the last number." },
+    Words { of: "ends.reset", several: "",
+        ask: "", why: "",
+        answers: &[
+            way("open", "", "Only there can it be used.", ""),
+            way("go", "", "You are not asked about this one again.", "You are not asked about this reset again."),
+        ],
+        best: "",
+        nothing: "If you do nothing, it is gone after its last day." },
+    Words { of: "ends.credit", several: "",
+        ask: "", why: "",
+        answers: &[
+            way("open", "", "You enter its key, and agents use the rest.", ""),
+            way("go", "", "What is left is lost.", "You let this credit end."),
+        ],
+        best: "",
+        nothing: "If you do nothing, what is left is lost." },
+
+    // Other people, and what goes out.
+    Words { of: "proposal", several: "",
+        ask: "", why: "",
+        answers: &[way("open", "", "You see it all before you say yes or no.", "")],
+        best: "",
+        nothing: "If you do nothing, it is not used." },
+    Words { of: "outbox", several: "",
+        ask: "", why: "",
+        answers: &[
+            way("open", "", "You see the text before it goes out.", ""),
+            way("go", "", "Nobody gets it.", "Your message was not sent."),
+        ],
+        best: "",
+        nothing: "If you do nothing, nobody gets it." },
+    Words { of: "closed", several: "pull requests",
+        ask: "Leave {work} closed?",
+        why: "Somebody closed it without a merge, and only they know why.",
+        answers: &[
+            way("go", "Leave {it} closed", "What is in it goes out again with the next change that lands.", "{work} {is} still closed."),
+            way("open", "Open {it}", "You can open it again on GitHub.", ""),
+        ],
+        best: "It comes first because somebody closed it on purpose.",
+        nothing: "If you do nothing, it stays closed." },
+    Words { of: "release", several: "",
+        ask: "", why: "",
+        answers: &[
+            way("open", "", "What GitHub said.", ""),
+            way("go", "", "Spool keeps trying.", "Spool keeps trying."),
+        ],
+        best: "",
+        nothing: "If you do nothing, Spool keeps trying." },
+    Words { of: "release.out", several: "",
+        ask: "", why: "",
+        answers: &[
+            way("open", "", "What GitHub said.", ""),
+            way("go", "", "Spool keeps trying.", "Spool keeps trying."),
+        ],
+        best: "",
+        nothing: "If you do nothing, Spool keeps trying." },
+    Words { of: "loop", several: "",
+        ask: "", why: "",
+        answers: &[
+            way("open", "", "Each check that fails.", ""),
+            way("go", "", "The loop lands nothing until they pass.", "You left it as it is."),
+        ],
+        best: "",
+        nothing: "If you do nothing, no improvement lands." },
+    Words { of: "slow", several: "",
+        ask: "", why: "",
+        answers: &[
+            way("open", "", "How long each part of the way takes.", ""),
+            way("go", "", "You are not asked about this part again.", "You left it as it is."),
+        ],
+        best: "",
+        nothing: "If you do nothing, your changes wait as long as now." },
+
+    // Programs on this computer.
+    Words { of: "install", several: "",
+        ask: "", why: "",
+        answers: &[way("install", "", "It starts once nobody needs the old one.", "")],
+        best: "",
+        nothing: "If you do nothing, Spool stays as it is." },
+    Words { of: "restart", several: "",
+        ask: "", why: "",
+        answers: &[way("restart", "", "It closes and opens again with the update.", "")],
+        best: "",
+        nothing: "If you do nothing, it stays at the old version." },
+    Words { of: "restart.tried", several: "",
+        ask: "", why: "",
+        answers: &[way("restart", "", "It closes and opens again with the update.", "")],
+        best: "",
+        nothing: "If you do nothing, it stays at the old version." },
+    Words { of: "policy", several: "",
+        ask: "", why: "",
+        answers: &[
+            way("approve", "", "Spool does this by itself again.", "Spool does this again."),
+            way("open", "", "What it does, and when.", ""),
+            way("go", "", "Spool does none of it by itself.", "You left it off."),
+        ],
+        best: "",
+        nothing: "If you do nothing, it stays off." },
+    Words { of: "script", several: "",
+        ask: "", why: "",
+        answers: &[way("go", "", "It stays as you wrote it.", "You kept your own version.")],
+        best: "",
+        nothing: "If you do nothing, yours stays." },
+
+    // Only the app and a phone say this. The list has nothing to say before.
+    Words { of: "pool", several: "",
+        ask: "", why: "",
+        answers: &[way("open", "", "Agents work by the new file from then on.", "")],
+        best: "",
+        nothing: "If you do nothing, you can look, and nothing starts from here." },
+];
+
+const NONE: Words = Words {
+    of: "",
+    ask: "",
+    why: "",
+    answers: &[],
+    best: "",
+    nothing: "",
+    several: "",
+};
+
+/// The row of a case. None is missing, or a test fails.
+pub(super) fn of(case: &str) -> &'static Words {
+    let row = WORDS.iter().find(|words| words.of == case);
+    debug_assert!(row.is_some(), "{case} has no words");
+    row.unwrap_or(&NONE)
+}
+
+impl Words {
+    pub fn way(&self, id: &str) -> Option<&'static Way> {
+        let named = |name: &str| self.answers.iter().find(|way| way.id == name);
+        named(id).or_else(|| named("*"))
+    }
+}
+
+/// What a person calls a job. A name of several tries is the name of the work.
+pub(super) fn work(job: &str) -> String {
+    let (name, tries) = job.rsplit_once("-r").unwrap_or((job, ""));
+    let again = !tries.is_empty() && tries.bytes().all(|b| b.is_ascii_digit());
+    let name = if again { name } else { job };
+    if name.starts_with("find-") {
+        return "a repair that Spool found".into();
+    }
+    let mut name = name.replace(['-', '_'], " ");
+    if let Some(first) = name.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+    format!("“{name}”")
+}
+
+/// A text with these in their places.
+pub(super) fn fill(text: &str, with: &[(&str, &str)]) -> String {
+    let mut parts = text.split('{');
+    let mut out = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let (name, rest) = part.split_once('}').unwrap_or((part, ""));
+        let said = with.iter().find(|(known, _)| *known == name);
+        debug_assert!(said.is_some(), "nobody said {name} for {text}");
+        out += said.map_or("", |(_, said)| said);
+        out += rest;
+    }
+    // It can begin with what it is about.
+    let first = out.chars().next().map_or(0, char::len_utf8);
+    out[..first].to_uppercase() + &out[first..]
+}

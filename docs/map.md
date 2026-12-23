@@ -9,7 +9,13 @@ spool map
 ```
 
 That shows everything on one screen: what is left of each account, how busy each
-computer is, who works on what, and what the last hour, day and week brought.
+computer is, who works on what, and what the last hour, day and week brought. The app
+draws the same on **Home** and in **Resources**:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/map-dark.svg">
+  <img src="images/map.svg" alt="A map of the factory that builds Spool. Threads lead from Spool to each computer, from there to accounts and tools such as Antigravity, Devin and Ollama, and on to the models they call. A light runs along each thread that works. A dashed one leads to an account whose limit is used up.">
+</picture>
 
 ## Ask about one thing
 
@@ -42,15 +48,54 @@ spool map jobs --failed --since 1h --by codex
 | `--since TIME` | what changed in this time, such as `30m`, `6h` or `2d` |
 | `--by NAME` | what this agent did, or an agent of this account or model |
 | `--on COMPUTER` | what runs on this computer |
+| `--area AREA` | jobs and changes in this area |
 | `--limit N` | the first so many, instead of 20 |
 
 A failed job says why it failed: the check that its change did not pass, or what
 stopped the call.
 
+When the calls of an agent break off three times in a row, that is a fault. Agents with
+the same reason stand together, and it says what is known of the reason: that it began
+when the pool changed, how fast the calls ended and what only these agents share.
+
+```sh
+spool map faults
+```
+
+## Ask about changes and decisions
+
+A change keeps the name of its job. It can also be found by its recorded full
+commit ID. These questions use a change from the `usage` area as an example:
+
+| Question | Command |
+| --- | --- |
+| Why did it land, who wrote or judged it, and what did the job cost? | `spool map change:improve-main-usage-1` |
+| What was repaired in the last day? | `spool map changes --state repaired --since 1d` |
+| What was taken back? | `spool map changes --state taken_back` |
+| What landed and still has a known fault? | `spool map changes --state faulty` |
+| What landed in the last hour? | `spool map changes --state landed --since 1h` |
+| What became of what this account wrote? | `spool map changes --by account:plan` |
+| What was refused, and why? | `spool map changes --state refused` |
+| What was overtaken? | `spool map changes --state overtaken` |
+| What changed in this area? | `spool map changes --area usage` |
+| What did this job bring? | `spool map job:improve-main-usage-1` |
+| What did the leader decide? | `spool map decisions` |
+| Does a decision name the job that brought this change? | `spool map change:improve-main-usage-1 decision:turn.1` |
+
+The map reads the recent changes kept in each improvement loop's progress log,
+not Git history. It keeps the recorded state even after a repair: a repaired
+change is still `landed`. The separate outcome is `faulty`, `repaired` or
+`taken_back`. A repair or reversal counts only after it lands; with
+`--state repaired` or `--state taken_back`, `--since` uses when that happened.
+The cost, where available, comes from the writing job's receipt. The leader's
+decision log says what a step was about, not whether it caused a change.
+
 ## The words
 
 | Kind | What it is |
 | --- | --- |
+| `change` | What became of a change in the improvement loop. |
+| `decision` | A step the leader offered or took. |
 | `account` | What pays for the work: a subscription, a credit, a key or a computer of your own. |
 | `limit` | What runs out on an account, and when it starts over. |
 | `maker` | Who makes a model or sells an account. |
@@ -59,16 +104,25 @@ stopped the call.
 | `computer` | Where agents and checks run. |
 | `agent` | Who does the work: a model in a tool, on a computer, paid by an account. |
 | `job` | A piece of work with a check that says when it is done. |
+| `fault` | Something that goes wrong again and again, with its reason as far as it is known. |
 
 | From here | From there | What it means |
 | --- | --- | --- |
+| brought | brought by | A job brought a change. |
+| wrote | written by | An agent wrote a change. |
+| judged | judged by | An agent judged a change. |
+| repaired | repaired by | A landed change repaired another. |
+| took back | taken back by | A landed change reversed another. |
+| about | subject of | A leader decision names a job or agent. |
 | made | made by | A maker made a model, or sells an account. |
 | pays for | paid by | An account pays for the calls of an agent. |
 | limits | limited by | A limit holds for an account, or for some of its agents. |
 | uses | used by | An agent uses a model and a tool. |
 | offers | offered by | A tool lists a model that one can ask for. |
 | runs on | runs | An agent runs on a computer. |
-| works on | done by | An agent works on a job, or did it. |
+| works on | worked on by | An agent works on a job at this moment. |
+| did | done by | An agent did a job, well or not. |
+| stops | stopped by | A fault keeps an agent from its work. |
 
 `spool schema map` prints them with every fact that a thing can have.
 

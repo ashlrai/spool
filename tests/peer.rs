@@ -1,5 +1,9 @@
 //! Real CLI, with a disposable local interpreter in place of SSH. No agent,
 //! external account, remote host or model is contacted by these tests.
+#[cfg(unix)]
+#[path = "support/fenced.rs"]
+mod fenced;
+
 use serde_json::{Value, json};
 use std::{fs, path::Path, process::Command};
 
@@ -142,6 +146,9 @@ sys.exit(result.returncode)
 #[cfg(unix)]
 #[test]
 fn only_the_reviewed_public_worker_is_sent_and_a_lost_receipt_cannot_repeat_a_write() {
+    if fenced::fenced() {
+        return fenced::skipped("an install asks ps who works there");
+    }
     for interrupt in [false, true] {
         let tmp = fixture();
         let root = tmp.path();
@@ -221,6 +228,9 @@ fn a_check_with_an_install_review_is_refused_before_connecting() {
 #[cfg(unix)]
 #[test]
 fn an_outdated_review_is_refused_without_connecting() {
+    if fenced::fenced() {
+        return fenced::skipped("an install asks ps who works there");
+    }
     let tmp = fixture();
     let root = tmp.path();
     fake_ssh(root);
@@ -514,5 +524,93 @@ fn an_install_after_switching_to_a_custom_worker_is_reported_as_changed() {
     assert_eq!(
         fs::read_to_string(root.join("remote/events")).unwrap(),
         "inspect\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_fence_only_update_is_accepted_and_upgraded() {
+    let tmp = fixture();
+    let root = tmp.path();
+    fake_ssh(root);
+    let planned = peer(root, &[]);
+    let sha = planned["worker_sha256"].as_str().unwrap();
+    fs::write(
+        root.join("ssh"),
+        format!(
+            r#"#!/bin/sh
+data=$(/bin/cat)
+case "$data" in
+*"None, None)")
+    echo inspect >>"$HOME/calls"
+    if [ -e "$HOME/wrote" ]; then
+        echo '{{"version":1,"status":"current","installed_sha256":"{sha}","backup_sha256":null}}'
+    else
+        echo '{{"version":1,"status":"fence","installed_sha256":"{sha}","backup_sha256":null}}'
+    fi ;;
+*)
+    echo write >>"$HOME/calls"
+    : >"$HOME/wrote"
+    echo '{{"version":1,"status":"upgraded","installed_sha256":"{sha}","backup_sha256":"{sha}"}}' ;;
+esac
+"#
+        ),
+    )
+    .unwrap();
+    let check = peer(root, &["--check"]);
+    assert_eq!(check["status"], "update");
+    assert_eq!(check["installed_sha256"], sha);
+    let digest = check["review_sha256"].as_str().unwrap();
+    let upgraded = peer(root, &["--install", "--expect", digest]);
+    assert_eq!(upgraded["status"], "upgraded");
+    assert_eq!(upgraded["installed_sha256"], sha);
+    assert_eq!(upgraded["backup_sha256"], sha);
+    assert!(upgraded["review_sha256"].is_null());
+    assert_eq!(
+        fs::read_to_string(root.join("remote/calls")).unwrap(),
+        "inspect\ninspect\nwrite\ninspect\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_closed_connection_says_why_the_peer_is_unavailable() {
+    let tmp = fixture();
+    let root = tmp.path();
+    fake_ssh(root);
+    // Keep the executable mode, and close without a receipt.
+    fs::write(
+        root.join("ssh"),
+        "#!/bin/sh\n/bin/cat >/dev/null\nexit 255\n",
+    )
+    .unwrap();
+    let path = std::env::var_os("PATH").unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(root)
+        .args([
+            "--pool",
+            "kit/pool.json",
+            "peer",
+            "--host",
+            ALIAS,
+            "--check",
+        ])
+        .env("HOME", root.join("remote"))
+        .env(
+            "PATH",
+            std::env::join_paths(
+                std::iter::once(root.to_owned()).chain(std::env::split_paths(&path)),
+            )
+            .unwrap(),
+        )
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["status"], "unavailable");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("no usable answer from reader.invalid: "),
+        "{stderr}"
     );
 }

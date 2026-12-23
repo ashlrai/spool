@@ -63,7 +63,7 @@ def windows_fetch(timeout):
 def refuse(status):
     """Explain a refusal, sent as the HTTP status or as the envelope code."""
     if status in (401, 403):
-        raise QuotaError("Check that the personal Coding Plan key is active and authorized.")
+        raise QuotaError("Z.ai does not take this key. Copy the one under Plan Overview of your Personal Coding Plan.")
     if status == 429:
         raise QuotaError("Quota checks are rate limited. Wait before checking again.")
 
@@ -190,6 +190,9 @@ def readings(rows, now, *, summary=False):
         require(type(used) in (int, Decimal) and 0 <= used <= 100)
         remaining = int((100 - Fraction(used)) * 100)
         reset = reset_time(row.get("nextResetTime"), now, period)
+        if remaining == 10000 and row.get("nextResetTime") is None and not summary:
+            # Its time starts with the first use. This stands in until the next reading.
+            reset = now + 900
         windows[period] = {"remaining_bps": remaining, "reset_at": reset}
         if summary:
             windows[period]["state"] = summary_state(row, reset, now, period)
@@ -244,6 +247,16 @@ def observe(argv):
             signal.alarm(0)
             signal.signal(signal.SIGALRM, previous)
     else:
+        if sys.stdin.isatty():
+            raise QuotaError(
+                "Standard input is a terminal, not a quota response. "
+                "Pipe in a fresh response or add --fetch."
+            )
+        if os.path.isfile(sys.stdin.fileno()):
+            raise QuotaError(
+                "Standard input is a saved file, not a fresh quota response. "
+                "Pipe in a fresh response or add --fetch."
+            )
         raw = sys.stdin.buffer.read(MAX_BYTES + 1)
         if not raw:
             raise QuotaError(

@@ -57,6 +57,7 @@ async function factory(page:Page,options:{status?:Row['status'];trusted?:boolean
     if(r.op==='bootstrap')return {name:'Example',file:'/example/pool.json',token,
       access:{trusted:options.trusted??true,allIn:false,autoRefresh:false,rolling:[]}}
     if(r.op==='catalog')return {open:0,covered:0,challenges:[]}
+    if(r.op==='outside')return {on:false,sessions:[]}
     if(frame.token!==token)errors.push('Wrong factory')
     if(r.op==='history')return {turns:[],unreadable:0}
     if(r.op==='snapshot'&&!r.refresh)return snapshot
@@ -385,7 +386,7 @@ test('save packet opens one picker at a time and keeps cancellation local to the
   }finally{release()}
   const text=JSON.stringify(packet,null,2)+'\n'
   expect(sha(text)).not.toBe(requestSha256)
-  await expect(dialog).toContainText('Packet saved · '+Buffer.byteLength(text)+' bytes')
+  await expect(dialog).toContainText('Packet saved, '+Buffer.byteLength(text)+' bytes')
   await expect(save).toBeEnabled()
   fixture.saveGate=null
   fixture.tamper='malformed'
@@ -406,7 +407,7 @@ test('save verified patch pins each export, including UTF-8 and original CRLF by
   await expect(save).toBeEnabled()
   await expect(button('Save packet')).toHaveCount(0)
   await expect(dialog).toContainText('exact line endings')
-  const message='Verified patch saved · '+Buffer.byteLength(fixture.diff)+' bytes'
+  const message='Verified patch saved, '+Buffer.byteLength(fixture.diff)+' bytes'
   await save.click()
   await expect(dialog).toContainText(message)
   fixture.cancel=true

@@ -1,0 +1,255 @@
+//! A call on another computer whose shift is gone. A stand-in for SSH runs the
+//! worker here. No test uses the network.
+#![cfg(unix)]
+use serde_json::{Value, json};
+use std::{
+    env, fs,
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    thread,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+/// Runs the command Spool sends. It stays up if Spool is killed, as a leftover
+/// `ssh` can.
+const SSH: &str = r#"#!/bin/sh
+trap '' HUP
+while [ "$1" != "--" ]; do shift; done
+shift
+shift
+exec "$@"
+"#;
+
+const WORKER: &str = r#"
+import json, os, sys, time
+from pathlib import Path
+root = Path(sys.argv[1])
+ends = sys.argv[2] == "ends"
+if "--probe" in sys.argv:
+    print(json.dumps(dict(version=1, state="available", evidence="worker_ready")))
+    sys.exit(0)
+json.load(sys.stdin)
+if os.environ.get("LC_SPOOL_TRACE") == "1":
+    step = dict(n=1, kind="waiting", at=0)
+    if ends:
+        step["ends"] = True
+    print(json.dumps(step), file=sys.stderr, flush=True)
+(root / "started").touch()
+while not (root / "release").exists():
+    time.sleep(0.02)
+print(json.dumps(dict(brief="done", edits={"code": "fixed\n"})))
+"#;
+
+fn real_python() -> PathBuf {
+    env::split_paths(&env::var_os("PATH").unwrap())
+        .map(|dir| dir.join("python3"))
+        .find(|path| path.is_file())
+        .unwrap()
+}
+
+struct Place(tempfile::TempDir);
+
+impl Place {
+    fn new(ends: bool) -> Self {
+        let place = Self(tempfile::tempdir().unwrap());
+        for name in ["bin", "pool"] {
+            fs::create_dir(place.path(name)).unwrap();
+        }
+        place.program("bin/ssh", SSH);
+        let worker = format!("#!{}\n{}", real_python().display(), WORKER);
+        place.write("worker.py", worker);
+        fs::set_permissions(place.path("worker.py"), fs::Permissions::from_mode(0o700)).unwrap();
+        let command = json!([
+            "python3",
+            "-I",
+            "-S",
+            place.path("worker.py"),
+            place.path(""),
+            if ends { "ends" } else { "stays" }
+        ]);
+        let pool = json!({
+            "version": 1,
+            "default": "there",
+            "groups": {"cpu": {"billing": "local", "slots": 1, "limit": 10}},
+            "resources": {"there": {
+                "host": "studio",
+                "group": "cpu",
+                "units": 1,
+                "context_bytes": 8192,
+                "probe": true,
+                "command": command
+            }},
+            "actions": {"there": {"writer": "there"}}
+        });
+        place.write("pool/pool.json", pool.to_string());
+        place.write("pool/code", "broken\n");
+        let mission = json!({
+            "version": 1,
+            "family": "repair",
+            "goal": "fix",
+            "root": ".",
+            "files": ["code"],
+            "writable": ["code"],
+            "verify": ["grep", "-qx", "fixed", "code"],
+            "budget": 2,
+            "timeout_ms": 20000,
+            "allow_resources": ["there"]
+        });
+        place.write("pool/m.json", mission.to_string());
+        place.json(&["queue", "add", "m.json", "--id", "job"]);
+        place
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.0.path().canonicalize().unwrap().join(name)
+    }
+
+    fn write(&self, name: &str, text: impl AsRef<[u8]>) {
+        fs::create_dir_all(self.path(name).parent().unwrap()).unwrap();
+        fs::write(self.path(name), text).unwrap();
+    }
+
+    fn program(&self, name: &str, text: &str) {
+        self.write(name, text);
+        fs::set_permissions(self.path(name), fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut path = self.path("bin").into_os_string();
+        path.push(":");
+        path.push(env::var_os("PATH").unwrap());
+        let mut command = Command::new(env!("CARGO_BIN_EXE_spool"));
+        command
+            .current_dir(self.path("pool"))
+            .args(args)
+            .env("PATH", path)
+            .env("TMPDIR", self.path(""))
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        command
+    }
+
+    fn json(&self, args: &[&str]) -> Value {
+        let out = self.command(args).output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{args:?}: {err}");
+        serde_json::from_slice(&out.stdout).unwrap()
+    }
+
+    fn status(&self) -> Value {
+        self.json(&["queue", "status", "job"])
+    }
+
+    fn work(&self) -> Child {
+        self.command(&["queue", "work", "--allow", "ssh", "--live"])
+            .spawn()
+            .unwrap()
+    }
+
+    fn wait_started(&self) {
+        let start = Instant::now();
+        while !self.path("started").exists() {
+            assert!(
+                start.elapsed() < Duration::from_secs(15),
+                "the call did not start"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn until(&self) -> u64 {
+        let path = self.path("pool/.spool/capacity.json");
+        let ledger: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        ledger["pending"]["q-job"]["until"].as_u64().expect("until")
+    }
+
+    fn left(&self) -> u64 {
+        self.until().saturating_sub(now())
+    }
+
+    fn link(&self) -> PathBuf {
+        let steps = self.path("pool/.spool/runs/q-job/steps");
+        fs::read_dir(steps)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| path.extension().is_some_and(|ext| ext == "link"))
+            .expect("ssh group")
+    }
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+fn group_alive(note: &Path) -> bool {
+    let id: i32 = fs::read_to_string(note).unwrap().trim().parse().unwrap();
+    unsafe { libc::killpg(id, 0) == 0 }
+}
+
+fn kill_shift(shift: &mut Child) {
+    shift.kill().unwrap();
+    shift.wait().unwrap();
+}
+
+#[test]
+fn a_call_over_ssh_whose_shift_is_gone_frees_its_place_after_a_minute() {
+    let place = Place::new(true);
+    let mut shift = place.work();
+    place.wait_started();
+    let held = place.status();
+    assert_eq!(held["pending"], true);
+    // Elsewhere a call may last 90 seconds, and a minute more.
+    assert!(place.left() > 90, "{}", place.left());
+    // The connection is still open, so the place stays taken.
+    assert!(group_alive(&place.link()));
+    kill_shift(&mut shift);
+    // Nobody has looked since. The hour is still what the ledger says.
+    assert_eq!(place.status()["pending"], true);
+    assert!(place.left() > 90, "{}", place.left());
+
+    let mut next = place.work();
+    let start = Instant::now();
+    while place.left() > 70 {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "until stayed {}",
+            place.left()
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(place.left() <= 60, "{}", place.left());
+    assert!(!group_alive(&place.link()));
+    assert_eq!(place.status()["pending"], true);
+
+    let start = Instant::now();
+    while place.status()["pending"] == true {
+        assert!(
+            start.elapsed() < Duration::from_secs(75),
+            "the place stayed taken"
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+    assert!(start.elapsed() < Duration::from_secs(75));
+    kill_shift(&mut next);
+}
+
+#[test]
+fn a_worker_that_did_not_say_ends_keeps_its_until() {
+    let place = Place::new(false);
+    let mut shift = place.work();
+    place.wait_started();
+    let before = place.until();
+    assert!(place.left() > 90, "{}", place.left());
+    kill_shift(&mut shift);
+
+    let mut next = place.work();
+    thread::sleep(Duration::from_millis(400));
+    assert_eq!(place.status()["pending"], true);
+    assert_eq!(place.until(), before);
+    assert!(place.left() > 90, "{}", place.left());
+    kill_shift(&mut next);
+}

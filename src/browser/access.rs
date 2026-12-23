@@ -72,6 +72,27 @@ pub(crate) fn obstacle() -> Option<String> {
     }
 }
 
+/// Whether Chrome runs behind another app, so that no work in it is disturbed.
+pub(crate) fn behind() -> bool {
+    let ask = |args: &[&str]| {
+        let argv = [&["/usr/bin/lsappinfo"], args].concat();
+        let argv: Vec<_> = argv.into_iter().map(String::from).collect();
+        let said = transport::invoke(&argv, &std::env::temp_dir(), &[], 2_000, 4096, &[]);
+        said.map_or_else(
+            |_| String::new(),
+            |out| String::from_utf8_lossy(&out.stdout).into(),
+        )
+    };
+    let chrome = ask(&["find", "bundleid=com.google.Chrome"]);
+    waits(&chrome, &ask(&["front"]))
+}
+
+/// Both name an app by a number first. Chrome's is followed by its name.
+fn waits(chrome: &str, front: &str) -> bool {
+    let front = front.trim().trim_end_matches(':');
+    !front.is_empty() && !chrome.trim().is_empty() && !chrome.starts_with(front)
+}
+
 fn probe(request: Option<&str>) -> Result<Permissions> {
     let dir = tempfile::tempdir()?;
     let mut args = vec!["-"];
@@ -109,25 +130,24 @@ fn check(
         path.display()
     );
     // A file that cannot be opened may still hold a valid pool.
-    let meta = fs::metadata(path).with_context(|| {
+    let cannot_open = || {
         format!(
             "Cannot open the pool file at {}. Check its permissions and links",
             path.display()
         )
-    })?;
+    };
+    let meta = fs::metadata(path).with_context(cannot_open)?;
     ensure!(
         !meta.is_dir(),
         "{} is a folder, not a pool file. Pass the pool file with --pool",
         path.display()
     );
-    if meta.is_file() {
-        fs::File::open(path).with_context(|| {
-            format!(
-                "Cannot open the pool file at {}. Check its permissions and links",
-                path.display()
-            )
-        })?;
-    }
+    ensure!(
+        meta.is_file(),
+        "{} is not a regular file. Pass the pool file with --pool",
+        path.display()
+    );
+    fs::File::open(path).with_context(cannot_open)?;
     // Parser errors can quote private pool values. Name only the file.
     let pool = read::<Pool>(path).ok().with_context(|| {
         format!(
@@ -188,6 +208,15 @@ mod tests {
             ok()
         })?;
         Ok(())
+    }
+
+    #[test]
+    fn chrome_is_left_alone_while_it_is_in_front_or_closed() {
+        let chrome = "ASN:0x0-0x2e05d02f-\"Google_Chrome\":\n";
+        assert!(waits(chrome, "ASN:0x0-0x2e075047:\n"));
+        assert!(!waits(chrome, "ASN:0x0-0x2e05d02f:\n"));
+        assert!(!waits("\n", "ASN:0x0-0x2e075047:\n"));
+        assert!(!waits(chrome, ""));
     }
 
     #[test]

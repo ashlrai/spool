@@ -220,7 +220,7 @@ class UpdateTests(unittest.TestCase):
         self.assertFalse(self.calls)
         self.assertEqual(list(self.home.iterdir()), [])
 
-    def test_linux_host_requires_glibc_and_a_supported_cpu(self):
+    def test_linux_cli_accepts_supported_cpu_but_desktop_requires_glibc(self):
         with patch.object(updater.platform, "system", return_value="Linux"):
             for machine, expected in (("x86_64", updater.LINUX), ("AMD64", updater.LINUX),
                                       ("aarch64", updater.LINUX_ARM), ("arm64", updater.LINUX_ARM),
@@ -228,7 +228,8 @@ class UpdateTests(unittest.TestCase):
                 with self.subTest(machine=machine), patch.object(updater.platform, "machine", return_value=machine):
                     for libc in ("glibc", "musl", ""):
                         with patch.object(updater.platform, "libc_ver", return_value=(libc, "")):
-                            self.assertEqual(updater.host(), expected if libc == "glibc" else None)
+                            self.assertEqual(updater.host(), expected)
+                            self.assertEqual(updater.host("desktop"), expected if libc == "glibc" else None)
 
     def test_mac_reports_native_host_under_rosetta_and_fails_closed_on_unknowns(self):
         def query(name, result, size, _, __):
@@ -1077,6 +1078,23 @@ class UpdateTests(unittest.TestCase):
             with self.assertRaisesRegex(updater.Stop, reason):
                 self.app().run("install", self.tag)
             self.assertFalse(self.app().destination.exists())
+
+    def test_malformed_mac_info_plist_reports_invalid_app(self):
+        self.kind, self.target = "desktop", updater.MAC
+        for raw in (b"not a plist", plistlib.dumps(["not", "a", "dict"]),
+                    plistlib.dumps({"CFBundleShortVersionString": "1.0.0"})):
+            with self.subTest(raw=raw):
+                output = io.BytesIO()
+                with zipfile.ZipFile(output, "w") as app:
+                    app.writestr("Spool.app/Contents/Info.plist", raw)
+                    app.writestr("Spool.app/Contents/MacOS/spool",
+                                 native_binary(self.target, b"spool 1.0.0\n"))
+                    app.writestr("Spool.app/Contents/MacOS/spool-desktop",
+                                 native_binary(self.target, b"app v1.0.0"))
+                self.release("v1.0.0", output.getvalue())
+                with self.assertRaisesRegex(updater.Stop, "invalid_app"):
+                    self.app().run("stage", self.tag)
+                self.assertFalse(self.app().record.exists())
 
     def test_mac_package_cannot_install_files_that_other_users_could_change(self):
         self.kind, self.target = "desktop", updater.MAC

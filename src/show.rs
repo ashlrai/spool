@@ -1,6 +1,6 @@
 //! What a person sees in a terminal. A pipe gets the same result as JSON, and
 //! what a short report leaves out is left out of both.
-use crate::{report::countdown, store::now};
+use crate::{report::countdown, store::now, terminal};
 use serde_json::{Map, Value};
 use std::{collections::BTreeSet, fmt::Write};
 
@@ -10,7 +10,7 @@ const ROWS: usize = 40;
 pub const CELL: usize = 48;
 
 /// How much of what ended a report has when nobody asks for all of it.
-const LATEST: usize = 20;
+pub(crate) const LATEST: usize = 20;
 
 /// Keeps what goes on and the latest of what ended, in the order they have.
 /// Returns how many older ones that leaves out.
@@ -45,16 +45,7 @@ pub fn trim(value: &mut Value) {
 
 /// The width of the terminal that standard output goes to.
 pub fn width() -> usize {
-    #[cfg(unix)]
-    {
-        // SAFETY: the kernel fills a struct that lives here.
-        let mut size: libc::winsize = unsafe { std::mem::zeroed() };
-        let told = unsafe { libc::ioctl(1, libc::TIOCGWINSZ, &raw mut size) };
-        if told == 0 && size.ws_col > 0 {
-            return size.ws_col.into();
-        }
-    }
-    100
+    terminal::size().map_or(100, |(columns, _)| columns)
 }
 
 /// A result can say what matters in `summary`. Any other is laid out: short
@@ -139,6 +130,7 @@ fn page(result: &Value, width: usize) -> String {
     if out.is_empty() {
         out = "Nothing yet.".into();
     }
+    out = wrapped(&crate::still::lines(result), width) + &out;
     let mut ends = vec![];
     if page.left_out > 0 {
         ends.push(format!("{} more with --json", page.left_out));
@@ -198,6 +190,10 @@ pub(crate) fn size(bytes: u64) -> String {
     scaled(bytes, " bytes", [" kB", " MB", " GB", " TB", " PB", " EB"])
 }
 
+pub(crate) fn tokens(n: u64) -> String {
+    scaled(n, "", ["K", "M", "B", "T", "P", "E"])
+}
+
 fn scaled(n: u64, one: &str, more: [&str; 6]) -> String {
     let (mut size, mut unit, mut digits) = (n as f64, one, 0);
     for next in more {
@@ -254,6 +250,8 @@ fn label(key: &str) -> (String, Option<Unit>) {
 fn hidden(map: &Map<String, Value>, key: &str) -> bool {
     match key {
         "version" | "binding" | "funding" | "ledger" => true,
+        // It stands above all else.
+        "still" => true,
         // A sentence for the app. The other fields of its row say the same.
         "says" => true,
         // The last line says it.
@@ -459,6 +457,20 @@ fn rows(value: &Value) -> Option<Vec<(&str, &Map<String, Value>)>> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn what_stands_still_comes_before_all_else() {
+        let says = "Nothing landed for 40 minutes: a check fails. Spool set it aside.";
+        let still = json!([{"kind":"landing", "turn":false, "says":says}]);
+        let text = page(&json!({"counts": {"queued": 2}, "still": still}), 40);
+        assert!(
+            text.starts_with(
+                "Nothing landed for 40 minutes: a check\nfails. Spool set it aside.\n\nCounts"
+            ),
+            "{text}"
+        );
+        assert!(!text.contains("Still"), "{text}");
+    }
 
     #[test]
     fn a_unit_in_a_name_goes_to_the_value() {

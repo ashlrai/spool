@@ -1,6 +1,6 @@
 [package]
 name = "ashlr-spool"
-version = "0.1.11"
+version = "0.1.18"
 edition = "2024"
 build = "src/build.rs"
 rust-version = "1.89"
@@ -32,6 +32,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Storage_FileSystem",
+    "Win32_System_Console",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_JobObjects",
     "Win32_System_Power",

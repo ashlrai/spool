@@ -44,6 +44,27 @@ fn odd_names_stay_inside_their_folder() {
 }
 
 #[test]
+fn a_pool_may_leave_out_a_limit_and_keeps_its_fingerprint() {
+    let with = |group: serde_json::Value| -> Pool {
+        serde_json::from_value(json!({
+            "version":1,"default":"solo","groups":{"plan":group},
+            "resources":{"near":{"group":"plan","command":["work"],"units":1,"context_bytes":4096}},
+            "actions":{"solo":{"writer":"near"}}
+        }))
+        .unwrap()
+    };
+    let none = with(json!({"slots":1,"billing":"subscription"}));
+    let largest = with(json!({"slots":1,"billing":"subscription","limit":4_294_967_295_u32}));
+    // What Spool 0.1.13 made of the second one. Jobs wait under this name.
+    let was = "cbb8611596abc0ecf3e3fd570dfd14b08424b412cb009d257671551b4b728e0c";
+    assert_eq!(hash(&none).unwrap(), was);
+    assert_eq!(hash(&largest).unwrap(), was);
+    assert!(largest.file().unwrap()["groups"]["plan"]["limit"].is_null());
+    let some = with(json!({"slots":1,"billing":"subscription","limit":5}));
+    assert_eq!(some.file().unwrap()["groups"]["plan"]["limit"], 5);
+}
+
+#[test]
 fn odd_pools_are_refused_or_can_be_used() {
     let pool = json!({
         "version":1,"default":"solo","planner":["plan"],"check_inside":["box","{dir}"],
@@ -101,6 +122,30 @@ fn odd_pools_are_refused_or_can_be_used() {
         ledger.balances(&pool, at + 1_000_000);
         true
     });
+}
+
+#[test]
+fn a_pool_that_still_names_where_models_come_from_hears_what_to_do() {
+    let check = |sources: &str, follow: &str| {
+        let text = format!(
+            r#"{{"version":1,"default":"solo",{sources}
+            "groups":{{"g":{{"slots":1,"limit":9,"billing":"local"}}}},
+            "resources":{{"w":{{"group":"g",{follow}
+                "command":["work"],"units":1,"context_bytes":4096}}}},
+            "actions":{{"solo":{{"writer":"w"}}}}}}"#
+        );
+        serde_json::from_str::<Pool>(&text).map_err(|why| why.to_string())
+    };
+    let saved = serde_json::to_string(&check("", "").unwrap()).unwrap();
+    assert!(!saved.contains("follow") && !saved.contains("model_sources"));
+    for (sources, follow, line) in [
+        (r#""model_sources":{"codex":{}},"#, "", "line 1 "),
+        ("", r#""follow":{"source":"codex"},"#, "line 3 "),
+    ] {
+        let why = check(sources, follow).unwrap_err();
+        assert!(why.contains("Take out model_sources and every follow at"));
+        assert!(why.contains(line), "{why}");
+    }
 }
 
 #[test]

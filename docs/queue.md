@@ -6,7 +6,7 @@ your files stay as they are until you take a patch.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/queue-dark.webp">
-  <img src="images/queue.webp" alt="The work queue in the app. A chart shows when jobs passed or failed in the last 24 hours. Below it, each job has a row with its status, its writer, what it cost in units and its age.">
+  <img src="images/queue.webp" alt="The Queue page of the app with a made-up factory. Seven jobs are at work and nine wait. One needs a review. Each has a row with what is done now, by whom and for how long.">
 </picture>
 
 ## Your first job
@@ -40,11 +40,26 @@ spool queue patch empty-mean > empty-mean.patch
 end. A `status` of `verified` means exactly that. Read the patch, then apply it with
 `git -C ../my-project apply ../spool-home/empty-mean.patch`.
 
+In the app a press on a job shows the same:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/changes-dark.webp">
+  <img src="images/changes.webp" alt="A verified job in the app. The lines that its patch removes are red, those it adds are green. Below them one can say what should change, or save the patch.">
+</picture>
+
 If the program of a check crashes, the check runs once more. A second crash counts as
 not passed. The trace says so with `crashed`, also when the second run was fine.
 
 The queue keeps a copy of the files as they were when you added the job. Adding
 the same job again changes nothing. A changed job needs a new ID.
+
+You can edit `pool.json` at any time. The jobs that wait stay and get an agent from the
+new pool. One that is under way keeps what its agents wrote and goes on. If its agent is
+no longer there, somebody else goes on who may do the job. A running `queue work` takes
+the edit up by itself, and a call that runs ends as it began. While the file cannot be
+read, nothing new starts. If you started the queue in the app, it waits until you allow
+the new version there. One that also [looks for work](discovery.md) ends, because the
+budget of a campaign is for one pool.
 
 ## Keep going for hours
 
@@ -57,6 +72,11 @@ used up, it waits for the next one to start over. Meanwhile it [keeps computers
 awake](#keep-computers-awake) and [frees disk space](storage.md). After the time is
 up, it finishes what it began. To have a next shift each time, [keep it
 running](#keep-it-running).
+
+A shift ends with the terminal that you started it in. With `--background` it does not. The
+command returns once the shift works, and `spool queue stop` ends it. `spool improve run`
+can do that too. The app and your phone always start a shift this way, so it goes on when
+you quit the app.
 
 While the answer of an agent is checked, that agent already works on the next job. So
 agents have work as long as jobs wait. By default they work on as many jobs at once as
@@ -80,7 +100,7 @@ spend](all-in.md) first.
 | Take no new jobs for now | `spool queue pause`, then `spool queue resume` |
 | Finish what runs, then end | `spool queue stop` |
 | End sooner and go on later | `spool queue stop --checkpoint` |
-| Drop a job that waits | `spool queue cancel ID` |
+| Drop a job, also while its agent works | `spool queue cancel ID`. If it had not begun, `spool queue retry ID` puts it back |
 | Try a held job again | `spool queue retry ID` |
 | Ask for a finished change to be made differently | [`spool queue revise`](#send-a-patch-back) |
 | Put finished changes together on one branch | [`spool queue land`](#land-finished-changes-together) |
@@ -88,10 +108,15 @@ spend](all-in.md) first.
 After `stop --checkpoint`, calls that run are finished and nothing new is asked.
 Start `spool queue work` with the same options and each job goes on where it was.
 
+`cancel` ends an agent that works, with all it started. Here that takes a few seconds. On
+another computer the agent ends as soon, but its account stays taken for one more minute.
+If the worker there is older than this version of Spool, nobody can tell whether it
+ended, so the account stays taken as long as the call may last. Tests that run just then
+finish first, and if they pass, the job is done after all.
+
 ## Keep it running
 
-A shift ends with its time, with its terminal and when the computer restarts. To go on
-until you say stop, run these next to your `pool.json`:
+A shift ends with its time and when the computer restarts. To go on until you say stop, run these next to your `pool.json`:
 
 ```sh
 spool service start queue work --all-in --live --learn
@@ -220,7 +245,7 @@ What only you can change is also in [your inbox](inbox.md), with a button for ea
 | --- | --- | --- |
 | `already_passing` | The check passed before anyone started | Write a check that fails without the change |
 | `blocked` with `no_agent_allowed` | Who could take it is off, not in the pool, or not allowed in this shift | Turn one on with `spool pool --on WORKER`, or start `queue work` with more permissions |
-| `blocked` with `no_eligible_route` | Nobody can take it | `spool queue status ID` gives the reason of each worker. Repair that. If you edited `pool.json`, add the job with a new ID. Otherwise do the same as for `paused` |
+| `blocked` with `no_eligible_route` | Nobody can take it | `spool queue status ID` gives the reason of each worker. Repair that. Then do the same as for `paused` |
 | `blocked` with `disk_full` | The computers that could take it have no space left | [See what takes the space](storage.md). It goes on by itself once there is room |
 | `blocked` with `signed_out` | An agent that could take it is signed out | Sign in to it there, then run `spool access --refresh`. A running queue also finds out by itself, after about ten minutes |
 | `paused` | It waits for capacity | With `--for-seconds` it goes on by itself. Otherwise start `queue work` again later |
@@ -229,7 +254,7 @@ What only you can change is also in [your inbox](inbox.md), with a button for ea
 | `held` with `asked` | Its agent has a question | [Answer it](inbox.md) |
 | `uncertain` | A call broke off, and its agent may still work | The same as for `paused`. It goes on once [that agent has ended](protocol.md#settle-an-uncertain-call) |
 | `interrupted` | `queue work` ended in the middle | Start it again |
-| `queued`, but `queue work` answers `pool_changed` under **Skipped** | You edited the pool after adding the job | Restart a running `queue work` and add the job with a new ID. `spool queue cancel ID` drops the old one |
+| `queued`, but `queue work` answers `pool_changed` under **Skipped** | It is a step of a plan, a find or a message of a team. Those are approved for the pool as it was | Undo the edit, or cancel it with `spool queue cancel ID` and approve it again |
 
 ## When an agent hangs or only fails
 
@@ -238,9 +263,66 @@ takes about five times as long ends, but not before nine minutes, and somebody e
 on with the job. The `timeout_ms` of the job stays the limit for every call.
 
 If three calls of an agent in a row break off, while others do the same kind of job, it
-rests for ten minutes. Then it gets one job. An answer ends the rest, and one more
-failure doubles it, up to two hours. `spool status` says until when it rests, and
-`spool pool --on ID` ends that at once.
+rests for ten minutes. Then one short readiness probe checks it before it gets another
+job. A successful probe ends the rest, and a failed probe doubles it, up to two hours.
+If the third call ends within five seconds, nobody
+else has to show that the job can be done, because the agent has not even read it. Such a
+rest stays at ten minutes until somebody else answers, as this computer may be offline.
+`spool status` says until when an agent rests. For a worker without probe support, use
+`spool pool --on ID` to end the rest after checking the worker yourself.
+
+## When everything stands still
+
+Every ten seconds, a shift or a loop of [`spool improve`](improve.md) looks at itself. If
+something stands still, `spool status` and `spool queue status` begin with it:
+
+```text
+Nothing landed for 40 minutes: these checks failed with it: style. Spool set that change
+aside and goes on with the others.
+```
+
+| What stands still | It counts after | Spool's own repair has failed after |
+| --- | --- | --- |
+| Changes wait and none lands | 15 minutes | 1 hour |
+| The loop | 10 minutes | 30 minutes |
+| A pull request of the loop | 90 minutes | 4 hours |
+| The command that follows a merge | 30 minutes | 30 minutes |
+| An agent whose calls only break off | 20 minutes | 4 hours |
+| The shift | 3 minutes | 15 minutes |
+| A shift or a loop that ended without being told to | at once | 10 minutes |
+
+A shift is told to end by its time, by `spool queue stop` and by whoever works in its
+terminal. When one without a terminal ends in another way, for example with an error, a
+loop that still runs starts it again within ten seconds. A shift does the same for a loop.
+It gets the options and the time it had. If it fails again, the next tries come after one
+minute, then later, up to ten minutes apart. When neither runs, nobody can do that. Then
+`spool queue again` starts what ended. A linked chat hears of it after one minute.
+
+A crash of Spool, or of a program that Spool started, counts at once, for an hour. macOS
+writes down where it happened, and Linux too if it has `coredumpctl`. Spool reads only
+reports from after the shift began, and keeps the program, the signal and the names of the
+functions. On Linux it finds only its own crashes.
+
+On a Mac, each new program is looked at by a part of macOS called `syspolicyd`. If that
+crashes again and again, macOS waits longer each time before it starts it again. Until then
+new programs hang, and after some minutes macOS can sign you out. So Spool reads its latest
+crash report and starts no job, check or build until macOS says that it is back, and one
+minute more. What runs already goes on.
+
+Home in the app and the first page on your phone begin with it too. If it lasts longer
+than 30 minutes, a [linked chat](chat.md) gets one message. The phone and the chat get
+only Spool's own words, because those of a check can name private files.
+
+A loop that usually lands less often gets three times as long as usual. Nothing counts
+while this computer sleeps, or from before the shift began. When all goes on, you see
+nothing.
+
+If Spool's own repair has failed, a loop that improves Spool itself gets the cause as its
+next idea, at most once a day for each kind. With `--json`, each entry of `still` has an
+`id` that stays while this one lasts, how many agents wait (`places`), the cause (`why`),
+what a check or GitHub said (`said`), what Spool does about it (`does`), what else can
+help (`helps`) and whether that is needed now (`turn`). When it has ended, it goes into
+`stills.jsonl` in the state folder.
 
 ## Keep computers awake
 
@@ -281,12 +363,18 @@ beside it. `spool check --jobs 4` uses its own four cores and waits for nobody.
 
 A model server can hold much memory long after its last answer. If one that Spool knows,
 such as Ollama, did not work for two hours, `spool compute` names it and says how to get
-the memory back. The samples of a shift tell. Spool itself stops no server.
+the memory back. The samples of a shift tell. Spool stops no server but
+[one that it started itself](providers.md#local-models).
 
 ## Learn from results
 
-Spool keeps how each job went, one line for each agent it asked. With `--learn`, this
-decides who gets the next one:
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/map-dark.svg">
+  <img src="images/map.svg" alt="A map of the factory that builds Spool. Threads lead from Spool to each computer, from there to accounts and tools such as Antigravity, Devin and Ollama, and on to the models they call. A light runs along each thread that works. A dashed one leads to an account whose limit is used up.">
+</picture>
+
+Each job goes to an agent, and that calls a model. Spool keeps how each went, one line for
+each agent it asked. With `--learn`, this decides who gets the next one:
 
 - **Who delivers sooner goes first.** Spool adds up the time of each agent's last 200
   jobs of this `family` within two weeks and divides it by those that went well. A

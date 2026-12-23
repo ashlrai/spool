@@ -1,7 +1,8 @@
 //! How a reading of a provider gets into a window, and when it may not.
 use super::*;
 use crate::spec::Group;
-use serde::de::IgnoredAny;
+
+const CENTURY: u64 = 36_525 * 86_400;
 
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -33,7 +34,6 @@ struct GrantProof {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(super) struct GrantAnchor {
     binding: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -41,7 +41,6 @@ pub(super) struct GrantAnchor {
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(super) struct GrantRollover {
     depleted_reset_at: u64,
     observed_at: u64,
@@ -178,7 +177,6 @@ impl Usage {
         at: u64,
         settled: bool,
     ) -> Result<Option<u64>> {
-        const CENTURY: u64 = 36_525 * 86_400;
         let Reading {
             remaining_bps,
             reset_at,
@@ -239,8 +237,6 @@ impl Usage {
             last_charge_at: None,
             local_units: None,
             doubt: None,
-            recovery: IgnoredAny,
-            rolling: IgnoredAny,
         };
         let mut early = None;
         if let Some(counter) = prior {
@@ -348,7 +344,8 @@ impl Usage {
     pub(crate) fn enter(&mut self, pool: &Pool, id: &str, credit: Credit, at: u64) -> Result<()> {
         let reading = Reading {
             remaining_bps: credit.share(),
-            reset_at: credit.ends_at,
+            // One that nobody knows the end of is empty, and stays so until the next look.
+            reset_at: credit.ends_at.unwrap_or(at + CENTURY),
             grant: None,
         };
         let last = self.revision(id).unwrap_or(0);

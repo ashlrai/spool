@@ -44,9 +44,6 @@
 /* Fixed, not the accent: a green accent would read as a passed check. */
 :root{--callwork:#3f4bd1;--callreply:#8d97e6;--callpass:#138a6d;--callfail:#c47a17}
 [data-theme=dark]{--callwork:#7f8df0;--callreply:#6470c4;--callpass:#3fa585;--callfail:#c98f3e}
-.callTip{position:absolute;z-index:5;transform:translate(-50%,calc(-100% - 8px));width:max-content;max-width:290px;padding:8px 12px;border-radius:8px;background:var(--float);border:1px solid var(--edge);box-shadow:0 8px 26px #0d1f4426;font-size:12px;color:var(--text);pointer-events:none}
-.callTip b{font-size:13px;font-weight:550;color:var(--ink);margin-right:4px;font-variant-numeric:tabular-nums}
-.callTip span{display:block;color:var(--soft)}
 .laneTimes{grid-column:2;position:relative;height:28px;font-size:12px;color:var(--soft);font-variant-numeric:tabular-nums}
 .laneTimes time{position:absolute;top:4px;transform:translateX(-50%);white-space:nowrap}
 .laneTimes .nowTime{right:0;transform:none;color:var(--ink);font-weight:550;background:var(--paper);padding-left:8px}
@@ -72,6 +69,6 @@
   .story li>*>span{grid-column:2;grid-row:2}
   .story li>*>:is(.storyWho,small){display:none}
 }
-@media(max-width:680px){.lanePanel{--names:28px}.withNow>div{grid-template-columns:28px minmax(0,1fr) minmax(0,1fr)}.laneNames .inlineName span,.laneNow .iconButton{display:none}
+@media(max-width:680px){.lanePanel{--names:28px}.withNow>div{grid-template-columns:28px minmax(0,1fr) minmax(0,1fr)}.laneNames .inlineName span,.laneNow :is(.iconButton,.nowJob>small){display:none}
   .nowList{grid-template-columns:minmax(0,1fr)}}
 @media(prefers-reduced-motion:reduce){.lanePlot .call.working{animation:none;background-image:none}}

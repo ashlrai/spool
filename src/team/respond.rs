@@ -86,9 +86,7 @@ impl Receipt {
 
 pub(super) fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     ensure!(opts.permissions.live, "team responses require --live");
-    let mut active = pool.clone();
-    crate::models::attach(&mut active, state)?;
-    dispatch(&active, state, opts, None)
+    dispatch(pool, state, opts, None)
 }
 
 fn found(path: &Path, valid: fn(&fs::Metadata) -> bool, problem: &str) -> Result<bool> {
@@ -246,7 +244,12 @@ pub(super) fn dispatch(
     }
     ensure!(
         opts.resume == has_turn,
-        "review the existing response and use --resume only for its original turn"
+        "{}",
+        if opts.resume {
+            "no saved team response to resume; omit --resume to start it"
+        } else {
+            "review the existing response and use --resume only for its original turn"
+        }
     );
     let _lease = crate::upkeep::using_tools(state)?;
     let mut initial_charges = Map::new();

@@ -13,7 +13,7 @@ charts, in **Insights → Analytics**.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/analytics-dark.webp">
-  <img src="images/analytics.webp" alt="The Analytics page of the app. It compares six workers by their calls, the jobs they brought through the check, the units and the time they took.">
+  <img src="images/analytics.webp" alt="The Analytics page of the app with a made-up factory. Two charts show how many jobs passed on each day and what one costs. Below them a table compares the agents.">
 </picture>
 
 | Part | What it holds |
@@ -22,7 +22,7 @@ charts, in **Insights → Analytics**.
 | **Workers**, **Groups**, **Models** | A row for each |
 | **Trend** | A row for each day, in UTC. Only with `--all` |
 | **Current**, **Previous** | The same calls, split into those with the pool as it is now and those with an earlier version of it |
-| **Lead**, **Qualifications** | Questions to the [leader](lead.md) and tests of new models, which are in no other row |
+| **Lead** | Questions to the [leader](lead.md), which are in no other row |
 | **Way**, **Places** | [What a change waits for](#see-what-a-change-waits-for), and what the agents do meanwhile |
 | **Spend** | [What all of it cost](#see-what-it-costs), in tokens and dollars |
 | **Coverage** | What could not be read or was left out |
@@ -87,8 +87,24 @@ that was refused or taken back is not in it.
 | `computer` | It is sent for the last time | Nothing but time in which no check ran and one waited for a computer |
 | `github` | A computer is there | It is merged |
 
+**Does** says what the [loop](improve.md#shorten-what-takes-the-longest) does about the
+longest part.
+
 Without `ship` the way ends at `landing`. Suggestions of a judge have no `idea` time,
 because they are for whenever there is room.
+
+**Requests** says the same about every pull request that was merged in the last day,
+whoever sent it. With [`ship`](improve.md#give-it-full-authority) the loop looks at
+GitHub every two minutes and adds up how long each one was in one of these states. Time
+in which no loop ran is missing.
+
+| Waits | What it means |
+| --- | --- |
+| `draft` | It is a draft |
+| `checks` | Its checks run |
+| `failed` | A check failed |
+| `conflict` | Its checks passed, but something that was merged before it is in conflict with it |
+| `ready` | Its checks passed, and nobody merged it |
 
 **Places** adds up what each place of each account did while the queue was at work. The
 places of an account are its `slots`. A place that stands idle has one reason:

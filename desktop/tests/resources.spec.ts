@@ -31,7 +31,8 @@ test('each account shows by provider with its kind, computer, model, allowance a
     // Where it runs is only said when that is not this computer.
     await expect(codex.locator('.rsWhat')).toHaveText('Codex')
     await expect(page.locator('.lead')).toHaveText('1 agent can work')
-    await expect(codex.locator('.modelLine')).toHaveText('GPT-5.6')
+    await expect(codex.locator('.modelLine')).toHaveText('GPT-5.6 medium')
+    await expect(codex.locator('.modelLine')).toHaveAttribute('title','gpt-5.6\nmedium, the default of Codex')
     await expect(codex.locator('.modelLine [data-brand=openai]')).toBeVisible()
     // With all-in, a shift reads it before it starts the agent.
     await expect(codex.locator('.rsState')).toHaveText('Not checkedChecked before use')
@@ -44,7 +45,7 @@ test('each account shows by provider with its kind, computer, model, allowance a
     await expect(row(page,'OpenAI key')).toContainText('Not in use')
     await expect(page.getByText('Check now also finds the other tools, SDKs and agents on your computers. It can start the MCP servers you have set up.')).toBeVisible()
     // What the pool file turns off stays folded, and only that file turns it on.
-    const retired=agent(page,'GPT-5.6 \\(retired\\)')
+    const retired=agent(page,'GPT-5.6 medium \\(retired\\)')
     await expect(retired).toHaveCount(0)
     await page.getByRole('button',{name:'Show it'}).click()
     await expect(retired.getByRole('switch')).toBeDisabled()
@@ -52,7 +53,7 @@ test('each account shows by provider with its kind, computer, model, allowance a
     expect(await page.content()).not.toContain('4711')
     await shot(page,'resources')
     await row(page,'OpenAI key').locator('.rsName').click()
-    await expect(page.getByRole('dialog')).toContainText('Set where Spool was startedOrganization set')
+    await expect(page.getByRole('dialog')).toContainText('Set where Spool was started. Organization set')
     expect(await page.content()).not.toContain('4711')
   }finally{await desk.close()}
 })
@@ -65,7 +66,7 @@ test('several agents of one kind are told apart by their names',async({page,nati
   await native.trust()
   await native.load(page)
   await visit(page,'Everything')
-  for(const name of ['Claude Sonnet','Devin · Air','Qwen · Studio','helper-one'])await expect(row(page,name)).toBeVisible()
+  for(const name of ['Claude Sonnet','Devin Air','Qwen Studio','helper-one'])await expect(row(page,name)).toBeVisible()
 })
 
 test('an agent is turned off, asked first and opened in place',async({page,native})=>{
@@ -83,9 +84,9 @@ test('an agent is turned off, asked first and opened in place',async({page,nativ
   await visit(page,'Everything')
   await expect(claude.locator('.rsState')).toHaveText('Off')
   await claude.locator('.rsName').click()
-  await expect(sheet).toContainText('It finishes what it is doing and gets no new work.')
+  await expect(sheet).toContainText('It finishes what it is doing and gets no new jobs.')
   await sheet.getByRole('switch',{name:'Claude'}).click()
-  await expect(sheet).not.toContainText('gets no new work')
+  await expect(sheet).not.toContainText('gets no new jobs')
   await expect.poll(()=>!!native.cli('status').workers.claude.off).toBe(false)
   await sheet.getByRole('button',{name:'Close'}).click()
   const first=row(page,'Antigravity').getByRole('button',{name:'Ask Antigravity first'})

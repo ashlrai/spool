@@ -3,7 +3,7 @@
 use crate::{
     Permissions,
     models::name::{self, Listed, Offer},
-    sign_ins,
+    rests, sign_ins,
     spec::*,
     store::{Ledger, change, now},
     transport,
@@ -38,7 +38,6 @@ pub fn authorize(pool: &Pool, permissions: &Permissions, id: &str) -> Result<()>
         r.target.is_none() || permissions.live,
         "execution target requires --live: {id}"
     );
-    crate::models::require_ready(r)?;
     Ok(())
 }
 
@@ -74,6 +73,8 @@ pub struct Observation {
     started: Instant,
     #[serde(skip)]
     models: Map<Offer>,
+    #[serde(skip)]
+    recovery: bool,
 }
 
 impl Observation {
@@ -84,6 +85,7 @@ impl Observation {
             checked_at: now(),
             started: Instant::now(),
             models: Map::new(),
+            recovery: false,
         }
     }
 
@@ -183,12 +185,7 @@ impl Observation {
 
 /// How many calls of this group are in flight, and how many units it still has.
 fn room(ledger: &Ledger, pool: &Pool, group: &str) -> (usize, u64) {
-    let busy = ledger
-        .pending
-        .values()
-        .flat_map(|pending| &pending.groups)
-        .filter(|&name| name == group)
-        .count();
+    let busy = ledger.busy(pool, group);
     let spent = ledger.spent.get(group).copied().unwrap_or(0);
     (busy, pool.groups[group].limit.saturating_sub(spent))
 }
@@ -223,10 +220,89 @@ pub fn inspect<'a>(
     permissions: &Permissions,
     ids: impl Iterator<Item = &'a String>,
 ) -> Map<Observation> {
-    let mut reports = Map::new();
     if !permissions.live {
-        return reports;
+        return Map::new();
     }
+    inspect_with(pool, state, permissions, ids, |id| {
+        Observation::observe(pool, id)
+    })
+}
+
+pub(crate) fn inspect_dispatch<'a>(
+    pool: &Pool,
+    state: &Path,
+    permissions: &Permissions,
+    ids: impl Iterator<Item = &'a String>,
+    ledger: &Ledger,
+    checked: &Map<Observation>,
+) -> Map<Observation> {
+    let needs = |id: &str| rests::needs_probe(ledger, id);
+    inspect_with(
+        pool,
+        state,
+        permissions,
+        ids.filter(|id| {
+            let seen = checked.get(*id);
+            if needs(id) {
+                seen.is_none_or(|o| !o.recovery || o.started.elapsed() >= FRESH)
+            } else {
+                permissions.live && seen.is_none()
+            }
+        }),
+        |id| {
+            if needs(id) {
+                let mut result = recovery_probe(pool, state, id, ledger.first);
+                result.recovery = true;
+                result
+            } else {
+                Observation::observe(pool, id)
+            }
+        },
+    )
+}
+
+fn recovery_probe(pool: &Pool, state: &Path, id: &String, first: bool) -> Observation {
+    if !pool.resources[id].probe {
+        return Observation::unknown("probe_unsupported");
+    }
+    let mut lease = None;
+    let claimed = change(state, |ledger| {
+        let at = now();
+        let mut trial = ledger.clone();
+        trial.first = first;
+        if rests::needs_probe(ledger, id)
+            && trial.stage_at(pool, std::slice::from_ref(id), at).is_ok()
+        {
+            let end = at + 60;
+            if rests::claim_probe(ledger, id, at, end) {
+                lease = Some(end);
+            }
+        }
+        Ok(())
+    });
+    let (Ok(()), Some(end)) = (claimed, lease) else {
+        return Observation::unknown("recovery_pending");
+    };
+    let result = Observation::observe(pool, id);
+    if change(state, |ledger| {
+        rests::finish_probe(ledger, id, end, result.ready(), now());
+        Ok(())
+    })
+    .is_err()
+    {
+        return Observation::unknown("recovery_pending");
+    }
+    result
+}
+
+fn inspect_with<'a>(
+    pool: &Pool,
+    state: &Path,
+    permissions: &Permissions,
+    ids: impl Iterator<Item = &'a String>,
+    observe: impl Fn(&String) -> Observation + Sync,
+) -> Map<Observation> {
+    let mut reports = Map::new();
     let ids: Vec<_> = ids
         .filter(|key| authorize(pool, permissions, key).is_ok())
         .collect::<BTreeSet<_>>()
@@ -234,9 +310,10 @@ pub fn inspect<'a>(
         .collect();
     for batch in ids.chunks(4) {
         thread::scope(|scope| {
+            let observe = &observe;
             let jobs: Vec<_> = batch
                 .iter()
-                .map(|&id| (id, scope.spawn(move || Observation::observe(pool, id))))
+                .map(|&id| (id, scope.spawn(move || observe(id))))
                 .collect();
             for (id, job) in jobs {
                 reports.insert(
@@ -265,6 +342,20 @@ pub fn require<'a>(
         for id in ids {
             reports.get(id).context("missing live probe")?.require(id)?;
         }
+    }
+    Ok(())
+}
+
+pub(crate) fn require_recovery<'a>(
+    reports: &Map<Observation>,
+    ledger: &Ledger,
+    ids: impl Iterator<Item = &'a String>,
+) -> Result<()> {
+    for id in ids.filter(|id| rests::needs_probe(ledger, id)) {
+        reports
+            .get(id)
+            .context("missing recovery probe")?
+            .require(id)?;
     }
     Ok(())
 }
@@ -315,21 +406,26 @@ pub(crate) fn diagnose(
     for (id, r) in pool.resources.iter().filter(|(_, r)| !r.disabled) {
         let g = &pool.groups[&r.group];
         let (busy, remaining) = room(ledger, pool, &r.group);
-        let blocked = authorize(pool, permissions, id)
-            .and_then(|_| {
-                ledger
-                    .clone()
-                    .stage_at(pool, std::slice::from_ref(id), at)
-                    .map(|_| ())
-            })
-            .and_then(|_| require(reports, permissions, std::iter::once(id)))
-            .err()
-            .map(|e| e.to_string());
+        let why = |first| {
+            let mut ledger = ledger.clone();
+            ledger.first = first;
+            authorize(pool, permissions, id)
+                .and_then(|_| ledger.stage_at(pool, std::slice::from_ref(id), at))
+                // Nobody probes one that is off or full. The leader does before it asks.
+                .and_then(|_| match first && !reports.contains_key(id) {
+                    true => Ok(()),
+                    false => require(reports, permissions, std::iter::once(id)),
+                })
+                .err()
+                .map(|e| e.to_string())
+        };
+        let blocked = why(false);
+        let leads = blocked.as_ref().and_then(|_| why(true));
         resources.insert(
             id.clone(),
             json!({
                 "group":r.group, "billing":g.billing, "host":r.host,
-                "probe":r.probe, "blocked":blocked,
+                "probe":r.probe, "blocked":blocked, "leader_blocked":leads,
                 "observation":reports.get(id), "free_slots":(g.slots as usize).saturating_sub(busy),
                 "remaining_units":remaining,"expires_at":g.expires_at,
                 "funding":crate::pace::writer(pool,ledger,at,id),

@@ -18,7 +18,7 @@ function fill(node, props, kids) {
 // As in `h('p.soft', { id }, 'Text')`.
 const make = space => (name, ...kids) => {
   const [tag, ...kinds] = name.split('.'), props = kids[0]?.constructor === Object && kids.shift()
-  return fill(document.createElementNS(space, tag), { class: kinds.join(' ') || null, ...props }, kids)
+  return fill(document.createElementNS(space, tag), { ...props, class: [...kinds, props?.class].filter(Boolean).join(' ') || null }, kids)
 }
 const h = make('http://www.w3.org/1999/xhtml'), s = make('http://www.w3.org/2000/svg')
 
@@ -141,6 +141,7 @@ async function api(path, body) {
     device = data = talk = null
     problem = sending = ''
     localStorage.clear()
+    globalThis.caches?.delete('spool')
     document.querySelector('dialog')?.remove()
     pairing('', 'This phone is no longer paired.')
   }
@@ -181,6 +182,8 @@ function pairing(code = '', message = '') {
         try {
           device = (await api('pair', { code: input.value, name: name.value })).token
           localStorage.setItem('spool.device', device)
+          // What is told here belongs to the new key from now on.
+          if (localStorage.getItem('spool.told')) localStorage.setItem('spool.told', 'again')
           start()
         } catch (err) { error.textContent = trouble(err) } finally { button.ariaDisabled = null }
       },
@@ -197,6 +200,7 @@ function start() {
   show('now')
   view.focus()
   poll()
+  listen().catch(() => {})
 }
 function show(next) {
   tab = next; read = paint = null; sure = ''
@@ -217,6 +221,7 @@ async function poll() {
   }
 }
 addEventListener('visibilitychange', poll)
+addEventListener('visibilitychange', () => document.hidden || arrived())
 ononline = poll
 async function look() {
   const mine = latest = {}
@@ -228,6 +233,7 @@ async function look() {
     // Elapsed times follow the computer's clock, which may differ from this one.
     skew = next.as_of - Date.now() / 1000
     if (before) news(before)
+    if (localStorage.getItem('spool.told')) navigator.setAppBadge?.(data.inbox.entries.length).catch(() => {})
     // Whoever opens the page, or comes back to it, begins with what waits, unless they tapped a tab already.
     const back = Date.now() - seen > 3e5
     seen = Date.now()
@@ -306,7 +312,9 @@ const twice = (name, label, words, kind, go) => h('button', { key: name, class: 
 // ---- Inbox ----
 // What is asked stays until it is answered, whatever comes in. Then the one after it follows.
 let asked, order = [], turned = 0
-const alike = (a, b) => a.kind === b.kind && a.ask === b.ask && a.answers.map(x => x.label).join() === b.answers.map(x => x.label).join()
+/** The kinds that somebody wants to see one by one. */
+const apart = new Set()
+const alike = (a, b) => a.kind === b.kind && (a.all?.ask ?? a.ask) === (b.all?.ask ?? b.ask) && a.answers.map(x => x.label).join() === b.answers.map(x => x.label).join()
 /** The question, and what else an agent said with it. Everybody else's words are Spool's own. */
 function parts({ kind, ask }) {
   const own = { question: /^[^?]{1,200}\?/, message: /^.{1,200}?[.!?](?=\s|$)/ }[kind]
@@ -322,7 +330,7 @@ function about({ from, provider, job }) {
 function drawInbox() {
   const groups = [], { entries, done, always } = data.inbox
   for (const e of entries) {
-    const like = groups.find(([x]) => alike(x, e))
+    const like = !apart.has(e.kind) && groups.find(([x]) => alike(x, e))
     if (like) like.push(e)
     else groups.push([e])
   }
@@ -330,42 +338,60 @@ function drawInbox() {
   const e = [asked, ...order.slice(order.indexOf(asked) + 1)].map(find).find(Boolean) ?? all[0]
   if (e?.id !== asked) { asked = e?.id; turned = Date.now() }
   order = all.map(e => e.id)
-  const news = done.map(n => h('p.told.good', { key: n.id }, icon('check', 18), n.says))
+  const news = done.map(n => h('p.told.good', { key: n.id }, icon('check', 18), n.says,
+    n.undo && h('button.quiet', { onclick: tap => act(tap, 'inbox', { id: n.id, answer: 'undo' }, 'Undone', null, 'heard') }, 'Undo')))
   const own = (all.length > 1 || on > 0) && h('button.quiet', { key: 'own', onclick: byItself }, on ? 'Spool does ' + count(on, 'thing') + ' by itself' : 'What Spool can do by itself')
-  if (!e) return [news, h('p.empty', { key: 'none' }, 'Nothing needs you.'), own]
+  const here = localStorage.getItem('spool.told')
+  const told = (here || e && (pushes || navigator.standalone === false)) && h('button.quiet', { key: 'tell', onclick: tellMe }, here ? 'You are told on this phone' : 'Tell me when something waits')
+  if (!e) return [news, h('p.empty', { key: 'none' }, 'Nothing needs you.'), own, told]
   const pick = id => () => { asked = id; turned = Date.now(); draw(); scrollTo(0, 0); view.focus() }
   return [news, question(e, groups.find(g => g.includes(e)), always.find(k => k.kind === e.kind && !k.on)),
     all.length > 1 && h('section', { key: 'more' }, h('h2', all.length - 1 + ' more'), h('ol.panel', groups.filter(g => !g.includes(e)).map(([x, ...more]) =>
       h('li', { key: x.id }, h('button.line', { key: x.id, onclick: pick(x.id) }, about(x)[0],
-        h('span.flow', h('b', parts(x)[0]), h('small', more.length ? more.length + 1 + ' of them' : x.job ? jobName(x.job) : x.since && ago(x.since)))))))), own]
+        h('span.flow', h('b', more.length && x.all ? x.all.ask : parts(x)[0]), h('small', more.length ? more.length + 1 + ' of them' : x.job ? jobName(x.job) : x.since && ago(x.since)))))))), own, told]
 }
-function question(e, same, own) {
+/** What goes on for it. A sign-in with a code says on which page to enter that. */
+function going({ says }) {
+  const page = says.match(/https:\/\/\S+/)?.[0]
+  return [h('p.told', { role: 'status' }, h('i.thinking'), page ? says.replace(page, new URL(page).host) : says),
+    page && h('div.row', h('a.button', { class: 'primary', href: page, target: '_blank', rel: 'noopener noreferrer' }, 'Open the page'))]
+}
+function question(one, same, own) {
+  // A question about several has only the answers that can be for all of them.
+  const many = same.length > 1 && one.all
+  const e = many ? { ...one, ...many, text: null, answers: one.answers.map((a, n) => ({ ...a, ...many.answers[n] })).filter(a => !a.open) } : one
+  const ids = many ? same.map(x => x.id).join() : one.id
+  // What follows from an answer stands below it.
+  const way = (key, button, ...then) => h('div.way', { key: 'way' + key }, button, then.some(Boolean) && h('small', then.filter(Boolean).join(' ')))
   const [ask, rest] = parts(e), [picture, name] = about(e), all = same.map(x => x.id).join()
   // A second tap was meant for the question before. What comes next is the answer to a tap, so nothing covers it.
   const give = (ids, answer, done = 'Answered') => tap => Date.now() - turned > 500 && act(tap, 'inbox', { id: ids, answer }, done, null, 'heard')
   const here = a => a.away || a.open === 'job' || e.kind === 'start' && data.can.start
   const press = (a, kind) => a.open?.startsWith('https:') ? h('a.button', { key: e.id + a.id, class: kind, href: a.open, target: '_blank', rel: 'noopener noreferrer' }, a.label) :
-    a.id === 'cancel' ? twice(e.id + a.id, a.label, 'Tap again to cancel this job', kind, give(e.id, a.id, 'Job canceled')) :
-    h('button', { key: e.id + a.id, class: kind, onclick: a.open === 'job' ? tap => job(tap, e.job) : a.open ? shift : give(e.id, a.id, a.doing) }, a.label)
+    a.id === 'cancel' ? twice(e.id + a.id, a.label, many ? 'Tap again to cancel all ' + same.length : 'Tap again to cancel this job', kind, give(ids, a.id, 'Canceled')) :
+    h('button', { key: e.id + a.id, class: kind, onclick: a.open === 'job' ? tap => job(tap, e.job) : a.open ? shift : give(ids, a.id, a.doing) }, a.label)
   const can = e.answers.filter(a => here(a) && a.id !== 'cancel'), first = can.find(a => !a.open), cancel = e.answers.find(a => a.id === 'cancel' && a.away)
   const far = e.answers.filter(a => !here(a)).map(a => '“' + a.label + '”').join(' or ')
   // Where words are the real answer, they come first.
   const words = e.text && can.length < 2 && e.kind === 'question'
-  const facts = [picture, name, e.job && h('b', jobName(e.job)), e.waiting > (e.job ? 1 : 0) && count(e.waiting, 'job') + (e.waiting === 1 ? ' waits' : ' wait'),
+  const facts = many ? [...same.slice(0, 3).map(x => x.job && h('b', { key: x.id }, jobName(x.job))),
+    h('button.quiet', { key: 'each', onclick() { apart.add(e.kind); draw() } }, same.length > 3 ? 'Show all ' + same.length : 'One by one')] : [picture, name, e.job && h('b', jobName(e.job)), e.waiting > (e.job ? 1 : 0) && count(e.waiting, 'job') + (e.waiting === 1 ? ' waits' : ' wait'),
     e.since && now() - e.since > 59 && 'for ' + duration(now() - e.since).split(' ')[0], e.due && h('b.warn', e.due > now() ? 'due in ' + duration(e.due - now()).split(' ')[0] : 'due now')]
-  const write = e.text && h('button', { key: e.id + 'text', class: words && 'primary', onclick: tap => reply(tap, e) }, e.text.label)
+  const write = e.text && way('text', h('button', { key: e.id + 'text', class: words && 'primary', onclick: tap => reply(tap, e) }, e.text.label), e.text.then)
   return h('section.ask', { key: e.id, 'aria-label': 'Needs you' }, h('h1', { class: rest != null && 'theirs' }, ask), rest && h('p.rest', rest), h('p.soft', e.why),
     h('p.facts', facts.map(x => x && (typeof x === 'string' ? h('span', x) : x))),
     e.failed && h('p.bad', { role: 'alert' }, 'That did not work: ' + e.failed),
-    e.doing ? h('p.told', { role: 'status' }, h('i.thinking'), e.doing.says) : [
-      h('div.row', words && write, can.map((a, n) => [press(a, !n && !words && 'primary'),
-        a === first && same.length > 1 && h('button', { key: 'all', onclick: give(all, a.id) }, '“' + a.label + '” for all ' + same.length)]), !words && write),
+    e.doing ? going(e.doing) : [
+      h('div.ways', words && write, can.map((a, n) => [way(a.id, press(a, !n && !words && 'primary'), a.then, !n && e.best),
+        a === first && same.length > 1 && !many && h('button', { key: 'all', onclick: give(all, a.id) }, '“' + a.label + '” for all ' + same.length)]), !words && write),
       far && h('p.soft', 'Only at your computer: ' + far + '.'),
+      e.nothing && h('p.soft', e.nothing),
       own && box(own, 'From now on, ' + own.says[0].toLowerCase() + own.says.slice(1)),
-      cancel && press(cancel, 'quiet bad')])
+      cancel && way('cancel', press(cancel, 'quiet bad'), cancel.then)])
 }
+const check = (key, on, words, go) => h('button.quiet', { key, role: 'checkbox', 'aria-checked': on + '', onclick: go }, h('i.box', on && icon('check', 14)), words)
 /** A kind that Spool may answer by itself. */
-const box = (kind, words) => h('button.quiet', { key: 'own-' + kind.kind, role: 'checkbox', 'aria-checked': kind.on + '', onclick: e => act(e, 'always', { kind: kind.kind, on: !kind.on }, kind.on ? 'You are asked again' : 'Spool does this from now on') }, h('i.box', kind.on && icon('check', 14)), words)
+const box = (kind, words) => check('own-' + kind.kind, kind.on, words, e => act(e, 'always', { kind: kind.kind, on: !kind.on }, kind.on ? 'You are asked again' : 'Spool does this from now on'))
 function byItself(e) {
   const list = h('div.job')
   sheet(e, 'What Spool does by itself', list, h('p.soft', 'What does not work after three tries comes to you. Sign-ins, keys, spending, messages to others and what may run are always yours.'))
@@ -379,6 +405,77 @@ function reply(e, { id, ask, text }) {
   note.box.focus()
 }
 
+// ---- Told while the page is closed ----
+const pushes = 'PushManager' in window && 'serviceWorker' in navigator
+let worker, soon
+/** The browser may have moved its address since, or the person took the permission back. */
+async function listen() {
+  if (!pushes) return
+  worker = await navigator.serviceWorker.register('/worker.js')
+  arrived()
+  const known = localStorage.getItem('spool.told'), at = known && await worker.pushManager.getSubscription()
+  if (known && at?.endpoint !== known) await tellHere(at)
+}
+async function tellHere(at) {
+  // What wakes up cannot read the key where the page keeps it.
+  const kept = await caches.open('spool')
+  if (at) await kept.put('/device', new Response(device))
+  const told = await api('tell', { endpoint: at?.endpoint ?? '' })
+  if (at) localStorage.setItem('spool.told', at.endpoint)
+  else {
+    localStorage.removeItem('spool.told')
+    await kept.delete('/device')
+    await (await worker.pushManager.getSubscription())?.unsubscribe()
+  }
+  return told
+}
+/** Whoever looks at the page has seen it. */
+const arrived = () => worker?.getNotifications?.({ tag: 'inbox' }).then(all => all.forEach(n => n.close())).catch(() => {})
+async function subscribe(key) {
+  const ask = () => worker.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key })
+  // Safari wants this to be the first thing after the tap. One for another
+  // computer at this address goes first.
+  return ask().catch(async err => {
+    const old = err.name === 'InvalidStateError' && await worker.pushManager.getSubscription()
+    if (!old) throw err
+    await old.unsubscribe()
+    return ask()
+  })
+}
+async function tellMe(e) {
+  const list = h('div.job'), dialog = sheet(e, 'When something waits', list)
+  if (!pushes) return put(list, h('p', 'An iPhone or iPad tells you only from the Home Screen. Tap Share in Safari, then “Add to Home Screen”. Open Spool from there and pair it once more.'))
+  let told, why
+  const change = async (tap, body, done) => {
+    const button = tap.currentTarget
+    if (button.ariaDisabled) return
+    button.ariaDisabled = 'true'
+    try { Object.assign(told, await body()); tell(done, 'heard') } catch (err) { if (Notification.permission !== 'denied') tell(trouble(err), 'bad') } finally { button.ariaDisabled = null }
+    if (dialog.isConnected) paint()
+    draw()
+  }
+  const set = (tap, body) => change(tap, () => api('tell', body), 'Saved')
+  paint = () => {
+    const [from, to] = (told?.quiet ?? '22:00-07:00').split('-')
+    const hour = (key, words, value) => h('label', words, h('input', { key, type: 'time', value, onchange() {
+      const [from, to] = [...list.querySelectorAll('input')].map(i => i.value)
+      // The wheel of an iPhone says each hour that it passes.
+      clearTimeout(soon)
+      if (from && to) soon = setTimeout(set, 700, { currentTarget: {} }, { quiet: from + '-' + to })
+    } }))
+    put(list, !told ? h('p', why ?? 'One moment…') : Notification.permission === 'denied' ? h('p', 'This phone does not let Spool show it. Allow notifications for Spool in its settings.') : [
+      check('on', told.on, 'Tell me on this phone', tap => told.on ? change(tap, async () => ({ ...await tellHere(), on: false }), 'You are not told here any more') :
+        change(tap, async () => ({ ...await tellHere(await subscribe(told.key)), on: true }), 'You are told here')),
+      told.on && [check('stops', told.about === 'stops', 'Only what a job waits for', tap => set(tap, { about: told.about === 'stops' ? 'everything' : 'stops' })),
+        check('quiet', !!told.quiet, 'Quiet hours', tap => set(tap, { quiet: told.quiet ? 'none' : '22:00-07:00' })),
+        told.quiet && h('p.hours', { key: 'hours' }, hour('from', 'From ', from), hour('to', 'to ', to))],
+      h('p.soft', 'One notification for all of it, at most every ten minutes. It says how much waits and of what kind, never what is asked. Hours and choice are the same everywhere.')])
+  }
+  paint()
+  try { told = await api('tell') } catch (err) { why = trouble(err) + '.' }
+  if (dialog.isConnected) paint()
+}
+
 // ---- Now ----
 function drawNow() {
   const q = data.queue, live = open(), sum = name => groups[name].reduce((n, state) => n + (q.counts[state] ?? 0), 0)
@@ -389,11 +486,12 @@ function drawNow() {
   // Once Spool cannot help itself, it is in the inbox.
   const disks = !data.inbox.entries.some(e => e.kind === 'disk') && Object.values(q.storage ?? {}).map(hold => hold.words).join(' ')
   return [
+    data.still?.length > 0 && h('p.notice', { key: 'still' }, data.still.map(row => row.says).join(' ')),
     h('section.hero', h('h1', title), h('p', facts), controls()),
     data.elsewhere && h('p.soft', { key: 'elsewhere' }, data.elsewhere + ' Open it in Spool on your computer.'),
     disks && h('p.notice', { key: 'disks' }, disks),
     live.length > 0 && h('section.cards', { key: 'live', 'aria-label': 'Working now' }, live.map(({ run, call }) => h('article.panel', { key: run.run }, mark(call.worker, 32),
-      h('div.flow', h('div', h('b', workerName(call.worker)), h('p', call.role === 'reader' ? 'Reviewing ' : 'Writing ', run.job ? jobName(run.job) : 'a leader reply')),
+      h('div.flow', h('div', h('b', workerName(call.worker)), h('p', call.role === 'reader' ? 'Reviewing ' : 'Writing ', run.run.startsWith('lead-') ? 'a leader reply' : jobName(run.job ?? run.run))),
         h('time', { 'data-since': call.start }, since(call.start))),
       run.job && h('button', { key: run.job, 'aria-label': 'Steer ' + jobName(run.job), onclick: e => job(e, run.job) }, icon('note', 16), 'Steer')))),
     shipping(), lanes(), q.awake && awake(q.awake), story(),
@@ -527,15 +625,16 @@ function job(e, id) {
     note.node.hidden = !open && !note.box.value
     put(about,
       row && h('p.status.' + tone(row.status), h('i'), pretty(row.status), row.calling && ', ' + workerName(row.calling.workers[0]) + ' is on it'),
-      leftOff && h('p.soft', leftOff + (data.queue.consumer_active ? '. The queue goes on' : '. Start work to go on') + ' with this job' + (row.until > now() ? ' in ' + duration(row.until - now()) + ' at the latest.' : '.')),
+      row?.cancels && h('p.soft', 'It is canceled once its agent has ended.'),
+      leftOff && !row.cancels && h('p.soft', leftOff + (data.queue.consumer_active ? '. The queue goes on' : '. Start work to go on') + ' with this job' + (row.until > now() ? ' in ' + duration(row.until - now()) + ' at the latest.' : '.')),
       found ? [h('p.goal', found.goal), h('p.soft', count(found.files, 'file') + ' in scope')] : h('p.soft', words),
       notes.length > 0 && h('ul.notes', notes.map(n => h('li', h('p', n.text),
         h('small', n.state === 'sent' ? 'Read by ' + [...new Set(n.recipients.map(r => workerName(r.worker)))].join(', ') : noteState[n.state])))))
     put(more,
       open && h('p.soft', 'Agents see a note at their next call, not in the middle of one.'),
       row?.status === 'held' && !row.pending && h('button.wide', { key: 'retry', onclick: e => act(e, 'queue', { action: 'retry', id }, 'Back in the queue', () => dialog.close()) }, 'Try again'),
-      row && !row.pending && groups.Waiting.includes(row.status) && twice('cancel', 'Cancel job', 'Tap again to cancel this job', 'wide bad',
-        e => act(e, 'queue', { action: 'cancel', id }, 'Job canceled', () => dialog.close())))
+      row && !row.cancels && (row.status === 'running' || !row.pending && groups.Waiting.includes(row.status)) && twice('cancel', 'Cancel job', 'Tap again to cancel this job', 'wide bad',
+        e => act(e, 'queue', { action: 'cancel', id }, row.status === 'running' ? 'It is canceled once its agent has ended' : 'Job canceled', () => dialog.close())))
   }
   note.button.onclick = e => {
     const text = note.box.value
@@ -595,7 +694,7 @@ function own(id, g, users) {
   return {
     name: users.length > 1 ? meter(id).name : workerName(users[0].id), share: none ? undefined : g.remaining * 100 / g.limit,
     value: none ? 'No limit set' : number(g.remaining), rest: !none && ' of ' + number(g.limit) + ' left',
-    when: !none && 'Spool’s own limit' + (g.expires_at ? ', ends in ' + duration(g.expires_at - now()) : ''),
+    when: !none && 'Your limit for Spool' + (g.expires_at ? ', ends in ' + duration(g.expires_at - now()) : ''),
     why: users[0].billing !== 'local' && 'Nothing reads the plan itself yet.',
   }
 }
@@ -681,8 +780,9 @@ function leaderView() {
     const asking = talk?.asking, asked = asking?.message ?? sending
     const turns = talk?.turns.filter(t => t.message && t.id !== asking?.id).reverse() ?? []
     put(log, turns.map(t => [h('p.mine', { key: t.message }, t.message),
-      h('div.reply', { key: t.id }, h('p.owner', t.writer && mark(t.writer, 20), h('b', t.writer ? workerName(t.writer) : 'Leader'), time(t.at)),
-        t.answer ? h('div.prose', parse(t.answer).map(block)) : h('p.notice', 'No answer. The turn ended as ' + t.status + '.'))]),
+      h('div.reply', { key: t.id }, h('p.owner', t.writer && mark(t.writer, 20), h('b', t.status === 'map' ? 'Spool (from the map)' : t.writer ? workerName(t.writer) : 'Leader'), time(t.at)),
+        t.status === 'map' ? h('div.prose', { style: 'white-space:pre-wrap' }, t.answer)
+          : t.answer ? h('div.prose', parse(t.answer).map(block)) : h('p.notice', 'No answer. The turn ended as ' + t.status + '.'))]),
       asked && [h('p.mine', { key: asked }, asked), h('p.soft.thinking', { key: 'wait' }, asking || !lost ? 'Thinking…' : 'Waiting for your computer…')],
       !asked && !turns.length && h('p.empty', hint))
     // A long answer is read from its start.

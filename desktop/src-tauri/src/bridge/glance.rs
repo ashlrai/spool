@@ -1,6 +1,7 @@
 //! What the item in the menu bar says. It only rewords the engine's status
 //! report, the same one the window shows, and keeps no state of its own.
 use super::Bridge;
+pub mod companion;
 use crate::requests::Request;
 use anyhow::Result;
 use serde::Serialize;
@@ -8,8 +9,8 @@ use serde_json::{Value, json};
 use std::{
     collections::HashMap,
     fs,
-    sync::LazyLock,
-    time::{Duration, Instant},
+    sync::{LazyLock, MutexGuard},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 /// A little longer than the window takes, so that its reports come first.
@@ -56,9 +57,6 @@ pub struct Look {
     pub asked: Instant,
     /// Whether that was for the item, because no window asks.
     pub alone: bool,
-    /// The agents as the last live check found them. A plain report leaves
-    /// that out, and the window remembers it for a while too.
-    pub checked: Value,
     pub view: View,
     /// What waits for the person, whether the engine has something new to say
     /// about it, and what the notification stands for that is on the screen.
@@ -66,17 +64,21 @@ pub struct Look {
     pub waits: Option<Vec<String>>,
     pub news: bool,
     pub shown: Option<Vec<String>>,
+    /// What the companion shows, and of which pool.
+    pub threads: Vec<companion::Thread>,
+    pub pool: Value,
 }
 impl Default for Look {
     fn default() -> Self {
         Self {
             asked: Instant::now(),
             alone: false,
-            checked: Value::Null,
             view: only("No factory is open"),
             waits: None,
             news: false,
             shown: None,
+            threads: vec![],
+            pool: Value::Null,
         }
     }
 }
@@ -108,7 +110,7 @@ fn pretty(id: &str) -> String {
 }
 fn worker_name(id: &str) -> String {
     let known = &NAMES["workers"];
-    let of = |kind: &str, own: &str| Some(format!("{} · {}", known.get(kind)?, pretty(own)));
+    let of = |kind: &str, own: &str| Some(format!("{} {}", known.get(kind)?, pretty(own)));
     let first = id.split_once('-').and_then(|(kind, own)| of(kind, own));
     let last = id.rsplit_once('-').and_then(|(own, kind)| of(kind, own));
     let name = known.get(id).cloned().or(first).or(last);
@@ -119,7 +121,7 @@ fn job_name(id: &str) -> String {
         return format!("Repair {}", finding.get(..8).unwrap_or(finding));
     }
     if let Some(case) = id.strip_prefix("community-") {
-        return format!("Community · {case}");
+        return format!("Community {case}");
     }
     // A long digest says nothing to a person.
     let digest =
@@ -187,7 +189,7 @@ fn menu(line: Row, more: Vec<Row>) -> Vec<Row> {
 pub const LOST: &str = "Spool cannot read this factory";
 /// The menu while there is no report.
 fn only(line: &str) -> View {
-    let (tip, rows) = (format!("Spool · {line}"), menu(row("open", line), vec![]));
+    let (tip, rows) = (format!("Spool: {line}"), menu(row("open", line), vec![]));
     View {
         tip,
         rows,
@@ -195,9 +197,19 @@ fn only(line: &str) -> View {
     }
 }
 
-/// The menu for one report. `checked` holds the agents of the last live check,
-/// and `trusted` says whether the app may pause the queue.
-pub fn view(report: &Value, checked: &Value, trusted: bool) -> View {
+/// The start of a question. A menu gets as wide as its longest line.
+fn brief(ask: &str) -> String {
+    const MOST: usize = 60;
+    if ask.chars().count() <= MOST {
+        return ask.into();
+    }
+    let start: String = ask.chars().take(MOST).collect();
+    let words = start.rsplit_once(' ').map_or(&*start, |(words, _)| words);
+    format!("{words}…")
+}
+
+/// The menu for one report. `trusted` says whether the app may pause the queue.
+pub fn view(report: &Value, trusted: bool) -> View {
     let (queue, now) = (&report["queue"], number(&report["as_of"]));
     let other = &report["elsewhere"];
     let count = |state: &str| number(&queue["counts"][state]);
@@ -210,63 +222,46 @@ pub fn view(report: &Value, checked: &Value, trusted: bool) -> View {
         jobs.sort_by_key(|job| number(&job["updated_at"]));
         jobs
     };
-    let running = jobs(&["running"]);
+    // The queue holds no session that works on its maker's computers.
+    let away = queue["away"].as_array().into_iter().flatten();
+    let away: Vec<_> = away.filter(|job| job["status"] == "running").collect();
+    let at_work = count("running") + away.len() as u64;
+    let mut running = [jobs(&["running"]), away].concat();
+    running.sort_by_key(|job| number(&job["updated_at"]));
     let work = running.iter().map(|job| {
         let (id, names) = (text(&job["id"]), agents(report, job));
         let names: Vec<_> = names.into_iter().map(worker_name).collect();
         let age = duration(now.saturating_sub(number(&job["updated_at"])));
         let mut parts = vec![job_name(id), names.join(", "), age];
         parts.retain(|part| !part.is_empty());
-        sheet("job", id, parts.join(" · "))
+        sheet("job", id, parts.join(", "))
     });
 
-    let mut waits = vec![];
-    let busy: Vec<_> = running.iter().flat_map(|job| agents(report, job)).collect();
-    for (id, worker) in entries(&report["workers"]) {
-        let blocked = text(&worker["blocked"]);
-        let probe = &checked[id]["observation"];
-        let signed_out = worker["signed_out"] == true
-            || blocked.contains("(signed_out)")
-            || probe["evidence"] == "signed_out" && number(&probe["checked_at"]) + 90 > now;
-        let used = worker["off"] != true && !blocked.contains("requires --allow");
-        if signed_out && used && !busy.contains(&id.as_str()) {
-            // Several agents of one account need only one sign-in.
-            let account = worker["account"].as_str().map(str::to_owned);
-            let who = account.unwrap_or_else(|| worker_name(id));
-            let row = sheet("agent", id, format!("{who} needs you to sign in again"));
-            if !waits.iter().any(|other: &Row| other.text == row.text) {
-                waits.push(row);
-            }
-        }
-    }
-    for (_, disk) in entries(&queue["storage"]) {
-        // The first sentence says what is wrong, and the window says the rest.
-        let words = text(&disk["words"]).split(". ").next();
-        waits.push(page("compute", words.unwrap_or_default()));
-    }
-    for job in jobs(&["held"]) {
-        let (id, status) = (text(&job["id"]), pretty(text(&job["status"])));
-        waits.push(sheet("job", id, format!("{} · {status}", job_name(id))));
-    }
-    let more = number(&queue["unreadable"]) + number(&queue["other_pool_pending"]);
-    if more > 0 {
-        waits.push(page(
-            "queue",
-            format!("{} to review", many(more, "more job")),
-        ));
-    }
+    // The engine's list, after what only the app knows. The window shows the
+    // question that is chosen here.
+    let inbox = report["inbox"]["entries"].as_array().into_iter().flatten();
+    let inbox = inbox.map(|entry| {
+        // Only the words of an agent do not name the work.
+        let theirs = entry["kind"] == "question";
+        let job = entry["job"].as_str().filter(|_| theirs);
+        let job = job.map(|id| job_name(id) + ": ");
+        let words = job.unwrap_or_default() + &brief(text(&entry["ask"]));
+        row(json!({"page":"overview","ask":entry["id"]}), words)
+    });
+    let pool = (!trusted).then(|| page("overview", "Allow the pool file of this factory"));
+    let waits: Vec<_> = pool.into_iter().chain(inbox).collect();
 
     let mut plans: Vec<_> = entries(&report["windows"])
         .filter_map(|(id, reading)| {
             let left = left(reading, now)?;
             let time = |key| Some(duration(reading[key].as_u64()? - now));
             let end = match (time("reset_at"), time("expires_at")) {
-                (Some(time), _) => format!(" · resets in {time}"),
-                (_, Some(time)) => format!(" · ends in {time}"),
+                (Some(time), _) => format!(", resets in {time}"),
+                (_, Some(time)) => format!(", ends in {time}"),
                 _ => String::new(),
             };
-            let name = NAMES["meters"].get(id).unwrap_or(id);
-            let words = format!("{name} · {}% left{end}", left as f64 / 100.0);
+            let name = NAMES["meters"].get(id).unwrap_or(id).replace(" · ", " ");
+            let words = format!("{name}, {}% left{end}", left as f64 / 100.0);
             Some((left, page("usage", words)))
         })
         .collect();
@@ -283,7 +278,7 @@ pub fn view(report: &Value, checked: &Value, trusted: bool) -> View {
         .iter()
         .sum();
     let paused = queue["paused"] == true;
-    let mut line = match count("running") {
+    let mut line = match at_work {
         0 => "Nothing is running".into(),
         n => format!("{n} running"),
     };
@@ -296,8 +291,8 @@ pub fn view(report: &Value, checked: &Value, trusted: bool) -> View {
         line = format!("Updating. {line}");
     }
     let needed = !waits.is_empty();
-    let sign = if needed { " · Needs you" } else { "" };
-    let tip = format!("Spool · {line}{sign}");
+    let sign = if needed { ". Needs you" } else { "" };
+    let tip = format!("Spool: {line}{sign}");
 
     let mut rows = vec![];
     if let (Some(says), id) = (other["says"].as_str(), &other["id"]) {
@@ -310,7 +305,7 @@ pub fn view(report: &Value, checked: &Value, trusted: bool) -> View {
     ] {
         let title = match list.len() {
             0 => continue,
-            all if all > most => format!("{title} · {most} of {all}"),
+            all if all > most => format!("{title}, {most} of {all}"),
             _ => title.into(),
         };
         list.truncate(most);
@@ -327,7 +322,7 @@ pub fn view(report: &Value, checked: &Value, trusted: bool) -> View {
         ]);
     }
     View {
-        running: count("running"),
+        running: at_work,
         waits: needed,
         tip,
         rows: menu(page("queue", line), rows),
@@ -341,6 +336,16 @@ impl Bridge {
         if !self.menu_bar() {
             return None;
         }
+        let mut view = self.looked().view.clone();
+        // Before the last line, which leaves Spool.
+        let turn = if self.companion() { "Hide" } else { "Show" };
+        let line = row("companion", format!("{turn} the desktop companion"));
+        view.rows.insert(view.rows.len() - 1, line);
+        Some(view)
+    }
+
+    /// What was read last, or now if that is too long ago.
+    fn looked(&self) -> MutexGuard<'_, Look> {
         let mut look = self.look.lock().unwrap();
         if look.asked.elapsed() >= EVERY {
             look.asked = Instant::now();
@@ -352,9 +357,13 @@ impl Bridge {
                 selected = self.selected();
             }
             if let Ok(Some(ws)) = &selected {
-                // The answer comes through `tell`, whoever asked. Jobs that are over
-                // do not show here.
-                let (refresh, since) = (false, u64::MAX);
+                // The answer comes through `tell`, whoever asked. Only the companion
+                // shows jobs that are over.
+                let now = SystemTime::now().duration_since(UNIX_EPOCH);
+                let now = now.map_or(0, |now| now.as_secs());
+                let on = self.companion();
+                let since = if on { now - companion::KEEP } else { u64::MAX };
+                let refresh = false;
                 let _ = self.handle(&ws.token, Request::Snapshot { refresh, since });
             }
             look = self.look.lock().unwrap();
@@ -363,7 +372,7 @@ impl Bridge {
                 look.view = only(LOST);
             }
         }
-        Some(look.view.clone())
+        look
     }
 
     /// Pass on what was read. The item sleeps until then.
@@ -371,10 +380,9 @@ impl Bridge {
         let mut look = self.look.lock().unwrap();
         match report {
             Ok(report) => {
-                if live {
-                    look.checked = report["workers"].clone();
-                }
-                look.view = view(report, &look.checked, trusted);
+                look.view = view(report, trusted);
+                look.threads = companion::threads(&look, report);
+                look.pool = report["pool_sha256"].clone();
                 let inbox = &report["inbox"];
                 let waits = inbox["entries"].as_array().into_iter().flatten();
                 let ids = waits.map(|entry| text(&entry["id"]).to_owned());
@@ -446,7 +454,7 @@ mod tests {
         routed["action"] = json!("team");
         let report = json!({
             "as_of":100_000, "pool_sha256":"now", "actions":{"team":{"writer":"agy"}},
-            "queue":{"counts":{"running":6,"queued":1,"blocked":2,"paused":3,"uncertain":1,"interrupted":1}, "unreadable":1, "jobs":[
+            "queue":{"counts":{"running":6,"queued":1,"blocked":2,"paused":3,"uncertain":1,"interrupted":1}, "jobs":[
                 called, job("sixth", 1, Value::Null), routed, old,
                 job(&format!("find-{digest}"), 90_000, json!("devin-swe-1")),
                 job(&format!("fix-{digest}"), 3_720, json!("studio-qwen")),
@@ -460,27 +468,26 @@ mod tests {
                 "codex-primary":{"kind":"observed","limit":3,"used":1},
             },
         });
-        let view = view(&report, &Value::Null, false);
+        let view = view(&report, true);
         let rows: Vec<_> = view.rows.iter().map(|row| row.text.as_str()).collect();
         assert_eq!(
             rows,
             [
                 "6 running, 8 waiting",
                 "",
-                "Running · 5 of 6",
-                "Repair 01234567 · Devin · Swe 1 · 1d 1h",
-                "fix-01234567… · Qwen · Studio · 1h 2m",
-                "a_job · Antigravity · 5m",
-                "unknown · 1m",
-                "Community · pace · Local model, Claude Opus · 59s",
-                "",
-                "Needs you",
-                "1 more job to review",
+                "Running, 5 of 6",
+                "Repair 01234567, Devin Swe 1, 1d 1h",
+                "fix-01234567…, Qwen Studio, 1h 2m",
+                "a_job, Antigravity, 5m",
+                "unknown, 1m",
+                "Community pace, Local model, Claude Opus, 59s",
                 "",
                 "Plans",
-                "mine · 0% left",
-                "Grok · weekly · 66.67% left · ends in 1m",
+                "mine, 0% left",
+                "Grok weekly, 66.67% left, ends in 1m",
                 "No current reading for 3 plans",
+                "",
+                "Pause new work",
                 "",
                 "Open Spool",
                 "Quit Spool",
@@ -489,42 +496,59 @@ mod tests {
     }
 
     #[test]
-    fn it_asks_the_person_only_for_what_the_window_would_ask() {
-        let asks = |worker: Value, checked_at: u64, more: Value| {
-            let mut report = json!({"as_of":1_000, "pool_sha256":"now", "workers":{"codex":worker},
-                "queue":{"counts":{"running":1}}});
-            for (key, value) in entries(&more) {
-                report["queue"][key] = value.clone();
-            }
-            let seen = json!({"evidence":"signed_out","checked_at":checked_at});
-            let view = view(&report, &json!({"codex":{"observation":seen}}), true);
-            let texts = view.rows.into_iter().map(|row| row.text);
-            let start = texts.skip_while(|text| text != "Needs you").skip(1);
-            let asked: Vec<_> = start.take_while(|text| !text.is_empty()).collect();
-            assert_eq!(view.waits, !asked.is_empty());
-            asked
-        };
-        let sign_in = ["Codex needs you to sign in again"];
-        let none = Vec::<String>::new();
-        assert_eq!(asks(json!({"signed_out":true}), 0, Value::Null), sign_in);
-        let plan = json!({"signed_out":true,"account":"Codex subscription"});
-        let of_plan = ["Codex subscription needs you to sign in again"];
-        assert_eq!(asks(plan, 0, Value::Null), of_plan);
-        // What a live check found holds as long as in the window.
-        assert_eq!(asks(json!({}), 911, Value::Null), sign_in);
-        assert_eq!(asks(json!({}), 910, Value::Null), none);
-        // Nobody waits for an agent that is off, not allowed or in a call.
-        assert_eq!(asks(json!({"off":true}), 1_000, Value::Null), none);
-        let barred = json!({"blocked":"requires --allow subscription"});
-        assert_eq!(asks(barred, 1_000, Value::Null), none);
-        let call = json!([{"id":"a","status":"running","pool_sha256":"now","writer":"codex"}]);
-        assert_eq!(asks(json!({}), 1_000, json!({"jobs":call})), none);
-
-        let words = "The disk of studio has 4.3 GB left. Spool is making room, and new jobs wait.";
-        let disk = json!({"storage":{"studio":{"status":"cleaning","words":words}}});
+    fn a_session_on_its_makers_computers_counts_like_a_job_here() {
+        let away = |id: &str, status: &str, at: u64| json!({"id":id,"status":status,"updated_at":at,"writer":"claude-cloud","away":{}});
+        let report = json!({"as_of":1_000, "pool_sha256":"now", "queue":{"counts":{"running":1},
+            "jobs":[{"id":"a_job","status":"running","updated_at":940,"writer":"codex","pool_sha256":"now"}],
+            "away":[away("improve-main-mean-1", "running", 400), away("improve-main-mean-2", "verified", 500)]}});
+        let view = view(&report, true);
+        assert_eq!((view.running, view.rows[0].text.as_str()), (2, "2 running"));
+        let rows: Vec<_> = view.rows[2..5]
+            .iter()
+            .map(|row| row.text.as_str())
+            .collect();
         assert_eq!(
-            asks(json!({}), 0, disk),
-            ["The disk of studio has 4.3 GB left"]
+            rows,
+            [
+                "Running",
+                "improve-main-mean-1, Claude Cloud, 10m",
+                "a_job, Codex, 1m",
+            ]
         );
+    }
+
+    #[test]
+    fn it_asks_what_the_engine_asks_and_first_what_only_the_app_knows() {
+        let long = "May I delete the 14 old build folders of last year, or do you still need one of them for the audit?";
+        let entries = json!([
+            {"id":"signin-codex-local","ask":"Sign in to Codex on this computer."},
+            {"id":"held-fix","kind":"held","ask":"The check of “Fix” broke. Try again?","job":"fix"},
+            {"id":"question-2","kind":"question","ask":"Which one?","job":format!("find-{}", "0123456789abcdef".repeat(4))},
+            {"id":"question-1","ask":long},
+        ]);
+        let report = json!({"as_of":1_000, "inbox":{"entries":entries}});
+        let asked = |trusted| {
+            let view = view(&report, trusted);
+            assert!(view.waits && view.tip.ends_with(". Needs you"));
+            let rows = view.rows.into_iter();
+            let rows = rows.skip_while(|row| row.text != "Needs you").skip(1);
+            rows.take_while(|row| !row.text.is_empty())
+                .collect::<Vec<_>>()
+        };
+        let rows = asked(true);
+        let words: Vec<_> = rows.iter().map(|row| row.text.as_str()).collect();
+        let expected = [
+            "Sign in to Codex on this computer.",
+            "The check of “Fix” broke. Try again?",
+            "Repair 01234567: Which one?",
+            "May I delete the 14 old build folders of last year, or do…",
+        ];
+        assert_eq!(words, expected);
+        // The window opens that one, and not only its page.
+        assert_eq!(rows[1].id, r#"{"ask":"held-fix","page":"overview"}"#);
+        let all = asked(false);
+        assert_eq!(all[0].text, "Allow the pool file of this factory");
+        assert_eq!(all[1..], rows);
+        assert!(!view(&json!({"as_of":1_000}), true).waits);
     }
 }

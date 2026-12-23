@@ -4,27 +4,29 @@
 //! run's record. What the model says and thinks is kept only for a question to the
 //! leader, where somebody waits for it.
 use crate::{
-    activity::{Call, MAX_RUNS, Mark, calls, scan},
+    activity::{Call, MAX_RUNS, Mark, calls, run_dirs, scan, scan_dirs, select_recent},
     models::name::{Said, Use},
     prices::Used,
     show::hides,
     spec::{Map, Mission, Pool, Resource, hash, read},
-    store::{Record, now, past_run},
+    store::{Record, now, past_run, save, wait},
     vault,
 };
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
+    cmp::Reverse,
     collections::{BTreeMap, BTreeSet, HashMap},
     fs,
     io::{BufRead, BufReader, PipeReader, Read, Write},
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, Ordering},
+        Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc,
     },
-    time::Instant,
+    time::{Instant, SystemTime},
 };
 
 /// Asks a worker for its steps. SSH servers on macOS and Debian accept LC_*
@@ -87,6 +89,9 @@ struct Step {
     undone: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tokens: Option<u64>,
+    /// In the first one: this worker ends its agent once the connection is gone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    ends: bool,
     /// Tells two commands apart that read the same in short.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     digest: Option<String>,
@@ -147,12 +152,30 @@ pub(crate) fn shown(text: &str, secrets: &[(String, String)]) -> Option<String> 
 /// Told of all that a worker has said about its model so far.
 pub(crate) type Hear = Box<dyn FnMut(&[Said]) + Send>;
 
+#[derive(Clone, Default)]
+pub(crate) struct FirstStep(Arc<AtomicU64>);
+
+impl FirstStep {
+    pub(crate) fn ms(&self) -> Option<u64> {
+        let ms = self.0.load(Ordering::Relaxed);
+        (ms != 0).then_some(ms)
+    }
+
+    fn heard(&self, ms: u64) {
+        self.0.store(ms.max(1), Ordering::Relaxed);
+    }
+}
+
 /// What is kept of a call while it runs, and where.
 pub(crate) struct Ear {
     pub(crate) path: PathBuf,
     pub(crate) hear: Hear,
     /// Somebody waits for this answer, so the words of the model are kept too.
     pub(crate) words: bool,
+    /// The file that ends this call before its time, once it is there.
+    pub(crate) wish: Option<PathBuf>,
+    pub(crate) first: FirstStep,
+    pub(crate) silence_ms: Option<u64>,
 }
 
 impl Ear {
@@ -232,6 +255,9 @@ pub(crate) fn record(
         path,
         mut hear,
         words,
+        wish: _,
+        first,
+        silence_ms: _,
     } = ear;
     std::thread::spawn(move || {
         let _done = done;
@@ -254,13 +280,15 @@ pub(crate) fn record(
             let (row, over) = if let Some(step) = crate::transport::object::<Step>(&line) {
                 // Its first line is sent at once, so that is when its clock started
                 // on ours. Another computer's own time would not help.
-                let offset = shift.unwrap_or_else(|| {
-                    let now = u64::try_from(started.elapsed().as_millis()).unwrap_or(0);
-                    now.saturating_sub(step.end.unwrap_or(step.at))
-                });
+                let ms = started.elapsed().as_millis() as u64;
+                let offset =
+                    shift.unwrap_or_else(|| ms.saturating_sub(step.end.unwrap_or(step.at)));
                 let over = step.n > MAX_STEPS;
                 let row = step.clean(offset, &secrets);
                 if row.is_some() {
+                    if first.ms().is_none() && !over {
+                        first.heard(ms);
+                    }
                     shift = Some(offset);
                 }
                 (row.map(|row| json!(row)), over)
@@ -298,6 +326,16 @@ pub(crate) fn record(
         }
     });
     all_read
+}
+
+/// Whether the worker of these steps ends its agent once the connection is gone.
+/// Up to version 0.1.11 it does not say so.
+pub(crate) fn ends(steps: &Path) -> bool {
+    let first = fs::File::open(steps).map(BufReader::new);
+    let first = first.ok().and_then(|file| file.lines().next()?.ok());
+    first
+        .and_then(|line| serde_json::from_str::<Step>(&line).ok())
+        .is_some_and(|step| step.ends)
 }
 
 /// A call and its steps in order. None when the worker told nothing.
@@ -701,6 +739,107 @@ pub(crate) fn evidence(state: &Path, files: &Map<String>, all: bool) -> String {
     }
 }
 
+const RECENT_RUNS: usize = 100;
+const RECENT_FILE: &str = "recent-runs.json";
+const RECENT_LOCK: &str = "recent-runs.lock";
+
+#[derive(Deserialize, Serialize)]
+struct RecentRun {
+    id: String,
+    modified: SystemTime,
+}
+
+impl RecentRun {
+    fn finished(dir: &Path, record: &Record) -> bool {
+        let id = &record.id;
+        !record.open()
+            && id.starts_with("q-")
+            && crate::spec::identifier(id).is_ok()
+            && dir.file_name().is_some_and(|name| name == id.as_str())
+    }
+}
+
+fn read_recent(path: &Path) -> Result<Vec<RecentRun>> {
+    let recent: Vec<RecentRun> = read(path)?;
+    anyhow::ensure!(
+        recent.len() <= RECENT_RUNS
+            && recent
+                .iter()
+                .all(|r| r.id.starts_with("q-") && crate::spec::identifier(&r.id).is_ok()),
+        "invalid recent run index"
+    );
+    Ok(recent)
+}
+
+fn recent_runs(state: &Path) -> Result<Vec<PathBuf>> {
+    let runs = state.join("runs");
+    let path = state.join(RECENT_FILE);
+    let recent = if let Ok(recent) = read_recent(&path) {
+        recent
+    } else {
+        let _lock = wait(&state.join(RECENT_LOCK))?;
+        match read_recent(&path) {
+            Ok(recent) => recent,
+            Err(_) => {
+                let mut dirs = run_dirs(state)?;
+                dirs.retain(|dir| {
+                    dir.file_name()
+                        .and_then(|name| name.to_str())
+                        .is_some_and(|id| id.starts_with("q-"))
+                });
+                let recent =
+                    select_recent(&dirs, since(30), RECENT_RUNS, |dir, record, modified| {
+                        RecentRun::finished(dir, &record).then_some(RecentRun {
+                            id: record.id,
+                            modified,
+                        })
+                    });
+                let _ = save(&path, &recent);
+                recent
+            }
+        }
+    };
+    Ok(recent.iter().map(|r| runs.join(&r.id)).collect())
+}
+
+pub(crate) fn remember_finished(dir: &Path, record: &Record) {
+    let Some(state) = dir
+        .parent()
+        .filter(|p| p.ends_with("runs"))
+        .and_then(Path::parent)
+    else {
+        return;
+    };
+    if !RecentRun::finished(dir, record) {
+        return;
+    }
+    let Ok(modified) = dir
+        .join("record.json")
+        .symlink_metadata()
+        .and_then(|m| m.modified())
+    else {
+        return;
+    };
+    let Ok(_lock) = wait(&state.join(RECENT_LOCK)) else {
+        return;
+    };
+    let path = state.join(RECENT_FILE);
+    // Until a reader backfills the index, the record itself is enough.
+    let Ok(mut recent) = read_recent(&path) else {
+        return;
+    };
+    recent.retain(|r| r.id != record.id);
+    recent.push(RecentRun {
+        id: record.id.clone(),
+        modified,
+    });
+    recent.sort_unstable_by(|a, b| (Reverse(a.modified), &a.id).cmp(&(Reverse(b.modified), &b.id)));
+    recent.truncate(RECENT_RUNS);
+    if save(&path, &recent).is_err() {
+        let _ = fs::remove_file(path);
+    }
+}
+
 /// A short note about the last finished job on the same files. Empty when there
 /// was none in the last month.
 pub(crate) fn last_time(state: &Path, run: &str, mission: &Mission, files: &Map<String>) -> String {
@@ -710,7 +849,7 @@ pub(crate) fn last_time(state: &Path, run: &str, mission: &Mission, files: &Map<
         .filter_map(|n| Some((n.clone(), files.get(n)?.clone())))
         .collect();
     let found = AtomicBool::new(false);
-    let notes = scan(state, since(30), 100, |dir, record, alive| {
+    let find = |dir: &Path, record: Record, alive| {
         if found.load(Ordering::Relaxed)
             || record.open()
             || record.id == run
@@ -740,7 +879,11 @@ pub(crate) fn last_time(state: &Path, run: &str, mission: &Mission, files: &Map<
             ));
         }
         Some(note)
-    });
+    };
+    let notes = match recent_runs(state) {
+        Ok(dirs) => Ok(scan_dirs(&dirs, since(30), RECENT_RUNS, find)),
+        Err(_) => scan(state, since(30), RECENT_RUNS, find),
+    };
     let mut notes = notes.into_iter().flat_map(|(notes, ..)| notes).flatten();
     notes.next().unwrap_or_default()
 }
@@ -782,8 +925,15 @@ mod tests {
         let secrets = vec![("KEY".to_owned(), "hunter2".to_owned())];
         let file = path(dir.path(), 0, "ann");
         let path = file.clone();
-        let words = false;
-        let all_read = super::record(from, Ear { path, hear, words }, secrets);
+        let ear = Ear {
+            path,
+            hear,
+            words: false,
+            wish: None,
+            first: FirstStep::default(),
+            silence_ms: None,
+        };
+        let all_read = super::record(from, ear, secrets);
         writeln!(to, r#"{{"from":"settings","effort":"high"}}"#).unwrap();
         writeln!(to, r#"{{"n":1,"kind":"thinking","at":1}}"#).unwrap();
         // Neither what is hidden nor what would break a line is kept.
@@ -837,6 +987,9 @@ mod tests {
                     path: file.clone(),
                     hear: Box::new(|_| ()),
                     words: false,
+                    wish: None,
+                    first: FirstStep::default(),
+                    silence_ms: None,
                 };
                 let all_read = super::record(from, ear, secrets);
                 let sent = lines.join(&b'\n');

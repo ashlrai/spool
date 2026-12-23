@@ -88,7 +88,8 @@ def decode(raw):
 def safe_text(text):
     # Every character needs at least one byte, so refuse a long note before scanning it.
     require(len(text) <= NOTE_LIMIT, "select_shorter_note")
-    require(all(c in "\t\n\r" or unicodedata.category(c) not in ("Cc", "Cf", "Cs") for c in text),
+    require(all(c in "\t\n\r" or " " <= c <= "~"
+            or unicodedata.category(c) not in ("Cc", "Cf", "Cs") for c in text),
             "control_characters")
     require(text.strip(), "select_nonempty_note")
     require(len(text.encode()) <= NOTE_LIMIT, "select_shorter_note")
@@ -149,9 +150,8 @@ def read_source(args):
     elif args.source == "project":
         require(name in PROJECT, "project_file")
     else:
-        ext = Path(name).suffix.lower()
-        require(ext in (".md", ".txt") and (args.source != "markdown" or ext == ".md")
-                and (args.source != "text" or ext == ".txt"), "text_file")
+        allowed = {"markdown": (".md",), "text": (".txt",)}.get(args.source, (".md", ".txt"))
+        require(Path(name).suffix.lower() in allowed, "text_file")
     data = source_file(path, ARCHIVE_LIMIT if archive else limit)
     return archive_member(data, args.member, limit) if archive else data
 
@@ -222,6 +222,11 @@ def section(lines, title):
             # Closing marks after a space are not part of the title.
             label = re.sub(r"[ \t]#+$", "", match[2].strip()).rstrip()
             headings.append((i, len(match[1]), label))
+        # An underlined heading also ends a section, but has no selectable title.
+        underline = fence is None and i and re.fullmatch(r" {0,3}(=+|-+)[ \t]*", line)
+        text = r" {0,3}(?!#{1,6}(?:[ \t]|$)|[-+*>][ \t]|[0-9]{1,9}[.)][ \t]|[-=]+[ \t]*$|\x60{3}|~{3})[^ \t]"
+        if underline and re.match(text, lines[i - 1]):
+            headings.append((i - 1, 1 if underline[1][0] == "=" else 2, None))
     start, depth = only([(i, depth) for i, depth, label in headings if label == title], "select_one_heading")
     end = next((n for n, d, _ in headings if n > start and d <= depth), len(lines))
     return lines[start:end]
@@ -249,8 +254,13 @@ def selected_text(args, raw):
 
 
 def check_output(path):
-    require(path.is_absolute() and path.suffix == ".json" and path.parent.resolve(strict=True) == path.parent
+    require(path.is_absolute() and path.suffix == ".json"
             and all(piece.lower() not in (".spool", ".git") for piece in path.parts), "output_path")
+    try:
+        parent = path.parent.resolve(strict=True)
+    except OSError:
+        raise Refused("output_path")
+    require(parent == path.parent and parent.is_dir(), "output_path")
 
 
 def write_packet(path, packet):
@@ -283,8 +293,8 @@ def convert(args):
     require((args.expect is None) == (args.out is None), "review_required")
     if args.out is not None:
         check_output(Path(args.out))
-    # An existing packet can never be replaced, so do not read the source again.
-    require(args.out is None or not os.path.lexists(args.out), "output_exists_choose_new_path")
+        # An existing packet can never be replaced, so do not read the source again.
+        require(not os.path.lexists(args.out), "output_exists_choose_new_path")
     raw = read_source(args)
     source, text = selected_text(args, raw)
     # The contributor supplies a stable public topic. Re-importing a changed

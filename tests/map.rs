@@ -7,14 +7,29 @@ use serde_json::{Value, json};
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::Command,
-    time::{SystemTime, UNIX_EPOCH},
+    process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 const WORKER: &str = r#"
-import json, sys
+import json, sys, time
+from pathlib import Path
+here = Path(__file__).parent
+if '--probe' in sys.argv:
+    assert not sys.stdin.read()
+    print(json.dumps(dict(version=1, state='available', evidence='worker_ready')))
+    sys.exit(0)
 json.load(sys.stdin)
+(here/'asked').touch()
+end = time.monotonic() + 15
+while (here/'hold').exists() and time.monotonic() < end:
+    time.sleep(0.02)
 right = 'gpt-6.2-sol' in sys.argv
+if not right and (here/'broken').exists():
+    # With another stage Spool would ask the real tool whether somebody is signed in.
+    print('{"version":1,"status":"worker_stopped","stage":"no_answer"}')
+    sys.exit(68)
 print(json.dumps(dict(brief='PRIVATE', edits={'PRIVATE_FILE':'fixed' if right else 'wrong'})))
 "#;
 
@@ -105,7 +120,7 @@ impl Factory {
     fn add(&self, id: &str, agent: &str) {
         let mission = json!({"version":1,"family":"PRIVATE","goal":"PRIVATE","root":".",
             "files":["PRIVATE_FILE"],"writable":["PRIVATE_FILE"],"timeout_ms":20000,"budget":1,
-            "attempts":1,"allow_resources":[agent],
+            "attempts":2,"allow_resources":[agent],
             "verify":["sh","-c","grep -qx fixed PRIVATE_FILE || { echo PRIVATE; exit 1; }"]});
         self.write("mission.json", &mission);
         self.ask(&["queue", "add", "mission.json", "--id", id]);
@@ -140,6 +155,132 @@ impl Factory {
     }
 }
 
+/// Another process does this, and it stays at it until the file `hold` is gone.
+fn wait(what: &str, ready: impl Fn() -> bool) {
+    let end = Instant::now() + Duration::from_secs(15);
+    while !ready() {
+        assert!(Instant::now() < end, "{what}");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn an_agent_at_work_says_so_however_it_is_asked_about() {
+    let f = Factory::new().worked();
+    // What is over is not worked on any more.
+    let good = &f.map(&["agent:good", "job:done"])["path"];
+    assert_eq!(good, &json!(["agent:good", "did", "job:done"]));
+    fs::remove_file(f.root().join("asked")).unwrap();
+    fs::write(f.root().join("hold"), "").unwrap();
+    let mut work = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .args(["queue", "work", "--allow", "subscription"])
+        .current_dir(f.root())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    wait("a call", || f.root().join("asked").exists());
+    let seen = ["agent:good", "agents --by good", "job:waits good"].map(|asked| {
+        let all = f.map(&asked.split(' ').collect::<Vec<_>>())["things"].take();
+        let mut all = all.as_array().unwrap().clone().into_iter();
+        all.find(|t| t["id"] == "agent:good").unwrap()
+    });
+    let job = f.map(&["job:waits"])["things"][0].take();
+    fs::remove_file(f.root().join("hold")).unwrap();
+    assert!(work.wait().unwrap().success());
+    for agent in seen {
+        assert_eq!(agent["state"], "working", "{agent}");
+        assert_eq!(linked(&agent, "works on"), ["job:waits"]);
+    }
+    assert_eq!(linked(&job, "worked on by"), ["agent:good"], "{job}");
+    let after = &f.map(&["agent:good"])["things"][0];
+    assert_eq!(after["state"], "free");
+}
+
+#[test]
+fn an_effort_in_the_id_of_a_model_makes_no_second_model() {
+    let f = Factory::new().worked();
+    let file = f.root().join(".spool/capacity.json");
+    let mut ledger: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    let offer = |id: &str| json!({"model":id,"efforts":[]});
+    ledger["listed"] = json!({"agy":{"at":now(),"models":{
+        "a":offer("gemini-4-neon-high"),"b":offer("gemini-4-neon-low")}}});
+    fs::write(&file, ledger.to_string()).unwrap();
+    let models = f.map(&["models", "--by", "tool:agy"]);
+    assert_eq!(ids(&models), ["model:gemini-4-neon"]);
+    assert_eq!(models["things"][0]["efforts"], json!(["high", "low"]));
+}
+
+#[test]
+fn agents_that_break_together_say_what_changed_and_what_only_they_share() {
+    let mut f = Factory::new();
+    let mut pool: Value =
+        serde_json::from_slice(&fs::read(f.root().join("pool.json")).unwrap()).unwrap();
+    pool["resources"]["poor"]["probe"] = json!(true);
+    let mut late = pool["resources"]["poor"].clone();
+    let args = late["command"].as_array_mut().unwrap();
+    *args.last_mut().unwrap() = json!("medium");
+    pool["resources"]["late"] = late;
+    pool["actions"]["late"] = json!({"writer":"late"});
+    f.write("pool.json", &pool);
+    f = f.worked();
+    let work = |agents: &[&str], from: usize| {
+        for (n, agent) in agents.iter().cycle().take(3 * agents.len()).enumerate() {
+            f.add(&format!("job-{}", from + n), agent);
+        }
+        f.ask(&["queue", "work", "--allow", "subscription"]);
+    };
+    // A wrong answer is an answer.
+    work(&["poor", "late"], 0);
+    assert_eq!(f.map(&["faults"])["things"], json!([]));
+    // The pool changes, and from then on these two break. The other one goes on.
+    pool["groups"]["plan"]["limit"] = json!(40);
+    f.write("pool.json", &pool);
+    fs::write(f.root().join("broken"), "").unwrap();
+    work(&["poor", "late", "good"], 10);
+    let faults = f.map(&["faults"]);
+    let [fault] = &faults["things"].as_array().unwrap()[..] else {
+        panic!("{faults}");
+    };
+    assert_eq!(linked(fault, "stops"), ["agent:late", "agent:poor"]);
+    let why = fault["why"].as_str().unwrap();
+    let begins = "all 6 calls since the pool changed broke off within ";
+    assert!(why.starts_with(begins), "{why}");
+    assert_eq!(fault["pool_changed"], true, "{fault}");
+    let shares = json!(["account:desk", "model:gpt-6.3-astra"]);
+    assert_eq!(
+        fault["shares"], shares,
+        "the other one has the tool and the computer too"
+    );
+    // It is the first thing in short, and what a model gets to know too.
+    assert_eq!(f.map(&[])["things"][0]["id"], fault["id"]);
+    assert_eq!(f.told(&["faults"])["answers"][0]["things"][0]["why"], why);
+    // A worker that passes its probe is no fault any more. Both rest, so wake them first.
+    fs::remove_file(f.root().join("broken")).unwrap();
+    let file = f.root().join(".spool/capacity.json");
+    let mut ledger: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    for id in ["poor", "late"] {
+        ledger["rests"][id]["until"] = json!(0);
+    }
+    fs::write(&file, ledger.to_string()).unwrap();
+    work(&["poor"], 30);
+    assert_eq!(
+        linked(&f.map(&["faults"])["things"][0], "stops"),
+        ["agent:late"]
+    );
+    // With the same pool nobody says that it changed.
+    fs::write(f.root().join("broken"), "").unwrap();
+    work(&["poor"], 40);
+    let faults = f.map(&["faults", "--by", "poor"]);
+    let fault = &faults["things"][0];
+    assert_eq!(fault["pool_changed"], false, "{fault}");
+    assert!(
+        fault["why"]
+            .as_str()
+            .unwrap()
+            .starts_with("the last 3 calls broke off")
+    );
+}
+
 fn ids(answer: &Value) -> Vec<&str> {
     let things = answer["things"].as_array().unwrap().iter();
     things.map(|t| t["id"].as_str().unwrap()).collect()
@@ -149,6 +290,174 @@ fn linked(thing: &Value, word: &str) -> Vec<String> {
     let links = thing["links"].as_array().unwrap().iter();
     let links = links.filter(|l| l[0] == word);
     links.map(|l| l[1].as_str().unwrap().to_owned()).collect()
+}
+
+fn changed(f: &Factory) {
+    let at = now();
+    let a = "improve-main-usage-1";
+    let fault = |job: &str| {
+        json!({"job":job,"state":"landed","at":at-172800,
+        "area":"PRIVATE","angle":"defect","title":"PRIVATE","why":"PRIVATE","fault":"PRIVATE",
+        "by":"good","judged_by":"poor"})
+    };
+    let mut original = fault(a);
+    original["commit"] = json!("a".repeat(40));
+    let mut offer = fault("improve-main-usage-2");
+    offer["pull"] = json!(42);
+    let repair = |job: &str, state: &str, area: &str, angle: &str, target: &str| {
+        json!({"job":job,"state":state,"at":at,"area":area,"angle":angle,"repairs":target,
+            "by":"poor","judged_by":"PRIVATE"})
+    };
+    fs::create_dir_all(f.root().join(".spool/improve/main")).unwrap();
+    f.write(
+        ".spool/improve/main/progress.json",
+        &json!({
+            "serial":8,"granted":0,"areas":{},"log":[original,
+                offer, fault("improve-main-usage-3"),
+                repair("improve-main-tests-4","refused","tests","PRIVATE","improve-main-usage-2"),
+                repair("improve-main-tests-5","landed","tests","defect",a),
+                repair("undo-main-usage-6","landed","usage","undo","improve-main-usage-3"),
+                repair("improve-main-tests-7","overtaken","tests","defect","improve-main-usage-2"),
+                repair("PRIVATE","landed","tests","defect","improve-main-usage-2"),
+            ],
+        }),
+    );
+}
+
+#[test]
+fn the_change_and_decision_questions_have_recorded_answers() {
+    let f = Factory::new();
+    let a = "improve-main-usage-1";
+    f.add(a, "good");
+    f.add("other-job", "good");
+    f.ask(&["queue", "work", "--allow", "subscription"]);
+    changed(&f);
+    fs::create_dir_all(f.root().join(".spool/leader")).unwrap();
+    let at = now();
+    let row = |id, n, action, to, state| {
+        json!({"id":id,"n":n,"at":at,"do":action,"to":to,"state":state,
+            "quoted":true,"text":"PRIVATE","why":"PRIVATE","expect":"PRIVATE","says":"PRIVATE",
+            "failed":"PRIVATE"})
+    };
+    let rows = [
+        row("turn.1", 1, "note", a, "began"),
+        row("turn.1", 1, "note", a, "done"),
+        row("turn.2", 2, "off", "good", "done"),
+        row("turn.3", 3, "PRIVATE", "PRIVATE", "failed"),
+    ];
+    fs::write(
+        f.root().join(".spool/leader/decisions.jsonl"),
+        rows.map(|r| r.to_string()).join("\n") + "\nnot a receipt\n",
+    )
+    .unwrap();
+    let examples = include_str!("../docs/map.md")
+        .split("## Ask about changes and decisions")
+        .nth(1)
+        .unwrap()
+        .split("## The words")
+        .next()
+        .unwrap();
+    let commands = examples.lines().filter_map(|line| {
+        let (_, words) = line.split_once("`spool map ")?;
+        Some(
+            words
+                .split_once('`')?
+                .0
+                .split_whitespace()
+                .collect::<Vec<_>>(),
+        )
+    });
+    let got: Vec<_> = commands.map(|cmd| f.map(&cmd)).collect();
+    let expected = [
+        vec!["change:improve-main-usage-1"],
+        vec!["change:improve-main-usage-1"],
+        vec!["change:improve-main-usage-3"],
+        vec!["change:improve-main-usage-2"],
+        vec!["change:improve-main-tests-5", "change:undo-main-usage-6"],
+        vec![
+            "change:improve-main-usage-1",
+            "change:improve-main-usage-2",
+            "change:improve-main-usage-3",
+        ],
+        vec!["change:improve-main-tests-4"],
+        vec!["change:improve-main-tests-7"],
+        vec![
+            "change:undo-main-usage-6",
+            "change:improve-main-usage-1",
+            "change:improve-main-usage-2",
+            "change:improve-main-usage-3",
+        ],
+        vec!["job:improve-main-usage-1"],
+        vec!["decision:turn.1", "decision:turn.2", "decision:turn.3"],
+        vec![
+            "change:improve-main-usage-1",
+            "job:improve-main-usage-1",
+            "decision:turn.1",
+        ],
+    ];
+    assert_eq!(got.len(), expected.len());
+    for (answer, want) in got.iter().zip(expected) {
+        assert_eq!(ids(answer), want, "{answer}");
+    }
+    let original = &got[0]["things"][0];
+    assert_eq!(original["state"], "landed");
+    assert_eq!(original["outcome"], "repaired");
+    assert_eq!(linked(original, "brought by"), ["job:improve-main-usage-1"]);
+    assert_eq!(linked(original, "written by"), ["agent:good"]);
+    assert_eq!(linked(original, "judged by"), ["agent:poor"]);
+    assert_eq!(
+        linked(original, "repaired by"),
+        ["change:improve-main-tests-5"]
+    );
+    assert_eq!(
+        linked(&got[9]["things"][0], "brought"),
+        ["change:improve-main-usage-1"]
+    );
+    assert_eq!(got[10]["things"][0]["state"], "done");
+    assert_eq!(f.map(&[&"a".repeat(40)])["things"][0], *original);
+    let unrelated = f.map(&["change:improve-main-usage-1", "decision:turn.2"]);
+    assert!(unrelated["path"].is_null(), "{unrelated}");
+    let unrelated = f.map(&["decision:turn.2", "change:improve-main-usage-1"]);
+    assert!(unrelated["path"].is_null(), "{unrelated}");
+    let decision = f.map(&["decision:turn.1"]);
+    let step = &decision["things"][0];
+    assert_eq!(step["said"]["why"], SECRET);
+    assert!(step["why"].is_null());
+    assert_eq!(step["failed"], SECRET);
+    assert_eq!(f.map(&["turn.1"])["things"], decision["things"]);
+    let offer = &got[3]["things"][0];
+    assert_eq!(offer["pull"], 42);
+    assert!(linked(offer, "brought by").is_empty(), "{offer}");
+    let jobs = f.map(&["job:improve-main-usage-1", "job:other-job"]);
+    assert_eq!(
+        jobs["path"],
+        json!([
+            "job:improve-main-usage-1",
+            "done by",
+            "agent:good",
+            "did",
+            "job:other-job"
+        ])
+    );
+    let batch = f.told(&[
+        "change:improve-main-usage-1 decision:turn.1",
+        "job:improve-main-usage-1",
+    ]);
+    let after_path = &batch["answers"][1]["things"][0];
+    assert_eq!(after_path["id"], "job:improve-main-usage-1");
+    assert_eq!(after_path["calls"][0]["agent"], "agent:good", "{batch}");
+    let told = f.told(&["decisions", "decision:turn.1", "changes"]);
+    assert!(!told.to_string().contains(SECRET), "{told}");
+}
+
+#[test]
+fn no_history_lists_nothing_and_an_unknown_name_has_no_answer() {
+    let f = Factory::new();
+    assert!(ids(&f.map(&["changes"])).is_empty());
+    assert!(ids(&f.map(&["decisions"])).is_empty());
+    let answer = f.told(&["change:absent", "decision:turn.1"]);
+    assert_eq!(answer["answers"][0]["nearest"], "changes");
+    assert_eq!(answer["answers"][1]["nearest"], "decisions");
 }
 
 #[test]
@@ -325,7 +634,7 @@ fn records(dir: &Path, out: &mut Vec<PathBuf>) {
 
 /// The last ones are about the other computer, by the name that a model knows or by
 /// one that is nearly its own.
-const QUESTIONS: [&str; 17] = [
+const QUESTIONS: [&str; 20] = [
     "",
     "accounts",
     "limits",
@@ -343,6 +652,9 @@ const QUESTIONS: [&str; 17] = [
     "agents --on computer:peer-d673",
     "agent:far computer:peer-d673",
     "den-mak",
+    "changes",
+    "change:improve-main-usage-1",
+    "decisions",
 ];
 
 /// What the answers say about each kind of record.
@@ -356,6 +668,7 @@ const KNOWN: [&str; 4] = [
 #[test]
 fn a_secret_in_any_field_of_any_record_never_reaches_a_model() {
     let f = Factory::new().worked();
+    changed(&f);
     let whole = f.told(&QUESTIONS);
     let text = whole.to_string();
     for known in KNOWN {

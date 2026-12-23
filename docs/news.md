@@ -26,24 +26,88 @@ it knows:
 entry. `check --source lm-studio,codex` reads exactly those, this once. Name the program
 behind a `local` worker that way, because the pool does not say which one it is.
 
+It also looks, at most once a day, whether the pages of the [offers](offers.md) that fit your
+accounts still name the same amounts.
+
 The first check goes back two weeks, or two entries where a page has no dates. Later ones
 show only what is new. Betas, nightly builds and release candidates are left out.
 
-## Check npm dependencies
+## Check locked dependencies
 
 ```sh
 spool news advisories path/to/package-lock.json
+spool news advisories path/to/Gemfile.lock
+spool news advisories path/to/Cargo.lock
+spool news advisories path/to/Pipfile.lock
+spool news advisories path/to/go.mod
+spool news advisories path/to/go.sum --fixes
 ```
 
-This sends the names and exact locked versions of npm registry dependencies in a
-version 2 or 3 lockfile to [OSV](https://osv.dev/). It needs no account, pool or
-worker and does not install dependencies or run project code. Only scan projects
-whose dependency names and versions you are allowed to share.
+This sends registry dependency names and exact locked versions to [OSV](https://osv.dev/).
+It supports npm lockfiles (versions 2 and 3), Bundler lockfiles (`Gemfile.lock`
+or `gems.locked`), Cargo-generated `Cargo.lock` files (versions 3 and 4), Pipenv
+lockfiles (`Pipfile.lock`, spec 6), and Go module files (`go.mod` and `go.sum`).
+It needs no account, pool or worker and does not install
+dependencies or run project code. Only scan projects whose dependency names and
+versions you are allowed to share.
 
 The report lists matching advisory IDs, the number of distinct versions checked
 and the number of lockfile entries skipped, such as local links or dependencies
-from other registries. A match means the version is affected, not that your code
-reaches the vulnerable behavior. The command does not change files or queue a repair.
+from other registries. Bundler sources that mix RubyGems.org and another registry
+are skipped because the lockfile does not say which registry supplied each gem.
+Platform builds of the same gem version are checked once.
+Cargo entries are checked only if the lockfile records a crates.io source;
+local, Git and alternate registry entries are skipped.
+Pipenv entries must be exact version pins from the public PyPI index with TLS
+verification enabled. If the lockfile lists multiple indexes, entries without
+an explicit index are skipped.
+Go checks each file on its own. A `go.mod` scan checks exact requirements and
+versioned replacements, skipping local replacements and excluded versions.
+`go.sum` checks module archive entries, not metadata-only `/go.mod` checksums, and
+can include versions no longer in use. Neither scan resolves the selected build
+list, reads `go.work`, or checks the Go toolchain or standard library. Go versions
+are reported without the leading `v`, as used in OSV.
+A match means the version is affected, not that your code reaches the vulnerable
+behavior. The command does not change files or queue a repair.
+
+Add `--fixes` to look up the matched advisories. Each finding then includes a
+`fixes` entry for each advisory:
+
+- `reported`: OSV lists these fixed versions for the package. A version may be for
+  a different release line. Check that a candidate is available, clears the other
+  advisories and passes your project's tests before taking it.
+- `not_listed`: the advisory names no fixed version. This is not proof that
+  no fix exists. Until one is known, remove or replace the dependency and verify
+  that it is absent from the lockfile.
+- `unavailable`: the advisory could not be read or did not describe that package.
+
+## Test npm repairs
+
+```sh
+spool news repair path/to/project example-package GHSA-xxxx-yyyy-zzzz 1.2.3
+spool news repair path/to/project --all
+```
+
+Pick a package, advisory and exact fixed version from `advisories --fixes`, or
+use `--all` to find and try repairs for every eligible direct pin.
+This opt-in step needs Git and npm on Linux or macOS. It uses the project's
+committed files, without touching its checkout. The npm project may be inside
+a larger Git repository. It supports exact direct public npm dependencies
+and dev dependencies in a standalone project with a version
+3 lockfile. It checks both versions with OSV and rejects a pin that would
+change another dependency. Installation scripts are disabled; run this only
+on a project whose own `npm test` command you trust.
+
+`--all` groups advisories by vulnerable pin. Each candidate is checked against
+OSV and tested on the same committed baseline, independently of other fixes.
+The report includes at most one passing patch per pin and counts those patches
+as `tested_repairs`. If OSV lists no fixed version, it reports that and suggests
+removing or replacing the dependency; unavailable fix evidence and failed
+attempts are reported separately. A patch that passes alone is not proof that
+it works in combination with the other patches.
+
+Nothing is applied, committed, queued, opened as a pull request or merged.
+This does not yet feed repairs into an `improve.json` area.
 
 ## Have it read for you
 
@@ -89,6 +153,9 @@ spool prove --original ../before --test-file test_app.py -- python3 -m unittest
 If the folder holds only a few files of a larger project, `--project` names the Git
 repository to put them in, `--at` the commit and `--memory` a folder for what the
 tests build.
+
+If the test command fails with the change, Spool runs it once more in the same
+folder, reusing what it built. A timeout is reported without a retry.
 
 ## Let it run by itself
 

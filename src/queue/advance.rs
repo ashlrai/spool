@@ -85,6 +85,16 @@ impl Suite {
             } else {
                 files = selected;
             }
+            for rel in &m.verify_files {
+                ensure!(
+                    rel.is_relative()
+                        && !rel
+                            .components()
+                            .any(|c| matches!(c, std::path::Component::ParentDir)),
+                    "verifier file {} escapes the mission",
+                    rel.display()
+                );
+            }
             let inputs = m.verifier(parent)?;
             m.verify_files = inputs.keys().map(PathBuf::from).collect();
             verifier.extend(inputs);
@@ -171,10 +181,7 @@ impl Suite {
             definition_sha256: hash(&(&self.fingerprint, target, passing, remaining))?,
             input_sha256: hash(&(&mission, files, &self.verifier))?,
             pool_sha256: self.pool_sha256.clone(),
-            team_sha256: None,
-            team_revision: None,
-            revises: None,
-            revision_sha256: None,
+            ..Identity::default()
         };
         Ok(Snapshot {
             mission,
@@ -601,9 +608,6 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: Options) -
             thread::sleep(
                 Duration::from_millis(100).min(end.saturating_duration_since(Instant::now())),
             );
-        }
-        if Instant::now() >= end {
-            return producer.advance(Some(end));
         }
     }
 }

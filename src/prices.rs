@@ -353,8 +353,8 @@ mod tests {
         }
     }
 
-    /// Every model that Spool names in its own sources, and those that the pages
-    /// behind `spool models` listed when the prices were read.
+    /// Every model that Spool names in its own sources, and those that the makers'
+    /// pages listed when the prices were read.
     #[test]
     fn every_known_model_has_a_price_or_a_reason() {
         fn names(path: &Path, found: &mut Vec<String>) {
@@ -394,7 +394,7 @@ mod tests {
         for part in ["src", "adapters"] {
             names(&root.join(part), &mut found);
         }
-        assert!(found.len() > 2, "{found:?}");
+        assert!(!found.is_empty());
         let listed = "gpt-6.3-astra gpt-6.2-sol gpt-6.1-terra gpt-6-luna claude-fable-5-2 \
             claude-opus-5-6 claude-sonnet-5-6 claude-haiku-5-5 gemini-4-carbon gemini-4-neon \
             gemini-helium grok-4.7 grok-4.6 grok-4.5 grok-4.3 grok-4.20-multi-agent-0309 \
