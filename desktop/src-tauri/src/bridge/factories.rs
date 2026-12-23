@@ -1,7 +1,7 @@
 //! The factories of this computer, and what this person allowed each of them.
 //! The engine knows which there are. The window names one by the ID it gets
 //! here, never by a path.
-use super::Bridge;
+use super::{Bridge, reach::Barred};
 use crate::{
     engine::{hex, read_limited},
     requests::Request,
@@ -59,7 +59,7 @@ fn sha(text: &[u8]) -> String {
 }
 
 /// Stands for a path in the window and in the names of files.
-fn id(file: &Path) -> String {
+pub(super) fn id(file: &Path) -> String {
     sha(file.as_os_str().as_encoded_bytes())[..16].into()
 }
 
@@ -179,6 +179,7 @@ impl Bridge {
     /// Open a pool with the access that this person gave this version of it, or
     /// one that could do at least as much.
     pub(super) fn open(&self, path: &Path) -> Result<Workspace> {
+        self.reach(path)?;
         let mut ws = Workspace::open(path)?;
         if let Some(prior) = self.allowed(&ws.file) {
             if prior.workspace.token == ws.token {
@@ -241,10 +242,17 @@ impl Bridge {
         }
         let nothing = match self.choice() {
             Ok(Some(ws)) => return self.select(ws),
+            // It is there, and a person can let Spool in.
+            Err(error) if error.is::<Barred>() => return Err(error),
             other => other.map(|_| Value::Null),
         };
         let rows = self.factories()?;
-        let Some(row) = rows.iter().find(|row| row["running"].is_u64()) else {
+        let named = || rows.iter().find(|row| row["state"] == "unread");
+        let Some(row) = rows
+            .iter()
+            .find(|row| row["running"].is_u64())
+            .or_else(named)
+        else {
             return nothing;
         };
         self.select(Workspace {
@@ -274,21 +282,34 @@ impl Bridge {
         let open = self.current()?.pool.as_ref().map(|ws| ws.file.clone());
         let mut list = self.known.list.lock().unwrap();
         if list.at.is_none_or(|at| at.elapsed() >= FRESH) {
-            let asked = list.asked.take().unwrap_or_else(|| {
-                // The engine writes down the one it is asked with, so what was
-                // open once stays in the list.
-                let pool = open.as_ref().unwrap_or(&self.default_pool).clone();
-                let (engine, (send, answer)) = (self.engine.clone(), mpsc::channel());
-                thread::spawn(move || send.send(engine.json(Some(&pool), &["factories"], None)));
+            // The engine writes down the one it is asked with, so what was
+            // open once stays in the list.
+            let pool = open.as_ref().unwrap_or(&self.default_pool);
+            let ask = |args: &'static [&str]| {
+                let (engine, pool) = (self.engine.clone(), pool.clone());
+                let (send, answer) = mpsc::channel();
+                thread::spawn(move || send.send(engine.json(Some(&pool), args, None)));
                 answer
-            });
+            };
+            let told = |said: Value| {
+                let rows = said["factories"].as_array().cloned();
+                rows.context("Missing factories")
+            };
+            let asked = list.asked.take();
+            let asked = asked.unwrap_or_else(|| ask(&["factories"]));
             if let Ok(said) = asked.recv_timeout(PATIENCE) {
-                let rows = said?["factories"].as_array().cloned();
-                list.rows = rows.context("Missing factories")?;
-                list.at = Some(Instant::now());
+                list.rows = told(said?)?;
             } else {
                 list.asked = Some(asked);
+                // Their names come without a look into their folders, so a
+                // person can still go to another one.
+                if list.rows.is_empty()
+                    && let Ok(said) = ask(&["factories", "--names"]).recv_timeout(PATIENCE)
+                {
+                    list.rows = told(said?)?;
+                }
             }
+            list.at = Some(Instant::now());
         }
         let mut rows = list.rows.clone();
         for row in &mut rows {
@@ -317,12 +338,19 @@ impl Bridge {
 
     pub(super) fn factory(&self, request: Request) -> Result<Value> {
         let find = |id: &str| -> Result<PathBuf> {
+            // One that a person chose by its file may not be in the list.
+            if let Some((pool, _)) = self.asked.lock().unwrap().get(id) {
+                return Ok(pool.clone());
+            }
             let rows = self.factories()?;
             let row = rows.iter().find(|row| row["id"] == id);
             Ok(pool(row.context("This factory is gone")?).to_owned())
         };
         match request {
-            Request::OpenFactory { id } => return self.select(self.open(&find(&id)?)?),
+            Request::OpenFactory { id } => {
+                let opened = self.open(&find(&id)?);
+                return self.or_barred(opened.and_then(|ws| self.select(ws)));
+            }
             Request::NameFactory { id, name } => {
                 let name = format!("--name={name}");
                 self.engine
