@@ -1,8 +1,9 @@
 # Spool
 
 > Spool is a free, open-source software factory. It gives each job to a coding agent that
-> has allowance left, such as Claude Code, Codex, Grok or Devin, checks the result with the
-> project's own tests and lets an agent on another account judge it.
+> has allowance left, such as Claude Code, Codex, Grok or Devin, and checks the result with
+> the project's own tests. When it improves a project by itself, an agent on another account
+> reads what landed, and what is wrong with it is repaired.
 
 When to use it: a person pays for more than one coding agent, runs into limits, or wants
 proven changes made while they are away. Leave it when you can do the task now, or when

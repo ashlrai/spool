@@ -168,6 +168,16 @@ def hold(path):
     return handle
 
 
+def patiently(act, *paths):
+    """Windows refuses while a virus scanner reads a new file in there, which is over in a moment."""
+    for pause in (0.1, 0.4, 1) if WINDOWS else ():
+        try:
+            return act(*paths)
+        except PermissionError:
+            time.sleep(pause)
+    return act(*paths)
+
+
 def clear(top):
     if not os.path.isdir(top):
         return os.unlink(top)
@@ -188,7 +198,7 @@ def clear(top):
                 inner[:] = [name for name in inner if ours(os.lstat(os.path.join(path, name)))]
                 for name in files if WINDOWS else ():
                     os.chmod(os.path.join(path, name), 0o600)
-            shutil.rmtree(item.path)
+            patiently(shutil.rmtree, item.path)
     os.rmdir(top)
 
 
@@ -391,7 +401,7 @@ class Storage:
                 os.close(held.pop())  # It moves no folder with an open file in it.
             if row.build and os.path.lexists(name + ".json"):
                 os.unlink(name + ".json")
-            os.rename(name, aside)
+            patiently(os.rename, name, aside)
             try:
                 self.measure(row, aside, opened(), moved=True)
                 if row.active or row.key != was[0] or row.used > was[1] or not row.fits(aside):
