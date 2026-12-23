@@ -281,6 +281,9 @@ def setup(worker_sha256, expected, payload_hex):
             # An interrupted upgrade leaves a valid backup. Reuse only an exact copy.
             saved = read(folder, backup_name)
             unchanged(saved is None or saved[1] == previous[1])
+        if not previous:
+            # A crash must not lose a new folder, even one left by an earlier attempt.
+            os.fsync(root)
         if stale:
             # First, so that a new worker never meets an old one.
             data = bytes.fromhex(fence_hex)
@@ -296,9 +299,6 @@ def setup(worker_sha256, expected, payload_hex):
                 backup = saved
                 # The earlier attempt may have stopped before syncing its backup.
                 os.fsync(folder)
-        else:
-            # A crash must not lose a new folder, even one left by an earlier attempt.
-            os.fsync(root)
         publish(folder, WORKER, payload, previous, guard)
         if previous:
             prune(lambda name: name != backup_name and name.startswith(".worker-")

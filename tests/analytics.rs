@@ -1256,3 +1256,27 @@ fn unreadable_receipts_are_reported_in_says() {
         "{says}"
     );
 }
+
+#[test]
+fn rejects_duplicate_plan_events_after_the_first_event() {
+    let p = Fleet::new();
+    let rec = record(
+        "dup_plan",
+        &p.current,
+        p.now,
+        vec![
+            ("plan", json!({"pool_sha256":p.current})),
+            (
+                "dispatch",
+                json!({"step":1,"role":"writer","workers":["a"],"units":1}),
+            ),
+            ("reply", json!({"step":1,"role":"writer","worker":"a"})),
+            ("joined", json!({"step":1,"role":"writer"})),
+        ],
+    );
+    p.save("dup_plan", &rec);
+    let r = p.analytics(&[]);
+    assert_eq!(r["coverage"]["unreadable"], 1);
+    assert_eq!(r["coverage"]["records"], 0);
+    assert_eq!(r["workload"]["calls"], 0);
+}

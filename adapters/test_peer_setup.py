@@ -617,3 +617,25 @@ class PeerSetupTests(unittest.TestCase):
             self.call("upgraded", BEFORE, PAYLOAD, current=AFTER, backup=BEFORE)
         self.assertEqual([name for name in lookups if name in stale], [])
         self.assertEqual(set(self.folder.iterdir()), {self.worker, self.backup, keep})
+
+    def test_first_install_with_fence_syncs_home_before_publishing_fence(self):
+        fence = self.fence()
+        original = os.fsync
+        home = self.home.stat()
+        synced = []
+
+        def sync(fd):
+            if os.path.samestat(os.fstat(fd), home):
+                synced.append((fence.exists(), self.worker.exists()))
+                if len(synced) == 1:
+                    raise OSError("private diagnostic")
+            original(fd)
+
+        with patch.object(os, "fsync", sync):
+            self.call("unsafe", "absent", PAYLOAD)
+            self.assertEqual(list(self.folder.iterdir()), [])
+            self.call("installed", "absent", PAYLOAD, current=AFTER)
+        self.assertEqual(synced, [(False, False), (False, False)])
+        self.assertEqual(fence.read_bytes(), b"new fence")
+        self.assertEqual(self.worker.read_bytes(), NEW)
+        self.assertEqual(set(self.folder.iterdir()), {self.worker, fence})
