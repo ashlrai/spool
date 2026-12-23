@@ -1,6 +1,7 @@
 //! What an agent did during a call, step by step, and where the time went. A
 //! worker tells it on stderr while it works. Only a kind, times and the name of
-//! a file or program are kept, beside the run's record, never what was said.
+//! a file or program are kept, beside the run's record. What the model says and
+//! thinks is kept only for a question to the leader, where somebody waits for it.
 use crate::{
     activity::{Call, MAX_RUNS, scan, trace as calls},
     models::name::{Said, Use},
@@ -23,7 +24,9 @@ use std::{
 
 /// Asks a worker for its steps. SSH servers on macOS and Debian accept LC_*
 /// variables, and a worker that does not know this one ignores it.
-pub(crate) const ASK: &str = "LC_SPOOL_TRACE";
+const ASK: &str = "LC_SPOOL_TRACE";
+/// Asks it for the words of its model too, as they come.
+const ASK_WORDS: &str = "LC_SPOOL_TEXT";
 const MAX_LINE: u64 = 1024;
 const MAX_STEPS: u32 = 2000;
 const MAX_FILE: usize = 1024 * 1024;
@@ -107,6 +110,25 @@ impl Step {
     }
 }
 
+/// A piece of what the model says or thinks, in order.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Word {
+    Text(String),
+    Thought(String),
+}
+
+impl Word {
+    fn clean(mut self, secrets: &[(String, String)]) -> Option<Self> {
+        let (Self::Text(text) | Self::Thought(text)) = &mut self;
+        let mut out = Vec::new();
+        vault::scrub(text.as_bytes(), &mut out, secrets);
+        *text = String::from_utf8(out).ok()?;
+        text.retain(|c| c == '\n' || !c.is_control() && !hides(c));
+        Some(self)
+    }
+}
+
 /// A short text of a program, without the values it must not repeat.
 pub(crate) fn shown(text: &str, secrets: &[(String, String)]) -> Option<String> {
     let mut out = Vec::new();
@@ -119,6 +141,20 @@ pub(crate) fn shown(text: &str, secrets: &[(String, String)]) -> Option<String> 
 
 /// Told of all that a worker has said about its model so far.
 pub(crate) type Hear = Box<dyn FnMut(&[Said]) + Send>;
+
+/// What is kept of a call while it runs, and where.
+pub(crate) struct Ear {
+    pub(crate) path: PathBuf,
+    pub(crate) hear: Hear,
+    /// Somebody waits for this answer, so the words of the model are kept too.
+    pub(crate) words: bool,
+}
+
+impl Ear {
+    pub(crate) fn asks(&self) -> impl Iterator<Item = &'static str> {
+        [ASK].into_iter().chain(self.words.then_some(ASK_WORDS))
+    }
+}
 
 /// Where the steps of one call go: the number of its dispatch event and its
 /// worker name it.
@@ -147,12 +183,16 @@ pub(crate) fn secrets(r: &Resource) -> Vec<(String, String)> {
 /// much never waits for a full pipe.
 pub(crate) fn record(
     pipe: PipeReader,
-    path: PathBuf,
+    ear: Ear,
     secrets: Vec<(String, String)>,
-    mut hear: Hear,
 ) -> mpsc::Receiver<()> {
     let (done, all_read) = mpsc::channel();
     let started = Instant::now();
+    let Ear {
+        path,
+        mut hear,
+        words,
+    } = ear;
     std::thread::spawn(move || {
         let _done = done;
         let mut from = BufReader::new(pipe);
@@ -171,7 +211,23 @@ pub(crate) fn record(
                 let _ = from.skip_until(b'\n');
                 continue;
             }
-            let Some(step) = crate::transport::object::<Step>(&line) else {
+            let (row, over) = if let Some(step) = crate::transport::object::<Step>(&line) {
+                // Its first line is sent at once, so that is when its clock started
+                // on ours. Another computer's own time would not help.
+                let offset = shift.unwrap_or_else(|| {
+                    let now = u64::try_from(started.elapsed().as_millis()).unwrap_or(0);
+                    now.saturating_sub(step.end.unwrap_or(step.at))
+                });
+                let over = step.n > MAX_STEPS;
+                let row = step.clean(offset, &secrets);
+                if row.is_some() {
+                    shift = Some(offset);
+                }
+                (row.map(|row| json!(row)), over)
+            } else if let Some(word) = crate::transport::object::<Word>(&line) {
+                let row = word.clean(&secrets).filter(|_| words);
+                (row.map(|row| json!(row)), false)
+            } else {
                 // A line about its model. A call changes it a few times at most.
                 if let Some(Said { from, what }) = crate::transport::object(&line)
                     && said.len() < 16
@@ -184,23 +240,9 @@ pub(crate) fn record(
                 }
                 continue;
             };
-            // Its first line is sent at once, so that is when its clock started
-            // on ours. Another computer's own time would not help.
-            let offset = shift.unwrap_or_else(|| {
-                let now = u64::try_from(started.elapsed().as_millis()).unwrap_or(0);
-                now.saturating_sub(step.end.unwrap_or(step.at))
-            });
-            let over = step.n > MAX_STEPS;
-            let Some(row) = step
-                .clean(offset, &secrets)
-                .and_then(|s| serde_json::to_string(&s).ok())
-            else {
+            let Some(row) = row.map(|row| row.to_string()).filter(|_| left > 0) else {
                 continue;
             };
-            shift = Some(offset);
-            if left == 0 {
-                continue;
-            }
             let full = over || left < row.len() + TRUNCATED.len() + 2;
             left = if full { 0 } else { left - row.len() - 1 };
             if file.is_none() {
@@ -225,6 +267,11 @@ struct Told {
     tokens: Option<u64>,
     steps: Option<Vec<Step>>,
     truncated: bool,
+    /// What the model thinks, and its answer as far as it goes. Only for the leader.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    thought: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    text: Option<String>,
 }
 
 impl Told {
@@ -233,6 +280,14 @@ impl Told {
         let raw = fs::read(path(dir, call.event, &call.worker)).ok();
         let raw = raw.map(|raw| String::from_utf8_lossy(&raw).into_owned());
         let truncated = raw.as_ref().is_some_and(|r| r.contains(TRUNCATED));
+        let (mut thought, mut text) = (String::new(), String::new());
+        for line in raw.iter().flat_map(|raw| raw.lines()) {
+            match serde_json::from_str(line) {
+                Ok(Word::Thought(more)) => thought += &more,
+                Ok(Word::Text(more)) => text += &more,
+                Err(_) => {}
+            }
+        }
         let steps = raw.map(|raw| {
             let rows = raw
                 .lines()
@@ -263,6 +318,8 @@ impl Told {
             call,
             steps,
             truncated,
+            thought: thought.trim().into(),
+            text: crate::lead::so_far(&text),
         }
     }
 

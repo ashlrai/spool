@@ -166,16 +166,15 @@ pub(crate) fn holder(argv: &[String], pass_env: &[String]) -> Result<Command> {
 pub fn worker(
     r: &crate::spec::Resource,
     request: Option<(&[u8], u64)>,
-    steps: Option<(std::path::PathBuf, crate::trace::Hear)>,
+    ear: Option<crate::trace::Ear>,
     hands: Option<String>,
 ) -> Result<Output> {
     let mut argv = vec![];
     let mut env = r.env.clone();
     if let Some(alias) = &r.host {
         argv = ssh(alias);
-        if steps.is_some() {
-            argv.insert(1, format!("-oSendEnv={}", crate::trace::ASK));
-        }
+        let asks = ear.iter().flat_map(crate::trace::Ear::asks);
+        argv.splice(1..1, asks.map(|name| format!("-oSendEnv={name}")));
         env = SSH_ENV.map(String::from).to_vec();
     }
     argv.extend(crate::models::command(r)?);
@@ -198,20 +197,22 @@ pub fn worker(
     if let Some(hands) = hands {
         command.env("SPOOL_APPS", hands);
     }
-    let Some((steps, hear)) = steps else {
+    let Some(ear) = ear else {
         return watch(command, input, timeout_ms, limit, None);
     };
     let (told, tells) = {
         let _turn = turn();
         std::io::pipe()?
     };
-    command.env(crate::trace::ASK, "1").stderr(tells);
+    command
+        .envs(ear.asks().map(|name| (name, "1")))
+        .stderr(tells);
     let here = r.computer() == Some(crate::fleet::LOCAL);
-    let note = here.then(|| steps.with_extension("group"));
+    let note = here.then(|| ear.path.with_extension("group"));
     if let Some(folder) = note.as_ref().and_then(|note| note.parent()) {
         std::fs::create_dir_all(folder)?;
     }
-    let all_read = crate::trace::record(told, steps, crate::trace::secrets(r), hear);
+    let all_read = crate::trace::record(told, ear, crate::trace::secrets(r));
     let out = watch(command, input, timeout_ms, limit, note.as_deref());
     // Its last steps may still be in the pipe. A program it left behind can
     // hold the pipe open, so do not wait for long.

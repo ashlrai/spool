@@ -50,6 +50,18 @@ if mode == 'lost':
     print('{"version":1,"status":"uncertain","stage":"transport"}')
     sys.exit(70)
 body = dict(answer='The approved reply.', action='pause')
+if mode == 'talk':
+    said = json.dumps(dict(brief='', edits={'answer.json':json.dumps(body)}))
+    def tell(**line):
+        print(json.dumps(line), file=sys.stderr, flush=True)
+    tell(n=1, kind='thinking', at=0)
+    if os.environ.get('LC_SPOOL_TEXT') == '1':
+        tell(thought='Is it ')
+        tell(thought=os.environ.get('LEAD_TEST_KEY', '') + ' safe\u202e?')
+        tell(text=said[:said.index('approved')])
+        while not (root/'go').exists():
+            time.sleep(.02)
+        tell(text=said[said.index('approved'):])
 if mode == 'malformed':
     body.update(command='PRIVATE_COMMAND')
 print(json.dumps(dict(brief='PRIVATE_BRIEF', edits={'answer.json':json.dumps(body)})))
@@ -2539,4 +2551,45 @@ fn one_turn_can_have_another_model_of_the_account_on_its_own_limit() {
         f.read("claude.args"),
         json!(["--model", "opus", "--effort", "low"])
     );
+}
+
+#[test]
+fn what_the_leader_thinks_and_says_can_be_followed_while_it_works() {
+    let mut f = Fixture::new();
+    f.pool["resources"]["primary"]["env"] = json!(["LEAD_TEST_KEY"]);
+    f.write("primary", "talk");
+    f.write("pool.json", &f.pool.to_string());
+    let spool = |args: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_spool"));
+        command.args(args).current_dir(f.dir.path());
+        command.env("LEAD_TEST_KEY", "hunter2-hunter2");
+        command.stdout(Stdio::piped()).stderr(Stdio::null());
+        command
+    };
+    let mut asked = spool(LEAD).stdin(Stdio::piped()).spawn().unwrap();
+    let mut input = asked.stdin.take().unwrap();
+    input.write_all(TURN.as_bytes()).unwrap();
+    drop(input);
+    let call = || {
+        let out = spool(&["trace", "turn"]).output().unwrap().stdout;
+        let events = String::from_utf8(out).unwrap();
+        let mut events = events
+            .lines()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap());
+        events.find_map(|e| Some(e["calls"][0].clone()).filter(|call| call["text"].is_string()))
+    };
+    let ends = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let seen = loop {
+        if let Some(seen) = call() {
+            break seen;
+        }
+        assert!(std::time::Instant::now() < ends, "no word of it");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    assert_eq!(seen["text"], "The ");
+    assert_eq!(seen["thought"], "Is it [LEAD_TEST_KEY] safe?");
+    assert_eq!(seen["steps"][0]["kind"], "thinking");
+    f.write("go", "");
+    assert!(asked.wait().unwrap().success());
+    assert_eq!(call().unwrap()["text"], "The approved reply.");
 }

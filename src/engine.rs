@@ -885,13 +885,15 @@ impl Engine<'_> {
         id: &str,
         input: &[u8],
         role: &str,
-        steps: crate::PathBuf,
+        path: crate::PathBuf,
         hear: crate::trace::Hear,
     ) -> Outcome {
         let r = &self.pool.resources[id];
         let request = Some((input, self.mission.timeout_ms));
-        let out = hands::offer(self.pool, id, run)
-            .and_then(|hands| worker(r, request, Some((steps, hear)), hands));
+        let words = self.mission.family == crate::lead::FAMILY;
+        let ear = crate::trace::Ear { path, hear, words };
+        let out =
+            hands::offer(self.pool, id, run).and_then(|hands| worker(r, request, Some(ear), hands));
         // A worker here has ended by now, and all it started with it. One
         // elsewhere has if its own exit code arrived. ssh says 255 when the
         // connection broke, a shell more than 128 when somebody killed the worker,

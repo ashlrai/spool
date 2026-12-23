@@ -218,6 +218,11 @@ def command_step(text, room, nested=False):
     return min(found, key=lambda step: order.index(step[0]), default=("command", "shell", False))
 
 
+def grok_piece(event):
+    """A part of what Grok says. All of it follows once more as one message."""
+    return event["type"] == "assistant" and "timestamp_ms" in event and "model_call_id" not in event
+
+
 class Steps:
     """Tells the engine what the agent does while it works, as short JSON lines
     on stderr. Only when asked, and never what was read or written: a step is a
@@ -334,7 +339,10 @@ class Steps:
         elif event.get("event") == "step_update":
             step = event["step_update"]
             if step["step_type"] == "agent_response":
-                (self.doing if step["state"] == "ACTIVE" else self.did)("replying")
+                if step["state"] == "ACTIVE":
+                    return self.doing("replying", step.get("text_delta"))
+                self.say("text", step.get("text_delta"))
+                self.did("replying")
         elif kind in ("result", "turn.completed") or "result" in event:
             self.finish("model")
         elif event.get("parent_tool_use_id"):
@@ -354,8 +362,7 @@ class Steps:
             self.begin("model", "waiting")
         elif kind in ("assistant", "user") and isinstance(event["message"].get("content"), list):
             message = event["message"]
-            if self.talks and "timestamp_ms" in event and "model_call_id" not in event:
-                # A piece of what Grok says. All of it follows once more as one message.
+            if grok_piece(event):
                 return self.doing("replying", "".join(block.get("text", "") for block in message["content"]))
             # It can go on with another model. A message of the program itself has none.
             model = message.get("model")
@@ -1377,6 +1384,8 @@ def stream_reply(provider, output):
                 return None
         event = decode(line.decode())
         kind, usage = event["type"], event.get("usage") or {}
+        if grok_piece(event):
+            continue
         if kind == "assistant" and event.get("parent_tool_use_id") is None:
             said = "".join(b["text"] for b in event["message"]["content"] if b["type"] == "text") or said
         elif kind == "item.completed" and event["item"]["type"] == "agent_message":

@@ -21,6 +21,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{borrow::Cow, collections::BTreeSet, fs, io::Read, path::Path};
 
+/// The family of its missions.
+pub(crate) const FAMILY: &str = "leader";
 const TEXT_LIMIT: usize = 8192;
 const INPUT_LIMIT: u64 = 65_536;
 const ACTIONS: &[&str] = &[
@@ -401,7 +403,7 @@ impl Snapshot {
         let exe = std::env::current_exe()?;
         Ok(Mission {
             version: 1,
-            family: "leader".into(),
+            family: FAMILY.into(),
             goal,
             root: ".".into(),
             files: vec![
@@ -476,6 +478,29 @@ pub(crate) fn choose(e: &Engine<'_>) -> Result<Choice> {
     e.update_choice(&mut c, selected, &ledger, at);
     c.policy = hash(&("lead-v1", &c.policy, &e.mission.allow_resources))?;
     Ok(c)
+}
+
+/// The answer in what a model has said so far. Its reply is JSON that holds the
+/// file with the answer, and can end anywhere.
+pub(crate) fn so_far(said: &str) -> Option<String> {
+    let within = |json: &str, name: &str| {
+        let rest = json.rsplit_once(&format!("\"{name}\""))?.1.trim_start();
+        let rest = rest.strip_prefix(':')?.trim_start().strip_prefix('"')?;
+        let mut escaped = false;
+        let end = rest.find(|c| {
+            let ends = c == '"' && !escaped;
+            escaped = c == '\\' && !escaped;
+            ends
+        });
+        let text = &rest[..end.unwrap_or(rest.len())];
+        // The last letter can still be half an escape, of up to 12 bytes.
+        let cuts = (0..12).filter_map(|cut| text.get(..text.len().checked_sub(cut)?));
+        cuts.map(|text| serde_json::from_str::<String>(&format!("\"{text}\"")))
+            .find_map(Result::ok)
+    };
+    // It fills the file in whole, or replaces a part of it.
+    let file = within(said, "answer.json").or_else(|| within(said, "after"))?;
+    within(&file, "answer").filter(|answer| !answer.is_empty())
 }
 
 fn receipt(record: &Record, dir: &Path, mut files: Map<String>) -> Result<Value> {
@@ -727,4 +752,40 @@ pub(crate) fn settled_answer(
     );
     history::verify_completion(&r, &dir, &s)?;
     receipt(&r, &dir, s.files()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::so_far;
+    use serde_json::json;
+
+    #[test]
+    fn an_answer_can_be_read_at_any_point_while_it_is_written() {
+        let answer = "Two jobs \"wait\".\nC:\\new is \u{1f9f5}, \u{e9}t\u{e9}.";
+        let file = json!({"answer":answer, "action":"queue"}).to_string();
+        let ascii = |c: char| match c {
+            ' '..='~' => c.to_string(),
+            _ => c
+                .encode_utf16(&mut [0; 2])
+                .iter()
+                .map(|u| format!("\\u{u:04x}"))
+                .collect(),
+        };
+        for file in [&file, &file.chars().map(ascii).collect()] {
+            for reply in [
+                json!({"brief":"An \"answer\"", "edits":{"answer.json":file}}),
+                json!({"brief":"", "replacements":[{"file":"answer.json", "before":"{}", "after":file}]}),
+            ] {
+                let reply = format!("```json\n{reply}\n```");
+                let mut last = 0;
+                for (end, _) in reply.char_indices() {
+                    let seen = so_far(&reply[..end]).unwrap_or_default();
+                    assert!(answer.starts_with(&seen) && seen.len() >= last, "{seen}");
+                    last = seen.len();
+                }
+                assert_eq!(last, answer.len());
+            }
+        }
+        assert_eq!(so_far("Plain words"), None);
+    }
 }

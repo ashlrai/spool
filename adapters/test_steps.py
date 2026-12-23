@@ -9,6 +9,7 @@ import tempfile
 import threading
 import unittest
 
+from test_worker import claude_completed
 import worker
 
 WORKER = Path(worker.__file__)
@@ -111,15 +112,17 @@ class StepTests(unittest.TestCase):
         for args in (["init", "-q"], ["-c", "user.name=a", "-c", "user.email=a@b", "-c", "commit.gpgsign=false", "commit", "-qm", "First", "--allow-empty"]):
             subprocess.run(["git", *args], cwd=self.repo, check=True)
 
-    def call(self, provider, lines, *more, trace=True):
+    def call(self, provider, lines, *more, trace=True, words=False):
         (self.home / "lines").write_text(json.dumps(lines))
         request = dict(version=1, role="writer", goal="Fix it", files={"sum.py": "a - b\n"}, briefs=[], writable=["sum.py"], feedback="")
-        env = dict(HOME=str(self.home), PATH=f"{self.home}:{os.environ['PATH']}", **({"LC_SPOOL_TRACE": "1"} if trace else {}))
+        env = dict(HOME=str(self.home), PATH=f"{self.home}:{os.environ['PATH']}", **({"LC_SPOOL_TRACE": "1"} if trace else {}),
+                   **({"LC_SPOOL_TEXT": "1"} if words else {}))
         done = subprocess.run([sys.executable, "-I", WORKER, provider, "--allow-remote", *more], input=json.dumps(request),
                               env=env, capture_output=True, text=True, timeout=60)
         self.raw = done.stderr
         rows = [json.loads(line) for line in done.stderr.splitlines() if line[0] == "{"]
         self.said = [row for row in rows if "n" not in row]
+        self.words = {kind: "".join(row.get(kind, "") for row in rows).strip() for kind in ("thought", "text")}
         last = {step["n"]: step for step in rows if "n" in step}
         return done, sorted(last.values(), key=lambda step: (step["at"], step["n"]))
 
@@ -236,6 +239,50 @@ class StepTests(unittest.TestCase):
         self.assertEqual([(k, v["kind"]) for k, v in steps.open.items()], [("model", "replying")])
         steps.feed({"event": "result", "result": {}})
         self.assertEqual(steps.open, {})
+
+    def test_somebody_who_waits_for_the_answer_sees_it_grow(self):
+        at, plan = len(REPLY) // 2, "A \U0001f9f5 of thought, " * 40
+        parts, text = (REPLY[:at], REPLY[at:]), {"type": "text", "text": REPLY}
+        piece = lambda part: {"type": "stream_event", "event": {"type": "content_block_delta", "delta": part}}
+        init, whole, result = (dict(line, session_id="1") for line in claude_completed(REPLY))
+        # The whole message comes after its parts, which only Grok sends as messages too.
+        for provider, lines, flags in (
+            ("claude", [
+                init, piece({"type": "thinking_delta", "thinking": plan}), piece({"type": "signature_delta", "signature": "hunter2"}), 0.3,
+                *(piece({"type": "text_delta", "text": part}) for part in parts), 0.3, whole, result,
+            ], ("--include-partial-messages", '{"showThinkingSummaries": true}')),
+            ("grok", [
+                GROK[0], {**GROK[2], "text": plan}, 0.3, *({**claude({"type": "text", "text": part}), "timestamp_ms": 5} for part in parts),
+                0.3, claude(text), {**GROK[-1], "result": REPLY},
+            ], ("--include-partial-messages",)),
+            ("codex", [*CODEX[:2], item("completed", id="0", type="reasoning", text=plan), 0.3, item("completed", id="e", type="agent_message", text=REPLY),
+                       CODEX[-1]], ()),
+        ):
+            with self.subTest(provider):
+                more = ("--quota-events",) if provider == "claude" else ()
+                done, steps = self.call(provider, lines, *more, words=True)
+                self.assertEqual((done.returncode, json.loads(done.stdout)["edits"]), (0, {"sum.py": "a + b\n"}))
+                self.assertEqual(self.words, {"thought": plan.strip(), "text": REPLY})
+                self.assertLess(max(len(line.encode()) for line in self.raw.splitlines()), 1024)
+                self.assertEqual([step["kind"] for step in steps if step["kind"] != "waiting"], ["thinking", "replying"])
+                argv, env = json.loads((self.home / "seen").read_text())
+                self.assertFalse(set(flags) - set(argv), argv)
+                self.assertNotIn("LC_SPOOL_TEXT", env)
+                self.assertNotIn("hunter2", self.raw)
+                # Nobody waits for the words of a job, so they stay where they are.
+                self.call(provider, lines, *more)
+                self.assertEqual(self.words, {"thought": "", "text": ""})
+                self.assertFalse(set(flags) & set(json.loads((self.home / "seen").read_text())[0]))
+
+    def test_the_words_of_antigravity_and_of_an_agent_with_acp_grow_too(self):
+        steps = worker.Steps()
+        steps.talks = True
+        say = lambda state, text: {"event": "step_update", "step_update": {"step_type": "agent_response", "state": state, "text_delta": text}}
+        chunk = lambda kind, text: {"jsonrpc": "2.0", "method": "session/update", "params": {"update": {
+            "sessionUpdate": f"agent_{kind}_chunk", "content": {"type": "text", "text": text}}}}
+        for event in (say("ACTIVE", "One "), say("DONE", "two."), chunk("thought", "Why"), chunk("message", "Three")):
+            steps.feed(event)
+        self.assertEqual(steps.words, [["text", "\n\nOne two."], ["thought", "\n\nWhy"], ["text", "\n\nThree"]])
 
     def test_a_command_in_the_shell_of_the_fence_is_a_command(self):
         given = {"command": "npx playwright test --key hunter2", "seconds": 60}
