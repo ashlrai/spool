@@ -90,16 +90,15 @@ fn edit(change: impl FnOnce(&mut Book) -> Result<()>) -> Result<Value> {
 fn known(mut book: Book, state: &Path) -> Book {
     let lexicon = home().map(|spool| spool.with_file_name("lexicon").join("lexicon.yaml"));
     let lexicon = lexicon.and_then(|path| Ok(fs::read_to_string(path)?));
-    let (mut name, mut listing) = (None, false);
+    let (mut aliases, mut listing) = (None, false);
     for line in lexicon.iter().flat_map(|text| text.lines()) {
         let line = line.trim().trim_start_matches("- ");
         let value = |s: &str| s.trim().trim_matches(['"', '\'']).to_owned();
         if let Some(canonical) = line.strip_prefix("canonical:") {
-            name = Some(value(canonical));
-            book.entry(value(canonical)).or_default();
+            aliases = Some(book.entry(value(canonical)).or_default());
         } else if listing && !line.contains(": ") && !line.ends_with(':') {
-            if let Some(name) = &name {
-                book.entry(name.clone()).or_default().insert(value(line));
+            if let Some(aliases) = &mut aliases {
+                aliases.insert(value(line));
             }
             continue;
         }

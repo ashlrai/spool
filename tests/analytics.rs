@@ -359,6 +359,43 @@ fn a_qualification_does_not_look_up_its_leader() {
 }
 
 #[test]
+fn a_qualification_retried_after_a_quota_stop_is_not_user_work() {
+    let p = Fleet::new();
+    // Only a retry of the same step is still a qualification.
+    for (c, step) in [("a", 1), ("b", 2)] {
+        let id = format!("model-{}", c.repeat(64));
+        let dispatch = |step| {
+            json!({"step":step,"role":"writer","workers":["a"],"units":1,
+                "family":"model-qualification","models":{"a":"vendor/a:1"}})
+        };
+        let events = vec![
+            ("dispatch", dispatch(1)),
+            (
+                "quota_paused",
+                json!({"step":1,"role":"writer","worker":"a"}),
+            ),
+            ("joined", json!({"step":1,"role":"writer"})),
+            ("dispatch", dispatch(step)),
+            ("reply", json!({"step":step,"role":"writer","worker":"a"})),
+            ("joined", json!({"step":step,"role":"writer"})),
+            (
+                "check",
+                json!({"step":step,"changed":true,"passed":true,"snapshot_sha256":"2".repeat(64)}),
+            ),
+        ];
+        p.save(&id, &record(&id, &p.current, p.now, events));
+    }
+    let r = p.analytics(&[]);
+    assert_eq!(r["coverage"]["unreadable"], 0);
+    for part in ["qualifications", "workload"] {
+        assert_eq!(r[part]["runs"], 1, "{part}");
+        assert_eq!(r[part]["calls"], 2, "{part}");
+        assert_eq!(r[part]["quota_pauses"], 1, "{part}");
+        assert_eq!(r[part]["verified"], 1, "{part}");
+    }
+}
+
+#[test]
 fn separates_leader_and_qualification_receipts_from_user_work() {
     let p = Fleet::new();
     let lead = p.save("team", &one("team", &p.current, p.now));

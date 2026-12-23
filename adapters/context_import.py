@@ -219,7 +219,9 @@ def section(lines, title):
             continue
         match = re.fullmatch(r" {0,3}(#{1,6})[ \t]+(.+)", line) if fence is None else None
         if match:
-            headings.append((i, len(match[1]), match[2].strip()))
+            # Closing marks after a space are not part of the title.
+            label = re.sub(r"[ \t]#+$", "", match[2].strip()).rstrip()
+            headings.append((i, len(match[1]), label))
     start, depth = only([(i, depth) for i, depth, label in headings if label == title], "select_one_heading")
     end = next((n for n, d, _ in headings if n > start and d <= depth), len(lines))
     return lines[start:end]

@@ -577,6 +577,11 @@ impl Scanner<'_> {
             Ok(Detection::Interrupted(reason)) => return Ok(json!({"state":reason})),
             Ok(Detection::Finding(ids)) => ids,
             Err(_) => {
+                // An edit during the check is not a checker failure. Caching
+                // it would skip this input after the edit is undone.
+                if self.reload()?.snapshot(index)?.identity != s.identity {
+                    return Ok(json!({"state":"unstable"}));
+                }
                 self.check_errors.insert(index, job);
                 return Ok(json!({"state":"check_error"}));
             }

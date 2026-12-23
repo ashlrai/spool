@@ -470,6 +470,25 @@ class UpkeepTests(unittest.TestCase):
             with self.assertRaises(u.Refusal):
                 u.validate_cask(app, dict(cask, **changed), "1.261220")
 
+    def test_ollama_is_verified_by_its_client_version_when_the_server_is_stopped(self):
+        install = u.Install(
+            "ollama", "0.30.1", "homebrew-formula", self.brew / "bin/ollama", self.brew, "0.30.1"
+        )
+        stopped = b"Warning: could not connect to a running Ollama instance\n"
+        for output, valid in (
+            (b"ollama version is 0.30.1", True),
+            (stopped + b"Warning: client version is 0.30.1", True),
+            (b"ollama version is 0.29.0\nWarning: client version is 0.30.1", True),
+            (b"ollama version is 0.30.1\nWarning: client version is 0.29.0", False),
+            (stopped.strip(), False),
+        ):
+            with self.subTest(output=output), patch.object(u, "command", return_value=output):
+                if valid:
+                    u.verify(install, self.root)
+                else:
+                    with self.assertRaises(u.Refusal):
+                        u.verify(install, self.root)
+
     def test_brew_dry_run_rejects_dependencies_removals_and_changed_versions(self):
         row = "==> Would upgrade 1 requested outdated package:\ndevin-cli 3000.12.32 -> 3000.17.27"
         expected = ("devin-cli", "3000.12.32", "3000.17.27")

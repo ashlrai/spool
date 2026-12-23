@@ -221,6 +221,23 @@ test("send only the negotiated built-in command and retain just mapped limits", 
   assert.ok(!JSON.stringify(sample).includes("PRIVATE"));
 });
 
+test("what the aliases stand for comes along when Spool asks, and never costs the limits", async () => {
+  const rows = [
+    { value: "opus", resolvedModel: "claude-opus-5-6", description: "PRIVATE" },
+    { value: "default", resolvedModel: "claude-opus-5-6[1m]" },
+    { value: "claude-haiku-5-5" },
+  ];
+  const options = { fable: true, names: true };
+  const sample = await collect(mock([builtin], events(), {}, rows), options, {});
+  const opus = { model: "claude-opus-5-6" };
+  assert.deepEqual(sample.models, { claude: { opus, default: opus } });
+  for (const broken of [undefined, [], [{ value: 1 }]]) {
+    const plain = await collect(mock([builtin], events(), {}, broken), options, {});
+    assert.equal(plain.windows.fable.remaining_bps, 9000);
+    assert.ok(!("models" in plain));
+  }
+});
+
 test("a late result does not make the usage report look newer", async (t) => {
   let clock = 1893456000000;
   t.mock.method(Date, "now", () => clock);

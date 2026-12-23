@@ -101,6 +101,13 @@ impl Panel {
     }
 }
 
+/// What was in the way of the last reading of Duet's credit, and what helps.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(crate) struct Missed {
+    pub at: u64,
+    pub why: String,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Evidence {
@@ -134,6 +141,12 @@ struct Claim {
 impl Evidence {
     fn fresh(&self, at: u64) -> bool {
         at.checked_sub(self.observed_at).is_some_and(|n| n < VALID)
+    }
+    /// A free reset that is still there to be used, until when, and when it was seen.
+    pub(crate) fn free_reset(&self, pool: &str, at: u64) -> Option<Value> {
+        let end = self.weekly_expires_at.filter(|end| *end > at)?;
+        (self.unspent() && self.pool_sha256 == pool)
+            .then(|| json!({"use_by":end,"read_at":self.observed_at}))
     }
     fn unspent(&self) -> bool {
         self.claim
@@ -212,9 +225,9 @@ impl Evidence {
         }
         match self.weekly_expires_at {
             Some(end) if end > at => match self.ready_since {
-                Some(t) if self.observed_at >= t + 30 => "ready",
-                Some(_) => "confirming",
-                None => "available",
+                Some(t) if end > at.saturating_add(25) && self.observed_at >= t + 30 => "ready",
+                Some(_) if end > at.saturating_add(25) => "confirming",
+                _ => "available",
             },
             _ if self.boost_until.is_some_and(|t| t > at) => "boost",
             Some(_) => "expired",
@@ -394,6 +407,26 @@ fn capture(input: impl Read) -> Result<Panel> {
     transport::object(&bytes).context("invalid offer reading")
 }
 
+/// Whether anybody wants to know what Duet has left. Only this page says it.
+fn tracks_duet(pool: &Pool) -> bool {
+    ["duet-week", "duet-day"]
+        .iter()
+        .all(|id| pool.windows.contains_key(*id))
+}
+
+/// Why a page that was read did not say what Duet has left.
+fn unread(p: &Panel, e: &Evidence, current: bool) -> &'static str {
+    if !current {
+        "Claude Code did not say how much of the plan is left. Spool only takes Duet's numbers when both agree."
+    } else if !e.matched {
+        "The usage page and Claude Code show different numbers. Are both signed in to the same account?"
+    } else if p.duet.is_empty() {
+        "Claude's usage page shows no numbers for Duet."
+    } else {
+        "Duet's numbers on the usage page do not fit the last ones. Spool looks again."
+    }
+}
+
 fn receipt(state: &Path, end: u64) -> std::path::PathBuf {
     state.join("offers").join(format!("claude-week-{end}.json"))
 }
@@ -453,11 +486,22 @@ pub fn run(pool: &Pool, state: &Path, options: Options) -> Result<Value> {
         ensure!(account(pool), "Track the Claude weekly subscription first");
         fs::create_dir_all(state)?;
         let _guard = lock(&state.join("offers.lock")).context("offer check in progress")?;
+        let mut updated = false;
         let p = if options.capture {
             capture(std::io::stdin())?
         } else {
-            let parsed = panel(options.open_usage)?;
-            let updated = meter::claude(pool, state, options.redeem_free)?;
+            let parsed = panel(options.open_usage);
+            if parsed.is_err() && tracks_duet(pool) {
+                let why = crate::browser::access::obstacle().unwrap_or_else(|| {
+                    "Spool did not find Claude's usage page in Google Chrome. Check offers in Usage opens it.".into()
+                });
+                store::change(state, |ledger| {
+                    ledger.claude_page = Some(Missed { at: now(), why });
+                    Ok(())
+                })?;
+            }
+            let parsed = parsed?;
+            updated = meter::claude(pool, state, options.redeem_free)?;
             ensure!(
                 updated || !options.redeem_free,
                 "confirm a current Claude Code balance before a reset"
@@ -468,6 +512,12 @@ pub fn run(pool: &Pool, state: &Path, options: Options) -> Result<Value> {
         store::change(state, |ledger| {
             let at = now();
             let mut observed = decide(pool, ledger, &p, at, options.refresh)?;
+            if observed.duet {
+                ledger.claude_page = None;
+            } else if options.refresh && tracks_duet(pool) {
+                let why = unread(&p, &observed, updated).into();
+                ledger.claude_page = Some(Missed { at, why });
+            }
             if options.refresh && options.redeem_free && options.all_in {
                 requested = reserve(pool, ledger, state, &p, &mut observed, at)?;
             }

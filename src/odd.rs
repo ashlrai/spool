@@ -131,8 +131,14 @@ pub(crate) fn each(valid: Vec<String>, mut read: impl FnMut(&[u8]) -> bool + Sen
         let mut odd = Odd::new(5);
         // An example that came out unchanged says nothing about odd text.
         let new = |text: &Vec<u8>| valid.iter().all(|example| example.as_bytes() != text);
-        let texts = (0..MANY).map(|_| odd.text(&valid));
-        done.send(texts.filter(new).map(give).filter(|took| *took).count())
+        for _ in 0..MANY {
+            give(odd.text(&valid));
+        }
+        let took = known
+            .iter()
+            .filter(|(text, took)| **took && new(text))
+            .count();
+        done.send(took)
     });
     let took = end.recv_timeout(PATIENCE).unwrap_or_else(|_| {
         let given = given.lock().unwrap().clone();

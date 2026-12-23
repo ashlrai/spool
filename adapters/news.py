@@ -199,7 +199,7 @@ def feed(url, text):
     # Stop at the next entry when a close tag is missing, so one gap cannot swallow it.
     for row in re.findall(rf"(?is)<(?:{kind})\b[^>]*>.*?(?=</(?:{kind})\s*>|<(?:{kind})\b)", text):
         if kind == "article":
-            yield tag(row, "h2"), when(row[-60:]), row.split("</h2>")[-1], None
+            yield tag(row, "h2"), when(row[-60:]), row.split("</h2>", 1)[-1], None
             continue
         link = re.search(r'(?is)<link\b[^>]*\bhref="([^"]+)"', row)
         yield (tag(row, "title"), when(tag(row, "published", "pubDate", "updated")),

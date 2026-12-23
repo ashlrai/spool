@@ -265,14 +265,14 @@ class Steps:
     """Tells the engine what the agent does while it works, as short JSON lines
     on stderr. Only when asked, and never what was read, written or said: a step
     is a kind, its times, and the name of a file or program. The last line for a
-    number is the one that counts, and so is the last one about what was used. See
-    docs/protocol.md."""
+    number is the one that counts, and so is the last one about what was used.
+    Others name the model. See docs/protocol.md."""
 
     def __init__(self):
         self.on = os.environ.pop("LC_SPOOL_TRACE", None) == "1"
         self.spent, self.said = {}, []
         self.start, self.room = time.monotonic(), os.sep
-        self.count, self.open, self.changed, self.edits, self.calls = 0, {}, [], set(), {}
+        self.count, self.open, self.changed, self.edits, self.calls, self.model = 0, {}, [], set(), {}, None
         self.begin("model", "waiting")
         self.flush()
 
@@ -338,6 +338,12 @@ class Steps:
         with suppress(OSError):
             os.write(2, json.dumps(line, separators=(",", ":")).encode() + b"\n")
 
+    def tell(self, source="tool", **said):
+        """What the agent works with: its model, its effort, and whether it is fast."""
+        said = {k: v for k, v in said.items() if isinstance(v, (str, bool)) and v != ""}
+        if self.on and said:
+            self.write({"from": source, **said})
+
     def close(self):
         for key in list(self.open):
             self.finish(key)
@@ -386,6 +392,9 @@ class Steps:
         with suppress(Exception):
             self.spend(event)
         kind, part = event.get("type"), event.get("subtype")
+        if part == "init":
+            self.model, fast = event.get("model"), event.get("fast_mode_state")
+            self.tell(model=self.model, effort=event.get("effort"), fast=fast and fast == "on")
         if "jsonrpc" in event:
             acp_step(self, event)
         elif event.get("event") == "step_update":
@@ -405,6 +414,11 @@ class Steps:
             self.begin("model", "waiting")
         elif kind in ("assistant", "user") and isinstance(event["message"].get("content"), list):
             message = event["message"]
+            # It can go on with another model. A message of the program itself has none.
+            model = message.get("model")
+            if model and model[0] != "<" and model != (self.model or "").replace("[1m]", ""):
+                self.model = model
+                self.tell(model=model)
             tokens = message.get("usage", {}).get("output_tokens") if message.get("stop_reason") else None
             for block in message["content"]:
                 if block["type"] == "tool_use":
@@ -753,6 +767,7 @@ def api_request(args, task, role):
         raw = response.read(LIMIT + 1)
         require(len(raw) <= LIMIT, "provider output too large")
         data = decode(raw)
+        args.steps.tell(model=data.get("model"))
         # Before the answer is checked. A useless one costs as much.
         usage, tier = data if provider == "ollama" else data.get("usage"), data.get("service_tier")
         args.steps.spent[0] = counts(usage, model=data.get("model"), fast=tier in ("priority", "fast"), requests=1)
@@ -1305,12 +1320,51 @@ def cli_request(args, task, role, tmp):
                 str(policy),
                 *model,
             ]
+            return devin_answer(args, argv, path, cwd, env, tmp)
 
     text, code, tokens = run_cli(args, argv, prompt, cwd, env, tmp)
     if args.quota_events:
         return claude_result(
             text, code, reading=args.reading, expected_model=args.model if provider == "claude" else None,
         )
+    return text, tokens
+
+
+# What Devin says when a model ended its turn and had only thought.
+SILENT = b"The model ended its turn without a response."
+
+
+def devin_answer(args, argv, path, cwd, env, tmp):
+    """Devin's answer. A model there can think for minutes and end its turn without
+    a word. The session keeps those thoughts, so one more message asks for the
+    answer. A new call would start over."""
+    # A session is listed by its first words. These are only in this one.
+    name, started = f"Request {os.urandom(6).hex()}", time.monotonic()
+    path.write_bytes(name.encode() + b"\n\n" + path.read_bytes())
+
+    def turn(*more):
+        with tempfile.TemporaryFile(dir=tmp) as errors:
+            try:
+                return run_cli(args, [*argv, *more], b"", cwd, env, tmp, errors)
+            except subprocess.CalledProcessError:
+                errors.seek(0)
+                if SILENT not in errors.read(LIMIT):
+                    raise
+        args.reading.stage = "no_answer"
+
+    said = turn()
+    if not said:
+        near = ["--process-model", "in-process"] if "--process-model" in argv else []
+        rows = subprocess.run(
+            cli_argv(["devin", "list", "--format", "json", *near]), cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True,
+        ).stdout
+        (session,) = (row["id"] for row in decode(rows) if str(row["title"]).startswith(name))
+        path.write_text("You ended your turn without an answer. Write it now, exactly in the form asked for above.")
+        args.timeout -= time.monotonic() - started
+        said = turn("--resume", session)
+    require(said, "the agent gave no answer")
+    text, _, tokens = said
     return text, tokens
 
 
@@ -1344,9 +1398,29 @@ def stream_reply(provider, output):
     return said, tokens
 
 
-def run_cli(args, argv, prompt, cwd, env, tmp):
+def own_settings(args, room, env):
+    """What the agent's settings say about its model, where this call loads them.
+    Nothing else is taken from these files."""
+    if args.provider == "grok" and not args.model:
+        text = (Path(env.get("GROK_HOME") or Path(env["HOME"], ".grok")) / "config.toml").read_text(encoding="utf-8")
+        (part,) = re.findall(r"(?ms)^\[models\][ \t]*$(.*?)(?=^\[|\Z)", text)
+        found = dict(re.findall(r"""(?m)^(\w+)[ \t]*=[ \t]*["']([^"'\n]+)["']""", part))
+        return {"model": found.get("default"), "effort": found.get("default_reasoning_effort")}
+    if args.provider == "claude" and args.project:
+        level = env.get("CLAUDE_CODE_EFFORT_LEVEL")
+        for folder in (room / ".claude", Path(env.get("CLAUDE_CONFIG_DIR") or Path(env["HOME"], ".claude"))):
+            for name in ("settings.local.json", "settings.json"):
+                with suppress(OSError, ValueError, AttributeError):
+                    level = level or json.loads((folder / name).read_text(encoding="utf-8")).get("effortLevel")
+        return {"effort": level if level not in ("auto", "unset") else None}
+    return {}
+
+
+def run_cli(args, argv, prompt, cwd, env, tmp, errors=subprocess.DEVNULL):
     if args.provider in ANY:
         return run_any(args, prompt.decode(), cwd, env, tmp)
+    with suppress(Exception):  # Only people read it. The call goes on without.
+        args.steps.tell("settings", **own_settings(args, Path(cwd), env))
     if args.provider == "grok":
         # Its windows can share a background service, which goes on without this call.
         env = {**env, "GROK_SHARED_DAEMON": "0"}
@@ -1357,7 +1431,7 @@ def run_cli(args, argv, prompt, cwd, env, tmp):
                 cli_argv(argv),
                 input=prompt,
                 stdout=output,
-                stderr=subprocess.DEVNULL,
+                stderr=errors,
                 cwd=cwd,
                 env=env,
                 # The alarm has to come first. It also ends what the agent started.
@@ -1698,6 +1772,11 @@ def acp_call(calls, change):
 def acp_step(steps, message):
     """What the agent does, as Spool's steps. The title of a tool call can quote
     anything, so only its kind, a file and what command_step keeps are told."""
+    given = message.get("result") or message.get("params", {}).get("update") or {}
+    for option in given.get("configOptions") or ():
+        part = {"model": "model", "thought_level": "effort"}.get(option.get("category"))
+        if part:
+            steps.tell(**{part: option.get("currentValue")})
     if message.get("method") != "session/update":
         return
     change = message["params"]["update"]

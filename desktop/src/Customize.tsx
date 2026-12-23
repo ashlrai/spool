@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type DragEvent } from 'react'
 import { ArrowDown, ArrowUp, Eye, EyeOff, GripVertical, PanelLeft, PanelRight, Plus, Trash2, X } from 'lucide-react'
-import { accents, move, owners, pagesOf, panelNames, places, promptLimit, type Accent, type LayoutState, type Owner, type Panel, type Place, type Theme } from './layout'
+import { arranged } from './accounts'
+import { accents, groupings, owners, pagesOf, panelNames, places, promptLimit, sorted, type Accent, type LayoutState, type Owner, type Panel, type Place, type Theme } from './layout'
 import { views } from './model'
 import type { Page } from './types'
 import { IconButton } from './ui'
@@ -10,22 +11,50 @@ import './customize.css'
 const dyes:Record<Accent,string>={indigo:'Indigo',woad:'Woad blue',verdigris:'Verdigris',cochineal:'Cochineal',walnut:'Walnut',graphite:'Graphite'}
 const themes:[Theme,string][]=[['light','Light'],['dim','Dim'],['dark','Dark']]
 
-function Arrange<T extends string>({title,items,hidden,names,fixed,onChange}:{title:string;items:T[];hidden:T[];names:Record<T,string>;fixed?:T;
-  onChange:(value:{order:T[];hidden:T[]})=>void}){
-  const [drag,setDrag]=useState<number|null>(null)
-  const place=(from:number,to:number)=>onChange({order:move(items,from,to),hidden})
+/** Rows that a person drags into another order. Those of one group stay together. */
+export function useSort<T extends string>(items:T[],order:(items:T[])=>void,group:(id:T)=>unknown=()=>0){
+  const [drag,setDrag]=useState<T|null>(null)
+  const place=(id:T,over:T)=>order(sorted(items,id,over,group))
+  const row=(id:T)=>({draggable:true,
+    onDragStart:(e:DragEvent)=>{setDrag(id);e.dataTransfer.effectAllowed='move';e.dataTransfer.setData('text/plain',id)},
+    onDragOver:(e:DragEvent)=>{
+      if(drag===null)return
+      e.preventDefault()
+      // A row, or a whole group, gives way at its middle, so nothing jumps back.
+      const near=group(id)===group(drag)?[id]:items.filter(x=>group(x)===group(id)),{top,height}=e.currentTarget.getBoundingClientRect()
+      const past=(near.indexOf(id)+(e.clientY-top)/height)/near.length-.5
+      if(items.indexOf(drag)<items.indexOf(id)?past>=0:past<=0)if(drag!==id)place(drag,id)
+    },
+    onDrop:(e:DragEvent)=>e.preventDefault(),onDragEnd:()=>setDrag(null)})
+  return {drag,row,place}
+}
+function Arrange<T extends string>({title,items,hidden,names,fixed,group,onChange}:{title:string;items:T[];hidden:T[];names:Record<T,string>;fixed?:T;
+  group?:(id:T)=>unknown;onChange:(value:{order:T[];hidden:T[]})=>void}){
+  const {drag,row,place}=useSort(items,order=>onChange({order,hidden}),group)
   return <section><h3>{title}</h3><ul className="arrange">{items.map((id,i)=>{
     const off=hidden.includes(id)
-    return <li key={id} className={(off?'off':'')+(drag===i?' dragging':'')} draggable
-      onDragStart={e=>{setDrag(i);e.dataTransfer.effectAllowed='move';e.dataTransfer.setData('text/plain',id)}}
-      onDragOver={e=>{if(drag===null)return;e.preventDefault();if(drag!==i){place(drag,i);setDrag(i)}}}
-      onDrop={e=>e.preventDefault()} onDragEnd={()=>setDrag(null)}>
+    return <li key={id} className={(off?'off':'')+(drag===id?' dragging':'')} {...row(id)}>
       <GripVertical size={14} aria-hidden/><span>{names[id]}</span>
-      <IconButton icon={ArrowUp} text={'Move '+names[id]+' up'} disabled={i===0} run={()=>place(i,i-1)}/>
-      <IconButton icon={ArrowDown} text={'Move '+names[id]+' down'} disabled={i===items.length-1} run={()=>place(i,i+1)}/>
+      <IconButton icon={ArrowUp} text={'Move '+names[id]+' up'} disabled={i===0} run={()=>place(id,items[i-1])}/>
+      <IconButton icon={ArrowDown} text={'Move '+names[id]+' down'} disabled={i===items.length-1} run={()=>place(id,items[i+1])}/>
       <IconButton icon={off?EyeOff:Eye} text={(off?'Show ':'Hide ')+names[id]} disabled={id===fixed}
         run={()=>onChange({order:items,hidden:off?hidden.filter(x=>x!==id):[...hidden,id]})}/>
     </li>})}</ul></section>
+}
+
+function Choice<T extends string>({name,options,value,run}:{name:string;options:Record<T,string>;value:T;run:(value:T)=>void}){
+  return <div className="choice"><span>{name}</span><div className="segmented" role="group" aria-label={name}>
+    {(Object.keys(options) as T[]).map(id=><button key={id} aria-pressed={value===id} onClick={()=>run(id)}>{options[id]}</button>)}</div></div>
+}
+/** How the sidebar shows the resource pool: in its own menu and in Customize. */
+export function PoolSettings({app,state}:{app:App;state:LayoutState}){
+  const {pool}=state.layout,{rows,ids,groupOf,set}=arranged(app,state)
+  return <><section><h3>Resource pool</h3>
+    <Choice name="Group by" options={groupings} value={pool.by} run={by=>set({by})}/>
+    <Choice name="Show" options={{all:'Every limit',one:'One line'}} value={pool.brief?'one':'all'} run={v=>set({brief:v==='one'})}/>
+    <Choice name="Percent" options={{left:'Left',used:'Used'}} value={pool.used?'used':'left'} run={v=>set({used:v==='used'})}/></section>
+    {rows.length>0&&<Arrange title="Accounts in the pool" items={ids} hidden={pool.hidden} names={Object.fromEntries(rows.map(a=>[a.id,a.name]))}
+      group={groupOf} onChange={set}/>}</>
 }
 
 export function Customize({app,state,close}:{app:App;state:LayoutState;close:()=>void}){
@@ -60,6 +89,7 @@ export function Customize({app,state,close}:{app:App;state:LayoutState;close:()=
         {layout.prompts.length<promptLimit&&<button className="btn" onClick={()=>change({prompts:[...layout.prompts,'']})}><Plus size={14}/>Add prompt</button>}
       </section>
       <Arrange<Place> title="Places in the sidebar" items={layout.nav.order} hidden={layout.nav.hidden} names={places} fixed="home" onChange={nav=>change({nav})}/>
+      <PoolSettings app={app} state={state}/>
       <Arrange<Panel> title="Panels on Home" items={layout.overview.order} hidden={layout.overview.hidden} names={panelNames} onChange={overview=>change({overview})}/>
       {layout.nav.order.filter(id=>pagesOf[id].length>1).map(id=>
         <Arrange<Page> key={id} title={'Tabs in '+places[id]} items={layout.tabs.order.filter(p=>pagesOf[id].includes(p))} hidden={layout.tabs.hidden} names={views}

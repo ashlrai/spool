@@ -4,7 +4,7 @@ import { Brand } from './brands'
 import type { AtWork, Row } from './inventory'
 import { jobName } from './model'
 import { openTrace } from './Trace'
-import { useWidth } from './ui'
+import { RingThread, useWidth } from './ui'
 import type { App } from './useSpool'
 import './loop.css'
 
@@ -93,7 +93,6 @@ export function Loop({app,agents,all}:{app:App;agents:Row[];all:AtWork}){
     <ul className="standing" aria-label="Agents beside it" style={{maxWidth:Math.ceil(rest.length/rows)*39}}>{rest.map(row=>{
       const left=row.left, share=left?left.share:100, what=row.name+', '+row.state.toLowerCase()+(left?', '+left.text+(left.share===null?'':' left'):'')
       return <li key={row.key}><button className={'ring'+(row.mode==='ready'||row.mode==='busy'?'':' resting')} title={what} aria-label={what} onClick={()=>app.open({type:'agent',id:row.worker!})}>
-        <svg viewBox="0 0 36 36" aria-hidden="true"><circle className={share===null?'unread':''} cx="18" cy="18" r="16"/>
-          {!!share&&<circle className="left" cx="18" cy="18" r="16" pathLength="100" strokeDasharray={share+' 100'}/>}</svg><Brand id={row.mark} size={17}/></button></li>})}</ul>
+        <RingThread left={share}/><Brand id={row.mark} size={17}/></button></li>})}</ul>
   </div>
 }

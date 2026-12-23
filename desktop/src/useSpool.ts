@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Theme } from './layout'
 import { invoke } from '@tauri-apps/api/core'
 import type { Access, Catalog, Control, Draft, Factory, FactoryRow, History, LeadFocus, Maintenance, Operation, Page, Setup, Sheet, Snapshot, Turn, Workspace } from './types'
-import { leaderRouting, workerName } from './model'
+import { leaderRouting, learnNames, workerName } from './model'
 
 function dispatch<T>(token:string,request:Operation){
   return invoke<T>('dispatch',{token,request})
@@ -32,6 +32,11 @@ function retainProbes(now: Snapshot, prev: Snapshot|null) {
     const old=prev.workers[id]?.observation
     if(old&&old.checked_at>now.as_of-90)worker.observation=old
   }
+  // What the probe said of an account holds as long as that of its workers.
+  for(const account of now.accounts??[]){
+    const old=prev.accounts?.find(a=>a.id===account.id)
+    if(old&&(account.state==='unchecked'||old.state==='signed_out')&&account.workers.some(id=>now.workers[id]?.observation))account.state=old.state
+  }
   return now
 }
 
@@ -40,6 +45,7 @@ export function useSpool(){
   const [loading,setLoading]=useState(true)
   const [catalog,setCatalog]=useState<Catalog|null>(null)
   const [snapshot,setSnapshot]=useState<Snapshot|null>(null)
+  learnNames(snapshot)
   const [history,setHistory]=useState<History>(emptyHistory)
   const [sheet,setSheet]=useState<Sheet|null>(null)
   const [page,setPage]=useState<Page>('overview')

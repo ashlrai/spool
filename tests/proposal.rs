@@ -275,6 +275,42 @@ fn an_answer_saved_with_a_byte_order_mark_is_accepted() {
 }
 
 #[test]
+fn a_refused_answer_says_what_to_correct() {
+    let t = Lab::new();
+    let answer = t.candidate("CASE_CORRECT\n");
+    let sha = answer["request_sha256"].clone();
+    let fixed = answer["edits"].clone();
+    for (sha, edits, next) in [
+        (json!("a".repeat(64)), fixed, "copy request_sha256"),
+        (
+            sha.clone(),
+            json!({"expected.txt":"bad"}),
+            "outside writable",
+        ),
+        (
+            sha.clone(),
+            json!({"slot.txt":"\u{202e}"}),
+            "hidden control characters",
+        ),
+        (
+            sha.clone(),
+            json!({"slot.txt":"CASE_ORIGINAL\n"}),
+            "change nothing",
+        ),
+        (sha.clone(), json!({}), "change nothing"),
+    ] {
+        let body = json!({"version":1,"request_sha256":sha,"edits":edits});
+        let err = t.proposal(SUBMIT, Some(&body.to_string()), 2);
+        let text = err.as_str().unwrap();
+        assert!(text.contains(next), "{text}");
+    }
+    // A refused answer does not use up the offer.
+    let receipt = t.proposal(SUBMIT, Some(&answer.to_string()), 0);
+    assert_eq!(receipt["status"], "submitted");
+    t.clean();
+}
+
+#[test]
 fn the_same_answer_can_be_repeated_another_way() {
     let t = Lab::new();
     let answer = t.candidate("CASE_CORRECT\n");

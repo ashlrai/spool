@@ -295,7 +295,8 @@ pub(super) fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     ensure!(
         opts.revision
             .is_none_or(|revision| revision == team.revision),
-        "team changed, review the selected requests again"
+        "team changed (now at revision {}), run `spool team status` and review the selected requests again",
+        team.revision
     );
     ensure!(team.share_all, "team sharing is disabled");
     let limit = usize::from(opts.limit);
