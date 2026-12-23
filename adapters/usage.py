@@ -485,8 +485,10 @@ def fetch(provider, timeout):
         # The lookup tries the current folder first, which may be untrusted.
         require(os.path.isabs(binary) and binary.lower().endswith(".exe"))
         command[0] = binary
-        env["HOME"] = env["HOME"] or os.environ["USERPROFILE"]
-        env.update(SYSTEMROOT=os.environ["SYSTEMROOT"], USERPROFILE=env["HOME"])
+        env["HOME"] = env["HOME"] or os.environ.get("USERPROFILE")
+        env.update(SYSTEMROOT=os.environ.get("SYSTEMROOT"), USERPROFILE=env["HOME"])
+    if not env["HOME"]:
+        raise Reason("HOME is not set. Set HOME so the CLI can find your sign-in.")
     require(all(env.values()))
     with tempfile.TemporaryDirectory(prefix="spool-usage-") as cwd:
         try:

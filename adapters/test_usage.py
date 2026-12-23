@@ -427,6 +427,16 @@ print(json.dumps({"id":2, "error":%r}), flush=True)
                 usage.fetch("codex", 1)
         self.assertEqual(str(stopped.exception), message % "codex")
 
+    def test_fetch_says_when_home_is_not_set(self):
+        message = "HOME is not set. Set HOME so the CLI can find your sign-in."
+        self.fake_cli("agy", "")
+        for spoil in (
+            lambda: self.env.pop("HOME", None),
+            lambda: self.env.update(HOME=""),
+        ):
+            spoil()
+            self.assertEqual(self.reject({}, *AGY, "--fetch", why=message), 1)
+
     def test_claude_only_selected_fields_and_exact_rounding(self):
         data = {
             "transcript_path": "/" + PRIVATE,
