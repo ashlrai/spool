@@ -386,6 +386,14 @@ print(commands[tuple(sys.argv[2:])])
         self.assertEqual(len(children), 4)
         self.assertEqual([children[1].stdout.reads, children[2].stdout.reads], [1, 1])
 
+    def test_json_help_plan_scan_starts_at_the_flag_line(self):
+        noise = b"  --verbose  Make noise\n" * 128
+        scan = grok.JsonScan()
+        with patch("grok.plan_step", wraps=grok.plan_step) as step:
+            scan.feed(noise + b"  --json   Print plan JSON\n")
+        self.assertTrue(scan.end())
+        self.assertLess(step.call_count, 32)
+
     def test_capitalized_plan_in_help_output_is_recognized(self):
         usage = grok.UsageScan()
         usage.feed(b"  usage    Plan usage\n")

@@ -150,7 +150,7 @@ class JsonScan:
         if self.found and self.has_plan:
             return
         for byte in chunk:
-            if not self.has_plan:
+            if not self.has_plan and self.found:
                 self.plan = plan_step(byte, self.plan)
                 self.has_plan = self.plan == 5
                 if self.found and self.has_plan:
@@ -162,6 +162,8 @@ class JsonScan:
                         return
                 self.state = 0
                 self.at = 0
+                self.plan = 0
+                self.found = False
                 continue
             if self.found or self.state == 5:
                 continue
