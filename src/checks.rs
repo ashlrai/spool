@@ -1425,9 +1425,8 @@ fn repair(repo: &Path, memory: &Path, wanted: impl Fn(&Group) -> bool) -> Result
     let can = plan.groups.iter().filter(|g| !g.fix.is_empty() && g.here());
     for g in can.filter(|g| wanted(g)) {
         let id = format!("{}: fix", g.id);
-        // One that builds waits for its turn, and not to build everything first
-        // it gets what the check keeps.
-        let _turn = (!g.keep.is_empty()).then(|| cores::take(Some(g.cores)));
+        // Without what the check keeps, it would build everything first. It waits
+        // for no turn, because more waits for it.
         let kept = Kept::take(memory, &g.id, &g.keep)?;
         let lent = g.keep.iter().filter(|name| !repo.join(name).exists());
         let lent: Vec<_> = lent
