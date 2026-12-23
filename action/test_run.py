@@ -266,6 +266,20 @@ class ActionFileTests(unittest.TestCase):
         self.assertLess(check, save)
 
 
+class WindowsPathTests(unittest.TestCase):
+    def test_git_is_given_a_plain_windows_path(self):
+        self.assertEqual(run.plain_windows(r"\\?\C:\work\repo"), r"C:\work\repo")
+        self.assertEqual(run.plain_windows(r"\\?\UNC\host\share\repo"), r"\\host\share\repo")
+        self.assertEqual(run.plain_windows(r"C:\work\repo"), r"C:\work\repo")
+        self.assertEqual(run.plain_windows("/tmp/repo"), "/tmp/repo")
+
+    def test_the_check_step_prepares_git_on_windows(self):
+        text = Path(run.__file__).read_text(encoding="utf-8")
+        self.assertIn("ready_git()", text)
+        self.assertIn("GIT_INDEX_FILE", run.GIT_WRAPPER)
+        self.assertIn("\\\\?\\", run.GIT_WRAPPER)
+
+
 class ExampleWorkflowTests(unittest.TestCase):
     def test_the_example_repository_leaves_out_the_nested_checkout(self):
         text = Path(__file__).resolve().parents[1].joinpath(".github/workflows/example.yml").read_text(encoding="utf-8")

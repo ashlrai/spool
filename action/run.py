@@ -338,8 +338,160 @@ def write_summary(text):
         sys.stdout.write(text)
 
 
+def plain_windows(path):
+    """Git for Windows cannot open the \\\\?\\ path that canonicalize returns."""
+    if path.startswith("\\\\?\\UNC\\"):
+        return "\\\\" + path[8:]
+    if path.startswith("\\\\?\\") and len(path) >= 6 and path[5] == ":":
+        return path[4:]
+    if path.startswith("//?/UNC/"):
+        return "//" + path[8:]
+    if path.startswith("//?/") and len(path) >= 6 and path[5] == ":":
+        return path[4:]
+    return path
+
+
+# The released command line still hands Git those paths. This wrapper writes
+# the plain spelling, then calls the Git that was already on the path.
+GIT_WRAPPER = r"""
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Text;
+
+class SpoolGit {
+    static string Plain(string path) {
+        if (string.IsNullOrEmpty(path)) return path;
+        if (path.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase))
+            return @"\\" + path.Substring(8);
+        if (path.StartsWith(@"\\?\") && path.Length >= 6 && path[5] == ':')
+            return path.Substring(4);
+        if (path.StartsWith("//?/UNC/", StringComparison.OrdinalIgnoreCase))
+            return "//" + path.Substring(8);
+        if (path.StartsWith("//?/") && path.Length >= 6 && path[5] == ':')
+            return path.Substring(4);
+        return path;
+    }
+
+    static string PlainList(string value) {
+        if (string.IsNullOrEmpty(value)) return value;
+        string[] parts = value.Split(';');
+        for (int i = 0; i < parts.Length; i++) parts[i] = Plain(parts[i]);
+        return string.Join(";", parts);
+    }
+
+    static string Quote(string arg) {
+        if (arg.Length > 0 && arg.IndexOfAny(new char[] { ' ', '\t', '"' }) < 0)
+            return arg;
+        StringBuilder text = new StringBuilder("\"");
+        int slash = 0;
+        foreach (char c in arg) {
+            if (c == '\\') { slash++; continue; }
+            if (c == '"') {
+                text.Append('\\', slash * 2 + 1);
+                text.Append('"');
+            } else {
+                text.Append('\\', slash);
+                text.Append(c);
+            }
+            slash = 0;
+        }
+        text.Append('\\', slash * 2);
+        text.Append('"');
+        return text.ToString();
+    }
+
+    static void Rewrite(string name, bool list) {
+        string value = Environment.GetEnvironmentVariable(name);
+        if (value != null)
+            Environment.SetEnvironmentVariable(name, list ? PlainList(value) : Plain(value));
+    }
+
+    static string RealGit() {
+        string self = Path.GetDirectoryName(Process.GetCurrentProcess().MainModule.FileName);
+        string path = Environment.GetEnvironmentVariable("PATH") ?? "";
+        foreach (string dir in path.Split(';')) {
+            if (dir.Length == 0) continue;
+            string full;
+            try { full = Path.GetFullPath(dir); } catch (Exception) { continue; }
+            if (string.Equals(full.TrimEnd('\\'), self.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
+                continue;
+            string candidate = Path.Combine(full, "git.exe");
+            if (File.Exists(candidate)) return candidate;
+        }
+        return null;
+    }
+
+    static int Main(string[] args) {
+        string real = RealGit();
+        if (string.IsNullOrEmpty(real)) return 127;
+        Rewrite("GIT_INDEX_FILE", false);
+        Rewrite("GIT_OBJECT_DIRECTORY", false);
+        Rewrite("GIT_DIR", false);
+        Rewrite("GIT_WORK_TREE", false);
+        Rewrite("GIT_COMMON_DIR", false);
+        Rewrite("GIT_ALTERNATE_OBJECT_DIRECTORIES", true);
+        StringBuilder line = new StringBuilder();
+        for (int i = 0; i < args.Length; i++) {
+            if (i > 0) line.Append(' ');
+            line.Append(Quote(Plain(args[i])));
+        }
+        ProcessStartInfo start = new ProcessStartInfo(real, line.ToString());
+        start.UseShellExecute = false;
+        Process child = Process.Start(start);
+        child.WaitForExit();
+        return child.ExitCode;
+    }
+}
+"""
+
+
+def compiler():
+    roots = [
+        Path(os.environ.get("SystemRoot", r"C:\Windows"))
+        / "Microsoft.NET"
+        / "Framework64"
+        / "v4.0.30319"
+        / "csc.exe",
+        Path(os.environ.get("SystemRoot", r"C:\Windows"))
+        / "Microsoft.NET"
+        / "Framework"
+        / "v4.0.30319"
+        / "csc.exe",
+    ]
+    for path in roots:
+        if path.is_file():
+            return path
+    fail("Windows needs the C# compiler to run Git.")
+
+
+def ready_git():
+    """Released spool 0.1.10 gives Git a path Windows Git cannot open."""
+    if os.name != "nt":
+        return
+    real = shutil.which("git")
+    if not real:
+        fail("Git is not on the path.")
+    folder = Path(env("RUNNER_TEMP") or env("TEMP") or ".") / "spool-git"
+    folder.mkdir(parents=True, exist_ok=True)
+    source = folder / "git.cs"
+    program = folder / "git.exe"
+    source.write_text(GIT_WRAPPER, encoding="utf-8")
+    built = subprocess.run(
+        [str(compiler()), "/nologo", "/out:" + str(program), str(source)],
+        check=False,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        encoding="utf-8",
+    )
+    if built.returncode or not program.is_file():
+        fail((built.stderr or built.stdout or "The Git wrapper did not compile.").strip())
+    os.environ["PATH"] = str(folder) + os.pathsep + os.environ.get("PATH", "")
+
+
 def run_check(program, part, only, except_):
     memory = memory_dir()
+    ready_git()
     began = time.monotonic()
     done = subprocess.run(
         [str(program), *check_args(part, only, except_, memory)],
