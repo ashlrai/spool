@@ -167,5 +167,9 @@ pub(crate) fn each_from<S: AsRef<[u8]> + Send + 'static>(
         .unwrap_or_else(|_| panic!("no answer to {}", last()))
         .unwrap_or_else(|| panic!("an example is no longer valid: {}", last()));
     // What is always turned away at the door tests only the door.
-    assert!(took > MANY / 100, "took only {took}");
+    assert!(
+        took > MANY / 100,
+        "took only {took} of {MANY} odd texts (need more than {}); add valid examples or broaden the reader",
+        MANY / 100
+    );
 }
