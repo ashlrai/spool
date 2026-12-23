@@ -280,7 +280,7 @@ export function soloWriters(s:Snapshot){
 }
 export function leaderRouting(s:Snapshot,chosen:string[]|null){
   const available=soloWriters(s)
-  return chosen===null?available.slice(0,4):chosen.filter(id=>available.includes(id))
+  return chosen===null?available.slice(0,16):chosen.filter(id=>available.includes(id))
 }
 export function nextStatus(s:Snapshot){
   const q=s.queue

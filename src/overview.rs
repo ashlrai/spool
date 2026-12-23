@@ -278,7 +278,7 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
         workers.insert(
             key.clone(),
             json!({
-                "group":r.group,"billing":row["billing"],"state":state,"blocked":row["blocked"],
+                "group":r.group,"billing":row["billing"],"state":state,"blocked":row["blocked"],"leader_blocked":row["leader_blocked"],
                 "observation":row["observation"],"funding":row["funding"],"windows":windows,"remote":r.host.is_some(),
                 "peer":r.host,"target":r.target,"capabilities":r.capabilities,"slot_limit":g.slots,
                 "probe":r.probe,"context_bytes":r.input_limit(),"units":r.units,

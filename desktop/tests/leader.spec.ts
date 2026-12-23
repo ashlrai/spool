@@ -305,13 +305,20 @@ test('Auto names who would answer now, and that is who answers',async({page,nati
   await page.keyboard.press('Enter')
   await answered(page,1)
   await expect(panel(page).locator('.speaker')).toContainText('Fable 5.2')
-  // One that works has room for no more questions than its slots.
+  // Jobs keep all of them busy, and one gets no jobs at all. The leader has a place of its own.
   const s=await native.invoke<Snapshot>({token,request:{op:'snapshot',refresh:false}})
   for(const id of ['fable','claude','agy'])s.workers[id].blocked='no free slots'
+  Object.assign(s.workers.fable,{off:true,blocked:'fable is turned off'})
   await checked(page)
   await answer(page,'snapshot',s)
-  await expect(line.locator('summary')).toHaveText(/^Nobody can answer now\. Data on/)
-  await expect(line).toContainText(/Fable 5\.2: (Its slot is|All \d slots are) in use\./)
+  await expect(line.locator('summary')).toHaveText(/^Fable 5\.2 answers\. Then Opus 5\.6\. Data on/)
+  // Only when nothing is left anywhere, nobody does. Then it says who is back first.
+  for(const id of ['fable','claude','agy'])s.workers[id].leader_blocked=s.workers[id].blocked='group paused until later'
+  s.groups[s.workers.claude.group].paused_until=s.as_of+2*3600+60
+  s.groups[s.workers.agy.group].paused_until=s.as_of+3600+60
+  await answer(page,'snapshot',s)
+  await expect(line.locator('summary')).toHaveText(/^Nobody can answer now\. .*Gemini.* is back in 1h\. Data on/)
+  await expect(line).toContainText('Opus 5.6: used up, back in 2h.')
 })
 
 test('who cannot answer says why and when, and leads to what helps',async({page,native})=>{
@@ -334,7 +341,9 @@ test('who cannot answer says why and when, and leads to what helps',async({page,
   await answer(page,'snapshot',s)
   await who(page).click()
   await expect(row(page,'Fable 5.2, used up, back in 3d')).toBeVisible()
-  await named(list(page).getByRole('group',{name:'Cannot answer now'}).getByRole('option'),['Codex subscription, used up, back in 3h','Antigravity, turned off'])
+  await named(list(page).getByRole('group',{name:'Cannot answer now'}).getByRole('option'),['Codex subscription, used up, back in 3h'])
+  // It gets no jobs, and still answers the leader's questions.
+  await expect(list(page).getByRole('group',{name:'Antigravity'}).getByRole('option').first()).toBeVisible()
   await page.keyboard.press('Escape')
   s.workers.claude.signed_out=true
   of('claude').state='signed_out'

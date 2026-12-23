@@ -259,7 +259,7 @@ enum Command {
     },
     /// See workers and their limits, or switch one off and on.
     Pool {
-        /// Give this worker no new calls. One that already runs finishes. Repeat for more.
+        /// Give this worker no new jobs. The leader may still ask it. Repeat for more.
         #[arg(long, value_name = "WORKER", value_delimiter = ',')]
         off: Vec<String>,
         /// Give this worker calls again. Repeat for more.

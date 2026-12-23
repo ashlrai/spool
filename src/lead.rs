@@ -34,8 +34,8 @@ const INPUT_LIMIT: u64 = 65_536;
 const ROUNDS: u8 = 3;
 const QUESTIONS: usize = 8;
 const FACTS: usize = 24_000;
-/// A model with less than this has no room for a conversation and for facts.
-const ROOMY: usize = 128 * 1024;
+/// A round with less than this to read is not worth a call.
+const LEAST: usize = 4_000;
 const ACTIONS: &[&str] = &[
     "none",
     "status",
@@ -444,9 +444,6 @@ impl Snapshot {
             let solo = solo.find(|a| a.writer == *id && a.readers.is_empty());
             let solo = solo.with_context(|| format!("no solo action for {id}"))?;
             rounds = rounds.min(solo.max_attempts.map_or(ROUNDS, |most| most - 1));
-            if pool.resources[id].input_limit() < ROOMY {
-                rounds = 0;
-            }
             let cost = pool.resources[id].units;
             units = units.saturating_add(cost);
             largest = largest.max(cost);
@@ -470,18 +467,34 @@ impl Snapshot {
             resources: ids.clone(),
             pool_sha256: Some(hash(pool)?),
             grants: opts.permissions.allow.iter().cloned().collect(),
-            budget: opts
-                .budget
-                .unwrap_or(units.saturating_add(largest * u32::from(1 + rounds))),
+            budget: 0,
             focused: None,
             pick: ids.first().and_then(|id| pool.resources[id].pick.clone()),
             rounds,
             // What a teammate asks for is no order of the person.
-            acts: (rounds > 0 && assignment.is_none()).then_some(opts.act),
+            acts: assignment.is_none().then_some(opts.act),
             held: Map::new(),
         };
+        let focused_context = if let Some(focus) = &turn.request.focus {
+            let (selected, context) = focus.freeze(pool, state, ids, &turn.request.message)?;
+            turn.focused = Some(selected);
+            Some(context)
+        } else {
+            None
+        };
+        turn.fleet = fleet(&overview::cached(pool, state, &opts.permissions)?);
+        // What it is told of the map and of its steps needs room, and so does each round.
+        // A quote takes twice its room on the way.
+        let base = InputSizes::minimum(&turn.mission()?, &turn.files()?)?.writer;
+        let limits = ids.iter().map(|id| pool.resources[id].input_limit());
+        let left = limits.min().unwrap_or(0).saturating_sub(base) / (2 * LEAST);
+        rounds = rounds.min(left.try_into().unwrap_or(ROUNDS));
+        turn.budget = opts
+            .budget
+            .unwrap_or(units.saturating_add(largest * u32::from(1 + rounds)));
         let calls = turn.budget.checked_div(largest).unwrap_or(1);
         turn.rounds = rounds.min(calls.saturating_sub(1).try_into().unwrap_or(ROUNDS));
+        turn.acts = turn.acts.filter(|_| rounds > 0);
         // Without a round to ask for it, it reads all at once and only suggests.
         let holds = turn.acts == Some(true) && turn.rounds > 0 && turn.request.focus.is_none();
         let mut answers = inbox::answers(state, LEADER);
@@ -496,16 +509,8 @@ impl Snapshot {
                 turn.held.insert(EARLIER.into(), json!(earlier));
             }
         }
-        let focused_context = if let Some(focus) = &turn.request.focus {
-            let (selected, context) = focus.freeze(pool, state, ids, &turn.request.message)?;
-            turn.focused = Some(selected);
-            Some(context)
-        } else {
-            None
-        };
         // Include all required files and nested escaping before allowing
         // even a read-only collector. Optional notes are trimmed later.
-        turn.fleet = fleet(&overview::cached(pool, state, &opts.permissions)?);
         turn.check_focus_size(pool)?;
         turn.refresh(pool, state, opts, 0)?;
         turn.fleet = fleet(&overview::cached(pool, state, &opts.permissions)?);
@@ -598,7 +603,7 @@ impl Snapshot {
             return Ok(());
         };
         // What it asks the map needs room, too.
-        let limit = limit - usize::from(self.rounds) * FACTS / 2;
+        let limit = limit.saturating_sub(usize::from(self.rounds) * 2 * LEAST);
         self.fleet["project_context"] = context;
         while encoded(self)? > limit {
             if shorter(&mut self.fleet["project_context"]) {
@@ -737,7 +742,7 @@ impl Snapshot {
 }
 
 pub(crate) fn choose(e: &Engine<'_>) -> Result<Choice> {
-    let ledger = Ledger::load(e.state)?;
+    let ledger = e.books()?;
     let at = now();
     let mut c = e.choose_on(None, None, false, &ledger, &mut Map::new(), at)?;
     // Apply the operator's order only to eligible solo actions. Starting solo

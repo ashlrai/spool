@@ -160,6 +160,7 @@ fn claim_requires_two_native_samples_idle_ledger_and_no_earlier_intent() {
             groups: vec!["claude".into()],
             total_units: 3,
             until: None,
+            first: false,
             step: 1,
         },
     );

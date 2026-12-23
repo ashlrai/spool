@@ -336,11 +336,36 @@ fn the_leader_is_told_how_each_worker_is_paid_and_who_is_idle() {
     assert!(!raw.contains("private_path") && !raw.contains("private_host"));
 }
 
-/// With room for a conversation and for what the map says.
+#[test]
+fn a_leader_answers_while_jobs_keep_every_agent_busy_and_one_that_gets_no_jobs_does_too() {
+    let mut f = Fixture::new();
+    f.pool["resources"]
+        .as_object_mut()
+        .unwrap()
+        .remove("remote");
+    let job =
+        json!({"groups":["paid"],"step":1,"role":"writer","total_units":1,"until":4102444800u64});
+    let ledger = json!({"spent":{},"pending":{"job":job},"off":["primary"]});
+    fs::create_dir_all(f.dir.path().join(".spool")).unwrap();
+    f.write(".spool/capacity.json", &ledger.to_string());
+    let seen = f.cli(&["status", "--all-in", "--json"], "", 0);
+    let primary = &seen["workers"]["primary"];
+    assert_eq!(primary["blocked"], "primary is turned off");
+    assert_eq!(primary["leader_blocked"], Value::Null);
+    let mut args = LEAD.to_vec();
+    args[4] = "primary";
+    let result = f.cli(&args, TURN, 0);
+    assert_eq!(
+        (&result["status"], &result["writer"]),
+        (&json!("verified"), &json!("primary"))
+    );
+}
+
+/// With the room that `spool init` gives an agent.
 fn roomy() -> Fixture {
     let mut f = Fixture::new();
     for id in ["primary", "next"] {
-        f.pool["resources"][id]["context_bytes"] = json!(128 * 1024);
+        f.pool["resources"][id]["context_bytes"] = json!(32 * 1024);
     }
     f
 }

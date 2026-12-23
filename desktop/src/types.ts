@@ -60,7 +60,7 @@ export type Way = Asked & {effort?:string; fast?:boolean; usual?:boolean}
 export type ExecutionTarget = {kind:'hosted_session'|'vm'|'serverless'|'computer'; provider:string; accelerator?:string}
 export type Worker = WorkerInfo & {
   target?:ExecutionTarget|null
-  state: 'eligible'|'ready'|'blocked'; peer: string|null; blocked:string|null; probe:boolean; off?:boolean; signed_out?:boolean; model:string|null; channel:string|null; capabilities:string[]; context_bytes:number; slot_limit:number; units:number;
+  state: 'eligible'|'ready'|'blocked'; peer: string|null; blocked:string|null; leader_blocked?:string|null; probe:boolean; off?:boolean; signed_out?:boolean; model:string|null; channel:string|null; capabilities:string[]; context_bytes:number; slot_limit:number; units:number;
   observation: null | {state:string; evidence:string; checked_at:number}; funding:Grant
 }
 export type Job = {

@@ -105,7 +105,7 @@ fn repeated_snapshot(rec: &Record, step: u8) -> Result<Option<RepeatedSnapshot<'
 impl Engine<'_> {
     /// Whether a writer could take a call if only nobody else kept it busy.
     fn busy(&self, writer: &[String]) -> Result<bool> {
-        let mut ledger = Ledger::load(self.state)?;
+        let mut ledger = self.books()?;
         let full = ledger.clone().stage_at(self.pool, writer, now()).is_err();
         ledger.pending.clear();
         Ok(full && ledger.stage_at(self.pool, writer, now()).is_ok())
@@ -276,7 +276,7 @@ impl Engine<'_> {
                 }
                 // Skip known unfunded alternatives before probing. The real
                 // reservation still checks the whole team at one fresh instant.
-                let mut projected = Ledger::load(self.state)?;
+                let mut projected = self.books()?;
                 let at = now();
                 let readers_fit = !flexible
                     || (missing.iter().all(|id| self.allowed(id).is_ok())
@@ -505,11 +505,7 @@ impl Engine<'_> {
             });
             let (paid, until) = (rec.units, Instant::now() + attempt.patience(rec, key));
             loop {
-                if !flexible
-                    || Ledger::load(self.state)?
-                        .stage_at(pool, keys, now())
-                        .is_ok()
-                {
+                if !flexible || self.books()?.stage_at(pool, keys, now()).is_ok() {
                     let handoff = handoff.clone();
                     let how = Dispatch::Writer { handoff };
                     let input = (&request[..], &delivery);
@@ -574,7 +570,7 @@ impl Engine<'_> {
         };
         // Re-read after this attempt's charges. A failed dispatch still
         // consumes its account's cumulative limit and any one-time grant.
-        let ledger = Ledger::load(self.state)?;
+        let ledger = self.books()?;
         let mut idle = ledger.clone();
         idle.pending.clear();
         let at = now();
