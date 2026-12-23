@@ -64,6 +64,9 @@ pub(crate) struct Sample {
     /// With what the system would give back when it is needed.
     disk_available_bytes: Option<u64>,
     disk_pressure: Option<Pressure>,
+    /// The version of Spool there. Only a hosted computer says it this way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) spool: Option<String>,
 }
 impl Sample {
     pub(crate) fn valid(&self) -> bool {
@@ -87,6 +90,10 @@ impl Sample {
             && self.disk_free_bytes.is_some() == self.disk_total_bytes.is_some()
             && pair(self.swap_used_bytes, self.swap_total_bytes)
             && pair(self.commit_used_bytes, self.commit_limit_bytes)
+            && self
+                .spool
+                .as_deref()
+                .is_none_or(|v| v.len() <= 32 && v.bytes().all(|b| b.is_ascii_digit() || b == b'.'))
     }
     pub(crate) fn live_metrics(&self, at: u64) -> Option<serde_json::Map<String, Value>> {
         if !self.fresh(at) {
@@ -277,7 +284,9 @@ type Readings = Map<(Option<Sample>, u64)>;
 fn measure(pool: &Pool, hosts: &[String]) -> Readings {
     fleet::parallel(hosts, |host| {
         let s = fleet::invoke_script::<Sample>(pool, host, SAMPLE, &[], 12_000).ok();
-        (s, now())
+        // `spool upkeep` knows more about these, and an older Spool could not
+        // read it back.
+        (s.map(|s| Sample { spool: None, ..s }), now())
     })
 }
 // The lock is held only here. A shift, the app and a person sample side by side.

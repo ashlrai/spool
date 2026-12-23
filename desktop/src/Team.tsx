@@ -4,6 +4,7 @@ import {
   LockKeyhole, Mail, MessageSquare, Network, Pencil, Plus, RefreshCw, Reply, Search,
   Play, Send, Trash2, UserRound, Users, X,
 } from 'lucide-react'
+import { useLasting } from './lasting'
 import { Brand, identityMark } from './brands'
 import { absolute, elapsed, formatNum, pretty, soloWriters, targetLabel, targetReady, workerName } from './model'
 import { Dot, Empty, IconButton, Spin, openDialog, useMore } from './ui'
@@ -79,9 +80,9 @@ function TeamView({app,thread,back}:TeamProps){
   const report=receipt&&data&&receipt.pool_sha256===data.pool_sha256&&receipt.revision>data.revision?receipt:data
   const [share,setShare]=useState(false)
   const [scope,setScope]=useState<number|null>(null)
-  const [page,setPage]=useState<Page>(thread?'mail':'memory')
-  const [query,setQuery]=useState('')
-  const [filter,setFilter]=useState(thread?'thread':'all')
+  const [page,setPage]=useLasting<Page>('team.page',thread?'mail':'memory')
+  const [query,setQuery]=useLasting('team.query','')
+  const [filter,setFilter]=useLasting('team.filter',thread?'thread':'all')
   const [shown,more]=useMore(40,40,page+filter+query)
   const [panel,setPanel]=useState<Panel|null>(null)
   const [client,setClient]=useState(false)
@@ -92,8 +93,8 @@ function TeamView({app,thread,back}:TeamProps){
   const [working,setWorking]=useState(false)
   const lock=useRef(false)
   useEffect(()=>{
-    if(page==='proposals'&&!report?.share_all)setPage('memory')
-  },[page,report?.share_all])
+    if(page==='proposals'&&report&&!report.share_all)setPage('memory')
+  },[page,report,setPage])
 
   if(!report)return error?<div className="errorBox" role="alert">Team unavailable.
     <button className="link" disabled={busy} onClick={()=>void load({op:'team'})}>Reload team</button></div>:<Spin text="Reading team metadata…"/>

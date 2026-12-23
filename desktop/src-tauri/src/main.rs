@@ -1,12 +1,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod activation;
 mod bridge;
 mod dialog;
 mod engine;
 mod factory;
 mod menubar;
 mod requests;
+mod restart;
 mod session;
 
 use bridge::Bridge;
@@ -84,22 +84,6 @@ fn observe(app: &Arc<Bridge>, monitor: Monitor) -> std::io::Result<()> {
     Ok(())
 }
 
-fn finish(bridge: &Bridge) {
-    if activation::waiting()
-        && let Ok(Some(ws)) = bridge.selected()
-        && ws.access.trusted
-        && ws.maintenance.is_some()
-        && let Ok(status) = bridge.handle(&ws.token, Request::Upkeep { refresh: false })
-        && status["authorized"] == true
-        && status["maintaining"] == false
-        && status["policy"]["spool_desktop"] == true
-        && let Some(hash) = status["pool_sha256"].as_str()
-        && ws.validate(&ws.token).is_ok()
-    {
-        activation::schedule(&ws.file, hash);
-    }
-}
-
 #[tauri::command]
 async fn dispatch(
     webview: tauri::WebviewWindow,
@@ -120,16 +104,25 @@ async fn dispatch(
         return Err("Only available in the local Spool window".into());
     }
     let bridge = bridge.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || bridge.handle(&token, request))
-        .await
-        .map_err(|_| "The desktop bridge stopped unexpectedly".to_string())?
-        .map_err(|e| e.to_string())
+    tauri::async_runtime::spawn_blocking(move || match request {
+        Request::Restart { page, seen } => {
+            restart::leave(&webview, &bridge, page, seen).map(|()| Value::Null)
+        }
+        request => bridge.handle(&token, request),
+    })
+    .await
+    .map_err(|_| "The desktop bridge stopped unexpectedly".to_string())?
+    .map_err(|e| e.to_string())
 }
 
 fn main() {
     let builder = tauri::Builder::default();
+    // Whoever opens the app has it in front already, and one that an update
+    // opened stays behind. A build from a terminal has to come forward itself.
     #[cfg(target_os = "macos")]
-    let builder = builder.menu(menubar::app_menu);
+    let builder = builder
+        .menu(menubar::app_menu)
+        .activate_ignoring_other_apps(cfg!(debug_assertions));
     builder
         .on_menu_event(|app, event| menubar::chosen(app, event.id().as_ref()))
         .setup(|app| {
@@ -148,6 +141,8 @@ fn main() {
             #[cfg(target_os = "macos")]
             observe(&bridge, Monitor::BrowserUsage)?;
             app.manage(bridge);
+            restart::open(app)?;
+            restart::watch(app.handle())?;
             menubar::start(app.handle())?;
             Ok(())
         })
@@ -162,7 +157,7 @@ fn main() {
             // Its icon in the Dock was chosen.
             #[cfg(target_os = "macos")]
             RunEvent::Reopen { .. } => menubar::open(app, ""),
-            RunEvent::Exit => finish(&app.state::<Arc<Bridge>>()),
+            RunEvent::Exit => restart::finish(&app.state::<Arc<Bridge>>()),
             _ => {}
         });
 }

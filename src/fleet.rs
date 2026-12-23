@@ -86,6 +86,18 @@ pub fn invoke_script<T: DeserializeOwned>(
     args: &[String],
     timeout: u64,
 ) -> Result<T> {
+    deliver(pool, host, body, &[], args, timeout)
+}
+
+/// The same with files, which the script then reads from its input.
+pub fn deliver<T: DeserializeOwned>(
+    pool: &Pool,
+    host: &str,
+    body: &[u8],
+    files: &[u8],
+    args: &[String],
+    timeout: u64,
+) -> Result<T> {
     allowed(pool, host)?;
     ensure!(
         args.iter().all(|s| !s.is_empty()
@@ -111,8 +123,17 @@ pub fn invoke_script<T: DeserializeOwned>(
             ],
         )
     } else {
+        // Python reads a script from its input to the end. With files behind the
+        // script, it has to be told where that is.
+        let script = match files.len() {
+            0 => "-".into(),
+            _ => format!(
+                "-c 'import sys;exec(sys.stdin.buffer.read({}))'",
+                body.len()
+            ),
+        };
         let cmd = format!(
-            r#"export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$HOME/.lmstudio/bin:/usr/bin:/bin:/usr/sbin:/sbin"; exec python3 -I -S - {}"#,
+            r#"export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$HOME/.lmstudio/bin:/usr/bin:/bin:/usr/sbin:/sbin"; exec python3 -I -S {script} {}"#,
             args.join(" ")
         );
         (
@@ -135,7 +156,7 @@ pub fn invoke_script<T: DeserializeOwned>(
     let out = invoke(
         &argv,
         &std::env::temp_dir(),
-        body,
+        &[body, files].concat(),
         timeout,
         512 * 1024,
         &env,

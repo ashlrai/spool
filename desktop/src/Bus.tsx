@@ -4,6 +4,7 @@ import {
   Mail, MemoryStick, MessageSquare, Monitor, Network, Pause, Play, RefreshCw, Send, UserRound,
   ChevronDown, Users, X, type LucideIcon,
 } from 'lucide-react'
+import { useLasting } from './lasting'
 import { Brand, brandKey, identityMark } from './brands'
 import { absolute, elapsed, formatNum, pretty, workerName } from './model'
 import { bytes } from './Storage'
@@ -308,9 +309,9 @@ export function Bus({app,openInbox,initialThread}:NetworkProps){
 function NetworkView({app,openInbox,initialThread}:NetworkProps){
   const {data,busy,error,load}=useReport<BusReport>(app,{op:'bus'},5000)
   const [paused,setPaused]=useState<BusReport|null>(null)
-  const [person,setPerson]=useState('')
-  const [kind,setKind]=useState('')
-  const [receipts,setReceipts]=useState(!!initialThread)
+  const [person,setPerson]=useLasting('bus.person','')
+  const [kind,setKind]=useLasting('bus.kind','')
+  const [receipts,setReceipts]=useLasting('bus.receipts',!!initialThread)
   const [review,setReview]=useState<OpenReview|null>(null)
   const [editor,setEditor]=useState<{initial:BusReport; owner?:string}|null>(null)
   const [checks,setChecks]=useState(()=>new Map<string,ReplyState>())

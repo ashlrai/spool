@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { AlertCircle, ArrowUpRight, CheckCheck, ChevronDown, Copy, Download, FlaskConical, GitBranch, LoaderCircle, RefreshCw, Search, ShieldCheck } from 'lucide-react'
+import { useLasting } from './lasting'
 import { absolute, duration, elapsed, pretty, shortId, until, workerName } from './model'
 import { readable } from './MacAccess'
 import { Providers, type ProviderReport } from './Providers'
@@ -246,7 +247,7 @@ function Browser({app}:Props){
   const {call,session,snapshot,pull}=app
   // Devin and Grok tell their own tools what they offer, and what it costs.
   const makers=['devin','grok'].filter(id=>[...Object.values(snapshot!.workers),...Object.values(snapshot!.disabled_workers)].some(w=>w.provider===id))
-  const [chosen,setOwn]=useState(false),own=chosen&&makers.length>0
+  const [chosen,setOwn]=useLasting('models.own',false),own=chosen&&makers.length>0
   const lists=useReport<ProviderReport>(app,own?{op:'providers',refresh:false}:null)
   const [report,update]=useState<Report|null>(null)
   const [request,start]=useState<Request|null>(null)

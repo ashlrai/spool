@@ -4,6 +4,7 @@ import {
   Download, Layers3, Monitor, Network, Plug, Puzzle, RefreshCw, Search,
   Terminal, X, type LucideIcon,
 } from 'lucide-react'
+import { useLasting } from './lasting'
 import { Brand, brandKey } from './brands'
 import { hostName, nameOf } from './names'
 import { absolute, elapsed, pretty } from './model'
@@ -235,8 +236,8 @@ function Result({row}:{row:Entry}) {
 }
 
 function Listings({nodes,data,snapshot,onWorker,onUpdates}:Pick<Props,'snapshot'|'onWorker'|'onUpdates'> & {nodes:Node[]; data:ConnectionReport}) {
-  const [filters,setFilters]=useState<Filters>(initial)
-  const [limit,setLimit]=useState(perPage)
+  const [filters,setFilters]=useLasting<Filters>('connections.filters',initial)
+  const [limit,setLimit]=useLasting('connections.limit',perPage)
   const [selected,setSelected]=useState<string|null>(null)
   // What needs somebody stands first. The rest keeps the order of its computer.
   const rows=useMemo(()=>nodes.flatMap(n=>n.entries).sort((a,b)=>Number(!!b.signal.attention)-Number(!!a.signal.attention)),[nodes])
@@ -367,7 +368,7 @@ function Inspector({row,rows,snapshot,select,close,onWorker,onUpdates}:Inspector
 }
 
 export function Connections({app,data,snapshot,busy,onRefresh,onWorker,onUpdates}:Props & {app:App}) {
-  const [tab,setTab]=useState<'tools'|'access'>('tools')
+  const [tab,setTab]=useLasting<'tools'|'access'>('connections.tab','tools')
   const access=useReport<AccessReport>(app,tab==='access'?{op:'accessReport',refresh:false}:null,30000)
   const nodes=useMemo(()=>data?inventory(data):[],[data])
   const check=(name:string,busy:boolean,run:()=>void,title:string)=><button className="btn" onClick={run} disabled={busy} aria-busy={busy} title={title}>

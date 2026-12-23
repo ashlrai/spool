@@ -5,6 +5,7 @@ import { pretty, time, workerName } from './model'
 import type { Action, Turn } from './types'
 import type { App } from './useSpool'
 import { leaderRange, type LayoutState } from './layout'
+import { useLasting } from './lasting'
 import { Empty, IconButton, Mark, WorkerMark } from './ui'
 import { Markdown } from './Reading'
 
@@ -74,9 +75,9 @@ function Resize({state}:{state:LayoutState}){
     }}/>
 }
 export function Leader({app,state,close}:{app:App;state:LayoutState;close:()=>void}){
-  const [input,setInput]=useState('')
-  const [useContext,setContext]=useState(false)
-  const [all,setAll]=useState(false)
+  const [input,setInput]=useLasting('leader.text','')
+  const [useContext,setContext]=useLasting('leader.context',false)
+  const [all,setAll]=useLasting('leader.all',false)
   const ref=useRef<HTMLDivElement>(null)
   const box=useRef<HTMLTextAreaElement>(null)
   const ready=app.session?.access.trusted&&!!app.leaders.length

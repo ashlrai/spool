@@ -112,6 +112,9 @@ impl Device {
         if let Some(s) = &self.sample {
             row["cpu_threads"] = json!(s.cpu_threads);
             row["ram_total_bytes"] = json!(s.ram_total_bytes);
+            if let Some(version) = &s.spool {
+                row["spool"] = json!(version)
+            }
             if let Some(n) = s.disk_free_bytes {
                 row["disk_free_bytes"] = json!(n)
             }
@@ -293,7 +296,7 @@ pub(super) fn directory(t: &Team, at: u64) -> Vec<Value> {
 
 // Group hosts by the actual configured alias and hosted machines by their
 // owner. The presence of additional users never multiplies machine counts.
-pub(super) fn inventory(t: &Team, at: u64) -> Vec<Value> {
+pub(in crate::team) fn inventory(t: &Team, at: u64) -> Vec<Value> {
     let mut rows = vec![];
     let mut hosts = Map::<Vec<&Device>>::new();
     for device in t.bus.devices.values() {

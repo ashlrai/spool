@@ -123,6 +123,9 @@ export type Operation =
   | {op:'bootstrap'|'catalog'|'choose'|'history'|'chooseMission'|'firstMission'|'checkCase'}
   | {op:'snapshot';refresh:boolean}
   | {op:'menuBar';on?:boolean}
+  | {op:'restart';page:{kept:Record<string,unknown>;scroll?:number};seen:boolean}
+  | {op:'resumed'}
+  | {op:'updateItself';on:boolean}
   | {op:'switch';worker:string;on:boolean}
   | {op:'analytics';days:number}
   | {op:'activity';minutes:number}

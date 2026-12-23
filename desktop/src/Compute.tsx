@@ -1,5 +1,6 @@
 import { useMemo, useState, type KeyboardEvent, type MouseEvent } from 'react'
 import { Activity, AlertCircle, ArrowLeftRight, ArrowRight, Cpu, HardDrive, MemoryStick, RefreshCw } from 'lucide-react'
+import { useLasting } from './lasting'
 import { absolute, duration, elapsed, pretty } from './model'
 import { hostName } from './names'
 import { bytes, Storage } from './Storage'
@@ -203,7 +204,7 @@ function History({rows,latest,forecast}:{rows:ComputeSample[];latest:boolean;for
 }
 
 export function Compute({app,data,snapshot,busy,onRefresh,onSettings,monitoring}:Props){
-  const [focus,setFocus]=useState<string>('local')
+  const [focus,setFocus]=useLasting<string>('compute.host','local')
   const report=data?.pool_sha256===snapshot.pool_sha256?data:null
   const machines=useMemo(()=>Object.entries(report?.machines??{})
     .sort(([a],[b])=>a==='local'?-1:b==='local'?1:a.localeCompare(b))

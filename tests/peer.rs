@@ -178,7 +178,12 @@ fn only_the_reviewed_public_worker_is_sent_and_a_lost_receipt_cannot_repeat_a_wr
             fs::read(home.join("spool-home/worker.py")).unwrap(),
             include_bytes!("../adapters/worker.py")
         );
-        assert_eq!(fs::read_dir(home.join("spool-home")).unwrap().count(), 1);
+        // The worker needs it for agents that have no sandbox of their own.
+        assert_eq!(
+            fs::read(home.join("spool-home/fence.py")).unwrap(),
+            include_bytes!("../adapters/fence.py")
+        );
+        assert_eq!(fs::read_dir(home.join("spool-home")).unwrap().count(), 2);
     }
 }
 

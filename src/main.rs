@@ -151,7 +151,7 @@ enum Command {
     Providers(providers::Options),
     /// See offers, and watch for a free Claude reset.
     Offers(offers::Options),
-    /// Update Spool and your agents while nothing runs.
+    /// Keep Spool and your agents up to date.
     Upkeep {
         #[command(subcommand)]
         command: upkeep::Action,
@@ -439,12 +439,12 @@ fn app(cli: Cli) -> Result<Value> {
     if let Command::Mcp(options) = cmd {
         return mcp::run(&cli.pool, options);
     }
-    if let Command::Upkeep {
-        command: upkeep::Action::SelfUpdate(opts),
-    } = cmd
-    {
-        return upkeep::standalone(opts, &cli.pool);
-    }
+    let cmd = match cmd {
+        Command::Upkeep { command } if command.alone(&cli.pool) => {
+            return upkeep::standalone(command, &cli.pool);
+        }
+        other => other,
+    };
     let path = cli.pool.canonicalize().with_context(|| {
         let name = cli.pool.display();
         format!(
@@ -820,11 +820,69 @@ fn app(cli: Cli) -> Result<Value> {
 #[cfg(unix)]
 static UMASK: std::sync::OnceLock<libc::mode_t> = std::sync::OnceLock::new();
 
-/// A person's own program creates files as it would without Spool.
+impl Command {
+    /// Whether this can take long. An update does not wait for it then.
+    fn lasts(&self) -> bool {
+        match self {
+            Self::Queue { command } => matches!(
+                command,
+                queue::Command::Work(_)
+                    | queue::Command::Advance(_)
+                    | queue::Command::Discover(_)
+                    | queue::Command::Repair(_)
+            ),
+            Self::Improve { action } => matches!(action, queue::improve::Action::Run(_)),
+            Self::Remote { action } => matches!(action, remote::Action::Serve(_)),
+            Self::Usage { watch, .. } => watch.is_some(),
+            Self::Mcp(_)
+            | Self::Lead(_)
+            | Self::Run { .. }
+            | Self::Resume { .. }
+            | Self::Batch(_)
+            | Self::Cycle { .. }
+            | Self::Experiment { .. } => true,
+            other => other.updates(),
+        }
+    }
+    /// The part of an update that goes on by itself.
+    fn updates(&self) -> bool {
+        use upkeep::Action::{FinishDesktop, Keep};
+        matches!(
+            self,
+            Self::Upkeep {
+                command: Keep | FinishDesktop(_)
+            }
+        )
+    }
+    /// Whether an agent or a check may have started this, and no person, or it
+    /// is a step of an update itself.
+    fn inner(&self) -> bool {
+        match self {
+            Self::Upkeep { command } => !matches!(command, upkeep::Action::Status(_)),
+            other => matches!(
+                other,
+                Self::Prove(_)
+                    | Self::CheckLead
+                    | Self::CheckReading
+                    | Self::CheckVerdict
+                    | Self::Hands(_)
+            ),
+        }
+    }
+}
+
+/// How this person's own programs create files.
+#[cfg(unix)]
+fn umask() -> libc::mode_t {
+    UMASK.get().copied().unwrap_or(0o022)
+}
+
+/// A person's own program creates files as it would without Spool. This copies
+/// the whole process first, so only a process with nothing else to do may use it.
 #[cfg(unix)]
 fn own_umask(mut command: std::process::Command) -> std::process::Command {
     use std::os::unix::process::CommandExt;
-    let mask = UMASK.get().copied().unwrap_or(0o022);
+    let mask = umask();
     // SAFETY: umask is async-signal-safe and touches only the new process.
     unsafe {
         command.pre_exec(move || {
@@ -854,6 +912,14 @@ fn serve() -> std::process::ExitCode {
         Ok(cli) => cli,
         Err(code) => return code,
     };
+    if let Some(command) = &cli.command {
+        if command.lasts() {
+            upkeep::apart(command.updates());
+        }
+        if !command.inner() {
+            upkeep::begin(&cli.pool);
+        }
+    }
     let bus = matches!(cli.command, Some(Command::Bus(_)));
     let queue = matches!(cli.command, Some(Command::Queue { .. }));
     // A paused improvement pass finished on purpose. It is not a failed job.
@@ -872,6 +938,7 @@ fn serve() -> std::process::ExitCode {
             options.table.then_some(overview::table)
         }
         Some(Command::Activity(_)) if person => Some(activity::table),
+        Some(Command::Upkeep { command }) if person && command.tells() => Some(upkeep::text),
         // These go into a file as they are.
         Some(Command::Schema { .. } | Command::Mcp(_)) if person => Some(|out| format!("{out:#}")),
         Some(Command::Community {

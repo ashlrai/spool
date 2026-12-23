@@ -201,6 +201,6 @@ why. If nothing moves, see [when a job does not get done](queue.md#when-a-job-do
 - **Know the limits.** Read [what all-in may spend](all-in.md) before you connect
   an account that costs money.
 
-To undo everything, delete the three folders, `~/.local/bin/spool` and
-`~/Library/Caches/spool`, or `~/.cache/spool` on Linux. There `spool check` keeps
-what it remembers.
+To undo everything, delete the three folders, `~/.local/bin/spool`,
+`~/.local/share/spool` and `~/Library/Caches/spool`, or `~/.cache/spool` on Linux.
+There `spool check` keeps what it remembers.

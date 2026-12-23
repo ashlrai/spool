@@ -1,6 +1,6 @@
 """Fixed-path POSIX peer installer. The coordinator appends a single main(...) call."""
 
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
 import errno
 import hashlib
 import json
@@ -8,10 +8,15 @@ import os
 import re
 import secrets
 import stat
+import subprocess
 import sys
 
 FOLDER = "spool-home"
 WORKER = "worker.py"
+# The worker puts this around agents that have no sandbox of their own. The
+# coordinator sets its digest, those of older ones, and to install also its bytes.
+BESIDE = "fence.py"
+FENCE = None
 LIMIT = 1024 * 1024
 DIGEST = re.compile("[a-f0-9]{64}")
 
@@ -141,6 +146,20 @@ def publish(folder, name, payload, previous, guard):
             os.unlink(stage, dir_fd=folder)
 
 
+def works():
+    """Whether an agent is at work here. It reads its files as it goes."""
+    name = os.fsencode(f"{FOLDER}/{WORKER}")
+    if sys.platform != "linux":
+        return name in subprocess.run(["ps", "-ax", "-o", "args="], stdin=subprocess.DEVNULL,
+                                      capture_output=True, timeout=20, check=True).stdout
+    # A small Linux has no ps.
+    for number in filter(str.isdecimal, os.listdir("/proc")):
+        with suppress(OSError), open(f"/proc/{number}/cmdline", "rb") as called:
+            if name in called.read():
+                return True
+    return False
+
+
 def setup(worker_sha256, expected, payload_hex):
     require(os.name == "posix" and isinstance(worker_sha256, str) and DIGEST.fullmatch(worker_sha256))
     import fcntl
@@ -193,8 +212,17 @@ def setup(worker_sha256, expected, payload_hex):
         previous = read(folder, WORKER)
         guard()
         old = digest(previous[1]) if previous else None
+        sha256, older, fence_hex = FENCE or (None, (), "")
+        fence = read(folder, BESIDE)
+        beside = digest(fence[1]) if fence else None
+        # One that a person changed stays as it is.
+        stale = beside != sha256 and (beside is None or beside in older)
         if not install:
             status = "missing" if not old else "current" if old == worker_sha256 else "different"
+            if status == "current" and stale:
+                status = "fence"
+            # Never offer a write that the folder would refuse.
+            require(status == "current" or os.access(".", os.W_OK, dir_fd=folder))
             if status == "different":
                 saved = read(folder, f".worker-{old}.bak")
                 if saved is not None and saved[1] != previous[1]:
@@ -202,7 +230,16 @@ def setup(worker_sha256, expected, payload_hex):
                     return "unsafe", None, None
             return status, old, None
 
-        unchanged(expected == (old or "absent") and old != worker_sha256)
+        unchanged(expected == (old or "absent") and (stale or old != worker_sha256))
+        if works():
+            return "busy", None, None
+        if stale:
+            # First, so that a new worker never meets an old one.
+            data = bytes.fromhex(fence_hex)
+            require(digest(data) == sha256)
+            publish(folder, BESIDE, data, fence, guard)
+        if old == worker_sha256:
+            return "upgraded", old, old
         if previous:
             backup_name = f".worker-{old}.bak"
             # An interrupted upgrade leaves a valid backup. Reuse only an exact copy.
@@ -225,6 +262,6 @@ def main(worker_sha256, expected, payload_hex):
         status, installed, backup = setup(worker_sha256, expected, payload_hex)
     except (Changed, BlockingIOError, FileExistsError, FileNotFoundError):
         status, installed, backup = "changed", None, None
-    except (OSError, ValueError, ImportError, AttributeError, NotImplementedError):
+    except (OSError, ValueError, ImportError, AttributeError, NotImplementedError, subprocess.SubprocessError):
         status, installed, backup = "unsafe", None, None
     print(json.dumps(dict(version=1, status=status, installed_sha256=installed, backup_sha256=backup)))

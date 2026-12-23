@@ -103,7 +103,14 @@ pub fn run(path: &Path, opts: Options) -> Result<Value> {
     if let Some(id) = &opts.proposal {
         team::proposal::validate_offer(&pool, &state, &opts.agent, id)?;
     }
-    let exe = env::current_exe()?.canonicalize()?;
+    // A client starts the installed program each time. The one that serves stays
+    // the same until it ends, also when the installed one is renewed.
+    let exe = if opts.config {
+        crate::upkeep::program()?
+    } else {
+        env::current_exe()?
+    }
+    .canonicalize()?;
     ensure!(
         exe.is_file() && exe.to_str().is_some(),
         "MCP needs a UTF-8 executable path"

@@ -20,7 +20,8 @@ UINT, U64, SIZE = c.c_uint32, c.c_uint64, c.c_size_t
 def optional(fn, *args):
     try:
         return fn(*args)
-    except (OSError, LookupError, TypeError, ValueError, ArithmeticError, AttributeError, RuntimeError, c.ArgumentError):
+    except (OSError, LookupError, TypeError, ValueError, ArithmeticError, AttributeError, RuntimeError, StopIteration,
+            c.ArgumentError):
         return None
 
 
@@ -411,9 +412,15 @@ def collect():
             optional(machine.close)
 
 
+def spool():
+    # What Spool's own updater wrote down about the command line here.
+    record = json.loads((Path.home() / ".local/share/spool/updates/auto.json").read_bytes())
+    return {"spool": next(place["version"] for place in record["places"].values() if place["kind"] == "cli")}
+
+
 def main():
     try:
-        report = collect()
+        report = {**collect(), **(optional(spool) or {})}
         payload = json.dumps(report, separators=(",", ":"), allow_nan=False)
     except Exception:
         print('{"version":1,"error":"compute_unavailable"}')

@@ -1,5 +1,6 @@
-import { Fragment, useId, useMemo, useState, type ReactNode } from 'react'
+import { Fragment, useId, useMemo, type ReactNode } from 'react'
 import { ArrowDown, ArrowUp, ChartNoAxesCombined, ChevronRight, Info, RefreshCw, Search } from 'lucide-react'
+import { useLasting } from './lasting'
 import { Bars, type Bar } from './Bars'
 import { Brand } from './brands'
 import { absolute, count, formatNum, ms, workerName } from './model'
@@ -107,10 +108,10 @@ function Details({s,id}:{s:Stats;id:string}){
 
 type Loaded = Pick<Props,'snapshot'|'onWorker'> & {report:AnalyticsReport}
 function Compare({report,snapshot,onWorker}:Loaded){
-  const [dim,setDim]=useState<Dimension>('workers')
-  const [query,setQuery]=useState('')
-  const [open,setOpen]=useState<string|null>(null)
-  const [sort,setSort]=useState<{key:Column;ascending:boolean}>({key:'verified',ascending:false})
+  const [dim,setDim]=useLasting<Dimension>('analytics.by','workers')
+  const [query,setQuery]=useLasting('analytics.query','')
+  const [open,setOpen]=useLasting<string|null>('analytics.open',null)
+  const [sort,setSort]=useLasting<{key:Column;ascending:boolean}>('analytics.sort',{key:'verified',ascending:false})
   const base=useId()
   const rows=useMemo(()=>{
     const q=query.trim().toLowerCase()

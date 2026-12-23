@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react'
 import { ArrowUpRight, Check, ChevronDown, ChevronLeft, ChevronRight, Copy, Laptop, Server, Terminal } from 'lucide-react'
+import { useLasting } from './lasting'
 import { Brand } from './brands'
 import { PeerSetup } from './PeerSetup'
 import { absolute, elapsed, workerName, workerState } from './model'
@@ -103,8 +104,8 @@ export function AccessMatrix(props:Props){
 }
 
 function SignIns({app,report:{data,error,busy}}:Props){
-  const [service,setService]=useState(services[0])
-  const [host,setHost]=useState('local')
+  const [service,setService]=useLasting('access.service',services[0])
+  const [host,setHost]=useLasting('access.host','local')
   const [frame,width]=useWidth<HTMLElement>(0)
   const fleet=app.session!.access.allIn
   const machines=Object.entries(data?.machines??{}).filter(([id])=>fleet||id==='local')

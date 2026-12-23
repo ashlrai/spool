@@ -1,4 +1,5 @@
 //! Narrow bridge to the embedded, standard-library release installer.
+use super::keep;
 use crate::{
     spec::digest,
     transport::{self, PYTHON},
@@ -7,7 +8,7 @@ use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::{env, fs};
 
-const INSTALL: &str = concat!(
+pub(super) const INSTALL: &str = concat!(
     include_str!("../../release/source_build.py"),
     "\n",
     include_str!("../../release/install.py")
@@ -16,8 +17,8 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[derive(clap::Args)]
 pub struct Options {
-    /// Manage public releases or explicitly register a trusted local build.
-    #[arg(value_parser=["status","check","stage","build","install","recover","rollback","adopt","replace-local"])]
+    /// Turn it on or off, update now, or handle one program step by step.
+    #[arg(value_parser=["on","off","update","status","check","stage","build","install","recover","rollback","adopt","replace-local"])]
     action: String,
     /// Defaults to cli except for replace-local, which requires an explicit kind.
     #[arg(long,required_if_eq("action","replace-local"),value_parser=["cli","desktop"])]
@@ -54,6 +55,10 @@ impl Options {
         Ok(())
     }
 
+    pub fn updates(&self) -> bool {
+        self.action == "update"
+    }
+
     pub fn activates(&self) -> bool {
         matches!(
             self.action.as_str(),
@@ -64,14 +69,17 @@ impl Options {
 
 pub fn run(opts: Options) -> Result<Value> {
     opts.validate()?;
-    call(
-        &opts.action,
-        opts.kind.as_deref().unwrap_or("cli"),
-        opts.tag.as_deref(),
-        opts.source,
-        None,
-        opts.expect_installed.as_deref(),
-    )
+    match opts.action.as_str() {
+        "on" => keep::turn(true),
+        "off" => keep::turn(false),
+        action => call(
+            action,
+            opts.kind.as_deref().unwrap_or("cli"),
+            opts.tag.as_deref(),
+            opts.source,
+            opts.expect_installed.as_deref(),
+        ),
+    }
 }
 
 fn call(
@@ -79,34 +87,23 @@ fn call(
     kind: &str,
     tag: Option<&str>,
     source: bool,
-    expected_sha: Option<&str>,
     expect_installed: Option<&str>,
 ) -> Result<Value> {
-    let mut argv: Vec<String> = [
-        PYTHON,
-        "-I",
-        "-S",
-        "-",
-        action,
-        "--kind",
-        kind,
-        "--current",
-        VERSION,
-    ]
-    .into_iter()
-    .map(String::from)
-    .collect();
+    let mut argv = vec![action.to_owned(), "--kind".into(), kind.into()];
     if let Some(t) = tag {
         argv.extend(["--tag".into(), t.to_owned()]);
     }
     if source {
         argv.push("--source".into());
     }
-    if let Some(sha) = expected_sha {
-        argv.extend(["--expected-sha".into(), sha.to_owned()]);
-    }
     if let Some(pin) = expect_installed {
         argv.extend(["--expect-installed".into(), pin.to_owned()]);
+    }
+    if matches!(action, "status" | "rollback" | "recover") {
+        // These are about the one a person uses, wherever it is.
+        let program = keep::program()?.canonicalize()?;
+        let program = program.to_str().context("non-UTF8 executable path")?;
+        argv.extend(["--running-cli".into(), program.to_owned()]);
     }
     if matches!(action, "adopt" | "replace-local") {
         let exe = env::current_exe()?.canonicalize()?;
@@ -134,20 +131,36 @@ fn call(
             }
         }
     }
-    // No ambient tokens, Python modules, CLI arguments, network URLs or
-    // custom mirrors enter the release utility. It verifies public evidence.
-    let tmp = tempfile::tempdir()?;
     let timeout = match action {
         "build" => 3_600_000,
         "stage" | "install" | "rollback" | "replace-local" => 420_000,
         _ => 180_000,
     };
+    let argv: Vec<_> = argv.iter().map(String::as_str).collect();
+    let v = script(&argv, timeout)?;
+    ensure!(
+        v["kind"] == kind || v["status"] == "error",
+        "invalid release result"
+    );
+    Ok(v)
+}
+
+/// Run install.py. No ambient tokens, Python modules, command-line arguments,
+/// network URLs or custom mirrors enter it. It verifies public evidence.
+pub(super) fn script(args: &[&str], timeout: u64) -> Result<Value> {
+    let tmp = tempfile::tempdir()?;
+    let argv: Vec<_> = [PYTHON, "-I", "-S", "-"]
+        .iter()
+        .chain(args)
+        .chain(&["--current", VERSION])
+        .map(|arg| (*arg).to_owned())
+        .collect();
     let result = transport::invoke(
         &argv,
         tmp.path(),
         INSTALL.as_bytes(),
         timeout,
-        32 * 1024,
+        64 * 1024,
         &[
             "HOME".into(),
             "USERPROFILE".into(),
@@ -160,173 +173,31 @@ fn call(
     let v: Value = transport::object(&result.stdout).context("invalid release response")?;
     ensure!(
         v["version"] == 1
-            && ((result.success
-                && v["kind"] == kind
-                && v["status"].is_string()
-                && v["status"] != "error")
-                || (result.code == Some(2) && v["status"] == "error")),
+            && v["status"].is_string()
+            && (v["status"] == "error") == (result.code == Some(2))
+            && (result.success || result.code == Some(2)),
         "invalid release result"
     );
     Ok(v)
 }
 
-fn failed(kind: &str) -> Value {
-    json!({"version":1,"kind":kind,"status":"error","reason":"installer_unavailable"})
-}
-fn safe_call(action: &str, kind: &str, tag: Option<&str>, source: bool) -> Value {
-    call(action, kind, tag, source, None, None).unwrap_or_else(|_| failed(kind))
-}
-
-fn pinned(action: &str, kind: &str, tag: &str, source: bool, sha: &str) -> Value {
-    call(action, kind, Some(tag), source, Some(sha), None).unwrap_or_else(|_| failed(kind))
-}
-
+/// What the installer says about both kinds, for the page and for scripts.
 pub fn inspect(check: bool) -> Value {
     let action = if check { "check" } else { "status" };
-    json!({"cli":safe_call(action,"cli",None,false),"desktop":safe_call(action,"desktop",None,false)})
-}
-
-fn stage(kind: &str, source: bool) -> Value {
-    let status = safe_call("status", kind, None, false);
-    if status["pending"] == true || status["status"] != "ready" || status["managed"] != true {
-        return status;
-    }
-    let check = safe_call("check", kind, None, false);
-    if check["status"] != "available" {
-        return check;
-    }
-    let (Some(tag), Some(sha)) = (check["tag"].as_str(), check["sha"].as_str()) else {
-        return failed(kind);
+    let ask = |kind: &str| {
+        call(action, kind, None, false, None).unwrap_or_else(|error| {
+            let detail: String = format!("{error:#}").chars().take(300).collect();
+            json!({"version":1,"kind":kind,"status":"error","reason":"installer_unavailable","detail":detail,
+                "next":format!("Fix the cause in detail, then run: spool upkeep self status --kind {kind}")})
+        })
     };
-    if status["staged"] == check["latest"] && status["staged_sha"] != sha {
-        return json!({"version":1,"kind":kind,"status":"error","reason":"revision_changed"});
-    }
-    if status["staged"] == check["latest"] && status["source"] == source {
-        return status;
-    }
-    pinned(
-        if source { "build" } else { "stage" },
-        kind,
-        tag,
-        false,
-        sha,
-    )
-}
-
-/// A staged target wins over the installed version. An adopted local copy
-/// has no release SHA and cannot stand in for a missing half of a pair.
-fn target(v: &Value, source: bool) -> Option<(&str, &str)> {
-    if v["managed"] != true || v["pending"] != false {
-        return None;
-    }
-    let status = v["status"].as_str()?;
-    let (version, sha) = if let Some(version) = v["staged"].as_str() {
-        if !matches!(status, "staged" | "ready")
-            || v["source"] != source
-            || v["tag"].as_str()?.strip_prefix('v')? != version
-            || v["sha"] != v["staged_sha"]
-        {
-            return None;
-        }
-        (version, v["staged_sha"].as_str()?)
-    } else {
-        if !matches!(status, "current" | "ready" | "installed") || v["installed_source"] != source {
-            return None;
-        }
-        (v["installed"].as_str()?, v["installed_sha"].as_str()?)
-    };
-    (sha.len() == 40
-        && sha
-            .bytes()
-            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()))
-    .then_some((version, sha))
-}
-
-fn finish_pair(
-    mut binary: Value,
-    mut app: Value,
-    source: bool,
-    mut invoke: impl FnMut(&str, &str, &str, bool, &str) -> Value,
-) -> Value {
-    let cli_staged = binary["staged"].is_string();
-    let app_staged = app["staged"].is_string();
-    if cli_staged || app_staged {
-        let Some(destination) = target(&binary, false).filter(|t| Some(*t) == target(&app, source))
-        else {
-            return json!({"cli":binary,"desktop":app,"deferred":"waiting_for_matching_pair"});
-        };
-        let (version, commit) = destination;
-        let tag = format!("v{version}");
-        // On a later exit the staged CLI may have changed since verification.
-        // Verify it before exchanging the app, then again under the CLI lock.
-        if app_staged && cli_staged && binary["verified"] != true {
-            let proof = invoke("preflight", "cli", &tag, false, commit);
-            if proof["verified"] != true || target(&proof, false) != Some(destination) {
-                return json!({"cli":proof,"desktop":app,"deferred":"cli_preflight_failed"});
-            }
-        }
-        if app_staged {
-            app = invoke("install", "desktop", &tag, source, commit);
-            if app["status"] != "installed" || target(&app, source) != Some(destination) {
-                return json!({"cli":binary,"desktop":app,"deferred":"waiting_for_desktop"});
-            }
-        }
-        if cli_staged {
-            binary = invoke("install", "cli", &tag, false, commit);
-        }
-    }
-    json!({"cli":binary,"desktop":app})
-}
-
-/// When both are managed, prepare both before swapping either. The active
-/// desktop can finish the paired activation on a normal exit. Running
-/// workers stay on their existing executable until the next process starts.
-/// `DISABLE_UPDATES=1` stops this automatic path, never a manual `run`.
-/// Nobody may work while a program is exchanged, and `rest` sees to that.
-/// Everything before, such as a download or a build, happens beside the work.
-pub fn maintain(
-    desktop: bool,
-    source: bool,
-    finish: bool,
-    rest: impl FnOnce() -> Result<fs::File>,
-) -> Value {
-    let disabled = env::var_os("DISABLE_UPDATES").is_some_and(|v| v == "1");
-    let prepare = |kind: &str, build: bool| {
-        if !finish && !disabled {
-            return stage(kind, build);
-        }
-        let mut status = safe_call("status", kind, None, false);
-        if disabled && status["status"] != "error" {
-            status["reason"] = json!("updates_disabled");
-        }
-        status
-    };
-    let mut binary = prepare("cli", false);
-    let app = if desktop {
-        prepare("desktop", source)
-    } else {
-        Value::Null
-    };
-    if disabled || !(binary["staged"].is_string() || app["staged"].is_string()) {
-        return json!({"cli":binary,"desktop":app});
-    }
-    let Ok(_rest) = rest() else {
-        return json!({"cli":binary,"desktop":app,"deferred":"busy"});
-    };
-    if desktop {
-        return finish_pair(binary, app, source, pinned);
-    }
-    if let Some((version, sha)) = target(&binary, false) {
-        binary = pinned("install", "cli", &format!("v{version}"), false, sha);
-    }
-    json!({"cli":binary,"desktop":null})
+    json!({"cli":ask("cli"),"desktop":ask("desktop")})
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use clap::Parser;
-    const SHA: &str = "1234567890123456789012345678901234567890";
 
     #[test]
     fn local_replacement_requires_an_explicit_kind_and_digest_and_uses_the_idle_barrier() {
@@ -373,106 +244,5 @@ mod tests {
                 .options;
             assert!(opts.validate().is_err());
         }
-    }
-
-    fn staged(source: bool) -> Value {
-        json!({"managed":true,"status":"ready","pending":false,"staged":"1.2.0","source":source,
-            "tag":"v1.2.0","staged_sha":SHA,"sha":SHA,"verified":false})
-    }
-    fn installed(source: bool) -> Value {
-        json!({"managed":true,"status":"installed","pending":false,
-            "installed":"1.2.0","installed_sha":SHA,"installed_source":source})
-    }
-
-    #[test]
-    fn unknown_unmanaged_or_changed_pair_never_installs_either_target() {
-        for (field, value) in [
-            ("managed", json!(false)),
-            ("pending", json!(true)),
-            ("status", json!("error")),
-            ("source", json!(true)),
-            ("staged_sha", json!("b".repeat(40))),
-            ("staged", json!("1.3.0")),
-            ("tag", json!("v1.3.0")),
-            ("sha", Value::Null),
-        ] {
-            let mut invalid = staged(false);
-            invalid[field] = value;
-            for (binary, app) in [(invalid.clone(), staged(false)), (staged(false), invalid)] {
-                let report = finish_pair(binary, app, false, |_, _, _, _, _| {
-                    panic!("unexpected activation")
-                });
-                assert_eq!(report["deferred"], "waiting_for_matching_pair");
-            }
-        }
-        let mut moved = staged(false);
-        moved["sha"] = json!("a".repeat(40));
-        moved["staged_sha"] = moved["sha"].clone();
-        let report = finish_pair(staged(false), moved, false, |_, _, _, _, _| {
-            panic!("mixed revisions")
-        });
-        assert_eq!(report["deferred"], "waiting_for_matching_pair");
-    }
-
-    #[test]
-    fn preflight_and_each_swap_are_pinned_to_the_pair() {
-        let mut calls = Vec::new();
-        let report = finish_pair(
-            staged(false),
-            staged(true),
-            true,
-            |action, kind, tag, source, sha| {
-                assert_eq!((tag, sha), ("v1.2.0", SHA));
-                assert_eq!(source, kind == "desktop");
-                calls.push(format!("{action} {kind}"));
-                if action == "preflight" {
-                    let mut proof = staged(false);
-                    proof["verified"] = json!(true);
-                    proof
-                } else {
-                    installed(source)
-                }
-            },
-        );
-        assert_eq!(calls, ["preflight cli", "install desktop", "install cli"]);
-        assert_eq!(report["cli"]["installed"], report["desktop"]["installed"]);
-    }
-
-    #[test]
-    fn unusable_cli_or_busy_desktop_keeps_the_pair_staged() {
-        let failed = finish_pair(staged(false), staged(true), true, |action, _, _, _, _| {
-            assert_eq!(action, "preflight");
-            json!({"status":"error"})
-        });
-        assert_eq!(failed["deferred"], "cli_preflight_failed");
-        let mut checked = staged(false);
-        checked["verified"] = json!(true);
-        let busy = finish_pair(checked, staged(true), true, |action, kind, _, _, _| {
-            assert_eq!((action, kind), ("install", "desktop"));
-            json!({"status":"staged","reason":"desktop_running"})
-        });
-        assert_eq!(busy["desktop"]["reason"], "desktop_running");
-        assert_eq!(busy["cli"]["staged"], "1.2.0");
-    }
-
-    #[test]
-    fn interrupted_pair_only_finishes_the_missing_cli_at_the_exact_installed_revision() {
-        let mut previous = installed(true);
-        previous["status"] = json!("current");
-        let report = finish_pair(
-            staged(false),
-            previous.clone(),
-            true,
-            |action, kind, _, _, _| {
-                assert_eq!((action, kind), ("install", "cli"));
-                installed(false)
-            },
-        );
-        assert_eq!(report["cli"]["status"], "installed");
-        previous["installed_sha"] = Value::Null;
-        let skipped = finish_pair(staged(false), previous, true, |_, _, _, _, _| {
-            panic!("unproven counterpart")
-        });
-        assert_eq!(skipped["deferred"], "waiting_for_matching_pair");
     }
 }

@@ -4,6 +4,7 @@ import argparse
 import contextlib
 import ctypes
 import errno
+import functools
 import hashlib
 import http.client
 import json
@@ -58,6 +59,9 @@ DEVELOPER_ID = ("=anchor apple generic and certificate 1[field.1.2.840.113635.10
                 " and certificate leaf[field.1.2.840.113635.100.6.1.13] exists")
 MIB = 1024 * 1024
 SLOTS = ("installed", "previous", "staged")
+APPLICATIONS = Path("/Applications")
+# Files that another computer has checked and sent, in place of GitHub.
+PARCEL = None
 
 
 class Stop(Exception):
@@ -168,7 +172,12 @@ def trust():
 
 
 def fetch(url, limit, file=None):
-    deadline = time.monotonic() + 90
+    if PARCEL:
+        with (PARCEL["folder"] / url.rpartition("/")[2]).open("rb") as sent:
+            shutil.copyfileobj(sent, file)
+        return file.tell()
+    # A large file may take its time, at 200 KiB a second or more.
+    deadline = time.monotonic() + max(90, limit // (200 * 1024))
     request = Request(url, headers={"User-Agent": "Spool-public-release-check/1"})
     body = bytearray()
     total = 0
@@ -187,7 +196,7 @@ def fetch(url, limit, file=None):
                 else:
                     file.write(chunk)
     except HTTPError as error:
-        if error.code == 404 and url.endswith("/releases/latest"):
+        if error.code == 404 and file is None and "/releases/" in url:
             return None
         raise Stop("rate_limited" if error.code in (403, 429) else "network_error") from error
     except (URLError, TimeoutError, OSError, http.client.HTTPException) as error:
@@ -195,22 +204,31 @@ def fetch(url, limit, file=None):
     return parse(body) if file is None else total
 
 
+@functools.lru_cache(maxsize=None)
 def api(path):
     return fetch(f"https://api.github.com/repos/{REPO}{path}", 2 * MIB)
 
 
-def latest(kind, target, source=False):
+def published(kind, target, tag=None, source=False):
+    """The newest release, or the one with this tag. None if it is not public."""
+    if PARCEL:
+        key = f"{kind} {tag or 'latest'}"
+        require(key in PARCEL["rows"], "not_sent")
+        return PARCEL["rows"][key]
+    wanted = tag
     repository = api("")
     require(repository.get("id") == REPO_ID and repository.get("full_name") == REPO
             and repository.get("private") is False and repository.get("default_branch") == "main",
             "unexpected_repository")
-    release = api("/releases/latest")
+    release = api("/releases/" + (f"tags/{wanted}" if wanted else "latest"))
     if release is None:
         return None
-    require(release["draft"] is False and release["prerelease"] is False
+    # A release that was withdrawn still says what somebody installed.
+    require(release["draft"] is False and (wanted or release["prerelease"] is False)
             and release["published_at"], "not_stable")
     tag = release["tag_name"]
     tag_version(tag)
+    require(wanted in (None, tag), "tag_mismatch")
     ref = api(f"/git/ref/tags/{tag}")
     require(ref["ref"] == f"refs/tags/{tag}", "tag_mismatch")
     obj = ref["object"]
@@ -260,6 +278,35 @@ def directory(path, create=False):
     require(stat.S_ISDIR(info.st_mode) and not reparse(info), "unsafe_directory")
 
 
+def tree(home, folder, create=False):
+    # Outside the home folder only the folder itself is a matter of Spool.
+    path = home if home in folder.parents else folder.parent
+    for child in folder.relative_to(path).parts:
+        path /= child
+        if not create and not exists(path):
+            return False
+        directory(path, create)
+    return True
+
+
+def write(path, data):
+    write_file(path, lambda file: file.write(json.dumps(data, separators=(",", ":")).encode("ascii")))
+
+
+def write_file(path, fill):
+    file = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
+    try:
+        with file:
+            fill(file)
+            file.flush()
+            os.fsync(file.fileno())
+        os.replace(file.name, path)
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            Path(file.name).unlink()
+    sync_dir(path.parent)
+
+
 def sync_file(path):
     # Windows implements fsync via _commit. FlushFileBuffers needs write
     # access even when the producer has already closed the staged file.
@@ -297,16 +344,26 @@ def execute(argv, reason, timeout=20, extra=None, codes=(0,)):
             raise Stop(reason) from error
 
 
-def verify(path, bundle, row):
-    require(regular(path).st_size == row["asset_size"]
-            and regular(bundle).st_size == row["bundle_size"]
-            and digest(path) == row["asset"] and digest(bundle) == row["bundle"], "digest_mismatch")
-    program = shutil.which("gh")
+def github():
+    """GitHub's command line. Nothing here is as strong a proof as what it checks."""
+    # What the system itself starts, such as a service, has a short PATH.
+    usual = "/opt/homebrew/bin", "/usr/local/bin", str(Path.home() / ".local/bin")
+    program = shutil.which("gh") or shutil.which("gh", path=os.pathsep.join(usual))
     require(program and Path(program).is_absolute()
             and (os.name != "nt" or Path(program).suffix.lower() == ".exe"), "gh_required")
     _, info = execute([program, "--version"], "gh_required")
     found = re.match(rb"gh version ([0-9]+)\.([0-9]+)\.([0-9]+)", info)
     require(found and tuple(map(int, found.groups())) >= (2, 88, 1), "gh_upgrade_required")
+    return program
+
+
+def verify(path, bundle, row):
+    require(regular(path).st_size == row["asset_size"]
+            and regular(bundle).st_size == row["bundle_size"]
+            and digest(path) == row["asset"] and digest(bundle) == row["bundle"], "digest_mismatch")
+    if PARCEL:
+        return  # The computer that sent it has asked who built it.
+    program = github()
     _, result = execute([
         program, "attestation", "verify", path, "--bundle", bundle, "--repo", REPO,
         "--signer-workflow", WORKFLOW, "--source-ref", "refs/heads/main",
@@ -493,10 +550,51 @@ def inspect_package(path, target, expected):
                     check_header(stream, target, package.getinfo(name).file_size)
 
 
-def desktop_running():
-    code, _ = execute(["/usr/bin/pgrep", "-x", "spool-desktop"], "desktop_state_unknown",
-                      codes=(0, 1))
-    return code == 0
+def processes():
+    """ID and program file of every process that this person may look at."""
+    if sys.platform == "darwin":
+        lib = ctypes.CDLL(None)
+        ids = (ctypes.c_int * (lib.proc_listallpids(None, 0) + 256))()
+        count = lib.proc_listallpids(ids, ctypes.sizeof(ids))
+        require(count > 0, "processes_unknown")
+        name = ctypes.create_string_buffer(4096)
+        for number in ids[:count]:
+            if lib.proc_pidpath(number, name, len(name)) > 0:
+                yield number, Path(os.fsdecode(name.value))
+    elif os.name != "nt":
+        for entry in Path("/proc").iterdir():
+            if entry.name.isdecimal():
+                with contextlib.suppress(OSError):
+                    yield int(entry.name), Path(os.readlink(entry / "exe"))
+
+
+def words(number=None):
+    """What a process was called with, or every process. A small Linux has no ps."""
+    if sys.platform == "linux":
+        found = []
+        for entry in Path("/proc").glob(f"{number or '[0-9]*'}/cmdline"):
+            with contextlib.suppress(OSError):
+                found.append(entry.read_bytes().replace(b"\0", b" "))
+        return b"\n".join(found)
+    which = ["-p", str(number)] if number else ["-ax"]
+    return execute(["ps", *which, "-o", "args="], "processes_unknown", codes=(0, 1))[1]
+
+
+def in_use(path):
+    """Whether somebody runs this program or app."""
+    if os.name == "nt":
+        # Nobody may write to a program that runs there.
+        with contextlib.suppress(FileNotFoundError):
+            try:
+                path.open("r+b").close()
+            except PermissionError:
+                return True
+        return False
+    # Who called this waits for the answer and starts nothing meanwhile.
+    found = [number for number, file in processes()
+             if number != os.getppid() and (file == path or path in file.parents)]
+    # The service looks for a new program between two rounds and becomes it.
+    return any(called and called[-2:] != [b"service", b"run"] for called in (words(n).split() for n in found))
 
 
 def mac_replace(source, destination, swap):
@@ -513,21 +611,31 @@ def exists(path):
     return os.path.lexists(path)
 
 
+def room(folder, row):
+    # An app takes about three times its download once it is unpacked.
+    require(shutil.disk_usage(folder).free > 4 * row["asset_size"] + 256 * MIB, "disk_full")
+
+
 @contextlib.contextmanager
-def exclusive(path):
+def exclusive(path, wait=0):
     if exists(path):
         regular(path)
+    end = time.monotonic() + wait
     with path.open("a+b") as lock:
-        try:
-            if os.name == "nt":
-                import msvcrt
-                lock.seek(0)
-                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
-            else:
-                import fcntl
-                fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError as error:
-            raise Stop("update_busy") from error
+        while True:
+            try:
+                if os.name == "nt":
+                    import msvcrt
+                    lock.seek(0)
+                    msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError as error:
+                if time.monotonic() >= end:
+                    raise Stop("update_busy") from error
+                time.sleep(0.2)
         yield
 
 
@@ -604,7 +712,7 @@ def probe(path, kind, target, tag, *, development=False):
 
 
 class Installer:
-    def __init__(self, home, kind, target, current):
+    def __init__(self, home, kind, target, current, destination=None):
         self.home = home
         self.kind = kind
         self.target = target
@@ -617,6 +725,12 @@ class Installer:
             self.destination = local / "bin" / ("spool.exe" if target in WIN_CPU else "spool")
         elif target in MAC_CPU:
             self.destination = home / "Applications/Spool.app"
+        if destination not in (None, self.destination):
+            # Everyone has a record of their own. The managed ones keep theirs.
+            self.destination = destination
+            name = hashlib.sha256(os.fsencode(destination)).hexdigest()[:16]
+            self.base = self.base.with_name(f"{kind}-{name}")
+            self.record = self.base / "state.json"
         self.state = {"version": 1, "target": target, "kind": kind, "pending": None,
                       "installed": None, "previous": None, "staged": None}
         self.managed = False
@@ -653,13 +767,7 @@ class Installer:
         }
 
     def tree(self, folder, create=False):
-        path = self.home
-        for child in folder.relative_to(path).parts:
-            path /= child
-            if not create and not exists(path):
-                return False
-            directory(path, create)
-        return True
+        return tree(self.home, folder, create)
 
     def load(self):
         if not self.tree(self.base) or not exists(self.record):
@@ -711,18 +819,8 @@ class Installer:
 
     def save(self, **updates):
         data = {**self.state, **updates}
-        file = tempfile.NamedTemporaryFile(dir=self.base, delete=False)
-        try:
-            with file:
-                file.write(json.dumps(data, separators=(",", ":")).encode("ascii"))
-                file.flush()
-                os.fsync(file.fileno())
-            os.replace(file.name, self.record)
-        finally:
-            with contextlib.suppress(FileNotFoundError):
-                Path(file.name).unlink()
+        write(self.record, data)
         self.state = data
-        sync_dir(self.base)
 
     def paths(self, row):
         folder = self.base / ("cache-" + row["slot"])
@@ -763,6 +861,7 @@ class Installer:
         row = {**row, "slot": uuid.uuid4().hex} if fresh else old
         asset, bundle = self.paths(row)
         if fresh:
+            room(self.base, row)
             asset.parent.mkdir(mode=0o700)
         try:
             for file, key in ((asset, "asset"), (bundle, "bundle")) if fresh else ():
@@ -795,7 +894,27 @@ class Installer:
         status = "staged" if self.destination else "manual"
         return self.result(status, row, package, verified=True)
 
-    def check_local_package(self, package, tag, expected=None):
+    def register(self, row):
+        """Take in what a person installed, if it is an untouched copy of this release.
+
+        That needs the files of the release. They are also the way back later."""
+        if self.kind == "cli" and digest(self.destination) != row["asset"]:
+            return False
+        self.stage(row)
+        row = self.state["staged"]
+        payload = row["asset"]
+        if self.kind == "desktop":
+            payload = self.check_local_package(self.package(row), row["tag"])
+            nested = self.destination / "Contents/MacOS"
+            row = dict(row, engine_sha256=digest(nested / "spool"), desktop_sha256=digest(nested / "spool-desktop"))
+        before = [self.state[key] for key in ("installed", "previous")]
+        self.managed = payload == fingerprint(self.destination)
+        self.save(staged=None, **(dict(installed=dict(row, payload=payload), previous=None) if self.managed else {}))
+        for old in (row, *before):
+            self.discard(old)
+        return self.managed
+
+    def check_local_package(self, package, tag, expected=None, development=True):
         inspect_package(package, self.target, tag[1:])
         with tempfile.TemporaryDirectory(dir=package.parent) as tmp:
             output = Path(tmp)
@@ -803,7 +922,7 @@ class Installer:
             path = output / "Spool.app"
             payload = fingerprint(path)
             require(expected is None or payload == expected, "digest_mismatch")
-            self.probe(path, tag, development=True)
+            self.probe(path, tag, development=development)
             require(payload == fingerprint(path), "digest_mismatch")
             return payload
 
@@ -846,7 +965,7 @@ class Installer:
             require(self.managed and active["payload"] == replace, "destination_changed")
             require(tag_version(tag) > tag_version(active["tag"]), "version_not_newer")
             if app:
-                require(not desktop_running(), "desktop_running")
+                require(not in_use(path), "desktop_running")
             require(local_payload(path, app) == replace, "destination_changed")
         existing = self.tree(path.parent) and exists(path)
         require(running and checksum and re.fullmatch("[0-9a-f]{64}", checksum),
@@ -943,7 +1062,7 @@ class Installer:
             directory(folder)
             require(actual == pending["payload"], "recovery_conflict")
             if self.kind == "desktop":
-                require(not desktop_running(), "desktop_running")
+                require(not in_use(path), "desktop_running")
             if old is None:
                 # Initial installation has no previous executable to restore.
                 backup = folder / "unconfirmed"
@@ -992,7 +1111,7 @@ class Installer:
         if not path:
             return self.result("manual", row, asset, verified=True)
         app = self.kind == "desktop"
-        if app and desktop_running():
+        if app and in_use(path):
             require(replacement is None, "desktop_running")
             return self.result("staged", row, asset, verified=True, reason="desktop_running")
         old = self.state["installed"]
@@ -1010,8 +1129,9 @@ class Installer:
         local = bool(adopted or row.get("source") or app and old and not approved(path))
         slot = uuid.uuid4().hex
         folder = self.transaction(slot)
+        room(path.parent, row)
         folder.mkdir(mode=0o700)
-        candidate = folder / path.name
+        candidate = folder / ("Spool.app" if app else path.name)
         try:
             if app:
                 inspect_package(asset, self.target, row["tag"][1:])
@@ -1042,7 +1162,7 @@ class Installer:
             require(measure(path) == expected and measure(candidate) == payload,
                     "destination_changed")
             if app:
-                require(not desktop_running(), "desktop_running")
+                require(not in_use(path), "desktop_running")
                 mac_replace(candidate, path, bool(old))
             elif old:
                 os.replace(candidate, path)
@@ -1077,19 +1197,19 @@ class Installer:
             if not self.state["pending"]:
                 shutil.rmtree(folder, ignore_errors=True)
 
+    def upgrades(self, tag):
+        # A newly upgraded sidecar may be finishing a staged CLI update
+        # after a crash. Compare each managed target to its own version.
+        proposed, active = tag_version(tag), self.state["installed"]
+        return proposed >= version(self.current) and (not active or proposed > tag_version(active["tag"]))
+
     def run(self, action, tag, *, source=False, running=None, checksum=None, desktop_checksum=None,
-            expected_sha=None, expect_installed=None):
+            expect_installed=None, failed=False):
         version(self.current)
         require(self.kind in ("cli", "desktop"), "invalid_arguments")
-        require(tag is None or action in ("stage", "install", "build", "preflight"), "invalid_arguments")
-        if expected_sha is not None:
-            require(tag and action in ("stage", "install", "build", "preflight")
-                    and re.fullmatch("[a-f0-9]{40}", expected_sha), "invalid_arguments")
-        if action == "preflight":
-            require(self.kind == "cli" and expected_sha, "invalid_arguments")
+        require(tag is None or action in ("stage", "install", "build"), "invalid_arguments")
         require(not source or action == "install", "invalid_arguments")
-        require(not (running or checksum or desktop_checksum) or action in ("adopt", "replace-local"),
-                "invalid_arguments")
+        require(not (checksum or desktop_checksum) or action in ("adopt", "replace-local"), "invalid_arguments")
         if action == "replace-local":
             require(isinstance(expect_installed, str) and re.fullmatch("[0-9a-f]{64}", expect_installed),
                     "invalid_arguments")
@@ -1118,22 +1238,16 @@ class Installer:
         if action != "recover":
             require(self.state["pending"] is None, "recovery_required")
         if action in ("stage", "check", "build"):
-            self.newest = latest(self.kind, self.target, action == "build")
+            self.newest = published(self.kind, self.target, source=action == "build")
             if self.newest is None:
                 return self.result("no_release")
             require(tag is None or tag == self.newest["tag"], "tag_mismatch")
-            require(not expected_sha or self.newest["sha"] == expected_sha, "revision_changed")
-            proposed = tag_version(self.newest["tag"])
-            active = self.state["installed"]
-            # A newly upgraded sidecar may be finishing a staged CLI update
-            # after a crash. Compare each managed target to its own version.
-            current = version(self.current)
-            newer = (proposed >= current and proposed > tag_version(active["tag"])
-                     if active else proposed > current)
+            newer = self.upgrades(self.newest["tag"])
             if action == "check":
+                # The running version may be staged as a first installation, but it is no update.
+                newer = newer and (self.state["installed"] or self.newest["tag"] != "v" + self.current)
                 return self.result("available" if newer else "current", self.newest)
-            require(proposed >= version(self.current) and (not active or proposed > tag_version(active["tag"])),
-                    "version_not_newer")
+            require(newer, "version_not_newer")
         if action == "replace-local":
             require(self.state["installed"] and self.state["installed"].get("adopted"), "not_adopted")
         elif action in ("stage", "build", "adopt"):
@@ -1149,8 +1263,11 @@ class Installer:
                 return self.adopt(running, checksum, desktop_checksum, replace=expect_installed)
             if action == "rollback":
                 require(self.destination and self.state["previous"], "no_previous")
+                # Written first, so that no pass by itself undoes what a person chose.
+                left, back = (self.state[key]["tag"][1:] for key in ("installed", "previous"))
+                Keeper(self.home, self.target).hold(left, back, self.destination, failed)
                 return self.activate(self.state["previous"], True)
-            if action in ("install", "preflight"):
+            if action == "install":
                 require(tag is not None, "tag_required")
                 row = self.state["staged"]
                 require(row and row["tag"] == tag, "not_staged")
@@ -1158,23 +1275,404 @@ class Installer:
             else:
                 require(action in ("stage", "build"), "invalid_arguments")
                 row = self.newest
-            if expected_sha:
-                require(row["sha"] == expected_sha, "revision_changed")
-                require(self.managed, "destination_changed")
-            current = version(self.current)
-            proposed = tag_version(row["tag"])
-            active = self.state["installed"]
-            require(proposed >= current and (not active or proposed > tag_version(active["tag"])),
-                    "version_not_newer")
+            require(self.upgrades(row["tag"]), "version_not_newer")
             if action in ("stage", "build"):
                 return self.stage(row)
-            if action == "preflight":
-                asset, bundle = self.paths(row)
-                directory(asset.parent)
-                verify(asset, bundle, row)
-                self.probe(asset, row["tag"])
-                return self.result("staged", row, asset, verified=True)
             return self.activate(row, False)
+
+
+def here(kind, path, target):
+    """The version of the Spool at this place. None for anything else."""
+    with contextlib.suppress(Exception):
+        if kind == "desktop" and target in MAC_CPU:
+            info = plistlib.loads((path / "Contents/Info.plist").read_bytes())
+            found = info["CFBundleShortVersionString"]
+            check_info((path / "Contents/Info.plist").read_bytes(), found)
+        else:
+            path = path.with_name("spool" + path.suffix) if kind == "desktop" else path
+            check_binary(path, target)
+            _, body = execute([path, "--version"], "executable_check_failed", timeout=10)
+            found = re.fullmatch("spool (.*)", body.decode("ascii").strip())[1]
+        version(found)
+        return found
+    return None
+
+
+class Keeper:
+    """Keeps what a person installed at the newest release, without being asked.
+
+    Only an untouched copy of a release is replaced, and only by a newer one with
+    the same proof. All this is about one person on one computer, so every app,
+    service and command line there shares one record and one lock.
+    """
+    EVERY = 6 * 3600
+
+    def __init__(self, home, target, running=None, registered=(), source=False, peers=False):
+        self.home = home
+        self.target = target
+        self.running = running
+        # Builds of one's own that somebody registered and a policy hands over.
+        self.registered = registered
+        self.source = source
+        # Other computers only get something from an untouched release.
+        self.peers = peers
+        self.base = home / ".local/share/spool/updates"
+        self.record = self.base / "auto.json"
+        self.data = {}
+        self.seen = {}
+        self.fresh = False
+        self.missing = None
+
+    def load(self):
+        # Another version may have written it, and it only times and reports.
+        with contextlib.suppress(OSError, ValueError):
+            data = json.loads(self.record.read_bytes())
+            self.data = data if isinstance(data, dict) else {}
+        if not isinstance(self.data.get("places"), dict):
+            self.data["places"] = {}
+
+    def save(self, **updates):
+        self.data.update(updates, version=1)
+        write(self.record, self.data)
+
+    def hold(self, left, back, path, failed):
+        """Take nothing up to the version that was left by itself."""
+        with exclusive(self.base / "auto.lock", 30):
+            self.load()
+            row = {"version": back, "state": "held", "to": left, **({"reason": "did_not_open"} if failed else {})}
+            for name, old in self.data["places"].items():
+                if name == str(path):
+                    self.data["places"][name] = {"kind": old["kind"], **row}
+            self.save(held=left, held_for=row.get("reason"), next_at=0)
+
+    @property
+    def app(self):
+        """The app whose command line asks."""
+        if not self.running:
+            return None
+        if self.running.parts[-3:-1] == ("Contents", "MacOS"):
+            return self.running.parents[2]
+        shell = self.running.with_name("spool-desktop" + self.running.suffix)
+        return shell if shell.is_file() else None
+
+    def places(self):
+        """Where the documented ways put Spool, and the program that asks. Apps first."""
+        name = "spool.exe" if self.target in WIN_CPU else "spool"
+        apps, tools = [], [self.home / ".local/share/spool/bin" / name, self.home / ".local/bin" / name]
+        if self.target in WIN_CPU:
+            local = os.environ.get("LOCALAPPDATA") or self.home / "AppData/Local"
+            tools[1] = Path(local) / "Programs/Spool" / name
+        if self.target in MAC_CPU:
+            apps = [self.home / "Applications/Spool.app", APPLICATIONS / "Spool.app"]
+        if self.running:
+            (apps if self.app else tools).append(self.app or self.running)
+        found = {path.resolve(): "desktop" for path in apps if exists(path)}
+        found.update((path.resolve(), "cli") for path in tools if exists(path))
+        return found.items()
+
+    def place(self, kind):
+        """The one of this kind that a person uses. None is the managed one."""
+        found = [path for path, each in self.places() if each == kind]
+        own = self.app if kind == "desktop" else None if self.app else self.running
+        return own if own in found else found[0] if found else None
+
+    def look(self, current):
+        """What another computer has to know before it sends anything."""
+        off = exists(self.base / "off")
+        if off or self.target not in DESKTOP:
+            return {"version": 1, "status": "off" if off else "unsupported", "target": self.target, "places": []}
+        self.load()
+        places = []
+        for path, kind in self.places():
+            found = here(kind, path, self.target)
+            if found is None:
+                continue
+            app = Installer(self.home, kind, self.target, found, path)
+            with contextlib.suppress(Stop):
+                app.load()
+            old = self.data["places"].get(str(path), {})
+            own = old.get("own") == (digest(path) if path.is_file() else fingerprint(path))
+            row = {key: old[key] for key in ("reason", "to") if old.get(key)} if old.get("version") == found else {}
+            state = "own" if own else old.get("state", "current") if row else "current"
+            staged = app.state["staged"]
+            places.append({
+                **row, "kind": kind, "version": found, "state": state,
+                "behind": version(found) < version(current) and not own and not (
+                    row.get("to") == current and state in ("failed", "manual", "held")),
+                "known": app.managed, "busy": at_work(path), "staged": bool(staged and staged["tag"] == "v" + current)})
+        return {"version": 1, "status": "busy" if worker_active() else "ready", "target": self.target, "places": places}
+
+    def report(self, status):
+        return {**self.data, "version": 1, "status": status}
+
+    def run(self, when):
+        if exists(self.base / "off"):
+            return self.report("off")
+        tree(self.home, self.base, create=True)
+        if self.target not in DESKTOP:
+            self.load()
+            self.save(reason="unsupported_platform", next_at=int(time.time()) + self.EVERY)
+            return self.report("unsupported")
+        if when == "finish":
+            # An app is about to end. One up to version 0.1.9 has the command line do this.
+            apps = [self.app] if self.app else [path for path, kind in self.places() if kind == "desktop"]
+            end = time.monotonic() + 60
+            while any(map(at_work, apps)) and time.monotonic() < end:
+                time.sleep(0.2)
+        with exclusive(self.base / "auto.lock", 120 if when == "finish" else 0):
+            self.load()
+            now = int(time.time())
+            places = self.data["places"]
+            waits = any(row.get("state") == "ready" for row in places.values())
+            # A clock that was set back must not keep this waiting for long.
+            due = not now < self.data.get("next_at", 0) <= now + 2 * self.EVERY
+            if when in ("due", "pause") and not due and not (when == "pause" and waits):
+                return self.report("not_due")
+            if when == "now":
+                for row in places.values():
+                    row.pop("tries", None)
+                self.data.update(held=None, held_for=None)
+            # GitHub is asked again before every exchange, but not twice in a row.
+            asked = 0 <= now - self.data.get("checked_at", 0) < 900
+            self.fresh = waits and asked and when in ("due", "pause", "finish")
+            # If this breaks off, the next pass comes soon, but not at once.
+            self.save(next_at=now + 900)
+            reason = None
+            try:
+                if not self.fresh:
+                    self.ask(now)
+                try:
+                    if not PARCEL:
+                        github()
+                except Stop as error:
+                    self.missing = reason = str(error)
+                for path, kind in self.places():
+                    row = self.visit(kind, path, now)
+                    if row:
+                        self.seen[str(path)] = row
+            except Stop as error:
+                # Such as no network. What was known still holds.
+                reason, self.seen = str(error), places
+            told = {reason} | {row.get("reason") for row in self.seen.values()}
+            wait = (300 if told & {"in_use", "with_app"}
+                    else 900 if told & {"network_error", "rate_limited", "update_busy"} else self.EVERY)
+            self.save(places=self.seen, reason=reason, next_at=now + wait)
+            self.tidy()
+            return self.report("complete")
+
+    def ask(self, now):
+        row = published("cli", self.target)
+        self.save(checked_at=now, latest=row["tag"][1:] if row else None,
+                  notes=PARCEL["notes"] if PARCEL else changes("latest"))
+
+    def visit(self, kind, path, now):
+        """Bring one program up to date, as far as nobody is in its way."""
+        found = here(kind, path, self.target)
+        if found is None:
+            return None
+        packaged = kind == "desktop" and self.target not in MAC_CPU
+        app = Installer(self.home, kind, self.target, found, None if packaged else path)
+        old = self.data["places"].get(str(path), {})
+        row = {"kind": kind, "version": found}
+        try:
+            if not packaged:
+                require(os.access(path.parent, os.W_OK)
+                        and (os.name == "nt" or path.stat().st_uid == os.getuid()), "not_writable")
+            tree(self.home, app.base, create=True)
+            with exclusive(app.base / "lock"):
+                app.load()
+                if app.state["pending"]:
+                    app.recover()
+                    row["version"] = here(kind, path, self.target)
+                    if row["version"] is None:
+                        return None
+                self.sweep(app)
+                self.plan(row, old, now)
+                return self.renew(app, path, row, old, now)
+        except (Stop, OSError) as error:
+            self.plan(row, old, now)
+            reason = (str(error) if isinstance(error, Stop)
+                      else "destination_busy" if isinstance(error, PermissionError)
+                      else "disk_full" if error.errno == errno.ENOSPC else "invalid_or_unavailable")
+            state = "current" if "to" not in row else "manual" if reason == "not_writable" else "waiting"
+            return {**row, "state": state, "reason": reason}
+
+    def plan(self, row, old, now):
+        latest = self.data.get("latest")
+        if latest and version(latest) > version(row["version"]):
+            same = old if old.get("to") == latest else {}
+            row.update(to=latest, since=same.get("since", now), tries=same.get("tries", 0))
+
+    def exact(self, app, path, found):
+        """Whether a release brought this, so that the next one may replace it."""
+        active = app.state["installed"] if app.managed else None
+        if active:
+            return not (active.get("adopted") or active.get("source")) or app.kind in self.registered
+        if app.kind == "desktop" and self.target in DEB_ARCH:
+            return True  # Only the package manager replaces that one.
+        row = published(app.kind if app.destination else "cli", self.target, "v" + found)
+        if row and app.destination:
+            return app.register(row)
+        return bool(row) and digest(path.with_name("spool.exe")) == row["asset"]
+
+    def renew(self, app, path, row, old, now):
+        kind = app.kind
+        number = row.get("to")
+        held = self.data.get("held")
+        still = number and held and version(number) <= version(held)
+        if not number or still:
+            # Nothing to do, also when what was staged has been withdrawn since.
+            staged = app.state["staged"]
+            if staged:
+                app.save(staged=None)
+                app.discard(staged)
+            row["state"] = "held" if still else "current"
+            if still and self.data.get("held_for"):
+                row["reason"] = self.data["held_for"]
+            if not self.peers or self.missing:
+                return row
+        payload = digest(path) if path.is_file() else fingerprint(path)
+        own = old.get("own") == payload and kind not in self.registered
+        require(own or not self.missing, self.missing)
+        # A build of one's own stays, and is not compared again until it changes.
+        if own or not self.exact(app, path, row["version"]):
+            return {**row, "state": "own", "own": payload}
+        row["exact"] = True
+        if "state" in row:
+            return row
+        if row["tries"] >= 2:
+            return {**row, "state": "failed", "reason": old.get("reason")}
+        source = bool(self.source and kind == "desktop" and (app.state["installed"] or {}).get("source"))
+        staged = app.state["staged"]
+        # Another computer sends nothing twice. What it asks for is what it checked.
+        newest = (staged if (self.fresh or PARCEL) and staged and staged["tag"] == "v" + number
+                  else published(kind, self.target, source=source))
+        require(newest and newest["tag"] == "v" + number, "tag_mismatch")
+        known = bool(staged and staged["slot"] == old.get("slot")
+                     and all(staged.get(key) == value for key, value in newest.items()))
+        # What was checked and only waits is checked again when it is exchanged.
+        if not known:
+            app.stage(newest)
+            staged = app.state["staged"]
+            if kind == "desktop" and app.destination:
+                # An app only ends for an exchange that has been tried beside it.
+                app.check_local_package(app.package(staged), "v" + number,
+                                        development=source or not approved(path))
+        row["slot"] = staged["slot"]
+        if app.destination is None and self.target in DEB_ARCH:
+            return {**row, "state": "manual", "reason": "package", "package": str(app.package(staged))}
+        if at_work(path):
+            return {**row, "state": "ready", "reason": "in_use"}
+        if kind == "cli" and now - row["since"] < 86400 and any(
+                other["kind"] == "desktop" and other["state"] == "ready" and other["to"] == number
+                for other in self.seen.values()):
+            # Both read the same files, so they change together.
+            return {**row, "state": "ready", "reason": "with_app"}
+        require(not exists(self.base / "off"), "off")
+        # Written first, so that a computer that fails in between does not go on for ever.
+        tried = {**row, "tries": row["tries"] + 1, "state": "waiting", "reason": "interrupted"}
+        self.save(places={**self.data["places"], str(path): tried})
+        try:
+            self.exchange(app, path, number)
+        except (Stop, PermissionError) as error:
+            if isinstance(error, PermissionError) or str(error) == "desktop_running":
+                return {**row, "state": "ready", "reason": "in_use"}
+            return {**tried, "state": "failed" if tried["tries"] >= 2 else "waiting", "reason": str(error)}
+        self.save(updated={"from": row["version"], "to": number, "at": now})
+        return {"kind": kind, "version": number, "state": "current", "exact": True}
+
+    def exchange(self, app, path, number):
+        if app.destination:
+            require(app.activate(app.state["staged"], False)["status"] == "installed", "desktop_running")
+            return
+        asset, bundle = app.paths(app.state["staged"])
+        verify(asset, bundle, app.state["staged"])
+        # The setup program finds the folders of this person through these.
+        folders = {k: v for k, v in os.environ.items() if k in ("USERPROFILE", "LOCALAPPDATA", "APPDATA")}
+        execute([asset, "/S", "/UPDATE"], "setup_failed", timeout=600, extra=folders)
+        require(here("desktop", path, self.target) == number, "setup_failed")
+
+    def sweep(self, app):
+        """Remove what a pass left behind that broke off long ago."""
+        keep = {"cache-" + app.state[key]["slot"] for key in SLOTS if app.state[key]}
+        beside = app.destination.parent.iterdir() if app.destination else ()
+        for folder in [*app.base.iterdir(), *beside]:
+            if (re.fullmatch(r"(cache-|\.spool-update-)[0-9a-f]{32}", folder.name) and folder.name not in keep
+                    and folder.lstat().st_mtime < time.time() - 86400):
+                directory(folder)
+                shutil.rmtree(folder, ignore_errors=True)
+
+    def tidy(self):
+        """Remove copies of programs and files for others that nobody uses any more."""
+        for path in [*self.base.glob("running/*"), *self.base.glob("parcels/*")]:
+            with contextlib.suppress(OSError):
+                files = list(path.iterdir()) if path.is_dir() else [path]
+                if all(file.stat().st_mtime < time.time() - 86400 and not in_use(file) for file in files):
+                    for file in files:
+                        file.unlink()
+                    if path not in files:
+                        path.rmdir()
+
+
+def changes(tag):
+    """What is new, one line each. The list of changes comes first in the notes."""
+    body = (api("/releases/" + tag) or {}).get("body") or ""
+    lines = [line.strip().lstrip("-* ") for line in body.split("\n---")[0].splitlines()
+             if line.lstrip().startswith(("- ", "* "))]
+    return ["".join(c for c in line if c.isprintable())[:200] for line in lines[:40]]
+
+
+def at_work(path):
+    # An app for Windows is two programs in one folder.
+    engine = path.with_name("spool" + path.suffix)
+    return in_use(path) or path.stem == "spool-desktop" and in_use(engine)
+
+
+def worker_active():
+    """Whether an agent works on this computer for some other one."""
+    return b"spool-home/worker.py" in words()
+
+
+def pack(home, target, needs, number):
+    """Fetch and check what another computer lacks. Rust sends the files on."""
+    require(target in DESKTOP, "invalid_arguments")
+    folder = home / ".local/share/spool/updates/parcels"
+    tree(home, folder, create=True)
+    rows = {"cli latest": published("cli", target, "v" + number)}
+    paths = []
+    for need in needs:
+        kind, _, old = need.partition("@")
+        tag = "v" + (old or number)
+        row = published(kind, target, tag)
+        rows[f"{kind} {tag if old else 'latest'}"] = row
+        if row is None:
+            continue  # Nobody published that one, so over there it is a build of one's own.
+        files = [folder / name for name in names(kind, target, tag)]
+        for file, key in zip(files, ("asset", "bundle")):
+            if not exists(file) or digest(file) != row[key]:
+                room(folder, row)
+                write_file(file, lambda out: require(
+                    fetch(f"https://github.com/{REPO}/releases/download/{tag}/{file.name}", row[key + "_size"], out)
+                    == row[key + "_size"], "download_incomplete"))
+        verify(*files, row)
+        paths += [str(file) for file in files if str(file) not in paths]
+    return {"version": 1, "status": "packed", "rows": rows, "notes": changes("tags/v" + number), "paths": paths}
+
+
+def receive(folder):
+    """The other end of `pack`: one line of JSON, then each of the files."""
+    global PARCEL
+    parcel = parse(sys.stdin.buffer.readline())
+    require(shutil.disk_usage(folder).free > 2 * sum(size for _, size in parcel["files"]) + 256 * MIB, "disk_full")
+    for name, size in parcel["files"]:
+        require(re.fullmatch("[A-Za-z0-9._-]+", name), "invalid_metadata")
+        with (folder / name).open("xb") as file:
+            while size:
+                chunk = sys.stdin.buffer.read(min(size, MIB))
+                require(chunk, "download_incomplete")
+                file.write(chunk)
+                size -= len(chunk)
+    PARCEL = {**parcel, "folder": folder}
 
 
 class Parser(argparse.ArgumentParser):
@@ -1183,27 +1681,53 @@ class Parser(argparse.ArgumentParser):
 
 
 def main():
-    app = None
+    app, stopped = None, "error"
     try:
         parser = Parser(description=__doc__, allow_abbrev=False)
-        parser.add_argument("action", choices=("check", "stage", "build", "adopt", "replace-local", "install", "preflight",
-                                               "rollback", "recover", "status"))
-        parser.add_argument("--kind", choices=("cli", "desktop"), required=True)
+        parser.add_argument("action", choices=("check", "stage", "build", "adopt", "replace-local", "install",
+                                               "rollback", "recover", "status", "keep", "look", "pack", "receive"))
+        parser.add_argument("--kind", choices=("cli", "desktop"))
+        parser.add_argument("--when", choices=("due", "pause", "now", "finish"), default="due")
+        parser.add_argument("--registered", action="append", choices=("cli", "desktop"), default=[])
+        parser.add_argument("--peers", action="store_true")
+        parser.add_argument("--failed", action="store_true")
+        parser.add_argument("--target")
+        parser.add_argument("--need", action="append", default=[])
         parser.add_argument("--current", required=True)
         parser.add_argument("--tag")
         parser.add_argument("--source", action="store_true")
         parser.add_argument("--running-cli")
         parser.add_argument("--running-sha256")
         parser.add_argument("--desktop-sha256")
-        parser.add_argument("--expected-sha")
         parser.add_argument("--expect-installed")
         args = parser.parse_args()
+        if args.action in ("look", "receive"):
+            stopped = "stopped"  # After an error it would seem that this computer does not answer.
+        require(sys.version_info >= (3, 9), "python_required")
         require(args.action != "replace-local" or EMBEDDED, "use_running_spool")
         version(args.current)
-        app = Installer(Path.home().resolve(), args.kind, host(), args.current)
+        home = Path.home().resolve()
+        running = Path(args.running_cli).resolve() if args.running_cli else None
+        keeper = Keeper(home, host(), running, args.registered, args.source, args.peers)
+        if args.action == "keep":
+            return keeper.run(args.when)
+        if args.action == "look":
+            return keeper.look(args.current)
+        if args.action == "pack":
+            return pack(home, args.target, args.need, args.current)
+        if args.action == "receive":
+            require(not exists(keeper.base / "off"), "off")
+            require(not worker_active(), "agent_works")
+            tree(home, keeper.base, create=True)
+            with tempfile.TemporaryDirectory(dir=keeper.base) as folder:
+                receive(Path(folder))
+                return keeper.run("sent")
+        require(args.kind, "invalid_arguments")
+        place = keeper.place(args.kind) if args.action in ("status", "rollback", "recover") else None
+        app = Installer(home, args.kind, host(), args.current, place)
         return app.run(args.action, args.tag, source=args.source, running=args.running_cli,
                        checksum=args.running_sha256, desktop_checksum=args.desktop_sha256,
-                       expected_sha=args.expected_sha, expect_installed=args.expect_installed)
+                       expect_installed=args.expect_installed, failed=args.failed)
     except (Stop, SourceError) as error:
         reason = str(error)
     except PermissionError:
@@ -1213,7 +1737,7 @@ def main():
         reason = "invalid_or_unavailable"
     if app:
         return app.result("error", reason=reason)
-    return {"version":1,"status":"error","reason":reason}
+    return {"version":1,"status":stopped,"reason":reason}
 
 
 if __name__ == "__main__":

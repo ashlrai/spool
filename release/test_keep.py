@@ -1,0 +1,710 @@
+"""How Spool keeps itself at the newest release. No network, no account, no real installation."""
+
+import io
+import json
+import os
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+import time
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+import zipfile
+
+import install as updater
+from test_install import PowerLoss, archive, native_binary, sha
+
+FETCH = updater.fetch
+
+
+class GitHub:
+    """A few public releases, each with a command line, an app and one proof for both."""
+
+    def __init__(self, target):
+        self.target = target
+        self.rows = {}
+        self.files = {}
+        self.calls = []
+        self.offline = False
+
+    def publish(self, tag, body="", target=None, **files):
+        target = target or self.target
+        cli = files.get("cli", native_binary(target, f"spool {tag[1:]}\n".encode()))
+        mac = target in updater.MAC_CPU
+        app = files.get("desktop", archive(tag, target=target) if mac else
+                        native_binary(target, tag.encode(), nsis=target in updater.WIN_CPU))
+        names = {updater.names("cli", target, tag)[0]: cli, updater.names("desktop", target, tag)[0]: app}
+        bundle = updater.names("cli", target, tag)[1]
+        commit = sha(tag.encode())[:40]
+        names[bundle] = json.dumps({"commit": commit, "subjects": {n: sha(d) for n, d in names.items()}}).encode()
+        self.files.update(names)
+        self.rows[tag] = {
+            "tag_name": tag, "draft": False, "prerelease": False, "published_at": "2026-01-01T00:00:00Z", "body": body,
+            "commit": commit,
+            "assets": [{"name": n, "digest": "sha256:" + sha(d), "state": "uploaded", "size": len(d)}
+                       for n, d in names.items()]}
+
+    def api(self, path):
+        self.calls.append(path)
+        if self.offline:
+            raise updater.Stop("network_error")
+        if path == "":
+            return {"id": updater.REPO_ID, "full_name": updater.REPO, "private": False, "default_branch": "main"}
+        if path == "/releases/latest":
+            public = [tag for tag, row in self.rows.items() if not row["prerelease"]]
+            return self.rows[max(public, key=updater.tag_version)] if public else None
+        if path.startswith("/releases/tags/"):
+            return self.rows.get(path.rpartition("/")[2])
+        tag = path.rpartition("/")[2]
+        return {"ref": "refs/tags/" + tag, "object": {"type": "commit", "sha": self.rows[tag]["commit"]}}
+
+    def fetch(self, url, limit, file):
+        if updater.PARCEL:
+            return FETCH(url, limit, file)
+        self.calls.append(url)
+        return file.write(self.files[url.rpartition("/")[2]])
+
+
+class KeepTests(unittest.TestCase):
+    target = updater.MAC
+
+    def setUp(self):
+        root = tempfile.TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        self.home = Path(root.name).resolve() / "home"
+        self.home.mkdir()
+        self.github = GitHub(self.target)
+        self.github.publish("v1.0.0")
+        self.running = []
+        self.approved = True
+        self.swaps = []
+        self.now = 1_800_000_000
+        self.gh = str(self.home / "gh.exe")
+        for name, fake in [("api", self.github.api), ("fetch", self.github.fetch), ("execute", self.execute),
+                           ("processes", lambda: iter(enumerate(self.running, 2))), ("mac_replace", self.swap),
+                           ("words", lambda number=None: self.called if number else self.table)]:
+            self.enter(patch.object(updater, name, side_effect=fake))
+        self.enter(patch.object(updater, "APPLICATIONS", self.home.parent / "Applications"))
+        self.enter(patch.object(updater.shutil, "which", side_effect=lambda name, path=None: self.gh))
+        self.enter(patch.object(updater.time, "time", side_effect=lambda: self.now))
+        self.enter(patch.dict(os.environ, {"SystemRoot": str(self.home), "LOCALAPPDATA": str(self.home / "local")}))
+
+    def enter(self, manager):
+        manager.__enter__()
+        self.addCleanup(manager.__exit__, None, None, None)
+
+    def swap(self, source, destination, both):
+        self.swaps.append(str(destination))
+        if both:
+            other = source.with_name("other")
+            destination.rename(other)
+            source.rename(destination)
+            other.rename(source)
+        else:
+            source.rename(destination)
+
+    def execute(self, args, reason, **options):
+        name = Path(args[0]).name
+        if str(args[0]) == self.gh:
+            if args[1] == "--version":
+                return 0, b"gh version 2.88.1 (2026-03-12)"
+            proof = json.loads(args[args.index("--bundle") + 1].read_bytes())
+            self.assertEqual(args[args.index("--source-digest") + 1], proof["commit"])
+            subject = [{"name": n, "digest": {"sha256": d}} for n, d in proof["subjects"].items()]
+            return 0, json.dumps([{"verificationResult": {"statement": {
+                "predicateType": updater.PREDICATE, "subject": subject}}}]).encode()
+        if name == "ditto":
+            with zipfile.ZipFile(args[-2]) as package:
+                package.extractall(args[-1])
+            return 0, b""
+        if name == "codesign":
+            return 3, b""
+        if name == "spctl":
+            return (0 if self.approved else 3), b""
+        if name == "dpkg-deb":
+            return 0, {"Package": b"spool", "Version": self.newest().encode(), "Architecture": b"amd64"}[args[-1]]
+        if name == "powershell.exe":
+            return 0, f"NotSigned\n{self.newest()}\n".encode()
+        if args[1:] == ["--version"]:
+            return 0, args[0].read_bytes()[96:]
+        if args[1:] == ["/S", "/UPDATE"]:
+            return self.setup(args[0])
+        self.fail(f"Unexpected subprocess {args}")
+
+    called = b"spool --version"
+    table = b"login\n"
+
+    def newest(self):
+        return max(self.github.rows, key=updater.tag_version)[1:]
+
+    def tool(self, tag="v1.0.0", folder=".local/bin"):
+        path = self.home / folder / "spool"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(self.github.files[updater.names("cli", self.target, tag)[0]])
+        path.chmod(0o755)
+        return path
+
+    def bundle(self, tag="v1.0.0", folder=None):
+        folder = folder or self.home / "Applications"
+        folder.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(self.home / "app.zip", "w"):
+            pass
+        (self.home / "app.zip").write_bytes(self.github.files[updater.names("desktop", self.target, tag)[0]])
+        with zipfile.ZipFile(self.home / "app.zip") as package:
+            package.extractall(folder)
+        (self.home / "app.zip").unlink()
+        return folder / "Spool.app"
+
+    def keep(self, when="now", running=None, **options):
+        return updater.Keeper(self.home, self.target, running, **options).run(when)
+
+    def row(self, report, path):
+        return report["places"][str(path)]
+
+    def main(self, *args, home=None, sent=b"", current="1.1.0"):
+        """The same through the command that Rust calls."""
+        with patch.object(sys, "argv", ["install.py", *map(str, args), "--current", current]), \
+                patch.object(updater.Path, "home", return_value=home or self.home), \
+                patch.object(updater, "host", return_value=self.target), \
+                patch.object(sys, "stdin", SimpleNamespace(buffer=io.BytesIO(sent))):
+            return updater.main()
+
+    def test_what_the_one_line_installer_and_a_download_brought_follow_the_next_release(self):
+        tool, app = self.tool(), self.bundle()
+        shared = self.bundle(folder=updater.APPLICATIONS)
+        self.github.publish("v1.1.0", "## What changed\n\n- Faster\n- Safer\n\n---\n\n- not this")
+        report = self.keep()
+        for path in (tool, app, shared):
+            self.assertEqual(self.row(report, path)["version"], "1.1.0", path)
+            self.assertEqual(self.row(report, path)["state"], "current")
+        self.assertEqual(tool.read_bytes(), self.github.files["spool-v1.1.0-" + self.target])
+        self.assertEqual(updater.here("desktop", app, self.target), "1.1.0")
+        self.assertEqual(report["notes"], ["Faster", "Safer"])
+        self.assertEqual(report["updated"], {"from": "1.0.0", "to": "1.1.0", "at": self.now})
+        # Nothing is left beside them.
+        self.assertEqual([p.name for p in tool.parent.iterdir()], ["spool"])
+        self.assertEqual([p.name for p in app.parent.iterdir()], ["Spool.app"])
+
+    def test_a_link_leads_to_the_program_that_is_replaced(self):
+        real = self.tool(folder="tools")
+        link = self.home / ".local/bin/spool"
+        link.parent.mkdir(parents=True)
+        link.symlink_to(real)
+        self.github.publish("v1.1.0")
+        report = self.keep()
+        self.assertEqual(list(report["places"]), [str(real)])
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(updater.here("cli", link.resolve(), self.target), "1.1.0")
+
+    def test_builds_of_ones_own_and_other_programs_stay(self):
+        own = self.tool()
+        own.write_bytes(native_binary(self.target, b"spool 1.0.0\n") + b"")
+        own.write_bytes(own.read_bytes()[:40] + b"mine" + own.read_bytes()[44:])
+        app = self.bundle()
+        (app / "Contents/MacOS/spool-desktop").write_bytes(native_binary(self.target, b"my app"))
+        checkout = self.tool(folder="checkout/target/release")
+        checkout.write_bytes(checkout.read_bytes()[:40] + b"dev!" + checkout.read_bytes()[44:])
+        script = self.home / ".local/share/spool/bin/spool"
+        script.parent.mkdir(parents=True)
+        script.write_text("#!/bin/sh\necho spool 0.0.1\n")
+        before = {p: updater.fingerprint(p) for p in (own, app, checkout, script)}
+        self.github.publish("v1.1.0")
+        report = self.keep(running=checkout)
+        self.assertEqual({p: updater.fingerprint(p) for p in before}, before)
+        for path in (own, app, checkout):
+            self.assertEqual(self.row(report, path)["state"], "own")
+            self.assertEqual(self.row(report, path)["to"], "1.1.0")
+        self.assertNotIn(str(script), report["places"])
+        # It is not downloaded and compared again until it changes.
+        self.github.calls.clear()
+        self.keep()
+        self.assertFalse([c for c in self.github.calls if "download" in c or "tags/v1.0.0" in c])
+
+    def test_a_registered_build_is_only_replaced_with_a_policy(self):
+        tool = self.tool(folder=".local/share/spool/bin")
+        tool.write_bytes(tool.read_bytes()[:40] + b"mine" + tool.read_bytes()[44:])
+        updater.Installer(self.home, "cli", self.target, "1.0.0").run(
+            "adopt", None, running=str(tool), checksum=updater.digest(tool))
+        self.github.publish("v1.1.0")
+        self.assertEqual(self.row(self.keep(), tool)["state"], "own")
+        self.assertEqual(self.row(self.keep(registered=["cli"]), tool)["version"], "1.1.0")
+
+    def test_a_system_without_a_release_is_told_so_and_not_asked_all_the_time(self):
+        self.target = None
+        for when in ("due", "now"):
+            report = self.keep(when)
+            self.assertEqual((report["status"], report["reason"]), ("unsupported", "unsupported_platform"))
+            self.assertEqual(report["next_at"], self.now + 6 * 3600)
+        self.assertEqual(self.github.calls, [])
+        # Its worker is renewed all the same, so this is not the answer of an owner who said no.
+        self.assertEqual(self.main("look")["status"], "unsupported")
+
+    def test_an_old_python_is_named(self):
+        with patch.object(sys, "version_info", (3, 8, 20)):
+            for action, status in (("keep", "error"), ("look", "stopped"), ("receive", "stopped")):
+                self.assertEqual(self.main(action), {"version": 1, "status": status, "reason": "python_required"})
+
+    def test_off_is_final_and_touches_nothing(self):
+        tool = self.tool()
+        self.github.publish("v1.1.0")
+        base = self.home / ".local/share/spool/updates"
+        base.mkdir(parents=True)
+        (base / "off").touch()
+        for when in ("due", "pause", "now", "finish"):
+            self.assertEqual(self.keep(when)["status"], "off")
+        self.assertFalse(self.github.calls)
+        self.assertEqual([p.name for p in base.iterdir()], ["off"])
+        self.assertEqual(updater.here("cli", tool, self.target), "1.0.0")
+
+    def test_a_pass_is_due_after_six_hours_and_a_wrong_clock_does_not_stop_it(self):
+        self.tool()
+        self.assertEqual(self.keep("due")["status"], "complete")
+        self.now += 6 * 3600 - 1
+        self.assertEqual(self.keep("due")["status"], "not_due")
+        self.now += 2
+        self.assertEqual(self.keep("due")["status"], "complete")
+        self.now -= 40 * 86400
+        self.assertEqual(self.keep("due")["status"], "complete")
+
+    def test_without_a_network_all_stays_and_the_next_try_comes_soon(self):
+        tool = self.tool()
+        self.keep()
+        self.github.offline = True
+        self.now += 7 * 3600
+        report = self.keep("due")
+        self.assertEqual((report["reason"], report["next_at"]), ("network_error", self.now + 900))
+        self.assertEqual(self.row(report, tool)["version"], "1.0.0")
+
+    def test_without_githubs_command_line_nothing_is_fetched_and_the_reason_is_said(self):
+        tool = self.tool()
+        self.github.publish("v1.1.0")
+        self.gh = None
+        report = self.keep()
+        self.assertEqual(report["reason"], "gh_required")
+        row = self.row(report, tool)
+        self.assertEqual((row["state"], row["reason"], row["to"]), ("waiting", "gh_required", "1.1.0"))
+        self.assertFalse([c for c in self.github.calls if "download" in c])
+        self.gh = str(self.home / "gh.exe")
+        self.assertEqual(self.row(self.keep(), tool)["version"], "1.1.0")
+
+    def test_a_program_at_work_waits_and_the_service_does_not_count(self):
+        tool = self.tool()
+        self.github.publish("v1.1.0")
+        self.running = [tool]
+        self.called = b"spool --pool p queue work --live"
+        report = self.keep("due")
+        self.assertEqual((self.row(report, tool)["state"], self.row(report, tool)["reason"]), ("ready", "in_use"))
+        self.assertEqual(report["next_at"], self.now + 300)
+        self.assertEqual(updater.here("cli", tool, self.target), "1.0.0")
+        # At a pause of the service it need not be due, and GitHub was just asked.
+        self.github.calls.clear()
+        self.assertEqual(self.keep("due")["status"], "not_due")
+        self.called = b"/a/spool --pool p service run\n"
+        self.assertEqual(self.row(self.keep("pause"), tool)["version"], "1.1.0")
+        self.assertFalse(self.github.calls)
+
+    def test_a_command_line_waits_for_the_app_that_is_open_but_not_for_ever(self):
+        tool, app = self.tool(), self.bundle()
+        self.github.publish("v1.1.0")
+        self.running = [app / "Contents/MacOS/spool-desktop"]
+        report = self.keep("due")
+        self.assertEqual(self.row(report, app)["reason"], "in_use")
+        self.assertEqual(self.row(report, tool)["reason"], "with_app")
+        self.now += 86401
+        self.assertEqual(self.row(self.keep("due"), tool)["version"], "1.1.0")
+        self.assertEqual(updater.here("desktop", app, self.target), "1.0.0")
+
+    def test_the_app_that_ends_is_exchanged_together_with_the_command_line(self):
+        tool, app = self.tool(), self.bundle()
+        self.github.publish("v1.1.0")
+        engine = app / "Contents/MacOS/spool"
+        self.running = [app / "Contents/MacOS/spool-desktop"]
+        self.keep("due", engine)
+        self.github.calls.clear()
+        with patch.object(updater.time, "sleep", side_effect=lambda _: self.running.clear()):
+            report = self.keep("finish", engine)
+        self.assertEqual([row["version"] for row in report["places"].values()], ["1.1.0", "1.1.0"])
+        self.assertEqual(updater.here("desktop", app, self.target), "1.1.0")
+        self.assertEqual(updater.here("cli", tool, self.target), "1.1.0")
+        # What was asked a moment ago is not asked again while the app is closed.
+        self.assertFalse(self.github.calls)
+
+    def test_an_older_app_has_the_command_line_wait_for_its_end(self):
+        tool, app = self.tool(folder=".local/share/spool/bin"), self.bundle()
+        self.github.publish("v1.1.0")
+        self.running = [app / "Contents/MacOS/spool-desktop"]
+        with patch.object(updater.time, "sleep", side_effect=lambda _: self.running.clear()) as slept:
+            report = self.keep("finish", tool)
+        self.assertTrue(slept.called)
+        self.assertEqual(self.row(report, app)["version"], "1.1.0")
+
+    def test_whoever_turns_it_off_during_a_pass_stops_the_exchange(self):
+        tool = self.tool()
+        self.github.publish("v1.1.0")
+        real = updater.verify
+
+        def turned_off(*args):
+            (self.home / ".local/share/spool/updates/off").touch()
+            return real(*args)
+
+        with patch.object(updater, "verify", side_effect=turned_off):
+            self.keep()
+        self.assertEqual(updater.here("cli", tool, self.target), "1.0.0")
+
+    def test_an_app_only_waits_for_an_exchange_that_was_tried_beside_it(self):
+        app = self.bundle()
+        self.github.publish("v1.1.0")
+        self.running = [app / "Contents/MacOS/spool-desktop"]
+        with patch.object(updater, "approved", side_effect=lambda path: path == app):
+            row = self.row(self.keep(), app)
+        self.assertEqual((row["state"], row["reason"]), ("waiting", "os_not_approved"))
+        # Neither one is approved, so the next may follow.
+        self.approved = False
+        self.assertEqual(self.row(self.keep(), app)["state"], "ready")
+
+    def test_two_failed_tries_then_only_the_next_version_or_a_click(self):
+        app = self.bundle()
+        self.github.publish("v1.1.0")
+        with patch.object(updater, "mac_replace", side_effect=updater.Stop("swap_failed")) as swap:
+            for state, calls in (("waiting", 1), ("failed", 2), ("failed", 2)):
+                row = self.row(self.keep("due"), app)
+                self.assertEqual((row["state"], row["reason"], swap.call_count), (state, "swap_failed", calls))
+                self.now += 7 * 3600
+            self.assertEqual(updater.here("desktop", app, self.target), "1.0.0")
+            self.keep("now")
+            self.assertEqual(swap.call_count, 3)
+        self.now += 7 * 3600
+        self.github.publish("v1.2.0")
+        self.assertEqual(self.row(self.keep("due"), app)["version"], "1.2.0")
+
+    def test_a_rollback_is_not_undone(self):
+        tool = self.tool()
+        self.github.publish("v1.1.0")
+        self.keep()
+        place = updater.Installer(self.home, "cli", self.target, "1.1.0", tool)
+        self.assertEqual(place.run("rollback", None)["status"], "rolled_back")
+        self.assertEqual(updater.here("cli", tool, self.target), "1.0.0")
+        held = {"kind": "cli", "version": "1.0.0", "state": "held", "to": "1.1.0"}
+        # This is said at once, and by every pass that comes.
+        said = json.loads((self.home / ".local/share/spool/updates/auto.json").read_bytes())
+        self.assertEqual(self.row(said, tool), held)
+        row = self.row(self.keep("due"), tool)
+        self.assertEqual({key: row[key] for key in held}, held)
+        self.github.publish("v1.2.0")
+        self.now += 7 * 3600
+        self.assertEqual(self.row(self.keep("due"), tool)["version"], "1.2.0")
+
+    def test_going_back_is_about_the_program_that_asks(self):
+        tool, app = self.tool(), self.bundle()
+        self.github.publish("v1.1.0")
+        self.keep()
+        engine = app / "Contents/MacOS/spool"
+        status = self.main("status", "--kind", "desktop", "--running-cli", tool)
+        self.assertEqual((status["installed"], status["previous"]), ("1.1.0", "1.0.0"))
+        back = self.main("rollback", "--kind", "cli", "--running-cli", tool)
+        self.assertEqual((back["status"], back["destination"]), ("rolled_back", str(tool)))
+        self.assertEqual(updater.here("desktop", app, self.target), "1.1.0")
+        # An app that did not open is taken back by the engine that it left.
+        self.running = [app / "Contents/MacOS/spool-desktop"]
+        ask = ("rollback", "--kind", "desktop", "--running-cli", engine, "--failed")
+        self.assertEqual(self.main(*ask)["status"], "staged")
+        self.assertEqual(updater.here("desktop", app, self.target), "1.1.0")
+        self.running = []
+        self.assertEqual(self.main(*ask)["status"], "rolled_back")
+        row = self.row(self.keep("due"), app)
+        self.assertEqual((row["state"], row["reason"], row["version"]), ("held", "did_not_open", "1.0.0"))
+
+    def test_no_downgrade_and_no_release_that_was_withdrawn(self):
+        tool = self.tool()
+        self.github.publish("v1.1.0")
+        self.running = [tool]
+        self.assertEqual(self.row(self.keep("due"), tool)["state"], "ready")
+        self.running = []
+        # It waits in the cache, and the maintainers take it back.
+        self.github.rows["v1.1.0"]["prerelease"] = True
+        self.now += 7 * 3600
+        self.assertEqual(self.row(self.keep("due"), tool), {"kind": "cli", "version": "1.0.0", "state": "current"})
+        self.assertEqual(updater.here("cli", tool, self.target), "1.0.0")
+        self.assertFalse(list(self.home.rglob("spool-v1.1.0-*")))
+        # Whoever has one that was withdrawn keeps it until there is a newer one.
+        tool.write_bytes(self.github.files["spool-v1.1.0-" + self.target])
+        self.now += 7 * 3600
+        self.assertEqual(self.row(self.keep("due"), tool)["version"], "1.1.0")
+        self.github.publish("v1.2.0")
+        self.now += 7 * 3600
+        self.assertEqual(self.row(self.keep("due"), tool)["version"], "1.2.0")
+
+    def test_a_full_disk_stops_it_before_the_download(self):
+        tool = self.tool()
+        self.github.publish("v1.1.0")
+        full = shutil._ntuple_diskusage(10 ** 12, 10 ** 12 - 1000, 1000)
+        with patch.object(updater.shutil, "disk_usage", return_value=full):
+            row = self.row(self.keep(), tool)
+        self.assertEqual((row["state"], row["reason"]), ("waiting", "disk_full"))
+        self.assertFalse([c for c in self.github.calls if "download" in c])
+
+    def test_somebody_elses_folder_needs_a_person(self):
+        tool = self.tool()
+        self.github.publish("v1.1.0")
+        with patch.object(updater.os, "access", return_value=False):
+            row = self.row(self.keep(), tool)
+        self.assertEqual((row["state"], row["reason"], row["to"]), ("manual", "not_writable", "1.1.0"))
+
+    def test_two_never_do_this_at_once(self):
+        self.tool()
+        self.keep()
+        with updater.exclusive(self.home / ".local/share/spool/updates/auto.lock"):
+            with self.assertRaisesRegex(updater.Stop, "update_busy"):
+                self.keep()
+
+    def test_power_that_fails_at_any_step_leaves_a_program_that_starts(self):
+        for name in ("write", "sync_dir", "sync_file", "mac_replace", "verify"):
+            real = getattr(updater, name)
+            for count in range(1, 60):
+                shutil.rmtree(self.home, ignore_errors=True)
+                self.home.mkdir()
+                self.github.rows.pop("v1.1.0", None)
+                app, tool = self.bundle(), self.tool()
+                self.keep()
+                self.github.publish("v1.1.0")
+                calls = [0]
+
+                def fails(*args, **options):
+                    calls[0] += 1
+                    if calls[0] == count:
+                        raise PowerLoss()
+                    return self.swap(*args) if name == "mac_replace" else real(*args, **options)
+
+                try:
+                    with patch.object(updater, name, side_effect=fails):
+                        self.keep()
+                except PowerLoss:
+                    pass
+                else:
+                    break
+                with self.subTest(step=name, count=count):
+                    whole = {updater.fingerprint(self.bundle(tag, self.home / tag)): tag for tag in self.github.rows}
+                    self.assertIn(updater.fingerprint(app), whole)
+                    self.assertIn(updater.here("cli", tool, self.target), ("1.0.0", "1.1.0"))
+                    for _ in range(2):
+                        self.now += 7 * 3600
+                        report = self.keep("due")
+                    self.assertEqual({row["version"] for row in report["places"].values()}, {"1.1.0"}, report)
+            else:
+                self.fail("never came to an end")
+
+    def test_leftovers_of_a_broken_pass_go_after_a_day(self):
+        tool = self.tool()
+        self.keep(peers=True)
+        old = tool.parent / (".spool-update-" + "a" * 32)
+        new = tool.parent / (".spool-update-" + "b" * 32)
+        other = tool.parent / ".spool-update-notes"
+        for folder in (old, new, other):
+            folder.mkdir()
+            os.utime(folder, (self.now - 90000 if folder != new else self.now,) * 2)
+        self.keep()
+        self.assertEqual([p.exists() for p in (old, new, other)], [False, True, True])
+        # The way back stays.
+        self.assertTrue(list(self.home.rglob("spool-v1.0.0-*")))
+
+    def test_copies_that_nobody_runs_go_a_day_after_their_last_use(self):
+        base = self.home / ".local/share/spool/updates"
+        files = [base / "running" / name / "spool" for name in ("old", "busy", "new")] + [base / "parcels/old"]
+        for file in files:
+            file.parent.mkdir(parents=True, exist_ok=True)
+            for each in (file, file.with_name("program")):
+                each.touch()
+                os.utime(each, (self.now - 90000,) * 2)
+        # Its last start is the time of the note beside it.
+        os.utime(files[2].with_name("program"), (self.now,) * 2)
+        self.running = [files[1]]
+        self.keep()
+        self.assertEqual([file.exists() for file in files], [False, True, True, False])
+        self.assertFalse(files[0].parent.exists())
+
+    def test_what_is_newest_is_only_proven_for_other_computers(self):
+        tool = self.tool()
+        self.assertNotIn("exact", self.row(self.keep(), tool))
+        self.assertTrue(self.row(self.keep(peers=True), tool)["exact"])
+        tool.write_bytes(tool.read_bytes()[:40] + b"mine" + tool.read_bytes()[44:])
+        self.assertEqual(self.row(self.keep(peers=True), tool)["state"], "own")
+
+
+class PeerTests(KeepTests):
+    """One computer checks, another takes it. That one has no GitHub and no tool of it."""
+
+    def setUp(self):
+        super().setUp()
+        self.checks = self.home
+        self.home = self.home.with_name("there")
+        self.home.mkdir()
+        self.addCleanup(setattr, updater, "PARCEL", None)
+        self.old, self.app = self.tool(), self.bundle()
+        self.github.publish("v1.1.0", "- Faster")
+
+    def look(self):
+        updater.PARCEL = None
+        return self.main("look")
+
+    def pack(self, *needs):
+        needs = [word for need in needs for word in ("--need", need)]
+        packed = self.main("pack", "--target", self.target, *needs, home=self.checks)
+        self.assertEqual(packed["status"], "packed", packed)
+        files = [Path(path) for path in packed["paths"]]
+        head = {"rows": packed["rows"], "notes": packed["notes"], "files": [[f.name, f.stat().st_size] for f in files]}
+        return json.dumps(head).encode() + b"\n" + b"".join(f.read_bytes() for f in files)
+
+    def send(self, parcel):
+        with patch.object(self.github, "offline", True), patch.object(self, "gh", None):
+            return self.main("receive", sent=parcel)
+
+    everything = ("cli", "cli@1.0.0", "desktop", "desktop@1.0.0")
+
+    def test_the_other_computer_takes_what_was_checked_here(self):
+        look = self.look()
+        self.assertEqual((look["status"], look["target"]), ("ready", self.target))
+        self.assertEqual(sorted((p["kind"], p["version"], p["behind"], p["known"], p["staged"], p["busy"])
+                                for p in look["places"]),
+                         [(kind, "1.0.0", True, False, False, False) for kind in ("cli", "desktop")])
+        report = self.send(self.pack(*self.everything))
+        self.assertEqual({row["version"] for row in report["places"].values()}, {"1.1.0"}, report)
+        self.assertEqual(report["notes"], ["Faster"])
+        self.assertEqual(self.old.read_bytes(), self.github.files["spool-v1.1.0-" + self.target])
+        self.assertEqual([(p["behind"], p["known"]) for p in self.look()["places"]], [(False, True)] * 2)
+        # The files that were sent are gone, and so is the folder they came in.
+        self.assertFalse([p for p in (self.home / ".local/share/spool/updates").iterdir() if p.name.startswith("tmp")])
+        # There is a way back, also without a network.
+        self.assertEqual(self.main("rollback", "--kind", "cli")["installed"], "1.0.0")
+
+    def test_what_a_person_changed_there_stays_and_is_not_sent_again(self):
+        self.old.write_bytes(self.old.read_bytes()[:40] + b"mine" + self.old.read_bytes()[44:])
+        report = self.send(self.pack(*self.everything))
+        self.assertEqual(self.row(report, self.old)["state"], "own")
+        self.assertEqual(self.row(report, self.app)["version"], "1.1.0")
+        self.assertEqual([p["state"] for p in self.look()["places"] if p["behind"]], [])
+
+    def test_nothing_is_replaced_there_while_an_agent_works_or_against_its_owner(self):
+        parcel = self.pack(*self.everything)
+        self.table = b"login\npython3 spool-home/worker.py --once\n"
+        self.assertEqual(self.look()["status"], "busy")
+        self.assertEqual(self.send(parcel)["reason"], "agent_works")
+        self.table = b"login\n"
+        (self.home / ".local/share/spool/updates").mkdir(parents=True)
+        (self.home / ".local/share/spool/updates/off").touch()
+        self.assertEqual(self.look(), {"version": 1, "status": "off", "target": self.target, "places": []})
+        self.assertEqual(self.send(parcel)["reason"], "off")
+        self.assertEqual(updater.here("cli", self.old, self.target), "1.0.0")
+
+    def test_what_is_in_use_there_is_exchanged_later_without_sending_it_again(self):
+        self.running = [self.old]
+        report = self.send(self.pack(*self.everything))
+        self.assertEqual(self.row(report, self.old)["state"], "ready")
+        found = {p["kind"]: p for p in self.look()["places"]}["cli"]
+        self.assertEqual((found["behind"], found["known"], found["staged"], found["busy"]), (True,) * 4)
+        self.running = []
+        parcel = self.pack()
+        self.assertTrue(parcel.endswith(b"\n") and parcel.count(b"\n") == 1)
+        self.assertEqual(self.row(self.send(parcel), self.old)["version"], "1.1.0")
+
+    def test_a_file_that_was_changed_or_cut_off_on_its_way_is_never_started(self):
+        parcel = self.pack(*self.everything)
+        at = parcel.index(b"spool 1.1.0")
+        for bad in (parcel[:at] + b"spool 6" + parcel[at + 7:], parcel[:-20]):
+            report = self.send(bad)
+            self.assertIn("digest_mismatch" if len(bad) == len(parcel) else "download_incomplete", json.dumps(report))
+            self.assertEqual(updater.here("cli", self.old, self.target), "1.0.0")
+            updater.PARCEL = None
+
+    def test_files_are_fetched_once_for_all_other_computers(self):
+        self.pack(*self.everything)
+        self.github.calls.clear()
+        self.pack(*self.everything)
+        self.assertFalse([call for call in self.github.calls if "download" in call])
+
+
+class WindowsTests(KeepTests):
+    """The setup program does the work there, and nobody may write to what runs."""
+
+    target = updater.WIN
+
+    def setUp(self):
+        super().setUp()
+        self.folder = self.home / "local/Spool"
+        self.folder.mkdir(parents=True)
+        self.shell = self.folder / "spool-desktop.exe"
+        self.shell.write_bytes(b"app")
+        self.engine = self.folder / "spool.exe"
+        self.engine.write_bytes(self.github.files["spool-v1.0.0-x86_64-pc-windows-msvc.exe"])
+
+    def setup(self, program):
+        self.engine.write_bytes(self.github.files[program.name.replace("Spool", "spool").replace("-setup", "")])
+        return 0, b""
+
+    def test_the_setup_program_runs_once_the_app_has_ended(self):
+        self.github.publish("v1.1.0")
+        self.running = [self.shell]
+        row = self.row(self.keep("due", self.engine), self.shell)
+        self.assertEqual((row["state"], row["reason"]), ("ready", "in_use"))
+        self.running = []
+        self.assertEqual(self.row(self.keep("finish", self.engine), self.shell)["version"], "1.1.0")
+
+    def test_a_setup_program_that_changes_nothing_is_a_failed_try(self):
+        self.github.publish("v1.1.0")
+        with patch.object(self, "setup", return_value=(0, b"")):
+            row = self.row(self.keep("due", self.engine), self.shell)
+        self.assertEqual((row["state"], row["reason"], row["tries"]), ("waiting", "setup_failed", 1))
+
+    def test_a_build_of_ones_own_stays(self):
+        self.engine.write_bytes(self.engine.read_bytes()[:40] + b"mine" + self.engine.read_bytes()[44:])
+        self.github.publish("v1.1.0")
+        self.assertEqual(self.row(self.keep("due", self.engine), self.shell)["state"], "own")
+
+
+class LinuxTests(KeepTests):
+    """A package needs an administrator, so a person installs it."""
+
+    target = updater.LINUX
+
+    def test_a_package_is_checked_and_named(self):
+        folder = self.home / "usr/bin"
+        folder.mkdir(parents=True)
+        (folder / "spool-desktop").write_bytes(b"app")
+        engine = folder / "spool"
+        engine.write_bytes(self.github.files["spool-v1.0.0-x86_64-unknown-linux-gnu"])
+        self.github.publish("v1.1.0")
+        real = updater.inspect_package
+        with patch.object(updater, "inspect_package", side_effect=real) as checked:
+            row = self.row(self.keep("due", engine), folder / "spool-desktop")
+        self.assertEqual((row["state"], row["reason"]), ("manual", "package"))
+        self.assertTrue(checked.called and row["package"].endswith("Spool-v1.1.0-x86_64-unknown-linux-gnu.deb"))
+        self.assertTrue(Path(row["package"]).is_file())
+
+
+for case in (PeerTests, WindowsTests, LinuxTests):
+    # Everything else is the same for a Mac and is tried there.
+    for inherited in [name for name in dir(KeepTests) if name.startswith("test_")]:
+        if inherited not in vars(case):
+            setattr(case, inherited, None)
+
+
+class ProcessTests(unittest.TestCase):
+    @unittest.skipIf(os.name == "nt", "Windows says it when the file is opened")
+    def test_the_real_list_names_the_file_a_program_runs_from(self):
+        sleep = Path("/bin/sleep").resolve()
+        child = updater.subprocess.Popen([str(sleep), "60"])
+        try:
+            self.assertIn((child.pid, sleep), list(updater.processes()))
+            self.assertEqual(updater.words(child.pid).split(), [os.fsencode(sleep), b"60"])
+            self.assertIn(os.fsencode(sleep) + b" 60", updater.words())
+            self.assertTrue(updater.in_use(sleep) and updater.in_use(sleep.parent))
+        finally:
+            child.kill()
+            child.wait()
+        self.assertNotIn((child.pid, sleep), list(updater.processes()))
+        self.assertFalse(updater.in_use(Path(__file__).resolve()))
+
+
+if __name__ == "__main__":
+    unittest.main()

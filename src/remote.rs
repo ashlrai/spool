@@ -1053,7 +1053,7 @@ impl Server {
         Ok(json!({"paused":paused}))
     }
 
-    /// This program again, for work that outlives a request.
+    /// Spool again, for work that outlives a request. A newer one if it came.
     fn spool(&self, args: &[&str]) -> Result<Command> {
         if let Some(reviewed) = &self.reviewed {
             ensure!(
@@ -1061,7 +1061,7 @@ impl Server {
                 "The pool changed. Review it in Spool on your computer"
             );
         }
-        let mut command = Command::new(std::env::current_exe()?);
+        let mut command = Command::new(crate::upkeep::program()?);
         command
             .current_dir(self.pool.parent().context("pool folder")?)
             .arg("--pool")

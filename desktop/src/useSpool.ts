@@ -1,12 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Theme } from './layout'
-import { invoke } from '@tauri-apps/api/core'
+import { dispatch } from './dispatch'
+import { stood, useLasting } from './lasting'
+import { useRenewal } from './Renewal'
 import type { Access, Catalog, Control, Draft, Factory, History, LeadFocus, Maintenance, Operation, Page, Setup, Sheet, Snapshot, Turn, Workspace } from './types'
 import { leaderRouting, workerName } from './model'
 
-function dispatch<T>(token:string,request:Operation){
-  return invoke<T>('dispatch',{token,request})
-}
 const seconds=()=>Math.floor(Date.now()/1000)
 const errorText=(e:unknown)=>e instanceof Error ? e.message : String(e)
 const emptyHistory: History = {turns:[],unreadable:0}
@@ -29,8 +28,8 @@ export function useSpool(){
   const [snapshot,setSnapshot]=useState<Snapshot|null>(null)
   const [history,setHistory]=useState<History>(emptyHistory)
   const [sheet,setSheet]=useState<Sheet|null>(null)
-  const [page,setPage]=useState<Page>('overview')
-  const [panel,setPanel]=useState(window.innerWidth>=1140)
+  const [page,setPage]=useLasting<Page>('page','overview')
+  const [panel,setPanel]=useLasting('panel',window.innerWidth>=1140)
   const [theme,setTheme]=useState<Theme>(()=>{
     const saved=localStorage.getItem('theme')
     if(saved==='light'||saved==='dim'||saved==='dark')return saved
@@ -45,7 +44,7 @@ export function useSpool(){
   const [chosen,setChosen]=useState<string[]|null>(null)
   const [pending,setPending]=useState<{id:string;message:string}|null>(null)
   const [sending,setSending]=useState(false)
-  const [query,setQuery]=useState('')
+  const [query,setQuery]=useLasting('query','')
   const [pendingOp,setPendingOp]=useState(false)
   const active=useRef('')
   const epoch=useRef(0)
@@ -59,6 +58,7 @@ export function useSpool(){
   const call=useCallback(<T,>(request:Operation)=>dispatch<T>(token,request),[token])
   const report=useCallback((e:unknown)=>{setNotice('');setError(errorText(e))},[])
   const tell=useCallback((txt:string)=>{setError('');setNotice(txt)},[])
+  const renewal=useRenewal(loading,!loading&&(!session||!!snapshot||!!readError),tell,report)
   const navigate=useCallback((p:Page,text='')=>{setPage(p);setSheet(null);setQuery(text)},[])
   const close=useCallback(()=>{setSheet(null)},[])
   const open=useCallback((value:Sheet)=>{setError('');setSheet(value)},[])
@@ -91,7 +91,7 @@ export function useSpool(){
   useEffect(()=>{
     let mounted=true
     dispatch<Catalog>('' ,{op:'catalog'}).then(c=>{if(mounted)setCatalog(c)}).catch(report)
-    dispatch<Workspace|null>('',{op:'bootstrap'}).then(ws=>{if(mounted&&ws)select(ws)})
+    dispatch<Workspace|null>('',{op:'bootstrap'}).then(ws=>{if(mounted&&ws)select(ws,!stood)})
       .catch(report).finally(()=>{if(mounted)setLoading(false)})
     return()=>{mounted=false}
   },[select,report])
@@ -249,6 +249,6 @@ export function useSpool(){
   }
   return {session,loading,catalog,snapshot,history,page,panel,setPanel,theme,setTheme,notice,error,readError,now,
     sheet,open,close,refreshing,working,pendingOp,leaders,pending,sending,query,setQuery,navigate,
-    call,report,tell,pull,pullHistory,perform,requireTrust,choose,practice,create,settings,configureMaintenance,monitorUsage,preview,submit,control,turn,work,saveRouting,leadFirst,ask,copy}
+    call,report,tell,pull,pullHistory,perform,requireTrust,choose,practice,create,settings,configureMaintenance,monitorUsage,preview,submit,control,turn,work,saveRouting,leadFirst,ask,copy,...renewal}
 }
 export type App=ReturnType<typeof useSpool>

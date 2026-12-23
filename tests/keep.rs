@@ -1,0 +1,827 @@
+//! Spool keeps itself up to date: the real engine, the real installer and a
+//! release that is made here. GitHub, `gh`, `open` and `ssh` are stand-ins that
+//! are found first. No network, no account and no home folder of a person.
+#![cfg(unix)]
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::{BufRead, BufReader, Write},
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+    process::{Child, Command, Output, Stdio},
+    sync::OnceLock,
+    thread::sleep,
+    time::{Duration, Instant},
+};
+
+const OLD: &str = env!("CARGO_PKG_VERSION");
+
+/// Python as the engine and an SSH computer find it. It takes install.py as they
+/// send it, and answers for GitHub from a folder.
+const PYTHON: &str = r#"
+import hashlib, json, os, pathlib, sys, time
+root, real, words = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3:]
+if words[2:3] == ["-"]:
+    source = sys.stdin.buffer.read()
+elif words[2:3] == ["-c"] and "sys.stdin.buffer.read" in words[3]:
+    source = sys.stdin.buffer.read(int(words[3].rpartition("read(")[2].partition(")")[0]))
+    del words[3]
+else:
+    os.execv(real, [real, *words])
+sys.argv = words[2:]
+if b"class Keeper" not in source:
+    exec(compile(source, "sent", "exec"), {"__name__": "__main__"})
+    sys.exit()
+spool = {"__name__": "spool"}
+exec(compile(source, "install.py", "exec"), spool)
+(root / "asked").open("a").write(" ".join(sys.argv[1:3]) + "\n")
+if os.environ["HOME"].endswith("there"):
+    if (root / "old").exists():
+        sys.version_info = (3, 8, 20)
+    if (root / "full").exists():
+        spool["shutil"].disk_usage = lambda folder: type("Disk", (), {"free": 0})
+while (root / "hold").exists():
+    time.sleep(0.02)
+sent, swap = spool["fetch"], spool["mac_replace"]
+
+def github(url, limit, file=None):
+    if spool["PARCEL"]:
+        return sent(url, limit, file)
+    if (root / "offline").exists():
+        raise spool["Stop"]("network_error")
+    with (root / "github").open("a") as log:
+        print(url, file=log)
+    path = url.partition("/repos/" + spool["REPO"])[2]
+    if file:
+        tag, name = url.split("/")[-2:]
+        kind = {"spool": "cli", "Spool": "desktop"}[name[:5]] if "intoto" not in name else "proof"
+        return file.write((root / "releases" / tag / kind).read_bytes())
+    if "/releases" not in path and "/git/" not in path:
+        return {"id": spool["REPO_ID"], "full_name": spool["REPO"], "private": False, "default_branch": "main"}
+    tag = path.rpartition("/")[2]
+    if tag == "latest":
+        tag = max((f.name for f in (root / "releases").iterdir()), key=spool["tag_version"])
+    if "/git/" in path:
+        return {"ref": "refs/tags/" + tag, "object": {"type": "commit", "sha": hashlib.sha1(tag.encode()).hexdigest()}}
+    files = root / "releases" / tag
+    if not files.exists():
+        return None
+    assets, target = [], spool["host"]()
+    for kind in ("cli", "desktop"):
+        names = zip(spool["names"](kind, target, tag), (kind, "proof"))
+        assets += [(n, files / f) for n, f in names if (files / f).exists() and n not in dict(assets)]
+    return {"draft": False, "prerelease": False, "published_at": "now", "tag_name": tag, "body": "- Something new",
+            "assets": [{"name": n, "state": "uploaded", "size": f.stat().st_size,
+                        "digest": "sha256:" + hashlib.sha256(f.read_bytes()).hexdigest()} for n, f in assets]}
+
+def replace(*args):
+    if (root / "stuck").exists():
+        raise spool["Stop"]("swap_failed")
+    return swap(*args)
+
+spool.update(fetch=github, mac_replace=replace, APPLICATIONS=root / "Applications")
+report = spool["main"]()
+print(json.dumps(report))
+sys.exit(2 if report["status"] == "error" else 0)
+"#;
+
+/// GitHub's command line, which says yes to every file of a release.
+const GH: &str = r#"#!/bin/sh
+[ "$1" = --version ] && { echo "gh version 2.88.1 (2026-03-12)"; exit; }
+[ -e ROOT/forged ] && exit 1
+sum=$(shasum -a 256 "$3" 2>/dev/null || sha256sum "$3")
+cat <<END
+[{"verificationResult":{"statement":{"predicateType":"https://slsa.dev/provenance/v1",
+"subject":[{"name":"$(basename "$3")","digest":{"sha256":"${sum%% *}"}}]}}}]
+END
+"#;
+
+/// The list of processes without those of whoever runs this test.
+const PS: &str = r#"#!/bin/sh
+[ "$1" = -p ] && exec /bin/ps "$@"
+cat ROOT/processes 2>/dev/null
+exit 0
+"#;
+
+const SSH: &str = r#"#!/bin/sh
+for last; do :; done
+echo call >> ROOT/calls
+[ -e ROOT/away ] && exit 255
+HOME=ROOT/there exec /bin/sh -c "$last"
+"#;
+
+/// Opens nothing. A page that stands where it was takes the note away.
+const OPEN: &str = r#"#!/bin/sh
+echo "$@" >> ROOT/opened
+ROOT/home/Applications/Spool.app/Contents/MacOS/spool --version >> ROOT/opened
+[ -e ROOT/broken ] || rm -f ROOT/saved.json
+exit 0
+"#;
+
+const WORKER: &str = r#"
+import json, sys, time
+from pathlib import Path
+root = Path(sys.argv[1])
+if "--probe" in sys.argv:
+    print(json.dumps(dict(version=1, state="available", evidence="worker_ready")))
+    sys.exit(0)
+json.load(sys.stdin)
+(root / "started").touch()
+deadline = time.monotonic() + 60
+while not (root / "release").exists() and time.monotonic() < deadline:
+    time.sleep(0.02)
+print(json.dumps(dict(brief="done", edits={"code":"fixed\n"})))
+"#;
+
+/// The next version that is as long as this one, so that it fits into its place.
+fn newer() -> String {
+    let mut parts: Vec<u32> = OLD.split('.').map(|part| part.parse().unwrap()).collect();
+    let grows = |part: &u32| part.to_string().len() == (part + 1).to_string().len();
+    *parts.iter_mut().rfind(|part| grows(part)).unwrap() += 1;
+    parts
+        .iter()
+        .map(u32::to_string)
+        .collect::<Vec<_>>()
+        .join(".")
+}
+
+fn sign(path: &Path) {
+    if cfg!(target_os = "macos") {
+        let mut sign = Command::new("/usr/bin/codesign");
+        let done = sign.args(["--force", "--sign", "-"]).arg(path).output();
+        assert!(done.unwrap().status.success());
+    }
+}
+
+/// This engine as the next release would have it.
+fn next_engine() -> &'static Path {
+    static ENGINE: OnceLock<PathBuf> = OnceLock::new();
+    ENGINE.get_or_init(|| {
+        let mut data = fs::read(env!("CARGO_BIN_EXE_spool")).unwrap();
+        let (old, new) = (OLD.as_bytes(), newer());
+        for at in 0..data.len() - old.len() {
+            if &data[at..at + old.len()] == old {
+                data[at..at + old.len()].copy_from_slice(new.as_bytes());
+            }
+        }
+        let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("next-engine");
+        fs::write(&path, data).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        sign(&path);
+        path
+    })
+}
+
+struct Computer(tempfile::TempDir);
+
+impl Computer {
+    fn new() -> Self {
+        let computer = Self(tempfile::tempdir().unwrap());
+        for folder in ["bin", "home", "there/.local/bin", "Applications"] {
+            fs::create_dir_all(computer.path(folder)).unwrap();
+        }
+        let root = computer.path("");
+        let root = root.to_str().unwrap().trim_end_matches('/');
+        let real = Command::new("python3")
+            .args(["-c", "import sys; print(sys.executable)"])
+            .output()
+            .unwrap();
+        let real = String::from_utf8(real.stdout).unwrap();
+        let real = real.trim();
+        fs::write(computer.path("python.py"), PYTHON).unwrap();
+        let python =
+            format!("#!/bin/sh\nexec {real} -I -S -X utf8 {root}/python.py {root} {real} \"$@\"\n");
+        for (name, text) in [
+            ("bin/python3", &*python),
+            ("there/.local/bin/python3", &*python),
+            ("bin/gh", GH),
+            ("bin/ps", PS),
+            ("there/.local/bin/ps", PS),
+            ("bin/ssh", SSH),
+            ("bin/open", OPEN),
+        ] {
+            let path = computer.path(name);
+            fs::write(&path, text.replace("ROOT", root)).unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        computer.publish(OLD, Path::new(env!("CARGO_BIN_EXE_spool")));
+        computer
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.0.path().canonicalize().unwrap().join(name)
+    }
+
+    fn publish(&self, version: &str, engine: &Path) {
+        let folder = self.path("releases").join(format!("v{version}"));
+        fs::create_dir_all(&folder).unwrap();
+        fs::copy(engine, folder.join("cli")).unwrap();
+        fs::write(folder.join("proof"), format!("proof of {version}")).unwrap();
+    }
+
+    fn release(&self) {
+        self.publish(&newer(), next_engine());
+    }
+
+    /// What the one-line installer leaves behind.
+    fn tool(&self, home: &str) -> PathBuf {
+        let path = self.path(home).join(".local/bin/spool");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::copy(env!("CARGO_BIN_EXE_spool"), &path).unwrap();
+        path
+    }
+
+    fn command(&self, program: &Path, args: &[&str]) -> Command {
+        let mut command = Command::new(program);
+        let path = std::env::var("PATH").unwrap();
+        command
+            .current_dir(self.path(""))
+            .env("HOME", self.path("home"))
+            .env("PATH", format!("{}:{path}", self.path("bin").display()))
+            // How long the new app may take until it stands where it was.
+            .env("SPOOL_TEST_UPDATES", "2")
+            .env_remove("DISABLE_UPDATES")
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        command
+    }
+
+    fn run(&self, program: &Path, args: &[&str]) -> Output {
+        self.command(program, args).output().unwrap()
+    }
+
+    fn json(&self, program: &Path, args: &[&str]) -> Value {
+        let out = self.run(program, args);
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{args:?} {said}");
+        serde_json::from_slice(&out.stdout).unwrap()
+    }
+
+    fn update(&self, program: &Path) -> Value {
+        self.json(program, &["upkeep", "self", "update"])["spool"].clone()
+    }
+
+    fn record(&self) -> PathBuf {
+        self.path("home/.local/share/spool/updates/auto.json")
+    }
+
+    /// As if six hours had passed.
+    fn later(&self) {
+        let mut record: Value = serde_json::from_slice(&fs::read(self.record()).unwrap()).unwrap();
+        record["next_at"] = json!(0);
+        fs::write(self.record(), record.to_string()).unwrap();
+        let _ = fs::remove_file(self.record().with_file_name("begun"));
+    }
+
+    fn factory(&self, host: Option<&str>) {
+        fs::write(self.path("worker.py"), WORKER).unwrap();
+        fs::write(self.path("code"), "broken\n").unwrap();
+        let mut worker = json!({"group":"shared","units":1,"context_bytes":8192,"probe":true,
+            "command":["python3","-I","-S",self.path("worker.py"),self.path("")]});
+        if let Some(host) = host {
+            worker["host"] = json!(host);
+            worker["command"] = json!(["python3", "-I", "-S", "spool-home/worker.py", "ollama"]);
+        }
+        let pool = json!({"version":1,"default":"solo","resources":{"solo":worker},
+            "groups":{"shared":{"billing":"local","slots":1,"limit":30}},
+            "actions":{"solo":{"writer":"solo"}}});
+        fs::write(self.path("pool.json"), pool.to_string()).unwrap();
+        let mission = json!({"version":1,"family":"repair","goal":"fix","root":".","files":["code"],
+            "writable":["code"],"verify":["grep","-qx","fixed","code"],"budget":2,"timeout_ms":60000});
+        fs::write(self.path("m.json"), mission.to_string()).unwrap();
+        fs::create_dir_all(self.path(".spool")).unwrap();
+    }
+}
+
+/// An app as small as one can be: the engine beside a program that runs until its
+/// input ends.
+#[cfg(target_os = "macos")]
+impl Computer {
+    fn app(&self) -> PathBuf {
+        self.path("home/Applications/Spool.app")
+    }
+
+    fn publish_app(&self, version: &str, engine: &Path) {
+        static SHELL: OnceLock<PathBuf> = OnceLock::new();
+        let shell = SHELL.get_or_init(|| {
+            let shell = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shell");
+            let code = shell.with_extension("c");
+            fs::write(
+                &code,
+                "#include <stdio.h>\nint main(void) { while (getchar() != EOF); }\n",
+            )
+            .unwrap();
+            let mut build = Command::new("cc");
+            assert!(
+                build
+                    .arg("-o")
+                    .arg(&shell)
+                    .arg(code)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            shell
+        });
+        let app = self.path("made").join(version).join("Spool.app");
+        let programs = app.join("Contents/MacOS");
+        fs::create_dir_all(&programs).unwrap();
+        fs::copy(engine, programs.join("spool")).unwrap();
+        fs::copy(shell, programs.join("spool-desktop")).unwrap();
+        let entries: String = [
+            ("CFBundleIdentifier", "ai.ashlr.spool"),
+            ("CFBundleExecutable", "spool-desktop"),
+            ("CFBundlePackageType", "APPL"),
+            ("CFBundleShortVersionString", version),
+        ]
+        .iter()
+        .map(|(key, value)| format!("<key>{key}</key><string>{value}</string>"))
+        .collect();
+        let list = format!("<plist version=\"1.0\"><dict>{entries}</dict></plist>");
+        fs::write(app.join("Contents/Info.plist"), list).unwrap();
+        sign(&programs.join("spool-desktop"));
+        sign(&app);
+        let mut pack = Command::new("/usr/bin/ditto");
+        pack.args(["-c", "-k", "--keepParent"]).arg(&app);
+        let file = self.path("releases").join(format!("v{version}/desktop"));
+        assert!(pack.arg(file).status().unwrap().success());
+    }
+
+    /// The app of this version, open, and the next one released.
+    fn open_app(&self) -> Ended {
+        self.publish_app(OLD, Path::new(env!("CARGO_BIN_EXE_spool")));
+        let mut unpack = Command::new("/usr/bin/ditto");
+        unpack
+            .args(["-x", "-k"])
+            .arg(self.path("releases").join(format!("v{OLD}/desktop")));
+        assert!(
+            unpack
+                .arg(self.path("home/Applications"))
+                .status()
+                .unwrap()
+                .success()
+        );
+        self.release();
+        self.publish_app(&newer(), next_engine());
+        self.start_app()
+    }
+
+    fn start_app(&self) -> Ended {
+        let mut app = Command::new(self.app().join("Contents/MacOS/spool-desktop"));
+        Ended(app.stdin(Stdio::piped()).spawn().unwrap())
+    }
+
+    fn engine(&self) -> PathBuf {
+        self.app().join("Contents/MacOS/spool")
+    }
+
+    /// The app writes down where it stands, hands over and ends.
+    fn restart(&self, app: Ended) -> Vec<String> {
+        fs::write(self.path("saved.json"), "{}").unwrap();
+        let _ = fs::remove_file(self.path("opened"));
+        let bundle = self.app();
+        let saved = self.path("saved.json");
+        let words = [
+            "upkeep",
+            "finish-desktop",
+            "--reopen",
+            bundle.to_str().unwrap(),
+        ];
+        let words = [&words[..], &["--saved", saved.to_str().unwrap()]].concat();
+        let mut helper = Ended(self.command(&self.engine(), &words).spawn().unwrap());
+        wait("the helper", || self.path("asked").exists());
+        assert_eq!(version(&self.engine()), OLD);
+        assert!(!self.path("opened").exists());
+        drop(app);
+        assert!(helper.0.wait().unwrap().success());
+        let opened = fs::read_to_string(self.path("opened")).unwrap();
+        let mut lines = opened.lines();
+        let mut versions = vec![];
+        while let (Some(how), Some(version)) = (lines.next(), lines.next()) {
+            assert_eq!(how, format!("-g {}", bundle.display()));
+            versions.push(version.trim_start_matches("spool ").to_owned());
+        }
+        versions
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn the_app_is_exchanged_once_it_has_ended_and_opens_again_behind_the_others() {
+    let computer = Computer::new();
+    let app = computer.open_app();
+    let tool = computer.tool("home");
+    let said = computer.update(&computer.engine());
+    assert_eq!(said["ready"], json!(newer()), "{said}");
+    let answer = said["answer"].as_str().unwrap();
+    assert!(answer.contains("once nobody uses the old one"), "{answer}");
+    let _ = fs::remove_file(computer.path("asked"));
+    assert_eq!(computer.restart(app), [newer()]);
+    // The command line reads the same files, so it came with the app.
+    assert_eq!(version(&tool), newer());
+    assert!(!computer.path("saved.json").exists());
+    let said = &computer.json(&computer.engine(), &["upkeep", "status"])["spool"];
+    assert_eq!(said["updated"]["from"], OLD, "{said}");
+    assert!(said["ready"].is_null() && said["failed"].is_null());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn an_exchange_that_fails_opens_the_old_app_and_is_not_tried_for_ever() {
+    let computer = Computer::new();
+    let mut app = computer.open_app();
+    fs::write(computer.path("stuck"), "").unwrap();
+    let said = || computer.json(&computer.engine(), &["upkeep", "status"])["spool"].clone();
+    computer.update(&computer.engine());
+    for failed in [false, true] {
+        assert_eq!(said()["ready"], json!(newer()));
+        let _ = fs::remove_file(computer.path("asked"));
+        assert_eq!(computer.restart(app), [OLD]);
+        app = computer.start_app();
+        let answer = said()["answer"].as_str().unwrap().to_owned();
+        assert!(answer.contains("could not take its place"), "{answer}");
+        assert_eq!(said()["failed"].is_string(), failed, "{}", said());
+        computer.later();
+        computer.json(&computer.engine(), &["upkeep", "keep"]);
+    }
+    assert!(said()["ready"].is_null(), "it would end the app for ever");
+    // A click tries again.
+    fs::remove_file(computer.path("stuck")).unwrap();
+    assert_eq!(computer.update(&computer.engine())["ready"], json!(newer()));
+    let _ = fs::remove_file(computer.path("asked"));
+    assert_eq!(computer.restart(app), [newer()]);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn an_app_that_does_not_open_gives_way_to_the_one_before() {
+    let computer = Computer::new();
+    let app = computer.open_app();
+    computer.update(&computer.engine());
+    fs::write(computer.path("broken"), "").unwrap();
+    let _ = fs::remove_file(computer.path("asked"));
+    assert_eq!(computer.restart(app), [newer(), OLD.into()]);
+    let _app = computer.start_app();
+    computer.later();
+    computer.json(&computer.engine(), &["upkeep", "keep"]);
+    let said = &computer.json(&computer.engine(), &["upkeep", "status"])["spool"];
+    let failed = said["failed"].as_str().unwrap();
+    assert!(failed.contains("did not open"), "{failed}");
+    assert!(said["ready"].is_null());
+}
+
+fn version(program: &Path) -> String {
+    let out = Command::new(program).arg("--version").output().unwrap();
+    let said = String::from_utf8(out.stdout).unwrap();
+    said.trim().trim_start_matches("spool ").into()
+}
+
+fn wait(what: &str, done: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !done() {
+        assert!(start.elapsed() < Duration::from_secs(60), "{what}");
+        sleep(Duration::from_millis(20));
+    }
+}
+
+struct Ended(Child);
+impl Drop for Ended {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[test]
+fn any_command_brings_the_next_release_and_nobody_waits_for_it() {
+    let computer = Computer::new();
+    let tool = computer.tool("home");
+    // Whoever just installed it has the newest one.
+    let quick = ["schema", "pool"];
+    computer.json(&tool, &quick);
+    assert!(computer.record().exists() && !computer.path("asked").exists());
+
+    computer.release();
+    computer.later();
+    fs::write(computer.path("hold"), "").unwrap();
+    computer.json(&tool, &quick);
+    computer.json(&tool, &quick);
+    wait("a pass", || computer.path("asked").exists());
+    assert_eq!(version(&tool), OLD);
+    fs::remove_file(computer.path("hold")).unwrap();
+    wait("the exchange", || version(&tool) == newer());
+    let status = || computer.json(&tool, &["upkeep", "status"])["spool"].clone();
+    wait("its record", || status()["updated"]["to"] == json!(newer()));
+    assert_eq!(status()["notes"], json!(["Something new"]));
+    assert_eq!(
+        fs::read_to_string(computer.path("asked")).unwrap(),
+        "keep --when\n",
+        "two commands start one pass"
+    );
+    assert_eq!(fs::read_dir(tool.parent().unwrap()).unwrap().count(), 1);
+
+    // Somebody may never run anything but this.
+    computer.later();
+    fs::remove_file(computer.path("asked")).unwrap();
+    status();
+    wait("the next pass", || computer.path("asked").exists());
+}
+
+#[test]
+fn whoever_turns_it_off_is_left_alone_for_good() {
+    for by_variable in [true, false] {
+        let computer = Computer::new();
+        let tool = computer.tool("home");
+        computer.release();
+        if by_variable {
+            let mut any = computer.command(&tool, &["schema", "pool"]);
+            assert!(any.env("DISABLE_UPDATES", "1").status().unwrap().success());
+        } else {
+            let off = computer.json(&tool, &["upkeep", "self", "off"]);
+            assert_eq!(off["status"], "off");
+        }
+        for args in [
+            &["schema", "pool"][..],
+            &["upkeep", "keep"],
+            &["upkeep", "self", "update"],
+        ] {
+            computer.run(&tool, args);
+        }
+        assert_eq!(version(&tool), OLD);
+        assert!(!computer.path("asked").exists());
+        let status = computer.json(&tool, &["upkeep", "status"]);
+        assert_eq!(status["spool"]["on"], false, "{status}");
+        let answer = status["spool"]["answer"].as_str().unwrap();
+        let why = if by_variable {
+            "DISABLE_UPDATES=1"
+        } else {
+            "you"
+        };
+        assert!(answer.contains(why), "{answer}");
+        assert_eq!(
+            computer.json(&tool, &["upkeep", "self", "on"])["status"],
+            "on"
+        );
+        assert_eq!(computer.update(&tool)["updated"]["to"], json!(newer()));
+        assert_eq!(version(&tool), newer());
+    }
+}
+
+#[test]
+fn a_build_of_ones_own_and_a_forged_release_change_nothing() {
+    let computer = Computer::new();
+    computer.release();
+    // The checkout itself, and a release whose proof does not hold.
+    let own = Path::new(env!("CARGO_BIN_EXE_spool"));
+    let without = Command::new(own)
+        .env("HOME", computer.path("home"))
+        .env_remove("SPOOL_TEST_UPDATES")
+        .args(["upkeep", "self", "update"])
+        .output()
+        .unwrap();
+    let said: Value = serde_json::from_slice(&without.stdout).unwrap();
+    assert_eq!(said["spool"]["on"], Value::Null, "{said}");
+    assert!(!computer.record().exists());
+
+    let tool = computer.tool("home");
+    fs::write(computer.path("forged"), "").unwrap();
+    let said = computer.update(&tool);
+    assert_eq!(version(&tool), OLD, "{said}");
+    let answer = said["answer"].as_str().unwrap();
+    assert!(answer.contains("proof"), "{answer}");
+}
+
+#[test]
+fn an_updater_that_cannot_run_says_why_and_is_not_tried_with_every_command() {
+    let computer = Computer::new();
+    let tool = computer.tool("home");
+    computer.factory(None);
+    computer.release();
+    let python = computer.path("bin/python3");
+    let works = fs::read(&python).unwrap();
+    fs::write(&python, "#!/bin/sh\necho run >> starts\nexit 1\n").unwrap();
+    // The very first command, so nothing is there to write it into.
+    let first = computer.run(&tool, &["upkeep", "self", "update"]);
+    assert!(!first.status.success());
+    let said = computer.json(&tool, &["upkeep", "status"])["spool"].clone();
+    let answer = said["answer"].as_str().unwrap();
+    assert!(answer.contains("Python 3.9"), "{answer}");
+    let record: Value = serde_json::from_slice(&fs::read(computer.record()).unwrap()).unwrap();
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+    let next = record["next_at"].as_u64().unwrap();
+    assert!((now + 600..now + 1200).contains(&next), "{record}");
+
+    // Whoever looks closer sees what happened and what to do.
+    let look = [
+        "--pool",
+        "pool.json",
+        "upkeep",
+        "check",
+        "--tool",
+        "codex",
+        "--spool",
+    ];
+    let releases = computer.json(&tool, &look)["releases"].clone();
+    for kind in ["cli", "desktop"] {
+        let half = &releases[kind];
+        assert_eq!(half["reason"], "installer_unavailable", "{releases}");
+        assert_eq!(half["detail"], "invalid release response", "{releases}");
+        let next = half["next"].as_str().unwrap();
+        assert!(next.contains(&format!("spool upkeep self status --kind {kind}")));
+    }
+    fs::write(&python, works).unwrap();
+    assert_eq!(computer.update(&tool)["updated"]["to"], json!(newer()));
+}
+
+#[test]
+fn a_rollback_stays_until_the_next_version() {
+    let computer = Computer::new();
+    let tool = computer.tool("home");
+    computer.factory(None);
+    computer.release();
+    computer.update(&tool);
+    let back = computer.json(
+        &tool,
+        &["--pool", "pool.json", "upkeep", "self", "rollback"],
+    );
+    assert_eq!(back["status"], "rolled_back", "{back}");
+    assert_eq!(version(&tool), OLD);
+    computer.later();
+    // The service asks like this between two rounds.
+    let args = ["--pool", "pool.json", "upkeep", "maintain", "--if-due"];
+    let kept = computer.json(&tool, &args);
+    assert_eq!(kept["status"], "disabled");
+    assert_eq!(kept["spool"]["status"], "complete", "{kept}");
+    assert_eq!(version(&tool), OLD);
+    let status = computer.json(&tool, &["--pool", "pool.json", "upkeep", "status"]);
+    let answer = status["spool"]["answer"].as_str().unwrap();
+    assert!(answer.contains("You went back"), "{answer}");
+}
+
+#[test]
+fn whoever_has_only_the_command_line_can_go_back() {
+    let computer = Computer::new();
+    let tool = computer.tool("home");
+    computer.release();
+    computer.update(&tool);
+    assert_eq!(version(&tool), newer());
+    // A pool that somebody named is not left out, because agents may work there.
+    let named = ["--pool", "other.json", "upkeep", "self", "rollback"];
+    assert!(!computer.run(&tool, &named).status.success());
+    assert_eq!(version(&tool), newer());
+    let back = computer.json(&tool, &["upkeep", "self", "rollback"]);
+    assert_eq!(back["status"], "rolled_back", "{back}");
+    assert_eq!(version(&tool), OLD);
+}
+
+#[test]
+fn a_shift_goes_on_while_the_program_under_it_is_exchanged() {
+    let computer = Computer::new();
+    let tool = computer.tool("home");
+    computer.factory(None);
+    computer.json(
+        &tool,
+        &[
+            "--pool",
+            "pool.json",
+            "queue",
+            "add",
+            "m.json",
+            "--id",
+            "job",
+        ],
+    );
+    let work = ["--pool", "pool.json", "queue", "work"];
+    let mut shift = Ended(computer.command(&tool, &work).spawn().unwrap());
+    wait("an agent at work", || computer.path("started").exists());
+    computer.release();
+    computer.later();
+    let args = ["--pool", "pool.json", "upkeep", "maintain", "--if-due"];
+    let kept = computer.json(&tool, &args);
+    assert_eq!(kept["spool"]["status"], "complete", "{kept}");
+    assert_eq!(version(&tool), newer());
+    fs::write(computer.path("release"), "").unwrap();
+    assert!(shift.0.wait().unwrap().success());
+    let jobs = computer.json(&tool, &["--pool", "pool.json", "queue", "status"]);
+    assert_eq!(jobs["counts"]["verified"], 1, "{jobs}");
+}
+
+/// A client keeps such a bridge for days, and it stops if its program changes.
+#[test]
+fn a_bridge_serves_on_and_its_settings_name_the_installed_program() {
+    let computer = Computer::new();
+    let tool = computer.tool("home");
+    computer.factory(None);
+    computer.json(
+        &tool,
+        &["--pool", "pool.json", "team", "init", "--share-all"],
+    );
+    let config = ["--pool", "pool.json", "mcp", "--agent", "solo", "--config"];
+    let config = computer.json(&tool, &config)["mcpServers"]["spool-team"].clone();
+    assert_eq!(config["command"], json!(tool));
+    let args = config["args"].as_array().unwrap();
+    let args: Vec<_> = args.iter().map(|arg| arg.as_str().unwrap()).collect();
+    let mut bridge = computer.command(&tool, &args);
+    let mut bridge = Ended(bridge.stdin(Stdio::piped()).spawn().unwrap());
+    let mut answers = BufReader::new(bridge.0.stdout.take().unwrap()).lines();
+    let mut inbox = || {
+        let about = json!({"io.modelcontextprotocol/protocolVersion":"2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities":{}});
+        let ask = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+            "params":{"name":"spool_team_inbox","arguments":{},"_meta":about}});
+        writeln!(bridge.0.stdin.as_mut().unwrap(), "{ask}").unwrap();
+        let said: Value = serde_json::from_str(&answers.next().unwrap().unwrap()).unwrap();
+        said["result"]["isError"].clone()
+    };
+    assert_eq!(inbox(), false);
+    computer.release();
+    computer.update(&tool);
+    assert_eq!(version(&tool), newer());
+    assert_eq!(inbox(), false);
+}
+
+#[test]
+fn the_other_computers_follow_once_this_one_has_the_new_version() {
+    let computer = Computer::new();
+    let (tool, there) = (computer.tool("home"), computer.tool("there"));
+    computer.factory(Some("reader.invalid"));
+    let home = computer.path("there/spool-home");
+    fs::create_dir(&home).unwrap();
+    fs::write(
+        home.join("worker.py"),
+        include_bytes!("../adapters/worker.py"),
+    )
+    .unwrap();
+    computer.release();
+    let keep = || computer.json(&tool, &["--pool", "pool.json", "upkeep", "keep"]);
+    let row = || {
+        // The app asks like this, and it decides itself when to look.
+        let mut ask = computer.command(&tool, &["--pool", "pool.json", "upkeep", "status"]);
+        let said = ask.env("SPOOL_APP", "1").output().unwrap().stdout;
+        let status: Value = serde_json::from_slice(&said).unwrap();
+        status["spool"]["computers"][1].clone()
+    };
+    assert_eq!(row()["has"], "Not looked at yet");
+
+    // This computer comes first. The one that asks is still the old program.
+    fs::write(
+        computer.path("processes"),
+        "python3 spool-home/worker.py codex\n",
+    )
+    .unwrap();
+    assert_eq!(keep()["computers"]["status"], "waiting");
+    assert_eq!(version(&tool), newer());
+    assert!(!computer.path("calls").exists());
+
+    // An agent works there. Then nobody can reach it.
+    computer.later();
+    assert_eq!(keep()["computers"]["status"], "complete");
+    assert_eq!(row()["waits"], "An agent works there");
+    fs::remove_file(computer.path("processes")).unwrap();
+    fs::write(computer.path("away"), "").unwrap();
+    let pause = ["--pool", "pool.json", "upkeep", "maintain", "--if-due"];
+    computer.json(&tool, &pause);
+    assert_eq!(row()["waits"], "It does not answer");
+    assert_eq!(version(&there), OLD);
+    assert!(!home.join("fence.py").exists());
+
+    fs::remove_file(computer.path("away")).unwrap();
+    fs::write(computer.path("old"), "").unwrap();
+    computer.json(&tool, &pause);
+    let waits = row()["waits"].as_str().unwrap().to_owned();
+    assert!(waits.contains("needs Python 3.9"), "{waits}");
+    fs::remove_file(computer.path("old")).unwrap();
+    fs::write(computer.path("offline"), "").unwrap();
+    computer.json(&tool, &pause);
+    // Only this computer asks GitHub, so nothing can be fetched now.
+    assert_eq!(row()["waits"], "GitHub cannot be reached");
+    assert!(home.join("fence.py").exists());
+    fs::remove_file(computer.path("offline")).unwrap();
+    fs::write(computer.path("full"), "").unwrap();
+    computer.json(&tool, &pause);
+    assert_eq!(row()["waits"], "The disk has too little room");
+    assert_eq!(version(&there), OLD);
+    fs::remove_file(computer.path("full")).unwrap();
+    computer.json(&tool, &pause);
+    assert_eq!(row()["waits"], Value::Null, "{}", row());
+    assert_eq!(version(&there), newer());
+    let has = row()["has"].as_str().unwrap().to_owned();
+    assert_eq!(has, format!("Worker {0}, command line {0}", newer()));
+
+    // Everything is there, so nobody asks again.
+    let calls = || fs::read_to_string(computer.path("calls")).unwrap();
+    let before = calls();
+    computer.json(&tool, &pause);
+    assert_eq!(calls(), before);
+
+    // Whoever turned it off there is left alone, and so is the worker.
+    fs::write(computer.path("there/.local/share/spool/updates/off"), "").unwrap();
+    fs::remove_file(home.join("fence.py")).unwrap();
+    fs::remove_file(computer.path(".spool/hosts.json")).unwrap();
+    computer.json(&tool, &pause);
+    assert_eq!(row()["has"], "Updates are turned off there");
+    assert_eq!(row()["waits"], Value::Null);
+    assert!(!home.join("fence.py").exists());
+}

@@ -21,10 +21,11 @@ curl -fsSL https://spool.ashlr.ai/install.sh | sh
 spool up spool-demo
 ```
 
-The first line puts [one program](site/install.sh) on your computer, and updates
-it when you run it again. It says what to do if your shell does not find `spool`.
-On Windows, use `irm https://spool.ashlr.ai/install.ps1 | iex`. Spool also needs
-Git and Python 3.9 or newer. There is an
+The first line puts [one program](site/install.sh) on your computer, which [keeps
+itself up to date](docs/releases.md#keep-spool-up-to-date). It says what to do if
+your shell does not find `spool`. On Windows, use
+`irm https://spool.ashlr.ai/install.ps1 | iex`. Spool also needs Git and Python 3.9 or
+newer, and GitHub's [`gh`](https://cli.github.com) for its updates. There is an
 [app for every system](https://github.com/ashlrai/spool/releases/latest), too. To build it
 yourself with Rust 1.89:
 `cargo install --locked --git https://github.com/ashlrai/spool.git ashlr-spool`

@@ -291,11 +291,11 @@ Spool puts [a fence](../adapters/fence.py) of its own around them:
   agent itself is still there, and it may not ask.
 - A key in the agent's own settings is still spent. Let the `billing` of its group say who
   pays.
-- On [another computer](three-macs.md#use-a-coding-agent-there), put `fence.py` beside
-  `worker.py`, write `--keep .cursor` without the `~/`, and leave out `env` and `{prompt}`.
+- On [another computer](three-macs.md#use-a-coding-agent-there), write `--keep .cursor`
+  without the `~/`, and leave out `env` and `{prompt}`.
 
-`spool init` writes both files, and an update
-[renews them](releases.md#what-an-update-brings-to-your-pool).
+`spool init` writes `worker.py` and `fence.py`, and `spool peer` does so on another
+computer. An update [renews them](releases.md#what-an-update-brings-to-your-pool).
 
 Cursor 2026.12.15 worked both ways. Gemini CLI 0.74.1 starts with `gemini --acp` and
 `--keep ~/.gemini`, but did no work here, because Google turned down the personal account it
