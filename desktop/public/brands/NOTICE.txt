@@ -129,6 +129,7 @@ desktop displays dark single-color marks in white on dark backgrounds.
   trello.svg              trello
   twilio.svg              twilio-icon
   typescript.svg          typescript-icon
+  windows.svg             microsoft-windows-icon
   zapier.svg              zapier-icon
   zoom.svg                zoom-icon
 

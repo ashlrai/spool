@@ -128,6 +128,7 @@ export const brandTones = {
   upstash: 'color',
   webflow: 'color',
   whatsapp: 'color',
+  windows: 'color',
   aider: 'mono',
   'ibm-bob': 'mono',
   codebuddy: 'mono',
