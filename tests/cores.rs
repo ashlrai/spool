@@ -286,6 +286,20 @@ fn falsy_ci_env_still_gives_way_and_waits_for_shared_cores() {
 }
 
 #[test]
+fn a_ci_value_that_is_not_utf8_does_not_wait_for_shared_cores() {
+    use std::os::unix::ffi::OsStrExt;
+    let place = Place::new();
+    place.json("pool", &["compute", "--cores", "1"]);
+    let _core = place.hold("0");
+    let mut ci = Command::new(env!("CARGO_BIN_EXE_spool"));
+    place.set(&mut ci, "app", &["check", "--all"]);
+    let value = std::ffi::OsStr::from_bytes(b"\xff");
+    let child = ci.env("CI", value).spawn().unwrap();
+    until("CI check", || place.log().len() == 4);
+    assert_eq!(end(child)["ran"], 2);
+}
+
+#[test]
 fn a_shared_check_only_gets_the_cores_it_locked() {
     let place = Place::new();
     let check = [NOTE, "echo end >> \"$LOG\""].concat();
