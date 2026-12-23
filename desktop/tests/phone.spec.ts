@@ -438,6 +438,11 @@ test('what only the computer can do says so, and what cannot be taken back asks 
   list.entries=[{...several[0],doing:{says:'Checking…',since:0}}]
   await soon(page,expect=>expect(inbox.getByRole('status')).toHaveText('Checking…'))
   await expect(inbox.getByRole('region',{name:'Needs you'}).getByRole('button')).toHaveCount(0)
+  // A sign-in with a code goes on where its page is.
+  list.entries=[{...several[0],doing:{says:'Enter AB12-CD34 on https://example.test/device and Spool goes on when you are done.',since:0}}]
+  await soon(page,expect=>expect(inbox.getByRole('status')).toHaveText('Enter AB12-CD34 on example.test and Spool goes on when you are done.'))
+  await expect(inbox.getByRole('link',{name:'Open the page'})).toHaveAttribute('href','https://example.test/device')
+  await pictures('code')
   list.entries=[{...several[0],failed:'it still does not work'}]
   await soon(page,expect=>expect(inbox.getByRole('alert')).toHaveText('That did not work: it still does not work'))
   await expect(button('I signed in')).toBeVisible()
@@ -940,7 +945,7 @@ test('usage lists every plan and computer by maker, and says why a reading is mi
   await expect(row('Claude weekly')).toContainText('28% leftResets in 1d')
   await expect(row('OpenAI Plan of the whole team')).toContainText('No reading yetSpool reads it when agents work')
   await expect(row('GLM weekly')).toContainText('No reading yetIt needs a usage reader')
-  await expect(row('Grok')).toContainText('400 of 400 leftSpool’s own limitNothing reads the plan itself yet.')
+  await expect(row('Grok')).toContainText('400 of 400 leftYour limit for SpoolNothing reads the plan itself yet.')
   await expect(row('Devin, Air')).toContainText('No limit set')
   await expect(row('Main computer')).toContainText('9 agents')
   await expect(row('studio-in-the-back-room')).toContainText('1 agentNot checked yet.')

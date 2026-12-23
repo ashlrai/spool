@@ -6,22 +6,25 @@
 .modeMenu p{padding:8px 12px;font-size:12px}
 .modeMenu .link{align-self:flex-start;padding:8px 12px}
 
-.leaderSize{position:absolute;top:0;bottom:0;left:-4px;width:8px;cursor:col-resize;touch-action:none;z-index:2;border-radius:0}
-.leaderSize::after{content:"";position:absolute;top:0;bottom:0;left:3px;width:2px;background:transparent;transition:background-color var(--fast)}
-.leaderSize:hover::after,.leaderSize:focus-visible::after,.leaderSize.moving::after{background:var(--brand)}
+.resize{position:absolute;top:0;bottom:0;left:-4px;width:8px;cursor:col-resize;touch-action:none;z-index:2;border-radius:0}
+.resize::after{content:"";position:absolute;top:0;bottom:0;left:3px;width:2px;background:transparent;transition:background-color var(--fast)}
+.resize:is(:hover,:focus-visible,.moving)::after{background:var(--brand)}
 .shell.showLeader.leaderLeft{grid-template-columns:var(--rail) min(var(--leader),44vw) minmax(0,1fr)}
 .leaderLeft .workbench{order:2}
 /* The leader stands between the places and the page then. */
 .showLeader.leaderLeft .navList{margin-right:0;padding-right:0}.showLeader.leaderLeft .navList::after{border-radius:18px}.showLeader.leaderLeft .navList::before{display:none}
 .leaderLeft .leader{order:1;border-left:1px solid var(--line)}
-.leaderLeft .leaderSize{left:auto;right:-4px}
+.leaderLeft .leader>.resize{left:auto;right:-4px}
+/* That of the sidebar stands beside it, since the sidebar can scroll. */
+.shell>.resize{position:fixed;left:calc(var(--rail) - 4px)}
 .resizing{cursor:col-resize;user-select:none;-webkit-user-select:none}
 @media(max-width:1139px){
   .shell.showLeader.leaderLeft{grid-template-columns:var(--rail) minmax(0,1fr)}
   .shell .leader{position:fixed}
   .shell.leaderLeft .leader{left:0;right:auto;box-shadow:12px 0 30px #15192912}
-  .leaderSize{display:none}
+  .leader>.resize{display:none}
 }
+@media(max-width:680px){.shell>.resize{display:none}}
 
 .customize{position:fixed;right:0;top:0;bottom:0;width:min(348px,96vw);z-index:8;display:flex;flex-direction:column;background:var(--paper);border-left:1px solid var(--rule);box-shadow:-14px 0 38px #0c122221;outline:none}
 .leaderLeft .customize{border-left:1px solid var(--rule)}

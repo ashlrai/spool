@@ -55,6 +55,32 @@ spool teammates --hand dot --issue 12 --send
 - `spool teammates --talk dot` shows all that Spool wrote. Answers in Messages are not read. What
   the agent writes on GitHub is.
 
+## Let Spool keep it supplied
+
+Name a label in its entry, and Spool hands it the open issues with that label, the oldest
+first and one at a time, while [the queue works](queue.md):
+
+```json
+"dot": {"kind": "chatgpt-dot", "project": "OWNER/REPO", "messages": "+15550100000", "work": "agent ready"}
+```
+
+- When its issue is closed, one message thanks it and hands over the next one.
+- When it leaves no sign on GitHub for four hours, Spool asks how far it is, and once more
+  after another day. After one more day the issue is open to others, and this agent gets
+  nothing new until it leaves a sign.
+- Spool does not ask while it works, while it waits for you, or while its change has passed
+  every check and somebody else has to merge it.
+- It never gets an issue that somebody took in the last day, or one that was edited after
+  the label was set.
+- If [the loop](improve.md) takes jobs from issues too, give this agent a label of its own.
+  Otherwise both can begin the same one.
+
+This does the same once, without a queue. **It can send a message to each agent with a label:**
+
+```sh
+spool teammates --go-on
+```
+
 ## What each one needs
 
 | Agent | What it needs once | A change of it that is part of Spool |

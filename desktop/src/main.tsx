@@ -14,7 +14,8 @@ import { Improve } from './Improve'
 import { Sheets } from './Sheets'
 import { BarredPage, Notices } from './Factories'
 import { Customize } from './Customize'
-import { numbered, placeOf, places, tabsOf, useLayout, type LayoutState, type Place } from './layout'
+import { numbered, placeOf, places, railRange, tabsOf, useLayout, type LayoutState, type Place } from './layout'
+import { Resize } from './Resize'
 import { Mode } from './Mode'
 import { asks, want } from './Inbox'
 import { useLasting, stood } from './lasting'
@@ -196,8 +197,10 @@ function Desktop(){
     {app.loading?<Spin text="Opening Spool…"/>:!app.session&&app.barred?<BarredPage app={app}/>:!app.session?
       app.page==='community'?<main className="publicView"><button className="link" onClick={()=>app.navigate('overview')}>← Back to Spool</button><Community app={app}/></main>:<Welcome app={app}/>:
       <div className={'shell'+(app.panel?' showLeader':'')+(state.mini?' mini':'')+(state.layout.side==='left'?' leaderLeft':'')}
-        style={state.layout.leader?{'--leader':state.layout.leader+'px'} as CSSProperties:undefined}>
+        style={{...state.layout.leader&&{'--leader':state.layout.leader+'px'},...state.layout.wide&&{'--wide':state.layout.wide+'px'}} as CSSProperties}>
         <Navigation app={app} state={state} customize={customize}/>
+        <Resize name="Resize sidebar" of=".rail" variable="--wide" range={railRange} most={.3} usual={210} width={state.layout.wide} grows={1}
+          save={wide=>state.change({wide})} folded={state.mini} fold={away=>state.change({rail:away?'mini':'open'})}/>
         <div className="workbench"><Topbar app={app} state={state} leader={app.panel?hideLeader:showLeader}/>
           <Notices app={app}/>
           <Tabs app={app} state={state}/>
