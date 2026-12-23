@@ -40,7 +40,7 @@ test('a sheet has a moment to leave, and none with reduced motion',async({page})
   await demo(page)
   const sheet=page.locator('dialog')
   const close=async()=>{
-    await page.keyboard.press('Control+k');await expect(sheet).toBeVisible()
+    await page.getByRole('button',{name:'Search and commands'}).click();await expect(sheet).toBeVisible()
     return page.evaluate(()=>new Promise<number>(done=>{
       const from=performance.now(),look=()=>document.querySelector('dialog')?requestAnimationFrame(look):done(performance.now()-from)
       document.querySelector('dialog')!.dispatchEvent(new Event('cancel',{cancelable:true}));look()}))
@@ -49,7 +49,7 @@ test('a sheet has a moment to leave, and none with reduced motion',async({page})
   await alive(page)
   expect(await close()).toBeGreaterThanOrEqual(115)
   // Another one can come at once.
-  await page.keyboard.press('Control+k')
+  await page.getByRole('button',{name:'Search and commands'}).click()
   await expect(sheet).toBeVisible()
   await expect(page.locator('.leaving')).toHaveCount(0)
 })

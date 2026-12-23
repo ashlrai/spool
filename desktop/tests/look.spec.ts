@@ -57,7 +57,7 @@ const beads=(page:Page)=>home(page).getByRole('button')
 const beside=(page:Page)=>page.getByRole('list',{name:'Agents beside it'}).getByRole('button')
 /** Whether a bead is somewhere else after some steps. */
 const moves=(page:Page)=>page.evaluate(async()=>{
-  const at=()=>[...document.querySelectorAll<HTMLElement>('.bead')].map(b=>b.style.transform).join(),before=at()
+  const at=()=>[...document.querySelectorAll<HTMLElement>('.bead')].map(b=>b.style.translate).join(),before=at()
   await new Promise(done=>setTimeout(done,400))
   return at()!==before
 })
@@ -192,7 +192,16 @@ test('jobs that can be told apart are a bead each, and more are one bead for eac
   for(const id of many)s.workers[id]=agent(id)
   await next(jobs(14,many))
   await expect(beads(page)).toHaveCount(11)
-  await page.getByRole('button',{name:'+4',exact:true}).click()
+  // It grows where it is under the pointer, and does not leave its place.
+  await page.emulateMedia({reducedMotion:'no-preference'})
+  const rest=page.getByRole('button',{name:'+4',exact:true}),middle=()=>rest.evaluate(b=>{const r=b.getBoundingClientRect();return r.x+r.width/2})
+  const was=await middle()
+  await rest.hover()
+  await expect(rest).toHaveCSS('scale','1.1')
+  expect(Math.abs(await middle()-was)).toBeLessThan(3)
+  await page.emulateMedia({reducedMotion:'reduce'})
+  await expect(rest).toHaveCSS('scale','none')
+  await rest.click()
   await expect(page.getByRole('heading',{name:'Live',exact:true,level:1})).toBeVisible()
 })
 

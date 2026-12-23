@@ -62,7 +62,7 @@ export function Loop({app,agents,all}:{app:App;agents:Row[];all:AtWork}){
     const loop=ref.current!, still=matchMedia('(prefers-reduced-motion:reduce)'), moved=[...loop.querySelectorAll<HTMLElement>('.bead')]
     const put=()=>{for(const bead of moved){
       const [x,y]=spot((gone.current+Number(bead.dataset.seat)/SEATS)%1)
-      bead.style.transform=`translate(-50%,-50%) translate(${(WIDE/2+x)*scale}px,${(HIGH/2+y)*scale}px)`}}
+      bead.style.translate=`calc(${(WIDE/2+x)*scale}px - 50%) calc(${(HIGH/2+y)*scale}px - 50%)`}}
     let seen=true, timer:ReturnType<typeof setInterval>|undefined
     // It waits for a hand or the focus, so a bead is easy to reach.
     const go=()=>{
