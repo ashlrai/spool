@@ -38,7 +38,7 @@ def run_process(argv, cwd, env, timeout):
                           start_new_session=os.name == "posix") as child:
         try:
             stdout, stderr = child.communicate(timeout=timeout)
-        except subprocess.TimeoutExpired:
+        except (subprocess.TimeoutExpired, KeyboardInterrupt):
             if os.name == "posix":
                 try:
                     os.killpg(child.pid, signal.SIGKILL)
@@ -46,6 +46,7 @@ def run_process(argv, cwd, env, timeout):
                     pass
             else:
                 child.kill()
+            child.wait()
             raise
         return subprocess.CompletedProcess(argv, child.returncode, stdout, stderr)
 
