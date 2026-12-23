@@ -15,8 +15,9 @@ export type Renewal={
 
 const signs=['pointermove','pointerdown','keydown','wheel','input','focus'], MINUTE=60_000, opened=Date.now()
 /** A text that would be lost. What somebody searched for is not worth waiting. */
-const unsaved=()=>[...document.querySelectorAll<HTMLInputElement>('main :is(input,textarea):not(.search *),.leader textarea')]
-  .some(field=>!field.readOnly&&field.selectionStart!=null&&field.value&&!JSON.stringify(lasting).includes(JSON.stringify(field.value)))
+const unsaved=()=>[...document.querySelectorAll<HTMLInputElement>(
+  'main :is(input:not([type=checkbox],[type=radio]),textarea):not(.search *),.leader textarea')]
+  .some(field=>!field.readOnly&&field.value&&!JSON.stringify(lasting).includes(JSON.stringify(field.value)))
 
 /** The app ends for its update once nobody is at work here, and stands there again afterwards. */
 export function useRenewal(loading:boolean,settled:boolean,tell:(text:string)=>void,report:(e:unknown)=>void){

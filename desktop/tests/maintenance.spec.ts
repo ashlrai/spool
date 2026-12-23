@@ -397,7 +397,7 @@ test('a restart waits until nobody uses the app and nothing would be lost',async
   expect(restarts()).toEqual([])
   await page.keyboard.press('Escape')
   // A text that the page cannot bring back.
-  await page.evaluate(()=>document.querySelector('main')!.insertAdjacentHTML('beforeend','<input id="other" value="Not yet saved">'))
+  await page.evaluate(()=>document.querySelector('main')!.insertAdjacentHTML('beforeend','<input id="other" type="email" value="not@yet.saved">'))
   await minutes(page,6)
   await tell(page,ready)
   await page.waitForTimeout(1500)

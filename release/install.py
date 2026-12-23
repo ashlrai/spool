@@ -1255,10 +1255,17 @@ class Installer:
                 return self.adopt(running, checksum, desktop_checksum, replace=expect_installed)
             if action == "rollback":
                 require(self.destination and self.state["previous"], "no_previous")
-                # Written first, so that no pass by itself undoes what a person chose.
+                require(not in_use(self.destination),
+                        "desktop_running" if self.kind == "desktop" else "destination_busy")
                 left, back = (self.state[key]["tag"][1:] for key in ("installed", "previous"))
-                Keeper(self.home, self.target).hold(left, back, self.destination, failed)
-                return self.activate(self.state["previous"], True)
+                keeper = Keeper(self.home, self.target)
+                # Written first, so that no pass by itself undoes what a person chose.
+                before = keeper.hold(self.destination, back, left, "did_not_open" if failed else None)
+                try:
+                    return self.activate(self.state["previous"], True)
+                except Exception:
+                    keeper.hold(self.destination, left, *before)
+                    raise
             if action == "install":
                 require(tag is not None, "tag_required")
                 row = self.state["staged"]
@@ -1288,6 +1295,22 @@ def here(kind, path, target):
         version(found)
         return found
     return None
+
+
+def around(program):
+    """The app that this program is a part of."""
+    if program.parts[-3:-1] == ("Contents", "MacOS"):
+        return program.parents[2]
+    shell = program.with_name("spool-desktop" + program.suffix)
+    return shell if shell.is_file() else None
+
+
+def because(error):
+    """One word for it, as what the system says can hold a path."""
+    if isinstance(error, Stop):
+        return str(error)
+    return ("destination_busy" if isinstance(error, PermissionError)
+            else "disk_full" if error.errno == errno.ENOSPC else "invalid_or_unavailable")
 
 
 class Keeper:
@@ -1334,25 +1357,32 @@ class Keeper:
         self.data.update(updates, version=1)
         write(self.record, self.data)
 
-    def hold(self, left, back, path, failed):
-        """Take nothing up to the version that was left by itself."""
+    def hold(self, path, now, left, reason):
+        """Take nothing up to the version that was left by itself. Says what was held until now."""
         with exclusive(self.base / "auto.lock", 30):
             self.load()
-            row = {"version": back, "state": "held", "to": left, **({"reason": "did_not_open"} if failed else {})}
+            before = self.data.get("held"), self.data.get("held_for")
             for name, old in self.data["places"].items():
                 if name == str(path):
-                    self.data["places"][name] = {"kind": old["kind"], **row}
-            self.save(held=left, held_for=row.get("reason"), next_at=0)
+                    row = {"kind": old["kind"], "version": now, "state": "current"}
+                    if left and version(left) > version(now):
+                        row.update(state="held", to=left, **({"reason": reason} if reason else {}))
+                    self.data["places"][name] = row
+            self.save(held=left, held_for=reason, next_at=0)
+            return before
+
+    def off(self):
+        """Whoever said no is left alone for good, also where no Spool heard it yet."""
+        off = self.base / "off"
+        if os.environ.get("DISABLE_UPDATES") == "1" and not exists(off):
+            tree(self.home, self.base, create=True)
+            off.write_text("DISABLE_UPDATES=1 was set")
+        return exists(off)
 
     @property
     def app(self):
         """The app whose command line asks."""
-        if not self.running:
-            return None
-        if self.running.parts[-3:-1] == ("Contents", "MacOS"):
-            return self.running.parents[2]
-        shell = self.running.with_name("spool-desktop" + self.running.suffix)
-        return shell if shell.is_file() else None
+        return around(self.running) if self.running else None
 
     def places(self):
         """Where the documented ways put Spool, and the program that asks. Apps first."""
@@ -1363,11 +1393,12 @@ class Keeper:
             tools[1] = Path(local) / "Programs/Spool" / name
         if self.target in MAC_CPU:
             apps = [self.home / "Applications/Spool.app", APPLICATIONS / "Spool.app"]
-        if self.running:
-            (apps if self.app else tools).append(self.app or self.running)
         found = {path.resolve(): "desktop" for path in apps if exists(path)}
-        found.update((path.resolve(), "cli") for path in tools if exists(path))
-        return found.items()
+        for path in filter(exists, [*tools, *filter(None, [self.running])]):
+            # A link can lead into an app, and that one changes as a whole.
+            app = around(path.resolve())
+            found.setdefault(app or path.resolve(), "desktop" if app else "cli")
+        return sorted(found.items(), key=lambda place: place[1] == "cli")
 
     def place(self, kind):
         """The one of this kind that a person uses. None is the managed one."""
@@ -1377,7 +1408,7 @@ class Keeper:
 
     def look(self, current):
         """What another computer has to know before it sends anything."""
-        off = exists(self.base / "off")
+        off = self.off()
         if off or self.target not in DESKTOP:
             return {"version": 1, "status": "off" if off else "unsupported", "target": self.target, "places": []}
         self.load()
@@ -1425,6 +1456,8 @@ class Keeper:
                         if exists(state / "queue/worker.lock"):
                             with exclusive(state / "queue/worker.lock", wait):
                                 pass
+                # An agent of the computer that sent this can have come since.
+                require(not (PARCEL and worker_active()), "at_work")
             except Stop as error:
                 raise Stop("at_work") from error
             yield
@@ -1438,7 +1471,7 @@ class Keeper:
         return {**self.data, "version": 1, "status": status}
 
     def run(self, when):
-        if exists(self.base / "off"):
+        if self.off():
             return self.report("off")
         tree(self.home, self.base, create=True)
         if self.target not in DESKTOP:
@@ -1518,9 +1551,7 @@ class Keeper:
                 return self.renew(app, path, row, old, now)
         except (Stop, OSError) as error:
             self.plan(row, old, now)
-            reason = (str(error) if isinstance(error, Stop)
-                      else "destination_busy" if isinstance(error, PermissionError)
-                      else "disk_full" if error.errno == errno.ENOSPC else "invalid_or_unavailable")
+            reason = because(error)
             state = "current" if "to" not in row else "manual" if reason == "not_writable" else "waiting"
             return {**row, "state": state, "reason": reason}
 
@@ -1610,12 +1641,15 @@ class Keeper:
             with self.rest(self.BRIEF):
                 self.save(places={**self.data["places"], str(path): tried})
                 self.exchange(app, path, number)
-        except (Stop, PermissionError) as error:
-            if isinstance(error, PermissionError) or str(error) == "desktop_running":
+        except (Stop, OSError) as error:
+            reason = because(error)
+            # Somebody opened it again. On Windows nobody can write to a program that runs.
+            runs = kind == "cli" and self.target in WIN_CPU and isinstance(error, PermissionError)
+            if runs or reason == "desktop_running":
                 return ready
-            if str(error) == "at_work":
-                return {**ready, "reason": "at_work"}
-            return {**tried, "state": "failed" if tried["tries"] >= 2 else "waiting", "reason": str(error)}
+            if reason == "at_work":
+                return {**ready, "reason": reason}
+            return {**tried, "state": "failed" if tried["tries"] >= 2 else "waiting", "reason": reason}
         self.save(updated={"from": row["version"], "to": number, "at": now})
         return {"kind": kind, "version": number, "state": "current", "exact": True}
 
@@ -1625,6 +1659,7 @@ class Keeper:
             return
         asset, bundle = app.paths(app.state["staged"])
         verify(asset, bundle, app.state["staged"])
+        room(path.parent, app.state["staged"])
         # The setup program finds the folders of this person through these.
         folders = {k: v for k, v in os.environ.items() if k in ("USERPROFILE", "LOCALAPPDATA", "APPDATA")}
         execute([asset, "/S", "/UPDATE"], "setup_failed", timeout=600, extra=folders)
@@ -1674,7 +1709,9 @@ def pack(home, target, needs, number):
     require(target in DESKTOP, "invalid_arguments")
     folder = home / ".local/share/spool/updates/parcels"
     tree(home, folder, create=True)
-    rows = {"cli latest": published("cli", target, "v" + number)}
+    rows = {"cli latest": published("cli", target)}
+    # It can have been withdrawn since this computer took it.
+    require((rows["cli latest"] or {}).get("tag") == "v" + number, "tag_mismatch")
     paths = []
     for need in needs:
         kind, _, old = need.partition("@")
@@ -1753,7 +1790,7 @@ def main():
         if args.action == "pack":
             return pack(home, args.target, args.need, args.current)
         if args.action == "receive":
-            require(not exists(keeper.base / "off"), "off")
+            require(not keeper.off(), "off")
             require(not worker_active(), "agent_works")
             tree(home, keeper.base, create=True)
             with tempfile.TemporaryDirectory(dir=keeper.base) as folder:

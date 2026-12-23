@@ -394,7 +394,8 @@ pub(super) fn finish(app: &Finish, known: Option<(&Pool, &Path)>) -> Result<Valu
         left -= 1;
     }
     if left == 0 && there().is_some_and(|now| now != VERSION) {
-        // This stops if the app still runs and only takes its time.
+        // It stops if the app still runs and only takes its time. Agents can be at
+        // work again by now, but nobody has an app, so this does not wait for them.
         let program = program()?;
         let back = ["rollback", "--kind", "desktop", "--running-cli"];
         let back = script(
@@ -469,6 +470,7 @@ pub(super) fn why(reason: &str) -> String {
         "rate_limited" => "GitHub asks to wait",
         "update_busy" => "Another update is at work",
         "interrupted" => "The last try broke off",
+        "tag_mismatch" => "Another version is the newest by now",
         "destination_busy" => "Another program holds the file",
         "not_writable" => "Its folder belongs to somebody else",
         "os_not_approved" => "Apple has not approved the new app, as it has the one that is there",

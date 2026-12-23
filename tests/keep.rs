@@ -728,14 +728,18 @@ fn a_long_shift_makes_a_pause_for_an_update_and_goes_on_with_its_time() {
     let left = args.rsplit_once("--for-seconds ").expect(&args).1;
     let left: u64 = left.split(' ').next().unwrap().parse().unwrap();
     assert!((600..900).contains(&left), "{args}");
+    assert!(args.ends_with("--stops-before 0\n"), "{args}");
     pool(&["queue", "stop"]);
     assert!(shift.0.wait().unwrap().success());
     let report: Value = serde_json::from_reader(shift.0.stdout.take().unwrap()).unwrap();
     // It is one shift for whoever started it.
-    assert_eq!(
-        (&report["finished"], &report["status"]),
-        (&json!(2), &json!("stopped"))
-    );
+    let stopped = (&json!(2), &json!("stopped"));
+    assert_eq!((&report["finished"], &report["status"]), stopped);
+    // A stop that came in its pause goes for what follows, too.
+    add("third");
+    let next = "queue work --for-seconds 900 --finished-before 2 --stops-before 0";
+    let report = pool(&next.split(' ').collect::<Vec<_>>());
+    assert_eq!((&report["finished"], &report["status"]), stopped);
 }
 
 /// A client keeps such a bridge for days.

@@ -40,6 +40,10 @@ pub struct Options {
         overrides_with = "finished_before"
     )]
     finished_before: usize,
+    /// How often somebody had stopped this queue when the shift began. A stop in
+    /// its pause counts too. This has to stay as well.
+    #[arg(long, hide = true, overrides_with = "stops_before")]
+    stops_before: Option<u64>,
     /// Refresh relevant meters on placement, after spending, at resets and once a minute.
     #[arg(long)]
     refresh: bool,
@@ -767,7 +771,7 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
     let profiles = opts.profiles()?;
     let meters = meter::QueueMeters::new(pool, &opts.recover_window, &opts.rolling_return)?;
     fs::create_dir_all(&queue.dir)?;
-    let consumer = {
+    let (consumer, stops) = {
         // Clear a past stop only after we hold exclusive ownership. A stop
         // concurrent with startup is ordered by the same admission lock.
         let _edit = queue.edit()?;
@@ -775,11 +779,15 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
         if queue.stopping()? {
             fs::remove_file(queue.dir.join("stop"))?;
         }
+        let stops = queue.stop_generation()?;
+        if opts.stops_before.is_some_and(|before| before != stops) {
+            queue.drain(false)?;
+        }
         let progress = queue.dir.join("discovery-active.json");
         if progress.try_exists()? {
             fs::remove_file(progress)?;
         }
-        guard
+        (guard, stops)
     };
     factories::remember(pool_path, pool);
     let awake = Awake::shift(pool, &opts.permissions, queue.dir.join("awake.json"));
@@ -833,6 +841,7 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
         // The last one of each counts, so these go behind what was typed.
         let mut rest = vec!["--for-seconds".to_owned(), left(opts.for_seconds)];
         rest.extend(["--finished-before".into(), finished.to_string()]);
+        rest.extend(["--stops-before".into(), stops.to_string()]);
         if let Some(most) = opts.at_most {
             rest.extend(["--at-most".into(), left(most)]);
         }

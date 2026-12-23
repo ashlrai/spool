@@ -210,6 +210,17 @@ class KeepTests(unittest.TestCase):
         self.assertTrue(link.is_symlink())
         self.assertEqual(updater.here("cli", link.resolve(), self.target), "1.1.0")
 
+    def test_a_link_into_an_app_is_about_the_whole_app(self):
+        app = self.bundle(folder=self.home / "elsewhere")
+        engine, link = app / "Contents/MacOS/spool", self.home / ".local/bin/spool"
+        link.parent.mkdir(parents=True)
+        link.symlink_to(engine)
+        self.github.publish("v1.1.0")
+        for running in (None, engine):
+            self.assertEqual({path: row["kind"] for path, row in self.keep("due", running)["places"].items()},
+                             {str(app): "desktop"})
+        self.assertEqual(updater.here("desktop", app, self.target), "1.1.0")
+
     def test_builds_of_ones_own_and_other_programs_stay(self):
         own = self.tool()
         own.write_bytes(native_binary(self.target, b"spool 1.0.0\n") + b"")
@@ -450,6 +461,57 @@ class KeepTests(unittest.TestCase):
         self.github.publish("v1.2.0")
         self.assertEqual(self.row(self.keep("due"), app)["version"], "1.2.0")
 
+    def closed(self, tool):
+        """A system that lets nobody write to this program."""
+        real = os.replace
+
+        def replace(source, destination):
+            if destination == tool:
+                raise PermissionError(1, "no", "/a/path")
+            real(source, destination)
+
+        return patch.object(updater.os, "replace", side_effect=replace)
+
+    def test_a_try_that_the_system_stops_counts_too(self):
+        tool = self.tool()
+        self.github.publish("v1.1.0")
+        with self.closed(tool):
+            row = self.row(self.keep("due"), tool)
+        self.assertEqual((row["state"], row["reason"], row["tries"]), ("waiting", "destination_busy", 1))
+        tool.unlink()
+        self.github.rows.pop("v1.1.0")
+        app = self.bundle()
+        self.github.publish("v1.1.0")
+        for error, reason in ((PermissionError(1, "no", "/a/path"), "destination_busy"),
+                              (OSError(5, "no", "/a/path"), "invalid_or_unavailable")):
+            with patch.object(updater, "mac_replace", side_effect=error) as swap:
+                self.keep("now")
+                for _ in range(3):
+                    self.now += 7 * 3600
+                    row = self.row(self.keep("due"), app)
+                # Otherwise the app would end again and again for nothing.
+                self.assertEqual((row["state"], row["reason"], swap.call_count), ("failed", reason, 2))
+
+    def test_a_rollback_that_fails_holds_nothing_back(self):
+        tool, app = self.tool(), self.bundle()
+        self.github.publish("v1.1.0")
+        self.keep()
+        self.assertEqual(self.main("rollback", "--kind", "cli", "--running-cli", tool)["status"], "rolled_back")
+        said = self.home / ".local/share/spool/updates/auto.json"
+        before = json.loads(said.read_bytes())
+        ask = ("rollback", "--kind", "desktop", "--running-cli", app / "Contents/MacOS/spool", "--failed")
+        # One that is open has opened after all.
+        self.running = [app / "Contents/MacOS/spool-desktop"]
+        self.assertEqual(self.main(*ask)["reason"], "desktop_running")
+        self.assertEqual(json.loads(said.read_bytes()), before)
+        self.running = []
+        with patch.object(updater, "mac_replace", side_effect=updater.Stop("swap_failed")):
+            self.assertEqual(self.main(*ask)["reason"], "swap_failed")
+        self.assertEqual(self.row(json.loads(said.read_bytes()), app)["state"], "current")
+        # What was chosen for the command line still holds.
+        self.assertEqual({key: json.loads(said.read_bytes())[key] for key in ("held", "held_for")},
+                         {key: before[key] for key in ("held", "held_for")})
+
     def test_a_rollback_is_not_undone(self):
         tool = self.tool()
         self.github.publish("v1.1.0")
@@ -478,12 +540,8 @@ class KeepTests(unittest.TestCase):
         self.assertEqual((back["status"], back["destination"]), ("rolled_back", str(tool)))
         self.assertEqual(updater.here("desktop", app, self.target), "1.1.0")
         # An app that did not open is taken back by the engine that it left.
-        self.running = [app / "Contents/MacOS/spool-desktop"]
-        ask = ("rollback", "--kind", "desktop", "--running-cli", engine, "--failed")
-        self.assertEqual(self.main(*ask)["status"], "staged")
-        self.assertEqual(updater.here("desktop", app, self.target), "1.1.0")
-        self.running = []
-        self.assertEqual(self.main(*ask)["status"], "rolled_back")
+        back = self.main("rollback", "--kind", "desktop", "--running-cli", engine, "--failed")
+        self.assertEqual(back["status"], "rolled_back")
         row = self.row(self.keep("due"), app)
         self.assertEqual((row["state"], row["reason"], row["version"]), ("held", "did_not_open", "1.0.0"))
 
@@ -661,6 +719,31 @@ class PeerTests(KeepTests):
         self.assertEqual(self.send(parcel)["reason"], "off")
         self.assertEqual(updater.here("cli", self.old, self.target), "1.0.0")
 
+    def test_an_agent_that_comes_while_the_files_do_is_not_disturbed(self):
+        parcel, real = self.pack(*self.everything), updater.receive
+
+        def comes(folder):
+            real(folder)
+            self.lent = True
+
+        with patch.object(updater, "receive", side_effect=comes):
+            report = self.send(parcel)
+        self.assertEqual(self.row(report, self.app)["reason"], "at_work")
+        self.assertEqual([(row["version"], row["state"]) for row in report["places"].values()], [("1.0.0", "ready")] * 2)
+
+    def test_whoever_said_no_there_is_heard_before_any_spool_ran(self):
+        parcel = self.pack(*self.everything)
+        with patch.dict(os.environ, {"DISABLE_UPDATES": "1"}):
+            self.assertEqual(self.look()["status"], "off")
+        # That is for good, as anywhere.
+        self.assertEqual(self.send(parcel)["reason"], "off")
+        self.assertEqual((self.home / ".local/share/spool/updates/off").read_text(), "DISABLE_UPDATES=1 was set")
+
+    def test_what_was_withdrawn_here_is_not_handed_on(self):
+        self.github.rows["v1.1.0"]["prerelease"] = True
+        packed = self.main("pack", "--target", self.target, "--need", "cli", home=self.checks)
+        self.assertEqual((packed["status"], packed["reason"]), ("error", "tag_mismatch"))
+
     def test_what_is_in_use_there_is_exchanged_later_without_sending_it_again(self):
         with updater.exclusive(self.factory("there") / "software.lock"):
             report = self.send(self.pack(*self.everything))
@@ -719,6 +802,38 @@ class WindowsTests(KeepTests):
         with patch.object(self, "setup", return_value=(0, b"")):
             row = self.row(self.keep("due", self.engine), self.shell)
         self.assertEqual((row["state"], row["reason"], row["tries"]), ("waiting", "setup_failed", 1))
+
+    def test_a_command_line_that_runs_is_no_failed_try(self):
+        tool = self.home / "local/Programs/Spool/spool.exe"
+        tool.parent.mkdir(parents=True)
+        self.engine.replace(tool)
+        shutil.rmtree(self.folder)
+        self.github.publish("v1.1.0")
+        with self.closed(tool):
+            row = self.row(self.keep("due"), tool)
+        self.assertEqual((row["state"], row["reason"], row["tries"]), ("ready", "in_use", 0))
+        self.now += 301
+        self.assertEqual(self.row(self.keep("due"), tool)["version"], "1.1.0")
+
+    def test_a_setup_program_that_may_not_start_does_not_end_the_app_for_ever(self):
+        self.github.publish("v1.1.0")
+        with patch.object(self, "setup", side_effect=PermissionError(5, "no")) as setup:
+            for state in ("waiting", "failed", "failed"):
+                self.assertEqual(self.row(self.keep("due", self.engine), self.shell)["state"], state)
+                self.now += 7 * 3600
+        self.assertEqual(setup.call_count, 2)
+
+    def test_the_setup_program_only_starts_with_room_for_the_app(self):
+        self.github.publish("v1.1.0")
+        real = updater.room
+
+        def full(folder, row):
+            updater.require(folder != self.folder, "disk_full")
+            real(folder, row)
+
+        with patch.object(updater, "room", side_effect=full), patch.object(self, "setup") as setup:
+            self.assertEqual(self.row(self.keep("due", self.engine), self.shell)["reason"], "disk_full")
+        self.assertFalse(setup.called)
 
     def test_a_build_of_ones_own_stays(self):
         self.engine.write_bytes(self.engine.read_bytes()[:40] + b"mine" + self.engine.read_bytes()[44:])

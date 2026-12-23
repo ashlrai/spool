@@ -123,9 +123,11 @@ pub fn finish(bridge: &Bridge) {
     let pool = ws.filter(|ws| ws.access.trusted).map(|ws| ws.file);
     let (program, note) = (program(), bridge.note());
     let mut args = vec!["upkeep", "finish-desktop"];
-    if bridge.leaving.load(Ordering::Relaxed)
-        && let (Some(program), Some(note)) =
-            (program.as_deref().and_then(|p| p.to_str()), note.to_str())
+    if !bridge.leaving.load(Ordering::Relaxed) {
+        // Whoever opened it after the last restart must not take this for a crash.
+        let _ = bridge.resumed();
+    } else if let (Some(program), Some(note)) =
+        (program.as_deref().and_then(|p| p.to_str()), note.to_str())
     {
         args.extend(["--reopen", program, "--saved", note]);
     }
@@ -142,4 +144,29 @@ fn program() -> Option<PathBuf> {
             .map(Into::into);
     }
     Some(program)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::Engine;
+
+    #[test]
+    fn only_a_restart_leaves_a_note_for_the_app_that_follows() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let data = root.path().join("app");
+        let app = Bridge::new(
+            Engine(root.path().join("engine")),
+            data,
+            root.path().join("pool.json"),
+        );
+        app.leave(&json!({"page":null}))?;
+        finish(&app);
+        assert!(app.stood().is_some());
+        // The next one is closed by a person before its page is there.
+        app.leaving.store(false, Ordering::Relaxed);
+        finish(&app);
+        assert!(app.stood().is_none());
+        Ok(())
+    }
 }
