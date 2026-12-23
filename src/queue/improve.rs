@@ -1597,6 +1597,40 @@ pub(crate) fn origin(loops: &[Value], job: &str) -> Option<(String, String)> {
         .max_by_key(|(name, _)| name.len())
 }
 
+pub(crate) fn map_changes(
+    state: &Path,
+) -> impl Iterator<Item = (String, Value, Option<String>, bool)> {
+    let dirs = fs::read_dir(state.join("improve")).into_iter().flatten();
+    let rows = dirs.filter_map(|dir| {
+        let dir = dir.ok()?;
+        Some((
+            dir.file_name().into_string().ok()?,
+            load(&dir.path()).ok()?.log,
+        ))
+    });
+    rows.flat_map(|(id, log)| {
+        log.into_iter().filter_map(move |c| {
+            let undo = c.angle == look::UNDO;
+            let job = c
+                .job
+                .strip_prefix(if undo { "undo-" } else { "improve-" })?;
+            let (area, serial) = job.strip_prefix(&id)?.strip_prefix('-')?.rsplit_once('-')?;
+            serial.parse::<u64>().ok()?;
+            validate_id(&c.job).ok()?;
+            let angle = ANGLES.iter().find(|(a, _)| *a == c.angle).map(|(a, _)| *a);
+            let commit = c
+                .commit
+                .filter(|s| matches!(s.len(), 40 | 64) && s.bytes().all(|b| b.is_ascii_hexdigit()));
+            let facts = json!({
+                "state":c.state,"at":c.at,"area":area,"angle":angle,"commit":commit,
+                "title":c.title,"why":c.why,"fault":c.fault,"approved_at":c.approved_at,
+                "issue":c.issue,"pull":c.pull,"writer":c.by,"reviewer":c.judged_by,
+            });
+            Some((c.job, facts, c.repairs, undo))
+        })
+    })
+}
+
 /// The sessions on a maker's own computers that the loops here started. The
 /// queue does not know them.
 pub(crate) fn away(state: &Path) -> Vec<cloud::Away> {
