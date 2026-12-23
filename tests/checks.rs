@@ -1824,6 +1824,18 @@ fn a_first_plan_keeps_workflow_checks_that_pass_no_install() {
 }
 
 #[test]
+fn a_first_plan_skips_install_commands_written_as_shell_words() {
+    let repo = Repo::plain(&[(
+        ".github/workflows/ci.yml",
+        "steps:\n  - run: |\n      pip\tinstall\tpytest\n      pip\t\"install\"\tpytest\n",
+    )]);
+    let (ok, said) = repo.check(&["--write", "--list"]);
+    assert!(ok, "{said}");
+    assert_eq!(said["checks"], json!([]));
+    assert_eq!(said["left_out"], json!([]));
+}
+
+#[test]
 fn a_first_plan_joins_crlf_line_continuations_in_makefiles_and_scripts() {
     let package = json!({"scripts":{"test":"sh run.sh"}});
     let repo = Repo::plain(&[

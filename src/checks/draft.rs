@@ -253,9 +253,10 @@ fn targets(text: &str) -> Vec<(String, String)> {
 /// Does it sound like a check? Then it is worth a word when it is left out.
 fn sounds(line: &str) -> bool {
     let first = line.split(' ').next().unwrap_or_default();
+    let parsed = words(line).unwrap_or_else(|| argv(line));
     let mut words = line.split(|c: char| !c.is_alphanumeric());
     !one_of(first, "test echo printf if elif for while [")
-        && !line.split(' ').any(|w| w == "install")
+        && !parsed.iter().any(|w| w == "install")
         && (words.any(|w| one_of(w, VERB)) || TOOLS.split('|').any(|tool| line.contains(tool)))
 }
 
