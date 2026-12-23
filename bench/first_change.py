@@ -12,6 +12,7 @@ import time
 
 
 WRITER = "first-change-writer"
+GRANTS = {"subscription", "api", "credit", "ssh"}
 
 
 def read(path):
@@ -20,6 +21,14 @@ def read(path):
 
 def write(path, value):
     path.write_text(json.dumps(value) + "\n", encoding="utf-8")
+
+
+def missing_grants(pool, resource, allowed):
+    billing = pool["groups"][resource["group"]]["billing"]
+    required = [] if billing == "local" else [billing]
+    if resource.get("host"):
+        required.append("ssh")
+    return [kind for kind in required if kind not in allowed]
 
 
 def measure(args):
@@ -31,6 +40,9 @@ def measure(args):
     writer = pool["resources"].get(args.agent)
     if not writer or writer.get("disabled"):
         raise ValueError("--agent must name an enabled pool resource")
+    missing = missing_grants(pool, writer, args.allow)
+    if missing:
+        raise ValueError(f"writer {args.agent} requires --allow {','.join(missing)}")
     for resource in pool["resources"].values():
         if WRITER in resource.get("capabilities", []):
             raise ValueError(f"{WRITER} is reserved for the benchmark")
@@ -41,6 +53,17 @@ def measure(args):
         raise ValueError("use a local improvement plan without forge or repair actions")
     for area in plan["areas"]:
         area.setdefault("requires", []).append(WRITER)
+    if any(area.get("judge", plan.get("judge")) == "before" for area in plan["areas"]):
+        solo = {action["writer"] for action in pool["actions"].values() if not action.get("readers")}
+        judges = [(name, resource) for name, resource in pool["resources"].items()
+                  if name in solo and not resource.get("disabled")
+                  and resource["group"] != writer["group"]
+                  and (not plan.get("judges") or name in plan["judges"])]
+        grants = [(name, missing_grants(pool, resource, args.allow)) for name, resource in judges]
+        if grants and all(missing for _, missing in grants):
+            raise ValueError("; ".join(f"judge {name} requires --allow {','.join(missing)}"
+                                       for name, missing in grants))
+    allow = ["--allow", ",".join(args.allow)] if args.allow else []
     branch = "spool/improve"
     plan.update(branch=branch, backlog=1)
     rows = []
@@ -108,7 +131,7 @@ def measure(args):
                     return git("rev-parse", branch)
                 if not report.get("open"):
                     raise ValueError("improve stopped without a proven change")
-                command("queue", "work", "--live")
+                command("queue", "work", "--live", *allow)
 
         stage("init", init)
         stage("check --write", discover)
@@ -126,11 +149,15 @@ def main():
     parser.add_argument("--pool", required=True, type=Path, help="factory config for the workers")
     parser.add_argument("--agent", required=True, help="writer resource in the pool")
     parser.add_argument("--plan", required=True, type=Path, help="local improve.json template")
+    parser.add_argument("--allow", default="", help="grant queue billing/SSH classes, comma-separated")
     parser.add_argument("--timeout", type=int, default=180, help="seconds allowed for the timed run")
     parser.add_argument("--format", choices=("json", "markdown"), default="json")
     args = parser.parse_args()
     if args.timeout < 1:
         parser.error("--timeout must be positive")
+    args.allow = args.allow.split(",") if args.allow else []
+    if set(args.allow) - GRANTS:
+        parser.error("--allow accepts subscription, api, credit, and ssh")
     try:
         report = measure(args)
     except (KeyError, OSError, ValueError, subprocess.TimeoutExpired) as error:

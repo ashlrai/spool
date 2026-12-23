@@ -64,8 +64,7 @@ const REASON: &str =
     "An empty list divided by zero before. The change returns zero and the test covers it.";
 
 #[cfg(unix)]
-#[test]
-fn first_change_clock_times_setup_checks_and_a_proven_change() {
+fn first_change_fixture() -> Factory {
     let f = Factory::new();
     let app = f.root().join("app");
     for name in ["code_.py", "check.py", "whole.py", "checks.json"] {
@@ -81,7 +80,6 @@ fn first_change_clock_times_setup_checks_and_a_proven_change() {
     )
     .unwrap();
     f.commit("Use the bundled check demo");
-    let head = f.git(&["rev-parse", "HEAD"]);
     f.program(json!({"aim":"Let a greeting name its recipient.",
         "areas":[{"id":"hello","files":["hello.py"],"tests":["test_hello.py"],
             "test":[PYTHON,"-B","-m","unittest","test_hello"]}],
@@ -99,18 +97,31 @@ fn first_change_clock_times_setup_checks_and_a_proven_change() {
         "quote":"self.assertEqual(greet(\"Ada\"), \"hello Ada\")","next":""});
     let answer = json!({"brief":"Judged.","edits":{"verdict.json":verdict.to_string()}});
     fs::write(f.root().join("verdict"), answer.to_string()).unwrap();
+    f
+}
 
-    let run = Command::new(PYTHON)
+#[cfg(unix)]
+fn first_change_clock(f: &Factory, args: &[&str]) -> std::process::Output {
+    Command::new(PYTHON)
         .arg("-B")
-        .arg(source.join("bench/first_change.py"))
-        .arg(&app)
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("bench/first_change.py"))
+        .arg(f.root().join("app"))
         .args(["--spool", env!("CARGO_BIN_EXE_spool"), "--agent", "ann"])
         .arg("--pool")
         .arg(f.root().join("pool.json"))
         .arg("--plan")
         .arg(f.root().join("improve.json"))
+        .args(args)
         .output()
-        .unwrap();
+        .unwrap()
+}
+
+#[cfg(unix)]
+#[test]
+fn first_change_clock_times_setup_checks_and_a_proven_change() {
+    let f = first_change_fixture();
+    let head = f.git(&["rev-parse", "HEAD"]);
+    let run = first_change_clock(&f, &[]);
     assert!(
         run.status.success(),
         "{}",
@@ -136,6 +147,35 @@ fn first_change_clock_times_setup_checks_and_a_proven_change() {
     assert_eq!(f.git(&["rev-parse", "HEAD"]), head);
     assert_eq!(f.git(&["status", "--porcelain"]), "");
     println!("{}", String::from_utf8_lossy(&run.stdout));
+}
+
+#[cfg(unix)]
+#[test]
+fn first_change_clock_never_grants_paid_billing_without_permission() {
+    let f = first_change_fixture();
+    let file = f.root().join("pool.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    pool["groups"]["ann"]["billing"] = json!("api");
+    pool["groups"]["bob"]["billing"] = json!("credit");
+    fs::write(&file, pool.to_string()).unwrap();
+
+    for (args, message) in [
+        (&[][..], "writer ann requires --allow api"),
+        (&["--allow", "api"][..], "judge bob requires --allow credit"),
+    ] {
+        let run = first_change_clock(&f, &[args, &["--timeout", "3"]].concat());
+        let err = String::from_utf8_lossy(&run.stderr);
+        assert!(!run.status.success() && err.contains(message), "{err}");
+        assert!(f.asked(false).is_empty() && f.asked(true).is_empty());
+    }
+    let run = first_change_clock(&f, &["--allow", "api,credit"]);
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(f.asked(false)[0]["by"], "ann");
+    assert_eq!(f.asked(true)[0]["by"], "bob");
 }
 
 struct Factory(tempfile::TempDir);

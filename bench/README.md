@@ -73,7 +73,9 @@ XDG config and cache directories. The improvement plan describes the areas,
 tests, and spending budget as usual. The runner replaces its repository and
 branch and allows one change at a time. Use only trusted projects and pools on
 a disposable computer: project checks execute code, and real agents can spend
-the plan's budget. The runner does not install or sign in to any agent.
+the plan's budget. Paid workers need explicit consent: pass `--allow` with
+the required classes (`subscription`, `api`, or `credit`), separated by commas.
+Remote workers also need `ssh`. The runner does not install or sign in to any agent.
 
 The stopwatch starts after cloning the committed project. The four rows cover
 factory initialization and configuration, discovery and commit of the new
