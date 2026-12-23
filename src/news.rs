@@ -275,6 +275,12 @@ impl News {
                 continue;
             }
             feed.url = page.url;
+            // Many pages name only the day, so the last reading's own day counts too.
+            let since = match feed.read_at {
+                0 => at,
+                last => last.saturating_sub(DAY),
+            }
+            .min(at.saturating_sub(14 * DAY));
             feed.read_at = at;
             let standing: BTreeSet<_> = page.entries.iter().map(|row| row.id.clone()).collect();
             // Without dates, only what stands above a known entry is new. When none
@@ -285,12 +291,19 @@ impl News {
                 .position(|row| self.entries.contains_key(&row.id))
                 .unwrap_or(2);
             for (n, row) in page.entries.into_iter().enumerate() {
-                if self.entries.contains_key(&row.id) {
+                if let Some(e) = self.entries.get_mut(&row.id) {
+                    // Without dates the page's order counts. An edit further
+                    // down must not pass for the newest entry.
+                    if e.at.is_none() {
+                        e.found_at = at;
+                        e.rank = n;
+                    }
                     continue;
                 }
                 // A first look starts from the last two weeks, not from years
-                // of history. Later, an old entry only means a page was edited.
-                let recent = row.at.map(|t| at.saturating_sub(t) <= 14 * DAY);
+                // of history. Later, an entry from before the last reading only
+                // means a page was edited.
+                let recent = row.at.map(|t| t >= since);
                 let wanted = recent.unwrap_or(n < fresh);
                 // The content id is the identity. The same title can be two notes.
                 self.entries.insert(
@@ -465,10 +478,10 @@ fn hidden(c: char) -> bool {
 /// use here, and is how a page would try to reach the person reading this.
 fn picks(raw: &[u8], changes: usize) -> Option<Vec<Pick>> {
     let line = |s: &str, max: usize| {
-        !s.trim().is_empty()
-            && s.chars().count() <= max
-            && !s.chars().any(hidden)
-            && !["://", "www.", "]("].iter().any(|bad| s.contains(bad))
+        !s.trim().is_empty() && s.chars().count() <= max && !s.chars().any(hidden) && {
+            let lower = s.to_ascii_lowercase();
+            !["://", "www.", "]("].iter().any(|bad| lower.contains(bad))
+        }
     };
     let picked = transport::object::<Picked>(raw)?.findings;
     (picked.len() <= 12
@@ -694,6 +707,7 @@ fn read(pool: &Pool, state: &Path, by: &[String], permissions: &Permissions) -> 
 }
 
 fn improve(pool: &Pool, state: &Path, id: &str, with: &Template) -> Result<Value> {
+    fs::create_dir_all(state)?;
     let _guard = lock(&state.join("news.lock")).context("changelogs are being updated")?;
     let mut news = News::load(state)?;
     let f = news
@@ -782,6 +796,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         } => read(pool, state, &resource, &permissions),
         Action::Improve { id, with } => improve(pool, state, &id, &with),
         Action::Dismiss { id } => {
+            fs::create_dir_all(state)?;
             let _guard = lock(&state.join("news.lock")).context("changelogs are being updated")?;
             let mut news = News::load(state)?;
             let f = news.findings.iter_mut().find(|f| f.id == id);

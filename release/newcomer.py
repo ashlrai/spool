@@ -15,35 +15,44 @@ import unicodedata
 
 REPO = "ashlrai/spool"
 BOT = "github-actions[bot]"
-# One step may take this long. It is well beyond what any of them needs.
-SECONDS = 180
+# One step may take this long. It is well beyond what any of them needs, also where
+# apt brings all that the app is built on.
+SECONDS = 300
 
-# Each system, with the shell a person has there. An image means a fresh container.
+# Where the installer puts the app.
+MAC = "~/Applications/Spool.app/Contents/MacOS/spool-desktop"
+DEBIAN = "/usr/bin/spool-desktop"
+WIN = r"%LOCALAPPDATA%\Spool\spool-desktop.exe"
+
+# Each system, with the shell a person has there and the place of the app, if it has
+# one. An image means a fresh container.
 SYSTEMS = {
-    "macOS on Apple silicon": ("sh", None),
-    "macOS on Intel": ("sh", None),
-    "Ubuntu 24.04 on x64": ("sh", None),
-    "Ubuntu 24.04 on Arm": ("sh", None),
-    "Ubuntu 22.04 on x64": ("sh", "ubuntu:22.04"),
-    "Ubuntu 22.04 on Arm": ("sh", "ubuntu:22.04"),
-    "Debian 12 on x64": ("sh", "debian:12"),
-    "Debian 12 on Arm": ("sh", "debian:12"),
-    "Fedora on x64": ("sh", "fedora:latest"),
-    "Fedora on Arm": ("sh", "fedora:latest"),
-    "AlmaLinux 9 on x64": ("sh", "almalinux:9"),
-    "AlmaLinux 9 on Arm": ("sh", "almalinux:9"),
-    "Windows PowerShell 5.1 on x64": ("powershell", None),
-    "Windows PowerShell 5.1 on Arm": ("powershell", None),
-    "PowerShell 7 on x64": ("pwsh", None),
-    "PowerShell 7 on Arm": ("pwsh", None),
+    "macOS on Apple silicon": ("sh", None, MAC),
+    "macOS on Intel": ("sh", None, MAC),
+    "Ubuntu 24.04 on x64": ("sh", None, DEBIAN),
+    "Ubuntu 24.04 on Arm": ("sh", None, DEBIAN),
+    "Ubuntu 22.04 on x64": ("sh", "ubuntu:22.04", DEBIAN),
+    "Ubuntu 22.04 on Arm": ("sh", "ubuntu:22.04", DEBIAN),
+    "Debian 12 on x64": ("sh", "debian:12", DEBIAN),
+    "Debian 12 on Arm": ("sh", "debian:12", DEBIAN),
+    "Fedora on x64": ("sh", "fedora:latest", None),
+    "Fedora on Arm": ("sh", "fedora:latest", None),
+    "AlmaLinux 9 on x64": ("sh", "almalinux:9", None),
+    "AlmaLinux 9 on Arm": ("sh", "almalinux:9", None),
+    "Windows PowerShell 5.1 on x64": ("powershell", None, WIN),
+    "Windows PowerShell 5.1 on Arm": ("powershell", None, WIN),
+    "PowerShell 7 on x64": ("pwsh", None, WIN),
+    "PowerShell 7 on Arm": ("pwsh", None, WIN),
 }
 
 # The line from the README, how to put Spool in the path as the installer says,
-# and where the installer puts it.
+# where the installer puts it, and the line that also brings the app.
 UNIX = ("curl -fsSL https://spool.ashlr.ai/install.sh | sh",
-        'export PATH="$HOME/.local/bin:$PATH"', "~/.local/bin/spool")
+        'export PATH="$HOME/.local/bin:$PATH"', "~/.local/bin/spool",
+        "curl -fsSL https://spool.ashlr.ai/install.sh | sh -s -- --app")
 WINDOWS = ("irm https://spool.ashlr.ai/install.ps1 | iex",
-           r'$env:Path = "$env:LOCALAPPDATA\Programs\Spool;$env:Path"', r"%LOCALAPPDATA%\Programs\Spool\spool.exe")
+           r'$env:Path = "$env:LOCALAPPDATA\Programs\Spool;$env:Path"', r"%LOCALAPPDATA%\Programs\Spool\spool.exe",
+           "$env:SPOOL_APP = 1; irm https://spool.ashlr.ai/install.ps1 | iex")
 
 # A bare image lacks what the README asks for, Git and Python, and some lack what
 # the line itself needs, curl and certificates. The images with dnf have those two.
@@ -64,6 +73,7 @@ STEPS = {
     "origin": "`gh attestation verify` does not accept the file.",
     "again": "The same line, run again, changes the file.",
     "demo": "`spool up spool-demo` does not end with a proven change.",
+    "app": "The line that also installs the app fails, or changes it when it runs again.",
     "result": "It ended without a result. The run may say why.",
 }
 TITLE = "What people install does not work on every system"
@@ -96,30 +106,36 @@ def need(*argv, **options):
 class Person:
     """Someone at a computer that never had Spool."""
 
-    def __init__(self, shell, image):
-        self.line, self.path, self.program = UNIX if shell == "sh" else WINDOWS
+    def __init__(self, shell, image, app):
+        self.line, self.path, self.program, self.app_line = UNIX if shell == "sh" else WINDOWS
+        self.app = app
         self.shell = [shell, "-c"] if shell == "sh" else [shell, "-NoProfile", "-Command"]
         self.python = sys.executable
         self.inside = []
-        # They have no account, so the token stays with `gh`. PowerShell 7 starts
+        # They have no account, so the token stays with `gh`, and so do the files
+        # that steer later steps of the job, like GITHUB_ENV. PowerShell 7 starts
         # this program and would lead an older one to the wrong modules.
-        env = {k: v for k, v in os.environ.items() if k.upper() not in ("GH_TOKEN", "PSMODULEPATH")}
+        env = {k: v for k, v in os.environ.items()
+               if not k.upper().startswith(("GH_", "GITHUB_", "ACTIONS_", "PSMODULEPATH"))}
         self.at = {"cwd": tempfile.mkdtemp(), "env": env}
         if image:
             # Nothing stops it. GitHub throws the whole computer away.
             need("docker", "run", "--detach", "--name", "fresh", "--workdir", "/root", image, "sleep", "infinity")
             self.inside, self.python = ["docker", "exec", "fresh"], "python3"
             need(*self.inside, *self.shell, PREPARE)
+        elif app == DEBIAN:
+            # Every desktop does this by itself once a day.
+            need("sudo", "apt-get", "update")
 
-    def install(self):
-        return start(*self.inside, *self.shell, self.line, **self.at)
+    def install(self, line):
+        return start(*self.inside, *self.shell, line, **self.at)
 
     def spool(self, words):
         return start(*self.inside, *self.shell, f"{self.path}; spool {words}", **self.at)
 
-    def look(self):
+    def look(self, program):
         """The path of the program, its time stamp and its checksum, or None."""
-        told = need(*self.inside, self.python, "-I", "-c", LOOK, self.program, **self.at)
+        told = need(*self.inside, self.python, "-I", "-c", LOOK, program, **self.at)
         return json.loads(told) if told else None
 
     def verify(self, path):
@@ -142,8 +158,8 @@ def proven(out):
 def attempt(person, newest):
     """Each step that fails, with its log."""
     failed = {}
-    code, _, log = person.install()
-    first = person.look()
+    code, _, log = person.install(person.line)
+    first = person.look(person.program)
     # A shell calls it a success when curl gave it nothing to run.
     if code or not first:
         if not code and not first:
@@ -155,13 +171,21 @@ def attempt(person, newest):
     code, _, log = person.verify(first[0])
     if code:
         failed["origin"] = log
-    code, _, log = person.install()
-    second = person.look()
+    code, _, log = person.install(person.line)
+    second = person.look(person.program)
     if code or second != first:
         failed["again"] = f"{log}Before: {first}\nAfter:  {second}"
     code, out, log = person.spool("up spool-demo")
     if code or not proven(out):
         failed["demo"] = log
+    if person.app:
+        code, _, log = person.install(person.app_line)
+        first = person.look(person.app)
+        if not code and first:
+            code, _, log = person.install(person.app_line)
+        second = person.look(person.app)
+        if code or not first or second != first:
+            failed["app"] = f"{log}Before: {first}\nAfter:  {second}"
     return failed
 
 
@@ -199,22 +223,17 @@ def describe(failing, link):
 
 def decide(failing, issues, link):
     """The calls to GitHub that are due. `issues` holds the number of each open issue and what we said there."""
-    ours = []
-    for number, said in issues:
-        told = STATE.findall("\n".join(said))
-        if told:
-            ours.append((number, told[-1]))
-            if failing:
-                break
+    # Lazy, so no thread is read after the issue in use.
+    ours = ((number, told[-1]) for number, said in issues if (told := STATE.findall("\n".join(said))))
     if not failing:
         done = (f"<!-- newcomer {state(failing)} -->\nEverything works again. "
                 f"[This run]({link}) tried all {len(SYSTEMS)} systems.")
         return [call for number, _ in ours for call in (
             ("POST", f"issues/{number}/comments", {"body": done}),
             ("PATCH", f"issues/{number}", {"state": "closed", "state_reason": "completed"}))]
-    if not ours:
+    number, last = next(ours, (None, None))
+    if number is None:
         return [("POST", "issues", {"title": TITLE, "body": describe(failing, link)})]
-    number, last = ours[0]
     if last == state(failing):
         return []
     return [("POST", f"issues/{number}/comments", {"body": describe(failing, link)})]
@@ -230,7 +249,8 @@ def written(route):
     """What this workflow wrote there, oldest first. Anyone can copy its words, nobody its name."""
     rows = github(f"{route}per_page=100", "--paginate", "--jq",
                   f'.[] | select(.user.login == "{BOT}") | {{number, body: (.body // "")}}')
-    return [json.loads(row) for row in rows.splitlines()]
+    # Not splitlines, because JSON may hold other line breaks, like U+2028, as they are.
+    return [json.loads(row) for row in rows.split("\n") if row]
 
 
 def received(folder):
@@ -260,8 +280,12 @@ def main(argv):
     options = parser.parse_args(argv)
     if options.command == "report":
         return report(options.folder)
-    newest = need("gh", "api", f"repos/{REPO}/releases/latest", "--jq", ".tag_name")
-    failed = attempt(Person(*SYSTEMS[options.system]), newest)
+    try:
+        newest = need("gh", "api", f"repos/{REPO}/releases/latest", "--jq", ".tag_name")
+        failed = attempt(Person(*SYSTEMS[options.system]), newest)
+    except RuntimeError as error:
+        # Without this, the issue could not say why there is no result.
+        failed = {"result": str(error)}
     Path("result.json").write_text(json.dumps({"system": options.system, "failed": failed}), encoding="utf-8")
     return "It fails: " + ", ".join(failed) if failed else None
 

@@ -335,7 +335,11 @@ fn export(job: String, pool: &Path, mission: Option<PathBuf>) -> Result<Packet> 
 
 fn verify(c: Challenge, expected: &str) -> Result<Value> {
     ensure!(contract(c)? == expected, "community challenge changed");
-    let data = fs::read(filename(c))?;
+    // One byte over the limit is enough for `numbers` to refuse the file.
+    let mut data = Vec::new();
+    fs::File::open(filename(c))?
+        .take(129)
+        .read_to_end(&mut data)?;
     let valid = if let Some(values) = numbers(&data) {
         c.replay(values)?.is_some()
     } else {
@@ -375,6 +379,12 @@ struct Prepared {
     pool: Pool,
     pool_path: PathBuf,
     offline: bool,
+}
+
+/// Whether nobody but the stand-in below works here.
+pub(crate) fn practice(pool: &Pool) -> bool {
+    let mut commands = pool.resources.values().map(|r| r.command.get(1..3));
+    commands.all(|command| command.is_some_and(|c| c == ["community", "search"]))
 }
 
 fn prepare(
@@ -428,7 +438,9 @@ fn prepare(
     }))?;
     // Never reuse a directory, import a pool into the public record or copy
     // the contributor's account configuration into a generated mission.
-    fs::create_dir_all(folder(dir))?;
+    fs::create_dir_all(folder(dir))
+        .ok()
+        .context("cannot create the parent directory. Choose another path for the challenge.")?;
     fs::create_dir(dir).context("choose a new directory for this challenge")?;
     let root = dir.canonicalize()?;
     let pool_path = if offline {
@@ -523,8 +535,10 @@ pub fn run(command: Command, pool: &Path) -> Result<Value> {
             budget,
         } => {
             let c = challenge(&id)?;
-            if !practice {
-                require_open(&catalog()?, c)?;
+            let cases = catalog()?;
+            // Practice allows a covered challenge, not one that is still to open.
+            if !practice || !cases.contains_key(&c) {
+                require_open(&cases, c)?;
             }
             let task = prepare(c, &dir, resource, budget, pool)?;
             Ok(json!({

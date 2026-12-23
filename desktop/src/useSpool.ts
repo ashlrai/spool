@@ -3,7 +3,7 @@ import type { Theme } from './layout'
 import { dispatch } from './dispatch'
 import { stood, useLasting } from './lasting'
 import { useRenewal } from './Renewal'
-import type { Access, Catalog, Control, Draft, Factory, History, LeadFocus, Maintenance, Operation, Page, Setup, Sheet, Snapshot, Turn, Workspace } from './types'
+import type { Access, Catalog, Control, Draft, Factory, FactoryRow, History, LeadFocus, Maintenance, Operation, Page, Setup, Sheet, Snapshot, Turn, Workspace } from './types'
 import { leaderRouting, workerName } from './model'
 
 const seconds=()=>Math.floor(Date.now()/1000)
@@ -118,14 +118,17 @@ export function useSpool(){
       setSnapshot(prev=>prev&&prev.as_of>result.as_of?prev:retainProbes(result,prev))
       setReadError('');setNow(seconds())
     }catch(e){
-      if(generation===epoch.current){
-        if(!refresh)setReadError(errorText(e))
-        else if(asked)report(e)
-      }
+      if(generation!==epoch.current)return
+      if(refresh){if(asked)report(e);return}
+      // Its pool file may have changed. Then the factory stays open with the new version.
+      const now=await dispatch<Workspace|null>('',{op:'bootstrap'}).catch(errorText)
+      if(generation!==epoch.current)return
+      if(now&&typeof now==='object'&&now.token!==token)select(now,false)
+      else setReadError(typeof now==='string'?now:errorText(e))
     }finally{
       if(refresh){refreshingRef.current=false;setRefreshing(false)}
     }
-  },[call,session,token,open,report])
+  },[call,session,token,open,report,select])
   useEffect(()=>{
     if(!session)return
     let done=false
@@ -160,6 +163,16 @@ export function useSpool(){
     return true
   }
   const choose=()=>perform(async()=>{const ws=await call<Workspace|null>({op:'choose'});if(ws)select(ws)})
+  const openFactory=(id:string)=>perform(async()=>select(await call<Workspace>({op:'openFactory',id})))
+  const nameFactory=(id:string,name:string,done:(list:FactoryRow[])=>void)=>perform(async()=>{
+    const list=await call<FactoryRow[]>({op:'nameFactory',id,name}),open=list.find(row=>row.open)
+    if(open)setSession(ws=>ws&&{...ws,name:open.name})
+    done(list)
+  })
+  const dismissFactory=(id:string)=>perform(async()=>{await call({op:'dismissFactory',id});await pull()})
+  const allow=()=>perform(async()=>{
+    select(await call<Workspace>({op:'allow'}),false);tell('This version may do what the last one could.')
+  })
   const practice=(challenge:string)=>perform(async()=>{
     const ws=await call<Workspace>({op:'practice',challenge})
     select(ws);tell('Practice case verified locally. Open Changes to inspect the result.')
@@ -208,14 +221,14 @@ export function useSpool(){
     try{await call({op:'switch',worker:id,on})}finally{await pull()}
     tell(workerName(id)+(on?' is on. It can get work again.':' is off. It gets no new work.'))
   })
-  async function work(jobs:number,duration:number){
+  async function work(jobs:number,duration:number,keep:boolean){
     if(!requireTrust()||workingRef.current)return
     setError('');close();setWorking(true);workingRef.current=true
     try{
-      const op=call<{finished:number}>({op:'work',jobs,seconds:duration})
+      const op=call<{finished:number}>({op:'work',jobs,seconds:duration,keep})
       void pull()
       const result=await op
-      tell('Queue stopped · '+result.finished+' finished')
+      tell(keep?'The queue runs until you stop it.':'Queue stopped · '+result.finished+' finished')
     }catch(e){report(e)}finally{setWorking(false);workingRef.current=false;await pull()}
   }
   function saveRouting(list:string[]){
@@ -249,6 +262,6 @@ export function useSpool(){
   }
   return {session,loading,catalog,snapshot,history,page,panel,setPanel,theme,setTheme,notice,error,readError,now,
     sheet,open,close,refreshing,working,pendingOp,leaders,pending,sending,query,setQuery,navigate,
-    call,report,tell,pull,pullHistory,perform,requireTrust,choose,practice,create,settings,configureMaintenance,monitorUsage,preview,submit,control,turn,work,saveRouting,leadFirst,ask,copy,...renewal}
+    call,report,tell,pull,pullHistory,perform,requireTrust,choose,openFactory,nameFactory,dismissFactory,allow,practice,create,settings,configureMaintenance,monitorUsage,preview,submit,control,turn,work,saveRouting,leadFirst,ask,copy,...renewal}
 }
 export type App=ReturnType<typeof useSpool>

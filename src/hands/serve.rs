@@ -39,6 +39,7 @@ pub fn serve(mut hands: Hands) -> Result<()> {
     hands.apps()?;
     let client = Arc::new(Client::default());
     hands.client = Some(client.clone());
+    let waiting = client.clone();
     let (send, frames) = mpsc::channel();
     // Read on while a call runs. An agent that left or lost patience ends it.
     thread::spawn(move || {
@@ -48,6 +49,11 @@ pub fn serve(mut hands: Hands) -> Result<()> {
             let read = input.by_ref().take(LONGEST).read_until(b'\n', &mut frame);
             if !matches!(read, Ok(1..)) {
                 break;
+            }
+            // The rest of a frame that is too long is not a frame of its own.
+            if frame.len() as u64 == LONGEST && !frame.ends_with(b"\n") {
+                frame.clear();
+                let _ = input.skip_until(b'\n');
             }
             let frame: Value = serde_json::from_slice(&frame).unwrap_or_default();
             if frame["method"] == "notifications/cancelled" {
@@ -61,7 +67,15 @@ pub fn serve(mut hands: Hands) -> Result<()> {
         client.closed.store(true, Relaxed);
     });
     let mut output = stdout();
+    let cancelled = |id: &Value| {
+        let mut all = waiting.cancelled.lock().expect("nobody panics with it");
+        all.remove(&id.to_string())
+    };
     for frame in frames {
+        // Cancelled before its turn, so nobody reads an answer.
+        if frame.get("id").is_some_and(cancelled) {
+            continue;
+        }
         if let Some(reply) = answer(&mut hands, &frame) {
             writeln!(output, "{reply}")?;
             output.flush()?;

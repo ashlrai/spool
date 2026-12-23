@@ -1,10 +1,16 @@
 """The website keeps its promises: every link leads somewhere, nothing comes from
 another server, and what it shows is what is really in this repository."""
 import gzip
+import hashlib
 import itertools
 import json
 import math
+import os
 import re
+import shutil
+import subprocess
+import sys
+import tempfile
 import unittest
 from datetime import datetime
 from html.parser import HTMLParser
@@ -14,17 +20,76 @@ from xml.etree import ElementTree
 import logos
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "release"))
+import newcomer  # noqa: E402
+
 SITE = ROOT / "site"
 OURS = "https://spool.ashlr.ai"
-CODE = "https://github.com/ashlrai/spool/blob/main/"
+HUB = "https://github.com/ashlrai/spool"
+CODE = f"{HUB}/blob/main/"
+ENV = {k: v for k, v in os.environ.items() if k != "VERCEL"} | {
+    "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "Someone",
+    "GIT_AUTHOR_EMAIL": "someone@example.com", "GIT_COMMITTER_NAME": "Someone",
+    "GIT_COMMITTER_EMAIL": "someone@example.com"}
+
+
+def build(folder, name="out", **env):
+    """Make the website from the files of a folder."""
+    subprocess.run(["node", folder / "site/build.mjs", folder.parent / name], env=ENV | env, check=True,
+                   stdout=subprocess.DEVNULL)
+    return folder.parent / name
+
+
+def git(folder, day, *words):
+    at = f"2026-01-{day:02}T12:00:00Z"
+    return subprocess.run(["git", *words], cwd=folder, env=ENV | dict(GIT_AUTHOR_DATE=at, GIT_COMMITTER_DATE=at),
+                          check=True, stdout=subprocess.PIPE, text=True).stdout.strip()
+
+
+# The files of the website in a repository of three changes and a merge. An agent wrote
+# the last one. So a test knows what the page has to say about its history.
+ROOM = tempfile.TemporaryDirectory()
+unittest.addModuleCleanup(ROOM.cleanup)
+REPO = Path(ROOM.name).resolve() / "repo"
+for part in ("site", "docs", "skills/spool"):
+    shutil.copytree(ROOT / part, REPO / part, ignore=shutil.ignore_patterns("out"))
+for part in ("README.md", "desktop/src/markdown.mjs"):
+    (REPO / part).parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy(ROOT / part, REPO / part)
+
+
+def change(day, name, more, title):
+    with (REPO / name).open("a") as file:
+        file.write(more)
+    git(REPO, day, "commit", "--quiet", "--all", f"--message={title}")
+
+
+git(REPO, 1, "init", "--quiet", "--initial-branch=main")
+git(REPO, 1, "add", ".")
+change(1, "docs/about.md", "\n", "Start")
+git(REPO, 2, "switch", "--quiet", "--create=other")
+change(2, "docs/phone.md", "\nOne more line.\n", "Say more")
+git(REPO, 3, "switch", "--quiet", "main")
+git(REPO, 3, "merge", "--quiet", "--no-ff", "--no-edit", "other")
+change(4, "docs/live.md", "\n## Again\n\nFirst.\n\n## Again\n\n[Second](#again-1).\n", "Say it twice\n\nWritten-By: codex")
+OUT = build(REPO)
+RELEASE = json.loads((SITE / "release.json").read_text())
 
 
 class Page(HTMLParser):
-    def __init__(self, name):
+    def __init__(self, path):
         super().__init__()
-        self.name, self.tags, self.text, self.times, self.open = name, [], [], [], None
-        self.feed((SITE / name).read_text())
-        self.ids = {a["id"] for _, a in self.tags if "id" in a}
+        self.name, self.tags, self.text, self.times, self.open = path.relative_to(OUT).as_posix(), [], [], [], None
+        self.address = "/" + self.name[:-5].removesuffix("index")
+        self.source = path.read_text()
+        self.feed(self.source)
+        self.ids = [a["id"] for _, a in self.tags if "id" in a]
+
+    def all(self, tag):
+        return [attrs for name, attrs in self.tags if name == tag]
+
+    def link(self, rel):
+        return next(a["href"] for a in self.all("link") if a["rel"] == rel)
 
     def handle_starttag(self, tag, attrs):
         self.tags.append((tag, dict(attrs)))
@@ -37,80 +102,268 @@ class Page(HTMLParser):
         self.open = None
 
 
-PAGES = [Page("index.html"), Page("404.html")]
+PAGES = {page.address: page for page in map(Page, sorted(OUT.rglob("*.html")))}
+HOME = PAGES["/"]
+LISTED = {address: page for address, page in PAGES.items() if address != "/404"}
 
 
 class Site(unittest.TestCase):
-    def leads_somewhere(self, link, ids=()):
-        path, _, part = link.partition("#")
-        if path.startswith(CODE):
-            self.assertTrue((ROOT / path[len(CODE):]).is_file(), link)
-        elif path in ("", "/"):
-            self.assertTrue(not part or part in ids, link)
-        elif path.startswith("/"):
-            self.assertTrue((SITE / path[1:]).is_file(), link)
-            if path == "/logos.svg":
-                self.assertIn(f'<view id="{part}"', (SITE / "logos.svg").read_text())
+    def leads_somewhere(self, link, page):
+        path, _, part = link.replace(OURS, "", 1).partition("#")
+        if not path and link.startswith(OURS):
+            path = "/"
+        if path.startswith("https://"):
+            self.assertRegex(path, r"^https://[a-z0-9.-]+(/|$)")
+            # tests/docs.py knows whether a file on GitHub is there. What we have is read here.
+            if path.startswith(CODE):
+                file = path[len(CODE):]
+                self.assertNotIn("/" + file.removesuffix(".md"), PAGES, page.name)
+                self.assertFalse(file.startswith("site/") and (OUT / file[5:]).exists(), f"{page.name}: {link}")
+        elif not path or path in PAGES:
+            self.assertTrue(not part or part in PAGES.get(path, page).ids, f"{page.name}: {link}")
         else:
-            self.assertRegex(link, r"^https://[a-z0-9.-]+/")
+            self.assertTrue(path.startswith("/") and (OUT / path[1:]).is_file(), f"{page.name}: {link}")
+            if path == "/logos.svg":
+                self.assertIn(f'<view id="{part}"', (OUT / "logos.svg").read_text())
 
     def test_every_link_leads_somewhere(self):
-        for page in PAGES:
-            for _, attrs in page.tags:
+        for page in PAGES.values():
+            for tag, attrs in page.tags:
                 for name in ("href", "src", "srcset"):
                     if name in attrs:
-                        self.leads_somewhere(attrs[name].replace(OURS, "") or "/", page.ids)
-                    if attrs.get("property") == "og:image":
-                        self.leads_somewhere(attrs["content"].replace(OURS, ""))
-        guide = (SITE / "llms.txt").read_text()
-        for link in re.findall(r"https://[^\s)>\"'`]+", guide):
-            self.leads_somewhere(link.rstrip(".,").replace(OURS, "") or "/", PAGES[0].ids)
+                        self.leads_somewhere(attrs[name], page)
+                if attrs.get("property") == "og:image":
+                    self.leads_somewhere(attrs["content"], page)
+
+    def test_every_page_says_what_it_is(self):
+        self.assertEqual(len(LISTED), len(list((ROOT / "docs").glob("*.md"))) + 2)
+        for words in ("title", "about"):
+            found = {}
+            for address, page in LISTED.items():
+                about = next(a["content"] for a in page.all("meta") if a.get("name") == "description")
+                text = re.search("<title>(.*?)</title>", page.source)[1] if words == "title" else about
+                self.assertTrue(15 < len(text) < (80 if words == "title" else 230), (address, text))
+                if words == "title":
+                    self.assertEqual(text.count("Spool"), 1, (address, text))
+                self.assertNotIn(text, found, address)
+                found[text] = address
+        for address, page in PAGES.items():
+            self.assertEqual(len(page.all("h1")), 1, address)
+            self.assertEqual(len(page.ids), len(set(page.ids)), address)
+            self.assertTrue(all("alt" in image for image in page.all("img")), address)
+            self.assertNotIn("{{", page.source)
+        for address, page in LISTED.items():
+            self.assertEqual(page.link("canonical"), OURS + address)
+
+    def test_agents_get_every_page_as_markdown(self):
+        lists = (OUT / "llms.txt").read_text()
+        full = (OUT / "llms-full.txt").read_text()
+        for address, page in LISTED.items():
+            twin = page.link("alternate")
+            self.assertEqual(twin, "/index.md" if address == "/" else f"{address}.md")
+            text = (OUT / twin[1:]).read_text()
+            self.assertTrue(text.startswith(f"> Every page of Spool: {OURS}/llms.txt\n\n"), twin)
+            self.assertIn(text.split("\n\n", 1)[1], full)
+            if address not in ("/", "/docs"):
+                self.assertIn(f"]({OURS}{twin})", lists)
+            self.assertNotIn("<picture>", text)
+            # Nobody can follow a short link in a text that is read somewhere else.
+            for link in re.findall(r"\]\(([^)\s]+)\)", re.sub(r"(?s)```.*?```|`[^`]*`", "", text)):
+                self.assertRegex(link, "^https://", twin)
+                if link.startswith(OURS):
+                    path, _, part = link[len(OURS):].partition("#")
+                    self.assertTrue((OUT / path[1:]).is_file() or path == "/", f"{twin}: {link}")
+                    # The first page has a face of its own. As Markdown it is the README.
+                    ids = {re.sub(r"[^\w -]", "", line).strip().lower().replace(" ", "-") for line in
+                           re.findall("^#+(.*)", (ROOT / "README.md").read_text(), re.M)} if path == "/index.md" else (
+                        PAGES[path.removesuffix(".md")].ids if path.endswith(".md") else HOME.ids)
+                    self.assertTrue(not part or part in ids, f"{twin}: {link}")
+        self.assertLess(len(lists), 50_000)
+        self.assertRegex(lists, r"^# Spool\n\n> ")
+        self.assertIn(f"{round(len(full) / 1000)} KB", lists)
+        for link in re.findall(r"https://[^\s)>\"'`]+", lists):
+            self.leads_somewhere(link.rstrip(".,"), HOME)
+
+    def test_agents_find_the_skill(self):
+        folder = OUT / ".well-known/agent-skills"
+        (skill,) = json.loads((folder / "index.json").read_text())["skills"]
+        text = (OUT / skill["url"][1:]).read_bytes()
+        self.assertEqual(text, (ROOT / "skills/spool/SKILL.md").read_bytes())
+        self.assertEqual(skill["digest"], "sha256:" + hashlib.sha256(text).hexdigest())
+        self.assertIn(f"\nname: {skill['name']}\ndescription: {skill['description']}\n", text.decode())
+
+    def test_search_engines_find_every_page(self):
+        self.assertIn(f"\nSitemap: {OURS}/sitemap.xml\n", (OUT / "robots.txt").read_text())
+        rows = ElementTree.parse(OUT / "sitemap.xml").getroot()
+        days = {row[0].text.replace(OURS, ""): row[1].text for row in rows}
+        self.assertEqual(days.keys(), LISTED.keys())
+        self.assertEqual({at: day for at, day in days.items() if day != "2026-01-01"},
+                         {"/docs/phone": "2026-01-02", "/docs/live": "2026-01-04"})
+
+    def test_what_search_engines_read_is_true(self):
+        for address, page in LISTED.items():
+            (text,) = re.findall(r'<script type="application/ld\+json">(.*?)</script>', page.source)
+            graph = {node["@type"]: node for node in json.loads(text)["@graph"]}
+            if address != "/":
+                steps = graph["BreadcrumbList"]["itemListElement"]
+                self.assertEqual([step["position"] for step in steps], list(range(1, len(steps) + 1)))
+                self.assertEqual(steps[-1]["item"], OURS + address)
+                continue
+            app = graph["SoftwareApplication"]
+            self.assertEqual((app["softwareVersion"], app["dateModified"]), (RELEASE["version"], RELEASE["date"]))
+            self.assertEqual(app["downloadUrl"], [file["url"] for file in RELEASE["apps"].values()])
+            self.assertEqual(app["offers"]["price"], 0)
+            self.assertEqual(graph["SoftwareSourceCode"]["codeRepository"], HUB)
+            for made_up in ("aggregateRating", "review", "FAQPage"):
+                self.assertNotIn(made_up, text)
+
+    def test_each_system_has_its_logo_and_the_files_of_the_last_release(self):
+        text = " ".join(HOME.source.split())
+        for system, name, logo, target in (("Mac", "macOS", "macos", "apple-darwin"),
+                                           ("Windows", "Windows", "windows", "pc-windows-msvc"),
+                                           ("Linux", "Linux", "linux", "unknown-linux-gnu")):
+            part = re.search(f'<section data-system="{system}">(.*?)</section>', text)[1]
+            self.assertIn(f"<h3>{name}</h3>", part)
+            self.assertIn(f'src="/systems/{logo}.svg"', part)
+            self.assertEqual(dict(re.findall(r'href="([^"]+)" data-chip="(\w+)"', part)),
+                             {RELEASE["apps"][f"{cpu}-{target}"]["url"]: chip
+                              for cpu, chip in (("aarch64", "arm"), ("x86_64", "x86"))})
+            # Beside the button, in this section and at the line for the terminal.
+            self.assertGreaterEqual(text.count(f'src="/systems/{logo}.svg"'), 3)
+            self.assertIn(f"  {logo}.svg ", (SITE / "systems/NOTICE.txt").read_text())
+        sizes = [round(file["size"] / 1e6) for file in RELEASE["apps"].values()]
+        day = datetime.fromisoformat(RELEASE["date"])
+        self.assertIn(f"Version {RELEASE['version']}, {day:%B} {day.day}, {day.year}, {min(sizes)} to {max(sizes)} MB.", text)
+
+    def test_the_first_start_is_told_as_it_is(self):
+        self.assertIn("then <a href=\"https://support.apple.com/en-us/102445\">Open Anyway</a>", HOME.source)
+        for words in ("Run anyway</a>", "If Smart App Control is on"):
+            self.assertIn(words, HOME.source)
+        file = REPO / "site/release.json"
+        try:
+            file.write_text(json.dumps(RELEASE | {"notarized": True}))
+            text = (build(REPO, "notarized") / "index.html").read_text()
+        finally:
+            file.write_text(json.dumps(RELEASE))
+        self.assertNotIn("Open Anyway", text)
+        self.assertIn("macOS asks once", text)
+
+    def test_only_a_computer_that_runs_the_app_is_offered_it(self):
+        code = re.search(r"^function system.*?^}$", (SITE / "site.js").read_text(), re.S | re.M)[0]
+        apple, touch = "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0", {"maxTouchPoints": 5}
+        said = [({"userAgent": f"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) {apple} Safari/605.1.15"}, "Mac"),
+                ({"userAgent": f"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) {apple} Safari/605.1.15"} | touch, None),
+                ({"userAgent": f"Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) {apple} Mobile"} | touch, None),
+                ({"userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Firefox/140.0"} | touch, "Windows"),
+                ({"userAgent": "Mozilla/5.0 (X11; Ubuntu; Linux x86_64; rv:140.0) Firefox/140.0"}, "Linux"),
+                ({"userAgent": "Mozilla/5.0 (Linux; Android 10; K) Chrome/140.0.0.0 Mobile"} | touch, None),
+                ({"userAgent": "Mozilla/5.0 (X11; CrOS x86_64 14541.0.0) Chrome/140.0.0.0"}, None)]
+        ask = f"{code}; console.log(JSON.stringify(JSON.parse(process.argv[1]).map(system)))"
+        told = subprocess.check_output(["node", "-e", ask, json.dumps([who for who, _ in said])], text=True)
+        self.assertEqual(json.loads(told), [name for _, name in said])
+
+    def test_the_numbers_come_from_the_history(self):
+        self.assertRegex(HOME.source, r"agents wrote <a [^>]*>1 of its 3 changes</a> so far")
+        dated = (OUT / "sitemap.xml").read_text()
+        # Vercel has only the newest commits, and gets the others.
+        short = REPO.with_name("short")
+        git(REPO, 3, "clone", "--quiet", "--depth=1", REPO.as_uri(), str(short))
+        there = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_VALUE_0": HUB}
+        for name, env, same in (("nowhere", {"VERCEL": "1"} | there | {
+                                    "GIT_CONFIG_KEY_0": f"url.{REPO.with_name('none').as_uri()}.insteadOf"}, False),
+                                ("alone", {}, False),
+                                ("whole", {"VERCEL": "1"} | there | {
+                                    "GIT_CONFIG_KEY_0": f"url.{REPO.as_uri()}.insteadOf"}, True)):
+            made = build(short, name, **env)
+            self.assertEqual((made / "sitemap.xml").read_text(),
+                             dated if same else re.sub("<lastmod>.*?</lastmod>", "", dated), name)
+            self.assertIn("1 of its 3 changes" if same else "Agents write most of Spool.", (made / "index.html").read_text())
+
+    def test_the_server_gives_markdown_to_agents_and_builds_only_what_changed(self):
+        config = json.loads((SITE / "vercel.json").read_text())
+        accept = "text/markdown, text/html, */*"
+
+        def answer(path):
+            for route in config["routes"]:
+                found = re.fullmatch(route["src"], path)
+                if found and all(re.fullmatch(part["value"], accept) for part in route.get("has", [])):
+                    if "status" in route:
+                        return route["headers"]["Location"]
+                    path = route["dest"].replace("$1", found[1] if found.groups() else "")
+            return path
+
+        for address, page in LISTED.items():
+            self.assertEqual(answer(address), page.link("alternate"))
+            for path in (address, page.link("alternate")):
+                self.assertIn({"key": "Vary", "value": "Accept"}, [
+                    header for rule in config["headers"] if re.fullmatch(rule["source"], path) for header in rule["headers"]])
+        for path in ("/about", "/contact", "/privacy"):
+            self.assertIn(answer(path), PAGES)
+        for path in ("/logos.svg", "/install.sh", "/llms.txt", "/.well-known/agent-skills/index.json"):
+            self.assertEqual(answer(path), path)
+        # Vercel skips a build when this command succeeds.
+        for before, skips in (("HEAD~1", False), ("HEAD", True), ("", False)):
+            done = subprocess.run(["sh", "-c", config["ignoreCommand"]], cwd=REPO / "site", stderr=subprocess.DEVNULL,
+                                  env=ENV | {"VERCEL_GIT_PREVIOUS_SHA": before}, check=False)
+            self.assertEqual(done.returncode, 0 if skips else 1, before)
+        for name in ("README.md", "docs", "skills", "desktop/src/markdown.mjs"):
+            self.assertIn(f" ../{name}", config["ignoreCommand"])
 
     def test_nothing_comes_from_another_server(self):
-        for page in PAGES:
+        for page in PAGES.values():
             for tag, attrs in page.tags:
                 for name in ("src", "srcset"):
                     self.assertTrue(attrs.get(name, "/").startswith("/"), attrs)
                 if tag == "link" and attrs["rel"] != "canonical":
                     self.assertTrue(attrs["href"].startswith("/"), attrs)
                 # The security policy blocks all three, so they would only seem to work.
-                self.assertFalse(tag == "style" or tag == "script" and "src" not in attrs, page.name)
+                data = attrs.get("type") == "application/ld+json"
+                self.assertFalse(tag == "style" or tag == "script" and "src" not in attrs and not data, page.name)
                 self.assertFalse([a for a in attrs if a == "style" or a.startswith("on")], attrs)
-        for target in re.findall(r"url\(([^)]*)\)", (SITE / "site.css").read_text()):
+        for target in re.findall(r"url\(([^)]*)\)", "".join(p.read_text() for p in OUT.glob("*.css"))):
             self.assertRegex(target, r"^/[a-z0-9.]+$")
         policy = json.loads((SITE / "vercel.json").read_text())["headers"][0]["headers"][0]["value"]
         self.assertTrue(policy.startswith("default-src 'none'"))
         self.assertNotRegex(policy, "unsafe|https:|data:|\\*")
 
     def test_every_tool_has_its_own_mark(self):
-        names = [a["data-mark"] for _, a in PAGES[0].tags if "data-mark" in a]
+        names = [a["data-mark"] for _, a in HOME.tags if "data-mark" in a]
         self.assertEqual(len(names), len(set(names)))
         self.assertEqual((SITE / "logos.svg").read_text(), logos.picture(), "run python3 brand/logos.py")
-        thread = {a["data-mark"]: a.get("data-thread") for _, a in PAGES[0].tags if "data-mark" in a}
+        thread = {a["data-mark"]: a.get("data-thread") for _, a in HOME.tags if "data-mark" in a}
         self.assertEqual(thread["claude"], thread["claude-code"], "Claude is orange, as an agent and as a model")
 
     def test_the_night_says_the_times_it_draws(self):
-        times = PAGES[0].times
+        times = HOME.times
         self.assertGreater(len(times), 50)
         for stamp, shown in times:
             self.assertEqual(datetime.fromisoformat(stamp).strftime("%I:%M").lstrip("0"), shown.split()[0])
 
     def test_the_words_are_plain(self):
-        for name, text in [(p.name, "".join(p.text)) for p in PAGES] + [("llms.txt", (SITE / "llms.txt").read_text())]:
-            self.assertEqual(re.findall("[\u2013\u2014\u00b7\u2192]", text), [], name)
+        for name, text in [(p.name, "".join(p.text)) for p in PAGES.values()] + [("llms.txt", (OUT / "llms.txt").read_text())]:
+            # The documentation shows with an arrow where a menu leads.
+            self.assertEqual(re.findall("[\u2013\u2014\u00b7]" if "docs" in name else "[\u2013\u2014\u00b7\u2192]", text), [], name)
 
-    def test_the_readme_installs_it_the_same_way(self):
-        code = re.findall(r"<code>(curl .*?)</code>", (SITE / "index.html").read_text(), re.S)
-        self.assertEqual(len(code), 1)
-        self.assertIn(code[0], (ROOT / "README.md").read_text())
-        self.assertIn(code[0].replace("\n", "\n   "), (SITE / "llms.txt").read_text())
-        for name in re.findall(re.escape(OURS) + r"/(install\.\w+)", (ROOT / "README.md").read_text()):
-            self.assertTrue((SITE / name).is_file(), name)
+    def test_every_page_installs_it_with_a_line_that_is_tried_everywhere(self):
+        tried = {line for system in (newcomer.UNIX, newcomer.WINDOWS) for line in system if "https://" in line}
+        for name in ("README.md", "site/index.html", "site/llms.txt", "site/agents.md", "docs/start.md", "docs/releases.md"):
+            lines = re.findall(r"(?:curl|irm|\$env:SPOOL_APP)[^`<\n]*/install\.[^`<\n]*", (ROOT / name).read_text())
+            self.assertTrue({newcomer.UNIX[0], newcomer.WINDOWS[0]} <= set(lines) <= tried, (name, lines))
 
     def test_it_loads_at_once(self):
         first = ["index.html", "site.css", "site.js", "logos.svg", "spool.woff2", "mark.svg"]
-        size = sum(len(gzip.compress((SITE / name).read_bytes())) for name in first)
-        self.assertLess(size, 64_000)
+        systems = ["systems/macos.svg", "systems/windows.svg", "systems/linux.svg"]
+        for names, most in ((first, 64_000), (systems, 4_500)):
+            self.assertLess(sum(len(gzip.compress((OUT / name).read_bytes())) for name in names), most)
+
+    def test_the_app_has_the_same_letters_and_the_same_loop(self):
+        fonts = ROOT / "desktop/public/fonts"
+        self.assertEqual((fonts / "spool.woff2").read_bytes(), (SITE / "spool.woff2").read_bytes(), "run brand/type.py")
+        for font in fonts.glob("*.woff2"):
+            self.assertIn(font.name, (fonts / "NOTICE.txt").read_text())
+        loop = (ROOT / "desktop/src/Loop.tsx").read_text()
+        for path in re.findall(' d="(M242[^"]+)"', (ROOT / "brand/spool-wordmark.svg").read_text()):
+            self.assertIn(path, loop)
 
     def test_the_film_has_every_tool_and_needs_nothing_else(self):
         tools = set(re.findall(r'<view id="([^"]+)"', (SITE / "logos.svg").read_text()))

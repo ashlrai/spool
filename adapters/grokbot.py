@@ -6,6 +6,7 @@ The public packet has only scoped opaque member IDs and explicit relationships.
 """
 
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -67,19 +68,28 @@ def observe():
     # Swift launcher can otherwise show an installation prompt.
     options = dict(env={"PATH": "/usr/bin:/bin"}, cwd="/", stderr=subprocess.DEVNULL)
     try:
-        if not SWIFT.is_file() or SWIFT.is_symlink():
-            # A broken install is not an unsupported host.
-            return empty("failed")
+        # A broken install is not an unsupported host.
+        if SWIFT.is_symlink() or not SWIFT.is_file():
+            print("grokbot.swift is missing or is a link; restore the file beside grokbot.py, then retry",
+                  file=sys.stderr)
+            raise Invalid()
         tools = subprocess.run(["/usr/bin/xcode-select", "--print-path"], **options,
-                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, timeout=2, check=False)
-        if tools.returncode < 0:
-            # A check killed by a signal says nothing about the host.
-            return empty("failed")
+                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, timeout=2, check=False)
+        # A check killed by a signal says nothing about the host.
+        require(tools.returncode >= 0)
         if tools.returncode:
             print("roster reader found no Apple developer tools; run xcode-select --install, then retry",
                   file=sys.stderr)
             return empty("unsupported")
-        with SWIFT.open("rb") as helper:
+        # The selection can outlive a deleted or moved Xcode.
+        if not os.path.isdir(tools.stdout.rstrip(b"\n")):
+            print("selected Apple developer tools are missing; run sudo xcode-select --reset, then retry",
+                  file=sys.stderr)
+            return empty("unsupported")
+        # The path may have become a link during the tools check. Never run its target.
+        # Windows has no such flag. It gets here only in tests.
+        flag = getattr(os, "O_NOFOLLOW", 0)
+        with open(SWIFT, "rb", opener=lambda path, flags: os.open(path, flags | flag)) as helper:
             result = subprocess.run(["/usr/bin/swift", "-"], stdin=helper, stdout=subprocess.PIPE,
                                     timeout=25, check=True, **options)
         return validate(result.stdout, int(time.time()))

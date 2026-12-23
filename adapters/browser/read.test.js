@@ -130,6 +130,11 @@ test("reject ambiguous, incomplete, paginated or non-rendered grant tables", () 
     (_, r) => { r.cells[0].getBoundingClientRect = () => ({ width: 0, height: 0 }); },
     (_, r) => { r.cells[0].colSpan = 3; },
     (_, r) => { r.cells[0].children.push(element("input")); },
+    t => {
+      const foot = element("tfoot", {}, [button("Load more")]);
+      foot.parentElement = t;
+      t.children.push(foot);
+    },
   ]) {
     const t = table();
     change(t, t.tBodies[0].rows[0]);
@@ -138,6 +143,15 @@ test("reject ambiguous, incomplete, paginated or non-rendered grant tables", () 
   for (const extra of [table(), button("Next page"), element("nav", { "aria-label": "Pagination" })]) {
     assert.equal(run("openai", [button(), table(), extra]), null);
   }
+});
+
+test("the style of a grant table is read once however many rows it has", () => {
+  const rows = Array.from({ length: 32 }, (_, i) => [String(i), ...promo.slice(1)]);
+  const t = table(rows, true);
+  let looks = 0;
+  Object.defineProperty(t, "css", { get() { looks++; return {}; } });
+  assert.deepEqual(run("anthropic", [button(), t], { labels: [] }), rows);
+  assert.equal(looks, 1);
 });
 
 test("reject duplicate grants, invalid balances and unbounded output", () => {

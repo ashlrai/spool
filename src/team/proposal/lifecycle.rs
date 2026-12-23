@@ -20,7 +20,7 @@ pub(in crate::team) struct Record {
     agent_sha256: String,
     created_at: u64,
     request_sha256: String,
-    status: Status,
+    pub(super) status: Status,
     #[serde(skip_serializing_if = "Option::is_none")]
     offer: Option<Offer>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -258,23 +258,25 @@ impl Hub<'_> {
             let Assignment { agent, id } = target;
             sub.check(assigned(team, id, agent)?)?;
             let p = team.proposals.get_mut(id).context("proposal not found")?;
-            let sha = hash(&sub)?;
+            // The same answer may come back another way. Keep the first receipt.
             let replayed = p.submission_sha256.is_some();
             if replayed {
                 ensure!(
-                    p.submission_sha256.as_ref() == Some(&sha),
+                    p.submission
+                        .as_ref()
+                        .is_some_and(|first| first.edits == sub.edits),
                     "a different proposal already exists"
                 );
             } else {
                 ensure!(p.status == Status::Offered, "proposal already claimed");
                 p.status = Status::Submitted;
                 p.source = Some(sub.source.clone());
-                p.submission_sha256 = Some(sha.clone());
+                p.submission_sha256 = Some(hash(&sub)?);
                 p.submission = Some(sub);
             }
             let row = if mcp {
                 json!({"version":1,"agent":agent,"id":id,"request_sha256":p.request_sha256,
-                       "submission_sha256":sha,"status":"submitted","replayed":replayed})
+                       "submission_sha256":p.submission_sha256,"status":"submitted","replayed":replayed})
             } else {
                 p.row(id)?
             };
@@ -283,6 +285,7 @@ impl Hub<'_> {
     }
 
     // Refuse a wrong status before the capture and the diff, not after them.
+    // Callers rely on a ready status and on a recorded pin matching the review.
     fn inspect(&self, id: &str, ready: &[Status]) -> Result<(Record, review::Review)> {
         let original = get(self.pool, self.state)?;
         let p = original.proposals.get(id).context("unknown proposal")?;
@@ -344,7 +347,7 @@ impl Hub<'_> {
         let _lease = self.lease(id)?;
         let (before, review) = self.inspect(id, &[Status::Submitted])?;
         ensure!(
-            before.status == Status::Submitted && review.digest() == expected,
+            review.digest() == expected,
             "review required or already attempted"
         );
         // A proposal has one attempt. A broken sandbox must not use it up.
@@ -394,9 +397,7 @@ impl Hub<'_> {
     pub(super) fn patch(&self, id: &str, expected: &str) -> Result<Value> {
         let (p, review) = self.inspect(id, &[Status::Verified])?;
         ensure!(
-            p.status == Status::Verified
-                && p.review_sha256.as_deref() == Some(expected)
-                && review.digest() == expected,
+            p.review_sha256.as_deref() == Some(expected),
             "a verified, current proposal is required"
         );
         let patch = review.patch()?;

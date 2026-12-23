@@ -418,6 +418,32 @@ fn a_checked_loss_by_the_successor_prevents_a_preference() {
 }
 
 #[test]
+fn a_loss_by_another_backup_does_not_block_a_proven_successor() {
+    let mut f = Fixture::new();
+    let script = f.root.path().join("worker.py");
+    let mut backup = f.pool["resources"]["b"].clone();
+    backup["command"] = json!(worker::command(&script, &["c"]));
+    backup["group"] = json!("c");
+    f.pool["resources"]["c"] = backup;
+    f.pool["groups"]["c"] = f.pool["groups"]["b"].clone();
+    f.pool["actions"]["c"] = json!({"writer":"c"});
+
+    f.mission["allow_resources"] = json!(["a", "c"]);
+    f.prepare("counter", 3);
+    f.cli(&["queue", "add", "mission.json", "--id", "counter"], 0);
+    f.cli(&["queue", "work", "--all-in", "--learn", "--live"], 0);
+    let row = f.cli(&["queue", "status", "counter"], 0);
+    assert_eq!(f.calls(), "aac");
+    assert_eq!(row["status"], "failed");
+    assert_eq!(row["recovery_recorded"], true);
+
+    f.mission["allow_resources"] = json!(["a", "b"]);
+    f.train();
+    f.job("three", "three", 2, LEARN, "ab");
+    assert_eq!(f.first_check("three")["retry"]["action"], "b");
+}
+
+#[test]
 fn a_failed_backup_counts_even_when_the_first_writer_failed_differently() {
     let mut f = Fixture::new();
     f.mission["verify_hints"]["third"] = json!("PRIVATE_third");
@@ -480,8 +506,31 @@ fn corrupt_recovery_history_cannot_authorize_an_accelerated_retry() {
 }
 
 #[test]
-fn a_rejected_recovery_window_is_named_on_the_command_line() {
+fn a_linked_history_folder_is_neither_read_nor_written() {
     let f = Fixture::new();
+    f.train();
+    let dir = f.root.path().join(".spool/recovery");
+    let elsewhere = f.root.path().join("elsewhere");
+    fs::rename(&dir, &elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &dir).unwrap();
+    let history = elsewhere.join("outcomes.json");
+    let before = fs::read_to_string(&history).unwrap();
+    f.job("later", "later", 2, LEARN, "aa");
+    assert!(f.first_check("later").get("retry").is_none());
+
+    f.prepare("linked", 3);
+    f.cli(&["queue", "add", "mission.json", "--id", "linked"], 0);
+    f.cli(&["queue", "work", "--all-in", "--learn", "--live"], 0);
+    let row = f.cli(&["queue", "status", "linked"], 0);
+    assert_eq!(f.calls(), "aab");
+    assert_eq!(row["status"], "verified");
+    assert_ne!(row["recovery_recorded"], true);
+    assert_eq!(fs::read_to_string(history).unwrap(), before);
+}
+
+#[test]
+fn a_rejected_recovery_window_is_named_on_the_command_line() {
+    let mut f = Fixture::new();
     f.prepare("window", 1);
     let text = |args: &[&str]| {
         let out = Command::new(env!("CARGO_BIN_EXE_spool"))
@@ -500,11 +549,36 @@ fn a_rejected_recovery_window_is_named_on_the_command_line() {
                 .iter()
                 .any(|s| flag.contains(s))
         })
-        .any(|flag| {
+        .find(|&flag| {
             text(&["queue", "work", "--all-in", "--live", flag, "wek"])
                 .contains("not wek; this pool has none that can recover")
         });
-    assert!(named, "{help}");
+    let flag = named.unwrap_or_else(|| panic!("{help}"));
+    // A subscription shares its window with a local account.
+    f.pool["windows"] = json!({"week":{"kind":"observed","limit":100,"max_age_seconds":90}});
+    f.pool["collectors"] = json!({"reader":{"command":["usage"],"windows":["week"]}});
+    f.pool["groups"]["a"]["billing"] = json!("subscription");
+    for name in ["a", "b"] {
+        f.pool["resources"][name]["windows"] = json!(["week"]);
+    }
+    f.prepare("window", 1);
+    let shared = text(&["queue", "work", "--all-in", "--live", flag, "week"]);
+    assert!(
+        shared.contains("account b is not a subscription"),
+        "{shared}"
+    );
+    // A valid window requested twice is named too.
+    f.pool["resources"]["b"]["windows"] = json!([]);
+    f.prepare("window", 1);
+    let mut args = vec!["queue", "work", "--all-in", "--live"];
+    args.extend([flag, "week", flag, "week"]);
+    let twice = text(&args);
+    assert!(twice.contains("duplicate recovery window week"), "{twice}");
+    // An unattached collected window is named too.
+    f.pool["resources"]["a"]["windows"] = json!([]);
+    f.prepare("window", 1);
+    let unattached = text(&["queue", "work", "--all-in", "--live", flag, "week"]);
+    assert!(unattached.contains("window week has none"), "{unattached}");
     assert_eq!(f.calls(), "");
 }
 

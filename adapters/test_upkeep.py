@@ -99,6 +99,16 @@ class UpkeepTests(unittest.TestCase):
             self.assertIn("Nothing was updated.", err.getvalue())
             self.assertIn(advice, err.getvalue())
 
+    def test_help_explains_apply_expectations_and_claude_channel(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as exc:
+            u.parse(["--help"])
+        self.assertEqual(exc.exception.code, 0)
+        text = " ".join(out.getvalue().split())
+        self.assertIn("Require this installed version from --check before --apply", text)
+        self.assertIn("Require this target version from --check before --apply", text)
+        self.assertIn("Native Claude Code release channel (default: latest)", text)
+
     def test_inventory_is_local_only_and_unexpected_errors_stay_private(self):
         def lookup(tool, _):
             if tool == "grok":
@@ -294,6 +304,18 @@ class UpkeepTests(unittest.TestCase):
             self.assertEqual(row["available"], "2.1.354")
             apply.assert_not_called()
 
+    def test_either_cursor_launcher_blocks_an_update(self):
+        install = u.Install("cursor-cli", "2026.11.05-86047df", "native", self.bin / "cursor-agent")
+        for running in ("cursor-agent", "agent", self.bin / "cursor-agent", self.bin / "agent"):
+            with (
+                self.subTest(running=running),
+                patch.object(u, "process_images", return_value=[str(running)]),
+                self.assertRaisesRegex(u.Refusal, "process_running"),
+            ):
+                u.ensure_stopped(install, self.root)
+        with patch.object(u, "process_images", return_value=[str(self.root / "other/agent")]):
+            u.ensure_stopped(install, self.root)
+
     def test_desktop_helpers_do_not_block_independent_cli_updates(self):
         helpers = [
             str(u.MAC_APPS / "ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"),
@@ -331,6 +353,26 @@ class UpkeepTests(unittest.TestCase):
             self.assertEqual((row["state"], row["detail"]), ("manual", "use_vendor_updater"))
             self.assertEqual(row["available"], "1.1.0")
         self.assertEqual(scan.call_count, 0)
+
+    def test_checking_several_outdated_tools_scans_processes_once(self):
+        def lookup(tool, _):
+            return u.Install(tool, "1.0.0", "homebrew-cask", self.brew / "bin" / tool, self.brew)
+
+        busy = [str(self.brew / "Caskroom/devin-cli/1.0.0/bin/devin")]
+        for outcome, states in (
+            ([busy] * 3, {"agy": "available", "devin": "running", "ollama": "available"}),
+            (u.Refusal("command_failed"), dict.fromkeys(("agy", "devin", "ollama"), "blocked")),
+        ):
+            with (
+                self.subTest(states=states),
+                patch.object(u, "APPS", {}),
+                patch.object(u, "discover", side_effect=lookup),
+                patch.object(u, "release", return_value="1.1.0"),
+                patch.object(u, "process_images", side_effect=outcome) as scan,
+            ):
+                rows = self.cli("--check", "--tool", "agy", "--tool", "devin", "--tool", "ollama")
+            self.assertEqual({tool: row["state"] for tool, row in rows.items()}, states)
+            self.assertEqual(scan.call_count, 1)
 
     def test_process_starting_during_preflight_blocks_the_update(self):
         with (
@@ -703,6 +745,30 @@ class UpkeepTests(unittest.TestCase):
                 z.writestr("Claude.app/link/payload", b"bad")
             with self.assertRaises(u.Refusal):
                 u.validate_zip(archive, "Claude.app")
+
+    def test_archive_links_are_matched_as_macos_spells_names(self):
+        import zipfile
+
+        archive = self.root / "payload"
+        for name, member, safe in (
+            ("Link", "link/payload", False),
+            ("Link", "LINK", False),
+            ("\u00e9", "e\u0301/payload", False),
+            ("Link", "other/payload", True),
+        ):
+            link = zipfile.ZipInfo("Claude.app/" + name)
+            link.external_attr = 0o120777 << 16
+            file = zipfile.ZipInfo("Claude.app/" + member)
+            file.external_attr = 0o100644 << 16
+            with zipfile.ZipFile(archive, "w") as z:
+                z.writestr(link, "inside")
+                z.writestr(file, b"data")
+            with self.subTest(name=name, member=member):
+                if safe:
+                    u.validate_zip(archive, "Claude.app")
+                else:
+                    with self.assertRaisesRegex(u.Refusal, "unsupported_package"):
+                        u.validate_zip(archive, "Claude.app")
 
     def test_archive_links_cannot_climb_out_through_another_link(self):
         import zipfile

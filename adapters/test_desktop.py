@@ -13,6 +13,7 @@ import unittest
 from unittest.mock import patch
 
 import desktop
+import together
 
 NOW = 1798700000
 PRIVATE = "PRIVATE_DESKTOP_DATA"
@@ -83,23 +84,8 @@ print("ok")
 @unittest.skipUnless(sys.platform == "darwin", "macOS Swift layout fixture")
 class LayoutTests(unittest.TestCase):
     def test_selector_with_synthetic_app_and_no_ax_framework(self):
-        options = dict(cwd="/", env={"PATH": "/usr/bin:/bin"}, capture_output=True)
-        tools = subprocess.run(
-            ["/usr/bin/xcode-select", "--print-path"],
-            stdin=subprocess.DEVNULL,
-            timeout=2,
-            **options,
-        )
-        if tools.returncode:
-            self.skipTest("No selected Apple developer tools")
-        result = subprocess.run(
-            ["/usr/bin/swift", "-D", "SPOOL_SYNTHETIC_AX", "-"],
-            input=(desktop.HELPER.read_text() + "\n" + FIXTURE).encode(),
-            timeout=45,
-            **options,
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout, b"ok\n")
+        source = desktop.HELPER.read_text() + "\n" + FIXTURE
+        self.assertEqual(together.swift(self, "SPOOL_SYNTHETIC_AX", source), b"ok\n")
 
 
 class DesktopTests(unittest.TestCase):
@@ -251,6 +237,59 @@ class DesktopTests(unittest.TestCase):
         self.tools.side_effect = None
         self.child.wait.return_value = 1
         self.assertIn("panel", failure())
+
+    def test_reader_timeout_is_named(self):
+        for step in (self.tools, self.child.wait):
+            step.side_effect = subprocess.TimeoutExpired(PRIVATE, 15)
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                self.assertEqual(desktop.main(["devin"]), 1)
+            step.side_effect = None
+            self.assertEqual(out.getvalue(), "")
+            self.assertIn("timed out", err.getvalue())
+            self.assertNotIn("panel", err.getvalue())
+            self.assertNotIn(PRIVATE, err.getvalue())
+        self.child.kill.assert_called_once()
+        self.read.assert_not_called()
+
+    def test_unsupported_computer_is_named(self):
+        for key, value in (
+            ("desktop.sys.platform", "linux"),
+            ("desktop.HELPER", Path("/nonexistent/desktop.swift")),
+        ):
+            out, err = io.StringIO(), io.StringIO()
+            with patch(key, value), redirect_stdout(out), redirect_stderr(err):
+                self.assertEqual(desktop.main(["devin"]), 1)
+            self.assertEqual(out.getvalue(), "")
+            self.assertIn("needs macOS and desktop.swift", err.getvalue())
+            self.assertNotIn("panel", err.getvalue())
+        self.tools.assert_not_called()
+        self.launch.assert_not_called()
+
+    def test_unlisted_command_is_named(self):
+        def failure(argv):
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                self.assertEqual(desktop.main(argv), 1)
+            self.assertEqual(out.getvalue(), "")
+            self.assertNotIn(PRIVATE, err.getvalue())
+            return err.getvalue()
+
+        for argv in (
+            [],
+            ["devin", "--stdin"],
+            ["devin", "--plan", "teams"],
+            ["devin", "--plan", "pro", PRIVATE],
+            ["devin", "--plan", "pro", "--demo", "--stdin"],
+        ):
+            message = failure(argv)
+            self.assertIn("not one listed in --help", message)
+            self.assertNotIn("panel", message)
+            self.assertNotIn("limits", message)
+        self.tools.assert_not_called()
+        self.launch.assert_not_called()
+        self.child.wait.return_value = 1
+        self.assertIn("panel", failure(["devin"]))
 
     def test_no_tools_permission_or_stale_child_output(self):
         self.tools.side_effect = subprocess.CalledProcessError(1, PRIVATE)

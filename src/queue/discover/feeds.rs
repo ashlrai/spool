@@ -123,14 +123,25 @@ pub(in crate::queue) fn prepare<'a>(
 
 // Identical inputs need one verdict. The job ID binds the mission, sources,
 // verifier and pool, so a differing sibling still runs its own check.
-fn share_clean(feeds: &mut [Prepared<'_>], from: usize, index: usize, job: &str) -> Result<()> {
+fn share_verdict(
+    feeds: &mut [Prepared<'_>],
+    from: usize,
+    index: usize,
+    job: &str,
+    failed: bool,
+) -> Result<()> {
     let paths = feeds[from].template.targets[index].paths().to_owned();
     for peer in feeds.iter_mut() {
         for i in 0..peer.template.targets.len() {
             if peer.template.targets[i].paths() == paths.as_slice()
                 && format!("find-{}", hash(&peer.template.snapshot(i)?.identity)?) == job
             {
-                peer.scanner.clean.insert(i, job.to_owned());
+                let verdicts = if failed {
+                    &mut peer.scanner.check_errors
+                } else {
+                    &mut peer.scanner.clean
+                };
+                verdicts.insert(i, job.to_owned());
             }
         }
     }
@@ -153,16 +164,22 @@ fn rotate(feeds: &mut [Prepared<'_>]) -> Result<()> {
                     break;
                 }
                 let index = feed.items.len();
-                let known = feed.scanner.clean.get(&index).cloned();
+                let known_clean = feed.scanner.clean.get(&index).cloned();
+                let known_error = feed.scanner.check_errors.get(&index).cloned();
                 let mut item = feed.scanner.inspect(&feed.template, index, &mut feed.cap)?;
                 item["target"] = json!(index + 1);
                 let queued = item["state"] == "queued";
+                let failed = item["state"] == "check_error";
                 feed.items.push(item);
-                let clean = feed.scanner.clean.get(&index).cloned();
-                if clean != known
-                    && let Some(job) = clean
+                let (known, found) = if failed {
+                    (known_error, feed.scanner.check_errors.get(&index).cloned())
+                } else {
+                    (known_clean, feed.scanner.clean.get(&index).cloned())
+                };
+                if found != known
+                    && let Some(job) = found
                 {
-                    share_clean(feeds, i, index, &job)?;
+                    share_verdict(feeds, i, index, &job, failed)?;
                     feed = &mut feeds[i];
                 }
                 if queued {
@@ -189,9 +206,13 @@ fn rotate(feeds: &mut [Prepared<'_>]) -> Result<()> {
 }
 
 fn source_missing(t: &Campaign) -> bool {
-    t.templates
-        .iter()
-        .any(|t| t.files.keys().any(|p| !t.mission.root.join(p).is_file()))
+    // An interrupted write can leave a source that is no longer valid text.
+    t.templates.iter().any(|t| {
+        t.files.keys().any(|p| {
+            let path = t.mission.root.join(p);
+            !path.is_file() || fs::read_to_string(path).is_err()
+        })
+    })
 }
 
 pub(in crate::queue) fn follow(
@@ -290,7 +311,7 @@ pub(in crate::queue) fn follow(
             if feed.ready {
                 feed.template = match feed.scanner.reload() {
                     Ok(template) => template,
-                    // A deleted source defers only its own campaign until the
+                    // A lost or unreadable source defers only its campaign until the
                     // next ordinary pass. Changed authority still ends the shift.
                     Err(_) if source_missing(&feed.template) => {
                         let status = feed.scanner.controls()?.unwrap_or("check_error");

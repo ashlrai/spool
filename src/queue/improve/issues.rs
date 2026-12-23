@@ -62,6 +62,9 @@ struct Issue {
     /// The job that looks for its area, and what it found.
     sorting: Option<String>,
     area: Option<String>,
+    /// The area that each earlier text was sorted into.
+    #[serde(default)]
+    sorted: BTreeMap<String, String>,
     /// The job of its change, and how far that got.
     change: Option<String>,
     state: Option<State>,
@@ -206,7 +209,8 @@ fn seen(text: &str) -> String {
 }
 
 /// GitHub closes every issue that a merged text says it fixes. A worker does
-/// not decide that, so the numbers in its words lose their link.
+/// not decide that, so the numbers in its words lose their link. Nor does it
+/// call a person or a bot in the operator's name, so an `@` loses its own.
 pub fn unlinked(text: &str) -> String {
     let mut out = String::new();
     for c in text.chars() {
@@ -218,7 +222,12 @@ pub fn unlinked(text: &str) -> String {
             word.is_some_and(|w| !w.ends_with(char::is_alphanumeric))
                 || marks.iter().any(|mark| before.ends_with(mark))
         };
-        if c.is_ascii_digit() && links() {
+        // Within a word, as in a mail address, it calls nobody.
+        let names = || {
+            let before = out.strip_suffix('@');
+            before.is_some_and(|w| !w.ends_with(char::is_alphanumeric))
+        };
+        if c.is_ascii_digit() && links() || c.is_ascii_alphanumeric() && names() {
             out.push(' ');
         }
         out.push(c);
@@ -302,8 +311,15 @@ pub fn line_up(p: &mut Round, watch: &Watch) -> Option<u64> {
             if let Some(old) = asked.find(|c| Some(&c.job) == issue.change.as_ref()) {
                 old.issue = None;
             }
+            let mut sorted = std::mem::take(&mut issue.sorted);
+            if let Some(area) = issue.area.take() {
+                sorted.insert(issue.text.clone(), area);
+            }
+            let area = sorted.get(&text).cloned();
             *issue = Issue {
                 text,
+                area,
+                sorted,
                 ..Issue::default()
             };
         }
@@ -319,7 +335,7 @@ pub fn line_up(p: &mut Round, watch: &Watch) -> Option<u64> {
             (_, Some(state), _) if state.open() => "It is being worked on.".into(),
             // Others were faster. That says nothing against the issue.
             (_, Some(state), _) if state != State::Overtaken => {
-                "No change for it landed. Edit it to try again.".into()
+                "No change for it landed. Edit it, then set the label again.".into()
             }
             _ if found.text.len() > longest => {
                 format!("It is longer than {longest} bytes. Split it up.")
@@ -572,6 +588,7 @@ mod tests {
                 "Fix https://github.com/a/b/issues/12 and /pull/3",
                 "Fix https://github.com/a/b/issues/ 12 and /pull/ 3",
             ),
+            ("Ask @claude, not me@b.c.", "Ask @ claude, not me@b.c."),
             ("C# 8 and #tag stay, é #", "C# 8 and #tag stay, é #"),
         ] {
             assert_eq!(unlinked(said), plain);

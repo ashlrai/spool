@@ -48,7 +48,6 @@ def require(ok):
 
 
 def read_rows():
-    require(sys.platform == "darwin" and HELPER.is_file())
     options = {
         "stdin": subprocess.DEVNULL,
         "stderr": subprocess.DEVNULL,
@@ -143,7 +142,7 @@ def main(argv):
     if argv in (["--help"], ["-h"], ["devin", "--help"]):
         print(__doc__)
         return 0
-    message = "No display reading. Check Devin's focused Usage & limits panel and --help."
+    message = "No display reading. The command is not one listed in --help."
     try:
         plan = None
         if argv != ["devin"]:
@@ -169,8 +168,13 @@ def main(argv):
                     "windows": list(PLANS[plan].values()),
                 }
             else:
+                message = "No reading. The mode is not one listed in --help."
                 raise ValueError()
         else:
+            if sys.platform != "darwin" or not HELPER.is_file():
+                message = "No display reading. It needs macOS and desktop.swift beside this adapter. See --help."
+                raise ValueError()
+            message = "No display reading. Check Devin's focused Usage & limits panel and --help."
             result = report(read_rows(), int(time.time()), plan)
         print(json.dumps(result, separators=(",", ":")))
         return 0
@@ -180,6 +184,10 @@ def main(argv):
             "No display reading. Apple developer tools are not ready. Run xcode-select --install.",
             file=sys.stderr,
         )
+        return 1
+    except subprocess.TimeoutExpired:
+        # The tools check or Swift helper never finished, so the panel may be fine.
+        print("No display reading. The macOS reader timed out. Try again.", file=sys.stderr)
         return 1
     except Exception:
         print(message, file=sys.stderr)

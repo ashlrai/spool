@@ -3,20 +3,21 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Spool: every tool in one loop</title>
-  <meta name="description" content="Spool turns your coding agents, models and computers into one team. They share the work, check each other and ship what holds up, day and night. Free and open source.">
+  <title>{{title}}</title>
+  <meta name="description" content="{{about}}">
   <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#17191e" media="(prefers-color-scheme: dark)">
-  <link rel="canonical" href="https://spool.ashlr.ai/">
-  <link rel="alternate" type="text/plain" href="/llms.txt" title="The same for agents">
+  <link rel="canonical" href="{{address}}">
+  <link rel="alternate" type="text/markdown" href="{{markdown}}" title="This page as Markdown">
+  <link rel="describedby" type="text/plain" href="/llms.txt" title="Every page, for agents">
   <link rel="icon" href="/mark.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="/apple-touch-icon.png">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Spool">
-  <meta property="og:title" content="Every tool in one loop">
-  <meta property="og:description" content="Spool turns your coding agents, models and computers into one team that works day and night. Free and open source.">
-  <meta property="og:url" content="https://spool.ashlr.ai/">
+  <meta property="og:title" content="{{title}}">
+  <meta property="og:description" content="{{about}}">
+  <meta property="og:url" content="{{address}}">
   <meta property="og:image" content="https://spool.ashlr.ai/og.png">
   <meta property="og:image:width" content="1280">
   <meta property="og:image:height" content="640">
@@ -25,17 +26,19 @@
   <link rel="preload" href="/spool.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/site.css">
   <script src="/site.js" defer></script>
+  <script type="application/ld+json">{{data}}</script>
 </head>
 <body>
   <a class="skip" href="#content">Skip to content</a>
+  <a class="skip" href="{{markdown}}">For agents: this page as Markdown. Every page is in /llms.txt</a>
   <header class="top">
     <a class="name" href="/"><img src="/mark.svg" alt="" width="36" height="36">Spool</a>
     <nav aria-label="Main">
-      <a href="#change">How it works</a>
-      <a href="#app">The app</a>
+      <a href="/#change">How it works</a>
       <a href="https://discord.gg/rtBcPuDJxG">Discord</a>
       <a href="https://github.com/ashlrai/spool">GitHub</a>
-      <a class="button" href="#install">Install</a>
+      <a href="/docs">Docs</a>
+      <a class="button" href="/#get">Download</a>
     </nav>
   </header>
 
@@ -46,8 +49,8 @@
       <section class="step">
         <h1>Every tool in&nbsp;one&nbsp;loop</h1>
         <p class="lede">Spool turns the coding agents, models and computers you already have into one team. They share the work, check each other, and ship what holds up, day and night.</p>
-        <p class="actions"><a class="button" href="#install">Install Spool</a> <a class="quiet" href="https://github.com/ashlrai/spool">See the code</a></p>
-        <p class="small">Free and open source, for macOS, Linux and Windows.</p>
+        <p class="actions"><a class="button" id="download" href="#get">Get the app</a> <a class="quiet" href="#send">Or send your agent</a></p>
+        <p class="small">Free and open source, for <span class="system"><img class="ink" src="/systems/macos.svg" alt="" width="18" height="18">macOS</span>, <span class="system"><img src="/systems/windows.svg" alt="" width="18" height="18">Windows</span> and <span class="system"><img src="/systems/linux.svg" alt="" width="18" height="18">Linux</span>.</p>
       </section>
 
       <section class="step">
@@ -247,7 +250,7 @@
     <section class="app" id="app">
       <div class="beside">
         <h2>Look in whenever you like</h2>
-        <p class="lede">The desktop app shows every job as it happens. Read along, drop a note into a running job, or take it over. Or leave it alone and read the results in the morning.</p>
+        <p class="lede">The desktop app shows every job as it happens. Read along, drop a note into a running job, or take it over. Or leave it alone and read the results in the morning. Agents can <a href="/docs/hands">use Mac apps</a>, too, and try what they build.</p>
       </div>
       <div class="views">
         <input type="radio" name="view" id="live" checked><label for="live">Live</label>
@@ -294,7 +297,7 @@
       <div class="phone">
         <h2>On your phone, too</h2>
         <p>Scan a code, and your phone shows what is running. Answer a question, send a note, stop a job. It talks to your own computer over your own private network, with nobody in between.</p>
-        <p>Or write to Spool where you already are: Telegram, Discord, Slack, iMessage or mail.</p>
+        <p>Or write to Spool where you already are: Telegram, Slack, Discord or email.</p>
         <picture><source srcset="/images/phone-dark.webp" media="(prefers-color-scheme: dark)"><img src="/images/phone.webp" alt="The phone page: four agents working, each with a button to steer it, and buttons to pause or stop." width="780" height="1688" loading="lazy"></picture>
       </div>
       <div class="keys">
@@ -311,36 +314,71 @@
       </div>
     </section>
 
-    <section class="install" id="install">
-      <h2>Good to go</h2>
+    <section class="get" id="get">
+      <h2>Get Spool</h2>
+      <!-- The script puts the visitor's system and processor first. -->
+      <div class="systems">
+        <section data-system="Mac">
+          <span class="bead"><img class="ink" src="/systems/macos.svg" alt="" width="64" height="64"></span>
+          <h3>macOS</h3>
+          <p class="files"><a href="{{aarch64-apple-darwin}}" data-chip="arm"><span>Download for</span> Apple chips</a> <a href="{{x86_64-apple-darwin}}" data-chip="x86"><span>Download for</span> Intel chips</a></p>
+          <p class="small">{{macos first}}</p>
+        </section>
+        <section data-system="Windows">
+          <span class="bead"><img src="/systems/windows.svg" alt="" width="64" height="64"></span>
+          <h3>Windows</h3>
+          <p class="files"><a href="{{x86_64-pc-windows-msvc}}" data-chip="x86"><span>Download for</span> Intel and AMD</a> <a href="{{aarch64-pc-windows-msvc}}" data-chip="arm"><span>Download for</span> Arm</a></p>
+          <p class="small">Windows does not know its maker yet. Keep the file if Edge asks, open it, click <b>More info</b>, then <a href="https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/smartscreen-reputation">Run anyway</a>. If Smart App Control is on, it <a href="/docs/releases#open-the-app-for-the-first-time">blocks Spool</a>.</p>
+        </section>
+        <section data-system="Linux">
+          <span class="bead"><img src="/systems/linux.svg" alt="" width="64" height="64"></span>
+          <h3>Linux</h3>
+          <p class="files"><a href="{{x86_64-unknown-linux-gnu}}" data-chip="x86"><span>Download</span> .deb for Intel and AMD</a> <a href="{{aarch64-unknown-linux-gnu}}" data-chip="arm"><span>Download</span> .deb for Arm</a></p>
+          <p class="small">For Debian and Ubuntu. Open the file to install it.</p>
+        </section>
+      </div>
+      <p class="small">Version {{version}}, {{day}}, {{sizes}}. Every file has a <a href="/docs/releases#check-a-download-before-you-run-it">checksum and a record of how it was built</a>.</p>
+      <div class="terminal">
+        <div>
+          <h3>Or in a terminal</h3>
+          <p>One line installs the command line, or <a href="/docs/releases">the app with it</a>. Then <code>spool up spool-demo</code> tries Spool without an account.</p>
+        </div>
+        <div>
+          <div class="copy line"><span><img class="ink" src="/systems/macos.svg" alt="macOS" width="22" height="22"><img src="/systems/linux.svg" alt="Linux" width="22" height="22"></span><pre><code>curl -fsSL https://spool.ashlr.ai/install.sh | sh</code></pre></div>
+          <div class="copy line"><span><img src="/systems/windows.svg" alt="Windows" width="22" height="22"></span><pre><code>irm https://spool.ashlr.ai/install.ps1 | iex</code></pre></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="send" id="send">
+      <div class="beside">
+        <h2>Loop in your agent</h2>
+        <p class="lede">Give it one of these two sentences.</p>
+      </div>
       <div class="ways">
         <div>
-          <h3>Let your agent do it</h3>
-          <p>Give this to whichever one you already use.</p>
+          <h3>Start your own factory</h3>
+          <p>It sets Spool up for your project, with the agents you already pay for. First it asks which ones it may use.</p>
           <div class="copy"><pre><code>Set up Spool for this project. Follow https://spool.ashlr.ai/llms.txt</code></pre></div>
         </div>
         <div>
-          <h3>Do it yourself</h3>
-          <p>For macOS and Linux with Git and Python. The second line runs a small example without an account or a network.</p>
-          <div class="copy"><pre><code>curl -fsSL https://spool.ashlr.ai/install.sh | sh
-spool up spool-demo</code></pre></div>
-          <p class="small">On Windows, the first line is<br><code>irm https://spool.ashlr.ai/install.ps1 | iex</code></p>
-        </div>
-        <div>
-          <h3>Download the app</h3>
-          <p>For <a href="https://github.com/ashlrai/spool/releases/latest">macOS, Linux and Windows</a>. Every file comes with a checksum and a record of how it was built.</p>
+          <h3>Help build Spool</h3>
+          <p>It takes an open job and sends the change. What is left of your plan makes Spool better, and does not run out unused.</p>
+          <div class="copy"><pre><code>Help build Spool. Follow AGENTS.md in https://github.com/ashlrai/spool</code></pre></div>
+          <p class="small">Let a dot, Claude Duet or Grok Bot <a href="/agents#take-one-job-after-the-other">take one job after the other</a>.</p>
         </div>
       </div>
+      <p class="proof">{{written}} Each one has to pass the checks, another agent judges it, and what holds up is released with nobody pressing a button. <a href="https://github.com/ashlrai/spool/issues?q=is%3Aopen+label%3A%22agent+ready%22">See the open jobs</a> or <a href="https://discord.gg/rtBcPuDJxG">talk to us on Discord</a>.</p>
     </section>
   </main>
 
   <footer>
     <nav aria-label="More">
-      <a href="https://github.com/ashlrai/spool">Code</a>
-      <a href="https://github.com/ashlrai/spool/tree/main/docs">Documentation</a>
-      <a href="https://github.com/ashlrai/spool/blob/main/CONTRIBUTING.md">Contribute</a>
+      <a href="/docs">Documentation</a>
+      <a href="/agents">For agents</a>
+      <a href="/docs/about">About</a>
+      <a href="https://github.com/ashlrai/spool">GitHub</a>
       <a href="https://discord.gg/rtBcPuDJxG">Discord</a>
-      <a href="/llms.txt">For agents</a>
     </nav>
     <p class="small">Made in the open by <a href="https://github.com/ashlrai">Ashlr</a>, and by Spool. MIT licensed. Names and logos belong to their owners. Spool works with their products and is not made or endorsed by them.</p>
     <p class="huge" aria-hidden="true">spool</p>

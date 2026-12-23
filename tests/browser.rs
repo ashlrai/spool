@@ -456,6 +456,44 @@ fn status_reports_stale_or_unusable_readers_without_running_them() {
 }
 
 #[test]
+fn register_recovers_an_exact_launcher_left_without_a_manifest() {
+    let f = Reader::registered();
+    let path = f.registry("chrome");
+    let host = f.root.join(READER).join(format!("host-chrome-{ID}"));
+    fs::remove_file(&path).unwrap();
+    assert!(host.exists());
+    f.link("register", "chrome", ID, 0);
+    assert_eq!(f.cli(&["browser", "status"], 0)["state"], "registered");
+
+    // A repeated registration is refused and leaves the working host alone.
+    f.link("register", "chrome", ID, 2);
+    assert_eq!(f.cli(&["browser", "status"], 0)["state"], "registered");
+
+    fs::remove_file(&path).unwrap();
+    fs::write(&host, "changed").unwrap();
+    f.link("register", "chrome", ID, 2);
+    assert!(!path.exists());
+    assert_eq!(fs::read_to_string(&host).unwrap(), "changed");
+}
+
+#[test]
+fn unregister_can_retry_after_the_launcher_could_not_be_removed() {
+    let f = Reader::registered();
+    let path = f.registry("chrome");
+    let host = f.root.join(READER).join(format!("host-chrome-{ID}"));
+    // A directory here makes file removal fail, even for root.
+    fs::remove_file(&host).unwrap();
+    fs::create_dir(&host).unwrap();
+    f.link("unregister", "chrome", ID, 2);
+    assert!(path.exists());
+
+    // The launcher is gone but its manifest remains, as after an interruption.
+    fs::remove_dir(&host).unwrap();
+    f.link("unregister", "chrome", ID, 0);
+    assert!(!path.exists() && !host.exists());
+}
+
+#[test]
 fn deleted_reader_can_only_unregister_the_original_host() {
     let f = Reader::registered();
     fs::remove_dir_all(f.root.join(READER)).unwrap();
@@ -473,6 +511,31 @@ fn deleted_reader_unregisters_through_a_linked_parent() {
     let reader = format!("alias/{READER}");
     let args = ["browser", "unregister", &reader, "--extension-id", ID];
     f.cli(&args, 0);
+    assert!(!f.registry("chrome").exists());
+}
+
+#[test]
+fn status_accepts_registration_under_a_symlinked_home() {
+    let f = Reader::new();
+    let alias = f.root.join("home-link");
+    std::os::unix::fs::symlink(f.root.join("home"), &alias).unwrap();
+    let cli = |args: &[&str]| {
+        let out = f
+            .command(Path::new(env!("CARGO_BIN_EXE_spool")))
+            .env("HOME", &alias)
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(0), "{args:?} {out:?}");
+        assert!(out.stderr.is_empty());
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    cli(PREPARE);
+    cli(&["browser", "register", READER, "--extension-id", ID]);
+    let report = cli(&["browser", "status"]);
+    assert_eq!(report["state"], "registered");
+    assert_eq!(report["registered"], true);
+    cli(&["browser", "unregister", READER, "--extension-id", ID]);
     assert!(!f.registry("chrome").exists());
 }
 
@@ -563,6 +626,33 @@ fn conflicting_profiles_and_changed_artifacts_cannot_be_registered() {
     fs::write(f.root.join(READER).join("extension/read.js"), "changed").unwrap();
     f.link("register", "chrome", ID, 2);
     assert!(!f.registry("chrome").exists());
+}
+
+#[test]
+fn register_rejects_shared_reader_files_and_directories() {
+    let f = Reader::new();
+    f.cli(PREPARE, 0);
+    let reader = f.root.join(READER);
+    let host = reader.join("host.py");
+
+    let alias = f.root.join("host-alias.py");
+    fs::hard_link(&host, &alias).unwrap();
+    f.link("register", "chrome", ID, 2);
+    assert!(!f.registry("chrome").exists());
+    fs::remove_file(&alias).unwrap();
+
+    fs::set_permissions(&host, fs::Permissions::from_mode(0o644)).unwrap();
+    f.link("register", "chrome", ID, 2);
+    assert!(!f.registry("chrome").exists());
+    fs::set_permissions(&host, fs::Permissions::from_mode(0o600)).unwrap();
+
+    fs::set_permissions(&reader, fs::Permissions::from_mode(0o755)).unwrap();
+    f.link("register", "chrome", ID, 2);
+    assert!(!f.registry("chrome").exists());
+    fs::set_permissions(&reader, fs::Permissions::from_mode(0o700)).unwrap();
+
+    f.link("register", "chrome", ID, 0);
+    assert!(f.registry("chrome").exists());
 }
 
 #[test]
@@ -786,6 +876,28 @@ fn access_requests_reject_malformed_pool_pins_as_command_mistakes() {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn access_errors_never_quote_the_pool() {
+    let f = Reader::new();
+    let path = f.root.join("pool.json");
+    let mut pool = read(&path);
+    pool["version"] = json!("PRIVATE_TOKEN");
+    save(&path, pool);
+    let out = f
+        .command(Path::new(env!("CARGO_BIN_EXE_spool")))
+        .args(["browser", "access"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(out.stdout.is_empty());
+    assert!(!String::from_utf8_lossy(&out.stderr).contains("PRIVATE_"));
+    let body: Value = serde_json::from_slice(&out.stderr).unwrap();
+    let error = body["error"].as_str().unwrap();
+    assert!(error.contains("Cannot read a valid pool"), "{error}");
+    assert!(error.contains("pool.json"), "{error}");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn access_pin_mismatch_names_the_pool_and_next_step() {
     let f = Reader::new();
     let pin = "0".repeat(64);
@@ -807,6 +919,50 @@ fn access_pin_mismatch_names_the_pool_and_next_step() {
     let error = body["error"].as_str().unwrap();
     assert!(error.contains("does not match the current pool"), "{error}");
     assert!(error.contains("spool browser access"), "{error}");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn access_names_a_missing_pool() {
+    let f = Reader::new();
+    fs::remove_file(f.root.join("pool.json")).unwrap();
+    let out = f
+        .command(Path::new(env!("CARGO_BIN_EXE_spool")))
+        .args(["browser", "access"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(out.stdout.is_empty());
+    let body: Value = serde_json::from_slice(&out.stderr).unwrap();
+    let error = body["error"].as_str().unwrap();
+    assert!(error.contains("No pool file at"), "{error}");
+    assert!(error.contains("pool.json"), "{error}");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn access_says_when_the_pool_cannot_be_opened() {
+    let f = Reader::new();
+    let path = f.root.join("pool.json");
+    let check = || {
+        let out = f
+            .command(Path::new(env!("CARGO_BIN_EXE_spool")))
+            .args(["browser", "access"])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+        assert!(out.stdout.is_empty());
+        let body: Value = serde_json::from_slice(&out.stderr).unwrap();
+        let error = body["error"].as_str().unwrap();
+        assert!(error.contains("Cannot open the pool file at"), "{error}");
+        assert!(error.contains("pool.json"), "{error}");
+    };
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+    check();
+    // A link to itself exists but can never be opened.
+    fs::remove_file(&path).unwrap();
+    std::os::unix::fs::symlink(&path, &path).unwrap();
+    check();
 }
 
 #[test]

@@ -105,7 +105,14 @@ impl Template {
     }
 
     fn from_mission(source: &Path, base: &Path, mut mission: Mission) -> Result<Self> {
-        mission.root = base.join(&mission.root).canonicalize()?;
+        let root = base.join(&mission.root);
+        mission.root = root.canonicalize().with_context(|| {
+            format!(
+                "discovery mission {} cannot find root {}",
+                source.display(),
+                root.display()
+            )
+        })?;
         let files = mission.snapshot(base)?;
         ensure!(
             !mission.verify_hints.is_empty(),
@@ -238,13 +245,20 @@ impl Campaign {
             profile.version == 1
                 && (1..=4096).contains(&profile.max_jobs)
                 && (1..=64).contains(&profile.backlog),
-            "expected discovery v1, 1–4096 jobs and backlog 1–64"
+            "discovery profile {} has version {}, max_jobs {} and backlog {}; set version to 1, max_jobs to 1–4096 and backlog to 1–64",
+            path.display(),
+            profile.version,
+            profile.max_jobs,
+            profile.backlog
         );
         let mut templates = Vec::new();
         let mut targets = Vec::new();
         let mut seen = BTreeSet::new();
         for (index, path) in paths.iter().enumerate() {
-            let source = base.join(path).canonicalize()?;
+            let source = base.join(path);
+            let source = source
+                .canonicalize()
+                .with_context(|| format!("cannot find discovery mission {}", source.display()))?;
             ensure!(
                 seen.insert(source.clone()),
                 "duplicate discovery mission {}",
@@ -510,7 +524,7 @@ impl Scanner<'_> {
         let t = Campaign::load(&self.opts.profile, &pool)?;
         ensure!(
             self.pin == t.pin,
-            "discovery profile, pool or verifier changed"
+            "discovery profile, mission, pool or verifier changed"
         );
         Ok(t)
     }
@@ -548,17 +562,18 @@ impl Scanner<'_> {
             return Ok(Detection::Interrupted("unstable"));
         }
         crate::sandbox::prove(self.pool)?;
-        let (clean, ids) = engine.assess(&s.files)?;
-        if clean {
+        let first = engine.assess(&s.files)?;
+        if first.passed {
             return Ok(Detection::Clean);
         }
         if let Some(reason) = self.controls()? {
             return Ok(Detection::Interrupted(reason));
         }
-        ensure!(!ids.is_empty(), "expected approved diagnostics");
-        let (passed, reproduced) = engine.assess(&s.files)?;
-        ensure!(!passed && ids == reproduced, "inconsistent diagnostics");
-        Ok(Detection::Finding(ids))
+        ensure!(!first.hints.is_empty(), "expected approved diagnostics");
+        let again = engine.assess(&s.files)?;
+        let same = !again.passed && first.hints == again.hints;
+        ensure!(same, "inconsistent diagnostics");
+        Ok(Detection::Finding(again.hints))
     }
 
     fn inspect(&mut self, t: &Campaign, index: usize, cap: &mut Capacity) -> Result<Value> {

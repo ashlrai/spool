@@ -9,6 +9,7 @@ mod checks;
 mod community;
 mod compute;
 mod engine;
+mod factories;
 mod feedback;
 mod fleet;
 mod hands;
@@ -38,6 +39,7 @@ mod quota;
 mod remote;
 mod report;
 mod sandbox;
+mod service;
 mod show;
 mod spec;
 mod storage;
@@ -76,6 +78,9 @@ struct Cli {
     /// Print JSON in a terminal too. A pipe always gets it.
     #[arg(long, global = true)]
     json: bool,
+    /// For `spool service`. Finish what runs and end once stdin closes.
+    #[arg(long, global = true, hide = true)]
+    kept: bool,
 }
 
 #[derive(Args)]
@@ -257,6 +262,11 @@ enum Command {
         #[command(subcommand)]
         command: queue::Command,
     },
+    /// Keep commands going until you stop them, also after a restart.
+    Service {
+        #[command(subcommand)]
+        action: service::Action,
+    },
     /// See how much of each plan is left and when it resets.
     Usage {
         /// Show provider percentages, local reservations and time to reset.
@@ -328,6 +338,8 @@ enum Command {
     },
     /// List workers, jobs and what is left of each plan.
     Status(overview::Options),
+    /// List the factories of this computer, the one at work first.
+    Factories(factories::Options),
     /// Ask a worker you choose about this factory. Reads JSON on stdin.
     Lead(lead::Options),
     /// Teach Spool names, so they come out right when you dictate.
@@ -392,6 +404,7 @@ fn app(cli: Cli) -> Result<Value> {
         Command::Vault { action } => return vault::run(action),
         Command::Account { action } => return accounts::run(action),
         Command::As(options) => return accounts::act(options),
+        Command::Factories(options) => return factories::run(options, &cli.pool),
         other => other,
     };
     if matches!(cmd, Command::CheckVerdict) {
@@ -445,15 +458,28 @@ fn app(cli: Cli) -> Result<Value> {
         }
         other => other,
     };
+    let wakes = matches!(
+        cmd,
+        Command::Service {
+            action: service::Action::Run { .. }
+        }
+    );
+    if wakes && !service::await_pool(&cli.pool) {
+        return Ok(Value::Null);
+    }
     let path = cli.pool.canonicalize().with_context(|| {
         let name = cli.pool.display();
         format!(
-            "cannot open {name}. Make a factory with `spool init FOLDER`, or name yours with --pool"
+            "cannot open {name}. Make a factory with `spool init FOLDER`, or name yours with \
+             --pool. `spool factories` lists the ones you have"
         )
     })?;
     ensure!(path.is_file(), "expected a pool file");
     let state = &path.parent().unwrap().join(".spool");
     hands::ready(&path);
+    if cli.kept {
+        service::follow(&cmd);
+    }
     let cmd = match cmd {
         Command::Hands(options) => return hands::run(options, &path, state),
         other => other,
@@ -550,6 +576,9 @@ fn app(cli: Cli) -> Result<Value> {
     }
     if let Command::Remote { action } = cmd {
         return remote::run(action, state, &path);
+    }
+    if let Command::Service { action } = cmd {
+        return service::run(action, state, &path, cli.allow_sleep);
     }
     if let Command::Activity(options) = cmd {
         let mut report = activity::run(state, &options)?;
@@ -1007,6 +1036,12 @@ fn serve() -> std::process::ExitCode {
                 why.trim_end().into()
             } else {
                 json!({"error":why}).to_string()
+            };
+            // Only stdout may be a pipe. JSON leaves some hidden characters as they are.
+            let why = if std::io::IsTerminal::is_terminal(&std::io::stderr()) {
+                show::plain(&why)
+            } else {
+                why
             };
             let _ = writeln!(std::io::stderr().lock(), "{why}");
             2.into()

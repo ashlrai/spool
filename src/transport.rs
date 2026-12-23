@@ -28,22 +28,7 @@ pub(crate) fn isolated_python(script: &'static str) -> Option<Command> {
         let Ok(bin) = dir.join(&name).canonicalize() else {
             continue;
         };
-        let Ok(meta) = bin.metadata() else { continue };
-        if !meta.is_file() {
-            continue;
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            if meta.permissions().mode() & 0o111 == 0 {
-                continue;
-            }
-        }
-        #[cfg(windows)]
-        if !bin
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
-        {
+        if !runs(&bin) {
             continue;
         }
         let mut cmd = Command::new(bin);
@@ -54,6 +39,39 @@ pub(crate) fn isolated_python(script: &'static str) -> Option<Command> {
         return Some(cmd);
     }
     None
+}
+
+fn runs(file: &Path) -> bool {
+    #[cfg(unix)]
+    let fits = |meta: std::fs::Metadata| {
+        std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o111 != 0
+    };
+    #[cfg(windows)]
+    let fits = |_| {
+        let ending = file.extension();
+        ending.is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+    };
+    file.is_file() && file.metadata().is_ok_and(fits)
+}
+
+/// Where a program is, as the system would find it. Without that, Rust copies
+/// this whole process before it looks, and macOS kills such a copy if another
+/// thread was busy at that moment. Starting it directly is quicker, too.
+#[cfg(unix)]
+fn place(program: &str, cwd: &Path, path: &std::ffi::OsStr) -> std::path::PathBuf {
+    if program.contains('/') {
+        // Joined to a folder that is itself relative, it would mean another file.
+        let cwd = if cwd.is_absolute() {
+            cwd
+        } else {
+            Path::new("")
+        };
+        return cwd.join(program);
+    }
+    std::env::split_paths(path)
+        .map(|dir| dir.join(program))
+        .find(|file| runs(file))
+        .unwrap_or_else(|| program.into())
 }
 
 // Serde also accepts positional arrays for structs. Wire replies must
@@ -68,7 +86,40 @@ pub(crate) fn object<T: serde::de::DeserializeOwned>(raw: &[u8]) -> Option<T> {
 pub struct Output {
     pub success: bool,
     pub code: Option<i32>,
+    /// What ended it on Unix, if it did not end by itself.
+    pub signal: Option<i32>,
     pub stdout: Vec<u8>,
+}
+
+/// How a program ends that crashes. Whoever stops one uses other signals.
+#[cfg(unix)]
+const CRASHES: [(i32, &str); 6] = [
+    (libc::SIGILL, "illegal instruction"),
+    (libc::SIGTRAP, "trap"),
+    (libc::SIGABRT, "abort"),
+    (libc::SIGBUS, "bus error"),
+    (libc::SIGFPE, "arithmetic error"),
+    (libc::SIGSEGV, "segmentation fault"),
+];
+#[cfg(windows)]
+const CRASHES: [(i32, &str); 3] = [
+    (0xC000_0005_u32 as i32, "access violation"),
+    (0xC000_00FD_u32 as i32, "stack overflow"),
+    (0xC000_0409_u32 as i32, "abort"),
+];
+
+impl Output {
+    /// How the program crashed, if it did.
+    pub(crate) fn crash(&self) -> Option<&'static str> {
+        let by = if cfg!(windows) {
+            self.code
+        } else {
+            // A shell or a container around it says 128 more than the signal.
+            self.signal.or(self.code.map(|code| code - 128))
+        };
+        let (_, what) = CRASHES.iter().find(|(end, _)| Some(*end) == by)?;
+        Some(what)
+    }
 }
 
 pub(crate) const SSH_ENV: [&str; 2] = ["HOME", "SSH_AUTH_SOCK"];
@@ -237,18 +288,13 @@ pub fn invoke_git(
 /// settings, hooks, signing and prompts stay out of it.
 pub(crate) fn project_command(repo: &Path, args: &[&str]) -> Result<Command> {
     let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
-    let mut argv: Vec<String> = vec!["git".into()];
-    for setting in [
-        &format!("core.hooksPath={null}"),
-        "core.fsmonitor=false",
-        "commit.gpgsign=false",
-        "gc.auto=0",
-    ] {
-        argv.extend(["-c".into(), setting.into()]);
-    }
-    argv.extend(args.iter().map(|a| (*a).to_owned()));
-    let mut cmd = command(&argv, repo, &[])?;
-    cmd.env("GIT_CONFIG_NOSYSTEM", "1")
+    let mut cmd = command(&["git".into()], repo, &[])?;
+    cmd.args(["-c", &format!("core.hooksPath={null}")])
+        .args(["-c", "core.fsmonitor=false"])
+        .args(["-c", "commit.gpgsign=false"])
+        .args(["-c", "gc.auto=0"])
+        .args(args)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", null)
         .env("GIT_TERMINAL_PROMPT", "0");
     for who in ["AUTHOR", "COMMITTER"] {
@@ -276,6 +322,22 @@ pub(crate) fn command(argv: &[String], cwd: &Path, pass_env: &[String]) -> Resul
         .first()
         .filter(|s| !s.is_empty())
         .context("empty command")?;
+    // An empty or relative entry means the current folder, which can hold files
+    // that a worker wrote.
+    #[cfg(unix)]
+    let path = std::env::var_os("PATH")
+        .and_then(|path| {
+            let dirs = std::env::split_paths(&path).filter(|d| d.is_absolute());
+            std::env::join_paths(dirs).ok()
+        })
+        .filter(|path| !path.is_empty())
+        .unwrap_or_else(|| "/usr/bin:/bin".into());
+    #[cfg(unix)]
+    let mut command = Command::new(place(program, cwd, &path));
+    // It still reads the name it was called by.
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::arg0(&mut command, program);
+    #[cfg(windows)]
     let mut command = Command::new(program);
     command
         .args(&argv[1..])
@@ -285,10 +347,7 @@ pub(crate) fn command(argv: &[String], cwd: &Path, pass_env: &[String]) -> Resul
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
     #[cfg(unix)]
-    command.env(
-        "PATH",
-        std::env::var_os("PATH").unwrap_or_else(|| "/usr/bin:/bin".into()),
-    );
+    command.env("PATH", path);
     #[cfg(windows)]
     for key in ["PATH", "SystemRoot"] {
         if let Some(value) = std::env::var_os(key) {
@@ -460,6 +519,36 @@ mod tests {
     }
 
     #[test]
+    fn a_program_starts_without_a_copy_of_this_process() {
+        use std::os::unix::fs::PermissionsExt;
+        thread_local!(static COPIED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+        extern "C" fn copied() {
+            COPIED.set(true);
+        }
+        // SAFETY: called before a fork, on the thread that forks.
+        assert_eq!(unsafe { libc::pthread_atfork(Some(copied), None, None) }, 0);
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().canonicalize().unwrap();
+        let script = folder.join("here");
+        std::fs::write(&script, "#!/bin/sh\npwd\n").unwrap();
+        std::fs::set_permissions(script, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let start = |argv: &[&str]| {
+            let argv: Vec<_> = argv.iter().map(|&a| a.to_owned()).collect();
+            let output = invoke(&argv, &folder, b"", 3000, 16384, &[]);
+            output.map(|o| String::from_utf8(o.stdout).unwrap())
+        };
+        // Each runs in the right folder and is told the name it was called by.
+        let here = folder.to_str().unwrap();
+        for name in ["sh", "/bin/sh"] {
+            let said = start(&[name, "-c", "echo $0; pwd"]).unwrap();
+            assert_eq!(said, format!("{name}\n{here}\n"));
+        }
+        assert_eq!(start(&["./here"]).unwrap(), format!("{here}\n"));
+        assert!(!COPIED.get());
+        assert!(start(&["no-such-program"]).is_err());
+    }
+
+    #[test]
     fn no_reader_starts_swift_without_its_tools() {
         let dir = tempfile::tempdir().unwrap();
         let program =
@@ -534,6 +623,25 @@ mod tests {
         assert_eq!(result.code, Some(0));
         assert_eq!(result.stdout.len(), 1152 * 1024);
         assert!(result.stdout[128 * 1024..] == input);
+    }
+
+    #[test]
+    fn a_program_that_crashed_is_told_from_one_that_somebody_stopped() {
+        let ended = run("kill -KILL $$", &[], 3000, 2).unwrap();
+        assert_eq!((ended.code, ended.signal), (None, Some(libc::SIGKILL)));
+        assert_eq!(ended.crash(), None);
+        let ended = |code, signal| Output {
+            success: false,
+            code,
+            signal,
+            stdout: vec![],
+        };
+        let by = ended(None, Some(libc::SIGSEGV));
+        assert_eq!(by.crash(), Some("segmentation fault"));
+        let around = ended(Some(128 + libc::SIGABRT), None);
+        assert_eq!(around.crash(), Some("abort"));
+        // Its own code, not a signal.
+        assert_eq!(ended(Some(libc::SIGABRT), None).crash(), None);
     }
 
     #[test]

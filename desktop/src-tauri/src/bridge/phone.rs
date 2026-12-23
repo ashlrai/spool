@@ -31,6 +31,8 @@ struct Consent {
 }
 
 struct Running {
+    /// It goes on with the version of the pool that it read at its start.
+    token: String,
     args: Vec<String>,
     child: Child,
 }
@@ -102,12 +104,32 @@ fn listen(child: &mut Child) -> Result<()> {
 }
 
 impl Bridge {
+    fn consent(&self) -> Option<Consent> {
+        serde_json::from_slice(&read_limited(&self.data.join("phone.json")).ok()?).ok()
+    }
+
     fn phone_policy(&self, ws: &Workspace) -> Option<PhonePolicy> {
         // A pool that changed must be reviewed again before a phone can act
         // on it, exactly like the rest of its access.
-        let saved: Consent =
-            serde_json::from_slice(&read_limited(&self.data.join("phone.json")).ok()?).ok()?;
+        let saved = self.consent()?;
         (ws.access.trusted && saved.token == ws.token).then_some(saved.policy)
+    }
+
+    /// Let a phone do with a new version of the pool what it could with an old one.
+    pub(super) fn phone_follow(&self, old: &str, new: &str) {
+        if let Some(mut saved) = self.consent().filter(|saved| saved.token == old) {
+            saved.token = new.into();
+            let _ = keep(&self.data, "phone.json", &saved);
+        }
+    }
+
+    /// Whether a new version of the pool waits for this person's answer. Until
+    /// then the server of the one before goes on, so that a phone can watch and
+    /// pause. It starts nothing from a pool that changed.
+    fn phone_waits(&self, ws: &Workspace, served: &str) -> bool {
+        !ws.access.trusted
+            && self.consent().is_some_and(|saved| saved.token == served)
+            && self.allowed_version(&ws.file).as_deref() == Some(served)
     }
 
     /// Make the running server match the saved choice.
@@ -119,8 +141,9 @@ impl Bridge {
             .phone_policy(ws)
             .and_then(|policy| arguments(ws, &policy).ok());
         if let Some(server) = &mut phone.server
-            && Some(&server.args) == wanted.as_ref()
             && matches!(server.child.try_wait(), Ok(None))
+            && (self.phone_waits(ws, &server.token)
+                || server.token == ws.token && Some(&server.args) == wanted.as_ref())
         {
             return;
         }
@@ -128,7 +151,8 @@ impl Bridge {
         phone.error = None;
         let Some(args) = wanted else { return };
         let started = self.engine.attach(&ws.file, &args).and_then(|child| {
-            let mut server = Running { args, child };
+            let token = ws.token.clone();
+            let mut server = Running { token, args, child };
             listen(&mut server.child)?;
             // It starts work only from the pool it has just read, so that has
             // to be the reviewed one.

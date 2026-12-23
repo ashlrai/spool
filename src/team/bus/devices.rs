@@ -231,8 +231,10 @@ pub(super) fn register(pool: &Pool, state: &Path, opts: Options) -> Result<Value
                     continue;
                 }
                 ensure!(
-                    // The time of an operator report does not order samples.
-                    old.sample.is_none() || old.observed_at <= row.observed_at,
+                    // The time of an operator report does not order samples, nor
+                    // does a sample left in the future by a clock that stepped back.
+                    old.sample.as_ref().is_none_or(|s| !s.fresh(now()))
+                        || old.observed_at <= row.observed_at,
                     "out of order computer receipt"
                 );
                 if let (Some(a), Some(b)) = (&old.sample, &row.sample)

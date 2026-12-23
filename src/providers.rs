@@ -202,7 +202,7 @@ pub(crate) fn present(key: &str) -> bool {
     std::env::var_os(key).is_some_and(|s| !s.is_empty())
 }
 
-fn inspect(state: &Path, pool: &Pool, host: &str, with_cloud: bool) -> Result<Catalog> {
+fn inspect(state: &Path, pool: &Pool, host: &str, with_cloud: bool) -> Result<Value> {
     let (devin, grok, cloud) = thread::scope(|scope| {
         let devin = scope.spawn(|| {
             fleet::invoke_script::<Devin>(pool, host, DEVIN, &[], 35_000)
@@ -250,8 +250,14 @@ fn inspect(state: &Path, pool: &Pool, host: &str, with_cloud: bool) -> Result<Ca
         grok,
         cloud,
     };
-    row.store(state, pool, host)?;
-    Ok(row)
+    let mut data = json!(row);
+    // The answers are still good when only saving them failed.
+    if row.store(state, pool, host).is_err() {
+        data["cache_error"] = json!(
+            "account catalog could not be saved; check free space and permissions of the state directory, then refresh again"
+        );
+    }
+    Ok(data)
 }
 
 pub fn scan(
@@ -263,15 +269,11 @@ pub fn scan(
 ) -> Map<Value> {
     fleet::parallel(hosts, |host| {
         let data = if refresh {
-            inspect(state, pool, host, with_cloud).map(Some)
+            inspect(state, pool, host, with_cloud)
         } else {
-            Catalog::cached(state, pool, host)
+            Catalog::cached(state, pool, host).map(|v| json!(v))
         };
-        match data {
-            Ok(Some(v)) => json!(v),
-            Ok(None) => Value::Null,
-            Err(_) => json!({"scan_failed":true}),
-        }
+        data.unwrap_or_else(|_| json!({"scan_failed":true}))
     })
 }
 

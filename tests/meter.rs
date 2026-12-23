@@ -526,6 +526,21 @@ fn a_call_that_began_after_a_reading_does_not_close_its_account() {
 }
 
 #[test]
+fn report_unit_tests_stay_in_their_own_file_and_run_once() {
+    let output = Command::new(std::env::current_exe().unwrap())
+        .arg("--list")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let listed = String::from_utf8_lossy(&output.stdout);
+    assert!(!listed.contains("report::"), "{listed}");
+    assert!(
+        include_str!("../src/report.rs")
+            .contains("fn usage_table_escapes_control_characters_in_names_and_errors()")
+    );
+}
+
+#[test]
 fn usage_table_names_a_failed_collector() {
     let f = Fixture::new();
     f.usage(); // Writes pool.json.
@@ -570,6 +585,50 @@ fn usage_table_says_how_to_restore_missing_readings() {
             code == 0,
             "{stdout}"
         );
+    }
+}
+
+#[test]
+fn usage_table_says_how_to_restore_readings_a_good_refresh_left_out() {
+    let mut f = Fixture::new();
+    f.pool["collectors"]["second"] = json!({
+        "command":["git","--version"],"windows":["other"]
+    });
+    f.cli(&["usage", "--refresh"], "", 1);
+    let output = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(f.dir.path())
+        .args(["usage", "--refresh", "--collector", "provider", "--table"])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "{stdout} {stderr}");
+    assert!(stdout.contains("Run spool usage --refresh"), "{stdout}");
+}
+
+#[test]
+fn usage_table_says_how_to_restore_uncollected_readings_after_a_failed_refresh() {
+    let f = Fixture::new();
+    let mut sample = f.sample.clone();
+    sample["windows"] = json!({"other":f.sample["windows"]["day"]});
+    f.cli(&["observe"], &sample.to_string(), 0);
+    f.mode("offline");
+    let path = f.dir.path().join(".spool/capacity.json");
+    for age in [0, 600] {
+        let mut ledger: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let at = &mut ledger["usage"]["other"]["observation"]["observed_at"];
+        *at = json!(at.as_u64().unwrap() - age);
+        fs::write(&path, ledger.to_string()).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(f.dir.path())
+            .args(["usage", "--refresh", "--table"])
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{stdout} {stderr}");
+        assert!(stdout.contains("Collector provider failed."), "{stdout}");
+        assert_eq!(stdout.contains("Use spool observe"), age > 0, "{stdout}");
     }
 }
 
@@ -903,6 +962,49 @@ fn a_reading_newer_than_a_slow_disabled_snapshot_restores_its_window() {
 }
 
 #[test]
+fn a_late_source_keeps_the_date_of_a_disabled_window() {
+    let f = Fixture::new();
+    f.mode("disabled");
+    let refreshed = f.cli(&["usage", "--refresh"], "", 0);
+    let observed = refreshed["windows"]["account"]["observed_at"]
+        .as_u64()
+        .unwrap();
+    // The ledger counts whole seconds. Leave one between the two polls.
+    thread::sleep(Duration::from_millis(2100));
+    f.mode("late");
+    let late = f.cli(&["usage", "--refresh"], "", 1);
+    assert_eq!(late["windows"]["day"]["remaining"], 0);
+    let mut sample = f.sample.clone();
+    sample["windows"].as_object_mut().unwrap().remove("account");
+    sample["observed_at"] = json!(observed + 1);
+    f.cli(&["observe"], &sample.to_string(), 0);
+    assert_eq!(f.usage()["windows"]["day"]["remaining"], 11);
+}
+
+#[test]
+fn an_empty_or_cut_off_observation_says_what_happened() {
+    let f = Fixture::new();
+    f.usage(); // Writes pool.json.
+    let sample = f.sample.to_string();
+    let cut = &sample[..sample.len() - 1];
+    for (input, reason) in [("", "no input"), (cut, "input ended early")] {
+        let mut stdin = tempfile::tempfile().unwrap();
+        stdin.write_all(input.as_bytes()).unwrap();
+        stdin.rewind().unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(f.dir.path())
+            .arg("observe")
+            .stdin(stdin)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{stderr}");
+        assert!(stderr.contains(reason), "{stderr}");
+    }
+    assert!(!f.dir.path().join(".spool").exists());
+}
+
+#[test]
 fn invalid_observe_windows_fail_before_creating_state() {
     let f = Fixture::new();
     for bad_id in ["unknown", "month"] {
@@ -938,6 +1040,26 @@ fn a_reading_that_cannot_be_withdrawn_fails_before_creating_state() {
 }
 
 #[test]
+fn a_shift_does_not_poll_for_a_worker_whose_own_limit_is_used_up() {
+    let mut f = Fixture::new();
+    let root = f.dir.path().to_owned();
+    f.pool["resources"]["remote"]["windows"] = json!(["day", "month"]);
+    let mut mission: Value =
+        serde_json::from_slice(&fs::read(root.join("mission.json")).unwrap()).unwrap();
+    mission["allow_resources"] = json!(["remote"]);
+    fs::write(root.join("mission.json"), mission.to_string()).unwrap();
+    f.cli(&["observe"], &f.sample.to_string(), 0);
+    // One call takes two of the three units of the month.
+    assert_eq!(f.run("one", false), "remote");
+    assert_eq!(f.usage()["windows"]["month"]["remaining"], 1);
+    f.cli(&["queue", "add", "mission.json", "--id", "two"], "", 0);
+    f.cli(&["queue", "work", "--all-in"], "", 0);
+    let polls = fs::read_to_string(root.join("polls")).unwrap_or_default();
+    assert_eq!(polls.lines().count(), 0, "{polls}");
+    assert_eq!(fs::read_to_string(root.join("calls")).unwrap(), "remote\n");
+}
+
+#[test]
 fn invalid_observe_readings_fail_before_creating_state() {
     let f = Fixture::new();
     let mut bad_bps = f.sample.clone();
@@ -948,4 +1070,31 @@ fn invalid_observe_readings_fail_before_creating_state() {
         f.cli(&["observe"], &invalid.to_string(), 2);
     }
     assert!(!f.dir.path().join(".spool").exists());
+}
+
+#[test]
+fn a_scoped_recovery_error_names_the_missing_collector() {
+    let mut f = Fixture::new();
+    f.pool["collectors"]["second"] = json!({
+        "command":["git","--version"],"windows":["other"]
+    });
+    f.usage(); // Writes pool.json.
+    let output = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(f.dir.path())
+        .args([
+            "usage",
+            "--refresh",
+            "--collector",
+            "second",
+            "--rolling-return",
+            "day",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    for text in ["day", "--collector provider", "omit --collector"] {
+        assert!(stderr.contains(text), "{stderr}");
+    }
+    assert!(!f.dir.path().join("polls").exists());
 }

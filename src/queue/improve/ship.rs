@@ -1,12 +1,13 @@
 //! The last stretch, with nobody in between: accepted changes go to GitHub as
-//! one pull request, are merged once its checks pass, and are released. When a
-//! check fails there, what it said becomes the next request.
+//! one pull request, are merged once its checks pass, and are released. A change
+//! that fails there is looked for, and left out.
 use super::{Change, Idea, Program, State, Tree, line};
-use crate::{accounts, store, transport};
+use crate::{accounts, checks, store, transport};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeSet,
     fs,
     path::Path,
     thread::JoinHandle,
@@ -25,6 +26,7 @@ const WORKFLOW_CHECKS_AFTER: u64 = 30 * 60;
 /// belongs to a service that never answers, and somebody should know.
 const LATE_AFTER: u64 = 6 * 3600;
 const THEN_MS: u64 = 3 * 3_600_000;
+const AGAIN: &str = "What failed on GitHub runs once more";
 
 /// Deliver accepted changes without asking anyone. Off unless you add it.
 #[derive(schemars::JsonSchema, Deserialize, Serialize)]
@@ -36,8 +38,9 @@ pub struct Ship {
     /// The branch there that changes are merged into.
     #[serde(default = "into")]
     into: String,
-    /// Deliver at most this often. Changes in between go out together.
-    #[serde(default = "hourly")]
+    /// Begin a request at most this often, and only once the last one is merged.
+    /// Changes in between go out together.
+    #[serde(default = "often")]
     #[schemars(range(max = 10080))]
     every_minutes: u64,
     /// Run after each merge in a clean copy of what was merged, for example to
@@ -55,8 +58,8 @@ fn remote() -> String {
 fn into() -> String {
     "main".into()
 }
-fn hourly() -> u64 {
-    60
+fn often() -> u64 {
+    5
 }
 
 impl Ship {
@@ -80,12 +83,44 @@ impl Ship {
 enum Stage {
     #[default]
     Idle,
-    /// The pull request is open and its checks are running.
+    /// The pull request is open and its checks are running, for all of it or in
+    /// a search.
     Checking,
-    /// They failed. The next accepted change goes on top and is tried again.
+    /// They failed, and no change is known to be the cause. The next accepted
+    /// one goes on top and is tried again.
     Failing,
     /// Somebody closed it. That stands until there is something new.
     Closed,
+}
+
+/// The way to the change that a check fails with.
+#[derive(Clone, Serialize, Deserialize)]
+struct Search {
+    checks: Vec<String>,
+    /// How the log of the first one ends.
+    said: String,
+    /// What they had there before all of it.
+    base: String,
+    /// Commits to try: no change, the first one, the first two and so on.
+    steps: Vec<String>,
+    /// Those just before and after a change to a file that the log names.
+    likely: Vec<usize>,
+    /// All before `low` pass, and `high` fails.
+    low: usize,
+    high: usize,
+}
+
+impl Search {
+    /// What to try next. A log often names the culprit's own files, and then
+    /// two answers are enough. Without that, half of them drop out each time.
+    fn next(&self) -> usize {
+        let middle = (self.low + self.high) / 2;
+        let left = self
+            .likely
+            .iter()
+            .filter(|n| (self.low..self.high).contains(n));
+        *left.min_by_key(|n| n.abs_diff(middle)).unwrap_or(&middle)
+    }
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -104,6 +139,18 @@ pub struct Delivery {
     url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     why: Option<String>,
+    /// What failed was started once more, because it may have been bad luck.
+    #[serde(default, skip_serializing_if = "crate::spec::is_false")]
+    again: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    search: Option<Search>,
+    /// The last request got no checks there. So all of them run here, before
+    /// anything lands or goes out.
+    #[serde(default, skip_serializing_if = "crate::spec::is_false")]
+    unchecked: bool,
+    /// What they had there when a search found none of our changes to blame.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    in_vain: Option<String>,
     merged: u64,
     /// A merged commit whose follow-up has not finished.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -126,7 +173,11 @@ impl Delivery {
     /// The record, and in the words of its commits what waits and what went
     /// out last, or only how many those are.
     pub fn view(&self, tree: &Tree, words: bool) -> Value {
-        let mut all = json!(self);
+        let own = Self {
+            search: None,
+            ..self.clone()
+        };
+        let mut all = json!(own);
         if self.there.is_empty() {
             return all;
         }
@@ -163,6 +214,8 @@ pub struct Watch {
     next: Option<Instant>,
     /// The follow-up that runs, and the merge it is for.
     then: Option<(String, JoinHandle<Result<bool>>)>,
+    /// A search on this computer, and what was sent when it began.
+    here: Option<(String, JoinHandle<Result<Option<Search>>>)>,
 }
 
 fn shorten(text: &mut String, max: usize) {
@@ -173,20 +226,65 @@ fn shorten(text: &mut String, max: usize) {
     text.truncate(end);
 }
 
+/// The last letters of a text. A log says at its end what went wrong.
+fn end(text: &str, most: usize) -> String {
+    let skip = text.chars().count().saturating_sub(most);
+    text.chars().skip(skip).collect()
+}
+
 fn named(check: &Value) -> &str {
     let name = check["name"].as_str().or(check["context"].as_str());
     name.unwrap_or("a check")
 }
+/// Actions report a conclusion, older services only a state.
+fn result(check: &Value) -> &str {
+    let ended = check["conclusion"].as_str().filter(|s| !s.is_empty());
+    ended.or(check["state"].as_str()).unwrap_or_default()
+}
+fn running(check: &Value) -> bool {
+    matches!(result(check), "" | "PENDING" | "EXPECTED")
+}
+fn failed(check: &Value) -> bool {
+    !running(check) && !matches!(result(check), "SUCCESS" | "NEUTRAL" | "SKIPPED")
+}
 
-/// Whether a text names this file, and not one whose path only contains it.
+/// The run of GitHub's own that a check belongs to.
+fn run(check: &Value) -> Option<&str> {
+    let link = check["detailsUrl"].as_str()?;
+    let id = link.split_once("/actions/runs/")?.1.split('/').next()?;
+    id.bytes().all(|b| b.is_ascii_digit()).then_some(id)
+}
+
+/// Whether a text names this file, and not one whose path only contains it. A
+/// log on GitHub often gives the whole path, and on Windows with backslashes.
 fn mentions(text: &str, file: &str) -> bool {
-    let part = |c: char| c.is_alphanumeric() || "/\\._-".contains(c);
+    let text = text.replace('\\', "/");
+    let part = |c: char| c.is_alphanumeric() || "/._-".contains(c);
     text.match_indices(file).any(|(at, _)| {
         let (before, after) = (&text[..at], &text[at + file.len()..]);
-        let before = before.strip_suffix("./").unwrap_or(before);
+        let folder = &before[before.trim_end_matches(part).len()..];
+        let whole = folder.starts_with('/') && folder.ends_with('/');
         // A dot can end a sentence, or go on as in `lead.rs.old`.
-        !before.ends_with(part) && !after.trim_start_matches('.').starts_with(part)
+        (folder.is_empty() || folder == "./" || whole)
+            && !after.trim_start_matches('.').starts_with(part)
     })
+}
+
+/// What GitHub says about a commit.
+struct Seen<'a> {
+    head: &'a str,
+    checks: Vec<&'a Value>,
+    /// Runs that need not end, because a check in them holds nothing up.
+    excused: Vec<&'a str>,
+}
+
+/// What a look at GitHub leads to.
+enum Heard {
+    Nothing,
+    /// This check fails, and no change is known to be the cause.
+    Failed(Value),
+    /// This change was left out, and why.
+    Blamed(String, String),
 }
 
 pub struct Hub<'a> {
@@ -255,8 +353,9 @@ impl Hub<'_> {
         )?;
         Ok(out.success && !out.stdout.trim_ascii().is_empty())
     }
-    /// Take in a branch from the remote. False when it does not exist there.
-    fn fetch(&self, branch: &str) -> Result<bool> {
+    /// Take in a branch from the remote and say where it is. None when it does
+    /// not exist there.
+    fn fetch(&self, branch: &str) -> Result<Option<String>> {
         let remote = &self.ship.remote;
         let listed = self.run(
             &[
@@ -271,51 +370,64 @@ impl Hub<'_> {
         if !listed.success {
             // An empty answer and an unreachable remote both end here.
             self.text(&["git", "ls-remote", remote, "HEAD"], &[])?;
-            return Ok(false);
+            return Ok(None);
         }
         // The answer starts with the commit. Often it is already here.
+        let there = String::from_utf8_lossy(&listed.stdout);
+        let there = there.split_whitespace().next().unwrap_or_default();
         let here = format!("refs/remotes/{remote}/{branch}");
         let known = self
             .tree
             .git(&["rev-parse", "--verify", "--quiet", &here], &[])?;
-        if known.success && listed.stdout.starts_with(known.stdout.trim_ascii()) {
-            return Ok(true);
+        if known.success && there.as_bytes() == known.stdout.trim_ascii() {
+            return Ok(Some(there.into()));
         }
         let spec = format!("+refs/heads/{branch}:{here}");
         self.text(
             &["git", "fetch", "--quiet", "--no-tags", remote, &spec],
             &[],
         )?;
-        Ok(true)
+        Ok(Some(there.into()))
+    }
+
+    /// Put a commit on our branch there, in place of what was just seen there
+    /// and of nothing newer.
+    fn push(&self, commit: &str, seen: Option<&str>) -> Result<()> {
+        let name = format!("refs/heads/{}", self.tree.branch);
+        let lease = format!("--force-with-lease={name}:{}", seen.unwrap_or_default());
+        let spec = format!("{commit}:{name}");
+        let argv = ["git", "push", "--quiet", &lease, &self.ship.remote, &spec];
+        self.text(&argv, &[]).map(|_| ())
+    }
+
+    /// Take in the branch that changes are merged into.
+    fn fetch_target(&self) -> Result<()> {
+        ensure!(
+            self.fetch(&self.ship.into)?.is_some(),
+            "{} has no branch {}. Set `into` in `ship` to the branch there that changes are merged into",
+            self.ship.remote,
+            self.ship.into
+        );
+        Ok(())
     }
 
     /// Send the branch and open its pull request, or bring the open one up to date.
     fn send(&self, d: &mut Delivery) -> Result<()> {
         let branch = &self.tree.branch;
+        let seen = self.fetch(branch)?;
         // What someone else added to either branch is kept, and checked too.
-        if self.fetch(branch)? {
-            self.tree
-                .take(&format!("refs/remotes/{}/{branch}", self.ship.remote))?;
+        // What a search left there is not.
+        let tried = |c: &&String| d.search.as_ref().is_some_and(|s| s.steps.contains(c));
+        if let Some(theirs) = seen.as_ref().filter(|c| !tried(c)) {
+            self.tree.take(theirs)?;
         }
         self.tree.take(&self.there())?;
+        // It may have landed with only the quick ones, and now all of them count.
+        if !self.tree.failing(&self.tree.head()?, &[])?.is_empty() {
+            self.tree.sift(&self.there())?;
+        }
         let head = self.tree.head()?;
-        let failing = self.tree.failing(&head, &[])?;
-        ensure!(
-            failing.is_empty(),
-            "with the latest commits from {} these checks fail: {}",
-            self.ship.into,
-            failing.join(", ")
-        );
-        self.text(
-            &[
-                "git",
-                "push",
-                "--quiet",
-                &self.ship.remote,
-                &format!("{head}:refs/heads/{branch}"),
-            ],
-            &[],
-        )?;
+        self.push(&head, seen.as_deref())?;
         let made = self.tree.made(&format!("{}..{head}", self.there()))?;
         let first = made.first().and_then(|(_, text)| text.lines().next());
         let title = match (first, made.len()) {
@@ -353,11 +465,14 @@ impl Hub<'_> {
                 "--state",
                 "open",
                 "--json",
-                "number,url",
+                "number,url,isCrossRepository",
             ],
             &[],
         )?;
-        if let Some(open) = known.get(0) {
+        // A fork can have a branch of the same name. That one is a stranger's.
+        let ours = |p: &&Value| p["isCrossRepository"] == false;
+        let known = known.as_array().and_then(|all| all.iter().find(ours));
+        if let Some(open) = known {
             d.number = open["number"].as_u64();
             d.url = open["url"].as_str().map(str::to_owned);
             let number = d.number.context("missing number")?.to_string();
@@ -405,135 +520,367 @@ impl Hub<'_> {
         d.commit = head;
         d.asked = 0;
         d.why = None;
+        d.again = false;
+        d.search = None;
+        d.unchecked = !self.tree.elsewhere;
         Ok(())
     }
 
-    /// The end of a failed check's log, as one line of text.
-    fn said(&self, check: &Value) -> String {
+    /// Whether nothing more will come. A job that waits for another one is not
+    /// among the checks until it starts.
+    fn over(&self, since: u64, seen: &Seen) -> Result<bool> {
+        let head = seen.head;
+        let path = format!("repos/{{owner}}/{{repo}}/actions/runs?head_sha={head}&per_page=100");
+        let states = "[.workflow_runs[] | [(.id | tostring), .status]]";
+        let runs = self.hub(&["gh", "api", &path, "--jq", states], &[])?;
+        let runs = runs.as_array().context("missing runs")?;
+        if runs.is_empty() {
+            let workflows = seen.checks.is_empty() && self.has_workflows(head)?;
+            let wait = if workflows {
+                WORKFLOW_CHECKS_AFTER
+            } else {
+                NO_CHECKS_AFTER
+            };
+            return Ok(store::now() >= since + wait);
+        }
+        let excused = |run: &Value| seen.excused.iter().any(|id| run[0] == *id);
+        Ok(runs.iter().all(|run| run[1] == "completed" || excused(run)))
+    }
+
+    /// Start what failed once more, where GitHub itself runs it.
+    fn repeat(&self, bad: &[&Value]) -> Result<bool> {
+        let runs: BTreeSet<_> = bad.iter().filter_map(|c| run(c)).collect();
+        let mut any = false;
+        for id in runs {
+            let argv = ["gh", "run", "rerun", id, "--failed"];
+            any |= self.run(&argv, &[])?.success;
+        }
+        Ok(any)
+    }
+
+    /// Look on this computer for the change that these checks fail with, while
+    /// they run once more there. That takes no run from GitHub. None if the log
+    /// names no check that could run here.
+    fn here(
+        &self,
+        d: &Delivery,
+        bad: &[&Value],
+    ) -> Result<Option<JoinHandle<Result<Option<Search>>>>> {
+        let logs: String = bad.iter().map(|c| self.log(c)).collect();
+        let ids = checks::failed(&logs);
+        if ids.is_empty() {
+            return Ok(None);
+        }
+        let Some(mut search) = self.search(d, bad)? else {
+            return Ok(None);
+        };
+        let tree = Tree {
+            elsewhere: false,
+            ..self.tree.clone()
+        };
+        Ok(Some(std::thread::spawn(move || {
+            let fails = |n: usize| {
+                let failing = tree.failing(&search.steps[n], &ids)?;
+                Ok::<_, anyhow::Error>(!failing.is_empty())
+            };
+            // Only there, or only now and then.
+            if !fails(search.high)? {
+                return Ok(None);
+            }
+            while search.low < search.high {
+                let at = search.next();
+                if fails(at)? {
+                    search.high = at;
+                } else {
+                    search.low = at + 1;
+                }
+            }
+            // Without any change it can be this computer that is to blame.
+            Ok((search.high > 0).then_some(search))
+        })))
+    }
+
+    /// What to try to find the change that these checks fail with. None when
+    /// that would lead nowhere.
+    fn search(&self, d: &Delivery, bad: &[&Value]) -> Result<Option<Search>> {
+        let base = self.tree.text(&["merge-base", &self.there(), &d.commit])?;
+        // What failed there before any of this came is nobody's fault here.
+        let path = format!("repos/{{owner}}/{{repo}}/commits/{base}/check-runs?per_page=100");
+        let red = ".check_runs[] | select(.conclusion == \"failure\") | .name";
+        let red = self.text(&["gh", "api", &path, "--paginate", "--jq", red], &[])?;
+        let mut bad = bad.to_vec();
+        bad.retain(|c| !red.lines().any(|name| name == named(c)));
+        if bad.is_empty() || d.in_vain.as_ref() == Some(&base) {
+            return Ok(None);
+        }
+        let Some(steps) = self.tree.steps(&base, &d.commit)? else {
+            return Ok(None);
+        };
+        let said = self.said(bad[0]);
+        let made = self.tree.made(&format!("{base}..{}", d.commit))?;
+        let mut likely = vec![];
+        for (n, (change, _)) in made.iter().enumerate() {
+            let args = ["diff-tree", "-r", "--no-commit-id", "--name-only", change];
+            let files = self.tree.text(&args)?;
+            if files.lines().any(|file| mentions(&said, file)) {
+                likely.extend([n, n + 1]);
+            }
+        }
+        let checks: BTreeSet<_> = bad.iter().map(|c| named(c).to_owned()).collect();
+        Ok(Some(Search {
+            base,
+            checks: checks.into_iter().collect(),
+            said,
+            low: 0,
+            high: made.len(),
+            steps,
+            likely,
+        }))
+    }
+
+    /// Take in how a try of the search went. Then start the next one or end it.
+    fn narrow(&self, d: &mut Delivery, seen: Option<&Seen>) -> Result<Heard> {
+        let search = d.search.as_mut().context("missing search")?;
+        let at = search.next();
+        let answered = |s: &&Seen| search.low < search.high && s.head == search.steps[at];
+        if let Some(seen) = seen.filter(answered) {
+            let mine = |c: &&&Value| search.checks.iter().any(|name| name == named(c));
+            let mine: Vec<_> = seen.checks.iter().filter(mine).collect();
+            let missing = |name: &String| !mine.iter().any(|c| name == named(c));
+            if mine.iter().any(|c| failed(c)) {
+                search.high = at;
+            } else if mine.iter().any(|c| running(c))
+                // It can still come. Or it has nothing to do without the change.
+                || search.checks.iter().any(missing) && !self.over(d.at, seen)?
+            {
+                return Ok(Heard::Nothing);
+            } else {
+                search.low = at + 1;
+            }
+        }
+        let failed = format!("{} failed on GitHub", search.checks.join(", "));
+        if search.low < search.high {
+            let next = &search.steps[search.next()];
+            let there = self.fetch(&self.tree.branch)?;
+            let known = |c: &String| *c == d.commit || search.steps.contains(c);
+            if !there.as_ref().is_some_and(known) {
+                // Somebody added something. All of it is checked once more.
+                self.send(d)?;
+                return Ok(Heard::Nothing);
+            }
+            // GitHub can be slow to show what is there already.
+            if there.as_ref() != Some(next) {
+                self.push(next, there.as_deref())?;
+                d.at = store::now();
+            }
+            let left = match search.high + 1 - search.low.max(1) {
+                1 => "1 change".into(),
+                n => format!("{n} changes"),
+            };
+            d.why = Some(format!("{failed}. Looking for the cause among {left}"));
+            return Ok(Heard::Nothing);
+        }
+        let said = end(&search.said, 800);
+        let why = format!("{failed} with it. The log ends with: {said}");
+        let base = search.base.clone();
+        let made = self.tree.made(&format!("{base}..{}", d.commit))?;
+        let last = search.high.checked_sub(1);
+        let found = last.and_then(|n| made.into_iter().nth(n));
+        // What somebody else pushed there is not for us to take back.
+        let Some((change, _)) = found.filter(|(_, text)| text.contains("\nSpool-Job: ")) else {
+            self.send(d)?;
+            d.in_vain = Some(base);
+            d.again = true;
+            return Ok(Heard::Nothing);
+        };
+        self.fetch(&self.ship.into)?;
+        // It is out already when what comes after this failed the last time.
+        let out = self.tree.left_out(&format!("{base}..HEAD"))?;
+        if !out.contains(&change) {
+            self.tree.drop(&self.there(), &change)?;
+        }
+        self.send(d)?;
+        Ok(Heard::Blamed(change, why))
+    }
+
+    /// What the steps of a check wrote that failed.
+    fn log(&self, check: &Value) -> String {
         let link = check["detailsUrl"].as_str().unwrap_or_default();
         let job = link
             .rsplit("/job/")
             .next()
             .filter(|j| *j != link && j.bytes().all(|b| b.is_ascii_digit()));
-        let log = job
-            .and_then(|j| {
-                self.run(&["gh", "run", "view", "--job", j, "--log-failed"], &[])
-                    .ok()
-            })
-            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-            .unwrap_or_default();
-        let tail: Vec<_> = log
-            .lines()
-            .rev()
-            .take(40)
-            .map(|l| l.rsplit('\t').next().unwrap_or(l))
-            .collect();
-        let tail = tail.into_iter().rev().collect::<Vec<_>>().join(" | ");
-        let skip = tail.chars().count().saturating_sub(1400);
-        tail.chars().skip(skip).collect()
+        job.and_then(|j| {
+            self.run(&["gh", "run", "view", "--job", j, "--log-failed"], &[])
+                .ok()
+        })
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default()
     }
 
-    /// Look at the open pull request. Returns a check that failed.
-    fn look(&self, d: &mut Delivery) -> Result<Option<Value>> {
+    /// The end of a failed check's log, as one line of text.
+    fn said(&self, check: &Value) -> String {
+        let log = self.log(check);
+        // Each line begins with its job, its step and the time.
+        let plain = |l: &'_ str| {
+            let text = l.splitn(3, '\t').last().unwrap_or(l);
+            let (time, rest) = text.split_once(' ').unwrap_or(("", text));
+            let timed = time.ends_with('Z') && time.starts_with(|c: char| c.is_ascii_digit());
+            if timed { rest } else { text }.trim().to_owned()
+        };
+        let tail = log.lines().rev().map(plain);
+        let tail = tail.filter(|l| l.contains(char::is_alphanumeric));
+        let mut tail: Vec<_> = tail.take(40).collect();
+        tail.reverse();
+        end(&tail.join(" | "), 1400)
+    }
+
+    /// Take in that the pull request was merged, if it was.
+    fn merged(&self, d: &mut Delivery, now: &Value) -> Result<bool> {
+        if now["state"] != "MERGED" {
+            return Ok(false);
+        }
+        let commit = now["mergeCommit"]["oid"]
+            .as_str()
+            .context("missing merge commit")?;
+        self.fetch(&self.ship.into)?;
+        self.tree.take(&self.there())?;
+        d.stage = Stage::Idle;
+        d.merged += 1;
+        d.why = None;
+        d.search = None;
+        if self.ship.then.is_empty() {
+            d.last = Some((commit.into(), store::now()));
+        } else {
+            d.then = Some(commit.into());
+        }
+        Ok(true)
+    }
+
+    /// Look at the open pull request.
+    fn look(&self, d: &mut Delivery, watch: &mut Watch) -> Result<Heard> {
         let number = d.number.context("missing number")?.to_string();
-        let now = self.hub(
-            &[
-                "gh",
-                "pr",
-                "view",
-                &number,
-                "--json",
-                "state,headRefOid,mergeCommit,mergeable,statusCheckRollup",
-            ],
-            &[],
-        )?;
+        let view = || {
+            let what = "state,headRefOid,mergeCommit,mergeable,statusCheckRollup";
+            self.hub(&["gh", "pr", "view", &number, "--json", what], &[])
+        };
+        let now = view()?;
+        if self.merged(d, &now)? {
+            return Ok(Heard::Nothing);
+        }
         match now["state"].as_str() {
-            Some("MERGED") => {
-                let commit = now["mergeCommit"]["oid"]
-                    .as_str()
-                    .context("missing merge commit")?;
-                self.fetch(&self.ship.into)?;
-                self.tree.take(&self.there())?;
-                d.stage = Stage::Idle;
-                d.merged += 1;
-                d.why = None;
-                if self.ship.then.is_empty() {
-                    d.last = Some((commit.into(), store::now()));
-                } else {
-                    d.then = Some(commit.into());
-                }
-                return Ok(None);
-            }
             Some("CLOSED") => {
                 d.stage = Stage::Closed;
                 d.why = Some("Closed on GitHub without merging.".into());
-                return Ok(None);
+                return Ok(Heard::Nothing);
             }
             Some("OPEN") => {}
             _ => bail!("GitHub gave no state for the pull request"),
         }
         if now["mergeable"] == "CONFLICTING" {
             // Someone else's merge came in between. Checks do not even start.
-            ensure!(
-                self.fetch(&self.ship.into)?,
-                "{} has no branch {}",
-                self.ship.remote,
-                self.ship.into
-            );
+            self.fetch_target()?;
             self.send(d)?;
-            return Ok(None);
+            return Ok(Heard::Nothing);
         }
         let head = now["headRefOid"].as_str().context("missing commit")?;
-        let checks: Vec<&Value> = now["statusCheckRollup"]
+        let all = now["statusCheckRollup"]
             .as_array()
-            .context("missing checks")?
-            .iter()
-            .filter(|c| !self.ship.ignore.iter().any(|name| name == named(c)))
-            .collect();
-        // Actions report a conclusion, older services only a state.
-        let result = |c: &Value| {
-            c["conclusion"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .or(c["state"].as_str())
-                .unwrap_or("")
-                .to_owned()
+            .context("missing checks")?;
+        let ignored = |c: &&Value| self.ship.ignore.iter().any(|name| name == named(c));
+        let (ignored, checks): (Vec<_>, Vec<_>) = all.iter().partition(ignored);
+        let excused = ignored.into_iter().filter(|c| running(c)).filter_map(run);
+        let excused = excused.collect();
+        let seen = Seen {
+            head,
+            checks,
+            excused,
         };
-        let good = |c: &Value| matches!(result(c).as_str(), "SUCCESS" | "NEUTRAL" | "SKIPPED");
-        let running = |c: &Value| matches!(result(c).as_str(), "" | "PENDING" | "EXPECTED");
-        if let Some(bad) = checks.iter().find(|&&c| !good(c) && !running(c)) {
-            d.stage = Stage::Failing;
-            d.why = Some(format!("{} failed on GitHub", named(bad)));
-            return Ok(Some((*bad).clone()));
+        if d.search.is_some() {
+            return self.narrow(d, Some(&seen));
+        }
+        let checks = &seen.checks;
+        d.unchecked &= checks.is_empty();
+        let mut bad: Vec<_> = checks.iter().copied().filter(|c| failed(c)).collect();
+        // One failure can end the others early, and those say nothing.
+        let real = |c: &&Value| result(c) != "CANCELLED";
+        if bad.iter().any(real) {
+            bad.retain(real);
         }
         // What failed before may have been run again.
-        d.stage = Stage::Checking;
-        d.why = None;
-        if let Some(open) = checks.iter().find(|&&c| running(c)) {
-            if store::now() >= d.at + LATE_AFTER {
+        let failing = std::mem::replace(&mut d.stage, Stage::Checking) == Stage::Failing;
+        let first = bad.first();
+        let failed = first.map(|c| format!("{} failed on GitHub", named(c)));
+        d.why = failed.or_else(|| d.again.then(|| AGAIN.to_owned()));
+        let open = checks.iter().find(|c| running(c));
+        if let Some(open) = open {
+            let late = store::now() >= d.at + LATE_AFTER;
+            if late && bad.is_empty() {
                 d.why = Some(format!(
                     "{} has not answered. Name it in `ignore` if nothing depends on it.",
                     named(open)
                 ));
             }
-            return Ok(None);
-        }
-        if checks.is_empty() {
-            let workflows = self.has_workflows(head)?;
-            let wait = if workflows {
-                WORKFLOW_CHECKS_AFTER
-            } else {
-                NO_CHECKS_AFTER
-            };
-            if store::now() < d.at + wait {
-                if workflows {
-                    d.why = Some(format!(
-                        "Waiting for GitHub workflow checks to start. If none do, it merges {} minutes after it was sent.",
-                        wait / 60
-                    ));
-                }
-                return Ok(None);
+            if !late || bad.is_empty() {
+                return Ok(Heard::Nothing);
             }
+        } else if !self.over(d.at, &seen)? {
+            if checks.is_empty() && self.has_workflows(head)? {
+                d.why = Some(format!(
+                    "Waiting for GitHub workflow checks to start. If none do, it merges {} minutes after it was sent.",
+                    WORKFLOW_CHECKS_AFTER / 60
+                ));
+            }
+            return Ok(Heard::Nothing);
+        }
+        if let Some(first) = first {
+            // Not each time it is looked at again, and only for what was sent.
+            let ours = !failing && head == d.commit;
+            if !failing && !std::mem::replace(&mut d.again, true) {
+                if ours && let Ok(Some(run)) = self.here(d, &bad) {
+                    watch.here = Some((d.commit.clone(), run));
+                }
+                if self.repeat(&bad)? {
+                    d.at = store::now();
+                    d.why = Some(AGAIN.into());
+                    return Ok(Heard::Nothing);
+                }
+            }
+            if ours
+                && watch
+                    .here
+                    .as_ref()
+                    .is_some_and(|(sent, _)| *sent == d.commit)
+            {
+                d.why = Some(format!(
+                    "{} failed on GitHub. Looking for the cause on this computer",
+                    named(first)
+                ));
+                return Ok(Heard::Nothing);
+            }
+            if ours && let Some(search) = self.search(d, &bad)? {
+                d.search = Some(search);
+                // Their branch can be protected against what a search does to it.
+                if self.narrow(d, None).is_ok() {
+                    return Ok(Heard::Nothing);
+                }
+                d.search = None;
+            }
+            d.stage = Stage::Failing;
+            return Ok(Heard::Failed((*first).clone()));
+        }
+        d.why = None;
+        if checks.is_empty() && !d.unchecked {
+            // Nobody has looked at all of it yet, so that happens here first.
+            let tree = &Tree {
+                elsewhere: false,
+                ..self.tree.clone()
+            };
+            if head != d.commit || !tree.failing(head, &[])?.is_empty() {
+                Hub { tree, ..*self }.send(d)?;
+                return Ok(Heard::Nothing);
+            }
+            d.unchecked = true;
         }
         // Only the exact commit whose checks were read here.
         self.text(
@@ -548,7 +895,9 @@ impl Hub<'_> {
             ],
             &[],
         )?;
-        Ok(None)
+        // Mostly it is merged by now. If not, the next look will tell.
+        _ = view().and_then(|now| self.merged(d, &now));
+        Ok(Heard::Nothing)
     }
 
     /// A clean copy of what was merged, for the follow-up to run in.
@@ -595,9 +944,27 @@ fn ended(d: &mut Delivery, dir: &Path, watch: &mut Watch) {
     }
 }
 
-/// A release that has begun is finished before the loop goes home.
+/// Take in what a search here found, waiting for it if it still runs.
+fn found(d: &mut Delivery, watch: &mut Watch) {
+    if let Some((sent, run)) = watch.here.take()
+        && let Ok(Ok(Some(search))) = run.join()
+        && sent == d.commit
+        && d.stage == Stage::Checking
+    {
+        d.search = Some(search);
+    }
+}
+
+/// Whether everything is checked on GitHub before it is merged. That counts
+/// until a request got no checks there.
+pub fn checked(program: &Program, progress: &super::Progress) -> bool {
+    program.ship.is_some() && !progress.delivery.unchecked
+}
+
+/// A release or a search that has begun is finished before the loop goes home.
 pub fn finish(dir: &Path, progress: &mut super::Progress, watch: &mut Watch) {
     ended(&mut progress.delivery, dir, watch);
+    found(&mut progress.delivery, watch);
 }
 
 /// Move the delivery one step on. A failure here never stops the improving.
@@ -628,6 +995,13 @@ pub fn step(
     {
         ended(&mut d, dir, watch);
     }
+    if watch
+        .here
+        .as_ref()
+        .is_some_and(|(_, run)| run.is_finished())
+    {
+        found(&mut d, watch);
+    }
     let due = watch.next.is_none_or(|t| Instant::now() >= t);
     if due {
         watch.next = Some(Instant::now() + LOOK);
@@ -636,14 +1010,13 @@ pub fn step(
                 watch.then = Some((commit.clone(), hub.then(commit, dir)?));
             }
             if d.stage == Stage::Checking {
-                return hub.look(&mut d);
+                let heard = hub.look(&mut d, watch)?;
+                // The next request begins right after a merge.
+                if d.stage != Stage::Idle {
+                    return Ok(heard);
+                }
             }
-            ensure!(
-                hub.fetch(&ship.into)?,
-                "{} has no branch {}",
-                ship.remote,
-                ship.into
-            );
+            hub.fetch_target()?;
             let head = tree.head()?;
             let new = !hub.within(&head, &hub.there())? && head != d.commit;
             let behind = !hub.within(&hub.there(), &head)?;
@@ -654,20 +1027,27 @@ pub fn step(
             } else if failing {
                 // It may have been a passing trouble, or run again by someone.
                 watch.next = Some(Instant::now() + RETRY);
-                return hub.look(&mut d);
+                return hub.look(&mut d, watch);
             } else if !new && behind {
                 tree.take(&hub.there())?;
             }
-            Ok(None)
+            Ok(Heard::Nothing)
         })();
         match heard {
-            Ok(None) => {}
-            Ok(Some(_)) if store::now() < d.asked + ASK_AGAIN => {}
-            Ok(Some(bad)) => {
+            Ok(Heard::Nothing) => {}
+            Ok(Heard::Blamed(commit, why)) => {
+                let mut log = progress.log.iter_mut();
+                if let Some(change) = log.find(|c| c.commit.as_ref() == Some(&commit)) {
+                    change.turn(State::Broke);
+                    change.why = Some(why);
+                }
+            }
+            Ok(Heard::Failed(_)) if store::now() < d.asked + ASK_AGAIN => {}
+            Ok(Heard::Failed(bad)) => {
                 d.asked = store::now();
                 let log = hub.said(&bad);
                 let said = format!(
-                    "The check {:?} passes here and fails on GitHub. Its log ends with: {log}",
+                    "The check {:?} fails on GitHub. Its log ends with: {log}",
                     named(&bad)
                 );
                 // Whoever has a file that the log names is asked to make it right,
@@ -722,8 +1102,8 @@ mod tests {
             ..Default::default()
         };
         let mut watch = Watch {
-            next: None,
             then: Some(("first".into(), std::thread::spawn(|| Ok(true)))),
+            ..Default::default()
         };
         ended(&mut d, Path::new("."), &mut watch);
         assert_eq!(d.released.as_deref(), Some("first"));

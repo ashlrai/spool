@@ -339,6 +339,8 @@ print(commands[tuple(sys.argv[2:])])
             self.invoke(launch)
             before = len(self.calls)
             self.output.write_text("kept")
+            report = self.invoke(check + ["--out", f"{self.output}/"], 1)
+            self.assertEqual(report["state"], "already_exists")
             report = self.invoke(check + ["--usage", "--out", self.output], 1)
             self.assertEqual(report["state"], "already_exists")
             self.assertEqual(len(self.calls), before)
@@ -346,16 +348,29 @@ print(commands[tuple(sys.argv[2:])])
             self.output.unlink()
             self.assertTrue(self.invoke(check + ["--out", self.output])["exported"])
 
+    def test_missing_result_directory_is_named_before_any_request(self):
+        _, launch, check = self.params()
+        path = self.root / "results" / "out.json"
+        with patch("grok.exchange", side_effect=self.provider):
+            self.invoke(launch)
+            before = len(self.calls)
+            report = self.invoke(check + ["--out", path], 1)
+            self.assertEqual(report["state"], "output_directory_missing")
+            self.assertEqual(len(self.calls), before)
+            path.parent.mkdir()
+            self.assertTrue(self.invoke(check + ["--out", path])["exported"])
+            self.assertEqual(json.loads(path.read_bytes()), CASE)
+
     def test_result_never_becomes_the_receipt_of_another_job(self):
         _, launch, check = self.params()
         other, launch_other, _ = self.params([*MISSION[:-1], "alias-4"])
         with patch("grok.exchange", side_effect=self.provider):
             self.invoke(launch)
             before = len(self.calls)
-            for suffix in [".intent.json", ".run.json", ".INTENT.JSON"]:
-                path = self.state / (other + suffix)
+            for suffix in [".intent.json", ".run.json", ".INTENT.JSON", ".intent.json/", ".run.json/."]:
+                path = f"{self.state}/{other}{suffix}"
                 self.assertEqual(self.invoke(check + ["--out", path], 1)["state"], "arguments")
-                self.assertFalse(path.exists())
+                self.assertFalse(Path(path).exists())
             self.assertEqual(len(self.calls), before)
             self.assertEqual(self.invoke(launch_other)["state"], "submitted")
 
@@ -372,6 +387,45 @@ print(commands[tuple(sys.argv[2:])])
             self.assertEqual(len(self.calls), 5)
             self.assertEqual(self.invoke(launch)["state"], "already_submitted")
             self.assertEqual(len(self.calls), 5)
+            self.assertEqual(sum(body is not None for _, _, body in self.calls), 1)
+
+    def test_recovered_run_is_looked_up_once_when_reading_it_fails(self):
+        self.lose = True
+        _, launch, check = self.params()
+
+        def limited(host, path, body=None):
+            reply = self.provider(host, path, body)
+            if path.endswith("/runs/" + RUN):
+                raise grok.Problem("rate_limited")
+            return reply
+
+        with patch("grok.exchange", side_effect=limited):
+            self.invoke(launch, 1)
+            counts = []
+            for _ in range(3):
+                before = len(self.calls)
+                self.assertEqual(self.invoke(check, 1)["state"], "rate_limited")
+                counts.append(len(self.calls) - before)
+            self.assertEqual(counts, [3, 1, 1])
+        with patch("grok.exchange", side_effect=self.provider):
+            before = len(self.calls)
+            self.assertEqual(self.invoke(check)["run_id"], RUN)
+            self.assertEqual(len(self.calls), before + 1)
+        self.assertEqual(sum(body is not None for _, _, body in self.calls), 1)
+
+    def test_torn_run_receipt_is_recovered_without_another_post(self):
+        key, launch, check = self.params()
+        path = self.state / (key + ".run.json")
+        with patch("grok.exchange", side_effect=self.provider):
+            self.invoke(launch)
+            whole = path.read_bytes()
+            for torn in [b"", whole[:20], b"\0" * 20]:
+                with self.subTest(torn=torn):
+                    path.write_bytes(torn)
+                    self.assertEqual(self.invoke(launch, 1)["state"], "uncertain")
+                    self.assertEqual(self.invoke(check)["run_id"], RUN)
+                    self.assertEqual(path.read_bytes(), whole)
+                    self.assertEqual(self.invoke(launch)["state"], "already_submitted")
             self.assertEqual(sum(body is not None for _, _, body in self.calls), 1)
 
     def test_repeated_status_reads_each_receipt_once_and_never_saves_again(self):

@@ -7,6 +7,11 @@ you can start work and ask the [leader](lead.md) too.
 It reaches the phone over [Tailscale](https://tailscale.com/download), a private
 network between your own devices. There is no Spool account and no public address.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../site/images/phone-dark.webp">
+  <img src="../site/images/phone.webp" width="300" height="649" alt="The page on a phone. Four agents are working, each with its job, a timer and a button to steer it. Pause and Stop are at the top.">
+</picture>
+
 ## Set it up
 
 1. Install Tailscale on the computer and on the phone, with the same account.
@@ -48,8 +53,20 @@ The computer decides which workers and accounts count, how many jobs run at once
 you open a job, it gets the goal and your notes.
 
 In the app, all this is for the pool as you reviewed it. Once the pool changes, a phone
-can watch, write notes and pause, but starts nothing. Review the pool and turn phone
-access on again.
+can watch, write notes and pause, but starts nothing until you allow the new version in
+the app. If only limits went down, it goes on as before. When this factory rests while
+another one on the computer works, the first page says so.
+
+## On the phone
+
+The page looks for news every few seconds. When no answer comes for 15 seconds, it says
+how old everything is. It goes on by itself once there is a connection again.
+
+- What you type stays on the phone until it has arrived, even if you close the page.
+- **Stop** and **Cancel job** take a second tap.
+- While it is open, it says when a job finished or needs you and when the leader
+  answered, also to a screen reader.
+- It can be used with a keyboard alone. On an iPhone it follows the text size you chose.
 
 ## How it stays private
 

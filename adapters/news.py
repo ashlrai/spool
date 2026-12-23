@@ -104,8 +104,10 @@ def fetch(url):
         # A generic name. Nothing about this computer or its owner is sent.
         connection.request("GET", parts.path, headers={"Accept-Encoding": "identity", "User-Agent": "spool"})
         response = connection.getresponse()
-        if response.status != 200 or response.getheader("Content-Encoding", "identity") != "identity":
-            raise ValueError()
+        if response.status != 200:
+            raise ValueError(f"the site answered HTTP {response.status}")
+        if response.getheader("Content-Encoding", "identity") != "identity":
+            raise ValueError("the site sent a compressed reply")
         # Newest entries come first, so a long history can be cut short.
         return response.read(LIMIT).decode("utf-8", "replace")
     finally:
@@ -117,13 +119,14 @@ def plain(text, limit):
     # Decode before stripping, twice, so an encoded tag cannot come back.
     for _ in range(2):
         text = html.unescape(text)
+        # Before the markup goes, or an invisible character inside a tag would hide it.
+        text = "".join(c for c in text if c.isspace() or unicodedata.category(c)[0] != "C")
         text = re.sub(r"(?is)<!--.*?(?:-->|\Z)|<(script|style|svg)\b.*?(?:</\1\s*>|\Z)", " ", text)
         text = re.sub(r"(?i)<li\b[^>]*>", "\n* ", text)
         text = re.sub(r"(?i)</?(?:p|div|br|h[1-6]|ul|ol|pre|tr|table)\b[^>]*>", "\n", text)
         text = re.sub(r"</?[A-Za-z!][^<>]{0,2000}(?:>|\Z)", "", text)
     text = re.sub(r"!\[[^\]]*\]\([^)]*\)", "", text)
     text = re.sub(r"\[([^\[\]]{1,300})\]\([^()\s]*(?:\s+\"[^\"]*\")?\)", r"\1", text)
-    text = "".join(c for c in text if c == "\n" or unicodedata.category(c)[0] != "C")
     text = re.sub(r"[^\S\n]+", " ", text)
     text = re.sub(r" ?\n\s*", "\n", text).strip()
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
@@ -210,7 +213,14 @@ def feed(url, text):
 def releases(url, text):
     """GitHub's feed names ten versions, early ones included. That was six days of
     Ollama and eight of Gemini CLI. Its API names thirty."""
-    for row in json.loads(text):
+    # One release at a time, so a list cut short still yields its complete ones.
+    decoder, at = json.JSONDecoder(), text.find("{")
+    while at >= 0:
+        try:
+            row, end = decoder.raw_decode(text, at)
+        except ValueError:
+            return
+        at = text.find("{", end)
         # Its site shows a pull request as #123. A reader's answer may not hold a link.
         body = re.sub(r"https://github\.com/\S+/", "#", row["body"] or "")
         yield row["name"] or row["tag_name"], when(row["published_at"]), body, row["html_url"]
@@ -266,7 +276,7 @@ def read(source):
             rows.setdefault(row["id"], row)
     # A list can hold only early versions. A page with no entries has moved.
     if not found:
-        raise ValueError()
+        raise ValueError("the page has no entries")
     return {"ok": True, "url": page, "entries": list(rows.values())}
 
 
@@ -293,6 +303,13 @@ def main(names):
         return 2
     jobs = {name: start(name) for name in names}
     done, _ = wait(jobs.values(), timeout=TIMEOUT)
+    for name, job in jobs.items():
+        error = job.exception() if job in done else ValueError(f"no reply within {TIMEOUT} s")
+        if error:
+            # Only our own words are shown. Any other error can hold private detail.
+            reason = error if type(error) is ValueError else type(error).__name__
+            print(f"Could not read {name}: {reason}. Open {SOURCES[name]} to check it. If the page moved, "
+                  "update SOURCES in adapters/news.py. Otherwise try again later.", file=sys.stderr)
     found = {name: job.result() if job in done and not job.exception() else {"ok": False, "entries": []}
              for name, job in jobs.items()}
     print(json.dumps({"version": 1, "observed_at": int(time.time()), "sources": found}, separators=(",", ":")))

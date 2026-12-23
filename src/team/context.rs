@@ -63,6 +63,10 @@ impl Team {
         } else {
             ensure!(expect.is_none(), "expected memory is missing");
         }
+        ensure!(
+            !state::reorders(&text),
+            "memory text contains hidden direction overrides"
+        );
         self.memories.insert(
             id,
             Memory {
@@ -115,6 +119,10 @@ impl Team {
                 "wrong reply thread"
             );
         }
+        ensure!(
+            !state::reorders(&text),
+            "message text contains hidden direction overrides"
+        );
         self.messages.insert(
             id,
             Message {
@@ -134,13 +142,14 @@ impl Team {
         self.agent(agent)?;
         let msg = self.messages.get_mut(id).context("unknown message")?;
         ensure!(
-            msg.to == agent && at >= msg.at,
+            msg.to == agent,
             "only the recipient can acknowledge this message"
         );
         if msg.acknowledged_at.is_some() {
             return Ok(false);
         }
-        msg.acknowledged_at = Some(at);
+        // The clock may have moved back since the message was sent.
+        msg.acknowledged_at = Some(at.max(msg.at));
         Ok(true)
     }
     fn pending(&self, actor: &str) -> Vec<(&String, &Message)> {

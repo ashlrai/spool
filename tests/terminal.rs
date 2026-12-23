@@ -111,7 +111,7 @@ fn words_from_elsewhere_cannot_steer_the_terminal() {
             "plan.json",
             json!({"version":1,"missions":["job.json"],"budget":1}).to_string(),
         ),
-        ("odd.json", json!({"\u{1b}[2J":1}).to_string()),
+        ("odd.json", json!({"\u{1b}[2J\u{202e}":1}).to_string()),
     ] {
         fs::write(dir.path().join(name), text).unwrap();
     }
@@ -134,7 +134,11 @@ fn words_from_elsewhere_cannot_steer_the_terminal() {
         ),
         (
             &["queue", "add", "odd.json", "--id", "odd"],
-            "field `\u{fffd}[2J`",
+            "field `\u{fffd}[2J\u{fffd}`",
+        ),
+        (
+            &["queue", "add", "odd.json", "--id", "odd", "--json"],
+            "field `\\u001b[2J\u{fffd}`",
         ),
         (&patch, shown),
         (&plan, shown),
@@ -142,6 +146,9 @@ fn words_from_elsewhere_cannot_steer_the_terminal() {
         let (_, shown) = run(true, args);
         assert!(shown.contains(said), "{shown:?}");
     }
+    // So does a program that reads the error.
+    let (_, piped) = run(false, &["queue", "add", "odd.json", "--id", "odd"]);
+    assert!(piped.contains("[2J\u{202e}`"), "{piped:?}");
     // Git needs every byte.
     for args in [&patch[..], &plan] {
         let (_, piped) = run(false, args);
@@ -219,6 +226,16 @@ fn help_and_mistakes_lead_to_the_next_command() {
 }
 
 #[test]
+fn a_mistyped_command_cannot_steer_the_terminal() {
+    let dir = tempfile::tempdir().unwrap();
+    let (code, shown) = run(dir.path(), true, &["\u{1b}[2J\u{202e}zzz"]);
+    assert_eq!(code, 2, "{shown:?}");
+    let said = "there is no command \u{fffd}[2J\u{fffd}zzz";
+    assert!(shown.contains(said), "{shown:?}");
+    assert!(!shown.contains(['\u{1b}', '\u{202e}']), "{shown:?}");
+}
+
+#[test]
 fn two_wrong_letters_in_a_command_still_lead_to_the_closest_one() {
     let dir = tempfile::tempdir().unwrap();
     let (code, shown) = run(dir.path(), false, &["statid"]);
@@ -238,6 +255,20 @@ fn a_mistake_in_an_option_shows_an_example_of_that_option() {
     let example = "spool team --expect-pool=DIGEST promote --id ask \
                    --mission mission.json --revision 1";
     assert_eq!(wrong["example"], example, "{shown}");
+}
+
+#[test]
+fn without_an_agent_the_first_step_is_a_local_model() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut spool = Command::new(env!("CARGO_BIN_EXE_spool"));
+    let out = spool.env("PATH", dir.path()).current_dir(dir.path());
+    let hello: Value = serde_json::from_slice(&out.output().unwrap().stdout).unwrap();
+    let summary = hello["summary"].as_str().unwrap();
+    let init = "\n  spool init factory --model qwen3:4b\n";
+    assert!(summary.contains(init), "{hello}");
+    assert!(summary.contains("Install one"), "{hello}");
+    // Nothing that is not installed can be connected.
+    assert!(!summary.contains("--connect"), "{hello}");
 }
 
 #[test]
@@ -427,6 +458,75 @@ fn runs_that_are_too_large_use_nothing_of_the_scan_limit() {
     assert_eq!(after["unreadable"], 4, "{after}");
     assert_eq!(after["truncated"], false, "{after}");
     assert_eq!(after["runs"], before["runs"]);
+}
+
+#[test]
+fn activity_says_why_the_last_failed_call_ended_and_where_to_look() {
+    let dir = tempfile::tempdir().unwrap();
+    let (code, shown) = run(dir.path(), false, &["up", "demo"]);
+    assert_eq!(code, 0, "{shown}");
+    let mut folders = vec![dir.path().to_path_buf()];
+    let mut runs = Vec::new();
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(&folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            }
+        }
+        if folder.ends_with("runs") {
+            runs.push(folder);
+        }
+    }
+    assert!(!runs.is_empty(), "the demo made no runs");
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let events = json!([
+        {"event":"dispatch","at":at,"detail":{"step":1,"role":"writer","workers":["a"]}},
+        {"event":"worker_stopped","at":at,
+            "detail":{"step":1,"worker":"a","elapsed_ms":0,"stage":"deadline"}},
+    ]);
+    let record = json!({
+        "id":"q-slow","input_sha256":"","pool_sha256":"","policy_sha256":"","action":"",
+        "status":"running","units":1,"events":events,"candidate_sha256":null,"replies":{}
+    });
+    for folder in runs {
+        let slow = folder.join("q-slow");
+        fs::create_dir_all(&slow).unwrap();
+        fs::write(slow.join("record.json"), record.to_string()).unwrap();
+    }
+    let args = ["--pool", "demo/pool.json", "activity"];
+    let (code, shown) = run(dir.path(), true, &args);
+    assert_eq!(code, 0, "{shown}");
+    let told = "a: it ran out of time (see spool status q-slow)";
+    assert!(shown.contains(told), "{shown}");
+}
+
+#[test]
+fn removing_a_name_that_was_not_added_shows_which_can_be_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (code, shown) = run(dir.path(), false, &["up", "demo"]);
+    assert_eq!(code, 0, "{shown}");
+    let words = |args: &[&str]| {
+        let args = [&["--pool", "demo/pool.json", "words"], args].concat();
+        run(dir.path(), false, &args)
+    };
+    let (code, shown) = words(&["remove", "Github"]);
+    assert_eq!(code, 2, "{shown}");
+    let none = "you have not added Github. Names you can remove: none.";
+    assert!(shown.contains(none), "{shown}");
+
+    let (code, shown) = words(&["add", "GitHub", "--heard", "git hub"]);
+    assert_eq!(code, 0, "{shown}");
+    let (code, shown) = words(&["remove", "Github"]);
+    assert_eq!(code, 2, "{shown}");
+    assert!(shown.contains("Names you can remove: GitHub."), "{shown}");
+    assert!(shown.contains("your Lexicon or this project"), "{shown}");
+    // The name as the message has it works.
+    let (code, shown) = words(&["remove", "GitHub"]);
+    assert_eq!(code, 0, "{shown}");
 }
 
 #[test]

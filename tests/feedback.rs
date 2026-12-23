@@ -253,6 +253,26 @@ fn a_retry_without_a_matching_hint_says_what_happened() {
 }
 
 #[test]
+fn a_retry_after_an_unchanged_proposal_says_that_it_was_not_checked() {
+    let p = Project::new();
+    p.write("baseline", "");
+    let worker = WORKER
+        .replace(r#""unassisted""#, r#""original""#)
+        .replace(r#""unexpected hints""#, r#""fixed""#);
+    p.write("worker.py", &worker);
+    assert_eq!(p.call(RUN, 0)["status"], "verified");
+    // The unchanged files were not checked again.
+    assert_eq!(p.read("checks"), "original\nfixed\n");
+    p.charges(4);
+    let requests = p.requests();
+    let mut expected = json!({"version":1,"stage":"retry","hints":[],
+        "message":"The previous proposal was not checked because it repeats a version that was already turned down. Try a different approach."});
+    assert_eq!(parse(requests[2]["feedback"].as_str().unwrap()), expected);
+    expected["previous_edits"] = json!({"code":"original"});
+    assert_eq!(parse(requests[3]["feedback"].as_str().unwrap()), expected);
+}
+
+#[test]
 fn a_valid_diagnostic_requires_operator_opt_in() {
     let mut p = Project::new();
     p.mission.as_object_mut().unwrap().remove("verify_hints");
@@ -422,6 +442,62 @@ fn a_third_attempt_does_not_repeat_the_first_failed_edit() {
 }
 
 #[test]
+fn a_third_attempt_without_hints_does_not_repeat_the_first_failed_edit() {
+    let mut p = Project::new();
+    p.mission.as_object_mut().unwrap().remove("verify_hints");
+    p.mission["attempts"] = json!(3);
+    p.mission["budget"] = json!(6);
+    p.pool["groups"]["machine"]["limit"] = json!(6);
+    // This worker proposes the first edit that it was not told has failed.
+    let worker = WORKER
+        .replace(
+            r#"json.loads(req["feedback"])"#,
+            r#"dict(hints=["Guard empty ranges."])"#,
+        )
+        .replace(r#""unassisted""#, r#""first""#)
+        .replace(
+            r#"edits["code"] = "fixed""#,
+            r#"edits["code"] = next(x for x in ["first", "second", "fixed"] if x not in req["feedback"])"#,
+        );
+    p.write("worker.py", &worker);
+    assert_eq!(p.call(RUN, 0)["status"], "verified");
+    // Every edit is checked once.
+    assert_eq!(p.read("checks"), "original\nfirst\nsecond\nfixed\n");
+    p.charges(6);
+    let requests = p.requests();
+    assert_eq!(
+        requests[3]["feedback"],
+        r#"Previous proposal failed. Try a different edit. Previous edits: {"code":"first"}"#
+    );
+    assert_eq!(
+        requests[4]["feedback"],
+        "Previous proposal failed. Try a different approach."
+    );
+    assert_eq!(
+        requests[5]["feedback"],
+        r#"Previous proposal failed. Try a different edit. Previous edits: {"code":"second"} Earlier edits that also failed: [{"code":"first"}]"#
+    );
+}
+
+#[test]
+fn an_oversized_earlier_edit_does_not_hide_smaller_older_ones() {
+    let mut p = Project::new();
+    p.mission["attempts"] = json!(4);
+    p.mission["budget"] = json!(8);
+    p.pool["groups"]["machine"]["limit"] = json!(8);
+    let worker = WORKER.replace(
+        r#""intermediate""#,
+        r#""first" if feedback["stage"] == "baseline" else ("third" if "previous_edits_omitted" in feedback else ("x" * 5000 if "third" not in req["feedback"] else ("fixed" if "first" in req["feedback"] else "first")))"#,
+    );
+    p.write("worker.py", &worker);
+    assert_eq!(p.call(RUN, 0)["status"], "verified");
+    p.charges(8);
+    let fourth = parse(p.requests()[7]["feedback"].as_str().unwrap());
+    assert_eq!(fourth["previous_edits"], json!({"code":"third"}));
+    assert_eq!(fourth["earlier_edits"], json!([{"code":"first"}]));
+}
+
+#[test]
 fn infrastructure_failure_rechecks_only_the_saved_candidate() {
     let p = Project::new();
     p.write("fault", "");
@@ -435,6 +511,25 @@ fn infrastructure_failure_rechecks_only_the_saved_candidate() {
         "original\nintermediate\nintermediate\nfixed\n"
     );
     p.charges(4);
+}
+
+#[test]
+fn a_saved_edit_outside_the_writable_files_stops_the_resume() {
+    let p = Project::new();
+    p.write("fault", "");
+    p.output(RUN, 2);
+    p.charges(2);
+    fs::remove_file(p.dir.path().join("fault")).unwrap();
+    let path = ".spool/runs/repair/record.json";
+    let mut record = parse(&p.read(path));
+    let edits = &mut record["replies"]["1-writer-writer"]["edits"];
+    assert_eq!(*edits, json!({"code":"intermediate"}));
+    edits["unlisted"] = json!("text of another file");
+    p.write(path, &record.to_string());
+    p.output(RESUME, 2);
+    // No other worker was asked, so none saw the text.
+    p.charges(2);
+    assert!(!p.read("requests").contains("unlisted"));
 }
 
 #[test]

@@ -203,8 +203,10 @@ def agy_groups(data):
     names = set()
     for group in groups:
         name = group["name"]
-        require(isinstance(name, str) and name.casefold() not in names)
-        names.add(name.casefold())
+        require(isinstance(name, str))
+        folded = name.casefold()
+        require(folded not in names)
+        names.add(folded)
     return groups
 
 
@@ -359,6 +361,11 @@ def deadline(*_):
     raise TimeoutError()
 
 
+def not_started():
+    sys.exit("No observation. The CLI could not be started. Check that it is installed "
+             "and on PATH.")
+
+
 def stop(child):
     # Let app-server shut down on EOF before escalating. A hung process
     # may have children holding a pipe, so signal the private process group.
@@ -389,7 +396,7 @@ def stop(child):
             pass
         if not group_exists():
             return
-        with suppress(ProcessLookupError):
+        with suppress(ProcessLookupError, PermissionError):
             os.killpg(child.pid, sig)
         until = time.monotonic() + 0.5
         while time.monotonic() < until:
@@ -405,6 +412,8 @@ def fetch(provider, timeout):
     if WINDOWS:
         # Keep shell launchers out of the trusted native command path.
         binary = shutil.which(command[0] + ".exe")
+        if binary is None:
+            not_started()
         # The lookup tries the current folder first, which may be untrusted.
         require(binary and os.path.isabs(binary) and binary.lower().endswith(".exe"))
         command[0] = binary
@@ -412,15 +421,18 @@ def fetch(provider, timeout):
         env.update(SYSTEMROOT=os.environ["SYSTEMROOT"], USERPROFILE=env["HOME"])
     require(all(env.values()))
     with tempfile.TemporaryDirectory(prefix="spool-usage-") as cwd:
-        child = subprocess.Popen(
-            command,
-            env=env,
-            cwd=cwd,
-            start_new_session=not WINDOWS,
-            stdin=subprocess.PIPE if provider == "codex" else subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-        )
+        try:
+            child = subprocess.Popen(
+                command,
+                env=env,
+                cwd=cwd,
+                start_new_session=not WINDOWS,
+                stdin=subprocess.PIPE if provider == "codex" else subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+            )
+        except OSError:
+            not_started()
         # One deadline for the entire exchange, including slow output.
         # Spool's Windows job also supervises the CLI's descendants.
         if WINDOWS:
@@ -444,6 +456,12 @@ def fetch(provider, timeout):
             result = decode(child.stdout.read(MAX_BYTES + 1))
             require(child.wait() == 0)
             return result
+        except TimeoutError:
+            raise
+        except Exception:
+            # Never echo the reply, which may contain private data.
+            sys.exit("No observation. The CLI stopped or sent no usable reading. Check that it "
+                     "is signed in and up to date.")
         finally:
             if WINDOWS:
                 timer.cancel()

@@ -259,6 +259,36 @@ fn identical_clean_inputs_are_checked_once_across_feeds() {
 }
 
 #[test]
+fn identical_broken_inputs_are_checked_once_across_feeds() {
+    let d = Fixture::new();
+    d.profile("one", &["noisy"], 2);
+    d.profile("two", &["b", "noisy"], 2);
+    d.profile("other", &["noisy"], 2);
+    let mut mission: Value =
+        serde_json::from_slice(&fs::read(d.0.path().join("other.mission")).unwrap()).unwrap();
+    mission["goal"] = json!("A different goal.");
+    d.write("other.mission", &mission.to_string());
+    let result = d.queue(&[
+        "work",
+        "--feed",
+        "one=one",
+        "--feed",
+        "two=two",
+        "--feed",
+        "other=other",
+    ]);
+    assert_eq!(result["feeds"]["one"]["counts"], json!({"check_error":1}));
+    assert_eq!(
+        result["feeds"]["two"]["counts"],
+        json!({"queued":1,"check_error":1})
+    );
+    assert_eq!(result["feeds"]["other"]["counts"], json!({"check_error":1}));
+    // One shared failure, plus one for the mission that differs.
+    assert_eq!(d.checks("noisy"), 2);
+    assert_eq!(result["counts"], json!({"verified":1}));
+}
+
+#[test]
 fn timed_feeds_rotate_on_release_without_waiting_an_hour_and_respect_pause() {
     let d = Fixture::new();
     d.profile("broken", &["noisy"], 1);
@@ -391,6 +421,52 @@ fn a_missing_source_defers_only_its_own_feed_until_it_returns() {
         let result = handle.join().unwrap();
         assert_eq!(result["finished"], 2);
         assert_eq!(result["feeds"]["gone"]["jobs"], 1);
+        assert_eq!(result["feeds"]["good"]["jobs"], 1);
+    });
+}
+
+#[test]
+fn an_unreadable_source_defers_only_its_own_feed_until_it_is_text_again() {
+    let d = Fixture::new();
+    d.profile("one", &["a"], 2);
+    d.profile("two", &["b"], 2);
+    d.write("a", "good");
+    d.write("b", "good");
+    thread::scope(|scope| {
+        let handle = scope.spawn(|| {
+            d.queue(&[
+                "work",
+                "--for-seconds",
+                "30",
+                "--interval-seconds",
+                "3600",
+                "--feed",
+                "torn=one",
+                "--feed",
+                "good=two",
+            ])
+        });
+        let both = |v: &Value, status: &str| {
+            v["feeds"]["torn"]["status"] == status && v["feeds"]["good"]["status"] == status
+        };
+        d.wait(|v| both(v, "idle"));
+        // The first byte of a two-byte character, as a cut-off write leaves.
+        fs::write(d.0.path().join("a"), b"caf\xc3").unwrap();
+        d.queue(&["pause"]);
+        d.wait(|v| both(v, "paused"));
+        d.write("b", "PRIVATE_INPUT");
+        d.queue(&["resume"]);
+        d.wait(|v| v["counts"]["verified"] == 1 && v["feeds"]["torn"]["status"] == "check_error");
+
+        d.write("a", "PRIVATE_INPUT");
+        d.queue(&["pause"]);
+        d.wait(|v| v["feeds"]["torn"]["status"] == "paused");
+        d.queue(&["resume"]);
+        d.wait(|v| v["counts"]["verified"] == 2);
+        d.queue(&["stop"]);
+        let result = handle.join().unwrap();
+        assert_eq!(result["finished"], 2);
+        assert_eq!(result["feeds"]["torn"]["jobs"], 1);
         assert_eq!(result["feeds"]["good"]["jobs"], 1);
     });
 }

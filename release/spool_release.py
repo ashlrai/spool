@@ -64,6 +64,8 @@ def run(*argv, timeout=60, cwd=ROOT, env=None):
         late = isinstance(error, subprocess.TimeoutExpired)
         end = f"took more than {timeout} seconds" if late else "did not complete successfully"
         raise ReleaseError(f"{Path(argv[0]).name} {argv[1]} {end}") from error
+    except OSError as error:
+        raise ReleaseError(f"{Path(argv[0]).name} {argv[1]} could not start: {error.strerror}") from error
 
 
 def api(route=""):
@@ -245,7 +247,9 @@ def sign(env, desktop, engine):
     require(not missing, "Missing signing secrets: " + ", ".join(missing))
     with tempfile.TemporaryDirectory() as temp:
         key = Path(temp) / "key.p8"
-        key.write_text(env["APPLE_API_PRIVATE_KEY"], encoding="ascii")
+        # Tauri reads this key from the file, so neither it nor what it starts gets the text as well.
+        env = dict(env)
+        key.write_text(env.pop("APPLE_API_PRIVATE_KEY"), encoding="ascii")
         # Only packages what is compiled already, so no build script runs beside the secrets.
         run(desktop / "node_modules/.bin/tauri", "bundle", "--ci", "--bundles", "app", timeout=1800, cwd=desktop,
             env={**env, "APPLE_SIGNING_IDENTITY": "Developer ID Application", "APPLE_API_KEY_PATH": str(key)})
@@ -319,7 +323,7 @@ def verify_asset(path, bundle, sha, checksum):
             for item in result for subject in item["verificationResult"]["statement"]["subject"]
         )
     except (ReleaseError, KeyError, ValueError, TypeError) as error:
-        raise ReleaseError(f"Could not verify the release workflow attestation for {path.name}.") from error
+        raise ReleaseError(f"Could not verify the release workflow attestation for {path.name}. {error}") from error
     require(matched, f"Attestation missing the exact name and digest of {path.name}.")
 
 
@@ -369,8 +373,8 @@ def draft(tag, sha, target):
         run("gh", "release", "create", tag, "--repo", REPO, "--draft", "--verify-tag",
             "--target", sha, "--title", f"Spool {tag}", "--notes", notes, *assets, bundle, timeout=300)
         check_tag(tag, sha)
-    except ReleaseError:
-        # An upload that was cut off, or whose tag moved meanwhile, leaves its draft behind,
+    except BaseException:
+        # An upload that was cut off or interrupted, or whose tag moved meanwhile, leaves its draft behind,
         # and the gate would refuse every retry.
         try:
             for number in release_ids(tag):

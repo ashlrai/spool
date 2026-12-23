@@ -120,7 +120,7 @@ export const FleetMap=memo(function FleetMap({s,query='',shown,onPick,onQueue}:P
             // One thread from Spool to the model. It passes behind the cards.
             const path=spots.filter(n=>n.rows.includes(row)).reduce<{d:string;x:number;y:number}>((p,n,i,all)=>
               ({d:p.d+bend(p.x,p.y,at(n).x,n.y)+'H'+(at(n).end-(i===all.length-1?20:0)),x:at(n).end,y:n.y}),{d:'M58 '+mid,x:58,y:mid}).d
-            return <g key={row.key} data-thread={row.mark} className={faded([row])}><path className="tpLive" d={path}/><path className="tpRun" d={path} pathLength={100}/></g>
+            return <g key={row.key} data-thread={row.mark} className={faded([row])}><path className="tpLive" d={path}/></g>
           })}
         </svg>
         <button className="tpSpool" style={{top:mid}} onClick={onQueue} aria-label={'Spool, '+nextStatus(s).toLowerCase()+'. Open the queue'}>

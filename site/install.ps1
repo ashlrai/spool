@@ -2,9 +2,14 @@
 #
 #   irm https://spool.ashlr.ai/install.ps1 | iex
 #
-# It downloads one file, compares it with the checksum of its release and puts it
-# in %LOCALAPPDATA%\Programs\Spool, or in SPOOL_INSTALL_DIR. It changes nothing
-# else, and nothing at all when the newest one is already there.
+# The same with the app:
+#
+#   $env:SPOOL_APP = 1; irm https://spool.ashlr.ai/install.ps1 | iex
+#
+# It compares each file with the checksum of its release. The command line goes to
+# %LOCALAPPDATA%\Programs\Spool, or to SPOOL_INSTALL_DIR. The app has a setup program,
+# which runs without questions here. Nothing else changes, and nothing at all when the
+# newest one is already there.
 # To check who built a file, see
 # https://github.com/ashlrai/spool/blob/main/docs/releases.md
 & {
@@ -28,33 +33,68 @@
     [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($bytes)) -replace '-'
   }
 
+  # GitHub is busy at times, and another program can look into a new file.
+  $try = {
+    param($step)
+    foreach ($wait in 1, 2, 4, 0) {
+      try { return & $step } catch { if (-not $wait) { throw } }
+      Start-Sleep $wait
+    }
+  }
+
+  # Download a file of the release and compare it with the checksum named there.
+  $fetch = {
+    param($name)
+    & $try { Invoke-WebRequest "$from/download/$tag/$name" -OutFile "$room\$name" -UseBasicParsing }
+    $row = Select-String "$room\SHA256SUMS" -Pattern "^([0-9a-f]{64}) [ *]$name$"
+    if (-not $row -or (& $sum "$room\$name") -ne $row.Matches[0].Groups[1].Value) {
+      throw 'The download does not match its checksum. It was not installed.'
+    }
+  }
+
   $room = Join-Path ([IO.Path]::GetTempPath()) "spool-$([Guid]::NewGuid())"
   New-Item -ItemType Directory $room | Out-Null
   try {
-    Invoke-WebRequest "$from/latest/download/SHA256SUMS" -OutFile "$room\SHA256SUMS" -UseBasicParsing
+    & $try { Invoke-WebRequest "$from/latest/download/SHA256SUMS" -OutFile "$room\SHA256SUMS" -UseBasicParsing }
     $row = Select-String "$room\SHA256SUMS" -Pattern "^([0-9a-f]{64}) [ *](spool-(v[0-9.]+)-$system\.exe)$"
     if (-not $row) { throw "The newest release has no file for $system. $build" }
     $found = $row.Matches[0].Groups
+    $name = $found[2].Value
     $tag = $found[3].Value
+    $version = $tag.Substring(1)
     if ((Test-Path "$to\spool.exe") -and (& $sum "$to\spool.exe") -eq $found[1].Value) {
-      Write-Output "Spool $($tag.Substring(1)) is already here: $to\spool.exe"
+      Write-Output "Spool $version is already here: $to\spool.exe"
     } else {
-      Write-Output "Downloading Spool $($tag.Substring(1))"
-      Invoke-WebRequest "$from/download/$tag/$($found[2].Value)" -OutFile "$room\spool.exe" -UseBasicParsing
-      if ((& $sum "$room\spool.exe") -ne $found[1].Value) {
-        throw 'The download does not match its checksum. Nothing was installed.'
-      }
-      & "$room\spool.exe" --version | Out-Null
+      Write-Output "Downloading Spool $version"
+      & $fetch $name
+      & "$room\$name" --version | Out-Null
       if ($LASTEXITCODE) { throw "This system cannot run the download. $build" }
 
       New-Item -ItemType Directory -Force $to | Out-Null
       # A program that runs cannot be replaced, but it can be moved aside.
       if (Test-Path "$to\spool.exe") { Move-Item -Force "$to\spool.exe" "$to\spool.old.exe" }
-      Move-Item "$room\spool.exe" "$to\spool.exe"
+      Move-Item "$room\$name" "$to\spool.exe"
       Write-Output "It is here: $to\spool.exe"
     }
+
+    if ($env:SPOOL_APP) {
+      $app = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Spool'
+      if ((Get-ItemProperty $app -ErrorAction SilentlyContinue).DisplayVersion -eq $version) {
+        Write-Output "The app $version is already here: Spool, in the Start menu"
+      } elseif (Get-Process spool-desktop -ErrorAction SilentlyContinue) {
+        # The setup program would end it.
+        throw 'The app is running. Quit Spool, then run this line again.'
+      } else {
+        Write-Output "Downloading the app $version"
+        $name = "Spool-$tag-$system-setup.exe"
+        & $fetch $name
+        $setup = Start-Process "$room\$name" /S -Wait -PassThru
+        if ($setup.ExitCode) { throw "The setup program stopped with code $($setup.ExitCode)." }
+        Write-Output 'The app is here: Spool, in the Start menu'
+      }
+    }
   } finally {
-    Remove-Item -Recurse -Force $room
+    & $try { Remove-Item -Recurse -Force $room }
   }
 
   $first = Get-Command spool -ErrorAction SilentlyContinue

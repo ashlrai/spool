@@ -4,6 +4,11 @@ One computer gives out the work. It can use models and agents on any other Mac
 or Linux computer that you reach over SSH. Those need Python 3.9 and two files.
 Spool itself, your pool and your project stay on the first computer.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/fleet-dark.webp">
+  <img src="images/fleet.webp" alt="The app draws three computers. Lines lead from Spool to each of them, and on to the six workers there.">
+</picture>
+
 ## Add them
 
 Use names from `~/.ssh/config`. Each must connect without a question, and its

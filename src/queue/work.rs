@@ -7,7 +7,7 @@ use crate::{
     Permissions,
     awake::Awake,
     engine::{Choice, Desk, Engine, Running, Waits},
-    health, meter, outcomes,
+    factories, health, meter, outcomes,
     storage::Keeper,
 };
 use std::{
@@ -459,6 +459,15 @@ fn reserve_projection(queue: &Queue, ledger: &mut Ledger, pool: &Pool, e: &Entry
             .map(|k| pool.resources[k].group.clone())
             .collect()
     };
+    if queue
+        .checking
+        .lock()
+        .expect("runs between calls")
+        .contains(&e.run)
+    {
+        // Another try may still come and is paid for. It takes the next place.
+        return;
+    }
     if !groups.contains(writer) {
         groups.push(writer.clone());
     }
@@ -551,13 +560,22 @@ fn prepare(
             |ledger: &Ledger| engine.choose_on(None, None, false, ledger, &mut cache.live, at);
         let Ok(mut choice) = choose(ledger) else {
             let mut roomy = ledger.clone();
-            roomy.full.clear();
-            let why = if !ledger.full.is_empty() && choose(&roomy).is_ok() {
-                "disk_full"
+            roomy.pending.clear();
+            if choose(&roomy).is_ok() {
+                // Nothing is wrong. It takes the next place that gets free.
+                let mut next = e.clone();
+                next.set(Status::Queued, None);
+                next.why = Some("Everyone who may do it is busy.".into());
+                queue.replace(e, &next, None, None)?;
             } else {
-                "no_eligible_route"
-            };
-            queue.defer(e, Status::Blocked, why)?;
+                roomy.full.clear();
+                let why = if !ledger.full.is_empty() && choose(&roomy).is_ok() {
+                    "disk_full"
+                } else {
+                    "no_eligible_route"
+                };
+                queue.defer(e, Status::Blocked, why)?;
+            }
             cache
                 .blocked
                 .insert(e.id.clone(), Blocked::new(&engine, ledger, at, at + 30));
@@ -756,6 +774,7 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
         }
         guard
     };
+    factories::remember(pool_path, pool);
     let awake = Awake::shift(pool, &opts.permissions, queue.dir.join("awake.json"));
     let file = queue.dir.join("storage.json");
     let signals = Signals {
@@ -817,6 +836,22 @@ struct Drain {
 const MAX_PRODUCERS: usize = 4;
 const POOL_CHANGED: &str =
     "pool changed, restart the queue. For jobs added before, undo the edit or use new IDs";
+
+// An editor can leave the file missing or cut off for a moment while it saves.
+fn check_pool(path: &Path, digest: &str) -> Result<()> {
+    let mut tries = 0;
+    let pool = loop {
+        match read::<Pool>(path) {
+            Err(_) if tries < 50 => {
+                tries += 1;
+                thread::sleep(Duration::from_millis(100));
+            }
+            last => break last.context("cannot read the pool, repair it and restart the queue")?,
+        }
+    };
+    ensure!(hash(&pool)? == digest, POOL_CHANGED);
+    Ok(())
+}
 
 // Wake the scheduler on success, early return and unwind. Never block a
 // child during scope teardown. Joining the handle still determines the result.
@@ -942,6 +977,14 @@ fn consume(
             if active.is_empty() {
                 waiting_for_peer.clear();
             }
+            if !stopping && ENDED.load(Ordering::Acquire) > 0 {
+                stopping = true;
+                // Say so where everyone looks, unless somebody deleted it all.
+                if queue.dir.exists() {
+                    let _edit = queue.edit()?;
+                    queue.drain(false)?;
+                }
+            }
             stopping = stopping
                 || cancelled.load(Ordering::Acquire)
                 || queue.stopping()?
@@ -1044,7 +1087,7 @@ fn consume(
                 left = !jobs.is_empty();
                 // A job skipped for its pool can mean that ours is the old one.
                 if left || skipped.values().any(|why| why == "pool_changed") {
-                    ensure!(hash(&read::<Pool>(pool_path)?)? == digest, POOL_CHANGED);
+                    check_pool(pool_path, &digest)?;
                 }
                 if left {
                     // Poll on admission. A slow collector needed only by later work
@@ -1187,10 +1230,10 @@ fn consume(
                             checked.remove(&e.id);
                             continue;
                         }
+                        check_pool(pool_path, &digest)?;
                         if cancelled.load(Ordering::Acquire) || (timed && Instant::now() >= end) {
                             break;
                         }
-                        ensure!(hash(&read::<Pool>(pool_path)?)? == digest, POOL_CHANGED);
                         if !queue.replace(&e, &task.entry, Some(pool), task.staged.as_ref())? {
                             checked.remove(&e.id);
                             continue;

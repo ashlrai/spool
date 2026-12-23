@@ -13,8 +13,9 @@ To set up Spool for a project, give it this:
 
 ## Let it find the skill by itself
 
-Copy the folder `skills/spool` of this repository to where your assistant looks
-for skills:
+`npx skills add ashlrai/spool` puts it where your assistants look for skills. This is an
+[open command](https://github.com/vercel-labs/skills) that needs Node.js. Or copy the
+folder `skills/spool` of this repository there yourself:
 
 | Assistant | Folder in your project |
 | --- | --- |

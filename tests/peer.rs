@@ -333,6 +333,81 @@ fn a_refused_install_receipt_with_extra_digests_is_unconfirmed() {
     assert!(outcome["review_sha256"].is_null());
 }
 
+#[cfg(unix)]
+#[test]
+fn a_pool_broken_during_the_inspection_is_reported_as_changed() {
+    let tmp = fixture();
+    let root = tmp.path();
+    fake_ssh(root);
+    let check = peer(root, &["--check"]);
+    assert_eq!(check["status"], "missing");
+    let digest = check["review_sha256"].as_str().unwrap();
+    // The pool is caught half-saved after the review was matched.
+    fs::write(
+        root.join("ssh"),
+        r#"#!/bin/sh
+/bin/cat >/dev/null
+echo call >>"$HOME/calls"
+printf '{' >"$HOME/../kit/pool.json"
+echo '{"version":1,"status":"missing","installed_sha256":null,"backup_sha256":null}'
+"#,
+    )
+    .unwrap();
+    let refused = peer(root, &["--install", "--expect", digest]);
+    assert_eq!(refused["status"], "changed");
+    assert!(refused["review_sha256"].is_null());
+    assert!(refused["installed_sha256"].is_null());
+    // One inspection, and no write.
+    assert_eq!(
+        fs::read_to_string(root.join("remote/calls")).unwrap(),
+        "call\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_path_that_turns_unsafe_after_an_install_says_so() {
+    let tmp = fixture();
+    let root = tmp.path();
+    fake_ssh(root);
+    let check = peer(root, &["--check"]);
+    assert_eq!(check["status"], "missing");
+    let digest = check["review_sha256"].as_str().unwrap();
+    let sha = check["worker_sha256"].as_str().unwrap();
+    // The write is confirmed, then the path is unsafe when inspected again.
+    fs::write(
+        root.join("ssh"),
+        format!(
+            r#"#!/bin/sh
+data=$(/bin/cat)
+status=missing
+sha=null
+case "$data" in
+*"None, None)")
+    echo inspect >>"$HOME/calls"
+    if [ -e "$HOME/wrote" ]; then status=unsafe; fi ;;
+*)
+    echo write >>"$HOME/calls"
+    : >"$HOME/wrote"
+    status=installed
+    sha='"{sha}"' ;;
+esac
+echo '{{"version":1,"status":"'"$status"'","installed_sha256":'"$sha"',"backup_sha256":null}}'
+"#
+        ),
+    )
+    .unwrap();
+    let outcome = peer(root, &["--install", "--expect", digest]);
+    assert_eq!(outcome["status"], "unsafe");
+    assert!(outcome["review_sha256"].is_null());
+    assert!(outcome["installed_sha256"].is_null());
+    assert!(outcome["backup_sha256"].is_null());
+    assert_eq!(
+        fs::read_to_string(root.join("remote/calls")).unwrap(),
+        "inspect\nwrite\ninspect\n"
+    );
+}
+
 #[test]
 fn malformed_expect_pool_is_reported_as_invalid_digest() {
     let tmp = fixture();

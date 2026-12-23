@@ -178,6 +178,25 @@ fn a_model_is_not_tried_when_checks_have_no_working_sandbox() {
 }
 
 #[test]
+fn a_skipped_failed_check_names_the_command_that_retries_it() {
+    let f = Setup::new();
+    f.write("fail", "");
+    let first = f.run("models --refresh --qualify --live");
+    assert_eq!(first["checks"]["worker"]["status"], "failed", "{first}");
+    fs::remove_file(f.path().join("fail")).unwrap();
+    let skipped = f.run("models --qualify --live");
+    let check = &skipped["checks"]["worker"];
+    assert_eq!(check["status"], "failed", "{skipped}");
+    assert_eq!(f.events().matches("call ").count(), 1);
+    let next = check["next"].as_str().expect("a next step");
+    assert!(next.contains("was not called again"), "{next}");
+    let (_, words) = next.split_once("run: spool ").unwrap();
+    let again = f.run(words);
+    assert_eq!(again["checks"]["worker"]["status"], "verified", "{again}");
+    assert_eq!(f.events().matches("call ").count(), 2);
+}
+
+#[test]
 fn uncertain_qualifications_never_automatically_replay() {
     let f = Setup::new();
     f.write("lost", "");
@@ -289,6 +308,25 @@ fn selected_workers_poll_only_their_own_inventories() {
 }
 
 #[test]
+fn inventories_of_disabled_workers_are_not_polled() {
+    let mut f = Setup::new();
+    let mut source = f.1["model_sources"]["lab"].clone();
+    source["command"][5] = json!("OTHER");
+    f.1["model_sources"]["other"] = source;
+    let mut spare = f.1["resources"]["worker"].clone();
+    spare["follow"]["source"] = json!("other");
+    spare["disabled"] = json!(true);
+    f.1["resources"]["spare"] = spare;
+    f.1["actions"]["spare"] = json!({"writer":"spare"});
+    let r = f.run("models --refresh");
+    assert_eq!(r["tracks"]["worker"]["candidate"], "example-1", "{r}");
+    assert_eq!(f.events().matches("inventory").count(), 1);
+    f.1["resources"]["spare"]["disabled"] = json!(false);
+    f.run("models --refresh");
+    assert_eq!(f.events().matches("inventory").count(), 3);
+}
+
+#[test]
 fn lost_evidence_is_replaced_by_one_new_qualification() {
     let f = Setup::new();
     let first = f.run("models --refresh --qualify --live");
@@ -327,6 +365,26 @@ fn lost_evidence_for_a_newer_model_keeps_its_proven_predecessor() {
     assert_eq!(again["tracks"]["worker"]["model"], "example-2");
     assert_eq!(f.events().matches("call example-1").count(), 1);
     assert_eq!(f.events().matches("call example-2").count(), 2);
+}
+
+#[test]
+fn a_checked_model_moved_to_another_channel_is_revoked() {
+    let f = Setup::new();
+    let first = f.run("models --refresh --qualify --live");
+    assert_eq!(first["tracks"]["worker"]["model"], "example-1", "{first}");
+    let rows = json!([
+        {"id":"example-2","channels":["stable"]},
+        {"id":"example-1","channels":["preview"]}
+    ]);
+    f.write("models", &rows.to_string());
+    let moved = f.run("models --refresh");
+    assert_eq!(moved["sources"]["lab"]["failed"], false, "{moved}");
+    assert_eq!(moved["tracks"]["worker"]["candidate"], "example-2");
+    assert!(moved["tracks"]["worker"]["model"].is_null(), "{moved}");
+    f.command("plan mission.json --live", 2);
+    assert_eq!(f.events().matches("call ").count(), 1);
+    let next = f.run("models --qualify --live");
+    assert_eq!(next["tracks"]["worker"]["model"], "example-2", "{next}");
 }
 
 #[test]
@@ -386,6 +444,23 @@ fn a_reviewed_model_that_does_not_match_names_the_next_step() {
 }
 
 #[test]
+fn an_unusable_expected_model_is_refused_before_any_inventory() {
+    let mut f = Setup::new();
+    let spare = f.1["resources"]["worker"].clone();
+    f.1["resources"]["spare"] = spare;
+    f.1["actions"]["spare"] = json!({"writer":"spare"});
+    for words in [
+        "--resource worker,spare --expect-model example-1",
+        "--resource worker --expect-model example..1",
+    ] {
+        let words = format!("models --refresh --qualify --live {words}");
+        let error = f.command(&words, 2).to_string();
+        assert!(error.contains("review one model candidate"), "{error}");
+        assert!(f.events().is_empty(), "{words}");
+    }
+}
+
+#[test]
 fn a_paused_check_with_a_future_timestamp_is_due_again() {
     let f = Setup::new();
     let first = f.run("models --refresh --qualify --live");
@@ -405,6 +480,76 @@ fn a_paused_check_with_a_future_timestamp_is_due_again() {
     let again = f.run("models --refresh --if-due --qualify --live");
     assert_eq!(again["checks"]["worker"]["status"], "verified", "{again}");
     assert_eq!(f.events().matches("call ").count(), 2);
+}
+
+#[test]
+fn a_passed_check_survives_a_stop_before_its_status_is_saved() {
+    let f = Setup::new();
+    let first = f.run("models --refresh --qualify --live");
+    assert_eq!(first["checks"]["worker"]["status"], "verified", "{first}");
+    let key = first["pool_sha256"].as_str().unwrap();
+    let cache_path = f.path().join(".spool").join(format!("models-{key}.json"));
+    let mut cache: Value = serde_json::from_slice(&fs::read(&cache_path).unwrap()).unwrap();
+    cache["attempts"]["worker"][0]["status"] = json!("started");
+    fs::write(&cache_path, cache.to_string()).unwrap();
+    let report = f.run("models");
+    assert_eq!(report["tracks"]["worker"]["model"], "example-1", "{report}");
+    let again = f.run("models --qualify --live");
+    assert_eq!(
+        again["checks"]["worker"]["status"], "already_checked",
+        "{again}"
+    );
+    // Without its record, an interrupted check proves nothing and is held.
+    let run = first["checks"]["worker"]["run"].as_str().unwrap();
+    fs::remove_file(f.path().join(".spool/runs").join(run).join("record.json")).unwrap();
+    let held = f.run("models --qualify --live");
+    assert_eq!(held["checks"]["worker"]["status"], "held", "{held}");
+    assert!(held["tracks"]["worker"]["model"].is_null(), "{held}");
+    assert_eq!(f.events().matches("call ").count(), 1);
+}
+
+#[test]
+fn a_damaged_model_cache_names_the_file_and_the_next_step() {
+    let f = Setup::new();
+    let first = f.run("models --refresh");
+    let name = format!("models-{}.json", first["pool_sha256"].as_str().unwrap());
+    let cache_path = f.path().join(".spool").join(&name);
+    fs::write(&cache_path, "{").unwrap();
+    for words in ["models", "models --refresh --qualify --live"] {
+        let error = f.command(words, 2).to_string();
+        assert!(error.contains("Cannot read the model cache"), "{error}");
+        assert!(error.contains(&name), "{error}");
+        assert!(error.contains("spool models --refresh"), "{error}");
+    }
+    // Earlier attempts are never discarded without the operator.
+    assert_eq!(fs::read_to_string(&cache_path).unwrap(), "{");
+    assert_eq!(f.events(), "inventory\n");
+    fs::remove_file(&cache_path).unwrap();
+    let again = f.run("models --refresh");
+    assert_eq!(again["tracks"]["worker"]["candidate"], "example-1");
+}
+
+#[test]
+fn a_refresh_with_nothing_due_does_not_save_the_cache_again() {
+    let f = Setup::new();
+    let first = f.run("models --refresh");
+    let key = first["pool_sha256"].as_str().unwrap();
+    let cache_path = f.path().join(".spool").join(format!("models-{key}.json"));
+    // Any save drops the leading blank line, so it marks an untouched file.
+    let marked = format!("\n{}", fs::read_to_string(&cache_path).unwrap());
+    let mut saves = 0;
+    for _ in 0..3 {
+        fs::write(&cache_path, &marked).unwrap();
+        f.run("models --refresh --if-due");
+        saves += usize::from(fs::read_to_string(&cache_path).unwrap() != marked);
+    }
+    assert_eq!(saves, 0);
+    assert_eq!(f.events(), "inventory\n");
+    f.inventory("example-2", true);
+    f.run("models --refresh");
+    assert_ne!(fs::read_to_string(&cache_path).unwrap(), marked);
+    let saved = f.run("models");
+    assert_eq!(saved["tracks"]["worker"]["candidate"], "example-2");
 }
 
 #[test]

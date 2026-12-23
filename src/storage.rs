@@ -90,14 +90,11 @@ impl Disk {
         !self.full() && left >= enough
     }
 
-    fn enough(&self) -> u64 {
-        (self.total / 10).min(10 * GIB)
-    }
-
     /// What is short, and how much of it lets jobs start again.
     fn short(&self) -> (u64, u64) {
-        if self.available < self.enough() {
-            (self.available, self.enough())
+        let enough = (self.total / 10).min(10 * GIB);
+        if self.available < enough {
+            (self.available, enough)
         } else {
             (self.free, (self.total / 100).min(2 * GIB))
         }
@@ -150,13 +147,18 @@ impl Snapshot for Look {
         self.observed_at
     }
     fn validate(&self) -> Result<()> {
+        // A terminal shows what a peer refused, so no control codes may be in it.
         ensure!(
             self.version == 1
                 && self.kinds.iter().all(|(kind, row)| {
                     KINDS.iter().any(|(id, _)| id == kind)
                         && row.freed <= row.bytes
-                        && row.bytes < 1 << 60
-                }),
+                        && row.bytes.max(row.removable) < 1 << 60
+                })
+                && self
+                    .refused
+                    .iter()
+                    .all(|(root, why)| !format!("{root}{why}").contains(char::is_control)),
             "invalid storage report"
         );
         Ok(())
@@ -417,7 +419,13 @@ fn page(host: &str, row: &Value, look: Option<&Look>, free: bool) -> Result<Stri
     }
     let place = place(host);
     let can = |id: &str| look.kinds.get(id).map_or(0, |kind| kind.removable);
-    if !free && can("checks") + can("caches") + can("work") > 0 {
+    // These go only where the pool says so.
+    let others = if row["leftovers"] == true {
+        can("leftovers")
+    } else {
+        0
+    };
+    if !free && can("checks") + can("caches") + can("work") + others > 0 {
         write!(text, "\n  Free it now: spool storage --free{place}")?;
     }
     let left = look.kinds.get("leftovers").map_or(0, |kind| kind.bytes);

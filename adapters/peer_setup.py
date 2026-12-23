@@ -86,15 +86,12 @@ def move(folder, source, target, exchange):
     # native no-clobber creation or a swap that keeps both entries intact.
     import ctypes as c
     libc = c.CDLL(None, use_errno=True)
-    if sys.platform == "darwin":
-        rename, flags = getattr(libc, "renameatx_np", None), 2 if exchange else 4
-    elif sys.platform == "linux":
-        rename, flags = getattr(libc, "renameat2", None), 2 if exchange else 1
-    else:
-        raise ValueError()
+    require(sys.platform in ("darwin", "linux"))
+    name, create = ("renameatx_np", 4) if sys.platform == "darwin" else ("renameat2", 1)
+    rename = getattr(libc, name, None)
     require(rename is not None)
     rename.argtypes = [c.c_int, c.c_char_p, c.c_int, c.c_char_p, c.c_uint]
-    if rename(folder, os.fsencode(source), folder, os.fsencode(target), flags) != 0:
+    if rename(folder, os.fsencode(source), folder, os.fsencode(target), 2 if exchange else create) != 0:
         if c.get_errno() in (errno.EEXIST, errno.ENOENT):
             raise Changed()
         raise OSError()
@@ -123,15 +120,17 @@ def publish(folder, name, payload, previous, guard):
         swap = previous is not None
         if swap:
             unchanged(read(folder, name) == previous)
-        move(folder, stage, name, swap)
         try:
+            # Ctrl-C can arrive as the rename returns, so it must be undone too.
+            move(folder, stage, name, swap)
             # An edit in the last instant before a swap must be given back.
             if swap:
                 unchanged(read(folder, stage) == previous)
             unchanged(read(folder, name) == staged)
             guard()
             os.fsync(folder)
-        except (OSError, ValueError, Changed):
+        except BaseException:
+            # Even Ctrl-C must not leave an unverified worker in place.
             current = lookup(folder, name)
             if current and stamp(current) == staged[0]:
                 move(folder, name, stage, swap)
@@ -189,6 +188,7 @@ def setup(worker_sha256, expected, payload_hex):
         initial = lookup(root, FOLDER)
         if initial is None:
             if not install:
+                require(os.access(".", os.W_OK, dir_fd=root))
                 return "missing", None, None
             unchanged(expected == "absent")
             os.mkdir(FOLDER, mode=0o700, dir_fd=root)

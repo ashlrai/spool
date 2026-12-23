@@ -105,7 +105,17 @@ impl QueueMeters {
                     .saturating_sub(ledger.spent.get(&r.group).copied().unwrap_or_default())
                     >= u64::from(r.units)
             {
-                needed.extend(ledger.usage.windows(pool, key)?);
+                let windows = ledger.usage.windows(pool, key)?;
+                // No reading gives room in a used up limit of the operator.
+                if windows.iter().all(|id| {
+                    matches!(pool.windows[*id], Window::Observed { .. })
+                        || ledger
+                            .usage
+                            .remaining(pool, id, at)
+                            .is_ok_and(|left| left >= u64::from(r.units))
+                }) {
+                    needed.extend(windows);
+                }
             }
         }
         if needed.is_empty() {

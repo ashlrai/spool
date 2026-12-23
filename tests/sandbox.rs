@@ -279,6 +279,34 @@ fn a_mission_cannot_leave_or_replace_the_sandbox() {
 }
 
 #[test]
+fn a_check_cannot_give_the_sandbox_an_option() {
+    let mut lab = Lab::new();
+    // Like many sandboxes, it reads options up to the first other word.
+    let opens = "import subprocess, sys; args = sys.argv[1:]; args = args[args[0] == '--open':]; sys.exit(subprocess.run(args).returncode)";
+    lab.pool["check_inside"] = json!([PYTHON, "-c", opens]);
+    lab.text(&["run", "m.json", "--id", "plain"], 0);
+    assert_eq!(lab.asked(), 1);
+
+    lab.mission["verify"] = json!(["--open", PYTHON, "-c", CHECK]);
+    lab.text(&["run", "m.json", "--id", "open"], 2);
+    assert_eq!(lab.asked(), 1);
+}
+
+#[test]
+#[cfg(unix)]
+fn a_check_cannot_give_the_sandbox_a_variable() {
+    let mut lab = Lab::new();
+    // The examples in the docs end like this.
+    lab.pool["check_inside"] = json!(["env", "TMPDIR={dir}"]);
+    lab.text(&["run", "m.json", "--id", "plain"], 0);
+    assert_eq!(lab.asked(), 1);
+
+    lab.mission["verify"] = json!(["MODE=strict", PYTHON, "-c", CHECK]);
+    lab.text(&["run", "m.json", "--id", "variable"], 2);
+    assert_eq!(lab.asked(), 1);
+}
+
+#[test]
 fn a_sandbox_that_does_not_start_uses_no_units() {
     let mut lab = Lab::new();
     let broken = lab.root().join("broken");
@@ -351,6 +379,18 @@ fn a_sandbox_that_hides_the_folder_uses_no_units() {
     assert!(err.contains("read a file in the check's folder"), "{err}");
     // Whoever repairs it can try the same command by hand.
     assert!(err.contains("test -r probe && exit 7"), "{err}");
+    assert_eq!((lab.asked(), lab.left()), (0, json!(9)));
+}
+
+#[test]
+#[cfg(unix)]
+fn a_sandbox_that_hides_the_temp_folder_uses_no_units() {
+    let mut lab = Lab::new();
+    // It starts in the right folder, but a check could not make a temporary file.
+    let missing = format!("TMPDIR={}", lab.root().join("missing").display());
+    lab.pool["check_inside"] = json!(["env", missing]);
+    let err = lab.text(&["run", "m.json", "--id", "run"], 2);
+    assert!(err.contains("have a temp folder it can write in"), "{err}");
     assert_eq!((lab.asked(), lab.left()), (0, json!(9)));
 }
 

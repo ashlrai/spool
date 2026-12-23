@@ -178,6 +178,31 @@ class SourceTests(unittest.TestCase):
         with self.assertRaisesRegex(Stop, "unsupported_lockfile"):
             Builder.npm_cache(lock, home, self.output)
 
+    def test_npm_packages_cannot_be_placed_outside_node_modules(self):
+        spec = {"resolved": "https://registry.npmjs.org/x/-/x.tgz",
+                "integrity": "sha512-" + base64.b64encode(hashlib.sha512(b"pinned").digest()).decode()}
+        lock = self.root / "package-lock.json"
+        lock.write_text(json.dumps({"packages": {"": {}, "node_modules/x/node_modules/@scope/y": spec}}))
+        Builder.npm_cache(lock, self.root, self.output)
+        for key in ("../../profile/x", "/tmp/x", "node_modules/../../x", "node_modules/x/..", "src/x"):
+            lock.write_text(json.dumps({"packages": {key: spec}}))
+            with self.subTest(key=key), self.assertRaisesRegex(Stop, "unsupported_lockfile"):
+                Builder.npm_cache(lock, self.root, self.output)
+
+    def test_a_damaged_or_outdated_lockfile_is_reported_as_unsupported(self):
+        lock, cargo = self.root / "desktop/package-lock.json", self.root / "Cargo.lock"
+        lock.parent.mkdir()
+        cases = [(lock, body) for body in ('{"packages"', '{"lockfileVersion":1}', "[]",
+                                           '{"packages":{"node_modules/x":null}}')]
+        if sys.version_info >= (3, 11):
+            cases += [(cargo, body) for body in ("[[package", '[[package]]\nname = "x"\n', "version = 4\n")]
+        for file, body in cases:
+            lock.write_text('{"packages":{}}')
+            file.write_text(body)
+            with self.subTest(file=file.name, body=body), patch.object(Builder, "run"), \
+                    self.assertRaisesRegex(Stop, "unsupported_lockfile"):
+                Builder.preflight(self.root, self.root / "operator", self.output, {})
+
     def test_offline_preflight_uses_no_operator_config_or_unverified_scripts(self):
         home, fresh = self.root / "operator", self.root / "fresh"
         with patch.dict(os.environ, {"TOKEN":"private", "CARGO_HOME":"external", "NPM_TOKEN":"hidden"}):
@@ -353,6 +378,24 @@ class SourceTests(unittest.TestCase):
         with Builder.targets(home, self.output, row) as targets:
             self.assertIsNone(targets)
         self.assertFalse(list(outside.iterdir()))
+
+    @unittest.skipUnless(os.name == "posix" and sys.version_info >= (3, 11), "macOS source build")
+    def test_a_failed_cache_cleanup_does_not_replace_the_build_result(self):
+        self.prepare_targets()
+        Builder.unpack(self.source, TAG, SHA, self.output)
+        row = {"sha": SHA, "tag": TAG}
+        with Builder.targets(self.root, self.output, row) as targets:
+            shutil.rmtree(targets)
+        self.assertIsNone(source._BUILD_LEASE.get())
+        with self.assertRaisesRegex(Stop, "source_build_failed"):
+            with Builder.targets(self.root, self.output, row) as targets:
+                shutil.rmtree(targets)
+                raise Stop("source_build_failed")
+        with patch("os.rmdir", side_effect=OSError("busy")) as failed:
+            with Builder.targets(self.root, self.output, row) as targets:
+                (targets / "desktop").mkdir()
+            failed.assert_called()
+        self.assertIsNone(source._BUILD_LEASE.get())
 
     @unittest.skipUnless(os.name == "posix" and sys.version_info >= (3, 11), "macOS source build")
     def test_a_cache_that_cannot_hold_a_lease_falls_back_and_leaves_nothing(self):

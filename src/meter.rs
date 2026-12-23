@@ -63,13 +63,24 @@ struct Unavailable {
 
 fn parse<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T> {
     ensure!(bytes.len() <= MAX_BYTES, "observation exceeds 64 KiB");
+    // A sender that failed closes the pipe early. Say so, not that its format is wrong.
+    ensure!(
+        !bytes.trim_ascii().is_empty(),
+        "invalid observation: no input, check the program that sends it"
+    );
     // Serde also accepts a positional array for a struct. The wire format
     // requires named fields and must not echo arbitrary payloads on error.
     ensure!(
         bytes.trim_ascii_start().starts_with(b"{"),
         "invalid observation"
     );
-    let invalid = |_| anyhow::anyhow!("invalid observation");
+    let invalid = |error: serde_json::Error| {
+        anyhow::Error::msg(if error.is_eof() {
+            "invalid observation: input ended early, check the program that sends it"
+        } else {
+            "invalid observation"
+        })
+    };
     let sample = serde_json::from_slice(bytes).map_err(invalid)?;
     // Both passive and collected readings must be named objects too.
     // Keep the typed parse above to reject duplicate field names.
@@ -403,12 +414,19 @@ fn poll(pool: &Pool, state: &Path, collector: &Collector, policy: &Policy) -> Re
             committed_at = Some(at);
         } else {
             for key in &collector.windows {
+                // A disabled window has no balance, but its reading counts as long.
+                let disabled = ledger.failures.get(key).is_some_and(|f| {
+                    f.disabled
+                        && matches!(pool.windows.get(key),
+                            Some(Window::Observed { max_age_seconds, .. })
+                                if at.saturating_sub(f.at) <= *max_age_seconds)
+                });
                 // Preserve any result committed while this poll was running.
                 // Worker reservations do not advance the observation revision.
                 // After a late one, the last reading counts until it is too old.
                 if window_unchanged(&before, ledger, key)
                     && ledger.failures.get(key).is_none_or(|f| f.at < at)
-                    && !(late && ledger.usage.remaining(pool, key, at).is_ok())
+                    && !(late && (disabled || ledger.usage.remaining(pool, key, at).is_ok()))
                 {
                     ledger.block_window(
                         key,
@@ -620,14 +638,22 @@ pub(crate) fn collect_usage(
     selected: &[String],
 ) -> Result<Map<bool>> {
     if collect {
-        ensure!(
-            selected.is_empty()
-                || recovery
-                    .iter()
-                    .chain(rolling)
-                    .all(|id| selected.iter().any(|name| collected_by(pool, name, id))),
-            "select the collector for every recovery window"
-        );
+        if !selected.is_empty() {
+            for id in recovery.iter().chain(rolling) {
+                if !selected.iter().any(|name| collected_by(pool, name, id)) {
+                    if let Some((collector, _)) = pool
+                        .collectors
+                        .iter()
+                        .find(|(_, c)| c.windows.iter().any(|w| w == id))
+                    {
+                        anyhow::bail!(
+                            "recovery window {id} needs --collector {collector} (or omit --collector)"
+                        );
+                    }
+                    anyhow::bail!("select the collector for every recovery window");
+                }
+            }
+        }
         refresh_with(
             pool,
             state,

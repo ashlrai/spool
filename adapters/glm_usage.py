@@ -99,7 +99,11 @@ def fetch():
         size = response.length
         require(size is None or 0 < size <= MAX_BYTES)
         raw = response.read(MAX_BYTES + 1)
-        require(size is None or len(raw) == size)
+        if size is not None and len(raw) != size:
+            # A bounded read returns early without an error when the server hangs up.
+            raise QuotaError(
+                "The quota response was cut short. Check your connection and try again."
+            )
         return raw
     finally:
         connection.close()
@@ -111,10 +115,13 @@ def unique(pairs):
     return obj
 
 
+def integer(text):
+    require(len(text) <= 64)
+    return int(text)
+
+
 def number(text):
     require(len(text) <= 64)
-    if re.fullmatch(r"-?[0-9]+", text):
-        return int(text)
     value = Decimal(text)
     require(value.is_finite() and abs(value.as_tuple().exponent) <= 128)
     return value
@@ -125,7 +132,7 @@ def limits(raw):
     data = json.loads(
         raw.decode("utf-8"),
         object_pairs_hook=unique,
-        parse_int=number,
+        parse_int=integer,
         parse_float=number,
         parse_constant=number,
     )
@@ -243,6 +250,10 @@ def observe(argv):
             signal.signal(signal.SIGALRM, previous)
     else:
         raw = sys.stdin.buffer.read(MAX_BYTES + 1)
+        if not raw:
+            raise QuotaError(
+                "No quota response arrived on stdin. Pipe in a fresh response or add --fetch."
+            )
     now = int(time.time())
     windows = readings(limits(raw), now, summary=args.summary)
     sample = {"version": 1, "observed_at": now}
@@ -260,7 +271,11 @@ def observe(argv):
             )
         selected = {target: windows[period] for period, target in mappings.items()}
         return dict(sample, windows=selected)
-    if any(window.get("state") == "disabled" for window in windows.values()):
+    # A disabled period has no reading. Leave it out, like a missing one.
+    windows = {
+        period: window for period, window in windows.items() if window.get("state") != "disabled"
+    }
+    if not windows:
         raise QuotaError("A quota period is disabled. Inspect with --summary.")
     return dict(sample, source="glm-coding-plan", windows=windows)
 

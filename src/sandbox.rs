@@ -22,22 +22,32 @@ const PROVED_FOR: Duration = Duration::from_secs(60);
 static PROVED: Mutex<Option<(Vec<String>, Instant)>> = Mutex::new(None);
 
 /// Each ends with code 7, which no check may end with, if it can see the file
-/// that `prove` puts in its folder. Unix and nearly every
+/// that `prove` puts in its folder. With sh it also needs a temp folder that it
+/// can write in, or checks would fail for the lack of one. Unix and nearly every
 /// container image have sh. Windows has cmd, but its container may run Linux.
-const HARMLESS: &[&[&str]] = if cfg!(windows) {
+const HARMLESS: &[&[&str]] = &[
+    #[cfg(windows)]
+    &["cmd", "/d", "/c", "if exist probe exit 7"],
     &[
-        &["cmd", "/d", "/c", "if exist probe exit 7"],
-        &["sh", "-c", "test -r probe && exit 7"],
-    ]
-} else {
-    &[&["sh", "-c", "test -r probe && exit 7"]]
-};
+        "sh",
+        "-c",
+        r#"test -w "${TMPDIR:-/tmp}" && test -r probe && exit 7"#,
+    ],
+];
 
 /// Run one check in its fresh folder, inside the sandbox if the pool names one.
 pub(crate) fn run(pool: &Pool, check: &[String], dir: &Path, timeout_ms: u64) -> Result<Output> {
     let Some(inside) = &pool.check_inside else {
         return invoke(check, dir, &[], timeout_ms, MAX, &[]);
     };
+    // The sandbox would take it for an option of its own, and could open up. The
+    // env at the end of one would take it for a variable, and could run nothing.
+    if check
+        .first()
+        .is_some_and(|program| program.starts_with('-') || program.contains('='))
+    {
+        bail!("the program of a check in a sandbox cannot start with - or contain =");
+    }
     // The sandbox of macOS goes by real paths, and its temporary folder is behind
     // a link. On Windows a real path has a prefix that many programs refuse.
     let real = match cfg!(windows) {
@@ -87,7 +97,8 @@ pub(crate) fn prove(pool: &Pool) -> Result<()> {
     }
     bail!(
         "the sandbox in check_inside does not work, so nothing was checked: \
-         a test program should read a file in the check's folder and \
+         a test program should read a file in the check's folder, \
+         have a temp folder it can write in and \
          end with code 7, but got: {ended}"
     )
 }

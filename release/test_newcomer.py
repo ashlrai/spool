@@ -24,6 +24,8 @@ case "$1" in
 esac
 """
 
+APP = f'{{ mkdir -p {os.path.dirname(newcomer.MAC)}; cp "$PROGRAM" {newcomer.MAC}; }}'
+
 
 def results(**failed):
     """Everything works but for what is named, by the first word of a system."""
@@ -139,6 +141,13 @@ class IssueTests(unittest.TestCase):
                 self.assertEqual(issue["body"].count("### "), 1)
                 self.assertIn(f"Cannot read {Path(room) / FEDORA / 'result.json'}", log.getvalue())
 
+    def test_an_unusual_line_break_in_an_issue_does_not_cut_its_row(self):
+        rows = [{"number": 2, "body": "a\u2028b\u2029c\x85d\ne"}, {"number": 3, "body": ""}]
+        told = "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows)
+        for out, expected in ((told, rows), ("", [])):
+            with self.subTest(out=out), patch.object(newcomer, "github", return_value=out):
+                self.assertEqual(newcomer.written("issues?"), expected)
+
     def test_threads_after_the_issue_in_use_are_not_read(self):
         rows = ((2, "<!-- newcomer {} -->"), (3, "A release failed."))
         calls = []
@@ -176,16 +185,18 @@ class PersonTests(unittest.TestCase):
         self.tools.mkdir()
         self.program = PROGRAM
         self.installer = 'mkdir -p ~/.local/bin; [ -e ~/.local/bin/spool ] || cp "$PROGRAM" ~/.local/bin/spool'
+        self.app = f"[ -e {newcomer.MAC} ] || {APP}"
         self.verifies = 0
 
-    def tried(self, system="Ubuntu 24.04 on x64"):
+    def tried(self, system="macOS on Apple silicon"):
         (self.root / "program").write_text(self.program)
         (self.root / "program").chmod(0o755)
-        for name, says in (("curl", f"cat <<'END'\n{self.installer}\nEND"),
+        script = f'{self.installer}\nif [ "$1" = --app ]; then {self.app}; fi'
+        for name, says in (("curl", f"cat <<'END'\n{script}\nEND"),
                            ("gh", f"[ $1 = api ] && echo v9.8.7 && exit\n[ -f $3 ] && exit {self.verifies}"),
                            # A container that is this very computer.
                            ("docker", "case $1 in exec) shift 2; exec env -u GH_TOKEN \"$@\" ;; cp) cp ${2#*:} $3 ;; esac"),
-                           ("dnf", 'echo "$@" >> ~/packages')):
+                           ("dnf", 'echo "$@" >> ~/packages'), ("sudo", 'echo "$@" >> ~/packages')):
             (self.tools / name).write_text(f"#!/bin/sh\n{says}\n")
             (self.tools / name).chmod(0o755)
         env = {"HOME": str(self.root), "PROGRAM": str(self.root / "program"), "GH_TOKEN": "made-up",
@@ -204,8 +215,20 @@ class PersonTests(unittest.TestCase):
     def test_all_is_well_here_and_in_a_container(self):
         self.assertEqual(self.tried(), {})
         self.assertFalse((self.root / "packages").exists())
+        self.app = "exit 1"
         self.assertEqual(self.tried(FEDORA), {})
-        self.assertEqual((self.root / "packages").read_text(), "-y install git python3\n")
+        self.tried("Ubuntu 24.04 on x64")
+        self.assertEqual((self.root / "packages").read_text(), "-y install git python3\napt-get update\n")
+
+    def test_a_computer_that_cannot_get_ready_says_why(self):
+        # The stand-in for dnf cannot write its list here, so it fails.
+        (self.root / "packages").mkdir()
+        failed = self.tried(FEDORA)
+        self.assertEqual(list(failed), ["result"])
+        self.assertIn("Cannot get ready", failed["result"])
+        issue = newcomer.describe({FEDORA: failed}, LINK)
+        self.assertIn(newcomer.STEPS["result"], issue)
+        self.assertIn("Is a directory", issue)
 
     def test_an_installer_that_fails_or_never_came_ends_it(self):
         self.installer = "echo 'no room' >&2; exit 1"
@@ -219,6 +242,15 @@ class PersonTests(unittest.TestCase):
         self.assertEqual(list(failed), ["install"])
         self.assertIn("It exited 0, and nothing is at ~/.local/bin/spool", failed["install"])
         self.assertIn("The line has to put the program there.", failed["install"])
+
+    def test_what_is_installed_gets_no_token_and_cannot_steer_the_job(self):
+        steers = self.root / "steers"
+        steers.touch()
+        self.installer = 'echo "GH_HOST=example.com" >> "${GITHUB_ENV:-/dev/null}"; ' + self.installer
+        self.program = PROGRAM.replace("$GH_TOKEN", "$GH_TOKEN$GITHUB_TOKEN$ACTIONS_RUNTIME_TOKEN")
+        with patch.dict(os.environ, GITHUB_ENV=str(steers), GITHUB_TOKEN="made-up", ACTIONS_RUNTIME_TOKEN="made-up"):
+            self.assertEqual(self.tried(), {})
+        self.assertEqual(steers.read_text(), "")
 
     def test_an_older_version_is_named_with_the_newest(self):
         self.program = PROGRAM.replace("9.8.7", "9.8.6")
@@ -241,6 +273,15 @@ class PersonTests(unittest.TestCase):
                 self.program = PROGRAM.replace(old, new)
                 self.assertEqual(list(self.tried()), ["demo"])
                 (self.root / ".local/bin/spool").unlink()
+
+    def test_an_app_that_fails_is_missing_or_changes_is_named(self):
+        fails = "echo 'It runs.' >&2; exit 1"
+        for app, says in ((fails, "Before: None"), ("true", "Before: None"), (APP, "After:"), (fails, "It runs.")):
+            with self.subTest(app=app):
+                self.app = app
+                failed = self.tried()
+                self.assertEqual(list(failed), ["app"])
+                self.assertIn(says, failed["app"])
 
 
 class WorkflowTests(unittest.TestCase):

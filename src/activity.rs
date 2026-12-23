@@ -324,6 +324,7 @@ pub fn run(state: &Path, options: &Options) -> Result<Value> {
 /// For a person: who is at work, then how the calls ended.
 pub fn table(report: &Value) -> String {
     let (mut work, mut done) = (vec![], vec![]);
+    let mut failed: Option<(Option<u64>, String)> = None;
     let as_of = report["as_of"].as_u64().unwrap_or_default();
     for run in report["runs"].as_array().into_iter().flatten() {
         let job = run["job"].as_str().or(run["run"].as_str());
@@ -337,6 +338,12 @@ pub fn table(report: &Value) -> String {
                 row["ended_at"] = call["end"].clone();
                 row["outcome"] = call["outcome"].clone();
                 row["took_ms"] = call["elapsed_ms"].clone();
+                if let Some(why) = call["why"].as_str() {
+                    let agent = call["worker"].as_str().unwrap_or_default();
+                    let id = run["run"].as_str().unwrap_or_default();
+                    let told = format!("{agent}: {why} (see spool status {id})");
+                    failed = failed.max(Some((call["end"].as_u64(), told)));
+                }
                 done.push(row);
             }
         }
@@ -347,6 +354,9 @@ pub fn table(report: &Value) -> String {
     let unreadable = report["unreadable"].as_u64().unwrap_or_default();
     if unreadable > 0 {
         shown["unreadable_runs"] = json!(unreadable);
+    }
+    if let Some((_, told)) = failed {
+        shown["last_failure"] = json!(told);
     }
     if report["truncated"] == true {
         shown["older_runs"] = json!("left out at the scan limit");

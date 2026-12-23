@@ -340,6 +340,25 @@ fn only_a_record_with_a_call_in_the_window_looks_up_its_leader() {
 }
 
 #[test]
+fn a_qualification_does_not_look_up_its_leader() {
+    let p = Fleet::new();
+    // Each lookup of a damaged marker adds one to the unreadable count.
+    for c in ["a", "b", "c"] {
+        let id = format!("model-{}", c.repeat(64));
+        let mut q = one(&id, &p.current, p.now);
+        q["events"][2]["detail"]["family"] = json!("model-qualification");
+        fs::create_dir(p.save(&id, &q).join("lead.json")).unwrap();
+    }
+    let path = p.save("ordinary", &one("ordinary", &p.current, p.now));
+    fs::create_dir(path.join("lead.json")).unwrap();
+    let r = p.analytics(&[]);
+    assert_eq!(r["coverage"]["unreadable"], 1);
+    assert_eq!(r["coverage"]["records"], 3);
+    assert_eq!(r["qualifications"]["calls"], 3);
+    assert_eq!(r["workload"]["calls"], 0);
+}
+
+#[test]
 fn separates_leader_and_qualification_receipts_from_user_work() {
     let p = Fleet::new();
     let lead = p.save("team", &one("team", &p.current, p.now));
@@ -471,6 +490,34 @@ fn a_blocked_runs_directory_is_named_with_the_next_step() {
     assert_eq!(p.analytics(&[])["workload"]["calls"], 0);
 }
 
+#[cfg(unix)]
+#[test]
+fn an_unreadable_runs_directory_is_named_with_the_next_step() {
+    use std::os::unix::fs::PermissionsExt;
+    let p = Fleet::new();
+    let runs = p.root.path().join(".spool/runs");
+    fs::create_dir_all(&runs).unwrap();
+    for dir in [".spool/runs", ".spool"] {
+        let path = p.root.path().join(dir);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+        let readable = fs::read_dir(&path).is_ok();
+        let out = p.cli(&["analytics"]);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        // Root can read a directory whatever its mode.
+        if readable {
+            return;
+        }
+        assert!(!out.status.success());
+        let text = format!("{out:?}");
+        assert!(
+            text.contains("could not read")
+                && text.contains(&format!("{dir}. Check its permissions, then retry")),
+            "{text}"
+        );
+    }
+    assert_eq!(p.analytics(&[])["workload"]["calls"], 0);
+}
+
 #[test]
 fn caps_resource_rows_without_losing_overall_counts() {
     let p = Fleet::new();
@@ -575,4 +622,40 @@ fn handoff_credits_named_original_writer_over_prior_writer() {
     assert_eq!(r["workers"]["a"]["handoffs_out"], 0);
     assert_eq!(r["workers"]["x"]["handoffs_out"], 1);
     assert_eq!(r["workers"]["b"]["handoffs_in"], 1);
+}
+
+#[test]
+fn does_not_count_a_record_dropped_at_the_call_limit() {
+    let p = Fleet::new();
+    let old = "d".repeat(64);
+    let workers: Vec<String> = (0..16).map(|i| format!("w{i}")).collect();
+    let mut events = Vec::with_capacity(1250 * 18 + 3);
+    for _ in 0..1250 {
+        events.push((
+            "dispatch",
+            json!({"step":1,"role":"reader","workers":workers,"units":16}),
+        ));
+        for w in &workers {
+            events.push(("quota_paused", json!({"step":1,"role":"reader","worker":w})));
+        }
+        events.push(("joined", json!({"step":1,"role":"reader"})));
+    }
+    events.push((
+        "dispatch",
+        json!({"step":1,"role":"writer","workers":["w0"],"units":1}),
+    ));
+    events.push((
+        "quota_paused",
+        json!({"step":1,"role":"writer","worker":"w0"}),
+    ));
+    events.push(("joined", json!({"step":1,"role":"writer"})));
+    for i in 0..5 {
+        let id = format!("r{i}");
+        p.save(&id, &record(&id, &old, p.now, events.clone()));
+    }
+    let r = p.analytics(&[]);
+    assert_eq!(r["coverage"]["unreadable"], 0);
+    assert_eq!(r["coverage"]["truncated"], true);
+    assert_eq!(r["workload"]["calls"], 80_004);
+    assert_eq!(r["coverage"]["records"], 4);
 }

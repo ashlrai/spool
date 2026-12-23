@@ -147,8 +147,10 @@ for by themselves, so splitting them is up to you.
 
 A build over 3 GB that has grown to three times its first size starts again from
 nothing, and one that nobody used for two days is removed. A check that takes a
-minute more than ten times its usual time is stopped and counts as failed. So is
-any after five minutes, unless `seconds` allows more.
+minute more than ten times its usual time is stopped. So is any after five minutes,
+unless `seconds` allows more. A busy computer can be the reason, so it then runs
+once more by itself, for up to ten minutes or twice as long as `seconds`. Only after
+that it counts as failed.
 
 ## In CI
 

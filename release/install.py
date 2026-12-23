@@ -195,6 +195,9 @@ def fetch(url, limit, file=None):
                     body.extend(chunk)
                 else:
                     file.write(chunk)
+            # read1() reports a connection closed too early as an ordinary end.
+            require(file is not None or response.headers.get("Content-Length") in (None, str(total)),
+                    "network_error")
     except HTTPError as error:
         if error.code == 404 and file is None and "/releases/" in url:
             return None
@@ -534,10 +537,13 @@ def inspect_package(path, target, expected):
             for entry in entries:
                 name = entry.filename
                 pieces = name.rstrip("/").split("/")
-                kind = stat.S_IFMT(entry.external_attr >> 16)
+                mode = entry.external_attr >> 16
+                kind = stat.S_IFMT(mode)
                 require(pieces[0] == "Spool.app" and "\\" not in name and ":" not in name
                         and not {"..", ".", ""}.intersection(pieces) and name.casefold() not in seen
-                        and kind in (0, stat.S_IFREG, stat.S_IFDIR), "invalid_app")
+                        and kind in (0, stat.S_IFREG, stat.S_IFDIR)
+                        # ditto restores these modes. No other user may change or borrow the app.
+                        and not mode & 0o6022, "invalid_app")
                 seen.add(name.casefold())
             required = ["Spool.app/Contents/Info.plist", "Spool.app/Contents/MacOS/spool",
                         "Spool.app/Contents/MacOS/spool-desktop"]
@@ -808,7 +814,7 @@ class Installer:
             require(self.destination and re.fullmatch("[0-9a-f]{32}", pending["slot"])
                     and re.fullmatch("[0-9a-f]{64}", pending["payload"]), "invalid_state")
             if "local_slot" in pending:
-                require(data["installed"] and data["installed"].get("adopted")
+                require((not data["installed"] or data["installed"].get("adopted"))
                         and re.fullmatch("[0-9a-f]{32}", pending["local_slot"])
                         and re.fullmatch("[0-9a-f]{64}", pending["local_asset"]), "invalid_state")
         require(data["target"] == self.target, "other_computer")
@@ -1154,7 +1160,7 @@ class Installer:
             # The old receipt stays active until the replacement passes at
             # its final path. Interruption always recovers the prior state.
             pending = {"slot": slot, "payload": payload}
-            if replacement:
+            if adopted and not rollback:
                 pending.update(local_slot=row["slot"], local_asset=row["asset"])
             self.save(pending=pending)
             if replacement:

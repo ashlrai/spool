@@ -320,7 +320,7 @@ fn reviewed<'a>(team: &'a Team, id: &str) -> Result<(&'a Message, &'a Route, Str
         .get(&m.to)
         .context("bind an external route for this agent")?;
     ensure!(
-        !team.bus.deliveries.contains_key(id),
+        !team.bus.outgoing(id),
         "message already submitted, check its receipt"
     );
     Ok((m, route, route.binding(team, id, m)?))
@@ -330,15 +330,7 @@ fn reviewed<'a>(team: &'a Team, id: &str) -> Result<(&'a Message, &'a Route, Str
 /// Derive the projection from the same selection as preview. It grants
 /// no approval, and includes neither the approval digest nor the text.
 pub(super) fn outbox(team: &Team) -> impl Iterator<Item = (&str, &Message, &Route)> {
-    team.messages.iter().filter_map(|(id, m)| {
-        if !team.share_all
-            || m.from != OPERATOR
-            || m.acknowledged_at.is_some()
-            || team.bus.outgoing(id)
-            || !team.bus.routes.contains_key(&m.to)
-        {
-            return None;
-        }
+    team.messages.keys().filter_map(|id| {
         let (message, route, _) = reviewed(team, id).ok()?;
         Some((id.as_str(), message, route))
     })
@@ -570,7 +562,8 @@ fn apply(
             });
         }
         local_id = id.to_owned();
-        d.delivered = Some(at);
+        // The clock can step back between the claim and its receipt.
+        d.delivered = Some(at.max(d.submitted));
         d.external_id = Some(data.external_id);
     }
     route.checked_at = Some(at);
@@ -627,7 +620,13 @@ fn own_response(t: &Team, root: &str, expect: &str, data: &Observation) -> Resul
         // else's. Bound and historical claims both retain this protection.
         let other = matches!((&sent.sender_sha256, &data.sender_sha256),
             (Some(claim), Some(author)) if claim != author);
-        if !other && stamp(&data.external_id)? > stamp(parent.inbound)? {
+        // A row from before the claim's service time cannot be its post, and
+        // could never be reconciled with it either.
+        let observed = stamp(&data.external_id)?;
+        if !other
+            && observed > stamp(parent.inbound)?
+            && sent.service_time.is_none_or(|time| observed.0 >= time)
+        {
             pending.get_or_insert(id);
         }
     }

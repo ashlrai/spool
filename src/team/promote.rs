@@ -83,10 +83,8 @@ fn audience(pool: &Pool, team: &Team, worker: &str, snapshot: &Snapshot) -> Resu
 }
 
 pub(super) fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
-    if opts.recover {
-        return recover_one(pool, state, &opts.id);
-    }
-    process(pool, state, &opts.id, Some(&opts))
+    let reviewed = (!opts.recover).then_some(&opts);
+    process(pool, state, &opts.id, reviewed)
 }
 
 pub(super) fn recover_one(pool: &Pool, state: &Path, id: &str) -> Result<Value> {
@@ -188,15 +186,14 @@ fn process(pool: &Pool, state: &Path, id: &str, opts: Option<&Options>) -> Resul
                     && selected.text == msg.text,
                 "team changed during review"
             );
-            let linked = current.promoted.get(id);
+            if existing && current.promoted.get(id) == Some(&job) {
+                return Ok(false);
+            }
             ensure!(
-                linked.is_none_or(|prior| existing && prior == &job)
+                !current.promoted.contains_key(id)
                     && (existing || selected.acknowledged_at.is_none()),
                 "request already handled"
             );
-            if linked.is_some() {
-                return Ok(false);
-            }
             if existing {
                 // Local operator recovery only. It never acts as the recipient
                 // or restores permission to read that recipient's inbox.

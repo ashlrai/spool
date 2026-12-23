@@ -157,7 +157,10 @@ class UpdateTests(unittest.TestCase):
                 with zipfile.ZipFile(args[-1], "w") as package:
                     for file in args[-2].rglob("*"):
                         if file.is_file():
-                            package.write(file, file.relative_to(args[-2].parent))
+                            entry = zipfile.ZipInfo.from_file(file, file.relative_to(args[-2].parent))
+                            # On Windows every file says that others may write it.
+                            entry.external_attr &= ~(0o022 << 16)
+                            package.writestr(entry, file.read_bytes())
                 return 0, b""
             with zipfile.ZipFile(args[-2]) as app:
                 # The real ditto preserves the executable bits included in
@@ -1028,6 +1031,21 @@ class UpdateTests(unittest.TestCase):
                 self.app().run("install", self.tag)
             self.assertFalse(self.app().destination.exists())
 
+    def test_mac_package_cannot_install_files_that_other_users_could_change(self):
+        self.kind, self.target = "desktop", updater.MAC
+        def package(mode):
+            entry = zipfile.ZipInfo("Spool.app/Contents/MacOS/helper")
+            entry.external_attr = (0o100000 | mode) << 16
+            self.release("v1.0.0", archive("v1.0.0", entry))
+        for mode in (0o666, 0o775, 0o757, 0o4755, 0o2755):
+            with self.subTest(mode=oct(mode)):
+                package(mode)
+                with self.assertRaisesRegex(updater.Stop, "invalid_app"):
+                    self.app().run("stage", self.tag)
+                self.assertFalse(self.app().record.exists())
+        package(0o755)
+        self.assertEqual(self.app().run("stage", self.tag)["status"], "staged")
+
     def test_a_mac_answer_says_whether_a_developer_id_signed_the_code(self):
         self.target = updater.MAC
         for kind in ("cli", "desktop"):
@@ -1238,6 +1256,23 @@ class UpdateTests(unittest.TestCase):
         self.assertTrue(recovered["managed"])
         self.assertFalse(recovered["pending"])
 
+    def test_recovery_of_an_interrupted_first_adoption_removes_its_cached_copy(self):
+        identity = self.developer_build("0.9.0")
+        app = self.app()
+        normal = updater.probe
+        def fault(path, *args, **options):
+            if path == app.destination:
+                raise PowerLoss()
+            normal(path, *args, **options)
+        with patch.object(updater, "probe", side_effect=fault), self.assertRaises(PowerLoss):
+            app.run("adopt", None, **identity)
+        self.assertEqual(len(list(app.base.glob("cache-*"))), 1)
+        self.assertEqual(self.app().run("recover", None)["status"], "recovered")
+        self.assertFalse(app.destination.exists())
+        self.assertEqual(list(app.base.glob("cache-*")), [])
+        self.assertEqual(self.app().run("adopt", None, **identity)["status"], "adopted")
+        self.assertEqual(len(list(app.base.glob("cache-*"))), 1)
+
     def test_duplicate_activation_is_serialized(self):
         app = self.app()
         app.run("stage", None)
@@ -1318,6 +1353,25 @@ class UpdateTests(unittest.TestCase):
             opener.return_value.open.return_value = Dropped()
             with self.assertRaisesRegex(updater.Stop, "network_error"):
                 self.download("https://github.com/example", updater.MIB)
+
+    def test_a_cut_off_api_answer_is_a_network_error(self):
+        class Socket:
+            def __init__(self, body):
+                self.body = body
+
+            def makefile(self, mode):
+                return io.BytesIO(b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n" + self.body)
+
+        def download(body):
+            reply = http.client.HTTPResponse(Socket(body))
+            reply.begin()
+            with patch.object(updater, "build_opener") as opener:
+                opener.return_value.open.return_value = reply
+                return self.download("https://api.github.com/example", updater.MIB)
+
+        self.assertEqual(download(b'{"id": 1}'), {"id": 1})
+        with self.assertRaisesRegex(updater.Stop, "network_error"):
+            download(b'{"id": ')
 
     def test_non_https_and_unknown_redirects_are_rejected(self):
         for url in ("http://github.com/example", "https://other.invalid/a", "https://github.com@other.invalid/a"):

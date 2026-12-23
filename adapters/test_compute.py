@@ -276,6 +276,22 @@ class ComputeTests(unittest.TestCase):
                 self.assertEqual(host.snapshot(), ((6, 4), 16384, 49152))
         self.assertEqual(visited, ["nr_free_pages 9", "pswpin 4", "pswpout 12"] * 2)
 
+    def test_linux_memory_stops_reading_meminfo_after_the_four_values_it_needs(self):
+        visited = []
+
+        class Lines(str):
+            def splitlines(self):
+                for line in str.splitlines(self):
+                    visited.append(line)
+                    yield line
+
+        needed = ["MemTotal: 10 kB", "MemFree: 1 kB", "MemAvailable: 6 kB", "SwapTotal: 4 kB", "SwapFree: 1 kB"]
+        raw = Lines("\n".join(needed + ["Slab: 3 kB"] * 100))
+        for _ in range(2):
+            self.assertEqual(m.linux_memory(raw), dict(ram_total_bytes=10240, ram_available_bytes=6144,
+                                                       swap_total_bytes=4096, swap_used_bytes=3072))
+        self.assertEqual(visited, needed * 2)
+
     def test_linux_missing_data_stays_unknown_and_zero_swap_is_distinct(self):
         short = m.linux_memory("MemTotal: 10 kB\nMemFree: 1 kB\nSwapFree: 0 kB")
         self.assertIsNone(short["ram_available_bytes"])
@@ -380,6 +396,26 @@ class ComputeTests(unittest.TestCase):
         self.assertIsNone(memory["swap_total_bytes"])
         self.assertIsNone(memory["swap_used_bytes"])
 
+    def test_windows_disk_counts_only_what_the_quota_of_the_user_allows(self):
+        usage = m.shutil.disk_usage("/")._replace(total=10 * m.GIB, free=500 * m.GIB)
+
+        def read(free, ok=1):
+            class Kernel:
+                @staticmethod
+                def GetDiskFreeSpaceExW(_path, available, _total, _free):
+                    available._obj.value = free * m.GIB
+                    return ok
+            windows = m.Windows.__new__(m.Windows)
+            windows.kernel = Kernel()
+            host = Fixture()
+            host.platform, host.disk = "windows", windows.disk
+            with patch.object(m.shutil, "disk_usage", return_value=usage):
+                row = sample(host)
+            return row["disk_free_bytes"], row["disk_pressure"]
+        self.assertEqual(read(0), (0, "critical"))
+        self.assertEqual(read(4), (4 * m.GIB, "normal"))
+        self.assertEqual(read(4, ok=0), (None, "unknown"))
+
     def test_dynamic_commit_limit_keeps_physical_and_pagefile_observations(self):
         counters = m.Performance(physical=1_000_000, available=300_000, limit=900_000,
                                  committed=900_001, page_size=4096)
@@ -420,3 +456,12 @@ class ComputeTests(unittest.TestCase):
                 contextlib.redirect_stdout(out):
             self.assertEqual(m.main(), 1)
         self.assertEqual(json.loads(out.getvalue()), {"version": 1, "error": "compute_unavailable"})
+
+    def test_an_unsupported_system_says_where_sampling_works(self):
+        out, err = io.StringIO(), io.StringIO()
+        with patch.object(m.sys, "platform", "freebsd14"), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            self.assertEqual(m.main(), 1)
+        self.assertEqual(json.loads(out.getvalue()), {"version": 1, "error": "compute_unavailable"})
+        self.assertEqual(err.getvalue(), "Compute sampling does not support this system. Retrying will not help. "
+                                         "Use a macOS, Linux or Windows computer.\n")

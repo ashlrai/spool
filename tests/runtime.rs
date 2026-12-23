@@ -211,6 +211,47 @@ fn failed_infrastructure_can_resume_without_a_second_worker_call() {
     assert_eq!(p.read(".spool/capacity.json")["spent"]["shared"], 1);
 }
 
+/// A real crash would put a report on the person's screen, so the check says
+/// here what a shell says about one.
+#[test]
+fn a_check_that_crashes_runs_once_more_and_then_counts() {
+    let p = Project::new();
+    let checks = |then: &str| {
+        let ran = p.root().join("ran").display().to_string();
+        let check = format!("grep -qx new code || exit 1\necho x >> '{ran}'\n{then}");
+        fs::write(p.root().join("check"), check.replace("RAN", &ran)).unwrap();
+        _ = fs::remove_file(&ran);
+        _ = fs::remove_dir_all(p.root().join(".spool"));
+    };
+    let last = || {
+        let trace = String::from_utf8(p.out(&["trace", "test"], 0).stdout).unwrap();
+        parse(trace.lines().next_back().unwrap().as_bytes())["detail"].clone()
+    };
+    let ran = || {
+        fs::read_to_string(p.root().join("ran"))
+            .unwrap()
+            .lines()
+            .count()
+    };
+    // The computer was the reason.
+    checks("[ $(wc -l < 'RAN') -gt 1 ] || exit 139");
+    assert_eq!(p.run(0)["status"], "verified");
+    assert_eq!(last()["crashed"], "segmentation fault");
+    assert_eq!(ran(), 2);
+    // The change is. Nobody has to look, and its agent could try again.
+    checks("exit 134");
+    assert_eq!(p.run(1)["status"], "failed");
+    assert_eq!(
+        (&last()["crashed"], &last()["passed"]),
+        (&json!("abort"), &json!(false))
+    );
+    assert_eq!(ran(), 2);
+    // Somebody ended it, so it said nothing.
+    checks("kill -KILL $$");
+    p.run(2);
+    assert_eq!(ran(), 1);
+}
+
 #[test]
 fn ssh_uses_fixed_arguments_and_json_stdin_only() {
     let mut p = Project::new();
@@ -431,6 +472,36 @@ fn a_check_that_changes_a_file_is_told_which_one() {
 }
 
 #[test]
+fn a_check_cannot_point_spool_at_another_file() {
+    for (own, expected) in [
+        (false, "verifier replaced its input with a link: code"),
+        (true, "verifier input is a link: "),
+    ] {
+        let mut p = Project::new();
+        let secret = p.root().join("secret");
+        fs::write(&secret, "TOPSECRET").unwrap();
+        let check = p.root().join("check");
+        let target = if own {
+            check.as_path()
+        } else {
+            Path::new("code")
+        };
+        let script = r#"rm -f "$1"; ln -s "$2" "$1"; exit 1"#;
+        p.mission["verify"] = json!(["sh", "-c", script, "check", target, &secret]);
+        let failed = p.out(&["run", "m.json", "--id", "test"], 2);
+        let error = parse(&failed.stderr)["error"].as_str().unwrap().to_owned();
+        assert!(error.contains(expected), "{error}");
+        assert!(
+            !error.contains("TOPSECRET")
+                && !String::from_utf8_lossy(&failed.stderr).contains("TOPSECRET"),
+            "{error}"
+        );
+        assert_eq!(fs::read_to_string(p.root().join("code")).unwrap(), "old");
+        assert!(!p.root().join(".spool/capacity.json").exists());
+    }
+}
+
+#[test]
 fn resume_says_which_input_changed_and_what_to_do() {
     let mut p = Project::new();
     p.run(0);
@@ -451,6 +522,22 @@ fn resume_says_which_input_changed_and_what_to_do() {
     p.mission["goal"] = json!("another goal");
     refused(&p, "the mission or a file its check reads");
     assert_eq!(p.read(".spool/capacity.json")["spent"]["shared"], 1);
+}
+
+#[test]
+fn a_run_that_died_before_its_plan_was_saved_can_start_again() {
+    let p = Project::new();
+    let other = parse(&p.out(&["run", "m.json", "--id", "other"], 0).stdout);
+    let candidate = Path::new(other["candidate"].as_str().unwrap());
+    // A crash left only the folder and its lock.
+    let dir = candidate.parent().unwrap().with_file_name("test");
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("lock"), "").unwrap();
+    assert_eq!(p.run(0)["status"], "verified");
+    let again = p.run(2);
+    let error = again["error"].as_str().unwrap();
+    assert!(error.contains("run directory exists"), "{error}");
+    assert_eq!(p.read(".spool/capacity.json")["spent"]["shared"], 2);
 }
 
 #[test]
@@ -872,7 +959,10 @@ fn a_worker_that_runs_out_of_time_or_is_killed_ends_its_call() {
     for (command, why) in [
         (json!(["sleep", "30"]), "command timed out"),
         (json!(["sh", "-c", "kill -9 $$"]), "it was killed"),
-        (json!(["no-such-program"]), "could not start command"),
+        (
+            json!(["no-such-program"]),
+            "could not start command no-such-program. Check that it is installed",
+        ),
     ] {
         let mut p = Project::new();
         p.mission["timeout_ms"] = json!(500);
@@ -882,6 +972,18 @@ fn a_worker_that_runs_out_of_time_or_is_killed_ends_its_call() {
         assert!(trace.contains(&format!(r#""why":"{why}"#)), "{trace}");
         assert_eq!(p.read(".spool/capacity.json")["pending"], json!({}));
     }
+}
+
+#[test]
+fn a_program_that_is_there_but_cannot_start_is_not_called_missing() {
+    let mut p = Project::new();
+    // It exists, but nobody may execute it.
+    p.pool["resources"]["a"]["command"] = json!(["/dev/null"]);
+    assert_eq!(p.run(1)["status"], "failed");
+    let trace = String::from_utf8(p.out(&["trace", "test"], 0).stdout).unwrap();
+    let why = r#""why":"could not start command /dev/null"#;
+    assert!(trace.contains(why), "{trace}");
+    assert!(!trace.contains("Check that it is installed"), "{trace}");
 }
 
 #[test]
@@ -1009,6 +1111,24 @@ fn each_worker_call_and_probe_makes_only_one_folder() {
         fs::read_to_string(p.root().join("folders")).unwrap(),
         "1\n1\n1\n"
     );
+}
+
+#[test]
+fn a_file_in_the_current_folder_is_never_found_as_a_program() {
+    for entry in [".", ""] {
+        let mut p = Project::new();
+        let script = r#"
+            printf '#!/bin/sh\n' > planted
+            chmod 700 planted
+            if planted 2> /dev/null; then exit 4; fi
+            printf '%s' '{"brief":"fixed","edits":{"code":"new"}}'"#;
+        p.pool["resources"]["a"]["command"] = json!(["sh", "-c", script]);
+        let path = format!("{entry}:{}", std::env::var("PATH").unwrap());
+        let run = ["run", "m.json", "--id", "test"];
+        let out = p.command(&run).env("PATH", path).output().unwrap();
+        assert_eq!(out.status.code(), Some(0), "{entry:?} {out:?}");
+        assert_eq!(parse(&out.stdout)["status"], "verified");
+    }
 }
 
 /// Windows starts a program with 1 MB of stack.

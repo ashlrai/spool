@@ -88,6 +88,8 @@ spool upkeep maintain --if-due --all-in --live
 The first command saves what you allow every six hours (`--interval-hours`), or sooner
 after a pass that failed in part. It covers this computer unless you add `--host` or
 `--fleet`. The second does one pass if it is time and no agent works, so put it in a timer.
+What you [keep running](queue.md#keep-it-running) needs none, because it runs this between two
+rounds, with `--all-in` and `--live` if a kept command has them.
 Work may begin again while a pass looks around. Only while it puts an update in place does
 other work wait. The app does the same while it is open, once you allow it there. A change
 of `pool.json` ends the permission, and so does `spool upkeep disable`.

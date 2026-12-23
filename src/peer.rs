@@ -318,7 +318,11 @@ fn process(
     // barrier. The remote installer compares the old file again under lock.
     fs::create_dir_all(state)?;
     let _guard = upkeep::idle(state)?;
-    if hash(&crate::spec::read::<Pool>(path)?)? != report.pool_sha256 {
+    // A pool that can no longer be read is not the reviewed one either.
+    let now = crate::spec::read::<Pool>(path)
+        .ok()
+        .and_then(|p| hash(&p).ok());
+    if now.as_ref() != Some(&report.pool_sha256) {
         report.held("changed");
         return Ok(json!(report));
     }

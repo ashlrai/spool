@@ -13,7 +13,8 @@ use std::{fmt::Write, path::Path};
 #[derive(clap::Args)]
 pub struct Options {
     /// Return only this run's existing JSON receipt.
-    #[arg(conflicts_with_all = ["table", "refresh", "live", "all_in", "allow", "jobs"])]
+    #[arg(conflicts_with_all = ["table", "refresh", "live", "all_in", "allow", "jobs",
+        "recover_window", "rolling_return"])]
     pub id: Option<String>,
     /// Include the queue's job receipts in the same JSON snapshot.
     #[arg(long, conflicts_with = "table")]
@@ -51,6 +52,7 @@ fn guidance(
     routes: usize,
     pending: usize,
     failed: bool,
+    checked: bool,
 ) -> (&'static str, &'static str) {
     // These go on by themselves, after a broken-off call once its agent has ended.
     let waits = count(q, "paused") + count(q, "uncertain") + count(q, "interrupted");
@@ -78,6 +80,11 @@ fn guidance(
         )
     } else if count(q, "running") > 0 {
         ("working", "Follow active jobs with spool queue status.")
+    } else if q["kept"].is_object() && q["consumer_active"] == false {
+        (
+            "between_shifts",
+            "The next shift starts by itself. See when with spool service status.",
+        )
     } else if count(q, "queued") + waits + q["ready_plans"].as_u64().unwrap_or(0) > 0
         && q["consumer_active"] == false
     {
@@ -89,6 +96,12 @@ fn guidance(
         (
             "waiting",
             "Inspect waiting jobs with spool queue status and check their allowed workers.",
+        )
+    } else if checked && (failed || routes == 0) {
+        // Never send the reader back to the command that just ran.
+        (
+            "check_capacity",
+            "Access and usage were just checked. Fix the reasons shown for blocked workers and usage windows, then check again.",
         )
     } else if failed || routes == 0 {
         (
@@ -138,16 +151,27 @@ impl Options {
 
 pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     let p = &opts.permissions;
-    // A worker turned off stays blocked whatever its probe would say.
-    let off = if p.live {
-        Ledger::load(state)?.off
+    // A worker turned off, or in a group that spent its limit, stays blocked
+    // whatever its probe would say. So does one with an exhausted window,
+    // unless the collectors are about to read it again.
+    let (off, usage) = if p.live {
+        let ledger = Ledger::load(state)?;
+        let usage = meter::snapshot(pool, &ledger, now(), Default::default())?;
+        (ledger.off, usage)
     } else {
         Default::default()
     };
     let probes = health::inspect(
         pool,
         p,
-        pool.resources.keys().filter(|key| !off.contains(*key)),
+        pool.resources.keys().filter(|key| {
+            let r = &pool.resources[*key];
+            let mut windows = pool.groups[&r.group].windows.iter().chain(&r.windows);
+            !off.contains(*key)
+                && usage["groups"][&r.group]["remaining"] != 0
+                && (opts.refresh
+                    || windows.all(|id| usage["windows"][id]["observed_remaining_bps"] != 0))
+        }),
     );
     let collectors = meter::collect_usage(
         pool,
@@ -244,6 +268,7 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
         actions.len(),
         ledger.pending.len(),
         usage["status"] == "blocked",
+        p.all_in && opts.refresh,
     );
     let mut snapshot = json!({
         "version":1,"as_of":at,"pool_sha256":usage["pool_sha256"],"status":usage["status"],

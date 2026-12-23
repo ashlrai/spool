@@ -125,7 +125,7 @@ export function WorkingNow({app}:{app:App}){
   const places=Math.min(FEW,data?calls.filter(({c})=>(c.end??app.now)>app.now-120).length:currentJobs(app.snapshot!).filter(j=>j.calling).length)
   return <>{data&&<Hands app={app} data={data}/>}
     <section aria-label="Working now"><div className="sectionHead"><h2>Working now</h2>{open.length>FEW&&<span className="secondary">{open.length} agents</span>}<span className="push"/>
-      <button className="link" aria-label="View all in Live" onClick={()=>app.navigate('live')}>View all <ArrowRight size={14}/></button></div>
+      <button className="link" aria-label="View all in Live" onClick={()=>app.navigate('live')}>View all</button></div>
       <ul className="nowList">{open.slice(0,FEW).map(({run,c})=><li key={run.run+c.step+c.role+c.worker}><NowCall app={app} run={run} c={c}><WorkerLabel id={c.worker}/></NowCall></li>)}
         {Array.from({length:Math.max(0,places-open.length)},(_,i)=><li key={i} aria-hidden/>)}</ul>
       {data&&!places&&<p className="caption">No agent has a call right now.</p>}</section></>

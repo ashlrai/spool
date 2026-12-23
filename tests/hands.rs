@@ -2,7 +2,38 @@
 //! was done with them.
 #![cfg(unix)]
 use serde_json::{Value, json};
-use std::{fs, path::Path, process::Command};
+use std::{
+    fs,
+    io::Write,
+    path::Path,
+    process::{Command, Stdio},
+};
+
+// What an agent reads can be tested without an app. These two stand in for what
+// the view takes from the rest of Spool.
+#[allow(dead_code)]
+#[path = "../src/hands/view.rs"]
+mod view;
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Read {
+    Short,
+}
+
+mod team {
+    pub mod proposal {
+        use std::cell::Cell;
+
+        thread_local! {
+            pub static CHECKS: Cell<usize> = const { Cell::new(0) };
+        }
+
+        pub fn visible(_: &str) -> bool {
+            CHECKS.with(|n| n.set(n.get() + 1));
+            true
+        }
+    }
+}
 
 // Stands in for an agent. It talks to the server it was given and keeps the
 // answers for the test.
@@ -141,6 +172,111 @@ fn the_operator_sees_who_may_use_what_and_stops_all_of_it() {
 }
 
 #[test]
+fn a_request_that_is_too_long_gets_one_answer() {
+    let project = Project::new();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_spool"));
+    let mut server = command
+        .current_dir(project.path())
+        .env("XDG_CONFIG_HOME", project.path().join("config"))
+        .args(["hands", "--worker", "maker", "serve"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let long = "x".repeat(5 << 19);
+    let long = json!({"jsonrpc":"2.0","id":1,"method":"ping","params":long});
+    let short = json!({"jsonrpc":"2.0","id":2,"method":"ping"});
+    let mut input = server.stdin.take().unwrap();
+    input
+        .write_all(format!("{long}\n{short}\n").as_bytes())
+        .unwrap();
+    drop(input);
+    let out = server.wait_with_output().unwrap();
+    assert!(out.status.success());
+    let said = String::from_utf8(out.stdout).unwrap();
+    let said: Vec<Value> = said
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert_eq!(said[0]["error"]["code"], -32700);
+    assert_eq!(said[1], json!({"jsonrpc":"2.0","id":2,"result":{}}));
+}
+
+#[test]
+fn a_request_that_was_cancelled_before_its_turn_costs_nothing() {
+    let project = Project::new();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_spool"));
+    let mut server = command
+        .current_dir(project.path())
+        .env("XDG_CONFIG_HOME", project.path().join("config"))
+        .args(["hands", "--worker", "maker", "serve"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = server.stdin.take().unwrap();
+    // The server hears of each cancellation before the turn of its request.
+    for id in 1..10 {
+        let cancel = json!({"jsonrpc":"2.0","method":"notifications/cancelled",
+            "params":{"requestId":id}});
+        let see = json!({"jsonrpc":"2.0","id":id,"method":"tools/call",
+            "params":{"name":"see","arguments":{"app":"Demo"}}});
+        writeln!(input, "{cancel}\n{see}").unwrap();
+    }
+    let ping = json!({"jsonrpc":"2.0","id":10,"method":"ping"});
+    writeln!(input, "{ping}").unwrap();
+    drop(input);
+    let out = server.wait_with_output().unwrap();
+    assert!(out.status.success());
+    let said = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(said.lines().count(), 1, "{said}");
+    let said: Value = serde_json::from_str(&said).unwrap();
+    assert_eq!(said, json!({"jsonrpc":"2.0","id":10,"result":{}}));
+    let mut find = Command::new("find");
+    let found = find
+        .arg(project.path())
+        .args(["-name", "hands.jsonl"])
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8(found.stdout).unwrap(), "");
+}
+
+#[test]
+fn an_interrupted_write_hides_no_other_action() {
+    let project = Project::new();
+    project.run("maker");
+    let mut find = Command::new("find");
+    let found = find
+        .arg(project.path())
+        .args(["-name", "hands.jsonl"])
+        .output()
+        .unwrap();
+    let found = String::from_utf8(found.stdout).unwrap();
+    let mut record = fs::File::options().append(true).open(found.trim()).unwrap();
+    // It ends in the middle of a character.
+    record
+        .write_all(b"{\"at\":1,\"event\":\"hands\",\"detail\":{\"app\":\"Caf\xc3")
+        .unwrap();
+    drop(record);
+    let see = [
+        "hands", "--worker", "maker", "--run", "maker", "see", "Mail",
+    ];
+    let (_, _, why) = project.spool(&see);
+    assert!(why.contains("is not one of your apps"), "{why}");
+
+    let (_, trace, _) = project.spool(&["trace", "maker"]);
+    let events = trace
+        .lines()
+        .map(|l| serde_json::from_str::<Value>(l).unwrap());
+    let did: Vec<_> = events
+        .filter(|e| e["event"] == "hands")
+        .map(|e| e["detail"]["did"].clone())
+        .collect();
+    assert_eq!(did, ["open", "see"], "{trace}");
+}
+
+#[test]
 fn a_refusal_on_the_command_line_is_plain_text() {
     let project = Project::new();
     let see = |worker: &str| project.spool(&["hands", "--worker", worker, "see", "Mail"]);
@@ -153,6 +289,101 @@ fn a_refusal_on_the_command_line_is_plain_text() {
             .starts_with("This worker may not use any app.")
     );
     assert!(see("nobody").2.starts_with("unknown worker nobody"));
+}
+
+#[test]
+fn text_to_find_can_start_with_a_dash_on_the_command_line() {
+    let project = Project::new();
+    for text in ["-5 %", "--total"] {
+        let (_, _, why) = project.spool(&["hands", "--worker", "maker", "see", "Mail", text]);
+        assert_eq!(why, "\"Mail\" is not one of your apps: Demo, Notes\n");
+    }
+}
+
+#[test]
+fn text_is_found_as_it_is_on_screen_and_not_as_it_is_printed() {
+    let part = |role: &str, value: &str| view::Part {
+        role: role.into(),
+        value: Some(value.into()),
+        ..Default::default()
+    };
+    let long = "x".repeat(300) + " the end";
+    let window = view::Part {
+        role: "Window".into(),
+        name: "Shop".into(),
+        kids: vec![
+            part("StaticText", "Say \"hi\""),
+            part("PopUpButton", "27\" wide"),
+            part("TextArea", &long),
+        ],
+        ..Default::default()
+    };
+    let look = view::Look {
+        windows: vec![window],
+        ..Default::default()
+    };
+    let view = view::View::new(look, 200);
+    for text in ["say \"hi\"", "27\" wide", "the end"] {
+        assert!(!view.matching(text).is_empty(), "{text}");
+    }
+    assert!(view.matching("Absent").is_empty());
+}
+
+#[test]
+fn matching_only_quotes_a_value_that_matches() {
+    let field = |name: &str, value: &str| view::Part {
+        role: "TextArea".into(),
+        name: name.into(),
+        value: Some(value.into()),
+        ..Default::default()
+    };
+    let window = view::Part {
+        role: "Window".into(),
+        name: "Shop".into(),
+        kids: (0..20)
+            .map(|i| field(&format!("Note {i}"), "nothing here"))
+            .collect(),
+        ..Default::default()
+    };
+    let look = view::Look {
+        windows: vec![window],
+        ..Default::default()
+    };
+    let view = view::View::new(look, 200);
+    team::proposal::CHECKS.with(|n| n.set(0));
+    assert!(view.matching("Absent").is_empty());
+    assert_eq!(team::proposal::CHECKS.with(|n| n.get()), 0);
+}
+
+#[test]
+fn a_list_that_can_be_pressed_keeps_each_of_its_texts() {
+    let text = |value: &str| view::Part {
+        role: "StaticText".into(),
+        value: Some(value.into()),
+        ..Default::default()
+    };
+    for role in ["Grid", "OpaqueProviderGroup"] {
+        let entries = view::Part {
+            role: role.into(),
+            does: vec!["Press".into()],
+            kids: vec![text("Small"), text("Large")],
+            ..Default::default()
+        };
+        let window = view::Part {
+            role: "Window".into(),
+            name: "Shop".into(),
+            kids: vec![entries],
+            ..Default::default()
+        };
+        let look = view::Look {
+            windows: vec![window],
+            ..Default::default()
+        };
+        let shown = view::View::new(look, 200).show(None);
+        for line in ["text \"Small\"\n", "text \"Large\"\n"] {
+            assert!(shown.contains(line), "{role}: {shown}");
+        }
+    }
 }
 
 /// A window with a field, a password, a popup, a button, a text, a page and a list

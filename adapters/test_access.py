@@ -117,6 +117,21 @@ class Readiness(unittest.TestCase):
                                      [("--version",), ("--help",), (group, "--help"), last][:stop+1])
                     self.assertTrue(all(call.args[0] == exe for call in run.call_args_list))
 
+    def test_each_probe_starts_in_an_empty_folder(self):
+        self.stub("codex")
+        steps = iter([VERSIONS["codex"], "Usage: codex\nCommands:\n  login  Sign in",
+                      "Usage: codex login\nCommands:\n  status  Show status", "Logged in using ChatGPT"])
+        seen = []
+
+        def fake(exe, tool, args, folder, deadline):
+            seen.append([path.name for path in folder.iterdir()])
+            (folder / "settings.json").touch()
+            return 0, next(steps)
+
+        with patch.object(access, "run", side_effect=fake):
+            self.assertEqual(access.inspect("codex", 100), IN)
+        self.assertEqual(seen, [[], [], [], []])
+
     def test_missing_and_unverified_providers_never_start_a_prompt(self):
         with patch.object(access, "run") as run:
             self.assertEqual(access.observe()["providers"], {tool: MISSING for tool in access.PROVIDERS})
@@ -158,6 +173,20 @@ class Readiness(unittest.TestCase):
         self.assertEqual(set(report["providers"]), set(access.PROVIDERS))
         for name, row in report["providers"].items():
             self.assertEqual(row, IN if name == "codex" else UNKNOWN)
+
+    def test_thread_limit_only_hides_the_provider_that_could_not_start(self):
+        real, threads = access.Thread, []
+
+        def limited(**kwargs):
+            thread = real(**kwargs)
+            if not threads:
+                thread.start = Mock(side_effect=RuntimeError("can't start new thread"))
+            threads.append(thread)
+            return thread
+
+        with patch.object(access, "Thread", side_effect=limited):
+            report = access.observe()
+        self.assertEqual(report["providers"], {**dict.fromkeys(access.PROVIDERS, MISSING), "codex": UNKNOWN})
 
     def test_clean_environment_and_blocked_arbitrary_commands(self):
         sensitive = ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "DEVIN_API_KEY",
@@ -224,6 +253,17 @@ class Readiness(unittest.TestCase):
             native = self.stub("codex")
             self.assertEqual(access.executable("codex"), native)
             self.assertEqual(access.environment(self.root, True)["USERPROFILE"], str(self.root))
+
+    def test_windows_help_can_name_the_native_executable(self):
+        with patch.object(access, "WINDOWS", True):
+            self.stub("devin")
+            for name, expected in (("devin.exe", IN), ("other.exe", UNSUPPORTED)):
+                steps = [(0, VERSIONS["devin"]),
+                         (0, f"Usage: {name} [OPTIONS]\nCommands:\n  auth  Sign in"),
+                         (0, f"Usage: {name} auth <COMMAND>\nCommands:\n  status  Show status"),
+                         (0, "Logged in (via Devin).")]
+                with patch.object(access, "run", side_effect=steps):
+                    self.assertEqual(access.inspect("devin", 100), expected)
 
     def test_bounded_output_and_deadline_before_launch(self):
         fake = Mock(returncode=0, stdout=io.BytesIO(b"PRIVATE" * 10000))

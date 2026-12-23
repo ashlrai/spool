@@ -178,6 +178,15 @@ fn message() -> Result<String> {
 fn get(pool: &Pool, state: &Path) -> Result<Team> {
     load(pool, state)?.context("initialize the team first")
 }
+/// Inside an edit the revision is already advanced, so compare the one before it.
+fn reviewed(team: &Team, revision: u64) -> Result<()> {
+    ensure!(
+        team.revision - 1 == revision,
+        "team changed (now revision {}); run `spool team status` to review the current members",
+        team.revision - 1
+    );
+    Ok(())
+}
 
 pub fn run(pool: &Pool, state: &Path, opts: Options, path: &Path) -> Result<Value> {
     let scope = hash(pool)?;
@@ -196,10 +205,7 @@ pub fn run(pool: &Pool, state: &Path, opts: Options, path: &Path) -> Result<Valu
         Action::Recover => respond::recover(pool, state),
         Action::Init { share_all } => edit(pool, state, Some(share_all), |_| Ok(true)),
         Action::Sharing { mode, revision } => edit(pool, state, None, |team| {
-            ensure!(
-                team.revision - 1 == revision,
-                "team changed, review the current members"
-            );
+            reviewed(team, revision)?;
             let updated = team.share_all != (mode == "all");
             team.share_all = mode == "all";
             Ok(updated)
@@ -209,10 +215,7 @@ pub fn run(pool: &Pool, state: &Path, opts: Options, path: &Path) -> Result<Valu
             provider,
             revision,
         } => edit(pool, state, None, |team| {
-            ensure!(
-                team.revision - 1 == revision,
-                "team changed, review the current members"
-            );
+            reviewed(team, revision)?;
             ensure!(
                 key(&id)
                     && !id.starts_with("gb-")
@@ -398,6 +401,11 @@ pub(crate) fn attach(pool: &Pool, state: &Path, graph: &mut Graph, at: u64) -> R
         ];
         graph.link("channel:grok-bot", "cloud:grok", "supports_handoff");
     }
+    let unread: Vec<_> = team
+        .messages
+        .values()
+        .filter(|m| m.acknowledged_at.is_none())
+        .collect();
     for a in team.agents.values() {
         let id = format!("agent:{}", a.id);
         let bot = a.id.starts_with("gb-");
@@ -422,11 +430,7 @@ pub(crate) fn attach(pool: &Pool, state: &Path, graph: &mut Graph, at: u64) -> R
         }
         n.observed_at = visible.map(|r| r.observed_at);
         n.evidence.push(format!("Role · {}", a.role));
-        let pending = team
-            .messages
-            .values()
-            .filter(|m| m.to == a.id && m.acknowledged_at.is_none())
-            .count();
+        let pending = unread.iter().filter(|m| m.to == a.id).count();
         if a.parent.is_none() && a.role == "agent" {
             n.evidence.push("Reporting link unknown".into())
         }
@@ -444,11 +448,7 @@ pub(crate) fn attach(pool: &Pool, state: &Path, graph: &mut Graph, at: u64) -> R
             graph.link(&id, &format!("agent:{parent}"), "reports_to")
         }
     }
-    for m in team
-        .messages
-        .values()
-        .filter(|m| m.acknowledged_at.is_none())
-    {
+    for m in unread {
         graph.link(
             &format!("agent:{}", m.from),
             &format!("agent:{}", m.to),

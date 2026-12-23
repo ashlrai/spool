@@ -22,10 +22,16 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     cmp::Reverse,
+    collections::BTreeSet,
     fs::{self, File},
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
+
+/// Not zero once this process alone shall end, as if somebody had stopped the
+/// queue. `spool service` can end one of its commands and keep the others.
+pub(crate) static ENDED: AtomicU64 = AtomicU64::new(0);
 
 #[derive(clap::Subcommand)]
 pub enum Command {
@@ -252,6 +258,8 @@ pub(crate) struct Queue<'a> {
     // finishes, even between the reader join and the writer's live probe.
     // These hints never debit capacity or outlive the active consumer.
     reviewing: std::sync::Mutex<Map<String>>,
+    // Runs whose last answer is only checked here just now.
+    checking: std::sync::Mutex<BTreeSet<String>>,
 }
 
 impl<'a> Queue<'a> {
@@ -260,7 +268,18 @@ impl<'a> Queue<'a> {
             state,
             dir: state.join("queue"),
             reviewing: Default::default(),
+            checking: Default::default(),
         }
+    }
+
+    /// Check an answer. Its agent has nothing to do meanwhile, so its place is
+    /// free for another job.
+    pub(crate) fn between_calls<T>(&self, run: &str, check: impl FnOnce() -> T) -> T {
+        let runs = || self.checking.lock().expect("runs between calls");
+        runs().insert(run.into());
+        let done = check();
+        runs().remove(run);
+        done
     }
 
     pub(crate) fn project_writer(&self, run: &str, key: &str) {
@@ -416,14 +435,7 @@ impl Queue<'_> {
     }
     pub(crate) fn edit(&self) -> Result<File> {
         fs::create_dir_all(&self.dir)?;
-        let file = File::options()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(self.dir.join("edit.lock"))?;
-        file.lock()?;
-        Ok(file)
+        wait(&self.dir.join("edit.lock"))
     }
     fn paused(&self) -> Result<bool> {
         self.dir.join("paused").try_exists().map_err(Into::into)
@@ -436,9 +448,23 @@ impl Queue<'_> {
     pub(crate) fn checkpoint_requested(&self) -> Result<bool> {
         Ok(self.stopping()? && read::<Value>(&self.dir.join("stop"))?["checkpoint"] == true)
     }
+    /// Tells the running shift to finish what it began. Needs `edit`.
+    fn drain(&self, checkpoint: bool) -> Result<(bool, bool)> {
+        let active = self.consumer_active()?;
+        // A second stop can upgrade a drain but cannot revoke a checkpoint.
+        let requested = active && (checkpoint || self.checkpoint_requested()?);
+        if active {
+            save(&self.dir.join("stop"), &json!({"checkpoint":requested}))?;
+        }
+        Ok((active, requested))
+    }
     // A new consumer clears the worker stop flag. Keep an independent
     // generation so a slow discovery check cannot miss a stop/restart.
-    fn stop_generation(&self) -> Result<u64> {
+    pub(crate) fn stop_generation(&self) -> Result<u64> {
+        if ENDED.load(Ordering::Acquire) > 0 {
+            // A new one at each look, also for a loop that begins only now.
+            return Ok(u64::MAX - ENDED.fetch_add(1, Ordering::AcqRel));
+        }
         let path = self.dir.join("stop-generation.json");
         if path.try_exists()? {
             read(&path)
@@ -517,26 +543,14 @@ impl Queue<'_> {
         let mut entries = Vec::new();
         let mut unreadable = Vec::new();
         let mut ids = Vec::new();
-        let receive = |id: &str, entries: &mut Vec<Entry>, unreadable: &mut Vec<String>| {
-            // Never run a damaged submission or expose raw parser diagnostics.
-            match self.get_at(id, snapshot) {
-                Ok(entry) => entries.push(entry),
-                Err(_) => unreadable.push(id.to_owned()),
-            }
-        };
         if dir.try_exists()? {
             for item in fs::read_dir(dir)? {
                 let item = item?;
                 let Ok(id) = item.file_name().into_string() else {
                     continue;
                 };
-                if skip.contains(&id) || validate_id(&id).is_err() {
-                    continue;
-                }
-                if snapshot.is_some() {
+                if !skip.contains(&id) && validate_id(&id).is_ok() {
                     ids.push(id);
-                } else {
-                    receive(&id, &mut entries, &mut unreadable);
                 }
             }
         }
@@ -544,10 +558,14 @@ impl Queue<'_> {
         // the OS cannot start it, finish the same scan on this thread.
         let read = |ids: &[String], entries: &mut Vec<Entry>, unreadable: &mut Vec<String>| {
             for id in ids {
-                receive(id, entries, unreadable);
+                // Never run a damaged submission or expose raw parser diagnostics.
+                match self.get_at(id, snapshot) {
+                    Ok(entry) => entries.push(entry),
+                    Err(_) => unreadable.push(id.to_owned()),
+                }
             }
         };
-        if ids.len() >= 256 {
+        if snapshot.is_some() && ids.len() >= 256 {
             let (left, right) = ids.split_at(ids.len() / 2);
             let (mut more, mut bad) = (Vec::new(), Vec::new());
             std::thread::scope(|scope| {
@@ -975,6 +993,11 @@ impl Queue<'_> {
             ensure!(e.open(), "only a job that waits can be cancelled");
         }
         ensure!(self.idle(&e)?, "its agent may still work");
+        // A shift can die between the end of a run and its receipt.
+        ensure!(
+            retry || e.status != Status::Running || self.record(&e).is_none_or(|rec| rec.open()),
+            "its run has ended already, the next shift records it"
+        );
         if !retry {
             return Ok(serde_json::to_value(self.give_up(&e, None)?)?);
         }
@@ -1070,9 +1093,14 @@ pub(crate) fn activity(
     let mut units = 0_u64;
     let mut other_pending = 0;
     let mut last_verified = None;
+    let mut last_finished = None;
     let mut all_counts = Map::<usize>::new();
     let mut jobs = Vec::new();
     for e in entries {
+        // A person cancels a job or gives it up, so that is no work of a factory.
+        if let Status::Verified | Status::AlreadyPassing | Status::Failed = e.status {
+            last_finished = last_finished.max(Some(e.updated_at));
+        }
         let row = if include_jobs || e.in_hand(ledger) {
             q.view(&e, ledger, active)?
         } else {
@@ -1099,7 +1127,9 @@ pub(crate) fn activity(
     let plans = advance::inbox::Inbox::default().ready(&q, pool_hash, &mut skipped)?;
     let mut report = json!({
         "counts":counts, "all_counts":all_counts, "units":units, "paused":q.paused()?, "consumer_active":active,
+        "kept":crate::service::kept_queue(state, q.stop_generation()?),
         "stopping":active && q.stopping()?, "ready_plans":plans.len(), "last_verified_at":last_verified,
+        "last_finished_at":last_finished,
         "other_pool_pending":other_pending + skipped.len(), "unreadable":unreadable.len()
     });
     q.computers(active, &mut report);
@@ -1114,17 +1144,12 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
     match command {
         Command::Stop { checkpoint } => {
             let _edit = queue.edit()?;
-            let active = queue.consumer_active()?;
             let generation = queue
                 .stop_generation()?
                 .checked_add(1)
                 .context("stop count overflow")?;
             save(&queue.dir.join("stop-generation.json"), &generation)?;
-            // A second stop can upgrade a drain but cannot revoke a checkpoint.
-            let requested = active && (checkpoint || queue.checkpoint_requested()?);
-            if active {
-                save(&queue.dir.join("stop"), &json!({"checkpoint":requested}))?;
-            }
+            let (active, requested) = queue.drain(checkpoint)?;
             let mut result =
                 json!({"version":1,"stop_requested":active,"discovery_generation":generation});
             if checkpoint || requested {

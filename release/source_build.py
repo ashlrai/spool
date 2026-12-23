@@ -4,7 +4,7 @@ Rust embeds this module before install.py. No build or file access on import.
 """
 
 import base64
-from contextlib import contextmanager, ExitStack
+from contextlib import contextmanager, ExitStack, suppress
 from contextvars import ContextVar
 import gzip
 import hashlib
@@ -156,7 +156,9 @@ class SourceBuild:
             if not key:
                 continue
             integrity = package.get("integrity", "")
-            cls.check(package.get("resolved", "").startswith("https://registry.npmjs.org/")
+            # npm takes the install folder of each package from its key.
+            cls.check(key.startswith("node_modules/") and ".." not in key.split("/")
+                      and package.get("resolved", "").startswith("https://registry.npmjs.org/")
                       and re.fullmatch(r"sha512-[A-Za-z0-9+/]{86}==", integrity), "unsupported_lockfile")
             checksum = base64.b64decode(integrity[7:], validate=True).hex()
             path = Path(".npm/_cacache/content-v2/sha512") / checksum[:2] / checksum[2:4] / checksum[4:]
@@ -243,8 +245,12 @@ class SourceBuild:
         cls.run(root, env, ["node", "-e", node_check], "node_required")
         cls.run(root, env, ["npm", "--version"], "npm_required")
         cls.run(root, env, ["cargo", "--version"], "rust_required")
-        cls.npm_cache(desktop / "package-lock.json", home, fresh)
-        cls.rust_cache(root, home, fresh)
+        try:
+            cls.npm_cache(desktop / "package-lock.json", home, fresh)
+            cls.rust_cache(root, home, fresh)
+        except (AttributeError, KeyError, TypeError, ValueError) as error:
+            # Old formats lack whole tables. Damaged files may not parse.
+            raise SourceError("unsupported_lockfile") from error
         cls.run(desktop, env, ["npm", "ci", "--offline", "--ignore-scripts", "--no-fund", "--no-audit"],
                 "offline_npm_cache_required")
         for tree in (root, desktop / "src-tauri"):
@@ -281,18 +287,15 @@ class SourceBuild:
             try:
                 if not home.is_absolute() or ".." in home.parts:
                     raise OSError()
-                parent = directory(None, home.anchor)
-                for part in home.parts[1:]:
+                parent = None
+                for part in home.parts:
                     parent = directory(parent, part)
-                base = home
-                for part in ("", "Library", "Application Support", "Spool", "build-cache", "v1"):
+                base = home / "Library/Application Support/Spool/build-cache/v1"
+                for part in ("", *base.relative_to(home).parts):
                     if part:
-                        try:
+                        with suppress(FileExistsError):
                             os.mkdir(part, 0o700, dir_fd=parent)
-                        except FileExistsError:
-                            pass
                         parent = directory(parent, part)
-                        base /= part
                     info = os.fstat(parent)
                     mask = 0o077 if part in {"build-cache", "v1"} else 0o022
                     if info.st_uid != os.geteuid() or info.st_mode & mask:
@@ -330,8 +333,10 @@ class SourceBuild:
             finally:
                 _BUILD_LEASE.reset(token)
                 # Retain the lease through normal success and failure cleanup.
-                if os.path.samestat(info, os.stat(name, dir_fd=parent, follow_symlinks=False)):
-                    shutil.rmtree(name, dir_fd=parent)
+                # A folder that is gone or busy must not cost the build result.
+                with suppress(OSError):
+                    if os.path.samestat(info, os.stat(name, dir_fd=parent, follow_symlinks=False)):
+                        shutil.rmtree(name, ignore_errors=True, dir_fd=parent)
 
     @classmethod
     def build(cls, home, source, row, destination):

@@ -4,6 +4,11 @@ Spool works with the coding agents, plans, API credits and models you already
 have. Each one becomes a **worker** in your **pool**, the file `pool.json`. It
 says how to start the worker, which account pays and how much may be used.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/agents-dark.webp">
+  <img src="images/agents.webp" alt="The Agents page of the app. Six workers, each with the computer it runs on, what pays for it and whether it is busy.">
+</picture>
+
 ```sh
 spool init my-pool --all-in --track claude-cli,codex --connect claude,codex
 ```

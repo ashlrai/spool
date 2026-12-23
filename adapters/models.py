@@ -230,11 +230,14 @@ def cli(source):
     # environment as the installed usage collectors. Never launch a shell.
     home = os.environ.get("HOME") or (os.environ.get("USERPROFILE") if WINDOWS else None)
     require(home and os.path.isabs(home))
-    env = {"HOME": home, "PATH": os.environ["PATH"]}
+    path = os.pathsep.join(
+        entry for entry in os.environ["PATH"].split(os.pathsep) if os.path.isabs(entry)
+    )
+    env = {"HOME": home, "PATH": path}
     if WINDOWS:
         env.update(USERPROFILE=home, SYSTEMROOT=os.environ["SYSTEMROOT"])
     tool = source + (".exe" if WINDOWS else "")
-    binary = shutil.which(tool)
+    binary = shutil.which(tool, path=path)
     if not binary:
         raise FileNotFoundError(tool)
     require(os.path.isabs(binary))
@@ -247,7 +250,8 @@ def cli(source):
         deadline = time.monotonic() + TIMEOUT
         # Older releases can treat an unrecognized subcommand as a prompt.
         help_text = run_cli([binary, "--help"], cwd, env, deadline, help_only=True)
-        require(re.search(rb"(?m)^[ \t]+" + subcommand.encode() + rb"[ \t]+\S", help_text))
+        if not re.search(rb"(?m)^[ \t]+" + subcommand.encode() + rb"[ \t]+\S", help_text):
+            raise NotImplementedError(subcommand)
         reply = run_cli([binary, subcommand], cwd, env, deadline, rpc=is_codex)
         return reply if is_codex else agy(reply)
 
@@ -320,7 +324,7 @@ def candidates(source, text):
                 break
             continue
         if source == "codex":
-            if line.startswith("## "):
+            if re.match(r"#{1,2} ", line):
                 in_models = line.strip() == "## Featured models"
             if not in_models:
                 continue
@@ -328,7 +332,7 @@ def candidates(source, text):
                 r"^- \[[^\]]{1,120}\]\(/api/docs/models/((?:gpt-|o)[0-9][a-z0-9.-]*)\.md\)", line
             )
         elif source == "grok":
-            if line.startswith("### "):
+            if re.match(r"#{1,3} ", line):
                 in_models = line.strip() == "### Text API Pricing"
             if not in_models:
                 continue
@@ -420,6 +424,13 @@ def main(args):
     except FileNotFoundError:
         print(
             f"{args[0]} is not installed or not on PATH. Install it or fix PATH, then retry.",
+            file=sys.stderr,
+        )
+        return 1
+    except NotImplementedError as exc:
+        print(
+            f"The installed {args[0]} does not list the {exc} command in --help. "
+            f"Update {args[0]}, then retry.",
             file=sys.stderr,
         )
         return 1

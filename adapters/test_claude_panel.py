@@ -4,9 +4,7 @@ import json
 from pathlib import Path
 import re
 import runpy
-import subprocess
 import sys
-import tempfile
 import unittest
 from zoneinfo import ZoneInfo
 
@@ -447,7 +445,7 @@ precondition(grantField(kCFBooleanTrue,kAXElementBusyAttribute) == "busy")
 precondition(grantField(kCFBooleanFalse,kAXElementBusyAttribute) == nil)
 for extra in [table,button,Node("AXButton",[],"Next page"),Node("AXLink",[],"Show more"),
               Node("AXLandmarkNavigation",[],"Pagination"),Node("AXPopUpButton",[],"Filters"),
-              Node("AXDialog")] {
+              Node("AXButton",[],"Show 5 more"),Node("AXDialog")] {
     main.items.append(extra)
     precondition(capture() == nil)
     main.items.removeLast()
@@ -487,7 +485,11 @@ FileHandle.standardOutput.write(result)
 # the ones that ask macOS, so no permission, app or window is involved.
 CLAUDE_FIXTURE = r"""
 var fields = [AXUIElement:[String:Any]](), page = AXUIElementCreateApplication(900_000)
-func attr(_ node: AXUIElement, _ key: String) -> CFTypeRef? { fields[node]?[key] as CFTypeRef? }
+var reads = [AXUIElement:Int]()
+func attr(_ node: AXUIElement, _ key: String) -> CFTypeRef? {
+    if key == "AXRole" { reads[node,default:0] += 1 }
+    return fields[node]?[key] as CFTypeRef?
+}
 func areas(_ site: UsageSite = .claude) throws -> [AXUIElement] { [page] }
 
 func node(_ role: String, _ values: [String:Any] = [:], _ items: [AXUIElement] = []) -> AXUIElement {
@@ -503,7 +505,8 @@ func card(_ name: String, _ used: String, _ reset: String) -> AXUIElement {
 func rows(_ cards: [[String]], _ others: [AXUIElement] = []) -> [[String]]? {
     let dialog = node("AXGroup",["AXSubrole":"AXApplicationDialog"],[
         node("AXHeading",["AXTitle":"Usage"]),node("AXGroup",[:],cards.map { card($0[0],$0[1],$0[2]) })] + others)
-    page = node("AXWebArea",["AXURL":URL(string:UsageSite.claude.urls[0])!],[dialog])
+    let main = node("AXGroup",["AXSubrole":"AXLandmarkMain"],[dialog])
+    page = node("AXWebArea",["AXURL":URL(string:UsageSite.claude.urls[0])!],[main])
     return (try? View(at:UsageSite.claude.urls[0]))?.rows.sorted { $0[0] > $1[0] }
 }
 let week = ["This week","70% used","Resets Friday 6:00 PM"]
@@ -520,10 +523,18 @@ for bad in [["This week","70% used",""],["This week","70%",week[2]],["This week"
 for fable in [["Fable","5% used",""],["Fable","",week[2]]] { precondition(rows([week,fable]) == nil) }
 precondition(rows([week,["Extra usage","2% used",""]]) == [week])
 precondition(rows([week,week]) == nil && rows([credit,day]) == nil)
+// A confirmation inside Usage covers it like one beside it.
+let confirmation = node("AXGroup",["AXSubrole":"AXApplicationAlertDialog"],[node("AXButton",["AXTitle":"Cancel"])])
+precondition(rows([week],[confirmation]) == nil)
+// Two walks, the search for the heading, and one read for meters and offers.
+let note = node("AXStaticText",["AXValue":"Note"])
+reads = [:]
+precondition(rows([week],[note]) == [week] && reads[note] == 4)
 // A page that says it is loading can show 0% before the real number.
 fields = [:]
 _ = rows([week])
-for node in fields.keys where ["AXApplicationDialog","AXMeter"].contains(text(node,"AXSubrole")) {
+for node in fields.keys where role(node) == "AXWebArea"
+    || ["AXLandmarkMain","AXApplicationDialog","AXMeter"].contains(text(node,"AXSubrole")) {
     fields[node]![kAXElementBusyAttribute] = false
     precondition((try? View()) != nil)
     fields[node]![kAXElementBusyAttribute] = true
@@ -554,21 +565,7 @@ FileHandle.standardOutput.write(try panelData(View().payload()))
 @unittest.skipUnless(sys.platform == "darwin", "macOS Swift fixture")
 class ClaudePanel(unittest.TestCase):
     def run_fixture(self, code, *flags, data=b"", source=SOURCE):
-        options = dict(cwd="/", env={"PATH": "/usr/bin:/bin"}, capture_output=True)
-        if subprocess.run(["/usr/bin/xcode-select", "--print-path"], timeout=2, **options).returncode:
-            self.skipTest("No selected Apple developer tools")
-        swift = ["/usr/bin/swift", "-D", "SPOOL_RELOAD_TEST"]
-        source += "\n" + code
-        if flags:
-            with tempfile.TemporaryDirectory() as tmp:
-                script = Path(tmp) / "panel.swift"
-                script.write_text(source, encoding="utf-8")
-                result = subprocess.run([*swift, script, *flags], input=data, timeout=45, **options)
-        else:
-            result = subprocess.run([*swift, "-"], input=source.encode(), timeout=45, **options)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stderr, b"")
-        return result.stdout
+        return together.swift(self, "SPOOL_RELOAD_TEST", source + "\n" + code, *flags, data=data)
 
     def test_exact_reload_and_racing_tabs_without_chrome(self):
         self.assertEqual(self.run_fixture(FIXTURE), b"ok\n")

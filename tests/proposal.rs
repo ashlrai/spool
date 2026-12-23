@@ -263,6 +263,60 @@ fn an_interrupted_check_says_to_wait_or_close() {
 }
 
 #[test]
+fn an_answer_saved_with_a_byte_order_mark_is_accepted() {
+    let t = Lab::new();
+    let body = t.candidate("CASE_CORRECT\n").to_string();
+    t.write("return.json", format!("\u{feff}{body}"));
+    let receipt = t.get(&[SUBMIT, &["--file", "return.json"]].concat());
+    assert_eq!(receipt["status"], "submitted");
+    // The mark is not part of the answer.
+    assert_eq!(receipt, t.proposal(SUBMIT, Some(&body), 0));
+    t.clean();
+}
+
+#[test]
+fn the_same_answer_can_be_repeated_another_way() {
+    let t = Lab::new();
+    let answer = t.candidate("CASE_CORRECT\n");
+    let body = answer.to_string();
+    let mcp = [SUBMIT, &["--mcp"]].concat();
+    let first = t.proposal(&mcp, Some(&body), 0);
+    assert_eq!(first["replayed"], false);
+    let row = t.row();
+    assert_eq!(row["source"], "mcp");
+    // The reply was lost, so the operator hands in the same answer.
+    assert_eq!(row, t.proposal(SUBMIT, Some(&body), 0));
+    let again = t.proposal(&mcp, Some(&body), 0);
+    assert_eq!(again["replayed"], true);
+    assert_eq!(again["submission_sha256"], first["submission_sha256"]);
+    let other = json!({"version":1,"request_sha256":answer["request_sha256"],
+        "edits":{"slot.txt":"CASE_WRONG\n"}});
+    t.proposal(SUBMIT, Some(&other.to_string()), 2);
+    assert_eq!(row, t.row());
+    t.clean();
+}
+
+#[test]
+fn an_answered_request_is_not_handed_out_again() {
+    let t = Lab::new();
+    let body = t.candidate("CASE_WRONG\n").to_string();
+    let receipt = t.proposal(SUBMIT, Some(&body), 0);
+    let assert_answered = || {
+        let err = t.proposal(READ, None, 2);
+        let text = err.as_str().unwrap();
+        assert!(text.contains("already has an answer"), "{text}");
+    };
+    assert_answered();
+    // The same answer can still be repeated after a lost reply.
+    assert_eq!(receipt, t.proposal(SUBMIT, Some(&body), 0));
+    let review = t.get(REVIEW);
+    let pin = review["review_sha256"].as_str().unwrap();
+    assert_eq!(t.with_pin("verify", pin, 1)["status"], "failed");
+    assert_answered();
+    t.clean();
+}
+
+#[test]
 fn a_rejected_candidate_never_creates_a_verified_patch_or_a_second_attempt() {
     let t = Lab::new();
     let review = t.stage("CASE_WRONG\n");

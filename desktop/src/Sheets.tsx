@@ -3,11 +3,12 @@ import { ArrowRight, Check, ChevronRight, Clipboard, Copy, Download, FileDiff, G
 import { Brand } from './brands'
 import { inventory, isCredit, kinds, linksOf, nodeStates, ownLimit, readAt, ties, why } from './inventory'
 import { numbered, placeOf, places } from './layout'
-import { absolute, count, currentJobs, duration, elapsed, formatNum, jobName, jobSays, jobsOf, lastUsed, meterName, modelName, named, otherCapabilities, outdated, percent, plain, pretty, readingValid, recent, runName, shortId, targetLabel, targetReady, tones, until, views, waits, workerName, workerState } from './model'
+import { absolute, count, currentJobs, duration, elapsed, formatNum, jobName, jobSays, jobsOf, lastUsed, meterName, modelName, named, otherCapabilities, outdated, percent, plain, pretty, readingValid, recent, runName, running, shortId, targetLabel, targetReady, tones, until, views, waits, workerName, workerState } from './model'
 import { hostIn, hostName, loginOf } from './names'
 import { KeySheet } from './Keys'
 import { RowMark } from './Resources'
 import { AddJob, LeaderOrder, NewFactory, Review, Settings, SetupGuide, WorkControls } from './Factory'
+import { SwitchFactory } from './Factories'
 import { CheckRow, Detail, Dot, Empty, Host, Kbd, Modal, Spin, State, Status, Switch, WorkerLabel, WorkerMark, WorkerNames, ResourceName } from './ui'
 import { PhoneAccess } from './Phone'
 import { NoteBar, NoteList, ReviseBar, takesNotes, useNotes } from './Notes'
@@ -28,7 +29,7 @@ function NodeDetail({app,id,report}:{app:App;id:string;report:TopologyReport}){
   if(!node)return null
   const host=row?.kind==='computer',mode=row?.mode??'idle',{remaining_bps:left,reset_at:end,observed_at:seen}=node
   const facts=[left!=null&&node.state!=='stale'&&percent(left/100)+' left',end&&(node.kind==='account'?'Ends in ':'Resets in ')+until(end,app.now),seen&&'Seen '+elapsed(seen,app.now).toLowerCase()].filter(Boolean)
-  return <Modal app={app} title={row?.name??node.label}>
+  return <Modal app={app} own title={row?.name??node.label}>
     <div className="body">
       <div className="between"><span className="inlineName">{row?<RowMark row={row}/>:<Brand id={node.provider||node.label} size={20}/>}{row?kinds[row.kind]:pretty(node.kind)}{row?.host&&' on '+hostIn(row.host)}</span>
         {row&&<span className={'status '+tones[mode]}><Dot tone={tones[mode]}/>{row.state}</span>}</div>
@@ -50,14 +51,14 @@ function SignIn({app,provider,host}:{app:App;provider?:string|null;host?:string|
 }
 function AgentDetail({app,id,report}:{app:App;id:string;report?:TopologyReport|null}){
   const s=app.snapshot!, w=s.workers[id]
-  if(!w)return s.disabled_workers[id]?<Modal app={app} title={workerName(id)}><div className="body"><p>Turned off in the pool file. Remove <code>"disabled": true</code> from <code>{id}</code> there to use it again.</p>
+  if(!w)return s.disabled_workers[id]?<Modal app={app} own title={workerName(id)}><div className="body"><p>Turned off in the pool file. Remove <code>"disabled": true</code> from <code>{id}</code> there to use it again.</p>
     <Ties app={app} id={'worker:'+id} report={report}/></div></Modal>:<Modal app={app} title="Agent unavailable"><p className="body">Reopen the pool to see its current agents.</p></Modal>
   const jobs=currentJobs(s).filter(j=>j.writer===id)
   // The route of an agent alone, with its own name, says nothing new.
   const routes=Object.entries(s.actions).filter(([name,a])=>(a.readers.length||name!==id)&&(a.writer===id||a.readers.includes(id)))
   const row=inventory(s,null).find(r=>r.worker===id)!,g=s.groups[w.group],near=Object.keys(s.workers).filter(k=>k!==id&&s.workers[k].group===w.group)
   const capabilities=otherCapabilities(w),[reason,help]=why(s,id,w),own=ownLimit(g),now=jobsOf(s,id)
-  return <Modal app={app} title={workerName(id)}>
+  return <Modal app={app} own title={workerName(id)}>
     <div className="body">
       <div className="between"><span className="inlineName"><WorkerMark id={id} size={22}/>{kinds[row.kind]} on {hostIn(row.host!)}</span><span className="inlineName"><State id={id} s={s}/><Switch name={workerName(id)} on={!w.off} run={on=>void app.turn(id,on)}/></span></div>
       {w.off?<p className="hint">Turned off on this computer. It finishes what it is doing and gets no new work.</p>:
@@ -131,7 +132,7 @@ function JobSheet({app,job:j,diff,focus}:{app:App;job:Job;diff:boolean;focus?:st
   })
   const community=details?.family==='community-pace'||j.id.startsWith('community-')
   const s=app.snapshot!, says=jobSays(s,j), why=named(j.why??'',s)
-  return <Modal app={app} title={jobName(j.id)} wide>
+  return <Modal app={app} own title={jobName(j.id)} wide>
     <div className="body">
       <div className="jobMeta"><Status state={j.status}/>
         {j.calling?<><WorkerNames ids={j.calling.workers}/><span>{j.calling.role==='reader'?'reviewing':'writing'}, attempt {j.calling.step}, {duration(app.now-j.calling.at)}</span></>:
@@ -168,7 +169,7 @@ function JobSheet({app,job:j,diff,focus}:{app:App;job:Job;diff:boolean;focus?:st
       {j.status==='held'&&!j.pending&&<button className="btn" onClick={()=>app.control('retry',j.id)}>Try again</button>}
       {[...waits,'held'].includes(j.status)&&!j.pending&&<button className="btn" onClick={()=>app.control('cancel',j.id)}>Cancel job</button>}
       {j.status!=='verified'&&<button className="btn" onClick={app.close}>Close</button>}
-      {!s.queue.consumer_active&&!outdated(s,j)&&waits.includes(j.status)&&
+      {!running(s)&&!outdated(s,j)&&waits.includes(j.status)&&
         <button className="btn primary" onClick={()=>app.open({type:'work'})}>{s.queue.paused?'Allow new work':'Run queue'}</button>}
     </div>
   </Modal>
@@ -184,7 +185,7 @@ function ChallengeDetail({app,challenge:c}:{app:App;challenge:Challenge}){
     const item=await app.call<Case>({op:'demo',challenge:c.id})
     app.open({type:'case',item})
   })
-  return <Modal app={app} title={c.title}>
+  return <Modal app={app} own title={c.title}>
     <div className="body">
       <p className="statement">{c.description}</p>
       <div className="hint">{c.goal}</div>
@@ -249,6 +250,7 @@ function CommandMenu({app}:{app:App}){
       return {name:views[page],note:place&&places[place]!==views[page]?places[place]:'',also:before[page],key:at<0?'':String((at+1)%10),run:()=>app.navigate(page)}}),
     {name:'New job',key:'N',run:()=>{if(app.requireTrust())app.open({type:'add'})}},
     {name:'Settings',key:',',run:()=>app.open({type:'access'})},
+    {name:'Switch factory',key:'',run:()=>app.open({type:'switch'})},
     {name:'Phone access',key:'',run:()=>{if(app.requireTrust())app.open({type:'phone'})}},
     {name:'Leader order',key:'',run:()=>app.open({type:'route'})},
     {name:'Refresh usage and probes',key:'R',run:()=>{app.close();void app.pull(true)}},
@@ -279,6 +281,7 @@ function CommandMenu({app}:{app:App}){
 export function Sheets({app,sheet}:{app:App;sheet:Sheet}){
   switch(sheet.type){
     case 'factory':return <NewFactory app={app} starter={sheet.starter}/>
+    case 'switch':return <SwitchFactory app={app}/>
     case 'access':return <Settings app={app}/>
     case 'route':return <LeaderOrder app={app}/>
     case 'phone':return <PhoneAccess app={app}/>
@@ -292,7 +295,7 @@ export function Sheets({app,sheet}:{app:App;sheet:Sheet}){
     case 'case':return <CaseDetail app={app} item={sheet.item} job={sheet.job}/>
     case 'challenge':return <ChallengeDetail app={app} challenge={sheet.challenge}/>
     case 'command':return <CommandMenu app={app}/>
-    case 'trace':return <Modal app={app} title={runName(sheet.run)} wide><div className="body"><TraceView app={app} run={sheet.run} focus={sheet.call}/></div></Modal>
+    case 'trace':return <Modal app={app} own title={runName(sheet.run)} wide><div className="body"><TraceView app={app} run={sheet.run} focus={sheet.call}/></div></Modal>
     case 'job':{
       const job=app.snapshot?.queue.jobs.find(j=>j.id===sheet.id)
       return job?<JobSheet app={app} job={job} diff={!!sheet.diff} focus={sheet.call}/>:<Modal app={app} title="Missing job"><p className="body">This job is missing from the latest queue receipt.</p></Modal>
