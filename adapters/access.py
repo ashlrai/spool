@@ -148,17 +148,10 @@ def run(exe, tool, args, folder, deadline):
         return code, re.sub(r"\x1b\[[0-9;]*m", "", body.decode("utf8")).replace("\r\n", "\n").replace("\r", "\n").strip()
     except Exception:
         if child.returncode is None:
-            try:
-                if WINDOWS:
-                    child.kill()
-                else:
-                    os.killpg(child.pid, signal.SIGKILL)
-            except OSError:
-                pass
-            try:
+            with suppress(OSError):
+                child.kill() if WINDOWS else os.killpg(child.pid, signal.SIGKILL)
+            with suppress(OSError, subprocess.TimeoutExpired):
                 child.wait(timeout=0.25)
-            except (OSError, subprocess.TimeoutExpired):
-                pass
         raise
 
 
