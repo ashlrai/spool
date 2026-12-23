@@ -41,15 +41,18 @@ LIMIT = 2 * 1024 * 1024
 TIMEOUT = 25
 ENTRIES, TEXT, TITLE = 8, 6000, 160
 NPM_NAME = re.compile(r"(?:@[a-zA-Z0-9_.-]+/)?[a-zA-Z0-9_.-]+")
-NPM_SOURCE = {".js", ".mjs", ".cjs", ".ts", ".mts", ".cts"}
+NPM_SOURCE = {".js", ".mjs", ".cjs", ".ts", ".mts", ".cts", ".jsx", ".tsx"}
 NPM_IMPORT_METHOD = "Static scan of committed JS/TS source for literal imports and require calls"
 JS_WORD = re.compile(r"(?:[^\W\d]|\$)[\w$]*")
 JS_TOKEN = re.compile(
     r"""(?P<skip>\s+|//[^\n]*|/\*.*?\*/|\A\#![^\n]*)"""
     r"""|(?P<string>"(?:[^"\\\r\n]|\\.)*"|'(?:[^'\\\r\n]|\\.)*')"""
     r"""|(?P<template>`(?:[^`\\]|\\.)*`)"""
-    r"""|(?P<other>(?:[^\W\d]|\$)[\w$]*|.)""", re.S,
+    r"""|(?P<other>(?:[^\W\d]|\$)[\w$]*|=>|&&|\|\||.)""", re.S,
 )
+JS_REGEX = re.compile(r"/(?:\\[^\n]|\[(?:\\[^\n]|[^\]\\\n])*\]|[^/\[\\\n])+/[a-zA-Z]*")
+JSX_TAG = re.compile(r"""<(/?)([\w.:\-]*)(?:\s+(?:"[^"]*"|'[^']*'|[^<>{}'"/])*)?(/?)>""")
+JS_EXPRESSION_START = {"=", "(", "[", "{", ",", ":", "?", ";", "return", "=>", "!", "&&", "||"}
 SEMVER_VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9.-]+)?(?:\+[a-zA-Z0-9.-]+)?")
 GEM_VERSION = re.compile(r"[0-9]+(?:\.[a-zA-Z0-9]+)*")
 GEM_SPEC = re.compile(rf"    ([a-zA-Z0-9_.-]+) \(({GEM_VERSION.pattern})(?:-[a-zA-Z0-9_.-]+)?\)")
@@ -633,16 +636,48 @@ def js_import_target(tokens, index, keyword):
     return tokens[index + 1] if tokens[index] == "from" else ""
 
 
+def jsx_end(source, start):
+    stack = []
+    begin = start
+    for tag in JSX_TAG.finditer(source, start):
+        if re.search(r"[<>{}]", source[start:tag.start()]):
+            return begin
+        closing, name, empty = tag.groups()
+        if closing:
+            if not stack or stack.pop() != name:
+                return begin
+        elif not empty:
+            stack.append(name)
+        if not stack:
+            return tag.end()
+        start = tag.end()
+    return begin
+
+
 def js_imports(source):
     tokens, lines = [], []
-    line, complete = 1, True
-    for match in JS_TOKEN.finditer(source):
+    line, end, complete = 1, 0, True
+    while end < len(source):
+        match = JS_TOKEN.match(source, end)
+        end = match.end()
         token = match[0]
         kind = match.lastgroup
         if kind != "skip":
-            if token in ("/", "'", '"', "`", "\\") or (
-                    kind == "template" and "${" in token) or (
-                    token == "<" and re.match(r"[A-Za-z/>]", source[match.end():match.end() + 1])):
+            previous = tokens[-1] if tokens else ";"
+            if token == "/" and previous in JS_EXPRESSION_START:
+                regex = JS_REGEX.match(source, match.start())
+                if not regex:
+                    complete = False
+                    break
+                end, token = regex.end(), regex[0]
+            elif token == "<" and previous in JS_EXPRESSION_START and re.match(r"[A-Za-z>]", source[end:end + 1]):
+                end = jsx_end(source, match.start())
+                complete = False
+                if end == match.start():
+                    break
+                token = source[match.start():end]
+            elif token in ("'", '"', "`", "\\") or token == "/" and previous in (")", "}") or (
+                    kind == "template" and "${" in token):
                 complete = False
                 break
             tokens.append(token)
@@ -694,7 +729,7 @@ def npm_import_evidence(root, names):
         rel = Path(os.fsdecode(raw))
         if "node_modules" in rel.parts or rel.name.endswith((".d.ts", ".d.mts", ".d.cts")):
             continue
-        if rel.suffix in (".jsx", ".tsx", ".vue", ".svelte"):
+        if rel.suffix in (".vue", ".svelte"):
             complete = False
         if rel.suffix not in NPM_SOURCE:
             continue

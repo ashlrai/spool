@@ -347,6 +347,15 @@ class NpmRepairTests(unittest.TestCase):
                   "export * as ns from '@scope/third';\n")
         self.assertEqual(news.js_imports(source), ({"first": 2, "second": 3, "@scope/third": 4}, True))
 
+    def test_import_scan_recovers_after_regex_comparison_and_simple_jsx(self):
+        source = ("const pattern = /[x]require('regex-decoy')/;\n"
+                  "const compare = a<b && b/2;\n"
+                  "const ui = <><div>require('jsx-decoy')</div><Item /></>;\n"
+                  "import 'actual';\n")
+        self.assertEqual(news.js_imports(source), ({"actual": 4}, False))
+        self.assertEqual(news.js_imports(source[:source.index("const ui")] + "import 'actual';"),
+                         ({"actual": 3}, True))
+
     def test_repairs_a_nested_project_and_reports_repository_relative_paths(self):
         project = self.root / "desktop"
         project.mkdir()
