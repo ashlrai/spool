@@ -1,6 +1,7 @@
 import { useState, type FormEvent, type ReactNode } from 'react'
 import { ChevronRight, Copy } from 'lucide-react'
 import { NeedAccess } from './Benefit'
+import { useLasting } from './lasting'
 import { Bars, type Bar } from './Bars'
 import { count, elapsed, formatNum } from './model'
 import { Phrase } from './Reading'
@@ -157,8 +158,8 @@ export function Improve({app}:{app:App}){
   const trusted=!!app.session?.access.trusted
   const report=useReport<Loop>(app,trusted?{op:'improve'}:null,4000)
   const [fresh,setFresh]=useState<Loop|null>(null)
-  const [area,setArea]=useState('')
-  const [text,setText]=useState('')
+  const [area,setArea]=useLasting('improve.area','')
+  const [text,setText]=useLasting('improve.text','')
   const [note,setNote]=useState('')
   const [formError,setFormError]=useState('')
   const [acting,setActing]=useState(false)

@@ -310,7 +310,7 @@ impl Hub<'_> {
     pub fn call(dir: &Path, argv: &[&str], input: &[u8]) -> Result<transport::Output> {
         let mut full: Vec<String> = vec![];
         if accounts::covers(dir) {
-            let me = std::env::current_exe()?;
+            let me = crate::upkeep::program()?;
             full.push(me.to_str().context("expected a UTF-8 path")?.into());
             full.extend(["as".into(), "--".into()]);
         }

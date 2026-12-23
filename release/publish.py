@@ -38,8 +38,8 @@ BREW = (
     ("linux", "arm", "aarch64-unknown-linux-gnu"),
     ("linux", "intel", "x86_64-unknown-linux-gnu"),
 )
-# Spool replaces the worker on another computer only if this list has it.
-WORKER = "adapters/worker.py"
+# Spool replaces these on another computer only if this file lists them.
+SENT = {"PREVIOUS": "adapters/worker.py", "PREVIOUS_FENCES": "adapters/fence.py"}
 WORKERS = "src/peer.rs"
 # A release waits so many minutes for an agent to write what is new.
 PATIENCE = 8
@@ -346,23 +346,21 @@ def entry(tag, before):
     return text.strip() + (f"\n\nSpool made {len(own)} of the changes since {before} by itself." if own else "")
 
 
-def worker():
-    return hashlib.sha256((ROOT / WORKER).read_bytes()).hexdigest()
-
-
-def listed():
-    """Whether later versions will know the worker that goes out now."""
-    return worker() in (ROOT / WORKERS).read_text(encoding="utf-8")
+def unlisted():
+    """What goes out now and later versions would not know, for each list."""
+    known = (ROOT / WORKERS).read_text(encoding="utf-8")
+    sent = {name: hashlib.sha256((ROOT / file).read_bytes()).hexdigest() for name, file in SENT.items()}
+    return {name: digest for name, digest in sent.items() if digest not in known}
 
 
 def state(tag, text):
     """Write a version everywhere, its worker, and what is new in it."""
     bump(ROOT, tag[1:])
-    if not listed():
-        path, first = ROOT / WORKERS, "const PREVIOUS: &[&str] = &[\n"
+    for name, digest in unlisted().items():
+        path, first = ROOT / WORKERS, f"const {name}: &[&str] = &[\n"
         old = path.read_text(encoding="utf-8")
-        require(first in old, f"{WORKERS} has no list of workers.")
-        path.write_text(old.replace(first, f'{first}    "{worker()}", // {tag}\n'), encoding="utf-8")
+        require(first in old, f"{WORKERS} has no list {name}.")
+        path.write_text(old.replace(first, f'{first}    "{digest}", // {tag}\n'), encoding="utf-8")
     if text:
         path = ROOT / CHANGELOG
         old, date = path.read_text(encoding="utf-8"), datetime.now(timezone.utc).date()
@@ -450,7 +448,7 @@ def publish(given, every=0):
     if not at and seen and run("git", "log", "--format=%h", "--grep=^Spool-Job: ", f"{seen}..{head}"):
         return say(f"More came in since {seen[:12]} that no judge has read yet, so {tag} waits.")
     found = changelog.find((ROOT / CHANGELOG).read_text(encoding="utf-8"), tag)
-    if not at and not (found and tag == "v" + version(ROOT) and listed()):
+    if not at and not (found and tag == "v" + version(ROOT) and not unlisted()):
         # The program tells what is new in it, so its source has to say it before the tag.
         text = "" if found else given or entry(tag, before)
         newest_main()
