@@ -128,17 +128,13 @@ impl Watch {
                 next = Instant::now() + SWEEP.max(began.elapsed() * 10);
                 // Settle a hold, and try a missing disk again after the sweep.
                 if full || disk.is_none() {
-                    if look.as_ref().is_ok_and(|look| look.busy) {
-                        busy = true;
-                        if !self.judge(read().as_ref(), found.as_ref()) {
-                            found = None;
-                            busy = false;
-                        }
-                    } else {
+                    busy = look.as_ref().is_ok_and(|look| look.busy);
+                    if !busy {
+                        found = Some(look.map(|look| look.takes()));
+                    }
+                    if !self.judge(read().as_ref(), found.as_ref()) {
+                        found = None;
                         busy = false;
-                        let takes = look.map(|look| look.takes());
-                        let still = self.judge(read().as_ref(), Some(&takes));
-                        found = still.then_some(takes);
                     }
                 }
             }
