@@ -497,3 +497,46 @@ test("missing site access explains how to re-enable it and recovers on the next 
   await unreadable.click();
   assert.match(unreadable.titles.at(-1), /claude: dashboard unavailable$/);
 });
+
+test("loading tab updates that keep ownership do not burn read attempts", async () => {
+  const w = worker({
+    open: (tab, { chrome, wait }) => {
+      tab.status = "loading";
+      for (let i = 1; i <= 25; i++) {
+        wait(i * 100).then(() => {
+          chrome.tabs.onUpdated.fire(tab.id, { title: "Loading " + i }, { ...tab });
+        });
+      }
+      wait(3000).then(() => {
+        tab.status = "complete";
+        chrome.tabs.onUpdated.fire(tab.id, { status: "complete" }, { ...tab });
+      });
+    },
+  });
+  await w.click();
+  assert.deepEqual(w.sent[0].payload.rows, rows);
+  assert.deepEqual(w.closed, [1]);
+  assert.equal(w.loading, 1);
+
+  for (const breakTab of [
+    (tab, chrome) => {
+      tab.url = "https://claude.ai/login";
+      chrome.tabs.onUpdated.fire(tab.id, { url: tab.url }, { ...tab });
+    },
+    (tab, chrome) => {
+      chrome.tabs.onUpdated.fire(tab.id, { pinned: true }, { ...tab, pinned: true });
+    },
+  ]) {
+    const lost = worker({
+      open: (tab, { chrome, wait }) => {
+        tab.status = "loading";
+        wait(200).then(() => breakTab(tab, chrome));
+      },
+    });
+    await lost.click();
+    assert.equal(lost.sent[0].payload.rows, null);
+    assert.deepEqual(lost.closed, []);
+    assert.equal(lost.session["paused.claude"], true);
+    assert.equal(lost.sent[0].payload.observed_at, 2_000_000_000);
+  }
+});

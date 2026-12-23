@@ -72,7 +72,7 @@ chrome.tabs.onUpdated.addListener((id, change, tab) => {
   if (!state) return;
   if ("groupId" in change || "pinned" in change || "mutedInfo" in change) owned.delete(id);
   else inspect(state, tab);
-  wake(id);
+  if (owned.get(id) !== state || state.loaded) wake(id);
 });
 
 async function current(state) {
