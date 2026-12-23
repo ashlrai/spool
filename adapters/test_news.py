@@ -624,6 +624,8 @@ class CargoRepairTests(unittest.TestCase):
         command = args[1:]
         if command == ["metadata", "--locked", "--offline", "--no-deps", "--format-version", "1"]:
             deps = [dict(name=name, req="=1.0.0", source=self.registry) for name in ("good", "broken", "unfixed")]
+            if 'good-alias = {' in manifest:
+                deps[0]["rename"] = "good-alias"
             deps += [dict(name="local", req="=1.0.0", path="local", source=None),
                      dict(name="gitdep", req="=1.0.0", source="git+https://example.invalid/repo")]
             out = json.dumps({"workspace_root": str(root), "packages": [{
@@ -632,7 +634,10 @@ class CargoRepairTests(unittest.TestCase):
         elif command[:2] == ["update", "--package"]:
             name, flag, version = command[2:]
             self.assertEqual(flag, "--precise")
-            self.assertIn(f'{name} = "={version}"', manifest)
+            if name == "good" and 'good-alias = {' in manifest:
+                self.assertIn(f'good-alias = {{ package = "good", version = "={version}" }}', manifest)
+            else:
+                self.assertIn(f'{name} = "={version}"', manifest)
             lock = (root / "Cargo.lock").read_text(encoding="utf-8")
             lock = lock.replace(self.section(name, "1.0.0", self.registry), self.section(name, version, self.registry))
             if self.drift == "lock":
@@ -684,6 +689,7 @@ class CargoRepairTests(unittest.TestCase):
         rows = {row["package"]: row for row in batch["repairs"]}
         self.assertEqual({name: row["reached"] for name, row in rows.items()},
                          {"good": "imported", "broken": "not imported", "unfixed": "not imported"})
+        self.assertIn("normalized crate name as a guess", rows["broken"]["reachability_method"])
         self.assertEqual(rows["good"]["patch"], single["patch"])
         self.assertEqual(rows["broken"]["attempts"], [
             {"fixed": "1.0.1", "status": "tests_failed", "test_exit": 101},
@@ -693,6 +699,22 @@ class CargoRepairTests(unittest.TestCase):
         self.assertIn("Remove or replace", rows["unfixed"]["fixes"][0]["mitigation"])
         subprocess.run(["git", "apply", "--check", "-"], cwd=self.root.parent, input=single["patch"].encode(), check=True)
         self.assertEqual(self.command(self.root, ["git", "status", "--porcelain"], capture=True).stdout, b"")
+
+    def test_cargo_reports_imports_of_renamed_exact_direct_dependencies(self):
+        manifest = self.manifest.replace('good = "=1.0.0"',
+                                         'good-alias = { package = "good", version = "=1.0.0" }')
+        (self.root / "Cargo.toml").write_text(manifest, encoding="utf-8")
+        (self.root / "project.rs").write_text("use good_alias::item;\n", encoding="utf-8")
+        self.commit(self.root.parent, ["Cargo.toml", "project.rs"])
+        single = self.single()
+        batch = news.cargo_repair_all(self.root)
+        row = next(row for row in batch["repairs"] if row["package"] == "good")
+        for result in (single, row):
+            self.assertEqual(result["status"], "tested")
+            self.assertEqual(result["reached"], "imported")
+            self.assertEqual(result["reachability_location"], {"file": "project.rs", "line": 1})
+            self.assertIn("Cargo.toml dependency key", result["reachability_method"])
+            self.assertIn('+good-alias = { package = "good", version = "=1.0.1" }', result["patch"])
 
     def test_cargo_refuses_unrelated_changes_empty_test_runs_and_vendoring(self):
         for self.drift, message in (("lock", "selected locked crate"), ("source", "changed the repair diff"),
