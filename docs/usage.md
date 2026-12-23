@@ -91,6 +91,9 @@ its `past` periods. Shares are in hundredths of a percent, so 2000 is 20 percent
 between `low_bps` and `high_bps`, and `sure` says that both are known and close.
 `used_up_at` is when nothing is left, and `held_by` the window that holds the work back.
 
+To use only that, or to keep a part of every plan for yourself, [say how much Spool may
+use](all-in.md#how-much-it-may-use).
+
 ## What to use first
 
 ```sh

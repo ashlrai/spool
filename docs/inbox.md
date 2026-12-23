@@ -67,7 +67,7 @@ other kinds they offer it below the first. In a terminal, put commas between the
 | A question of an agent | One of its choices, **You decide**, or your own words |
 | A step of the [leader](lead.md#it-acts) that can cost money, or that nobody can take back | Do it, or no |
 | A job whose check broke, or that needs a file as it was | Try it again, or cancel it |
-| A job from before the pool changed, which nobody takes | Add it again as it was, or cancel it |
+| A step of a plan, or another job that was approved for the pool as it was before you changed it | Cancel it, or leave it |
 | A job that failed | Try it again, drop it, see what happened, or say what should change. With your words an agent starts again |
 | A change that you [sent back](queue.md#send-a-patch-back) | It is good, or say what should still change |
 | A call that broke off | It stopped, so give the job up. Only somebody at the computer can know that. Without an answer the job goes on once the time of the call is up |
@@ -109,7 +109,6 @@ lists them, and `--off` turns one off.
 | Kind | What Spool does |
 | --- | --- |
 | `held` | It tries a job that broke off again |
-| `stale` | It adds a job again when the pool changed after it was added |
 | `question` | It tells agents to decide their questions themselves |
 | `failed` | It lets failed jobs go |
 | `review` | It lets a change go that came back as you asked |

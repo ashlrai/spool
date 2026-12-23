@@ -18,7 +18,7 @@ function fill(node, props, kids) {
 // As in `h('p.soft', { id }, 'Text')`.
 const make = space => (name, ...kids) => {
   const [tag, ...kinds] = name.split('.'), props = kids[0]?.constructor === Object && kids.shift()
-  return fill(document.createElementNS(space, tag), { class: kinds.join(' ') || null, ...props }, kids)
+  return fill(document.createElementNS(space, tag), { ...props, class: [...kinds, props?.class].filter(Boolean).join(' ') || null }, kids)
 }
 const h = make('http://www.w3.org/1999/xhtml'), s = make('http://www.w3.org/2000/svg')
 

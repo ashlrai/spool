@@ -80,13 +80,13 @@ pub enum Command {
     },
     /// Allow new jobs again. Starts no shift.
     Resume,
+    /// Start a shift or an improvement loop again that ended without being told to.
+    Again,
     /// Cancel a job. An agent that works on it is ended. What it spent stays spent.
     Cancel { id: String },
     /// Cancel a plan and its waiting job. A job that runs goes on.
     CancelPlan { id: String },
     /// Put a held job back in line after you fixed what held it.
-    ///
-    /// One from before the pool changed is added again under a new name.
     Retry { id: String },
     /// Send a note to an unfinished job. All its later calls get it.
     ///
@@ -244,6 +244,12 @@ impl Entry {
             self.status,
             Status::Queued | Status::Blocked | Status::Running | Status::Paused | Status::Uncertain
         )
+    }
+
+    /// Whether it was approved for one version of the pool: a step of a plan, a find or
+    /// a message of a team. Any other job outlives an edit of the pool.
+    fn pinned(&self) -> bool {
+        self.plan.is_some() || self.grant_sha256.is_some() || self.identity.team_sha256.is_some()
     }
 
     /// Whether something can still become of it.
@@ -476,7 +482,7 @@ impl Queue<'_> {
         Ok(Some(json!({"reason":"update","until":until})))
     }
     pub(crate) fn holding(&self) -> Result<bool> {
-        Ok(self.hold()?.is_some())
+        Ok(crate::crashes::closed() || self.hold()?.is_some())
     }
     fn tell_hold(&self, report: &mut Value) -> Result<()> {
         if let Some(hold) = self.hold()? {
@@ -879,9 +885,13 @@ impl Queue<'_> {
     }
     fn duplicate(&self, id: &str, identity: &Identity, priority: u8) -> Result<Value> {
         let existing = self.get(id)?;
+        let mut known = existing.identity.clone();
+        if !existing.pinned() {
+            known.pool_sha256.clone_from(&identity.pool_sha256);
+        }
         ensure!(
-            &existing.identity == identity && existing.priority == priority,
-            "ID belongs to a different submission, with another mission, pool or priority. \
+            &known == identity && existing.priority == priority,
+            "ID belongs to a different submission, with another mission or priority. \
              Use a new ID"
         );
         // A crash can leave the receipt behind its run and reservation.
@@ -1233,25 +1243,6 @@ impl Queue<'_> {
         Ok(serde_json::to_value(e)?)
     }
 
-    /// Try a job again. Nobody takes one from before the pool changed, so that is
-    /// added once more as it was, and the old one ends.
-    fn retry(&self, id: &str, pool: &Pool) -> Result<Value> {
-        let (e, pool_sha256) = (self.get(id)?, hash(pool)?);
-        if !e.open() || e.identity.pool_sha256 == pool_sha256 {
-            return self.control(id, true);
-        }
-        ensure!(
-            e.plan.is_none() && e.grant_sha256.is_none() && e.identity.team_sha256.is_none(),
-            "what added this job has to add it again"
-        );
-        ensure!(self.idle(&e)?, "its agent may still work");
-        let mut snapshot = self.frozen(&e)?;
-        snapshot.identity.pool_sha256 = pool_sha256;
-        let made = self.publish(next_name(self.state, id), e.priority, snapshot)?;
-        self.control(id, false)?;
-        Ok(made)
-    }
-
     /// The file that drops a job as soon as nobody works on it. The agent that
     /// works on it is ended for that.
     pub(crate) fn wish(&self, run: &str) -> Option<PathBuf> {
@@ -1480,7 +1471,8 @@ pub(crate) fn activity(
         }
         let status = row["status"].as_str().context("invalid receipt status")?;
         *all_counts.entry(status.into()).or_default() += 1;
-        if e.identity.pool_sha256 == pool_hash {
+        // The next shift takes the others along to its pool.
+        if e.identity.pool_sha256 == pool_hash || e.open() && !e.pinned() {
             *counts.entry(status.into()).or_default() += 1;
             units = units
                 .checked_add(row["units"].as_u64().context("invalid units")?)
@@ -1552,6 +1544,10 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
             });
             Ok(result)
         }
+        Command::Again => crate::again::all(state),
+        Command::Work(opts) if opts.background => {
+            crate::again::background(state, crate::again::SHIFT, opts.for_seconds, opts.wait)
+        }
         Command::Pause | Command::Resume => {
             let pause = matches!(command, Command::Pause);
             let _lock = queue.edit()?;
@@ -1574,6 +1570,7 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
         }
         Command::Cancel { id } => queue.control(&id, false),
         Command::CancelPlan { id } => advance::inbox::cancel(&queue, &id),
+        Command::Retry { id } => queue.control(&id, true),
         Command::Note { id, text } => queue.add_note(&id, &text.map_or_else(notes::stdin, Ok)?),
         Command::Notes { id } => queue.note_report(&id),
         Command::Describe { id } => {
@@ -1618,7 +1615,6 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
                 }
                 Command::Advance(options) => advance::run(&queue, &pool, pool_path, options),
                 Command::Add(s) => queue.add(s, &pool),
-                Command::Retry { id } => queue.retry(&id, &pool),
                 Command::Revise { job, id, text } => {
                     queue.revise(&job, id, &text.map_or_else(notes::stdin, Ok)?, &pool)
                 }

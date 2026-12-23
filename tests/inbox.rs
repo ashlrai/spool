@@ -600,8 +600,7 @@ fn with_all_in_a_factory_asks_nobody_about_its_own_jobs() {
     f.says(&[]);
     work();
     for id in ["two", "three"] {
-        assert_eq!(f.job(id)["status"], "cancelled");
-        assert_eq!(f.job(&format!("{id}-r2"))["status"], "verified");
+        assert_eq!(f.job(id)["status"], "verified");
     }
     assert_eq!(f.kinds(), [""; 0]);
 
@@ -795,9 +794,16 @@ fn what_stopped_the_queue_itself_is_there_too() {
     f.answer(&entry, "resume");
     assert_eq!(f.kinds(), ["start"]);
 
-    // Nobody takes what was added for another pool.
+    // A job outlives an edit of the pool. A step of a plan was approved for the one before.
     f.change("pool.json", |pool| pool["groups"]["a"]["limit"] = json!(29));
+    assert_eq!(f.kinds(), ["start"]);
+    for id in ["one", "two"] {
+        f.change(&format!(".spool/queue/jobs/{id}/receipt.json"), |receipt| {
+            receipt["plan"] = json!("steps");
+        });
+    }
     assert_eq!(f.kinds(), ["stale"; 2]);
+    assert_eq!(f.inbox()[0]["all"]["ask"], "Cancel 2 jobs?");
     f.json(&["inbox", "answer", "stale-one,stale-two", "cancel"]);
     assert_eq!(f.job("two")["status"], "cancelled");
 

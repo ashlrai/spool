@@ -158,6 +158,30 @@ pub(crate) struct Row {
     undo: bool,
 }
 
+impl Row {
+    pub(crate) fn map_facts(&self) -> Value {
+        let said = json!({"text":self.step.text,"why":self.step.why,"expect":self.step.expect});
+        let mut facts = json!({
+            "at":self.at,"state":self.state,"action":can(&self.step.what).map(|c| c.what),
+            "failed":self.failed,
+        });
+        if self.quoted {
+            facts["said"] = said;
+        } else {
+            facts
+                .as_object_mut()
+                .expect("facts")
+                .extend(said.as_object().expect("words").clone());
+        }
+        facts
+    }
+
+    pub(crate) fn map_target(&self) -> Option<(&'static str, &str)> {
+        let kind = can(&self.step.what)?.of;
+        matches!(kind, "agent" | "job").then_some((kind, self.step.to.as_str()))
+    }
+}
+
 fn file(state: &Path) -> PathBuf {
     state.join("leader").join("decisions.jsonl")
 }

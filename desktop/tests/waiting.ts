@@ -6,7 +6,7 @@ import type { Entry, Inbox } from '../src/types'
 
 type Native=ReturnType<typeof nativeBridge>
 export const now=Math.floor(Date.now()/1000),minute=60,hour=3600
-export const kinds:Inbox['always']=[['held','Try a job that broke off again, up to three times.'],['stale','Add jobs again when the pool changed after they were.'],['question','Tell agents to decide their questions themselves.'],['failed','Let failed jobs go.'],
+export const kinds:Inbox['always']=[['held','Try a job that broke off again, up to three times.'],['question','Tell agents to decide their questions themselves.'],['failed','Let failed jobs go.'],
   ['review','Let changes go that came back as you asked.'],['closed','Let closed pull requests go.'],['script','Keep the scripts that you changed.'],
   ['page','Read Duet’s credit on Claude’s usage page, once an hour, behind your other windows.']].map(([kind,says])=>({kind,says,on:false}))
 const nameOf=(job:string)=>'“'+job[0].toUpperCase()+job.slice(1).replaceAll('-',' ')+'”'

@@ -95,9 +95,10 @@ fn sign_in(tool: &str, host: &str, done: String) -> Answer {
 }
 
 impl<'a> See<'a> {
-    /// The pool changed since, so no shift takes it.
+    /// It was approved for the pool as it was, so no shift takes it.
     fn old(&self, row: &Value) -> bool {
-        row["pool_sha256"] != self.data["pool_sha256"]
+        let pins = ["plan", "grant_sha256", "team_sha256"];
+        row["pool_sha256"] != self.data["pool_sha256"] && pins.iter().any(|pin| !row[pin].is_null())
     }
 
     /// One that goes on until somebody stops it also counts between two shifts.
@@ -151,7 +152,7 @@ impl<'a> See<'a> {
                 ("queued" | "blocked" | "paused" | "interrupted" | "held", _) if self.old(row) => {
                     Entry {
                         waiting: 0,
-                        ..entry(STALE, vec![retry, cancel, Answer::go("")])
+                        ..entry("stale", vec![cancel, Answer::go("")])
                     }
                 }
                 ("held", "input_changed") => entry("changed", vec![retry, cancel]),
@@ -343,8 +344,7 @@ impl<'a> See<'a> {
         let working = self.working();
         let ready = |row: &&Value| {
             let reason = said(row, "reason");
-            // The next shift adds an old one again.
-            (!self.old(row) || self.book.owns(STALE))
+            !self.old(row)
                 && match said(row, "status") {
                     "queued" | "interrupted" => true,
                     "blocked" => reason != "no_agent_allowed",
