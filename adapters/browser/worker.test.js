@@ -423,9 +423,9 @@ test("overlapping alarms coalesce, disabling during a read suppresses delivery",
 test("host rejection and native messaging failure are distinct and private", async () => {
   const w = worker({ send: () => ({ ok: false }) });
   await w.click();
-  assert.match(w.titles.at(-1), /reading rejected/);
+  assert.match(w.titles.at(-1), /reading rejected\. Run spool browser status; if it fits, check browser\.json/);
   const broken = worker({ send: () => { throw Error("sensitive detail"); } });
   await broken.click();
-  assert.match(broken.titles.at(-1), /native host unavailable/);
+  assert.match(broken.titles.at(-1), /native host unavailable\. Run spool browser status/);
   assert.doesNotMatch(broken.titles.at(-1), /sensitive/);
 });
