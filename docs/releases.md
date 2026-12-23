@@ -57,7 +57,7 @@ GitHub notes for each file which workflow built it from which commit. With
 [GitHub's command line](https://cli.github.com) 2.88.1 or newer, signed in:
 
 ```sh
-tag=v0.1.9
+tag=v0.1.10
 file="spool-$tag-aarch64-apple-darwin"
 gh release download "$tag" --repo ashlrai/spool \
   --pattern "$file" --pattern "spool-$tag.intoto.jsonl"
@@ -72,7 +72,7 @@ chmod +x "$file"
 COMMIT is the full commit of the tag. Take it from a clone of Spool with
 `git rev-parse "$tag^{commit}"`, not from the page you are checking. Stop if the check
 fails or a file is missing. The last command needs no account and stays on your computer.
-In PowerShell, write `$tag = 'v0.1.9'` and `$file = "..."`, put each command on one line,
+In PowerShell, write `$tag = 'v0.1.10'` and `$file = "..."`, put each command on one line,
 leave out `chmod` and start the last one with `&`.
 
 Then rename the file to `spool`, or `spool.exe` on Windows, and move it to a folder on your
@@ -88,7 +88,7 @@ file and can [go back](#go-back). Run this next to a `pool.json`, because Spool 
 there whether agents work. It needs Python 3.9 and GitHub's command line, and no sign-in.
 
 ```sh
-tag=v0.1.9
+tag=v0.1.10
 spool upkeep self check
 spool upkeep self stage --tag "$tag"
 spool upkeep self install --tag "$tag"

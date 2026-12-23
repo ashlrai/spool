@@ -40,9 +40,10 @@ export function Target({text}:{text:string}){
   return <code className="target"><span>{text.slice(0,cut)}</span>{text.slice(cut)}</code>
 }
 
-const callKey=(c:ActivityCall)=>c.worker+'-'+c.step+'-'+c.start
+type CallAt=Pick<ActivityCall,'worker'|'step'|'start'>
+const callKey=(c:CallAt)=>c.worker+'-'+c.step+'-'+c.start
 /** A run opens as its job while the queue still knows it. */
-export function openTrace(app:App,run:string,c?:ActivityCall){
+export function openTrace(app:App,run:string,c?:CallAt){
   const id=run.replace(/^q-/,''), call=c?callKey(c):''
   if(app.requireTrust())app.open(app.snapshot?.queue.jobs.some(j=>j.run===run)?{type:'job',id,call}:{type:'trace',run,call})
 }

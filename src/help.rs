@@ -253,18 +253,26 @@ pub fn hello(path: &Path) -> Result<Value> {
             let file = format!("{name}{}", env::consts::EXE_SUFFIX);
             env::split_paths(&dirs).any(|dir| dir.join(&file).is_file())
         };
-        if agents.iter().any(here) {
-            agents.retain(here);
-        }
+        agents.retain(here);
         let (connect, track): (Vec<_>, Vec<_>) = agents.into_iter().unzip();
+        let (make, init) = if connect.is_empty() {
+            (
+                "Spool found no claude, codex, agy or grok on your PATH.\n\
+                 Install one and run spool again, or use a local model",
+                "spool init factory --model qwen3:4b".to_owned(),
+            )
+        } else {
+            let (track, connect) = (track.join(","), connect.join(","));
+            (
+                "Make your own with the agents you have",
+                format!("spool init factory --all-in --track {track} --connect {connect}"),
+            )
+        };
         let summary = format!(
             "{about}\nThere is no factory in this folder yet.\n\n\
              See how one works, offline:\n  spool up\n\n\
-             Make your own with the agents you have:\n  \
-             spool init factory --all-in --track {} --connect {}\n\n\
-             See every command:\n  spool --help",
-            track.join(","),
-            connect.join(","),
+             {make}:\n  {init}\n\n\
+             See every command:\n  spool --help"
         );
         return Ok(json!({"summary": summary, "next": "spool up"}));
     }

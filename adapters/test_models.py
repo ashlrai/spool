@@ -426,6 +426,26 @@ else:
                 self.assertNotIn("No reliable model inventory", err.getvalue())
                 self.assertNotIn(PRIVATE, err.getvalue())
 
+    def test_outdated_cli_names_the_missing_command_and_next_step(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = str(Path(tmp, "fake.exe"))
+            env = dict(HOME=tmp, PATH=tmp, SYSTEMROOT=tmp)
+            for source, command in (("codex", "app-server"), ("agy", "models")):
+                out, err = io.StringIO(), io.StringIO()
+                with (
+                    redirect_stdout(out),
+                    redirect_stderr(err),
+                    patch.dict(os.environ, env, clear=True),
+                    patch("models.shutil.which", return_value=binary),
+                    patch("models.run_cli", return_value=PRIVATE.encode()) as launch,
+                ):
+                    code = models.main([source])
+                launch.assert_called_once()
+                self.assertEqual((code, out.getvalue()), (1, ""))
+                self.assertIn(f"the {command} command", err.getvalue())
+                self.assertIn(f"Update {source}", err.getvalue())
+                self.assertNotIn(PRIVATE, err.getvalue())
+
     def test_public_catalogs_use_fixed_get_paths_and_never_return_text(self):
         endpoints = {}
 
@@ -530,6 +550,20 @@ else:
         ]:
             with self.assertRaises(ValueError):
                 models.inventory([(name, [])])
+
+    def test_codex_featured_section_ends_at_any_heading_of_its_level_or_above(self):
+        page, expected = PAGES["codex"]
+        for heading in ("# Older models", "## Older models"):
+            with self.subTest(heading=heading):
+                body = page.replace("## Older models", heading)
+                self.assertEqual(models.candidates("codex", body), expected)
+
+    def test_grok_pricing_section_ends_at_any_heading_of_its_level_or_above(self):
+        page, expected = PAGES["grok"]
+        for heading in ("# Other", "## Other", "### Other"):
+            with self.subTest(heading=heading):
+                body = page.replace("### Other", heading)
+                self.assertEqual(models.candidates("grok", body), expected)
 
     def test_unrelated_enums_and_oversize_catalogs_do_not_supply_candidates(self):
         body = PAGES["glm"][0] + "\n          enum:\n            - glm-99"

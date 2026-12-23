@@ -129,6 +129,13 @@ pub(super) fn key(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c))
 }
 
+// Bidirectional overrides can show a reviewer another order than a worker reads.
+// Checked on new text only, so a mailbox saved earlier still loads.
+pub(super) fn reorders(text: &str) -> bool {
+    text.chars()
+        .any(|c| matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+}
+
 pub(super) fn text_ok(text: &str) -> bool {
     !text.trim().is_empty()
         && text.len() <= 4096

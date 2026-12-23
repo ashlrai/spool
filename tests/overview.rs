@@ -324,6 +324,25 @@ fn stale_or_withdrawn_usage_never_displays_a_percentage_or_funds_aliases() {
 }
 
 #[test]
+fn a_full_capacity_check_never_suggests_running_itself_again() {
+    let f = Fleet::new();
+    f.write("cpu.invalid", "");
+    f.write("remaining", "0");
+    let command = "spool status --all-in --refresh";
+    let partial = f.cli(&["status", "--live"]);
+    assert_eq!(partial["next"], "check_capacity");
+    assert!(partial["message"].as_str().unwrap().contains(command));
+    let full = f.cli(&["status", "--live", "--all-in", "--refresh"]);
+    assert_eq!(full["next"], "check_capacity");
+    let message = full["message"].as_str().unwrap();
+    assert!(!message.contains(command), "{message}");
+    assert!(message.contains("blocked workers"), "{message}");
+    // The reasons it points to are in the same view.
+    assert!(full["workers"]["cpu"]["blocked"].is_string());
+    assert!(full["workers"]["main"]["blocked"].is_string());
+}
+
+#[test]
 fn bad_probes_remain_metadata_only_and_never_authorize_a_worker() {
     let f = Fleet::new();
     f.write("cpu.invalid", "");
@@ -615,6 +634,19 @@ fn incompatible_status_modes_fail_before_any_collector_or_probe() {
 }
 
 #[test]
+fn a_run_receipt_never_swallows_a_return_confirmation() {
+    let f = Fleet::new();
+    f.add("watch", 1);
+    f.cli(&["queue", "work"]);
+    // The run exists, so only the extra option can make these fail.
+    assert_eq!(f.cli(&["status", "q-watch"])["status"], "verified");
+    for option in ["--recover-window", "--rolling-return"] {
+        let error = f.raw(&["status", "q-watch", option, "week"], 2);
+        assert!(error.contains(option), "{error}");
+    }
+}
+
+#[test]
 fn each_inherited_scope_is_listed_once_in_declaration_order() {
     let mut f = Fleet::new();
     f.pool["windows"]["short"] = json!({"kind":"rolling","limit":5,"seconds":300});
@@ -858,6 +890,95 @@ fn doctor_never_probes_workers_whose_group_has_spent_its_limit() {
     // One unit left is enough to make the answer useful again.
     spend(19);
     f.cli(&["doctor", "--live"]);
+    assert_eq!(probes(), 3);
+}
+
+#[test]
+fn doctor_never_probes_workers_whose_group_has_expired() {
+    let mut f = Fleet::new();
+    f.pool["groups"]["cash"]["billing"] = json!("credit");
+    f.pool["groups"]["cash"]["expires_at"] = json!(1);
+    let live = ["doctor", "--live", "--allow", "credit"];
+    let report = f.cli(&live);
+    assert!(f.root().join("cpu.probe").exists());
+    assert!(!f.root().join("api.probe").exists());
+    let worker = &report["resources"]["api"];
+    assert!(worker["blocked"].is_string());
+    assert!(worker["observation"].is_null());
+    // The same worker is probed while its group is still valid.
+    f.pool["groups"]["cash"]["expires_at"] = json!(4102444800u64);
+    f.cli(&live);
+    assert!(f.root().join("api.probe").exists());
+}
+
+#[test]
+fn doctor_never_probes_workers_that_cost_more_than_their_group_has_left() {
+    let mut f = Fleet::new();
+    f.pool["groups"]["cash"]["billing"] = json!("local");
+    f.pool["resources"]["api"]["units"] = json!(2);
+    fs::create_dir(f.root().join(".spool")).unwrap();
+    let spend = |units: u64| {
+        let ledger = json!({"spent":{"cash":units},"pending":{}});
+        f.write(".spool/capacity.json", &ledger.to_string());
+    };
+    spend(2);
+    let report = f.cli(&["doctor", "--live"]);
+    assert!(f.root().join("cpu.probe").exists());
+    assert!(!f.root().join("api.probe").exists());
+    let worker = &report["resources"]["api"];
+    assert_eq!(worker["remaining_units"], 1);
+    assert!(worker["blocked"].is_string());
+    assert!(worker["observation"].is_null());
+    // Exactly enough units for one call make the answer useful again.
+    spend(1);
+    f.cli(&["doctor", "--live"]);
+    assert!(f.root().join("api.probe").exists());
+}
+
+#[test]
+fn live_status_never_probes_workers_whose_group_has_spent_its_limit() {
+    let mut f = Fleet::new();
+    f.pool["groups"]["shared"]["billing"] = json!("local");
+    fs::create_dir(f.root().join(".spool")).unwrap();
+    let spend = |units: u64| {
+        let ledger = json!({"spent":{"shared":units},"pending":{}});
+        f.write(".spool/capacity.json", &ledger.to_string());
+    };
+    let probed = |id: &str| f.root().join(format!("{id}.probe")).exists();
+    spend(20);
+    let view = f.cli(&["status", "--live"]);
+    assert!(probed("cpu"));
+    assert_eq!(view["workers"]["cpu"]["state"], "ready");
+    for id in ["main", "alias"] {
+        assert!(!probed(id), "{id} was probed without any units left");
+        assert_eq!(view["workers"][id]["state"], "blocked");
+    }
+    // One unit left is enough to make the answer useful again.
+    spend(19);
+    f.cli(&["status", "--live"]);
+    assert!(probed("main") && probed("alias"));
+}
+
+#[test]
+fn live_status_never_probes_workers_whose_saved_window_is_exhausted() {
+    let f = Fleet::new();
+    let probes = || {
+        ["alias", "api", "cpu", "main"]
+            .iter()
+            .filter(|id| f.root().join(format!("{id}.probe")).exists())
+            .count()
+    };
+    f.write("remaining", "0");
+    f.cli(&["status", "--refresh", "--all-in"]);
+    assert_eq!(probes(), 0);
+    let view = f.cli(&["status", "--live", "--all-in"]);
+    assert_eq!(probes(), 1);
+    assert_eq!(view["workers"]["cpu"]["state"], "ready");
+    for id in ["main", "alias"] {
+        assert_eq!(view["workers"][id]["state"], "blocked");
+    }
+    // A new reading may return capacity, so the probes are useful again.
+    f.cli(&["status", "--live", "--refresh", "--all-in"]);
     assert_eq!(probes(), 3);
 }
 

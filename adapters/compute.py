@@ -138,8 +138,11 @@ def linux_memory(raw):
     values = {}
     for line in raw.splitlines():
         parts = line.split()
-        if len(parts) == 3 and parts[-1] == "kB" and parts[1].isdigit():
+        if len(parts) == 3 and parts[0] in ("MemTotal:", "MemAvailable:", "SwapTotal:", "SwapFree:") \
+                and parts[-1] == "kB" and parts[1].isdigit():
             values[parts[0].rstrip(":")] = int(parts[1]) * 1024
+            if len(values) == 4:
+                break
     total = values.get("SwapTotal")
     free = values.get("SwapFree")
     used = total - free if total is not None and free is not None and free <= total else None
@@ -345,6 +348,14 @@ class Windows:
                     swap_total_bytes=None, swap_used_bytes=None,
                     memory_pressure=memory_signal(fallback.physical, fallback.available))
 
+    def disk(self, path):
+        # shutil reports the free bytes of the whole volume. A quota can
+        # leave this user less, so ask for what the caller may write.
+        free = U64()
+        if not self.kernel.GetDiskFreeSpaceExW(str(path), c.byref(free), None, None):
+            raise OSError
+        return shutil.disk_usage(path)._replace(free=free.value)
+
 
 def sample(machine):
     before = machine.snapshot()
@@ -375,7 +386,8 @@ def sample(machine):
     # machine wakes this process late, so leave room to still report it.
     timely = 0.2 <= elapsed <= 2
     cpu = busy(before[0], after[0]) if timely else None
-    disk = optional(lambda: shutil.disk_usage(Path.home()))
+    usage = machine.disk if machine.platform == "windows" else shutil.disk_usage
+    disk = optional(lambda: usage(Path.home()))
     size, free = (disk.total, disk.free) if disk else (None, None)
     room = optional(mac_available, Path.home()) if disk and machine.platform == "macos" else None
     room = min(size, max(free, room or 0)) if disk else None
@@ -403,6 +415,9 @@ def collect():
     elif sys.platform.startswith("linux"):
         machine = Linux()
     else:
+        # The fixed reply looks like a failed reading, which invites a retry.
+        print("Compute sampling does not support this system. Retrying will not help. "
+              "Use a macOS, Linux or Windows computer.", file=sys.stderr)
         raise OSError
     try:
         return sample(machine)

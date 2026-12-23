@@ -286,6 +286,7 @@ fn prepare(profile: &Path, out: &Path, pool: &Path) -> Result<Value> {
 fn registry(browser: &str) -> Result<PathBuf> {
     let home = PathBuf::from(std::env::var_os("HOME").context("no home directory")?);
     ensure!(home.is_absolute(), "expected absolute home directory");
+    let home = home.canonicalize().unwrap_or(home);
     let base = match (std::env::consts::OS, browser) {
         ("macos", "chrome") => "Library/Application Support/Google/Chrome",
         ("macos", "chromium") => "Library/Application Support/Chromium",
@@ -371,30 +372,26 @@ fn link(opts: Link, register: bool) -> Result<Value> {
     let origin = format!("chrome-extension://{id}/");
     let expected = manifest(&host, &origin);
     if register {
-        let binding: Binding = read(&dir.join("binding.json"))?;
+        let binding = load_binding(&dir)?;
         ensure!(
             binding.binary == std::env::current_exe()?
                 && binding.python == python(&binding.profile.timezone)?,
             "prepare with the installed Spool and Python executables"
         );
-        let files = binding.files()?;
-        for (name, data) in &files {
-            let p = dir.join(name);
-            ensure!(
-                p.symlink_metadata()?.is_file() && fs::read(p)? == *data,
-                "reader changed, prepare again"
-            );
-        }
-        let extension = dir.join("extension");
-        ensure!(
-            extension.symlink_metadata()?.is_dir() && fs::read_dir(&extension)?.count() == 4,
-            "unexpected extension files"
-        );
+        verify_reader_files(&dir, binding.files()?)?;
         let script = launcher(&binding, &dir, &origin)?;
         fs::create_dir_all(path.parent().unwrap())?;
-        install(&host, script.as_bytes(), 0o700)?;
+        // An interrupted link can leave this exact launcher without a manifest.
+        let kept = inspect_file(&host, Some(0o700), 32 * 1024)
+            .is_ok_and(|bytes| bytes == script.as_bytes());
+        if !kept {
+            install(&host, script.as_bytes(), 0o700)?;
+        }
         if let Err(e) = install(&path, &serde_json::to_vec_pretty(&expected)?, 0o600) {
-            let _ = fs::remove_file(&host);
+            // Keep a launcher that the existing registration already uses.
+            if !read::<Value>(&path).is_ok_and(|entry| entry == expected) {
+                let _ = fs::remove_file(&host);
+            }
             return Err(e);
         }
     } else {
@@ -413,10 +410,12 @@ fn link(opts: Link, register: bool) -> Result<Value> {
             meta.is_file() && read::<Value>(&path)? == expected,
             "registration does not match this directory and extension"
         );
-        fs::remove_file(&path)?;
+        // Remove the manifest last so an interrupted cleanup can be retried.
         if host.try_exists()? {
-            fs::remove_file(&host)?;
+            fs::remove_file(&host)
+                .context("cannot remove the host launcher, registration kept for a retry")?;
         }
+        fs::remove_file(&path)?;
     }
     Ok(json!({"registered":register,"browser":opts.browser,"manifest":path}))
 }
@@ -441,6 +440,38 @@ fn inspect_file(path: &Path, mode: Option<u32>, limit: u64) -> Result<Vec<u8>> {
     file.take(limit + 1).read_to_end(&mut bytes)?;
     ensure!(bytes.len() as u64 == m.len());
     Ok(bytes)
+}
+
+#[cfg(unix)]
+fn load_binding(dir: &Path) -> Result<Binding> {
+    use std::os::unix::fs::MetadataExt;
+    for folder in [dir, &dir.join("extension")] {
+        let m = folder.symlink_metadata()?;
+        // SAFETY: geteuid has no arguments or preconditions.
+        ensure!(
+            m.is_dir() && m.uid() == unsafe { libc::geteuid() } && m.mode() & 0o777 == 0o700,
+            "reader directory must be private (mode 700)"
+        );
+    }
+    Ok(serde_json::from_slice(
+        &inspect_file(&dir.join("binding.json"), Some(0o600), 64 * 1024)
+            .context("reader changed, prepare again")?,
+    )?)
+}
+
+#[cfg(unix)]
+fn verify_reader_files(dir: &Path, files: Map<Vec<u8>>) -> Result<()> {
+    for (name, data) in files {
+        ensure!(
+            inspect_file(&dir.join(name), Some(0o600), MAX as u64).is_ok_and(|bytes| bytes == data),
+            "reader changed, prepare again"
+        );
+    }
+    ensure!(
+        fs::read_dir(dir.join("extension"))?.take(5).count() == 4,
+        "unexpected extension files"
+    );
+    Ok(())
 }
 
 #[cfg(unix)]
@@ -487,7 +518,6 @@ fn activity(binding: &Binding, pool: &Pool) -> Result<Value> {
 
 #[cfg(unix)]
 fn inspect(browser: &str, pool: &Path, report: &mut Value) -> Result<()> {
-    use std::os::unix::fs::MetadataExt;
     let path = registry(browser)?;
     match path.symlink_metadata() {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -518,16 +548,7 @@ fn inspect(browser: &str, pool: &Path, report: &mut Value) -> Result<()> {
     ensure!(raw == serde_json::to_vec_pretty(&manifest(host, origin))?);
     report["registered"] = json!(true);
     report["state"] = json!("invalid_reader");
-    for folder in [dir, &dir.join("extension")] {
-        let m = folder.symlink_metadata()?;
-        // SAFETY: geteuid has no arguments or preconditions.
-        ensure!(m.is_dir() && m.uid() == unsafe { libc::geteuid() } && m.mode() & 0o777 == 0o700);
-    }
-    let binding: Binding = serde_json::from_slice(&inspect_file(
-        &dir.join("binding.json"),
-        Some(0o600),
-        64 * 1024,
-    )?)?;
+    let binding = load_binding(dir)?;
     ensure!(binding.python.is_absolute() && binding.binary == std::env::current_exe()?);
     ensure!(
         inspect_file(host, Some(0o700), 32 * 1024)? == launcher(&binding, dir, origin)?.as_bytes()
@@ -544,10 +565,7 @@ fn inspect(browser: &str, pool: &Path, report: &mut Value) -> Result<()> {
     }
     report["pool_matches"] = json!(true);
     report["state"] = json!("invalid_reader");
-    for (name, bytes) in binding.files_for(&selected_pool)? {
-        ensure!(inspect_file(&dir.join(name), Some(0o600), MAX as u64)? == bytes);
-    }
-    ensure!(fs::read_dir(dir.join("extension"))?.take(5).count() == 4);
+    verify_reader_files(dir, binding.files_for(&selected_pool)?)?;
     report["state"] = json!("registered");
     report["sources"] = json!(binding.profile.sources.keys().collect::<Vec<_>>());
     report["activity"] = activity(&binding, &selected_pool).unwrap_or(Value::Null);

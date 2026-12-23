@@ -222,6 +222,22 @@ fn only_small_typed_data_can_be_replayed_and_claimed_evidence_is_recomputed() {
 }
 
 #[test]
+fn a_null_claim_in_the_evidence_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let check = ["community", "check", "input"];
+    for (id, claim) in [("alias-1", "counts"), ("pause-1", "shared_units")] {
+        let mut record = cli(root, &["community", "demo", id]);
+        assert!(record["evidence"].get(claim).is_none());
+        fs::write(root.join("input"), record.to_string()).unwrap();
+        assert_eq!(cli(root, &check), record);
+        record["evidence"][claim] = Value::Null;
+        fs::write(root.join("input"), record.to_string()).unwrap();
+        invoke(root, &check, 2);
+    }
+}
+
+#[test]
 fn offline_queue_to_replayable_one_line_git_patch() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
@@ -502,6 +518,42 @@ fn printable_prompts_contain_only_the_public_case_and_replay_without_a_pool() {
     invoke(root, &["community", "prompt", "unknown"], 2);
 }
 
+#[cfg(unix)]
+#[test]
+fn verification_stops_reading_an_oversized_answer() {
+    use std::io::Write;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    cli(
+        root,
+        &["community", "prepare", "alias-1", "work", "--practice"],
+    );
+    let work = root.join("work");
+    let mission: Value =
+        serde_json::from_slice(&fs::read(work.join("mission.json")).unwrap()).unwrap();
+    let verify: Vec<String> = serde_json::from_value(mission["verify"].clone()).unwrap();
+    // A pipe counts the pages that the verifier lets through.
+    let fixture = work.join("case-alias-1.json");
+    fs::remove_file(&fixture).unwrap();
+    let made = Command::new("mkfifo").arg(&fixture).status().unwrap();
+    assert!(made.success());
+    let writer = std::thread::spawn(move || {
+        let mut pipe = fs::OpenOptions::new().write(true).open(fixture).unwrap();
+        (0..256)
+            .take_while(|_| pipe.write_all(&[b' '; 4096]).is_ok())
+            .count()
+    });
+    let out = Command::new(&verify[0])
+        .current_dir(&work)
+        .args(&verify[1..])
+        .output()
+        .unwrap();
+    let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(reply["status"], "failed", "{out:?}");
+    let pages = writer.join().unwrap();
+    assert!(pages < 64, "read {pages} pages of an oversized answer");
+}
+
 #[test]
 fn weekly_challenge_titles_count_calls_for_b() {
     let tmp = tempfile::tempdir().unwrap();
@@ -585,7 +637,8 @@ fn a_size_that_is_not_open_yet_can_be_checked_but_not_published() {
     fs::write(root.join("case.json"), case.to_string()).unwrap();
     let check = ["community", "check", "case.json", "--patch"];
     assert!(cli(root, &check[..3])["evidence"]["after"].is_array());
-    for args in [&check, &["community", "prepare", id, "work"]] {
+    let prepare = ["community", "prepare", id, "work", "--practice"];
+    for args in [&check[..], &prepare[..4], &prepare[..]] {
         assert_eq!(
             refusal(root, args),
             "challenge opens when the smaller sizes are covered"
@@ -630,6 +683,28 @@ fn unknown_challenge_points_to_the_list_of_ids() {
         );
     }
     assert!(!root.join("work").exists());
+}
+
+#[test]
+fn prepare_below_a_regular_file_explains_the_parent_directory() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::write(root.join("PRIVATE notes"), "keep\n").unwrap();
+    let prepare = [
+        "community",
+        "prepare",
+        "alias-1",
+        "PRIVATE notes/work",
+        "--practice",
+    ];
+    assert_eq!(
+        refusal(root, &prepare),
+        "cannot create the parent directory. Choose another path for the challenge."
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("PRIVATE notes")).unwrap(),
+        "keep\n"
+    );
 }
 
 #[test]

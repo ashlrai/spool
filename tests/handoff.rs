@@ -44,6 +44,9 @@ if mode.startswith("once "):
     else:
         (root/key).write_text("fixed")
     mode = mode[5:]
+if mode.startswith('each '):
+    # One word for each call of this worker.
+    mode = mode.split()[(root/'calls').read_text().split().count(key)]
 if key == 'primary' and (root/'drop-review').exists():
     (root/'review.offline').touch()
     (root/'probes').touch()
@@ -258,6 +261,47 @@ fn two_identical_failed_edits_prefer_another_solo_writer_for_the_next_attempt() 
     assert_eq!(f.resume(0), out);
     assert_eq!(f.calls(), "primary\nprimary\nbackup\n");
     assert_eq!(f.cli(&["usage"], 0)["spent"], json!({"first":2,"second":1}));
+}
+
+#[test]
+fn an_attempt_without_an_answer_does_not_hide_a_repeated_edit() {
+    let mut f = Fixture::repeated_solo();
+    f.mission["attempts"] = json!(4);
+    f.mission["budget"] = json!(6);
+    let root = f.dir.path();
+    // Nobody has a usable answer in the third attempt.
+    fs::write(root.join("primary"), "each repeat repeat edit repeat").unwrap();
+    fs::write(root.join("backup"), "each edit solo").unwrap();
+    let out = f.run(0);
+    assert_eq!(out["status"], "verified");
+    assert_eq!(out["writer"], "backup");
+    assert_eq!(out["units"], 5);
+    assert_eq!(f.resume(0), out);
+    assert_eq!(f.calls(), "primary\nprimary\nbackup\nprimary\nbackup\n");
+}
+
+#[test]
+fn an_attempt_without_an_answer_does_not_hide_a_consecutive_repeat() {
+    let mut f = Fixture::repeated_solo();
+    f.mission["attempts"] = json!(7);
+    f.mission["budget"] = json!(8);
+    let root = f.dir.path();
+    // Step 5 has no usable answer between two identical failures by primary.
+    fs::write(
+        root.join("primary"),
+        "each repeat repeat repeat edit repeat repeat",
+    )
+    .unwrap();
+    fs::write(root.join("backup"), "each repeat edit solo").unwrap();
+    let out = f.run(0);
+    assert_eq!(out["status"], "verified");
+    assert_eq!(out["writer"], "backup");
+    assert_eq!(out["units"], 8);
+    assert_eq!(f.resume(0), out);
+    assert_eq!(
+        f.calls(),
+        "primary\nprimary\nbackup\nprimary\nprimary\nbackup\nprimary\nbackup\n"
+    );
 }
 
 #[test]
@@ -1581,6 +1625,29 @@ fn an_offline_shared_reader_is_probed_just_once_for_multiple_successors() {
     assert!(!log.lines().any(|v| matches!(v, "primary" | "third")));
     fs::remove_file(root.join("review.offline")).unwrap();
     assert_eq!(f.resume(0)["status"], "verified");
+}
+
+#[test]
+fn an_offline_writer_of_a_team_and_a_solo_action_is_probed_just_once() {
+    let mut f = Fixture::fresh_retry();
+    f.pool["resources"]["cash"]["group"] = json!("second");
+    f.pool["actions"]["next"]["writer"] = json!("cash");
+    f.pool["actions"]["solo"] = json!({"writer":"cash"});
+    let root = f.dir.path();
+    fs::write(root.join("cash"), "fixed").unwrap();
+    // It is there for the plan and gone when the second attempt needs it.
+    fs::write(root.join("drop-cash"), "").unwrap();
+    assert_eq!(f.run(1)["status"], "paused");
+    fs::write(root.join("probes"), "").unwrap();
+    assert_eq!(f.resume(1)["status"], "paused");
+    let log = fs::read_to_string(root.join("probes")).unwrap();
+    assert_eq!(log.lines().filter(|v| *v == "cash").count(), 1);
+    assert_eq!(f.calls(), "review\nprimary\n");
+    fs::remove_file(root.join("cash.offline")).unwrap();
+    let done = f.resume(0);
+    assert_eq!(done["status"], "verified");
+    assert_eq!(done["units"], 4);
+    assert_eq!(f.calls(), "review\nprimary\nreview\ncash\n");
 }
 
 #[test]

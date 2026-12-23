@@ -126,6 +126,34 @@ fn only_what_a_change_touches_runs_again() {
     assert_eq!((&there["ran"], &there["known"]), (&json!(0), &json!(2)));
 }
 
+#[test]
+fn files_that_groups_share_are_read_once() {
+    let mut groups = each();
+    let mut other = groups[0].clone();
+    other["id"] = json!("u");
+    groups.as_array_mut().unwrap().push(other);
+    let repo = Repo::new(groups, FILES);
+    let git = Command::new("sh")
+        .args(["-c", "command -v git"])
+        .output()
+        .unwrap();
+    let git = String::from_utf8(git.stdout).unwrap();
+    let calls = repo.0.path().join("calls");
+    let text = format!(
+        "#!/bin/sh\necho \"$*\" >> '{}'\nexec '{}' \"$@\"\n",
+        calls.display(),
+        git.trim()
+    );
+    repo.program("git", &text);
+    let (ok, list) = repo.check(&["--list"]);
+    assert!(ok, "{list}");
+    assert_eq!(list["run"].as_array().unwrap().len(), 4);
+    // The plan, and then the scripts of both groups.
+    let calls = fs::read_to_string(&calls).unwrap();
+    let reads = calls.lines().filter(|l| l.contains("cat-file")).count();
+    assert_eq!(reads, 2, "{calls}");
+}
+
 /// Such as the same tests in another browser.
 #[test]
 fn a_pass_with_one_command_counts_for_no_other() {
@@ -306,6 +334,76 @@ fn a_shared_build_runs_once_and_sees_only_real_changes() {
     };
     assert!(left_over(2 << 30));
     assert!(!left_over(4 << 30));
+}
+
+#[test]
+fn a_damaged_memory_is_replaced_and_stops_nothing() {
+    let repo = Repo::new(
+        json!([{"id":"b","run":["cat","a","out/built"],"needs":["a"],"keep":["out"],
+            "first":["sh","-c","mkdir -p out; cat a > out/built"]}]),
+        &[("a", "1\n")],
+    );
+    assert!(repo.check(&[]).0);
+    let memory = fs::read_dir(repo.0.path().join("cache/spool/checks")).unwrap();
+    let memory = memory.last().unwrap().unwrap().path();
+    for name in ["habits.json", "built/b/0.json"] {
+        let at = memory.join(name);
+        assert!(at.exists(), "{name}");
+        fs::write(&at, "{\"cut").unwrap();
+        let (ok, said) = repo.check(&["--all"]);
+        assert!(ok && said["ran"] == 1, "{name}: {said}");
+        let now = serde_json::from_slice::<Value>(&fs::read(&at).unwrap());
+        assert!(now.is_ok(), "{name}");
+    }
+}
+
+#[test]
+fn what_a_check_did_to_its_files_is_undone_in_a_kept_folder() {
+    let run = "grep -q 1 a && rm b && echo 2 > a";
+    let repo = Repo::new(
+        json!([{"id":"b","run":["sh","-c",run],"needs":["a","b"],"keep":["out"]}]),
+        &[("a", "1\n"), ("b", "")],
+    );
+    for _ in 0..2 {
+        let (ok, said) = repo.check(&["--all"]);
+        assert!(ok && said["ran"] == 1, "{said}");
+        assert_eq!(said["unsteady"], json!([]));
+    }
+}
+
+#[test]
+fn an_edit_as_old_as_the_list_of_a_kept_folder_is_undone_too() {
+    // As if it was written in the very moment the list was.
+    let run = "grep -q 1 a && echo 22 > a && touch -r ../0.json a";
+    let repo = Repo::new(
+        json!([{"id":"b","run":["sh","-c",run],"needs":["a"],"keep":["out"]}]),
+        &[("a", "1\n")],
+    );
+    for _ in 0..2 {
+        let (ok, said) = repo.check(&["--all"]);
+        assert!(ok && said["ran"] == 1, "{said}");
+        assert_eq!(said["unsteady"], json!([]));
+    }
+}
+
+#[test]
+fn an_edit_that_keeps_size_and_time_is_undone_in_a_kept_folder() {
+    for edit in [
+        "chmod +x a",
+        "touch -r a ../old && echo 2 > a && touch -r ../old a",
+    ] {
+        // Some systems note times only every few milliseconds.
+        let run = format!("grep -q 1 a && test ! -x a && sleep 0.1 && {edit}");
+        let repo = Repo::new(
+            json!([{"id":"b","run":["sh","-c",run],"needs":["a"],"keep":["out"]}]),
+            &[("a", "1\n")],
+        );
+        for _ in 0..2 {
+            let (ok, said) = repo.check(&["--all"]);
+            assert!(ok && said["ran"] == 1, "{edit}: {said}");
+            assert_eq!(said["unsteady"], json!([]));
+        }
+    }
 }
 
 #[test]
@@ -826,6 +924,51 @@ fn a_first_plan_for_node_starts_only_scripts_that_check() {
         assert!(repo.check(&[]).0);
         assert_eq!(repo.after(path, "more\n"), ["npm-lint", "npm-test"]);
     }
+}
+
+#[test]
+fn a_first_plan_names_a_broken_package_and_still_finds_the_rest() {
+    let repo = Repo::plain(&[
+        ("package.json", "{\"scripts\":{\"test\""),
+        ("web/package.json", "[]\n"),
+        ("Makefile", "test:\n\tcat a\n"),
+        ("a", "\n"),
+    ]);
+    let (ok, said) = repo.check(&["--write", "--list"]);
+    assert!(ok && ids(&said) == ["make-test"], "{said}");
+    assert!(left(&said, "package.json").contains("not a JSON object"));
+}
+
+#[test]
+fn a_first_plan_leaves_out_what_watches_by_its_short_option() {
+    // For npm the same option names a workspace.
+    let package = json!({"scripts":{"test":"tsc -w","check":"npm run tsc -w web"}});
+    let repo = Repo::plain(&[
+        ("package.json", &package.to_string()),
+        (
+            ".github/workflows/ci.yml",
+            "steps:\n  - run: npx mocha -w\n",
+        ),
+    ]);
+    let (ok, said) = repo.check(&["--write", "--list"]);
+    assert!(ok && ids(&said) == ["npm-check"], "{said}");
+    for run in ["npm run test", "npx mocha -w"] {
+        assert_eq!(left(&said, run), "It never ends");
+    }
+}
+
+#[test]
+fn a_first_plan_keeps_no_build_of_a_check_that_opens_no_code() {
+    // Each target may use Cargo, so each has a build.
+    let repo = Repo::plain(&[
+        ("Makefile", "test:\n\ttrue\nlint:\n\tcat a\n"),
+        ("Cargo.toml", ""),
+        ("a", "\n"),
+    ]);
+    let Some(said) = drafted(&repo) else { return };
+    assert_eq!(ids(&said), ["make-lint"]);
+    assert!(left(&said, "make test").contains("without opening"));
+    assert!(!repo.keeps("make-test") && repo.keeps("make-lint"));
 }
 
 #[test]

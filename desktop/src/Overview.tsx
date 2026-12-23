@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useMemo, useState } from 'react'
-import { ArrowRight, ArrowUpRight, BookOpen, Check, ChevronRight, ClipboardCheck, FileCode2, FileDiff, Gauge, ListTodo, MessageSquareText, Plus, RefreshCw } from 'lucide-react'
+import { ArrowUpRight, BookOpen, Check, ChevronRight, ClipboardCheck, FileCode2, FileDiff, Gauge, ListTodo, MessageSquareText, Plus, RefreshCw } from 'lucide-react'
 import { absolute, count, currentJobs, elapsed, failing, formatNum, jobName, jobWaits, needsYou, recent, running, time, toReview, views, waitingJobs, waits, workerName } from './model'
 import type { Job, Page, Snapshot } from './types'
 import type { App } from './useSpool'
@@ -7,12 +7,13 @@ import { Bars } from './Bars'
 import { inventory, ownLimit, tally } from './inventory'
 import { Empty, MetricBar, SearchBox, Status, useMore, WorkerLabel, WorkerMark, WorkerNames } from './ui'
 import { FleetMap } from './Topology'
+import { Loop } from './Loop'
 import { SpoolRack } from './Spools'
 import { WorkingNow } from './Live'
 import type { Panel } from './layout'
 
 function More({app,page}:{app:App;page:Page}){
-  return <button className="link" aria-label={'View all in '+views[page]} onClick={()=>app.navigate(page)}>View all <ArrowRight size={14}/></button>
+  return <button className="link" aria-label={'View all in '+views[page]} onClick={()=>app.navigate(page)}>View all</button>
 }
 function matches(query:string,...items:(string|null|undefined)[]){
   return items.join(' ').toLowerCase().includes(query.trim().toLowerCase())
@@ -25,8 +26,8 @@ function Summary({app,left}:{app:App;left:number}){
   if(!jobs.length)return null
   return <div className="summary">
     <p>{left?<><span>Since you left</span><b>{elapsed(left,app.now)}</b></>:<><span>In the last</span><b>24 hours</b></>}</p>
-    <button onClick={()=>app.navigate('changes')}><span>Verified</span><b>{count('verified')}</b></button>
-    <button onClick={()=>app.navigate('queue','failed')}><span>Failed</span><b>{count('failed')}</b></button>
+    <div><button onClick={()=>app.navigate('changes')}><span>Verified</span><b>{count('verified')}</b></button>
+      <button onClick={()=>app.navigate('queue','failed')}><span>Failed</span><b>{count('failed')}</b></button></div>
   </div>
 }
 
@@ -41,9 +42,8 @@ export function Home({app,left,panels,customize}:{app:App;left:number;panels:Pan
   else if(signIn.length)needs.push([signIn.length+' agents need you to sign in again.',()=>pick('"needs sign-in"')])
   for(const {words} of Object.values(s.queue.storage??{}))needs.push([words,()=>navigate('compute')])
   const sections:Record<Panel,React.ReactNode>={
-    map:<section aria-label="Fleet map"><div className="sectionHead"><h2>Fleet map</h2><More page="agents" app={app}/></div>
-      {agents.length?<FleetMap s={s} onPick={pick} onQueue={queue}/>:<Empty title="No agent is turned on" body="Connect an account, or turn one on in Resources.">
-        <button className="btn" onClick={()=>app.open({type:'factory'})}>Connect an account</button></Empty>}</section>,
+    map:agents.length>0&&<section aria-label="Fleet map"><div className="sectionHead"><h2>Fleet map</h2><More page="agents" app={app}/></div>
+      <FleetMap s={s} onPick={pick} onQueue={queue}/></section>,
     allowances:<section><div className="sectionHead"><h2>Resource pool</h2><More page="usage" app={app}/></div>
       <SpoolRack s={s} now={app.now}/></section>,
     work:<section><div className="sectionHead"><h2>Recent work</h2><More page="queue" app={app}/></div>
@@ -51,12 +51,15 @@ export function Home({app,left,panels,customize}:{app:App;left:number;panels:Pan
       <JobList app={app} jobs={recent(currentJobs(s)).filter(j=>!busy||!j.calling).slice(0,5)}/></section>,
   }
   return <div className="view">
-    <div className="intro">
-      <div><h1>Fleet</h1><p>{agents.length?rangeCount(agents.length,'agent')+' on '+rangeCount(new Set(agents.map(r=>r.host)).size,'computer')+'. '+tally(agents)+'.':'No agent is turned on yet.'}</p></div>
-      <Summary app={app} left={left}/>
+    <div className="intro hero">
+      <div><h1>Fleet</h1>{agents.length?<p>{rangeCount(agents.length,'agent')} on {rangeCount(new Set(agents.map(r=>r.host)).size,'computer')}. <span>{tally(agents)}.</span></p>:
+          <><p>No agent is turned on yet. Connect an account, or turn one on in Resources.</p>
+            <button className="btn primary" onClick={()=>app.open({type:'factory'})}>Connect an account</button></>}
+        <Summary app={app} left={left}/></div>
+      <Loop app={app} agents={agents}/>
     </div>
-    {!app.session?.access.trusted&&<button className="noticeRow" onClick={()=>app.open({type:'access'})}>These are saved results. Review access to run agents or check usage.<ArrowRight size={15}/></button>}
-    {needs.length>0&&<div className="needs">{needs.map(([text,go])=><button key={text} className="noticeRow warn" onClick={go}>{text}<ArrowRight size={15}/></button>)}</div>}
+    {!app.session?.access.trusted&&<button className="noticeRow" onClick={()=>app.open({type:'access'})}>These are saved results. Review access to run agents or check usage.</button>}
+    {needs.length>0&&<div className="needs">{needs.map(([text,go])=><button key={text} className="noticeRow warn" onClick={go}>{text}</button>)}</div>}
     {busy&&<WorkingNow app={app}/>}
     {panels.map(id=><Fragment key={id}>{sections[id]}</Fragment>)}
     {!panels.length&&<Empty title="Every Home panel is hidden" body="Choose which panels to show and in what order."><button className="btn" onClick={customize}>Customize</button></Empty>}

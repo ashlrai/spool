@@ -11,6 +11,7 @@ import email
 import email.policy
 from email.message import EmailMessage
 from email.utils import getaddresses, make_msgid, parsedate_to_datetime
+from functools import lru_cache
 from html.parser import HTMLParser
 import http.client
 import imaplib
@@ -47,6 +48,7 @@ def say(**row):
     print(json.dumps(row), flush=True)
 
 
+@lru_cache(maxsize=1)
 def trust():
     """Verify every certificate, without SSLKEYLOGFILE."""
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
@@ -420,9 +422,12 @@ class Email:
         except imaplib.IMAP4.error as e:
             if box:
                 self.leave(box)
-            # A dropped connection says nothing about the password.
-            if isinstance(e, imaplib.IMAP4.abort):
+            # A dropped or refused connection says nothing about the password.
+            if not box or isinstance(e, imaplib.IMAP4.abort):
                 raise Trouble("offline") from None
+            # These codes mean later. The password may be fine.
+            if re.search(r"\[(UNAVAILABLE|INUSE|LIMIT)\]", str(e).upper()):
+                raise Trouble("slow_down", 30) from None
             raise Trouble("bad_secret", 300) from None
         except OSError:
             raise Trouble("offline") from None
@@ -643,7 +648,12 @@ def serve(setup):
 
     def listen():
         for line in sys.stdin:
-            row = json.loads(line)
+            try:
+                row = json.loads(line)
+            except ValueError:
+                # The engine died while writing this. Read on to the end, or
+                # this would keep polling with nobody left to hear it.
+                continue
             # A stored cursor must not wait behind a reply that is still sending.
             if "ack" in row:
                 deliver(link, row, ended)

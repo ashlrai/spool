@@ -49,6 +49,11 @@ pub fn serve(mut hands: Hands) -> Result<()> {
             if !matches!(read, Ok(1..)) {
                 break;
             }
+            // The rest of a frame that is too long is not a frame of its own.
+            if frame.len() as u64 == LONGEST && !frame.ends_with(b"\n") {
+                frame.clear();
+                let _ = input.skip_until(b'\n');
+            }
             let frame: Value = serde_json::from_slice(&frame).unwrap_or_default();
             if frame["method"] == "notifications/cancelled" {
                 let request = frame["params"]["requestId"].to_string();

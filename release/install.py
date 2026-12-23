@@ -477,10 +477,13 @@ def inspect_package(path, target, expected):
             for entry in entries:
                 name = entry.filename
                 pieces = name.rstrip("/").split("/")
-                kind = stat.S_IFMT(entry.external_attr >> 16)
+                mode = entry.external_attr >> 16
+                kind = stat.S_IFMT(mode)
                 require(pieces[0] == "Spool.app" and "\\" not in name and ":" not in name
                         and not {"..", ".", ""}.intersection(pieces) and name.casefold() not in seen
-                        and kind in (0, stat.S_IFREG, stat.S_IFDIR), "invalid_app")
+                        and kind in (0, stat.S_IFREG, stat.S_IFDIR)
+                        # ditto restores these modes. No other user may change or borrow the app.
+                        and not mode & 0o6022, "invalid_app")
                 seen.add(name.casefold())
             required = ["Spool.app/Contents/Info.plist", "Spool.app/Contents/MacOS/spool",
                         "Spool.app/Contents/MacOS/spool-desktop"]
@@ -700,7 +703,7 @@ class Installer:
             require(self.destination and re.fullmatch("[0-9a-f]{32}", pending["slot"])
                     and re.fullmatch("[0-9a-f]{64}", pending["payload"]), "invalid_state")
             if "local_slot" in pending:
-                require(data["installed"] and data["installed"].get("adopted")
+                require((not data["installed"] or data["installed"].get("adopted"))
                         and re.fullmatch("[0-9a-f]{32}", pending["local_slot"])
                         and re.fullmatch("[0-9a-f]{64}", pending["local_asset"]), "invalid_state")
         require(data["target"] == self.target, "other_computer")
@@ -1034,7 +1037,7 @@ class Installer:
             # The old receipt stays active until the replacement passes at
             # its final path. Interruption always recovers the prior state.
             pending = {"slot": slot, "payload": payload}
-            if replacement:
+            if adopted and not rollback:
                 pending.update(local_slot=row["slot"], local_asset=row["asset"])
             self.save(pending=pending)
             if replacement:
@@ -1076,6 +1079,12 @@ class Installer:
         finally:
             if not self.state["pending"]:
                 shutil.rmtree(folder, ignore_errors=True)
+
+    def upgrades(self, tag):
+        # A newly upgraded sidecar may be finishing a staged CLI update
+        # after a crash. Compare each managed target to its own version.
+        proposed, active = tag_version(tag), self.state["installed"]
+        return proposed >= version(self.current) and (not active or proposed > tag_version(active["tag"]))
 
     def run(self, action, tag, *, source=False, running=None, checksum=None, desktop_checksum=None,
             expected_sha=None, expect_installed=None):
@@ -1123,17 +1132,12 @@ class Installer:
                 return self.result("no_release")
             require(tag is None or tag == self.newest["tag"], "tag_mismatch")
             require(not expected_sha or self.newest["sha"] == expected_sha, "revision_changed")
-            proposed = tag_version(self.newest["tag"])
-            active = self.state["installed"]
-            # A newly upgraded sidecar may be finishing a staged CLI update
-            # after a crash. Compare each managed target to its own version.
-            current = version(self.current)
-            newer = (proposed >= current and proposed > tag_version(active["tag"])
-                     if active else proposed > current)
+            newer = self.upgrades(self.newest["tag"])
             if action == "check":
+                # The running version may be staged as a first installation, but it is no update.
+                newer = newer and (self.state["installed"] or self.newest["tag"] != "v" + self.current)
                 return self.result("available" if newer else "current", self.newest)
-            require(proposed >= version(self.current) and (not active or proposed > tag_version(active["tag"])),
-                    "version_not_newer")
+            require(newer, "version_not_newer")
         if action == "replace-local":
             require(self.state["installed"] and self.state["installed"].get("adopted"), "not_adopted")
         elif action in ("stage", "build", "adopt"):
@@ -1161,11 +1165,7 @@ class Installer:
             if expected_sha:
                 require(row["sha"] == expected_sha, "revision_changed")
                 require(self.managed, "destination_changed")
-            current = version(self.current)
-            proposed = tag_version(row["tag"])
-            active = self.state["installed"]
-            require(proposed >= current and (not active or proposed > tag_version(active["tag"])),
-                    "version_not_newer")
+            require(self.upgrades(row["tag"]), "version_not_newer")
             if action in ("stage", "build"):
                 return self.stage(row)
             if action == "preflight":

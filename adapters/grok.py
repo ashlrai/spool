@@ -469,9 +469,14 @@ def intent(root, key):
 
 
 def run_record(root, key, agent_id):
+    path = root / (key + ".run.json")
     try:
-        row = read_record(root / (key + ".run.json"))
-    except FileNotFoundError:
+        # An interrupted write leaves an empty or cut-off record. The run can be
+        # found again by its agent identity, so treat that record as missing.
+        if path.lstat().st_size == 0:
+            return None
+        row = read_record(path)
+    except (FileNotFoundError, ValueError):
         return None
     require(
         row["agent_id"] == agent_id
@@ -483,12 +488,20 @@ def run_record(root, key, agent_id):
 
 
 def confirm(root, key, agent_id, run_id):
+    path = root / (key + ".run.json")
+    row = dict(agent_id=agent_id, run_id=run_id, plan_sha256=key)
     try:
-        save_once(
-            root / (key + ".run.json"), dict(agent_id=agent_id, run_id=run_id, plan_sha256=key)
-        )
+        save_once(path, row)
     except Problem as exc:
-        if str(exc) != "already_exists" or run_record(root, key, agent_id) != run_id:
+        if str(exc) != "already_exists":
+            raise
+        known = run_record(root, key, agent_id)
+        if known is None:
+            # Only a torn record is replaced, never one that names a run.
+            with suppress(FileNotFoundError):
+                path.unlink()
+            save_once(path, row)
+        elif known != run_id:
             raise
 
 
@@ -601,8 +614,10 @@ def token_usage(base, run_id):
 
 
 def status(root, key, usage, out):
+    # Check the same path that is saved. Path drops a trailing slash.
+    out = Path(out) if out else None
     # A worker's reply must never become the receipt of this or another job.
-    require(not out or not out.lower().endswith((".intent.json", ".run.json")), "arguments")
+    require(not out or not out.name.lower().endswith((".intent.json", ".run.json")), "arguments")
     # An existing file is never replaced, so refuse it before any request.
     require(not out or not os.path.lexists(out), "already_exists")
     approved = intent(root, key)
@@ -622,10 +637,10 @@ def status(root, key, usage, out):
         )
         verify_run(rows[0], agent_id, latest)
         run_id = latest
+        # Save the proven run now, so a failed read below never repeats the lookup.
+        confirm(root, key, agent_id, run_id)
     reply = exchange(BUILD, base + "/runs/" + run_id)
     state = verify_run(reply, agent_id, run_id)
-    if known is None:
-        confirm(root, key, agent_id, run_id)
     info = dict(
         version=1,
         plan_sha256=key,
@@ -651,7 +666,7 @@ def status(root, key, usage, out):
             if result is not None:
                 info["artifact_sha256"] = digest(result)
                 if out:
-                    save_once(Path(out), result)
+                    save_once(out, result)
                     info["exported"] = True
     return info
 

@@ -365,6 +365,22 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(list(report["refused"]), [str(lost)])
         self.assertIn("check that this temp folder exists", report["refused"][str(lost)])
 
+    def test_a_folder_that_a_build_takes_away_does_not_hide_what_was_freed(self):
+        busy, inner, work = self.target("busy"), self.target("busy/other"), self.made()
+        (busy / "incremental").mkdir()
+        self.addCleanup(os.close, storage.hold(str(busy / "debug/.cargo-lock")))
+        look = storage.Storage.look
+
+        def meanwhile(told, row):
+            seen = look(told, row)
+            if row.path == str(busy):
+                (busy / "incremental").rmdir()
+            return seen
+        with patch.object(storage.Storage, "look", meanwhile):
+            self.assertEqual(self.freed("--free", "all"), {"work", "caches"})
+        self.assertFalse(work.exists() or inner.exists())
+        self.assertTrue((busy / "debug/deps/libapp.rlib").exists())
+
     # What happens between the look and the removal.
 
     def test_what_took_the_place_of_a_folder_stays(self):
@@ -479,6 +495,11 @@ class StorageTests(unittest.TestCase):
         with patch.object(storage, "opened", return_value=None):
             self.assertEqual(self.freed("--free", "all", "--leftovers"), set())
             self.assertEqual(told.remove(row), 0)
+            for mac, source in ((True, "/usr/sbin/lsof"), (False, "/proc")):
+                with patch.object(storage, "MAC", mac):
+                    refused = self.sweep("--free", "all")["refused"]
+                self.assertEqual(list(refused), [source])
+                self.assertIn("nothing can be removed, check that", refused[source])
         with patch.object(storage, "WINDOWS", False), patch.object(storage.os, "getpid", return_value=0), \
                 patch.object(storage, "MAC", True), patch.object(storage, "open_on_mac", lambda: [("7", (1, 2))]):
             self.assertIsNone(self.opened(), "this program itself has to be on the list")

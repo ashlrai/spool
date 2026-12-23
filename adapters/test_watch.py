@@ -1,6 +1,7 @@
 """Offline feeder tests. No worker, verifier, provider or real project access."""
 
 import contextlib
+import errno
 import io
 import json
 import os
@@ -209,6 +210,33 @@ class WatchTests(unittest.TestCase):
             refusal["action"], "review or revert the change, then restart watch"
         )
 
+    def test_missing_startup_input_is_named(self):
+        hidden = self.root / "hidden"
+        for path, kind in (
+            (self.controller, "spool"),
+            (self.pool, "pool"),
+            (self.mission, "mission"),
+            (self.guard, "verify_file"),
+            (self.source.parent, "source_root"),
+        ):
+            with self.subTest(kind=kind):
+                path.rename(hidden)
+                try:
+                    (refusal,) = self.once(code=2)
+                finally:
+                    hidden.rename(path)
+                self.assertEqual(
+                    refusal,
+                    dict(
+                        version=1,
+                        event="refused",
+                        reason="missing",
+                        component=kind,
+                        action="restore it or correct its path, then restart watch",
+                    ),
+                )
+        self.assertFalse(self.calls.exists())
+
     def test_expect_input_race_and_private_errors(self):
         self.mock_spool(before="if action == 'add': source.write_text('after inspection')")
         self.assertEqual(self.once(code=17)[0]["event"], "add_failed")
@@ -254,6 +282,34 @@ class WatchTests(unittest.TestCase):
             [json.loads(x)["event"] for x in output.getvalue().splitlines()],
             ["inspect_failed", "add_failed", "queued"],
         )
+
+    def test_memory_and_descriptor_limits_are_retried(self):
+        real = subprocess.run
+        for number, stop, expected in (
+            (errno.ENOMEM, StopIteration, ["inspect_failed", "queued"]),
+            (errno.EMFILE, StopIteration, ["inspect_failed", "duplicate"]),
+            (errno.ENFILE, StopIteration, ["inspect_failed", "duplicate"]),
+            (errno.EACCES, OSError, []),
+        ):
+            with self.subTest(number=number):
+                # Fail only the first inspect.
+                blocked = iter([True, False, False])
+
+                def run(*args, **kwargs):
+                    if next(blocked):
+                        raise OSError(number, "PRIVATE")
+                    return real(*args, **kwargs)
+
+                ticks = iter(range(2))
+                clock = SimpleNamespace(sleep=lambda _: next(ticks))
+                output = io.StringIO()
+                with patch.object(sys, "argv", self.command()), contextlib.redirect_stdout(output):
+                    with patch.object(watch, "time", clock), patch.object(subprocess, "run", run):
+                        with self.assertRaises(stop):
+                            watch.main()
+                self.assertEqual(
+                    [json.loads(x)["event"] for x in output.getvalue().splitlines()], expected
+                )
 
     def test_closed_output_exits_cleanly_and_keeps_the_job(self):
         reader, writer = os.pipe()

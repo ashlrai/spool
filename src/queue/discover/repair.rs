@@ -50,7 +50,14 @@ pub struct Options {
 
 impl Options {
     fn mission(mut self, pool: &Pool) -> Result<Mission> {
-        let root = self.root.canonicalize().context("invalid repair root")?;
+        let root = self
+            .root
+            .canonicalize()
+            .with_context(|| format!("invalid repair root {:?}", self.root))?;
+        // Option order has no meaning and must not fund the same repair twice.
+        for names in [&mut self.write, &mut self.context, &mut self.resource] {
+            names.sort();
+        }
         let mut resources = BTreeSet::new();
         for key in &self.resource {
             ensure!(resources.insert(key), "duplicate repair resource {key:?}");
@@ -86,7 +93,7 @@ impl Options {
             let (id, text) = hint.split_once('=').context("expected --hint ID=TEXT")?;
             ensure!(
                 hints.insert(id.into(), text.into()).is_none(),
-                "duplicate repair hint"
+                "duplicate repair hint {id:?}"
             );
         }
         if hints.is_empty() && self.failure_line.is_some() {

@@ -112,6 +112,15 @@ class Site(unittest.TestCase):
         size = sum(len(gzip.compress((SITE / name).read_bytes())) for name in first)
         self.assertLess(size, 64_000)
 
+    def test_the_app_has_the_same_letters_and_the_same_loop(self):
+        fonts = ROOT / "desktop/public/fonts"
+        self.assertEqual((fonts / "spool.woff2").read_bytes(), (SITE / "spool.woff2").read_bytes(), "run brand/type.py")
+        for font in fonts.glob("*.woff2"):
+            self.assertIn(font.name, (fonts / "NOTICE.txt").read_text())
+        loop = (ROOT / "desktop/src/Loop.tsx").read_text()
+        for path in re.findall(' d="(M242[^"]+)"', (ROOT / "brand/spool-wordmark.svg").read_text()):
+            self.assertIn(path, loop)
+
     def test_the_film_has_every_tool_and_needs_nothing_else(self):
         tools = set(re.findall(r'<view id="([^"]+)"', (SITE / "logos.svg").read_text()))
         for name in ("story", "story-dark", "story-still", "story-still-dark"):

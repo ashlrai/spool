@@ -310,19 +310,10 @@ pub fn act(options: As) -> Result<Value> {
         }
     }
     for (variable, path) in TOOLS {
-        let path = base.join(path);
-        // A path with a file name needs its folder first.
-        let dir = if path
-            .file_name()
-            .is_some_and(|n| n != "config" && n != "credentials" && n != "npmrc")
-            && path.extension().is_none()
-        {
-            &path
-        } else {
-            path.parent().unwrap()
-        };
-        fs::create_dir_all(dir)?;
-        command.env(variable, path);
+        // The first part is the tool's folder, which has to be there.
+        let folder = path.split('/').next().unwrap();
+        fs::create_dir_all(base.join(folder))?;
+        command.env(variable, base.join(path));
     }
     // While its configuration names no sign-in, docker uses the one of the whole
     // computer. This entry keeps it here. Docker Desktop puts compose in HOME.
@@ -347,7 +338,10 @@ pub fn act(options: As) -> Result<Value> {
         ),
     ];
     if let Some(email) = &account.email {
-        git.push(("user.email", email.clone()));
+        // Git prefers the last two to user.email, wherever they are set.
+        for setting in ["user.email", "author.email", "committer.email"] {
+            git.push((setting, email.clone()));
+        }
         // These come before the setting.
         command.env_remove("GIT_AUTHOR_EMAIL");
         command.env_remove("GIT_COMMITTER_EMAIL");
@@ -363,6 +357,8 @@ pub fn act(options: As) -> Result<Value> {
     if let Some(problem) = account.problem() {
         bail!(problem);
     }
+    command.env_remove("GIT_SSH");
+    command.env_remove("GIT_SSH_COMMAND");
     if let Some(key) = &account.ssh_key {
         let key = key.to_str().context("expected a UTF-8 path")?;
         // An open connection to share was made with another key.

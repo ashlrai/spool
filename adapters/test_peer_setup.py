@@ -132,6 +132,27 @@ class PeerSetupTests(unittest.TestCase):
             os.close(fd)
         self.assertFalse(self.worker.exists())
 
+    def test_check_never_offers_a_write_the_folder_would_refuse(self):
+        if os.geteuid() == 0:
+            self.skipTest("root bypasses folder permissions")
+        self.home.chmod(0o500)
+        self.call("unsafe")
+        self.call("unsafe", "absent", PAYLOAD)
+        self.home.chmod(0o700)
+        self.folder.mkdir(mode=0o500)
+        self.call("unsafe")
+        self.call("unsafe", "absent", PAYLOAD)
+        self.folder.rmdir()
+        self.prior()
+        self.folder.chmod(0o500)
+        self.call("unsafe")
+        self.call("unsafe", BEFORE, PAYLOAD)
+        self.call("current", current=BEFORE, sha=BEFORE)
+        self.folder.chmod(0o700)
+        self.call("different", current=BEFORE)
+        self.assertEqual(self.worker.read_bytes(), OLD)
+        self.assertEqual(list(self.folder.iterdir()), [self.worker])
+
     def test_special_files_links_permissions_and_sizes(self):
         self.prior()
         for mode in (0o620, 0o602, 0o4600, 0o200):
@@ -251,6 +272,25 @@ class PeerSetupTests(unittest.TestCase):
         self.assertEqual(self.worker.read_bytes(), NEW)
         self.assertEqual(self.backup.read_bytes(), OLD)
         self.assertEqual(set(self.folder.iterdir()), {self.worker, self.backup})
+
+    def test_interrupt_after_swap_restores_old_worker_and_can_retry(self):
+        self.prior()
+        original = peer.read
+
+        def interrupt(fd, name):
+            value = original(fd, name)
+            if name == "worker.py" and value[1] == NEW:
+                raise KeyboardInterrupt()
+            return value
+
+        with patch.object(peer, "read", interrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                self.call("unsafe", BEFORE, PAYLOAD)
+        self.assertEqual(self.worker.read_bytes(), OLD)
+        self.assertEqual(self.backup.read_bytes(), OLD)
+        self.assertEqual(set(self.folder.iterdir()), {self.worker, self.backup})
+        self.call("upgraded", BEFORE, PAYLOAD, current=AFTER, backup=BEFORE)
+        self.assertEqual(self.worker.read_bytes(), NEW)
 
     def test_first_install_syncs_home_before_publishing_and_on_retry(self):
         original = os.fsync

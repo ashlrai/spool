@@ -1,4 +1,5 @@
 """Offline tests of the chat adapter against recorded service shapes."""
+import io
 import json
 import re
 import time
@@ -417,6 +418,20 @@ class ChatTests(unittest.TestCase):
                 self.trouble(state, box.inbox)
             self.assertEqual(mail.left, 1)
 
+    def test_a_busy_mail_server_is_not_a_bad_password(self):
+        box, error = chat.Email(EMAIL), chat.imaplib.IMAP4.error
+        for answer, state in [(b"[UNAVAILABLE] try later", "slow_down"),
+                              (b"[INUSE] mailbox busy", "slow_down"),
+                              (b"[limit] too many connections", "slow_down"),
+                              (b"[AUTHENTICATIONFAILED] no", "bad_secret")]:
+            with patch.object(chat.imaplib, "IMAP4_SSL") as make:
+                make.return_value.login.side_effect = error(answer)
+                self.trouble(state, box.inbox)
+            self.assertEqual(make.return_value.logout.call_count, 1)
+        # Refused in the greeting, before any password was sent.
+        with patch.object(chat.imaplib, "IMAP4_SSL", side_effect=error("* BYE busy")):
+            self.trouble("offline", box.inbox)
+
     def test_a_temporary_smtp_sign_in_refusal_is_retried(self):
         class Never:
             def wait(self, _):
@@ -457,6 +472,35 @@ class ChatTests(unittest.TestCase):
             self.trouble("offline", chat.Email(dict(EMAIL, person="me@icloud.com")).outgoing)
         self.assertEqual(plain.closed, 1)
 
+    def test_a_line_cut_short_by_the_engine_does_not_keep_the_adapter_alive(self):
+        class Fake:
+            pause, reads = 0.01, 0
+
+            def __init__(self):
+                self.sent = []
+
+            def open(self):
+                return dict(name="spool", link="", chat=None)
+
+            def read(self):
+                self.reads += 1
+                if self.reads > 200:
+                    raise AssertionError("still polling after the engine left")
+                return []
+
+            def send(self, _chat, text, _reply):
+                self.sent.append(text)
+
+        link, left = Fake(), chat.threading.Event()
+        lines = '{"chat": "1", "te\n{"chat": "1", "text": "hi"}\n{"chat": "1", "text": "by'
+        with patch.dict(chat.SERVICES, fake=lambda _setup: link), \
+             patch.object(chat.sys, "stdin", io.StringIO(lines)), \
+             patch.object(chat.os, "_exit", lambda _code: left.set()), \
+             patch.object(chat, "say"):
+            chat.serve(dict(service="fake"))
+            self.assertTrue(left.wait(5))
+        self.assertEqual(link.sent, ["hi"])
+
     def test_a_rate_limited_reply_stops_retrying_on_shutdown(self):
         class Fake:
             tries = 0
@@ -470,6 +514,16 @@ class ChatTests(unittest.TestCase):
         fake = Fake()
         chat.deliver(fake, dict(chat="1", text="hi"), ended)
         self.assertEqual(fake.tries, 1)
+
+    def test_trust_loads_root_certificates_once(self):
+        if hasattr(chat.trust, "cache_clear"):
+            chat.trust.cache_clear()
+            self.addCleanup(chat.trust.cache_clear)
+        _, on = through((200, {}), (200, {}), (200, {}))
+        with on, patch.object(chat.ssl, "SSLContext", wraps=chat.ssl.SSLContext) as make:
+            for _ in range(3):
+                chat.call("api.telegram.org", "GET", "/bot/getMe", {})
+        self.assertEqual(make.call_count, 1)
 
 
 if __name__ == "__main__":

@@ -1,7 +1,7 @@
 //! The smallest HTTP server that can carry the phone page. One request per
 //! connection, fixed limits, and anything unusual is refused, not interpreted.
 use std::{
-    io::{Read, Write},
+    io::{ErrorKind, Read, Write},
     net::TcpStream,
     time::{Duration, Instant},
 };
@@ -45,6 +45,10 @@ pub fn read(stream: &mut TcpStream) -> Result<Request, Option<u16>> {
         }
         stream.set_read_timeout(Some(left)).map_err(|_| None)?;
         match stream.read(&mut chunk) {
+            // The read waits for all the time left, so this is the deadline.
+            Err(err) if matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                Err(Some(408))
+            }
             Ok(0) | Err(_) => Err(None),
             Ok(n) => {
                 raw.extend_from_slice(&chunk[..n]);
@@ -98,7 +102,7 @@ fn parse(head: &[u8]) -> Result<(Request, usize), u16> {
     if !request.path.starts_with('/') || request.path.len() > 160 {
         return Err(400);
     }
-    let (mut host, mut length, mut json) = (None, None, false);
+    let (mut host, mut length, mut content_type) = (None, None, None);
     for line in lines {
         let (name, value) = line.split_once(':').ok_or(400u16)?;
         // A space before the colon and a folded line are both smuggling tools.
@@ -121,7 +125,7 @@ fn parse(head: &[u8]) -> Result<(Request, usize), u16> {
                     return Err(400);
                 }
             }
-            "content-type" => json = value.split(';').next() == Some("application/json"),
+            "content-type" => once(&mut content_type)?,
             "transfer-encoding" | "upgrade" | "expect" => return Err(400),
             "forwarded" | "x-forwarded-for" | "x-forwarded-host" | "x-forwarded-proto" => {
                 request.forwarded = true;
@@ -140,6 +144,7 @@ fn parse(head: &[u8]) -> Result<(Request, usize), u16> {
     if length > MAX_BODY {
         return Err(413);
     }
+    let json = content_type.is_some_and(|v| v.split(';').next() == Some("application/json"));
     // A form on another website cannot send this type without asking first.
     if request.post != json || (!request.post && length > 0) {
         return Err(400);
@@ -155,6 +160,7 @@ pub fn write(stream: &mut TcpStream, reply: &Reply) {
         403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
+        408 => "Request Timeout",
         409 => "Conflict",
         503 => "Service Unavailable",
         _ => "Refused",
@@ -213,6 +219,10 @@ mod tests {
             (format!("{post}Content-Length: +5"), 400),
             (format!("{post}Content-Length: "), 400),
             (format!("{post}Content-Length: 99999"), 413),
+            (
+                format!("{post}Content-Type: application/json\r\nContent-Length: 2"),
+                400,
+            ),
             (
                 "POST / HTTP/1.1\r\nHost: a\r\nContent-Type: text/plain\r\nContent-Length: 2"
                     .into(),

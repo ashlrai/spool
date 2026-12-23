@@ -107,7 +107,7 @@ class NewsTests(unittest.TestCase):
             opened.return_value.request.assert_called_once_with(
                 "GET", "/docs/changelog.md", headers={"Accept-Encoding": "identity", "User-Agent": "spool"})
             reply.status = 301
-            with self.assertRaises(ValueError):
+            with self.assertRaisesRegex(ValueError, "HTTP 301"):
                 news.fetch(news.SOURCES["codex"])
 
     def test_feeds_need_no_xml_parser_and_keep_links_on_their_own_site(self):
@@ -134,6 +134,13 @@ class NewsTests(unittest.TestCase):
                              ("antigravity", "## Antigravity App\n\n### [v1.0](/r)\n\nDecember 21, 2026\n")]:
             with self.subTest(source), self.assertRaises(ValueError):
                 self.read(source, text)
+
+    def test_a_github_list_cut_short_still_gives_its_complete_releases(self):
+        text = LAYOUTS["gemini-cli"][2]
+        rows = self.read("gemini-cli", text[:-20])["entries"]
+        self.assertEqual([r["title"] for r in rows], ["Release v0.74.1"])
+        with self.assertRaises(ValueError):
+            self.read("gemini-cli", text[:40])
 
     def test_markdown_pages(self):
         rows = self.read("claude-api", "### December 21, 2026\n* A [link](https://x.example/a)\n### Notes\nmore\n")["entries"]
@@ -177,6 +184,23 @@ class NewsTests(unittest.TestCase):
         self.assertIn('"codex":{"ok":false', said)
         self.assertIn("v1 & more", said)
         self.assertNotIn("private", said)
+
+    def test_a_page_that_cannot_be_read_says_why_and_what_to_do(self):
+        def fetch(url):
+            if url == news.SOURCES["glm"]:
+                return "# Gone"
+            raise OSError("private detail")
+        with patch.object(news, "fetch", fetch), patch("builtins.print") as shown:
+            self.assertEqual(news.main(["glm", "codex"]), 0)
+        moved, failed, _ = [call[0][0] for call in shown.call_args_list]
+        self.assertIn("Could not read glm: the page has no entries. Open " + news.SOURCES["glm"], moved)
+        self.assertIn("update SOURCES in adapters/news.py. Otherwise try again later.", moved)
+        self.assertIn("Could not read codex: OSError. Open " + news.SOURCES["codex"], failed)
+        self.assertNotIn("private", failed)
+        with patch.object(news, "start", lambda _: news.Future()), patch.object(news, "TIMEOUT", 0), \
+                patch("builtins.print") as shown:
+            self.assertEqual(news.main(["codex"]), 0)
+        self.assertIn("Could not read codex: no reply within 0 s.", shown.call_args_list[0][0][0])
 
     def test_a_refused_list_of_sources_says_what_is_wrong_with_it(self):
         for names, problem in [(["codex", "codexx"], "Unknown source: 'codexx'."),

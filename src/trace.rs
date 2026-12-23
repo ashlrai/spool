@@ -3,6 +3,7 @@
 //! a file or program are kept, beside the run's record, never what was said.
 use crate::{
     activity::{Call, MAX_RUNS, scan, trace as calls},
+    show::hides,
     spec::{Map, Mission, Pool, Resource, hash, read},
     store::{Record, now, past_run},
     vault,
@@ -102,11 +103,12 @@ impl Step {
             vault::scrub(t.as_bytes(), &mut out, secrets);
             String::from_utf8(out)
                 .ok()
-                .filter(|t| t.chars().count() <= 160 && !t.chars().any(char::is_control))
+                .filter(|t| !t.trim().is_empty() && t.chars().count() <= 160)
+                .filter(|t| !t.contains(|c: char| c.is_control() || hides(c)))
         });
         self.digest = self
             .digest
-            .filter(|d| d.len() <= 16 && d.bytes().all(|b| b.is_ascii_hexdigit()));
+            .filter(|d| !d.is_empty() && d.len() <= 16 && d.bytes().all(|b| b.is_ascii_hexdigit()));
         Some(self)
     }
 }
@@ -165,17 +167,18 @@ pub(crate) fn record(
             };
             // Its first line is sent at once, so that is when its clock started
             // on ours. Another computer's own time would not help.
-            let shift = *shift.get_or_insert_with(|| {
+            let offset = shift.unwrap_or_else(|| {
                 let now = u64::try_from(started.elapsed().as_millis()).unwrap_or(0);
                 now.saturating_sub(step.end.unwrap_or(step.at))
             });
             let over = step.n > MAX_STEPS;
             let Some(row) = step
-                .clean(shift, &secrets)
+                .clean(offset, &secrets)
                 .and_then(|s| serde_json::to_string(&s).ok())
             else {
                 continue;
             };
+            shift = Some(offset);
             if left == 0 {
                 continue;
             }
@@ -499,7 +502,6 @@ fn same_work(state: &Path, run: &str, files: &Map<String>) -> bool {
 /// What recent work cost, in a few plain lines for the next agent. Names come
 /// from agents and projects, so they are quoted.
 fn told(sum: &Sum, rows: usize) -> String {
-    let mut text = String::new();
     let (mut calls, mut ms, mut time) = (0, 0, BTreeMap::<Kind, u64>::new());
     for spent in sum.workers.values() {
         (calls, ms) = (calls + spent.calls, ms + spent.ms);
@@ -514,11 +516,7 @@ fn told(sum: &Sum, rows: usize) -> String {
         .take(4)
         .map(|(kind, ms)| format!("{} {}", json!(kind).as_str().unwrap_or(""), long(*ms)))
         .collect();
-    text.push_str(&format!(
-        "\n- {} took {}",
-        many(calls, "agent call"),
-        long(ms)
-    ));
+    let mut text = format!("\n- {} took {}", many(calls, "agent call"), long(ms));
     if !time.is_empty() {
         text.push_str(&format!(": {}", time.join(", ")));
     }
@@ -528,31 +526,19 @@ fn told(sum: &Sum, rows: usize) -> String {
         let target = json!(target.as_deref().unwrap_or("")).to_string();
         text.push_str("\n- ");
         let times = many(n, "time");
+        let by = |what: &str, how: &str| format!("{} by {worker} {how}, {took}.", many(n, what));
         text.push_str(&match kind {
             Waste::Reread => {
                 format!("{target} was read again {times} with no edit to it in between, {took}.")
             }
             Waste::Retry => format!("{target} failed again {times}, {took}."),
             Waste::Idle => format!("{worker} waited 30 seconds or longer {times}, {took}."),
+            // Its name was not told or not kept.
+            Waste::Undone if target == "\"\"" => by("edit", "had to be taken back"),
             Waste::Undone => format!("An edit to {target} was taken back {times}."),
-            Waste::NoAnswer => {
-                format!(
-                    "{} by {worker} ended without an answer, {took}.",
-                    many(n, "call")
-                )
-            }
-            Waste::BadAnswer => {
-                format!(
-                    "{} by {worker} could not be used, {took}.",
-                    many(n, "answer")
-                )
-            }
-            Waste::FailedCheck => {
-                format!(
-                    "{} by {worker} failed the checks, {took}.",
-                    many(n, "proposal")
-                )
-            }
+            Waste::NoAnswer => by("call", "ended without an answer"),
+            Waste::BadAnswer => by("answer", "could not be used"),
+            Waste::FailedCheck => by("proposal", "failed the checks"),
         });
     }
     text

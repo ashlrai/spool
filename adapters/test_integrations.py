@@ -291,6 +291,21 @@ class Integrations(unittest.TestCase):
             self.assertEqual(list(found), ["codex_apps", "codex_plugins"])
             self.safe(found)
 
+    def test_mcp_listing_stops_at_the_first_unusable_page(self):
+        child = wire(
+            response(2, apps=[APP]),
+            response(3, marketplaces=[]),
+            page(4, dict(SERVER, tools=[]), cursor="a"),
+            page(5, SERVER, cursor="b"),
+            page(6, SERVER),
+        )
+        found = {}
+        with self.assertRaises(ValueError):
+            scan.server(child, found)
+        self.assertEqual(list(found), ["codex_apps", "codex_plugins"])
+        requests = list(map(json.loads, child.stdin.getvalue().splitlines()))
+        self.assertEqual([r["method"] for r in requests].count("mcpServerStatus/list"), 1)
+
     def test_apps_unsupported_preserves_a_working_mcp_probe(self):
         child = wire(
             dict(id=2, error=dict(code=-32601, message=PRIVATE)),
@@ -390,6 +405,17 @@ class Integrations(unittest.TestCase):
         self.assertEqual(cli.call_count, 1)
         if os.name != "nt":
             self.assertEqual(cli.call_args[0][2]["HOME"], home)
+
+    def test_refresh_without_path_uses_the_system_default(self):
+        with (
+            patch.dict(os.environ, {"HOME": os.path.abspath(os.sep)}),
+            patch("integrations.run_cli", return_value=b"not a supported command") as cli,
+        ):
+            os.environ.pop("PATH", None)
+            result = scan.scan("codex", "/binary", ["codex_plugins"], 1)
+        self.assertEqual(result["codex_plugins"], scan.source("unsupported"))
+        self.assertEqual(cli.call_count, 1)
+        self.assertEqual(cli.call_args[0][2]["PATH"], os.defpath)
 
     def test_cli_scratch_files_stay_in_the_private_directory(self):
         captured = {}
@@ -499,6 +525,18 @@ class Integrations(unittest.TestCase):
                 self.assertEqual(scan.task(os.read, held, 1).result(timeout=3), b"")
             finally:
                 os.close(held)
+
+    @unittest.skipIf(os.name == "nt", "process groups are Unix only")
+    def test_helper_holding_the_output_does_not_lose_the_answer(self):
+        program = (
+            "import subprocess, sys\n"
+            "subprocess.Popen([sys.executable, '-I', '-S', '-c', 'import time; time.sleep(30)'])\n"
+            "print('done')\n"
+        )
+        with tempfile.TemporaryDirectory() as cwd:
+            command = [sys.executable, "-I", "-S", "-c", program]
+            raw = scan.run_cli(command, cwd, {}, scan.time.monotonic() + 5)
+        self.assertEqual(raw, b"done\n")
 
     def test_windows_only_allows_native_executables(self):
         with (

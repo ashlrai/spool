@@ -66,6 +66,8 @@ impl Timing {
             || first.event != "plan"
             || last.event != "check"
             || last.detail.passed != Some(verified)
+            // A run cannot start before its job was submitted.
+            || entry.submitted_ns / 1_000_000_000 > first.at as _
             || last.at > entry.updated_at
             || self
                 .events
@@ -125,20 +127,19 @@ pub(crate) fn forecast(
             && e.action.as_ref().is_some_and(|id| samples.contains_key(id))
     });
     entries.sort_unstable_by_key(|e| std::cmp::Reverse((e.updated_at, e.submitted_ns)));
-    let mut skipped = unreadable.len();
+    let mut damaged = Vec::new();
     for e in entries.iter().take(LOOKBACK) {
+        let Some(group) = e.action.as_ref().and_then(|id| samples.get_mut(id)) else {
+            continue;
+        };
         // An older repeat adds nothing once its input is timed, nor does an
         // older failure once its input is counted. Do not read their files.
-        let seen = e
-            .action
-            .as_ref()
-            .and_then(|id| samples.get(id))
-            .and_then(|group| group.inputs.get(&e.identity.input_sha256));
+        let seen = group.inputs.get(&e.identity.input_sha256);
         if seen.is_some_and(|timed| *timed || e.status == Status::Failed) {
             continue;
         }
         let Ok(family) = read::<Family>(&queue.path(&e.id).join("mission.json")) else {
-            skipped += 1;
+            damaged.push(e.id.as_str());
             continue;
         };
         if family.family != engine.mission.family || ledger.pending.contains_key(&e.run) {
@@ -146,7 +147,7 @@ pub(crate) fn forecast(
         }
         let path = run_dir(queue.state, &e.run)?.join("record.json");
         let Ok(record) = read::<Timing>(&path) else {
-            skipped += 1;
+            damaged.push(e.id.as_str());
             continue;
         };
         let Some(seconds) = record.duration(e, engine) else {
@@ -154,23 +155,18 @@ pub(crate) fn forecast(
             // Report a contradictory record instead of hiding the lost sample.
             // A failed run may also end before its check, which is not damage.
             let checked = e.status == Status::Verified
-                || record
-                    .events
-                    .last()
-                    .is_some_and(|l| l.event == "check" && l.detail.passed == Some(false));
+                || record.events.last().is_some_and(|l| l.event == "check");
             if checked && record.comparable(engine) {
-                skipped += 1;
+                damaged.push(e.id.as_str());
             }
             continue;
         };
-        if let Some(group) = samples.get_mut(&record.action) {
-            // Count failed inputs too, but never use their duration as
-            // evidence of how quickly a repair can finish successfully.
-            // A later failure must not hide an earlier verified duration.
-            let timed = group.inputs.entry(record.input_sha256).or_default();
-            if e.status == Status::Verified && !std::mem::replace(timed, true) {
-                group.verified.push(seconds);
-            }
+        // Count failed inputs too, but never use their duration as
+        // evidence of how quickly a repair can finish successfully.
+        // A later failure must not hide an earlier verified duration.
+        let timed = group.inputs.entry(record.input_sha256).or_default();
+        if e.status == Status::Verified && !std::mem::replace(timed, true) {
+            group.verified.push(seconds);
         }
     }
     let actions: Map<_> = samples
@@ -181,7 +177,14 @@ pub(crate) fn forecast(
         })
         .collect();
     let mut result = json!({"as_of":at, "minimum_verified":MIN_VERIFIED, "lookback":LOOKBACK,
-              "unreadable":skipped, "actions":actions});
+              "unreadable":unreadable.len() + damaged.len(), "actions":actions});
+    if !damaged.is_empty() {
+        result["next"] = json!(format!(
+            "No usable times for saved jobs: {}. Inspect each with spool queue status ID. \
+             The forecast leaves them out. New verified repairs will replace them.",
+            damaged.join(", ")
+        ));
+    }
     if engine.permissions.all_in {
         result["handoff"] = standby::project(engine, choice, ledger, at)?;
     }

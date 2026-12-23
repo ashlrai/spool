@@ -59,7 +59,8 @@ pub(super) fn run(
         if let Some(a) = prior {
             let skip = match a.status.as_str() {
                 // Lost evidence revokes the model, so only a new check restores it.
-                "verified"
+                // A check that passed before its status was saved is not repeated.
+                "verified" | "started"
                     if cache
                         .resolve(state, id, track)
                         .is_some_and(|active| active.model == model) =>
@@ -72,10 +73,13 @@ pub(super) fn run(
                 _ => None,
             };
             if let Some(status) = skip {
-                results.insert(
-                    id.clone(),
-                    json!({"status":status,"run":a.run,"model":model}),
-                );
+                let mut row = json!({"status":status,"run":a.run,"model":model});
+                if status == "failed" {
+                    row["next"] = json!(format!(
+                        "{model} did not pass its last check and was not called again. To check it once more, run: spool models --qualify --live --resource {id} --retry-failed"
+                    ));
+                }
+                results.insert(id.clone(), row);
                 continue;
             }
         }

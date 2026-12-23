@@ -81,15 +81,12 @@ def move(folder, source, target, exchange):
     # native no-clobber creation or a swap that keeps both entries intact.
     import ctypes as c
     libc = c.CDLL(None, use_errno=True)
-    if sys.platform == "darwin":
-        rename, flags = getattr(libc, "renameatx_np", None), 2 if exchange else 4
-    elif sys.platform == "linux":
-        rename, flags = getattr(libc, "renameat2", None), 2 if exchange else 1
-    else:
-        raise ValueError()
+    require(sys.platform in ("darwin", "linux"))
+    name, create = ("renameatx_np", 4) if sys.platform == "darwin" else ("renameat2", 1)
+    rename = getattr(libc, name, None)
     require(rename is not None)
     rename.argtypes = [c.c_int, c.c_char_p, c.c_int, c.c_char_p, c.c_uint]
-    if rename(folder, os.fsencode(source), folder, os.fsencode(target), flags) != 0:
+    if rename(folder, os.fsencode(source), folder, os.fsencode(target), 2 if exchange else create) != 0:
         if c.get_errno() in (errno.EEXIST, errno.ENOENT):
             raise Changed()
         raise OSError()
@@ -126,7 +123,8 @@ def publish(folder, name, payload, previous, guard):
             unchanged(read(folder, name) == staged)
             guard()
             os.fsync(folder)
-        except (OSError, ValueError, Changed):
+        except BaseException:
+            # Even Ctrl-C must not leave an unverified worker in place.
             current = lookup(folder, name)
             if current and stamp(current) == staged[0]:
                 move(folder, name, stage, swap)
@@ -170,6 +168,7 @@ def setup(worker_sha256, expected, payload_hex):
         initial = lookup(root, FOLDER)
         if initial is None:
             if not install:
+                require(os.access(".", os.W_OK, dir_fd=root))
                 return "missing", None, None
             unchanged(expected == "absent")
             os.mkdir(FOLDER, mode=0o700, dir_fd=root)
@@ -195,6 +194,8 @@ def setup(worker_sha256, expected, payload_hex):
         old = digest(previous[1]) if previous else None
         if not install:
             status = "missing" if not old else "current" if old == worker_sha256 else "different"
+            # Never offer a write that the folder would refuse.
+            require(status == "current" or os.access(".", os.W_OK, dir_fd=folder))
             if status == "different":
                 saved = read(folder, f".worker-{old}.bak")
                 if saved is not None and saved[1] != previous[1]:
