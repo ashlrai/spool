@@ -84,14 +84,14 @@ jobs:
           cp "$built/debug/spool" target/debug/spool
       - run: |
           set -o pipefail
-          target/debug/spool check --jobs 6 --memory "$RUNNER_TEMP/checks" --part ${{ matrix.part }} ${{ matrix.groups }} | tee "$RUNNER_TEMP/check-report.json"
+          target/debug/spool check --jobs 6 --memory "$RUNNER_TEMP/checks" --part ${{ matrix.part }} ${{ matrix.groups }} | tee "$RUNNER_TEMP/check-report-${{ matrix.name }}.json"
         env:
           SPOOL_TEST_CHROME: ${{ runner.os == 'Linux' && '/usr/bin/google-chrome' || '' }}
       - if: failure() && github.event_name == 'pull_request'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: check-report-${{ matrix.name }}
-          path: ${{ runner.temp }}/check-report.json
+          path: ${{ runner.temp }}/check-report-${{ matrix.name }}.json
           if-no-files-found: ignore
           retention-days: 1
       # Keep compiled artifacts fresh on main so every PR starts from main's build.
@@ -163,13 +163,13 @@ jobs:
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
           SPOOL_WINDOWS_MEMORY: ${{ runner.temp }}/windows-passed
-          SPOOL_CHECK_REPORT: ${{ runner.temp }}/check-report.json
+          SPOOL_CHECK_REPORT: ${{ runner.temp }}/check-report-Windows ${{ matrix.part }}.json
           SPOOL_CHECK_JOB: Windows ${{ matrix.part }}
       - if: failure() && github.event_name == 'pull_request'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: check-report-Windows ${{ matrix.part }}
-          path: ${{ runner.temp }}/check-report.json
+          path: ${{ runner.temp }}/check-report-Windows ${{ matrix.part }}.json
           if-no-files-found: ignore
           retention-days: 1
       - if: always() && steps.seen.outputs.cache-hit != 'true'

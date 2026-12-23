@@ -36,6 +36,8 @@ def first_lines(text: str, max_lines: int = MAX_LINES, max_chars: int = MAX_SNIP
 
 
 def _job_name_from_path(path: Path) -> str:
+    if path.stem.startswith("check-report-"):
+        return path.stem[len("check-report-") :]
     parent = path.parent.name
     if parent.startswith("check-report-"):
         return parent[len("check-report-") :]

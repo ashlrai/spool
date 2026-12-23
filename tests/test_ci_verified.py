@@ -34,9 +34,7 @@ class VerifiedCommentTests(unittest.TestCase):
     def test_formats_failed_first_lines_and_exact_rerun_commands(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            linux = root / "check-report-Linux 2"
-            linux.mkdir()
-            (linux / "check-report.json").write_text(json.dumps({
+            (root / "check-report-Linux 2.json").write_text(json.dumps({
                 "version": 1,
                 "status": "failed",
                 "failed": [
