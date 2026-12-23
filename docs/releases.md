@@ -76,8 +76,18 @@ with Ubuntu 22.04, Debian 12 and Fedora 35.
 ### Open the app for the first time
 
 On a Mac, open the `.dmg` and drag Spool into Applications. Where a release has only the
-`.app.zip`, unzip it and move Spool there. On Windows open the setup program, on Linux
-the `.deb`. In the app, choose **Try offline** to see it work without an account.
+`.app.zip`, unzip it and move Spool there. On Windows open the setup program.
+In the app, choose **Try offline** to see it work without an account.
+
+**On Linux.** Open the downloaded `.deb` with your package installer. If opening it does
+nothing or shows an archive instead, open a terminal in the download folder and run:
+
+```sh
+sudo apt install ./Spool-VERSION-ARCH.deb
+```
+
+Replace `Spool-VERSION-ARCH.deb` with the downloaded filename. The `./` tells apt to install
+that file, and apt installs the libraries Spool needs. Then open **Spool** from the app menu.
 
 **On a Mac.** The release page says whether Apple has [notarized](signing.md) the app. If
 not, macOS stops it once. Open it and click **Done**. Then go to **System Settings →
