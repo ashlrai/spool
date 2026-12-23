@@ -134,6 +134,9 @@ def parse(panel, now):
 
 if __name__ == "__main__":
     try:
+        if len(sys.argv) > 1:
+            sys.exit("adapters/offers.py reads JSON from standard input and takes no arguments. "
+                     "Pipe the Usage dialog labels to stdin.")
         raw = sys.stdin.buffer.read(8193)
         if len(raw) > 8192:
             sys.exit("Claude offer labels were longer than 8192 bytes. "
