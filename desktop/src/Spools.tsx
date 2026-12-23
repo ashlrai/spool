@@ -3,7 +3,7 @@ import { brandKey } from './brands'
 import { isCredit, readAt, unread } from './inventory'
 import { about, absolute, duration, lastUsed, meterName, meterParts, percent, readingValid, until } from './model'
 import type { Reading, Snapshot } from './types'
-import { ResourceName } from './ui'
+import { MeterName } from './ui'
 import './spools.css'
 
 type Row=[string,Reading]
@@ -90,7 +90,7 @@ export function SpoolRack({s,now}:{s:Snapshot;now:number}){
               {run.gone<Infinity?'Runs out in about '+duration(Math.max(60,run.gone-now)):'Should last until then'}</small>}
           </li>
         })}</ul>
-        <h3><ResourceName id={rows[0][0]}>{maker}</ResourceName></h3>
+        <h3><MeterName id={rows[0][0]} s={s}>{maker}</MeterName></h3>
       </li>})}</ul>}
     {[...blank].map(([why,rows])=><p key={why} className="unreadNote"><SpoolGauge left={null}/><span><b>{rows.map(([id])=>meterName(id)).join(', ')}</b>: {why[0].toLowerCase()+why.slice(1)}</span></p>)}
     {!shelves.size&&!blank.size&&<p className="caption">No agent here draws from a plan or a credit.</p>}
