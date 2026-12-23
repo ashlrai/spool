@@ -123,16 +123,6 @@ pub(crate) fn known(here: Option<&Path>) -> Vec<Factory> {
     list(here, true)
 }
 
-/// The pool of a record whose name is not text.
-fn pool_kept(bytes: &[u8]) -> Option<Factory> {
-    let value: Value = serde_json::from_slice(bytes).ok()?;
-    let pool = PathBuf::from(value.get("pool")?.as_str()?);
-    if !pool.is_absolute() {
-        return None;
-    }
-    Some(Factory { pool, name: None })
-}
-
 fn list(here: Option<&Path>, check: bool) -> Vec<Factory> {
     let files = home().and_then(|dir| Ok(fs::read_dir(dir.join("factories"))?));
     let mut all: Vec<Factory> = files
@@ -143,36 +133,34 @@ fn list(here: Option<&Path>, check: bool) -> Vec<Factory> {
             if file.extension().and_then(|ext| ext.to_str()) != Some("json") {
                 return None;
             }
-            let Ok(bytes) = fs::read(&file) else {
+            let bytes = fs::read(&file).ok()?;
+            let value: Option<Value> = serde_json::from_slice(&bytes).ok();
+            let pool = value
+                .as_ref()
+                .and_then(|v| v.get("pool")?.as_str())
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute());
+            let Some(pool) = pool else {
+                if check {
+                    let _ = fs::remove_file(&file);
+                }
                 return None;
             };
-            let (mut one, repair) = match serde_json::from_slice::<Factory>(&bytes) {
-                Ok(one) if one.pool.is_absolute() => (one, false),
-                _ => match pool_kept(&bytes) {
-                    Some(one) => (one, true),
-                    None => {
-                        if check {
-                            let _ = fs::remove_file(&file);
-                        }
-                        return None;
-                    }
-                },
-            };
-            one.name = one
-                .name
-                .as_deref()
-                .map(str::trim)
-                .filter(|name| !name.is_empty() && fits(name))
-                .map(str::to_owned);
             // Only what is surely gone. A disk can say no for a while.
-            if check && one.pool.try_exists().is_ok_and(|there| !there) {
+            if check && pool.try_exists().is_ok_and(|there| !there) {
                 let _ = fs::remove_file(file);
                 return None;
             }
-            if repair && check {
-                let _ = write(&file, &one.pool, one.name.clone());
+            let raw = value.as_ref().and_then(|v| v.get("name"));
+            let name = raw
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|name| !name.is_empty() && fits(name))
+                .map(str::to_owned);
+            if check && raw.is_some_and(|v| !v.is_null() && !v.is_string()) {
+                let _ = write(&file, &pool, None);
             }
-            Some(one)
+            Some(Factory { pool, name })
         })
         .collect();
     if let Some(pool) = here
