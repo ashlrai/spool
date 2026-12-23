@@ -1,7 +1,10 @@
 //! Choose a first writer without counting the same spare slot or balance
 //! for several waiting jobs. Only the head is ever claimed.
 use super::*;
-use crate::pace::{self, Limit};
+use crate::{
+    engine::called,
+    pace::{self, Limit},
+};
 use std::collections::BTreeMap;
 
 const LOOKAHEAD: usize = 8;
@@ -303,8 +306,9 @@ impl Lookahead<'_> {
         if winner != &choice.action {
             choice.policy = hash(&("queue-peer-v2", &choice.policy, &choice.action, winner))?;
             choice.why = format!(
-                "{winner} leaves {} free for a later job that needs it.",
-                choice.action
+                "{} leaves {} free for a later job that needs it.",
+                called(engine.pool, winner, ledger),
+                called(engine.pool, &choice.action, ledger)
             );
             engine.update_choice(choice, winner.clone(), ledger, at);
         }
