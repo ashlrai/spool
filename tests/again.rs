@@ -98,13 +98,8 @@ impl Factory {
     fn kill(&self, words: &str) {
         for line in self.processes(words) {
             let pid = line.split(' ').next().unwrap();
-            assert!(
-                Command::new("kill")
-                    .args(["-9", pid])
-                    .status()
-                    .unwrap()
-                    .success()
-            );
+            // One that ended meanwhile cannot be killed, and that is as good.
+            Command::new("kill").args(["-9", pid]).output().unwrap();
         }
     }
 }
@@ -227,11 +222,16 @@ fn a_loop_that_ends_with_an_error_says_why_and_is_tried_again() {
     );
 
     // The shift tries it at once, and then not all the time.
-    soon("it is tried again", || {
-        f.says()
-            .ends_with(". Spool tries it again every few minutes.")
+    // Each try works for a moment before it reads that, and says at its end what it was.
+    let said = note.with_extension("log");
+    soon("it is tried again and ends again", || {
+        fs::read(&said).is_ok_and(|said| !said.is_empty()) && !f.improving()
     });
-    assert!(!f.improving());
+    let says = f.says();
+    assert!(
+        says.ends_with(". Spool tries it again every few minutes."),
+        "{says}"
+    );
     let still = f.json(&["status"])["still"][0].clone();
     assert_eq!(
         (&still["kind"], &still["key"]),
