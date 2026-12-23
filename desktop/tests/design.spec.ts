@@ -83,6 +83,11 @@ for(const [name,part,open] of all)test(name,async({page})=>{
     await (width===1440?demo(page,others[name]):page.reload())
     await open(page)
     await page.locator(part).first().waitFor()
+    // The pointer still rests where it pressed last. A tip would open there and cover text.
+    if(part!=='.tip'){
+      await page.mouse.move(0,0)
+      await expect(page.locator('.tip')).toHaveCount(0)
+    }
     // A page that still loads changes between two looks.
     for(let last='',now;last!==now;await page.waitForTimeout(50)){
       const breaks=await page.evaluate(look,part)
