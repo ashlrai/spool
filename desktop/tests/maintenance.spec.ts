@@ -199,7 +199,7 @@ test('model checks bind a single reviewed channel candidate and leave public lis
   expect(fixture.calls.some(c=>c.op==='models'&&c.qualify)).toBe(false)
   await review.click()
   await button(page,'Start the check').click()
-  await expect(page.getByText('Codex · Passed · 1 unit')).toBeVisible()
+  await expect(page.getByText('Codex: Passed, 1 unit')).toBeVisible()
   await expect(channel).toContainText('New modelNone')
   await expect(review).toHaveCount(0)
   expect(fixture.calls.filter(c=>c.op==='models'&&c.qualify)).toEqual([qualify])

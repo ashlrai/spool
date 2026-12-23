@@ -28,7 +28,7 @@ test('the item says what the window shows, and each row opens its place',async({
   const work=native.invoke({token,request:{op:'work',jobs:1,seconds:1}})
   await holding(native)
   const busy=await read()
-  expect(busy).toMatchObject({running:1,waits:false,tip:'Spool · 1 running, 1 waiting'})
+  expect(busy).toMatchObject({running:1,waits:false,tip:'Spool: 1 running, 1 waiting'})
   expect(busy.rows[0].text).toBe('1 running, 1 waiting')
   expect(busy.rows.slice(-4).map(r=>r.text)).toEqual(['Pause new work','','Open Spool','Quit Spool'])
   await native.invoke({token,request:{op:'control',action:'pause'}})
@@ -38,7 +38,7 @@ test('the item says what the window shows, and each row opens its place',async({
   rmSync(join(native.root,'hold'))
   await work
   const [job]=below(busy,'Running')
-  expect(job.text).toMatch(/^held-job · Local model · \d+s$/)
+  expect(job.text).toMatch(/^held-job, Local model, \d+s$/)
 
   // A shift that dies in the middle of a call leaves a job that waits for its
   // agent to end. One whose check cannot start needs a person.
@@ -50,13 +50,13 @@ test('the item says what the window shows, and each row opens its place',async({
   await native.invoke({token,request:{op:'work',jobs:1,seconds:0}})
   await read(true)
   const idle=await read()
-  expect(idle).toMatchObject({running:0,waits:true,tip:'Spool · Nothing is running, 1 waiting · Needs you'})
+  expect(idle).toMatchObject({running:0,waits:true,tip:'Spool: Nothing is running, 1 waiting. Needs you'})
   expect(below(idle,'Running')).toEqual([])
   const needs=below(idle,'Needs you'),plans=below(idle,'Plans')
-  expect(needs.map(r=>r.text)).toEqual(['Has the agent of this job stopped? · next-job','Try this job again? · broken-check'])
-  expect(plans.map(r=>r.text.split(' · resets in ')[0]))
-    .toEqual(['Google · weekly · 7.5% left','Claude · weekly · 28% left','Claude Fable · 38% left','Codex · 57% left'])
-  expect(plans[1].text).toMatch(/ · resets in 1d [23]h$/)
+  expect(needs.map(r=>r.text)).toEqual(['next-job: Has the agent of this job stopped?','broken-check: Try this job again?'])
+  expect(plans.map(r=>r.text.split(', resets in ')[0]))
+    .toEqual(['Google weekly, 7.5% left','Claude weekly, 28% left','Claude Fable, 38% left','Codex, 57% left'])
+  expect(plans[1].text).toMatch(/, resets in 1d [23]h$/)
 
   // The window asks the same, and its plans have the same words.
   await native.load(page)
