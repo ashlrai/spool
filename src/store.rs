@@ -176,6 +176,12 @@ pub(crate) const BUSY: &str = "busy, another coordinator holds the lock";
 pub(crate) fn lock_file(path: &Path) -> std::io::Result<File> {
     let mut file = File::options();
     file.read(true).write(true).create(true).truncate(false);
+    // A lock that is a link would serialize on another file, or create one.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        file.custom_flags(libc::O_NOFOLLOW);
+    }
     file.open(path)
 }
 
