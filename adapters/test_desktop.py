@@ -380,6 +380,18 @@ class IncludedTests(unittest.TestCase):
         general = "No reading. Check the plan and fresh included limits against --demo."
         self.read(dict(example, observed_at=str(NOW)), plan, error=general)
 
+    def test_reset_since_reading_is_named(self):
+        message = "No reading. A limit reset after it was read. Read the balance again."
+        general = "No reading. Check the plan and fresh included limits against --demo."
+
+        def reading(reset):
+            week = dict(remaining_bps=0, reset_at=reset)
+            return dict(version=1, plan="max", observed_at=NOW - 10, included=dict(weekly=week))
+
+        for reset in (NOW - 10, NOW - 5, NOW):
+            self.read(reading(reset), "max", error=message)
+        self.read(reading(NOW - 11), "max", error=general)
+
     def test_offline_modes_never_load_panel_arithmetic(self):
         script = (
             "import sys; sys.path.insert(0, sys.argv[1]); import desktop; "
