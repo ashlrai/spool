@@ -139,7 +139,7 @@ textarea{resize:vertical}
 .link{font-size:13px;color:var(--brand);font-weight:550;gap:4px}
 /* What is low takes a press around it too, and what stands on it stays in front. */
 .link,summary{position:relative;isolation:isolate}
-.link::after,summary::after{content:"";position:absolute;inset:-5px -4px;z-index:-1}
+.link::after,summary::after{content:"";position:absolute;inset:-5px 0;z-index:-1}
 .link:hover{text-decoration:underline;text-underline-offset:3px}
 .divider{width:1px;height:20px;background:var(--rule);margin:0 4px}
 .wideButton{width:100%}
