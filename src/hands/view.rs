@@ -425,7 +425,7 @@ impl View {
                 .menus
                 .iter()
                 .filter(|m| !m.foreign)
-                .map(|m| quote(&m.name, 80))
+                .map(|m| m.name.clone())
                 .collect(),
             open: look.open().iter().map(|m| m.key).collect(),
             again: Read::Short,
@@ -701,7 +701,8 @@ impl View {
             _ => list(&lines, "", hint),
         };
         if find.is_none() && !self.titles.is_empty() {
-            text += &format!("menus: {}\n", self.titles.join(", "));
+            let titles: Vec<_> = self.titles.iter().map(|t| quote(t, 80)).collect();
+            text += &format!("menus: {}\n", titles.join(", "));
         }
         if self.cut {
             text += CUT;

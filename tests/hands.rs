@@ -747,6 +747,24 @@ fn a_foreign_menu_title_is_not_shown() {
 }
 
 #[test]
+fn menu_titles_are_quoted_only_when_shown() {
+    let menu = view::Part {
+        role: "MenuBarItem".into(),
+        name: "File".into(),
+        ..Default::default()
+    };
+    let look = view::Look {
+        menus: vec![menu],
+        ..Default::default()
+    };
+    team::proposal::CHECKS.with(|n| n.set(0));
+    let view = view::View::new(look, 200);
+    assert_eq!(team::proposal::CHECKS.with(|n| n.get()), 0);
+    assert!(view.show(None).contains("menus: \"File\"\n"));
+    assert_eq!(team::proposal::CHECKS.with(|n| n.get()), 4);
+}
+
+#[test]
 fn target_only_quotes_the_name_on_error() {
     let button = view::Part {
         role: "Button".into(),
