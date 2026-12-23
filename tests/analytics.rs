@@ -874,7 +874,7 @@ fn a_call_without_a_price_says_why_and_is_in_no_average() {
     let check = older["events"][5]["detail"].as_object_mut().unwrap();
     check.retain(|name, _| !["added", "removed"].contains(&name.as_str()));
     p.save("older", &older);
-    let bad = ("proposal_rejected", json!({}));
+    let bad = ("edit_rejected", json!({}));
     p.save("bad", &paid("bad", p.now, local, bad, None));
     let odd = json!({"tokens":1,"model":"PRIVATE model","effort":"PRIVATE effort"});
     p.save("odd", &paid("odd", p.now, json!({}), ("reply", odd), None));
