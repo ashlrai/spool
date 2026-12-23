@@ -406,6 +406,14 @@ class GlmTests(unittest.TestCase):
         self.invoke(envelope(SHORT, WEEK), "--fetch", *MAPS, reason="cut short")
         self.connection.close.assert_called_once_with()
 
+    def test_empty_fetch_body_is_no_reading_not_a_response_to_check(self):
+        for length in (0, None):
+            with self.subTest(length=length):
+                self.response.length = length
+                self.invoke(b"", "--fetch", reason="Try again later")
+                self.invoke(b"", "--fetch", *MAPS, reason="Try again later")
+        self.assertEqual(self.connection.close.call_count, 4)
+
     def test_numbers_are_not_scanned_again_after_json_parsing(self):
         details = [{"modelCode": "search", "usage": count} for count in range(100)]
         row = dict(MCP, usageDetails=details)

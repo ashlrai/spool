@@ -79,7 +79,7 @@ def fetch():
         if response.status != 200:
             raise QuotaError(NO_READING)
         size = response.length
-        require(size is None or 0 < size <= MAX_BYTES)
+        require(size is None or 0 <= size <= MAX_BYTES)
         try:
             raw = response.read(MAX_BYTES + 1)
         except http.client.IncompleteRead:
@@ -91,6 +91,9 @@ def fetch():
             raise QuotaError(
                 "The quota response was cut short. Check your connection and try again."
             )
+        if not raw:
+            # An empty 200 is no reading, not a bad response for somebody to check.
+            raise QuotaError(NO_READING)
         return raw
     finally:
         connection.close()
