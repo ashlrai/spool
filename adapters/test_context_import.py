@@ -163,6 +163,15 @@ class Import(unittest.TestCase):
         note = self.write(self.args("markdown", self.note, "--heading", "Summary"))
         self.assertEqual(note["text"], chosen)
 
+    def test_underlined_heading_ends_the_selected_section(self):
+        chosen = "## Summary\n" + ANS + "\n\n---\n- item\n---"
+        args = self.args("markdown", self.note, "--heading", "Summary")
+        for mark in ("===", "---"):
+            self.note.write_text(chosen + "\nPRIVATE_OTHER\n" + mark + "\nPRIVATE_BODY\n", encoding="utf-8")
+            with self.subTest(mark=mark):
+                self.assertEqual(self.convert(*args)["memories"][0]["bytes"], len(chosen.encode()))
+        self.assertEqual(self.write(args)["text"], chosen)
+
     def test_heading_closing_marks_are_not_part_of_the_title(self):
         chosen = "## Summary ##\n" + ANS
         self.note.write_text(chosen + "\n## Other ##\nPRIVATE_OTHER\n", encoding="utf-8")

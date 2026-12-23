@@ -223,6 +223,11 @@ def section(lines, title):
             # Closing marks after a space are not part of the title.
             label = re.sub(r"[ \t]#+$", "", match[2].strip()).rstrip()
             headings.append((i, len(match[1]), label))
+        # An underlined heading also ends a section, but has no selectable title.
+        underline = fence is None and i and re.fullmatch(r" {0,3}(=+|-+)[ \t]*", line)
+        text = r" {0,3}(?!#{1,6}(?:[ \t]|$)|[-+*>][ \t]|[0-9]{1,9}[.)][ \t]|[-=]+[ \t]*$|\x60{3}|~{3})[^ \t]"
+        if underline and re.match(text, lines[i - 1]):
+            headings.append((i - 1, 1 if underline[1][0] == "=" else 2, None))
     start, depth = only([(i, depth) for i, depth, label in headings if label == title], "select_one_heading")
     end = next((n for n, d, _ in headings if n > start and d <= depth), len(lines))
     return lines[start:end]
