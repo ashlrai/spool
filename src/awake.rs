@@ -278,7 +278,11 @@ fn exit(slot: &Slot) -> Option<i32> {
     end(slot, Instant::now())
 }
 
-fn start(host: Option<&str>, stop: &AtomicBool, slot: &Slot) -> Option<(Receiver<&'static str>, Sender<()>)> {
+fn start(
+    host: Option<&str>,
+    stop: &AtomicBool,
+    slot: &Slot,
+) -> Option<(Receiver<&'static str>, Sender<()>)> {
     use std::hash::{BuildHasher, RandomState};
     use std::io::{BufRead, BufReader, Read};
     let tag = format!("-{:016x}", RandomState::new().hash_one(()));
