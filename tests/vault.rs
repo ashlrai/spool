@@ -638,6 +638,22 @@ fn a_key_in_a_comment_is_not_imported() {
 }
 
 #[test]
+fn a_reference_under_an_unknown_name_is_not_listed() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let file = home.join(".env");
+    let before = format!(
+        "ACME_PASSWORD=pa:ssword123\nACME_TOKEN=${{OTHER_TOKEN}}\nBACKUP_KEY=op://work/backup/key\nOPENAI_API_KEY={KEY}\n"
+    );
+    fs::write(&file, &before).unwrap();
+    let out = good(spool(home, &["vault", "import", ".env"]).output().unwrap());
+    assert_eq!(
+        out,
+        json!({"kept": ["OPENAI_API_KEY"], "already_different": [], "needs_a_host": ["ACME_PASSWORD"], "cleaned": false})
+    );
+}
+
+#[test]
 fn the_repository_decides_whose_sign_ins_a_program_gets() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path();
