@@ -836,3 +836,32 @@ fn a_broken_line_does_not_cost_the_others() {
     assert_eq!(load(dir.path())["week"].len(), 2);
     assert!(load(&dir.path().join("none")).is_empty());
 }
+
+#[test]
+fn only_a_plan_that_surely_keeps_some_has_something_to_give() {
+    let pool = pool();
+    let end = NOW + 40 * HOUR;
+    let unused = |all: History| {
+        let data = json!({"windows":{}});
+        View::new(&pool, all, &data, NOW).unused()
+    };
+    let claude = |levels| history(vec![("claude-week", levels)]);
+    // At one percent an hour 60 are left, and at two nothing is.
+    let kept = unused(claude(steady(30, 100, 10_000, end)));
+    assert_eq!(kept, BTreeMap::from([("claude".to_owned(), end)]));
+    assert!(unused(claude(steady(30, 200, 5_000, end))).is_empty());
+    // The last hours were quiet, so it is not sure.
+    let mut levels = until(NOW - 3 * HOUR, 30, 100, 5_000, end);
+    note(&mut levels, Level::new(NOW, 5_000, end));
+    assert!(unused(claude(levels)).is_empty());
+    assert!(unused(history(vec![])).is_empty());
+    // An hour of what is short does not matter while the week runs out.
+    let both = |week| {
+        unused(history(vec![
+            ("google-short", steady(3, 100, 9_000, NOW + 2 * HOUR)),
+            ("google-week", steady(30, 200, week, end)),
+        ]))
+    };
+    assert!(both(5_000).is_empty());
+    assert_eq!(both(10_000), BTreeMap::from([("google".to_owned(), end)]));
+}
