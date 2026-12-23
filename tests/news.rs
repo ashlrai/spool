@@ -530,6 +530,12 @@ fn pypi_repair_dispatches_both_modes_without_a_pool_or_network() {
     let report: Value = serde_json::from_slice(&batch.stdout).unwrap();
     assert_eq!(report["checked"], 0);
     assert_eq!(report["repairs"], json!([]));
+    assert_improve_dispatches_empty_repair(
+        root.path(),
+        "pypi",
+        ["Pipfile", "Pipfile.lock"],
+        &["pipenv", "run", "python", "-m", "pytest"],
+    );
     assert!(!root.path().join(".spool").exists());
 }
 
@@ -588,7 +594,43 @@ fn rubygems_repair_dispatches_both_modes_without_a_pool_or_network() {
     let report: Value = serde_json::from_slice(&batch.stdout).unwrap();
     assert_eq!(report["checked"], 0);
     assert_eq!(report["repairs"], json!([]));
+    #[cfg(unix)]
+    assert_improve_dispatches_empty_repair(
+        root.path(),
+        "rubygems",
+        ["Gemfile", "Gemfile.lock"],
+        &["bundle", "exec", "rake", "test"],
+    );
     assert!(!root.path().join(".spool").exists());
+}
+
+#[cfg(unix)]
+fn assert_improve_dispatches_empty_repair(
+    root: &Path,
+    ecosystem: &str,
+    files: [&str; 2],
+    test: &[&str],
+) {
+    let mut config = json!({"version":1,"repo":".","budget":1,"areas":[
+        {"id":"dependencies","files":files,"tests":["fixture"],"test":test}
+    ]});
+    config[format!("{ecosystem}_repairs")] = json!("dependencies");
+    fs::write(root.join("improve.json"), config.to_string()).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(root)
+        .args(["improve", "repairs", "improve.json"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["checked"], 0);
+    assert_eq!(report["proposed"], 0);
+    assert_eq!(report["proposals"], json!([]));
+    assert!(report.get("opened").is_none());
 }
 
 #[test]
