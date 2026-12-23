@@ -478,7 +478,10 @@ mod tests {
             "away":[away("improve-main-mean-1", "running", 400), away("improve-main-mean-2", "verified", 500)]}});
         let view = view(&report, true);
         assert_eq!((view.running, view.rows[0].text.as_str()), (2, "2 running"));
-        let rows: Vec<_> = view.rows[2..5].iter().map(|row| row.text.as_str()).collect();
+        let rows: Vec<_> = view.rows[2..5]
+            .iter()
+            .map(|row| row.text.as_str())
+            .collect();
         assert_eq!(
             rows,
             [
