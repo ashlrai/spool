@@ -392,6 +392,27 @@ fn a_change_that_fails_half_way_mixes_nothing_up() {
 }
 
 #[test]
+fn a_key_that_cannot_be_replaced_stays_listed() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    keep(home, &["MY_KEY", "--for", "a.dev"], KEY);
+    let values = home.join("config/spool/vault");
+    let stored = values.join("MY_KEY");
+    mode(&stored, 0o400);
+    mode(&values, 0o500);
+    let out = feed(
+        spool(home, &["vault", "set", "MY_KEY", "--for", "b.dev"]),
+        "sk-for-b-only",
+    );
+    mode(&values, 0o700);
+    assert!(!out.status.success());
+    let list = good(spool(home, &["vault", "list"]).output().unwrap());
+    assert_eq!(list["keys"][0]["hosts"], json!(["a.dev"]));
+    assert!(holding(&home.join("config"), "sk-for-b-only").is_empty());
+    assert_eq!(holding(&home.join("config"), KEY), ["MY_KEY"]);
+}
+
+#[test]
 fn a_cleaned_file_loses_only_what_the_vault_holds() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path();

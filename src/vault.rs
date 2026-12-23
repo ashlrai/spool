@@ -73,7 +73,7 @@ enum Place {
     File,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Key {
     /// Where the key may go. Empty when programs get the key itself.
@@ -305,16 +305,31 @@ impl Vault {
 
     fn put(&mut self, name: &str, value: &str, hosts: Vec<String>) -> Result<()> {
         // Cut short after the value, the list must not send it to the old hosts.
-        if self.list.keys.get(name).is_some_and(|k| k.hosts != hosts) {
+        let old = self
+            .list
+            .keys
+            .get(name)
+            .filter(|k| k.hosts != hosts)
+            .cloned();
+        if old.is_some() {
             self.list.keys.remove(name);
             self.save()?;
         }
-        let kept = if keychain::put(name, value) {
+        let written = if keychain::put(name, value) {
             let _ = fs::remove_file(self.file(name));
-            Place::Keychain
+            Ok(Place::Keychain)
         } else {
-            save(&self.file(name), &value)?;
-            Place::File
+            save(&self.file(name), &value).map(|()| Place::File)
+        };
+        let kept = match written {
+            Ok(kept) => kept,
+            Err(error) => {
+                if let Some(old) = old {
+                    self.list.keys.insert(name.to_owned(), old);
+                    let _ = self.save();
+                }
+                return Err(error);
+            }
         };
         let _ = fs::remove_file(self.mark(name));
         let since = now();
