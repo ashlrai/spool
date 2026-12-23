@@ -379,19 +379,19 @@ def go_mod_versions(raw):
             if fields == ["("]:
                 block = directive
                 continue
-        if directive == "require":
-            required.add(go_pair(fields))
-        elif directive == "exclude":
-            excluded.add(go_pair(fields))
+        if directive in ("require", "exclude"):
+            if len(fields) != 2:
+                raise ValueError("expected an exact Go module version")
+            (required if directive == "require" else excluded).add(tuple(fields))
         elif directive == "replace":
             if fields.count("=>") != 1:
                 raise ValueError("invalid Go module replacement")
             arrow = fields.index("=>")
             left, right = fields[:arrow], fields[arrow + 1:]
-            if len(left) not in (1, 2) or len(right) not in (1, 2) or not GO_MODULE.fullmatch(left[0]):
+            if len(left) not in (1, 2) or len(right) not in (1, 2):
                 raise ValueError("invalid Go module replacement")
-            key = go_pair(left) if len(left) == 2 else (left[0], None)
-            replaced[key] = go_pair(right) if len(right) == 2 else None
+            key = tuple(left) if len(left) == 2 else (left[0], None)
+            replaced[key] = tuple(right) if len(right) == 2 else None
     if block:
         raise ValueError("unterminated go.mod block")
     versions, skipped = set(), len(required & excluded)
@@ -400,7 +400,7 @@ def go_mod_versions(raw):
         if target is None:
             skipped += 1
         else:
-            versions.add(target)
+            versions.add(go_pair(target))
     return versions, skipped
 
 

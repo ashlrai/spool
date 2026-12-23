@@ -63,6 +63,18 @@ LAYOUTS = {
 
 
 class AdvisoryTests(unittest.TestCase):
+    def test_go_mod_skips_local_replacements_with_non_registry_names(self):
+        lock = b"""module example.org/project
+require (
+    local v0.0.0
+    otherlocal v0.1.0
+    example.org/public v1.2.3
+)
+replace local => ./local
+replace otherlocal v0.1.0 => ../otherlocal
+"""
+        self.assertEqual(news.go_mod_versions(lock), ({("example.org/public", "1.2.3")}, 2))
+
     def test_go_mod_reads_compact_blocks_and_comments_without_spaces(self):
         lock = b"""module example.org/project
 require(// requirements
