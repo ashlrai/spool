@@ -86,7 +86,12 @@ def fetch():
             raise QuotaError("The quota service did not return a reading. Try again later.")
         size = response.length
         require(size is None or 0 < size <= MAX_BYTES)
-        raw = response.read(MAX_BYTES + 1)
+        try:
+            raw = response.read(MAX_BYTES + 1)
+        except http.client.IncompleteRead:
+            raise QuotaError(
+                "The quota response was cut short. Check your connection and try again."
+            )
         if size is not None and len(raw) != size:
             # A bounded read returns early without an error when the server hangs up.
             raise QuotaError(

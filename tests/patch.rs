@@ -299,6 +299,50 @@ fn missing_inputs_say_how_to_continue() {
 }
 
 #[test]
+fn missing_mission_root_says_how_to_continue() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let work = root.join("work");
+    fs::create_dir(&work).unwrap();
+    fs::write(work.join("a"), OLD).unwrap();
+    fs::write(root.join("expected"), NEW).unwrap();
+    let reply = json!({"brief":"fix","edits":{"a":NEW}});
+    let pool = json!({
+        "version":1,"default":"one",
+        "groups":{"shared":{"slots":1,"limit":2,"billing":"local"}},
+        "resources":{"cpu":{"group":"shared","units":1,"context_bytes":4096,
+             "command":["printf","%s",reply.to_string()]}},
+        "actions":{"one":{"writer":"cpu"}}
+    });
+    let mission = json!({
+        "version":1,"family":"test","goal":"fix the text","root":"work",
+        "files":["a"],"writable":["a"],
+        "verify":["cmp","a",root.join("expected")],"verify_files":["expected"],
+        "budget":1,"timeout_ms":3000
+    });
+    fs::write(root.join("mission.json"), mission.to_string()).unwrap();
+    fs::write(root.join("pool.json"), pool.to_string()).unwrap();
+    let out = spool(root, "run");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let moved = root.join("moved");
+    fs::rename(&work, &moved).unwrap();
+    let out = spool(root, "patch");
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty(), "partial patch emitted");
+    let error = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        error.contains("restore them or run again with a new --id"),
+        "{error}"
+    );
+    fs::rename(&moved, &work).unwrap();
+    assert!(spool(root, "patch").status.success());
+}
+
+#[test]
 fn unverified_runs_and_mismatched_ids_are_told_apart() {
     let tmp = project();
     let root = tmp.path();

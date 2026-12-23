@@ -109,20 +109,25 @@ fn check(
         path.display()
     );
     // A file that cannot be opened may still hold a valid pool.
-    fs::metadata(path)
-        .and_then(|meta| {
-            if meta.is_file() {
-                fs::File::open(path).map(drop)
-            } else {
-                Ok(())
-            }
-        })
-        .with_context(|| {
+    let meta = fs::metadata(path).with_context(|| {
+        format!(
+            "Cannot open the pool file at {}. Check its permissions and links",
+            path.display()
+        )
+    })?;
+    ensure!(
+        !meta.is_dir(),
+        "{} is a folder, not a pool file. Pass the pool file with --pool",
+        path.display()
+    );
+    if meta.is_file() {
+        fs::File::open(path).with_context(|| {
             format!(
                 "Cannot open the pool file at {}. Check its permissions and links",
                 path.display()
             )
         })?;
+    }
     // Parser errors can quote private pool values. Name only the file.
     let pool = read::<Pool>(path).ok().with_context(|| {
         format!(
