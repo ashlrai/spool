@@ -317,6 +317,22 @@ fn a_corrupt_factory_record_is_repaired_when_seen_again() {
 }
 
 #[test]
+fn a_bad_name_written_down_is_never_said() {
+    let here = Computer::new();
+    let dir = here.factory("steady");
+    here.run(&dir, &["factories"]);
+    let record = fs::read_dir(here.path("config/spool/factories"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let pool = dir.join("pool.json");
+    fs::write(&record, json!({"pool":pool,"name":"a\u{1b}[2Jb"}).to_string()).unwrap();
+    assert_eq!(here.list()[0]["name"], "steady");
+}
+
+#[test]
 fn names_do_not_check_or_prune_factory_folders() {
     let here = Computer::new();
     let dir = here.factory("away");

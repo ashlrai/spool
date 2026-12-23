@@ -48,10 +48,7 @@ pub fn run(options: Options, pool: &Path) -> Result<Value> {
             )
         })?;
         let name = name.trim();
-        ensure!(
-            name.chars().count() <= 60 && !name.contains(|c: char| c.is_control() || hides(c)),
-            "use a name of at most 60 letters"
-        );
+        ensure!(fits(name), "use a name of at most 60 letters");
         let file = record(path, &read(path)?)?;
         write(&file, path, Some(name.to_owned()).filter(|n| !n.is_empty()))?;
     } else if !options.names
@@ -90,6 +87,10 @@ fn write(file: &Path, pool: &Path, name: Option<String>) -> Result<()> {
     save(file, &Factory { pool, name })
 }
 
+fn fits(name: &str) -> bool {
+    name.chars().count() <= 60 && !name.contains(|c: char| c.is_control() || hides(c))
+}
+
 /// The file about this factory. Demos and practice pools come and go, so there
 /// is none for them.
 fn record(path: &Path, pool: &Pool) -> Result<PathBuf> {
@@ -126,7 +127,10 @@ fn list(here: Option<&Path>, check: bool) -> Vec<Factory> {
         .flatten()
         .filter_map(|file| {
             let file = file.ok()?.path();
-            let one: Factory = read(&file).ok()?;
+            let mut one: Factory = read(&file).ok()?;
+            if one.name.as_deref().is_some_and(|name| !fits(name)) {
+                one.name = None;
+            }
             // Only what is surely gone. A disk can say no for a while.
             if check && one.pool.try_exists().is_ok_and(|there| !there) {
                 let _ = fs::remove_file(file);
