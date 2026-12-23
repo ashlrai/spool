@@ -611,6 +611,9 @@ def main():
         if models:
             result["models"] = {args.provider: models}
     wire = json.dumps(result, separators=(",", ":"))
+    if len(wire) + 1 > 65536 and "models" in result:
+        del result["models"]
+        wire = json.dumps(result, separators=(",", ":"))
     require(len(wire) + 1 <= 65536)
     emit(wire)
 

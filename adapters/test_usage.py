@@ -311,6 +311,18 @@ print(json.dumps(%r))
         self.env["SPOOL_MODELS"] = "1"
         self.check(*args, short=9876)
 
+    def test_oversized_model_list_is_dropped_without_losing_limits(self):
+        rows = [f"gemini-model-{i:04d}-{'a' * 40}\tLabel" for i in range(1000)]
+        self.fake_cli("agy", """
+if sys.argv[1:] == ["models"]:
+    print(%r)
+    sys.exit()
+assert sys.argv[1:] == ["usage", "--json"]
+print(json.dumps(%r))
+""" % ("\n".join(rows), agy()))
+        self.env["SPOOL_MODELS"] = "1"
+        self.check(PRIVATE, *AGY, "--fetch", short=9876)
+
     def test_invalid_arguments_never_launch_a_command(self):
         home = self.fake_cli("codex", "raise SystemExit(2)")
         for extra in (
