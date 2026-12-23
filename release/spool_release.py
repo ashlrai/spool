@@ -145,18 +145,10 @@ def check_ci(sha):
     require(jobs.get("total_count", len(job_names)) == len(job_names)
             and all(job_names.count(name) <= 1 for name in REQUIRED_CI),
             "Incomplete or ambiguous Verify job list.")
-    verified = any(j["name"] == "Verified" and j["head_sha"] == sha
-                   and j["status"] == "completed" and j["conclusion"] == "success"
-                   for j in jobs["jobs"])
-    if verified:
-        bad = [j["name"] for j in jobs["jobs"]
-               if j["head_sha"] == sha and (j["status"] != "completed" or j["conclusion"] not in ("success", "skipped"))]
-        require(not bad, "Failed or incomplete checks: " + ", ".join(sorted(bad)))
-    else:
-        passed = {j["name"] for j in jobs["jobs"]
-                  if j["head_sha"] == sha and j["status"] == "completed" and j["conclusion"] == "success"}
-        missing = REQUIRED_CI - passed
-        require(not missing, "Missing successful checks: " + ", ".join(sorted(missing)))
+    passed = {j["name"] for j in jobs["jobs"]
+              if j["head_sha"] == sha and j["status"] == "completed" and j["conclusion"] == "success"}
+    missing = REQUIRED_CI - passed
+    require(not missing, "Missing successful checks: " + ", ".join(sorted(missing)))
     print(f"Verified CI run {latest['id']} for {sha}")
 
 

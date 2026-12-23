@@ -6,6 +6,9 @@
 .doc h3 {margin-top: 38px; font-size: 20px; letter-spacing: 0}
 .doc h2 a, .doc h3 a {text-decoration: none}
 .doc h2 a:hover, .doc h3 a:hover {text-decoration: underline; text-decoration-thickness: 2px; text-decoration-color: var(--behind)}
+/* A version stands farther from the next than its own parts from each other. */
+.doc h2 ~ h2:has(time) {margin-top: 96px}
+.doc time {margin-left: .4em; color: var(--soft); font-size: 17px; font-weight: 400; letter-spacing: 0}
 .doc p, .doc article li {max-width: none}
 .doc article > p, .doc li > p, .doc blockquote > p {margin: 0 0 16px}
 .doc article ul, .doc article ol {margin: 0 0 16px; padding-left: 1.4em}

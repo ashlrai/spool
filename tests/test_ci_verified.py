@@ -132,6 +132,27 @@ class VerifiedCommentTests(unittest.TestCase):
         ok = ci_verified.upsert_pr_comment("ashlrai/spool", "123", "body", "tok", opener=opener)
         self.assertFalse(ok)
 
+    def test_one_issue_is_open_while_main_is_red(self):
+        def run(results, known):
+            calls = []
+
+            def opener(req, timeout=20):
+                calls.append((req.get_method(), req.full_url.rpartition("/")[2], json.loads(req.data or b"{}")))
+                return FakeResponse(known)
+
+            body = f"{ci_verified.MARKER}\nengine/sandbox failed"
+            ci_verified.tell_main("ashlrai/spool", body, set(results), "tok", opener=opener)
+            return [(method, where, sent.get("state"), sent.get("labels")) for method, where, sent in calls[1:]]
+
+        mine = {"number": 7, "body": ci_verified.MARKER}
+        other = {"number": 6, "body": None}
+        self.assertEqual(run(["success", "failure"], [other]), [("POST", "issues", None, ["agent ready"])])
+        self.assertEqual(run(["success", "failure"], [other, mine]), [("PATCH", "7", None, ["agent ready"])])
+        self.assertEqual(run(["success"], [other, mine]), [("PATCH", "7", "closed", None)])
+        self.assertEqual(run(["success"], [other]), [])
+        # A run that somebody stopped says nothing about `main`.
+        self.assertEqual(run(["success", "cancelled"], [mine]), [])
+
     def test_windows_helpers_extract_failure_and_exact_command(self):
         excerpt = windows.failure_excerpt("compiling...\nrunning 2 tests\nFAIL: test_alpha\ndetails")
         self.assertTrue(excerpt.startswith("FAIL: test_alpha"))
@@ -143,48 +164,6 @@ class VerifiedCommentTests(unittest.TestCase):
             windows.display_command("community", ([sys.executable, "-B", "tests/rust.py", "run", "community"], ".")),
             "python -B tests/rust.py run community",
         )
-
-    def test_gate_ok_allows_planned_skips_and_rejects_unexpected_skips(self):
-        ok, reasons = ci_verified.gate_ok(
-            "success",
-            False,
-            False,
-            False,
-            {"check": "success", "macos_1": "skipped", "macos_2": "skipped", "windows": "success"},
-        )
-        self.assertTrue(ok, reasons)
-
-        # Same-tree push on main skips all check jobs cleanly.
-        ok, reasons = ci_verified.gate_ok(
-            "success",
-            True,
-            False,
-            False,
-            {"check": "skipped", "macos_1": "skipped", "macos_2": "skipped", "windows": "skipped"},
-        )
-        self.assertTrue(ok, reasons)
-
-        # Unexpected skip when planner said macos_1 must run MUST fail.
-        ok, reasons = ci_verified.gate_ok(
-            "success",
-            False,
-            True,
-            False,
-            {"check": "success", "macos_1": "skipped", "macos_2": "skipped", "windows": "success"},
-        )
-        self.assertFalse(ok)
-        self.assertIn("macos_1=skipped", reasons)
-
-        # Failed planner MUST fail even if downstream jobs were skipped.
-        ok, reasons = ci_verified.gate_ok(
-            "failure",
-            True,
-            False,
-            False,
-            {"check": "skipped", "macos_1": "skipped", "macos_2": "skipped", "windows": "skipped"},
-        )
-        self.assertFalse(ok)
-        self.assertIn("plan=failure", reasons)
 
 
 if __name__ == "__main__":

@@ -48,9 +48,9 @@ impl Wanted {
 }
 
 /// One way to ask for a model. Without a pick it is the worker as the pool has it.
-struct Way<'a> {
-    worker: &'a String,
-    pick: Option<Pick>,
+pub(crate) struct Way<'a> {
+    pub(crate) worker: &'a String,
+    pub(crate) pick: Option<Pick>,
     name: String,
     mark: Value,
     /// Its place in the tool's list. What only the pool names comes first, then what
@@ -175,6 +175,79 @@ fn ways<'a>(pool: &'a Pool, ledger: &Ledger) -> Vec<Way<'a>> {
     found
 }
 
+/// The ways that workers leave open and that have room now. One that names no model
+/// takes any of its tool, and one that names a family, such as `opus`, any of that. One
+/// with an exact model stays as it is. So does whether it hurries, which can use more
+/// of the plan.
+pub(crate) fn open<'a>(pool: &'a Pool, ledger: &Ledger, at: u64) -> Vec<Way<'a>> {
+    let (mut found, fleet) = (ways(pool, ledger), name::fleet(pool, ledger));
+    found.retain(|way| {
+        let Some(pick) = &way.pick else { return false };
+        let asked = name::asked(&pool.resources[way.worker]);
+        let family = asked.model.as_deref().is_none_or(|id| {
+            let family = read(id);
+            let mut words = family.text.split([' ', '-']);
+            clean_id(id)
+                && family.mark.is_some()
+                && !family.exact
+                && words.all(|word| way.name.split([' ', '-']).any(|part| part == word))
+                && (family.effort.is_none() || family.effort == way.effort)
+        });
+        family
+            && way.fast == (fleet[way.worker]["fast"] == true)
+            && (asked.effort.is_none() || asked.effort == way.effort)
+            && (pick.window.is_none() || {
+                let mut picked = pool.clone();
+                way.take(&mut picked);
+                let mut usage = ledger.usage.clone();
+                usage.charge(&picked, way.worker, at).is_ok()
+            })
+    });
+    found
+}
+
+impl Way<'_> {
+    /// Its name in the results of earlier jobs.
+    pub(crate) fn id(&self) -> String {
+        let exact = self.pick.as_ref().map(|pick| json!(pick.exact));
+        name::way(self.worker, &exact.unwrap_or_default())
+    }
+
+    /// Let its worker work this way.
+    pub(crate) fn take(&self, pool: &mut Pool) {
+        if let Some(r) = pool.resources.get_mut(self.worker) {
+            r.pick.clone_from(&self.pick);
+        }
+    }
+
+    /// Whether only one thing would be new for its worker, which now works like this row
+    /// of `name::fleet`: another model, a step more or less effort, or what its tool
+    /// would do by itself.
+    pub(crate) fn near(&self, now: &Value, open: &[Self]) -> bool {
+        if self.id() == name::way(self.worker, now) {
+            return false;
+        }
+        if self.usual {
+            return true;
+        }
+        let same = open.iter();
+        let same = same.filter(|way| way.worker == self.worker && way.name == self.name);
+        let effort = now["effort"].as_str();
+        if now["name"] != *self.name {
+            return self.effort.as_deref() == effort && !same.clone().any(|way| way.usual);
+        }
+        let offered = |step: &&&str| {
+            same.clone()
+                .any(|way| way.effort.as_deref() == Some(**step))
+        };
+        let steps: Vec<_> = EFFORTS.iter().filter(offered).copied().map(Some).collect();
+        let at = |effort| steps.iter().position(|step| *step == effort);
+        // A tool that does not say how hard it thinks by itself passes for the middle.
+        let from = at(effort).unwrap_or(steps.len() / 2);
+        at(self.effort.as_deref()).is_some_and(|to| to.abs_diff(from) == 1)
+    }
+}
+
 /// Put beside each account what it offers: a row for each model, with every way to
 /// ask for it.
 pub fn offer(pool: &Pool, ledger: &Ledger, accounts: &mut Value) {
@@ -285,7 +358,7 @@ pub fn choose(pool: &Pool, ledger: &Ledger, worker: &str, uses: &Use) -> Result<
 mod tests {
     use super::*;
 
-    fn offered(workers: Value, listed: Value) -> Vec<String> {
+    fn given(workers: Value, listed: Value) -> (Pool, Ledger) {
         let mut pool =
             json!({"version":1,"default":"none","groups":{},"resources":{},"actions":{}});
         for (id, command) in workers.as_object().unwrap() {
@@ -307,6 +380,11 @@ mod tests {
                 .listed
                 .insert(tool.clone(), serde_json::from_value(list).unwrap());
         }
+        (pool, ledger)
+    }
+
+    fn offered(workers: Value, listed: Value) -> Vec<String> {
+        let (pool, ledger) = given(workers, listed);
         let groups = pool.groups.keys().map(|group| json!({"groups":[group]}));
         let mut accounts = groups.collect();
         offer(&pool, &ledger, &mut accounts);
@@ -386,5 +464,112 @@ mod tests {
                 "Studio grok: *- studio-grok -",
             ]
         );
+    }
+
+    /// What a job may try of a worker with this command. With a pick it works that way.
+    fn new_for(command: &str, listed: &Value, pick: Option<&str>) -> Vec<String> {
+        let (mut pool, ledger) = given(json!({"w":command}), listed.clone());
+        let original = pool.clone();
+        let open = open(&original, &ledger, 0);
+        if let Some(pick) = pick {
+            let way = open.iter().find(|way| way.id() == pick).unwrap();
+            way.take(&mut pool);
+        }
+        let now = &name::fleet(&pool, &ledger)["w"];
+        let near = open.iter().filter(|way| way.near(now, &open));
+        near.map(|way| way.id()[2..].to_owned()).collect()
+    }
+
+    #[test]
+    fn a_worker_without_an_exact_model_can_try_one_new_thing() {
+        let all = ["low", "medium", "high", "xhigh", "max"];
+        let neon = |effort: &str| json!({"model":format!("gemini-4-neon-{effort}")});
+        let sol = json!({"model":"gpt-6.2-sol","effort":"low","efforts":["low","medium","high"],"faster":true});
+        let listed = json!({
+            "claude":{"opus":{"model":"claude-opus-5-6","efforts":all},
+                "sonnet":{"model":"claude-sonnet-5-6","efforts":["low","high"]}},
+            "codex":{"gpt-6.2-sol":sol,"default":sol,
+                "gpt-6.3-astra":{"model":"gpt-6.3-astra","effort":"high","efforts":["low","high"]}},
+            "grok":{"grok-4.7":{"model":"grok-4.7"},"grok-4.7-build-fast":{"model":"grok-4.7-build-fast"},
+                "default":{"model":"grok-4.7"}},
+            "agy":{"gemini-4-neon-high":neon("high"),"gemini-4-neon-medium":neon("medium"),
+                "gemini-4-neon-low":neon("low"),"gemini-4-carbon-low":{"model":"gemini-4-carbon-low"}}
+        });
+        let new = |command: &str, pick| new_for(command, &listed, pick);
+        // A family stays one. Claude Code does not say how hard a model thinks by itself.
+        let opus = "worker.py claude --model opus";
+        let steps = ["claude-opus-5-6 medium", "claude-opus-5-6 xhigh"];
+        assert_eq!(new(opus, None), steps);
+        // From there it goes on, or back to what the pool says.
+        assert_eq!(
+            new(opus, Some("w claude-opus-5-6 xhigh")),
+            [
+                "claude-opus-5-6 high",
+                "claude-opus-5-6 max",
+                "claude-opus-5-6"
+            ]
+        );
+        assert_eq!(
+            new("worker.py claude --model opus --effort max", None),
+            [""; 0]
+        );
+        for exact in ["claude-opus-5-6", "opus[1m]", "default"] {
+            let pinned = format!("worker.py claude --model {exact}");
+            assert_eq!(new(&pinned, None), [""; 0], "{exact}");
+        }
+        // Another model starts as its tool does, but nobody else asks for a fast mode.
+        let codex = "worker.py codex";
+        assert_eq!(
+            new(codex, None),
+            ["gpt-6.2-sol medium", "gpt-6.3-astra high"]
+        );
+        assert_eq!(
+            new(codex, Some("w gpt-6.3-astra high")),
+            ["gpt-6.2-sol low", "gpt-6.3-astra low"]
+        );
+        assert_eq!(
+            new("worker.py codex --fast", None),
+            ["gpt-6.2-sol medium fast"]
+        );
+        // With an effort in the pool, only the model is open.
+        assert_eq!(
+            new("worker.py codex --effort high", None),
+            ["gpt-6.3-astra high"]
+        );
+        assert_eq!(new("worker.py codex --model gpt-6.2-sol", None), [""; 0]);
+        assert_eq!(new("worker.py grok", None), [""; 0]);
+        // Where each effort is a model of its own, another model keeps the effort.
+        let low = Some("w gemini-4-neon-low low");
+        assert_eq!(
+            new("worker.py agy --model gemini", low),
+            ["gemini-4-carbon-low low", "gemini-4-neon-medium medium"]
+        );
+        assert_eq!(
+            new("worker.py agy --model gemini-neon", low),
+            ["gemini-4-neon-medium medium"]
+        );
+        assert_eq!(
+            new("worker.py agy --model gemini-4-neon-low", None),
+            [""; 0]
+        );
+    }
+
+    #[test]
+    fn a_model_with_a_limit_of_its_own_needs_room_there() {
+        let model = |id: &str| json!({"model":id});
+        let listed = json!({"claude":{"opus":model("claude-opus-5-6"),
+            "fable":model("claude-fable-5-2"),"default":model("claude-opus-5-6")}});
+        let (mut pool, ledger) = given(json!({"w":"worker.py claude --project"}), listed);
+        let ways = |pool: &Pool, at| -> Vec<_> {
+            let open = open(pool, &ledger, at);
+            open.iter().map(Way::id).collect()
+        };
+        let opus = ["w claude-opus-5-6"];
+        assert_eq!(ways(&pool, 5), opus, "the pool does not know that limit");
+        let window = json!({"kind":"expires","limit":1,"expires_at":10});
+        let window = serde_json::from_value(window).unwrap();
+        pool.windows.insert("fable".into(), window);
+        assert_eq!(ways(&pool, 5), ["w claude-opus-5-6", "w claude-fable-5-2"]);
+        assert_eq!(ways(&pool, 10), opus, "nothing is left of it");
     }
 }
