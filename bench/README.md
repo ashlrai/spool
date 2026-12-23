@@ -135,6 +135,8 @@ the job, even if it was fast. The report does not include window text.
 The WPF Shop has a size popup, a scrolling list of sixty items, a modal
 confirmation window, and a second window that shows the current status.
 Drag **Sample order** onto **Drop here** to update the status.
+Choose **Load preview** to see **Loading...** change to **Preview ready**
+after two seconds without changing the order status.
 It uses only synthetic data. From the repository folder on Windows, launch
 it with the built-in Windows PowerShell:
 
