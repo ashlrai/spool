@@ -253,6 +253,10 @@ then the command, then the settings, then what the tool's own list has as the de
 The record of a call keeps `model`, `effort` and `fast`. Under `uses`, `spool status` has
 the words for people beside the exact ID.
 
+Where somebody [chose a model](lead.md#choose-a-model) for one call, Spool puts `--model`,
+`--effort` and `--fast` at the end of the command, in place of those that were in it. A
+worker that does not know them has to refuse.
+
 ### Say whether it is ready
 
 With `"probe": true` in the pool, `--live` runs the same command with `--probe` at
@@ -270,7 +274,8 @@ without it gets nothing to do under `--live`.
 | `unknown` | `inventory_unknown` |
 
 Only the first gets work. `spool doctor --all-in --live` asks every worker that is
-switched on.
+switched on. With `SPOOL_MODELS` in its environment, a worker can add `models`, the
+[list of what its tool offers](usage.md#your-own-source), if that costs nothing.
 
 ## Tell the next attempt what failed
 
