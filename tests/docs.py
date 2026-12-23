@@ -128,6 +128,10 @@ def main(room):
             line = f"| [{row['name']}]({row['docs']}) | {row['needs']} | {tried} |"
         if "docs" in row and line not in told[page]:
             wrong.append(f"{page}: add this to the table of agents: {line}")
+    for row in json.loads((ROOT / "adapters/workbenches.json").read_text(encoding="utf-8")):
+        line = f"| [{row['name']}]({row['docs']}) | `{row['folder']}` |"
+        if line not in told["docs/providers.md"]:
+            wrong.append(f"docs/providers.md: add this to the table of apps: {line}")
     print(*wrong, f"{len(pages)} pages, {count} commands, {len(wrong)} wrong", sep="\n")
     return bool(wrong) or not count
 
