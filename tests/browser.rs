@@ -1414,3 +1414,13 @@ fn changed_reader_registration_is_refused_without_starting_python() {
     fs::remove_file(&extra).unwrap();
     run(0, 1);
 }
+
+#[test]
+fn register_does_not_quote_a_corrupted_binding() {
+    let f = Reader::new();
+    f.cli(PREPARE, 0);
+    let binding = f.root.join(READER).join("binding.json");
+    fs::write(&binding, br#""PRIVATE_BINDING""#).unwrap();
+    f.link("register", "chrome", ID, 2);
+    assert!(!f.registry("chrome").exists());
+}

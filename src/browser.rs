@@ -486,10 +486,11 @@ fn load_binding(dir: &Path) -> Result<Binding> {
             "reader directory must be private (mode 700)"
         );
     }
-    Ok(serde_json::from_slice(
+    serde_json::from_slice(
         &inspect_file(&dir.join("binding.json"), Some(0o600), 64 * 1024)
             .context("reader changed, prepare again")?,
-    )?)
+    )
+    .map_err(|_| anyhow::anyhow!("reader changed, prepare again"))
 }
 
 #[cfg(unix)]
