@@ -147,6 +147,12 @@ opening([others[1]],[])
 opening([tab,busy],[fresh])
 opening([tab,others[0]],[fresh])
 opening([],[])
+for (flags,site) in [(["--reload"],"Claude"),(["--grok","--reload"],"Grok"),
+                     (["--grant","openai","--reload"],"organization grant")] {
+    let message = panelFailure(flags)
+    precondition(message.hasPrefix("No unique \(site) Usage panel. Run `spool browser access`, then "))
+    precondition(message.hasSuffix("not minimized.\n"))
+}
 print("ok")
 """
 

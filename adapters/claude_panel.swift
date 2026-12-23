@@ -900,6 +900,11 @@ enum PanelAction: Equatable {
     }
 }
 
+func panelFailure(_ arguments: [String]) -> String {
+    let site = ["--grok":"Grok", "--grant":"organization grant"][arguments.first ?? ""] ?? "Claude"
+    return "No unique \(site) Usage panel. Run `spool browser access`, then leave only one signed-in copy of that page, in English, alone in a normal Chrome window that is not minimized.\n"
+}
+
 #if !SPOOL_RELOAD_TEST
 do {
     let action = try PanelAction(Array(CommandLine.arguments.dropFirst()))
@@ -915,8 +920,7 @@ do {
         FileHandle.standardOutput.write(try reloadUsage(focusIfNeeded:open,site:site,account:readPanelAccount()))
     }
 } catch {
-    let site = ["--grok":"Grok", "--grant":"organization grant"][CommandLine.arguments.dropFirst().first ?? ""] ?? "Claude"
-    FileHandle.standardError.write(Data("No unique \(site) Usage panel.\n".utf8))
+    FileHandle.standardError.write(Data(panelFailure(Array(CommandLine.arguments.dropFirst())).utf8))
     exit(1)
 }
 #endif
