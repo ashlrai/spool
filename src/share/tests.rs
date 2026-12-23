@@ -91,6 +91,23 @@ fn a_share_of_every_limit_stays_with_the_person() {
 }
 
 #[test]
+fn a_route_checks_the_kept_share_across_its_readers_and_writer() {
+    let pool = pool();
+    let mut ledger = ledger(&pool, &[("claude-week", 30)]);
+    chosen(&pool, &mut ledger, "80%", None);
+    let before = hash(&ledger).unwrap();
+    let active = ledger.occupancy(true);
+    let mut staged = crate::store::Staging::default();
+    let keys = ["opus".into()];
+    staged.stage(&ledger, &pool, &keys, NOW, &active).unwrap();
+    let why = staged
+        .stage(&ledger, &pool, &keys, NOW, &active)
+        .unwrap_err();
+    assert_eq!(why.to_string(), "20% of Claude's week stays for you");
+    assert_eq!(hash(&ledger).unwrap(), before);
+}
+
+#[test]
 fn a_choice_ends_by_itself() {
     let pool = pool();
     let mut l = ledger(&pool, &[("claude-week", 100)]);

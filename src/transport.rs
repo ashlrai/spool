@@ -291,7 +291,7 @@ pub fn worker(
         command.env("SPOOL_APPS", hands);
     }
     let Some(mut ear) = ear else {
-        return watch(command, input, timeout_ms, limit, None, None);
+        return watch(command, input, timeout_ms, limit, None, None, None);
     };
     let (told, tells) = {
         let _turn = turn();
@@ -306,8 +306,24 @@ pub fn worker(
         std::fs::create_dir_all(folder)?;
     }
     let end = ear.wish.take().map(|wish| End { wish, here });
+    // A disconnected worker elsewhere may still be working.
+    let silence = ear
+        .silence_ms
+        .filter(|ms| here && *ms < timeout_ms)
+        .map(|ms| Silence {
+            after: Duration::from_millis(ms),
+            first: ear.first.clone(),
+        });
     let all_read = crate::trace::record(told, ear, crate::trace::secrets(r));
-    let out = watch(command, input, timeout_ms, limit, note.as_deref(), end);
+    let out = watch(
+        command,
+        input,
+        timeout_ms,
+        limit,
+        note.as_deref(),
+        end,
+        silence,
+    );
     // Its last steps may still be in the pipe. A program it left behind can
     // hold the pipe open, so do not wait for long.
     let _ = all_read.recv_timeout(std::time::Duration::from_secs(1));
@@ -630,7 +646,32 @@ fn supervise(mut command: Command, input: &[u8], timeout_ms: u64, limit: usize) 
     if let Some(folder) = &folder {
         folder.lend(&mut command)?;
     }
-    watch(command, input, timeout_ms, limit, None, None)
+    watch(command, input, timeout_ms, limit, None, None, None)
+}
+
+#[derive(Debug)]
+pub(crate) struct Silent;
+
+impl std::fmt::Display for Silent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("worker showed no step")
+    }
+}
+
+impl std::error::Error for Silent {}
+
+struct Silence {
+    after: Duration,
+    first: crate::trace::FirstStep,
+}
+
+impl Silence {
+    fn check(&self, elapsed: Duration, end: Option<&End>) -> Result<()> {
+        if elapsed >= self.after && self.first.ms().is_none() && !end.is_some_and(End::wanted) {
+            return Err(Silent.into());
+        }
+        Ok(())
+    }
 }
 
 /// Somebody can want a call to end before its time.
@@ -663,6 +704,7 @@ fn watch(
     limit: usize,
     note: Option<&Path>,
     end: Option<End>,
+    silence: Option<Silence>,
 ) -> Result<Output> {
     let started = |id: u32| {
         // Without this note, whoever goes on after a crash only waits longer.
@@ -672,11 +714,11 @@ fn watch(
     };
     #[cfg(unix)]
     {
-        unix::run(command, input, timeout_ms, limit, started, end)
+        unix::run(command, input, timeout_ms, limit, started, end, silence)
     }
     #[cfg(windows)]
     {
-        windows::run(command, input, timeout_ms, limit, started, end)
+        windows::run(command, input, timeout_ms, limit, started, end, silence)
     }
 }
 
