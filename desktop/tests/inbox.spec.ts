@@ -122,6 +122,7 @@ test('one answer settles all of a kind, and what is left to Spool can be taken b
   await button(page,'Drop it').click()
   await expect(title(page)).toHaveText('No agent could finish “Second”. Try again?')
   // Whoever pressed too fast gets the question back.
+  await shots(page,'undo')
   await button(page,'Undo: You dropped “First”.').click()
   await expect(rows(page)).toHaveText([/^No agent could finish “First”/,/^Which port/])
   expect(kinds()).toEqual(['failed','failed','question'])
