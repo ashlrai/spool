@@ -596,3 +596,24 @@ class PeerSetupTests(unittest.TestCase):
                 patch.object(peer.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, b"")) as run:
             self.assertFalse(self.works())
         self.assertEqual(run.call_args.args[0][0], "/bin/ps")
+
+    def test_pruning_many_stale_files_does_not_stat_each_one(self):
+        self.prior()
+        stale = set()
+        for step in range(20):
+            for name in (f".worker-stage-{step:032x}", f".worker-{step:064x}.bak"):
+                (self.folder / name).write_bytes(b"stale")
+                stale.add(name)
+        keep = self.folder / f".worker-stage-{'f' * 32}"
+        keep.mkdir()
+        original = peer.lookup
+        lookups = []
+
+        def count(fd, name):
+            lookups.append(name)
+            return original(fd, name)
+
+        with patch.object(peer, "lookup", count):
+            self.call("upgraded", BEFORE, PAYLOAD, current=AFTER, backup=BEFORE)
+        self.assertEqual([name for name in lookups if name in stale], [])
+        self.assertEqual(set(self.folder.iterdir()), {self.worker, self.backup, keep})

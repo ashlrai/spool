@@ -267,12 +267,12 @@ def setup(worker_sha256, expected, payload_hex):
         if works():
             return "busy", None, None
         def prune(match):
-            for entry in os.listdir(folder):
-                if match(entry):
-                    info = lookup(folder, entry)
-                    if info and stat.S_ISREG(info.st_mode):
+            with os.scandir(folder) as entries:
+                for entry in entries:
+                    if match(entry.name):
                         with suppress(OSError):
-                            os.unlink(entry, dir_fd=folder)
+                            if entry.is_file(follow_symlinks=False):
+                                os.unlink(entry.name, dir_fd=folder)
 
         # A killed install leaves its stage file. Nobody else holds the lock.
         prune(lambda name: name.startswith(".worker-stage-"))
