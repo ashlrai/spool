@@ -100,7 +100,8 @@ def computer_use():
         chatgpt = installed("ChatGPT")
     elif WINDOWS:
         local = Path(os.environ.get("LOCALAPPDATA", ""))
-        chatgpt = executable("ChatGPT") is not None or (local.is_absolute() and any(
+        local_ok = local.is_absolute() and not str(local).startswith(("\\\\", "//"))
+        chatgpt = executable("ChatGPT") is not None or (local_ok and any(
             present(local / name) for name in
             ("Microsoft/WindowsApps/ChatGPT.exe", "Programs/ChatGPT/ChatGPT.exe")))
     return {"freefall": freefall, "noca": noca, "chatgpt_desktop": chatgpt}

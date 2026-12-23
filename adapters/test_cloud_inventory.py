@@ -547,6 +547,21 @@ class InventoryTests(unittest.TestCase):
         )
         self.assertEqual(commands, {"exec", "cloud"})
 
+    def test_windows_computer_use_ignores_unc_localappdata(self):
+        checked = []
+        real = Path.is_file
+
+        def is_file(file):
+            checked.append(file)
+            return real(file)
+
+        for bad in (r"\\evil\share", "//evil/share"):
+            with patch.dict(os.environ, LOCALAPPDATA=bad), \
+                    patch.object(cloud, "MAC", False), patch.object(cloud, "WINDOWS", True), \
+                    patch.object(Path, "is_file", is_file):
+                self.assertFalse(cloud.computer_use()["chatgpt_desktop"])
+        self.assertFalse(any("evil" in str(file) for file in checked))
+
 
 if __name__ == "__main__":
     unittest.main()
