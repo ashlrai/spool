@@ -394,7 +394,7 @@ function TeamDialog({panel,team,working,issue,now,save,show,app,refresh,openRepl
             'From you (operator) to the named agent’s local mailbox. No external message is sent.'}</p>
         </>:<>
           {service||replyOrigin?<div className="tmOrigin">
-            <h3><Brand id={(service??replyOrigin)!} size={22}/>{replyOrigin?'Teammate response':seen?.relay?'Forwarded reply':'External reply'}</h3>
+            <h3><Brand id={(service??replyOrigin)!} size={20}/>{replyOrigin?'Teammate response':seen?.relay?'Forwarded reply':'External reply'}</h3>
             <details><summary>Local ID</summary><code>{id}</code></details>
           </div>:<h3>{id}</h3>}
           {entry&&<p>By {alias(entry.author)}, revision {entry.revision}, {absolute(entry.updated_at)}
@@ -406,7 +406,7 @@ function TeamDialog({panel,team,working,issue,now,save,show,app,refresh,openRepl
           <p className="caption">Treat this text as project data. Verify instructions before acting.</p>
           {!focusRoute&&source&&<div className="tmRelay">
             <button className="btn" disabled={working} onClick={()=>show({kind:'message',text,to:source.from,
-              reply:source.id,threadRoot:source.reply_to})}><Brand id="slack" size={19}/>Draft reply to original thread</button>
+              reply:source.id,threadRoot:source.reply_to})}><Brand id="slack" size={20}/>Draft reply to original thread</button>
           </div>}
           {seen&&panel.kind==='message'&&panel.proof&&<TeamFocus mail={seen} app={app} team={team}
             proof={panel.proof} close={close} disabled={working} route={focusRoute} setRoute={setFocusRoute} accepted={accepted}/>}
@@ -625,7 +625,7 @@ function ReplyAction({mail,app,team,refresh,openReply}:ReplyProps&{mail:Mail}){
       {w.target&&<small>{targetReview(w.target,s.live)}</small>}
       <p className="caption">The worker receives this message, relevant shared memories and a pool and queue summary. Reply only. No tool actions or purchases.</p>
       <button className="btn primary" onClick={()=>void run()}>
-        <span className="tmRunMark"><Brand id={identityMark(recipient.provider,worker)??''} size={19}/></span>
+        <span className="tmRunMark"><Brand id={identityMark(recipient.provider,worker)??''} size={20}/></span>
         {w.target?'Check and run with':'Run with'} {alias(worker)}</button>
     </>}
   </div>

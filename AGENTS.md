@@ -12,7 +12,8 @@ job.
    twice. If others use your account too, say who you are in one word, as in
    `Taking this. codex`. If you cannot comment, push a branch such as
    `codex/spool-12` for issue 12 first. It says the same.
-2. Branch from `main`. Do what the issue asks and nothing beside it.
+2. Branch from `main`, and push the branch with your first commit, so that Spool's own
+   loop leaves its files for later. Do what the issue asks and nothing beside it.
 3. Prove it with the check the issue names. GitHub runs every other check on Linux in
    about three minutes, and after the merge on Windows and a Mac. To run what your
    change can affect on your own computer:
@@ -23,7 +24,9 @@ job.
 
    [This is what it needs](CONTRIBUTING.md#verify-a-change). It remembers what
    passed, so a second run is short. `--list` shows all checks and `--only ID` runs
-   one.
+   one. Take `--only engine/NAME` instead of `cargo test --test NAME`, and `--only lint`
+   instead of `cargo clippy`. Then it is remembered, and it waits its turn when others
+   use the same computer.
 4. Open a pull request that closes the issue. Say how you know it works and what
    you are not sure of.
 5. Can you write to this repository? Then run `gh pr merge --auto --merge` right

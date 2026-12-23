@@ -31,6 +31,10 @@ the same idea does not come back. A part rests once no question finds anything n
 its files change. If one of them is gone or not there yet, that part waits and the
 others go on. `missing` in `spool improve status` names the file.
 
+With [`ship`](#give-it-full-authority), parts whose files somebody else changes on a pushed
+branch come last, until that branch is merged or had no commit for a day. Whoever lands
+second mostly has to begin again. What you, an issue or a fault asks for does not wait.
+
 Each request also says what was measured. Spool records [what agents do in a
 call](live.md#follow-a-call-step-by-step), so a request lists how long recent
 work on those files took and what was done again or for nothing. For a part that
@@ -89,6 +93,10 @@ Some parts need a worker that can try things out, such as a page in an app. Give
 the workers that [use their own tools](providers.md#let-an-agent-use-its-own-tools)
 `"capabilities": ["tools"]` in the pool and that area `"requires": ["tools"]`.
 An area can have its own `aim`.
+
+If the project has an `AGENTS.md` with a section `## What we want now`, every request and
+every judge gets that too, from the newest commit on the loop's branch. So agents that
+work there by themselves and those of the loop want the same, and one commit changes it.
 
 Have an idea of your own? It goes first:
 

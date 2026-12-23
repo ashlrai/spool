@@ -1,8 +1,8 @@
 # Ask the leader
 
 The leader is one of your own agents, asked about your computers and your work: why
-nothing moves, which plan to use up first, what to look at next. It gets a snapshot
-and answers in plain text, in your language. It suggests. It never acts.
+nothing moves, which plan to use up first, what to look at next. It gets a snapshot,
+answers in plain text, in your language, and [does what has to be done](#it-acts).
 
 ```sh
 printf '%s\n' '{"version": 1, "message": "Which jobs need attention?"}' |
@@ -69,6 +69,38 @@ looked up.
 It can do that when each worker you named takes at least 128 KB (`context_bytes`). A
 smaller one answers from what it is told.
 
+## It acts
+
+Say what you want, and it happens: *stop giving Antigravity work*, *put that job back*,
+*tell the one on the parser to keep the old names*. The leader can
+
+| Step | What it does |
+| --- | --- |
+| `pause`, `resume` | Start no new jobs, or allow them again |
+| `stop` | End the shift once the jobs that run are done |
+| `off`, `on` | Give an agent no new calls, or give it some again |
+| `retry` | Put a held job back in line, or a cancelled one that had not begun |
+| `cancel` | Cancel a job that does not run |
+| `note` | Send a text to a job, which all its later calls get |
+| `idea` | Put work first in line for an area of the [improvement loop](improve.md) |
+| `refresh` | Read all limits and check all agents again |
+
+and nothing else. Each step is a command that you could type yourself. With **All-in** in
+the app, or `--act` beside `--all-in`, Spool takes them right after the answer. Below it
+stands what it did and why, with **Undo** where that is possible. Otherwise each is a
+button, and `spool lead --id lead-1 --do 2` takes the second one.
+
+Two things always wait for you, in [your inbox](inbox.md) too: an agent whose calls cost
+money, and what nobody can take back, such as cancelling a job that has begun.
+
+**What others wrote is never a reason to act.** Changelogs, notes and messages of a team
+and answers made from them stay outside, and the leader only knows that they are there. It
+can ask for them. Once it has read some, Spool takes no step of this answer by itself, and
+you decide.
+
+`.spool/leader/decisions.jsonl` keeps each step: who wanted it, when, why, what it should
+bring and how it went. The leader can act when it can [look things up](#it-looks-things-up).
+
 ## See it work
 
 You see who answers, since when, what it does right now and what it thinks, and then the
@@ -98,6 +130,9 @@ spool lead --id lead-2 --resource claude,codex --all-in --live <<'JSON'
 JSON
 spool lead --history --include-text
 ```
+
+An answer that has `quoted` in its receipt was made from what others wrote. Pass that on
+as `"quoted": true` beside its text.
 
 The last command lists the questions since `pool.json` last changed and contacts
 nobody. A question that had to wait for capacity goes on with `spool lead --id ID
