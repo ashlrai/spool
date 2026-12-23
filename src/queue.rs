@@ -2,6 +2,7 @@
 //! rename. Neither editing a live checkout nor appending work changes a claim.
 mod advance;
 mod attribution;
+mod copies;
 mod discover;
 mod forecast;
 pub(crate) mod improve;
@@ -232,6 +233,11 @@ impl Entry {
     /// Whether something can still become of it.
     fn open(&self) -> bool {
         self.resumable() || self.status == Status::Held
+    }
+
+    /// Its receipt alone says how it ended.
+    fn closed(&self) -> bool {
+        self.status.finished() && self.status != Status::Abandoned
     }
 
     /// The run and the ledger can know more than the receipt of such a job. Any
@@ -546,37 +552,29 @@ impl Queue<'_> {
                 let Ok(id) = item.file_name().into_string() else {
                     continue;
                 };
-                if !skip.contains(&id) && validate_id(&id).is_ok() {
+                if skip.contains(&id) || validate_id(&id).is_err() {
+                    continue;
+                }
+                // A link is no job, and a copy of its receipt could not tell.
+                if item.file_type().is_ok_and(|kind| kind.is_dir()) {
                     ids.push(id);
+                } else {
+                    unreadable.push(id);
                 }
             }
         }
-        // A single helper overlaps filesystem reads on large snapshots. If
-        // the OS cannot start it, finish the same scan on this thread.
-        let read = |ids: &[String], entries: &mut Vec<Entry>, unreadable: &mut Vec<String>| {
-            for id in ids {
-                // Never run a damaged submission or expose raw parser diagnostics.
-                match self.get_at(id, snapshot) {
-                    Ok(entry) => entries.push(entry),
-                    Err(_) => unreadable.push(id.to_owned()),
-                }
-            }
-        };
-        if snapshot.is_some() && ids.len() >= 256 {
-            let (left, right) = ids.split_at(ids.len() / 2);
-            let (mut more, mut bad) = (Vec::new(), Vec::new());
-            std::thread::scope(|scope| {
-                let helper = std::thread::Builder::new()
-                    .spawn_scoped(scope, || read(right, &mut more, &mut bad));
-                read(left, &mut entries, &mut unreadable);
-                if helper.is_err() {
-                    read(right, &mut entries, &mut unreadable);
-                }
-            });
-            entries.extend(more);
-            unreadable.extend(bad);
+        // A shift skips jobs that ended, so it needs no copies of them.
+        let found = if skip.is_empty() {
+            copies::read(self, &ids, snapshot)
         } else {
-            read(&ids, &mut entries, &mut unreadable);
+            spread(&ids, |id| self.get_at(id, snapshot))
+        };
+        for (id, entry) in ids.into_iter().zip(found) {
+            // Never run a damaged submission or expose raw parser diagnostics.
+            match entry {
+                Ok(entry) => entries.push(entry),
+                Err(_) => unreadable.push(id),
+            }
         }
         // Entries are large, so sort their keys and move each entry once.
         entries.sort_by_cached_key(|e| (Reverse(e.priority), e.submitted_ns, e.id.clone()));
@@ -658,8 +656,8 @@ impl Queue<'_> {
         let mut counts = Map::<usize>::new();
         let mut jobs = Vec::new();
         let mut units = 0u64;
-        for e in &entries {
-            let view = self.bare_view(e, &ledger, active)?;
+        for view in spread(&entries, |e| self.bare_view(e, &ledger, active)) {
+            let view = view?;
             let key = view["status"].as_str().context("invalid receipt status")?;
             *counts.entry(key.into()).or_default() += 1;
             units = units
@@ -1126,18 +1124,23 @@ pub(crate) fn activity(
     let mut all_counts = Map::<usize>::new();
     let mut jobs = Vec::new();
     let lately = now().saturating_sub(crate::inbox::WEEK);
-    for e in entries {
+    let include = |e: &Entry| {
+        let ended = e.status == Status::Failed || e.identity.revises.is_some();
+        include_jobs || e.open() || ended && e.updated_at > lately
+    };
+    let rows = spread(&entries, |e| {
+        if include(e) || e.in_hand(ledger) {
+            q.view(e, ledger, active)
+        } else {
+            Ok(json!({"status":e.status,"units":e.units}))
+        }
+    });
+    for (e, row) in entries.iter().zip(rows) {
+        let row = row?;
         // A person cancels a job or gives it up, so that is no work of a factory.
         if let Status::Verified | Status::AlreadyPassing | Status::Failed = e.status {
             last_finished = last_finished.max(Some(e.updated_at));
         }
-        let ended = e.status == Status::Failed || e.identity.revises.is_some();
-        let include = include_jobs || e.open() || ended && e.updated_at > lately;
-        let row = if include || e.in_hand(ledger) {
-            q.view(&e, ledger, active)?
-        } else {
-            json!({"status":e.status,"units":e.units})
-        };
         let status = row["status"].as_str().context("invalid receipt status")?;
         *all_counts.entry(status.into()).or_default() += 1;
         if e.identity.pool_sha256 == pool_hash {
@@ -1151,7 +1154,7 @@ pub(crate) fn activity(
         } else if e.open() {
             other_pending += 1;
         }
-        if include {
+        if include(e) {
             jobs.push(row);
         }
     }
