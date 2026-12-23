@@ -655,12 +655,7 @@ pub(crate) fn change_authorized(
     authorize: Option<TurnAuthorization<'_>>,
     f: impl FnOnce(&mut Ledger) -> Result<()>,
 ) -> Result<()> {
-    let guard = File::options()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(state.join("capacity.lock"))?;
+    let guard = lock_file(&state.join("capacity.lock"))?;
     let _sharing = if let Some(check) = authorize {
         // Team before capacity. Do not block an operator revoking sharing
         // while the ledger is busy. Wait alone, then recheck in order.

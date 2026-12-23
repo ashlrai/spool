@@ -527,6 +527,27 @@ fn a_linked_record_cannot_release_a_reservation() {
 
 #[test]
 #[cfg(unix)]
+fn a_linked_capacity_lock_is_not_followed() {
+    let f = Fixture::new("credit");
+    f.begin();
+    let lock = f.temp.path().join(".spool/capacity.lock");
+    let target = f.temp.path().join("outside.lock");
+    fs::remove_file(&lock).unwrap();
+    std::os::unix::fs::symlink(&target, &lock).unwrap();
+    f.observe(
+        f.at + 1,
+        f.first,
+        4000,
+        Some(evidence("a", "b", &[])),
+        false,
+    );
+    assert!(!target.exists());
+    fs::remove_file(&lock).unwrap();
+    assert_eq!(f.usage()["windows"]["credit"]["remaining"], 41);
+}
+
+#[test]
+#[cfg(unix)]
 fn settling_takes_the_lock_before_it_looks_for_the_record() {
     let f = Fixture::new("credit");
     f.begin();
