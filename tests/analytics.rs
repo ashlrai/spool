@@ -1236,3 +1236,23 @@ fn stops_reading_once_the_call_cap_is_full() {
     assert_eq!(r["coverage"]["records"], 5);
     assert_eq!(r["coverage"]["reads"], 5);
 }
+
+#[test]
+fn unreadable_receipts_are_reported_in_says() {
+    let p = Fleet::new();
+    let first = p.save("bad_one", &json!({}));
+    fs::write(first.join("record.json"), b"{PRIVATE").unwrap();
+    let r = p.analytics(&[]);
+    assert_eq!(r["coverage"]["unreadable"], 1);
+    let says = r["says"].as_str().unwrap_or("");
+    assert!(says.contains("1 unreadable receipt was skipped."), "{says}");
+    let second = p.save("bad_two", &json!({}));
+    fs::write(second.join("record.json"), b"{PRIVATE").unwrap();
+    let r = p.analytics(&[]);
+    assert_eq!(r["coverage"]["unreadable"], 2);
+    let says = r["says"].as_str().unwrap_or("");
+    assert!(
+        says.contains("2 unreadable receipts were skipped."),
+        "{says}"
+    );
+}

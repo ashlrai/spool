@@ -698,6 +698,7 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     let mut report = Report::new(pool, opts.days)?;
     scan(&mut report, pool, state)?;
     let truncated = report.coverage.truncated;
+    let unreadable = report.coverage.unreadable;
     let spend = std::mem::take(&mut report.spend).report(state, opts.all);
     let mut report = report.finalize()?;
     report["spend"] = spend;
@@ -709,12 +710,21 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
         way["does"] = does.into();
     }
     let note = truncated.then_some("Report was truncated; narrow --days for complete counts.");
+    let skipped = (unreadable > 0).then(|| {
+        let word = if unreadable == 1 {
+            "receipt was"
+        } else {
+            "receipts were"
+        };
+        format!("{unreadable} unreadable {word} skipped.")
+    });
     let says = [
         way["says"].as_str(),
         way["does"].as_str(),
         requests["says"].as_str(),
         places["says"].as_str(),
         note,
+        skipped.as_deref(),
     ];
     let says = says.into_iter().flatten().collect::<Vec<_>>().join(" ");
     if !says.is_empty() {
