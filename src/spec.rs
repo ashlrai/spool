@@ -671,7 +671,7 @@ impl Mission {
         );
         let root = base.join(&self.root).canonicalize()?;
         ensure!(root.is_dir(), "invalid mission root");
-        let mut files = Map::new();
+        let mut checked = Vec::with_capacity(self.files.len());
         let mut bytes = 0;
         let mut names = BTreeSet::new();
         for name in &self.files {
@@ -686,6 +686,10 @@ impl Mission {
             );
             bytes += fs::metadata(&path)?.len();
             ensure!(bytes <= MAX as u64, "mission exceeds 2 MiB");
+            checked.push((name, path));
+        }
+        let mut files = Map::new();
+        for (name, path) in checked {
             let body = fs::read_to_string(&path)
                 .with_context(|| format!("cannot read {name} as UTF-8 text"))?;
             crate::io_counts::read(body.len());
