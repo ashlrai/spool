@@ -6,8 +6,7 @@
 .hero h1+p span{display:inline-block}
 .hero .btn{margin-top:16px}
 .loopTrack{position:relative;aspect-ratio:198/104}
-.loopTrack svg{width:100%}
-.loopTrack>svg{fill:none;stroke-width:26}
+.loopTrack>svg{width:100%;fill:none;stroke-width:26}
 .loopFront{stroke:var(--thread-left)}
 .loopBack{stroke:var(--link-strong)}
 [data-theme=dark] .loopBack{stroke-opacity:.42}
