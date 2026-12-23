@@ -1143,3 +1143,27 @@ fn pool_changed_splits_previous_and_current_pool_totals() {
     assert_eq!(r["groups"]["pre_move"]["previous_calls"], 1);
     assert_eq!(r["groups"]["local"]["previous_calls"], 0);
 }
+
+#[test]
+fn truncated_report_says_what_happened_and_how_to_narrow_it() {
+    let p = Fleet::new();
+    let old = "d".repeat(64);
+    let mut events = Vec::new();
+    for i in 0..1025 {
+        let id = format!("w{i}");
+        events.push((
+            "dispatch",
+            json!({"step":1,"role":"writer","workers":[id],"units":1}),
+        ));
+        events.push((
+            "quota_paused",
+            json!({"step":1,"role":"writer","worker":id}),
+        ));
+        events.push(("joined", json!({"step":1,"role":"writer"})));
+    }
+    p.save("many", &record("many", &old, p.now, events));
+    let r = p.analytics(&[]);
+    assert_eq!(r["coverage"]["truncated"], true);
+    let says = r["says"].as_str().unwrap_or("");
+    assert!(says.contains("truncated") && says.contains("--days"), "{says}");
+}
