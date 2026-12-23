@@ -163,7 +163,12 @@ def read_source(args):
         allowed = {"markdown": (".md",), "text": (".txt",)}.get(args.source, (".md", ".txt"))
         require(Path(name).suffix.lower() in allowed, "text_file")
     data = source_file(path, ARCHIVE_LIMIT if archive else limit)
-    return archive_member(data, args.member, limit) if archive else data
+    if not archive:
+        return data
+    try:
+        return archive_member(data, args.member, limit)
+    except zipfile.BadZipFile:
+        raise Refused("unsupported_format")
 
 
 def chatgpt(raw, args):

@@ -149,6 +149,14 @@ class Import(unittest.TestCase):
         self.assertFalse((self.root / "history").exists())
         self.assertFalse((self.root / "index.html").exists())
 
+    def test_truncated_archive_reports_unsupported_format(self):
+        bundle = self.root / "export.zip"
+        bundle.write_bytes(archive([("summary.md", ANS)])[:20])
+        args = self.args("claude-memory", bundle, "--member", "summary.md")
+        with self.assertRaisesRegex(converter.Refused, "unsupported_format"):
+            self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "unsupported_format")
+
     def test_claude_memory_markdown_selector_ignores_fenced_headings(self):
         bundle = self.root / "export.zip"
         content = "~~~\n# Summary\nPRIVATE_CODE\n~~~\n# Summary\n" + ANS + "\n# Other\nPRIVATE_OTHER"
