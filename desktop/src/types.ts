@@ -77,6 +77,8 @@ export type Snapshot = {
   actions:Record<string,{readers:string[];writer:string}>; eligible_actions:Record<string,Grant>;
   mix:{calls:Record<string,number>};
   queue:{counts:Counts; all_counts:Counts; units:number; consumer_active:boolean; stopping:boolean; paused:boolean; other_pool_pending:number; unreadable:number; ready_plans:number; last_verified_at:number|null; jobs:Job[]; awake?:Awake
+    /** Jobs that ended longer ago than the ten thousand that are listed. */
+    older?:number
     // Starts again after each shift, until somebody stops it. The last one can have failed.
     kept?:{error:string|null}|null}
   inbox?:Inbox
@@ -164,7 +166,7 @@ export type Operation =
   | {op:'bootstrap'|'catalog'|'choose'|'history'|'chooseMission'|'firstMission'|'checkCase'|'allow'|'factories'}
   | {op:'openFactory'|'dismissFactory';id:string}
   | {op:'nameFactory';id:string;name:string}
-  | {op:'snapshot';refresh:boolean}
+  | {op:'snapshot';refresh:boolean;since?:number}
   | {op:'menuBar';on?:boolean}
   | {op:'switch';worker:string;on:boolean}
   | {op:'analytics';days:number}
