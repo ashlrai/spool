@@ -297,7 +297,7 @@ fn decide(pool: &Pool, l: &mut Ledger, p: &Panel, at: u64, native: bool) -> Resu
                         && e.source == "macos"
                         && e.reset_at == p.reset_at
                         && e.weekly_expires_at == p.weekly_expires_at
-                        && e.remaining_bps >= p.remaining_bps
+                        && e.remaining_bps == p.remaining_bps
                 })
                 .and_then(|e| e.ready_since)
                 .unwrap_or(p.observed_at),

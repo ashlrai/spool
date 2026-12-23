@@ -48,7 +48,7 @@ _PREAMBLE = r"""
     const focused = () => location.href === EXPECTED_URL && window === top &&
         document.visibilityState === 'visible' && document.hasFocus();
     if (!focused()) return '';
-    const concealed = new Map(), blank = new Map();
+    const concealed = new Map(), blank = new Map(), invisible = new Map();
     const hidden = el => {
         let result = false;
         const path = [];
@@ -56,13 +56,13 @@ _PREAMBLE = r"""
             if (concealed.has(p)) { result = concealed.get(p); break; }
             path.push(p);
             const style = getComputedStyle(p);
-            if (style.visibility !== 'visible' || Number(style.opacity) === 0 ||
-                EXTRA_HIDDEN) { result = true; break; }
+            if (!invisible.has(p)) invisible.set(p, style.visibility !== 'visible');
+            if (Number(style.opacity) === 0 || EXTRA_HIDDEN) { result = true; break; }
             blank.set(p, [style.color, style.webkitTextFillColor].some(
                 c => c && c.startsWith('rgba(') && c.endsWith(', 0)')));
         }
         for (const p of path) concealed.set(p, result);
-        return result;
+        return invisible.get(el) || result;
     };
 """
 
