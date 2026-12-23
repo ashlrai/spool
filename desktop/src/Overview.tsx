@@ -213,7 +213,6 @@ export function Usage({app,children,show=true,showRefresh=true}:{app:App;childre
       <button className="btn" onClick={()=>app.open({type:'factory'})}>Connect an account</button></Empty>}
     {show&&<>
     {windows.length>0&&<SpoolRack s={s} now={app.now}/>}
-    {app.session?.access.allIn&&<Shares app={app} s={s}/>}
     {app.session?.access.allIn&&<><Shares app={app} s={s}/><Leftovers app={app} s={s}/></>}
     {own.length>0&&<section><div className="sectionHead"><h2>Your limits for Spool</h2></div>
       <div className="mixList">{own.map(({id,workers,names,share,text})=><div key={id}>
