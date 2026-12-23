@@ -280,6 +280,31 @@ class DesktopTests(unittest.TestCase):
         self.tools.assert_not_called()
         self.launch.assert_not_called()
 
+    def test_unlisted_command_is_named(self):
+        def failure(argv):
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                self.assertEqual(desktop.main(argv), 1)
+            self.assertEqual(out.getvalue(), "")
+            self.assertNotIn(PRIVATE, err.getvalue())
+            return err.getvalue()
+
+        for argv in (
+            [],
+            ["devin", "--stdin"],
+            ["devin", "--plan", "teams"],
+            ["devin", "--plan", "pro", PRIVATE],
+            ["devin", "--plan", "pro", "--demo", "--stdin"],
+        ):
+            message = failure(argv)
+            self.assertIn("not one listed in --help", message)
+            self.assertNotIn("panel", message)
+            self.assertNotIn("limits", message)
+        self.tools.assert_not_called()
+        self.launch.assert_not_called()
+        self.child.wait.return_value = 1
+        self.assertIn("panel", failure(["devin"]))
+
     def test_no_tools_permission_or_stale_child_output(self):
         self.tools.side_effect = subprocess.CalledProcessError(1, PRIVATE)
         self.display([WEEK])
