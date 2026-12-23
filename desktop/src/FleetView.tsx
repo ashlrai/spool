@@ -1,4 +1,4 @@
-import { ArrowRight, Clock3, Gauge, RotateCw, TicketCheck } from 'lucide-react'
+import { Clock3, Gauge, RotateCw, TicketCheck } from 'lucide-react'
 import { BenefitStat, NeedAccess } from './Benefit'
 import { useLasting } from './lasting'
 import { Analytics, type AnalyticsReport } from './Analytics'
@@ -105,7 +105,7 @@ function Offers({app}:Props){
       <p>{labels}</p>
       {o?.holiday_weekly&&<p>It starts the week and the five hours over, also for Fable. API credits and Duet stay as they are.</p>}
       {!data?.native&&data&&<p>On this computer Spool’s Chrome extension reads the offer. You can use a free reset in the settings of Claude, under Usage.</p>}
-      {data?.native&&<button className="link" onClick={()=>app.open({type:'access'})}>Offer settings <ArrowRight size={14}/></button>}
+      {data?.native&&<button className="link" onClick={()=>app.open({type:'access'})}>Offer settings</button>}
     </div>
   </>
 }

@@ -1,8 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import {
-  ArrowUpRight, Check, ChevronLeft, ChevronRight, CircleAlert, Copy, KeyRound,
-  Monitor, Network, RefreshCw, Search, X,
-} from 'lucide-react'
+import { Check, ChevronLeft, ChevronRight, CircleAlert, Copy, KeyRound, Monitor, Network, RefreshCw, Search, X } from 'lucide-react'
 import { useLasting } from './lasting'
 import { Brand, brandKey } from './brands'
 import { absolute, elapsed, formatNum, pretty, workerName } from './model'
@@ -63,7 +60,7 @@ function Workers({scope,groups,model}:{scope:Scope;groups:string[];model?:string
   return <div className="pvWorkers"><span className="pvSeen">Used by</span>{active.map(([id,r])=>
     <button type="button" className="link" key={id} onClick={()=>onWorker(id)}
       title={r.model?'Works with '+r.model:'Open '+workerName(id)}>
-      <WorkerLabel id={id}/><ArrowUpRight size={13}/>
+      <WorkerLabel id={id}/>
     </button>)}</div>
 }
 

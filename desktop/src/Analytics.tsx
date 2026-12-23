@@ -170,7 +170,7 @@ function Compare({report,snapshot,onWorker}:Loaded){
       <span className="push"/>
       <label className="search"><Search size={16}/><input type="search" value={query}
         onChange={e=>setQuery(e.target.value)} aria-label={'Filter '+dimensions[dim].toLowerCase()}
-        placeholder={'Filter '+dimensions[dim].toLowerCase()}/></label>
+        placeholder="Filter"/></label>
     </div>
     {unknown>0&&rows.length>0&&<p className="caption">{formatNum(unknown)} of {count(report.workload.calls,'call')} {dim==='models'?'did not name a model':'have no account'} and are missing here.</p>}
     {rows.length?<div className="tableWrap">

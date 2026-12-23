@@ -52,7 +52,7 @@ test('each account shows by provider with its kind, computer, model, allowance a
     expect(await page.content()).not.toContain('4711')
     await shot(page,'resources')
     await row(page,'OpenAI key').locator('.rsName').click()
-    await expect(page.getByRole('dialog')).toContainText('Set where Spool was startedOrganization set')
+    await expect(page.getByRole('dialog')).toContainText('Set where Spool was started. Organization set')
     expect(await page.content()).not.toContain('4711')
   }finally{await desk.close()}
 })

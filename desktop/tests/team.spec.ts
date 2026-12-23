@@ -682,7 +682,7 @@ test('a handoff can only publish the reviewed mission with its original job and 
   await button('Read message request').click()
   await button('Choose mission').click()
   const review=page.getByRole('dialog',{name:'Review mission'})
-  await expect(review).toContainText('From your request · request')
+  await expect(review).toContainText('From your request request')
   await expect(review).toContainText('Pass the independent checks.')
   await expect(review).not.toContainText(read.body)
   await expect(review.getByLabel('Job ID')).toHaveCount(0)
