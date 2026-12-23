@@ -1260,6 +1260,30 @@ fn grok_review_is_offline_and_pins_a_private_mapping_and_the_pool() {
 }
 
 #[test]
+fn grok_review_explains_the_mapping_repair_needed() {
+    let r = Reader::new();
+    let path = r.root.join("profile.json");
+    let mut profile = read(&path);
+    profile["interval"] = json!(5);
+    save(&path, profile);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    let out = r
+        .command(Path::new(env!("CARGO_BIN_EXE_spool")))
+        .args(["browser", "grok", "--profile", "profile.json"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(out.stdout.is_empty());
+    let body: Value = serde_json::from_slice(&out.stderr).unwrap();
+    let error = body["error"].as_str().unwrap();
+    assert!(
+        error.contains("set an observed window lifetime longer than the poll interval"),
+        "{error}"
+    );
+    assert!(!r.root.join(".spool").exists());
+}
+
+#[test]
 fn grok_review_names_a_missing_profile() {
     let r = Reader::new();
     let spool = Path::new(env!("CARGO_BIN_EXE_spool"));
