@@ -50,7 +50,7 @@ that you have read](bus.md#send-through-imessage).
 | Anything else | A question to the leader. Needs `--leader` |
 
 A command stands alone in the first line. "Should I cancel fix-auth?" is a question,
-and "Stop." is a command. The leader can suggest something, but only your own
+and "Stop." is a command. The leader only suggests here, and only your own
 message does it. A question uses a call of one of the workers in `--leader`.
 
 ## Names you dictate

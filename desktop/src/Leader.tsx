@@ -43,7 +43,7 @@ function Looked({up}:{up?:string[]|null}){
 function Steps({app,turn}:{app:App;turn:Turn}){
   const {steps=[],quoted}=turn,words=(text:string)=>app.snapshot?named(text,app.snapshot):text
   if(!steps.length)return null
-  return <><ul className="steps">{steps.map(s=><li key={s.id} className={s.state}>
+  return <><ul className="deeds">{steps.map(s=><li key={s.id} className={s.state}>
       {s.state==='done'?<Check size={16}/>:s.state==='failed'?<CircleAlert size={16}/>:s.state==='undone'?<Undo2 size={16}/>:s.state==='began'?<LoaderCircle size={16}/>:<CircleDashed size={16}/>}
       <div><b>{s.says?words(s.says):'Something it cannot do'}</b>
         {s.text&&<q>{s.text}</q>}
@@ -198,7 +198,7 @@ export function Leader({app,state,close}:{app:App;state:LayoutState;close:()=>vo
       {app.pending&&<Growing app={app} key={app.pending.id} grew={follow}/>}
     </div>
     {app.session?.access.trusted&&<div className="composeArea">
-      {ready&&!app.sending&&!input&&prompts.length>0&&<div className="suggestions">{prompts.map(t=><button key={t} onClick={()=>{setInput(t);box.current?.focus()}}>{t}</button>)}</div>}
+      {ready&&!app.sending&&!input&&prompts.length>0&&!app.history.turns[0]?.steps?.length&&<div className="suggestions">{prompts.map(t=><button key={t} onClick={()=>{setInput(t);box.current?.focus()}}>{t}</button>)}</div>}
       {ready&&shown.length>0&&<label className="inlineCheck"><input type="checkbox" checked={useContext} onChange={e=>setContext(e.target.checked)}/>Include up to 4 recent questions and answers{app.history.turns.some(t=>t.focus)&&' (excludes message reviews)'}</label>}
       {asked.gone&&<p className="caption">{asked.gone} is no longer offered, so {who?who.m.name+' answers':'Spool picks'}.</p>}
       {held&&<p className="caption warn">{next[0]} cannot answer now: {held}. <button className="link" onClick={()=>asked.choose()}>Let Spool pick</button></p>}

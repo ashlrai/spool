@@ -1056,13 +1056,7 @@ fn execute(place: Place<'_>, opts: Options, assignment: Option<&str>) -> Result<
         let by = result["uses"]["words"]
             .as_str()
             .or(result["writer"].as_str());
-        acts::take(
-            (pool, state, path),
-            id,
-            by,
-            steps,
-            now && opts.act && !quotes,
-        )?;
+        acts::take((pool, state, path), id, by, steps, now && opts.act, quotes)?;
         result["steps"] = json!(acts::of(&acts::rows(state), id));
     }
     result

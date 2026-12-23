@@ -11,16 +11,16 @@
 .thread .question{border-radius:16px 16px 4px 16px;background:var(--tint);padding:12px 16px;max-width:94%;align-self:flex-end;margin-bottom:8px;color:var(--ink)}
 .turnMeta{gap:4px}
 .turnMeta .lucide-search{color:inherit}
-.steps{display:flex;flex-direction:column;gap:16px;align-self:stretch;margin:8px 0;padding:0;list-style:none}
-.steps li{display:grid;grid-template-columns:16px minmax(0,1fr) auto;column-gap:8px;font-size:13px;line-height:20px}
-.steps li>svg{margin-top:2px;color:var(--soft)}
-.steps .done>svg{color:var(--good)}
-.steps .failed>svg{color:var(--bad)}
-.steps b{display:block;color:var(--ink)}
-.steps p,.steps q{display:block;font-size:12px;line-height:18px;color:var(--soft)}
-.steps q{color:var(--text)}
-.steps .bad{color:var(--bad)}
-.steps .btn{align-self:start;min-height:28px;padding:0 12px}
+.deeds{display:flex;flex-direction:column;gap:16px;align-self:stretch;margin:8px 0;padding:0;list-style:none}
+.deeds li{display:grid;grid-template-columns:16px minmax(0,1fr) auto;column-gap:8px;font-size:13px;line-height:20px}
+.deeds li>svg{margin-top:2px;color:var(--soft)}
+.deeds .done>svg{color:var(--good)}
+.deeds .failed>svg{color:var(--bad)}
+.deeds b{display:block;color:var(--ink)}
+.deeds p,.deeds q{display:block;font-size:12px;line-height:18px;color:var(--soft)}
+.deeds q{color:var(--text)}
+.deeds .bad{color:var(--bad)}
+.deeds .btn{align-self:start;min-height:28px;padding:0 12px}
 .turnNext{display:flex;flex-wrap:wrap;gap:4px 16px}
 /* Only its last lines, as they come. All of it is in "How it went". */
 .leader .thought{display:flex;flex-direction:column;justify-content:flex-end;max-height:126px;overflow:hidden}

@@ -646,6 +646,8 @@ fn what_others_wrote_is_never_the_reason_for_a_step() {
         assert!(told.contains(ATTACK), "{place}: {told}");
         assert_eq!(result["quoted"], true, "{place}");
         assert_eq!(result["steps"][0]["state"], "offered", "{place}");
+        // Its reason can hold their words, so who reads it later has to know.
+        assert_eq!(result["steps"][0]["quoted"], true, "{place}");
         assert!(!paused(&f), "{place}");
         let turns = f.cli(&["lead", "--history"], "", 0);
         let row = turns["turns"].as_array().unwrap().iter();

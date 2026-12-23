@@ -147,6 +147,9 @@ pub(crate) struct Row {
     /// Why it waits for a person, although the leader may act.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asks: Option<String>,
+    /// Whether others' words were in what the model read, so they can be in its own.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    quoted: bool,
     /// Why it did not work.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     failed: Option<String>,
@@ -212,13 +215,14 @@ fn carry_out(pool: &Pool, state: &Path, path: &Path, row: &mut Row) -> Result<()
 }
 
 /// Do these steps, or offer them to a person. A turn that goes on after a crash does
-/// nothing twice.
+/// nothing twice, and one that read what others wrote does nothing by itself.
 pub(super) fn take(
     (pool, state, path): (&Pool, &Path, &Path),
     turn: &str,
     by: Option<&str>,
     steps: Vec<Step>,
-    free: bool,
+    act: bool,
+    quoted: bool,
 ) -> Result<()> {
     let known = rows(state);
     for (n, step) in steps.into_iter().take(MOST).enumerate() {
@@ -234,6 +238,7 @@ pub(super) fn take(
             says: String::new(),
             state: State::Offered,
             asks: step.asks(pool, state).map(str::to_owned),
+            quoted,
             failed: None,
             undo: false,
             step,
@@ -243,7 +248,7 @@ pub(super) fn take(
                 row.failed = Some(why.to_string());
                 note(state, &mut row, State::Failed)?;
             }
-            Ok(_) if !free || row.asks.is_some() => note(state, &mut row, State::Offered)?,
+            Ok(_) if !act || quoted || row.asks.is_some() => note(state, &mut row, State::Offered)?,
             Ok(_) => carry_out(pool, state, path, &mut row)?,
         }
     }
