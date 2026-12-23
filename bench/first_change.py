@@ -74,7 +74,8 @@ def measure(args):
     for area in plan["areas"]:
         area.setdefault("requires", []).append(WRITER)
     live_judge = False
-    if any(area.get("judge", plan.get("judge")) == "before" for area in plan["areas"]):
+    if any((area["judge"] if area.get("judge") is not None else plan.get("judge")) == "before"
+           for area in plan["areas"]):
         solo = {action["writer"] for action in pool["actions"].values() if not action.get("readers")}
         judges = [(name, resource) for name, resource in pool["resources"].items()
                   if name in solo and not resource.get("disabled")

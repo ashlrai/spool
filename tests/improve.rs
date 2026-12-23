@@ -169,6 +169,28 @@ fn first_change_clock_can_dispatch_a_writer_without_a_probe() {
 
 #[cfg(unix)]
 #[test]
+fn first_change_clock_inherits_a_null_area_judge() {
+    let f = first_change_fixture();
+    let file = f.root().join("pool.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    pool["groups"]["bob"]["billing"] = json!("credit");
+    fs::write(&file, pool.to_string()).unwrap();
+    let file = f.root().join("improve.json");
+    let mut plan: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    plan["areas"][0]["judge"] = Value::Null;
+    fs::write(&file, plan.to_string()).unwrap();
+
+    let run = first_change_clock(&f, &["--timeout", "5"]);
+    let err = String::from_utf8_lossy(&run.stderr);
+    assert!(
+        !run.status.success() && err.contains("judge bob requires --allow credit"),
+        "{err}"
+    );
+    assert!(f.asked(true).is_empty());
+}
+
+#[cfg(unix)]
+#[test]
 fn first_change_clock_never_grants_paid_billing_without_permission() {
     let f = first_change_fixture();
     let file = f.root().join("pool.json");
