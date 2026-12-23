@@ -19,7 +19,7 @@ import { Mode } from './Mode'
 import { asks } from './Inbox'
 import { useLasting, stood } from './lasting'
 import { Pool } from './Pool'
-import { RenewalLine } from './Renewal'
+import { RenewalLine, UpdateFor } from './Renewal'
 import { Dot, IconButton, Kbd, Mark, placeIcons, Spin, Workers } from './ui'
 import './style.css'
 // These views change the base, so they come after it.
@@ -205,7 +205,7 @@ function Desktop(){
     {app.sheet&&<Sheets key={app.sheet.type} app={app} sheet={app.sheet}/>}
     {message&&!app.sheet&&<div className={'toast '+(app.error?'toastError':'')} role={app.error?'alert':'status'}>
       {app.error?<CircleHelp size={18}/>:<CircleCheck size={18}/>}<span>{message}</span>
-      <IconButton icon={X} text="Dismiss" run={()=>app.tell('')}/></div>}
+      <UpdateFor app={app} why={app.error}/><IconButton icon={X} text="Dismiss" run={()=>app.tell('')}/></div>}
   </Workers.Provider>
 }
 

@@ -30,7 +30,26 @@ pub fn find(path: &Path) -> Result<PathBuf> {
 
 pub fn read<T: DeserializeOwned>(path: &Path) -> Result<T> {
     serde_json::from_slice(&fs::read(path).with_context(|| format!("read {}", path.display()))?)
+        .map_err(foreign)
         .with_context(|| format!("parse {}", path.display()))
+}
+
+/// A word that this Spool does not know is misspelled, or from a newer one. The
+/// app makes a button of the command.
+fn foreign(error: serde_json::Error) -> anyhow::Error {
+    let said = error.to_string();
+    let word = ["unknown field `", "unknown variant `"]
+        .iter()
+        .find_map(|start| said.strip_prefix(start)?.split('`').next());
+    match word {
+        Some(word) => anyhow::anyhow!(
+            "Spool {} does not know `{word}` in line {}. Check the spelling, or bring a newer \
+             Spool with `spool upkeep self update`",
+            env!("CARGO_PKG_VERSION"),
+            error.line()
+        ),
+        None => error.into(),
+    }
 }
 
 pub fn identifier(id: &str) -> Result<()> {
