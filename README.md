@@ -55,7 +55,8 @@ An agent can also do all of it for you. Tell yours:
 
 ## Connect what you have
 
-Spool uses the tools you are already signed in to. Name yours:
+Spool uses the tools you are already signed in to. Name yours. `spool` alone prints
+the first line with those it finds:
 
 ```sh
 spool init factory --all-in --track claude-cli,codex,agy --connect claude,codex,agy

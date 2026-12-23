@@ -191,13 +191,23 @@ fn help_and_mistakes_lead_to_the_next_command() {
     assert_eq!(code, 0, "{shown}");
     assert!(shown.contains("\n  spool up\n"), "{shown}");
     assert_eq!(json(&next(false, "pool.json").1)["next"], "spool up");
-    // It names the agents that are installed.
+    // It names the agents that are installed, and so does the demo at its end.
     fs::write(dir.path().join("codex"), "").unwrap();
-    let mut spool = Command::new(env!("CARGO_BIN_EXE_spool"));
-    let out = spool.env("PATH", dir.path()).current_dir(dir.path());
-    let hello: Value = serde_json::from_slice(&out.output().unwrap().stdout).unwrap();
-    let init = "\n  spool init factory --all-in --track codex --connect codex\n";
-    assert!(hello["summary"].as_str().unwrap().contains(init), "{hello}");
+    let path = std::env::var_os("PATH").unwrap();
+    for tool in ["git", "python3"] {
+        let mut all = std::env::split_paths(&path).map(|dir| dir.join(tool));
+        let real = all.find(|p| p.is_file()).unwrap();
+        std::os::unix::fs::symlink(real, dir.path().join(tool)).unwrap();
+    }
+    for args in [&[][..], &["up", "first"]] {
+        let mut spool = Command::new(env!("CARGO_BIN_EXE_spool"));
+        let out = spool.args(args).env("PATH", dir.path());
+        let out = out.current_dir(dir.path());
+        let hello: Value = serde_json::from_slice(&out.output().unwrap().stdout).unwrap();
+        let init = "\n  spool init factory --all-in --track codex --connect codex\n";
+        let said = format!("{}\n", hello["summary"].as_str().unwrap());
+        assert!(said.contains(init), "{said}");
+    }
     assert_eq!(run(false, &["up", "demo"]).0, 0);
     let (code, shown) = next(true, "demo/pool.json");
     assert_eq!(code, 0, "{shown}");
