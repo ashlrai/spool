@@ -494,3 +494,43 @@ fn verified_reads_mission_inputs_only_once() {
     let tmp = project();
     assert!(spool(tmp.path(), "patch").status.success());
 }
+
+#[test]
+fn rejects_changes_made_during_diff_construction() {
+    let tmp = project();
+    let root = tmp.path();
+    let candidate = root.join(RUN).join("candidate");
+    let bin = tempfile::tempdir().unwrap();
+    let fake = bin.path().join("git");
+    let path = std::env::var("PATH").unwrap();
+    for (target, expected) in [
+        (
+            root.join("pinned.txt"),
+            "restore them or run again with a new --id",
+        ),
+        (
+            candidate.join(NAME),
+            "restore the run's candidate/ or run again with a new --id",
+        ),
+    ] {
+        let original = fs::read(&target).unwrap();
+        let script = format!(
+            "#!/bin/sh\nPATH='{path}'\nexport PATH\nprintf changed > '{}'\nexec git \"$@\"\n",
+            target.display()
+        );
+        fs::write(&fake, script).unwrap();
+        fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(root)
+            .env("PATH", format!("{}:{path}", bin.path().display()))
+            .args(["patch", "mission.json", "--id", "repair"])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        assert!(out.stdout.is_empty(), "partial patch emitted");
+        let error = String::from_utf8(out.stderr).unwrap();
+        assert!(error.contains(expected), "{error}");
+        fs::write(&target, original).unwrap();
+    }
+    assert!(spool(root, "patch").status.success());
+}
