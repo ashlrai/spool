@@ -591,13 +591,13 @@ let format = DateFormatter()
 format.locale = Locale(identifier:"en_US_POSIX")
 format.dateFormat = "MMM d, h:mm a z"
 let expires = "Expires " + format.string(from:Date(timeIntervalSince1970:TimeInterval(deadline)))
-func confirms(_ extra: [AXUIElement]) -> Bool {
+func confirms(_ extra: [AXUIElement], _ title: String = "") -> Bool {
     let reset = node("AXButton",["AXDescription":"Reset for free Weekly reset","AXEnabled":true])
     let offer = node("AXGroup",["AXSubrole":"AXApplicationGroup","AXDescription":"Weekly reset"],
                      [reset] + ["Weekly reset",expires].map { node("AXStaticText",["AXValue":$0]) })
     precondition(rows([["This week","100% used",week[2]]],[offer]) != nil)
     let confirm = node("AXButton",["AXTitle":"Reset for free"])
-    modal = node("AXGroup",["AXSubrole":"AXApplicationAlertDialog"],
+    modal = node("AXGroup",["AXSubrole":"AXApplicationAlertDialog","AXTitle":title],
                  [node("AXStaticText",["AXValue":"Use your weekly reset?"]),confirm] + extra)
     pressed = []
     let done = (try? redeem(View(),deadline:deadline,remaining:0)) != nil
@@ -609,6 +609,11 @@ for kind in ["AXRadioGroup","AXPopUpButton","AXTable"] {
     precondition(!confirms([node(kind,[:],[node("AXRadioButton",["AXTitle":"Pay $5"])])]))
 }
 precondition(!confirms([node("AXGroup",["AXSubrole":"AXSheet"])]))
+// A charge named outside the prose still stops the confirmation.
+precondition(!confirms([],"Buy extra usage"))
+for kind in ["AXImage","AXGroup"] {
+    precondition(!confirms([node(kind,["AXDescription":"You will be charged $5"])]))
+}
 _ = rows([week,credit,unused])
 FileHandle.standardOutput.write(try panelData(View().payload()))
 """

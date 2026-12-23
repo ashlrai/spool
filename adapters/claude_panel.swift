@@ -858,9 +858,12 @@ func redeem(_ view: View, deadline: Int, remaining: Int) throws {
             .flatMap{[text($0,"AXValue"),text($0,"AXTitle"),text($0,"AXDescription")]}
             .joined(separator:" ").lowercased()
         try check(prose.contains("weekly") && prose.contains("reset") && prose.count<1500)
-        try check(!["$","buy","upgrade","charge","pay","purchase","billing","subscribe","add credits","enable"].contains(where:{prose.contains($0)}))
         // Descendants skips the inside of other roles, such as a radio group or table.
         try check(items.allSatisfy{["AXGroup","AXList","AXListMarker","AXScrollArea","AXStaticText","AXHeading","AXImage","AXButton"].contains(role($0))})
+        // A charge can be named by the dialog, a picture or a group, not only in prose.
+        let labels=([modal]+items).flatMap{[text($0,"AXValue"),text($0,"AXTitle"),text($0,"AXDescription")]}
+            .joined(separator:" ").lowercased()
+        try check(!["$","buy","upgrade","charge","pay","purchase","billing","subscribe","add credits","enable"].contains(where:{labels.contains($0)}))
         let controls=items.filter{role($0)=="AXButton"}
         try check(controls.allSatisfy{named($0,"Reset for free") || named($0,"Cancel") || named($0,"Close")})
         let confirm=try only(controls.filter{named($0,"Reset for free")})
