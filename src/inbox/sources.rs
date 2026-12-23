@@ -2,7 +2,8 @@
 //! contacts nobody.
 use super::*;
 use crate::{
-    fleet::LOCAL, hands, kit, queue, service, sign_ins, store::Ledger, team, topology, upkeep,
+    fleet::LOCAL, hands, kit, offers, queue, service, sign_ins, store::Ledger, team, topology,
+    upkeep,
 };
 use std::{cell::OnceCell, collections::BTreeMap, time::UNIX_EPOCH};
 
@@ -36,6 +37,7 @@ pub(super) fn all(pool: &Pool, state: &Path, book: &Book, data: &Value) -> Vec<E
         See::queue,
         See::computers,
         See::sign_ins,
+        See::endings,
         See::agents,
         See::team,
         See::deliveries,
@@ -46,6 +48,7 @@ pub(super) fn all(pool: &Pool, state: &Path, book: &Book, data: &Value) -> Vec<E
     .collect()
 }
 
+const DAY: u64 = 24 * HOUR;
 const ELSEWHERE: &str = "It goes on with something else until you answer.";
 
 pub(super) fn said<'a>(row: &'a Value, key: &str) -> &'a str {
@@ -495,6 +498,67 @@ impl<'a> See<'a> {
             }
         };
         out.into_iter().map(entry).collect()
+    }
+
+    /// What ends for good soon and only a person can use. The end is in the ID, so
+    /// each is there once. A limit that starts over is not among them.
+    fn endings(&self) -> Vec<Entry> {
+        let mut out = vec![];
+        let accounts = self.data["accounts"].as_array();
+        for account in accounts.into_iter().flatten() {
+            let (id, name) = (said(account, "id"), said(account, "name"));
+            let entry = |what: &str, end: u64, ask: String, why: String, answers| Entry {
+                account: Some(id.into()),
+                provider: account["mark"].as_str().map(str::to_owned),
+                due: Some(end),
+                answers,
+                ..Entry::new("ends", &format!("{id}-{what}-{end}"), ask, why)
+            };
+            let (reset, empty) = (&account["free_reset"], account["state"] == "used_up");
+            // One that was seen long ago can be used by now.
+            if let Some(end) = reset["use_by"].as_u64()
+                && reset["read_at"].as_u64().unwrap_or(0) + DAY > self.at
+                && (empty || end < self.at + 2 * DAY)
+                && !offers::by_itself(self.state)
+            {
+                let page = "https://claude.ai/settings/usage";
+                let why = match empty {
+                    true => "The plan is used up, and the reset fills its week again.",
+                    false => "It fills the week again. After this time it is gone.",
+                };
+                out.push(entry(
+                    "reset",
+                    end,
+                    format!("Use the free reset of {name}?"),
+                    why.into(),
+                    vec![
+                        Answer::open("Open its usage page", page, &["offers"]),
+                        Answer::go("Used or not needed"),
+                    ],
+                ));
+            }
+            let credit = account["limits"].as_array().into_iter().flatten();
+            let left = |row: &Value| row["percent_left"].as_f64().filter(|left| *left > 0.0);
+            let credit = credit.filter_map(|row| Some((row["ends_at"].as_u64()?, left(row)?)));
+            let soon = credit.filter(|(end, _)| (self.at..self.at + WEEK).contains(end));
+            if let Some(key) = account["needs_key"].as_str()
+                && let Some((end, left)) = soon.min_by_key(|(end, _)| *end)
+            {
+                out.push(entry(
+                    "credit",
+                    end,
+                    format!("Use the credit of {name} before it ends?"),
+                    format!(
+                        "{left:.0}% of it is left, and no agent can use it before it is connected."
+                    ),
+                    vec![
+                        Answer::open("Connect it", "key", &["vault", "set", key]),
+                        Answer::go("Let it end"),
+                    ],
+                ));
+            }
+        }
+        out
     }
 
     /// One entry for all jobs that the same would help.
