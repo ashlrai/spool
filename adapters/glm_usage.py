@@ -29,6 +29,8 @@ import time
 MAX_BYTES = 256 * 1024
 WINDOWS = os.name == "nt"
 DURATIONS = {"5h": 5 * 3600, "weekly": 7 * 86400}
+# Spool shows a reason to somebody who never started this script.
+LOOK = "Look at both with python3 -I glm_usage.py --fetch --summary in the folder of pool.json."
 
 
 class QuotaError(ValueError):
@@ -270,18 +272,16 @@ def observe(argv):
     if mappings:
         selected = {target: windows.get(period, {}) for period, target in mappings.items()}
         if any(window.get("state") == "disabled" for window in selected.values()):
-            raise QuotaError("A quota period is disabled. Inspect with --summary.")
+            raise QuotaError("A quota period is disabled. " + LOOK)
         if any(window.get("reset_at") is None for window in selected.values()):
-            raise QuotaError(
-                "A selected period or future reset is missing. Inspect with --summary."
-            )
+            raise QuotaError("A selected period or future reset is missing. " + LOOK)
         return dict(sample, windows=selected)
     # A disabled period has no reading. Leave it out, like a missing one.
     windows = {
         period: window for period, window in windows.items() if window.get("state") != "disabled"
     }
     if not windows:
-        raise QuotaError("A quota period is disabled. Inspect with --summary.")
+        raise QuotaError("A quota period is disabled. " + LOOK)
     return dict(sample, source="glm-coding-plan", windows=windows)
 
 
@@ -297,7 +297,8 @@ def main(argv):
         reason = "Could not read the quota response. Check your connection and TLS settings."
     except Exception:
         reason = "Check the fresh quota response and selected windows."
-    print("No GLM quota reading.", reason, file=sys.stderr)
+    # Spool shows this to the person.
+    print(json.dumps({"version": 1, "reason": reason}))
     return 1
 
 

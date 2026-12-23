@@ -5,9 +5,9 @@ use crate::{
     quota::{Reading, Window, recovery::Policy},
     spec::*,
     store::*,
-    trace, transport,
+    trace,
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -21,12 +21,12 @@ use std::{
 
 mod queue;
 pub(crate) use queue::QueueMeters;
+mod source;
+use source::{fetch, refusal};
 
 const MAX_BYTES: usize = 65_536;
 /// A busy computer can take half a minute just to start a CLI.
 const LIMIT: Duration = Duration::from_secs(45);
-/// How a source says that it only took too long.
-const LATE: i32 = 75;
 /// How many sources read at the same time.
 const READERS: usize = 4;
 
@@ -147,6 +147,9 @@ fn window_unchanged(before: &Ledger, ledger: &Ledger, id: &str) -> bool {
 
 impl Sample {
     fn parse(bytes: &[u8]) -> Result<Self> {
+        if let Some(why) = refusal(bytes) {
+            bail!("no reading came. {why}");
+        }
         let sample: Self = parse(bytes)?;
         ensure!(
             sample.version == 1 && !sample.windows.is_empty(),
@@ -324,7 +327,8 @@ impl Collected {
                 && c.windows.iter().all(|id| all.contains(id))
                 && (self.disabled_windows.is_empty()
                     || self.windows.values().any(|r| r.remaining_bps == 0)),
-            "collector snapshot mismatch"
+            "Its reading is too old or does not fit its windows in pool.json. This page shows \
+             the form: https://github.com/ashlrai/spool/blob/main/docs/usage.md#your-own-source"
         );
         Ok(())
     }
@@ -369,58 +373,46 @@ impl Collected {
     }
 }
 
-/// None if the source was late, which says nothing about the account.
-fn fetch(c: &Collector, limit: Duration) -> Result<Option<Collected>> {
-    let wd = tempfile::tempdir()?;
-    let (start, began) = (now(), Instant::now());
-    let ms = limit.as_millis() as u64;
-    let result = match transport::reader(&c.command, wd.path(), ms, MAX_BYTES, &c.env) {
-        Err(_) if began.elapsed() >= limit => return Ok(None),
-        result => result?,
-    };
-    if result.code == Some(LATE) {
-        return Ok(None);
-    }
-    ensure!(result.success, "collector unavailable");
-    let sample: Collected = parse(&result.stdout)?;
-    sample.validate(c, start)?;
-    Ok(Some(sample))
-}
+/// When the readings of a source were kept, or why it gave none.
+type Polled = Result<u64, String>;
 
 // Snapshot just before launching this command. Commit as soon as it finishes
 // so a slow peer cannot keep a failed window spendable or age out a reading.
-fn poll(pool: &Pool, state: &Path, collector: &Collector, policy: &Policy) -> Result<Option<u64>> {
+fn poll(pool: &Pool, state: &Path, collector: &Collector, policy: &Policy) -> Result<Polled> {
     let before = Ledger::load(state)?;
     let answer = std::panic::catch_unwind(|| fetch(collector, LIMIT))
-        .ok()
-        .and_then(Result::ok);
-    let late = matches!(answer, Some(None));
-    let sample = answer.flatten();
-    let mut committed_at = None;
+        .unwrap_or_else(|_| Err(anyhow::anyhow!("reading it broke off").into()));
+    let mut polled = Ok(0);
     change(state, |ledger| {
         let at = now();
-        // A call that began after a reading makes it useless, not wrong.
-        let late = late
-            || sample.as_ref().is_some_and(|s| {
+        let late = match &answer {
+            Err(missed) => missed.late,
+            // A call that began after a reading makes it useless, not wrong.
+            Ok(s) => {
                 let mut ids = s.windows.keys();
                 ids.any(|id| ledger.usage.charged_after(id, s.observed_at))
-            });
+            }
+        };
         // The sample may still lower the balance after a concurrent poll.
         // Never let it confirm a return across a race or disabled sibling.
-        let complete = sample
-            .as_ref()
-            .is_some_and(|s| s.disabled_windows.is_empty())
+        let complete = answer.as_ref().is_ok_and(|s| s.disabled_windows.is_empty())
             && collector
                 .windows
                 .iter()
                 .all(|id| window_unchanged(&before, ledger, id));
-        if sample.is_some_and(|s| s.apply(pool, ledger, at, &before).is_ok()) {
+        polled = match answer {
+            Ok(sample) => sample
+                .apply(pool, ledger, at, &before)
+                .map(|()| at)
+                .map_err(|e| format!("{e:#}")),
+            Err(missed) => Err(missed.why),
+        };
+        if polled.is_ok() {
             if complete {
                 for id in &collector.windows {
                     policy.consider(id, &before, ledger, at);
                 }
             }
-            committed_at = Some(at);
         } else {
             for key in &collector.windows {
                 // A disabled window has no balance, but its reading counts as long.
@@ -450,12 +442,12 @@ fn poll(pool: &Pool, state: &Path, collector: &Collector, policy: &Policy) -> Re
         }
         Ok(())
     })?;
-    Ok(committed_at)
+    Ok(polled)
 }
 
 /// Poll up to four sources concurrently. Each source commits all its windows
 /// together, and the capacity lock never spans a command or a thread join.
-pub fn refresh(pool: &Pool, state: &Path) -> Result<Map<bool>> {
+pub fn refresh(pool: &Pool, state: &Path) -> Result<Map<Polled>> {
     refresh_with(pool, state, &Policy::default(), &[])
 }
 
@@ -474,7 +466,7 @@ pub(crate) fn claude(pool: &Pool, state: &Path, rolling: bool) -> Result<bool> {
     } else {
         Policy::default()
     };
-    Ok(poll(pool, state, c, &policy)?.is_some())
+    Ok(poll(pool, state, c, &policy)?.is_ok())
 }
 
 pub(crate) struct GrantReview<'a> {
@@ -579,7 +571,7 @@ fn refresh_with(
     state: &Path,
     policy: &Policy,
     selected: &[String],
-) -> Result<Map<bool>> {
+) -> Result<Map<Polled>> {
     let sources = if selected.is_empty() {
         pool.collectors.iter().collect()
     } else {
@@ -601,10 +593,7 @@ fn refresh_with(
             })
             .collect::<Result<Vec<_>>>()?
     };
-    Ok(collect(pool, state, sources, policy)?
-        .into_iter()
-        .map(|(id, committed_at)| (id, committed_at.is_some()))
-        .collect())
+    collect(pool, state, sources, policy)
 }
 
 fn join<T>(reader: thread::ScopedJoinHandle<'_, Result<T>>) -> Result<T> {
@@ -617,7 +606,7 @@ fn collect(
     state: &Path,
     sources: Vec<(&String, &Collector)>,
     policy: &Policy,
-) -> Result<Map<Option<u64>>> {
+) -> Result<Map<Polled>> {
     let mut outcomes = Map::new();
     if sources.is_empty() {
         return Ok(outcomes);
@@ -645,7 +634,7 @@ pub(crate) fn collect_usage(
     recovery: &[String],
     rolling: &[String],
     selected: &[String],
-) -> Result<Map<bool>> {
+) -> Result<Map<Polled>> {
     if collect {
         if !selected.is_empty() {
             for id in recovery.iter().chain(rolling) {
@@ -701,7 +690,7 @@ pub(crate) fn snapshot(
     pool: &Pool,
     ledger: &Ledger,
     at: u64,
-    collectors: Map<bool>,
+    polled: Map<Polled>,
 ) -> Result<Value> {
     let accounts:Map<_>=pool.groups.iter().map(|(id,g)|{
         let used=ledger.spent.get(id).copied().unwrap_or(0);
@@ -711,15 +700,25 @@ pub(crate) fn snapshot(
             "remaining":if expired{0}else{g.limit.saturating_sub(used)},"active":active,"slots":g.slots,
             "expires_at":g.expires_at,"expired":expired,"paused_until":ledger.paused_until(id,at)}))
     }).collect();
-    let status = if collectors.values().all(|ok| *ok) {
-        "ok"
-    } else {
-        "blocked"
-    };
-    Ok(
-        json!({"version":1,"status":status,"as_of":at,"pool_sha256":hash(pool)?,
-        "groups":accounts,"spent":ledger.spent,"collectors":collectors,"windows":ledger.balances(pool,at),"pending":ledger.pending}),
-    )
+    let mut failed = Map::new();
+    let mut collectors = Map::new();
+    for (id, polled) in polled {
+        collectors.insert(id.clone(), polled.is_ok());
+        if let Err(why) = polled {
+            failed.insert(id, why);
+        }
+    }
+    let status = if failed.is_empty() { "ok" } else { "blocked" };
+    let mut report = json!({"version":1,"status":status,"as_of":at,"pool_sha256":hash(pool)?,
+        "groups":accounts,"spent":ledger.spent,"collectors":collectors,"windows":ledger.balances(pool,at),"pending":ledger.pending});
+    for (id, row) in report["windows"].as_object_mut().into_iter().flatten() {
+        // Whether Spool reads it, or waits until another program does.
+        row["reads"] = json!(collected(pool, id));
+    }
+    if !failed.is_empty() {
+        report["failed"] = json!(failed);
+    }
+    Ok(report)
 }
 
 /// Common account shapes. A fully available period budgets 100 normalized

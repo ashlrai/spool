@@ -67,9 +67,9 @@ spool usage --refresh
 
 The first command contacts nobody. `npm`, from Node.js 22, installs what reads
 Claude's usage. The last two show who is signed in, how much each plan has left
-and when it comes back. If a plan also has a limit for a few hours, name it
-`claude-cli-dual` or `codex-dual`. To begin with a model on your own computer,
-use `spool init factory --model NAME`.
+and when it comes back, or what is missing. If a plan also has a limit for a few
+hours, name it `claude-cli-dual` or `codex-dual`. To begin with a model on your own
+computer, use `spool init factory --model NAME`.
 
 No agent has started yet. Read [what all-in may spend](docs/all-in.md) before
 you give it work. [Start](docs/start.md) shows the whole way to a first proven
