@@ -44,6 +44,20 @@ pub(in crate::queue) struct Prepared<'a> {
     ready: bool,
 }
 
+impl Prepared<'_> {
+    fn progress(&self, status: &str, counts: Map<u32>) -> Progress {
+        Progress {
+            id: self.scanner.opts.id.clone(),
+            status: status.into(),
+            counts,
+            jobs: self.cap.jobs,
+            granted_units: self.cap.granted,
+            passes: self.passes,
+            updated_at: now(),
+        }
+    }
+}
+
 // A symlinked stand-in could lead outside the queue. Missing is fine: the
 // first pin or clean cache creates it.
 fn directory(path: &Path, kind: &str) -> Result<()> {
@@ -311,18 +325,7 @@ pub(in crate::queue) fn follow(
     let path = first.scanner.q.dir.join("discovery-active.json");
     if publish_progress {
         for feed in &feeds {
-            active.update(
-                original,
-                Progress {
-                    id: feed.scanner.opts.id.clone(),
-                    status: "scanning".into(),
-                    counts: Map::new(),
-                    jobs: feed.cap.jobs,
-                    granted_units: feed.cap.granted,
-                    passes: 0,
-                    updated_at: now(),
-                },
-            );
+            active.update(original, feed.progress("scanning", Map::new()));
         }
         save(&path, &active)?;
     }
@@ -365,18 +368,7 @@ pub(in crate::queue) fn follow(
                             }),
                         );
                     }
-                    active.update(
-                        original,
-                        Progress {
-                            id: id.clone(),
-                            status: status.into(),
-                            counts: Map::new(),
-                            jobs: feed.cap.jobs,
-                            granted_units: feed.cap.granted,
-                            passes: feed.passes,
-                            updated_at: now(),
-                        },
-                    );
+                    active.update(original, feed.progress(status, Map::new()));
                     feed.ready = false;
                     continue;
                 }
@@ -384,18 +376,12 @@ pub(in crate::queue) fn follow(
             };
             feed.passes += 1;
             result["passes"] = json!(feed.passes);
-            let row = Progress {
-                id: scanner.opts.id.clone(),
-                status: result["status"]
-                    .as_str()
-                    .context("missing scan status")?
-                    .into(),
-                counts: serde_json::from_value(result["counts"].clone())?,
-                jobs: serde_json::from_value(result["jobs"].clone())?,
-                granted_units: serde_json::from_value(result["granted_units"].clone())?,
-                passes: feed.passes,
-                updated_at: now(),
-            };
+            let mut row = feed.progress(
+                result["status"].as_str().context("missing scan status")?,
+                serde_json::from_value(result["counts"].clone())?,
+            );
+            row.jobs = serde_json::from_value(result["jobs"].clone())?;
+            row.granted_units = serde_json::from_value(result["granted_units"].clone())?;
             feed.ready = row.counts.contains_key("backlog") || row.counts.contains_key("active");
             results.insert(row.id.clone(), result);
             active.update(original, row);
