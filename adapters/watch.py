@@ -155,9 +155,19 @@ class Mission:
             # Pin the named path; contained() already checked its resolved target.
             pins.pin(contained(self.path.parent, check, "verify_file")[0], "verify_file")
         self.sources = []
+        self.dirs = []
+        seen_dirs = {self.root}
         for name in files:
             require(all(p.lower() not in ("", ".", "..", ".git") for p in name.split("/")))
-            self.sources.append(self.root / name)
+            path = self.root / name
+            self.sources.append(path)
+            parent = path.parent
+            chain = []
+            while parent not in seen_dirs:
+                seen_dirs.add(parent)
+                chain.append(parent)
+                parent = parent.parent
+            self.dirs.extend(reversed(chain))
         self.definition = self.last_error = self.settled = None
         # One digest per accepted snapshot. Returning to old content needs no queue calls.
         self.sent = set()
@@ -167,11 +177,15 @@ class Mission:
     def sample(self, seen):
         """Only source files can be transiently absent during an editor save."""
         try:
+            for folder in self.dirs:
+                key = ("dir", folder)
+                if key not in seen:
+                    require(stat.S_ISDIR(folder.lstat().st_mode))
+                    seen[key] = True
             marks = []
             remaining = MAX
             for path in self.sources:
                 if path not in seen:
-                    require(path.resolve(strict=True) == path)
                     mark = stamp(path)
                     require(mark[2] <= remaining)
                     if path not in self.cache or self.cache[path][0] != mark:

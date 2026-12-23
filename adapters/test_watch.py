@@ -615,6 +615,37 @@ class WatchTests(unittest.TestCase):
             [json.loads(x)["event"] for x in output.getvalue().splitlines()], ["queued"]
         )
 
+    def test_sampling_many_sources_avoids_per_file_resolve(self):
+        pkg = self.source.parent / "pkg"
+        pkg.mkdir()
+        names = []
+        for i in range(100):
+            (pkg / f"f{i}").write_text("ok")
+            names.append(f"pkg/f{i}")
+        spec = json.loads(self.mission.read_text())
+        self.mission.write_text(json.dumps(dict(spec, files=names)))
+        real_resolve = Path.resolve
+        resolves = 0
+
+        def count(path, strict=False):
+            nonlocal resolves
+            resolves += 1
+            return real_resolve(path, strict=strict)
+
+        output = io.StringIO()
+        with patch.object(sys, "argv", self.command("--once")), contextlib.redirect_stdout(output):
+            with patch.object(Path, "resolve", count):
+                self.assertEqual(watch.main(), 0)
+        # 8 startup resolves + 5 per Pins.check() (tick, after inspect, after add); none per source.
+        self.assertEqual(resolves, 23)
+        self.assertEqual(
+            [json.loads(x)["event"] for x in output.getvalue().splitlines()], ["queued"]
+        )
+        outside = self.root / "outside"
+        pkg.rename(outside)
+        pkg.symlink_to(outside)
+        self.assertEqual(self.once(code=1)[0]["event"], "unstable")
+
     def test_no_symlink_escape_or_undeclared_reads(self):
         self.source.unlink()
         self.source.symlink_to(self.guard)
