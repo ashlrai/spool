@@ -931,7 +931,7 @@ fn a_call_without_a_price_says_why_and_is_in_no_average() {
         "The tool told nothing.":{"unpriced_calls":1},
         "The tool did not say which model.":{"unpriced_calls":1,"tokens":5,"input_tokens":5},
         "No price for new-1.":{"unpriced_calls":1,"tokens":3,"input_tokens":3},
-        "No price for new-1-fast.":{"unpriced_calls":1,"tokens":1,"input_tokens":1},
+        "No price for new-1 in fast mode.":{"unpriced_calls":1,"tokens":1,"input_tokens":1},
         "The record does not say who paid.":{"unpriced_calls":1,"tokens":M,"input_tokens":M}});
     assert_eq!(spend["unpriced"], expected);
     let models = spend["models"].as_array().unwrap();

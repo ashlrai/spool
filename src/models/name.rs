@@ -242,6 +242,13 @@ fn bare(id: &str) -> &str {
     named.or_else(last).unwrap_or(id)
 }
 
+/// What all ways to write the ID of one model have in common, and whether it is the
+/// model's fast mode.
+pub fn key(id: &str) -> (String, bool) {
+    let name = read(id);
+    (name.text.replace(" Preview", ""), name.fast)
+}
+
 const CLAUDE: &[&str] = &["opus", "sonnet", "haiku", "fable"];
 const EFFORTS: &[&str] = &["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 
@@ -299,15 +306,22 @@ fn read(id: &str) -> Name {
         }
     }
 
-    // `5-6` is version 5.6. The day an ID was made says nothing to people.
+    // The day an ID was made says nothing to people.
+    let digits = |part: &str, n| part.len() == n && part.bytes().all(|b| b.is_ascii_digit());
+    let day = |day: &[&str]| {
+        day[0].starts_with("20") && digits(day[0], 4) && digits(day[1], 2) && digits(day[2], 2)
+    };
+    if let Some(at) = parts.windows(3).position(day) {
+        parts.drain(at..at + 3);
+    }
+    parts.retain(|part| !(part.starts_with("20") && digits(part, 8)));
+
+    // `5-6` is version 5.6.
     let number = |part: &&str| part.starts_with(|c: char| c.is_ascii_digit());
     let small = |part: &&str| part.len() < 3 && part.bytes().all(|b| b.is_ascii_digit());
     let mut words: Vec<String> = Vec::new();
     let mut joins = false;
     for part in &parts {
-        if part.len() == 8 && part.starts_with("20") && part.bytes().all(|b| b.is_ascii_digit()) {
-            continue;
-        }
         let version = small(part);
         match words.last_mut() {
             Some(last) if version && joins => *last += &format!(".{part}"),
@@ -374,6 +388,7 @@ mod tests {
             ("claude-opus-5-6-high", "Opus 5.6 high"),
             ("gpt-6.3-astra", "GPT-6.3-Astra"),
             ("gpt-6-3-astra-xhigh-fast", "GPT-6.3-Astra extra high, fast"),
+            ("gpt-5.5-2026-04-23", "GPT-5.5"),
             ("gemini-4-neon-low", "Gemini 4 Neon low"),
             ("gemini-3.1-pro", "Gemini 3.1 Pro"),
             ("grok-4.7", "Grok 4.7"),
@@ -394,6 +409,19 @@ mod tests {
         ] {
             assert_eq!(words(id), text, "{id}");
         }
+    }
+
+    #[test]
+    fn one_model_has_one_key_however_its_id_is_written() {
+        for (id, other) in [
+            ("claude-opus-5-6[1m]", "anthropic/Claude-Opus-5.6-high"),
+            ("gpt-6-3-astra-xhigh-fast", "gpt-6.3-astra-fast"),
+            ("gemini-3.1-pro-preview", "gemini-3.1-pro"),
+        ] {
+            assert_eq!(key(id), key(other));
+        }
+        assert_ne!(key("gpt-6.3-astra-fast"), key("gpt-6.3-astra"));
+        assert_ne!(key("gpt-5.4-mini"), key("gpt-5.4"));
     }
 
     #[test]

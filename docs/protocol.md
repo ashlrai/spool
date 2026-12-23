@@ -242,8 +242,9 @@ again when there is more. The last one counts, also if the call is stopped.
 - `written_long` is the part of `written` that the cache keeps for longer, and
   `thinking` the part of `output` that was thinking.
 - `requests` says how many requests that took, if you know it.
-- Leave out what you do not know. Without `model` nobody can say [what it
-  cost](analytics.md#see-what-it-costs).
+- Leave out what you do not know. A row without `model` counts for the [model of the
+  call](#say-which-model-does-the-work). If nobody knows that one either, there is no
+  [price](analytics.md#see-what-it-costs).
 
 A line holds up to 1,023 bytes. After 2,000 steps or 1 MiB the call is marked
 `truncated` and the other steps are dropped. SSH servers on macOS, Debian and Ubuntu accept

@@ -88,6 +88,8 @@ What is known depends on the tool:
 | [Other agents](providers.md#use-any-other-agent) | What they report for each answer of their model, if they do |
 | Devin | Nothing |
 
+- A model that the tool does not tell comes from its command, its settings or its list
+  of models, as [in every view](protocol.md#say-which-model-does-the-work).
 - Of a call that was stopped, only what it had told until then is counted.
 - A price for long contexts goes by the size of one request. Agents make many and tell
   the sum, so for them the usual price counts, and it can be too low.

@@ -2,7 +2,8 @@
 //! a plan includes, credits and money paid with a key each have a sum of their own.
 use super::{Call, DAY, row};
 use crate::{
-    prices::{Used, cost, plain},
+    models::name::key,
+    prices::{Used, cost},
     queue::improve::closed,
     show::usd,
     spec::{Map, identifier},
@@ -154,7 +155,7 @@ impl Spend {
                 add(&mut whole, &parts);
                 if let Some(model) = used.model {
                     // A helper has an effort of its own, which nobody tells.
-                    let same = |id: &String| plain(id) == plain(&model);
+                    let same = |id: &String| key(id).0 == key(&model).0;
                     let own = told.len() == 1 || end.model.as_ref().is_some_and(same);
                     let effort = end.effort.clone();
                     let effort = effort.filter(|e| own && identifier(e).is_ok());

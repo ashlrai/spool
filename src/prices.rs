@@ -1,8 +1,11 @@
 //! What tokens cost at the makers' public prices, in whole micro-dollars.
 //! `prices.json` has the numbers of their own pages: dollars for a million tokens.
-use crate::{models::clean_id, spec::Map};
+use crate::{
+    models::{clean_id, name::key},
+    spec::Map,
+};
 use serde::{Deserialize, Serialize};
-use std::sync::LazyLock;
+use std::{collections::BTreeMap, sync::LazyLock};
 
 const DAY: u64 = 86_400;
 const MILLION: u128 = 1_000_000;
@@ -108,36 +111,16 @@ enum Known {
     None(String),
 }
 
-/// By the maker's name of the model, with `-fast` behind it for its fast mode.
-static TABLE: LazyLock<Map<Known>> = LazyLock::new(|| {
+/// The file has the maker's ID of each model, with `-fast` behind it for its fast mode.
+static TABLE: LazyLock<BTreeMap<(String, bool), Known>> = LazyLock::new(|| {
     #[derive(Deserialize)]
     struct Page {
         models: Map<Known>,
     }
     let pages: Vec<Page> = serde_json::from_str(include_str!("prices.json")).expect("prices.json");
-    pages.into_iter().flat_map(|page| page.models).collect()
+    let rows = pages.into_iter().flat_map(|page| page.models);
+    rows.map(|(id, known)| (key(&id), known)).collect()
 });
-
-/// The maker's name, without what a tool puts behind it: the size of its context,
-/// an effort or the day of a snapshot.
-pub(crate) fn plain(model: &str) -> String {
-    const ADDED: [&str; 8] = [
-        "none", "minimal", "low", "medium", "high", "xhigh", "max", "preview",
-    ];
-    let model = model.to_ascii_lowercase();
-    let words = model.split('[').next().unwrap_or_default().split('-');
-    let name = words
-        .filter(|word| !ADDED.contains(word))
-        .collect::<Vec<_>>()
-        .join("-");
-    if let Some((short, day)) = name.split_once("-20") {
-        let day = day.replace('-', "");
-        if day.len() == 6 && day.bytes().all(|b| b.is_ascii_digit()) {
-            return short.to_owned();
-        }
-    }
-    name
-}
 
 /// The number of a day such as 2027-01-12, counted from 1970.
 fn day(date: &str) -> u64 {
@@ -154,18 +137,19 @@ pub(crate) fn cost(used: &Used, at: u64) -> Result<u64, String> {
         .model
         .as_deref()
         .ok_or("The tool did not say which model.")?;
-    let mut name = plain(model);
-    if used.fast && !name.ends_with("-fast") {
-        name += "-fast";
-    }
-    let prices = match TABLE.get(&name) {
+    let (name, fast) = key(model);
+    let fast = fast || used.fast;
+    let mode = if fast { " in fast mode" } else { "" };
+    // A name such as shop/model is from somebody who has prices of their own.
+    let known = TABLE.get(&(name, fast)).filter(|_| !model.contains('/'));
+    let prices = match known {
         Some(Known::Prices(prices)) => prices,
-        Some(Known::None(why)) => return Err(format!("No price for {name}. {why}")),
-        None => return Err(format!("No price for {name}.")),
+        Some(Known::None(why)) => return Err(format!("No price for {model}. {why}")),
+        None => return Err(format!("No price for {model}{mode}.")),
     };
     let from = |p: &&Price| p.from.as_deref().is_none_or(|from| day(from) <= at / DAY);
     let price = prices.iter().rfind(from);
-    let price = price.ok_or_else(|| format!("No price for {name} on that day."))?;
+    let price = price.ok_or_else(|| format!("No price for {model} on that day."))?;
 
     let count = |n: Option<u64>| u128::from(n.unwrap_or_default());
     let [input, cached, written] = [used.input, used.cached, used.written].map(count);
@@ -318,7 +302,7 @@ mod tests {
             ),
             (
                 json!({"model":"grok-4.3","fast":true}),
-                "No price for grok-4.3-fast.",
+                "No price for grok-4.3 in fast mode.",
             ),
             (
                 json!({"model":"gemini-3.7-flash"}),
@@ -329,26 +313,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_name_is_found_behind_what_a_tool_adds() {
-        for (told, name) in [
-            ("claude-opus-5-6[1m]", "claude-opus-5-6"),
-            ("claude-haiku-4-5-20251001", "claude-haiku-4-5"),
-            ("gpt-5.4-2026-10-20", "gpt-5.4"),
-            ("gemini-4-neon-low", "gemini-4-neon"),
-            ("gemini-3.1-pro-preview", "gemini-3.1-pro"),
-            ("swe-2-1-max", "swe-2-1"),
-            ("swe-2-none-minimal-medium-high-xhigh", "swe-2"),
-            ("GLM-5.4", "glm-5.4"),
-            ("grok-4.20-0309-reasoning", "grok-4.20-0309-reasoning"),
-            ("gpt-5-2026-10-20-sol", "gpt-5-2026-10-20-sol"),
-            ("one-20b-turbo", "one-20b-turbo"),
-            ("one-200", "one-200"),
-        ] {
-            assert_eq!(plain(told), name);
-        }
-    }
-
     /// Every model that Spool names in its own sources, and those that the pages
     /// behind `spool models` listed when the prices were read.
     #[test]
@@ -356,7 +320,9 @@ mod tests {
         fn names(path: &Path, found: &mut Vec<String>) {
             let file = path.file_name().unwrap().to_str().unwrap();
             // Tests make names up.
-            if file.starts_with("test_") || file.contains(".test.") || file == "prices.json" {
+            let made_up =
+                file.starts_with("test_") || file.contains(".test.") || file == "tests.rs";
+            if made_up || file == "prices.json" {
                 return;
             }
             if path.is_dir() {
@@ -370,24 +336,12 @@ mod tests {
             };
             let text = text.split("#[cfg(test)]").next().unwrap();
             for word in text.split(|c: char| !c.is_ascii_alphanumeric() && !"-.".contains(c)) {
-                let makers = [
-                    "claude-",
-                    "gpt-",
-                    "gemini-",
-                    "grok-",
-                    "glm-",
-                    "swe-",
-                    "composer-",
-                ];
-                let version = |rest: &str| {
-                    let (_, last) = rest.rsplit_once('-').unwrap_or(("", rest));
-                    let first = rest.starts_with(|c: char| c.is_ascii_digit());
-                    first || last.parse::<f64>().is_ok()
-                };
-                if makers
-                    .iter()
-                    .any(|m| word.strip_prefix(m).is_some_and(version))
-                {
+                // An account can be called claude-2.
+                let makers = "claude-opus- claude-sonnet- claude-haiku- claude-fable- gpt- \
+                    gemini- grok- glm- swe- composer-";
+                let number = |rest: &str| rest.starts_with(|c: char| c.is_ascii_digit());
+                let version = |maker| word.strip_prefix(maker).is_some_and(number);
+                if makers.split_whitespace().any(version) {
                     found.push(word.trim_end_matches('.').to_owned());
                 }
             }
@@ -405,7 +359,8 @@ mod tests {
             glm-5.3-flash glm-5.3-flashx-legal glm-5.3 glm-5.2 glm-5.1 glm-5 glm-4.7 glm-4.6";
         found.extend(listed.split_whitespace().map(str::to_owned));
         for name in found {
-            assert!(TABLE.contains_key(&plain(&name)), "{name}");
+            let known = TABLE.contains_key(&key(&name));
+            assert!(known, "{name} needs a price or a reason in src/prices.json");
         }
     }
 
@@ -418,7 +373,6 @@ mod tests {
             assert!(day(page["read"].as_str().unwrap()) >= TODAY / DAY);
             for (name, prices) in page["models"].as_object().unwrap() {
                 count += 1;
-                assert_eq!(plain(name), *name);
                 let Some(prices) = prices.as_array() else {
                     continue;
                 };
