@@ -158,8 +158,10 @@ pub(crate) fn each_from<S: AsRef<[u8]> + Send + 'static>(
             return done.send(None);
         }
         let mut odd = Odd::new(5);
-        let took = (0..MANY)
-            .filter(|_| give(odd.text(&valid)) == Some(true))
+        let took = std::iter::repeat_with(|| give(odd.text(&valid)))
+            .flatten()
+            .take(MANY)
+            .filter(|&took| took)
             .count();
         done.send(Some(took))
     });

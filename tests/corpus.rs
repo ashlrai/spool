@@ -194,6 +194,21 @@ fn odd_text_that_comes_up_again_is_not_read_again() {
 }
 
 #[test]
+fn odd_text_that_comes_up_again_does_not_use_up_a_turn() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let reads = Arc::new(AtomicUsize::new(0));
+    let count = reads.clone();
+    odd::each(vec!["x".to_string()], move |_| {
+        count.fetch_add(1, Ordering::Relaxed);
+        true
+    });
+    assert_eq!(reads.load(Ordering::Relaxed), odd::MANY + 1);
+}
+
+#[test]
 fn a_refused_example_is_named_as_refused() {
     let failed = std::panic::catch_unwind(|| {
         odd::each(vec!["[1]".to_string(), "[2]".to_string()], |text| {
