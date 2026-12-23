@@ -441,3 +441,12 @@ test('when nothing waits, Home says so, shows what came out, and Undo asks the q
   await expect(decided).toHaveCount(0)
   expect(await page.evaluate(()=>(window as unknown as {leadUndo:unknown}).leadUndo)).toEqual([{op:'leadStep',id:'asks-quiet',n:1,undo:true}])
 })
+
+test('an account inbox entry shows its own brand mark instead of its provider mark',async({page})=>{
+  const entry:Entry={id:'page-duet-0',kind:'page',account:'claude-duet',provider:'claude',ask:'Read what Claude Duet has left.',why:'Spool needs Accessibility to read Claude’s usage page.',waiting:0,
+    answers:[{id:'go',label:'Do without it',away:true}]}
+  await demo(page,{...calm,snapshot:{...calm.snapshot,inbox:{...calm.snapshot.inbox,entries:[entry]}}})
+  await expect(home(page)).toBeVisible()
+  await expect(main(page).locator('.ibFacts [data-brand]')).toHaveAttribute('data-brand','claude-duet')
+  await expect(main(page).locator('.ibFacts')).toContainText('Claude Duet')
+})

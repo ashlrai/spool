@@ -61,32 +61,32 @@ if ($null -eq $preview) { throw 'Shop preview did not become ready after UI Auto
 Assert-Control 'No order' $text
 
 $element = [Windows.Automation.AutomationElement]
-$byTitle = [Windows.Automation.PropertyCondition]::new($element::NameProperty, 'Order details')
 $byProcess = [Windows.Automation.PropertyCondition]::new($element::ProcessIdProperty, $ShopProcessId)
 $byWindow = [Windows.Automation.PropertyCondition]::new(
     $element::ControlTypeProperty, [Windows.Automation.ControlType]::Window)
-$detailsCondition = [Windows.Automation.AndCondition]::new($byTitle, $byProcess, $byWindow)
 
-function Find-Details {
-    $window = $element::RootElement.FindFirst([Windows.Automation.TreeScope]::Children, $detailsCondition)
+function Find-ShopWindow([string]$title) {
+    $byTitle = [Windows.Automation.PropertyCondition]::new($element::NameProperty, $title)
+    $condition = [Windows.Automation.AndCondition]::new($byTitle, $byProcess, $byWindow)
+    $window = $element::RootElement.FindFirst([Windows.Automation.TreeScope]::Children, $condition)
     if ($null -eq $window) {
-        $window = $shop.FindFirst([Windows.Automation.TreeScope]::Descendants, $detailsCondition)
+        $window = $shop.FindFirst([Windows.Automation.TreeScope]::Descendants, $condition)
     }
     $window
 }
 
-function Invoke-ShopButton([string]$name) {
-    $button = Find-Control $name ([Windows.Automation.ControlType]::Button)
+function Invoke-ShopButton([string]$name, [Windows.Automation.AutomationElement]$window = $shop) {
+    $button = Find-Control $name ([Windows.Automation.ControlType]::Button) $window
     if ($null -eq $button) { throw "Shop does not expose the '$name' button." }
     $pattern = $button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern)
     $pattern.Invoke()
 }
 
-if ($null -ne (Find-Details)) { throw 'Order details was open before it was requested.' }
+if ($null -ne (Find-ShopWindow 'Order details')) { throw 'Order details was open before it was requested.' }
 Invoke-ShopButton 'Show details'
 $clock.Restart()
 do {
-    $details = Find-Details
+    $details = Find-ShopWindow 'Order details'
     if ($null -ne $details) { break }
     Start-Sleep -Milliseconds 50
 } while ($clock.Elapsed.TotalSeconds -lt 5)
@@ -105,5 +105,35 @@ do {
     Start-Sleep -Milliseconds 50
 } while ($clock.Elapsed.TotalSeconds -lt 5)
 if (-not $updated) { throw 'Shop and Order details did not both show the missing-name status.' }
+
+$title = 'Confirm order'
+if ($null -ne (Find-ShopWindow $title)) { throw 'An empty order opened the confirmation dialog.' }
+$nameEntry = Find-Control 'Name' ([Windows.Automation.ControlType]::Edit)
+$value = $nameEntry.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
+$value.SetValue('Sample')
+$order = 'Small for Sample'
+
+foreach ($choice in 'Cancel', 'Confirm') {
+    Invoke-ShopButton 'Add order'
+    $clock.Restart()
+    do {
+        $dialog = Find-ShopWindow $title
+        if ($null -ne $dialog) { break }
+        Start-Sleep -Milliseconds 50
+    } while ($clock.Elapsed.TotalSeconds -lt 5)
+    if ($null -eq $dialog) { throw 'Shop did not open the confirmation dialog.' }
+    if ($null -eq (Find-Control $order $text $dialog)) { throw "The dialog did not show '$order'." }
+
+    Invoke-ShopButton $choice $dialog
+    $clock.Restart()
+    do {
+        $closed = $null -eq (Find-ShopWindow $title)
+        if ($closed) { break }
+        Start-Sleep -Milliseconds 50
+    } while ($clock.Elapsed.TotalSeconds -lt 5)
+    if (-not $closed) { throw "$choice did not close the confirmation dialog." }
+    $expected = if ($choice -eq 'Cancel') { 'Enter a name' } else { $order }
+    if ($status.Current.Name -ne $expected) { throw "Shop did not show '$expected' after $choice." }
+}
 
 'Windows Shop UI Automation: OK'

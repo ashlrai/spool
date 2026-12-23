@@ -15,10 +15,14 @@ from first_change import run_process
 @unittest.skipUnless(os.name == "posix", "requires POSIX process groups")
 class FirstChangeTest(unittest.TestCase):
     def check_descendant_cleanup(self, interrupted):
-        worker = r"""import os, signal, socket
+        worker = """import os, signal, socket
+from pathlib import Path
+
+pending = Path("worker.pid.tmp")
+pending.write_text(str(os.getpid()), encoding="ascii")
+pending.replace("worker.pid")
 with socket.socket(socket.AF_UNIX) as conn:
     conn.connect("worker.sock")
-    conn.sendall(f"{os.getpid()}\n".encode())
     signal.pause()
 """
         parent = """import signal, subprocess, sys
@@ -26,9 +30,11 @@ subprocess.Popen([sys.executable, "-c", sys.argv[1]])
 signal.pause()
 """
         with tempfile.TemporaryDirectory() as cwd, socket.socket(socket.AF_UNIX) as listener:
-            listener.bind(str(Path(cwd).resolve() / "worker.sock"))
+            root = Path(cwd).resolve()
+            listener.bind(str(root / "worker.sock"))
             listener.listen()
-            listener.settimeout(3)
+            if not interrupted:
+                listener.settimeout(3)
             with ExitStack() as stack:
                 def worker_stream():
                     client, _ = listener.accept()
@@ -52,7 +58,7 @@ signal.pause()
                     with self.assertRaises(subprocess.TimeoutExpired):
                         run_process(argv, cwd, os.environ, 3)
                     stream = worker_stream()
-                pid = int(stream.readline())
+                pid = int((root / "worker.pid").read_text(encoding="ascii"))
                 try:
                     self.assertEqual(stream.read(1), b"")
                 except socket.timeout:

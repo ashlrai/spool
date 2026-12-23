@@ -207,6 +207,7 @@ class AccessibilityBusTests(unittest.TestCase):
                 self.assertIn(("Item 60", Atspi.Role.LABEL), observed)
                 self.check_preview(shop, Atspi)
                 self.check_details(desktop, process, shop, Atspi)
+                self.check_confirmation(shop, Atspi)
             finally:
                 process.terminate()
                 try:
@@ -277,6 +278,42 @@ class AccessibilityBusTests(unittest.TestCase):
                 self.fail("the preview did not become ready after the AT-SPI action")
             time.sleep(0.05)
         self.assertIn("No order", observed)
+
+    def check_confirmation(self, shop, atspi):
+        def press(window, name):
+            button, = (node for node in self.tree(window)
+                       if node.get_name() == name and node.get_role() == atspi.Role.PUSH_BUTTON)
+            self.assertEqual(button.get_n_actions(), 1)
+            self.assertTrue(button.do_action(0))
+
+        def labels(window):
+            return {node.get_name() for node in self.tree(window) if node.get_role() == atspi.Role.LABEL}
+
+        def dialogs():
+            return [window for window in children(shop.get_parent())
+                    if window.get_role() in (atspi.Role.ALERT, atspi.Role.DIALOG)]
+
+        def wait_for(condition, message):
+            deadline = time.monotonic() + 5
+            while not condition():
+                if time.monotonic() >= deadline:
+                    self.fail(message)
+                time.sleep(0.05)
+
+        self.assertFalse(dialogs())
+        name, = (node for node in self.tree(shop)
+                 if node.get_name() == "Name" and node.get_role() == atspi.Role.TEXT)
+        self.assertTrue(name.set_text_contents("Sample"))
+
+        for button, status in (("Cancel", "Enter a name"), ("Confirm", "Small for Sample")):
+            with self.subTest(button=button):
+                press(shop, "Add order")
+                wait_for(dialogs, "Shop did not open a confirmation dialog")
+                dialog, = dialogs()
+                self.assertIn("Small for Sample", labels(dialog))
+                press(dialog, button)
+                wait_for(lambda: not dialogs(), f"{button} did not close the confirmation dialog")
+                self.assertIn(status, labels(shop))
 
 
 if __name__ == "__main__":

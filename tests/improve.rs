@@ -25,6 +25,8 @@ if "--probe" in sys.argv:
 request = json.load(sys.stdin)
 print(json.dumps(dict(n=1, kind="testing", at=0, end=65000, target="cargo test")), file=sys.stderr)
 kind = next((k for k in ("verdict", "area", "faults", "answer") if k + ".json" in request["files"]), "change")
+if "repair.diff" in request["files"]:
+    kind = "delivery-repair"
 with (root / "asked").open("a") as log:
     print(json.dumps(dict(request, by=name, kind=kind)), file=log)
 if kind == "verdict" and (root / "reject-verdict").exists():
@@ -2725,6 +2727,169 @@ fn what_a_tool_can_repair_is_nobodys_fault() {
     assert_eq!((f.tried(), f.called("rerun")), (2, 0));
     let mending = f.root().join(".spool/improve/main/mending");
     assert!(mending.join("c.py").exists() && !mending.join("kept").exists());
+}
+
+#[cfg(unix)]
+fn conflict_in_the_delivered_pair(f: &Factory) {
+    fs::write(f.root().join("app/a.py"), "def value():\n    return 2\n").unwrap();
+    f.commit("Change the same line on main");
+    f.git(&["push", "-q", "origin", "main"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn what_is_left_out_takes_its_failing_test_with_it_before_the_next_push() {
+    let f = four_wait("import a, b, c, d");
+    fs::write(f.root().join("app/paired.py"), "# No extra test yet.\n").unwrap();
+    f.commit("A place for a second test");
+    f.ships();
+    f.slow("import a\nexec(open('paired.py').read())\n");
+    assert_eq!(f.pass()["landed"], 4);
+    f.counted("slow");
+
+    // A later change adds a test in another file, whose name but not whose
+    // path is printed when the code that it needs no longer fits.
+    let work = "../.spool/improve/main/tree";
+    fs::write(
+        f.root().join(".spool/improve/main/tree/paired.py"),
+        "if a.value() != 1:\n    print('test paired_value ... FAILED')\n    raise SystemExit(1)\n",
+    )
+    .unwrap();
+    f.git(&[
+        "-C",
+        work,
+        "commit",
+        "-qam",
+        "Test the new value\n\nSpool-Job: paired",
+    ]);
+    let test = f.git(&["rev-parse", "spool/improve"]);
+    conflict_in_the_delivered_pair(&f);
+    f.checks(json!([{"name":"Linux","with":["a.py","return 1"],
+        "detailsUrl":"https://github.com/acme/app/actions/runs/1/job/22"}]));
+    fs::write(f.root().join("said"), "✗ slow 0.1 s\n").unwrap();
+    assert_eq!(f.pass()["delivery"]["stage"], "checking");
+    assert!(f.counted("slow") >= 2);
+    let sent = f.git(&["ls-remote", "origin", "refs/heads/spool/improve"]);
+    let sent = sent.split_whitespace().next().unwrap();
+    f.git(&["fetch", "-q", "origin", "spool/improve"]);
+    assert!(
+        f.git(&["show", "-s", "--format=%B", sent])
+            .contains(&format!("Left-out: {test}"))
+    );
+    assert_eq!(
+        f.git(&["show", &format!("{sent}:paired.py")]),
+        "# No extra test yet."
+    );
+    assert!(
+        !f.git(&["show", &format!("{sent}:check_a.py")])
+            .contains("case_of_a")
+    );
+    assert_eq!(f.until("merged", json!(1))["landed"], 3);
+    assert_eq!(f.tried(), 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn what_a_tool_repairs_after_an_exclusion_is_kept() {
+    let f = four_wait("import a, b, c, d");
+    let app = f.root().join("app");
+    let mut plan: Value =
+        serde_json::from_slice(&fs::read(app.join("checks.json")).unwrap()).unwrap();
+    let fix = "sed 's/return 1$/return 0 + 1/' b.py > fixed && cat fixed > b.py";
+    let check = "from pathlib import Path\nassert 'return 1' not in Path('b.py').read_text()\n";
+    fs::write(app.join("lint.py"), check).unwrap();
+    let lint = json!({"id":"lint","first":["true"],"run":[PYTHON,"-B","lint.py"],
+        "fix":["sh","-c",fix],"needs":["*.py"],"keep":["kept"]});
+    plan["groups"].as_array_mut().unwrap().push(lint);
+    fs::write(app.join("checks.json"), plan.to_string()).unwrap();
+    f.commit("A fixer that follows the linter");
+    f.ships();
+    assert_eq!(f.pass()["landed"], 4);
+    conflict_in_the_delivered_pair(&f);
+    f.checks(json!([{"name":"Linux","with":["b.py","return 1"],
+        "detailsUrl":"https://github.com/acme/app/actions/runs/1/job/22"}]));
+    fs::write(f.root().join("said"), "✗ lint 0.1 s\n").unwrap();
+    let done = f.until("merged", json!(1));
+    assert_eq!((&done["landed"], &done["broke"]), (&json!(3), &json!(0)));
+    assert!(
+        f.git(&["show", "origin/main:b.py"])
+            .ends_with("return 0 + 1")
+    );
+    assert!(
+        !f.git(&["show", "origin/main:check_a.py"])
+            .contains("case_of_a")
+    );
+    assert_eq!(f.tried(), 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn the_same_red_request_gets_one_repair_that_can_change_other_files() {
+    let f = four_wait("import a, b, c, d");
+    fs::write(f.root().join("app/outside.py"), "READY = False\n").unwrap();
+    f.commit("A file outside any area");
+    f.ships();
+    f.slow("import outside\nassert outside.READY\n");
+    assert_eq!(f.pass()["landed"], 4);
+    conflict_in_the_delivered_pair(&f);
+    f.checks(json!([
+        {"name":"Linux","with":["a.py","return 1"],
+            "detailsUrl":"https://github.com/acme/app/actions/runs/1/job/22"},
+        {"name":"Windows","with":["a.py","return 1"],
+            "detailsUrl":"https://github.com/acme/app/actions/runs/1/job/23"}
+    ]));
+    fs::write(
+        f.root().join("said22"),
+        "✗ slow 0.1 s\nAn assertion failed.",
+    )
+    .unwrap();
+    fs::write(f.root().join("said23"), "The Windows job failed, too.").unwrap();
+    let failing = f.pass();
+    assert_eq!(failing["delivery"]["stage"], "failing");
+    assert_eq!(f.tried(), 1);
+    assert_eq!(f.pass()["delivery"]["stage"], "failing");
+    assert!(f.requests("delivery-repair").is_empty());
+
+    f.remember(|old| old["delivery"]["red"]["since"] = json!(1));
+    let patch = "diff --git a/outside.py b/outside.py\n--- a/outside.py\n+++ b/outside.py\n\
+                 @@ -1 +1 @@\n-READY = False\n+READY = True\n";
+    let answer = json!({"brief":"Make the full check pass.","edits":{"repair.diff":patch}});
+    fs::write(f.root().join("delivery-repair"), answer.to_string()).unwrap();
+    f.json(&["improve", "continue"]);
+    f.pass();
+    f.pass();
+    f.pass();
+    f.json(&["queue", "work", "--live"]);
+    assert_eq!(
+        f.requests("delivery-repair").len(),
+        1,
+        "{}",
+        f.json(&["queue", "status"])
+    );
+    assert_eq!(f.until("merged", json!(1))["delivery"]["number"], 7);
+    let requests = f.requests("delivery-repair");
+    let [request] = requests.as_slice() else {
+        panic!("{requests:?}")
+    };
+    let logs = request["files"]["checks.txt"].as_str().unwrap();
+    assert!(logs.contains("## Linux") && logs.contains("An assertion failed."));
+    assert!(logs.contains("## Windows") && logs.contains("The Windows job failed, too."));
+    assert!(
+        request["files"]["delivery.diff"]
+            .as_str()
+            .unwrap()
+            .contains("diff --git a/b.py")
+    );
+    assert_eq!(f.git(&["show", "origin/main:outside.py"]), "READY = True");
+    assert_eq!(
+        f.git(&["show", "origin/main:a.py"]),
+        "def value():\n    return 2"
+    );
+    assert!(
+        !f.git(&["show", "origin/main:check_a.py"])
+            .contains("case_of_a")
+    );
+    assert_eq!(f.called("\"create\""), 1);
 }
 
 #[test]

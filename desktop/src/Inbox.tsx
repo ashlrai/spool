@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { Check, LoaderCircle } from 'lucide-react'
 import { helpFor } from './accounts'
-import { Brand } from './brands'
+import { Brand, brandKey } from './brands'
 import { differences } from './Factories'
 import { absolute, count, duration, elapsed, named, workerName } from './model'
 import { Slide } from './motion'
@@ -31,7 +31,9 @@ function about({snapshot}:App,{from,provider,account,job}:Entry,size:number):[Re
   // Who did not say more is "agent".
   if(id)return [<WorkerMark id={id} of="model" size={size}/>,id==='agent'?'An agent':workerName(id)]
   const tool=services.find(x=>x.id===provider)
-  return provider?[<Brand id={tool?.mark??provider} size={size}/>,account?nameOf(account):tool?.label]:[null]
+  const of=account?snapshot?.accounts?.find(a=>a.id===account):undefined
+  const mark=of?.mark??(account&&brandKey(account)?account:undefined)??tool?.mark??provider
+  return mark?[<Brand id={mark} size={size}/>,account?nameOf(account):tool?.label]:[null]
 }
 const brief=(seconds:number)=>duration(seconds).split(' ')[0]
 /** Whether one answer can be for both. The engine says so for all that have a question in common. */
