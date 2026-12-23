@@ -39,10 +39,20 @@ struct Ticket {
     progress: Progress,
 }
 
+fn registered_dir(q: &Queue) -> Result<PathBuf> {
+    let dir = q.dir.join("registered");
+    match dir.symlink_metadata() {
+        Ok(meta) => ensure!(meta.is_dir(), "invalid plan registration directory"),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+    }
+    Ok(dir)
+}
+
 fn path(q: &Queue, id: &str) -> Result<PathBuf> {
     validate_id(id)?;
     ensure!(id.len() <= 80, "plan ID exceeds 80 characters");
-    Ok(q.dir.join("registered").join(format!("{id}.json")))
+    Ok(registered_dir(q)?.join(format!("{id}.json")))
 }
 fn ticket(q: &Queue, id: &str) -> Result<Ticket> {
     let file = path(q, id)?;
@@ -176,7 +186,7 @@ pub(super) fn register(p: &Producer) -> Result<Value> {
             job
         );
     }
-    let open = open_dir(q);
+    let open = open_dir(q)?;
     if !is_real_dir(&open)? {
         // Index every earlier plan too, and publish the index only once it is whole.
         // A symlink here points at another directory; replace the link, not its target.
@@ -255,9 +265,9 @@ fn cancel_children(q: &Queue, id: &str, checks: usize) -> Result<bool> {
 }
 
 fn ids(q: &Queue) -> Result<BTreeSet<String>> {
-    let dir = q.dir.join("registered");
+    let dir = registered_dir(q)?;
     let mut names = BTreeSet::new();
-    if dir.try_exists()? {
+    if is_real_dir(&dir)? {
         for item in fs::read_dir(dir)? {
             let name = item?.file_name();
             if let Some(id) = name.to_str().and_then(|s| s.strip_suffix(".json"))
@@ -280,20 +290,20 @@ fn is_real_dir(path: &Path) -> Result<bool> {
     }
 }
 
-fn open_dir(q: &Queue) -> PathBuf {
+fn open_dir(q: &Queue) -> Result<PathBuf> {
     // An `open` directory may be partial. Never trust one; this index replaces it.
-    q.dir.join("registered").join("open-v2")
+    Ok(registered_dir(q)?.join("open-v2"))
 }
 
 fn open_path(q: &Queue, id: &str) -> Result<PathBuf> {
     validate_id(id)?;
     ensure!(id.len() <= 80, "plan ID exceeds 80 characters");
-    Ok(open_dir(q).join(id))
+    Ok(open_dir(q)?.join(id))
 }
 
 fn close_open(q: &Queue, id: &str) -> Result<()> {
     // Removing through a symlink would delete another directory's file.
-    if !is_real_dir(&open_dir(q))? {
+    if !is_real_dir(&open_dir(q)?)? {
         return Ok(());
     }
     match fs::remove_file(open_path(q, id)?) {
@@ -304,7 +314,7 @@ fn close_open(q: &Queue, id: &str) -> Result<()> {
 }
 
 fn open_ids(q: &Queue) -> Result<BTreeSet<String>> {
-    let dir = open_dir(q);
+    let dir = open_dir(q)?;
     // A symlink would list another directory and hide plans that are still open.
     if !is_real_dir(&dir)? {
         return ids(q);

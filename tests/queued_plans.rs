@@ -966,3 +966,36 @@ fn work_removes_an_orphan_marker_left_by_an_interrupted_registration() {
     assert!(!marker.exists());
     assert_eq!(d.calls(), 2);
 }
+
+#[test]
+fn a_symlinked_registered_directory_cannot_reach_another_directory() {
+    let d = Shift::new(&["fix"]);
+    let outside = d.root().join("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("kept"), "PRIVATE_OUTSIDE").unwrap();
+    let registered = d.root().join(".spool/queue/registered");
+    fs::create_dir_all(registered.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&outside, &registered).unwrap();
+    let error = d.refused(&["advance", "fix/plan.json", "--id", "fix", "--enqueue"]);
+    assert!(
+        error.contains("invalid plan registration directory"),
+        "{error}"
+    );
+    assert!(!outside.join("fix.json").exists());
+    assert!(!outside.join("open-v2").exists());
+    assert_eq!(
+        fs::read_to_string(outside.join("kept")).unwrap(),
+        "PRIVATE_OUTSIDE"
+    );
+    let status = d.refused(&["status"]);
+    assert!(
+        status.contains("invalid plan registration directory"),
+        "{status}"
+    );
+    let work = d.refused(&["work"]);
+    assert!(
+        work.contains("invalid plan registration directory"),
+        "{work}"
+    );
+    assert_eq!(d.calls(), 0);
+}
