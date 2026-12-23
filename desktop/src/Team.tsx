@@ -6,7 +6,7 @@ import {
 } from 'lucide-react'
 import { useLasting } from './lasting'
 import { Brand, identityMark } from './brands'
-import { absolute, elapsed, formatNum, pretty, soloWriters, targetLabel, targetReady, workerName } from './model'
+import { absolute, elapsed, formatNum, ownName, pretty, soloWriters, targetLabel, targetReady } from './model'
 import { Dot, Empty, IconButton, Spin, openDialog, useMore } from './ui'
 import { Markdown } from './Reading'
 import type { App } from './useSpool'
@@ -46,7 +46,7 @@ function alias(id:string){
   if(id===operator)return 'You'
   if(id==='leader')return 'Leader'
   if(/^gb-[a-f0-9]{32}$/.test(id))return 'Grok Bot · '+id.slice(3,9)
-  const name=workerName(id)
+  const name=ownName(id)
   return typeof name==='string'?name:id
 }
 

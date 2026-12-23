@@ -19,9 +19,37 @@ pub(crate) use windows::{ended, wait_stdio};
 // commands supplied by operators, including SSH argv, are never rewritten.
 pub const PYTHON: &str = if cfg!(windows) { "python" } else { "python3" };
 
+/// Helpers every adapter can share. Stdin copies get them in front, marked READY.
+pub(crate) const RUNTIME: &str = include_str!("../adapters/runtime.py");
+
+/// Put shared helpers in front of an adapter. Future imports stay first.
+pub(crate) fn with_runtime(script: &str) -> String {
+    let mut futures = String::new();
+    let mut body = String::new();
+    for line in script.split_inclusive('\n') {
+        if line.trim_start().starts_with("from __future__ import ") {
+            futures.push_str(line);
+        } else {
+            body.push_str(line);
+        }
+    }
+    let mut out = String::with_capacity(futures.len() + RUNTIME.len() + body.len() + 1);
+    out.push_str(&futures);
+    out.push_str(RUNTIME);
+    if !RUNTIME.ends_with('\n') {
+        out.push('\n');
+    }
+    out.push_str(&body);
+    out
+}
+
+pub(crate) fn with_runtime_bytes(script: &[u8]) -> Vec<u8> {
+    with_runtime(std::str::from_utf8(script).expect("adapter utf-8")).into_bytes()
+}
+
 // Do not look in the caller's working directory, honor shell aliases, or
 // resolve an implicit Windows command extension such as .cmd or .bat.
-pub(crate) fn isolated_python(script: &'static str) -> Option<Command> {
+pub(crate) fn isolated_python(script: &str) -> Option<Command> {
     use std::env;
     let name = format!("{}{}", PYTHON, env::consts::EXE_SUFFIX);
     for dir in env::split_paths(&env::var_os("PATH")?).filter(|d| d.is_absolute()) {
@@ -303,6 +331,10 @@ pub fn invoke_git(
     run(cmd, input, timeout_ms, limit)
 }
 
+fn git_null() -> &'static str {
+    if cfg!(windows) { "NUL" } else { "/dev/null" }
+}
+
 /// Git for Windows cannot open the `\\?\` path that `canonicalize` returns.
 /// The plain spelling names the same file.
 pub(crate) fn for_git(path: &Path) -> std::path::PathBuf {
@@ -321,20 +353,92 @@ pub(crate) fn for_git(path: &Path) -> std::path::PathBuf {
     path.to_path_buf()
 }
 
+/// Flags that keep a repository from starting a program of its own. Command
+/// line `-c` wins over `.git/config`, including settings an include brings in.
+pub(crate) fn git_guard(repo: &Path, isolate: bool) -> Result<Vec<String>> {
+    let null = git_null();
+    let mut args = vec![
+        "-c".into(),
+        format!("core.hooksPath={null}"),
+        "-c".into(),
+        "core.fsmonitor=false".into(),
+        "-c".into(),
+        "commit.gpgsign=false".into(),
+        "-c".into(),
+        "gc.auto=0".into(),
+        "-c".into(),
+        "core.sshCommand=ssh".into(),
+        "-c".into(),
+        "core.pager=cat".into(),
+        "-c".into(),
+        "core.editor=true".into(),
+        "-c".into(),
+        "sequence.editor=true".into(),
+        "-c".into(),
+        "protocol.ext.allow=never".into(),
+    ];
+    args.extend(filter_blanks(repo, isolate)?);
+    Ok(args)
+}
+
+/// Blank every filter driver the repository names. Git has no wildcard for
+/// that, and a clean or smudge filter would run as the operator.
+fn filter_blanks(repo: &Path, isolate: bool) -> Result<Vec<String>> {
+    let null = git_null();
+    let repo = for_git(repo);
+    let argv = [
+        "git".into(),
+        "-c".into(),
+        format!("core.hooksPath={null}"),
+        "-c".into(),
+        "core.fsmonitor=false".into(),
+        "config".into(),
+        "--name-only".into(),
+        "--get-regexp".into(),
+        r"^filter\.".into(),
+    ];
+    let mut cmd = command(&argv, &repo, &[])?;
+    cmd.env("GIT_TERMINAL_PROMPT", "0");
+    if isolate {
+        cmd.env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", null);
+    }
+    let out = run(cmd, &[], 10_000, 1 << 16)?;
+    let mut drivers = std::collections::BTreeSet::new();
+    if out.success {
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            if let Some(rest) = line.strip_prefix("filter.")
+                && let Some((driver, _)) = rest.rsplit_once('.')
+                && !driver.is_empty()
+            {
+                drivers.insert(driver.to_owned());
+            }
+        }
+    }
+    let mut args = Vec::new();
+    for driver in drivers {
+        for key in ["clean", "smudge", "process"] {
+            args.push("-c".into());
+            args.push(format!("filter.{driver}.{key}="));
+        }
+        args.push("-c".into());
+        args.push(format!("filter.{driver}.required=false"));
+    }
+    Ok(args)
+}
+
 /// Work in a real repository of the operator's, as Spool. Personal and system
-/// settings, hooks, signing and prompts stay out of it.
+/// settings, hooks, filters, signing and prompts stay out of it.
 pub(crate) fn project_command(repo: &Path, args: &[&str]) -> Result<Command> {
-    let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
+    let null = git_null();
     let repo = for_git(repo);
     let mut cmd = command(&["git".into()], &repo, &[])?;
-    cmd.args(["-c", &format!("core.hooksPath={null}")])
-        .args(["-c", "core.fsmonitor=false"])
-        .args(["-c", "commit.gpgsign=false"])
-        .args(["-c", "gc.auto=0"])
+    cmd.args(git_guard(&repo, true)?)
         .args(args)
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", null)
-        .env("GIT_TERMINAL_PROMPT", "0");
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_ATTR_NOSYSTEM", "1");
     for who in ["AUTHOR", "COMMITTER"] {
         cmd.env(format!("GIT_{who}_NAME"), "Spool")
             .env(format!("GIT_{who}_EMAIL"), "spool@localhost");
