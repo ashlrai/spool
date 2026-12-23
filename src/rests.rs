@@ -21,7 +21,7 @@ pub struct Rest {
     pub since: u64,
     /// What kind of job the last one was, and whether somebody else has done one since.
     /// If nobody has, it is not this worker that is broken.
-    family: String,
+    pub(crate) family: String,
     others: bool,
     /// No call goes there before this.
     #[serde(default, skip_serializing_if = "is_zero")]
