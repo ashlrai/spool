@@ -89,7 +89,7 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(set(re.findall(r"\bv\d+\.\d+\.\d+", page)), {"v9.8.7"})
 
     def draft(self, tag, draft=True):
-        packages = [name for target in publish.PLATFORMS for name in publish.names(tag, target)]
+        packages = [name for target in publish.PLATFORMS for name in publish.asset_names(tag, target)]
         return dict(tag_name=tag, draft=draft, prerelease=False, body="Built.", published_at="2026-12-22T10:55:21Z",
                     assets=[dict(name=name, size=len(name), browser_download_url=f"https://example.com/{tag}/{name}")
                             for name in (*packages, "SHA256SUMS", "source", "proof")])

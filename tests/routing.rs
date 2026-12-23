@@ -591,8 +591,7 @@ fn a_model_of_ones_own_takes_only_what_no_plan_can() {
         let why = |id| f.json(&["queue", "status", id])["why"].clone();
         let job = f.until(&["queue", "status", "two"], |job| job["why"].is_string());
         assert_eq!(job["status"], "queued");
-        let waits =
-            "Waits for plan, which is only busy. own steps in when no plan can take the job.";
+        let waits = "Waits for plan, which is only busy. own steps in when no plan can take it.";
         assert_eq!(job["why"], waits);
         fs::remove_file(f.root().join("hold")).unwrap();
         assert!(work.wait().unwrap().success());
@@ -676,46 +675,50 @@ impl Fleet {
 }
 
 #[test]
-fn a_model_of_ones_own_does_small_jobs_on_the_side() {
+fn a_model_of_ones_own_is_no_help_for_a_plan_that_is_only_busy() {
     let f = spare(&["plan", "own"]);
+    // Somebody else keeps the plan busy, not this shift.
+    f.mission("theirs");
+    fs::write(f.root().join("hold-theirs"), "").unwrap();
+    let theirs = ["run", "m.json", "--id", "x", "--allow", "subscription"];
+    let mut theirs = f.command(&theirs).stdout(Stdio::null()).spawn().unwrap();
+    f.wait("calls");
+    f.add("one");
+    f.add_small("small");
+    let all_in = ["queue", "work", "--all-in"];
+    f.json(&all_in);
+    for id in ["one", "small"] {
+        let job = f.json(&["queue", "status", id]);
+        assert_eq!(job["status"], "queued", "{job}");
+        let waits = "Waits for plan, which is only busy. own steps in when no plan can take it.";
+        assert_eq!(job["why"], waits);
+    }
+    fs::remove_file(f.root().join("hold-theirs")).unwrap();
+    assert!(theirs.wait().unwrap().success());
+    f.json(&all_in);
+    assert_eq!(f.calls(), "theirs plan\none plan\nsmall plan\n");
+
+    // A plan that rests is another matter.
+    f.change(".spool/capacity.json", |ledger| {
+        ledger["cooldowns"] = json!({"plan":now() + 3600});
+    });
+    f.add("two");
+    f.json(&all_in);
+    assert!(f.calls().ends_with("two own\n"), "{}", f.calls());
+
+    // So is one that nobody can reach.
     f.change("pool.json", |pool| {
         for name in ["plan", "own"] {
-            pool["resources"][name]["context_bytes"] = json!(100_000);
+            pool["resources"][name]["probe"] = json!(true);
         }
     });
-    f.add_small("one");
-    f.add_small("two");
-    f.add("three");
-    fs::write(f.root().join("hold"), "").unwrap();
-    let all_in = ["queue", "work", "--jobs", "3", "--all-in"];
-    let mut work = f.command(&all_in).stdout(Stdio::null()).spawn().unwrap();
-    let status = |id| f.json(&["queue", "status", id]);
-    f.until(&["queue", "status", "two"], |job| {
-        job["calling"].is_object()
+    f.change(".spool/capacity.json", |ledger| {
+        ledger["cooldowns"] = json!({});
     });
-    let small = "own takes this small job, which only has to leave less code.";
-    assert_eq!(status("one")["why"], small);
-    // It does one at a time, and nobody waits for it.
-    assert_eq!(status("two")["action"], "plan");
-    fs::remove_file(f.root().join("hold")).unwrap();
-    assert!(work.wait().unwrap().success());
-    assert_eq!(status("three")["action"], "plan");
-
-    // Without room for it, a plan does them. The same goes for larger ones.
-    f.mission("plan");
-    let plan = f.json(&["plan", "m.json", "--allow", "subscription"]);
-    let measured = |other| f.measured(&plan["pool_sha256"], &[("local", 100, other)]);
-    for (id, on_battery, code, by) in [
-        ("four", true, "broken", "plan"),
-        ("five", false, "broken", "own"),
-        ("six", false, &*"x".repeat(48 << 10), "plan"),
-    ] {
-        measured(json!({"on_battery":on_battery}));
-        fs::write(f.root().join("code"), code).unwrap();
-        f.add_small(id);
-        f.json(&all_in);
-        assert_eq!(status(id)["action"], by, "{id}");
-    }
+    fs::write(f.root().join("plan.offline"), "").unwrap();
+    f.add("three");
+    f.json(&["queue", "work", "--all-in", "--live"]);
+    assert!(f.calls().ends_with("three own\n"), "{}", f.calls());
 }
 
 #[test]
@@ -748,33 +751,25 @@ fn models_of_ones_own_work_one_at_a_time_on_each_computer() {
 }
 
 #[test]
-fn a_model_of_ones_own_loses_the_small_jobs_only_if_it_does_none_well() {
-    // Being slow is no reason, and neither are a few failures.
-    for (tries, seconds, passed, by) in [
-        (5, 600, true, "own"),
-        (4, 1, false, "own"),
-        (5, 1, false, "plan"),
-    ] {
-        let f = spare(&["plan", "own"]);
-        let mut earlier = vec![("own", seconds, passed); tries];
-        earlier.push(("plan", 1, true));
-        f.remember(&earlier);
-        f.add_small("one");
-        f.json(&["queue", "work", "--all-in", "--learn"]);
-        assert_eq!(f.calls(), format!("one {by}\n"));
-    }
-}
-
-#[test]
-fn a_plan_takes_over_a_small_job_that_a_model_of_ones_own_got_wrong() {
+fn a_plan_that_is_back_takes_over_what_a_model_of_ones_own_got_wrong() {
     // Of several plans it is the usual one, or the best that is known.
     for (learn, plan) in [(None, "other"), (Some("--learn"), "quick")] {
         let f = spare(&["other", "own", "quick"]);
         f.remember(&[("other", 15, true), ("own", 1, true), ("quick", 10, true)].repeat(2));
-        fs::write(f.root().join("twice"), "").unwrap();
-        f.add_small("one");
+        for file in ["twice", "hold own"] {
+            fs::write(f.root().join(file), "").unwrap();
+        }
+        f.json(&["pool", "--off", "other", "--off", "quick"]);
+        f.mission("one");
+        f.change("m.json", |mission| mission["attempts"] = json!(2));
+        f.json(&["queue", "add", "m.json", "--id", "one"]);
         let args = ["queue", "work", "--all-in"].into_iter().chain(learn);
-        f.json(&args.collect::<Vec<_>>());
+        let args = args.collect::<Vec<_>>();
+        let mut work = f.command(&args).stdout(Stdio::null()).spawn().unwrap();
+        f.wait("calls");
+        f.json(&["pool", "--on", "other", "--on", "quick"]);
+        fs::remove_file(f.root().join("hold own")).unwrap();
+        assert!(work.wait().unwrap().success());
         assert_eq!(f.calls(), format!("one own\none {plan}\n"));
         assert_eq!(f.json(&["queue", "status", "one"])["status"], "verified");
     }
@@ -1047,6 +1042,21 @@ fn what_failed_its_check_goes_to_whoever_does_best() {
         ),
         (&json!("one"), &json!("usual"), &json!(false))
     );
+}
+
+#[test]
+fn in_a_trial_a_second_try_can_be_as_it_was_before() {
+    for (as_before, second) in [(true, "usual"), (false, "best")] {
+        let f = Fleet::new(&["usual", "best"]);
+        f.remember(&[("usual", 15, true), ("best", 10, true)].repeat(2));
+        fs::write(f.root().join("twice"), "").unwrap();
+        f.add_slow_check("one", 2);
+        f.change(".spool/queue/jobs/one/receipt.json", |job| {
+            job["as_before"] = json!(as_before);
+        });
+        f.json(&[&WORK[..], &["--all-in"]].concat());
+        assert_eq!(f.calls(), format!("one usual\none {second}\n"));
+    }
 }
 
 #[test]

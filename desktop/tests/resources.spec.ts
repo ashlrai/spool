@@ -52,7 +52,7 @@ test('each account shows by provider with its kind, computer, model, allowance a
     expect(await page.content()).not.toContain('4711')
     await shot(page,'resources')
     await row(page,'OpenAI key').locator('.rsName').click()
-    await expect(page.getByRole('dialog')).toContainText('Set where Spool was startedOrganization set')
+    await expect(page.getByRole('dialog')).toContainText('Set where Spool was started. Organization set')
     expect(await page.content()).not.toContain('4711')
   }finally{await desk.close()}
 })
@@ -65,7 +65,7 @@ test('several agents of one kind are told apart by their names',async({page,nati
   await native.trust()
   await native.load(page)
   await visit(page,'Everything')
-  for(const name of ['Claude Sonnet','Devin · Air','Qwen · Studio','helper-one'])await expect(row(page,name)).toBeVisible()
+  for(const name of ['Claude Sonnet','Devin Air','Qwen Studio','helper-one'])await expect(row(page,name)).toBeVisible()
 })
 
 test('an agent is turned off, asked first and opened in place',async({page,native})=>{

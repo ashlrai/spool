@@ -89,18 +89,24 @@ sign-ins, keys, spending, messages to others and what may run are always yours.
 
 ## Be told while you look elsewhere
 
-On a Mac, the app can show a notification when something waits. Open **Factory settings**
-and select **Tell me when something waits**. Only then does macOS ask whether Spool may do
-that. Before, nobody is told anything.
+Your Mac and your phone can show a notification when something waits. Before you turn that
+on, nobody is told anything.
+
+- **On a Mac**, open **Factory settings** and select **Tell me when something waits**. Only
+  then does macOS ask whether Spool may do that.
+- **On a phone**, open **Inbox** on [its page](phone.md) while something is in it, then
+  **Tell me when something waits**. It works while the page is closed. An iPhone or iPad
+  needs iOS 16.4 and the page on the Home Screen, where you pair it once more.
 
 It is one notification for everything that waits, such as "3 things need you" with "2
 sign-ins and a question. Jobs wait for that." It never says what is asked, and it names no
 job and no file, since anybody can read a locked screen. A click opens the list. When all
 that waits can go on with the same press, such as **Try again** or **You decide**, that is
-a button in the notification itself.
+a button in the notification itself. An iPhone shows no such button.
 
 - Something new waits a minute for more to come, and then nothing follows for ten minutes.
-- You hear of each thing once. Once nothing of it waits any more, the notification goes too.
+- You hear of each thing once. On a Mac the notification goes once nothing of it waits any
+  more, on a phone when you open the page.
 - **Only what a job waits for** leaves out the rest.
 - In **Quiet hours** you hear nothing. What still waits afterwards is told then.
 
@@ -108,12 +114,17 @@ a button in the notification itself.
 spool inbox tell --about stops --quiet 22:00-07:00
 ```
 
-`spool inbox tell` shows what you chose. The hours are those of this computer's clock. The
-app has to be open for it, with or without its window. It tells you about the factory that
-it shows, and not about others on this computer.
+`spool inbox tell` shows what you chose. It holds for every place, and the hours are those
+of this computer's clock. On a Mac the app has to be open, with or without its window. It
+tells you about the factory that it shows, and not about others on this computer. A version
+of the app without a lasting signature does not offer this, because macOS would take it for
+another app after each update and ask you again.
 
-A version of Spool without a lasting signature does not offer this, because macOS would take
-it for another app after each update and ask you again.
+A phone is woken by the maker of its browser: Apple, Google, Mozilla or Microsoft. What
+your computer sends there is empty and signed. They see from where and when it came, and so
+that something waits, but not what. The phone then asks your computer what to show. If it
+cannot reach it, it says "Something needs you". The computer needs `openssl` for the
+signature. macOS and most Linux systems have it, and on Windows it comes with Git.
 
 ## Let an agent ask
 

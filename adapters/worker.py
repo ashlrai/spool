@@ -779,6 +779,86 @@ def spending_limit(said):
         return until and calendar.timegm(time.strptime(" ".join(until.groups()), "%Y-%m-%d %H:%M"))
 
 
+def answers(port):
+    with socket.socket() as attempt:
+        attempt.settimeout(1)
+        return attempt.connect_ex(("127.0.0.1", port)) == 0
+
+
+def ollama_program():
+    # An SSH session on a Mac knows neither of these places.
+    more = "/opt/homebrew/bin", "/usr/local/bin", "/Applications/Ollama.app/Contents/Resources"
+    return shutil.which("ollama", path=os.pathsep.join((os.environ.get("PATH", ""), *more)))
+
+
+def wake(args):
+    """Start Ollama with the models it was told, unless a server answers there."""
+    if not args.models_in or answers(args.port):
+        return
+    require(ollama_program(), "Ollama is not installed")
+    # In a session of its own it outlives this call, unless that is stopped. On Windows
+    # it always ends with it.
+    subprocess.Popen(
+        [sys.executable, "-I", os.path.abspath(__file__), *sys.argv[1:], "--serve"], cwd=key("HOME"),
+        start_new_session=not WINDOWS, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    end = time.monotonic() + 30
+    while not answers(args.port):
+        require(time.monotonic() < end, "Ollama did not start")
+        time.sleep(0.1)
+
+
+def serve(args):
+    """Run the server for `wake` until nobody needs it. No other program is ended here."""
+    # Without TMPDIR. That folder goes with the call that this one outlives.
+    names = "HOME", "PATH", "TEMP", "USERPROFILE", "LOCALAPPDATA", "SYSTEMROOT"
+    env = {name: os.environ[name] for name in names if name in os.environ}
+    env.update(
+        OLLAMA_HOST=f"127.0.0.1:{args.port}", OLLAMA_MODELS=str(args.models_in), OLLAMA_NO_CLOUD="1",
+        # Another server may use the same folder, so this one tidies nothing in it.
+        OLLAMA_NOPRUNE="1", OLLAMA_NUM_PARALLEL="1", OLLAMA_MAX_LOADED_MODELS="1", OLLAMA_KEEP_ALIVE="5m",
+        # Room for a task of 128 KB and its answer. Its own choice can take several times the memory.
+        OLLAMA_CONTEXT_LENGTH="65536",
+    )
+    quiet = dict.fromkeys(("stdin", "stdout", "stderr"), subprocess.DEVNULL)
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
+    server, idle = subprocess.Popen([ollama_program(), "serve"], env=env, **quiet), 0
+    try:
+        # It lets go of a model 5 minutes after the last answer. Three looks, because a
+        # model that is just being loaded may not be listed yet.
+        while server.poll() is None and idle < 3:
+            time.sleep(60)
+            idle = 0 if holds_model(args.port) else idle + 1
+    finally:
+        server.terminate()
+        server.wait()
+
+
+def holds_model(port):
+    """Whether Ollama has a model in memory. When it does not say, it is busy."""
+    import http.client
+
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    try:
+        conn.request("GET", "/api/ps")
+        return bool(decode(conn.getresponse().read(LIMIT))["models"])
+    except (OSError, ValueError, KeyError, TypeError, Refusal, http.client.HTTPException):
+        return True
+    finally:
+        conn.close()
+
+
+def on_disk(args):
+    """Whether Ollama would find the model in the folder it was told."""
+    *above, name = args.model.split("/")
+    name, _, tag = name.partition(":")
+    for tree, host in (("manifests", "registry.ollama.ai"), ("manifests-v2", "ollama.com")):
+        path = [*[host, "library"][: max(0, 2 - len(above))], *above, name, tag or "latest"]
+        if args.models_in.joinpath(tree, *path).is_file():
+            return True
+    return False
+
+
 def api_request(args, task, role):
     """Use fixed origins and direct connections. Never follow a redirect."""
     global ssl  # For trust(), whose text is the same in every adapter.
@@ -826,6 +906,7 @@ def api_request(args, task, role):
         payload["max_tokens"] = args.max_tokens
 
     if provider in LOCAL:
+        wake(args)
         conn = http.client.HTTPConnection(
             "127.0.0.1", args.port or LOCAL[provider], timeout=args.timeout
         )
@@ -2176,6 +2257,12 @@ def options():
         "--console", metavar="FOLDER", help="let Claude Code use the organization that is signed in to this settings folder"
     )
     parser.add_argument("--port", type=int, help="loopback port only")
+    parser.add_argument(
+        "--models", dest="models_in", type=Path, metavar="FOLDER",
+        help="where Ollama keeps its models. When nothing answers on --port, the worker starts Ollama for them, "
+        "and it ends some minutes after the last answer",
+    )
+    parser.add_argument("--serve", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--no-think", action="store_true", help="ask Ollama for think=false")
     parser.add_argument(
         "--response-schema", action="store_true", help="give Ollama a role-specific output schema"
@@ -2256,6 +2343,15 @@ def options():
         args.provider == "ollama" or not (args.no_think or args.response_schema),
         "--no-think and --response-schema require Ollama",
     )
+    # On the usual port it would be in the way when somebody opens Ollama itself.
+    require(
+        not args.models_in and not args.serve
+        or args.models_in and args.provider == "ollama" and args.port not in (None, LOCAL["ollama"]),
+        "--models needs Ollama and a --port other than its usual one",
+    )
+    if args.models_in:
+        args.models_in = args.models_in.expanduser()
+        require(args.models_in.is_absolute(), "--models needs a full path, or one that starts with ~/")
     require(
         args.effort is None or re.fullmatch("[a-z]{1,16}", args.effort)
         and (args.provider in ("claude", "codex", "grok") or "{effort}" in program),
@@ -2440,6 +2536,10 @@ def prerequisites(args):
     } or (args.devin_workspace and str(args.devin_workspace).startswith("/REPLACE/")):
         return "unavailable", "placeholder"
     if args.provider in LOCAL:
+        if args.models_in and not answers(args.port):  # The next call starts the server.
+            if not ollama_program():
+                return "unavailable", "server_unreachable"
+            return ("available", "model_listed") if on_disk(args) else ("unavailable", "model_missing")
         import http.client
 
         try:
@@ -2654,6 +2754,8 @@ def main():
         signal.signal(signal.SIGALRM, deadline)
     if args.probe:
         return probe(args)
+    if args.serve:
+        return serve(args)
 
     def stop(*_):
         end_children(args)

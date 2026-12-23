@@ -1,8 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import {
-  ArrowUpRight, Check, ChevronLeft, ChevronRight, CircleAlert, Copy, KeyRound,
-  Monitor, Network, RefreshCw, Search, X,
-} from 'lucide-react'
+import { Check, ChevronLeft, ChevronRight, CircleAlert, Copy, KeyRound, Monitor, Network, RefreshCw, Search, X } from 'lucide-react'
 import { useLasting } from './lasting'
 import { Brand, brandKey } from './brands'
 import { absolute, elapsed, formatNum, pretty, workerName } from './model'
@@ -63,7 +60,7 @@ function Workers({scope,groups,model}:{scope:Scope;groups:string[];model?:string
   return <div className="pvWorkers"><span className="pvSeen">Used by</span>{active.map(([id,r])=>
     <button type="button" className="link" key={id} onClick={()=>onWorker(id)}
       title={r.model?'Works with '+r.model:'Open '+workerName(id)}>
-      <WorkerLabel id={id}/><ArrowUpRight size={13}/>
+      <WorkerLabel id={id}/>
     </button>)}</div>
 }
 
@@ -188,7 +185,7 @@ function DevinCatalog({devin,scope,onCopy,now}:{devin:Devin;scope:Scope;onCopy:P
   return <section className="pvDevin">
     <div className="pvHead">
       <h2><Brand id="devin" size={25}/>Devin CLI <span>{devin.plan==='unknown'?'Plan unknown':pretty(devin.plan)}</span></h2>
-      <div className="pvByline">{formatNum(rows.length)} models · {formatNum(devin.families.length)} families</div>
+      <div className="pvByline">{formatNum(rows.length)} models, {formatNum(devin.families.length)} families</div>
     </div>
     <div className="pvCatalog">
       <div className="pvFilters">
@@ -262,7 +259,7 @@ function GrokAccess({scope,grok,cloud,now,allIn,busy,onCloud,onSettings,onGrok}:
     <div className="pvLines">
       <div className="pvLine">
         <div className="pvTitle"><Monitor size={17}/><div><strong>Command line</strong>
-          <small>{cli}{grok?.cli_version?' · '+grok.cli_version:''}</small></div></div>
+          <small>{cli}{grok?.cli_version?' '+grok.cli_version:''}</small></div></div>
         {here&&onGrok&&<button className="link" onClick={onGrok}>Show weekly usage</button>}
       </div>
       {here?<div className="pvLine">

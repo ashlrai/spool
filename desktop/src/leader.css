@@ -10,6 +10,7 @@
 .question{white-space:pre-wrap}
 .thread .question{border-radius:16px 16px 4px 16px;background:var(--tint);padding:12px 16px;max-width:94%;align-self:flex-end;margin-bottom:8px;color:var(--ink)}
 .turnMeta{gap:4px}
+.turnMeta .lucide-search{color:inherit}
 .turnNext{display:flex;flex-wrap:wrap;gap:4px 16px}
 /* Only its last lines, as they come. All of it is in "How it went". */
 .leader .thought{display:flex;flex-direction:column;justify-content:flex-end;max-height:126px;overflow:hidden}
