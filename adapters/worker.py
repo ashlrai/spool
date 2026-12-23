@@ -1854,6 +1854,18 @@ def hands_request(args, request, tmp):
 # keeps their writes inside the copy and the settings folders the pool names.
 
 
+def filled(program, model=None, effort=None):
+    """The agent's own words, with the model and the effort in their places. One that
+    the pool leaves open goes away with the option before it."""
+    places, words = {"{model}": model, "{effort}": effort}, []
+    for word in program:
+        if places.get(word, word):
+            words.append(places.get(word, word))
+        else:
+            words.pop()
+    return words
+
+
 def split_program(words):
     """The worker's own words, and the program after `--`. Spool adds its
     `--probe` at the very end."""
@@ -2058,7 +2070,7 @@ def options():
     parser = WorkerParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("provider", choices=(*LOCAL, *API, *CLI))
     parser.add_argument("--model", help="model ID (required for HTTP providers, agy and --devin-included)")
-    parser.add_argument("--effort", help="how hard Claude Code, Codex or Grok should think, in its own word, such as high")
+    parser.add_argument("--effort", help="how hard the agent should think, in its own word, such as high")
     parser.add_argument("--fast", action="store_true", help="the fast mode of Codex, which uses more of the plan")
     parser.add_argument("--require-account", action="store_true", help="require a scoped API grant")
     parser.add_argument("--port", type=int, help="loopback port only")
@@ -2143,8 +2155,9 @@ def options():
         "--no-think and --response-schema require Ollama",
     )
     require(
-        args.effort is None or args.provider in ("claude", "codex", "grok") and re.fullmatch("[a-z]{1,16}", args.effort),
-        "--effort needs Claude Code, Codex or Grok, and one of its words",
+        args.effort is None or re.fullmatch("[a-z]{1,16}", args.effort)
+        and (args.provider in ("claude", "codex", "grok") or "{effort}" in program),
+        "--effort needs an agent that takes one, and one of its words",
     )
     require(not args.fast or args.provider == "codex", "--fast needs Codex")
     require(not args.require_account or args.provider in ("openai", "anthropic"), "invalid grant scope")
@@ -2162,7 +2175,8 @@ def options():
     )
     require(args.model or args.provider in CLI, "HTTP workers need --model")
     require((args.provider in ANY) == bool(args.program), "acp and command need the agent after --, others take none")
-    require(args.provider not in ANY or args.project and not args.model, "acp and command need --project, and the model among the agent's own words")
+    require(args.provider not in ANY or args.project, "acp and command need --project")
+    require(args.provider not in ANY or not args.model or "{model}" in program, "this agent takes its model from its own words after --")
     require(args.provider in ANY or not args.keep, "--keep needs acp or command")
     if args.project:
         require(args.provider in ("claude", "codex", "grok", *ANY) and not WINDOWS, "--project needs Claude Code, Codex, Grok, acp or command on macOS or Linux")
@@ -2218,6 +2232,7 @@ def options():
         )
     else:
         args.max_tokens = 4096
+    args.program = filled(program, args.model, args.effort)
     args.steps, args.reading, args.models = Steps(), Reading(), {}
     return args
 
