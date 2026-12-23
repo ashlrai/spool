@@ -545,20 +545,23 @@ def fetch(provider, timeout, *, want_models=True):
             not_started(provider)
         # One deadline for the entire exchange, including slow output.
         # Spool's Windows job also supervises the CLI's descendants.
+        expired = []
         if WINDOWS:
-            from threading import Event, Timer
-
-            expired = Event()
+            from threading import Timer
 
             def expire():
-                expired.set()
+                expired.append(1)
                 with suppress(OSError):
                     child.kill()
 
             timer = Timer(timeout, expire)
             timer.start()
         else:
-            signal.signal(signal.SIGALRM, deadline)
+            def expire(*_):
+                expired.append(1)
+                deadline()
+
+            signal.signal(signal.SIGALRM, expire)
             signal.alarm(timeout)
         try:
             if read:
@@ -582,7 +585,8 @@ def fetch(provider, timeout, *, want_models=True):
             else:
                 signal.alarm(0)
             stop(child)
-            if WINDOWS and expired.is_set():
+            # A model list may swallow the deadline's error. Late is still late.
+            if expired:
                 deadline()
 
 

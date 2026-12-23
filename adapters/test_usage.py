@@ -342,6 +342,20 @@ print(json.dumps(%r))
         self.env["SPOOL_MODELS"] = "1"
         self.check(PRIVATE, *AGY, "--fetch", short=9876)
 
+    def test_a_late_model_list_ends_the_fetch_at_the_deadline(self):
+        # The list is optional, so its failure is quiet. Being late is not.
+        self.fake_cli(
+            "agy",
+            """
+if sys.argv[1:] == ["models"]:
+    time.sleep(10)
+print(json.dumps(%r))
+"""
+            % agy(),
+        )
+        self.env["SPOOL_MODELS"] = "1"
+        self.assertEqual(self.reject({}, *AGY, "--fetch", "--timeout", "1", why=LATE), 75)
+
     def test_invalid_arguments_never_launch_a_command(self):
         home = self.fake_cli("codex", "raise SystemExit(2)")
         for extra in (
