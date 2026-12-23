@@ -18,9 +18,10 @@ import { numbered, placeOf, places, tabsOf, useLayout, type LayoutState, type Pl
 import { Mode } from './Mode'
 import { asks, want } from './Inbox'
 import { useLasting, stood } from './lasting'
+import { Tips } from './Tip'
 import { Pool } from './Pool'
+import { shortcut, Dot, IconButton, Kbd, Mark, placeIcons, Spin, Workers } from './ui'
 import { RenewalLine, UpdateFor } from './Renewal'
-import { Dot, IconButton, Kbd, Mark, placeIcons, Spin, Workers } from './ui'
 import './style.css'
 // These views change the base, so they come after it.
 import './access-matrix.css'
@@ -60,7 +61,7 @@ function Navigation({app,state,customize}:{app:App;state:LayoutState;customize:(
     <Pool app={app} state={state}/>
     <div className="push"/>
     <div className="railTools">{tools.map(([name,Icon,run],i)=>
-      <button key={i} className="iconButton" id={i===2?'customize':undefined} aria-label={name} title={name} onClick={run}><Icon size={17}/>{i===3&&updates>0&&<Dot tone="blue"/>}</button>)}</div>
+      <button key={i} className="iconButton" id={i===2?'customize':undefined} aria-label={name} title={name} aria-keyshortcuts={i===3?shortcut(','):undefined} onClick={run}><Icon size={17}/>{i===3&&updates>0&&<Dot tone="blue"/>}</button>)}</div>
     <Mode app={app}/>
   </nav>
 }
@@ -74,7 +75,7 @@ function Topbar({app,state,leader}:{app:App;state:LayoutState;leader:()=>void}){
   const s=app.snapshot,place=placeOf(app.page)
   const active=app.working||!!s&&running(s)
   return <header className="topbar">
-    <span className="railToggle"><IconButton icon={PanelLeft} text={state.mini?'Expand sidebar':'Collapse sidebar'} run={state.toggleRail}/></span>
+    <span className="railToggle"><IconButton icon={PanelLeft} text={state.mini?'Expand sidebar':'Collapse sidebar'} keys="B" run={state.toggleRail}/></span>
     <h2>{place?places[place]:views[app.page]}</h2>
     {s&&<span className="systemState" title={'Ledger checked '+elapsed(s.as_of,app.now)}>
       <Dot tone={failing(s)?'bad':active?'good':s.queue.paused?'warn':'dim'}/>{nextStatus(s)}{app.now-s.as_of>60&&', read '+elapsed(s.as_of,app.now)}</span>}
@@ -83,9 +84,9 @@ function Topbar({app,state,leader}:{app:App;state:LayoutState;leader:()=>void}){
     <button className="btn" disabled={!s} onClick={()=>{if(app.requireTrust())app.open({type:'work'})}}>
       {active?<Square size={13}/>:<Play size={14}/>}{active?'Stop':s?.queue.paused?'Resume':'Run queue'}<ChevronDown size={13}/>
     </button>
-    <button className="btn primary" disabled={!s} onClick={()=>{if(app.requireTrust())app.open({type:'add'})}}><Plus size={16}/>New job</button>
+    <button className="btn primary" title="New job" aria-keyshortcuts={shortcut('N')} disabled={!s} onClick={()=>{if(app.requireTrust())app.open({type:'add'})}}><Plus size={16}/>New job</button>
     <span className="divider"/>
-    <IconButton icon={PanelRight} text={app.panel?'Hide leader':'Show leader'} active={app.panel} run={leader}/>
+    <IconButton icon={PanelRight} text={app.panel?'Hide leader':'Show leader'} keys="L" active={app.panel} run={leader}/>
   </header>
 }
 
@@ -214,4 +215,4 @@ createRoot(document.getElementById('root')!,{onUncaughtError:error=>{
   console.error(error)
   // What an older version kept may not fit this one. A reload starts without it.
   if(stood)location.reload()
-}}).render(<Desktop/>)
+}}).render(<><Desktop/><Tips/></>)

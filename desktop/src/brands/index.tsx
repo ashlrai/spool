@@ -11,7 +11,7 @@ export function Brand({ id, size = 22 }: { id: string; size?: number }) {
   if (!key) {
     const Icon = id === 'search' ? Search
       : id.startsWith('@') ? UserRound
-      : /^(?:instinct|imessage)\b/i.test(id) ? MessageSquare
+      : /^imessage\b/i.test(id) ? MessageSquare
       : /^(?:nvidia[ -])?noca\b/i.test(id) ? Monitor
       : /^(?:local|here|mini|studio|peer|loopback|openai-compatible|nvidia)\b/i.test(id) ? Cpu
       : Bot
