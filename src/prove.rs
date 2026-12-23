@@ -436,14 +436,23 @@ pub(crate) const KEPT: &str = "proof";
 /// What a job's check asks for, if that is a proof inside a project whose tests have
 /// to run. `here` holds the changed files.
 pub(crate) fn asked(command: &[String], here: &Path) -> Option<Options> {
+    let options = options(command)?;
+    let runs = options.project.is_some() && matches!(refused(&options, here), Ok(None));
+    runs.then_some(options)
+}
+
+fn options(command: &[String]) -> Option<Options> {
     #[derive(clap::Parser)]
     struct Line {
         #[command(flatten)]
         options: Options,
     }
     let Line { options } = clap::Parser::try_parse_from(&command[1..]).ok()?;
-    let runs = options.project.is_some() && matches!(refused(&options, here), Ok(None));
-    runs.then_some(options)
+    Some(options)
+}
+
+pub(crate) fn parallel_requested(command: &[String]) -> bool {
+    options(command).is_some_and(|options| options.parallel)
 }
 
 /// What refuses a change before anything runs.

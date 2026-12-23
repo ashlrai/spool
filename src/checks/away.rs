@@ -562,8 +562,9 @@ pub(crate) fn elsewhere(
     command: &[String],
     files: &Map<String>,
 ) -> Result<cores::Turn, Said> {
+    let parallel = prove::parallel_requested(command);
     if hosts.is_empty() || !cores::crowded() {
-        return Ok(cores::take(None));
+        return Ok(cores::take_proof(parallel));
     }
     let news = Arc::new(Mutex::new(News::default()));
     let (tell, command, files) = (news.clone(), command.to_vec(), files.clone());
@@ -576,7 +577,8 @@ pub(crate) fn elsewhere(
     let news = || news.lock().expect("news");
     let soon = || news().until.is_some_and(|until| Instant::now() < until);
     loop {
-        let turn = cores::take_unless(cores::all() / 4, || news().said.is_some());
+        let need = cores::proof_cores(parallel).unwrap_or_else(|| cores::all() / 4);
+        let turn = cores::take_unless(need, || news().said.is_some());
         let Some(turn) = turn else {
             return Err(news().said.clone().expect("an answer"));
         };

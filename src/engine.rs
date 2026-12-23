@@ -1863,7 +1863,8 @@ impl Engine<'_> {
     /// ends before that. A factory in a temp folder leaves all others alone.
     fn turn(&self, files: &Map<String>, command: &[String]) -> Option<cores::Turn> {
         let (own, proof) = self.proves(files, command);
-        ((!own || proof) && !crate::storage::trial(self.state)).then(|| cores::take(None))
+        ((!own || proof) && !crate::storage::trial(self.state))
+            .then(|| cores::take_proof(proof && crate::prove::parallel_requested(command)))
     }
 
     /// The same, or how the proof of the change ended on another computer meanwhile. A
