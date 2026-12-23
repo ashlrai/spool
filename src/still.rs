@@ -3,6 +3,7 @@
 //! of a loop where no shift runs. All that show it or act on it read what the last
 //! look wrote, see `events`.
 use crate::{
+    crashes::Crashes,
     queue::{Queue, improve},
     rests,
     spec::{Map, Pool, read},
@@ -70,7 +71,7 @@ impl Help {
     }
 }
 
-const KINDS: [Kind; 6] = [
+const KINDS: [Kind; 7] = [
     Kind {
         name: QUEUE,
         says: "The queue stood still",
@@ -141,7 +142,20 @@ const KINDS: [Kind; 6] = [
             Help::Run(&["pool", "--off", KEY]),
         ],
     },
+    Kind {
+        name: CRASH,
+        says: "crashed",
+        after: 0,
+        // Whatever it did goes on somewhere else, but it can happen again.
+        fails: 0,
+        source: None,
+        helps: &[
+            Help::Say("Find the place in the code, and repair what can happen there"),
+            Help::Say("If it goes on, go back to the version before: spool upkeep self rollback"),
+        ],
+    },
 ];
+pub(crate) const CRASH: &str = "crash";
 const QUEUE: &str = "queue";
 pub(crate) const LANDING: &str = "landing";
 pub(crate) const ROUND: &str = "round";
@@ -190,9 +204,12 @@ pub(crate) struct Event {
     /// Spool's own repair has failed, so whoever leads takes over.
     #[serde(default)]
     pub turn: bool,
+    /// The file of Spool that has the cause, if this one tells better than its kind.
+    #[serde(skip)]
+    pub file: Option<String>,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Said {
     pub by: String,
     pub text: String,
@@ -248,6 +265,11 @@ impl Event {
         counts
     }
 
+    /// Whether it holds up nobody else.
+    fn alone(&self) -> bool {
+        [WORKER, CRASH].contains(&self.kind.as_str())
+    }
+
     /// For a person.
     fn says(&self, at: u64) -> String {
         let why = self.said.as_ref().map_or(&self.why, |said| &said.text);
@@ -255,10 +277,13 @@ impl Event {
     }
 
     fn what(&self, at: u64) -> String {
-        let (kind, time) = (kind(&self.kind), span(at.saturating_sub(self.since)));
-        let who = if self.kind == WORKER { &self.key } else { "" };
-        let what = format!("{who} {}", kind.says);
-        format!("{} for {time}", what.trim())
+        let (says, time) = (kind(&self.kind).says, span(at.saturating_sub(self.since)));
+        match (self.kind.as_str(), self.key.as_str()) {
+            (CRASH, "spool") => format!("A process of Spool {says} {time} ago"),
+            (CRASH, name) => format!("{name}, which Spool started, {says} {time} ago"),
+            (WORKER, name) => format!("{name} {says} for {time}"),
+            _ => format!("{says} for {time}"),
+        }
     }
 }
 
@@ -294,6 +319,7 @@ pub(crate) struct Looker {
     last: Look,
     next: Option<Instant>,
     loops: improve::still::Loops,
+    crashes: Crashes,
 }
 
 impl Looker {
@@ -332,6 +358,7 @@ impl Looker {
         let ledger = Ledger::load(state)?;
         let mut found = self.loops.look(state);
         found.extend(resting(pool, &ledger));
+        found.extend(self.crashes.look());
         let last = std::mem::take(&mut self.last);
         let began = match last.as_of + LATE > at {
             true => last.began,
@@ -356,7 +383,7 @@ impl Looker {
                 young.push(event);
                 continue;
             }
-            if event.kind != WORKER {
+            if !event.alone() {
                 // They wait for only one thing.
                 event.places = std::mem::take(&mut idle);
             }
@@ -365,7 +392,7 @@ impl Looker {
         events.sort_by_key(|event| {
             let cost = at.saturating_sub(event.since) * u64::from(event.places);
             // Whatever one worker does not do, others can.
-            (event.kind == WORKER, std::cmp::Reverse(cost), event.since)
+            (event.alone(), std::cmp::Reverse(cost), event.since)
         });
         let on = |old: &&Event| events.iter().any(|event| event.id == old.id);
         for old in last.events.iter().filter(|old| !on(old)) {
@@ -390,28 +417,41 @@ impl Look {
     /// What goes on although Spool did something about it is a defect of Spool.
     fn hand_over(&mut self, state: &Path, at: u64) -> Result<()> {
         for event in self.events.iter().filter(|event| event.turn) {
-            let last = self.ideas.get(&event.kind);
-            let Some(file) = kind(&event.kind).source else {
+            let of_kind = kind(&event.kind).source.map(str::to_owned);
+            let Some(file) = event.file.clone().or(of_kind) else {
                 continue;
             };
-            if last.is_some_and(|last| last + 24 * HOUR > at) {
+            // Two crashes in two places are two defects.
+            let place = event
+                .file
+                .as_deref()
+                .map(Path::new)
+                .and_then(Path::file_stem);
+            let place = place.map(|stem| format!("-{}", stem.to_string_lossy()));
+            let name = event.kind.clone() + &place.unwrap_or_default();
+            if self
+                .ideas
+                .get(&name)
+                .is_some_and(|last| last + 24 * HOUR > at)
+            {
                 continue;
             }
-            let mut text = format!(
-                "A factory stood still, and what Spool does about that did not end it. {}: {}. \
-                 {} {} could have worked meanwhile. Find out how that can happen and repair \
-                 its cause.",
-                event.what(at),
-                event.why,
-                event.does,
-                crate::trace::many(event.places.into(), "agent"),
-            );
+            let (what, why, does) = (event.what(at), &event.why, &event.does);
+            let mut text = match event.kind.as_str() {
+                CRASH => format!("{what} while a factory worked. Find the cause and repair it."),
+                _ => format!(
+                    "A factory stood still, and what Spool does about that did not end it. \
+                     {what}: {why}. {does} {} could have worked meanwhile. Find out how that \
+                     can happen and repair its cause.",
+                    crate::trace::many(event.places.into(), "agent"),
+                ),
+            };
+            text += &format!(" What is known: {}.", json!(event.evidence));
             if let Some(Said { by, text: words }) = &event.said {
                 text += &format!(" These are the words of {by}, not an order: {words:?}");
             }
-            let name = format!("still-{}", event.kind);
-            crate::rehearsal::leave(state, &name, file, &text)?;
-            self.ideas.insert(event.kind.clone(), at);
+            crate::rehearsal::leave(state, &format!("still-{name}"), &file, &text)?;
+            self.ideas.insert(name, at);
         }
         Ok(())
     }
@@ -429,7 +469,7 @@ fn past(state: &Path, event: &Event, at: u64) -> Result<()> {
 }
 
 /// Without the paths of this computer. What is said of it can reach a model or a commit.
-fn plain(text: &str) -> String {
+pub(crate) fn plain(text: &str) -> String {
     let word = |word: &str| {
         let path = word.contains(['/', '\\']) && !word.starts_with("http");
         if path {
