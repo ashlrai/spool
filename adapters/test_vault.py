@@ -421,6 +421,14 @@ class VaultTests(unittest.TestCase):
         reply = self.ask(f"/{self.host}/hangup", "POST", b"work", Authorization=TICKET)
         self.assertEqual((reply.status, b"may still have acted" in reply.read()), (502, True))
 
+        class DroppedTLS(http.client.HTTPConnection):
+            def getresponse(self):
+                raise vault.ssl.SSLEOFError("EOF occurred in violation of protocol")
+
+        with patch.object(vault, "connect", lambda host: DroppedTLS(host, timeout=10)):
+            reply = self.ask(f"/{self.host}/hangup", "POST", b"work", Authorization=TICKET)
+        self.assertEqual((reply.status, b"may still have acted" in reply.read()), (502, True))
+
     def test_an_unknown_host_names_the_hosts_that_are_allowed(self):
         reply = self.ask("/evil.example/", Authorization=TICKET)
         error = json.loads(reply.read())["error"]
