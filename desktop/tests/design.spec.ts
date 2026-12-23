@@ -84,6 +84,8 @@ for(const [name,part,open] of all)test(name,async({page})=>{
     await (width===1440?demo(page,others[name]):page.reload())
     await open(page)
     await page.locator(part).first().waitFor()
+    // What the last press left under the mouse gets a tip after a moment, over what is measured.
+    if(part!=='.tip'){await page.mouse.move(0,0);await expect(page.locator('.tip')).toBeHidden()}
     // A page that still loads changes between two looks.
     for(let last='',now;last!==now;await page.waitForTimeout(50)){
       const breaks=await page.evaluate(look,part)
