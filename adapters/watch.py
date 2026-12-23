@@ -25,6 +25,7 @@ def require(ok):
 REFUSALS = {
     "invalid_options": "run watch --help, correct the options, then restart watch",
     "missing": "restore it or correct its path, then restart watch",
+    "unreadable": "make it readable or correct its path, then restart watch",
     "invalid": "correct its JSON or version, then restart watch",
     "trusted_input_changed": "review or revert the change, then restart watch",
     "invalid_reply": "point --spool at a compatible spool executable, then restart watch",
@@ -44,6 +45,8 @@ def locate(path, kind):
         return path.resolve(strict=True)
     except FileNotFoundError:
         raise Refused("missing", kind) from None
+    except PermissionError:
+        raise Refused("unreadable", kind) from None
 
 
 def contained(parent, name, kind):
@@ -114,7 +117,10 @@ class Pins:
         target = locate(path, kind)
         if not target.is_file():
             raise Refused("missing", kind)
-        self.files[path] = (target, *fingerprint(target), kind)
+        try:
+            self.files[path] = (target, *fingerprint(target), kind)
+        except PermissionError:
+            raise Refused("unreadable", kind) from None
         return target
 
     def check(self):

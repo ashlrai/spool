@@ -260,6 +260,32 @@ class WatchTests(unittest.TestCase):
                 )
         self.assertFalse(self.calls.exists())
 
+    def test_unreadable_startup_input_is_named(self):
+        for path, kind in (
+            (self.controller, "spool"),
+            (self.pool, "pool"),
+            (self.mission, "mission"),
+            (self.guard, "verify_file"),
+        ):
+            with self.subTest(kind=kind):
+                mode = path.stat().st_mode & 0o777
+                path.chmod(0o000)
+                try:
+                    (refusal,) = self.once(code=2)
+                finally:
+                    path.chmod(mode)
+                self.assertEqual(
+                    refusal,
+                    dict(
+                        version=1,
+                        event="refused",
+                        reason="unreadable",
+                        component=kind,
+                        action="make it readable or correct its path, then restart watch",
+                    ),
+                )
+        self.assertFalse(self.calls.exists())
+
     def test_non_executable_spool_is_named(self):
         self.controller.chmod(0o600)
         (refusal,) = self.once(code=2)
