@@ -43,6 +43,8 @@ PLATFORM = "windows" if os.name == "nt" else "macos" if sys.platform == "darwin"
 HOME = Path.home()
 BREW_ROOTS = (Path("/opt/homebrew"), Path("/usr/local"), Path("/home/linuxbrew/.linuxbrew"))
 MAC_APPS = Path("/Applications")
+# How long the updater of an app may take once the app has ended.
+PATIENCE = 180
 LIMIT = 1024 * 1024
 MAX_ARCHIVE = 768 * LIMIT
 MAX_INSTALL = 2 * 1024 * LIMIT
@@ -207,7 +209,7 @@ def signed(path, bundle, team, cwd):
     requirement = (
         f'=anchor apple generic and certificate leaf[subject.OU] = "{team}" and identifier "{bundle}"'
     )
-    command(["/usr/bin/codesign", "--verify", "--strict", "-R" + requirement, path], cwd)
+    command(["/usr/bin/codesign", "--verify", "--strict", "-R" + requirement, path], cwd, timeout=60)
 
 
 def probed(tool, exe, cwd):
@@ -299,6 +301,75 @@ def downloaded(install):
             if number(new) > number(install.current):
                 ready.append((number(new), new, int(mark.stat().st_mtime)))
     return max(ready)[1:] if ready else None
+
+
+# What Quit in the menu of an app does. macOS asks nobody for a permission, and an app
+# with something that is not saved can stay open. A person may have come back meanwhile.
+QUIT = """ObjC.import('AppKit'); ObjC.import('CoreGraphics')
+function run([id, now]) {
+  const all = $.NSRunningApplication.runningApplicationsWithBundleIdentifier(id)
+  if (Number(all.count) !== 1) return 'not_open_once'
+  const front = $.NSWorkspace.sharedWorkspace.frontmostApplication, app = all.objectAtIndex(0)
+  if (!now) {
+    if ($.CGEventSourceSecondsSinceLastEventType(0, 0xFFFFFFFF) < 300) return 'person_at_work'
+    if (!front.isNil() && ObjC.unwrap(front.bundleIdentifier) === id) return 'app_in_front'
+  }
+  app.terminate
+  for (let i = 0; i < 600 && !app.terminated; i++)
+    $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(0.1))
+  return app.terminated ? 'ended' : 'app_stays_open'
+}"""
+
+
+def quiet(install, cwd, now):
+    """Refuse while something works in an app. Whatever works there starts a program now
+    and then. In an app that rests, the same ones run for hours."""
+    rows = {}
+    for line in command(["/bin/ps", "-ww", "-axo", "pid=,ppid=,etime=,comm="], cwd).splitlines():
+        pid, parent, age, image = line.decode("utf-8", "replace").split(None, 3)
+        # Days are before a dash.
+        hours, minutes, _ = [0, 0, *map(int, age.rpartition("-")[2].split(":"))][-3:]
+        young = "-" not in age and not hours and minutes < 15
+        rows[int(pid)] = int(parent), young, Path(image).is_relative_to(install.path)
+    inside = [pid for pid, (parent, _, own) in rows.items() if own and parent == 1]
+    for pid in inside:
+        inside.extend(child for child, row in rows.items() if row[0] == pid)
+    require(os.getpid() not in inside, "asked_from_inside")
+    if not now:
+        require(not any(own and pid not in inside for pid, (_, _, own) in rows.items()), "used_elsewhere")
+        require(not any(rows[pid][1] for pid in inside), "busy_inside")
+
+
+def restart(install, target, now):
+    """End an app that has its update ready, let the update in and open the app again."""
+    asked, observed = False, install
+    try:
+        with tempfile.TemporaryDirectory(prefix="spool-restart-") as scratch:
+            cwd = Path(scratch)
+            quiet(install, cwd, now)
+            words = ["/usr/bin/osascript", "-l", "JavaScript", "-e", QUIT, APPS[install.tool][1]]
+            asked = True
+            said = command([*words, "now"] if now else words, cwd, timeout=90).decode()
+            asked = said in ("ended", "app_stays_open")
+            require(said == "ended", said)
+            deadline = time.monotonic() + PATIENCE
+            while observed == install:
+                # The app can be gone for a moment.
+                with suppress(Exception):
+                    observed = mac_app(install.tool) or observed
+                if time.monotonic() > deadline:
+                    break
+                time.sleep(0.5)
+            if observed != install:
+                # The new one has to be by the same maker. If not, it stays closed.
+                verify(observed, cwd)
+            command(["/usr/bin/open", "-g", install.path], cwd)
+            require(observed != install, "restart_brought_nothing")
+            require(observed.current == target, "update_unconfirmed")
+            return report("updated", "verified", observed, target)
+    except Exception as exc:
+        reason = str(exc) if isinstance(exc, Refusal) else "restart_failed"
+        return report("failed" if asked else "available", reason, observed, target)
 
 
 def npm_install(tool, root, launcher):
@@ -1252,7 +1323,10 @@ def prepare(install, target, cwd):
 def verify(install, cwd):
     if install.app:
         _, identifier, team, _ = APPS[install.tool]
-        signed(install.path, identifier, team, cwd)
+        try:
+            signed(install.path, identifier, team, cwd)
+        except Refusal:
+            raise Refusal("signature_mismatch") from None
     elif native_package(install):
         cursor_links(install)
     elif install.manager == "npm" and PLATFORM == "windows":
@@ -1293,12 +1367,14 @@ def inspect(tool, args, scan):
                 return None, report("missing", "not_found")
             if not install.current:
                 return install, report("manual", "version_not_reported", install)
-            ready = downloaded(install) if install.app and not args.apply else None
+            ready = downloaded(install) if install.app else None
             if ready:
                 try:
                     ensure_stopped(install, cwd, scan)
                 except Refusal as exc:
                     require(str(exc) == "process_running", str(exc))
+                    planned = args.expect_current, args.expect_available
+                    require(planned in ((None, None), (install.current, ready[0])), "plan_changed")
                     return install, report("available", "restart_to_update", install, *ready)
             if not args.check and not args.apply:
                 return install, report("installed", "inventory", install)
@@ -1397,6 +1473,9 @@ def parse(argv):
     )
     parser.add_argument("--apply", action="store_true", help="Update one named installation")
     parser.add_argument(
+        "--now", action="store_true", help="Restart an app for its update though it is in use"
+    )
+    parser.add_argument(
         "--expect-current", help="Require this installed version from --check before --apply"
     )
     parser.add_argument(
@@ -1439,7 +1518,9 @@ def main(argv=None):
             result = report("unknown", "check_incomplete")
         else:
             install, result = task.result()
-            if args.apply and result["state"] == "available":
+            if args.apply and result["detail"] == "restart_to_update":
+                result = restart(install, result["available"], args.now)
+            elif args.apply and result["state"] == "available":
                 result = apply(install, result["available"])
         tools[tool] = result
     print(
