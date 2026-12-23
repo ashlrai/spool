@@ -359,7 +359,7 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
     let dir = state.join("batches").join(&options.id);
     let path = dir.join("manifest.json");
     let _guard = if options.resume {
-        ensure!(dir.try_exists()?, "batch does not exist");
+        ensure!(dir.try_exists()?, "batch {} does not exist", options.id);
         Some(lock(&dir.join("lock"))?)
     } else {
         None
@@ -377,7 +377,8 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
     } else {
         ensure!(
             options.resume || !dir.try_exists()?,
-            "batch exists, inspect runs or use --resume"
+            "batch {} exists, inspect runs or use --resume",
+            options.id
         );
         Manifest {
             binding,
