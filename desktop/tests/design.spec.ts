@@ -123,6 +123,20 @@ for(const [name,part,open] of all)test(name,async({page})=>{
   if(report.length)throw Error(`${name} breaks ${short}\n${name} is further from desktop/DESIGN.md than before. Repair what is new, or as much of the old.\n`+report.join('\n'))
 })
 
+// The smallest window with very large text has this much room. The fleet map scrolls in its own box.
+test('nothing is cut or touches in the least room there can be',async({page})=>{
+  await page.setViewportSize({width:1440,height:2600})
+  await demo(page)
+  await page.setViewportSize({width:585,height:2600})
+  const found:string[]=[]
+  for(const [name,part,open] of all.filter(([name])=>['Home','Live','Queue','Changes','Everything','Usage','Models','Analytics','Spend','Settings'].includes(name))){
+    await page.reload()
+    await open(page)
+    found.push(...Object.values(await measureView(page,part)).filter(b=>/cut|apart/.test(b.rule)&&!/\.tp/.test(b.where)).map(b=>`${name}: ${b.where} ${b.say}`))
+  }
+  expect(found).toEqual([])
+})
+
 test('view measurements dismiss incidental navigation tips',async({page})=>{
   await demo(page)
   await visit(page,'Analytics')
@@ -153,7 +167,7 @@ test('a mark says what the name beside it names: an account and its limits their
     [/^Codex subscription/,'codex'],[/^GPT-/,'openai'],[/^Antigravity/,'antigravity'],[/^Gemini \d/,'gemini']]
   await demo(page)
   const seen=new Set<string>()
-  for(const view of ['Home','Live','Work','Everything','Usage','Analytics','Spend','opus','Settings']){
+  for(const view of ['Home','Live','Queue','Changes','Everything','Usage','Analytics','Spend','opus','Settings']){
     await page.keyboard.press('Escape')
     await visit(page,view)
     await expect(page.locator('main img[data-brand]').first()).toBeVisible()

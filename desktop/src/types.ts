@@ -204,6 +204,7 @@ export type Operation =
   | {op:'openFactory'|'dismissFactory';id:string}
   | {op:'nameFactory';id:string;name:string}
   | {op:'snapshot';refresh:boolean;since?:number}
+  | {op:'textSize';percent:number}
   | {op:'menuBar';on?:boolean}
   | {op:'companion';on?:boolean}
   | {op:'tell';about?:Told['about'];quiet?:string;app?:boolean}
