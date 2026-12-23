@@ -1,7 +1,8 @@
 import {useEffect, useRef, useState} from 'react'
-import {CheckCheck, LockKeyhole, Send, X} from 'lucide-react'
+import {CheckCheck, LockKeyhole, Send} from 'lucide-react'
 import {Brand} from './brands'
-import {IconButton, Spin, openDialog} from './ui'
+import {DialogFrame} from './dialog'
+import {Spin} from './ui'
 import type {App} from './useSpool'
 import type {BusReport} from './Bus'
 
@@ -59,10 +60,9 @@ export function SlackReview({app,initial,stale,close,refresh}:Props){
   const [outcome,setOutcome]=useState('')
   const {pool,item,result}=initial
   useEffect(()=>{
-    const shut=openDialog(dialog.current!)
     let current=true
     void result.then(value=>{if(current)setResponse(value??{state:'unavailable'})})
-    return ()=>{current=false;shut()}
+    return ()=>{current=false}
   },[result])
   const review=response&&matches(response,item)?response:null
   const pending=item.state==='submitted'
@@ -83,11 +83,8 @@ export function SlackReview({app,initial,stale,close,refresh}:Props){
     finally{setBusy(false);refresh()}
   }
   const title=pending?'Verify a Slack receipt':item.thread_root?'Review Slack reply':'Review Slack post'
-  return <dialog ref={dialog} className="bsReview" aria-label={title} onKeyDown={e=>e.stopPropagation()}
-    onCancel={e=>{e.preventDefault();dismiss()}}>
-    <div className="modalContent">
-      <div className="modalTitle"><h2><Brand id="slack" size={24}/>{title}</h2>
-        <IconButton icon={X} text="Close Slack review" disabled={busy} run={dismiss}/></div>
+  return <DialogFrame box={dialog} label={title} className="bsReview" close={dismiss} closeText="Close Slack review" disabled={busy}
+    title={<><Brand id="slack" size={24}/>{title}</>}>
       <div className="body">
         {outcome==='delivered'?<p role="status" className="good"><CheckCheck size={16}/> Slack delivery verified. The local receipt is saved.</p>:
           outcome==='cancelled'?<p role="status">Cancelled. No message sent.</p>:
@@ -118,6 +115,5 @@ export function SlackReview({app,initial,stale,close,refresh}:Props){
           {pending?<CheckCheck size={15}/>:<Send size={15}/>}{busy?'Checking…':pending?'Verify existing message':'Continue to confirmation'}
         </button>}
       </div>
-    </div>
-  </dialog>
+  </DialogFrame>
 }

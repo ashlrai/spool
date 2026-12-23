@@ -50,24 +50,24 @@ export const share=(l:Limit,used:boolean)=>l.percent_left==null?'':about(used?10
 /** What stands in place of a number that nobody has, or that says nothing any more. */
 export const instead=(l:Limit,now:number)=>l.state==='used_up'&&l.resets_at?'back in '+roughly(l.resets_at-now):words[l.state]??''
 
-const states:Record<string,string>={signed_out:'signed out',unread:'not read yet',unchecked:'not checked yet',needs_key:'needs a key',no_limit:'no limit for conversations'}
+const states:Record<string,string>={signed_out:'signed out',too_new:'too new for this Spool',unread:'not read yet',unchecked:'not checked yet',needs_key:'needs a key',no_limit:'no limit for conversations'}
 /** What stands in place of a number: nothing where the limits say it all. */
 export function stateOf(a:Account,now:number){
   if(a.state==='paused')return 'paused'+(a.paused_until?', '+until(a.paused_until,now):'')
-  return a.limits.length&&a.state!=='signed_out'?'':states[a.state]??a.state.replace(/_/g,' ')
+  return a.limits.length&&!['signed_out','too_new'].includes(a.state)?'':states[a.state]??a.state.replace(/_/g,' ')
 }
 /** What else has to be said of an account, the most urgent first, and whether it is a warning.
     One line has little room for it, but shows itself when a credit ends. */
 export function news(a:Account,now:number,brief=false):[string,boolean]{
   const state=stateOf(a,now),first=(of:(l:Limit)=>number|false|null|undefined)=>a.limits.map(of).filter((t):t is number=>!!t).sort((x,y)=>x-y)[0]
-  if(state)return [state,a.state==='signed_out']
+  if(state)return [state,['signed_out','too_new'].includes(a.state)]
   const out=first(l=>l.runs_out_at),read=first(l=>l.state==='old'&&l.read_at),end=first(l=>l.state==='current'&&l.ends_at)
   if(out)return [(brief?'':'runs ')+'out in '+roughly(out-now),true]
   return [read?brief?roughly(now-read)+' old':'read '+roughly(now-read)+' ago':end&&!brief?'ends in '+roughly(end-now):'',false]
 }
 export const tightest=(a:Account)=>a.limits.find(l=>l.tightest)
 /** Whether nothing can be had from it now. */
-export const resting=(a:Account)=>['used_up','paused','ended','signed_out','offline'].includes(a.state)
+export const resting=(a:Account)=>['used_up','paused','ended','signed_out','too_new','offline'].includes(a.state)
 /** "54% left", or the word for why there is no number. */
 export const said=(l:Limit,used:boolean)=>words[l.state]??share(l,used)+(used?' used':' left')
 /** "used up, back in 3h", where anything says when. */
