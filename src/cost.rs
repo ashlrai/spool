@@ -4,6 +4,7 @@
 use crate::{
     compute, holdings, leftover, outcomes, show,
     spec::Pool,
+    storage,
     trace::{long, many},
 };
 use serde_json::{Value, json};
@@ -45,9 +46,12 @@ pub(crate) fn add(pool: &Pool, state: &Path, at: u64, accounts: &mut Value) {
         let plan = limit.map_or("this plan".into(), |id| holdings::called(pool, id));
         let kind = account["kind"].as_str().unwrap_or_default();
         let own = matches!(kind, "Local model" | "Computer");
-        let host = ids.first().filter(|_| own);
-        let host = host.and_then(|id| pool.resources[*id].computer());
-        let memory = host.and_then(|host| machines.held(host));
+        let first = ids.first().filter(|_| own);
+        let model = first.and_then(|id| storage::behind(pool, state, id));
+        let disk = model.as_ref().map(|model| model.bytes);
+        // Only Ollama tells it of the model itself.
+        let memory = model.and_then(|model| model.memory_bytes);
+        let memory = memory.or_else(|| machines.held(pool.resources[*first?].computer()?));
         let from = |jobs| many(jobs, "job");
         let of = |n: Option<(u64, u64)>| n.map(|(_, jobs)| jobs);
         let (says, jobs) = match (kind, account["mark"].as_str()) {
@@ -83,12 +87,21 @@ pub(crate) fn add(pool: &Pool, state: &Path, at: u64, accounts: &mut Value) {
                     ),
                     None => "How long a job keeps the computer busy is not known yet.".into(),
                 };
-                let size = match memory.map(show::size) {
+                let size = match (memory.map(show::size), disk.map(show::size)) {
                     _ if kind == "Computer" => String::new(),
-                    Some(held) => format!(
-                        " Its model server held {held} of memory. The size on disk is not known."
-                    ),
-                    None => " How much memory and disk its model takes is not known.".into(),
+                    (None, None) => {
+                        " How much memory and disk its model takes is not known.".into()
+                    }
+                    (held, disk) => {
+                        let held = held.map_or(
+                            "How much memory its model takes is not known.".into(),
+                            |held| format!("Its model server held {held} of memory."),
+                        );
+                        let disk = disk.map_or("The size on disk is not known.".into(), |disk| {
+                            format!("The model takes {disk} on disk.")
+                        });
+                        format!(" {held} {disk}")
+                    }
                 };
                 (time + &size, of(ms))
             }
@@ -112,7 +125,7 @@ pub(crate) fn add(pool: &Pool, state: &Path, at: u64, accounts: &mut Value) {
             "percent_per_job":share.map(|share| (share * 1000.0).round() / 1000.0),
             "micro_usd_per_job":money.map(|(money, _)| money),
             "seconds_per_job":ms.map(|(ms, _)| ms.div_ceil(1000)),
-            "memory_bytes":memory,
+            "memory_bytes":memory, "disk_bytes":disk,
         });
         show::trim(&mut cost);
         account["cost"] = cost;

@@ -17,10 +17,6 @@ const holding=(native:Native)=>expect.poll(()=>existsSync(join(native.root,'hold
 test('the item says what the window shows, and each row opens its place',async({page,native})=>{
   test.slow()
   createFleet(native.root)
-  const file=join(native.root,'pool.json'),pool=JSON.parse(readFileSync(file,'utf8'))
-  const says='{"version":1,"state":"unavailable","evidence":"signed_out"}'
-  pool.resources.codex.command=[...pool.resources.codex.command.slice(0,3),'-c',"print('"+says+"')"]
-  writeFileSync(file,JSON.stringify(pool))
   writeFileSync(join(native.root,'hold'),'')
   for(const id of ['held-job','next-job'])native.cli('queue','add','mission.json','--id',id)
   const {token}=await native.trust(true)
@@ -31,9 +27,8 @@ test('the item says what the window shows, and each row opens its place',async({
   await read(true)
   const work=native.invoke({token,request:{op:'work',jobs:1,seconds:1}})
   await holding(native)
-  // A plain report leaves out what the live check found, and the item still knows.
   const busy=await read()
-  expect(busy).toMatchObject({running:1,waits:true,tip:'Spool · 1 running, 1 waiting · Needs you'})
+  expect(busy).toMatchObject({running:1,waits:false,tip:'Spool: 1 running, 1 waiting'})
   expect(busy.rows[0].text).toBe('1 running, 1 waiting')
   expect(busy.rows.slice(-4).map(r=>r.text)).toEqual(['Pause new work','','Open Spool','Quit Spool'])
   await native.invoke({token,request:{op:'control',action:'pause'}})
@@ -43,7 +38,7 @@ test('the item says what the window shows, and each row opens its place',async({
   rmSync(join(native.root,'hold'))
   await work
   const [job]=below(busy,'Running')
-  expect(job.text).toMatch(/^held-job · Local model · \d+s$/)
+  expect(job.text).toMatch(/^held-job, Local model, \d+s$/)
 
   // A shift that dies in the middle of a call leaves a job that waits for its
   // agent to end. One whose check cannot start needs a person.
@@ -55,16 +50,15 @@ test('the item says what the window shows, and each row opens its place',async({
   await native.invoke({token,request:{op:'work',jobs:1,seconds:0}})
   await read(true)
   const idle=await read()
-  expect(idle).toMatchObject({running:0,waits:true,tip:'Spool · Nothing is running, 1 waiting · Needs you'})
+  expect(idle).toMatchObject({running:0,waits:true,tip:'Spool: Nothing is running, 1 waiting. Needs you'})
   expect(below(idle,'Running')).toEqual([])
   const needs=below(idle,'Needs you'),plans=below(idle,'Plans')
-  expect(needs.map(r=>r.text)).toEqual(['Codex subscription needs you to sign in again','broken-check · Held'])
-  expect(plans.map(r=>r.text.split(' · resets in ')[0]))
-    .toEqual(['Google · weekly · 7.5% left','Claude · weekly · 28% left','Claude Fable · 38% left','Codex · 57% left'])
-  expect(plans[1].text).toMatch(/ · resets in 1d [23]h$/)
+  expect(needs.map(r=>r.text)).toEqual(['next-job: Has the agent of this job stopped?','broken-check: Try this job again?'])
+  expect(plans.map(r=>r.text.split(', resets in ')[0]))
+    .toEqual(['Google weekly, 7.5% left','Claude weekly, 28% left','Claude Fable, 38% left','Codex, 57% left'])
+  expect(plans[1].text).toMatch(/, resets in 1d [23]h$/)
 
-  // The window asks about the job, and about the one that somebody here can see. It names no sign-in, because
-  // the agents here are stand-ins and no tool that Spool knows. Its plans have the same words.
+  // The window asks the same, and its plans have the same words.
   await native.load(page)
   await page.getByRole('button',{name:'Refresh usage and probes'}).click()
   const main=page.getByRole('main')
@@ -74,13 +68,16 @@ test('the item says what the window shows, and each row opens its place',async({
   for(const {text} of plans)await expect(spools).toContainText(/[\d.]+% left/.exec(text)![0])
 
   const choose=(row:{id:string})=>page.evaluate(id=>window.dispatchEvent(new CustomEvent('spool-open',{detail:JSON.parse(id)})),row.id)
-  for(const [row,name] of [[job,'held-job'],[needs[0],'Codex'],[needs[1],'broken-check']] as const){
-    await choose(row)
-    await expect(page.getByRole('dialog',{name})).toBeVisible()
-  }
+  await choose(job)
+  await expect(page.getByRole('dialog',{name:'held-job'})).toBeVisible()
   await choose(plans[0])
   await expect(page.getByRole('dialog')).toHaveCount(0)
   await expect(main.getByRole('heading',{level:1})).toHaveText('Usage')
+  // The one that was chosen is the question, on another page and on its own.
+  for(const [row,ask] of [[needs[1],'Try this job again?'],[needs[0],'Has the agent of this job stopped?']] as const){
+    await choose(row)
+    await expect(main.getByRole('region',{name:'Needs you'}).getByRole('heading')).toHaveText(ask)
+  }
   await choose(idle.rows[0])
   await expect(main.getByRole('heading',{level:1})).toHaveText('Queue')
 })
@@ -94,6 +91,7 @@ test('the item never offers to pause a pool that nobody trusted',async({page,nat
   const view=(await glance(native))!
   expect(view.rows[0].text).toBe('Nothing is running, 1 waiting')
   expect(view.rows.filter(r=>/pause|resume/.test(r.id))).toEqual([])
+  expect(below(view,'Needs you').map(r=>r.text)).toEqual(['Allow the pool file of this factory','Start the agents?'])
   // Its jobs are private until then, so the window asks first.
   await page.evaluate(()=>window.dispatchEvent(new CustomEvent('spool-open',{detail:{sheet:{type:'job',id:'held-job'}}})))
   await expect(page.getByRole('dialog',{name:'Factory settings'})).toBeVisible()

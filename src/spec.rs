@@ -30,7 +30,26 @@ pub fn find(path: &Path) -> Result<PathBuf> {
 
 pub fn read<T: DeserializeOwned>(path: &Path) -> Result<T> {
     serde_json::from_slice(&fs::read(path).with_context(|| format!("read {}", path.display()))?)
+        .map_err(foreign)
         .with_context(|| format!("parse {}", path.display()))
+}
+
+/// A word that this Spool does not know is misspelled, or from a newer one. The
+/// app makes a button of the command.
+fn foreign(error: serde_json::Error) -> anyhow::Error {
+    let said = error.to_string();
+    let word = ["unknown field `", "unknown variant `"]
+        .iter()
+        .find_map(|start| said.strip_prefix(start)?.split('`').next());
+    match word {
+        Some(word) => anyhow::anyhow!(
+            "Spool {} does not know `{word}` in line {}. Check the spelling, or bring a newer \
+             Spool with `spool upkeep self update`",
+            env!("CARGO_PKG_VERSION"),
+            error.line()
+        ),
+        None => error.into(),
+    }
 }
 
 pub fn identifier(id: &str) -> Result<()> {
@@ -113,6 +132,11 @@ pub struct Pool {
     #[serde(default, skip_serializing, deserialize_with = "unique_map")]
     #[schemars(extend("propertyNames" = {"pattern":"^[A-Za-z0-9._][A-Za-z0-9._-]*$"}))]
     pub storage: Map<crate::storage::Cleaning>,
+    /// Other computers that may run checks of your projects, by their SSH alias.
+    // No job depends on it either.
+    #[serde(default, skip_serializing)]
+    #[schemars(extend("items" = {"type":"string","pattern":"^[A-Za-z0-9._][A-Za-z0-9._-]*$"}))]
+    pub checks: Vec<String>,
     /// Agents with a computer of their own, by their name in one word.
     // Spool starts none of them, so the fingerprint leaves them out too.
     #[serde(default, skip_serializing, deserialize_with = "unique_map")]
@@ -435,6 +459,13 @@ impl Pool {
             ensure!(
                 cleaning.valid(),
                 "a cache folder for {host} has to start with / or ~/ and name a folder below it"
+            );
+        }
+        for host in &self.checks {
+            let mut workers = self.resources.values();
+            ensure!(
+                workers.any(|r| r.host.as_ref() == Some(host)),
+                "checks names {host}, but no worker is there"
             );
         }
         for (name, teammate) in &self.teammates {

@@ -23,6 +23,13 @@ kind = next((k for k in ("verdict", "area", "faults") if k + ".json" in request[
 with (root / "asked").open("a") as log:
     print(json.dumps(dict(request, by=name, kind=kind)), file=log)
 answer = json.loads((root / kind).read_text())
+away = root / "away"
+if kind in ("faults", "verdict") and away.exists():
+    gone = set(away.read_text().split())
+    if name in gone or len(gone) < 3:
+        away.write_text(" ".join(gone | {name}))
+        print(json.dumps(dict(version=1, status="worker_stopped", stage="transport")))
+        sys.exit(68)
 time.sleep(answer.get("seconds", 0))
 if kind == "faults":
     diffs = {n: text for n, text in request["files"].items() if n.endswith(".diff")}
@@ -237,12 +244,7 @@ fn an_accepted_change_lands_on_its_own_branch_and_the_checkout_never_moves() {
     // Without a pull request its way ends here.
     let way = &f.json(&["analytics"])["way"];
     assert_eq!(way["changes"], 1, "{way}");
-    assert!(
-        way["says"]
-            .as_str()
-            .unwrap()
-            .contains(" to spool/improve. ")
-    );
+    assert!(way["says"].as_str().unwrap().contains(" to spool/improve."));
 
     let log = f.git(&["log", "--format=%an|%s", "spool/improve"]);
     assert_eq!(log, "Spool|Return zero for an empty list\nOp|Start");
@@ -789,6 +791,84 @@ fn what_a_judge_says_nothing_about_is_read_once_more() {
     let calls = f.requests("faults").len();
     f.turns(1);
     assert_eq!(f.requests("faults").len(), calls);
+}
+
+#[test]
+fn a_judge_that_ends_before_it_read_anything_is_no_judge() {
+    let f = Factory::new();
+    f.lands_first();
+    let pool = f.root().join("pool.json");
+    edit(&pool, |pool| {
+        for name in ["cy", "dee"] {
+            let mut worker = pool["resources"]["ann"].clone();
+            worker["group"] = json!(name);
+            let last = worker["command"].as_array_mut().unwrap().last_mut();
+            *last.unwrap() = json!(name);
+            pool["resources"][name] = worker;
+            pool["groups"][name] = pool["groups"]["ann"].clone();
+            pool["actions"][name] = json!({"writer":name});
+        }
+    });
+    f.turns(1);
+    // The connection to three of the four breaks, and one wrote the change.
+    let away = f.root().join("away");
+    fs::write(&away, "").unwrap();
+    f.pass();
+    f.json(&["improve", "pause"]);
+    let calls = || f.requests("faults").len();
+    let state = |done: &Value| {
+        let row = &done["unread"];
+        [&row["changes"], &row["unheard"], &row["given_up"]].map(|n| n.as_u64().unwrap())
+    };
+    let gone = || {
+        fs::read_to_string(&away)
+            .unwrap()
+            .split_whitespace()
+            .count()
+    };
+    // Each job goes to somebody new, and none of them counts as a review.
+    while gone() < 3 {
+        let before = gone();
+        f.json(&["queue", "work", "--live"]);
+        assert!(gone() > before, "the same one was asked again");
+        assert_eq!(state(&f.pass()), [1, 1, 0]);
+    }
+    // Now nobody is left for ten minutes.
+    let before = calls();
+    f.json(&["queue", "work", "--live"]);
+    assert_eq!((calls(), state(&f.pass())), (before, [1, 1, 0]));
+    fs::remove_file(&away).unwrap();
+    f.remember(|old| {
+        let silent = old["silent"].as_object_mut().unwrap();
+        assert_eq!(silent.len(), 3);
+        silent.values_mut().for_each(|until| *until = json!(1));
+    });
+    f.pass();
+    f.json(&["queue", "work", "--live"]);
+    assert_eq!((calls(), state(&f.pass())), (before + 1, [0, 0, 0]));
+}
+
+#[test]
+fn a_judge_that_ends_at_once_refuses_nothing_before_the_landing_either() {
+    let f = Factory::new();
+    f.turns(1);
+    // One reads it and says neither yes nor no, so there is only one more.
+    f.verdict("maybe", REASON);
+    f.turns(1);
+    let read = f.requests("verdict").len();
+    f.verdict("land", REASON);
+    let away = f.root().join("away");
+    fs::write(&away, "").unwrap();
+    for _ in 0..2 {
+        assert_eq!(f.pass()["open"][0]["state"], "judging");
+        f.json(&["queue", "work", "--live"]);
+        // Or it would rest before the second job is over.
+        f.json(&["pool", "--on", "ann", "--on", "bob"]);
+    }
+    assert_eq!(f.requests("verdict").len(), read + 4);
+    fs::remove_file(&away).unwrap();
+    let done = f.round();
+    assert_eq!((&done["landed"], &done["refused"]), (&json!(1), &json!(0)));
 }
 
 #[test]
@@ -1539,7 +1619,7 @@ impl Factory {
 
 #[test]
 fn a_job_that_no_shift_goes_on_with_is_not_waited_for() {
-    for why in ["pool", "options"] {
+    for why in ["pool", "options", "held"] {
         let f = Factory::new();
         f.pass();
         let jobs = || -> Vec<_> {
@@ -1554,11 +1634,26 @@ fn a_job_that_no_shift_goes_on_with_is_not_waited_for() {
         if why == "pool" {
             f.new_pool(80);
         } else {
-            // So the queue leaves what a shift with other options began.
-            edit(&receipt, |job| {
-                job["status"] = json!("paused");
-                job["reason"] = json!("requires_original_mode");
-            });
+            // So the queue leaves what a shift with other options began, and what
+            // something stopped before its agent got it.
+            let (status, reason) = match why {
+                "options" => ("paused", "requires_original_mode"),
+                _ => ("held", "execution_error"),
+            };
+            let becomes = |status: &str, reason: &str| {
+                edit(&receipt, |job| {
+                    job["status"] = json!(status);
+                    job["reason"] = json!(reason);
+                });
+            };
+            if why == "held" {
+                // A person can still answer this one.
+                becomes("held", "asked");
+                f.pass();
+                let old: Value = serde_json::from_slice(&fs::read(&receipt).unwrap()).unwrap();
+                assert_eq!(old["status"], "held");
+            }
+            becomes(status, reason);
         }
         assert_eq!(f.round()["landed"], 1, "{why}");
         assert_eq!(jobs().len(), 3, "the old job, a new one and its review");
@@ -1794,6 +1889,8 @@ elif argv[0] == "api" and verb.startswith("repos/"):
     print(runs.read_text() if runs.exists() else json.dumps([["1", "completed"]] if started else []))
 elif argv[0] == "api" and "isInMergeQueue" in argv[-3]:
     print(json.dumps(dict(isInMergeQueue=now["queued"], autoMergeRequest=None)))
+elif argv[0] == "api" and any("isDraft" in a for a in argv):
+    print(json.dumps(dict(data=dict(repository=json.loads((root / "pulls").read_text())))))
 elif argv[0] == "api":
     said = issues.read_text()
     if not said.startswith("["):
@@ -2848,7 +2945,7 @@ fn a_shipped_change_is_merged_and_released_without_anyone() {
     let status = f.json(&["improve", "status"]);
     assert_eq!(status["delivery"]["waits"], Value::Null);
     // Nobody asked for issues, so GitHub was not asked for them either.
-    assert_eq!(calls("graphql"), 0);
+    assert_eq!(calls("label="), 0);
 }
 
 #[cfg(unix)]
@@ -2964,6 +3061,36 @@ fn what_a_merge_queue_gives_back_is_checked_with_what_landed_before_it() {
     assert_eq!(done["delivery"]["queued"], Value::Null);
     assert_eq!((f.tried(), f.called("\"merge\"")), (2, 2));
     f.git(&["show", "spool/improve:more.py"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_request_of_somebody_else_that_stands_green_in_conflict_is_measured() {
+    let f = on_github();
+    f.program(json!({"ship":{"every_minutes":0}}));
+    let pulls = |open: Value, merged: Value| {
+        let all = json!({"open":{"nodes":open},"merged":{"nodes":merged}});
+        fs::write(f.root().join("pulls"), all.to_string()).unwrap();
+    };
+    pulls(
+        json!([{"number":3,"isDraft":false,"mergeable":"CONFLICTING",
+            "commits":{"nodes":[{"commit":{"statusCheckRollup":{"state":"SUCCESS"}}}]}}]),
+        json!([]),
+    );
+    f.pass();
+    assert_eq!(f.json(&["analytics"])["requests"], Value::Null);
+    // As if that had been five minutes ago.
+    let file = f.root().join(".spool/queue/requests.json");
+    let mut seen: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    assert_eq!(seen["requests"]["3"]["waits"], "conflict");
+    seen["looked"] = json!(seen["looked"].as_u64().unwrap() - 300);
+    fs::write(&file, seen.to_string()).unwrap();
+    pulls(json!([]), json!([{"number":3}]));
+    f.pass();
+    let said = f.json(&["analytics"]);
+    let says = "1 of 1 merged pull requests stood green but in conflict, 5 min each.";
+    assert!(said["says"].as_str().unwrap().contains(says), "{said}");
+    assert_eq!(said["requests"]["waits"][0]["slowest"][0]["number"], 3);
 }
 
 #[cfg(unix)]
@@ -3652,7 +3779,7 @@ fn a_loop_that_takes_issues_stays_for_the_next_one() {
     assert!(!f.root().join(".spool/queue/jobs").exists());
     // It looks again only after ten minutes.
     let calls = fs::read_to_string(f.root().join("calls")).unwrap();
-    assert_eq!(calls.matches("graphql").count(), 1);
+    assert_eq!(calls.matches("label=").count(), 1);
 
     for label in [" ", &"a".repeat(51)] {
         f.program(json!({"issues":label}));
