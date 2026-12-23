@@ -19,7 +19,7 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "release"))
 import changelog  # noqa: E402
-from spool_release import PLATFORMS, REPO, ReleaseError, api, asset_names, check_versions, names, require, run  # noqa: E402
+from spool_release import PLATFORMS, REPO, ReleaseError, api, app_name, asset_names, check_versions, names, require, run  # noqa: E402
 
 # What the build of each system leaves, the source, the checksums and the provenance.
 ASSETS = sum(len(asset_names("v0.0.0", target)) for target in PLATFORMS) + 3
@@ -244,7 +244,7 @@ def formula(release):
 def website(release):
     """Lead the downloads of the website to this release. Until then the old ones work."""
     files = {asset["name"]: asset for asset in release["assets"]}
-    apps = {target: files.get(names(release["tag_name"], target)[1]) for target in PLATFORMS}
+    apps = {target: files.get(app_name(release["tag_name"], target)) for target in PLATFORMS}
     if None in apps.values():
         return None  # Somebody made it by hand.
     text = json.dumps({
@@ -374,7 +374,7 @@ def notes(tag, before, release):
     # Without an entry somebody tagged it by hand.
     first, _, rest = (text or f"[What changed]({changelog.SOURCE}/compare/{before}...{tag})").partition("\n\n")
     files = f"https://github.com/{REPO}/releases/download/{tag}"
-    rows = "\n".join(f"| {system} | [{app}]({files}/{names(tag, target)[1]}) | [spool]({files}/{names(tag, target)[0]}) |"
+    rows = "\n".join(f"| {system} | [{app}]({files}/{app_name(tag, target)}) | [spool]({files}/{names(tag, target)[0]}) |"
                      for target, (system, app) in SYSTEMS.items())
     docs = f"https://github.com/{REPO}/blob/{tag}/docs"
     return f"""Spool turns the coding agents, models and computers you already have into one team. {first}

@@ -54,8 +54,8 @@ version `vX.Y.Z`.
 
 | Computer | Command line | App |
 | --- | --- | --- |
-| Mac with an Apple chip | `spool-vX.Y.Z-aarch64-apple-darwin` | `Spool-vX.Y.Z-aarch64-apple-darwin.app.zip` |
-| Mac with an Intel chip | `spool-vX.Y.Z-x86_64-apple-darwin` | `Spool-vX.Y.Z-x86_64-apple-darwin.app.zip` |
+| Mac with an Apple chip | `spool-vX.Y.Z-aarch64-apple-darwin` | `Spool-vX.Y.Z-aarch64-apple-darwin.dmg` |
+| Mac with an Intel chip | `spool-vX.Y.Z-x86_64-apple-darwin` | `Spool-vX.Y.Z-x86_64-apple-darwin.dmg` |
 | Linux, x64 | `spool-vX.Y.Z-x86_64-unknown-linux-gnu` and its `.gz` copy | `Spool-vX.Y.Z-x86_64-unknown-linux-gnu.deb` |
 | Linux, Arm | `spool-vX.Y.Z-aarch64-unknown-linux-gnu` and its `.gz` copy | `Spool-vX.Y.Z-aarch64-unknown-linux-gnu.deb` |
 | Windows, x64 | `spool-vX.Y.Z-x86_64-pc-windows-msvc.exe` | `Spool-vX.Y.Z-x86_64-pc-windows-msvc-setup.exe` |
@@ -64,6 +64,8 @@ version `vX.Y.Z`.
 The Linux command-line release also has a gzip-compressed `.gz` copy. The installer uses it
 when `gzip` is available, verifies the compressed download and the unpacked command line,
 and falls back to the uncompressed file otherwise.
+
+Each Mac also has an `.app.zip` with the same app. Spool updates itself from that one.
 
 **About This Mac** names the chip. On Windows, look under **Settings → System → About**, on
 Linux run `uname -m`. The app has the command line inside. On a Mac it needs macOS 12.3. On

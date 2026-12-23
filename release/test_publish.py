@@ -351,7 +351,7 @@ class PublishTests(unittest.TestCase):
         self.assertEqual((site["version"], site["date"], site["notarized"]),
                          (new, self.rows[0]["published_at"][:10], False))
         self.assertEqual({target: app["url"] for target, app in site["apps"].items()},
-                         {target: f"https://example.com/v{new}/{publish.names(f'v{new}', target)[1]}"
+                         {target: f"https://example.com/v{new}/{publish.app_name(f'v{new}', target)}"
                           for target in publish.PLATFORMS})
         # Last of all, on the newest main, and under a name that the list of changes leaves out.
         self.assertEqual([d for d in self.did if d.startswith(("git fetch --quiet --tags", "git commit", "git push"))][-5:],
@@ -404,7 +404,7 @@ class PublishTests(unittest.TestCase):
     def test_a_release_without_every_package_leaves_the_website_as_it_is(self):
         before = self.site()
         self.rows, self.tags = [self.draft("v9.8.7", False)], {"v9.8.7": NEW}
-        self.rows[0]["assets"].pop(1)
+        self.rows[0]["assets"] = [a for a in self.rows[0]["assets"] if not a["name"].endswith(".dmg")]
         with patch.multiple(publish, ROOT=self.root, commit=lambda title, files, change: change(),
                             checksums=self.sums):
             publish.formula(self.draft("v9.8.7", False))
@@ -461,7 +461,7 @@ class PublishTests(unittest.TestCase):
         self.assertIn(f"\n\n## New\n\n- **More.** [See]({link})\n\n", self.page)
         self.assertTrue(self.page.endswith("\n\n---\n\nBuilt."))
         for target in publish.PLATFORMS:
-            for name in publish.names(new, target):
+            for name in (publish.app_name(new, target), publish.names(new, target)[0]):
                 self.assertIn(f"](https://github.com/ashlrai/spool/releases/download/{new}/{name})", self.page)
 
     def test_an_entry_by_hand_and_own_words_need_no_agent(self):
