@@ -356,7 +356,11 @@ fn a_killed_inhibit_is_not_reported_as_refused() {
     shift.until("settled peer", || {
         shift.awake()["hosts"]["studio"] != "starting"
     });
-    assert_ne!(shift.awake()["hosts"]["studio"], "refused");
+    assert_eq!(shift.awake()["hosts"]["studio"], "killed");
+    assert_eq!(
+        shift.awake()["next"]["killed"],
+        "Check what ended the sleep lock, or turn off automatic sleep on each such computer."
+    );
     assert_eq!(
         fs::read_to_string(shift.root().join("asked")).unwrap(),
         "--what=idle:sleep:handle-lid-switch\n"

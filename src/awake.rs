@@ -34,7 +34,7 @@ const MAX_HOSTS: usize = 32;
 // Mac on battery with its lid closed still sleeps. No program can prevent that.
 // A login banner may end without a newline, so the script starts a new line.
 // Each start sets its own tag, so text from anywhere else cannot be an answer.
-const HOLD: &str = r#"echo; k="echo spool$tag held; read -r word || sleep ${linger:-0}"; if command -v systemd-inhibit >/dev/null 2>&1; then for w in :handle-lid-switch ""; do systemd-inhibit --what=idle:sleep$w --who=Spool --why=Working --mode=block /bin/sh -c "$k"; s=$?; [ $s -eq 0 ] || [ $s -gt 128 ] && exit $s; done; echo spool$tag refused; elif [ -x /usr/bin/caffeinate ]; then exec /usr/bin/caffeinate -i -m -s /bin/sh -c "$k"; else echo spool$tag unsupported; fi"#;
+const HOLD: &str = r#"echo; k="echo spool$tag held; read -r word || sleep ${linger:-0}"; if command -v systemd-inhibit >/dev/null 2>&1; then for w in :handle-lid-switch ""; do systemd-inhibit --what=idle:sleep$w --who=Spool --why=Working --mode=block /bin/sh -c "$k"; s=$?; if [ $s -gt 128 ]; then echo spool$tag killed; exit $s; fi; [ $s -eq 0 ] && exit $s; done; echo spool$tag refused; elif [ -x /usr/bin/caffeinate ]; then exec /usr/bin/caffeinate -i -m -s /bin/sh -c "$k"; else echo spool$tag unsupported; fi"#;
 
 // How long a holder gets to hear the word before Spool kills it.
 const GRACE: Duration = Duration::from_secs(1);
@@ -87,6 +87,7 @@ impl Report {
 fn advice(state: &str) -> Option<&'static str> {
     match state {
         "refused" | "unsupported" => Some("Turn off automatic sleep on each such computer."),
+        "killed" => Some("Check what ended the sleep lock, or turn off automatic sleep on each such computer."),
         "unreachable" => Some("Spool keeps trying. Check its power and ssh login."),
         _ => None,
     }
@@ -307,6 +308,7 @@ fn start(host: Option<&str>, stop: &AtomicBool, slot: &Slot) -> Option<Receiver<
         let word = lines.find_map(
             |line| match line.trim_ascii().strip_prefix(own.as_bytes())? {
                 b"held" => Some("held"),
+                b"killed" => Some("killed"),
                 b"refused" => Some("refused"),
                 b"unsupported" => Some("unsupported"),
                 _ => None,
