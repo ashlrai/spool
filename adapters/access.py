@@ -232,7 +232,6 @@ def advertised(text, usage, name=None):
         return False
     if name is None:
         return True
-    section = False
     headings = {"commands:", "subcommands:"}
     if usage == "devin":
         headings.add("setup:")
@@ -240,12 +239,11 @@ def advertised(text, usage, name=None):
         headings.add("available subcommands:")
     if usage == "agy login":
         headings = {"flags:"}
-    for line in text.splitlines():
-        if line and not line[0].isspace():
-            section = line.lower() in headings
-        if section and re.match(r"^[ \t]{1,6}" + name + r"(?:\s{2,}|\s+\[options\]|$)", line, re.I):
-            return True
-    return False
+    heading = "|".join(map(re.escape, headings))
+    return bool(re.search(
+        rf"(?im)^(?:{heading})(?:\n(?:[^\S\n].*)?)*\n[ \t]{{1,6}}{name}(?:[^\S\n]{{2,}}|[^\S\n]+\[options\]|$)",
+        text,
+    ))
 
 
 def inspect(tool, deadline):

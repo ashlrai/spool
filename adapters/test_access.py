@@ -187,6 +187,20 @@ class Readiness(unittest.TestCase):
             self.assertTrue(access.advertised(text, "codex", "login"))
         self.assertEqual(len(substitutions), 0)
 
+    def test_advertised_scans_a_help_section_in_one_pass(self):
+        lines = ["Usage: codex [OPTIONS]", "Commands:",
+                 *[f"  cmd{i}  Command {i}" for i in range(40)], "  login  Sign in"]
+        matches = []
+        real = access.re.match
+
+        def match(pattern, string, flags=0):
+            matches.append(pattern)
+            return real(pattern, string, flags=flags)
+
+        with patch.object(access.re, "match", side_effect=match):
+            self.assertTrue(access.advertised("\n".join(lines), "codex", "login"))
+        self.assertEqual(len(matches), 0)
+
     def test_devin_status_scans_extra_lines_together(self):
         lines = ["Logged in (via Devin).", "  Failed to fetch from server: Connection failed",
                  *[f"  Detail {i}: ok" for i in range(40)]]
