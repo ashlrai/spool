@@ -30,6 +30,12 @@ use catalog as integrations;
 #[path = "../src/access.rs"]
 mod access;
 
+mod agents {
+    pub fn programs() -> impl Iterator<Item = (&'static str, &'static str)> {
+        [("claude", "claude"), ("devin", "devin")].into_iter()
+    }
+}
+
 #[allow(dead_code)]
 mod store {
     use anyhow::{Result, bail};
