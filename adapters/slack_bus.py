@@ -197,8 +197,11 @@ class Local:
             check(sender_sha256 and type(service_time) is int)
             argv.extend(["--service-time", str(service_time)])
         body = json.dumps(data).encode("utf-8") if data else b""
-        completed = subprocess.run(argv, input=body, env=self.environment, stdout=subprocess.PIPE,
-                                   stderr=subprocess.DEVNULL, timeout=10, check=False)
+        try:
+            completed = subprocess.run(argv, input=body, env=self.environment, stdout=subprocess.PIPE,
+                                       stderr=subprocess.DEVNULL, timeout=10, check=False)
+        except (subprocess.TimeoutExpired, OSError):
+            raise Hold("local_hold")
         if completed.returncode == 1 and action == "receive-page":
             item = decode(completed.stdout)
             check(item.get("version") == 1 and item.get("pool_sha256") == self.scope

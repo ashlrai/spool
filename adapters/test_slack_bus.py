@@ -375,6 +375,20 @@ class SlackTests(unittest.TestCase):
                 connected.assert_not_called()
                 api.assert_not_called()
 
+    def test_timed_out_or_failed_local_calls_hold_as_local_hold(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            pool = root / "pool.json"
+            spool = root / "spool"
+            pool.write_text("{}")
+            spool.write_text("")
+            local = bus.Local(SimpleNamespace(expect_pool="0" * 64, pool=pool, spool=spool))
+            for failure in (subprocess.TimeoutExpired(["spool"], 10), OSError("gone")):
+                with self.subTest(failure=type(failure).__name__), \
+                        patch.object(bus.subprocess, "run", side_effect=failure):
+                    with self.assertRaisesRegex(bus.Hold, "local_hold"):
+                        local.call("preview", "issue")
+
 
 @unittest.skipUnless(BIN.is_file(), "build the engine before the Slack receipt tests")
 class BridgeTests(unittest.TestCase):
