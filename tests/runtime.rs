@@ -1143,3 +1143,26 @@ fn every_command_fits_the_smallest_stack() {
     assert!(out.status.success(), "{:?}", out.status);
     assert!(String::from_utf8_lossy(&out.stdout).contains("Usage: spool"));
 }
+
+#[test]
+fn repeated_failed_candidates_are_not_checked_again() {
+    let mut p = Project::new();
+    p.mission["attempts"] = json!(3);
+    p.mission["budget"] = json!(3);
+    p.pool["resources"]["a"]["command"] = json!([
+        "printf",
+        "%s",
+        r#"{"brief":"try","edits":{"code":"wrong"}}"#
+    ]);
+    let checks = p.root().join("checks");
+    fs::write(
+        p.root().join("check"),
+        format!("echo x >> '{}'\ngrep -qx new code", checks.display()),
+    )
+    .unwrap();
+    let failed = p.run(1);
+    assert_eq!(failed["status"], "failed");
+    assert_eq!(failed["units"], 3);
+    // One baseline check and one check for the first wrong candidate.
+    assert_eq!(fs::read_to_string(&checks).unwrap().lines().count(), 2);
+}
