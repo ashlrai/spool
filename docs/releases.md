@@ -327,8 +327,8 @@ All packages come from one archive of the tagged commit. Each is built and opene
 that cannot publish. The Intel Mac package is built on an Apple chip and opened there
 through Rosetta. The last job compares everything with the commit
 and the proof before it uploads a draft. After renaming a check in CI, change
-`REQUIRED_CI` in `release/spool_release.py` too. [Sign the Mac app](signing.md) says what
-Apple needs.
+`REQUIRED_CI` in `release/spool_release.py` too. [Sign the Mac app](signing.md) says how
+macOS keeps what people allowed when they update.
 
 ### Say what is new
 
@@ -348,7 +348,8 @@ the form and not that a point is true.
 
 ### Try a change of the build
 
-This builds and opens every package of a branch you pushed. It signs and releases nothing:
+This builds and opens every package of a branch you pushed. It signs the Mac app with a key
+made for this run alone and releases nothing:
 
 ```sh
 gh workflow run release.yml --ref YOUR_BRANCH
