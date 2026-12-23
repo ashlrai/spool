@@ -1143,13 +1143,14 @@ impl Round<'_> {
         let trial = trial.map_err(|_| anyhow!("the checks of a landing ended early"))?;
         let ((mut made, mut named), trial) = trial?;
         let head = self.tree.head()?;
+        let mut last = made.iter().flatten().next_back().cloned();
         if matches!(trial, Trial::Passed) && head != flight.base {
             // A delivery took something in meanwhile. GitHub checks both together.
-            self.tree.again(&mut made)?;
+            last = self.tree.meet(&mut made)?;
         }
-        if let (Trial::Passed, Some(last)) = (&trial, made.iter().flatten().last()) {
-            self.tree.advance(&head, last)?;
-            self.progress.sound.clone_from(last);
+        if let (Trial::Passed, Some(last)) = (&trial, last) {
+            self.tree.advance(&head, &last)?;
+            self.progress.sound = last;
         }
         self.progress.trouble = None;
         let rows = flight.changes.into_iter().zip(made).enumerate();

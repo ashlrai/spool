@@ -1656,7 +1656,8 @@ elif verb == "merge":
         words = r"(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+(?:[\w./-]*#|gh-|https://\S+/(?:issues|pull)/)(\d+)"
         closed = re.findall(words, now["body"] + git("log", "--format=%B", "main..spool/improve"))
         issues.write_text(json.dumps([i for i in json.loads(issues.read_text()) if str(i["number"]) not in closed]))
-    made = git("commit-tree", head + "^{tree}", "-p", "main", "-p", head, "-m", "Merge")
+    both = git("merge-tree", "--write-tree", "main", head)
+    made = git("commit-tree", both, "-p", "main", "-p", head, "-m", "Merge")
     git("update-ref", "refs/heads/main", made)
     now.update(state="MERGED", mergeCommit=dict(oid=made))
 if now:
@@ -2129,36 +2130,57 @@ fn the_next_request_begins_right_after_a_merge() {
 #[cfg(unix)]
 #[test]
 fn a_request_is_merged_while_a_landing_is_checked() {
-    let f = on_github();
-    // With the second change in, this waits until the first request is merged.
-    let whole = "import code_, time\nend = time.time() + 20\n\
-        while hasattr(code_, 'ANY') and '\"merge\"' not in open(CALLS).read():\n    \
-        assert time.time() < end\n    time.sleep(0.05)\n";
-    let calls = format!("{:?}", f.root().join("calls"));
-    fs::write(
-        f.root().join("app/whole.py"),
-        whole.replace("CALLS", &calls),
-    )
-    .unwrap();
-    f.commit("One that waits");
-    f.git(&["push", "-q", "origin", "main"]);
-    f.program(json!({"ship":{"every_minutes":0}}));
-    f.ci("");
-    assert_eq!(f.round()["delivery"]["stage"], "checking");
-    f.another();
-    f.turns(2);
-    f.ci("SUCCESS");
-    let run = ["improve", "run", "improve.json", "--for-seconds", "5"];
-    let done = f.json(&[&run[..], &["--interval-seconds", "1"]].concat());
-    assert_eq!((&done["landed"], &done["broke"]), (&json!(2), &json!(0)));
-    assert_eq!(done["delivery"]["merged"], 1);
-    // It is on top of what was merged.
-    f.git(&[
-        "merge-base",
-        "--is-ancestor",
-        "origin/main",
-        "spool/improve",
-    ]);
+    // What somebody else added to the project meanwhile can be in its way.
+    for (theirs, landed, overtaken) in [("", 2, 0), ("OTHER = 1\n", 1, 1)] {
+        let f = on_github();
+        // With the second change in, this waits until the first request is merged.
+        let whole = "import code_, time\nend = time.time() + 20\n\
+            while hasattr(code_, 'ANY') and '\"merge\"' not in open(CALLS).read():\n    \
+            assert time.time() < end\n    time.sleep(0.05)\n";
+        let calls = format!("{:?}", f.root().join("calls"));
+        let whole = whole.replace("CALLS", &calls);
+        fs::write(f.root().join("app/whole.py"), whole).unwrap();
+        f.commit("One that waits");
+        f.git(&["push", "-q", "origin", "main"]);
+        f.program(json!({"ship":{"every_minutes":0}}));
+        f.ci("");
+        assert_eq!(f.round()["delivery"]["stage"], "checking");
+        f.another();
+        f.turns(2);
+        if !theirs.is_empty() {
+            f.git(&["worktree", "add", "-q", "-b", "other", "../other"]);
+            let code = f.root().join("other/code_.py");
+            fs::write(code, format!("{theirs}{CODE}")).unwrap();
+            f.git(&["-C", "../other", "commit", "-qam", "By somebody else"]);
+            f.git(&["push", "-q", "origin", "other:main"]);
+        }
+        f.ci("SUCCESS");
+        let run = ["improve", "run", "improve.json", "--for-seconds", "5"];
+        let done = f.json(&[&run[..], &["--interval-seconds", "1"]].concat());
+        assert_eq!(count(&done), [landed, 0, 0], "{done}");
+        assert_eq!(done["overtaken"], overtaken);
+        assert_eq!(done["delivery"]["merged"], 1);
+        // It is on top of what was merged.
+        f.git(&[
+            "merge-base",
+            "--is-ancestor",
+            "origin/main",
+            "spool/improve",
+        ]);
+        let code = f.git(&["show", "spool/improve:code_.py"]);
+        assert!(code.starts_with(if overtaken == 0 {
+            "ANY = 1"
+        } else {
+            "OTHER = 1"
+        }));
+        // Nothing of a merge that was only tried is left.
+        let tree = f.root().join(".spool/improve/main/tree");
+        let left = f.git(&["-C", tree.to_str().unwrap(), "status"]);
+        assert!(
+            left.ends_with("working tree clean") && !left.contains("merg"),
+            "{left}"
+        );
+    }
 }
 
 #[cfg(unix)]

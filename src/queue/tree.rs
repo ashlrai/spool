@@ -563,25 +563,40 @@ impl Tree {
                 last = String::from_utf8(commit.stdout)?.trim().to_owned();
             }
             made.push(fits.then(|| last.clone()));
-            clean(&last)?;
+            // Otherwise all that is there is in the commit.
+            if tidy || !fits {
+                clean(&last)?;
+            }
         }
         Ok(made)
     }
 
-    /// These commits once more, on top of where the branch is now. One that no
-    /// longer fits gets none.
-    pub(super) fn again(&self, made: &mut [Option<String>]) -> Result<()> {
+    /// Bring these commits together with a branch that moved on meanwhile. Where
+    /// one merge does not do, each is made again, and one that no longer fits
+    /// gets none. Returns what the branch can move to.
+    pub(super) fn meet(&self, made: &mut [Option<String>]) -> Result<Option<String>> {
+        let Some(last) = made.iter().flatten().next_back().cloned() else {
+            return Ok(None);
+        };
+        let head = self.head()?;
+        let both = self.git(&["merge", "--no-commit", "--no-ff", &last], &[])?;
+        if both.success {
+            let files = self.text(&["write-tree"])?;
+            let title = "Bring what landed together";
+            let args = ["commit-tree", &files, "-p", &head, "-p", &last, "-m", title];
+            return self.text(&args).map(Some);
+        }
         let each = made.iter().flatten().map(|commit| {
             let said = self.text(&["log", "-1", "--format=%B", commit])?;
             Ok((self.patch(commit, false)?, said))
         });
-        let each = each.collect::<Result<Vec<_>>>()?;
-        let new = self.stack(&self.head()?, &each, false);
+        let new = self.stack(&head, &each.collect::<Result<Vec<_>>>()?, false)?;
+        // Else Git would still be at the merge.
         self.text(&["reset", "--hard", "HEAD"])?;
-        for (old, new) in made.iter_mut().filter(|c| c.is_some()).zip(new?) {
+        for (old, new) in made.iter_mut().filter(|c| c.is_some()).zip(new) {
             *old = new;
         }
-        Ok(())
+        Ok(made.iter().flatten().next_back().cloned())
     }
 
     /// Move the branch to a commit that passed, from where it was then.
