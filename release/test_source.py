@@ -338,6 +338,21 @@ class SourceTests(unittest.TestCase):
         self.addCleanup(child.kill)
         self.assertEqual(child.returncode, -source.signal.SIGKILL)
 
+    @unittest.skipUnless(os.name == "posix", "process groups")
+    def test_a_timed_out_build_that_exits_before_kill_still_reports_timeout(self):
+        wait = subprocess.Popen.wait
+
+        def timeout(child, timeout=None):
+            if timeout is not None:
+                raise subprocess.TimeoutExpired("cmd", timeout)
+            return wait(child)
+
+        with patch.object(subprocess.Popen, "wait", timeout), \
+                patch("os.killpg", side_effect=ProcessLookupError), \
+                self.assertRaisesRegex(Stop, "source_build_timeout"):
+            Builder.run(self.root, None, [sys.executable, "-I", "-S", "-c", ""],
+                        "source_build_failed", timeout=1)
+
     def prepare_targets(self):
         self.files["desktop/scripts/engine.mjs"] = b"process.env.SPOOL_ENGINE_TARGET_DIR"
         self.files["tests/desktop_bundle.py"] = b"parser.add_argument('--release')"
