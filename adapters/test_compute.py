@@ -813,6 +813,25 @@ class ComputeTests(unittest.TestCase):
                 self.assertEqual(m.main(), 0)
                 self.assertEqual(json.loads(out.getvalue()), {"version": 1, **({"spool": said} if said else {})})
 
+    def test_a_relative_home_never_reads_spool_version_from_the_current_directory(self):
+        record = {"places": {"cli": {"kind": "cli", "version": "0.2.0"}}}
+        previous = os.getcwd()
+        with tempfile.TemporaryDirectory() as root:
+            for folder in ("", "work"):
+                updates = Path(root, folder, ".local/share/spool/updates")
+                updates.mkdir(parents=True)
+                (updates / "auto.json").write_text(json.dumps(record))
+            try:
+                os.chdir(root)
+                for folder in ("", "work"):
+                    with contextlib.redirect_stdout(io.StringIO()) as out, \
+                            patch.object(m.Path, "home", return_value=Path(folder)), \
+                            patch.object(m, "collect", return_value={"version": 1}):
+                        self.assertEqual(m.main(), 0)
+                        self.assertEqual(json.loads(out.getvalue()), {"version": 1})
+            finally:
+                os.chdir(previous)
+
     def test_unavailable_host_returns_a_fixed_error_with_no_diagnostics(self):
         out = io.StringIO()
         with patch.object(m, "collect", side_effect=OSError("private machine path")), \
