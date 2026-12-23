@@ -160,6 +160,25 @@ pub(in crate::queue) fn prepare<'a>(
     Ok(feeds)
 }
 
+fn apply_clean(feed: &mut Prepared<'_>, clean: &BTreeSet<String>) -> Result<()> {
+    if clean.is_empty() {
+        return Ok(());
+    }
+    feed.scanner.load_clean()?;
+    let mut changed = false;
+    for target in 0..feed.template.targets.len() {
+        let job = format!("find-{}", hash(&feed.template.snapshot(target)?.identity)?);
+        if clean.contains(&job) && feed.scanner.clean.get(&target) != Some(&job) {
+            feed.scanner.clean.insert(target, job);
+            changed = true;
+        }
+    }
+    if changed {
+        feed.scanner.save_clean()?;
+    }
+    Ok(())
+}
+
 // Identical inputs need one verdict. The job ID binds the mission, sources,
 // verifier and pool, so a differing sibling still runs its own check.
 fn share_verdict(
@@ -316,6 +335,15 @@ pub(in crate::queue) fn follow(
     let mut wake = Instant::now();
     let mut refill = false;
     let mut clean = BTreeSet::new();
+    for feed in &mut feeds {
+        feed.scanner.load_clean()?;
+        clean.extend(feed.scanner.clean.values().cloned());
+    }
+    if feeds.len() > 1 {
+        for feed in &mut feeds {
+            apply_clean(feed, &clean)?;
+        }
+    }
     loop {
         rotate(&mut feeds)?;
         for feed in &feeds {
@@ -449,21 +477,7 @@ pub(in crate::queue) fn follow(
                     Err(error) => return Err(error),
                 };
                 feed.cap = Capacity::load(feed.scanner.q, &feed.template, &feed.scanner.opts.id)?;
-                if !clean.is_empty() {
-                    feed.scanner.load_clean()?;
-                    let mut changed = false;
-                    for target in 0..feed.template.targets.len() {
-                        let job =
-                            format!("find-{}", hash(&feed.template.snapshot(target)?.identity)?);
-                        if clean.contains(&job) && feed.scanner.clean.get(&target) != Some(&job) {
-                            feed.scanner.clean.insert(target, job);
-                            changed = true;
-                        }
-                    }
-                    if changed {
-                        feed.scanner.save_clean()?;
-                    }
-                }
+                apply_clean(feed, &clean)?;
             }
         }
     }
