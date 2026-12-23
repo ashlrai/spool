@@ -4,7 +4,7 @@
 use crate::{
     Permissions, activity,
     characters::{Account, Cell, End, Hue, Scene, Thread, draw, moves},
-    models, overview,
+    overview,
     spec::{Map, Pool, read},
     terminal::{Filled, size},
     trace::many,
@@ -209,9 +209,8 @@ fn safe(text: &str) -> String {
 
 /// The accounts that work here, and which of them a worker belongs to.
 fn accounts(state: &Path, path: &Path) -> Result<(Vec<Account>, Map<usize>)> {
-    let mut pool: Pool = read(path)?;
+    let pool: Pool = read(path)?;
     pool.validate()?;
-    models::attach(&mut pool, state)?;
     let allowed = Permissions {
         all_in: true,
         ..Permissions::default()

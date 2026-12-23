@@ -46,9 +46,6 @@ pub struct Options {
     /// Let agents work that may cost money, where Spool cannot see who pays. Without it, a terminal asks.
     #[arg(long, requires = "project")]
     may_cost_money: bool,
-    /// Follow signed-in Claude, Codex, Antigravity and included Devin channels after qualification.
-    #[arg(long, requires = "connect")]
-    follow_models: bool,
     /// Pin the model covered by your Z.ai Coding Plan. Required for --connect glm.
     #[arg(long, requires = "connect", value_name = "MODEL")]
     glm_model: Option<String>,
@@ -64,8 +61,13 @@ pub struct Options {
     /// Use a metered Devin model instead of requiring included SWE High.
     #[arg(long, requires = "devin_workspace", value_name = "UID")]
     devin_model: Option<String>,
-    /// Qualify an exact non-SWE UID only while the signed-in CLI marks it Free.
-    #[arg(long, requires_all = ["devin_workspace","follow_models"], conflicts_with = "devin_model", value_name = "UID")]
+    /// Use this non-SWE UID only while the signed-in CLI marks it Free.
+    #[arg(
+        long,
+        requires = "devin_workspace",
+        conflicts_with = "devin_model",
+        value_name = "UID"
+    )]
     devin_preview: Option<String>,
     /// Ask bundled writers for exact text replacements. Readers are unchanged.
     #[arg(long)]
@@ -89,7 +91,7 @@ const CLAUDE_USAGE: [(&str, &str); 2] = [
         include_str!("../adapters/claude-usage/package-lock.json"),
     ),
 ];
-pub(crate) const SOURCE: &str = "def free_slots(total, busy):\n    return max(0, total + busy)\n";
+const SOURCE: &str = "def free_slots(total, busy):\n    return max(0, total + busy)\n";
 // Compare bytes instead of importing a model's proposed Python program.
 pub(crate) const CHECK: &str = r#"from pathlib import Path
 
@@ -222,7 +224,7 @@ fn starter_pool(
             id.into(),
             Resource {
                 target: None,
-                follow: None,
+                _follow: (),
                 windows: vec![],
                 group: group.into(),
                 command,
@@ -393,7 +395,7 @@ fn starter_pool(
     }
     Pool {
         version: 1,
-        model_sources: Map::new(),
+        _model_sources: (),
         windows: Map::new(),
         collectors: Map::new(),
         groups,
@@ -577,21 +579,6 @@ fn setup_steps<'a>(root: &'a Path, pool: &'a Pool, connected: bool) -> Vec<Step<
             pool.collectors.keys().map(String::as_str).collect(),
         );
     }
-    if !pool.model_sources.is_empty() {
-        let sources = || pool.model_sources.keys().map(String::as_str).collect();
-        add(
-            "discover-models",
-            "See which models each one offers",
-            vec!["spool", "models", "--refresh"],
-            sources(),
-        );
-        add(
-            "qualify-models",
-            "Try new models on one small repair",
-            vec!["spool", "models", "--qualify", "--all-in", "--live"],
-            sources(),
-        );
-    }
     if connected {
         // A forecast reads the ledger and never polls a provider or starts work.
         add(
@@ -648,7 +635,6 @@ pub fn init(options: Options) -> Result<Value> {
         connect,
         project,
         may_cost_money,
-        follow_models,
         glm_model,
         openai_model,
         anthropic_model,
@@ -681,11 +667,10 @@ pub fn init(options: Options) -> Result<Value> {
         ensure!(
             devin_workspace.is_some()
                 && devin_model.is_none()
-                && follow_models
                 && crate::providers::public_id(uid)
                 && uid.split(['-', '_', '.']).next() != Some("swe")
                 && pinned(uid),
-            "pin one non-SWE Devin preview UID with --follow-models"
+            "name one exact non-SWE model of Devin with --devin-preview"
         );
     }
     let grants = [("openai", openai_model), ("anthropic", anthropic_model)];
@@ -898,9 +883,6 @@ pub fn init(options: Options) -> Result<Value> {
             pool.groups.insert(r.group.clone(), group);
         }
     }
-    if follow_models {
-        crate::models::configure(&mut pool, &root)?;
-    }
     pool.validate()?;
     let team = pool.actions.get("team");
     let budget = team.map_or(3, |action| action.units(&pool));
@@ -936,7 +918,6 @@ pub fn init(options: Options) -> Result<Value> {
     }
     let mut scripts = kit::SCRIPTS.to_vec();
     scripts.retain(|(name, _)| match *name {
-        kit::MODELS => follow_models,
         kit::CLAUDE => claude_cli,
         _ => true,
     });

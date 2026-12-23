@@ -14,7 +14,7 @@ use std::{
     path::Path,
 };
 
-pub(crate) const SCRIPTS: [(&str, &str); 16] = [
+pub(crate) const SCRIPTS: [(&str, &str); 15] = [
     ("runtime.py", include_str!("../adapters/runtime.py")),
     ("worker.py", include_str!("../adapters/worker.py")),
     ("fence.py", include_str!("../adapters/fence.py")),
@@ -35,11 +35,9 @@ pub(crate) const SCRIPTS: [(&str, &str); 16] = [
     ("desktop.py", include_str!("../adapters/desktop.py")),
     ("watch.py", include_str!("../adapters/watch.py")),
     ("desktop.swift", include_str!("../adapters/desktop.swift")),
-    (MODELS, include_str!("../adapters/models.py")),
     (CLAUDE, include_str!("../adapters/claude-usage/read.mjs")),
 ];
-/// Only a pool that asked for them has these two.
-pub(crate) const MODELS: &str = "models.py";
+/// Only a pool that asked for it has this one.
 pub(crate) const CLAUDE: &str = "claude-usage/read.mjs";
 /// What this version's reader was tried with. Only npm can bring another one.
 pub(crate) const PACKAGE: (&str, &str) = (
@@ -49,7 +47,7 @@ pub(crate) const PACKAGE: (&str, &str) = (
 
 /// Those of v0.1.8, which did not note yet what it wrote. Its worker is among
 /// the ones that peers may have.
-const FIRST: [&str; 11] = [
+const FIRST: [&str; 10] = [
     "4c6af53f8639399eaefcfbc577bb3404745c575d4c5180b09d8b81bf374b5c8a", // usage.py
     "594ca9170ca2199764d19dba26d95a510cf366589e6a2ea2eeca443455d8d92b", // visible.py
     "abb5f40267503aaa68ceaff0187ed39c8a5deeb39363c0f7dfb35c6c1811ee8a", // dashboard.py
@@ -59,7 +57,6 @@ const FIRST: [&str; 11] = [
     "87dc7a50b5e3b3e9105534f8f9994b10d39a10834fde7e9252f169a0c439e185", // desktop.py
     "2c18fc8cf7b64e7da2e7245c2dfaa523856e2b0c67bb5d7de1a1d7802cf8c47c", // watch.py
     "a85722ba5a65e4213ee179167dec27e30983f1a1862c0e7dead8b2d8aa12ca07", // desktop.swift
-    "64657261a434f4cc37129f4a89c38ad0ab211e91911fefaf74b009a2acea7599", // models.py
     "b3a3c3467bce6ce5852fecca94349a5ed847109454e570c6220a6f253dc553d9", // read.mjs
 ];
 
@@ -221,7 +218,7 @@ mod tests {
                 root: tempfile::tempdir().unwrap(),
             };
             let mut scripts = SCRIPTS.to_vec();
-            scripts.retain(|(name, _)| !["fence.py", MODELS, CLAUDE].contains(name));
+            scripts.retain(|(name, _)| !["fence.py", CLAUDE].contains(name));
             for (name, text) in &mut scripts {
                 if *name == "usage.py" {
                     *text = "print('an earlier version')\n";
@@ -271,7 +268,6 @@ mod tests {
         assert_eq!(old.has("usage.py"), ours("usage.py"));
         assert_eq!(old.has("fence.py"), ours("fence.py"));
         // Nobody asked for these.
-        assert!(!old.dir().join(MODELS).exists());
         assert!(!old.dir().join("claude-usage").exists());
         let notes = old.has(NOTES);
         let time = |name| fs::metadata(old.dir().join(name)).unwrap().modified();
@@ -339,14 +335,15 @@ mod tests {
     fn a_script_that_not_every_pool_has_comes_back_where_it_was() {
         let old = Old::new();
         old.renew();
-        old.write(MODELS, "print('mine')\n");
-        assert!(old.renew()[0].contains("left as it is: models.py."));
-        fs::remove_file(old.dir().join(MODELS)).unwrap();
+        fs::create_dir(old.dir().join("claude-usage")).unwrap();
+        old.write(CLAUDE, "// mine\n");
+        assert!(old.renew()[0].contains("left as it is: claude-usage/read.mjs."));
+        fs::remove_file(old.dir().join(CLAUDE)).unwrap();
         assert_eq!(
             old.renew(),
-            ["Brought up to date beside your pool: models.py."]
+            ["Brought up to date beside your pool: claude-usage/read.mjs."]
         );
-        assert_eq!(old.has(MODELS), ours(MODELS));
+        assert_eq!(old.has(CLAUDE), ours(CLAUDE));
     }
 
     #[test]

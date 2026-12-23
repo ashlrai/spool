@@ -355,7 +355,7 @@ fn decide(pool: &Pool, l: &mut Ledger, p: &Panel, at: u64, native: bool) -> Resu
 // Never infer a refill of one allowance from a change to a different one.
 #[cfg(test)]
 thread_local! {
-    static BALANCE_SCANS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    static BALANCE_SCANS: std::cell::Cell<u32> = std::cell::Cell::new(0);
 }
 
 fn companions(pool: &Pool, l: &Ledger, p: &Panel, at: u64) -> Map<Reading> {

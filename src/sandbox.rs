@@ -144,14 +144,13 @@ pub(crate) fn prove(pool: &Pool) -> Result<()> {
     };
     // Held during the trial, so that jobs which start together share it.
     let mut proved = PROVED.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some((last, at, err)) = proved.as_ref()
-        && last == inside
-        && at.elapsed() < PROVED_FOR
-    {
-        return match err {
-            Some(msg) => bail!("{msg}"),
-            None => Ok(()),
-        };
+    if let Some((last, at, err)) = proved.as_ref() {
+        if last == inside && at.elapsed() < PROVED_FOR {
+            return match err {
+                Some(msg) => bail!("{msg}"),
+                None => Ok(()),
+            };
+        }
     }
     let mut ended = String::new();
     for program in HARMLESS {

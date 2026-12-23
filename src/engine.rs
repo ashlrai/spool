@@ -1973,7 +1973,7 @@ impl Engine<'_> {
             unused()?;
             fs::create_dir_all(&dir)?;
         }
-        let _guard = lock(&dir.join("lock"))?;
+        let _guard = lock_run(&dir)?;
         if fresh {
             // Another process may have planned this run before the lock.
             unused()?;

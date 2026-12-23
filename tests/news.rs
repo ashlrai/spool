@@ -672,8 +672,26 @@ fn maintenance_pins_the_approved_mission_and_readers() {
     assert_eq!(policy["news_readers"], json!(["solo"]));
     assert_eq!(policy["improve"]["sha256"].as_str().unwrap().len(), 64);
     // Older policies keep the same fields and digest.
-    let plain = f.json(&["upkeep", "configure", "--models"])["policy"].clone();
+    let plain = f.json(&["upkeep", "configure", "--integrations"])["policy"].clone();
     assert!(plain.get("news").is_none() && plain.get("improve").is_none());
+}
+
+/// An earlier version could also look after models. Nothing does that any more.
+#[test]
+fn an_approval_for_models_alone_counts_as_none_and_others_stay_valid() {
+    let f = Factory::new();
+    let args = ["upkeep", "configure", "--integrations"];
+    let mut policy = f.json(&args)["policy"].clone();
+    let sha = policy["pool_sha256"].as_str().unwrap();
+    let path = f.root().join(format!(".spool/upkeep-policy-{sha}.json"));
+    for (integrations, approved) in [(true, true), (false, false)] {
+        policy["models"] = json!(true);
+        policy["qualify"] = json!(true);
+        policy["integrations"] = json!(integrations);
+        fs::write(&path, policy.to_string()).unwrap();
+        let status = f.json(&["upkeep", "status"]);
+        assert_eq!(!status["policy"].is_null(), approved, "{status}");
+    }
 }
 
 #[cfg(unix)]

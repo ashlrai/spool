@@ -353,8 +353,8 @@ mod tests {
         }
     }
 
-    /// Every model that Spool names in its own sources, and those that the pages
-    /// behind `spool models` listed when the prices were read.
+    /// Every model that Spool names in its own sources, and those that the makers'
+    /// pages listed when the prices were read.
     #[test]
     fn every_known_model_has_a_price_or_a_reason() {
         fn names(path: &Path, found: &mut Vec<String>) {

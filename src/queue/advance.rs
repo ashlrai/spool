@@ -609,5 +609,8 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: Options) -
                 Duration::from_millis(100).min(end.saturating_duration_since(Instant::now())),
             );
         }
+        if Instant::now() >= end {
+            return producer.advance(Some(end));
+        }
     }
 }

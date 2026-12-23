@@ -698,7 +698,7 @@ fn live_progress_tracks_refills_and_clears_after_authority_failure() {
 fn reviewed_repository_suite_finds_missing_bounds_and_fits_default_worker_input() {
     let d = Example::new();
     let sources = [
-        "src/models.rs",
+        "src/teammates.rs",
         "src/storage.rs",
         "src/batch.rs",
         "src/browser.rs",
@@ -748,8 +748,8 @@ fn reviewed_repository_suite_finds_missing_bounds_and_fits_default_worker_input(
         );
     }
     d.write(
-        "src/models.rs",
-        &format!("{}// unrelated edit\n", d.read("src/models.rs")),
+        "src/teammates.rs",
+        &format!("{}// unrelated edit\n", d.read("src/teammates.rs")),
     );
     assert_eq!(
         d.run(&args)["counts"],

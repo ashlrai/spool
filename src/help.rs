@@ -1,7 +1,7 @@
 //! How people and agents find the right command: help in groups, an example
 //! for every command, and answers to mistakes that say what to type instead.
 use crate::spec::{Pool, read};
-use crate::{Cli, Permissions, docs, factories, models, overview, service, show};
+use crate::{Cli, Permissions, docs, factories, overview, service, show};
 use anyhow::Result;
 use clap::builder::styling::{Style, Styles};
 use clap::error::{ContextKind, ErrorKind};
@@ -355,10 +355,9 @@ pub fn hello(path: &Path) -> Result<Value> {
         );
         return Ok(json!({"summary": summary, "next": next}));
     }
-    let mut pool: Pool = read(path)?;
+    let pool: Pool = read(path)?;
     pool.validate()?;
     let state = path.canonicalize()?.with_file_name(".spool");
-    models::attach(&mut pool, &state)?;
     let allowed = Permissions {
         all_in: true,
         ..Permissions::default()
@@ -519,7 +518,6 @@ spool pool --connect opencode --project /absolute/path/to/repository
 spool providers
 spool providers --refresh --fleet
 spool models
-spool models --refresh
 spool integrations
 spool integrations --refresh --fleet
 spool offers
