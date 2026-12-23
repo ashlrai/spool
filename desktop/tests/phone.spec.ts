@@ -695,6 +695,8 @@ test('a bad line never stops the page, and what it shows then says its age',asyn
   await tab(page,'Now')
   const head=page.locator('header'),state='**/api/state',back=()=>soon(page,expect=>expect(head).toHaveText('AtlasWorking'))
   await back()
+  // The queue works a moment before its first call begins. Until then nobody knows who is on it.
+  await soon(page,expect=>expect(page.locator('.cards')).toContainText('Local model'))
   // The page gives a request up after some seconds. From here on it does so after parts of one.
   await page.evaluate(()=>{const real=AbortSignal.timeout.bind(AbortSignal);AbortSignal.timeout=ms=>real(ms/50)})
 

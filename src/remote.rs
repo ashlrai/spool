@@ -962,12 +962,13 @@ impl Server {
     fn collect(&self) -> Result<Value> {
         let pool: Pool = spec::read(&self.pool)?;
         pool.validate()?;
-        let report = overview::run(&pool, &self.state, overview::Options::offline())?;
         let hour = activity::Options {
             minutes: 60,
             all: true,
         };
+        // The calls first. So the job of each one that works already names it.
         let live = activity::run(&self.state, &hour)?;
+        let report = overview::run(&pool, &self.state, overview::Options::offline())?;
         let queue = &report["queue"];
         let known = self.reviewed.as_deref();
         let reviewed = known.is_none_or(|known| report["pool_sha256"] == known);

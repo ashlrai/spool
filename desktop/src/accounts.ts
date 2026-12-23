@@ -39,16 +39,20 @@ export function arranged(app:App,{layout:{pool},change}:LayoutState){
     set:({order=[],...patch}:Partial<Layout['pool']>)=>change({pool:{...pool,...patch,order:[...order,...pool.order]}})}
 }
 
-const words:Partial<Record<Limit['state'],string>>={used_up:'used up',unread:'not read',started_over:'started over',ended:'ended'}
+const words:Partial<Record<Limit['state'],string>>={used_up:'used up',blocked:'blocked',unread:'not read',started_over:'started over',ended:'ended'}
 /** A time in one number of two digits. That is enough for a glance, and the tooltip has the exact one. */
 export function roughly(seconds:number){
   const minutes=Math.max(1,Math.round(seconds/60)),hours=Math.round(minutes/60)
   return minutes<100?minutes+'m':hours<48?hours+'h':Math.round(hours/24)+'d'
 }
-/** The share of a limit that is left or used. */
-export const share=(l:Limit,used:boolean)=>l.percent_left==null?'':about(used?100-l.percent_left:l.percent_left)
+/** The share of a limit that is left or used, or its dollars. */
+export const share=(l:Limit,used:boolean)=>l.dollars_left!=null&&l.dollars!=null?dollars(used?l.dollars-l.dollars_left:l.dollars_left):
+  l.percent_left==null?'':about(used?100-l.percent_left:l.percent_left)
+/** Cents say nothing about hundreds of dollars. */
+const dollars=(n:number)=>'$'+n.toFixed(n>=100||!n?0:2)
 /** What stands in place of a number that nobody has, or that says nothing any more. */
-export const instead=(l:Limit,now:number)=>l.state==='used_up'&&l.resets_at?'back in '+roughly(l.resets_at-now):words[l.state]??''
+export const instead=(l:Limit,now:number)=>l.resets_at&&l.state==='used_up'?'back in '+roughly(l.resets_at-now):
+  l.resets_at&&l.state==='blocked'?'blocked for '+roughly(l.resets_at-now):words[l.state]??''
 
 const states:Record<string,string>={signed_out:'signed out',too_new:'too new for this Spool',unread:'not read yet',unchecked:'not checked yet',needs_key:'needs a key',no_limit:'no limit for conversations'}
 /** What stands in place of a number: nothing where the limits say it all. */
@@ -67,9 +71,9 @@ export function news(a:Account,now:number,brief=false):[string,boolean]{
 }
 export const tightest=(a:Account)=>a.limits.find(l=>l.tightest)
 /** Whether nothing can be had from it now. */
-export const resting=(a:Account)=>['used_up','paused','ended','signed_out','too_new','offline'].includes(a.state)
+export const resting=(a:Account)=>['used_up','blocked','paused','ended','signed_out','too_new','offline'].includes(a.state)
 /** "54% left", or the word for why there is no number. */
-export const said=(l:Limit,used:boolean)=>words[l.state]??share(l,used)+(used?' used':' left')
+export const said=(l:Limit,used:boolean)=>words[l.state]??(l.estimated?'about ':'')+share(l,used)+(used?' used':' left')
 /** "used up, back in 3h", where anything says when. */
 export const usedUp=(until:number|null|undefined,now:number)=>'used up'+(until&&until>now?', back in '+roughly(until-now):'')
 /** What is left of an account and for how long: "54% left, resets in 3d". */
@@ -77,6 +81,7 @@ export function standing(a:Account,now:number,used:boolean){
   const [word]=news(a,now,true),l=tightest(a)
   if(stateOf(a,now)||!l)return word
   if(l.state==='used_up')return usedUp(l.resets_at,now)
+  if(l.state==='blocked')return instead(l,now)
   const end=l.state==='current'?l.resets_at??l.ends_at:null
   return said(l,used)+(word?', '+word:end?(l.resets_at?', resets in ':', ends in ')+roughly(end-now):'')
 }
