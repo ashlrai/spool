@@ -165,16 +165,27 @@ pub(super) fn register(p: &Producer) -> Result<Value> {
         );
     }
     let open = open_dir(q);
-    if !open.try_exists()? {
+    if !is_real_dir(&open)? {
         // Index every earlier plan too, and publish the index only once it is whole.
+        // A symlink here points at another directory; replace the link, not its target.
         let next = open.with_extension("next");
+        if next.symlink_metadata().is_ok_and(|m| !m.is_dir()) {
+            fs::remove_file(&next)?;
+        }
         fs::create_dir_all(&next)?;
         for earlier in ids(q)? {
             fs::write(next.join(earlier), b"")?;
         }
+        if open.symlink_metadata().is_ok() {
+            fs::remove_file(&open)?;
+        }
         fs::rename(next, &open)?;
     }
-    fs::write(open_path(q, id)?, b"")?;
+    let marker = open_path(q, id)?;
+    if let Ok(meta) = marker.symlink_metadata() {
+        ensure!(meta.is_file(), "plan registration changed");
+    }
+    fs::write(&marker, b"")?;
     save(&dest, &item)?;
     reply(&item, false)
 }
@@ -238,6 +249,15 @@ fn ids(q: &Queue) -> Result<BTreeSet<String>> {
     Ok(names)
 }
 
+fn is_real_dir(path: &Path) -> Result<bool> {
+    // Only a directory inode counts. A symlink names some other place.
+    match path.symlink_metadata() {
+        Ok(meta) => Ok(meta.is_dir()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+
 fn open_dir(q: &Queue) -> PathBuf {
     // An `open` directory may be partial. Never trust one; this index replaces it.
     q.dir.join("registered").join("open-v2")
@@ -250,6 +270,10 @@ fn open_path(q: &Queue, id: &str) -> Result<PathBuf> {
 }
 
 fn close_open(q: &Queue, id: &str) -> Result<()> {
+    // Removing through a symlink would delete another directory's file.
+    if !is_real_dir(&open_dir(q))? {
+        return Ok(());
+    }
     match fs::remove_file(open_path(q, id)?) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -259,7 +283,8 @@ fn close_open(q: &Queue, id: &str) -> Result<()> {
 
 fn open_ids(q: &Queue) -> Result<BTreeSet<String>> {
     let dir = open_dir(q);
-    if !dir.try_exists()? {
+    // A symlink would list another directory and hide plans that are still open.
+    if !is_real_dir(&dir)? {
         return ids(q);
     }
     let mut names = BTreeSet::new();

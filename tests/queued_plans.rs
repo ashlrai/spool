@@ -811,3 +811,42 @@ fn drifted_plan_leaves_the_open_index_when_claim_invalidates_it() {
     assert_eq!(open_count(), 0);
     assert_eq!(d.calls(), 0);
 }
+
+#[test]
+fn a_symlinked_open_index_cannot_change_another_file() {
+    let d = Shift::new(&["fix", "other"]);
+    d.enqueue("fix", false);
+    d.enqueue("other", false);
+    let open = d.root().join(".spool/queue/registered/open-v2");
+    let outside = d.root().join("outside");
+    fs::create_dir(&outside).unwrap();
+    // One plan name is present, so following the link would hide the other plan
+    // and then unlink this file when that plan finished.
+    fs::write(outside.join("fix"), "PRIVATE_OUTSIDE").unwrap();
+    fs::remove_dir_all(&open).unwrap();
+    std::os::unix::fs::symlink(&outside, &open).unwrap();
+    let report = d.run(&["work", "--all-in"]);
+    verified(&report, "fix");
+    verified(&report, "other");
+    assert_eq!(
+        fs::read_to_string(outside.join("fix")).unwrap(),
+        "PRIVATE_OUTSIDE"
+    );
+    assert_eq!(d.calls(), 4);
+
+    let again = Shift::new(&["old", "new"]);
+    again.enqueue("old", false);
+    let open = again.root().join(".spool/queue/registered/open-v2");
+    let outside = again.root().join("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("kept"), "PRIVATE_OUTSIDE").unwrap();
+    fs::remove_dir_all(&open).unwrap();
+    std::os::unix::fs::symlink(&outside, &open).unwrap();
+    again.enqueue("new", false);
+    assert!(open.symlink_metadata().unwrap().is_dir());
+    assert!(!outside.join("new").exists());
+    assert_eq!(
+        fs::read_to_string(outside.join("kept")).unwrap(),
+        "PRIVATE_OUTSIDE"
+    );
+}
