@@ -1,6 +1,6 @@
 .nowList{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:0 28px;list-style:none;margin:0;padding:0}
 .nowList li,.laneNow li{display:flex;align-items:center;gap:4px;min-width:0}
-.nowList li{height:48px;border-bottom:1px solid var(--rule)}
+.nowList li{height:48px}
 .nowList li[aria-hidden]{visibility:hidden}
 .nowCall{flex:1;min-width:0;height:100%;justify-content:flex-start;gap:12px;text-align:left;color:var(--soft);font-weight:430;border-radius:5px}
 .nowName{flex:1;display:flex;min-width:0;white-space:pre}

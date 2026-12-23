@@ -1,10 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
 import { Ellipsis } from 'lucide-react'
-import { ahead, arranged, helpFor, later, remark, resting, roughly, said, share, spoken, stateOf, tightest } from './accounts'
+import { arranged, helpFor, instead, later, news, resting, roughly, said, share, spoken, tightest } from './accounts'
 import { Brand } from './brands'
 import { PoolSettings, useSort } from './Customize'
 import type { LayoutState } from './layout'
-import { duration, elapsed, formatNum, jobName, jobsOf, workerName, workerState } from './model'
+import { duration, formatNum, jobName, jobsOf, workerName, workerState } from './model'
 import { hostIn, hostName, loginOf } from './names'
 import { beside, useTip } from './Tip'
 import type { Account, Limit, Snapshot } from './types'
@@ -63,11 +63,11 @@ export function Pool({app,state}:{app:App;state:LayoutState}){
     {open&&<div className="poolMenu customizeBody" role="group" aria-label="Arrange the resource pool" ref={menu}><PoolSettings app={app} state={state}/></div>}
     {cut&&!mini&&<div className="poolFirst">{([['runs_out_at','runs out'],['resets_at','resets']] as const).map(([key,what])=>{
       const next=first(key)
-      return next&&<button key={key} onClick={()=>find(`[data-account="${CSS.escape(next.a.id)}"]`).focus()}><b>{short(next.a)}</b><span className={key==='runs_out_at'?'warn':undefined}>{what} in {roughly(duration(next.at-app.now))}</span></button>})}</div>}
+      return next&&<button key={key} onClick={()=>find(`[data-account="${CSS.escape(next.a.id)}"]`).focus()}><b>{short(next.a)}</b><span className={key==='runs_out_at'?'warn':undefined}>{what} in {roughly(next.at-app.now)}</span></button>})}</div>}
     <div className={'poolList'+(pool.brief?' brief':'')} onKeyDown={keys} ref={list}>{groups.map(({name,accounts})=>{
       const rows=accounts.filter(a=>shown.includes(a.id))
       return rows.length>0&&<section key={name} aria-label={name}>
-        {!mini&&<h3>{name}{name===top?.name&&<><span>{pool.used?'used':'left'}</span><span>{!pool.brief&&'resets'}</span></>}</h3>}
+        {!mini&&<h3>{name}{name===top?.name&&<><span>{pool.used?'used':'left'}</span><span>resets</span></>}</h3>}
         <ul>{rows.map(a=><li key={a.id} className={drag===a.id?'moving':undefined} {...row(a.id)}>
           <Row app={app} a={a} mini={mini} brief={pool.brief} used={pool.used} quiet={open||drag!==null} stop={a.id===stop} onStop={()=>setAt(a.id)}/></li>)}</ul>
       </section>})}
@@ -77,28 +77,28 @@ export function Pool({app,state}:{app:App;state:LayoutState}){
 }
 
 function Row({app,a,mini,brief,used,quiet,stop,onStop}:{app:App;a:Account;mini:boolean;brief:boolean;used:boolean;quiet:boolean;stop:boolean;onStop:()=>void}){
-  const {now}=app,state=stateOf(a,now),tight=tightest(a),help=helpFor(a)
-  const name=<span className="accountName"><Brand id={a.mark??'local'} size={17}/><b>{brief?short(a):a.name}</b></span>
-  // What stands in place of a number, or what helps where there never was one.
-  const line=!a.never_read?brief&&a.state==='unchecked'?'':state:brief?'':help?.[0]
+  const {now}=app,tight=tightest(a),help=helpFor(a),name=<b>{brief?short(a):a.name}</b>
+  const [word,warn]=a.never_read||brief&&a.state==='unchecked'?[brief?'':help?.[0],false]:news(a,now,brief)
   const {on,tip}=useTip(()=><AccountTip s={app.snapshot!} a={a} now={now} used={used}/>,quiet)
   const open=()=>help?help[1](app,a):a.limits.length?app.navigate('usage'):a.workers.length===1?app.open({type:'agent',id:a.workers[0]}):app.navigate('agents')
   return <><button className={'account'+(resting(a)?' resting':'')+(a.never_read?' later':'')} data-thread={a.mark??''} data-account={a.id} aria-label={spoken(a,now,used)+(help?'. '+help[0]:'')}
     aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" tabIndex={stop?0:-1} onClick={open} {...on} onFocus={e=>{onStop();on.onFocus?.(e)}}>
-    {mini?<Ring a={a}/>:brief&&tight&&!state&&!a.never_read?<LimitRow l={tight} now={now} used={used} brief>{name}</LimitRow>:<>
-      {name}{line&&<small className={a.state==='signed_out'?'warn':undefined}>{line}</small>}
-      {!brief&&!a.never_read&&a.limits.map(l=><LimitRow key={l.id} l={l} now={now} used={used}><span>{l.name.replace(/-hour\b/,'h')}</span></LimitRow>)}
-    </>}
+    {mini?<Ring a={a}/>:<><Brand id={a.mark??'local'} size={17}/>
+      {brief?<LimitRow l={a.never_read?undefined:tight} now={now} used={used} word={word} warn={warn}>{name}</LimitRow>:<>
+        {name}{word&&<small className={warn?'warn':undefined}>{word}</small>}
+        {!a.never_read&&a.limits.map(l=><LimitRow key={l.id} l={l} now={now} used={used}><span>{l.name.replace(/-hour\b/,'h')}</span></LimitRow>)}
+      </>}</>}
   </button>{tip}</>
 }
 
-/** Its number and time stand in columns. A word for what is not as usual stands at the end of the thread. */
-function LimitRow({l,now,used,brief,children}:{l:Limit;now:number;used:boolean;brief?:boolean;children:ReactNode}){
-  const word=remark(l,now)
-  return <span className={'limit '+l.state}>{children}
-    <b className={l.state==='used_up'||l.runs_out_at?'warn':undefined}>{share(l,used)}</b><time>{ahead(l,now,brief)}</time>
-    <span className="limitThread"><Strand left={l.percent_left}/>{word&&<small className={l.state==='used_up'?'warn':undefined}>{word}</small>}</span>
-  </span>
+/** Its number and its time stand in columns, and a word in place of both where they would say nothing.
+    So every thread is as long as the others. Only one line for each account hands over a word. */
+function LimitRow({l,now,used,word,warn,children}:{l?:Limit;now:number;used:boolean;word?:string;warn?:boolean;children:ReactNode}){
+  const said=word||l&&instead(l,now),end=l&&(l.resets_at??(word==null?null:l.ends_at))
+  return <span className={'limit '+(l?.state??'')}>{children}
+    {said?<em className={warn||l?.state==='used_up'?'warn':undefined}>{said}</em>:
+      l&&<><span className={l.runs_out_at?'warn':undefined}>{share(l,used)}</span><time>{end&&roughly(end-now)}</time></>}
+    {l&&<Strand left={l.percent_left}/>}</span>
 }
 
 /** The thread of a limit is its meter. It has the color of whatever says `data-thread` around it. */
@@ -124,7 +124,9 @@ const tidy=(text:string)=>text.replace(/'/g,'’')
 /** All there is to know about an account. There is nothing in it to click. */
 function AccountTip({s,a,now,used}:{s:Snapshot;a:Account;now:number;used:boolean}){
   const first=s.workers[a.workers[0]],login=first&&loginOf(first.provider,first.peer)
-  const reads=[...new Set(a.limits.map(l=>l.read_at))],once=reads.length===1?reads[0]:undefined
+  // What holds for all limits is said once.
+  const same=<K extends 'read_at'|'help'>(key:K)=>a.limits.every(l=>l[key]===a.limits[0][key])?a.limits[0]?.[key]:undefined
+  const read=(at:number)=>'Read '+(now-at<60?'just now':roughly(now-at)+' ago')+'. ',at=same('read_at'),help=same('help')
   const jobs=a.workers.flatMap(id=>jobsOf(s,id).map(job=>[workerName(id),jobName(job.id)]))
   // Those that do nothing now, by the reason.
   const idle=new Map<string,string[]>()
@@ -147,9 +149,9 @@ function AccountTip({s,a,now,used}:{s:Snapshot;a:Account;now:number;used:boolean
           {l.runs_out_at&&<span className="warn">At this pace it runs out {clock(l.runs_out_at,now)}, in {duration(l.runs_out_at-now)}. </span>}
           {l.lasts_until_reset&&'At this pace it lasts until then. '}
           {l.only_for&&'Only for '+l.only_for.map(workerName).join(', ')+'. '}
-          {l.note&&tidy(l.note)+' '}{!once&&l.read_at&&'Read '+elapsed(l.read_at,now).toLowerCase()+'. '}{l.help&&tidy(l.help)}</p>
+          {l.note&&tidy(l.note)+' '}{!at&&l.read_at&&read(l.read_at)}{!help&&l.help&&tidy(l.help)}</p>
       </section>})}
-    {once&&<p>Read {elapsed(once,now).toLowerCase()}.</p>}
+    {(at||help)&&<p>{at&&read(at)}{help&&tidy(help)}</p>}
     {a.free_reset&&<p>There is a free reset. It can be used until {clock(a.free_reset.use_by,now).replace(/^at /,'')}.</p>}
     {(jobs.length>0||idle.size>0)&&<ul>
       {jobs.slice(0,4).map(([name,job])=><li key={name+job}><b>{name}</b> works on {job}</li>)}

@@ -1,5 +1,5 @@
-.tpMap{border:1px solid var(--edge);border-radius:13px;background:var(--float);overflow:hidden}
-.tpScroll{overflow:auto;padding:0 16px}
+/* The cards stand on the page itself. A frame around them would only take room. */
+.tpScroll{overflow:auto;margin:0 -4px;padding:0 4px}
 .tpBox{position:relative;min-width:548px}
 .tpBox>svg{position:absolute;inset:0;pointer-events:none;overflow:visible}
 .tpMap path{fill:none;stroke-linecap:round}
@@ -32,5 +32,5 @@
 .tpSpot.tp-signin,.tpSpot.tp-limited{border-color:var(--warn);border-style:dashed}
 .tpSpot.tp-off{background:transparent}
 .tpSpot.tp-off b{color:var(--quiet)}
-.tpLegend{display:flex;align-items:center;flex-wrap:wrap;gap:6px 18px;min-height:38px;padding:6px 10px 6px 16px;border-top:1px solid var(--rule);font-size:12px;color:var(--soft)}
+.tpLegend{display:flex;align-items:center;flex-wrap:wrap;gap:6px 18px;min-height:32px;padding-top:8px;font-size:12px;color:var(--soft)}
 .tpLegend>span{display:inline-flex;align-items:center;gap:7px}

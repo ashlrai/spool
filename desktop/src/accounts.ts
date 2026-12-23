@@ -1,5 +1,5 @@
 import { arrange, owners, type Layout, type LayoutState } from './layout'
-import { about, duration, until } from './model'
+import { about, until } from './model'
 import type { Account, Limit, Vault } from './types'
 import type { App } from './useSpool'
 
@@ -39,25 +39,31 @@ export function arranged(app:App,{layout:{pool},change}:LayoutState){
     set:({order=[],...patch}:Partial<Layout['pool']>)=>change({pool:{...pool,...patch,order:[...order,...pool.order]}})}
 }
 
-const words:Partial<Record<Limit['state'],string>>={used_up:'used up',unread:'not read yet',started_over:'started over',ended:'ended'}
-/** The largest part of a time, for a glance. */
-export const roughly=(time:string)=>time.replace(/(\d+\w) \d+\w/,'$1')
+const words:Partial<Record<Limit['state'],string>>={used_up:'used up',unread:'not read',started_over:'started over',ended:'ended'}
+/** A time in one number of two digits. That is enough for a glance, and the tooltip has the exact one. */
+export function roughly(seconds:number){
+  const minutes=Math.max(1,Math.round(seconds/60)),hours=Math.round(minutes/60)
+  return minutes<100?minutes+'m':hours<48?hours+'h':Math.round(hours/24)+'d'
+}
 /** The share of a limit that is left or used. */
 export const share=(l:Limit,used:boolean)=>l.percent_left==null?'':about(used?100-l.percent_left:l.percent_left)
-/** What sets a limit apart from one with a fresh number, so that no color has to say it alone. */
-export const remark=(l:Limit,now:number)=>words[l.state]??(l.state==='old'?'read '+roughly(duration(now-l.read_at!))+' ago':'')
-/** How long until it starts over or ends, unless that is behind us. From ten hours on, minutes only take room, and one line has none for more than the time. */
-export function ahead(l:Limit,now:number,brief=false){
-  if(l.state==='ended'||l.state==='started_over')return ''
-  const time=(l.resets_at?until(l.resets_at,now):l.ends_at?'ends '+until(l.ends_at,now):'').replace(/(\d\dh) \d+m$/,'$1')
-  return brief?roughly(time.replace('ends ','')):time
-}
+/** What stands in place of a number that nobody has, or that says nothing any more. */
+export const instead=(l:Limit,now:number)=>l.state==='used_up'&&l.resets_at?'back in '+roughly(l.resets_at-now):words[l.state]??''
 
 const states:Record<string,string>={signed_out:'signed out',unread:'not read yet',unchecked:'not checked yet',needs_key:'needs a key'}
 /** What stands in place of a number: nothing where the limits say it all. */
 export function stateOf(a:Account,now:number){
   if(a.state==='paused')return 'paused'+(a.paused_until?', '+until(a.paused_until,now):'')
   return a.limits.length&&a.state!=='signed_out'?'':states[a.state]??a.state.replace(/_/g,' ')
+}
+/** What else has to be said of an account, the most urgent first, and whether it is a warning.
+    One line has little room for it, but shows itself when a credit ends. */
+export function news(a:Account,now:number,brief=false):[string,boolean]{
+  const state=stateOf(a,now),first=(of:(l:Limit)=>number|false|null|undefined)=>a.limits.map(of).filter((t):t is number=>!!t).sort((x,y)=>x-y)[0]
+  if(state)return [state,a.state==='signed_out']
+  const out=first(l=>l.runs_out_at),read=first(l=>l.state==='old'&&l.read_at),end=first(l=>l.state==='current'&&l.ends_at)
+  if(out)return [(brief?'':'runs ')+'out in '+roughly(out-now),true]
+  return [read?brief?roughly(now-read)+' old':'read '+roughly(now-read)+' ago':end&&!brief?'ends in '+roughly(end-now):'',false]
 }
 export const tightest=(a:Account)=>a.limits.find(l=>l.tightest)
 /** Whether nothing can be had from it now. */
@@ -66,8 +72,8 @@ export const resting=(a:Account)=>['used_up','paused','ended','signed_out','offl
 export const said=(l:Limit,used:boolean)=>words[l.state]??share(l,used)+(used?' used':' left')
 /** An account in one line, for who cannot see the row. */
 export function spoken(a:Account,now:number,used:boolean){
-  const state=stateOf(a,now),l=tightest(a)
-  if(state||!l)return a.name+(state&&', '+state)
-  const time=ahead(l,now)
-  return a.name+', '+l.name+' '+said(l,used)+(time&&', '+(l.resets_at?'resets in '+time:time.replace('ends','ends in')))+(l.state==='old'?', '+remark(l,now):'')
+  const [word]=news(a,now,true),l=tightest(a)
+  if(stateOf(a,now)||!l)return a.name+(word&&', '+word)
+  const end=l.state==='ended'||l.state==='started_over'?null:l.resets_at??l.ends_at
+  return a.name+', '+l.name+' '+said(l,used)+(end?', '+(l.resets_at?'resets in ':'ends in ')+until(end,now):'')+(word&&', '+word)
 }
