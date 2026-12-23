@@ -102,9 +102,10 @@ of the Shop test app from `tests/hands.rs`:
 python3 -B bench/hands.py target/debug/spool /path/to/Demo.app
 ```
 
-The six jobs in `hands-shop.json` are smoke cases, not the twenty-job target.
+The nine jobs in `hands-shop.json` are smoke cases, not the twenty-job target.
 They check the empty order, the size popup, the embedded page, finding the
-last item beyond the short view, and adding and replacing an order summary.
+last item beyond the short view, adding and replacing an order summary,
+updating the details window, and cancelling and confirming in the sheet.
 The opt-in native test also checks that the Shop's second window shows
 updates from the main window, that cancelling in the Shop's confirmation
 sheet leaves the summary unchanged, and that confirming updates it.

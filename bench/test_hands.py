@@ -16,7 +16,8 @@ class WorkloadTests(unittest.TestCase):
         jobs = hands.load(hands.WORKLOAD)
         self.assertEqual([j["id"] for j in jobs],
                          ["add-an-order", "read-the-size-menu", "read-the-embedded-page",
-                          "read-the-empty-order", "find-the-last-item", "replace-the-order-summary"])
+                          "read-the-empty-order", "find-the-last-item", "replace-the-order-summary",
+                          "update-the-details-window", "cancel-an-order", "confirm-an-order"])
 
     def test_rejects_empty_workloads_and_non_fixture_steps(self):
         with tempfile.TemporaryDirectory() as directory:
