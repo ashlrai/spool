@@ -373,7 +373,13 @@ test('the page begins with what waits, and a tap or words answer it',async({brow
   await expect(inbox.locator('.way').nth(1)).toHaveText(/^Drop themNothing is lost, since no change was made\./)
   await page.clock.runFor(600)
   await button('Drop them').click()
-  await expect(inbox).toHaveText('You dropped 2 jobs.Your answer went to the agent.Nothing needs you.')
+  await expect(inbox.getByText('Nothing needs you.')).toBeVisible()
+  // One press is one line, and one Undo for both.
+  await inbox.getByText('You dropped 2 jobs.').getByRole('button',{name:'Undo'}).click()
+  await expect(title).toHaveText('No agent could finish 2 jobs. Try again?')
+  await page.clock.runFor(600)
+  await button('Drop them').click()
+  await expect(inbox.getByRole('button',{name:'Undo'})).toHaveCount(1)
   fail('third')
   await soon(page,expect=>expect(title).toHaveText('No agent could finish “Third”. Try again?'))
   await inbox.getByRole('checkbox',{name:'From now on, let failed jobs go.'}).click()
@@ -383,7 +389,7 @@ test('the page begins with what waits, and a tap or words answer it',async({brow
   await kind.click()
   await expect(kind).not.toBeChecked()
   await shut(page)
-  await expect(inbox).toHaveText('You dropped 2 jobs.Your answer went to the agent.Nothing needs you.')
+  await expect(inbox.getByText('Nothing needs you.')).toBeVisible()
 
   // Whoever looks elsewhere hears of a new one once. Whoever was away for long begins with it.
   await tab(page,'Now')

@@ -206,10 +206,12 @@ impl<'a> See<'a> {
     fn over(&self, row: &Value) -> bool {
         let (id, first) = (said(row, "id"), &row["revises"]);
         let later = |other: &&Value| {
-            other["revises"] == *id
-                || !first.is_null()
-                    && other["revises"] == *first
-                    && other["submitted_ns"].as_u64() > row["submitted_ns"].as_u64()
+            // A cancelled try is as if it had not been made.
+            said(other, "status") != "cancelled"
+                && (other["revises"] == *id
+                    || !first.is_null()
+                        && other["revises"] == *first
+                        && other["submitted_ns"].as_u64() > row["submitted_ns"].as_u64())
         };
         first.is_null() && said(row, "status") == "verified"
             || row["updated_at"].as_u64().unwrap_or(0) + WEEK < self.at
