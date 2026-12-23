@@ -91,7 +91,7 @@ fn odd_text_has_up_to_three_changes() {
 #[test]
 fn a_huge_odd_text_does_not_flood_the_log() {
     let named = |example: String| {
-        let failed = std::panic::catch_unwind(|| odd::each(vec![example], |_| false));
+        let failed = std::panic::catch_unwind(|| odd::each(vec![example], |_| panic!("broke")));
         failed
             .unwrap_err()
             .downcast_ref::<String>()
@@ -146,6 +146,16 @@ fn odd_text_that_comes_up_again_is_not_read_again() {
         true
     });
     assert_eq!(repeats.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn a_refused_example_is_named_as_refused() {
+    let failed = std::panic::catch_unwind(|| {
+        odd::each(vec!["[1]".to_string(), "[2]".to_string()], |text| text == b"[1]");
+    });
+    let error = failed.expect_err("a refused example was accepted");
+    let error = error.downcast_ref::<String>().unwrap();
+    assert!(error.contains("an example is no longer valid: [2]"), "{error}");
 }
 
 #[test]
