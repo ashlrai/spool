@@ -56,7 +56,7 @@ class SourceBuild:
         r"brand/spool-(?:mark\.svg|app-icon\.png)|"
         r"adapters/claude-usage/package(?:-lock)?\.json|bench/[^/]+\.py|bench/tasks/[^/]+\.json|"
         r"examples/(?:community/cases|discover/returns)\.json|docs/[^/]+\.md|CHANGELOG\.md|"
-        r"desktop/src/.*\.(?:ts|tsx|css|mjs|json)|desktop/public/.*\.(?:svg|txt)|"
+        r"desktop/[^/]+\.html|desktop/src/.*\.(?:ts|tsx|css|mjs|json)|desktop/public/.*\.(?:svg|txt)|"
         r"desktop/src-tauri/icons/(?:[^/]+\.png|Spool\.icon/Assets/[^/]+\.svg)|"
         r"desktop/src-tauri/(?:src|examples)/.*\.rs)"
     )
