@@ -212,16 +212,11 @@ impl Delivery {
             (Some(_), Some((last, _))) => last.clone(),
             (Some(first), None) => before(first),
         };
-        let (waits, sent) = std::thread::scope(|scope| {
-            let sent = self.last.as_ref();
-            let sent = sent.map(|(last, _)| scope.spawn(|| titles(&before(last), last)));
-            let waits = titles(&from, "HEAD");
-            (waits, sent.map(|sent| sent.join().expect("titles")))
-        });
-        all["waits"] = waits;
+        all["waits"] = titles(&from, "HEAD");
         if let Some((last, at)) = &self.last {
             let released = self.released.as_ref() == Some(last);
-            all["last"] = json!({"titles":sent, "at":at, "released":released});
+            let titles = titles(&before(last), last);
+            all["last"] = json!({"titles":titles, "at":at, "released":released});
         }
         all
     }

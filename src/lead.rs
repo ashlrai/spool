@@ -41,7 +41,7 @@ const ACTIONS: &[&str] = &[
 pub struct Options {
     /// List recent turns in this pool without contacting workers or collectors.
     #[arg(long, conflicts_with_all = ["id", "resource", "model", "budget", "resume", "all_in", "allow", "live", "recover_window", "rolling_return"])]
-    pub history: bool,
+    history: bool,
     /// Maximum history rows, 1–100. Defaults to 25.
     #[arg(long, requires = "history", value_parser = clap::value_parser!(u8).range(1..=100))]
     limit: Option<u8>,
