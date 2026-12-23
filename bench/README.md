@@ -221,8 +221,9 @@ form. It then checks that **Cancel** closes the confirmation dialog without
 changing the status and **Confirm** closes it and records the sample order.
 It chooses **Order → Reset summary** and checks that both windows show
 **No order**, then scrolls to and selects **Item 60** and checks the order
-summary. It sends no mouse or keyboard input and closes Shop when the test
-ends:
+summary. It also opens the **Size** popup and checks that the selection
+changes from **Small** to **Large**. It sends no mouse or keyboard input and
+closes Shop when the test ends:
 
 ```powershell
 $env:SPOOL_TEST_UIA = '1'

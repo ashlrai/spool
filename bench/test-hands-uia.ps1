@@ -184,4 +184,34 @@ do {
 } while ($clock.Elapsed.TotalSeconds -lt 5)
 if (-not $updated) { throw 'Shop did not select Item 60 and report it in the summary.' }
 
+$size = Find-Control 'Size' ([Windows.Automation.ControlType]::ComboBox)
+if ($null -eq $size) { throw 'Shop does not expose the Size combo box.' }
+$sizes = $size.GetCurrentPattern([Windows.Automation.SelectionPattern]::Pattern)
+$selectedSize = $sizes.Current.GetSelection()
+if ($selectedSize.Count -ne 1 -or $selectedSize[0].Current.Name -ne 'Small') {
+    throw 'Size did not start with Small selected.'
+}
+$popup = $size.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern)
+$popup.Expand()
+
+$clock.Restart()
+do {
+    $large = Find-Control 'Large' ([Windows.Automation.ControlType]::ListItem) $size
+    if ($null -ne $large -and -not $large.Current.IsOffscreen) { break }
+    Start-Sleep -Milliseconds 50
+} while ($clock.Elapsed.TotalSeconds -lt 5)
+if ($null -eq $large -or $large.Current.IsOffscreen) { throw 'The Size popup did not show Large.' }
+$largeSelection = $large.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern)
+$largeSelection.Select()
+
+$clock.Restart()
+do {
+    $selectedSize = $sizes.Current.GetSelection()
+    $updated = $selectedSize.Count -eq 1 -and $selectedSize[0].Current.Name -eq 'Large'
+    if ($updated) { break }
+    Start-Sleep -Milliseconds 50
+} while ($clock.Elapsed.TotalSeconds -lt 5)
+if (-not $updated) { throw 'Size did not switch to Large.' }
+$popup.Collapse()
+
 'Windows Shop UI Automation: OK'
