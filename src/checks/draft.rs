@@ -79,6 +79,16 @@ struct Project<'a> {
     left: Vec<Value>,
     /// How the project's own workflow gets its packages.
     install: Vec<String>,
+    /// What each way to install packages read. The next check that needs the same
+    /// ones gets a copy.
+    installed: BTreeMap<Vec<String>, Installed>,
+}
+
+#[derive(Clone)]
+struct Installed {
+    seen: BTreeSet<String>,
+    first_needs: Vec<String>,
+    keep: Vec<String>,
 }
 
 fn argv(line: &str) -> Vec<String> {
@@ -359,6 +369,7 @@ impl<'a> Project<'a> {
             found: vec![],
             left: vec![],
             install: vec![],
+            installed: BTreeMap::new(),
         }
     }
 
@@ -596,10 +607,38 @@ impl<'a> Project<'a> {
         }
     }
 
+    /// What its packages are made from, and all that came with them. While the
+    /// first stays the same, nobody has to install them again.
+    fn once(&self, group: &mut Group, seen: &BTreeSet<String>, dir: &Path) -> Result<()> {
+        let mut from: Vec<_> = seen.iter().filter(|p| !p.ends_with('/')).cloned().collect();
+        let mine = |p: &String| p.ends_with("/package.json");
+        if from.iter().any(mine) {
+            from.retain(|p| p != "package.json" && !mine(p));
+            from.push("**/package.json".into());
+        }
+        // Settings count from the moment they are there.
+        let settings = match self.manager() {
+            "pnpm" => ".npmrc pnpm-workspace.yaml",
+            "yarn" => ".npmrc .yarnrc.yml",
+            "bun" => ".npmrc bunfig.toml",
+            _ => ".npmrc",
+        };
+        from.extend(argv(settings).into_iter().filter(|p| !seen.contains(p)));
+        let mut keep = vec![];
+        added(dir, "", self.files, &folders(self.files), &mut keep)?;
+        keep.retain(|name| !group.keep.contains(name));
+        // An install that reads or writes all over the project is more than that.
+        if from.len() <= 32 && keep.len() <= 32 && keep.iter().all(|k| source_path(k)) {
+            group.first_needs = from;
+            group.keep.extend(keep);
+        }
+        Ok(())
+    }
+
     /// Run it once with every file, and see what it opens. Or tell why it is no
     /// check here, and what it said last.
     fn attempt(
-        &self,
+        &mut self,
         room: &Room,
         others: &[Draft],
         draft: &mut Draft,
@@ -632,8 +671,27 @@ impl<'a> Project<'a> {
 
         let name = format!("{}: with every file", group.id);
         watch();
-        let built = room.first(group, &kept.dir, &[])?;
-        let first_seen = seen();
+        let how = [&group.first[..], &group.keep].concat();
+        let known = self.installed.get(&how).cloned();
+        if let Some(known) = &known {
+            group.first_needs.clone_from(&known.first_needs);
+            group.keep.clone_from(&known.keep);
+        }
+        let built = room.first(group, files, &kept.dir, &[])?;
+        let first_seen = known.as_ref().map_or_else(seen, |known| known.seen.clone());
+        if built && reads && known.is_none() && group.keep.iter().any(|k| k == PACKAGES) {
+            self.once(group, &first_seen, &kept.dir)?;
+            if let Some(made) = room.made(group, files)? {
+                let shelf = Shelf::open(room.memory, group, &made)?;
+                room.hold(group, &made, &kept.dir, shelf)?;
+            }
+            let known = Installed {
+                seen: first_seen.clone(),
+                first_needs: group.first_needs.clone(),
+                keep: group.keep.clone(),
+            };
+            self.installed.insert(how, known);
+        }
         watch();
         let mut passed = false;
         // A busy computer can fail a good check, so there is a second try. One that
@@ -685,6 +743,26 @@ impl<'a> Project<'a> {
         group.seconds = ((draft.seconds * 5.0) as u64).clamp(seconds(), 7200);
         Ok(drop)
     }
+}
+
+/// What is here and not in the project, without what is inside of it.
+fn added(
+    top: &Path,
+    at: &str,
+    files: &Files,
+    folders: &BTreeSet<&str>,
+    out: &mut Vec<String>,
+) -> Result<()> {
+    for item in fs::read_dir(top.join(at))? {
+        let name = format!("{at}{}", item?.file_name().to_string_lossy());
+        let inside = format!("{name}/");
+        if folders.contains(inside.as_str()) {
+            added(top, &inside, files, folders, out)?;
+        } else if !files.contains_key(&name) {
+            out.push(name);
+        }
+    }
+    Ok(())
 }
 
 /// Every folder, with a slash at its end.
@@ -755,8 +833,8 @@ fn notes(dir: &Path) -> Result<[bool; 2]> {
     Ok(both)
 }
 
-/// The versions that decide whether an old pass still counts.
-fn tools(repo: &Path, files: &Files, drafts: &[Draft]) -> Vec<Vec<String>> {
+/// What tells the versions that decide whether an old pass still counts.
+fn tools(files: &Files, drafts: &[Draft]) -> Vec<Vec<String>> {
     let languages = [
         ("Cargo.toml", "rustc --version"),
         ("go.mod", "go version"),
@@ -773,15 +851,9 @@ fn tools(repo: &Path, files: &Files, drafts: &[Draft]) -> Vec<Vec<String>> {
         };
         [&draft.group.run[..words], &argv("--version")].concat()
     });
-    let mut out: Vec<Vec<String>> = vec![];
-    let mut tried = BTreeSet::new();
-    for tool in languages.map(|(_, tool)| argv(tool)).chain(own) {
-        let answer = || transport::invoke(&tool, repo, &[], 30_000, 1 << 16, &[]);
-        if tried.insert(tool.clone()) && answer().is_ok_and(|o| o.success) {
-            out.push(tool);
-        }
-    }
-    out
+    let mut seen = BTreeSet::new();
+    let all = languages.map(|(_, tool)| argv(tool)).chain(own);
+    all.filter(|tool| seen.insert(tool.clone())).collect()
 }
 
 /// As a person would write it, with the words of a command on one line.
@@ -811,7 +883,7 @@ pub(super) fn write(repo: &Path, memory: &Path, jobs: usize, list: bool) -> Resu
         fs::create_dir_all(memory.join(dir))?;
     }
     let memory = &memory.canonicalize()?;
-    let room = Room {
+    let mut room = Room {
         source: source(repo, memory)?,
         memory,
         tools: vec![],
@@ -851,6 +923,13 @@ pub(super) fn write(repo: &Path, memory: &Path, jobs: usize, list: bool) -> Resu
         return Ok(if rows.is_empty() { nothing(out) } else { out });
     }
 
+    let mut works = vec![];
+    for tool in tools(&files, &found) {
+        if let Some(said) = version(&tool, repo) {
+            room.tools.push((tool[0].clone(), said));
+            works.push(tool);
+        }
+    }
     let mut drafts = vec![];
     for mut draft in found {
         match project.attempt(&room, &drafts, &mut draft)? {
@@ -865,9 +944,10 @@ pub(super) fn write(repo: &Path, memory: &Path, jobs: usize, list: bool) -> Resu
     let mut out = json!({"version":1,"file":FILE});
     let mut plan = Plan {
         version: 1,
-        tools: tools(repo, &files, &drafts),
+        tools: tools(&files, &drafts),
         groups: vec![],
     };
+    plan.tools.retain(|tool| works.contains(tool));
     while !drafts.is_empty() {
         plan.groups = drafts.iter().map(|d| d.group.clone()).collect();
         let raw = serde_json::to_vec(&plan)?;

@@ -62,6 +62,73 @@ LAYOUTS = {
 
 
 class AdvisoryTests(unittest.TestCase):
+    def test_checks_public_rubygems_versions_and_uses_ruby_fix_evidence(self):
+        lock = """GIT
+  remote: https://example.test/repo.git
+  revision: abc
+  specs:
+    git_gem (1.0.0)
+
+PATH
+  remote: .
+  specs:
+    local_gem (1.0.0)
+
+GEM
+  remote: https://rubygems.org/
+  specs:
+    example (2.1.0)
+    example (2.1.0-x86_64-linux-gnu)
+    example (2.1.0-arm64-darwin)
+      helper (>= 1)
+    helper (1.0.pre.2)
+    other (3.0)
+
+GEM
+  remote: https://rubygems.org/
+  remote: https://private.example.test/
+  specs:
+    mixed_source (1.0.0)
+
+GEM
+  remote: https://private.example.test/
+  specs:
+    private_gem (1.0.0)
+
+PLATFORMS
+  x86_64-linux
+
+DEPENDENCIES
+  example
+
+BUNDLED WITH
+   2.6.0
+"""
+        expected = [
+            {"package": {"ecosystem": "RubyGems", "name": name}, "version": version}
+            for name, version in [("example", "2.1.0"), ("helper", "1.0.pre.2"), ("other", "3.0")]
+        ]
+        detail = {"id": "OSV-example", "affected": [
+            {"package": {"ecosystem": ecosystem, "name": "example"},
+             "ranges": [{"type": "ECOSYSTEM",
+                         "events": [{"introduced": "0"}, *({"fixed": version} for version in versions)]}]}
+            for ecosystem, versions in [("npm", ["9.9.9"]), ("RubyGems", ["2.1.0.1", "2.2.0-rc1"])]
+        ]}
+        with tempfile.TemporaryDirectory() as folder, patch.object(news, "osv_batch") as batch, \
+                patch.object(news, "osv_json", return_value=detail) as details:
+            path = Path(folder) / "Gemfile.lock"
+            path.write_text(lock, encoding="utf-8")
+            batch.return_value = {"results": [{"vulns": [{"id": "OSV-example"}]}, {}, {}]}
+            report = news.advisories(path, fixes=True)
+            batch.assert_called_once_with(expected)
+            details.assert_called_once_with("GET", "/v1/vulns/OSV-example")
+        self.assertEqual((report["checked"], report["skipped"]), (3, 4))
+        self.assertEqual(report["findings"], [{
+            "package": "example", "version": "2.1.0", "advisories": ["OSV-example"], "reachability": "unknown",
+            "fixes": [{"advisory": "OSV-example", "status": "reported",
+                       "versions": ["2.1.0.1", "2.2.0-rc1"]}],
+        }])
+
     def scan(self, packages, reply, version=3, *, fixes=False):
         with tempfile.TemporaryDirectory() as folder, patch.object(news, "osv_batch", reply):
             path = Path(folder) / "package-lock.json"

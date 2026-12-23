@@ -34,11 +34,16 @@ else:
 GIVEN = {name: globals().get(name) for name in ("WORK", "TEMP", "CACHES", "OLLAMA")}
 # Where the system keeps what may be thrown away. TMPDIR can lead anywhere.
 # The number is _CS_DARWIN_USER_TEMP_DIR, the temp folder of one user of a Mac.
-TEMPS = [os.confstr(65537), "/tmp"] if MAC else ["/tmp", "/var/tmp"]
+# In a sandbox nobody tells it.
+TEMPS = ["/tmp"] if MAC else ["/tmp", "/var/tmp"]
+if MAC:
+    with contextlib.suppress(OSError):
+        TEMPS.insert(0, os.confstr(65537))
 # The home of Ollama where Linux runs it as a service.
 SERVICE = "/usr/share/ollama"
 USER = getattr(os, "getuid", int)()
 MB, HOUR = 1 << 20, 3600
+PEER_BUILD_AGE = 14 * 24 * HOUR
 TAG, SIGNATURE = "CACHEDIR.TAG", b"Signature: 8a477f597d28d172789f06886806bc55"
 # In the file `lock` of every folder made for one program. src/storage.rs and
 # worker.py write it, and hold that lock for as long as they need the folder.
@@ -365,6 +370,7 @@ class Storage:
         if not base and os.environ.get("HOME"):
             base = os.path.join(self.home, "Library/Caches" if MAC else ".cache")
         self.base = base and os.path.join(os.path.realpath(base), "spool", "checks")
+        self.peer_base = os.path.join(self.home, "spool-home", "checks")
 
     def begin(self):
         """A part of the work that has its own time."""
@@ -374,13 +380,15 @@ class Storage:
         """What it holds and when it was last used. An error unless all of it
         can be read, belongs to this user and lies on one disk."""
         top = os.lstat(path)
-        if not ours(top):
+        if not ours(top) or row.kind == "checks" and not stat.S_ISDIR(top.st_mode):
             raise PermissionError(path)
         # A lock is kept as what follows the folder's own path, which changes when it moves.
         row.key, row.locks = key(top), [".lock"] * row.build
         row.bytes = top.st_size if WINDOWS else top.st_blocks * 512
         # Moving it changes this time of its own entry, and of no other.
         row.used = top.st_mtime if moved else max(top.st_mtime, top.st_ctime)
+        if row.build and row.quiet and not moved:
+            row.used = max(row.used, laid(path))
         row.active = busy is None or row.key in busy
         stack, once = [path] if stat.S_ISDIR(top.st_mode) else [], set()
         while stack:
@@ -425,7 +433,9 @@ class Storage:
                 os.close(hold(row.path + lock))
             except OSError:
                 row.active = True
-        row.idle = not row.stays and not row.active and time.time() - row.used >= row.quiet
+        age = time.time() - row.used
+        old = age > row.quiet if row.build and row.quiet else age >= row.quiet
+        row.idle = not row.stays and not row.active and old
         return row
 
     def work(self):
@@ -460,6 +470,18 @@ class Storage:
                             yield Row("checks", build.path, build=True, dead=extra)
                 yield Row("checks", cache.path, stays=True)
 
+    def peer_builds(self):
+        """Only builds, not the rest of what a peer keeps for checks."""
+        for cache in folders(self.peer_base):
+            if not re.fullmatch("[0-9a-fA-F]{16}", cache.name):
+                continue
+            for group in folders(os.path.join(cache.path, "built")):
+                for build in folders(group.path):
+                    if ASIDE.fullmatch(build.name):
+                        yield Row("checks", build.path, dead=True)
+                    elif re.fullmatch("[0-9]+", build.name):
+                        yield Row("checks", build.path, quiet=PEER_BUILD_AGE, build=True, dead=True)
+
     def caches(self):
         """The outermost tagged folders below the roots. In one that is in use, look on."""
         found = {}
@@ -490,7 +512,7 @@ class Storage:
                     continue
                 names = {item.name for item in items}
                 # Not in a virtual environment, and not in what counts as another kind.
-                if path == self.base or "pyvenv.cfg" in names or "lock" in names and noted(path):
+                if path in (self.base, self.peer_base) or "pyvenv.cfg" in names or "lock" in names and noted(path):
                     continue
                 if path != root and TAG in names and tagged(path):
                     half = bool(ASIDE.fullmatch(os.path.basename(path)))
@@ -549,6 +571,8 @@ class Storage:
                 held.append(hold(name + lock))
             while WINDOWS and len(held) > row.build:
                 os.close(held.pop())  # It moves no folder with an open file in it.
+            if row.build and row.quiet and laid(name) > was[1]:
+                return 0
             if row.build and os.path.lexists(name + ".json"):
                 os.unlink(name + ".json")
             patiently(os.rename, name, aside)
@@ -625,7 +649,7 @@ def main():
                 kinds[row.kind]["freed"] += done
                 freed += done
 
-    own = [*storage.work(), *storage.checks()]
+    own = [*storage.work(), *storage.checks(), *storage.peer_builds()]
     sweep(lambda: map(storage.look, [row for row in own if row.dead]))
     if want != 0:
         sweep(lambda: [*map(storage.look, [row for row in own if not row.dead]), *storage.caches()])
