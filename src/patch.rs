@@ -165,8 +165,10 @@ fn with_verified<T>(
         "run directory contains a symlink"
     );
     let lock = dir.join("lock");
-    regular(&lock)?;
-    let guard = fs::File::open(lock)?;
+    let missing_lock =
+        "run lock is missing or unreadable; restore lock or run again with a new --id";
+    regular(&lock).context(missing_lock)?;
+    let guard = fs::File::open(lock).context(missing_lock)?;
     share(&guard).context("run is busy; wait for it to finish, then try again")?;
     let path = dir.join("record.json");
     let unreadable =
