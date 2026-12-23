@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
-  Activity, ArrowRight, BookOpen, Check, CheckCheck, Cloud, Cpu, HardDrive, Inbox, Link2, LockKeyhole,
+  Activity, BookOpen, Check, CheckCheck, Cloud, Cpu, HardDrive, Inbox, Link2, LockKeyhole,
   Mail, MemoryStick, MessageSquare, Monitor, Network, Pause, Play, RefreshCw, Send, UserRound,
   ChevronDown, Users, X, type LucideIcon,
 } from 'lucide-react'
 import { Brand, brandKey } from './brands'
 import { MemberMark, memberName } from './members'
-import { absolute, elapsed, formatNum, pretty } from './model'
+import { absolute, count, elapsed, formatNum, pretty } from './model'
 import { useLasting } from './lasting'
 import { bytes } from './Storage'
 import { DeviceEditor } from './DeviceEditor'
@@ -68,7 +68,7 @@ const transports=new Map([
   ['dot','OpenAI Dot'],['duet','Claude Duet'],['mcp','MCP'],
 ])
 const platforms=new Map([['linux','Linux'],['macos','macOS'],['windows','Windows']])
-const clock=new Intl.DateTimeFormat(undefined,{hour:'2-digit',minute:'2-digit',second:'2-digit'})
+const clock=new Intl.DateTimeFormat(undefined,{hour:'2-digit',minute:'2-digit'})
 const time=(at:number)=>clock.format(at*1000)
 const labels=new Map([
   ['reported','Reported'],['observed','Observed'],['stale','Stale'],['verified','Verified'],['configured','Configured'],
@@ -77,7 +77,7 @@ const labels=new Map([
 const name=memberName
 function Transport({id}:{id:string}){
   const label=transports.get(id)
-  return <span className="bsTransport">{label&&brandKey(id)?<Brand id={id} size={19}/>:<MessageSquare size={14}/>}
+  return <span className="bsTransport">{label&&brandKey(id)?<Brand id={id} size={20}/>:<MessageSquare size={16}/>}
     {label??'External route'}</span>
 }
 function Person({id,people}:{id:string; people:People}){
@@ -85,7 +85,7 @@ function Person({id,people}:{id:string; people:People}){
   if(!agent)return <span className="secondary">Unknown member</span>
   return <button className="bsPerson" aria-label={'Focus '+name(id)} aria-pressed={id===people.selected}
     title={'Focus '+name(id)} onClick={()=>people.choose(id)}>
-    <MemberMark id={id} provider={agent.provider} worker={agent.worker} size={19} fallback={15}/>
+    <MemberMark id={id} provider={agent.provider} worker={agent.worker} size={20} fallback={16}/>
     <span>{name(id)}</span>
   </button>
 }
@@ -100,21 +100,18 @@ function EventRow({event,people,delivery}:{event:Entry; people:People; delivery?
   const routed=delivery&&((event.kind==='acknowledged'&&delivery.agent===event.from)||
     (['submitted','delivered'].includes(event.kind)&&delivery.agent===event.to))
   return <div className="bsEvent">
-    <span className={'bsSymbol '+kind.tone}><kind.icon size={15}/></span>
-    <div className="bsItem">
-      <div className="bsMain">
-        <b title={kind.detail}>{kind.label}</b>
-        {routed&&<Transport id={delivery.transport}/>}
-        {event.kind==='roster_observed'&&<Transport id="grok-bot"/>}
-      </div>
-      <div className="bsActors">
-        {event.from&&<Person id={event.from} people={people}/>}
-        {event.to&&event.from&&(['joined','profile_changed'].includes(event.kind)?<small>reports to</small>:<ArrowRight size={13} aria-label="to"/>)}
-        {event.to&&<Person id={event.to} people={people}/>}
-        {!event.from&&!event.to&&<span className="secondary">Team</span>}
-      </div>
-    </div>
-    <div className="bsWhen" title={absolute(event.at)}><time>{time(event.at)}</time><small>#{event.seq}</small></div>
+    <kind.icon size={16} className={kind.tone} aria-hidden/>
+    <span className="bsMain"><b title={kind.detail}>{kind.label}</b>
+      {routed&&<Transport id={delivery.transport}/>}
+      {event.kind==='roster_observed'&&<Transport id="grok-bot"/>}
+    </span>
+    <span className="bsActors">
+      {event.from&&<Person id={event.from} people={people}/>}
+      {event.to&&event.from&&<small>{['joined','profile_changed'].includes(event.kind)?'reports to':'to'}</small>}
+      {event.to&&<Person id={event.to} people={people}/>}
+      {!event.from&&!event.to&&<span className="secondary">Team</span>}
+    </span>
+    <time title={absolute(event.at)+', #'+event.seq}>{time(event.at)}</time>
   </div>
 }
 
@@ -156,18 +153,18 @@ function SlackReplies({row,controls:c}:{row:Receipt;controls:ReplyControls}){
   return <div className="bsReplies">
     <div className="bsLine">
       <span>{row.replies==null?'Local replies unknown':formatNum(row.replies)+' local '+(row.replies===1?'reply':'replies')}</span>
-      {!!row.replies&&<button className="link" onClick={()=>c.openInbox(row)}><Inbox size={13}/>Open thread</button>}
+      {!!row.replies&&<button className="link" onClick={()=>c.openInbox(row)}><Inbox size={16}/>Open thread</button>}
     </div>
     {c.shared?<div className="bsReplyAction">
       <button className="btn" disabled={c.stale||!!c.active} onClick={()=>c.read(row.id)}>
-        <RefreshCw size={13} className={loading?'spin':''}/>{loading?'Checking…':next?'Check next page':'Check replies'}
+        <RefreshCw size={16} className={loading?'spin':''}/>{loading?'Checking…':next?'Check next page':'Check replies'}
       </button>
       <span className="caption">{c.stale?'Resume a current network view to check Slack.':next?'Continues from the saved position.':'Checks for new replies in this Slack thread.'}</span>
     </div>:<span className="caption">Reply checks require team sharing.</span>}
     {c.shared&&at!=null&&<p role="status" className="caption">
-      {(c.stale||c.now-at>300)&&<b className="warn">Stale · </b>}
-      {last?<>{last.imported} new · {last.matched} matched · </>:'Last checked '}<time title={absolute(at)}>{elapsed(at,c.now)}</time>
-      {next&&<b className="warn"> · More replies available</b>}
+      {(c.stale||c.now-at>300)&&<b className="warn">Stale, </b>}
+      {last?<>{last.imported} new, {last.matched} matched, </>:'Last checked '}<time title={absolute(at)}>{elapsed(at,c.now)}</time>
+      {next&&<b className="warn">. More replies available</b>}
     </p>}
     {c.shared&&result?.error&&!loading&&(recovered?
       <p role="status" className="caption good">Receipt verified. Check replies to continue.</p>:
@@ -214,9 +211,9 @@ function Measurements({row}:{row:Device}){
     swap_total_bytes:swap,swap_used_bytes:used}=row
   return <>
     <div className="bsSpecs">
-      {row.cpu_threads!=null&&<span><Cpu size={13}/>{formatNum(row.cpu_threads)} {row.cpu_threads===1?'thread':'threads'}</span>}
-      {total!=null&&<span><MemoryStick size={13}/>{bytes(total)} RAM</span>}
-      {row.disk_free_bytes!=null&&<span title="Disk space available"><HardDrive size={13}/>{bytes(row.disk_free_bytes)} free</span>}
+      {row.cpu_threads!=null&&<span><Cpu size={16}/>{formatNum(row.cpu_threads)} {row.cpu_threads===1?'thread':'threads'}</span>}
+      {total!=null&&<span><MemoryStick size={16}/>{bytes(total)} RAM</span>}
+      {row.disk_free_bytes!=null&&<span title="Disk space available"><HardDrive size={16}/>{bytes(row.disk_free_bytes)} free</span>}
     </div>
     <dl className="bsReadings">
       {cpu!=null&&<Gauge label="CPU busy" value={percent.format(cpu/10000)} ratio={cpu/10000}/>}
@@ -242,7 +239,7 @@ function DeviceMembers({row,people,label}:{row:Device; people:People; label:stri
       {sharing&&<button className="bsCount" aria-expanded={open}
         aria-label={formatNum(members.length+1)+' agents on '+label+' including '+name(row.agent)}
         onClick={()=>{setOpen(!open);setPage(0)}}>
-        <Users size={13}/>{formatNum(members.length+1)} agents<ChevronDown size={13}/>
+        <Users size={16}/>{formatNum(members.length+1)} agents<ChevronDown size={16}/>
       </button>}
     </div>
     {open&&sharing&&<div className="bsShared" role="group" aria-label={'Sharing '+label}>
@@ -269,14 +266,14 @@ function DeviceRow({row,people,now,edit}:{row:Device; people:People; now:number;
   const focused=people.selected&&people.selected!==row.agent
   return <div className="bsDevice" role="group" aria-label={label+' · '+name(row.agent)}>
     <div className="bsLine">
-      <div className="bsMain"><Icon size={15}/><span><b>{label}</b>{platform&&' · '+platform}</span></div>
+      <div className="bsMain"><Icon size={16}/><span><b>{label}</b>{platform&&' on '+platform}</span></div>
       <State state={state}/>
     </div>
     <DeviceMembers row={row} people={people} label={label}/>
     {state==='observed'&&<Measurements row={row}/>}
     <div className="bsLine">
-      <small title={absolute(row.observed_at)}>{focused?'Shared access · ':''}
-        {state==='reported'?'Reported access':state==='stale'?'Last sample':'Sampled'} · {elapsed(row.observed_at,now)}
+      <small title={absolute(row.observed_at)}>{focused?'Shared access, ':''}
+        {state==='reported'?'Reported access':state==='stale'?'Last sample':'Sampled'} {elapsed(row.observed_at,now)}
       </small>
       {hosted&&<button className="link" disabled={!edit} aria-label={'Edit links for '+name(row.agent)} onClick={edit}>Edit links</button>}
     </div>
@@ -349,6 +346,7 @@ function NetworkView({app,openInbox,initialThread}:NetworkProps){
     deliveries.splice(deliveries.indexOf(saved),1)
     deliveries.unshift(saved)
   }
+  const latest=report.events.at(-1)
   const routes=report.routes.filter(visible)
   const devices=report.devices.filter(d=>visible(d)||d.shared_by?.includes(selected))
   const delta=Math.max(0,data.head-report.head)
@@ -400,29 +398,42 @@ function NetworkView({app,openInbox,initialThread}:NetworkProps){
     reviewing.transport!=='slack'||reviewing.agent!==review.item.agent||reviewing.at!==review.item.at||
     reviewing.state!==review.item.state||reviewing.thread_root!==review.item.thread_root)
   return <section className="bs" aria-label="Agent network">
-    <div className="bsHeader">
-      <div className="bsHeading">
-        <h2>Agent activity</h2>
-        <span className={'status '+tone}><Dot tone={tone}/>{active}</span>
-        <span className="secondary" title={absolute(report.as_of)}>{time(report.as_of)}</span>
+    <div className="intro">
+      <div>
+        <p className="lead">{outbox.length?count(outbox.length,'draft')+(outbox.length===1?' waits':' wait')+' for you':
+          latest?'Last event '+elapsed(latest.at,now):'No event yet'}</p>
+        <p><span className={'status '+tone}><Dot tone={tone}/>{active}</span> <span title={absolute(report.as_of)}>at {time(report.as_of)}.</span> Who writes to whom, without the text of the messages.</p>
       </div>
-      <div className="push"/>
-      <select aria-label="Focus agent" value={selected} onChange={e=>setPerson(e.target.value)}>
-        <option value="">All agents ({agents.size})</option>
-        {report.agents.map(a=><option value={a.id} key={a.id}>{name(a.id)} · {pretty(a.role)}</option>)}
-      </select>
-      <button className="btn" title={frozen?'Show latest activity. Count includes all new network events.':'Freeze this view while agents continue working'}
-        onClick={()=>setPaused(frozen?null:report)}>
-        {frozen?<><Play size={14}/>Resume{delta>0?' · '+formatNum(delta)+' new':''}</>:<><Pause size={14}/>Pause view</>}
-      </button>
-      <IconButton icon={RefreshCw} text="Refresh network" busy={busy} run={check}/>
+      <div className="bsButtons">
+        <button className="btn" title={frozen?'Show latest activity. Count includes all new network events.':'Freeze this view while agents continue working'}
+          onClick={()=>setPaused(frozen?null:report)}>
+          {frozen?<><Play size={16}/>Resume{delta>0?', '+formatNum(delta)+' new':''}</>:<><Pause size={16}/>Pause view</>}
+        </button>
+        <IconButton icon={RefreshCw} text="Refresh network" busy={busy} run={check}/>
+      </div>
     </div>
     {report.mailbox&&report.mailbox.remaining<Math.max(15,report.mailbox.limit/10)&&
-      <p className="hint" role="status">Local mailbox · {formatNum(report.mailbox.remaining)} of {formatNum(report.mailbox.limit)} spaces left.
+      <p className="hint" role="status">Local mailbox: {formatNum(report.mailbox.remaining)} of {formatNum(report.mailbox.limit)} spaces left.
         {' '}Each page must fit in full. Acknowledging a message keeps its history.</p>}
     {error&&<p className="errorBox" role="alert">Network refresh failed. Last available snapshot shown.</p>}
     {!error&&delayed&&!frozen&&<p className="hint" role="status">Last network update {elapsed(data.as_of,app.now)}. Counts reflect that snapshot.</p>}
     {missed&&<p className="hint" role="status">More events arrived than fit in the latest page. Resume to view the newest {data.events.length} events.</p>}
+    <div className="filterRow">
+      <div className="segmented" aria-label="Activity type">
+        <button aria-pressed={!receipts} onClick={()=>setReceipts(false)}>Events <span>{events.length}</span></button>
+        <button aria-pressed={receipts} onClick={()=>setReceipts(true)}>Deliveries <span>{deliveries.length}</span></button>
+      </div>
+      <span className="push"/>
+      {!receipts&&<select aria-label="Event kind" value={kind} onChange={e=>setKind(e.target.value)}>
+        <option value="">All event kinds</option>
+        {[...kinds].filter(([id])=>counts.has(id)||kind===id).map(([id,item])=>
+          <option key={id} value={id}>{item.label} ({counts.get(id)??0})</option>)}
+      </select>}
+      <select aria-label="Focus agent" value={selected} onChange={e=>setPerson(e.target.value)}>
+        <option value="">All agents ({agents.size})</option>
+        {report.agents.map(a=><option value={a.id} key={a.id}>{name(a.id)}, {pretty(a.role).toLowerCase()}</option>)}
+      </select>
+    </div>
     {agent&&<div className="bsFocus">
       <Person people={people} id={agent.id}/>
       <span>{pretty(agent.role)}</span>
@@ -433,50 +444,35 @@ function NetworkView({app,openInbox,initialThread}:NetworkProps){
     </div>}
     <div className="bsGrid">
       <div className="bsStream">
-        <div className="bsBar">
-          <div className="segmented" aria-label="Activity type">
-            <button aria-pressed={!receipts} onClick={()=>setReceipts(false)}>Events <span>{events.length}</span></button>
-            <button aria-pressed={receipts} onClick={()=>setReceipts(true)}>Deliveries <span>{deliveries.length}</span></button>
-          </div>
-          {!receipts&&<select aria-label="Event kind" value={kind} onChange={e=>setKind(e.target.value)}>
-            <option value="">All event kinds</option>
-            {[...kinds].filter(([id])=>counts.has(id)||kind===id).map(([id,item])=>
-              <option key={id} value={id}>{item.label} ({counts.get(id)??0})</option>)}
-          </select>}
-        </div>
-        {receipts&&<p className="caption bsExplanation">Messages to services outside this computer, such as Slack, and how far each one got.</p>}
-        <div className="bsRows" role="region" aria-label={title} tabIndex={0} key={JSON.stringify([receipts,selected,kind])}>
+        {receipts&&<p className="caption">Messages to services outside this computer, such as Slack, and how far each one got.
+          {drafts.length>0&&' '+drafts.length+' awaiting review.'} {deliveries.filter(d=>d.state==='submitted').length} awaiting a service receipt.</p>}
+        <div className="bsRows" role="region" aria-label={title} key={JSON.stringify([receipts,selected,kind])}>
           {receipts?<Slice rows={deliveries} step={18} empty="No message left this computer yet."
             render={d=><Delivery row={d} people={people} controls={controls} saved={d===saved} key={d.id}/>}/>:
             <Slice rows={events} step={24} empty={kind||selected?'Nothing like that happened.':'Nothing happened yet. What agents tell each other shows up here.'}
               render={e=><EventRow key={e.seq} event={e} people={people} delivery={e.id?ledger.get(e.id):undefined}/>}/>}
         </div>
-        <div className="bsStreamFoot">
-          <span>Without the text of messages</span>
-          <span>{receipts?(drafts.length?drafts.length+' awaiting review · ':'')+deliveries.filter(d=>d.state==='submitted').length+' awaiting a service receipt':
-            report.events.length?'Latest events #'+report.events[0].seq+'–'+report.head:''}</span>
-        </div>
       </div>
       <aside className="bsDirectory" aria-label="Network directory" key={selected}>
         <section>
-          <div className="bsSection"><Link2 size={16}/><h3>Routes</h3><span>{routes.length}</span></div>
+          <div className="sectionHead"><h2>Routes</h2></div>
           <Slice rows={routes} step={5} empty="No agent has a route yet. A route is how a message reaches it, such as Slack."
             render={r=><div className="bsRoute" key={r.agent}>
               <div className="bsLine"><Person people={people} id={r.agent}/><State state={r.state}/></div>
               <div className="bsLine"><Transport id={r.transport}/>{r.checked_at!=null&&
                 <small title={absolute(r.checked_at)}>Checked {elapsed(r.checked_at,now).toLowerCase()}</small>}</div>
               {shared&&!!r.awaiting_review&&<button className="link bsAwaiting"
-                onClick={()=>{setPerson(r.agent);setReceipts(true)}}>{formatNum(r.awaiting_review)} awaiting review <ArrowRight size={13}/></button>}
+                onClick={()=>{setPerson(r.agent);setReceipts(true)}}>{formatNum(r.awaiting_review)} awaiting review</button>}
             </div>}/>
         </section>
         <section>
-          <div className="bsSection"><Monitor size={16}/><h3>Devices</h3><span>{devices.length}</span>
-            <button className="link" disabled={stale} onClick={()=>setEditor({initial:report})}><Link2 size={13}/>Link computer</button>
+          <div className="sectionHead"><h2>Devices</h2>
+            <button className="link" disabled={stale} onClick={()=>setEditor({initial:report})}>Link computer</button>
           </div>
           <Slice rows={devices} step={5} empty="No computer is linked yet. Link one to say which agents can use it."
             render={d=><DeviceRow row={d} people={people} now={Math.max(app.now,data.as_of)} key={JSON.stringify([d.agent,d.kind,d.host])}
               edit={stale?undefined:()=>setEditor({initial:report,owner:d.agent})}/>}/>
-          {devices.length>0&&<p className="caption bsExplanation">Reported means that a teammate said so. Measurements are of the whole computer and disappear after 45 seconds.</p>}
+          {devices.length>0&&<p className="caption">Reported means that a teammate said so. Measurements are of the whole computer and disappear after 45 seconds.</p>}
         </section>
       </aside>
     </div>

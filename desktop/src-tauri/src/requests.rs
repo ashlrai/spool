@@ -168,6 +168,9 @@ pub enum Request {
     },
     Snapshot {
         refresh: bool,
+        /// Leave out jobs that were over before this Unix time.
+        #[serde(default)]
+        since: u64,
     },
     /// Whether Spool shows in the menu bar. Without `on` it only asks.
     MenuBar {

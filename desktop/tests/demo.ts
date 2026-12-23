@@ -72,14 +72,14 @@ export const offered:Snapshot={...snapshot,workers:{...workers,codex:agent('open
 
 const call=(worker:string,at:number,took:number|null,more:Partial<ActivityCall>={}):ActivityCall=>({worker,role:'writer',step:1,start:now-at,end:took===null?null:now-at+took,elapsed_ms:took&&took*1000,notes:0,outcome:took===null?'working':'replied',...more})
 const activity={as_of:now,since:now-hour,unreadable:0,truncated:false,hands_stopped:false,runs:[
-  ...running.map((j,i)=>({run:j.run,job:j.id,status:'running',units:1,marks:[],calls:j.calling?[call(j.writer!,now-j.calling.at,null,{role:j.calling.role,step:j.calling.step})]:[call(j.writer!,400,320)],
+  ...running.map((j,i)=>({run:j.run,job:j.id,status:'running',units:1,marks:[],calls:j.calling?[call(j.writer!,now-j.calling.at,null,{role:j.calling.role,step:j.calling.step,...i%3!==2&&{tokens:90_000+i*31_000,billing:'subscription',...i%3===0&&{micro_usd:120_000+i*70_000}}})]:[call(j.writer!,400,320)],
     ...i===2&&{hands:{app:'Safari',at:now-12,actions:14}}})),
-  ...over.slice(0,22).map((j,i)=>({run:j.run,job:j.id,status:j.status,units:j.units,calls:[call(j.writer!,220+i*140,110+i*9,{outcome:i%7===3?'quota':'replied'})],marks:[{at:now-100-i*131,kind:j.status==='failed'?'failed' as const:'passed' as const,step:1}]}))]}
+  ...over.slice(0,22).map((j,i)=>({run:j.run,job:j.id,status:j.status,units:j.units,calls:[call(j.writer!,220+i*140,110+i*9,{tokens:120_000,micro_usd:210_000,billing:'subscription',outcome:i%7===3?'quota':'replied'})],marks:[{at:now-100-i*131,kind:j.status==='failed'?'failed' as const:'passed' as const,step:1}]}))]}
 const steps=[['thinking',0,21_000],['reading',21_000,22_000,'src/dates.py'],['searching',22_000,24_000,'def parse'],['reading',24_000,25_000,'tests/test_dates.py'],['editing',25_000,71_000,'src/dates.py'],
   ['testing',71_000,96_000,'python -m pytest tests/test_dates.py'],['editing',96_000,120_000,'src/dates.py'],['testing',120_000,141_000,'python -m pytest'],['replying',141_000,150_000]] as const
 const trace=(run:string):Trace[]=>{
-  const calls=[{...call('opus',400,150),tokens:18_200,truncated:false,steps:steps.map(([kind,at,end,target],n)=>({n,kind,at,end,target,failed:n===5}))} as TraceCall,
-    {...call('grok',240,60,{role:'reader',step:1}),tokens:4100,truncated:false,steps:[{n:0,kind:'reading',at:0,end:20_000,target:'the patch'},{n:1,kind:'replying',at:20_000,end:60_000}]} as TraceCall]
+  const calls=[{...call('opus',400,150),tokens:182_400,micro_usd:314_000,billing:'subscription',truncated:false,steps:steps.map(([kind,at,end,target],n)=>({n,kind,at,end,target,failed:n===5}))} as TraceCall,
+    {...call('grok',240,60,{role:'reader',step:1}),tokens:41_000,micro_usd:38_000,billing:'subscription',truncated:false,steps:[{n:0,kind:'reading',at:0,end:20_000,target:'the patch'},{n:1,kind:'replying',at:20_000,end:60_000}]} as TraceCall]
   return [{event:'run_started',at:now-420,seq:1,run,detail:{},calls},...['worker_started','worker_finished','verification_finished'].map((event,i)=>({event,at:now-400+i*150,seq:2+i,run,detail:{worker:'opus',step:1,...i===2&&{passed:true}}}))]
 }
 

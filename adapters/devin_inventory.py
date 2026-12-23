@@ -19,6 +19,13 @@ import sys
 import tempfile
 import time
 
+
+if not globals().get("READY"):
+    import runpy
+
+    _runtime = runpy.run_path(str(Path(__file__).resolve().with_name("runtime.py")))
+    globals().update((key, _runtime[key]) for key in _runtime if not key.startswith("_"))
+
 LIMIT = 8 * 1024 * 1024
 NAME = re.compile(r"(?!.*\.\.)[a-z0-9][a-z0-9._-]{0,126}")
 PRICE = {"Free": "free", "Low cost": "low", "Med cost": "medium", "High cost": "high"}
@@ -37,9 +44,7 @@ def require(ok):
 
 
 def unique(pairs):
-    data = dict(pairs)
-    require(len(data) == len(pairs))
-    return data
+    return unique_pairs(pairs, lambda: require(False))
 
 
 def parse_plan(text):

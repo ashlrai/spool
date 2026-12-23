@@ -481,6 +481,7 @@ pub(super) fn why(reason: &str) -> String {
         "in_use" => "It starts once nobody uses the old one",
         "at_work" => "It starts once the agents make a pause",
         "with_app" => "It comes together with the app",
+        "homebrew" => "Homebrew brought it, so run brew upgrade spool",
         "asks_again" => {
             "macOS asks once more what Spool may read, so install it while you are at this computer"
         }

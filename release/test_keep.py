@@ -432,6 +432,17 @@ class KeepTests(unittest.TestCase):
         self.assertTrue(slept.called)
         self.assertEqual(self.row(report, app)["version"], "1.1.0")
 
+    def test_what_homebrew_brought_is_left_to_homebrew(self):
+        tool = self.tool(folder="prefix/Cellar/spool/1.0.0/bin")
+        link = self.home / "prefix/bin/spool"
+        link.parent.mkdir()
+        link.symlink_to(tool)
+        self.assertEqual(self.row(self.keep("now", link), tool)["state"], "current")
+        self.github.publish("v1.1.0")
+        row = self.row(self.keep("now", link), tool)
+        self.assertEqual((row["state"], row["reason"], row["to"]), ("manual", "homebrew", "1.1.0"))
+        self.assertEqual(updater.here("cli", tool, self.target), "1.0.0")
+
     def test_whoever_turns_it_off_during_a_pass_stops_the_exchange(self):
         tool = self.tool()
         self.github.publish("v1.1.0")

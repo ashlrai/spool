@@ -7,6 +7,9 @@ Run it again to update.
 curl -fsSL https://spool.ashlr.ai/install.sh | sh
 ```
 
+With Homebrew on a Mac or Linux:
+`brew tap ashlrai/spool https://github.com/ashlrai/spool && brew install ashlrai/spool/spool`.
+
 For the app, end the line with `| sh -s -- --app`. On Windows the line is
 `irm https://spool.ashlr.ai/install.ps1 | iex`, and with the app
 `$env:SPOOL_APP = 1; irm https://spool.ashlr.ai/install.ps1 | iex`.
@@ -151,7 +154,8 @@ starts with `DISABLE_UPDATES=1` in its environment, that counts as `off` too.
 
 - **What it replaces.** Only an exact copy of a release, and only with a newer one. It finds
   those that this page installs, and the one you run. A build of your own stays, and so does
-  a file that belongs to another user. On Windows it knows an app by the `spool.exe` in it.
+  a file that belongs to another user. For one that Homebrew brought, `status` tells you to
+  run `brew upgrade spool`. On Windows it knows an app by the `spool.exe` in it.
 - **While agents work** nothing is replaced, because a shift starts its program again for
   every job. What you [keep running](queue.md#keep-it-running) makes a pause between two
   rounds. A shift of more than four hours makes one when an update waits. Then it goes on as
@@ -218,7 +222,8 @@ until it succeeds. Check that your computer can reach GitHub. `stage` downloads 
 checks where it comes from. `install` checks it again and puts it at
 `~/.local/share/spool/bin/spool`, or `%USERPROFILE%\.local\share\spool\bin\spool.exe`. A
 `spool` that you installed in another way stays as it is, so put this folder before it on
-your path. On Windows, run these commands with that other copy, because a running program
+your path. If Homebrew installed this `spool`, it is left alone and the command says
+`brew upgrade spool`. On Windows, run these commands with that other copy, because a running program
 cannot be replaced.
 
 With `--kind desktop` they are about the app. On Windows and Linux you get the path of the
