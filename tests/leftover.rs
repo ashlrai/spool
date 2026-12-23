@@ -132,7 +132,8 @@ fn an_early_reset_is_known_even_while_the_ledger_refuses_it() {
     assert_eq!(week["past"][0]["left_bps"], 4500);
     assert_eq!(week["past"][0]["early"], true);
     let text = week["summary"].as_str().unwrap();
-    assert!(text.starts_with("It started over early, "), "{text}");
+    assert!(text.starts_with("It is too early to say "), "{text}");
+    assert!(text.contains(" It started over early, "), "{text}");
     assert!(
         text.contains(" with 45% left. Until its old end, on "),
         "{text}"

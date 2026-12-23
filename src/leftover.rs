@@ -448,12 +448,9 @@ fn share(bps: f64) -> String {
     }
 }
 
-/// The reading behind a row of the usage report, if it counts now.
+/// What a row of the usage report tells of a limit. After a poll that failed that is
+/// still the last reading.
 fn current(window: &Window, row: &Value, at: u64) -> Option<Level> {
-    // What a rolling limit gives back comes bit by bit. Nothing of it ends at once.
-    if !row["error"].is_null() || matches!(window, Window::Rolling { .. }) {
-        return None;
-    }
     let number = |key: &str| row[key].as_u64();
     let ends_at = number("reset_at").or_else(|| number("expires_at"))?;
     let level = match window {
@@ -462,6 +459,9 @@ fn current(window: &Window, row: &Value, at: u64) -> Option<Level> {
             number("observed_remaining_bps")?,
             ends_at,
         ),
+        // What a rolling limit gives back comes bit by bit. Nothing of it ends at once.
+        Window::Rolling { .. } => return None,
+        _ if !row["error"].is_null() => return None,
         _ => {
             let (left, all) = (u128::from(number("remaining")?), window.limit());
             Level::new(at, (left * 10_000 / u128::from(all)) as u64, ends_at)
@@ -473,7 +473,8 @@ fn current(window: &Window, row: &Value, at: u64) -> Option<Level> {
 struct View<'a> {
     pool: &'a Pool,
     all: History,
-    /// The windows with a reading that counts now.
+    /// The windows with a reading from the last hour. A forecast is for hours or days,
+    /// so it does not go away with one poll that fails.
     now: BTreeSet<&'a str>,
     /// Which windows are needed together, and whether they are paid for in advance.
     users: Vec<(BTreeSet<&'a str>, bool)>,
@@ -484,13 +485,18 @@ impl<'a> View<'a> {
         let mut now = BTreeSet::new();
         for (id, window) in &pool.windows {
             let levels = all.entry(id.clone()).or_default();
-            if let Some(level) = current(window, &data["windows"][id], at) {
+            // The ledger can be behind. It refuses a reset that came early.
+            let newer = |new: &Level| levels.last().is_none_or(|last| last.at < new.at);
+            if let Some(level) = current(window, &data["windows"][id], at).filter(newer) {
                 note(levels, level);
-                now.insert(id.as_str());
-            } else if begun(levels)
-                && let Some(last) = levels.last_mut().filter(|last| last.ends_at <= at)
-            {
-                last.ended_at = Some(last.ends_at);
+            }
+            let begun = begun(levels);
+            match levels.last_mut() {
+                Some(last) if last.ends_at <= at && begun => last.ended_at = Some(last.ends_at),
+                Some(last) if last.ends_at > at && at.saturating_sub(last.at) < HOUR => {
+                    now.insert(id.as_str());
+                }
+                _ => {}
             }
         }
         let mut users: Vec<(BTreeSet<_>, _)> = pool
@@ -584,7 +590,7 @@ fn report(pool: &Pool, all: History, data: &mut Value, wall: fn(u64) -> u64) {
     let (mut lost, mut silent) = (vec![], vec![]);
     for (id, window) in &pool.windows {
         let (levels, limit) = (&view.all[id], name(pool, id));
-        let end = levels.last().map_or(0, |l| l.ends_at);
+        let (read_at, end) = levels.last().map_or((0, 0), |l| (l.at, l.ends_at));
         let ends = say(end, false);
         let paid = view.paid(id);
         let mut text = vec![];
@@ -594,7 +600,7 @@ fn report(pool: &Pool, all: History, data: &mut Value, wall: fn(u64) -> u64) {
             let credit = matches!(window, Window::Expires { .. }) || parts(id).1 == "grant";
             let over = if credit { "ends" } else { "starts over" };
             text.push(match f.used_up_at {
-                Some(then) if then <= at => format!("{limit} is used up. It {over} {ends}."),
+                Some(then) if then == read_at => format!("{limit} is used up. It {over} {ends}."),
                 Some(then) => format!(
                     "At this pace {limit} is used up {}, {} before it {over}.",
                     say(then, true),

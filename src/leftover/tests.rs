@@ -617,10 +617,9 @@ fn the_report_tells_how_the_last_periods_ended() {
     note(&mut early, Level::new(NOW - 25 * HOUR, FULL, NOW + HOUR));
     let data = told(&pool, history(vec![("google-week", early)]));
     assert_eq!(data["windows"]["google-week"]["past"][0]["early"], true);
-    assert!(
-        summary(&data, "google-week")
-            .ends_with(" It started over early, yesterday at 9 AM, with 45% left."),
-        "{data:#}"
+    assert_eq!(
+        summary(&data, "google-week"),
+        "It started over early, yesterday at 9 AM, with 45% left."
     );
 }
 
@@ -631,23 +630,42 @@ fn only_what_counts_now_has_a_forecast() {
     let observed = json!({"kind":"observed","limit":10_000,"max_age_seconds":300});
     let rolling = json!({"kind":"rolling","limit":10_000,"seconds":5 * HOUR});
     let credit = |end| json!({"kind":"expires","limit":10_000,"expires_at":end});
-    let row = |error: Option<&str>| {
-        json!({"error":error,"expired":false,"observed_at":NOW,
+    let read = |ago, error: Option<&str>| {
+        json!({"error":error,"expired":false,"observed_at":NOW - ago,
         "observed_remaining_bps":5000,"remaining":5000,"reset_at":end})
     };
     let ends = |end, left, expired| json!({"error":null,"expired":expired,"remaining":left,"expires_at":end});
     for (window, seen, counts, missed) in [
-        (&observed, row(None), true, false),
-        (&observed, row(Some("stale observation")), false, true),
+        (&observed, read(0, None), true, false),
+        // One poll that fails changes nothing.
+        (
+            &observed,
+            read(600, Some("collector unavailable")),
+            true,
+            false,
+        ),
+        (
+            &observed,
+            read(HOUR, Some("stale observation")),
+            false,
+            true,
+        ),
+        (
+            &observed,
+            json!({"error":"missing observation"}),
+            false,
+            true,
+        ),
         // What a rolling limit gives back comes bit by bit, so nothing of it ends at once.
-        (&rolling, row(None), false, false),
+        (&rolling, read(0, None), false, false),
         (&credit(end), ends(end, 5000, false), true, false),
         (&credit(NOW), ends(NOW, 0, true), false, false),
         (&credit(u64::MAX), ends(u64::MAX, 5000, false), false, false),
     ] {
         let window = serde_json::from_value(window.clone()).unwrap();
         pool.windows.insert("google-week".into(), window);
-        let mut data = json!({"as_of":NOW,"windows":{"google-week":seen,"claude-week":row(None)}});
+        let mut data =
+            json!({"as_of":NOW,"windows":{"google-week":seen,"claude-week":read(0, None)}});
         let levels = until(NOW - HOUR, 30, 100, 5000, end);
         let all = history(vec![
             ("google-week", levels.clone()),
@@ -659,6 +677,21 @@ fn only_what_counts_now_has_a_forecast() {
         let silent = data["leftover"]["no_forecast"].as_array().unwrap();
         assert_eq!(silent.contains(&json!("google-week")), missed, "{data:#}");
     }
+    // What was used up since the last reading is not told as if somebody had seen it.
+    let levels = until(NOW - 50 * MINUTE, 30, 200, 100, end);
+    let data = told(&pool, history(vec![("claude-week", levels)]));
+    assert_eq!(
+        summary(&data, "claude-week"),
+        "At this pace Claude's week is used up today at about 10 AM, 40 hours before it starts over."
+    );
+    // The ledger has only the reading before a reset that it refused in the same second.
+    let mut levels = vec![Level::new(NOW, 4500, end)];
+    note(&mut levels, Level::new(NOW, FULL, NOW + 7 * DAY));
+    let mut data = json!({"as_of":NOW,"windows":{"claude-week":{"error":"collector unavailable",
+        "observed_at":NOW,"observed_remaining_bps":4500,"reset_at":end}}});
+    let all = history(vec![("claude-week", levels)]);
+    report(&pool, all, &mut data, |at| at);
+    assert_eq!(data["windows"]["claude-week"]["past"][0]["left_bps"], 4500);
     // What Spool counts itself always has a reading, but not from the start a forecast.
     let window = serde_json::from_value(credit(end)).unwrap();
     pool.windows.insert("google-week".into(), window);

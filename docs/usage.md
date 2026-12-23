@@ -66,7 +66,7 @@ about all plans together, and each limit has its own sentence below the table.
 - A forecast goes on as fast as the last day went, or as much time as is still ahead if
   that is less. If the last hours lead somewhere else, it says so.
 - It needs readings from an hour, and from eight for a whole week. Until then it says
-  that it is too early.
+  that it is too early. It stays for an hour if a reader fails.
 - Where one limit is part of another, as five hours are of a week, you see which one
   holds the work back. Only what the longer one has left in the end counts as lost.
 - A reset that comes early ends a period too. You see when it came and what was left. If
