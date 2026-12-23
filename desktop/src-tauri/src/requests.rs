@@ -67,6 +67,17 @@ pub struct LeadFocus {
     pub revision: u64,
 }
 
+/// The model a person chose for one message, in the words of its tool. The engine
+/// takes only what it offers.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Pick {
+    pub model: String,
+    pub effort: Option<String>,
+    #[serde(default)]
+    pub fast: bool,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Message {
@@ -474,6 +485,7 @@ pub enum Request {
         message: String,
         history: Vec<Message>,
         resources: Vec<String>,
+        pick: Option<Pick>,
         focus: Option<LeadFocus>,
     },
     ResumeLead {

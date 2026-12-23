@@ -239,6 +239,7 @@ fn starter_pool(
                 capabilities: vec!["python".into()],
                 apps: vec![],
                 probe: true,
+                pick: None,
                 disabled: true,
             },
         );

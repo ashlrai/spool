@@ -263,10 +263,13 @@ fn keys_and_accounts_stay_closed_until_the_pool_is_reviewed() -> Result<()> {
         let refused = app.handle(&ws.token, request(data.clone())).unwrap_err();
         assert!(refused.to_string().contains("Review this pool"), "{data}");
     }
-    // This person's folder knows where the factory is, and nothing else.
-    let mut kept = fs::read_dir(root.path().join("config/spool"))?;
-    assert_eq!(kept.next().unwrap()?.file_name(), "factories");
-    assert!(kept.next().is_none());
+    // This person's folder knows where the factory is and which Spool ran, and nothing else.
+    let kept = fs::read_dir(root.path().join("config/spool"))?;
+    let mut kept = kept
+        .map(|file| Ok(file?.file_name()))
+        .collect::<Result<Vec<_>>>()?;
+    kept.sort();
+    assert_eq!(kept, ["factories", "version.json"]);
     Ok(())
 }
 
