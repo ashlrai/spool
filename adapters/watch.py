@@ -123,6 +123,8 @@ class Pins:
                     self.files[path] = (target, now, digest, kind)
             except (OSError, ValueError, RuntimeError):
                 raise Refused("trusted_input_changed", kind) from None
+            if kind == "spool" and not os.access(target, os.X_OK):
+                raise Refused("not_executable", "spool")
 
 
 class Mission:

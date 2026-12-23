@@ -258,6 +258,23 @@ class WatchTests(unittest.TestCase):
         )
         self.assertFalse(self.calls.exists())
 
+    def test_non_executable_spool_after_startup_is_named(self):
+        self.mock_spool(
+            after="if action == 'inspect': (root / 'spool').chmod(0o600)"
+        )
+        (refusal,) = self.once(code=2)
+        self.assertEqual(
+            refusal,
+            dict(
+                version=1,
+                event="refused",
+                reason="not_executable",
+                component="spool",
+                action="make it executable or point --spool at a spool executable, then restart watch",
+            ),
+        )
+        self.assertNotIn("add ", self.calls.read_text())
+
     def test_invalid_options_are_explained(self):
         for more in (("--interval", "0"), ("--interval", "PRIVATE"), ("--PRIVATE",)):
             with self.subTest(more=more):
