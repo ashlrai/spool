@@ -541,3 +541,20 @@ class PeerSetupTests(unittest.TestCase):
             previous, current = current, sha
         backups = [path.name for path in self.folder.iterdir() if path.name.endswith(".bak")]
         self.assertEqual(backups, [f".worker-{previous}.bak"])
+
+    def test_unremovable_old_backup_does_not_fail_a_completed_upgrade(self):
+        self.prior()
+        old_backup = self.folder / f".worker-{'0' * 64}.bak"
+        old_backup.write_bytes(b"old")
+        original = os.unlink
+
+        def denied(path, *, dir_fd=None):
+            if path == old_backup.name:
+                raise PermissionError(path)
+            original(path, dir_fd=dir_fd)
+
+        with patch.object(os, "unlink", denied):
+            self.call("upgraded", BEFORE, PAYLOAD, current=AFTER, backup=BEFORE)
+        self.assertEqual(self.worker.read_bytes(), NEW)
+        self.assertEqual(self.backup.read_bytes(), OLD)
+        self.assertTrue(old_backup.exists())

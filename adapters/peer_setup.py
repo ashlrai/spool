@@ -294,7 +294,7 @@ def setup(worker_sha256, expected, payload_hex):
                         and entry.endswith(".bak") and DIGEST.fullmatch(entry[8:-4])):
                     info = lookup(folder, entry)
                     if info is not None and stat.S_ISREG(info.st_mode):
-                        with suppress(FileNotFoundError):
+                        with suppress(OSError):
                             os.unlink(entry, dir_fd=folder)
         return "upgraded" if old else "installed", worker_sha256, old
 
