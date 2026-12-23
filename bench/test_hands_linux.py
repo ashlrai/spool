@@ -176,14 +176,15 @@ class AccessibilityBusTests(unittest.TestCase):
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
         ) as process:
             try:
-                shop = self.find_shop(desktop, process)
-                observed = set(self.tree(shop))
+                shop = self.find_window(desktop, process, "Shop")
+                observed = {(node.get_name(), node.get_role()) for node in self.tree(shop)}
                 self.assertIn(("Name", Atspi.Role.TEXT), observed)
                 self.assertIn(("Size", Atspi.Role.COMBO_BOX), observed)
                 self.assertIn(("Add order", Atspi.Role.PUSH_BUTTON), observed)
                 self.assertIn(("Show details", Atspi.Role.PUSH_BUTTON), observed)
                 self.assertIn(("Items", Atspi.Role.LIST_BOX), observed)
                 self.assertIn(("Item 60", Atspi.Role.LABEL), observed)
+                self.check_details(desktop, process, shop, Atspi)
             finally:
                 process.terminate()
                 try:
@@ -191,22 +192,46 @@ class AccessibilityBusTests(unittest.TestCase):
                 except subprocess.TimeoutExpired:
                     process.kill()
 
-    def find_shop(self, desktop, process):
+    def find_window(self, desktop, process, title):
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
             self.assertIsNone(process.poll(), "the Shop fixture exited before it registered")
             for app in children(desktop):
                 if app.get_process_id() == process.pid:
                     for window in children(app):
-                        if window.get_name() == "Shop":
+                        if window.get_name() == title:
                             return window
             time.sleep(0.05)
-        self.fail("the Shop fixture did not register a window on the accessibility bus")
+        self.fail(f"the Shop fixture did not register {title!r} on the accessibility bus")
 
     def tree(self, node):
-        yield node.get_name(), node.get_role()
+        yield node
         for child in children(node):
             yield from self.tree(child)
+
+    def check_details(self, desktop, process, shop, atspi):
+        def press(name):
+            button, = (node for node in self.tree(shop)
+                       if node.get_name() == name and node.get_role() == atspi.Role.PUSH_BUTTON)
+            self.assertEqual(button.get_n_actions(), 1)
+            self.assertTrue(button.do_action(0))
+
+        def has_label(window, name):
+            return any(node.get_name() == name and node.get_role() == atspi.Role.LABEL
+                       for node in self.tree(window))
+
+        self.assertNotIn("Order details", {node.get_name() for node in children(shop.get_parent())})
+        press("Show details")
+        details = self.find_window(desktop, process, "Order details")
+        self.assertTrue(has_label(details, "No order"))
+
+        press("Add order")
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            if has_label(shop, "Enter a name") and has_label(details, "Enter a name"):
+                return
+            time.sleep(0.05)
+        self.fail("the main and details windows did not both show the missing-name status")
 
 
 if __name__ == "__main__":
