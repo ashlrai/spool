@@ -77,6 +77,7 @@ function factory(){
         return state.gone?null:workspace
       case 'choose':return workspace
       case 'catalog':return {open:0,covered:0,challenges:[]}
+      case 'outside':return {on:false,sessions:[]}
       case 'menuBar':return true
       case 'history':return {turns:[],unreadable:0}
       case 'snapshot':
