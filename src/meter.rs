@@ -710,6 +710,7 @@ pub fn usage(
         &Value::Null,
         &crate::vault::has,
     );
+    crate::cost::add(pool, state, now(), &mut usage["accounts"]);
     Ok(usage)
 }
 
