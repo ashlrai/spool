@@ -328,8 +328,14 @@ async function main() {
   const windows = process.platform === "win32";
   const { PATH, SYSTEMROOT } = process.env;
   const HOME = process.env.HOME || (windows && process.env.USERPROFILE);
-  check(HOME && PATH && isAbsolute(HOME));
-  const binary = executable(PATH.split(delimiter), windows);
+  if (!HOME || !isAbsolute(HOME)) {
+    const name = windows ? "HOME or USERPROFILE" : "HOME";
+    throw told(
+      `Claude Code needs a full path in ${name} to find your sign-in. Set ${name}, ` +
+        "and include it in env for this collector in pool.json.",
+    );
+  }
+  const binary = PATH && executable(PATH.split(delimiter), windows);
   if (!binary) throw told("Could not start claude. Check that it is installed and on PATH.");
   const env = { HOME, PATH, USER: userInfo().username };
   if (windows) {

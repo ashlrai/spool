@@ -136,6 +136,41 @@ test("without Claude Code or the package it says what to install", (t) => {
   assert.match(why().reason, /in the folder of your pool: npm ci --prefix \.\/claude-usage /);
 });
 
+test("without a full HOME or PATH it says what is missing instead of blaming Claude Code", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "spool-env-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  copyFileSync(new URL("./read.mjs", import.meta.url), join(root, "read.mjs"));
+  const win = process.platform === "win32";
+  const base = { PATH: root, HOME: root, TMPDIR: root, TEMP: root };
+  if (win) Object.assign(base, { USERPROFILE: root, SYSTEMROOT: process.env.SYSTEMROOT });
+  const why = (patch) => {
+    const env = { ...base, ...patch };
+    for (const [k, v] of Object.entries(env)) {
+      if (v === undefined) delete env[k];
+    }
+    const end = spawnSync(process.execPath, [join(root, "read.mjs")], {
+      cwd: root, env, timeout: 5000, encoding: "utf8",
+    });
+    assert.equal(end.status, 1, end.stderr);
+    return JSON.parse(end.stdout);
+  };
+  for (const patch of [
+    { HOME: undefined, USERPROFILE: undefined },
+    { HOME: "relative", USERPROFILE: undefined },
+  ]) {
+    const out = why(patch);
+    assert.equal(out.version, 1);
+    assert.match(out.reason, /full path in HOME/);
+    assert.match(out.reason, /pool\.json/);
+    assert.ok(!out.reason.includes("relative"));
+  }
+  for (const patch of [{ PATH: undefined }, { PATH: "" }]) {
+    assert.deepEqual(why(patch), {
+      version: 1, reason: "Could not start claude. Check that it is installed and on PATH.",
+    });
+  }
+});
+
 test("Windows lookup skips cmd, bat, directories and links to non-exe files", (t) => {
   const root = mkdtempSync(join(tmpdir(), "spool-bin-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
