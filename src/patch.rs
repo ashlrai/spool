@@ -182,11 +182,17 @@ fn with_verified<T>(
 
     let (mission, before) = inputs(mission_path, &rec.input_sha256)?;
     let after = candidate(&rec, &mission, &before)?;
-    let result = build(&before, &after)?;
+    let expected = hash(&after)?;
     let changed =
         "verified candidate changed; restore the run's candidate/ or run again with a new --id";
+    let candidate_dir = dir.join("candidate");
     ensure!(
-        tree_hash(&dir.join("candidate")).context(changed)? == hash(&after)?,
+        tree_hash(&candidate_dir).context(changed)? == expected,
+        changed
+    );
+    let result = build(&before, &after)?;
+    ensure!(
+        tree_hash(&candidate_dir).context(changed)? == expected,
         changed
     );
     inputs(mission_path, &rec.input_sha256)?;

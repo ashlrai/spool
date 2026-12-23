@@ -483,3 +483,32 @@ fn missing_or_truncated_records_say_how_to_continue() {
     fs::write(&path, original).unwrap();
     assert!(spool(root, "patch").status.success());
 }
+
+#[test]
+fn changed_candidate_skips_git() {
+    let tmp = project();
+    let root = tmp.path();
+    fs::write(root.join(RUN).join("candidate").join(NAME), "changed").unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    let log = bin.path().join("log");
+    let fake = bin.path().join("git");
+    let path = std::env::var("PATH").unwrap();
+    let script = format!(
+        "#!/bin/sh\nPATH='{path}'\nexport PATH\necho git >> '{}'\nexec git \"$@\"\n",
+        log.display()
+    );
+    fs::write(&fake, script).unwrap();
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(root)
+        .env("PATH", format!("{}:{path}", bin.path().display()))
+        .args(["patch", "mission.json", "--id", "repair"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty(), "partial patch emitted");
+    let calls = fs::read_to_string(&log)
+        .map(|s| s.lines().count())
+        .unwrap_or(0);
+    assert_eq!(calls, 0);
+}
