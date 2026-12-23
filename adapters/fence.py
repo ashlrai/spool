@@ -275,7 +275,9 @@ def serve(folders, room):
             words = words if isinstance(words, dict) else {}  # Or the agent would wait for an answer to this call.
             command, seconds = words.get("command"), words.get("seconds", 120)
             text = "Follow the schema of the tool."
-            if given.get("name") == "run" and isinstance(command, str) and type(seconds) in (int, float) and 1 <= seconds <= LONGEST:
+            if "name" in given and given["name"] != "run":
+                text = f'Unknown tool {given["name"]!r}. Call "run" instead.'
+            elif given.get("name") == "run" and isinstance(command, str) and type(seconds) in (int, float) and 1 <= seconds <= LONGEST:
                 try:
                     call = Call(frame["id"], folders, room, command, seconds)
                     calls.add(call)
