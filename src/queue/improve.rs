@@ -725,7 +725,6 @@ impl Round<'_> {
             attempts: self.program.attempts,
             requires: area.requires.clone(),
             allow_resources: vec![],
-            verify_output: false,
             last_time: String::new(),
             revision: None,
         };
@@ -912,7 +911,6 @@ impl Round<'_> {
             attempts: 2,
             requires: vec![],
             allow_resources: workers,
-            verify_output: false,
             last_time: String::new(),
             revision: None,
         };

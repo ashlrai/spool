@@ -785,7 +785,6 @@ impl Queue<'_> {
         verify.append(&mut mission.verify);
         mission.verify = verify;
         mission.verify_hints = crate::prove::hints();
-        mission.verify_output = project.is_some();
         mission.verify_failure_line = None;
         // The command now runs twice.
         mission.timeout_ms = mission.timeout_ms.saturating_mul(2).min(3_600_000);

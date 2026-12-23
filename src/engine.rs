@@ -211,8 +211,6 @@ pub(crate) struct Verdict {
     pub passed: bool,
     /// The hints that fit what it printed.
     pub hints: Vec<String>,
-    /// What it lets the next attempt read.
-    pub output: Option<String>,
     /// How its program crashed, even if it passed when it ran again.
     pub crash: Option<&'static str>,
 }
@@ -222,7 +220,6 @@ impl Verdict {
         Self {
             passed,
             hints: vec![],
-            output: None,
             crash,
         }
     }
@@ -1220,10 +1217,8 @@ impl Engine<'_> {
                     ..Verdict::new(false, crash)
                 });
             }
-            let (hints, output) = feedback::select(self.mission, &out.stdout);
             return Ok(Verdict {
-                hints,
-                output,
+                hints: feedback::select(&self.mission.verify_hints, &out.stdout),
                 ..Verdict::new(false, crash)
             });
         }
@@ -1611,9 +1606,6 @@ impl Engine<'_> {
             }
             if let Some(how) = crash {
                 detail["crashed"] = json!(how);
-            }
-            if let Some(output) = output.filter(|_| sandboxed) {
-                detail["output"] = json!(output);
             }
             rec.event(dir, "check", detail)?;
             if passed {
