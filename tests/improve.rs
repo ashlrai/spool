@@ -393,6 +393,18 @@ fn recurring_repairs_open_one_tested_pr_per_new_advisory_within_the_hour() {
         settings.remove(&format!("{ecosystem}_repair_prs"));
     }
     f.program(program);
+
+    fs::write(root.join("stop-after-npm"), env!("CARGO_BIN_EXE_spool")).unwrap();
+    let stopped = f.json(&["improve", "run", "improve.json"]);
+    let report = &stopped["repairs"];
+    assert_eq!(stopped["status"], "stopped", "{stopped}");
+    assert_eq!(report["status"], "stopped", "{report}");
+    assert_eq!(report["repairs"][0]["status"], "tested", "{report}");
+    assert_eq!(report["proposals"], json!([]), "{report}");
+    assert!(report.get("ecosystems").is_none(), "{report}");
+    fs::remove_file(root.join("stop-after-npm")).unwrap();
+    fs::remove_file(root.join("stop-sent")).unwrap();
+
     let warned = f.run(&[
         "improve",
         "run",

@@ -183,7 +183,24 @@ pub(super) fn pass(
         }
     }
     if stopped()? {
-        let mut report = combine(reports);
+        let single = ECOSYSTEMS
+            .iter()
+            .filter(|eco| eco.settings(program).0.is_some())
+            .count()
+            == 1;
+        let mut report = if single {
+            let mut report = reports.pop().map_or_else(
+                || json!({"version":1,"proposed":0}),
+                |(_, result)| scan_report(result),
+            );
+            let fields = report.as_object_mut().context("invalid repair report")?;
+            for key in ["repairs", "proposals"] {
+                fields.entry(key).or_insert_with(|| json!([]));
+            }
+            report
+        } else {
+            combine(reports)
+        };
         report["status"] = json!("stopped");
         return Ok(report);
     }
@@ -207,14 +224,14 @@ fn scan_target(
     Tree::detached(repo, &tip, |scan_tree| scan(&scan_tree.dir))
 }
 
+fn scan_report(result: Result<Value>) -> Value {
+    result.unwrap_or_else(|error| json!({"status":"error","reason":format!("{error:#}")}))
+}
+
 fn combine(reports: Vec<(&str, Result<Value>)>) -> Value {
     let reports = reports
         .into_iter()
-        .map(|(name, result)| {
-            let report = result
-                .unwrap_or_else(|error| json!({"status":"error","reason":format!("{error:#}")}));
-            (name.to_owned(), report)
-        })
+        .map(|(name, result)| (name.to_owned(), scan_report(result)))
         .collect::<serde_json::Map<_, _>>();
     let sum = |key| {
         reports
