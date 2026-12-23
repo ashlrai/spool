@@ -8,9 +8,9 @@ pub(super) fn checkpoint<T: serde::de::DeserializeOwned>(path: &Path) -> Result<
     let meta = path.symlink_metadata()?;
     ensure!(
         meta.is_file() && meta.len() <= (MAX * 4) as u64,
-        "invalid leader checkpoint"
+        "invalid leader checkpoint; start again under a new --id"
     );
-    object(&fs::read(path)?).context("invalid leader checkpoint")
+    object(&fs::read(path)?).context("invalid leader checkpoint; start again under a new --id")
 }
 
 fn terminal(r: &Record) -> bool {
