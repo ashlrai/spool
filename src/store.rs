@@ -289,7 +289,7 @@ pub struct Ledger {
     pub spent: Map<u64>,
     pub pending: Map<Reservation>,
     /// Sessions on a maker's own computers by the job they do, with their
-    /// account and when their place is free again. They go on for hours, and
+    /// account and until when they hold its place. They go on for hours, and
     /// nothing here waits for them as it does for a call.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub sessions: Map<(String, u64)>,
