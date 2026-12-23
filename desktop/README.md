@@ -76,7 +76,8 @@ The sidebar has five places.
 
 `Cmd+K`, or `Ctrl+K` on Windows and Linux, finds any page, agent or job by
 name. Settings also leads to **Updates** and **Contribute**. A dot on its icon
-means an update waits.
+means that a tool has an update. Spool [updates itself](../docs/releases.md#keep-spool-up-to-date).
+For that it restarts once nobody uses it, and stands where you left it.
 
 **Resources** opens on every subscription, CLI, API key, local model, SDK and
 persistent agent that Spool knows, grouped by provider. A row shows the

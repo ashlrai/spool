@@ -17,7 +17,7 @@ export const placeOf=(page:Page)=>placeIds.find(id=>pagesOf[id].includes(page))
 export const numbered:Page[]=['overview','live','queue','agents','usage','changes','analytics','compute','models','integrations']
 // Everything and the command search lead to these. They can be tabs too.
 const quiet:Page[]=['routes','memory','network']
-export const owners={anthropic:'Anthropic',openai:'OpenAI',google:'Google',xai:'xAI',cognition:'Cognition',zai:'Z.ai',other:'Other providers',local:'Local models',computers:'Your computers'} as const
+export const owners={anthropic:'Anthropic',openai:'OpenAI',google:'Google',xai:'xAI',cognition:'Cognition',zai:'Z.ai',meta:'Meta',other:'Other providers',local:'Local models',computers:'Your computers'} as const
 export type Owner=keyof typeof owners
 export const panels=['work','allowances','map'] as const
 export type Panel=typeof panels[number]

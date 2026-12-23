@@ -41,7 +41,7 @@ pub struct Collector {
     env: Vec<String>,
     #[schemars(length(min = 1))]
     #[schemars(extend("uniqueItems" = true))]
-    windows: Vec<String>,
+    pub windows: Vec<String>,
     /// How long one answer has to do, for a source that takes its time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     every_seconds: Option<u64>,

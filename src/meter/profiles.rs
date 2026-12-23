@@ -80,6 +80,10 @@ pub fn configure(pool: &mut Pool, script: &Path, names: &[String]) -> Result<()>
                 map("weekly", "google-week");
                 command.extend(["--group".into(), "Gemini Models".into()]);
             }
+            "muse" => {
+                map("window", "muse-short");
+                map("weekly", "muse-week");
+            }
             "claude" => {
                 if matches!(source.as_str(), "claude" | "claude-cli-dual") {
                     map("five_hour", "claude-short");
@@ -129,7 +133,7 @@ pub fn configure(pool: &mut Pool, script: &Path, names: &[String]) -> Result<()>
                 windows.push("fable".into());
             }
         }
-        if claude_cli || screen || matches!(provider, "codex" | "agy" | "glm") {
+        if claude_cli || screen || matches!(provider, "codex" | "agy" | "glm" | "muse") {
             pool.collectors.insert(
                 provider.into(),
                 Collector {
