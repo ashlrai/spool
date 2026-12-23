@@ -1382,8 +1382,8 @@ fn maintenance_approved_again_from_the_inbox_goes_on_in_the_app() -> Result<()> 
     app.handle(
         &ws.token,
         request(
-            json!({"op":"maintenance","policy":{"fleet":false,"tools":[],"models":true,
-            "qualify":false,"integrations":false,"spoolCli":false,"spoolDesktop":false,
+            json!({"op":"maintenance","policy":{"fleet":false,"tools":[],
+            "integrations":true,"spoolCli":false,"spoolDesktop":false,
             "source":false,"intervalHours":24}}),
         ),
     )?;

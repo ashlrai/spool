@@ -370,7 +370,7 @@ pub fn invoke_git(
     run(cmd, input, timeout_ms, limit)
 }
 
-fn git_null() -> &'static str {
+pub(crate) fn git_null() -> &'static str {
     if cfg!(windows) { "NUL" } else { "/dev/null" }
 }
 
