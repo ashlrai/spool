@@ -358,6 +358,19 @@ class DesktopTests(unittest.TestCase):
             self.display([WEEK], {"weekly": weekly})
         self.assertEqual(reads, ["lstat", "lstat"])
 
+    def test_report_reuses_compiled_patterns(self):
+        calls = []
+        real_fullmatch = desktop.re.fullmatch
+
+        def note(*args, **kwargs):
+            calls.append(args[0])
+            return real_fullmatch(*args, **kwargs)
+
+        with patch("desktop.re.fullmatch", side_effect=note):
+            desktop.report([DAY, WEEK], NOW)
+            desktop.report([DAY, WEEK], NOW)
+        self.assertEqual(calls, [])
+
     def test_help_flags_print_usage_without_launching(self):
         for argv in (["--help"], ["-h"], ["devin", "--help"], ["devin", "-h"]):
             out, err = io.StringIO(), io.StringIO()

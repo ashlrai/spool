@@ -41,6 +41,8 @@ PLANS = {
 MAX_PERIOD = {"daily": 25 * 3600, "weekly": 169 * 3600}
 UNITS = {"day": 86400, "hour": 3600, "minute": 60}
 MAX_BYTES = 4096
+USED_RE = re.compile(r"(0|[1-9][0-9]{0,2})(?:\.([0-9]{1,6}))?% used")
+RESET_RE = re.compile(r"Resets in ([1-9][0-9]{0,2}) (day|hour|minute)(s?)")
 
 
 class Stale(ValueError):
@@ -134,11 +136,11 @@ def report(rows, now, plan=None):
         label, value, hint = row
         key = LABELS[label]
         require(key not in windows)
-        match = re.fullmatch(r"(0|[1-9][0-9]{0,2})(?:\.([0-9]{1,6}))?% used", value)
+        match = USED_RE.fullmatch(value)
         require(match)
         used = int(match[1]) * 1_000_000 + int((match[2] or "").ljust(6, "0"))
         require(used <= 100_000_000)
-        timing = re.fullmatch(r"Resets in ([1-9][0-9]{0,2}) (day|hour|minute)(s?)", hint)
+        timing = RESET_RE.fullmatch(hint)
         require(timing and bool(timing[3]) == (timing[1] != "1"))
         require(int(timing[1]) * UNITS[timing[2]] <= MAX_PERIOD[key])
         windows[key] = {"remaining_bps": (100_000_000 - used) // 10_000, "reset_hint": hint}
