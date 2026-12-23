@@ -115,7 +115,10 @@ def decode(raw, *, allow_empty_error=False):
     def invalid(_):
         raise Refusal("invalid_metadata")
 
-    result = json.loads(raw.decode("utf-8"), object_pairs_hook=unique, parse_constant=invalid)
+    try:
+        result = json.loads(raw.decode("utf-8"), object_pairs_hook=unique, parse_constant=invalid)
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise Refusal("invalid_metadata") from exc
     require(
         isinstance(result, dict)
         and ("error" not in result or (allow_empty_error and result["error"] is None))
