@@ -102,7 +102,9 @@ of the Shop test app from `tests/hands.rs`:
 python3 -B bench/hands.py target/debug/spool /path/to/Demo.app
 ```
 
-The three jobs in `hands-shop.json` are smoke cases, not the twenty-job target.
+The six jobs in `hands-shop.json` are smoke cases, not the twenty-job target.
+They check the empty order, the size popup, the embedded page, finding the
+last item beyond the short view, and adding and replacing an order summary.
 Use `--workload FILE` for another fixture and write a JSON list of jobs with
 unique IDs. Each step names `see`, `press`, `type` or `wait`, then its arguments
 without the app name, and lists the text that must appear in the answer. Use

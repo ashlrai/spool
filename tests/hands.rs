@@ -929,6 +929,8 @@ fn a_real_app_is_read_and_used_out_of_sight() {
         view.contains("password field \"Password\"\n") && !view.contains("hunter2"),
         "{view}"
     );
+    assert!(!view.contains("row \"Item 59\""), "{view}");
+    assert!(done(&["see", "Demo", "Item 59"]).contains("row \"Item 59\""));
     // Another process draws the page, but it belongs to the app.
     assert!(done(&["wait", "Demo", "Order"]).contains("button \"Order\" @"));
     assert!(done(&["type", "Demo", "Name", "Ada"]).contains("= \"Ada\""));
@@ -939,6 +941,13 @@ fn a_real_app_is_read_and_used_out_of_sight() {
     assert!(done(&["press", "Demo", "Size", "Large"]).contains("= \"Large\""));
     let pressed = done(&["press", "Demo", "Add"]);
     assert_eq!(pressed, "-   text \"Empty\"\n+   text \"Large for Ada\"\n");
+    assert!(done(&["type", "Demo", "Name", "Lee"]).contains("= \"Lee\""));
+    assert!(done(&["press", "Demo", "Size", "Small"]).contains("= \"Small\""));
+    let pressed = done(&["press", "Demo", "Add"]);
+    assert_eq!(
+        pressed,
+        "-   text \"Large for Ada\"\n+   text \"Small for Lee\"\n"
+    );
     // The menu of a list comes after all its rows, and is about the selected one.
     let row = view.lines().find(|l| l.contains("row \"Item 7\"")).unwrap();
     let row = row.rsplit(' ').next().unwrap();
