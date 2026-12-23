@@ -3,10 +3,10 @@ use serde_json::{Value, json};
 use std::{fs, path::Path, process::Command};
 
 const SOURCE: &str = r#"
-import json,pathlib,sys,time
+import json,os,pathlib,sys,time
 root=pathlib.Path(__file__).parent
-def note(s):
-    with (root/'events').open('a') as out: print(s,file=out)
+# Two can run at once, and on Windows one of two lines added to a file gets lost.
+def note(s): (root/f'event-{time.time_ns()}-{os.getpid()}').write_text(s+'\n')
 if sys.argv[1]=='catalog':
     note('inventory')
     rows=json.loads((root/'models').read_bytes())
@@ -75,9 +75,20 @@ impl Setup {
         self.write("models", &json!(items).to_string())
     }
     fn events(&self) -> String {
-        fs::read_to_string(self.path().join("events"))
-            .unwrap_or_default()
-            .replace("\r\n", "\n")
+        let files = fs::read_dir(self.path())
+            .unwrap()
+            .map(|f| f.unwrap().path());
+        let mut notes: Vec<_> = files
+            .filter(|f| {
+                f.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("event-")
+            })
+            .collect();
+        notes.sort();
+        let read = |f: &_| fs::read_to_string(f).unwrap().replace("\r\n", "\n");
+        notes.iter().map(read).collect()
     }
     fn command(&self, words: &str, code: i32) -> Value {
         self.write("pool.json", &self.1.to_string());
@@ -621,6 +632,10 @@ fn refresh_recovers_from_a_future_cached_inventory_timestamp() {
 fn qualification_proves_the_sandbox_once_across_multiple_workers() {
     let python = if cfg!(windows) { "python" } else { "python3" };
     let wrapper = "import pathlib,subprocess,sys; pathlib.Path(sys.argv[1]).open('a').write('sandbox\\n'); sys.exit(subprocess.call(sys.argv[2:]))";
+    let proofs = |f: &Setup| {
+        let lines = fs::read_to_string(f.path().join("proofs")).unwrap();
+        lines.matches("sandbox").count()
+    };
     let mut single = Setup::new();
     single.1["check_inside"] = json!([
         python,
@@ -628,14 +643,14 @@ fn qualification_proves_the_sandbox_once_across_multiple_workers() {
         "-S",
         "-c",
         wrapper,
-        single.path().join("events")
+        single.path().join("proofs")
     ]);
     let one_run = single.run("models --refresh --qualify --live");
     assert_eq!(
         one_run["checks"]["worker"]["status"], "verified",
         "{one_run}"
     );
-    let one = single.events().matches("sandbox\n").count();
+    let one = proofs(&single);
     assert!(one > 0);
 
     let mut both = Setup::new();
@@ -645,7 +660,7 @@ fn qualification_proves_the_sandbox_once_across_multiple_workers() {
         "-S",
         "-c",
         wrapper,
-        both.path().join("events")
+        both.path().join("proofs")
     ]);
     let spare = both.1["resources"]["worker"].clone();
     both.1["resources"]["spare"] = spare;
@@ -659,6 +674,6 @@ fn qualification_proves_the_sandbox_once_across_multiple_workers() {
         two_runs["checks"]["spare"]["status"], "verified",
         "{two_runs}"
     );
-    let two = both.events().matches("sandbox\n").count();
+    let two = proofs(&both);
     assert!(two < one * 2, "one={one} two={two}");
 }
