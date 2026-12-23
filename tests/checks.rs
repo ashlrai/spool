@@ -2,7 +2,7 @@
 //! those very files. It never touches the repository it reads.
 #![cfg(unix)]
 use serde_json::{Value, json};
-use std::{fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
+use std::{fs, os::unix::fs::PermissionsExt, path::Path, process::Command, thread, time::Duration};
 
 struct Repo(tempfile::TempDir);
 
@@ -173,6 +173,25 @@ fn files_that_groups_share_are_read_once() {
 }
 
 /// Such as the same tests in another browser.
+#[test]
+fn agents_in_several_worktrees_can_begin_at_the_same_moment() {
+    let repo = Repo::new(each(), FILES);
+    let memory = repo.0.path().join("memory");
+    let check =
+        |more: &[&str]| repo.check(&[&["--memory", memory.to_str().unwrap()], more].concat());
+    assert!(check(&["--list"]).0);
+    // Another one that just looks at its files.
+    let other = fs::File::open(memory.join("index-user")).unwrap();
+    other.lock().unwrap();
+    thread::scope(|scope| {
+        let mine = scope.spawn(|| check(&[]));
+        thread::sleep(Duration::from_millis(500));
+        assert!(!mine.is_finished());
+        other.unlock().unwrap();
+        assert!(mine.join().unwrap().0);
+    });
+}
+
 #[test]
 fn a_pass_with_one_command_counts_for_no_other() {
     let group = |id, word| json!({"id":id,"run":["echo",word],"needs":["a"]});

@@ -503,6 +503,7 @@ spool as work -- gh auth login
 spool as -- gh pr create
 spool compute
 spool compute --refresh --fleet
+spool compute --cores 8
 spool storage
 spool storage --fleet
 spool storage --free
