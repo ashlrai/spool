@@ -34,11 +34,13 @@ show only what is new. Betas, nightly builds and release candidates are left out
 ```sh
 spool news advisories path/to/package-lock.json
 spool news advisories path/to/Gemfile.lock
+spool news advisories path/to/Cargo.lock
 ```
 
 This sends registry dependency names and exact locked versions to [OSV](https://osv.dev/).
-It supports npm lockfiles (versions 2 and 3) and Bundler lockfiles (`Gemfile.lock`
-or `gems.locked`). It needs no account, pool or worker and does not install
+It supports npm lockfiles (versions 2 and 3), Bundler lockfiles (`Gemfile.lock`
+or `gems.locked`), and Cargo-generated `Cargo.lock` files (versions 3 and 4).
+It needs no account, pool or worker and does not install
 dependencies or run project code. Only scan projects whose dependency names and
 versions you are allowed to share.
 
@@ -47,6 +49,8 @@ and the number of lockfile entries skipped, such as local links or dependencies
 from other registries. Bundler sources that mix RubyGems.org and another registry
 are skipped because the lockfile does not say which registry supplied each gem.
 Platform builds of the same gem version are checked once.
+Cargo entries are checked only if the lockfile records a crates.io source;
+local, Git and alternate registry entries are skipped.
 A match means the version is affected, not that your code reaches the vulnerable
 behavior. The command does not change files or queue a repair.
 
