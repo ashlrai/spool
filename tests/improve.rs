@@ -244,9 +244,7 @@ fn an_accepted_change_lands_on_its_own_branch_and_the_checkout_never_moves() {
     // Without a pull request its way ends here.
     let way = &f.json(&["analytics"])["way"];
     assert_eq!(way["changes"], 1, "{way}");
-    // It counts whole seconds, and all of this can happen within one.
-    let says = way["says"].as_str();
-    assert!(says.is_none_or(|text| text.contains(" to spool/improve. ")));
+    assert!(way["says"].as_str().unwrap().contains(" to spool/improve."));
 
     let log = f.git(&["log", "--format=%an|%s", "spool/improve"]);
     assert_eq!(log, "Spool|Return zero for an empty list\nOp|Start");
@@ -1919,6 +1917,8 @@ elif argv[0] == "api" and verb.startswith("repos/"):
     print(runs.read_text() if runs.exists() else json.dumps([["1", "completed"]] if started else []))
 elif argv[0] == "api" and "isInMergeQueue" in argv[-3]:
     print(json.dumps(dict(isInMergeQueue=now["queued"], autoMergeRequest=None)))
+elif argv[0] == "api" and any("isDraft" in a for a in argv):
+    print(json.dumps(dict(data=dict(repository=json.loads((root / "pulls").read_text())))))
 elif argv[0] == "api":
     said = issues.read_text()
     if not said.startswith("["):
@@ -3013,7 +3013,7 @@ fn a_shipped_change_is_merged_and_released_without_anyone() {
     let status = f.json(&["improve", "status"]);
     assert_eq!(status["delivery"]["waits"], Value::Null);
     // Nobody asked for issues, so GitHub was not asked for them either.
-    assert_eq!(calls("graphql"), 0);
+    assert_eq!(calls("label="), 0);
 }
 
 #[cfg(unix)]
@@ -3129,6 +3129,36 @@ fn what_a_merge_queue_gives_back_is_checked_with_what_landed_before_it() {
     assert_eq!(done["delivery"]["queued"], Value::Null);
     assert_eq!((f.tried(), f.called("\"merge\"")), (2, 2));
     f.git(&["show", "spool/improve:more.py"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_request_of_somebody_else_that_stands_green_in_conflict_is_measured() {
+    let f = on_github();
+    f.program(json!({"ship":{"every_minutes":0}}));
+    let pulls = |open: Value, merged: Value| {
+        let all = json!({"open":{"nodes":open},"merged":{"nodes":merged}});
+        fs::write(f.root().join("pulls"), all.to_string()).unwrap();
+    };
+    pulls(
+        json!([{"number":3,"isDraft":false,"mergeable":"CONFLICTING",
+            "commits":{"nodes":[{"commit":{"statusCheckRollup":{"state":"SUCCESS"}}}]}}]),
+        json!([]),
+    );
+    f.pass();
+    assert_eq!(f.json(&["analytics"])["requests"], Value::Null);
+    // As if that had been five minutes ago.
+    let file = f.root().join(".spool/queue/requests.json");
+    let mut seen: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    assert_eq!(seen["requests"]["3"]["waits"], "conflict");
+    seen["looked"] = json!(seen["looked"].as_u64().unwrap() - 300);
+    fs::write(&file, seen.to_string()).unwrap();
+    pulls(json!([]), json!([{"number":3}]));
+    f.pass();
+    let said = f.json(&["analytics"]);
+    let says = "1 of 1 merged pull requests stood green but in conflict, 5 min each.";
+    assert!(said["says"].as_str().unwrap().contains(says), "{said}");
+    assert_eq!(said["requests"]["waits"][0]["slowest"][0]["number"], 3);
 }
 
 #[cfg(unix)]
@@ -3817,7 +3847,7 @@ fn a_loop_that_takes_issues_stays_for_the_next_one() {
     assert!(!f.root().join(".spool/queue/jobs").exists());
     // It looks again only after ten minutes.
     let calls = fs::read_to_string(f.root().join("calls")).unwrap();
-    assert_eq!(calls.matches("graphql").count(), 1);
+    assert_eq!(calls.matches("label=").count(), 1);
 
     for label in [" ", &"a".repeat(51)] {
         f.program(json!({"issues":label}));
