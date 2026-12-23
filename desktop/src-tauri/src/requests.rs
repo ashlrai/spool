@@ -168,6 +168,8 @@ pub enum Request {
     Snapshot {
         refresh: bool,
     },
+    /// Open the page of System Settings that says what Spool may read.
+    PrivacySettings {},
     /// Whether Spool shows in the menu bar. Without `on` it only asks.
     MenuBar {
         on: Option<bool>,
