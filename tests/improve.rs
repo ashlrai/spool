@@ -857,6 +857,11 @@ fn a_judge_that_ends_before_it_read_anything_is_no_judge() {
 fn a_judge_that_ends_at_once_refuses_nothing_before_the_landing_either() {
     let f = Factory::new();
     f.turns(1);
+    // One reads it and says neither yes nor no, so there is only one more.
+    f.verdict("maybe", REASON);
+    f.turns(1);
+    let read = f.requests("verdict").len();
+    f.verdict("land", REASON);
     let away = f.root().join("away");
     fs::write(&away, "").unwrap();
     for _ in 0..2 {
@@ -865,7 +870,7 @@ fn a_judge_that_ends_at_once_refuses_nothing_before_the_landing_either() {
         // Or it would rest before the second job is over.
         f.json(&["pool", "--on", "ann", "--on", "bob"]);
     }
-    assert_eq!(f.requests("verdict").len(), 4);
+    assert_eq!(f.requests("verdict").len(), read + 4);
     fs::remove_file(&away).unwrap();
     let done = f.round();
     assert_eq!((&done["landed"], &done["refused"]), (&json!(1), &json!(0)));
