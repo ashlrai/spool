@@ -5,6 +5,7 @@ use crate::{
     models::{name, pick},
     pace, queue, report, show, sign_ins,
     spec::{Map, Pool},
+    still,
     store::{Ledger, now},
     teammates, upkeep,
 };
@@ -327,6 +328,9 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     if let Some(failed) = usage.get("failed") {
         snapshot["failed"] = failed.clone();
     }
+    if let Some(still) = still::told(state) {
+        snapshot["still"] = still;
+    }
     snapshot["queue"] = queue;
     // The inbox also needs jobs that nobody asked for here.
     let jobs = snapshot["queue"]["jobs"].as_array_mut().expect("jobs");
@@ -374,7 +378,8 @@ pub fn table(data: &Value) -> String {
     } else {
         "stopped"
     };
-    let mut out = format!(
+    let mut out = still::lines(data);
+    out += &format!(
         "Spool  ·  {}  ·  consumer {active}  ·  {mode}\n{}\n\nThis pool    {}",
         data["next"].as_str().unwrap().replace('_', " "),
         data["message"].as_str().unwrap(),

@@ -3,7 +3,11 @@
 //! that fails there is looked for, and left out.
 use super::{Change, Idea, Program, State, Tree, line, look, unlinked};
 use crate::queue::tree::{Landing, ORDER, mentions};
-use crate::{accounts, checks, store, transport};
+use crate::{
+    accounts, checks,
+    still::{Event, RELEASE, REQUEST, known},
+    store, transport,
+};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -27,6 +31,7 @@ const WORKFLOW_CHECKS_AFTER: u64 = 30 * 60;
 /// belongs to a service that never answers, and somebody should know.
 const LATE_AFTER: u64 = 6 * 3600;
 const THEN_MS: u64 = 3 * 3_600_000;
+const FOLLOW_UP: &str = "the follow-up failed";
 const AGAIN: &str = "What failed on GitHub runs once more";
 
 /// Deliver accepted changes without asking anyone. Off unless you add it.
@@ -230,6 +235,41 @@ impl Delivery {
         }
         all
     }
+}
+
+/// What of a delivery can stand still.
+pub fn still(d: &Delivery) -> Option<(&'static str, Event)> {
+    if d.then.is_some() {
+        // The rest of it is where its log is.
+        let failed = d.why.as_ref().is_some_and(|why| why.starts_with(FOLLOW_UP));
+        return failed.then(|| {
+            let does = "Spool runs it again every five minutes.";
+            let commit = json!(d.then);
+            let event = Event {
+                evidence: known([("commit", commit)]),
+                ..Event::new("the command in `then` failed", does)
+            };
+            (RELEASE, event)
+        });
+    }
+    let (why, does) = match d.stage {
+        Stage::Checking => (
+            "its checks have not all passed yet",
+            "Spool merges it once its checks pass.",
+        ),
+        Stage::Failing => (
+            "a check fails there",
+            "Spool asked for a repair of what fails there.",
+        ),
+        Stage::Idle | Stage::Closed => return None,
+    };
+    let key = d.number.map(|number| format!("-{number}"));
+    let row = Event {
+        key: key.unwrap_or_default(),
+        evidence: known([("request", json!(d.number)), ("stage", json!(d.stage))]),
+        ..Event::new(why, does).said("GitHub", d.why.as_deref())
+    };
+    Some((REQUEST, row))
 }
 
 /// What only this process knows.
@@ -1159,7 +1199,7 @@ fn ended(d: &mut Delivery, dir: &Path, watch: &mut Watch) {
         d.why = None;
     } else {
         let log = dir.join("shipped.log");
-        d.why = Some(format!("the follow-up failed: see {}", log.display()));
+        d.why = Some(format!("{FOLLOW_UP}: see {}", log.display()));
         watch.next = Some(Instant::now() + RETRY);
     }
 }
