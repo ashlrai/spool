@@ -298,17 +298,37 @@ fn repeated_prepare_is_refused_without_starting_python() {
     )
     .unwrap();
     fs::set_permissions(&shim, fs::Permissions::from_mode(0o700)).unwrap();
-    // Only the first call can succeed, so only it may start Python.
-    for expected in [0, 2, 2] {
+    let run = |args: &[&str], expected: i32, starts: usize| {
         let out = f
             .command(Path::new(env!("CARGO_BIN_EXE_spool")))
             .env("PATH", format!("{}:{system}", bin.display()))
-            .args(PREPARE)
+            .args(args)
             .output()
             .unwrap();
         assert_eq!(out.status.code(), Some(expected), "{out:?}");
-        assert_eq!(fs::read_to_string(&log).unwrap().lines().count(), 1);
+        let seen = fs::read_to_string(&log).unwrap_or_default();
+        assert_eq!(seen.lines().count(), starts, "{args:?}");
+    };
+    // These intervals are too long for the pool's window lifetime.
+    let path = f.root.join("profile.json");
+    let good = read(&path);
+    for interval in 5..15 {
+        let mut bad = good.clone();
+        bad["interval"] = json!(interval);
+        save(&path, bad);
+        run(PREPARE, 2, 0);
     }
+    save(&path, good);
+    // Only the first call can succeed, so only it may start Python.
+    for expected in [0, 2, 2] {
+        run(PREPARE, expected, 1);
+    }
+    let path = f.root.join("pool.json");
+    let mut pool = read(&path);
+    pool["groups"]["subscription"]["limit"] = json!(200);
+    save(&path, pool);
+    let register = ["browser", "register", READER, "--extension-id", ID];
+    run(&register, 2, 1);
 }
 
 #[test]
