@@ -780,8 +780,9 @@ function leaderView() {
     const asking = talk?.asking, asked = asking?.message ?? sending
     const turns = talk?.turns.filter(t => t.message && t.id !== asking?.id).reverse() ?? []
     put(log, turns.map(t => [h('p.mine', { key: t.message }, t.message),
-      h('div.reply', { key: t.id }, h('p.owner', t.writer && mark(t.writer, 20), h('b', t.writer ? workerName(t.writer) : 'Leader'), time(t.at)),
-        t.answer ? h('div.prose', parse(t.answer).map(block)) : h('p.notice', 'No answer. The turn ended as ' + t.status + '.'))]),
+      h('div.reply', { key: t.id }, h('p.owner', t.writer && mark(t.writer, 20), h('b', t.status === 'map' ? 'Spool (from the map)' : t.writer ? workerName(t.writer) : 'Leader'), time(t.at)),
+        t.status === 'map' ? h('div.prose', { style: 'white-space:pre-wrap' }, t.answer)
+          : t.answer ? h('div.prose', parse(t.answer).map(block)) : h('p.notice', 'No answer. The turn ended as ' + t.status + '.'))]),
       asked && [h('p.mine', { key: asked }, asked), h('p.soft.thinking', { key: 'wait' }, asking || !lost ? 'Thinking…' : 'Waiting for your computer…')],
       !asked && !turns.length && h('p.empty', hint))
     // A long answer is read from its start.

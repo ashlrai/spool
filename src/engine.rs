@@ -429,6 +429,17 @@ pub fn left_out(pool: &Pool, m: &Mission, mut excluded: Map<String>) -> Map<Stri
 }
 
 /// Why nobody can take a job, for the person who added it.
+#[derive(Debug)]
+pub(crate) struct NoEligibleAction(pub(crate) String);
+
+impl std::fmt::Display for NoEligibleAction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NoEligibleAction {}
+
 fn nobody(pool: &Pool, m: &Mission, excluded: Map<String>) -> String {
     let switch = "To switch one on, name it with spool init --connect in a new folder, or take \
                   \"disabled\" from it in pool.json.";
@@ -1146,7 +1157,7 @@ impl Engine<'_> {
         ensure!(pool.actions.contains_key(&name), "unknown proposed action");
         if let Some(reason) = excluded.get(&name) {
             ensure!(pin.is_none(), "{name} cannot take this job now: {reason}");
-            bail!(nobody(pool, self.mission, excluded));
+            bail!(NoEligibleAction(nobody(pool, self.mission, excluded)));
         }
         Ok(Choice {
             why: match pin {

@@ -108,6 +108,15 @@ fn project(
     include_text: bool,
     oldest: Option<&(u64, SystemTime, String)>,
 ) -> Result<Option<(u64, SystemTime, Value)>> {
+    let map = dir.join(MAP_REPLY);
+    if has_proof(&map)? {
+        let reply: MapReply = checkpoint(&map)?;
+        if reply.pool_sha256 != pool_hash {
+            return Ok(None);
+        }
+        let modified = map.metadata()?.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+        return Ok(Some((reply.at, modified, reply.row(id, include_text))));
+    }
     let path = dir.join("record.json");
     let s: Snapshot = checkpoint(&dir.join("lead.json"))?;
     if s.pool_sha256.as_ref().is_some_and(|h| h != pool_hash) {
@@ -224,7 +233,11 @@ pub(super) fn list(pool: &Pool, state: &Path, limit: usize, include_text: bool) 
         let mut files = fs::read_dir(runs)?.collect::<std::io::Result<Vec<_>>>()?;
         files.retain(|f| !f.file_name().to_string_lossy().starts_with("q-"));
         files.sort_by_cached_key(|f| {
-            let meta = f.path().join("record.json").metadata();
+            let dir = f.path();
+            let meta = dir
+                .join("record.json")
+                .metadata()
+                .or_else(|_| dir.join(MAP_REPLY).metadata());
             std::cmp::Reverse(meta.and_then(|m| m.modified()).ok())
         });
         for file in files {
@@ -235,13 +248,19 @@ pub(super) fn list(pool: &Pool, state: &Path, limit: usize, include_text: bool) 
                 continue;
             }
             let dir = file.path();
-            match dir.join("lead.json").symlink_metadata() {
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            match has_proof(&dir.join("lead.json")).and_then(|lead| {
+                if lead {
+                    Ok(true)
+                } else {
+                    has_proof(&dir.join(MAP_REPLY))
+                }
+            }) {
+                Ok(false) => continue,
                 Err(_) => {
                     unreadable += 1;
                     continue;
                 }
-                Ok(_) => {}
+                Ok(true) => {}
             }
             let oldest = turns.keys().next().filter(|_| turns.len() == limit);
             // Never include a parser diagnostic or a corrupt turn's ID.
