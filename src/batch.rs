@@ -458,54 +458,6 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
         let resources = &missions[i].0.allow_resources;
         resources.is_empty() || resources.contains(key)
     };
-    let candidates = |remaining: &BTreeSet<usize>| -> Vec<_> {
-        pool.actions
-            .iter()
-            .filter_map(|(name, action)| {
-                let keys = action.readers.iter().chain([&action.writer]);
-                let requested = remaining.iter().any(|&i| {
-                    let family = &missions[i].0.family;
-                    let pin = batch.jobs[i].action.as_ref().or_else(|| {
-                        policy
-                            .as_ref()
-                            .map(|p| p.routes.get(family).unwrap_or(&pool.default))
-                    });
-                    pin.is_none_or(|id| name == id)
-                        && action.funded_attempts(pool, &missions[i].0) > 0
-                        && keys.clone().all(|key| allowed(i, key))
-                });
-                (keys.clone().all(granted) && requested)
-                    .then_some((action.readers.as_slice(), &action.writer))
-            })
-            .collect()
-    };
-    // A paused child may already have some or all reader briefs.
-    // Watch each stage independently. Only the engine can decide
-    // which unfinished work to admit when a resource becomes free.
-    let handoffs = |jobs: &BTreeSet<usize>, started: &Map<String>| -> Vec<_> {
-        let mut watched = BTreeSet::new();
-        for &i in jobs {
-            let original = &pool.actions[&started[&tasks[i].run]];
-            let backups = pool
-                .actions
-                .values()
-                .filter(|a| all_in && a.accepts_reviews_from(original))
-                .map(|a| &a.writer);
-            watched.extend(
-                original
-                    .readers
-                    .iter()
-                    .chain([&original.writer])
-                    .chain(backups)
-                    .filter(|key| allowed(i, key)),
-            );
-        }
-        watched
-            .into_iter()
-            .filter(|key| granted(key))
-            .map(|key| (&[] as &[String], key))
-            .collect()
-    };
     while !remaining.is_empty()
         || !resuming.is_empty()
         || (!paused.is_empty() && !waiting.is_zero())
@@ -558,17 +510,53 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
             }
         }
         let (pending, handoffs) = if before.is_some() || chosen.is_empty() {
-            let mut unchosen = remaining.clone();
-            for (i, _) in &chosen {
-                unchosen.remove(i);
+            let pending: Vec<_> = pool
+                .actions
+                .iter()
+                .filter_map(|(name, action)| {
+                    let pair = (action.readers.as_slice(), &action.writer);
+                    let keys = action.readers.iter().chain([&action.writer]);
+                    let requested = remaining.iter().any(|&i| {
+                        let family = &missions[i].0.family;
+                        let pin = batch.jobs[i].action.as_ref().or_else(|| {
+                            policy
+                                .as_ref()
+                                .map(|p| p.routes.get(family).unwrap_or(&pool.default))
+                        });
+                        !chosen.iter().any(|(j, _)| *j == i)
+                            && pin.is_none_or(|id| name == id)
+                            && action.funded_attempts(pool, &missions[i].0) > 0
+                            && keys.clone().all(|key| allowed(i, key))
+                    });
+                    (keys.clone().all(granted) && requested && !fits(pool, &projection, pair, at))
+                        .then_some(pair)
+                })
+                .collect();
+            // A paused child may already have some or all reader briefs.
+            // Watch each stage independently. Only the engine can decide
+            // which unfinished work to admit when a resource becomes free.
+            let mut watched = BTreeSet::new();
+            for &i in &paused {
+                let original = &pool.actions[&manifest.started[&tasks[i].run]];
+                let backups = pool
+                    .actions
+                    .values()
+                    .filter(|a| all_in && a.accepts_reviews_from(original))
+                    .map(|a| &a.writer);
+                watched.extend(
+                    original
+                        .readers
+                        .iter()
+                        .chain([&original.writer])
+                        .chain(backups)
+                        .filter(|key| allowed(i, key) && granted(key)),
+                );
             }
-            (
-                candidates(&unchosen)
-                    .into_iter()
-                    .filter(|&a| !fits(pool, &projection, a, at))
-                    .collect(),
-                handoffs(&paused, &manifest.started),
-            )
+            let handoffs: Vec<_> = watched
+                .into_iter()
+                .map(|key| (&[] as &[String], key))
+                .collect();
+            (pending, handoffs)
         } else {
             (vec![], vec![])
         };
