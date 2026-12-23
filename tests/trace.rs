@@ -784,7 +784,9 @@ fn a_note_reads_only_the_latest_matching_run() {
     }
     let (read, reads) = std::sync::mpsc::channel();
     for n in 0..11 {
-        let kept = f.root().join(format!(".spool/runs/q-j{n}/steps/2-ann.jsonl"));
+        let kept = f
+            .root()
+            .join(format!(".spool/runs/q-j{n}/steps/2-ann.jsonl"));
         fs::remove_file(&kept).unwrap();
         let made = Command::new("mkfifo").arg(&kept).status().unwrap();
         assert!(made.success());
