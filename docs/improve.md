@@ -122,7 +122,9 @@ runs as written.
 
 If an area's tests can run at the same time without sharing any writable
 resources outside their checkouts, set `parallel_proof_seconds` on the area.
-It gives each proof run that many seconds. With two or more allotted
+It gives each proof run that many seconds, from 1 to 1190. The upper limit
+leaves room for a retry and checkout setup within the one-hour job limit.
+With two or more allotted
 cores, the two versions run in separate checkouts. Tests that need to reuse
 one build folder still run in order unless both can use independent copies
 of cached packages. A timeout in either version does not prove a change.

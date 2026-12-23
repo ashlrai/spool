@@ -4453,6 +4453,26 @@ fn a_queued_proof_has_time_for_three_test_runs() {
 }
 
 #[test]
+fn a_queued_parallel_proof_budget_covers_serial_fallback_and_setup() {
+    let f = Factory::new();
+    f.program(
+        json!({"timeout_ms":1000,"areas":[{"id":"mean","files":["code_.py"],
+        "tests":["check.py"],"test":[PYTHON,"-B","check.py"],"parallel_proof_seconds":1190}]}),
+    );
+    f.pass();
+    f.pass();
+    let job = fs::read_dir(f.root().join(".spool/queue/jobs"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let mission: Value =
+        serde_json::from_slice(&fs::read(job.join("mission.json")).unwrap()).unwrap();
+    assert_eq!(mission["timeout_ms"], 3_600_000, "{mission}");
+}
+
+#[test]
 fn prove_stops_a_test_run_and_its_processes_at_the_limit() {
     let dir = tempfile::tempdir().unwrap();
     let original = dir.path().join("original");

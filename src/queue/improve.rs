@@ -287,7 +287,7 @@ struct Area {
     test: Vec<String>,
     /// Run independent proof tests side by side, giving each run this many seconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(range(min = 1, max = 3600))]
+    #[schemars(range(min = 1, max = 1190))]
     parallel_proof_seconds: Option<u64>,
     /// What a worker has to be able to do to change it. Each is one of the
     /// `capabilities` in your pool.
@@ -365,8 +365,8 @@ impl Program {
             );
             ensure!(
                 a.parallel_proof_seconds
-                    .is_none_or(|n| (1..=3600).contains(&n)),
-                "area {} needs 1–3600 seconds for each parallel proof run",
+                    .is_none_or(|n| (1..=1190).contains(&n)),
+                "area {} needs 1 to 1190 seconds for each parallel proof run",
                 a.id
             );
             let all: Vec<_> = a.files.iter().chain(&a.tests).chain(&a.read).collect();

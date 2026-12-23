@@ -41,6 +41,8 @@ use std::{
 /// queue. `spool service` can end one of its commands and keep the others.
 pub(crate) static ENDED: AtomicU64 = AtomicU64::new(0);
 
+const PROOF_SETUP_MS: u64 = 30_000;
+
 #[derive(clap::Subcommand)]
 pub enum Command {
     /// Print the fingerprints of a mission. Runs nothing.
@@ -973,8 +975,14 @@ impl Queue<'_> {
         mission.verify = verify;
         mission.verify_hints = crate::prove::hints();
         mission.verify_failure_line = None;
-        // Allow two attempts with the change and one without it.
-        mission.timeout_ms = mission.timeout_ms.saturating_mul(3).min(3_600_000);
+        // Allow two attempts with the change and one without it, even in serial fallback.
+        let parallel = project.as_ref().and_then(|(_, _, seconds)| *seconds);
+        let proof_ms = parallel.map_or(0, |seconds| 3000 * seconds + PROOF_SETUP_MS);
+        mission.timeout_ms = mission
+            .timeout_ms
+            .saturating_mul(3)
+            .max(proof_ms)
+            .min(3_600_000);
         mission.goal.push_str(note);
         let parent = path.parent().context("missing parent")?;
         let mut snapshot = Snapshot::frozen(mission, parent, pool)?;
