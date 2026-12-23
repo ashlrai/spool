@@ -81,7 +81,7 @@ else:
 "#;
 
 const FENCE: &str = r#"
-import os, subprocess, sys
+import json, os, subprocess, sys
 from pathlib import Path
 
 folder, seconds, command = sys.argv[1], int(sys.argv[2]), sys.argv[3:]
@@ -91,10 +91,15 @@ assert "GH_TOKEN" not in os.environ and "GITHUB_TOKEN" not in os.environ
 assert "PRIVATE_ENV" not in os.environ
 # An agent needs the network, which a real fence does not have.
 assert not any("worker.py" in word for word in command)
-if Path(command[0]).name == "spool" and command[1] == "check":
+check = command[4:] if command[:2] == ["sh", "-c"] and command[3:4] == ["spool-cache"] else command
+if Path(check[0]).name == "spool" and check[1] == "check":
     assert Path(".git").is_dir()
 else:
     assert not Path(".git").exists()
+if command[:2] == ["python3", "-m"]:
+    with Path(__file__).with_name("detected").open("a") as log:
+        print(json.dumps(command), file=log)
+    sys.exit(0)
 sys.exit(subprocess.run(command).returncode)
 "#;
 
@@ -117,8 +122,11 @@ else:
     assert args[4:6] == ["env", f"TMPDIR={folder}"]
     command = args[6:]
 root = Path.cwd().parent
+assert command[:2] == ["sh", "-c"] and command[3] == "spool-cache"
+# The fake has no mount namespace. Use the disposable check folder as its /tmp.
+os.environ["TMPDIR"] = folder
 with (root / "default-fence").open("a") as log:
-    print(Path(command[0]).name, file=log)
+    print(Path(command[4]).name, file=log)
 os.execvp("python3", ["python3", "-I", str(root / "fence.py"), folder, "30", *command])
 "#;
 
@@ -164,7 +172,7 @@ print(json.dumps(dict(brief="PRIVATE_TASK gh-99 @user /tmp/private PRIVATE_TEST_
 "#;
 
 const CHECK: &str = r#"
-import json, sys
+import json, os, sys, tempfile
 from pathlib import Path
 
 root = Path(sys.argv[1])
@@ -172,7 +180,19 @@ assert sys.argv[2:] == ["--private-check-arg"]
 changed = "new\n" in (Path("code").read_text(), Path("other").read_text())
 with (root / "checks").open("a") as log:
     print("with a change" if changed else "before", file=log)
-mode = json.loads((root / "scenario").read_text()).get("mode")
+state = json.loads((root / "scenario").read_text())
+if state.get("check_caches"):
+    tmp = Path(os.environ["TMPDIR"])
+    cache = Path(os.environ["XDG_CACHE_HOME"])
+    go = Path(os.environ["GOCACHE"])
+    assert tmp.is_absolute() and tmp.is_relative_to(Path.cwd())
+    assert cache.parent == tmp and go.parent == cache
+    for folder in [tmp, cache, go]:
+        with tempfile.NamedTemporaryFile(dir=folder) as probe:
+            probe.write(b"writable")
+    with (root / "check-caches").open("a") as log:
+        print(cache, file=log)
+mode = state.get("mode")
 sys.exit(mode == "never-passes" or mode == "check-fails" and changed)
 "#;
 
@@ -487,31 +507,59 @@ fn spool_itself_is_checked_with_spool_check() {
 
 #[test]
 fn detected_checks_run_in_manifest_order_unless_overridden() {
+    let python = &["python3", "-m", "pytest"][..];
+    let make = ("Makefile", "", "make test", &["make", "test"][..]);
     let manifests = [
         (
             "Cargo.toml",
+            "",
             "cargo test",
             &["cargo", "test", "--locked"][..],
         ),
-        ("go.mod", "go test", &["go", "test", "./..."][..]),
-        ("package.json", "npm test", &["npm", "test"][..]),
-        ("pyproject.toml", "pytest", &["pytest"][..]),
-        ("Makefile", "make test", &["make", "test"][..]),
+        ("go.mod", "", "go test", &["go", "test", "./..."][..]),
+        ("package.json", "", "npm test", &["npm", "test"][..]),
+        (
+            "pyproject.toml",
+            "[tool.pytest.ini_options]\n",
+            "python3 -m pytest",
+            python,
+        ),
+        make,
     ];
-    let pytest_ini = [("pytest.ini", "pytest", &["pytest"][..])];
+    let packaging = (
+        "pyproject.toml",
+        "[project]\nname = 'example'\n[tool.pytest_helpers]\n",
+        "python3 -m pytest",
+        python,
+    );
+    let pytest_ini = [
+        ("pytest.ini", "", "python3 -m pytest", python),
+        make,
+        packaging,
+    ];
+    let packaging_and_make = [make, packaging];
+    let packaging_alone = [packaging];
     let cases = (0..manifests.len())
         .map(|index| (&manifests[index..], false))
-        .chain([(&pytest_ini[..], false), (&manifests[..], true)]);
+        .chain([
+            (&pytest_ini[..], false),
+            (&packaging_and_make[..], false),
+            (&packaging_alone[..], false),
+            (&manifests[..], true),
+        ]);
     for (project, override_check) in cases {
         let lab = Lab::new();
-        let names: Vec<_> = project.iter().map(|(name, _, _)| *name).collect();
+        let names: Vec<_> = project.iter().map(|(name, ..)| *name).collect();
         let source = lab.dir().join("source");
-        for name in &names {
-            fs::write(source.join(name), "").unwrap();
+        for (name, content, ..) in project {
+            fs::write(source.join(name), content).unwrap();
         }
         git(&source, &["add", "--all"]);
         lab.rules("Run the detected check.\n");
-        for (_, _, command) in manifests {
+        for (_, _, _, command) in manifests {
+            if command[0] == "python3" {
+                continue;
+            }
             let stub = lab.dir().join(command[0]);
             fs::write(
                 &stub,
@@ -541,7 +589,7 @@ with (root / "detected").open("a") as log:
             assert_eq!(lab.records("checks"), ["before", "with a change"]);
             assert!(body(&sent[0]).contains("Checks: a command of their own"));
         } else {
-            let (_, label, command) = project[0];
+            let (_, _, label, command) = project[0];
             let calls: Vec<Value> = lab
                 .records("detected")
                 .iter()
@@ -700,6 +748,37 @@ fn default_fence(lab: &Lab, program: &str) {
     let fence = lab.dir().join(name);
     fs::write(&fence, program).unwrap();
     fs::set_permissions(&fence, fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn default_checks_have_fresh_writable_caches() {
+    let mut lab = Lab::new();
+    lab.pool.as_object_mut().unwrap().remove("check_inside");
+    default_fence(&lab, DEFAULT_FENCE);
+    let out = lab.run(json!({"issues":[1],"check_caches":true}), &["--yes"], "");
+    assert_eq!(report(&out)["opened"][0]["issue"], 1);
+    let caches = lab.records("check-caches");
+    assert_eq!(caches.len(), 2);
+    assert_ne!(caches[0], caches[1]);
+    assert!(caches.iter().all(|dir| !Path::new(dir).exists()));
+    assert!(!lab.dir().join(".cache").exists());
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_default_fence_without_a_writable_cache_does_not_check() {
+    let mut lab = Lab::new();
+    lab.pool.as_object_mut().unwrap().remove("check_inside");
+    default_fence(&lab, DEFAULT_FENCE);
+    let mktemp = lab.dir().join("mktemp");
+    fs::write(&mktemp, "#!/bin/sh\nexit 1\n").unwrap();
+    fs::set_permissions(mktemp, fs::Permissions::from_mode(0o700)).unwrap();
+    let out = lab.run(json!({"issues":[1]}), &["--yes"], "");
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("so nothing was checked"));
+    assert!(lab.records("checks").is_empty());
+    assert!(lab.calls("repo", "clone").is_empty());
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
