@@ -19,7 +19,9 @@ import html
 import http.client
 import json
 import re
+import subprocess
 import sys
+import tempfile
 import time
 import unicodedata
 from urllib.parse import unquote, urljoin, urlsplit
@@ -356,6 +358,110 @@ def advisories(path, fixes=False):
             "findings": findings}
 
 
+def repair_command(root, args, *, capture=False, check=True):
+    try:
+        result = subprocess.run(args, cwd=root, stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, timeout=240, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        raise ValueError(f"could not finish {' '.join(args[:2])}") from None
+    if check and result.returncode:
+        raise ValueError(f"{' '.join(args[:2])} exited {result.returncode}")
+    return result
+
+
+def npm_repair_files(root):
+    files = []
+    for name in ("package.json", "package-lock.json"):
+        path = root / name
+        if path.is_symlink() or not path.is_file():
+            raise ValueError(f"expected a regular {name}")
+        with path.open("rb") as file:
+            raw = file.read(32 * 1024 * 1024 + 1)
+        if len(raw) > 32 * 1024 * 1024:
+            raise ValueError(f"{name} is too large")
+        value = json.loads(raw)
+        if not isinstance(value, dict):
+            raise ValueError(f"expected an object in {name}")
+        files.append(value)
+    return files
+
+
+def npm_pin(files, name):
+    manifest, lock = files
+    if "workspaces" in manifest or lock.get("lockfileVersion") != 3:
+        raise ValueError("repair needs a standalone npm project with a version 3 lockfile")
+    groups = [group for group in ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies")
+              if isinstance(manifest.get(group), dict) and name in manifest[group]]
+    if len(groups) != 1 or groups[0] not in ("dependencies", "devDependencies"):
+        raise ValueError("repair needs one direct npm dependency or dev dependency")
+    group = groups[0]
+    version = manifest[group][name]
+    try:
+        locked = lock["packages"][""][group][name]
+        entry = lock["packages"][f"node_modules/{name}"]
+        if (not isinstance(version, str) or not SEMVER_VERSION.fullmatch(version)
+                or locked != version or entry["version"] != version or entry.get("link")
+                or entry.get("name", name) != name
+                or not entry["resolved"].startswith(f"https://registry.npmjs.org/{name}/-/")
+                or not isinstance(entry["integrity"], str) or not entry["integrity"]):
+            raise ValueError("repair needs an exact public registry pin")
+    except (KeyError, TypeError, AttributeError):
+        raise ValueError("repair needs an exact public registry pin") from None
+    return group, version
+
+
+def npm_without_pin(files, name, group):
+    manifest, lock = files
+    del manifest[group][name]
+    del lock["packages"][""][group][name]
+    entry = lock["packages"][f"node_modules/{name}"]
+    for field in ("version", "resolved", "integrity"):
+        del entry[field]
+    return files
+
+
+def npm_repair(project, name, advisory, fixed):
+    if not NPM_NAME.fullmatch(name) or not ADVISORY_ID.fullmatch(advisory) or not SEMVER_VERSION.fullmatch(fixed):
+        raise ValueError("expected an npm package, advisory ID and exact fixed version")
+    report = {"version": 1, "package": name, "advisory": advisory, "fixed": fixed, "tested_repairs": 0}
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder) / "project"
+        repair_command(folder, ["git", "clone", "--quiet", "--no-hardlinks", "--",
+                                str(Path(project).resolve()), str(root)])
+        before = npm_repair_files(root)
+        group, version = npm_pin(before, name)
+        report["from"] = version
+        if advisory not in osv_matches([(name, version)], "npm")[0]:
+            raise ValueError("OSV does not match this advisory to the pinned version")
+        if fixed not in (osv_fixes(advisory, {name}, "npm").get(name) or []):
+            raise ValueError("OSV does not list this fixed version for the package")
+        if osv_matches([(name, fixed)], "npm")[0]:
+            raise ValueError("OSV matches an advisory to the proposed version")
+        save = "--save-dev" if group == "devDependencies" else "--save-prod"
+        repair_command(root, ["npm", "install", "--package-lock-only", "--ignore-scripts", "--no-audit",
+                              "--no-fund", "--save-exact", save, "--registry=https://registry.npmjs.org",
+                              "--", f"{name}@{fixed}"])
+        after = npm_repair_files(root)
+        if (npm_pin(after, name) != (group, fixed)
+                or npm_without_pin(before, name, group) != npm_without_pin(after, name, group)):
+            raise ValueError("npm changed more than the selected dependency pin")
+        diff = ["git", "diff", "--no-ext-diff", "HEAD", "--"]
+        changed = repair_command(root, ["git", "diff", "--name-only", "-z", "HEAD", "--"], capture=True).stdout
+        if set(changed.split(b"\0")) != {b"package.json", b"package-lock.json", b""}:
+            raise ValueError("npm changed files outside the dependency pin")
+        patch = repair_command(root, diff, capture=True).stdout
+        if not patch or len(patch) > 1024 * 1024:
+            raise ValueError("expected a small repair diff")
+        repair_command(root, ["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"])
+        result = repair_command(root, ["npm", "test"], check=False)
+        report["test_exit"] = result.returncode
+        if result.returncode:
+            return {**report, "status": "tests_failed"}
+        if repair_command(root, diff, capture=True).stdout != patch:
+            raise ValueError("the project tests changed the repair diff")
+        return {**report, "status": "tested", "tested_repairs": 1, "patch": patch.decode("utf-8")}
+
+
 def plain(text, limit):
     """Visible text only. Instructions can hide in markup or odd characters."""
     # Decode before stripping, twice, so an encoded tag cannot come back.
@@ -548,6 +654,15 @@ def start(source):
 
 
 def main(names):
+    if len(names) == 5 and names[0] == "--npm-repair":
+        try:
+            report = npm_repair(*names[1:])
+        except (ValueError, RecursionError) as error:
+            report = {"error": str(error)}
+        except (OSError, http.client.HTTPException):
+            report = {"error": "cannot complete the npm repair"}
+        print(json.dumps(report))
+        return 0
     if len(names) == 2 and names[0] in ("--advisories", "--advisory-fixes"):
         try:
             report = advisories(names[1], fixes=names[0] == "--advisory-fixes")
