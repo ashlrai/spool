@@ -152,6 +152,21 @@ class SourceTests(unittest.TestCase):
         Builder.unpack(self.source, TAG, SHA, self.output)
         self.assertEqual((self.output / "src/main.rs").read_bytes(), b"src/main.rs")
 
+    def test_unpack_creates_each_checkout_directory_once(self):
+        files = {**self.files, **{f"src/mod_{i}.rs": b"fn main() {}" for i in range(200)}}
+        self.source.write_bytes(Builder.pack(files, TAG, SHA))
+        making, calls = Path.mkdir, 0
+
+        def count_mkdir(path, *args, **kwargs):
+            nonlocal calls
+            calls += 1
+            return making(path, *args, **kwargs)
+
+        with patch.object(Path, "mkdir", count_mkdir):
+            Builder.unpack(self.source, TAG, SHA, self.output)
+        self.assertLessEqual(calls, 15)
+        self.assertEqual((self.output / "src/mod_199.rs").read_bytes(), b"fn main() {}")
+
     def test_path_traversal_links_hidden_files_and_case_collisions_are_refused(self):
         excluded = ["src/../attack.rs", "/src/a.rs", "desktop/src/.env", "src/.git/config",
                     "src/other\\a.rs", "desktop/node_modules/demo.ts", "src/target/a.rs",

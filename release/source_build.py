@@ -126,9 +126,15 @@ class SourceBuild:
         # Never ask a tar reader to materialize arbitrary filesystem objects.
         output.mkdir(mode=0o700)
         try:
+            dirs = {output}
             for name, body in files.items():
                 file = output / name
-                file.parent.mkdir(parents=True, exist_ok=True)
+                parent = file.parent
+                if parent not in dirs:
+                    parent.mkdir(parents=True, exist_ok=True)
+                    while parent not in dirs:
+                        dirs.add(parent)
+                        parent = parent.parent
                 with file.open("xb") as stream:
                     stream.write(body)
         except BaseException:
