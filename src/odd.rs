@@ -104,7 +104,7 @@ impl Odd {
 /// The name, number or quoted text at a place.
 pub(crate) fn word(text: &[u8], at: usize) -> Range<usize> {
     let at = at.min(text.len());
-    let apart = |b: &u8| b" ,:;/{}[]\t\r\n".contains(b);
+    let apart = |b: &u8| b" ,:;=/{}[]\t\r\n".contains(b);
     let mut open = None;
     let mut escaped = false;
     for (i, &b) in text.iter().enumerate() {
