@@ -607,7 +607,10 @@ impl Snapshot {
         self.fleet["project_context"] = context;
         while self.encoded()? > limit {
             if !shorter(&mut self.fleet["project_context"]) {
-                self.fleet.as_object_mut().unwrap().remove("project_context");
+                self.fleet
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("project_context");
                 break;
             }
         }
