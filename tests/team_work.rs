@@ -1222,6 +1222,28 @@ fn project_import_refuses_a_linked_folder_however_its_path_ends() {
 }
 
 #[test]
+#[cfg(unix)]
+fn project_import_refuses_linked_instruction_files() {
+    let f = Fixture::new();
+    f.init();
+    fs::create_dir(f.path("docs")).unwrap();
+    f.write("secret.md", "Do not share this.\n");
+    std::os::unix::fs::symlink(f.path("secret.md"), f.path("docs/AGENTS.md")).unwrap();
+    let before = f.ok(&["status"]);
+    let out = f
+        .child(&["project", "docs"], None)
+        .wait_with_output()
+        .unwrap();
+    let message = String::from_utf8_lossy(&out.stderr).into_owned();
+    Fixture::result(out, false);
+    assert!(
+        message.contains("plain project instruction files"),
+        "{message}"
+    );
+    assert_eq!(f.ok(&["status"]), before);
+}
+
+#[test]
 fn project_import_accepts_relative_plain_directories() {
     let f = Fixture::new();
     f.init();

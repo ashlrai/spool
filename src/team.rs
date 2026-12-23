@@ -24,6 +24,7 @@ use serde_json::{Value, json};
 use state::{Agent, Memory, Message, Team, edit, key, load, text_ok};
 use std::{
     collections::BTreeSet,
+    fs,
     io::{self, Read},
     path::{Path, PathBuf},
 };
@@ -176,6 +177,14 @@ fn message() -> Result<String> {
     ensure!(text_ok(&data.text), "expected 1–4096 bytes of plain text");
     Ok(data.text)
 }
+fn plain_instructions(root: &Path) -> Result<()> {
+    for name in ["AGENTS.md", "CLAUDE.md", "GEMINI.md"] {
+        let linked = fs::symlink_metadata(root.join(name))
+            .is_ok_and(|metadata| metadata.file_type().is_symlink());
+        ensure!(!linked, "expected plain project instruction files");
+    }
+    Ok(())
+}
 fn get(pool: &Pool, state: &Path) -> Result<Team> {
     load(pool, state)?.context("initialize the team first")
 }
@@ -255,6 +264,7 @@ pub fn run(pool: &Pool, state: &Path, opts: Options, path: &Path) -> Result<Valu
             sources::apply(pool, state, sources::read_export(&path)?, expect)
         }
         Action::Project { root, expect } => {
+            plain_instructions(&root)?;
             sources::apply(pool, state, sources::project(&root)?, expect)
         }
         Action::Brief {
