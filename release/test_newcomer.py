@@ -66,6 +66,15 @@ class IssueTests(unittest.TestCase):
         self.assertEqual(self.decide(results(), other), [])
         self.assertEqual(self.decide(results(Fedora={"demo": ""}), other)[0][1], "issues")
 
+    def test_a_state_line_ending_with_crlf_is_still_recognized(self):
+        bad = results(Fedora={"demo": "no Python"})
+        ((_, _, issue),) = self.decide(bad)
+        crlf = issue["body"].replace("\n", "\r\n")
+        self.assertEqual(self.decide(bad, (3, [crlf])), [])
+        done, closed = self.decide(results(), (3, [crlf]))
+        self.assertEqual(done[:2], ("POST", "issues/3/comments"))
+        self.assertEqual(closed[:2], ("PATCH", "issues/3"))
+
     def test_a_system_without_a_result_is_not_taken_for_a_working_one(self):
         rows = [row for row in results() if row["system"] != FEDORA]
         self.assertEqual(newcomer.trouble(rows), {FEDORA: {"result": ""}})
