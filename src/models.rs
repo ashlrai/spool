@@ -2,6 +2,7 @@
 //! Readiness requires a matching signed-in inventory and a local verification
 //! receipt. Runtime selections never change the serialized pool or its limits.
 mod catalog;
+pub(crate) mod name;
 mod qualify;
 
 use crate::{
@@ -241,7 +242,9 @@ pub fn validate(pool: &Pool) -> Result<()> {
             );
         }
         // Any source whose prefix admits Fable could select it, whatever its name.
-        if t.prefix.starts_with("claude-fable-") || "claude-fable-".starts_with(&t.prefix) {
+        // An ID may name its provider first, like anthropic/claude-fable-5.
+        let family = t.prefix.rsplit('/').next().unwrap_or_default();
+        if t.prefix.contains("claude-fable-") || "claude-fable-".starts_with(family) {
             ensure!(
                 r.windows
                     .iter()

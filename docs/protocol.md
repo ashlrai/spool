@@ -200,7 +200,8 @@ the job fails if that was the last one. Without `attempts` there is only one. Th
 of the call stay spent.
 
 - `stage` is optional and tells people where it got stuck: `deadline`, `setup`,
-  `transport`, `session`, `usage` or `reply_size`.
+  `transport`, `session`, `usage`, `reply_size` or `no_answer`, when a model ended its turn
+  without a word.
 - Any other end counts like 68, and a reply that cannot be used, such as one without
   edits, like 66. `why` in the trace names the exit code or what was wrong.
 - A worker that starts its agent on another computer has to say 70 whenever it cannot
@@ -234,6 +235,24 @@ follow](live.md#follow-a-call-step-by-step). Other lines are ignored.
 A line holds up to 1,023 bytes. After 2,000 steps or 1 MiB the call is marked
 `truncated` and the rest is dropped. SSH servers on macOS, Debian and Ubuntu accept
 this variable. Where one does not, only the whole call is timed.
+
+### Say which model does the work
+
+A line without `n` says what the call works with, so that every view can name the model
+in full. Each part is optional, and a later line adds to the ones before it.
+
+```json
+{"from":"tool","model":"gpt-6.3-astra","effort":"xhigh","fast":true}
+```
+
+- `from` is `tool` when the program behind the worker said it during this call, and
+  `settings` when it stands in settings that this call really uses.
+- `model` and `effort` are the maker's own words. Leave out what you only expect.
+
+Spool reads `--model` and `--effort` from the command itself. What was said comes first,
+then the command, then the settings, then what the tool's own list has as the default.
+The record of a call keeps `model`, `effort` and `fast`. Under `uses`, `spool status` has
+the words for people beside the exact ID.
 
 ### Say whether it is ready
 
@@ -269,7 +288,7 @@ On exit 1 the check prints which of them apply, up to four:
 {"version": 1, "failed": ["empty"]}
 ```
 
-The next attempt gets that text, and its own last edits if they fit. For a check
+The next attempt gets that text and the last edits, long ones as a diff. For a check
 you cannot change, `verify_failure_line` names one exact line of its standard
 output that stands for a single hint. Exit 1 without that line is an error. Python's
 `unittest` writes to standard error.

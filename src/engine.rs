@@ -3,6 +3,7 @@ mod refresh;
 
 use crate::{
     cores, feedback, hands, health,
+    models::name,
     outcomes::Costs,
     pace,
     queue::{Queue, notes::Note},
@@ -18,6 +19,7 @@ use std::{
     borrow::Cow,
     fs,
     path::Path,
+    sync::{Arc, Mutex, PoisonError},
     thread,
     time::{Duration, Instant},
 };
@@ -374,12 +376,9 @@ impl Engine<'_> {
     ) -> Result<Vec<u8>> {
         let limit = self.pool.resources[writer].input_limit();
         let mut request = self.request("writer", briefs, &feedback.writer, extra)?;
-        // A structured retry can drop previous edits while retaining every
-        // approved hint. Never cut a JSON string to meet a byte ceiling.
-        if request.len() > limit
-            && !self.mission.verify_hints.is_empty()
-            && feedback.writer != feedback.reader
-        {
+        // A retry can drop previous edits while retaining every approved hint.
+        // Never cut a JSON string to meet a byte ceiling.
+        if request.len() > limit && feedback.writer != feedback.reader {
             request = self.request("writer", briefs, &feedback.reader, extra)?;
         }
         ensure!(request.len() <= limit, "handoff exceeds {writer} context");
@@ -956,11 +955,12 @@ impl Engine<'_> {
         input: &[u8],
         role: &str,
         steps: crate::PathBuf,
+        hear: crate::trace::Hear,
     ) -> Outcome {
         let r = &self.pool.resources[id];
         let request = Some((input, self.mission.timeout_ms));
         let out = hands::offer(self.pool, id, run)
-            .and_then(|hands| worker(r, request, Some(steps), hands));
+            .and_then(|hands| worker(r, request, Some((steps, hear)), hands));
         // A worker here has ended by now, and all it started with it. One
         // elsewhere has if its own exit code arrived. ssh says 255 when the
         // connection broke, a shell more than 128 when somebody killed the worker,
@@ -973,6 +973,27 @@ impl Engine<'_> {
             Err(why) if over => Outcome::Rejected("worker_stopped", Some(("why", why.to_string()))),
             Err(why) => Outcome::Unknown(why, None),
         }
+    }
+
+    /// Keep what a worker says about its model, for its call and for the next look
+    /// at the fleet. Nothing depends on it, so a failure here is no error.
+    fn hear(&self, id: &str, said: &Arc<Mutex<Vec<name::Said>>>) -> crate::trace::Hear {
+        let (state, id, said) = (self.state.to_owned(), id.to_owned(), said.clone());
+        let asked = name::asked(&self.pool.resources[&id]);
+        Box::new(move |all| {
+            said.lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone_from(&all.to_vec());
+            let last = name::Last {
+                at: now(),
+                asked: asked.clone(),
+                said: all.to_vec(),
+            };
+            let _ = change(&state, |l| {
+                l.models.insert(id.clone(), last);
+                Ok(())
+            });
+        })
     }
 
     fn outcome(&self, id: &str, role: &str, out: &crate::transport::Output) -> Result<Outcome> {
@@ -1205,8 +1226,11 @@ impl Engine<'_> {
                         // Time each call separately, including parallel readers.
                         let started = Instant::now();
                         let steps = crate::trace::path(dir, event, key);
-                        let result = self.call(run, key, input, role, steps);
-                        (result, started.elapsed().as_millis())
+                        let said = Arc::default();
+                        let hear = self.hear(key, &said);
+                        let result = self.call(run, key, input, role, steps, hear);
+                        let said = said.lock().unwrap_or_else(PoisonError::into_inner).clone();
+                        (result, started.elapsed().as_millis(), said)
                     })
                 })
                 .collect();
@@ -1215,7 +1239,12 @@ impl Engine<'_> {
                 .collect::<Vec<_>>()
         });
         let mut lost = None;
-        for ((id, key), (result, elapsed_ms)) in ids.iter().zip(keys).zip(results) {
+        let ledger = Ledger::load(self.state)?;
+        for ((id, key), (result, elapsed_ms, said)) in ids.iter().zip(keys).zip(results) {
+            let used = |mut detail: serde_json::Value| {
+                name::note(&mut detail, &self.pool.resources[key], &said, &ledger);
+                detail
+            };
             match result {
                 Outcome::Rejected(kind, how) => {
                     // No usable proposal, including a confirmed preflight stop.
@@ -1224,7 +1253,7 @@ impl Engine<'_> {
                     if let Some((name, text)) = how {
                         detail[name] = json!(text);
                     }
-                    rec.event(dir, kind, detail)?;
+                    rec.event(dir, kind, used(detail))?;
                 }
                 Outcome::QuotaPaused => {
                     // Keep the reservation charged. Record the group pause
@@ -1236,13 +1265,13 @@ impl Engine<'_> {
                     rec.event(
                         dir,
                         "quota_paused",
-                        json!({"worker":key,"step":step,"role":role}),
+                        used(json!({"worker":key,"step":step,"role":role})),
                     )?;
                 }
                 Outcome::Reply(reply) => {
                     let detail = json!({"worker":key,"step":step,"role":role,"tokens":reply.tokens,"elapsed_ms":elapsed_ms,"brief_bytes":reply.brief.len(),"reply_sha256":hash(&reply)?});
                     rec.replies.insert(id.clone(), reply);
-                    rec.event(dir, "reply", detail)?;
+                    rec.event(dir, "reply", used(detail))?;
                 }
                 Outcome::Unknown(why, stage) => {
                     // Hold the whole reservation until its agent has surely stopped.
@@ -1252,7 +1281,7 @@ impl Engine<'_> {
                     if let Some(stage) = stage {
                         detail["stage"] = json!(stage);
                     }
-                    rec.event(dir, "unknown", detail)?;
+                    rec.event(dir, "unknown", used(detail))?;
                 }
             }
         }
@@ -1768,6 +1797,7 @@ mod tests {
         for stage in [
             "deadline",
             "transport",
+            "no_answer",
             "stream_decode",
             "session",
             "init_policy",

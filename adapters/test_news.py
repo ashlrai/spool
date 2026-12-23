@@ -142,6 +142,13 @@ class NewsTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.read("gemini-cli", text[:40])
 
+    def test_a_heading_in_the_notes_of_an_article_does_not_drop_what_is_above_it(self):
+        page = ("<article><h2>Studio 0.4.2</h2><p>New model</p><h2>Fixes</h2><p>No crash</p>"
+                "<div>Dec 19, 2026</div></article>")
+        rows = self.read("lm-studio", page)["entries"]
+        self.assertEqual([(r["title"], r["text"]) for r in rows],
+                         [("Studio 0.4.2", "New model\nFixes\nNo crash\nDec 19, 2026")])
+
     def test_markdown_pages(self):
         rows = self.read("claude-api", "### December 21, 2026\n* A [link](https://x.example/a)\n### Notes\nmore\n")["entries"]
         self.assertEqual([(r["title"], r["text"]) for r in rows], [("December 21, 2026", "* A link\n### Notes\nmore")])

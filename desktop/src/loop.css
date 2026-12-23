@@ -21,11 +21,11 @@
 .standing{list-style:none;display:flex;flex-wrap:wrap;justify-content:center;gap:5px;margin:14px auto 0;padding:0}
 .standing:empty{display:none}
 .ring{position:relative;width:34px;height:34px;border-radius:50%}
-.ring svg{position:absolute;inset:0;fill:none;stroke-width:var(--thread-width);transform:rotate(-90deg)}
+.ringThread{position:absolute;inset:0;fill:none;stroke-width:var(--thread-width);transform:rotate(-90deg)}
 .ring circle{stroke:var(--thread-used)}
 .ring .left{stroke:var(--thread-left);stroke-linecap:round}
 .ring .unread{stroke:var(--faint);stroke-width:1.5;stroke-dasharray:3 3}
-.ring.resting>:not(svg){opacity:.45}
+.ring.resting>:not(.ringThread){opacity:.45}
 .ring:hover{background:var(--hover)}
 @container(max-width:600px){
   .intro.hero{grid-template-columns:minmax(0,360px)}

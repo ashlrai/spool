@@ -363,19 +363,23 @@ def packet(model, text):
     return body
 
 
+def envelope(mission, text):
+    return dict(
+        version=1,
+        endpoint="https://" + BUILD + "/v1/agents",
+        request=packet(mission["model"], text),
+        billing="unknown",
+        mission=mission,
+    )
+
+
 def plan(spec):
     require(
         set(spec) == {"repo", "commit", "challenge", "model"}
         and re.fullmatch(MODEL, spec["model"]),
         "invalid_plan",
     )
-    return dict(
-        version=1,
-        endpoint="https://" + BUILD + "/v1/agents",
-        request=packet(spec["model"], prompt(spec)),
-        billing="unknown",
-        mission=spec,
-    )
+    return envelope(spec, prompt(spec))
 
 
 def public_reference(spec):
@@ -457,14 +461,8 @@ def intent(root, key):
         and isinstance(mission["model"], str),
         "invalid_receipt",
     )
-    expected = dict(
-        version=1,
-        endpoint="https://" + BUILD + "/v1/agents",
-        request=packet(mission["model"], approved["request"]["prompt"]["text"]),
-        billing="unknown",
-        mission=mission,
-    )
-    require(approved == expected, "invalid_receipt")
+    text = approved["request"]["prompt"]["text"]
+    require(approved == envelope(mission, text), "invalid_receipt")
     return approved
 
 

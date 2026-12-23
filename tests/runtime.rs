@@ -269,6 +269,8 @@ import sys,json
 assert sys.argv[-6:]==['--','spool-mini','python3','-I','spool-home/worker.py','local']
 assert '-oStrictHostKeyChecking=yes' in sys.argv
 assert '-oForwardAgent=no' in sys.argv
+assert '-oServerAliveInterval=15' in sys.argv
+assert '-oServerAliveCountMax=4' in sys.argv
 assert json.load(sys.stdin)['files']=={'code':'old'}
 print(json.dumps(dict(brief='fix',edits=dict(code='new'))))
 "#,

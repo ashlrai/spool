@@ -1109,6 +1109,51 @@ fn an_answer_older_than_an_unconfirmed_post_does_not_stop_the_reading() {
 }
 
 #[test]
+fn answers_from_outside_cannot_fill_the_mailbox_for_everybody() {
+    let s = Workspace::new();
+    let args = s.message("work");
+    let sent = s.ok("bus pending --id work")["submitted"].clone();
+    let mut packet = route();
+    packet["external_id"] = json!(format!("{sent}.000001"));
+    packet["text"] = json!("PRIVATE_HANDOFF");
+    s.input(&format!("bus deliver {args}"), packet.clone(), true);
+    s.input(
+        "team send --from operator --to assistant --id local",
+        json!({"text":"PRIVATE_ORDINARY"}),
+        true,
+    );
+    let status = s.ok("bus status");
+    let limit = status["mailbox"]["limit"].as_u64().unwrap() as usize;
+    let state =
+        s.0.path()
+            .join(".spool/team")
+            .join(status["pool_sha256"].as_str().unwrap())
+            .join("state.json");
+    let mut saved: Value = serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
+    let message = saved["messages"]["local"].clone();
+    let messages = saved["messages"].as_object_mut().unwrap();
+    for n in messages.len()..limit - limit / 8 - 1 {
+        messages.insert(format!("fill-{n}"), message.clone());
+    }
+    fs::write(&state, saved.to_string()).unwrap();
+    packet["thread"] = packet["external_id"].clone();
+    packet["external_id"] = json!(format!("{sent}.000002"));
+    packet["text"] = json!("PRIVATE_INBOUND");
+    let receive = format!("bus receive {args}");
+    let first = s.input(&receive, packet.clone(), true);
+    let mut next = packet.clone();
+    next["external_id"] = json!(format!("{sent}.000003"));
+    s.input(&receive, next, false);
+    // A saved answer can still be read again, and local work goes on.
+    assert_eq!(s.input(&receive, packet, true), first);
+    s.input(
+        "team send --from operator --to assistant --id later",
+        json!({"text":"PRIVATE_ORDINARY"}),
+        true,
+    );
+}
+
+#[test]
 fn the_outbox_recomputes_reviewable_drafts_on_each_load_without_claims() {
     let s = Workspace::new();
     let paired = json!({"transport":"grok-bot","workspace":"shared","target":"agent"});

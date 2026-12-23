@@ -206,6 +206,28 @@ fn publication_recovery_declarations_and_infrastructure_fail_closed() {
 }
 
 #[test]
+fn a_crash_after_publication_does_not_repeat_the_checks() {
+    let d = Example::new();
+    let mut mission = d.get("boundary.json");
+    let check = mission["verify"][4].as_str().unwrap();
+    let log = d.root().join("checks");
+    mission["verify"][4] = json!(format!("open({log:?}, 'a').write('.'); {check}"));
+    d.set("boundary.json", mission);
+    let checks = || fs::read_to_string(&log).unwrap().len();
+    let first = d.advance();
+    assert_eq!(first["job"], "seq-fix-1");
+    // Crash after rename and before the producer saved its acknowledgment.
+    let path = ".spool/queue/plans/fix.json";
+    let mut history = d.get(path);
+    history["pending"] = Value::Null;
+    d.set(path, history);
+    let before = checks();
+    assert_eq!(d.advance(), first);
+    assert_eq!(checks(), before);
+    assert_eq!(d.get(path)["pending"], "seq-fix-1");
+}
+
+#[test]
 fn a_plan_waits_for_an_uncertain_call_across_restarts() {
     let d = Example::new();
     d.advance();

@@ -147,7 +147,7 @@ const ENOUGH: u64 = 5;
 #[serde(untagged)]
 enum Line {
     Try(Try),
-    /// The change of this job passed its check, but did not land after all.
+    /// The change of this job passed its check and was still no good.
     Lost {
         lost: String,
     },

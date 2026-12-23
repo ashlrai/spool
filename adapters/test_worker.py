@@ -15,7 +15,7 @@ import time
 import together
 from types import SimpleNamespace
 import unittest
-from unittest.mock import ANY, patch
+from unittest.mock import ANY, Mock, patch
 
 import worker
 
@@ -320,6 +320,68 @@ class AdapterTests(unittest.TestCase):
                 self.expect_ok(
                     self.invoke(name, "--allow-remote", "--model", "test", "--replace", *more)
                 )
+
+    @unittest.skipIf(worker.WINDOWS, "fake CLIs are scripts")
+    def test_a_devin_model_that_ended_without_a_word_is_asked_once_more_in_its_session(self):
+        (self.home / "trusted").mkdir()
+        silent = 'sys.exit("PRIVATE Error: Agent error: The model ended its turn without a response. Send a message to continue.")'
+        answer = f"print({json.dumps(ANSWER)!r})"
+        for first, second, listed, turns, stage in (
+            (silent, answer, True, 2, None),
+            (silent, silent, True, 2, "no_answer"),
+            (silent, answer, False, 1, "no_answer"),
+            (silent.replace("without a response", ""), answer, True, 1, "transport"),
+        ):
+            with self.subTest(second=second, listed=listed, stage=stage):
+                self.fake_cli("devin", f"""
+import json, os, pathlib, sys
+home, args = pathlib.Path(os.environ["HOME"]), sys.argv[1:]
+near = ["--process-model", "in-process"]
+if args == ["--help"]:
+    print("--process-model")
+elif args[0] == "list":
+    assert args == ["list", "--format", "json", *near] and pathlib.Path.cwd().name == "trusted"
+    title = (home / "turns").read_text().split("\\n")[0][:80]
+    mine = [dict(id="calm-river", title=title)] if {listed} else []
+    print(json.dumps([dict(id="loud-otter", title=None), dict(id="old-tree", title="Request 1"), *mine]))
+else:
+    value = lambda name: args[args.index(name) + 1]
+    said = pathlib.Path(value("--prompt-file")).read_text()
+    with open(home / "turns", "a") as turns:
+        turns.write(said + "\\0")
+    assert "exec" in json.loads(pathlib.Path(value("--config")).read_text())["permissions"]["deny"]
+    assert value("--model") == "test" and value("--process-model") == "in-process"
+    if "--resume" in args:
+        assert value("--resume") == "calm-river" and "repair the" not in said
+        {second}
+    else:
+        assert "repair the" in said
+        {first}
+""")
+                (self.home / "turns").unlink(missing_ok=True)
+                end = self.invoke("devin", "--allow-remote", "--model", "test", "--devin-workspace", str(self.home / "trusted"))
+                self.expect_stopped(end, stage) if stage else self.expect_ok(end)
+                self.assertEqual((self.home / "turns").read_text().count("\0"), turns)
+
+    def test_a_second_message_to_devin_gets_only_the_time_that_is_left(self):
+        args, seen = SimpleNamespace(timeout=100, reading=worker.Reading()), []
+
+        def run_cli(args, argv, prompt, cwd, env, tmp, errors):
+            seen.append(args.timeout)
+            if len(seen) == 1:
+                errors.write(worker.SILENT)
+                raise subprocess.CalledProcessError(1, argv)
+            return "said", 0, None
+
+        def listed(*_, **__):
+            title = (self.home / "input.txt").read_text()
+            return SimpleNamespace(stdout=json.dumps([dict(id="calm-river", title=title)]))
+
+        (self.home / "input.txt").write_text("task")
+        with patch.object(worker, "run_cli", run_cli), patch.object(worker, "cli_argv", list), \
+                patch("subprocess.run", listed), patch("time.monotonic", side_effect=[10, 70]):
+            said = worker.devin_answer(args, ["devin"], self.home / "input.txt", self.home, {}, self.home)
+        self.assertEqual((said, seen), (("said", None), [100, 40]))
 
     def test_only_macos_claude_uses_the_effective_os_username(self):
         self.env.update(
@@ -1638,9 +1700,13 @@ print("You are not authenticated.")
             self.assertNotIn("DO_NOT_FORWARD", json.dumps(task))
             self.assertEqual(task["feedback"]["verifier_hints"], ["Handle zero."])
             self.assertEqual("rejected_edits" in task["feedback"], role == "writer")
-        feedback["previous_edits"] = {"other": "bad"}
-        with self.assertRaises(worker.Refusal):
-            worker.task_text(dict(REQUEST, feedback=json.dumps(feedback)))
+        # Long edits come as a diff. Without a hint, a message says what happened.
+        told = dict(version=1, stage="retry", hints=[], previous_diff="-old\n+bad\n", message="It was unchanged.")
+        shown = json.loads(worker.task_text(dict(REQUEST, feedback=json.dumps(told))))["feedback"]
+        self.assertEqual((shown["rejected_diff"], shown["message"]), ("-old\n+bad\n", "It was unchanged."))
+        for bad in (dict(previous_edits={"other": "bad"}), dict(previous_diff=["bad"]), dict(message=1)):
+            with self.assertRaises(worker.Refusal):
+                worker.task_text(dict(REQUEST, feedback=json.dumps(dict(feedback, **bad))))
         old = dict(REQUEST, feedback="Previous proposal failed.")
         self.assertEqual(json.loads(worker.task_text(old))["feedback"], old["feedback"])
 
@@ -1796,11 +1862,12 @@ print("You are not authenticated.")
                 http = factory.return_value
                 result = http.getresponse.return_value
                 result.status = 200
-                result.read.return_value = json.dumps(response).encode()
+                result.read.return_value = json.dumps({**response, "model": "exact"}).encode()
                 args = worker.argparse.Namespace(
-                    provider=name, model="test", timeout=3, max_tokens=123, replace=False
+                    provider=name, model="test", timeout=3, max_tokens=123, replace=False, steps=Mock()
                 )
                 content, usage = worker.api_request(args, "data", "writer")
+                args.steps.tell.assert_called_once_with(model="exact")
                 self.assertEqual(json.loads(content), ANSWER)
                 self.assertEqual(usage, 11)
                 factory.assert_called_once_with(host, timeout=3, context=ANY)
