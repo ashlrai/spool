@@ -390,7 +390,7 @@ struct Change {
     /// Lines of code the project gained with it. Fewer than zero is good news.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     lines: Option<i64>,
-    /// The queue knows that it did not land, for its choice of later writers.
+    /// The queue knows that it broke the project, for its choice of later writers.
     #[serde(default, skip_serializing_if = "crate::spec::is_false")]
     told: bool,
 }
@@ -1388,9 +1388,10 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
                 change.state = State::Overtaken;
             }
         }
-        // A change that was refused, or broke something, was no good result.
+        // A change that broke the project was no good result. A refusal says as
+        // much about who judges as about who wrote.
         for change in &mut p.progress.log {
-            if !change.told && matches!(change.state, State::Refused | State::Broke) {
+            if !change.told && change.state == State::Broke {
                 change.told = crate::outcomes::lost(state, &change.job).is_ok();
             }
         }

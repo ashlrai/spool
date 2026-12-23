@@ -249,7 +249,7 @@ pub(crate) fn keep(engine: &Engine<'_>, job: &str, rec: &Record) -> Result<()> {
     add(engine.state, &tries.collect::<Vec<_>>())
 }
 
-/// The verified change of this job did not land.
+/// The change of this job passed its check and was still no good.
 pub(crate) fn lost(state: &Path, job: &str) -> Result<()> {
     add(state, &[Line::Lost { lost: job.into() }])
 }
