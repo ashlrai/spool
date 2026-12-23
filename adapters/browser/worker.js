@@ -19,12 +19,12 @@ let settings = Promise.resolve(true);
 // Losing ownership is permanent, even if the tab becomes inactive again.
 function inspect(state, tab) {
   if (owned.get(state.id) !== state) return false;
-  const blank = !state.committed && (!tab.url || tab.url === "about:blank") && tab.pendingUrl === state.url;
   const redirects = ["https://claude.ai/new", "https://claude.ai/new#settings/usage"];
   const redirected = redirects.includes(tab.pendingUrl) ? tab.pendingUrl : tab.url;
   const allowRedirect = state.source === "claude" && !state.sampled && redirects.includes(redirected) &&
     (state.url === pages.claude || (state.url === redirects[0] && redirected === redirects[1]));
   const matches = url => url === state.url || (allowRedirect && url === redirected);
+  const blank = !state.committed && (!tab.url || tab.url === "about:blank") && matches(tab.pendingUrl);
   if (tab.id !== state.id || tab.windowId !== state.windowId || tab.active !== false ||
       tab.highlighted || tab.discarded || tab.pinned || tab.frozen ||
       (tab.pendingUrl && !matches(tab.pendingUrl)) || (!blank && !matches(tab.url)) ||

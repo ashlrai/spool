@@ -232,6 +232,32 @@ test("initial about:blank is only provisional with an exact pending URL", async 
   }
 });
 
+test("accepts an allowed Claude redirect while the initial blank tab is pending", async () => {
+  for (const [blank, next] of [["", redirect], ["about:blank", redirect + "#settings/usage"]]) {
+    let gets = 0;
+    const w = worker({
+      open: tab => Object.assign(tab, { pendingUrl: start, url: blank, status: "loading" }),
+      get: tab => {
+        if (++gets === 1) tab.pendingUrl = next;
+        else { tab.url = next; tab.status = "complete"; delete tab.pendingUrl; }
+      },
+    });
+    await w.click();
+    assert.deepEqual(w.sent[0].payload.rows, rows);
+    assert.deepEqual(w.closed, [1]);
+    assert.deepEqual(w.session, {});
+  }
+  const other = worker({
+    profiles: [{ source: "grok", account: "Example Org", labels: ["weekly"] }],
+    open: tab => Object.assign(tab, { pendingUrl: redirect, url: "about:blank", status: "loading" }),
+  });
+  await other.click();
+  assert.deepEqual(other.closed, []);
+  assert.deepEqual(other.reads, []);
+  assert.equal(other.sent[0].payload.rows, null);
+  assert.equal(other.session["paused.grok"], true);
+});
+
 test("alarm wakes a fresh worker, respects persistent pauses and continues other sources", async () => {
   const profiles = [profile, { source: "grok", account: "Example Org", labels: ["weekly"] }];
   const first = worker({ profiles, open: tab => {
