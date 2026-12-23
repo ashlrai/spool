@@ -313,7 +313,10 @@ pub(crate) fn others() -> Option<String> {
     let used = used();
     (OWN.load(Ordering::Relaxed) == 0 && used > 0).then(|| {
         let allowed = allowed();
-        format!("Other checks here use {used} of {allowed} cores. These take turns with them.")
+        format!(
+            "Other checks here use {used} of {allowed} cores. These take turns with them. \
+             Pass --jobs to skip the wait, or change the limit with `spool compute --cores`."
+        )
     })
 }
 
