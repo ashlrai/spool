@@ -278,8 +278,14 @@ fn send(p: &Round, hub: &Hub, number: u64, action: &'static str) -> Result<Erran
     input["job"] = json!(offer.job);
     input["id"] = json!(session.id);
     input["folder"] = json!(p.dir.join("cloud").join(&session.worker));
+    let old = Ledger::load(p.q.state)
+        .ok()
+        .and_then(|all| crate::rehearsal::fits(&all, p.pool, &session.worker));
     let run = spawn(move || {
         let mut worker = worker.context("missing worker")?;
+        if let Some(old) = old {
+            worker.command.extend(["--release".into(), old]);
+        }
         worker.command.push(action.into());
         let input = serde_json::to_vec(&input)?;
         let out = transport::worker(&worker, Some((&input, ERRAND_MS)), None, None)?;

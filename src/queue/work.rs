@@ -334,6 +334,7 @@ fn reconcile(e: &mut Entry, engine: &Engine, options: &Options, ok: bool) -> Res
     let stopped = stopped.unwrap_or_default();
     let status = match rec.status.as_str() {
         "verified" => Status::Verified,
+        "failed" if engine.mission.background_answer() => Status::Unanswered,
         "failed" => Status::Failed,
         "already_passing" => Status::AlreadyPassing,
         "uncertain" => Status::Uncertain,
@@ -351,11 +352,14 @@ fn reconcile(e: &mut Entry, engine: &Engine, options: &Options, ok: bool) -> Res
         Status::Paused if stopped == "checkpoint_requested" => Some("checkpoint_requested"),
         Status::Paused => Some("waiting_for_capacity"),
         Status::Uncertain => Some("unconfirmed_dispatch"),
-        Status::Verified | Status::Failed => revise::reason(rec),
+        Status::Verified | Status::Failed | Status::Unanswered => revise::reason(rec),
         _ => None,
     };
     e.set(status, reason);
-    if matches!(status, Status::Verified | Status::Failed) {
+    if matches!(
+        status,
+        Status::Verified | Status::Failed | Status::Unanswered
+    ) {
         // A result that cannot be kept neither voids a repair nor repeats it.
         let _ = outcomes::keep(engine, &e.id, rec);
         e.evidence_recorded = options.learn && outcomes::proof(engine.pool, engine, rec).is_some();
@@ -1042,16 +1046,27 @@ impl PoolStamp {
 /// How many agents could take a job now and have none.
 fn idle(pool: &Pool, ledger: &Ledger) -> u32 {
     let at = now();
-    let free = |(id, group): (&String, &Group)| {
-        let own = pool.resources.iter().filter(|(_, r)| r.group == *id);
-        let mut own = own.filter(|(_, r)| !r.disabled).map(|(id, _)| id);
-        let may = |id| ledger.clone().stage_at(pool, std::slice::from_ref(id), at);
-        let busy = ledger.pending.values().flat_map(|call| &call.groups);
-        let busy = busy.filter(|group| *group == id).count() as u32;
-        own.any(|id| may(id).is_ok())
-            .then(|| group.slots.saturating_sub(busy))
-    };
-    pool.groups.iter().filter_map(free).sum()
+    let occupancy = ledger.occupancy(true);
+    let mut working = std::collections::BTreeMap::new();
+    for group in ledger.pending.values().flat_map(|call| &call.groups) {
+        *working.entry(group).or_insert(0u32) += 1;
+    }
+    let mut counted = BTreeSet::new();
+    let mut free = 0;
+    for (id, resource) in &pool.resources {
+        let group = &resource.group;
+        if !resource.disabled
+            && !counted.contains(group)
+            && Staging::default()
+                .stage(ledger, pool, std::slice::from_ref(id), at, &occupancy)
+                .is_ok()
+        {
+            counted.insert(group);
+            let working = working.get(group).copied().unwrap_or(0);
+            free += pool.groups[group].slots.saturating_sub(working);
+        }
+    }
+    free
 }
 
 // Wake the scheduler on success, early return and unwind. Never block a
@@ -1723,6 +1738,93 @@ fn consume(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn idle_requires_an_eligible_worker_and_counts_places_once() -> Result<()> {
+        let mut pool = json!({
+            "version":1,"default":"ready","resources":{},"actions":{"ready":{"writer":"ready"}},
+            "groups":{
+                "local":{"slots":3,"billing":"local","spare":false},
+                "plan":{"slots":2,"billing":"subscription"},
+                "spent":{"slots":1,"limit":1,"billing":"local"},
+                "empty":{"slots":4,"billing":"local"}
+            }
+        });
+        for (id, group) in [
+            ("disabled", "local"),
+            ("off", "local"),
+            ("ready", "local"),
+            ("ready-too", "local"),
+            ("plan", "plan"),
+            ("spent", "spent"),
+        ] {
+            pool["resources"][id] = json!({
+                "group":group,"disabled":id=="disabled","command":["unused"],
+                "units":1,"context_bytes":4096
+            });
+        }
+        let pool = serde_json::from_value(pool)?;
+        let mut ledger: Ledger = serde_json::from_value(json!({
+            "off":["off"],"spent":{"spent":1},"sessions":{"session":["local",u64::MAX]},
+            "pending":{
+                "job":{"groups":["local"],"step":1,"role":"writer","total_units":1},
+                "leader":{"groups":["plan"],"step":1,"role":"writer","total_units":1,"first":true}
+            }
+        }))?;
+        assert_eq!(idle(&pool, &ledger), 3);
+        ledger.pending.clear();
+        ledger.sessions.clear();
+        assert_eq!(idle(&pool, &ledger), 5);
+        ledger
+            .off
+            .extend(["ready", "ready-too", "plan"].map(str::to_owned));
+        assert_eq!(idle(&pool, &ledger), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn idle_counts_at_scale() -> Result<()> {
+        let mut observed = Vec::new();
+        for total in [10, 100, 1_000] {
+            let mut pool = json!({
+                "version":1,"default":"agent-0000","resources":{},"groups":{},"actions":{}
+            });
+            let mut ledger = Ledger::default();
+            for n in 0..total {
+                let id = format!("agent-{n:04}");
+                let group = format!("group-{n:04}");
+                pool["resources"][&id] =
+                    json!({"group":group,"command":["unused"],"units":1,"context_bytes":4096});
+                pool["groups"][&group] = json!({"slots":2,"limit":10,"billing":"local"});
+                pool["actions"][&id] = json!({"writer":id});
+                ledger.pending.insert(
+                    id,
+                    Reservation {
+                        groups: vec![group],
+                        step: 1,
+                        role: "writer".into(),
+                        total_units: 1,
+                        until: None,
+                        first: false,
+                    },
+                );
+            }
+            let pool = serde_json::from_value(pool)?;
+            LEDGER_CLONES.set(0);
+            RESERVATION_VISITS.set(0);
+            assert_eq!(idle(&pool, &ledger), total);
+            let (clones, visits) = (LEDGER_CLONES.get(), RESERVATION_VISITS.get());
+            println!(
+                "{total} accounts and reservations: ledger_clones={clones}, occupancy_visits={visits}"
+            );
+            observed.push((total as usize, clones, visits));
+        }
+        for (total, clones, visits) in observed {
+            assert_eq!(clones, 0, "{total} accounts");
+            assert_eq!(visits, total, "{total} accounts");
+        }
+        Ok(())
+    }
 
     #[test]
     fn a_completion_notice_preserves_child_errors_and_panics() {
