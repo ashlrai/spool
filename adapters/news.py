@@ -218,9 +218,13 @@ def releases(url, text):
         except ValueError:
             return
         at = text.find("{", end)
+        title = row.get("name") or row.get("tag_name")
+        if not isinstance(title, str) or not title:
+            continue
         # Its site shows a pull request as #123. A reader's answer may not hold a link.
-        body = re.sub(r"https://github\.com/\S+/", "#", row["body"] or "")
-        yield row["name"] or row["tag_name"], when(row["published_at"]), body, row["html_url"]
+        body = re.sub(r"https://github\.com/\S+/", "#", row["body"]) if isinstance(row.get("body"), str) else ""
+        published, link = row.get("published_at"), row.get("html_url")
+        yield title, when(published) if isinstance(published, str) else None, body, link if isinstance(link, str) else None
 
 
 def sections(url, text):

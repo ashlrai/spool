@@ -289,6 +289,13 @@ class NewsTests(unittest.TestCase):
         self.assertEqual((row["title"], row["text"], row["url"]),
                          ("v1", "ok", "https://github.com/ml-explore/mlx/releases"))
 
+    def test_a_github_release_with_missing_fields_does_not_crash(self):
+        page = json.dumps([{"message": "notice"}, {"tag_name": "v1.2.0", "published_at": None}])
+        rows = self.read("gemini-cli", page)["entries"]
+        self.assertEqual([(r["title"], r["at"], r["text"]) for r in rows], [("v1.2.0", None, "")])
+        with self.assertRaises(ValueError):
+            self.read("gemini-cli", json.dumps({"message": "rate limit"}))
+
 
 if __name__ == "__main__":
     unittest.main()
