@@ -25,7 +25,7 @@ export function outsideOf(app:Pick<App,'outside'|'snapshot'|'now'>,id:string):nu
 }
 
 /** Which tool, which project and since when. */
-const facts=(s:Outside,now:number)=>[[s.tool+(s.app?' '+places[s.app]:''),s.title&&'project '+s.folder].filter(Boolean).join(', '),
+const facts=(s:Outside,now:number)=>[[s.tool+(s.workbench?' in '+s.workbench:s.app?' '+places[s.app]:''),s.title&&'project '+s.folder].filter(Boolean).join(', '),
   'For '+duration(now-s.since)+', last sign '+elapsed(s.seen,now).toLowerCase(),...s.agents>0?[count(s.agents,'agent')+' of its own at work']:[]]
 
 /** Which sessions those are. It goes into the one tooltip of the account. */

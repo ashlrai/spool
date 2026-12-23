@@ -114,7 +114,7 @@ lists them, and `--off` turns one off.
 | Kind | What Spool does |
 | --- | --- |
 | `held` | It tries a job that broke off again |
-| `question` | It tells agents to decide their questions themselves |
+| `question` | With all-in, the leader answers. After three tries that fail, it tells agents to decide their questions themselves. Without all-in, it tells them that at once |
 | `failed` | It lets failed jobs go |
 | `review` | It lets a change go that came back as you asked |
 | `closed` | It lets a closed pull request go |
@@ -130,6 +130,22 @@ list. With all-in, a call that broke off is not there either: its job goes on by
 This happens while the queue runs. The second try comes after ten minutes, the third
 after an hour. What still does not work comes to you. Nothing else has such a switch:
 sign-ins, keys, spending, messages to others and what may run are always yours.
+
+## When the leader answers
+
+While a shift runs [all-in](all-in.md), one turn of the [leader](lead.md#when-agents-ask)
+takes every open question of an agent, reads the goal and the files of each job, and
+answers. The answer goes to the job as the note that it gets today. Nobody is asked
+about a question of the work, and the inbox stays empty.
+
+Only what is yours reaches this list: money, accounts, keys, people outside, the
+direction of the project, and what nobody can take back. It is one decision in the
+leader's own words, with what it would do and up to three choices. The raw text of
+the agent is not shown.
+
+What the leader decided stands with **Undo**. Undo asks you the question and tells
+the job that the answer no longer holds. An agent's process still answers nothing:
+`SPOOL_WORKER` cannot answer or undo.
 
 ## Be told while you look elsewhere
 

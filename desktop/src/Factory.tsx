@@ -79,7 +79,7 @@ export function Settings({app}:{app:App}){
         <p>A plan can get room back before its reset. Once two fresh checks say so, Spool works with it again.</p>
         <div className="choiceGrid">{supported.map(id=><CheckRow key={id} title={<MeterName id={id} s={s}/>} checked={rolling.includes(id)} disabled={kept} onChange={()=>setRolling(toggle(rolling,id))}/>)}</div>
       </section>}
-      <section className="formSection"><h3>This app</h3><div className="choice textSize"><span>Text size</span><TextSizes app={app}/></div><MenuBar app={app}/><Beside app={app}/><Companion app={app}/><Tell app={app}/></section>
+      <section className="formSection"><h3>This app</h3><div className="choice textSize"><span>Text size</span><TextSizes app={app}/></div><MenuBar app={app}/><Companion app={app}/><Beside app={app}/><Tell app={app}/></section>
     </div>
     <div className="modalActions"><button className="link" onClick={()=>app.navigate('updates')}>Updates</button><button className="link" onClick={()=>app.navigate('community')}>Contribute</button><span className="push"/>
       <button className="btn" onClick={app.choose} disabled={disabled}><FolderOpen size={16}/>Open another pool</button>
