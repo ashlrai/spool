@@ -26,6 +26,14 @@ Windows yet.
 
 3. Run `spool hands status`. It shows `"macos":"ready"` and who may use what.
 
+To check another computer before using apps there, run
+`spool hands status --host ALIAS` with an enabled SSH alias from your pool. The
+peer needs the current Spool CLI at `~/.local/bin/spool`, but no pool of its own.
+The command reports whether Spool has Accessibility permission over that SSH
+connection, whether Hands is stopped there, and which workers in this pool have
+apps on that computer. It does not open apps, send the pool or change the stop
+setting. App controls still run locally.
+
 Every agent that [works in a copy of the
 project](providers.md#let-an-agent-use-its-own-tools) can have them. Claude Code
 and Codex get them as tools. Grok and [any other
