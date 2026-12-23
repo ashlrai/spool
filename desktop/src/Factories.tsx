@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react'
 import { ArrowRight, Boxes, Check, ChevronRight, FolderOpen, Layers3, Pencil, X } from 'lucide-react'
 import { count, displayName, elapsed, meterName, workerName } from './model'
-import { Dot, IconButton, Modal, RadioItem, Spin } from './ui'
+import { Dot, IconButton, Mark, Modal, RadioItem, Spin } from './ui'
+import { Wordmark } from './Spools'
 import type { App } from './useSpool'
-import type { Changed, FactoryRow } from './types'
+import type { Barred, Changed, FactoryRow } from './types'
 
 const called=(id:string)=>meterName(id)===id?workerName(id):meterName(id)
 const parts:Record<string,string>={windows:'plans',collectors:'how usage is read',
@@ -20,13 +21,38 @@ export function differences(changed:Changed){
   }).join(' ')||'Spool does not know what is different, so look at the file first.'
 }
 
+/** What keeps Spool from a factory, and what a person can do about it. */
+function reason({name,folder,denied}:Barred):[title:string,text:string]{
+  const factory=displayName({name}),then=factory+' opens by itself'
+  return [(denied?'Spool may not read ':'Spool cannot read ')+(folder??factory)+(denied?'':' yet'),
+    folder?denied?'Turn '+folder+' on for Spool in System Settings, under Privacy & Security, Files & Folders. '+factory+' then opens by itself.':
+      'macOS asks whether Spool may read this folder. Choose Allow, and '+then+'.':
+      denied?'Its permissions keep Spool out. '+then+' once they do not.':'Its disk does not answer. '+then+' as soon as it does.']
+}
+function PrivacySettings({app}:{app:App}){
+  const {folder,denied}=app.barred!
+  return folder&&denied?<button className="btn" onClick={()=>app.perform(()=>app.call({op:'privacySettings'}))}>Open System Settings</button>:null
+}
+/** The whole window while the factory of last time cannot be read. */
+export function BarredPage({app}:{app:App}){
+  const [title,text]=reason(app.barred!)
+  return <main className="welcome"><div className="welcomeInner">
+    <div className="brand"><Mark size={34}/><strong><Wordmark height={32}/></strong></div>
+    <div className="welcomeCopy" role="status"><h1>{title}</h1><p>{text}</p></div>
+    <div className="welcomeActions"><PrivacySettings app={app}/>
+      <button className="btn" onClick={()=>app.open({type:'switch'})}><Layers3 size={16}/>Switch factory</button></div>
+  </div></main>
+}
+
 /** Lines above every page: what is wrong with this factory, and which other one works while it rests. */
 export function Notices({app}:{app:App}){
-  const {session,snapshot,readError}=app
+  const {session,snapshot,readError,barred}=app
   // Home asks about it itself.
   const changed=app.page==='overview'?null:session?.changed,other=snapshot?.elsewhere
-  if(!readError&&!changed&&!other)return null
+  if(!readError&&!changed&&!other&&!barred)return null
   return <div className="notices">
+    {barred&&<div className="notice warn" role="status"><p><b>{reason(barred)[0]}.</b> {reason(barred)[1]}</p>
+      <PrivacySettings app={app}/><IconButton icon={X} text="Dismiss" run={app.forgetBarred}/></div>}
     {readError&&<button className="noticeRow warn" onClick={app.choose}>{readError} Choose pool <ArrowRight size={15}/></button>}
     {changed&&<div className="notice warn" role="status">
       <p title={session?.file}><b>The pool file changed since you allowed it, so you can only look for now.</b> {differences(changed)}</p>
@@ -43,6 +69,7 @@ function place(pool:string){
   return (all.length>4?['…',...all.slice(-3)]:all).join('/')
 }
 function doing({state,running,waiting,finished_at}:FactoryRow,now:number){
+  if(state==='unread')return 'Not read yet'
   if(running===null)return (state==='working'?'Working, but its':'Its')+' pool file cannot be read'
   const queue=waiting?', '+count(waiting,'job')+' waiting':''
   return state==='working'?'Working, '+count(running,'job')+' running'+queue:
@@ -53,7 +80,7 @@ function Row({app,row,rename}:{app:App;row:FactoryRow;rename:()=>void}){
   return <div className="radioItem factoryRow">
     <Layers3 size={21}/>
     <button title={row.pool} aria-current={row.open||undefined} disabled={app.pendingOp} onClick={()=>row.open?app.close():app.openFactory(row.id)}>
-      <strong>{name}</strong><small><Dot tone={row.state==='working'?'good':row.state==='resting'?'dim':'warn'}/>{doing(row,app.now)}</small><small>{place(row.pool)}</small></button>
+      <strong>{name}</strong><small><Dot tone={row.state==='working'?'good':/^(resting|unread)$/.test(row.state)?'dim':'warn'}/>{doing(row,app.now)}</small><small>{place(row.pool)}</small></button>
     <span><Icon size={16}/><IconButton icon={Pencil} text={'Rename '+name} run={rename}/></span>
   </div>
 }
