@@ -217,12 +217,25 @@ impl Receipt {
         let mut writer: Option<(usize, u8)> = None;
         let mut prior: Option<usize> = None;
         let mut transfer: Option<&Detail> = None;
+        let mut active = first
+            .detail
+            .pool_sha256
+            .as_deref()
+            .filter(|sha| *sha == self.pool_sha256)
+            .and(pool);
         let mut charged = 0_u64;
         let mut verified = false;
         for (seq, event) in self.events.iter().enumerate() {
             ensure!(event.seq == seq && event.run == id && event.at > 0 && !verified);
             let d = &event.detail;
             match event.event.as_str() {
+                "pool_changed" => {
+                    active = d
+                        .pool_sha256
+                        .as_deref()
+                        .filter(|sha| *sha == self.pool_sha256)
+                        .and(pool);
+                }
                 "handoff" => {
                     ensure!(batch.is_none() && writer.is_none() && transfer.is_none());
                     identifier(&d.writer)?;
@@ -230,7 +243,7 @@ impl Receipt {
                 }
                 "dispatch" => {
                     ensure!(batch.is_none() && writer.is_none());
-                    let rows = d.attribution(pool)?;
+                    let rows = d.attribution(active)?;
                     batch = Some((calls.len(), d));
                     charged = charged.checked_add(d.units).context("units")?;
                     for (i, (route, units)) in rows.into_iter().enumerate() {
@@ -250,7 +263,7 @@ impl Receipt {
                                     if source.is_none() {
                                         source = Some(Route {
                                             worker: original.clone(),
-                                            group: pool
+                                            group: active
                                                 .and_then(|p| p.resources.get(original))
                                                 .map(|r| r.group.clone()),
                                             billing: None,

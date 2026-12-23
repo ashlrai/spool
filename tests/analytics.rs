@@ -1002,3 +1002,47 @@ fn a_landed_change_costs_its_reviews_and_what_did_not_land_too() {
         "included_micro_usd":7*M,"added_lines":30,"removed_lines":10});
     assert_eq!(write(&log), landed);
 }
+
+#[test]
+fn pool_changed_keeps_earlier_dispatches_on_their_previous_pool() {
+    let p = Fleet::new();
+    let old = "b".repeat(64);
+    let id = "resumed_pool";
+    let mut rec = record(
+        id,
+        &p.current,
+        p.now,
+        vec![
+            (
+                "dispatch",
+                json!({"step":1,"role":"writer","workers":["a"],"units":7,
+                    "groups":{"a":"pre_move"},"worker_units":{"a":7}}),
+            ),
+            ("quota_paused", json!({"step":1,"role":"writer","worker":"a"})),
+            ("joined", json!({"step":1,"role":"writer","elapsed_ms":10})),
+            ("pool_changed", json!({"pool_sha256":p.current})),
+            (
+                "dispatch",
+                json!({"step":2,"role":"writer","workers":["a"],"units":1}),
+            ),
+            (
+                "reply",
+                json!({"step":2,"role":"writer","worker":"a","tokens":4,"model":"vendor/a:1"}),
+            ),
+            ("joined", json!({"step":2,"role":"writer","elapsed_ms":20})),
+            (
+                "check",
+                json!({"step":2,"changed":true,"passed":true,"snapshot_sha256":"2".repeat(64)}),
+            ),
+        ],
+    );
+    rec["events"][0]["detail"]["pool_sha256"] = json!(old);
+    p.save(id, &rec);
+    let r = p.analytics(&[]);
+    assert_eq!(r["coverage"]["unreadable"], 0);
+    assert_eq!(r["workload"]["calls"], 2);
+    assert_eq!(r["workload"]["verified"], 1);
+    assert_eq!(r["workload"]["units"], 8);
+    assert_eq!(r["groups"]["pre_move"]["units"], 7);
+    assert_eq!(r["groups"]["local"]["units"], 1);
+}
