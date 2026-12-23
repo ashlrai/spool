@@ -278,20 +278,22 @@ def observe(argv):
             signal.signal(signal.SIGALRM, previous)
     else:
         try:
-            if sys.stdin.isatty():
-                raise QuotaError(
-                    "Standard input is a terminal, not a quota response. "
-                    "Pipe in a fresh response or add --fetch."
-                )
-            if os.path.isfile(sys.stdin.fileno()):
-                raise QuotaError(
-                    "Standard input is a saved file, not a fresh quota response. "
-                    "Pipe in a fresh response or add --fetch."
-                )
-            raw = sys.stdin.buffer.read(MAX_BYTES + 1)
-        except OSError:
+            is_tty = sys.stdin.isatty()
+            is_file = False if is_tty else os.path.isfile(sys.stdin.fileno())
+            raw = b"" if is_tty or is_file else sys.stdin.buffer.read(MAX_BYTES + 1)
+        except (OSError, ValueError):
             raise QuotaError(
                 "Could not read standard input. Pipe in a fresh response or add --fetch."
+            )
+        if is_tty:
+            raise QuotaError(
+                "Standard input is a terminal, not a quota response. "
+                "Pipe in a fresh response or add --fetch."
+            )
+        if is_file:
+            raise QuotaError(
+                "Standard input is a saved file, not a fresh quota response. "
+                "Pipe in a fresh response or add --fetch."
             )
         if not raw:
             raise QuotaError(
