@@ -271,6 +271,9 @@ a Git sign-in that may push and a `gh` sign-in that may start workflows and publ
 - A release has 15 files: two for each of six systems, the source, the checksums and the
   proof. If a draft has fewer, the script stops. Delete the draft and run it again.
 - A public release is never changed and a tag never moves.
+- To take a bad one back, run `gh release edit TAG --prerelease`. Then nobody gets it any
+  more, and whoever has it gets the next one. Do not delete it. Spool replaces only what it
+  can compare with the release it came from.
 
 All packages come from one archive of the tagged commit. Each is built and opened on its own
 system by a job that cannot publish. The last job compares everything with the commit
