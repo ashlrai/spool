@@ -54,7 +54,7 @@ class PublishTests(unittest.TestCase):
             publish.state(f"v{self.now}", "")
 
     def work(self, text, name="PREVIOUS"):
-        (self.root / publish.SENT[name]).write_text(f"# {name}\n{text}", encoding="utf-8")
+        (self.root / publish.SENT[name]).write_text(f"{text}  # {name}", encoding="utf-8")
 
     def workers(self, name="PREVIOUS"):
         """The newest on the list of those that Spool replaces on other computers."""
@@ -179,7 +179,7 @@ class PublishTests(unittest.TestCase):
         self.rows, self.tags = [self.draft(f"v{self.now}", False)], {f"v{self.now}": OLD}
         after, now = f"v{publish.successor(self.now)}", {}
         for name in publish.SENT:
-            two = hashlib.sha256(f"# {name}\nprint(2)".encode()).hexdigest()
+            two = hashlib.sha256(f"print(2)  # {name}".encode()).hexdigest()
             now[name] = [f'    "{two}", // {after}', *self.workers(name)[:2]]
             self.work("print(2)", name)
         self.assertEqual(self.run_all()[3], after)
@@ -193,7 +193,7 @@ class PublishTests(unittest.TestCase):
         said = self.changelog(f"v{self.now}")
         self.work("print(2)")
         self.assertEqual(self.run_all()[3], f"v{self.now}")
-        self.assertIn(hashlib.sha256(b"# PREVIOUS\nprint(2)").hexdigest(), self.workers()[0])
+        self.assertIn(hashlib.sha256(b"print(2)  # PREVIOUS").hexdigest(), self.workers()[0])
         self.assertEqual(self.changelog(f"v{self.now}"), said)
 
     def test_a_version_that_is_taken_moves_on(self):
