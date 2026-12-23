@@ -347,6 +347,14 @@ class Import(unittest.TestCase):
             self.convert(*note_args)
         self.assertEqual(self.run_adapter(note_args, ok=False)["reason"], "unsupported_format")
 
+    def test_malformed_zip_reports_unsupported_format(self):
+        bundle = self.root / "broken.zip"
+        bundle.write_bytes(b"not a zip PRIVATE_DATA")
+        args = self.args("claude-memory", bundle, "--member", "note.md")
+        with self.assertRaisesRegex(converter.Refused, "unsupported_format"):
+            self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "unsupported_format")
+
     def test_failed_packet_write_removes_incomplete_output(self):
         args = self.args("markdown", self.note, "--lines", "2-2")
         key = self.convert(*args)["preview_sha256"]
