@@ -887,6 +887,45 @@ fn only_a_disk_that_was_short_of_room_is_read_again_after_a_sweep() {
 }
 
 #[test]
+fn a_disk_with_room_for_jobs_is_not_read_again_after_a_sweep() {
+    let place = Place::new();
+    place.stand_ins();
+    // 10 GiB free: a sweep asks for more room, and jobs still start.
+    place.disk("local", 1, 0);
+    place.disk("studio", 10, 0);
+    place.write("wait", "");
+    place.add("mine", "here");
+    let mut shift = place.work(&["--for-seconds", "120"]);
+    let reads = |host: &str| {
+        let text = fs::read_to_string(place.path("reads")).unwrap_or_default();
+        text.lines().filter(|line| *line == host).count()
+    };
+    for host in ["local ", "studio "] {
+        until("sweep", || {
+            place.sweeps().iter().any(|line| line.starts_with(host))
+        });
+    }
+    let sweep = place
+        .sweeps()
+        .into_iter()
+        .find(|line| line.starts_with("studio "))
+        .unwrap();
+    assert!(
+        sweep.contains("--free ") && !sweep.contains("--free 0 "),
+        "{sweep}"
+    );
+    let (once, full) = (reads("studio"), reads("local"));
+    assert!(once > 0 && full > 0, "{once} {full}");
+    fs::remove_file(place.path("wait")).unwrap();
+    until("second reading", || reads("local") > full);
+    // Leave room for a reading of the open disk.
+    thread::sleep(Duration::from_secs(2));
+    assert_eq!(reads("studio"), once, "{:?}", place.sweeps());
+    place.json("pool", &["queue", "stop"]);
+    assert!(shift.wait().unwrap().success());
+}
+
+#[test]
 fn a_drain_waits_for_the_room_that_is_being_made() {
     let place = Place::new();
     place.stand_ins();

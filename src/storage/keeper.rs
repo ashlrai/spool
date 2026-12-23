@@ -126,8 +126,8 @@ impl Watch {
                 let look = tidy(&self.pool, &self.state, &self.host, disk.as_ref());
                 // Reading millions of files must not become the work itself.
                 next = Instant::now() + SWEEP.max(began.elapsed() * 10);
-                // With plenty of room there is nothing to settle before the next look.
-                if full || disk.as_ref().is_none_or(|disk| disk.need() > 0) {
+                // Settle a hold, and try a missing disk again after the sweep.
+                if full || disk.is_none() {
                     if look.as_ref().is_ok_and(|look| look.busy) {
                         busy = true;
                         if !self.judge(read().as_ref(), found.as_ref()) {
