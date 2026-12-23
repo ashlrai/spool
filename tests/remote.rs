@@ -1298,6 +1298,42 @@ esac
 }
 
 #[test]
+fn an_unchanged_chat_cursor_is_not_saved_or_acked_again() {
+    let mut factory = Factory::new(&[]);
+    let mut server = factory.server.take().unwrap();
+    drop(server.stdin.take());
+    server.wait().unwrap();
+    let adapter = r#"
+import json, sys, threading
+from pathlib import Path
+setup = json.loads(sys.stdin.readline())
+def say(**row): print(json.dumps(row), flush=True)
+root = Path(setup["secret"])
+say(event="ready", name="my_bot", link="https://t.me/my_bot", chat=None)
+if not setup["check"]:
+    def replies():
+        for line in sys.stdin:
+            row = json.loads(line)
+            if "ack" in row:
+                with (root / "acks").open("a") as log: log.write(str(row["ack"]) + "\n")
+    t = threading.Thread(target=replies, daemon=True)
+    t.start()
+    for _ in range(5):
+        say(event="cursor", cursor="1")
+    say(event="cursor", cursor="2")
+    t.join()
+"#;
+    fs::write(factory.root().join("chat.py"), adapter).unwrap();
+    assert!(Chat(&factory).add("telegram").status.success());
+    factory.serve(&["--chat-adapter", "chat.py"]);
+    let acks = || fs::read_to_string(factory.root().join("acks")).unwrap_or_default();
+    factory.until("cursor 2", || acks().lines().any(|line| line == "2"));
+    assert_eq!(acks().lines().collect::<Vec<_>>(), vec!["1", "2"]);
+    let cursor = fs::read_to_string(factory.root().join(".spool/chat/telegram.cursor")).unwrap();
+    assert_eq!(cursor, "2");
+}
+
+#[test]
 fn a_queue_action_without_a_job_never_logs_an_unvalidated_id() {
     let factory = Factory::new(&[]);
     let token = factory.join();
