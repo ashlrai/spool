@@ -204,11 +204,9 @@ fn a_terminal_session_that_has_ended_is_found_by_what_was_typed() {
         0,
     );
     let first = json!({"type":"user","timestamp":stamp(now() - 40 * MINUTE)});
-    home.put(
-        &format!(".claude/projects/-work-shop/{ID}.jsonl"),
-        &[first],
-        8 * MINUTE,
-    );
+    let last = json!({"type":"assistant","timestamp":stamp(now() - 8 * MINUTE)});
+    let path = format!(".claude/projects/-work-shop/{ID}.jsonl");
+    home.put(&path, &[first, last], 0);
     let s = home.only();
     assert_eq!(
         (&s["id"], &s["app"], &s["working"]),
