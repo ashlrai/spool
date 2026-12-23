@@ -8,6 +8,7 @@ import { cpSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'nod
 import { dirname, join, posix } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parse, plain } from '../desktop/src/markdown.mjs'
+import { card } from './card.mjs'
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
 const OUT = process.argv[2] ?? join(ROOT, 'site/out')
@@ -116,7 +117,10 @@ function toHtml(file) {
         : `<h${block.level} id="${name}"><a href="#${name}">${line(block.text)}</a></h${block.level}>`
     }
     if (block.type === 'paragraph') return `<p>${line(block.text)}</p>`
-    if (block.type === 'code') return `<div class="${!block.info || block.info === 'sh' ? 'copy' : 'code'}"><pre><code>${safe(block.text)}</code></pre></div>`
+    if (block.type === 'code') {
+      const typed = !block.info || block.info === 'sh', text = safe(block.text)
+      return `<div class="${typed ? 'copy"><pre' : 'code"><pre tabindex="0"'}><code>${typed ? text.replace(/\S*-\S*/g, '<span>$&</span>') : text}</code></pre></div>`
+    }
     if (block.type === 'quote') return `<blockquote>${html(block.blocks)}</blockquote>`
     if (block.type === 'table') return `<div class="scroll"><table><thead>${row(block.rows[0], 'th scope="col"')}</thead><tbody>${block.rows.slice(1).map(cells => row(cells, 'td')).join('')}</tbody></table></div>`
     if (block.type === 'list') {
@@ -180,12 +184,19 @@ const data = [
 ]
 const graph = nodes => JSON.stringify({ '@context': 'https://schema.org', '@graph': nodes }).replace(/</g, '\\u003c')
 
-/** Writes a page and its Markdown. The first page, without its middle, is the frame of all others. */
+/** Writes a page, its Markdown and the picture that stands beside a link to it.
+    The first page, without its middle, is the frame of all others. */
 const frame = read('site/index.html'), map = []
-function page(file, address, { title, about, nodes, main }) {
-  const name = address === '/' ? 'index' : address.slice(1)
+function page(file, address, { title, about, nodes, main, words }) {
+  const name = address === '/' ? 'index' : address.slice(1), picture = words ? `/cards/${name}.png` : '/og.png'
+  if (words) write(picture, card(words))
+  if (words && file !== 'docs/README.md' && file !== CHANGELOG) nodes.push({
+    '@type': 'TechArticle', headline: words, description: about, url: SITE + address, image: SITE + picture, inLanguage: 'en',
+    ...changed[file] && { dateModified: changed[file] }, author: made, publisher: { '@id': made['@id'] }, about: { '@id': `${SITE}/#spool` },
+  })
   write(`${name}.html`, fill(main ? frame.replace(/<main[^]*<\/main>/, () => main) : frame, {
-    ...facts, title: safe(title), about: safe(about), address: SITE + address, markdown: `/${name}.md`, data: graph(nodes),
+    ...facts, title: safe(title), about: safe(about), address: SITE + address, markdown: `/${name}.md`, data: graph(nodes), picture: SITE + picture,
+    'picture says': words ? `${safe(words)}, in Spool’s letters above its endless loop.` : 'Every tool in one loop. Beside it, sixty-four tools as beads on one endless loop.',
   }))
   write(`${name}.md`, toMarkdown(file))
   map.push({ address, day: changed[file] })
@@ -214,14 +225,14 @@ const texts = new Map(['site/agents.md', ...list.flatMap(({ pages }) => pages.ma
 for (const [file, text] of texts) {
   const address = pages.get(file), { title, about } = text
   page(file, address, {
-    title: title.includes('Spool') ? title : `${title} - Spool`, about, main: paper(file, text),
+    title: title.includes('Spool') ? title : `${title} - Spool`, about, main: paper(file, text), words: title,
     nodes: crumbs(['Spool', '/'], ...address === '/agents' ? [] : [['Documentation', '/docs']], [title, address]),
   })
 }
 /* The list of pages gets a line about each. */
 const front = toHtml('docs/README.md')
 page('docs/README.md', '/docs', {
-  title: 'Documentation - Spool', about: 'How to set up Spool, connect coding agents and models, give out jobs, watch them, keep keys safe and build on it.',
+  words: 'Documentation', title: 'Documentation - Spool', about: 'How to set up Spool, connect coding agents and models, give out jobs, watch them, keep keys safe and build on it.',
   main: paper('docs/README.md', { parts: [], body: front.body.replace(/<div class="scroll">[^]*?<\/table><\/div>/, () => list.map(({ subject, pages }) =>
     `<h2>${safe(subject)}</h2>\n<dl>${pages.map(({ file, name }) => `<dt>${link(file, name)}</dt><dd>${safe(texts.get(file).about)}</dd>`).join('')}</dl>`).join('\n')) }),
   nodes: crumbs(['Spool', '/'], ['Documentation', '/docs']),
@@ -237,7 +248,7 @@ news.body = news.body.replace(/<h3 id.*?><a.*?>(.*?)<\/a>/g, '<h3>$1')
   })
 news.parts = [...news.body.matchAll(/<h2 id="(.*?)"/g)].map(([, version]) => [version, version])
 page(CHANGELOG, '/changelog', {
-  title: 'Changelog - Spool', about: news.about, main: paper(CHANGELOG, news, '<a href="/changelog.atom">Follow it as a feed</a>'),
+  words: `New in Spool ${release.version}`, title: 'Changelog - Spool', about: news.about, main: paper(CHANGELOG, news, '<a href="/changelog.atom">Follow it as a feed</a>'),
   nodes: crumbs(['Spool', '/'], ['Changelog', '/changelog']),
 })
 write('changelog.atom', `<?xml version="1.0" encoding="UTF-8"?>

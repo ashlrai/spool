@@ -322,11 +322,20 @@ impl Hub<'_> {
             "APPDATA",
             "LOCALAPPDATA",
         ];
+        // `git` may sit behind `spool as --`. Its own config must not start a
+        // program, even when the operator's global settings stay for credentials.
+        if let Some(at) = full.iter().position(|word| word == "git") {
+            let mut guarded = full[..=at].to_vec();
+            guarded.extend(transport::git_guard(dir, false)?);
+            guarded.extend(full[at + 1..].iter().cloned());
+            full = guarded;
+        }
         let mut command = transport::command(&full, dir, &keep.map(str::to_owned))?;
         command
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("GH_PROMPT_DISABLED", "1")
-            .env("NO_COLOR", "1");
+            .env("NO_COLOR", "1")
+            .env("GIT_ATTR_NOSYSTEM", "1");
         transport::run(command, input, 120_000, 8 << 20)
     }
     fn run(&self, argv: &[&str], input: &[u8]) -> Result<transport::Output> {

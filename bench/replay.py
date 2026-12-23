@@ -31,7 +31,7 @@ def load(path):
 def read(factory, since=0):
     """When the jobs came, and how the calls of each agent went for each kind of job."""
     pool, jobs, agents = load(factory / "pool.json"), {}, {}
-    for path in factory.glob(".spool/queue/jobs/*/receipt.json"):
+    for path in sorted(factory.glob(".spool/queue/jobs/*/receipt.json")):
         job, mission = load(path), load(path.with_name("mission.json"))
         kind = mission["family"]
         jobs[job["id"]] = dict(

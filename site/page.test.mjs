@@ -166,6 +166,27 @@ describe('site pages', { concurrency: 6 }, () => {
     for (const thing of await page.locator('nav a, .actions a, summary, .views label, .systems label, .files a, .copy .button').all()) {
       if (await thing.isVisible()) assert.ok((await thing.boundingBox()).height >= 44, `${await thing.textContent()} is too low`)
     }
+    await page.goto('/docs')
+    for (const thing of await page.locator('dt a, .pages a:visible').all()) {
+      assert.ok((await thing.boundingBox()).height >= 44, `${await thing.textContent()} is too low`)
+    }
+  }))
+
+  test('On a phone a page ends with its own subject, and a table that a program printed stays one', () => withPage({ viewport: { width: 390, height: 780 } }, async page => {
+    await page.goto('/docs')
+    await expect(page.locator('.pages a:visible')).toHaveText(['All pages', 'For agents', 'Changelog'])
+    await page.goto('/docs/usage')
+    await expect(page.locator('.pages p:visible')).toHaveCount(1)
+    await expect(page.locator('.pages p:visible + ul [aria-current]')).toBeVisible()
+    const [wraps, lines] = await page.locator('.code code').first().evaluate(code => {
+      const line = parseFloat(getComputedStyle(code).lineHeight)
+      return [Math.round(code.getBoundingClientRect().height / line), code.textContent.trimEnd().split('\n').length]
+    })
+    assert.equal(wraps, lines)
+    // A command wraps between its words, not inside an option.
+    for (const word of await page.locator('.copy code span').filter({ hasText: /^--/ }).all()) {
+      assert.ok((await word.boundingBox()).height < 30, `${await word.textContent()} is broken in two`)
+    }
   }))
 
   test('A phone hands the sentence for an agent to another app', () => withPage({ hasTouch: true }, async page => {
