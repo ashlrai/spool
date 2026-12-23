@@ -54,6 +54,7 @@ const PREVIOUS: &[&str] = &[
     "5775a538e8b69957ce78f99879f09a3ab77e69a938862cbf031c92c13979bfeb", // bfa4bcd
     "66447bfefb6cdf1b017e2b7fe1cd9c5d4a13ae456624b4f51ae8b0240dc985bf", // 0730387
     "2740a738b18a5dc0e7b0f988581e2274d9ce91ba39e08ab17982133974a78861", // 0b5f981
+    "c2c79246bb39bc136c34a01e2837407f868b6d97c0431b2572c1f2880b752731", // 1139665
 ];
 
 /// The same for adapters/fence.py, which goes with the worker.
