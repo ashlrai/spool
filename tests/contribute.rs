@@ -106,7 +106,11 @@ project = json.loads(task["goal"].splitlines()[-1])
 assert project == dict(title="A title @not-a-person", body=state.get("body", "PRIVATE_TASK #999"))
 assert task["version"] == 1 and task["role"] == "writer"
 # It reads the rules of the project, and changes neither them nor what steers other programs.
-assert set(task["files"]) == {"AGENTS.md", "code", "other"} and task["writable"] == ["code", "other"]
+if "manifests" in state:
+    expected = sorted(["code", "other", *state["manifests"]])
+    assert set(task["files"]) == {"AGENTS.md", *expected} and task["writable"] == expected
+else:
+    assert set(task["files"]) == {"AGENTS.md", "code", "other"} and task["writable"] == ["code", "other"]
 with (root / "workers").open("a") as log:
     print("asked", file=log)
 asked = len((root / "workers").read_text().splitlines())
@@ -441,6 +445,90 @@ fn spool_itself_is_checked_with_spool_check() {
     assert_eq!(result["repo"], "ashlrai/spool");
     assert_eq!(result["opened"][0]["issue"], 1, "{result}");
     assert!(body(&lab.published()[0]).contains("Checks: spool check"));
+}
+
+#[test]
+fn detected_checks_run_in_manifest_order_unless_overridden() {
+    let manifests = [
+        (
+            "Cargo.toml",
+            "cargo test",
+            &["cargo", "test", "--locked"][..],
+        ),
+        ("go.mod", "go test", &["go", "test", "./..."][..]),
+        ("package.json", "npm test", &["npm", "test"][..]),
+        ("pyproject.toml", "pytest", &["pytest"][..]),
+        ("Makefile", "make test", &["make", "test"][..]),
+    ];
+    let pytest_ini = [("pytest.ini", "pytest", &["pytest"][..])];
+    let cases = (0..manifests.len())
+        .map(|index| (&manifests[index..], false))
+        .chain([(&pytest_ini[..], false), (&manifests[..], true)]);
+    for (project, override_check) in cases {
+        let lab = Lab::new();
+        let names: Vec<_> = project.iter().map(|(name, _, _)| *name).collect();
+        let source = lab.dir().join("source");
+        for name in &names {
+            fs::write(source.join(name), "").unwrap();
+        }
+        git(&source, &["add", "--all"]);
+        lab.rules("Run the detected check.\n");
+        for (_, _, command) in manifests {
+            let stub = lab.dir().join(command[0]);
+            fs::write(
+                &stub,
+                r#"#!/usr/bin/env python3
+import json, sys
+from pathlib import Path
+root = Path(__file__).parent
+with (root / "detected").open("a") as log:
+    print(json.dumps([Path(sys.argv[0]).name, *sys.argv[1:]]), file=log)
+"#,
+            )
+            .unwrap();
+            fs::set_permissions(stub, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let out = lab.invoke(
+            json!({"issues":[1],"manifests":names}),
+            &["owner/project"],
+            &["--yes"],
+            "",
+            override_check,
+        );
+        let result = report(&out);
+        assert_eq!(result["opened"][0]["issue"], 1, "{names:?}: {result}");
+        let sent = lab.published();
+        if override_check {
+            assert!(lab.records("detected").is_empty());
+            assert_eq!(lab.records("checks"), ["before", "with a change"]);
+            assert!(body(&sent[0]).contains("Checks: a command of their own"));
+        } else {
+            let (_, label, command) = project[0];
+            let calls: Vec<Value> = lab
+                .records("detected")
+                .iter()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect();
+            assert_eq!(calls, [json!(command), json!(command)], "{names:?}");
+            assert!(body(&sent[0]).contains(&format!("Checks: {label}")));
+        }
+    }
+}
+
+#[test]
+fn a_project_without_a_detected_check_needs_an_override() {
+    let lab = Lab::new();
+    let out = lab.invoke(
+        json!({"issues":[1]}),
+        &["owner/project"],
+        &["--yes"],
+        "",
+        false,
+    );
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("Name the command after `--`"));
+    assert!(lab.calls("issue", "comment").is_empty());
+    lab.off();
 }
 
 #[test]

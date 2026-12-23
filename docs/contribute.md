@@ -47,9 +47,18 @@ local model always may. A worker that is paid for each use, or from credit, neve
 
 ## How it is checked
 
-The command after `--` checks the change. Without one, Spool looks for `Cargo.toml`,
-`package.json` and `Makefile`, in this order, and runs `cargo test --locked`, `npm test` or
-`make test`. For Spool itself it is [`spool check`](checks.md). It may take 30 minutes.
+The command after `--` checks the change. Without one, Spool checks itself with
+[`spool check`](checks.md). For other projects it uses the first match:
+
+| File | Command |
+| --- | --- |
+| `Cargo.toml` | `cargo test --locked` |
+| `go.mod` | `go test ./...` |
+| `package.json` | `npm test` |
+| `pyproject.toml` or `pytest.ini` | `pytest` |
+| `Makefile` | `make test` |
+
+A check may take 30 minutes.
 
 The check has no network in the sandbox and finds only packages that are on your computer
 already. Tests that need more do not pass there, so step 3 ends it. Name a smaller check then.
