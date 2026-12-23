@@ -232,6 +232,9 @@ test('a count of the sidebar has its word, and in a narrow one stands alone',asy
   expect(await seen()).toEqual([true,true])
   await page.evaluate(()=>document.querySelector<HTMLElement>('.shell')!.style.setProperty('--rail','150px'))
   expect(await seen()).toEqual([true,false])
+  // Folded, the number stays at its mark.
+  await page.keyboard.press('Control+b')
+  await expect.poll(()=>badge.evaluate(b=>(b as HTMLElement).innerText)).toMatch(/^\d+$/)
 })
 
 test('a tooltip beside the sidebar says all there is to know',async({page})=>{
