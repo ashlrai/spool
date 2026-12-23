@@ -722,6 +722,8 @@ def serve(setup):
                 # The engine died while writing this. Read on to the end, or
                 # this would keep polling with nobody left to hear it.
                 continue
+            if not isinstance(row, dict):
+                continue
             # A stored cursor must not wait behind a reply that is still sending.
             if "ack" in row and opened.is_set() and not failed:
                 deliver(link, row, ended)

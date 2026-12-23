@@ -837,6 +837,35 @@ class ChatTests(unittest.TestCase):
         self.assertTrue(first.logged_out)
         self.assertEqual(first.selects, 1)
 
+    def test_non_object_json_on_stdin_does_not_stop_replies_or_shutdown(self):
+        class Fake:
+            pause, reads = 0.01, 0
+
+            def __init__(self):
+                self.sent = []
+
+            def open(self):
+                return dict(name="spool", link="", chat=None)
+
+            def read(self):
+                self.reads += 1
+                if self.reads > 200:
+                    raise AssertionError("still polling after the engine left")
+                return []
+
+            def send(self, _chat, text, _reply):
+                self.sent.append(text)
+
+        link, left = Fake(), chat.threading.Event()
+        lines = b'{"service": "fake"}\n[]\nnull\n{"chat": "1", "text": "hi"}\n'
+        with patch.dict(chat.SERVICES, fake=lambda _setup: link), \
+             patch.object(chat.sys, "stdin", io.TextIOWrapper(io.BytesIO(lines), "utf-8")), \
+             patch.object(chat.os, "_exit", lambda _code: left.set()), \
+             patch.object(chat, "say"):
+            chat.main()
+            self.assertTrue(left.wait(5))
+        self.assertEqual(link.sent, ["hi"])
+
 
 if __name__ == "__main__":
     unittest.main()
