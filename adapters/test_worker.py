@@ -417,7 +417,7 @@ else:
             ANTHROPIC_BASE_URL="https://example.invalid",
             ZAI_CODING_PLAN_KEY="glm-stub",
         )
-        args = SimpleNamespace(provider="claude", model=None, effort=None, fast=False, timeout=2, quota_events=False, replace=False, steps=worker.Steps(), reading=worker.Reading())
+        args = SimpleNamespace(provider="claude", model=None, effort=None, fast=False, timeout=2, quota_events=False, replace=False, console=None, steps=worker.Steps(), reading=worker.Reading())
         with (
             patch.dict(os.environ, self.env, clear=True),
             patch.object(sys, "platform", "darwin"),
@@ -447,7 +447,7 @@ else:
             lookup.assert_not_called()
 
     def test_invalid_macos_username_is_private_and_stops_before_dispatch(self):
-        args = SimpleNamespace(provider="claude", model=None, effort=None, fast=False, timeout=2, quota_events=True, replace=False, steps=worker.Steps())
+        args = SimpleNamespace(provider="claude", model=None, effort=None, fast=False, timeout=2, quota_events=True, replace=False, console=None, steps=worker.Steps())
         with (
             patch.dict(os.environ, self.env, clear=True),
             patch.object(sys, "platform", "darwin"),
@@ -1897,54 +1897,62 @@ print("You are not authenticated.")
         self.expect_failure(self.invoke_mock_http("openai", 400, self.LIMITED))
 
     @unittest.skipIf(worker.WINDOWS, "fake CLIs are scripts")
-    def test_the_tool_of_anthropic_sends_a_call_with_its_own_sign_in(self):
-        """The stand-in does what its documentation says. No key and no token comes along."""
-        args = ("anthropic", "--sign-in", "spool", "--model", "claude-test", "--allow-remote", "--timeout", "3")
+    def test_claude_code_works_for_the_organization_of_another_folder(self):
+        args = ("claude", "--console", "~/organization", "--allow-remote", "--timeout", "9")
+        model = ("--model", "claude-sonnet-5-6")
         self.env["ANTHROPIC_API_KEY"] = "KEY_STUB"
-        probe = lambda: json.loads(self.invoke(*args, "--probe").stdout)["evidence"]
-        self.assertEqual(probe(), "cli_missing")
-        self.fake_cli("ant", """
-import json, os, pathlib, stat, sys
-home = pathlib.Path(os.environ["HOME"])
-assert sorted(os.environ) in (["HOME", "PATH"], ["HOME", "LC_CTYPE", "PATH"], ["HOME", "PATH", "__CF_USER_TEXT_ENCODING"],
-                              ["HOME", "LC_CTYPE", "PATH", "__CF_USER_TEXT_ENCODING"]), sorted(os.environ)
-assert stat.S_ISREG(os.fstat(0).st_mode)
-(home / "sent").write_text(json.dumps([sys.argv[1:], json.load(sys.stdin)]))
-code, out, err = json.loads((home / "says").read_text())
-print(out, end="")
-print(err, end="", file=sys.stderr)
-sys.exit(code)
+        self.fake_cli("claude", """
+import json, os, pathlib, sys
+env, home = os.environ, pathlib.Path(os.environ["HOME"])
+assert env["CLAUDE_CONFIG_DIR"] == env["ANTHROPIC_CONFIG_DIR"] == str(home / "organization")
+assert "ANTHROPIC_API_KEY" not in env
+if sys.argv[1:] != ["auth", "status"]:
+    sys.stdin.read()
+    (home / "most").write_text(env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"])
+print((home / "says").read_text())
+sys.exit(int((home / "code").read_text()))
 """)
-        self.assertEqual(probe(), "signed_out")
-        kept = self.home / ".config" / "anthropic" / "credentials"
-        kept.mkdir(parents=True)
-        (kept / "spool.json").write_text("PRIVATE")
-        self.assertEqual(probe(), "cli_present")
 
-        def says(code, out="", err=""):
-            (self.home / "says").write_text(json.dumps([code, out, err]))
-            return self.invoke(*args)
+        def says(*lines, code=0, more=()):
+            (self.home / "says").write_text("\n".join(map(json.dumps, lines)))
+            (self.home / "code").write_text(str(code))
+            return self.invoke(*args, *model, *more)
 
-        answer = dict(content=[dict(type="text", text=json.dumps(ANSWER))], stop_reason="end_turn",
-                      usage=dict(input_tokens=9, output_tokens=2))
-        self.expect_ok(says(0, json.dumps(answer)), tokens=11)
-        argv, body = json.loads((self.home / "sent").read_text())
-        self.assertEqual(argv, "--profile spool messages create --format raw --format-error raw".split())
-        self.assertEqual((sorted(body), body["model"], body["max_tokens"]),
-                         (["max_tokens", "messages", "model", "stream", "system"], "claude-test", 4096))
-        failed = lambda status, body: says(1, err=f'POST "https://api.anthropic.com/v1/messages": {status}\n{json.dumps(body)}\n')
-        self.expect_end(failed("400 Bad Request", self.LIMITED), 75, QUOTA_RECEIPT[:-1] + b',"resets_at":1893456000}')
-        self.expect_end(failed("429 Too Many Requests", {}), 75, QUOTA_RECEIPT)
-        for gone in (failed("401 Unauthorized", {}), says(1, err="PRIVATE. Run `ant auth login` to sign in again.")):
-            self.assertIn(b'"signed_out"', gone.stdout + gone.stderr)
-        self.expect_failure(failed("500 Internal Server Error", dict(PRIVATE=1)))
-        self.expect_failure(says(1, err="PRIVATE"))
-        for wrong in (("openai", *args[1:]), ("anthropic", "--sign-in", "--debug", *args[3:]), ("anthropic", "--sign-in=../x", *args[3:])):
-            self.assertNotEqual(self.invoke(*wrong).returncode, 0)
-        # It would send the file of that name.
-        with self.assertRaises(worker.Refusal), patch("subprocess.run") as run:
-            worker.ant_request(Mock(sign_in="spool"), dict(system="", messages=[dict(content="@/etc/hosts")]))
-        run.assert_not_called()
+        for evidence, said in (
+            ("cli_present", dict(loggedIn=True, authMethod="api_key", orgName="PRIVATE")),
+            ("signed_out", dict(loggedIn=False, authMethod="none")),
+            # That is the plan of a person.
+            ("signed_out", dict(loggedIn=True, authMethod="claude.ai")),
+            ("inventory_unknown", ["PRIVATE"]),
+        ):
+            about = json.loads(says(said, more=["--probe"]).stdout)
+            self.assertEqual((about["evidence"], about["billing_class"]), (evidence, "api"), said)
+
+        session = lambda *events: [dict(event, session_id="one") for event in events]
+        init, assistant, result = claude_completed(json.dumps(ANSWER))
+        init["model"] = assistant["message"]["model"] = model[1]
+        result["modelUsage"] = {model[1]: dict(inputTokens=12, outputTokens=9)}
+        done = session(init, assistant, result)
+        self.expect_ok(says(*done), tokens=21)
+        self.assertEqual((self.home / "most").read_text(), "32768")
+        self.expect_ok(says(*done, more=["--max-tokens", "900"]), tokens=21)
+        self.assertEqual((self.home / "most").read_text(), "900")
+
+        # What Claude Code 2.1.355 makes of that refusal of the API.
+        init, _, assistant, result = claude_refusal()
+        text = "API Error: 400 " + self.LIMITED["error"]["message"]
+        assistant.update(error="unknown")
+        assistant["message"]["content"][0]["text"] = text
+        result.update(result=text, api_error_status=400, stop_reason="stop_sequence")
+        self.expect_end(says(*session(init, assistant, result), code=1), 75, QUOTA_RECEIPT[:-1] + b',"resets_at":1893456000}')
+        result.update(result="PRIVATE")
+        assistant["message"]["content"][0]["text"] = "PRIVATE"
+        self.expect_stopped(says(*session(init, assistant, result), code=1), "terminal")
+
+        # Nothing says what these would cost at most.
+        for wrong in (args, (*args, "--model", "sonnet"), (*args, *model, "--project", str(self.home)),
+                      ("glm", *args[1:], *model), ("claude", "--console", "organization", *args[3:], *model)):
+            self.assertNotEqual(self.invoke(*wrong).returncode, 0, wrong)
 
     def test_replacement_http_transports(self):
         text = json.dumps(REPLACEMENT)
@@ -2058,7 +2066,7 @@ sys.exit(code)
                 result.status = 200
                 result.read.return_value = json.dumps({**response, "model": "exact"}).encode()
                 args = worker.argparse.Namespace(
-                    provider=name, model="test", timeout=3, max_tokens=123, replace=False, sign_in=None, steps=Mock(spent={})
+                    provider=name, model="test", timeout=3, max_tokens=123, replace=False, steps=Mock(spent={})
                 )
                 content, usage = worker.api_request(args, "data", "writer")
                 args.steps.tell.assert_called_once_with(model="exact")

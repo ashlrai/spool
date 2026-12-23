@@ -147,7 +147,7 @@ const aliases: Record<string, Key> = {
   'open-ai': 'openai', chatgpt: 'openai', 'chat-gpt': 'openai', gpt: 'openai',
   skydive: 'openai', 'chat-gpt-codex': 'codex',
   'openai-codex': 'codex', 'open-ai-codex': 'codex', 'chatgpt-codex': 'codex',
-  ant: 'anthropic', 'anthropic-claude': 'claude', 'anthropic-claude-code': 'claude-code',
+  'claude-console': 'anthropic', 'anthropic-claude': 'claude', 'anthropic-claude-code': 'claude-code',
   'claude-cli': 'claude-code', claudecode: 'claude-code',
   duet: 'claude-duet', claudeduet: 'claude-duet', 'anthropic-duet': 'claude-duet',
   'open-ai-dot': 'chatgpt-dot', 'openai-dot': 'chatgpt-dot',

@@ -153,8 +153,6 @@ pub(crate) fn adapter<'a>(r: &'a Resource, billing: &str) -> (&'static str, Opti
     let args = script.map_or(&[][..], |at| &r.command[at + 1..]);
     match args.first().map(String::as_str) {
         Some("openai") => ("api", Some("openai")),
-        // Its own tool sends the call then, with a sign-in in place of a key.
-        Some("anthropic") if args.iter().any(|a| a == "--sign-in") => ("cli", Some("ant")),
         Some("anthropic") => ("api", Some("anthropic")),
         Some("xai") => ("api", Some("xai")),
         Some("meta") => ("api", Some("meta")),
@@ -162,6 +160,8 @@ pub(crate) fn adapter<'a>(r: &'a Resource, billing: &str) -> (&'static str, Opti
         Some("grok") => ("cli", Some("grok")),
         Some("glm") => ("cli", Some("glm")),
         Some("agy") => ("cli", Some("agy")),
+        // It has a sign-in of its own, and an organization pays.
+        Some("claude") if args.iter().any(|a| a == "--console") => ("cli", Some("claude-console")),
         Some("claude") => ("cli", Some("claude")),
         Some("devin") => ("cli", Some("devin")),
         Some("acp" | "command") => ("cli", program(args)),
