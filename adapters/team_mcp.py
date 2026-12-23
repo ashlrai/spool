@@ -446,6 +446,8 @@ class Server:
                         "Spool timed out. Try again." if isinstance(problem, Slow) else "Check access and pool.")
                 if "page" in fields and not isinstance(problem, Slow):
                     message = "There is no such page. Leave out `page` to list them all."
+                if "version" in fields and not isinstance(problem, Slow):
+                    message = "There is no such version. Leave out `version` to read the latest changes."
                 if "revision" in fields:
                     # Only the inbox pins a revision. A stale one cannot succeed.
                     message += " If the inbox moved on, start again without offset or revision."

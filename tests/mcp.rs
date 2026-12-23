@@ -1076,3 +1076,25 @@ fn closing_stdin_cancels_queued_tool_calls_instead_of_running_them() {
             .is_empty()
     );
 }
+
+#[test]
+fn missing_changelog_version_explains_how_to_read_latest_changes() {
+    let mut f = Fixture::new();
+    f.init(true);
+    let mut s = f.server(&[]);
+    let missing = s.modern(
+        1,
+        "tools/call",
+        json!({"name":"spool_changelog","arguments":{"version":"99.99.99"}}),
+    );
+    assert_eq!(missing["result"]["isError"], true, "{missing}");
+    let advice = missing["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(advice.contains("Leave out `version`"), "{advice}");
+    let latest = s.modern(
+        2,
+        "tools/call",
+        json!({"name":"spool_changelog","arguments":{}}),
+    );
+    assert_eq!(latest["result"]["isError"], false, "{latest}");
+    s.finish();
+}
