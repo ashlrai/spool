@@ -129,7 +129,8 @@ work can be seen:
 }
 ```
 
-The key is its name in one word. [What each kind needs once](persistent-agents.md) is a page
+With `messages`, its number or address, Spool can [hand it an
+issue](persistent-agents.md#hand-over-one-issue). The key is its name in one word. [What each kind needs once](persistent-agents.md) is a page
 of its own. Any other `kind` works too, with a `name` for people and, as its `mark`, one of
 [the pictures in the app](../desktop/public/brands). While the queue runs, Spool looks every
 five minutes. This looks now, with your own sign-in of [`gh`](https://cli.github.com):
