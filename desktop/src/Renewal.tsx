@@ -108,7 +108,7 @@ export function Itself({app,spool,children}:{app:App;spool:Renewal;children?:Rea
     {notes.length>0&&<details className="upReceipts"><summary>New in Spool {spool.latest}<ChevronDown size={14}/></summary>
       <ul>{notes.map((note,i)=><li key={i}>{note}</li>)}</ul></details>}
     {on!=null&&<div className="upLine upControls">
-      <span>Spool updates itself. It only takes releases with its own proof, and restarts once nobody needs it.</span>
+      <span>Spool updates itself. It checks where each release comes from, and restarts once nobody needs it.</span>
       <Switch name="Spool updates itself" on={on} disabled={app.pendingOp} run={turn}/></div>}
   </section>
 }
