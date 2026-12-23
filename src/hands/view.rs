@@ -476,6 +476,8 @@ impl View {
             self.note(depth, text, String::new(), theirs);
             if let Some(mut cancel) = part.cancel() {
                 cancel.foreign = false;
+                cancel.kids.clear();
+                cancel.more = 0;
                 self.add(cancel, depth + 1, place, &[]);
             }
             return;

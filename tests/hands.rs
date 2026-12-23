@@ -1118,6 +1118,44 @@ fn a_cut_view_names_the_matched_reference_when_refusing_a_name() {
     );
 }
 
+#[test]
+fn a_foreign_cancel_button_does_not_expose_its_children() {
+    let secret = view::Part {
+        role: "StaticText".into(),
+        value: Some("secret.txt".into()),
+        ..Default::default()
+    };
+    let cancel = view::Part {
+        role: "Button".into(),
+        id: "CancelButton".into(),
+        name: "Cancel".into(),
+        does: vec!["Press".into()],
+        more: 3,
+        kids: vec![secret],
+        ..Default::default()
+    };
+    let panel = view::Part {
+        role: "Sheet".into(),
+        foreign: true,
+        kids: vec![cancel],
+        ..Default::default()
+    };
+    let window = view::Part {
+        role: "Window".into(),
+        name: "Shop".into(),
+        kids: vec![panel],
+        ..Default::default()
+    };
+    let look = view::Look {
+        windows: vec![window],
+        ..Default::default()
+    };
+    let shown = view::View::new(look, 200).show(None);
+    assert!(shown.contains("button \"Cancel\" @"), "{shown}");
+    assert!(!shown.contains("secret.txt"), "{shown}");
+    assert!(!shown.contains("3 more here"), "{shown}");
+}
+
 /// A window with a field, a password, a popup, a button, a text, a page and a list
 /// that is longer than what one look reads.
 #[cfg(target_os = "macos")]
