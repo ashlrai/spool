@@ -128,6 +128,8 @@ test('view measurements dismiss incidental navigation tips',async({page})=>{
   await demo(page)
   await visit(page,'Analytics')
   await expect(page.getByRole('heading',{name:'Analytics',exact:true})).toBeVisible()
+  // `visit` leaves the pointer there, and one that rests opens no tip.
+  await page.mouse.move(700,500)
   await page.getByRole('button',{name:'Search and commands'}).hover()
   const tip=page.getByRole('tooltip')
   await expect(tip).toHaveText('Search and commands')

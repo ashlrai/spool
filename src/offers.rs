@@ -124,7 +124,6 @@ pub(crate) struct Missed {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 pub(crate) struct Evidence {
     pool_sha256: String,
     observed_at: u64,
@@ -142,7 +141,6 @@ pub(crate) struct Evidence {
     claim: Option<Claim>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 struct Claim {
     requested_at: u64,
     expires_at: u64,
