@@ -34,6 +34,7 @@ async function factory(page:Page,options:{mac?:boolean;trusted?:boolean;watch?:b
   page.on('pageerror',e=>errors.push(e.message))
   await page.exposeFunction('meterFixture',({token,request:r}:{token:string;request:Operation})=>{
     if(r.op==='catalog')return {open:0,covered:0,challenges:[]}
+    if(r.op==='outside')return {on:false,sessions:[]}
     if(r.op==='bootstrap')return workspace
     if(token!==workspace.token)errors.push('Wrong workspace')
     if(r.op==='snapshot'&&!r.refresh)return snapshot

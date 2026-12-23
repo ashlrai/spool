@@ -255,6 +255,15 @@ pub enum Request {
     UpdateItself {
         on: Option<bool>,
     },
+    /// The sessions that this person has with agents outside Spool. With `on` it changes
+    /// whether Spool looks for them, on this computer and for every factory.
+    Outside {
+        on: Option<bool>,
+    },
+    /// Lets the tool of such a session sum it up, for the leader.
+    OutsideBrief {
+        id: String,
+    },
     Switch {
         worker: String,
         on: bool,

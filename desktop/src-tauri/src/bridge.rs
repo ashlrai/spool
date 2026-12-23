@@ -403,6 +403,7 @@ impl Bridge {
             | Request::Restart { .. }
             | Request::Resumed {}
             | Request::UpdateItself { .. }
+            | Request::Outside { .. }
             | Request::SaveCheckedCase { .. } => self.dispatch(token, request),
             _ => {
                 let _active = self.session.try_read().map_err(|_| {
@@ -439,6 +440,11 @@ impl Bridge {
                 return self.leave(&json!({"page":page})).map(|()| Value::Null);
             }
             Request::Resumed {} => return self.resumed(),
+            Request::Outside { on } => {
+                let turn = on.map(|on| if on { "--on" } else { "--off" });
+                let args: Vec<_> = ["outside"].into_iter().chain(turn).collect();
+                return self.engine.json(None, &args, None);
+            }
             Request::UpdateItself { on } => {
                 let turn = on.map_or("update", |on| if on { "on" } else { "off" });
                 self.engine.json(None, &["upkeep", "self", turn], None)?;
@@ -822,6 +828,11 @@ impl Bridge {
                     "Invalid record type"
                 );
                 call(&["team", "read", "--kind", &kind, "--id", identifier(&id)?])
+            }
+            Request::OutsideBrief { id } => {
+                ws.trusted()?;
+                self.engine
+                    .json(None, &["outside", "--brief", identifier(&id)?], None)
             }
             Request::Analytics { days } => {
                 ensure!((1..=365).contains(&days), "Choose 1–365 days");

@@ -1,15 +1,17 @@
 import { memo, useMemo, useState, type KeyboardEvent } from 'react'
-import { Box, ChevronsDownUp, ChevronsUpDown, CircleAlert, Cpu, Laptop, Server } from 'lucide-react'
+import { Bot, Box, ChevronsDownUp, ChevronsUpDown, CircleAlert, Cpu, Laptop, Server } from 'lucide-react'
 import { Brand, brandKey } from './brands'
 import { bestMode, inventory, stateOf, tally, type Row } from './inventory'
 import { duration, jobName, jobsOf, modes, nextStatus, tones, type Mode } from './model'
-import type { Snapshot } from './types'
+import { outsideOf } from './Outside'
+import type { Outside, Snapshot } from './types'
 import { Dot, IconButton, Mark, useWidth, WorkerMark } from './ui'
 import './topology.css'
 
 // The fleet as threads: Spool sends work to a computer, a tool there runs it
 // and the tool calls a model. Every link is a worker of this pool. A thread
-// is as thick as the allowance behind it, and moves only during a call.
+// is as thick as the allowance behind it, and moves only during a call. What the person
+// does with an account outside Spool runs from this computer to it, not from Spool.
 type Spot={key:string;column:0|1|2;name:string;more?:string|null;query:string;rows:Row[];y:number}
 type Wire={key:string;from:Spot;to:Spot;rows:Row[]}
 
@@ -78,10 +80,16 @@ function bend(x:number,y:number,x2:number,y2:number){
 }
 const agents=(n:number)=>n===1?'1 agent':n+' agents'
 
-type Props={s:Snapshot;query?:string;shown?:Set<string>;onPick:(query:string)=>void;onQueue:()=>void}
-export const FleetMap=memo(function FleetMap({s,query='',shown,onPick,onQueue}:Props){
+type Props={s:Snapshot;outside:Outside[];query?:string;shown?:Set<string>;onPick:(query:string)=>void;onQueue:()=>void}
+export const FleetMap=memo(function FleetMap({s,outside,query='',shown,onPick,onQueue}:Props){
   const rows=useMemo(()=>inventory(s,null).filter(r=>r.worker&&!r.disabled),[s])
   const {spots,wires,shared,height}=useMemo(()=>draw(rows),[rows])
+  /** By worker, what the person does with its account outside Spool. A session is on this computer only. */
+  const yours=useMemo(()=>new Map(rows.filter(r=>r.host==='This computer').flatMap(r=>{
+    const account=s.accounts?.find(a=>a.workers.includes(r.worker!)),now=Math.max(s.as_of,...outside.map(o=>o.seen))
+    const own=account&&outsideOf({outside,snapshot:s,now},account.id)
+    return own?.live?[[r.key,own] as const]:[]
+  })),[rows,outside,s])
   const [box,width]=useWidth<HTMLDivElement>(900)
   const [active,setActive]=useState(0),[over,setOver]=useState<Spot|null>(null),[open,setOpen]=useState(false)
   const place=columns(width,spots.some(n=>n.column===2),shared),mid=height/2,slim=width<700
@@ -98,9 +106,9 @@ export const FleetMap=memo(function FleetMap({s,query='',shown,onPick,onQueue}:P
     // Two numbers do not fit on a card of a narrow map.
     const brief=width<900?state.replace(/ of \d+/,''):state
     if(!column)return {mode,state,brief,text:state?'':agents(rows.length)}
-    const bad=rows.filter(r=>tones[r.mode]==='warn'&&r.mode!==mode)
+    const bad=rows.filter(r=>tones[r.mode]==='warn'&&r.mode!==mode),own=rows.map(r=>yours.get(r.key)).find(Boolean)
     const left=row.left?.old||row.left?.own||row.mode==='signin'||(row.mode==='limited'&&row.until)?'':row.left?.share==null?row.left?.text??'No limit set':row.left.text+' left'
-    return {mode,state,brief,bad,text:jobs.length>1?jobs.length+' jobs':jobs.length?jobName(jobs[0].id):rows.length===1?left:all?agents(rows.length):'',
+    return {mode,state,brief,bad,own,text:jobs.length>1?jobs.length+' jobs':jobs.length?jobName(jobs[0].id):rows.length===1?left:all?agents(rows.length):'',
       since:jobs.length===1?'for '+duration(s.as_of-jobs[0].calling!.at):''}
   }
   function keys(e:KeyboardEvent){
@@ -120,6 +128,8 @@ export const FleetMap=memo(function FleetMap({s,query='',shown,onPick,onQueue}:P
             return <path key={key} className={'tpWire tp-'+bestMode(list)+faded(list)} strokeWidth={1.4+(share??0)*(shared?.012:.026)}
               d={'M'+at(from).end+' '+from.y+bend(at(from).end,from.y,at(to).x,to.y)}/>
           })}
+          {wires.filter(w=>w.to.column===1&&w.rows.some(r=>yours.has(r.key))&&!w.rows.some(r=>r.mode==='working')).map(({key,from,to,rows:list})=>
+            <g key={'you'+key} data-thread={list[0].mark} className={faded(list)}><path className="tpLive tpYou" d={'M'+at(from).end+' '+from.y+bend(at(from).end,from.y,at(to).x,to.y)}/></g>)}
           {live.map(row=>{
             // One thread from Spool to the model. It passes behind the cards.
             const path=spots.filter(n=>n.rows.includes(row)).reduce<{d:string;x:number;y:number}>((p,n,i,all)=>
@@ -130,17 +140,19 @@ export const FleetMap=memo(function FleetMap({s,query='',shown,onPick,onQueue}:P
         <button className="tpSpool" style={{top:mid}} onClick={onQueue} aria-label={'Spool, '+nextStatus(s).toLowerCase()+'. Open the queue'}>
           <Mark size={38}/><small>{nextStatus(s)}</small></button>
         {spots.map((n,i)=>{
-          const {mode,state,brief,text,since,bad=[]}=say(n),on=new Set(n.rows.map(r=>r.host)),look=tally(bad)
+          const {mode,state,brief,text,since,own:you,bad=[]}=say(n),on=new Set(n.rows.map(r=>r.host)),look=tally(bad)
           const [first]=n.rows,own=first.kind==='local',Icon=n.column===2?Cpu:n.column===1?Box:n.name==='This computer'?Laptop:Server
           const tool=n.column===1&&first.account&&first.tool!==first.account?'through '+first.tool:''
           // A local server has no maker. The model it runs has one.
           const maker=n.column===2?brandKey(first.uses?.mark??n.name)??(own?brandKey(first.mark):null):own?brandKey(n.name):null
+          // What Spool may do with an account and what the person does there are two things.
+          // Both stand on the card, and the name of the job is left to the title.
           return <button key={n.key} data-spot={i} tabIndex={i===Math.min(active,spots.length-1)?0:-1} className={'tpSpot tp-'+mode+(n.column===2?' tpModel':'')+faded(n.rows)}
             style={{left:at(n).x,top:n.y,width:at(n).width}} aria-pressed={!!query&&query===n.query}
-            aria-label={[n.column===2?first.model:n.name,tool,n.column===1?'on '+(on.size>1?on.size+' computers':first.host):'',n.column===2?'used by '+agents(n.rows.length):text,state,since,look].filter(Boolean).join(', ')}
-            title={[n.column===2?first.uses?.model??first.model:n.name,tool,state,n.column===2?'':text,since,look].filter(Boolean).join(', ')} onPointerEnter={()=>setOver(n)} onFocus={()=>{setActive(i);setOver(n)}} onBlur={()=>setOver(null)} onClick={()=>onPick(query===n.query?'':n.query)}>
+            aria-label={[n.column===2?first.model:n.name,tool,n.column===1?'on '+(on.size>1?on.size+' computers':first.host):'',n.column===2?'used by '+agents(n.rows.length):text,state,since,look,you?.words,you?.say].filter(Boolean).join(', ')}
+            title={[n.column===2?first.uses?.model??first.model:n.name,tool,state,n.column===2?'':text,since,look,you?.words,you?.say].filter(Boolean).join(', ')} onPointerEnter={()=>setOver(n)} onFocus={()=>{setActive(i);setOver(n)}} onBlur={()=>setOver(null)} onClick={()=>onPick(query===n.query?'':n.query)}>
             {!n.column&&slim?null:n.column===1&&!(own&&first.model)?<WorkerMark id={first.worker!} of="account" size={20}/>:maker?<Brand id={maker} size={n.column===1?20:16}/>:<Icon size={n.column===1?20:16}/>}
-            <span><b>{n.name}</b>{(state||text)&&<small>{state&&<em className={tones[mode]}><Dot tone={tones[mode]}/>{brief}</em>}{text&&!(state&&slim)&&<i>{text}</i>}</small>}</span>
+            <span><b>{n.name}</b>{(state||text)&&<small>{state&&<em className={tones[mode]}><Dot tone={tones[mode]}/>{you?brief.replace(/ until .*/,''):brief}</em>}{you?<><em className="blue"><Dot tone="blue"/>You</em>{you.agents>0&&!slim&&<em><Bot size={12}/>{you.agents}</em>}</>:text&&!(state&&slim)&&<i>{text}</i>}</small>}</span>
             {look&&<em className="warn"><CircleAlert size={12}/>{bad.length}</em>}
           </button>
         })}
@@ -149,6 +161,7 @@ export const FleetMap=memo(function FleetMap({s,query='',shown,onPick,onQueue}:P
     <div className="tpLegend">
       {(Object.keys(modes) as Mode[]).filter(m=>m==='working'?live.length:used.has(m)).map(m=>
         <span key={m}><svg width="26" height="6" aria-hidden><path className={m==='working'?'tpLive':'tpWire tp-'+m} strokeWidth={2} d="M1 3H25"/></svg>{m==='working'?'On a call now':modes[m]}</span>)}
+      {yours.size>0&&<span>A thread that starts at this computer is your own work outside Spool.</span>}
       {rows.some(r=>r.left?.share!=null)&&<span>A thicker thread has more left.</span>}
       {height>tallest&&<><span className="push"/><IconButton icon={open?ChevronsDownUp:ChevronsUpDown} text={open?'Show less of the map':'Show the whole map'} run={()=>setOpen(!open)}/></>}
     </div>

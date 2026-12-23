@@ -80,7 +80,7 @@ async function open(page:Page,{accounts=all,layout,workers={},busy}:Options={}){
   await page.clock.setFixedTime(now*1000)
   await page.exposeFunction('poolFixture',({request:r}:{request:Operation})=>
     r.op==='bootstrap'?{name:'Demo factory',file:'/test/pool.json',token,access:{trusted:true,allIn:true,autoRefresh:false,rolling:[]}}:
-    r.op==='catalog'?{open:0,covered:0,challenges:[]}:r.op==='history'?{turns:[],unreadable:0}:r.op==='snapshot'?snapshot:r.op==='activity'?activity:r.op==='keys'?{keys:[],accounts:[]}:(calls.push(r),null))
+    r.op==='catalog'?{open:0,covered:0,challenges:[]}:r.op==='outside'?{on:false,sessions:[]}:r.op==='history'?{turns:[],unreadable:0}:r.op==='snapshot'?snapshot:r.op==='activity'?activity:r.op==='keys'?{keys:[],accounts:[]}:(calls.push(r),null))
   await page.addInitScript(({layout})=>{
     // What this page saved itself stays when it loads again.
     if(!sessionStorage.length){
