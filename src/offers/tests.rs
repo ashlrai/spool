@@ -113,7 +113,9 @@ fn timing_avoids_wasting_a_natural_refill_and_avoids_full_or_expired_balances() 
     let (_, _, mut v) = fixture();
     assert!(v.due(100));
     v.weekly_expires_at = Some(5000);
-    assert!(!v.due(100));
+    assert!(!v.due(1399));
+    // From one hour before its end.
+    assert!(v.due(1400));
     v.remaining_bps = 0;
     assert!(v.due(100));
     v.reset_at = 350;
