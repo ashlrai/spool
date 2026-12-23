@@ -499,6 +499,9 @@ fn app(cli: Cli) -> Result<Value> {
         Command::News {
             action: news::Action::Advisories { lockfile, fixes },
         } => return news::advisories(&lockfile, fixes),
+        Command::News {
+            action: news::Action::Repair(options),
+        } => return news::repair(&options),
         other => other,
     };
     if matches!(cmd, Command::CheckVerdict) {
@@ -988,14 +991,12 @@ fn app(cli: Cli) -> Result<Value> {
     let choice = route
         .map(|r| {
             let policy: Option<Policy> = r.policy.as_deref().map(read).transpose()?;
-            if let Some((ledger, at)) = &snapshot {
-                e.choose_on(
+            if id.is_none() {
+                e.preview(
                     r.action.as_deref(),
                     policy.as_ref(),
                     r.planner,
-                    ledger,
-                    &mut Map::new(),
-                    *at,
+                    snapshot.as_ref().map(|(ledger, at)| (ledger, *at)),
                 )
             } else {
                 e.choose(r.action.as_deref(), policy.as_ref(), r.planner)
@@ -1133,6 +1134,16 @@ fn serve() -> std::process::ExitCode {
     }
     let bus = matches!(cli.command, Some(Command::Bus(_)));
     let queue = matches!(cli.command, Some(Command::Queue { .. }));
+    let run = matches!(
+        cli.command,
+        Some(
+            Command::Run { .. }
+                | Command::Resume { .. }
+                | Command::Status(_)
+                | Command::Lead(_)
+                | Command::Batch(_)
+        )
+    );
     // A paused improvement pass finished on purpose. It is not a failed job.
     let improve = matches!(cli.command, Some(Command::Improve { .. }));
     // What an agent reads there has many lines, also when something went wrong.
@@ -1193,6 +1204,7 @@ fn serve() -> std::process::ExitCode {
             if result["status"] == "error" {
                 2.into()
             } else if (bus && result["check_local_receipt"] == true)
+                || (run && result["status"] == "held")
                 || !(queue || improve)
                     && matches!(
                         result["status"].as_str(),

@@ -8,6 +8,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 
 from test_worker import claude_completed
@@ -111,7 +112,7 @@ class StepTests(unittest.TestCase):
         room = tempfile.TemporaryDirectory()
         self.addCleanup(room.cleanup)
         self.home = Path(room.name).resolve()
-        for name in ("claude", "codex", "grok", "devin"):
+        for name in ("claude", "codex", "grok", "devin", "agy"):
             path = self.home / name
             path.write_text(PLAYER.replace("PYTHON", sys.executable))
             path.chmod(0o755)
@@ -124,7 +125,8 @@ class StepTests(unittest.TestCase):
         (self.home / "lines").write_text(json.dumps(lines))
         request = dict(version=1, role="writer", goal="Fix it", files={"sum.py": "a - b\n"}, briefs=[], writable=["sum.py"], feedback="")
         env = dict(HOME=str(self.home), PATH=f"{self.home}:{os.environ['PATH']}", **({"LC_SPOOL_TRACE": "1"} if trace else {}),
-                   **({"LC_SPOOL_TEXT": "1"} if words else {}))
+                   **({"LC_SPOOL_TEXT": "1"} if words else {}),
+                   **({"ZAI_CODING_PLAN_KEY": "KEY_STUB"} if provider == "glm" else {}))
         done = subprocess.run([sys.executable, "-I", WORKER, provider, "--allow-remote", *more], input=json.dumps(request),
                               env=env, capture_output=True, text=True, timeout=60)
         self.raw = done.stderr
@@ -168,16 +170,22 @@ class StepTests(unittest.TestCase):
         init = {**CLAUDE[0], "model": "claude-opus-5-6[1m]", "fast_mode_state": "on"}
         lines = [init, by("claude-opus-5-6"), by("<synthetic>"), by("claude-haiku-5-5", parent_tool_use_id="c"),
                  by("claude-sonnet-5-6"), {**CLAUDE[-1], "result": REPLY}]
-        self.call("claude", lines, "--project", str(self.repo))
+        self.call("claude", lines, "--project", str(self.repo), "--model", "claude-opus-5-6")
         first, other = {"from": "tool", "model": init["model"], "fast": True}, {"from": "tool", "model": "claude-sonnet-5-6"}
-        self.assertEqual(self.said, [{"from": "settings", "effort": "xhigh"}, first, other])
+        # User settings ignore a top-level effortLevel for Opus 5.6.
+        # https://code.claude.com/docs/en/settings-reference
+        self.assertEqual(self.said, [first, other])
         self.assertNotIn("hunter2", self.raw)
+        (self.home / ".claude/settings.json").write_text(json.dumps({
+            "modelSettings": {"claude-opus-5-6": {"effortLevel": "xhigh"}}, "apiKeyHelper": "hunter2"}))
+        self.call("claude", lines, "--project", str(self.repo), "--model", "claude-opus-5-6")
+        self.assertEqual(self.said, [{"from": "settings", "effort": "xhigh"}, first, other])
         # What is set for the project comes before what is set for everything.
         (self.repo / ".claude").mkdir()
         (self.repo / ".claude/settings.json").write_text(json.dumps({"effortLevel": "low"}))
         for words in (["add", "-A"], ["-c", "user.name=a", "-c", "user.email=a@b", "-c", "commit.gpgsign=false", "commit", "-qm", "Settings"]):
             subprocess.run(["git", *words], cwd=self.repo, check=True)
-        self.call("claude", lines, "--project", str(self.repo))
+        self.call("claude", lines, "--project", str(self.repo), "--model", "claude-opus-5-6")
         self.assertEqual(self.said[0], {"from": "settings", "effort": "low"})
 
     def test_the_settings_of_a_tool_count_only_where_a_call_loads_them(self):
@@ -194,6 +202,69 @@ class StepTests(unittest.TestCase):
         (self.home / ".codex/config.toml").write_text('model = "gpt-6.3-astra"\nmodel_reasoning_effort = "xhigh"\n')
         self.call("codex", [*CODEX[:2], item("completed", id="e", type="agent_message", text=REPLY), CODEX[-1]])
         self.assertEqual(self.said, [])
+
+    def test_each_tool_has_a_given_level_one_from_its_settings_and_none(self):
+        claude_lines = [{**CLAUDE[0], "model": "claude-opus-5-6"}, claude({"type": "text", "text": REPLY}), CLAUDE[-1]]
+        grok_lines = [GROK[0], claude({"type": "text", "text": REPLY}), {**GROK[-1], "result": REPLY}]
+        codex_lines = [*CODEX[:2], item("completed", id="e", type="agent_message", text=REPLY), CODEX[-1]]
+        # A level given with --effort reaches the tool. Settings of that call stay behind it.
+        self.call("claude", claude_lines, "--model", "claude-opus-5-6", "--effort", "max")
+        self.assertFalse(any(row.get("from") == "settings" and row.get("effort") == "max" for row in self.said))
+        seen = json.loads((self.home / "seen").read_text())[0]
+        self.assertEqual(seen[seen.index("--effort"):seen.index("--effort") + 2], ["--effort", "max"])
+        self.call("grok", grok_lines, "--model", "grok-4.7", "--effort", "low")
+        seen = json.loads((self.home / "seen").read_text())[0]
+        self.assertIn("--reasoning-effort", seen)
+        self.assertEqual(seen[seen.index("--reasoning-effort") + 1], "low")
+        self.call("codex", codex_lines, "--model", "gpt-6.3-astra", "--effort", "xhigh")
+        seen = json.loads((self.home / "seen").read_text())[0]
+        self.assertTrue(any('model_reasoning_effort="xhigh"' in part for part in seen))
+        self.call("glm", claude_lines, "--model", "glm-5.4", "--effort", "high")
+        seen = json.loads((self.home / "seen").read_text())[0]
+        self.assertEqual(seen[seen.index("--effort"):seen.index("--effort") + 2], ["--effort", "high"])
+        # Settings that this call loads.
+        (self.repo / ".claude").mkdir(exist_ok=True)
+        (self.repo / ".claude/settings.json").write_text(json.dumps({"effortLevel": "low"}))
+        for words in (["add", "-A"], ["-c", "user.name=a", "-c", "user.email=a@b", "-c", "commit.gpgsign=false", "commit", "-qm", "Settings"]):
+            subprocess.run(["git", *words], cwd=self.repo, check=True)
+        self.call("claude", claude_lines, "--project", str(self.repo), "--model", "claude-opus-5-6")
+        self.assertEqual(self.said[0], {"from": "settings", "effort": "low"})
+        (self.home / ".grok").mkdir(exist_ok=True)
+        (self.home / ".grok/config.toml").write_text('[models]\ndefault = "grok-4.7"\ndefault_reasoning_effort = "high"\n')
+        self.call("grok", grok_lines)
+        self.assertEqual(self.said[0], {"from": "settings", "model": "grok-4.7", "effort": "high"})
+        (self.home / ".grok/config.toml").write_text(
+            '[models]\ndefault = "grok-4.7"\ndefault_reasoning_effort = "high"\n[model.grok-4.6]\nreasoning_effort = "low"\n')
+        self.call("grok", grok_lines, "--model", "grok-4.6")
+        self.assertEqual(self.said[0], {"from": "settings", "effort": "low"})
+        # Codex ignores the settings of its user. GLM has its own empty folder.
+        (self.home / ".codex").mkdir(exist_ok=True)
+        (self.home / ".codex/config.toml").write_text('model_reasoning_effort = "xhigh"\n')
+        self.call("codex", codex_lines, "--model", "gpt-6.3-astra")
+        self.assertFalse(any(row.get("from") == "settings" for row in self.said))
+        (self.home / ".claude").mkdir(exist_ok=True)
+        (self.home / ".claude/settings.json").write_text(json.dumps({"effortLevel": "low"}))
+        self.call("glm", claude_lines, "--model", "glm-5.4")
+        self.assertFalse(any(row.get("from") == "settings" for row in self.said))
+        # Antigravity and Devin keep no documented effort key. A made-up one is ignored.
+        (self.home / ".gemini").mkdir()
+        (self.home / ".gemini/antigravity-cli").mkdir()
+        (self.home / ".gemini/antigravity-cli/settings.json").write_text(json.dumps({"effort": "low"}))
+        self.assertEqual(worker.own_settings(SimpleNamespace(provider="agy", model="gemini-4-neon", program=[]), self.repo, {"HOME": str(self.home)}), {})
+        (self.home / ".config").mkdir()
+        (self.home / ".config/devin").mkdir()
+        (self.home / ".config/devin/config.json").write_text(json.dumps({"agent": {"model": "swe-2-1", "effort": "low"}}))
+        self.assertEqual(worker.own_settings(SimpleNamespace(provider="devin", model="swe-2-1", program=[]), self.repo, {"HOME": str(self.home)}), {})
+        # None: no --effort and no settings that apply.
+        self.call("claude", claude_lines, "--model", "claude-opus-5-6")
+        self.assertFalse(any(row.get("effort") for row in self.said))
+        (self.home / ".grok/config.toml").write_text('[models]\ndefault = "grok-4.7"\n')
+        self.call("grok", grok_lines)
+        self.assertFalse(any(row.get("effort") for row in self.said))
+        self.call("codex", codex_lines, "--model", "gpt-6.3-astra")
+        self.assertFalse(any(row.get("effort") for row in self.said))
+        self.call("glm", claude_lines, "--model", "glm-5.4")
+        self.assertFalse(any(row.get("effort") for row in self.said))
 
     def test_a_server_can_name_the_model_behind_an_alias(self):
         class Server(BaseHTTPRequestHandler):

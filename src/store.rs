@@ -423,6 +423,8 @@ const LONGEST_LIMIT: u64 = 35 * 24 * 3600;
 
 /// No call takes longer, and this leaves a minute for its last words.
 pub(crate) const LONGEST: u64 = 3660;
+/// How long a worker may take to end all that it started, in seconds.
+pub(crate) const LAST_WORDS: u64 = 60;
 
 impl Reservation {
     /// When its agents have stopped, whatever happened to them.
@@ -501,6 +503,49 @@ fn observed(pool: &Pool, id: &str) -> bool {
 fn workers(call: &Value) -> impl Iterator<Item = &str> {
     let ids = call["detail"]["workers"].as_array().into_iter().flatten();
     ids.filter_map(Value::as_str)
+}
+
+/// A call on another computer whose shift is gone, and whose workers end once
+/// the connection does. The `ssh` here can live on after a SIGKILL, so whoever
+/// first sees the call ends that group, then gives the worker a minute.
+fn left(state: &Path, ledger: &mut Ledger) {
+    let runs: Vec<String> = ledger.pending.keys().cloned().collect();
+    for run in runs {
+        let Ok(dir) = run_dir(state, &run) else {
+            continue;
+        };
+        if crate::activity::alive(&dir) {
+            continue;
+        }
+        let Ok(rec) = own_record(&dir, &run) else {
+            continue;
+        };
+        let Some(call) = rec.open_end() else {
+            continue;
+        };
+        let ids: Vec<&str> = workers(&rec.events[call]).collect();
+        if ids.is_empty() {
+            continue;
+        }
+        let steps = |id: &str| crate::trace::path(&dir, call, id);
+        // A `.group` file is the agent on this computer. Elsewhere the agent is
+        // not that group, and a missing `.group` is how a remote call is known.
+        if ids
+            .iter()
+            .any(|id| steps(id).with_extension("group").exists())
+        {
+            continue;
+        }
+        if !ids.iter().all(|id| crate::trace::ends(&steps(id))) {
+            continue;
+        }
+        for id in &ids {
+            crate::transport::end(&steps(id).with_extension("link"));
+        }
+        if let Some(pending) = ledger.pending.get_mut(&run) {
+            pending.until = pending.until.map(|until| until.min(now() + LAST_WORDS));
+        }
+    }
 }
 
 /// A time for a person. No countdown, because a job that waits keeps this text.
@@ -999,6 +1044,7 @@ pub(crate) fn change_authorized(
         }
     };
     crate::io_counts::locked();
+    left(state, &mut ledger);
     let known = ledger.usage.credited();
     f(&mut ledger)?;
     // A shift of 0.1.12 or older refuses the whole file for one new field, and ends.
@@ -1208,7 +1254,23 @@ impl Record {
 
     /// Whether something can still become of it.
     pub(crate) fn open(&self) -> bool {
-        matches!(self.status.as_str(), "running" | "paused" | "uncertain")
+        matches!(
+            self.status.as_str(),
+            "running" | "paused" | "uncertain" | "held"
+        )
+    }
+
+    pub(crate) fn worker_recovered(&self, ledger: &Ledger) -> bool {
+        self.events
+            .iter()
+            .rev()
+            .find(|e| e["event"] != "pool_changed")
+            .is_some_and(|e| {
+                e["event"] == "held"
+                    && e["detail"]["answers"]
+                        .as_u64()
+                        .is_some_and(|n| ledger.calls.answers > n)
+            })
     }
 
     /// What became of it, given whether a Spool works on it.

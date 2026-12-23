@@ -247,7 +247,8 @@ fn check_panel(
         live: false,
         allow: permissions.allow.clone(),
     };
-    let choice = engine(pool, state, &offline, task).choose(Some(&pool.default), None, false)?;
+    let choice =
+        engine(pool, state, &offline, task).preview(Some(&pool.default), None, false, None)?;
     ensure!(
         choice.excluded.is_empty(),
         "incomplete panel for {}: {:?}",
@@ -274,7 +275,7 @@ fn check_work(
     ensure!(
         pool.actions
             .keys()
-            .any(|name| e.choose(Some(name), None, false).is_ok()),
+            .any(|name| e.preview(Some(name), None, false, None).is_ok()),
         "no action can take work {}",
         task.path.display()
     );

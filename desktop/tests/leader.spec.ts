@@ -325,8 +325,35 @@ test('Auto names who would answer now, and that is who answers',async({page,nati
   await expect(line.locator('summary')).toHaveText(/^Local model answers\. Data on/)
   pause('local',5)
   await answer(page,'snapshot',s)
-  await expect(line.locator('summary')).toHaveText(/^Nobody can answer now\. Antigravity is back in 2h\. Data on/)
+  await expect(line.locator('summary')).toHaveText(/^Spool answers from the map\. Antigravity is back in 2h\./)
   await expect(line).toContainText('Opus 5.6: used up, back in 4h.')
+})
+
+test('Spool answers from the map when no model can answer',async({page,native})=>{
+  withModels(native.root)
+  const file=join(native.root,'pool.json'),pool=JSON.parse(readFileSync(file,'utf8'))
+  delete pool.groups.workstation.spare
+  Object.assign(pool.groups.workstation,{billing:'subscription',windows:['codex-primary']})
+  writeFileSync(file,JSON.stringify(pool))
+  writeFileSync(join(native.root,'left.json'),JSON.stringify(Object.fromEntries(Object.keys(pool.windows).map(key=>[key,0]))))
+  const {token}=await native.trust(true)
+  native.cli('queue','add','mission.json','--id','waiting')
+  await native.invoke({token,request:{op:'snapshot',refresh:true}})
+  await native.load(page)
+  await expect(panel(page).locator('summary')).toContainText('Spool answers from the map.')
+  await box(page).fill('What waits?')
+  await box(page).press('Enter')
+  const turn=panel(page).locator('.turn').last()
+  await expect(turn.locator('.speaker')).toContainText('Spool')
+  await expect(turn.locator('.answer')).toContainText('job:waiting — queued')
+  await expect(turn.locator('.turnMeta')).toHaveText('From the map, no model called')
+  await expect(turn.getByRole('button',{name:'How it went'})).toHaveCount(0)
+  await page.reload()
+  await expect(turn.locator('.answer')).toContainText('job:waiting — queued')
+  if(process.env.SPOOL_PICTURES)for(const theme of ['light','dark']){
+    await page.evaluate(theme=>{document.documentElement.dataset.theme=theme},theme)
+    await panel(page).screenshot({path:join(process.env.SPOOL_PICTURES,'leader-map-'+theme+'.png')})
+  }
 })
 
 test('who cannot answer says why and when, and leads to what helps',async({page,native})=>{

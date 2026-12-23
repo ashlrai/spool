@@ -363,6 +363,25 @@ fn a_leader_answers_while_jobs_keep_every_agent_busy_and_one_that_gets_no_jobs_d
     );
 }
 
+#[test]
+fn a_leader_probes_a_rested_worker_even_when_jobs_cannot_use_it() {
+    let f = Fixture::new();
+    let job =
+        json!({"groups":["paid"],"step":1,"role":"writer","total_units":1,"until":4102444800u64});
+    let ledger = json!({"spent":{},"pending":{"job":job},"off":["primary"],"rests":{
+        "primary":{"calls":3,"since":1,"family":"lead","others":false,"until":1,"seconds":600}
+    }});
+    fs::create_dir_all(f.dir.path().join(".spool")).unwrap();
+    f.write(".spool/capacity.json", &ledger.to_string());
+    let mut args = LEAD.to_vec();
+    args[4] = "primary";
+    let result = f.cli(&args, TURN, 0);
+    assert_eq!(result["status"], "verified");
+    assert_eq!(result["writer"], "primary");
+    assert_eq!(f.calls(), "primary.probe\nprimary.probe\nprimary\n");
+    assert_eq!(f.read(".spool/capacity.json")["rests"], Value::Null);
+}
+
 /// With the room that `spool init` gives an agent.
 fn roomy() -> Fixture {
     let mut f = Fixture::new();
@@ -1302,6 +1321,75 @@ fn who_cannot_answer_is_passed_over_without_a_call() {
         assert_eq!(json!([result["units"], result["handoffs"]]), json!([1, 0]));
         assert!(!f.dir.path().join("primary.input").exists(), "{reason}");
     }
+}
+
+#[test]
+fn spool_answers_from_the_map_when_the_leaders_have_no_quota() {
+    let mut f = Fixture::new();
+    f.pool["groups"]["paid"]["windows"] = json!(["week"]);
+    f.write("remaining", "0");
+    f.write("code", "broken");
+    let job = json!({"version":1,"family":"repair","goal":"fix","root":".","files":["code"],
+        "writable":["code"],"verify":["never"],"budget":2,"timeout_ms":30000});
+    f.write("job.json", &job.to_string());
+    f.cli(&["queue", "add", "job.json", "--id", "work"], "", 0);
+
+    let ask = |id, message| {
+        f.cli(
+            &[
+                "lead",
+                "--id",
+                id,
+                "--resource",
+                "primary,next",
+                "--all-in",
+                "--live",
+            ],
+            &json!({"version":1,"message":message}).to_string(),
+            0,
+        )
+    };
+    let reply = ask("general", "What waits?");
+    assert_eq!(reply["status"], "map");
+    assert!(reply["writer"].is_null());
+    assert!(reply["message"].is_null());
+    assert_eq!(reply["units"], 0);
+    let text = reply["answer"].as_str().unwrap();
+    assert!(text.contains("job:work — queued"), "{text}");
+    assert!(text.contains("running"), "{text}");
+
+    let reply = ask("specific", "ACCOUNTS?");
+    let text = reply["answer"].as_str().unwrap();
+    assert!(text.contains("account:grant"), "{text}");
+    assert!(!text.contains("job:work"), "{text}");
+    let empty = ask("empty", "What changes?");
+    assert_eq!(empty["answer"], "Changes: none.");
+    assert!(
+        f.calls().lines().all(|line| line == "meter"),
+        "{}",
+        f.calls()
+    );
+
+    let history = |text| {
+        let mut args = vec!["lead", "--history"];
+        if text {
+            args.push("--include-text");
+        }
+        f.cli(&args, "", 0)
+    };
+    let turns = history(true);
+    assert_eq!(turns["turns"].as_array().unwrap().len(), 3);
+    let saved = turns["turns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == reply["id"])
+        .unwrap();
+    assert_eq!(saved["answer"], reply["answer"]);
+    assert_eq!(saved["message"], "ACCOUNTS?");
+    assert!(history(false)["turns"][0]["answer"].is_null());
+    f.write(".spool/runs/empty/lead-map.json", "not a checkpoint");
+    assert_eq!(history(true)["unreadable"], 1);
 }
 
 #[test]
@@ -3203,8 +3291,8 @@ fn one_turn_can_have_another_model_of_the_account_on_its_own_limit() {
         paid["models"],
         json!([
             {"name":"Opus 5.6","mark":"claude","ways":[
-                {"worker":"primary","pick":{"model":"opus"},"usual":true},
                 {"worker":"primary","pick":{"model":"opus","effort":"low"},"effort":"low"},
+                {"worker":"primary","pick":{"model":"opus"},"usual":true,"effort":"medium"},
                 {"worker":"primary","pick":{"model":"opus","effort":"max"},"effort":"max"}]},
             {"name":"Fable 5.2","mark":"claude","window":"fable","ways":[
                 {"worker":"primary","pick":{"model":"fable"},"usual":true},

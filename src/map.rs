@@ -152,6 +152,51 @@ pub(crate) fn answer(pool: &Pool, state: &Path, questions: &[String], most: usiz
     report
 }
 
+pub(crate) fn local_reply(pool: &Pool, state: &Path, message: &str) -> String {
+    let kind = message
+        .split(|c: char| !c.is_ascii_alphabetic())
+        .find_map(|word| words::kind(&word.to_ascii_lowercase()));
+    let questions = kind.map_or_else(
+        || {
+            ["running", "queued", "blocked", "held", "failed"]
+                .map(|state| format!("jobs --state {state} --limit 5"))
+                .to_vec()
+        },
+        |kind| vec![format!("{} --limit 10", kind.many)],
+    );
+    let report = answer(pool, state, &questions, 12_000);
+    let Some(rows) = report["answers"].as_array().filter(|rows| !rows.is_empty()) else {
+        return "The map is unavailable.".into();
+    };
+    rows.iter()
+        .map(|row| {
+            let Some(things) = row["things"].as_array() else {
+                return "The records for this cannot be read.".into();
+            };
+            let says = row["says"].as_str().unwrap_or_default();
+            if things.is_empty() {
+                return format!("{says}: none.");
+            }
+            let mut lines = vec![says.to_owned()];
+            for thing in things {
+                if let Some(id) = thing["id"].as_str() {
+                    let state = thing["state"].as_str().unwrap_or_default();
+                    lines.push(if state.is_empty() {
+                        format!("• {id}")
+                    } else {
+                        format!("• {id} — {state}")
+                    });
+                }
+            }
+            if let Some(more) = row["more"].as_u64() {
+                lines.push(format!("{more} more on the map."));
+            }
+            lines.join("\n")
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
 fn parse(asked: &str) -> Result<Options, Unknown> {
     let asked = asked.trim();
     let asked = asked.strip_prefix("spool map").unwrap_or(asked);

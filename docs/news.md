@@ -38,14 +38,15 @@ show only what is new. Betas, nightly builds and release candidates are left out
 spool news advisories path/to/package-lock.json
 spool news advisories path/to/Gemfile.lock
 spool news advisories path/to/Cargo.lock
+spool news advisories path/to/Pipfile.lock
 spool news advisories path/to/go.mod
 spool news advisories path/to/go.sum --fixes
 ```
 
 This sends registry dependency names and exact locked versions to [OSV](https://osv.dev/).
 It supports npm lockfiles (versions 2 and 3), Bundler lockfiles (`Gemfile.lock`
-or `gems.locked`), Cargo-generated `Cargo.lock` files (versions 3 and 4), and Go
-module files (`go.mod` and `go.sum`).
+or `gems.locked`), Cargo-generated `Cargo.lock` files (versions 3 and 4), Pipenv
+lockfiles (`Pipfile.lock`, spec 6), and Go module files (`go.mod` and `go.sum`).
 It needs no account, pool or worker and does not install
 dependencies or run project code. Only scan projects whose dependency names and
 versions you are allowed to share.
@@ -57,6 +58,9 @@ are skipped because the lockfile does not say which registry supplied each gem.
 Platform builds of the same gem version are checked once.
 Cargo entries are checked only if the lockfile records a crates.io source;
 local, Git and alternate registry entries are skipped.
+Pipenv entries must be exact version pins from the public PyPI index with TLS
+verification enabled. If the lockfile lists multiple indexes, entries without
+an explicit index are skipped.
 Go checks each file on its own. A `go.mod` scan checks exact requirements and
 versioned replacements, skipping local replacements and excluded versions.
 `go.sum` checks module archive entries, not metadata-only `/go.mod` checksums, and
@@ -76,6 +80,34 @@ Add `--fixes` to look up the matched advisories. Each finding then includes a
   no fix exists. Until one is known, remove or replace the dependency and verify
   that it is absent from the lockfile.
 - `unavailable`: the advisory could not be read or did not describe that package.
+
+## Test npm repairs
+
+```sh
+spool news repair path/to/project example-package GHSA-xxxx-yyyy-zzzz 1.2.3
+spool news repair path/to/project --all
+```
+
+Pick a package, advisory and exact fixed version from `advisories --fixes`, or
+use `--all` to find and try repairs for every eligible direct pin.
+This opt-in step needs Git and npm on Linux or macOS. It uses the project's
+committed files, without touching its checkout. The npm project may be inside
+a larger Git repository. It supports exact direct public npm dependencies
+and dev dependencies in a standalone project with a version
+3 lockfile. It checks both versions with OSV and rejects a pin that would
+change another dependency. Installation scripts are disabled; run this only
+on a project whose own `npm test` command you trust.
+
+`--all` groups advisories by vulnerable pin. Each candidate is checked against
+OSV and tested on the same committed baseline, independently of other fixes.
+The report includes at most one passing patch per pin and counts those patches
+as `tested_repairs`. If OSV lists no fixed version, it reports that and suggests
+removing or replacing the dependency; unavailable fix evidence and failed
+attempts are reported separately. A patch that passes alone is not proof that
+it works in combination with the other patches.
+
+Nothing is applied, committed, queued, opened as a pull request or merged.
+This does not yet feed repairs into an `improve.json` area.
 
 ## Have it read for you
 

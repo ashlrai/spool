@@ -5,7 +5,7 @@ import { flushSync } from 'react-dom'
 import { Check, ChevronRight, CircleDot, Command, LoaderCircle, Monitor, Network, Search, X, type LucideIcon, Activity, Boxes, ChartNoAxesCombined, House, ListTodo } from 'lucide-react'
 import { toolOf, why } from './inventory'
 import type { Place } from './layout'
-import { agentColor, calledOn, jobName, jobNumber, jobState, meterName, pretty, usesOf, workerName, workerState, worksWith } from './model'
+import { agentColor, calledOn, effortSays, jobName, jobNumber, jobState, meterName, pretty, usesOf, workerName, workerState, workerTitle, worksWith } from './model'
 import type { Snapshot } from './types'
 import type { App } from './useSpool'
 
@@ -58,7 +58,8 @@ export function WorkerNames({ids}:{ids:string[]}){
   return <span className="resourceNames">{ids.map(id=><WorkerLabel id={id} key={id}/>)}</span>
 }
 export function WorkerLabel({id}:{id:string|null|undefined}){
-  return id?<span className="inlineName" title={calledOn(id)?id:workerName(id)}><WorkerMark id={id} of="model" size={20}/><span>{workerName(id)}</span></span>:<span className="secondary">Unassigned</span>
+  const workers=useContext(Workers),worker=id&&Object.hasOwn(workers,id)?workers[id]:undefined
+  return id?<span className="inlineName" title={workerTitle(id,worker?toolOf(id,worker):undefined)}><WorkerMark id={id} of="model" size={20}/><span>{workerName(id)}</span></span>:<span className="secondary">Unassigned</span>
 }
 /** Who works and with what: the account first, then the model it runs just now. That of a session is chosen where it runs. */
 export function AgentLabel({id}:{id:string}){
@@ -68,7 +69,8 @@ export function AgentLabel({id}:{id:string}){
 /** The model of an agent has the mark of the model, and the exact ID for who points at it. */
 export function ModelLine({id}:{id:string}){
   const uses=usesOf(id),workers=useContext(Workers)
-  return <small className="modelLine" title={uses?.model??undefined}>{uses?.mark&&<Brand id={uses.mark} size={12}/>}<span>{worksWith(id,Object.hasOwn(workers,id)?workers[id].account:null)}</span></small>
+  const worker=Object.hasOwn(workers,id)?workers[id]:undefined,says=effortSays(id,worker?toolOf(id,worker):undefined)
+  return <small className="modelLine" title={[uses?.model,says].filter(Boolean).join('\n')||undefined}>{uses?.mark&&<Brand id={uses.mark} size={12}/>}<span>{worksWith(id,Object.hasOwn(workers,id)?workers[id].account:null)}</span></small>
 }
 /** The thread around a mark is as long as what is left. Without a number there are only the stitches. */
 export function RingThread({left,second}:{left?:number|null;second?:number|null}){

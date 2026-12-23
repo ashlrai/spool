@@ -192,8 +192,6 @@ fn goal<'a>(mission: &'a Mission, last_time: &str, extra: Extra) -> Cow<'a, str>
 }
 
 const UNCHANGED: &str = "it changes nothing, or a file it may not change";
-/// How long a worker may take to end all that it started, in seconds.
-const LAST_WORDS: u64 = 60;
 
 enum Outcome {
     /// What it did, and maybe a question with what it wrote before that.
@@ -429,6 +427,17 @@ pub fn left_out(pool: &Pool, m: &Mission, mut excluded: Map<String>) -> Map<Stri
 }
 
 /// Why nobody can take a job, for the person who added it.
+#[derive(Debug)]
+pub(crate) struct NoEligibleAction(pub(crate) String);
+
+impl std::fmt::Display for NoEligibleAction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NoEligibleAction {}
+
 fn nobody(pool: &Pool, m: &Mission, excluded: Map<String>) -> String {
     let switch = "To switch one on, name it with spool init --connect in a new folder, or take \
                   \"disabled\" from it in pool.json.";
@@ -1046,6 +1055,47 @@ impl Engine<'_> {
         cache: &mut Map<health::Observation>,
         at: u64,
     ) -> Result<Choice> {
+        self.route(forced, policy, planner, ledger, (cache, true), at)
+    }
+
+    pub(crate) fn preview(
+        &self,
+        forced: Option<&str>,
+        policy: Option<&Policy>,
+        planner: bool,
+        snapshot: Option<(&Ledger, u64)>,
+    ) -> Result<Choice> {
+        let (ledger, at) = if let Some(snapshot) = snapshot {
+            snapshot
+        } else {
+            let at = now();
+            let ledger = self.ledger(at)?;
+            return self.preview_on(forced, policy, planner, &ledger, &mut Map::new(), at);
+        };
+        self.preview_on(forced, policy, planner, ledger, &mut Map::new(), at)
+    }
+
+    pub(crate) fn preview_on(
+        &self,
+        forced: Option<&str>,
+        policy: Option<&Policy>,
+        planner: bool,
+        ledger: &Ledger,
+        cache: &mut Map<health::Observation>,
+        at: u64,
+    ) -> Result<Choice> {
+        self.route(forced, policy, planner, ledger, (cache, false), at)
+    }
+
+    fn route(
+        &self,
+        forced: Option<&str>,
+        policy: Option<&Policy>,
+        planner: bool,
+        ledger: &Ledger,
+        (cache, recover): (&mut Map<health::Observation>, bool),
+        at: u64,
+    ) -> Result<Choice> {
         let pool = self.pool;
         ensure!(
             !self.permissions.all_in || (forced.is_none() && policy.is_none() && !planner),
@@ -1062,6 +1112,11 @@ impl Engine<'_> {
         for name in pool.actions.keys() {
             if let Err(err) = self.eligible(name, ledger, &active, at, sizes) {
                 excluded.insert(name.clone(), err.to_string());
+            } else if !recover
+                && let Some(key) =
+                    workers(&pool.actions[name]).find(|id| rests::needs_probe(ledger, id))
+            {
+                excluded.insert(name.clone(), format!("{key} needs a recovery probe"));
             }
         }
         let pinned = if let Some(id) = forced {
@@ -1108,19 +1163,32 @@ impl Engine<'_> {
             .collect();
         let keys: std::collections::BTreeSet<_> =
             candidates.iter().flat_map(|(_, a)| workers(a)).collect();
-        let fresh = health::inspect(
-            pool,
-            self.state,
-            self.permissions,
-            keys.iter().copied().filter(|id| !cache.contains_key(*id)),
-        );
+        let fresh = if recover {
+            health::inspect_dispatch(
+                pool,
+                self.state,
+                self.permissions,
+                keys.iter().copied(),
+                ledger,
+                cache,
+            )
+        } else {
+            health::inspect(
+                pool,
+                self.state,
+                self.permissions,
+                keys.iter().copied().filter(|id| !cache.contains_key(*id)),
+            )
+        };
         cache.extend(fresh);
         let observations = keys
             .into_iter()
             .filter_map(|id| cache.get(id).map(|value| (id.clone(), value.clone())))
             .collect();
         for (id, a) in candidates {
-            if let Err(err) = health::require(&observations, self.permissions, workers(a)) {
+            let ready = health::require_recovery(&observations, ledger, workers(a))
+                .and_then(|_| health::require(&observations, self.permissions, workers(a)));
+            if let Err(err) = ready {
                 excluded.insert(id.clone(), err.to_string());
             }
         }
@@ -1146,7 +1214,7 @@ impl Engine<'_> {
         ensure!(pool.actions.contains_key(&name), "unknown proposed action");
         if let Some(reason) = excluded.get(&name) {
             ensure!(pin.is_none(), "{name} cannot take this job now: {reason}");
-            bail!(nobody(pool, self.mission, excluded));
+            bail!(NoEligibleAction(nobody(pool, self.mission, excluded)));
         }
         Ok(Choice {
             why: match pin {
@@ -1357,20 +1425,23 @@ impl Engine<'_> {
         let required = || keys.iter().chain(projected_writer);
         // In a queue, somebody else can take the place right before this.
         let waits = self.permissions.all_in || queue.is_some();
-        if self.permissions.live {
+        let ledger = self.books()?;
+        if self.permissions.live || required().any(|key| rests::needs_probe(&ledger, key)) {
             attempt.recheck()?;
             // A probe starts a program, maybe on another computer. Do not ask
             // a worker whose account cannot take the call anyway.
             if !waits {
-                let mut ledger = self.books()?;
+                let mut ledger = ledger.clone();
                 stage_dispatch(&mut ledger, self.pool, keys, projected_writer, now())?;
             }
         }
-        let observations = health::inspect(
+        let observations = health::inspect_dispatch(
             self.pool,
             self.state,
             self.permissions,
-            required().filter(|id| !checked.contains_key(*id)),
+            required(),
+            &ledger,
+            checked,
         );
         if self.permissions.live {
             rec.event(
@@ -1397,6 +1468,12 @@ impl Engine<'_> {
             let mut trial = l.clone();
             trial.first = self.leads();
             let admission = health::require(checked, self.permissions, required())
+                .and_then(|_| {
+                    for key in required() {
+                        ensure!(!rests::needs_probe(l, key), "{key} needs a recovery probe");
+                    }
+                    Ok(())
+                })
                 .and_then(|_| stage_dispatch(&mut trial, self.pool, keys, projected_writer, now()));
             let groups = match admission {
                 Ok(groups) => groups,
@@ -1408,7 +1485,7 @@ impl Engine<'_> {
             };
             *l = trial;
             let until = now() + self.longest(keys) + 60;
-            rests::sent(l, &rec.pool_sha256, keys, until);
+            rests::sent(l, &rec.pool_sha256);
             l.pending.insert(
                 rec.id.clone(),
                 Reservation {
@@ -1648,6 +1725,9 @@ impl Engine<'_> {
             rec.status = "paused".into();
             let why = json!({"step":step,"role":role,"reason":"asked"});
             rec.event(dir, "paused", why)?;
+            return Ok(None);
+        }
+        if self.too_many_lost(attempt, rec)? {
             return Ok(None);
         }
         if (role == "reader" || ids.iter().all(|id| !rec.replies.contains_key(id)))
@@ -2021,18 +2101,27 @@ impl Engine<'_> {
                 previous.all_in() == self.permissions.all_in,
                 "resume requires the original --all-in mode"
             );
-            if previous.status != "running" && previous.status != "paused" {
+            if previous.status == "held" {
+                if !previous.worker_recovered(&Ledger::load(self.state)?) {
+                    return Ok(previous);
+                }
+            } else if previous.status != "running" && previous.status != "paused" {
                 return Ok(previous);
             }
             ensure!(
                 !previous.live || self.permissions.live,
                 "resume requires --live"
             );
-            Record {
+            let recovered = previous.status == "held";
+            let mut record = Record {
                 live: self.permissions.live,
                 status: "running".into(),
                 ..previous
+            };
+            if recovered {
+                record.event(dir, "worker_recovered", json!({}))?;
             }
+            record
         };
         // A resume may come after a restart, so its sandbox is tried again too.
         sandbox::prove(self.pool)?;
@@ -2068,8 +2157,7 @@ impl Engine<'_> {
         }
         let action = &self.pool.actions[&rec.action];
         let attempts = action.attempts(self.mission);
-        // A committed rejection and its selected hints are one checkpoint. An
-        // attempt without any usable answer is over as well.
+        // A committed rejection and its selected hints are one checkpoint.
         let over = |rec: &Record, step| {
             rec.events.iter().any(|e| {
                 matches!(
