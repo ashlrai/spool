@@ -1517,6 +1517,23 @@ fn a_first_plan_list_works_when_a_plan_is_already_there() {
     assert_eq!(fs::read(repo.root().join("checks.json")).unwrap(), before);
 }
 
+#[test]
+fn a_first_plan_ignores_workflow_install_flags_with_values() {
+    let package = json!({"scripts":{"test":"cat a.js"},"devDependencies":{"tool":"1"}});
+    let repo = Repo::plain(&[
+        ("package.json", &package.to_string()),
+        ("package-lock.json", "{}\n"),
+        ("a.js", "\n"),
+        (
+            ".github/workflows/ci.yml",
+            "steps:\n  - run: npm ci --prefix=../outside\n  - run: npm install --global=true\n",
+        ),
+    ]);
+    let (ok, said) = repo.check(&["--write", "--list"]);
+    assert!(ok, "{said}");
+    assert_eq!(said["checks"][0]["first"], "npm ci");
+}
+
 fn holding(repo: &Repo) {
     repo.write("hold.sh", &repo.hold());
 }

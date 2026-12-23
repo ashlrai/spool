@@ -529,13 +529,15 @@ impl<'a> Project<'a> {
                         };
                         self.take(found, &line, from);
                     }
-                    let run = words(&line).filter(|run| !apart && run[0] == self.manager());
-                    if let Some([_, verb, flags @ ..]) = run.as_deref()
+                    if let Some(run) = words(&line).filter(|run| !apart && run[0] == self.manager())
+                        && let [_, verb, flags @ ..] = run.as_slice()
                         && self.install.is_empty()
                         && one_of(verb, "ci install")
-                        && flags.iter().all(|f| f.starts_with("--") && f != "--global")
+                        && flags
+                            .iter()
+                            .all(|f| f.starts_with("--") && f != "--global" && !f.contains('='))
                     {
-                        self.install = argv(&line);
+                        self.install = run;
                     }
                 }
             }
