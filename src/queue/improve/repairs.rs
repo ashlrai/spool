@@ -144,12 +144,26 @@ pub(crate) fn run(path: &Path) -> Result<Value> {
 
 fn prepare(path: &Path, scan: impl Fn(&Path, Ecosystem) -> Result<Value>) -> Result<Value> {
     let (program, repo) = Program::project(path)?;
+    pass(&program, &repo, scan)
+}
+
+pub(super) fn enabled(program: &Program) -> bool {
+    ECOSYSTEMS
+        .iter()
+        .any(|eco| eco.settings(program).0.is_some())
+}
+
+pub(super) fn pass(
+    program: &Program,
+    repo: &Path,
+    scan: impl Fn(&Path, Ecosystem) -> Result<Value>,
+) -> Result<Value> {
     let mut reports = Vec::new();
     for ecosystem in ECOSYSTEMS {
-        let (area, into) = ecosystem.settings(&program);
+        let (area, into) = ecosystem.settings(program);
         if let Some(area) = area {
-            let report = scan(&repo, ecosystem)
-                .and_then(|report| finish(&repo, ecosystem, area, into, report));
+            let report = scan(repo, ecosystem)
+                .and_then(|report| finish(repo, ecosystem, area, into, report));
             reports.push((ecosystem.name(), report));
         }
     }

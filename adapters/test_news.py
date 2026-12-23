@@ -109,6 +109,8 @@ class RepairImportEvidenceTests(unittest.TestCase):
 
 
 class PypiRepairTests(unittest.TestCase):
+    checkout_depth = 1
+
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -167,7 +169,7 @@ class PypiRepairTests(unittest.TestCase):
     def commands(self, root, args, **options):
         if args[0] != "pipenv":
             return self.command(root, args, **options)
-        workspace = root.parents[1]
+        workspace = root.parents[self.checkout_depth]
         self.assertNotEqual(root, self.root)
         env = options["env"]
         for key in ("PIPENV_CACHE_DIR", "PIP_CACHE_DIR", "WORKON_HOME"):
@@ -339,6 +341,8 @@ class PypiRepairTests(unittest.TestCase):
 
 
 class RubygemsRepairTests(unittest.TestCase):
+    checkout_depth = 1
+
     manifest = """source "https://rubygems.org"
 gem("good-gem", '= 1.0') # keep this
 gem "broken", "1.0"
@@ -430,7 +434,7 @@ BUNDLED WITH
         if args[0] != "bundle":
             return self.command(root, args, **options)
         self.assertNotEqual(root, self.root)
-        workspace, env = root.parents[1], options["env"]
+        workspace, env = root.parents[self.checkout_depth], options["env"]
         self.assertEqual(Path(env["HOME"]), workspace)
         for key in ("BUNDLE_PATH", "GEM_HOME", "GEM_SPEC_CACHE", "BUNDLE_USER_HOME", "BUNDLE_APP_CONFIG"):
             self.assertEqual(Path(env[key]).parent, workspace)
@@ -580,6 +584,8 @@ BUNDLED WITH
 
 
 class CargoRepairTests(unittest.TestCase):
+    checkout_depth = 1
+
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -624,7 +630,7 @@ class CargoRepairTests(unittest.TestCase):
         self.assertNotEqual(root, self.root)
         self.assertEqual(root.name, self.root.name)
         for key in ("CARGO_HOME", "CARGO_TARGET_DIR"):
-            self.assertEqual(Path(options["env"][key]).parent, root.parents[1])
+            self.assertEqual(Path(options["env"][key]).parent, root.parents[self.checkout_depth])
         manifest = (root / "Cargo.toml").read_text(encoding="utf-8")
         command = args[1:]
         if command == ["metadata", "--locked", "--offline", "--no-deps", "--format-version", "1"]:
@@ -770,6 +776,8 @@ class CargoRepairTests(unittest.TestCase):
 
 
 class GoRepairTests(unittest.TestCase):
+    checkout_depth = 1
+
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -806,12 +814,12 @@ class GoRepairTests(unittest.TestCase):
     def commands(self, root, args, **options):
         if args[0] != "go":
             return self.command(root, args, **options)
-        self.assertEqual(root.name, "module")
+        self.assertEqual(root.name, self.root.name)
         self.assertNotEqual(root, self.root)
         self.assertEqual(options["env"]["GOWORK"], "off")
         self.assertEqual(options["env"]["GOTOOLCHAIN"], "local")
         caches = [Path(options["env"][key]) for key in ("GOPATH", "GOCACHE", "GOMODCACHE")]
-        self.assertEqual({path.parent for path in caches}, {root.parents[1]})
+        self.assertEqual({path.parent for path in caches}, {root.parents[self.checkout_depth]})
         self.assertEqual(len(set(caches)), 3)
         manifest = (root / "go.mod").read_text(encoding="utf-8")
         entries = [(name, version, "// indirect" in line) for line in manifest.splitlines()
