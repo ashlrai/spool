@@ -168,6 +168,17 @@ class Integrations(unittest.TestCase):
                 self.assertEqual(scan.python_sdks(), scan.sdks(["anthropic", "mcp"]))
             self.assertEqual(glob.call_count, 1)
 
+    def test_python_sdks_match_mixed_case_dist_info_names(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "OpenAI-1.2.3.dist-info").mkdir()
+            (root / "Google_GenAI-0.1.dist-info").mkdir()
+            with (
+                patch("integrations.sysconfig.get_path", return_value=temp),
+                patch("integrations.site.getusersitepackages", return_value=temp),
+            ):
+                self.assertEqual(scan.python_sdks(), scan.sdks(["openai", "gemini"]))
+
     def test_codex_refresh_uses_only_installed_and_status_methods(self):
         child = wire(
             response(2, apps=[APP, dict(APP, runtimeName=PRIVATE)]),

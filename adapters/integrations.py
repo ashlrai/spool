@@ -240,7 +240,7 @@ def python_sdks():
         for root in roots
         if root and os.path.isabs(root)
         for path in Path(root).glob("*-[0-9]*.dist-info")
-        for name, _, version in [os.path.normcase(path.name).partition("-")]
+        for name, _, version in [path.name.lower().partition("-")]
         if name in PYTHON and "0" <= version[:1] <= "9" and path.is_dir()
     )
 
