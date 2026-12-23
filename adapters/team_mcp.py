@@ -329,6 +329,7 @@ class Native:
         require(self.proposal is None or (matches(self.proposal, KEY) and self.actor != "leader"))
         self.public_stamp = None
         self.public_cache = {}
+        self.proposal_offer = None
 
     def call(self, command, body, fields, cancelled):
         public = command[0] in PUBLIC
@@ -380,7 +381,10 @@ class Native:
                 return text
             row = decode(output[0])
             if self.proposal is not None:
-                return proposal_view(row, self.actor, self.proposal, fields)
+                view = proposal_view(row, self.actor, self.proposal, fields)
+                if not fields:
+                    self.proposal_offer = (view["request_sha256"], frozenset(view["writable"]))
+                return view
             page = project(row, command[0], self.actor, self.scope, fields.get("offset", 0))
             require("revision" not in fields or page["revision"] == fields["revision"])
             return page
@@ -540,6 +544,9 @@ class Server:
             return invalid
         try:
             checked = arguments(name, fields, self.native.actor, self.proposal)
+            offer = getattr(self.native, "proposal_offer", None)
+            if name == "spool_proposal_submit" and offer is not None:
+                require(fields["request_sha256"] == offer[0] and fields["edits"].keys() <= offer[1])
         except (ValueError, UnicodeError):
             message = ("Invalid arguments. Pass `find`, `page`, or neither, not both."
                        if name == "spool_docs" and fields.keys() == {"find", "page"} else
