@@ -324,6 +324,7 @@ impl Desk<'_, '_> {
             commit: Some(commit.into()),
             lines: Some(pull.lines),
             pull: Some(id),
+            suspect: false,
             told: false,
         });
         offer.merged = Some(commit.into());

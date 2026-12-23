@@ -42,7 +42,7 @@ Read the result before you commit it. What was left out may only need your help:
 | It needs a shell or values of the workflow | Put the command into a script and run that |
 | It runs in a folder of its own | Name the folder, as in `npm --prefix web test` |
 | It asks for Git | Start with `git init`, as in `["sh", "-c", "git init -q && git add -A && npm test"]` |
-| It fails here, or `npm ci` does | The last lines tell why. It gets no file that Git ignores, and only the variables that `env` names |
+| It fails here, or `npm ci` does | `end` has what it said. It gets no file that Git ignores, and only the variables that `env` names |
 | It passes without opening any of the code here | It may do nothing yet, or use an installed copy |
 | Spool cannot tell that it only checks | If you can, add it yourself |
 

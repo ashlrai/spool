@@ -412,6 +412,10 @@ struct Change {
     /// The pull request that has nothing but this in it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pull: Option<u64>,
+    /// A log on GitHub pointed at it, so it was left out and lands once more.
+    /// The next time that counts.
+    #[serde(default, skip_serializing_if = "crate::spec::is_false")]
+    suspect: bool,
     /// The queue knows that it broke the project, for its choice of later writers.
     #[serde(default, skip_serializing_if = "crate::spec::is_false")]
     told: bool,
@@ -511,6 +515,7 @@ struct Flight {
     base: String,
     /// The job behind each change, and the lines the project gains with it.
     changes: Vec<(String, i64)>,
+    patches: Vec<(Vec<u8>, String)>,
     made: Vec<Option<String>>,
     trial: JoinHandle<Result<Trial>>,
     /// Closes when the trial is over.
@@ -797,6 +802,7 @@ impl Round<'_> {
             commit: None,
             lines: None,
             pull: None,
+            suspect: false,
             told: false,
         });
         self.save()?;
@@ -1059,6 +1065,7 @@ impl Round<'_> {
         self.flight = Some(Flight {
             base,
             changes,
+            patches,
             made,
             trial,
             over,
@@ -1078,12 +1085,17 @@ impl Round<'_> {
         };
         let trial = flight.trial.join();
         let trial = trial.map_err(|_| anyhow!("the checks of a landing ended early"))??;
-        if let (Trial::Passed, Some(last)) = (&trial, flight.made.iter().flatten().last()) {
-            self.tree.advance(&flight.base, last)?;
+        let (head, mut made) = (self.tree.head()?, flight.made);
+        if matches!(trial, Trial::Passed) && head != flight.base {
+            // A delivery took something in meanwhile. GitHub checks both together.
+            made = self.tree.aside(&flight.patches)?;
+        }
+        if let (Trial::Passed, Some(last)) = (&trial, made.iter().flatten().last()) {
+            self.tree.advance(&head, last)?;
             self.progress.sound.clone_from(last);
         }
         self.progress.trouble = None;
-        let rows = flight.changes.into_iter().zip(flight.made).enumerate();
+        let rows = flight.changes.into_iter().zip(made).enumerate();
         for (index, ((job, lines), commit)) in rows {
             let change = self.progress.log.iter_mut().find(|c| c.job == job);
             let change = change.context("missing change")?;
@@ -1123,9 +1135,10 @@ impl Round<'_> {
     }
 
     /// With a check that already fails, every change would look like the cause.
+    /// Unless GitHub checks them.
     fn sound(&mut self) -> Result<()> {
         let head = self.tree.head()?;
-        if self.progress.sound == head {
+        if self.tree.elsewhere || self.progress.sound == head {
             return Ok(());
         }
         let failing = self.tree.failing(&head, &[])?;
@@ -1415,8 +1428,9 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         }
         let time_is_up = Instant::now() >= end;
         moved |= p.land(time_is_up)?;
-        // A delivery can move the branch, so it goes between two landings.
-        if p.flight.is_none() {
+        // It can move the branch. Where GitHub does not check what comes of
+        // that, it goes between two landings.
+        if p.flight.is_none() || p.tree.elsewhere {
             moved |= ship::step(&p.program, &p.tree, &p.dir, &mut p.progress, &mut watch);
             p.tree.elsewhere = ship::checked(&p.program, &p.progress);
         }

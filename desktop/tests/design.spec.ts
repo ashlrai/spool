@@ -103,7 +103,7 @@ for(const [name,part,open] of all)test(name,async({page})=>{
     await open(page)
     await page.locator(part).first().waitFor()
     // A page that still loads changes between two looks.
-    for(let last='',now;last!==now;await page.waitForTimeout(150)){
+    for(let last='',now;last!==now;await page.waitForTimeout(50)){
       const breaks=await page.evaluate(look,part)
       last=now??'';now=JSON.stringify(breaks)
       if(last===now)Object.assign(found,breaks)
@@ -149,7 +149,8 @@ async function look(part:string):Promise<Breaks>{
   const either=(list:number[],n:number)=>[...new Set([Math.max(...list.filter(s=>s<=n),list[0]),Math.min(...list.filter(s=>s>=n),list[list.length-1])])].join(' or ')
 
   // Every text: its element, what it says, where it stands.
-  const texts=within('*').flatMap(e=>e.matches('option,title,style')?[]:[...e.childNodes].filter(n=>n.nodeType===3&&n.textContent!.trim()).map(n=>{
+  const allEls=within('*')
+  const texts=allEls.flatMap(e=>e.matches('option,title,style')?[]:[...e.childNodes].filter(n=>n.nodeType===3&&n.textContent!.trim()).map(n=>{
     const range=document.createRange();range.selectNodeContents(n)
     return {e,says:n.textContent!,at:range.getBoundingClientRect(),lines:[...range.getClientRects()]}
   }))
@@ -185,7 +186,7 @@ async function look(part:string):Promise<Breaks>{
   }
   html.dataset.theme=theme;html.dataset.shade=shade
 
-  for(const e of within('*')){
+  for(const e of allEls){
     if(e.closest('svg')?.contains(e.parentElement))continue
     const s=css(e), sides=(name:string)=>['top','right','bottom','left'].map(side=>{
       // What auto makes of a margin is no choice.
@@ -222,10 +223,10 @@ async function look(part:string):Promise<Breaks>{
     if(cover)note('cut',e,'is behind '+where(cover),says)
     if(right>innerWidth+1)note('cut',e,'leaves the window',says)
   }
-  for(const e of within('*'))if(/auto|scroll/.test(css(e).overflowX)&&e.scrollWidth>e.clientWidth+1&&!e.matches('pre,textarea,input,.diff'))note('cut',e,`scrolls sideways by ${e.scrollWidth-e.clientWidth} px in ${innerWidth}`)
+  for(const e of allEls)if(/auto|scroll/.test(css(e).overflowX)&&e.scrollWidth>e.clientWidth+1&&!e.matches('pre,textarea,input,.diff'))note('cut',e,`scrolls sideways by ${e.scrollWidth-e.clientWidth} px in ${innerWidth}`)
 
   // A box has an edge or a ground of its own. What you press or fill in is none.
-  const boxes=within('*').filter(e=>{
+  const boxes=allEls.filter(e=>{
     if(e.closest('button,a,input,select,textarea,label,summary,kbd,code,pre,svg,.segmented,.badge')||!(e as HTMLElement).innerText.trim())return false
     const s=css(e), edges=['top','right','bottom','left'].filter(k=>parseFloat(s.getPropertyValue(`border-${k}-width`))&&rgb(s.getPropertyValue(`border-${k}-color`))[3]).length
     return edges>2||rgb(s.backgroundColor)[3]>.02&&parseFloat(s.borderTopLeftRadius)>0
