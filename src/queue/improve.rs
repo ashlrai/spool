@@ -11,6 +11,7 @@
 //! looks up on GitHub what people ask for.
 mod issues;
 mod look;
+mod others;
 mod ship;
 mod trial;
 use super::{
@@ -618,6 +619,7 @@ struct Round<'a> {
     flight: Option<Flight>,
     /// Nothing takes off before.
     grounded: Option<Instant>,
+    others: others::Others,
 }
 
 impl Round<'_> {
@@ -747,7 +749,13 @@ impl Round<'_> {
                 continue;
             }
             let first = track.ideas.first();
-            let after = first.map_or(2, |idea| u8::from(!idea.urgent));
+            let after = match first {
+                Some(idea) if idea.urgent => 0,
+                // What the loop only thought of itself can wait for others.
+                _ if first.is_none_or(|idea| idea.judge) && self.others.have(area) => 3,
+                Some(_) => 1,
+                None => 2,
+            };
             let key = (after, track.asked_at, index);
             if best.is_none_or(|b| key < b) {
                 best = Some(key);
@@ -1614,6 +1622,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         program,
         flight: None,
         grounded: None,
+        others: Default::default(),
     };
     if opts.plan {
         let mut next = vec![];
@@ -1687,6 +1696,9 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         // A pause finishes what is already out and asks for nothing new.
         let held = p.paused()?;
         moved |= issues::step(&mut p, &mut found, held || queue.paused()?)?;
+        if let Some(ship) = p.program.ship.as_ref().filter(|_| !held) {
+            p.others.look(&p.tree, ship);
+        }
         while !queue.paused()? && !held && p.ask()?.is_some() {
             moved = true;
         }
