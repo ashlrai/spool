@@ -442,6 +442,9 @@ class Readiness(unittest.TestCase):
         self.assertEqual(proc.returncode, 2)
         self.assertEqual(proc.stdout, b"")
         self.assertIn(b"takes names of programs", proc.stderr)
+        for name in access.COMMANDS:
+            self.assertIn(name.encode("ascii"), proc.stderr)
+        self.assertIn(b"none to check all", proc.stderr)
         self.assertNotIn(b"PRIVATE", proc.stderr)
 
     @unittest.skipIf(access.WINDOWS, "POSIX fake executable")
