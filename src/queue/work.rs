@@ -962,6 +962,11 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
         }
         let cancel = Cancel(&signals.cancelled);
         let report = consume(queue, source, opts, end, &signals, meters, beside);
+        if opts.for_seconds == 0 {
+            // Questions asked in this pass are answered before the command returns.
+            // Held jobs stay as consume left them; the next pass retries those.
+            let _ = inbox::answer_asks_now(pool, queue.state, pool_path);
+        }
         drop(cancel);
         if let Some(handle) = background {
             scanned = handle

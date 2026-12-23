@@ -1525,6 +1525,19 @@ pub(crate) fn can_return(state: &Path, id: &str) -> bool {
     !began && improve::origin(&improve::loops(state), id).is_none()
 }
 
+/// A job that was queued for an answer waits for the person again.
+pub(crate) fn wait_asked(state: &Path, id: &str) -> Result<()> {
+    let queue = Queue::new(state);
+    let _lock = queue.edit()?;
+    let mut entry = queue.get(id)?;
+    if entry.status == Status::Queued {
+        let old = entry.clone();
+        entry.set(Status::Held, Some("asked"));
+        queue.save_receipt(&old, &entry)?;
+    }
+    Ok(())
+}
+
 pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
     let queue = Queue::new(state);
     match command {
