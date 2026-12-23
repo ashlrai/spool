@@ -1,6 +1,7 @@
 """Build and verify Spool release assets. Only 'draft' can create a GitHub draft."""
 
 import argparse
+import gzip
 import hashlib
 import io
 import json
@@ -200,6 +201,18 @@ def names(tag, target):
     return f"spool-{tag}-{target}{exe}", f"Spool-{tag}-{target}{suffix}"
 
 
+def compressed_name(tag, target):
+    if target.endswith("-unknown-linux-gnu"):
+        return names(tag, target)[0] + ".gz"
+    return None
+
+
+def asset_names(tag, target):
+    cli, desktop = names(tag, target)
+    compressed = compressed_name(tag, target)
+    return (cli, desktop, compressed) if compressed else (cli, desktop)
+
+
 def source_name(tag):
     version_for(tag)
     return f"Spool-{tag}-source.tar.gz"
@@ -309,6 +322,15 @@ def stage(tag, target, native, engine, output):
     require(run(binary, "--version") == f"spool {version_for(tag)}", "Standalone CLI version mismatch.")
     run(sys.executable, "-I", "-S", "-O", ROOT / "tests/platform_smoke.py", binary, timeout=300)
     require(digest(binary) == original, "Standalone CLI changed during the smoke test.")
+    compressed = compressed_name(tag, target)
+    if compressed:
+        packed = output / compressed
+        with packed.open("wb") as stream:
+            with gzip.GzipFile(fileobj=stream, mode="wb", filename="", mtime=0, compresslevel=1) as archive:
+                with binary.open("rb") as source:
+                    shutil.copyfileobj(source, archive)
+        require(hashlib.sha256(gzip.decompress(packed.read_bytes())).hexdigest() == original,
+                "Compressed standalone CLI changed while staging.")
     print(f"Checked {cli} and {desktop}")
 
 
@@ -320,7 +342,7 @@ def assemble(tag, sha, platforms, output):
     checks = {}
     for target in [*PLATFORMS, "source"]:
         folder = platforms / f"spool-release-{target}"
-        expected = (source_name(tag),) if target == "source" else names(tag, target)
+        expected = (source_name(tag),) if target == "source" else asset_names(tag, target)
         require(folder.is_dir() and not folder.is_symlink()
                 and {p.name for p in folder.iterdir()} == set(expected),
                 f"Unexpected or missing {target} assets.")
