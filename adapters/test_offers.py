@@ -318,6 +318,12 @@ class OfferReaderTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             D["parse"](dict(labels(), timezone="America\\New_York"), START)
 
+    def test_time_zone_cannot_alias_a_zone_under_another_name(self):
+        for alias in ("./America/New_York", "America//New_York", "America/./New_York",
+                      "America/New_York.", "America/New_York/."):
+            with self.subTest(timezone=alias), self.assertRaises(ValueError):
+                D["parse"](dict(labels(), timezone=alias), START)
+
     def test_time_zone_rejects_control_characters(self):
         for bad in ("America/New_York\n", "America/New_York\x1b"):
             with self.subTest(timezone=bad), self.assertRaises(ValueError):
