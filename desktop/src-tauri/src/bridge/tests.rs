@@ -1127,11 +1127,12 @@ fn a_person_sets_how_many_cores_checks_and_builds_may_use() -> Result<()> {
         Ok(report["spool"]["cores_allowed"].clone())
     };
     let usual = allowed(json!({}))?;
-    for (cores, now) in [(1, json!(1)), (0, usual)] {
+    // More than there are means all of them.
+    let all = json!(std::thread::available_parallelism()?.get());
+    for (cores, now) in [(1, json!(1)), (65_535, all), (0, usual)] {
         assert_eq!(allowed(json!({"cores":cores}))?, now);
         assert_eq!(allowed(json!({}))?, now);
     }
-    assert!(allowed(json!({"cores":65_535})).is_err());
     Ok(())
 }
 
