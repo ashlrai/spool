@@ -4,7 +4,7 @@
 #[path = "support/fenced.rs"]
 mod fenced;
 
-use fenced::{fenced, skipped};
+use fenced::skipped;
 use serde_json::{Value, json};
 use std::{fs, path::Path, process::Command};
 
@@ -590,7 +590,7 @@ fn the_container_example_holds() {
 #[cfg(target_os = "macos")]
 #[test]
 fn the_mac_example_holds() {
-    if fenced() {
+    if fenced::fenced() {
         return skipped("this test is inside a sandbox already");
     }
     holds(example("sandbox-exec"), 1);
