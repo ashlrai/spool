@@ -540,6 +540,13 @@ class InventoryTests(unittest.TestCase):
                                            time.monotonic() + 5), "ok")
         self.assertEqual(checks, [Path("/usr/bin/sandbox-exec")])
 
+    def test_help_commands_are_normalized_to_lowercase(self):
+        _, commands = cloud.help_fields(
+            "Usage: codex [OPTIONS]\nCommands:\n  Exec  Run\n  CLOUD  Cloud\n",
+            "codex",
+        )
+        self.assertEqual(commands, {"exec", "cloud"})
+
 
 if __name__ == "__main__":
     unittest.main()

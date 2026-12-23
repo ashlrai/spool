@@ -210,7 +210,7 @@ def help_fields(text, usage):
         if section:
             match = re.match(r"^[ \t]{1,4}([a-z][a-z0-9-]*)(?=,|\s{2,}|\s+\[options\]|$)", line, re.I)
             if match:
-                commands.add(match[1])
+                commands.add(match[1].lower())
     return flags, commands
 
 
