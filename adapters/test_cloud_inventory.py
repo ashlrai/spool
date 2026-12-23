@@ -572,6 +572,13 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(row["evidence"], ["codex_exec", "codex_json"])
         self.assertIn(("exec", "--help"), self.calls)
 
+    def test_command_rows_with_aliases_still_expose_the_canonical_command(self):
+        row = self.inspect("codex", "Commands:\n  e, exec <prompt>   Run non-interactively", {
+            ("exec", "--help"): "Usage: codex exec [OPTIONS]\n      --json",
+        })
+        self.assertEqual(row["evidence"], ["codex_exec", "codex_json"])
+        self.assertIn(("exec", "--help"), self.calls)
+
     def test_windows_computer_use_ignores_unc_localappdata(self):
         checked = []
         real = Path.is_file
