@@ -131,6 +131,11 @@ pub enum Action {
         #[arg(long, conflicts_with = "source")]
         all: bool,
     },
+    /// Look up exact npm dependency versions in OSV. No account or pool is needed.
+    Advisories {
+        /// The package-lock.json to scan. Sends npm registry names and versions to OSV.
+        lockfile: PathBuf,
+    },
     /// Have one worker read the new entries and pick out what matters.
     Read {
         /// Solo workers in order of preference. One call each time.
@@ -796,10 +801,27 @@ pub(crate) fn maintain(
     Ok(out)
 }
 
+pub fn advisories(lockfile: &Path) -> Result<Value> {
+    let script = transport::with_runtime(SCRIPT);
+    let mut child =
+        transport::isolated_python(&script).context("Python 3.9 or later is required")?;
+    child.arg("--advisories").arg(lockfile);
+    let unfinished = "the advisory check did not finish";
+    let out = transport::run(child, b"", 60_000, 4 * 1024 * 1024).context(unfinished)?;
+    ensure!(out.success, unfinished);
+    let report: Value = transport::object(&out.stdout).context("invalid advisory report")?;
+    if let Some(error) = report["error"].as_str() {
+        anyhow::bail!("{error}");
+    }
+    ensure!(report["version"] == 1, "invalid advisory report");
+    Ok(report)
+}
+
 pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     match action {
         Action::Status => Ok(News::load(state)?.view(pool)),
         Action::Check { source, all } => check(pool, state, source, all),
+        Action::Advisories { lockfile } => advisories(&lockfile),
         Action::Read {
             resource,
             permissions,
