@@ -485,6 +485,28 @@ fn the_credit_of_duet_is_an_account_of_its_own() {
 }
 
 #[test]
+fn every_persistent_agent_can_be_listed_and_waits_for_nothing() {
+    let plan = json!({"billing":"subscription"});
+    let p = pool(json!({"groups":{
+        "instinct":plan, "grok-bot":plan, "devin-bot":plan, "meta-muse":plan
+    },"resources":{}}));
+    let list = accounts(&p, &Ledger::default(), NOW);
+    assert_eq!(
+        labels(&list),
+        [
+            "Instinct | Persistent agent | - | Instinct | instinct | ",
+            "Grok Bot | Persistent agent | - | xAI | grokbot | ",
+            "Devin Bot | Persistent agent | - | Cognition | devin | ",
+            "Muse | Persistent agent | - | Meta | muse | ",
+        ]
+    );
+    for row in list.as_array().unwrap() {
+        assert_eq!(row["state"], "no_limit", "{row:#}");
+        assert!(row["never_read"].is_null(), "{row:#}");
+    }
+}
+
+#[test]
 fn a_dot_has_no_limit_to_read_and_says_what_counts_instead() {
     let of = |group: &str, resources: Value| {
         let plan = json!({"billing":"subscription"});
