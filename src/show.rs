@@ -366,18 +366,25 @@ impl Page {
         for (name, value) in facts {
             self.line(depth, &format!("{name:0$}  {value}", wide.unwrap_or(0)));
         }
+        let empty = parts.iter().filter(|(_, value)| nothing(value));
+        let empty: Vec<_> = empty.map(|(name, _)| name.clone()).collect();
+        parts.retain(|(_, value)| !nothing(value));
         for (name, value) in parts {
             let before = self.out.len();
             self.out.push('\n');
             self.line(depth, &name);
-            let empty = self.out.len();
+            let start = self.out.len();
             match rows(value) {
                 Some(rows) => self.table(&rows, depth + 1),
                 None => self.lay(value, depth + 1),
             }
-            if self.out.len() == empty {
+            if self.out.len() == start {
                 self.out.truncate(before);
             }
+        }
+        if !empty.is_empty() {
+            self.out.push('\n');
+            self.line(depth, &format!("Nothing in: {}", empty.join(", ")));
         }
     }
 
@@ -388,6 +395,13 @@ impl Page {
         let mut keys: Vec<_> = shown.iter().flat_map(|row| fields(row.1)).collect();
         keys.sort_by_key(|(key, _)| (rank(key), *key));
         keys.dedup_by_key(|(key, _)| *key);
+        // What a row is called stands before it already.
+        if shown
+            .iter()
+            .all(|(name, row)| row.get("id").is_some_and(|id| id == name))
+        {
+            keys.retain(|(key, _)| *key != "id");
+        }
         let mut below = vec![Map::new(); shown.len()];
         let names = shown.iter().map(|row| row.0);
         let mut columns: Vec<Vec<String>> =
@@ -439,6 +453,13 @@ impl Page {
             self.line(depth, &format!("and {} more", rows.len() - shown.len()));
         }
     }
+}
+
+/// A long list of counts, all of them zero.
+fn nothing(value: &Value) -> bool {
+    let zero = |value: &Value| value.is_null() || value == 0;
+    let counts = |map: &&Map<String, Value>| map.len() > 3 && map.values().all(zero);
+    value.as_object().filter(counts).is_some()
 }
 
 /// Things of one kind, each with what it is called.
@@ -628,6 +649,24 @@ Jobs
     Reason  word word word word word word word
             word word word word word";
         assert_eq!(page(&result, 48), shown.trim_start());
+    }
+
+    #[test]
+    fn a_name_stands_once_and_counts_of_nothing_in_one_line() {
+        let none = json!({"runs":0,"calls":0,"checks":0,"p50_ms":null});
+        let text = page(
+            &json!({"plans":{"one":{"id":"one","units":2}},"lead":none,"previous":none,
+                "workload":{"runs":1,"calls":0,"checks":0,"replies":0},"short":{"runs":0}}),
+            80,
+        );
+        let plans = "Plans\n       Units\n  one  2\n";
+        assert!(text.starts_with(plans), "{text}");
+        assert!(text.contains("Workload\n  Runs     1\n"), "{text}");
+        assert!(text.contains("Short\n  Runs  0"), "{text}");
+        assert!(text.ends_with("\n\nNothing in: Lead, Previous"), "{text}");
+        // A job of a list that is not called by its ID keeps it.
+        let text = page(&json!({"jobs":{"a":{"id":"b","units":1}}}), 80);
+        assert!(text.contains("Id"), "{text}");
     }
 
     #[test]
