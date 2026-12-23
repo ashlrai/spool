@@ -202,10 +202,9 @@ def setup(worker_sha256, expected, payload_hex):
         # A symlink in any part would name a different folder.
         require(lookup(None, home) is not None)
         flags = os.O_DIRECTORY | getattr(os, "O_PATH", os.O_RDONLY) | os.O_NOFOLLOW
-        parent = os.open("/", flags)
-        handles.callback(os.close, parent)
         parts = home.split("/")
-        for part in parts[1:-1]:
+        parent = None
+        for part in ("/", *parts[1:-1]):
             parent = os.open(part, flags, dir_fd=parent)
             handles.callback(os.close, parent)
         root = directory(parts[-1], parent)
