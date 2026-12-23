@@ -76,6 +76,21 @@ const all:[name:string,part:string,open:(page:Page)=>Promise<void>][]=[
   ['Folder not read','main',async()=>{}],
 ]
 
+async function measureView(page:Page,part:string){
+  if(part!=='.tip'){
+    await page.mouse.move(0,0)
+    await page.getByRole('tooltip').waitFor({state:'hidden'})
+  }
+  await page.locator(part).first().waitFor()
+  // A page that still loads changes between two looks.
+  for(let last='';;await page.waitForTimeout(50)){
+    const breaks=await page.evaluate(look,part)
+    const now=JSON.stringify(breaks)
+    if(last===now)return breaks
+    last=now
+  }
+}
+
 for(const [name,part,open] of all)test(name,async({page})=>{
   const found:Breaks={}
   for(const width of [1440,900]){
@@ -83,13 +98,7 @@ for(const [name,part,open] of all)test(name,async({page})=>{
     await page.setViewportSize({width,height:3200})
     await (width===1440?demo(page,others[name]):page.reload())
     await open(page)
-    await page.locator(part).first().waitFor()
-    // A page that still loads changes between two looks.
-    for(let last='',now;last!==now;await page.waitForTimeout(50)){
-      const breaks=await page.evaluate(look,part)
-      last=now??'';now=JSON.stringify(breaks)
-      if(last===now)Object.assign(found,breaks)
-    }
+    Object.assign(found,await measureView(page,part))
     if(pictures)for(const theme of ['light','dark']){
       await page.setViewportSize({width,height:900})
       await page.evaluate(theme=>{document.documentElement.dataset.theme=theme;for(const e of document.querySelectorAll('*'))e.scrollTop=0},theme)
@@ -101,7 +110,24 @@ for(const [name,part,open] of all)test(name,async({page})=>{
     if(breaks.length<allowed)console.log(`${name} is better than written: ${rule}:${breaks.length} instead of ${allowed}`)
     return breaks.length>allowed?[`\n${says}\n${rule}:${breaks.length}, and at most ${allowed} is allowed:`,...breaks.map(b=>`  ${b.where} ${b.say}`)]:[]
   })
-  if(report.length)throw Error(`${name} is further from desktop/DESIGN.md than before. Repair what is new, or as much of the old.\n`+report.join('\n'))
+  // A log keeps only its beginning, so the first line has all of it: the page, the rule, how often, and where.
+  const short=Object.keys(rules).flatMap(rule=>{
+    const breaks=Object.values(found).filter(b=>b.rule===rule),allowed=today[name]?.[rule as Rule]??0
+    return breaks.length>allowed?[`${rule} ${breaks.length} of at most ${allowed}: ${breaks.map(b=>b.where+' '+b.say).join('; ')}`]:[]
+  }).join('. ')
+  if(short)console.log(`${name} breaks ${short}`)
+  if(report.length)throw Error(`${name} breaks ${short}\n${name} is further from desktop/DESIGN.md than before. Repair what is new, or as much of the old.\n`+report.join('\n'))
+})
+
+test('view measurements dismiss incidental navigation tips',async({page})=>{
+  await demo(page)
+  await visit(page,'Analytics')
+  await expect(page.getByRole('heading',{name:'Analytics',exact:true})).toBeVisible()
+  await page.getByRole('button',{name:'Search and commands'}).hover()
+  const tip=page.getByRole('tooltip')
+  await expect(tip).toHaveText('Search and commands')
+  await measureView(page,'main')
+  await expect(tip).toBeHidden({timeout:0})
 })
 
 test('each rule finds what breaks it, and only that',async({page})=>{
