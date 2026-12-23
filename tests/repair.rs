@@ -781,6 +781,23 @@ fn paused_repair_submit_reads_no_other_jobs_and_runs_no_checks() {
 }
 
 #[test]
+fn resubmitting_a_queued_repair_while_paused_reports_duplicate() {
+    let r = Repo::new();
+    let plan = r.repair(&[], 0);
+    let job = plan["job"].as_str().unwrap();
+    let submit = ["--submit", job];
+    assert_eq!(r.repair(&submit, 0)["state"], "queued");
+    r.call(&["pause"], 0);
+    let checks = r.read("count").lines().count();
+    let again = r.repair(&submit, 0);
+    assert_eq!(again["state"], "duplicate");
+    assert_eq!(again["job"], job);
+    assert_eq!(again["status"], "queued");
+    assert_eq!(again["granted_units"], 2);
+    assert_eq!(r.read("count").lines().count(), checks);
+}
+
+#[test]
 fn duplicate_or_overlapping_repair_files_are_named_before_checking() {
     let r = Repo::new();
     let dup_write = r.repair(&["--write", "./src/quota.py"], 2);
