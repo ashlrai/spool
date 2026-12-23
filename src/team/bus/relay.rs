@@ -100,7 +100,9 @@ struct Review<'a> {
 }
 
 fn review<'a>(team: &'a Team, revision: u64, source: &str, agent: &str) -> Result<Review<'a>> {
-    let member = team.agent(agent)?;
+    let member = team
+        .agent(agent)
+        .with_context(|| format!("{agent} is not a team member, see team status"))?;
     let (original, thread) = delivery::confirmed_inbound(team, source).with_context(|| {
         format!("{source} is not a confirmed Slack reply, see team inbox --agent operator")
     })?;

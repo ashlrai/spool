@@ -516,6 +516,28 @@ fn relay_names_a_source_that_is_not_a_slack_reply_and_says_where_to_look() {
 }
 
 #[test]
+fn relay_names_an_unknown_member_and_says_where_to_look() {
+    let s = Workspace::new();
+    let (scope, source) = s.relay_source();
+    let args = format!("bus --expect-pool {scope} relay --source {source} --agent qz");
+    for args in [args.clone(), format!("{args} --expect old")] {
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(s.0.path())
+            .args(args.split_ascii_whitespace())
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        assert!(out.stdout.is_empty());
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("qz is not a team member, see team status"),
+            "{stderr}"
+        );
+    }
+    assert_eq!(s.ok("team inbox --agent qa")["total"], 0);
+}
+
+#[test]
 fn relay_rejects_reserved_names_and_damaged_source_or_copy() {
     let s = Workspace::new();
     let (scope, source) = s.relay_source();
