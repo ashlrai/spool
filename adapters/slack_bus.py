@@ -219,9 +219,10 @@ def proof(packet, row, reply=False):
           and (row.get("subtype") in (None, "bot_message")
                or reply and row.get("subtype") == "thread_broadcast")
           and not row.get("files") and not row.get("attachments"))
-    message = row.get("text")
+    raw = message = row.get("text")
     # Slack returns &, < and > as entities. Only our own exact text is restored.
-    if not reply and message == html.escape(packet["text"], quote=False):
+    expected = None if reply else html.escape(packet["text"], quote=False)
+    if not reply and raw == expected:
         message = packet["text"]
     check(isinstance(message, str) and message.strip() and len(message.encode("utf8")) <= 4096)
     stamp = row.get("ts")
@@ -230,7 +231,7 @@ def proof(packet, row, reply=False):
     if reply:
         thread = packet["external_id"] if thread is None else thread
     else:
-        check(message == packet["text"], "changed_body")
+        check(raw == expected, "changed_body")
         check(thread is None or re.fullmatch(STAMP, thread))
     if thread is None:
         check(row.get("thread_ts") in (None, stamp))

@@ -280,6 +280,25 @@ class SlackTests(unittest.TestCase):
                 connected.assert_not_called()
                 api.assert_not_called()
 
+    def test_unescaped_post_receipts_hold_as_changed_body(self):
+        for text in ("a < b && c > d <!channel>", "check &lt;!channel&gt;"):
+            packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", text=text, expect="2" * 64)
+            sent = dict(user=USER, ts="1700000000.000001", text=text)
+            calls = []
+
+            def call(action, msg, digest=None, data=None, **kw):
+                calls.append(action)
+                return packet
+
+            local = SimpleNamespace(call=call)
+            response = dict(message=sent, channel=ROUTE["target"], ts=sent["ts"])
+            with self.subTest(text=text), \
+                    patch.object(bus, "connected", return_value=(USER, 1700000000)), \
+                    patch.object(bus, "api", return_value=response):
+                with self.assertRaisesRegex(bus.Hold, "changed_body"):
+                    bus.publish(local, TOKEN, "issue", packet["expect"], USER)
+                self.assertEqual(calls, ["preview", "claim"])
+
 
 @unittest.skipUnless(BIN.is_file(), "build the engine before the Slack receipt tests")
 class BridgeTests(unittest.TestCase):
