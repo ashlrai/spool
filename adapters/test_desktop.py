@@ -472,6 +472,19 @@ class IncludedTests(unittest.TestCase):
             self.read(payload, error=message)
         self.read([], error="No reading. Check the plan and fresh included limits against --demo.")
 
+    def test_unique_stops_at_first_duplicate_key(self):
+        seen = 0
+
+        def pairs():
+            nonlocal seen
+            for item in [("a", 1), ("a", 2)] + [(f"k{i}", i) for i in range(100)]:
+                seen += 1
+                yield item
+
+        with self.assertRaises(ValueError):
+            desktop.unique(pairs())
+        self.assertEqual(seen, 2)
+
     def test_oversized_stdin_is_named(self):
         message = (
             f"No reading. The input is larger than {desktop.MAX_BYTES} bytes. "

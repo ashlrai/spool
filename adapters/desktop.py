@@ -160,8 +160,10 @@ def report(rows, now, plan=None):
 
 
 def unique(pairs):
-    obj = dict(pairs)
-    require(len(obj) == len(pairs))
+    obj = {}
+    for key, value in pairs:
+        require(key not in obj)
+        obj[key] = value
     return obj
 
 
