@@ -982,6 +982,7 @@ impl Server {
                         "handoffs",
                         "pending",
                         "until",
+                        "cancels",
                         "updated_at",
                     ],
                 )
@@ -1126,8 +1127,9 @@ impl Server {
             _ => bail!("Unknown action"),
         };
         self.log(&device.id, action, target.as_deref());
-        self.queue(command)?;
-        Ok(json!({"done":action}))
+        let told = self.queue(command)?;
+        // An agent at work has to end first.
+        Ok(json!({"done":action, "soon":told["cancels"].is_string()}))
     }
 
     /// Pausing the loop stops new requests. What was accepted still goes out.

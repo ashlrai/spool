@@ -81,7 +81,14 @@ impl Attempt<'_> {
     }
 
     fn checkpoint_requested(&self) -> Result<bool> {
-        self.queue.map_or(Ok(false), Queue::checkpoint_requested)
+        let Some(queue) = self.queue else {
+            return Ok(false);
+        };
+        let run = self.dir.file_name().and_then(|name| name.to_str());
+        let dropped = run
+            .and_then(|run| queue.wish(run))
+            .is_some_and(|w| w.exists());
+        Ok(dropped || queue.checkpoint_requested()?)
     }
 
     /// How long to wait for a writer that has no place just now. Another job
@@ -185,6 +192,8 @@ fn goal<'a>(mission: &'a Mission, last_time: &str, extra: Extra) -> Cow<'a, str>
 }
 
 const UNCHANGED: &str = "it changes nothing, or a file it may not change";
+/// How long a worker may take to end all that it started, in seconds.
+const LAST_WORDS: u64 = 60;
 
 enum Outcome {
     /// What it did, and maybe a question with what it wrote before that.
@@ -1148,12 +1157,12 @@ impl Engine<'_> {
         id: &str,
         request: (&[u8], u64),
         role: &str,
-        steps: crate::PathBuf,
-        hear: crate::trace::Hear,
+        steps: (crate::PathBuf, crate::trace::Hear),
+        wish: Option<&Path>,
     ) -> Outcome {
         let r = &self.pool.resources[id];
         let out = hands::offer(self.pool, id, run)
-            .and_then(|hands| worker(r, Some(request), Some((steps, hear)), hands));
+            .and_then(|hands| worker(r, Some(request), Some(steps), hands, wish));
         // A worker here has ended by now, and all it started with it. One
         // elsewhere has if its own exit code arrived. ssh says 255 when the
         // connection broke, a shell more than 128 when somebody killed the worker,
@@ -1441,6 +1450,8 @@ impl Engine<'_> {
         let start = Instant::now();
         let run = &rec.id;
         let request = (input, self.most(keys));
+        let wish = queue.and_then(|queue| queue.wish(run));
+        let wish = wish.as_deref();
         let results = thread::scope(|scope| {
             let jobs: Vec<_> = keys
                 .iter()
@@ -1451,7 +1462,7 @@ impl Engine<'_> {
                         let steps = crate::trace::path(dir, event, key);
                         let said = Arc::default();
                         let hear = self.hear(key, &said);
-                        let result = self.call(run, key, request, role, steps, hear);
+                        let result = self.call(run, key, request, role, (steps, hear), wish);
                         let said = said.lock().unwrap_or_else(PoisonError::into_inner).clone();
                         (result, started.elapsed().as_millis(), said)
                     })
@@ -1461,14 +1472,19 @@ impl Engine<'_> {
                 .map(|h| h.join().expect("worker thread"))
                 .collect::<Vec<_>>()
         });
+        // Somebody dropped the job meanwhile, so how it ended says nothing about
+        // its worker.
+        let dropped = wish.is_some_and(Path::exists);
         let (mut lost, mut asked) = (None, false);
         let job = queue.and(run.strip_prefix("q-")).map(str::to_owned);
         let (mut told, mut unexplained, mut heard) = (vec![], vec![], vec![]);
         let ledger = Ledger::load(self.state)?;
         for ((id, key), (result, elapsed_ms, said)) in ids.iter().zip(keys).zip(results) {
             told.extend(result.signed_in().map(|works| (key, works)));
-            unexplained.extend(result.unexplained().then_some(key));
-            heard.push((key, result.answered()));
+            if !dropped {
+                unexplained.extend(result.unexplained().then_some(key));
+                heard.push((key, result.answered()));
+            }
             // However it ended, it cost something, and the price needs the model.
             let used = |mut detail: serde_json::Value| {
                 name::note(&mut detail, &self.pool.resources[key], &said, &ledger);
@@ -1490,7 +1506,10 @@ impl Engine<'_> {
                     };
                     rec.event(dir, kind, used(detail))?;
                 }
-                Outcome::Rejected(kind, how) => {
+                Outcome::Rejected(kind, mut how) => {
+                    if dropped && kind == "worker_stopped" {
+                        how = Some(("stage", "dropped".into()));
+                    }
                     // No usable proposal, including a confirmed preflight stop.
                     // Keep the local attempt charge without pausing an account.
                     let mut detail = json!({"worker":key,"step":step,"role":role});
@@ -1544,8 +1563,17 @@ impl Engine<'_> {
         if let Some(why) = lost {
             rec.status = "uncertain".into();
             rec.event(dir, "held", json!({"step":step}))?;
+            // Spool closed the connection itself, and such a worker ends without it.
+            let ends = |key: &String| {
+                let here = self.pool.resources[key].computer() == Some(crate::fleet::LOCAL);
+                here || crate::trace::ends(&crate::trace::path(dir, event, key))
+            };
+            let soon = dropped && keys.iter().all(ends);
             change(self.state, |l| {
                 hear(l);
+                if soon && let Some(call) = l.pending.get_mut(&rec.id) {
+                    call.until = call.until.map(|until| until.min(now() + LAST_WORDS));
+                }
                 Ok(())
             })?;
             let call = Ledger::load(self.state)?.pending.remove(&rec.id);

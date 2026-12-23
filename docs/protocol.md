@@ -239,6 +239,9 @@ follow](live.md#follow-a-call-step-by-step). Other lines are ignored.
 - `failed`, `tokens`, `undone` and `digest` are optional. `undone` marks an edit that
   put back what was there. `digest` is up to 16 hex digits and tells apart commands
   with the same `target`.
+- `ends` in the first line says that the worker ends its agent within a minute once
+  nobody reads its output any more. Spool then frees the account of a cancelled job
+  sooner. Leave it out if the agent can go on alone.
 
 One more line tells what the call has used so far, with a row for each model. Print it
 again when there is more. The last one counts, also if the call is stopped.

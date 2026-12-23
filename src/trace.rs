@@ -81,6 +81,9 @@ struct Step {
     undone: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tokens: Option<u64>,
+    /// In the first one: this worker ends its agent once the connection is gone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    ends: bool,
     /// Tells two commands apart that read the same in short.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     digest: Option<String>,
@@ -253,6 +256,16 @@ pub(crate) fn record(
         }
     });
     all_read
+}
+
+/// Whether the worker of these steps ends its agent once the connection is gone.
+/// Up to version 0.1.11 it does not say so.
+pub(crate) fn ends(steps: &Path) -> bool {
+    let first = fs::File::open(steps).map(BufReader::new);
+    let first = first.ok().and_then(|file| file.lines().next()?.ok());
+    first
+        .and_then(|line| serde_json::from_str::<Step>(&line).ok())
+        .is_some_and(|step| step.ends)
 }
 
 /// A call and its steps in order. None when the worker told nothing.

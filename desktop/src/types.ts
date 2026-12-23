@@ -60,6 +60,8 @@ export type Job = {
   binding:string|null; candidate_sha256:string|null; evidence_recorded:boolean; learned:boolean; reason:string|null; why?:string|null; pool_sha256:string; notes?:number; revises?:string
   /** When the agent of a call that broke off has ended at the latest. */
   until?:number|null
+  /** Somebody cancelled it while its agent worked. */
+  cancels?:boolean
   // Agents on a call this moment. Only a live consumer reports it.
   calling?:{workers:string[];role:string;step:number;at:number}
 }

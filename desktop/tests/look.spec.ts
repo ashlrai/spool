@@ -149,6 +149,19 @@ test('an agent that gives no answer leads to it',async({page})=>{
   await expect(page.getByRole('searchbox').first()).toHaveValue('grok')
 })
 
+test('a job can be cancelled while its agent works, and says so until that has ended',async({page})=>{
+  const {snapshot,asked}=await boot(page)
+  await visit(page,'Work')
+  const row=page.getByRole('row').filter({hasText:'first'}).getByRole('button').first(),sheet=page.getByRole('dialog')
+  await row.click()
+  snapshot.queue.jobs[0].cancels=true
+  await sheet.getByRole('button',{name:'Cancel job'}).click()
+  await expect(sheet).toHaveCount(0)
+  expect(asked.filter(r=>r.op==='control')).toEqual([{op:'control',action:'cancel',id:'first'}])
+  await row.click()
+  await expect(sheet.locator('.hint')).toHaveText('It is cancelled once its agent has ended.')
+  await expect(sheet.getByRole('button',{name:'Cancel job'})).toHaveCount(0)
+})
 test('the loop stands still once the queue has stopped',async({page})=>{
   await page.emulateMedia({reducedMotion:'no-preference'})
   await boot(page,s=>{s.queue.consumer_active=false})

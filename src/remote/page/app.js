@@ -528,15 +528,16 @@ function job(e, id) {
     note.node.hidden = !open && !note.box.value
     put(about,
       row && h('p.status.' + tone(row.status), h('i'), pretty(row.status), row.calling && ', ' + workerName(row.calling.workers[0]) + ' is on it'),
-      leftOff && h('p.soft', leftOff + (data.queue.consumer_active ? '. The queue goes on' : '. Start work to go on') + ' with this job' + (row.until > now() ? ' in ' + duration(row.until - now()) + ' at the latest.' : '.')),
+      row?.cancels && h('p.soft', 'It is canceled once its agent has ended.'),
+      leftOff && !row.cancels && h('p.soft', leftOff + (data.queue.consumer_active ? '. The queue goes on' : '. Start work to go on') + ' with this job' + (row.until > now() ? ' in ' + duration(row.until - now()) + ' at the latest.' : '.')),
       found ? [h('p.goal', found.goal), h('p.soft', count(found.files, 'file') + ' in scope')] : h('p.soft', words),
       notes.length > 0 && h('ul.notes', notes.map(n => h('li', h('p', n.text),
         h('small', n.state === 'sent' ? 'Read by ' + [...new Set(n.recipients.map(r => workerName(r.worker)))].join(', ') : noteState[n.state])))))
     put(more,
       open && h('p.soft', 'Agents see a note at their next call, not in the middle of one.'),
       row?.status === 'held' && !row.pending && h('button.wide', { key: 'retry', onclick: e => act(e, 'queue', { action: 'retry', id }, 'Back in the queue', () => dialog.close()) }, 'Try again'),
-      row && !row.pending && groups.Waiting.includes(row.status) && twice('cancel', 'Cancel job', 'Tap again to cancel this job', 'wide bad',
-        e => act(e, 'queue', { action: 'cancel', id }, 'Job canceled', () => dialog.close())))
+      row && !row.cancels && (row.status === 'running' || !row.pending && groups.Waiting.includes(row.status)) && twice('cancel', 'Cancel job', 'Tap again to cancel this job', 'wide bad',
+        e => act(e, 'queue', { action: 'cancel', id }, row.status === 'running' ? 'It is canceled once its agent has ended' : 'Job canceled', () => dialog.close())))
   }
   note.button.onclick = e => {
     const text = note.box.value

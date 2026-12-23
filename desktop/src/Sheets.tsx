@@ -169,7 +169,7 @@ function JobSheet({app,job:j,diff,focus}:{app:App;job:Job;diff:boolean;focus?:st
       })}><GitFork size={15}/>Public case</button>}
       {j.status==='verified'&&<button className="btn primary" disabled={app.pendingOp} onClick={save}><Download size={15}/>Save patch</button>}
       {j.status==='held'&&!j.pending&&<button className="btn" onClick={()=>app.control('retry',j.id)}>Try again</button>}
-      {[...waits,'held'].includes(j.status)&&!j.pending&&<button className="btn" onClick={()=>app.control('cancel',j.id)}>Cancel job</button>}
+      {!j.cancels&&(j.status==='running'||[...waits,'held'].includes(j.status)&&!j.pending)&&<button className="btn" onClick={()=>app.control('cancel',j.id)}>Cancel job</button>}
       {j.status!=='verified'&&<button className="btn" onClick={app.close}>Close</button>}
       {!running(s)&&!outdated(s,j)&&waits.includes(j.status)&&
         <button className="btn primary" onClick={()=>app.open({type:'work'})}>{s.queue.paused?'Allow new work':'Run queue'}</button>}

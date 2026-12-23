@@ -116,6 +116,7 @@ fn outcome(kind: &str) -> Option<&'static str> {
 fn why(kind: &str, detail: &Value) -> Option<String> {
     let words = match (detail["stage"].as_str(), kind) {
         (None, _) => detail["why"].as_str()?,
+        (Some("dropped"), _) => "its job was cancelled",
         // Its agent may still work.
         (Some("deadline"), "unknown") => "it did not answer in time",
         (Some("transport"), "unknown") => "the connection to it broke",

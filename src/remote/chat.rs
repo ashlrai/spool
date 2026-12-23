@@ -1058,15 +1058,12 @@ impl Server {
                 .into()
             }
             Order::Job(action, id) => {
-                self.control(action, Some(id.clone()), device)?;
-                format!(
-                    "{} {id}",
-                    if action == "retry" {
-                        "Queued"
-                    } else {
-                        "Cancelled"
-                    }
-                )
+                let soon = self.control(action, Some(id.clone()), device)?["soon"] == true;
+                match action {
+                    "retry" => format!("Queued {id}"),
+                    _ if soon => format!("{id} is cancelled once its agent has ended"),
+                    _ => format!("Cancelled {id}"),
+                }
             }
             Order::Note(id, text) => {
                 self.note(id.clone(), text, device)?;

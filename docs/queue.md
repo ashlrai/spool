@@ -80,13 +80,19 @@ spend](all-in.md) first.
 | Take no new jobs for now | `spool queue pause`, then `spool queue resume` |
 | Finish what runs, then end | `spool queue stop` |
 | End sooner and go on later | `spool queue stop --checkpoint` |
-| Drop a job that waits | `spool queue cancel ID` |
+| Drop a job, also while its agent works | `spool queue cancel ID` |
 | Try a held job again | `spool queue retry ID` |
 | Ask for a finished change to be made differently | [`spool queue revise`](#send-a-patch-back) |
 | Put finished changes together on one branch | [`spool queue land`](#land-finished-changes-together) |
 
 After `stop --checkpoint`, calls that run are finished and nothing new is asked.
 Start `spool queue work` with the same options and each job goes on where it was.
+
+`cancel` ends an agent that works, with all it started. Here that takes a few seconds. On
+another computer the agent ends as soon, but its account stays taken for one more minute.
+If the worker there is older than this version of Spool, nobody can tell whether it
+ended, so the account stays taken as long as the call may last. Tests that run just then
+finish first, and if they pass, the job is done after all.
 
 ## Keep it running
 
