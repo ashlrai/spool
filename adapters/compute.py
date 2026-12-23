@@ -92,6 +92,8 @@ def mac_available(path):
     lib.CFRelease.argtypes, lib.CFRelease.restype = [ref], None
     raw = os.fsencode(path)
     url = lib.CFURLCreateFromFileSystemRepresentation(None, raw, len(raw), True)
+    if not url:
+        return None
     key = ref.in_dll(lib, "kCFURLVolumeAvailableCapacityForImportantUsageKey")
     number, value = ref(), c.c_int64()
     if lib.CFURLCopyResourcePropertyForKey(url, key, c.byref(number), None) and number:

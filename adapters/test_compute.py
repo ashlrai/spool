@@ -115,6 +115,27 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(read("macos", return_value=9000 * m.GIB), 1000)
         self.assertEqual(read("linux", return_value=300 * m.GIB), 40)
 
+    def test_mac_available_stops_if_corefoundation_returns_no_url(self):
+        class CoreFoundation:
+            @staticmethod
+            def CFURLCreateFromFileSystemRepresentation(*_args):
+                return None
+
+            @staticmethod
+            def CFURLCopyResourcePropertyForKey(*_args):
+                raise AssertionError("must not query a null url")
+
+            @staticmethod
+            def CFNumberGetValue(*_args):
+                raise AssertionError("must not read a null number")
+
+            @staticmethod
+            def CFRelease(*_args):
+                raise AssertionError("must not release a null url")
+
+        with patch.object(m.c, "CDLL", return_value=CoreFoundation()):
+            self.assertIsNone(m.mac_available("/Users/example"))
+
     @unittest.skipUnless(sys.platform == "darwin", "CoreFoundation")
     def test_the_real_reading_of_a_mac_is_at_least_what_is_free(self):
         usage = self.usage(Path.home())
