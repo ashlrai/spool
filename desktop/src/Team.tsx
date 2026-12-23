@@ -1,9 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import {
-  ArrowLeft, ArrowRight, ArrowUpRight, BookOpen, CheckCheck, ChevronRight, Copy, Eye, FileText, Inbox,
-  LockKeyhole, Mail, MessageSquare, Pencil, Plus, RefreshCw, Reply, Search,
-  Play, Send, Trash2, Users, X,
-} from 'lucide-react'
+import { ArrowLeft, BookOpen, CheckCheck, ChevronRight, Copy, Eye, FileText, Inbox, LockKeyhole, Mail, MessageSquare, Pencil, Plus, RefreshCw, Reply, Search, Play, Send, Trash2, Users, X } from 'lucide-react'
 import { useLasting } from './lasting'
 import { Brand, identityMark } from './brands'
 import { MemberMark, memberName } from './members'
@@ -259,7 +255,7 @@ function TeamView({app,thread,back}:TeamProps){
       {page==='mail'&&app.snapshot&&Object.keys(app.snapshot.workers).every(id=>id==='search')&&
         <div className="tmStarter">
           <span>{app.snapshot.workers.search?'The offline search worker only solves its practice case.':'This factory has no enabled model.'} To get worker replies, create or open a factory with a local model.</span>
-          <button className="link" onClick={()=>app.open({type:'factory'})}>Set up a local model <ArrowUpRight size={14}/></button>
+          <button className="link" onClick={()=>app.open({type:'factory'})}>Set up a local model</button>
         </div>}
       {!total?<Empty icon={page==='memory'?BookOpen:page==='mail'?Inbox:Users}
         title={query?'No matches':page==='memory'?'No memories yet':page==='mail'?'No messages here':'No members yet'}
@@ -813,7 +809,7 @@ function WorkDialog({app,team,items,members,stale,refresh,close,openReply}:WorkP
           <button className="btn" disabled={running} onClick={close}>{reviewing&&!changed?'Cancel':'Close'}</button>}
         {reviewing&&!changed&&(confirm?<button className="btn primary" disabled={!ready} onClick={()=>void run()}>
           <Play size={14}/>Run {count} {count===1?'reply':'replies'}</button>:
-          <button className="btn primary" disabled={!ready} onClick={()=>{setBody(null);setConfirm(true)}}>Review selected <ArrowRight size={14}/></button>)}
+          <button className="btn primary" disabled={!ready} onClick={()=>{setBody(null);setConfirm(true)}}>Review selected</button>)}
       </div>
   </DialogFrame>
 }
