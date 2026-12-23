@@ -152,9 +152,13 @@ pub(super) fn run(
             r.expect == expected,
             "{}",
             if r.existing {
-                "this Slack reply was already relayed to this member under another approval"
+                format!(
+                    "this Slack reply was already relayed to {agent} as {} under another approval, see team read --kind message --id {}",
+                    r.id, r.id
+                )
             } else {
                 "relay changed, review this Slack reply again by running this without --expect"
+                    .into()
             }
         );
         receipt = json!({"id":r.id,"source":source,"root":r.root,"agent":agent,

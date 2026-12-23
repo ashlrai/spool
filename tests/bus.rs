@@ -491,6 +491,38 @@ fn relay_says_when_an_outdated_approval_was_already_relayed() {
 }
 
 #[test]
+fn relay_names_the_existing_copy_when_an_outdated_approval_fails() {
+    let s = Workspace::new();
+    let (scope, source) = s.relay_source();
+    let args = format!("bus --expect-pool {scope} relay --source {source} --agent qa");
+    let old = s.ok(&args)["expect"].as_str().unwrap().to_owned();
+    s.input(
+        "team send --from operator --to other --id unrelated",
+        json!({"text":"PRIVATE_ORDINARY"}),
+        true,
+    );
+    let new = s.ok(&args)["expect"].as_str().unwrap().to_owned();
+    let receipt = s.ok(&format!("{args} --expect {new}"));
+    let id = receipt["id"].as_str().unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(s.0.path())
+        .args(format!("{args} --expect {old}").split_ascii_whitespace())
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let message = format!(
+        "this Slack reply was already relayed to qa as {id} under another approval, see team read --kind message --id {id}"
+    );
+    assert!(stderr.contains(&message), "{stderr}");
+    assert_eq!(
+        s.ok(&format!("team read --kind message --id {id}"))["text"],
+        "PRIVATE_FROM_SLACK"
+    );
+}
+
+#[test]
 fn relay_says_how_to_review_again_after_the_team_changed() {
     let s = Workspace::new();
     let (scope, source) = s.relay_source();
