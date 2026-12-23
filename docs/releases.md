@@ -270,7 +270,8 @@ the form and not that a point is true.
 
 ### Try a change of the build
 
-This builds and opens every package of a branch you pushed. It signs and releases nothing:
+This builds and opens every package of a branch you pushed. It signs the Mac app with a key
+made for this run alone and releases nothing:
 
 ```sh
 gh workflow run release.yml --ref YOUR_BRANCH
