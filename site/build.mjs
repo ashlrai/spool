@@ -201,22 +201,38 @@ const data = [
 ]
 const graph = nodes => JSON.stringify({ '@context': 'https://schema.org', '@graph': nodes }).replace(/</g, '\\u003c')
 
-/* Every coding agent that Spool can start, from the table it starts them by. Those without
-   a `kind` have an adapter of their own, and `tried` says that another one did a job. */
-const table = JSON.parse(read('adapters/agents.json'))
+/* What Spool works with, for the front page and for llms.txt. Coding agents come from the table it
+   starts them by. Those without a `kind` have an adapter of their own, and `tried` says that
+   another one did a job. */
+const table = JSON.parse(read('adapters/agents.json')), others = JSON.parse(read('adapters/works.json'))
 const agents = table.filter(({ program }, i, all) => program && i === all.findIndex(one => one.program === program))
 // One that Spool can start itself, such as OpenClaw, stands with those and not twice.
-const persistent = table.filter(({ kind, name }) => kind === 'persistent' && !agents.some(one => one.name === name))
+const alone = table.filter(({ kind, name }) => kind === 'persistent' && !agents.some(one => one.name === name))
+const done = rows => rows.filter(({ kind, tried }) => !kind || tried).length
+const works = [
+  ['Coding agents', `Spool starts them on your computer, gives each one a job and checks what comes back. ${done(agents)} of these have finished jobs here. The others start the way their makers document.`,
+    agents.map(({ id, name, mark, kind, tried }) => ({ name, mark, ...kind ? {
+      how: `${tried ? 'Has finished jobs here.' : 'Starts the way its maker documents. Not tried here yet.'} \`--connect ${id} --project FOLDER\``, page: 'docs/providers.md#use-any-other-agent',
+    } : { how: `Has finished jobs here. Spool reads what is left of its plan. \`--connect ${id}\``, page: 'docs/providers.md#choose-the-accounts' } }))],
+  ['Persistent agents', `Each has a computer of its own. It takes an open job, proves the change and sends it. ${done(alone)} of these have done so here.`,
+    alone.map(({ name, mark, needs, tried }) => ({ name, mark, how: `${tried ? 'Has finished jobs here.' : 'Not tried here yet.'} ${needs}.`, page: 'docs/persistent-agents.md#what-each-one-needs' }))],
+  ['Apps for many agents', 'Come as you are. Spool goes on from the workspaces you have there.',
+    JSON.parse(read('adapters/workbenches.json')).map(({ name, mark, folder }) => ({ name, mark, how: `Connect an agent with one of its workspaces as the project. They are in \`${folder}\`.`, page: 'docs/providers.md#go-on-from-another-app' }))],
+  ['Models', 'With a key, with a plan, or at home without either.', others.models],
+  ['Chat', 'Ask how it goes, give a job a hint, start or stop work.', others.chat],
+  ['Where it runs', 'On what you have, and it lands on GitHub.', others.places],
+]
+// The app says which marks have one color. Those turn white in the dark.
+const mono = new Set([...read('desktop/src/brands/catalog.ts').matchAll(/^  '?([\w-]+)'?: 'mono',/gm)].map(([, mark]) => mark))
 const logo = mark => {
-  const picture = read(`desktop/public/brands/${mark}.svg`)
-  write(`marks/${mark}.svg`, picture)
-  return `<img${picture.includes('currentColor') ? ' class="ink"' : ''} src="/marks/${mark}.svg" alt="" width="28" height="28" loading="lazy">`
+  write(`marks/${mark}.svg`, read(`desktop/public/brands/${mark}.svg`))
+  return `<img${mono.has(mark) ? ' class="ink"' : ''} src="/marks/${mark}.svg" alt="" width="28" height="28" loading="lazy">`
 }
-const row = ({ mark, name }) => `<li>${logo(mark)}${safe(name)}</li>`
-Object.assign(facts, {
-  'coding agents': agents.map(row).join(''), tried: agents.filter(({ kind, tried }) => !kind || tried).length,
-  'persistent agents': persistent.map(row).join(''), 'persistent tried': persistent.filter(({ tried }) => tried).length,
-})
+const worksRow = ({ name, mark, how, page }) => {
+  const [file, part] = page.split('#')
+  return `<li><a href="${pages.get(file)}${part ? '#' + part : ''}">${logo(mark)}${safe(name)}<span>${safe(how).replace(/`([^`]+)`/g, '<code>$1</code>')}</span></a></li>`
+}
+facts['works with'] = works.map(([name, about, rows]) => `<section><div><h3>${name}</h3><p>${about}</p></div><ul>${rows.map(worksRow).join('')}</ul></section>`).join('\n      ')
 
 /** Writes a page, its Markdown and the picture that stands beside a link to it.
     The first page, without its middle, is the frame of all others. */
@@ -323,6 +339,7 @@ const full = everything.map(file => `<!-- ${SITE}${pages.get(file)} -->\n\n${toM
 write('llms-full.txt', full)
 write('llms.txt', fill(read('site/llms.txt'), {
   size: `${Math.round(full.length / 1000)} KB`,
+  'works with': works.map(([name, about, rows]) => `### ${name}\n\n${about}\n\n${rows.map(({ name, how }) => `- ${name}: ${how}`).join('\n')}`).join('\n\n'),
   pages: list.flatMap(({ pages }) => pages.map(({ file, name }) => `- [${name}](${away(file, '')}): ${texts.get(file).about}`)).join('\n'),
 }))
 write('404.md', `# There is no page at this address\n\nEvery page of Spool: ${SITE}/llms.txt\nThe documentation: ${SITE}/docs.md\n`)
