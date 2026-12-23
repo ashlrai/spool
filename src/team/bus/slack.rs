@@ -353,7 +353,12 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
             }
         }
         Action::Reconcile { .. } => match delivery::pending(pool, &state, &opts.id) {
-            Ok(pending) if pending.get("sender_sha256").and_then(Value::as_str).is_none() => {
+            Ok(pending)
+                if pending
+                    .get("sender_sha256")
+                    .and_then(Value::as_str)
+                    .is_none() =>
+            {
                 return Ok(hold("sender_unbound"));
             }
             Ok(_) => false,
@@ -364,7 +369,12 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
         },
         Action::Replies { .. } => !delivered(pool, &state, scope, &opts.id),
         Action::Check { pending: true, .. } => match delivery::pending(pool, &state, &opts.id) {
-            Ok(pending) if pending.get("sender_sha256").and_then(Value::as_str).is_none() => {
+            Ok(pending)
+                if pending
+                    .get("sender_sha256")
+                    .and_then(Value::as_str)
+                    .is_none() =>
+            {
                 return Ok(hold("sender_unbound"));
             }
             Ok(_) => false,
