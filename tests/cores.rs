@@ -345,3 +345,30 @@ fn a_single_check_only_creates_the_core_locks_it_needs() {
         "created {locks} core lock files for {all} allowed cores"
     );
 }
+
+#[test]
+fn padded_given_cores_keeps_priority_and_does_not_wait() {
+    let place = Place::new();
+    place.json("pool", &["compute", "--cores", "1"]);
+    let _core = place.hold("0");
+    let mut check = Command::new(env!("CARGO_BIN_EXE_spool"));
+    place.set(&mut check, "app", &["check", "--all"]);
+    let mut child = check.env("SPOOL_CORES", " 2 ").spawn().unwrap();
+    let start = Instant::now();
+    let done = loop {
+        if child.try_wait().unwrap().is_some() {
+            break true;
+        }
+        if start.elapsed() > Duration::from_secs(5) {
+            let _ = child.kill();
+            break false;
+        }
+        thread::sleep(Duration::from_millis(20));
+    };
+    assert!(done, "check with padded SPOOL_CORES waited for shared cores");
+    assert_eq!(end(child)["ran"], 2);
+    let log = place.log();
+    let start = log.iter().filter(|line| line.starts_with("check"));
+    let same = start.filter(|line| line.ends_with(&format!(" {}", nice())));
+    assert_eq!(same.count(), 2, "{log:?}");
+}

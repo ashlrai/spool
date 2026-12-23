@@ -37,7 +37,7 @@ thread_local!(static MINE: Cell<usize> = const { Cell::new(0) });
 pub(crate) fn begin(shift: bool, work: bool) {
     let given = std::env::var(GIVEN)
         .ok()
-        .and_then(|n| n.parse().ok())
+        .and_then(|n| n.trim().parse().ok())
         .filter(|&n| n > 0);
     let terminal = || stdin().is_terminal() || stdout().is_terminal() || stderr().is_terminal();
     let ci = || {
