@@ -1266,7 +1266,9 @@ fn consume(
                 || opts
                     .at_most
                     .is_some_and(|most| began.elapsed().as_secs() >= most);
-            pause = !ends && (pause || timed && !stopping && crate::upkeep::pause(began));
+            let new =
+                || crate::upkeep::pause(began) || improve::newest::aim(queue.state, true).is_some();
+            pause = !ends && (pause || timed && !stopping && new());
             stopping = stopping || ends || pause;
             if stopping && active.is_empty() {
                 break;

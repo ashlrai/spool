@@ -78,7 +78,18 @@ impl Help {
     }
 }
 
-const KINDS: [Kind; 9] = [
+const KINDS: [Kind; 10] = [
+    Kind {
+        name: NEWEST,
+        says: "Spool went back to its former version",
+        after: 0,
+        // It goes on well, but the cause is still in there.
+        fails: 0,
+        source: Some("src/queue/work.rs"),
+        helps: &[Help::Say(
+            "Look for the cause in what changed between the two versions",
+        )],
+    },
     Kind {
         name: CLOSED,
         says: "macOS could start no new program",
@@ -186,6 +197,7 @@ const KINDS: [Kind; 9] = [
 ];
 pub(crate) const ENDED: &str = "ended";
 pub(crate) const CLOSED: &str = "closed";
+pub(crate) const NEWEST: &str = "newest";
 pub(crate) const CRASH: &str = "crash";
 const QUEUE: &str = "queue";
 pub(crate) const LANDING: &str = "landing";
@@ -307,7 +319,7 @@ impl Event {
 
     /// Whether it holds up nobody else.
     fn alone(&self) -> bool {
-        [WORKER, CRASH].contains(&self.kind.as_str())
+        [WORKER, CRASH, NEWEST].contains(&self.kind.as_str())
     }
 
     /// For a person.
@@ -321,6 +333,7 @@ impl Event {
         match (self.kind.as_str(), self.key.as_str()) {
             (ENDED, again::SHIFT) => format!("The shift {says} {time} ago"),
             (ENDED, _) => format!("The improvement loop {says} {time} ago"),
+            (NEWEST, _) => format!("{says} {time} ago"),
             (CRASH, "spool") => format!("A process of Spool {says} {time} ago"),
             (CRASH, name) => format!("{name}, which Spool started, {says} {time} ago"),
             (WORKER, name) => {
@@ -402,6 +415,8 @@ impl Looker {
         }
         self.next = Some(Instant::now() + EVERY);
         again::look(state);
+        // One that cannot tell now does so at the next look.
+        let _ = improve::newest::look(pool, state);
         // It never holds up the work it looks at. The next one tries again.
         let _ = self.see(pool, state, idle, now());
     }
@@ -419,6 +434,7 @@ impl Looker {
         found.extend(resting(pool, &ledger));
         found.extend(self.crashes.look());
         found.extend(crashes::guard());
+        found.extend(improve::newest::event(state));
         let last = std::mem::take(&mut self.last);
         let began = match last.as_of + LATE > at {
             true => last.began,

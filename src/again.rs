@@ -27,8 +27,9 @@ use std::{
 pub(crate) const SHIFT: &str = "queue";
 /// Ran longer than this, and the next end is not the fault of the last start.
 const LONG: u64 = 600;
-/// The longest pause for a new version.
+/// The longest pause for an update. One that is there already takes a moment.
 const PAUSE: u64 = 900;
+const MOMENT: u64 = 60;
 /// Minutes before each try. A repair that lands meanwhile waits no longer than that.
 const PAUSES: [u64; 6] = [0, 1, 2, 4, 8, 10];
 
@@ -113,8 +114,9 @@ fn change(change: impl FnOnce(&mut Run)) {
 }
 
 /// It lets go of its lock, and the new version takes it.
-pub(crate) fn pause() {
-    change(|run| run.back = now() + PAUSE);
+pub(crate) fn pause(ready: bool) {
+    let pause = if ready { MOMENT } else { PAUSE };
+    change(|run| run.back = now() + pause);
 }
 
 /// This process ends now, as it should or with an error.
@@ -271,6 +273,9 @@ fn kept(state: &Path, run: &Run) -> bool {
 }
 
 fn again(state: &Path, name: &str, mut run: Run) -> Result<Child> {
+    if let Some(program) = improve::newest::fell(state, name == SHIFT, &run.program) {
+        run.program = program;
+    }
     run.tries = run.vain() + 1;
     run.tried = now();
     let seconds = run.ends.saturating_sub(now()).max(1);
