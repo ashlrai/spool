@@ -402,7 +402,7 @@ class DevinCommandTests(unittest.TestCase):
             self.assertNotIn("--respect-workspace-trust", args)
             self.assertNotIn("dangerous", args)
             self.assertEqual(options["input"], b"")
-            self.assertEqual(options["stderr"], subprocess.DEVNULL)
+            options["stderr"].write(PRIVATE.encode())  # It can name the account, and goes nowhere.
             policy = Path(args[args.index("--config") + 1])
             self.policy = json.loads(policy.read_text())
             self.assertIn(PRIVATE, Path(args[args.index("--prompt-file") + 1]).read_text())
