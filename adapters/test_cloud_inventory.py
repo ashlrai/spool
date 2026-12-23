@@ -206,6 +206,22 @@ class InventoryTests(unittest.TestCase):
         self.assertFalse(r.stdout)
         self.assertNotIn(b"PRIVATE",r.stderr)
 
+    @unittest.skipIf(cloud.WINDOWS, "process groups are POSIX only")
+    def test_helper_left_by_an_exited_cli_is_stopped(self):
+        for status in (0, 4):
+            late = f"import time;time.sleep(1);open('late{status}','w')"
+            code = ("import subprocess,sys;"
+                    f"subprocess.Popen([sys.executable,'-I','-S','-c',{late!r}],stdout=subprocess.DEVNULL);"
+                    f"print('ok');sys.exit({status})")
+            args = ["-I", "-S", "-c", code]
+            if status:
+                with self.assertRaises(OSError):
+                    cloud.run(sys.executable, args, self.root, time.monotonic() + 5)
+            else:
+                self.assertEqual(cloud.run(sys.executable, args, self.root, time.monotonic() + 5), "ok\n")
+        time.sleep(2.5)
+        self.assertEqual(list(self.root.glob("late*")), [])
+
     def test_windows_cmd_shim_counts_as_installed_cli(self):
         shim = self.root / "codex.cmd"
         shim.write_bytes(b"never execute")
@@ -316,6 +332,7 @@ class InventoryTests(unittest.TestCase):
             return Mock(result=result)
 
         with patch.object(cloud, "background", background), \
+                patch.object(os, "killpg", create=True), \
                 patch.object(subprocess, "Popen", return_value=child), \
                 patch.object(cloud, "executable", return_value=self.root / "codex"):
             row = cloud.probe("codex", time.monotonic() + 16)
@@ -347,6 +364,7 @@ class InventoryTests(unittest.TestCase):
                 return b"[]"
 
         class FakeChild:
+            pid = 42
             returncode = 0
             stdout = FakeStream()
 
@@ -360,6 +378,7 @@ class InventoryTests(unittest.TestCase):
 
         with patch.object(cloud, "MAC", True), patch.object(cloud, "WINDOWS", False), \
                 patch.object(Path, "is_file", lambda p: p.as_posix() == "/usr/bin/sandbox-exec"), \
+                patch.object(os, "killpg", create=True), \
                 patch.object(subprocess, "Popen", side_effect=popen):
             self.assertEqual(cloud.run(self.root / "claude", list(ACTIVE), self.root,
                                        time.monotonic() + 5, profile=link_home / ".claude"), "[]")
