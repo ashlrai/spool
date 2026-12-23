@@ -108,16 +108,17 @@ say("something/new", more=1)
         self.assertLessEqual({("reading", "sum.py", False), ("testing", "cargo test", True), ("editing", "edit_file", False)}, found)
 
     def test_why_it_did_not_finish(self):
-        for error, why in (
-            (dict(kind="authRequired", message="PRIVATE"), "the agent is not signed in"),
-            (dict(kind="modelError", message="PRIVATE", quota=dict(limitKind="tierLimit", resetsAtMs=1)), "the plan of the agent is used up"),
-            (dict(kind="stepLimit", message="PRIVATE"), "the agent did not finish"),
+        for error, why, status, until in (
+            (dict(kind="authRequired", message="PRIVATE"), "not signed in", "worker_stopped", None),
+            (dict(kind="modelError", message="PRIVATE", quota=dict(limitKind="tierLimit", resetsAtMs=1790000000500)), "rate limit", "quota_paused", 1790000000),
+            (dict(kind="modelError", message="PRIVATE", quota=dict(limitKind="tierLimit")), "rate limit", "quota_paused", None),
+            (dict(kind="stepLimit", message="PRIVATE"), "did not finish", "worker_stopped", None),
         ):
-            with self.subTest(why):
-                do = f'end("failed", error=dict({error!r}, retryable=False))'
+            with self.subTest(error):
                 self.program("muse", MUSE)
-                done = self.worker(do=do, provider="command", program=("muse", "exec", "{prompt}"))
-                self.assertEqual(done.returncode, 68)
+                done = self.worker(do=f'end("failed", error=dict({error!r}, retryable=False))', provider="command", program=("muse", "exec", "{prompt}"))
+                receipt = json.loads(done.stdout)
+                self.assertEqual((receipt["status"], receipt.get("resets_at")), (status, until))
                 self.assertIn(why, done.stderr)
                 self.assertNotIn("PRIVATE", done.stdout + done.stderr)
 

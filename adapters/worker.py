@@ -74,6 +74,10 @@ class Refusal(Exception):
     """A static error safe to show without leaking provider output."""
 
 
+class SignedOut(Refusal):
+    """The provider does not take this sign-in or key any more."""
+
+
 class Ended(Exception):
     """The call is over without a usable answer. Its exit code and receipt tell
     the engine how. See docs/protocol.md."""
@@ -104,9 +108,13 @@ class WorkerStopped(Ended):
 
 
 class QuotaPaused(Ended, Refusal):
-    """The provider rejected this request at its rate limit."""
+    """The provider rejected this request at its limit, and may say until when."""
 
     code, status = 75, "quota_paused"
+
+    def __init__(self, until=None):
+        super().__init__("the rate limit of the provider is reached")
+        self.until = until if type(until) is int else None
 
 
 class Reading:
@@ -765,7 +773,10 @@ def api_request(args, task, role):
         # For HTTP workers, require a status from a fixed HTTPS provider.
         # A CLI exit, a loopback server or model text cannot attest to this.
         if provider in API and response.status == 429:
-            raise QuotaPaused("the rate limit of the provider is reached")
+            wait = response.headers.get("retry-after", "")
+            raise QuotaPaused(int(time.time()) + int(wait) + 1 if wait.isdecimal() else None)
+        if provider in API and response.status == 401:
+            raise SignedOut("the provider does not take this key")
         require(response.status == 200, f"provider HTTP {response.status}")
         raw = response.read(LIMIT + 1)
         require(len(raw) <= LIMIT, "provider output too large")
@@ -929,6 +940,23 @@ def require_claude_builtins(plugins):
         allowed.remove(name)
 
 
+def claude_error(events):
+    """The fixed word that Claude Code has for why its last request failed, and
+    when the limit starts over. No model can write these two."""
+    error = until = None
+    for event in events:
+        if event.get("type") == "assistant":
+            error = event.get("error")
+        elif event.get("type") == "rate_limit_event":
+            limit = event["rate_limit_info"]
+            # A limit of one model says nothing about the others of the account.
+            if limit["status"] == "rejected" and limit.get("rateLimitType") in ("five_hour", "seven_day"):
+                until = limit.get("resetsAt")
+    if error in ("authentication_failed", "oauth_org_not_allowed"):
+        raise SignedOut("the agent is not signed in")
+    return error, until
+
+
 def shows_only(event):
     """Whether a line of Claude Code is only for a display, such as "redraw" or an
     estimate. New versions add such lines anywhere, even before the first event.
@@ -1020,6 +1048,7 @@ def claude_result(text, code, *, reading=None, expected_model=None):
     # SDKResultMessage keeps subtype=success even for a terminal API error.
     # https://code.claude.com/docs/en/agent-sdk/typescript#sdkresultmessage
     if result["is_error"] is True:
+        _, until = claude_error(events)
         # The model may have begun, or something new happened. Only a refusal without that is a pause.
         require(not shown)
         require(code == 1 and status in (None, "rejected"))
@@ -1042,7 +1071,7 @@ def claude_result(text, code, *, reading=None, expected_model=None):
         require(result["modelUsage"] == {})
         require_zero_usage(result["usage"])
         require_zero_usage(message["usage"])
-        raise QuotaPaused("the rate limit of the provider is reached")
+        raise QuotaPaused(until)
 
     require(code == 0 and result["is_error"] is False)
     require(result["num_turns"] == 1 and result["stop_reason"] == "end_turn")
@@ -1484,8 +1513,8 @@ def common(event):
 def stream_reply(provider, output):
     """The last thing the agent said and the tokens it used, from an event
     stream. None when the CLI printed only text."""
-    said = first = wrong = None
-    finished, steps = False, Steps()
+    said = first = None
+    finished, wrong, steps = False, {}, Steps()
     for line in output:
         if first is None:
             with suppress(ValueError):
@@ -1508,8 +1537,15 @@ def stream_reply(provider, output):
                 finished, wrong = kind == "turn.completed", event.get("error") or {}
     if first is None:
         return None
-    require(finished or not wrong or wrong.get("kind") != "authRequired", "the agent is not signed in")
-    require(finished or not wrong or not wrong.get("quota"), "the plan of the agent is used up")
+    if not finished:
+        if wrong.get("kind") == "authRequired":
+            raise SignedOut("the agent is not signed in")
+        if wrong.get("quota"):
+            raise QuotaPaused((wrong["quota"].get("resetsAtMs") or 0) // 1000 or None)
+        output.seek(0)
+        error, until = claude_error(decode(line.decode()) for line in output)
+        if error == "rate_limit":
+            raise QuotaPaused(until)
     require(finished and isinstance(said, str) and len(said.encode()) <= LIMIT, "the agent did not finish")
     return said, total(steps.used())
 
@@ -1555,12 +1591,14 @@ def run_cli(args, argv, prompt, cwd, env, tmp, errors=subprocess.DEVNULL):
                 env=env,
                 # The alarm has to come first. It also ends what the agent started.
                 timeout=args.timeout if WINDOWS else 2 * args.timeout,
-                check=not args.quota_events,
+                check=False,
             )
         # A stream repeats the assistant reply in the final result.
         limit = 3 * LIMIT if args.quota_events else LIMIT
         output.seek(0)
         reply = None if args.quota_events else stream_reply(args.provider, output)
+        if not args.quota_events:
+            completed.check_returncode()
         if reply:
             return reply[0], completed.returncode, reply[1]
         output.seek(0)
@@ -1979,7 +2017,9 @@ def acp_reply(stdin, lines, task, room, scratch):
                 send(id=message["id"], error={"code": -32601, "message": "Method not found"})
             elif not method and message["id"] == number:
                 error = message.get("error")
-                require(not error, "the agent is not signed in" if error and error["code"] == -32000 else "the agent reported an error")
+                if error and error["code"] == -32000:
+                    raise SignedOut("the agent is not signed in")
+                require(not error, "the agent reported an error")
                 return message["result"]
 
     offers = {"fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False, "session": {"tokenUsage": {}}}
@@ -2474,6 +2514,8 @@ def main():
         stage = args.reading.stage
         if isinstance(error, (TimeoutError, subprocess.TimeoutExpired)):
             stage = "deadline"
+        if isinstance(error, SignedOut):
+            stage = "signed_out"
         # Spool up to 0.1.8 refuses a receipt with a stage. Only pools made for it have this option.
         raise WorkerStopped(None if args.stop_events else stage) from error
     finally:
@@ -2498,6 +2540,8 @@ if __name__ == "__main__":
         receipt = {"version": 1, "status": end.status}
         if isinstance(end, WorkerStopped) and end.args[0]:
             receipt["stage"] = end.args[0]
+        if isinstance(end, QuotaPaused) and end.until:
+            receipt["resets_at"] = end.until
         sys.stdout.buffer.write(json.dumps(receipt, separators=(",", ":")).encode())
         print(reason(end.__cause__ or end), file=sys.stderr)
         sys.exit(end.code)
