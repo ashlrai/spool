@@ -37,7 +37,10 @@ jobs:
             fi
             echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
           fi
+          # spool check indexes the whole tree. The checkout in spool/ is another
+          # repository, and Git on Windows refuses to add one it cannot read.
+          printf 'spool/\n' > .gitignore
           git init -q -b main
-          git add checks.json hello.py test_hello.py other.py test_other.py
+          git add .gitignore checks.json hello.py test_hello.py other.py test_other.py
           git -c user.name=Op -c user.email=op@localhost -c commit.gpgsign=false commit -qm Start
       - uses: ./spool

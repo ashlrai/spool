@@ -266,6 +266,13 @@ class ActionFileTests(unittest.TestCase):
         self.assertLess(check, save)
 
 
+class ExampleWorkflowTests(unittest.TestCase):
+    def test_the_example_repository_leaves_out_the_nested_checkout(self):
+        text = Path(__file__).resolve().parents[1].joinpath(".github/workflows/example.yml").read_text(encoding="utf-8")
+        self.assertIn("printf 'spool/\\n' > .gitignore", text)
+        self.assertIn("git add .gitignore checks.json hello.py test_hello.py other.py test_other.py", text)
+
+
 class CommandTests(unittest.TestCase):
     def test_check_args_pass_only_the_inputs_that_are_set(self):
         memory = Path("/tmp/memory")

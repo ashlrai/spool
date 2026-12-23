@@ -1,0 +1,67 @@
+# Changelog
+
+What is new in each version of Spool, the newest first. In a terminal,
+`spool changelog` shows what came since the version you had before.
+
+## v0.1.10 (2026-12-23)
+
+This version gives the app its own look and needs far less of your computer while it is open. It also keeps more of your agents busy.
+
+### New
+
+- **The app looks like Spool.** Home begins with the loop from the name. Each running job is a bead on its thread, and beside it stand the agents who could work, with what is left of their limits. A click on a bead shows what that agent does right now.
+- **It leaves your computer alone.** An open Home took up to 64% of one processor while agents worked. Now it takes 2 to 3%.
+- **More of your agents work at once.** While the answer of an agent is checked on your computer, that agent already starts the next job. Before, more than half of the places of a plan could stand idle.
+- **The phone page is for everyone.** It works with a keyboard, a screen reader, large text and on 320 pixels. What you type stays on the phone until it has arrived. [How to connect a phone](https://github.com/ashlrai/spool/blob/v0.1.10/docs/phone.md)
+- **One bad change no longer holds back the others.** When a branch fails on GitHub although it passed here, Spool finds the change that breaks it, leaves it out and ships the rest. [More](https://github.com/ashlrai/spool/blob/v0.1.10/docs/improve.md)
+
+### Repaired
+
+- On a Mac, starting a program could end in a crash of Spool's own copy. The job then looked like a failed check or a stopped agent.
+- A job that only waits for a busy agent was shown as blocked.
+- A failed check of a helper written in Swift made macOS show a crash.
+- A queue job failed when somebody took the last free place just before it started.
+
+Spool made 325 of the changes since v0.1.9 by itself. For each, one agent wrote it, another judged it, and the checks had the last word.
+
+## v0.1.9 (2026-12-22)
+
+This version lets agents use apps and look at what they build, makes every page of the app begin with its answer, and repairs what the first release got wrong under load.
+
+**If you have v0.1.8:** quit the app and replace it by hand this once. Its updater refuses a version that Apple has not notarized. The new one [takes it](https://github.com/ashlrai/spool/blob/v0.1.9/docs/releases.md#keep-spool-up-to-date) when GitHub confirms where it was built. Your pool, limits and jobs stay. The scripts beside your pool are renewed when they are next needed, except those you changed. `spool queue status` and `spool improve status` now list what is open and the 20 that ended last. A script that needs all of them passes `--all`.
+
+### New
+
+- **Agents use Mac apps in the background.** List an app for a worker, and Claude Code or Codex reads its windows as text, presses and types, while the pointer, the keyboard and the window in front stay yours. [How to allow it, and what it never does](https://github.com/ashlrai/spool/blob/v0.1.9/docs/hands.md)
+- **They look at what they build.** A shell inside a fence lets an agent on a Mac start the browser tests of its copy and look at the page. [More](https://github.com/ashlrai/spool/blob/v0.1.9/docs/providers.md#let-it-test-in-a-browser)
+- **More agents.** Any agent that speaks the Agent Client Protocol can take jobs. We tried it with Cursor. [More](https://github.com/ashlrai/spool/blob/v0.1.9/docs/providers.md#use-any-other-agent)
+- **An app that answers first.** Live shows who works on what along the last hour. Home begins with what got done since you left. Resources says what each agent needs to go on, and whether each plan lasts until it starts over.
+- **Spool in the menu bar.** On a Mac, closing the window leaves it there. It shows what runs, what needs you and what is left of each plan.
+- **Keys and accounts in the app.** The value of a key goes in once and never comes back out.
+- **From patch to branch.** `spool queue land` puts finished jobs on a branch, after your checks passed on all of them together. A patch can go back with a comment, and jobs can come from GitHub issues with a label you choose.
+- **A first list of checks** for any project, with `spool check --write`. With `--list` it only shows it.
+- **Quicker answers.** With `--learn`, a job goes to whoever delivers it soonest. Replayed on 189 real jobs, the mean time to a written change fell from 350 to 195 seconds.
+- **Disks stay free.** While it works, Spool clears what it no longer needs when space gets short, and stops taking local jobs before a disk is full.
+
+### Repaired
+
+- Other commands failed with "maintenance is updating software" while Spool looked for updates.
+- After a crash or a restart, a call with an unclear end kept its agent's place for good. Now it runs out, and the job goes on.
+- One slow or failed usage reading stopped a whole account. Now the last one counts until it is five minutes old.
+- An update never reached the scripts beside an existing pool.
+- The command line for Linux on Arm needed glibc 2.39. Now both Linux files start from 2.34 on, as in Ubuntu 22.04 and Debian 12.
+
+Spool made 422 of the changes since v0.1.8 by itself. For each, one agent wrote it, another judged it, and the checks had the last word.
+
+## v0.1.8 (2026-12-22)
+
+This is the first public release. The agents, models and computers you already have share the work, check each other, and ship what holds up, day and night.
+
+### What it does
+
+- **Everything you have on one page.** Claude Code, Codex, Grok Build, Devin, Antigravity, models by key, models on your own computers, and every computer you reach over SSH, with what each plan has left and when it comes back.
+- **It hands out the work.** A job goes to whoever suits it and is free. When a plan runs dry or a computer freezes, the next one takes over with everything found so far.
+- **It checks before it keeps.** A change needs a test that fails without it. An agent on another account judges it, and your own checks have the last word.
+- **It improves itself.** The loop looks for its own next improvement, day and night. Dozens of the commits in this repository are its own. Their author is Spool.
+- **You can watch, or not.** Follow every call live and leave a note for an agent at work, in the app, on your phone, or from Telegram, Slack, Discord or email.
+- **It keeps your keys.** Agents can use a key from the vault without ever seeing it.

@@ -275,7 +275,15 @@ fn standalone_client_config_starts_a_read_only_server_and_preserves_legacy_frami
         .iter()
         .map(|v| v["name"].as_str().unwrap())
         .collect::<Vec<_>>();
-    assert_eq!(names, ["spool_team_brief", "spool_team_inbox"]);
+    assert_eq!(
+        names,
+        [
+            "spool_team_brief",
+            "spool_team_inbox",
+            "spool_docs",
+            "spool_changelog"
+        ]
+    );
     let response = s.request(
         3,
         "tools/call",
@@ -314,7 +322,7 @@ fn modern_contributions_use_bound_sender_and_survive_only_while_the_team_is_shar
             .as_array()
             .unwrap()
             .len(),
-        5
+        7
     );
     let note = s.call(
         3,
