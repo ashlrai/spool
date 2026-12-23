@@ -4,7 +4,7 @@
    installed. Run `node site/build.mjs FOLDER` to look at the result. */
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, posix } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parse, plain } from '../desktop/src/markdown.mjs'
@@ -158,9 +158,10 @@ const facts = {
   day: long(release.date),
   sizes: `${Math.min(...sizes)} to ${Math.max(...sizes)} MB`,
   ...Object.fromEntries(apps.map(([target, { url }]) => [target, url])),
-  'macos first': release.notarized
-    ? 'Unzip it and move Spool to Applications. macOS asks once whether you want to open it.'
-    : `Unzip it and move Spool to Applications. Apple has not checked this app, so macOS stops it once: open it, click <b>Done</b>, then <a href="https://support.apple.com/en-us/102445">Open Anyway</a> in System Settings, under Privacy &amp; Security.`,
+  // A Mac app comes as a disk image. Older releases have only a zip.
+  'macos first': (apps[0][1].url.endsWith('.dmg') ? 'Open it and drag Spool into Applications. ' : 'Unzip it and move Spool to Applications. ') + (release.notarized
+    ? 'macOS asks once whether you want to open it.'
+    : `Apple has not checked this app, so macOS stops it once: open Spool, click <b>Done</b>, then <a href="https://support.apple.com/en-us/102445">Open Anyway</a> in System Settings, under Privacy &amp; Security.`),
   written: written
     ? `Spool’s own agents wrote <a href="${REPO}/commits/main?author=spool@localhost">${written.toLocaleString('en-US')} of its ${all.toLocaleString('en-US')} changes</a> so far.`
     : 'Agents write most of Spool.',
@@ -190,10 +191,8 @@ const table = JSON.parse(read('adapters/agents.json'))
 const agents = table.filter(({ program }, i, all) => program && i === all.findIndex(one => one.program === program))
 // Its maker does not say whether Muse works with GitHub. So it waits for its first job here.
 const personal = table.filter(({ kind, id, tried }) => kind === 'persistent' && (tried || id !== 'meta-muse'))
-// Whose maker keeps the mark for itself gets a message, as in the app.
-const message = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>'
 const row = ({ mark, name }) => {
-  const file = `desktop/public/brands/${mark}.svg`, picture = existsSync(join(ROOT, file)) ? read(file) : message
+  const picture = read(`desktop/public/brands/${mark}.svg`)
   write(`marks/${mark}.svg`, picture)
   return `<li><img${picture.includes('currentColor') ? ' class="ink"' : ''} src="/marks/${mark}.svg" alt="" width="28" height="28" loading="lazy">${safe(name)}</li>`
 }
@@ -214,7 +213,7 @@ function page(file, address, { title, about, nodes, main, words }) {
   })
   write(`${name}.html`, fill(main ? frame.replace(/<main[^]*<\/main>/, () => main) : frame, {
     ...facts, title: safe(title), about: safe(about), address: SITE + address, markdown: `/${name}.md`, data: graph(nodes), picture: SITE + picture,
-    'picture says': words ? `${safe(words)}, in Spool’s letters above its endless loop.` : 'Every tool in one loop. Beside it, sixty-four tools as beads on one endless loop.',
+    'picture says': words ? `${safe(words)}, in Spool’s letters above its endless loop.` : 'Every tool in one loop. Beside it, the agents at work as beads on an endless loop. Below, spools of thread show what is left of each plan.',
   }))
   write(`${name}.md`, toMarkdown(file))
   map.push({ address, day: changed[file] })

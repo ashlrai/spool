@@ -6,6 +6,7 @@ mod worker;
 use serde_json::{Value, json};
 use std::{
     fs,
+    io::Write,
     path::Path,
     process::{Command, Stdio},
     thread,
@@ -1211,4 +1212,119 @@ fn a_new_model_gets_one_job_in_twenty() {
     };
     assert_eq!(ways("new-8"), [ASTRA.0]);
     assert_eq!(ways("new-9"), [SOL.0]);
+}
+
+/// What an account shares with its maker must never be private. So the mission has to say
+/// that it is public, and GitHub has to say the same.
+#[cfg(unix)]
+#[test]
+fn an_account_that_is_shared_gets_only_what_everybody_can_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fleet::new(&["open", "plan"]);
+    let mut pool: Value =
+        serde_json::from_slice(&fs::read(f.root().join("pool.json")).unwrap()).unwrap();
+    pool["groups"]["open"]["shared"] = json!(true);
+    fs::write(f.root().join("pool.json"), pool.to_string()).unwrap();
+    let write = |more: Value| {
+        f.mission("job");
+        let file = f.root().join("m.json");
+        let mut mission: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        for (key, value) in more.as_object().unwrap() {
+            mission[key] = value.clone();
+        }
+        fs::write(&file, mission.to_string()).unwrap();
+    };
+    let gh = f.root().join("bin/gh");
+    fs::create_dir(gh.parent().unwrap()).unwrap();
+    let hub = |visibility: &str| {
+        // It knows this one repository, and nobody asks it for anything else.
+        let script = format!(
+            "#!/bin/sh\n[ \"$*\" = 'repo view --json visibility --jq .visibility -- \
+             https://github.com/acme/app' ] && {visibility}\n"
+        );
+        fs::write(&gh, script).unwrap();
+        fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    let path = std::env::var("PATH").unwrap();
+    let path = format!("{}:{path}", gh.parent().unwrap().display());
+    let ask = |args: &[&str]| {
+        let out = f.command(args).env("PATH", &path).output().unwrap();
+        let text = [&out.stdout[..], &out.stderr].concat();
+        (out.status.success(), String::from_utf8(text).unwrap())
+    };
+    let run = |id: &str, action: &[&str]| {
+        let fixed = ["run", "m.json", "--allow", "subscription", "--id", id];
+        ask(&[&fixed[..], action].concat())
+    };
+    hub("echo PUBLIC");
+    // It is the usual first choice, but nothing says that this job is public.
+    write(json!({}));
+    assert!(run("first", &[]).0);
+    assert_eq!(f.calls(), "job plan\n");
+    for more in [json!({}), json!({"allow_resources":["open"]})] {
+        write(more);
+        let (fine, why) = run("named", &["--action", "open"]);
+        assert!(!fine && why.contains("this job is not public"), "{why}");
+    }
+    // The mission says so, but this folder comes from nowhere.
+    write(json!({"public":true}));
+    let batch = json!({"version":1,"jobs":[{"id":"one","mission":"m.json"}]});
+    fs::write(f.root().join("batch.json"), batch.to_string()).unwrap();
+    let refused = |why: &str| {
+        for args in [
+            &["run", "m.json", "--id", "no", "--allow", "subscription"][..],
+            &["queue", "add", "m.json", "--id", "no"],
+            &[
+                "batch",
+                "batch.json",
+                "--id",
+                "no",
+                "--allow",
+                "subscription",
+            ],
+        ] {
+            let (fine, said) = ask(args);
+            assert!(
+                !fine && said.contains("does not say that this repository is public"),
+                "{why}: {said}"
+            );
+        }
+    };
+    refused("no repository");
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .current_dir(f.root())
+            .args(args)
+            .output();
+        assert!(out.unwrap().status.success());
+    };
+    git(&["init", "-q"]);
+    refused("no origin");
+    git(&["remote", "add", "origin", "https://github.com/acme/app"]);
+    for answer in [
+        "echo PRIVATE",
+        "echo INTERNAL",
+        "exit 1",
+        "{ echo PUBLIC; exit 1; }",
+    ] {
+        hub(answer);
+        refused(answer);
+    }
+    assert_eq!(f.calls(), "job plan\n");
+    hub("echo PUBLIC");
+    let (fine, said) = run("second", &[]);
+    assert!(fine, "{said}");
+    assert_eq!(f.calls(), "job plan\njob open\n");
+    assert!(ask(&["queue", "add", "m.json", "--id", "third"]).0);
+    f.json(&["queue", "work", "--allow", "subscription"]);
+    assert_eq!(f.calls(), "job plan\njob open\njob open\n");
+    // What the person says of a change is not public, even if the change is.
+    let revise = ["queue", "revise", "third", "--id", "fourth"];
+    let mut asked = f.command(&revise).stdin(Stdio::piped()).spawn().unwrap();
+    let mut remark = asked.stdin.take().unwrap();
+    write!(remark, r#"{{"text":"Our customer needs it shorter."}}"#).unwrap();
+    drop(remark);
+    assert!(asked.wait().unwrap().success());
+    f.json(&["queue", "work", "--allow", "subscription"]);
+    assert_eq!(f.calls(), "job plan\njob open\njob open\njob plan\n");
 }

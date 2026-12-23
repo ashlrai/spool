@@ -134,6 +134,7 @@ export const brandTones = {
   droid: 'mono',
   goose: 'mono',
   hermes: 'mono',
+  instinct: 'mono',
   junie: 'color',
   muse: 'color',
   openhands: 'mono',

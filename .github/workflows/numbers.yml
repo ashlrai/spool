@@ -1,0 +1,29 @@
+name: Numbers
+# Counts what docs/numbers.md says and writes it to the branch `numbers`, where the
+# website and the README read it. Nothing lands on main for it.
+on:
+  schedule:
+    - cron: '23 */2 * * *'
+  workflow_dispatch:
+  # What counts, and how, has changed.
+  push:
+    branches: [main]
+    paths: [adapters/public_numbers.py, .github/workflows/numbers.yml]
+permissions: {}
+concurrency: numbers
+
+jobs:
+  count:
+    if: github.repository == 'ashlrai/spool'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      # Every branch with its whole history, and the right to push one.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - run: python3 -B adapters/public_numbers.py --publish --topic built-with-spool
+        env:
+          GH_TOKEN: ${{ github.token }}
