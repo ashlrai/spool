@@ -903,7 +903,13 @@ fn prepare_does_not_read_the_pool_when_the_directory_exists() {
     let dest = "PRIVATE work";
     fs::create_dir(root.join(dest)).unwrap();
     let pool = root.join("counted-pool.json");
-    assert!(Command::new("mkfifo").arg(&pool).status().unwrap().success());
+    assert!(
+        Command::new("mkfifo")
+            .arg(&pool)
+            .status()
+            .unwrap()
+            .success()
+    );
     let mut child = Command::new(env!("CARGO_BIN_EXE_spool"))
         .current_dir(root)
         .args([
