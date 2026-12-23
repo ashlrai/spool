@@ -561,6 +561,10 @@ class Email:
                     yield dict(row, cursor=self.position())
                 else:
                     yield dict(event="cursor", cursor=self.position())
+            else:
+                if nxt - 1 > self.after:
+                    self.after = nxt - 1
+                    yield dict(event="cursor", cursor=self.position())
         except (imaplib.IMAP4.error, OSError):
             raise Trouble("offline") from None
         finally:
