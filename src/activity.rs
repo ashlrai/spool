@@ -2,7 +2,9 @@
 //! behind the live view. It carries IDs, times and outcomes only, never a goal,
 //! a reply, a source file or the text of a note.
 use crate::{
-    hands, queue, show,
+    hands,
+    models::name,
+    queue, show,
     store::{Record, now},
 };
 use anyhow::{Context, Result, ensure};
@@ -37,6 +39,9 @@ pub(crate) struct Call {
     pub(crate) event: usize,
     pub(crate) worker: String,
     pub(crate) role: String,
+    /// The model that did it, how hard it thought and how fast it was, once it ended.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) uses: Option<String>,
     pub(crate) step: u64,
     start: u64,
     /// Absent while the agent is still working.
@@ -147,6 +152,7 @@ pub(crate) fn trace(record: &Record, alive: bool) -> (Vec<Call>, Vec<Mark>) {
             {
                 call.outcome = outcome;
                 call.why = why(kind, detail);
+                call.uses = name::noted(detail);
                 call.tokens = detail["tokens"].as_u64();
                 call.elapsed_ms = detail["elapsed_ms"].as_u64();
                 call.end = Some(match call.elapsed_ms {
@@ -168,6 +174,7 @@ pub(crate) fn trace(record: &Record, alive: bool) -> (Vec<Call>, Vec<Mark>) {
                         tokens: None,
                         worker: worker.as_str().unwrap_or("").into(),
                         role: text("role").unwrap_or_default(),
+                        uses: None,
                         step,
                         start: at,
                         end: None,
@@ -313,6 +320,7 @@ pub fn run(state: &Path, options: &Options) -> Result<Value> {
                         elapsed_ms: a.end.map(|end| (end - a.start) * 1000).filter(|ms| *ms > 0),
                         outcome: a.outcome,
                         why: None,
+                        uses: None,
                         notes: 0,
                         tokens: None,
                     }],

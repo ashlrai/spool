@@ -93,7 +93,12 @@ def observe():
         with open(SWIFT, "rb", opener=lambda path, flags: os.open(path, flags | flag)) as helper:
             result = subprocess.run(["/usr/bin/swift", "-"], stdin=helper, stdout=subprocess.PIPE,
                                     timeout=25, check=True, **options)
-        return validate(result.stdout, int(time.time()))
+        data = validate(result.stdout, int(time.time()))
+        # The helper's own stderr is discarded, so name the setting here.
+        if data["state"] == "permission_unavailable":
+            print("roster reader lacks Accessibility access; allow the app running it in System Settings > "
+                  "Privacy & Security > Accessibility, then retry", file=sys.stderr)
+        return data
     except (OSError, subprocess.SubprocessError, ValueError, RecursionError):
         return empty("failed")
 

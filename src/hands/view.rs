@@ -153,11 +153,9 @@ impl Part {
             (role, _) => {
                 let mut word = String::new();
                 for c in role.chars().filter(char::is_ascii_alphabetic).take(40) {
-                    word += if c.is_uppercase() && !word.is_empty() {
-                        " "
-                    } else {
-                        ""
-                    };
+                    if c.is_uppercase() && !word.is_empty() {
+                        word.push(' ');
+                    }
                     word.extend(c.to_lowercase());
                 }
                 return word;

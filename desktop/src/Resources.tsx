@@ -10,7 +10,7 @@ import { SpoolGauge } from './Spools'
 import { Team } from './Team'
 import { FleetMap } from './Topology'
 import type { InboxThread, Page, TopologyReport } from './types'
-import { Dot, Empty, IconButton, SearchBox, State, Switch, useWidth, WorkerLabel, WorkerNames } from './ui'
+import { Dot, Empty, IconButton, ModelLine, SearchBox, State, Switch, useWidth, WorkerLabel, WorkerNames } from './ui'
 import { useReport } from './useReport'
 import type { App } from './useSpool'
 import { wordsOf } from './vault'
@@ -35,8 +35,9 @@ function Account({row:r,app,report,grid,leads}:{row:Row;app:App;report:TopologyR
   // Each fact stands once. What is used up and when it starts over is said beside it.
   const note=mode!=='limited'?r.why:r.until&&r.until!==left?.at?'Until '+moment(r.until):left?.share===0?undefined:r.why
   return <li className={'rsRow rs-'+mode} data-thread={r.mark} onClick={e=>{if(!(e.target as Element).closest('button'))open()}}>
-    <span className="rsWho"><RowMark row={r}/><span><button className="rsName" title={r.name} onClick={open}>{r.name}</button>{r.kind!=='local'&&r.kind!=='computer'&&<small>{kinds[r.kind]}</small>}</span></span>
-    <span className="rsWhat">{r.detail&&<span title={r.detail}>{r.model&&brandKey(r.model)&&<Brand id={r.model} size={14}/>}<span>{r.detail}</span></span>}
+    <span className="rsWho"><RowMark row={r}/><span><button className="rsName" title={r.name} onClick={open}>{r.account??r.name}</button>{r.account&&r.worker?<ModelLine id={r.worker}/>:
+      r.kind!=='local'&&r.kind!=='computer'&&<small>{kinds[r.kind]}</small>}</span></span>
+    <span className="rsWhat">{r.account?<span><span>{r.tool}</span></span>:r.detail&&<span title={r.detail}>{r.model&&brandKey(r.model)&&<Brand id={r.model} size={14}/>}<span>{r.detail}</span></span>}
       {r.host&&<small>{r.host}</small>}</span>
     <span className="rsLeft">{left?<>
       {left.share!=null&&(grid?<SpoolGauge left={left.share} old={!!left.old}/>:<i className={'rsBar'+(left.old?' old':low?' low':'')}><i style={{width:left.share+'%'}}/></i>)}

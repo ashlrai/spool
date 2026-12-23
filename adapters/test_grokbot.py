@@ -199,6 +199,17 @@ class RosterTests(unittest.TestCase):
                 self.assertEqual(launch.call_count, 1)
                 self.assertEqual(launch.call_args.args[0], ["/usr/bin/xcode-select", "--print-path"])
 
+    def test_missing_accessibility_access_names_the_setting_to_change(self):
+        with patch.object(grokbot.sys, "platform", "darwin"), patch.object(grokbot.time, "time", return_value=NOW), \
+                patch.object(grokbot.os.path, "isdir", return_value=True), \
+                patch.object(grokbot.sys, "stderr", new_callable=io.StringIO) as hint, \
+                patch.object(grokbot.subprocess, "run") as launch:
+            denied = grokbot.empty("permission_unavailable")
+            launch.return_value.returncode = 0
+            launch.return_value.stdout = json.dumps(denied).encode()
+            self.assertEqual(grokbot.observe(), denied)
+            self.assertIn("Privacy & Security > Accessibility, then retry", hint.getvalue())
+
     def test_process_errors_and_unexpected_fields_are_not_echoed(self):
         with patch.object(grokbot.sys, "platform", "darwin"), patch.object(grokbot.time, "time", return_value=NOW), \
                 patch.object(grokbot.os.path, "isdir", return_value=True), \

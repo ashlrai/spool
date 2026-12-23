@@ -168,6 +168,13 @@ def run(exe, args, cwd, deadline, *, limit=MAX_HELP, profile=None, wait=4):
             except (OSError, subprocess.TimeoutExpired):
                 pass
         raise
+    finally:
+        if not WINDOWS:
+            # A CLI that already exited can leave a helper in its group.
+            try:
+                os.killpg(child.pid, signal.SIGKILL)
+            except OSError:
+                pass
 
 
 def help_fields(text, usage):

@@ -1,0 +1,4 @@
+/* Beside what it explains. It takes no click, so it is never in the way. */
+.tip{position:fixed;z-index:20;left:0;top:0;width:max-content;max-width:min(336px,calc(100vw - 16px));padding:13px 15px 12px;pointer-events:none;
+  border:1px solid var(--edge);border-radius:12px;background:var(--float);box-shadow:0 10px 32px #0d1f4429;color:var(--text);font-size:12.5px;line-height:1.5}
+[data-theme=dark] .tip{box-shadow:0 10px 32px #0006}
