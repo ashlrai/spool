@@ -264,6 +264,12 @@ fn a_limit_was_full_when_it_started() {
         assert_eq!(claude["sure"], sure);
         assert!(!summary(&data, "claude-week").contains("At the pace of the last"));
     }
+    // An end that is more than a week away does not tell when this one started.
+    let data = week(9, 100, 5000, 169);
+    assert_eq!(
+        data["windows"]["claude-week"]["forecast"]["bps_per_hour"],
+        100
+    );
     // The first hours of a week say nothing about the rest.
     let early = |ahead| week(0, 0, 9000, ahead)["windows"]["claude-week"]["forecast"].is_null();
     assert_eq!((early(161), early(160)), (true, false));
