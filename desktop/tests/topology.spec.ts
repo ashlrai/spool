@@ -119,7 +119,7 @@ test('launch hosts, execution targets and shared slots stay distinct on the map 
   await page.setViewportSize({width:840,height:650})
   await page.clock.install()
   const {calls,errors,spot,sheet,row,open,close}=await boot(page)
-  await expect(page.getByText(/3 agents on 2 computers\. 3 ready\./)).toBeVisible()
+  await expect(page.getByText('2 agents on 1 computer and 1 agent in the cloud. 3 ready.')).toBeVisible()
   await expect(spot(/^This computer, 2 agents/)).toBeVisible()
   await expect(spot(/^Studio, 1 agent/)).toBeVisible()
   await expect(spot(/^Example hosted session, on Studio, Ready/)).toBeVisible()
@@ -258,6 +258,17 @@ test('a model kept in a folder goes by its name, and its details still tell wher
   await visit(page,'Resources')
   await open('kept')
   await expect(sheet.getByText('small--4bit',{exact:true})).toHaveAttribute('title',kept)
+  expect(errors).toEqual([])
+})
+
+test('a local server has its own mark on the map, and one that nobody knows has a cube',async({page})=>{
+  const {errors,spot}=await boot(page,s=>{
+    fleet(s)
+    const local={...s.workers.cli,billing:'local' as const,kind:'local_api' as const,model:'qwen4:35b'}
+    s.workers={ollama:{...local,provider:'ollama'},other:{...local,provider:null,model:'some-model'}}
+  })
+  await expect(spot(/^Ollama, /).locator('[data-brand=ollama]')).toBeVisible()
+  await expect(spot(/^Local server, /).locator('svg.lucide-box')).toBeVisible()
   expect(errors).toEqual([])
 })
 
