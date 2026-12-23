@@ -903,3 +903,18 @@ fn non_directory_root_and_directory_repair_paths_are_refused_before_checking() {
     assert!(!r.root().join("count").exists());
     assert!(!r.root().join(".spool").exists());
 }
+
+#[test]
+fn blank_or_malformed_repair_hint_is_refused_before_checking() {
+    let r = Repo::new();
+    for hint in ["missing-equals", "=missing-id", "missing-text=", "  =  "] {
+        let refused = r.repair(&["--hint", hint], 2);
+        let error = refused["error"].as_str().unwrap();
+        assert!(
+            error.contains("expected --hint ID=TEXT") && error.contains(&format!("{hint:?}")),
+            "{hint:?}: {error}"
+        );
+    }
+    assert!(!r.root().join("count").exists());
+    assert!(!r.root().join(".spool").exists());
+}

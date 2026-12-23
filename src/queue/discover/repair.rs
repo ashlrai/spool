@@ -142,7 +142,10 @@ impl Options {
         }
         let mut hints = Map::new();
         for hint in self.hint {
-            let (id, text) = hint.split_once('=').context("expected --hint ID=TEXT")?;
+            let (id, text) = hint
+                .split_once('=')
+                .filter(|(id, text)| !id.trim().is_empty() && !text.trim().is_empty())
+                .with_context(|| format!("expected --hint ID=TEXT: {hint:?}"))?;
             ensure!(
                 hints.insert(id.into(), text.into()).is_none(),
                 "duplicate repair hint {id:?}"
