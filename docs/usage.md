@@ -55,7 +55,7 @@ reads what it needs before it starts an agent.
 | Z.ai coding plan | Its quota page, with your key |
 | Grok, Devin Max | [Their own screens](#grok-and-devin-max) |
 | Claude Duet, OpenAI and Anthropic credits | Their usage pages, by a [reader in Chrome](browser.md) |
-| Devin | Numbers you [supply](#devin) |
+| Devin Pro | Numbers you [supply](#devin-from-another-source) |
 | Anything else | A [program of yours](#your-own-source) |
 
 [Connect your coding agents](providers.md) says how to switch each one on. Several workers on
