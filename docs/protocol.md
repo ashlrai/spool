@@ -18,7 +18,8 @@ files change. All of this needs no account.
 
 `spool schema KIND` prints the exact form of a `pool`, `mission`, `batch`, `plan`,
 `discovery`, `improvement`, `checks`, `experiment`, `cycle`, `policy`,
-`observation`, `browser`, `request` or `reply`.
+`observation`, `browser`, `request` or `reply`. `spool schema map` prints the words of
+the [map](map.md).
 
 ## How commands answer
 
@@ -255,6 +256,17 @@ again when there is more. The last one counts, also if the call is stopped.
 - Leave out what you do not know. A row without `model` counts for the [model of the
   call](#say-which-model-does-the-work). If nobody knows that one either, there is no
   [price](analytics.md#see-what-it-costs).
+
+Somebody waits for an answer of the [leader](lead.md#see-it-work). For such a request
+Spool also sets `LC_SPOOL_TEXT=1`, and a worker can print what the model thinks and says,
+piece by piece. `text` is the reply itself, in which Spool finds the answer. For any other
+request these lines are ignored.
+
+```json
+{"thought":"Two jobs wait for "}
+{"thought":"the same file."}
+{"text":"{\"brief\":\"\",\"edits\":{\"answer.json\":\"{\\\"answer\\\":\\\"Two jobs"}
+```
 
 A line holds up to 1,023 bytes. After 2,000 steps or 1 MiB the call is marked
 `truncated` and the other steps are dropped. SSH servers on macOS, Debian and Ubuntu accept

@@ -803,6 +803,28 @@ fn hold_details_are_bounded_and_do_not_consume_the_new_request_allowance() {
 }
 
 #[test]
+fn new_held_attempts_do_not_reduce_the_historical_hold_detail_limit() {
+    let f = Fixture::new();
+    f.init();
+    f.send("first", "operator", "a", None);
+    let path = f.state();
+    let mut state: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    for n in 0..32 {
+        state["messages"][format!("queued{n:02}")] = json!({"from":"operator","to":"a","at":2,
+            "acknowledged_at":null,"reply_to":null,"text":"PRIVATE_REQUEST_queued"});
+    }
+    fs::write(path, state.to_string()).unwrap();
+    f.write("a.offline", "");
+    let report = f.ok(&[
+        "work", "--agent", "a", "--live", "--jobs", "1", "--limit", "1",
+    ]);
+    assert_eq!(report["attempted"], 1, "{report}");
+    assert_eq!(report["held"], 33, "{report}");
+    assert_eq!(report["omitted"], 0, "{report}");
+    assert_eq!(report["results"].as_array().unwrap().len(), 33, "{report}");
+}
+
+#[test]
 fn a_reviewed_revision_and_exact_message_subset_exclude_other_pending_operator_messages() {
     let f = Fixture::new();
     f.init();
@@ -1420,4 +1442,25 @@ fn stale_team_revision_reports_current_revision_and_status_command() {
         );
         assert!(message.contains("spool team status"), "{message}");
     }
+}
+
+#[test]
+fn stale_inbox_revision_reports_current_revision() {
+    let f = Fixture::new();
+    f.init();
+    let stale = f.ok(&["status"])["revision"].to_string();
+    f.send("note", "operator", "a", None);
+    let current = f.ok(&["status"])["revision"].to_string();
+    assert_ne!(stale, current);
+    let out = f
+        .child(&["inbox", "--agent", "a", "--revision", &stale], None)
+        .wait_with_output()
+        .unwrap();
+    let message = String::from_utf8_lossy(&out.stderr).into_owned();
+    Fixture::result(out, false);
+    assert!(
+        message.contains(&format!("revision {current}")),
+        "{message}"
+    );
+    assert!(message.contains("restart from the first page"), "{message}");
 }

@@ -403,6 +403,19 @@ class NewsTests(unittest.TestCase):
         self.assertEqual((row["title"], row["text"], row["url"]),
                          ("v1", "ok", "https://github.com/ml-explore/mlx/releases"))
 
+    def test_a_github_release_with_missing_fields_does_not_crash(self):
+        page = json.dumps([{"message": "notice"}, {"tag_name": "v1.2.0", "published_at": None}])
+        rows = self.read("gemini-cli", page)["entries"]
+        self.assertEqual([(r["title"], r["at"], r["text"]) for r in rows], [("v1.2.0", None, "")])
+        with self.assertRaises(ValueError):
+            self.read("gemini-cli", json.dumps({"message": "rate limit"}))
+
+    def test_an_empty_feed_tag_falls_back_to_the_next_one(self):
+        page = ("<rss><channel><item><title>v1</title><published></published><pubDate>Mon, 21 Dec 2026 00:00:00 GMT</pubDate>"
+                "<content:encoded><![CDATA[]]></content:encoded><description>Real notes</description></item></channel></rss>")
+        row = self.read("slack", page)["entries"][0]
+        self.assertEqual((row["title"], time.gmtime(row["at"])[:3], row["text"]), ("v1", (2026, 12, 21), "Real notes"))
+
 
 if __name__ == "__main__":
     unittest.main()
