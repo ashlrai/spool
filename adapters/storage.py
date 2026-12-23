@@ -568,7 +568,8 @@ class Storage:
         try:
             with os.scandir(base) as items:
                 rows = [Row("leftovers", item.path, quiet=12 * HOUR) for item in items
-                        if not item.is_symlink() and not (item.name.startswith("spool-") and noted(item.path))]
+                        if not item.is_symlink()
+                        and not ((item.name.startswith("spool-") or ASIDE.fullmatch(item.name)) and noted(item.path))]
         except OSError as error:
             # What went before this still has to be reported.
             self.refused[base] = f"cannot be read ({error.strerror}), check that this temp folder exists and is yours"

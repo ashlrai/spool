@@ -785,7 +785,17 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(self.freed("--free", "all", "--leftovers", hours=0), {"checks", "leftovers"})
         self.assertEqual(list(self.root.rglob(".spool-removing-*")), [])
 
-    def pulled(self, store, name, *layers, tree="manifests/registry.ollama.ai"):
+    def test_an_interrupted_work_removal_is_not_counted_as_a_leftover(self):
+        folder = self.made()
+        told, row = self.seen(folder, "work")
+        with patch.object(storage.shutil, "rmtree", side_effect=KeyboardInterrupt), \
+                self.assertRaises(KeyboardInterrupt):
+            told.remove(row)
+        report = self.sweep()["kinds"]
+        self.assertEqual(report["work"]["items"], 1)
+        self.assertNotIn("leftovers", report)
+
+    def pulled(self, store, name, *layers, tree="manifests/registry.ollama.ai"): 
         """What Ollama leaves of a model whose layers have these names and sizes."""
         layers = [dict(digest=digest, size=size) for digest, size in layers]
         self.file(store / tree / "library" / name.replace(":", "/"), json.dumps(dict(layers=layers)).encode())
