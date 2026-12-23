@@ -175,11 +175,13 @@ function settle({at,id,x}:Shown,box:HTMLElement){
   const fits=sides.filter(s=>{const [l,t]=places[s];return l>=8&&t>=8&&l+w<=innerWidth-8&&t+h<=innerHeight-8})
   const covers=(s:keyof typeof places)=>{
     const [l,t]=places[s]
-    return [.04,.5,.96].flatMap(u=>[.1,.9].filter(v=>document.elementsFromPoint(l+w*u,t+h*v).some(e=>{const on=!box.contains(e)&&e.closest(inTheWay);return on&&!on.contains(at)}))).length
+    return [.04,.27,.5,.73,.96].flatMap(u=>[.1,.5,.9].filter(v=>document.elementsFromPoint(l+w*u,t+h*v).some(e=>{const on=!box.contains(e)&&e.closest(inTheWay);return on&&!on.contains(at)}))).length
   }
   const free=fits.map(s=>[covers(s),s] as const).reduce<readonly [number,keyof typeof places]|null>((a,b)=>a&&a[0]<=b[0]?a:b,null)?.[1]
   const before=box.dataset.side as keyof typeof places,side=last===at&&fits.includes(before)?before:free??sides[0]
   last=at
+  // Its words can be copied, but never at the cost of a button that it has to cover.
+  box.classList.toggle('over',covers(side)>0)
   const [l,t]=places[side].map(Math.round),flat=side==='below'||side==='above'
   Object.assign(box.style,{width:w+'px',height:h+'px',transform:`translate(${l}px,${t}px)`})
   box.style.setProperty('--at',Math.round(flat?Math.max(14,Math.min(cx-l,w-14)):Math.max(14,Math.min(cy-t,h-14)))+'px')

@@ -111,6 +111,14 @@ test('what comes to lie under a resting pointer says nothing until the hand move
   await expect(tip(page)).toHaveText('Another')
 })
 
+test('a button that a tip has to cover can still be pressed',async({page})=>{
+  await beside(page,`<div style="display:grid;grid-template-columns:repeat(9,1fr);gap:2px">${'<button class="btn">x</button>'.repeat(40)}<button class="btn" id="on" title="It has buttons on all of its sides">y</button>${'<button class="btn">x</button>'.repeat(40)}</div>`)
+  await page.locator('#on').hover()
+  await expect(tip(page)).toBeVisible()
+  const under=await page.evaluate(()=>{const r=document.querySelector('.tip')!.getBoundingClientRect();return document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)?.closest('button,#own')?.tagName})
+  expect(under).toBeTruthy()
+})
+
 test('in a window of 200 pixels a tip stays inside',async({page})=>{
   await beside(page,`<button class="btn" id="edge" style="position:fixed;right:0;bottom:0" title="Three agents work now, and the oldest job is done in about four minutes.">Go</button>`)
   await page.setViewportSize({width:200,height:200})
