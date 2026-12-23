@@ -128,7 +128,7 @@ for(const [name,part,open] of all)test(name,async({page})=>{
 test('each rule finds what breaks it, and only that',async({page})=>{
   await page.setContent(`<style>:root{--solid:#3f4bd1;font:430 13px/1.5 sans-serif}*{margin:0}ul{padding:0}main{background:linear-gradient(#fff,#fff)}button{height:32px;border:0;padding:0 12px;font:inherit}</style><main class="page">
     <p class="size" style="font-size:14px">Text</p><p class="weight" style="font-weight:700">Text</p><p class="contrast" style="color:#888">Text</p><p class="distance" style="padding:7px 8px">Text</p>
-    <ul class="rows"><li>Row<li>Row<li style="height:40px">Row</ul><p class="cut" style="width:30px;overflow:hidden;white-space:nowrap">A long name</p><p class="line" style="width:900px">${'Some words to read. '.repeat(20)}</p>
+    <ul class="rows"><li>Row<li>Row<li style="height:40px">Row</ul><p class="cut" style="width:30px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${'A long name. '.repeat(8)}</p><p class="line" style="width:900px">${'Some words to read. '.repeat(20)}</p>
     <div class="outer" style="border:1px solid"><p class="box" style="border:1px solid">Text</p></div><button style="background:var(--solid);color:#fff">First</button>
     <button class="filled" style="background:var(--solid);color:#fff">Second</button><button class="press" style="height:20px">Small</button></main>`)
   const found=Object.values(await page.evaluate(look,'main'))
@@ -164,7 +164,8 @@ async function look(part:string):Promise<Breaks>{
     if(px<big&&!(own?[22]:sizes).includes(px))note('size',e,px+' px, use '+(own?22:either(sizes,px)),says)
     if(!own&&!weights.includes(+s.fontWeight))note('weight',e,s.fontWeight+', use '+either(weights,+s.fontWeight),says)
     const wide=lines.map(l=>l.width), letters=Math.round(says.length/wide.reduce((a,b)=>a+b,0)*Math.max(...wide))
-    if(lines.length>1&&says.length>80&&letters>76)note('line',e,letters+' letters in a line',says)
+    // Chromium counts the hidden rest of a cut line as one more.
+    if(lines.length>1&&s.whiteSpace!=='nowrap'&&says.length>80&&letters>76)note('line',e,letters+' letters in a line',says)
   }
 
   // Text on what is behind it, in each scheme. The lines and shadows that the app draws as pictures do not count.
