@@ -549,6 +549,21 @@ impl<'a> View<'a> {
         let held = held.min_by(|a, b| a.0.total_cmp(&b.0));
         forecast(levels, holdings::length(self.pool, id), held)
     }
+
+    fn unused(&self) -> BTreeMap<String, u64> {
+        let end = |id: &String| {
+            // Shorter limits lose nothing that the longest one does not have in the end.
+            let longest = *self.chain(id).first()?;
+            let f = self.forecast(longest)?;
+            let least = f.lately.unwrap_or(f.left).min(f.left);
+            let lost = f.sure() && f.used_up_at.is_none() && least >= LITTLE as f64;
+            Some(self.all[longest].last().filter(|_| lost)?.ends_at)
+        };
+        let groups = self.pool.groups.iter();
+        groups
+            .filter_map(|(id, group)| Some((id.clone(), end(group.windows.first()?)?)))
+            .collect()
+    }
 }
 
 /// The accounts whose plan is used up before it starts over, if it goes on like this.
@@ -562,6 +577,13 @@ pub(crate) fn early(pool: &Pool, state: &Path, ledger: &Ledger, at: u64) -> BTre
     let groups = pool.groups.iter();
     let early = groups.filter(|(_, group)| group.windows.first().is_some_and(gone));
     early.map(|(id, _)| id.clone()).collect()
+}
+
+/// The accounts whose plan will not be used up, if it goes on like this, and when what
+/// is left expires.
+pub(crate) fn unused(pool: &Pool, state: &Path, ledger: &Ledger, at: u64) -> BTreeMap<String, u64> {
+    let data = json!({"windows":ledger.balances(pool, at)});
+    View::new(pool, load(state), &data, at).unused()
 }
 
 /// Adds to a usage report what will be left of each window and how its last periods

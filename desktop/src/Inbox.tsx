@@ -27,7 +27,7 @@ function about({snapshot}:App,{from,provider,account,job}:Entry,size:number):[Re
   const id=from??(provider?null:snapshot?.queue.jobs.find(j=>j.id===job)?.writer)
   if(id==='leader')return [<Mark size={size}/>,'Leader']
   // Who did not say more is "agent".
-  if(id)return [<WorkerMark id={id} size={size}/>,id==='agent'?'An agent':workerName(id)]
+  if(id)return [<WorkerMark id={id} of="model" size={size}/>,id==='agent'?'An agent':workerName(id)]
   const tool=services.find(x=>x.id===provider)
   return provider?[<Brand id={tool?.mark??provider} size={size}/>,account?nameOf(account):tool?.label]:[null]
 }

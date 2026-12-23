@@ -56,6 +56,7 @@ below the first of them. In a terminal, put commas between the IDs.
 | A message of yours to a [channel](bus.md) | Read and send it, or do not send it |
 | The [improvement loop](improve.md) | Leave a pull request closed, or look at why a release or a check fails |
 | [Updates](integrations.md) that you approved, and that something has changed since | Approve them again |
+| A [new version of Spool](releases.md#keep-spool-up-to-date) about which macOS asks you something | Install it while you are at the computer |
 | A script of Spool that you changed | Keep yours |
 | A pool file that changed | Allow the new version |
 
