@@ -127,10 +127,16 @@ import json, os, sys, time
 from pathlib import Path
 
 root = Path(sys.argv[2])
+assert "GH_TOKEN" not in os.environ and "GITHUB_TOKEN" not in os.environ
+if "--probe" in sys.argv:
+    print(json.dumps(dict(version=1, state="available", evidence="worker_ready")))
+    sys.exit(0)
+task = json.load(sys.stdin)
+if "slots.py" in task["files"]:
+    print(json.dumps(dict(brief="", edits={"slots.py": task["files"]["slots.py"].replace("total + busy", "total - busy")})))
+    sys.exit(0)
 state = json.loads((root / "scenario").read_text())
 mode = state.get("mode")
-assert "GH_TOKEN" not in os.environ and "GITHUB_TOKEN" not in os.environ
-task = json.load(sys.stdin)
 project = json.loads(task["goal"].splitlines()[-1])
 assert project == dict(title="A title @not-a-person", body=state.get("body", "PRIVATE_TASK #999"))
 assert task["version"] == 1 and task["role"] == "writer"
@@ -567,19 +573,12 @@ fn default_checks_are_fenced_unless_the_pool_names_a_fence() {
                 lab.pool.as_object_mut().unwrap().remove("check_inside");
             }
         }
-        let name = if cfg!(target_os = "linux") {
-            "bwrap"
-        } else {
-            "sandbox-exec"
-        };
-        let fence = lab.dir().join(name);
         let program = if setting == "broken" {
             "#!/bin/sh\nexit 1\n"
         } else {
             DEFAULT_FENCE
         };
-        fs::write(&fence, program).unwrap();
-        fs::set_permissions(&fence, fs::Permissions::from_mode(0o700)).unwrap();
+        default_fence(&lab, program);
         let out = lab.run(json!({"issues":[1]}), &["--yes"], "");
         if setting == "broken" {
             assert!(!out.status.success());
@@ -596,6 +595,60 @@ fn default_checks_are_fenced_unless_the_pool_names_a_fence() {
             assert_eq!(lab.records("default-fence"), ["sh", "python3", "python3"]);
         }
     }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn default_fence(lab: &Lab, program: &str) {
+    let name = if cfg!(target_os = "linux") {
+        "bwrap"
+    } else {
+        "sandbox-exec"
+    };
+    let fence = lab.dir().join(name);
+    fs::write(&fence, program).unwrap();
+    fs::set_permissions(&fence, fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_default_fence_does_not_lose_qualified_models() {
+    let mut lab = Lab::new();
+    lab.pool.as_object_mut().unwrap().remove("check_inside");
+    lab.pool["model_sources"]["lab"]["command"] = json!([
+        "python3",
+        "-I",
+        "-c",
+        "import json,time; print(json.dumps(dict(version=1, models=[dict(id='claude-opus-5-7', channels=['stable'])], observed_at=int(time.time()))))"
+    ]);
+    let worker = &mut lab.pool["resources"]["private_worker"];
+    worker["follow"] = json!({"source":"lab","channel":"stable","prefix":"claude-opus-"});
+    worker["probe"] = json!(true);
+    let dir = lab.dir();
+    fs::write(dir.join("pool.json"), lab.pool.to_string()).unwrap();
+    let qualified = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(dir)
+        .env("HOME", dir)
+        .env("TMPDIR", dir)
+        .args([
+            "--json",
+            "--pool",
+            "pool.json",
+            "models",
+            "--refresh",
+            "--qualify",
+            "--live",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        report(&qualified)["checks"]["private_worker"]["status"],
+        "verified"
+    );
+
+    default_fence(&lab, DEFAULT_FENCE);
+    let out = lab.run(json!({"issues":[1]}), &["--yes"], "");
+    assert_eq!(report(&out)["opened"][0]["issue"], 1);
+    assert_eq!(lab.records("default-fence"), ["sh", "python3", "python3"]);
 }
 
 #[test]
