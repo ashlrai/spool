@@ -48,7 +48,10 @@ elif "--probe" in sys.argv:
         left = int((root / "remaining").read_text()) - 100
         (root / "remaining").write_text(str(left))
     evidence = "PRIVATE_DIAGNOSTIC" if (root / (name + ".invalid")).exists() else "worker_ready"
-    print(json.dumps(dict(version=1,state="available",evidence=evidence)))
+    reply = dict(version=1,state="available",evidence=evidence)
+    if (root / (name + ".billing")).exists():
+        reply["billing_class"] = (root / (name + ".billing")).read_text().strip()
+    print(json.dumps(reply))
 else:
     req = json.load(sys.stdin)
     with (root / "dispatch").open("a",encoding="utf-8") as out:
@@ -1222,4 +1225,18 @@ fn live_status_overlaps_forty_probes_in_one_round() {
     assert_eq!(view["workers"].as_object().unwrap().len(), 40);
     assert_eq!(view["workers"]["w39"]["state"], "ready");
     assert!(f.root().join("width-40").exists());
+}
+
+#[test]
+fn billing_mismatch_probe_tells_the_operator_to_check_pool_json() {
+    let f = Fleet::new();
+    f.write("cpu.billing", "api");
+    let view = f.cli(&["status", "--live"]);
+    let cpu = &view["workers"]["cpu"];
+    assert_eq!(cpu["state"], "blocked");
+    assert_eq!(cpu["observation"]["evidence"], "billing_mismatch");
+    assert_eq!(
+        cpu["blocked"],
+        "probe unknown: cpu (billing_mismatch). Check its group billing in pool.json."
+    );
 }

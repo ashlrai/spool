@@ -167,6 +167,7 @@ impl Observation {
             "signed_out" => ". Sign in to its program.",
             "placeholder" => ". Fill in what its command in pool.json leaves open.",
             "workspace_invalid" => ". Its workspace has to be an empty folder.",
+            "billing_mismatch" => ". Check its group billing in pool.json.",
             "settings_missing" => {
                 ". This page names its keys and settings: \
                  https://github.com/ashlrai/spool/blob/main/docs/providers.md"
