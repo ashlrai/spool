@@ -331,5 +331,5 @@ def report():
 
 if __name__ == "__main__":
     if len(sys.argv) != 1:
-        sys.exit("cloud inventory takes no arguments")
+        sys.exit("cloud inventory takes no arguments; run it again without any")
     print(json.dumps(report(), separators=(",", ":")))
