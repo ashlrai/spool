@@ -748,8 +748,9 @@ impl View {
         );
         ensure!(
             !self.cut || target.starts_with('@'),
-            "Not all of the app was read, so more may be called {}. Use a reference.",
-            name()
+            "Not all of the app was read, so more may be called {}. Use a reference, such as:\n{}",
+            name(),
+            line.text.trim()
         );
         Ok(Some(line))
     }

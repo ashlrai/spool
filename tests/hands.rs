@@ -1058,6 +1058,33 @@ fn static_text_without_value_sets_numbered_rows_apart() {
     assert_ne!(places[0], places[1]);
 }
 
+#[test]
+fn a_cut_view_names_the_matched_reference_when_refusing_a_name() {
+    let button = view::Part {
+        role: "Button".into(),
+        name: "Add".into(),
+        does: vec!["Press".into()],
+        ..Default::default()
+    };
+    let window = view::Part {
+        role: "Window".into(),
+        name: "Shop".into(),
+        kids: vec![button],
+        ..Default::default()
+    };
+    let look = view::Look {
+        windows: vec![window],
+        cut: true,
+        ..Default::default()
+    };
+    let view = view::View::new(look, 200);
+    let why = view.target("Add").err().unwrap().to_string();
+    assert!(
+        why.contains("Use a reference, such as:\nbutton \"Add\" @"),
+        "{why}"
+    );
+}
+
 /// A window with a field, a password, a popup, a button, a text, a page and a list
 /// that is longer than what one look reads.
 #[cfg(target_os = "macos")]
