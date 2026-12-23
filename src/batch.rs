@@ -570,7 +570,10 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
                 break;
             }
             let snapshot = summary(&batch, options, &mut results, &manifest.binding);
-            save(&dir.join("report.json"), &snapshot)?;
+            let report_path = dir.join("report.json");
+            if read::<Value>(&report_path).ok().as_ref() != Some(&snapshot) {
+                save(&report_path, &snapshot)?;
+            }
             // wait_for_capacity only detects blocked -> available changes
             // after this snapshot. A short cooldown can expire during the
             // worker's join and checkpoint writes, before waiting even starts.
@@ -641,7 +644,7 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
     }
     let report = summary(&batch, options, &mut results, &manifest.binding);
     let report_path = dir.join("report.json");
-    if !options.plan && (wave > 0 || !report_path.try_exists()?) {
+    if !options.plan && read::<Value>(&report_path).ok().as_ref() != Some(&report) {
         save(&report_path, &report)?;
     }
     Ok(report)

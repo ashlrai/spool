@@ -1197,3 +1197,21 @@ fn preflight_names_the_job_and_action_on_bad_action_or_policy_conflict() {
     assert!(!batch.root().join(".spool").exists());
     assert!(!batch.root().join("calls").exists());
 }
+
+#[test]
+fn resume_never_rewrites_an_unchanged_blocked_report() {
+    let batch = Batch::new(&[("denied", "credit")]);
+    batch.run(&[], 1);
+    // Trailing whitespace is valid JSON, but any rewrite would drop it.
+    let path = batch.root().join(".spool/batches/tasks/report.json");
+    let marked = fs::read_to_string(&path).unwrap() + "\n\n";
+    let mut rewrites = 0;
+    for _ in 0..3 {
+        fs::write(&path, &marked).unwrap();
+        let blocked = batch.run(&["--resume"], 1);
+        assert_eq!(blocked["status"], "blocked");
+        rewrites += usize::from(fs::read_to_string(&path).unwrap() != marked);
+    }
+    assert_eq!(rewrites, 0);
+    assert!(!batch.root().join("calls").exists());
+}
