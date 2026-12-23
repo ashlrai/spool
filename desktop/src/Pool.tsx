@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import { ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, ChevronUp, Ellipsis, type LucideIcon } from 'lucide-react'
-import { arranged, drawn, gist, glance, helpFor, lacks, reading, resting, roughly, said, spoken, tightest, mood } from './accounts'
+import { arranged, drawn, gist, glance, helpFor, lacks, mateAllowance, reading, resting, roughly, said, spoken, tightest, mood } from './accounts'
 import { Brand } from './brands'
 import { PoolSettings, useSort } from './Customize'
 import type { LayoutState } from './layout'
@@ -82,10 +82,11 @@ export function Pool({app,state}:{app:App;state:LayoutState}){
         onClick={()=>setOpen(!open)}><Ellipsis size={17}/></button></>}</header>
     {open&&<div className="poolMenu customizeBody" role="group" aria-label="Arrange the resource pool" ref={menu}><PoolSettings app={app} state={state}/></div>}
     {!shut&&<div className="poolList" onKeyDown={keys} onScroll={count} ref={list}>{visible.map(g=>{
-      const {name,rows}=g,known=numbers(rows),ends=known.length>0&&known.every(l=>l!.ends_at),agents=rows.every(a=>a.teammate),away=closed(name),fact=away?gist(rows,app.now,pool.used):undefined
+      const {name,rows}=g,known=numbers(rows),ends=known.length>0&&known.every(l=>l!.ends_at),agents=rows.every(a=>a.kind==='Persistent agent'),away=closed(name),fact=away?gist(rows,app.now,pool.used):undefined
+      const agentNumbers=agents&&(known.length>0||rows.some(a=>mateAllowance(a,accounts,pool.used)?.number?.endsWith('%')))
       return <section key={name} aria-label={name}>
         {!mini&&<h3><button aria-expanded={!away} onClick={()=>set({closed:away?pool.closed.filter(n=>n!==name):[...pool.closed,name]})}>{name}<ChevronRight size={12}/></button>
-          {away?<span className={fact?.warn?'warn':undefined}>{fact?.warn?fact.says:rows.length}</span>:agents?known.length>0&&<><span/><span>{pool.used?'used':'left'}</span></>:(g===top||ends)&&<><span>{pool.used?'used':'left'}</span><span>{ends?'ends':'resets'}</span></>}</h3>}
+          {away?<span className={fact?.warn?'warn':undefined}>{fact?.warn?fact.says:rows.length}</span>:agents?agentNumbers&&<><span/><span>{pool.used?'used':'left'}</span></>:(g===top||ends)&&<><span>{pool.used?'used':'left'}</span><span>{ends?'ends':'resets'}</span></>}</h3>}
         {!away&&rows.map(a=><div key={a.id} className={drag===a.id?'moving':undefined} {...row(a.id)}>
           <Row app={app} a={a} mini={mini} full={full} used={pool.used} quiet={open||drag!==null} stop={a.id===stop} onStop={()=>setAt(a.id)}/></div>)}
       </section>})}
@@ -98,21 +99,21 @@ export function Pool({app,state}:{app:App;state:LayoutState}){
 }
 
 function Row({app,a,mini,full,used,quiet,stop,onStop}:{app:App;a:Account;mini:boolean;full:boolean;used:boolean;quiet:boolean;stop:boolean;onStop:()=>void}){
-  const {now}=app,s=app.snapshot!,l=tightest(a),mate=a.teammate,help=helpFor(a),threads=drawn(a)
-  const busy=a.groups.reduce((n,id)=>n+(s.groups[id]?.active??0),0),row=glance(a,now,used,busy),{known,word,number,time}=row,wait=lacks(a)
+  const {now}=app,s=app.snapshot!,l=tightest(a),mate=a.teammate,help=helpFor(a),threads=drawn(a),allowance=mateAllowance(a,s.accounts,used)
+  const busy=a.groups.reduce((n,id)=>n+(s.groups[id]?.active??0),0),{known,word,number,time}=glance(a,now,used,busy,allowance),wait=lacks(a)
   // Everything is the usual case, so the row names a share or leftovers only.
   const part=a.may_use&&a.may_use.how!=='all'?amount(a.may_use):undefined
   const own=a.kind==='Subscription'?outsideOf(app,a.id):null,context=part||own
   // With room for them, each limit has a line of its own, and the first line says how long all of it lasts.
-  const lines=full&&(!mate||threads.length>0)?a.limits:[],out=Math.min(...a.limits.map(l=>!l.only_for&&l.runs_out_at||Infinity)),sign=full&&mate?.seen_at?(mate.seen??'Seen')+', '+roughly(now-mate.seen_at)+' ago':''
+  const lines=full?a.limits:[],out=Math.min(...a.limits.map(l=>!l.only_for&&l.runs_out_at||Infinity)),sign=full&&mate?.seen_at?(mate.seen??'Seen')+', '+roughly(now-mate.seen_at)+' ago':''
   const on=useTip(()=><AccountTip s={s} a={a} now={now} used={used} outside={own?.tip}/>,quiet)
   const open=()=>help?help[2](app,a):mate?.url?app.copy(mate.url):/^(Organization|API credit)$/.test(a.kind)&&a.limits.length?app.requireTrust()&&app.open({type:'credit',account:a}):a.limits.length?app.navigate('usage'):a.workers.length===1?app.open({type:'agent',id:a.workers[0]}):app.navigate('agents')
-  return <button className={'account'+(resting(a)?' resting':'')+(lines.length||sign?' full':threads.length?'':' plain')+(context&&!mini?' part':'')+(mate?' mate '+mate.state:'')} data-thread={a.mark??''} data-account={a.id} aria-label={spoken(a,now,used)+(part?', '+part:'')+(own?'. '+own.words+(own.agents?', '+count(own.agents,'agent'):''):'')+(help?'. '+help[1]:mate?.url?'. Copy the link to that':'')}
+  return <button className={'account'+(resting(a)?' resting':'')+(lines.length||sign?' full':threads.length?'':' plain')+(context&&!mini?' part':'')+(mate?' mate '+mate.state:allowance?' mate':'')} data-thread={a.mark??''} data-account={a.id} aria-label={spoken(a,now,used,allowance)+(part?', '+part:'')+(own?'. '+own.words+(own.agents?', '+count(own.agents,'agent'):''):'')+(help?'. '+help[1]:mate?.url?'. Copy the link to that':'')}
     aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" tabIndex={stop?0:-1} onClick={open} {...on} onFocus={onStop}>
     {mini?<Ring a={a}/>:<><Brand id={a.mark??'local'} size={16}/><b className={known?undefined:'wide'}>{short(a)}</b>
       {lines.length&&!mate?(wait||out<Infinity)&&<em className={wait?'help':'warn'}>{wait?.[0]??'out in '+roughly(out-now)}</em>:<>
-        {known&&<small>{known}</small>}
-        {word?<em className={wait?'help':undefined}>{word}</em>:<><span className={'share'+(l?.runs_out_at?' warn':'')}>{number}</span>{!mate&&<time>{time}</time>}</>}</>}
+        {known&&<small className={wait?'help':undefined}>{known}</small>}
+        {word?<em className={wait?'help':undefined}>{word}</em>:<><span className={'share'+(l?.runs_out_at?' warn':'')} aria-hidden={number==='∞'||undefined}>{number}</span>{!mate&&!allowance&&<time>{time}</time>}</>}</>}
       {context&&<small className="may">{part&&<span>{part}</span>}{own&&<span>{own.words}{own.agents>0&&' '+own.agents}</span>}</small>}
       {lines.length>0?lines.map(l=><Line key={l.id} l={l} now={now} used={used}/>):threads.length>0&&<span className="threads">{threads.map(l=><Strand key={l.id} l={l}/>)}</span>}
       {sign&&<span className="sign">{sign}</span>}</>}
@@ -166,7 +167,7 @@ export function AccountTip({s,a,now,used,outside}:{s:Snapshot;a:Account;now:numb
     const state=workerState(s,id,s.workers[id]).toLowerCase()
     idle.set(state,[...idle.get(state)??[],workerName(id)])
   }
-  const others=s.accounts?.filter(o=>o.uses===a.id)??[],uses=s.accounts?.find(o=>o.id===a.uses)
+  const others=s.accounts?.filter(o=>o.uses===a.id)??[],allowance=mateAllowance(a,s.accounts,used)
   return <div className="accountTip" data-thread={a.mark??''}>
     <header><Brand id={a.mark??'local'} size={20}/><span><b>{a.name}</b>
       <small>{a.kind}{a.maker&&a.maker!==a.name&&' from '+a.maker}{a.tool&&a.tool!==a.name&&', through '+a.tool}</small></span></header>
@@ -195,7 +196,7 @@ export function AccountTip({s,a,now,used,outside}:{s:Snapshot;a:Account;now:numb
       {jobs.length>4&&<li>and {jobs.length-4} more</li>}
       {[...idle].map(([state,names])=><li key={state}><b>{names.join(', ')}</b> {state}</li>)}
       {others.map(o=><li key={o.id}><b>{o.name}</b> draws from it too</li>)}</ul>}
-    {uses&&<p>Uses the {uses.name.replace(/ subscription$/,'')} subscription.</p>}
+    {allowance&&<p>{allowance.says.replace(/^./,c=>c.toUpperCase())}.</p>}
     {[a.note,a.cost?.jobs&&a.cost.says,a.about].map(text=>text&&<p key={text}>{tidy(text)}</p>)}
   </div>
 }
