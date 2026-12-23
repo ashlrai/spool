@@ -102,7 +102,9 @@ of the Shop test app from `tests/hands.rs`:
 python3 -B bench/hands.py target/debug/spool /path/to/Demo.app
 ```
 
-The three jobs in `hands-shop.json` are smoke cases, not the twenty-job target.
+The six jobs in `hands-shop.json` are smoke cases, not the twenty-job target.
+They check the empty order, the size popup, the embedded page, finding the
+last item beyond the short view, and adding and replacing an order summary.
 Use `--workload FILE` for another fixture and write a JSON list of jobs with
 unique IDs. Each step names `see`, `press`, `type` or `wait`, then its arguments
 without the app name, and lists the text that must appear in the answer. Use
@@ -132,4 +134,17 @@ window:
 
 ```powershell
 python -B -m unittest discover -s bench -p test_hands_windows.py
+```
+
+On an interactive Windows test desktop, opt into the separate UI Automation
+check. It displays Shop, reads only that process's window, sends no input,
+and closes Shop when the test ends:
+
+```powershell
+$env:SPOOL_TEST_UIA = '1'
+try {
+    python -B -m unittest discover -s bench -p test_hands_windows.py
+} finally {
+    Remove-Item Env:SPOOL_TEST_UIA
+}
 ```

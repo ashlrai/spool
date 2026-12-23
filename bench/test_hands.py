@@ -15,7 +15,8 @@ class WorkloadTests(unittest.TestCase):
     def test_shop_workload_matches_the_smoke_scenarios(self):
         jobs = hands.load(hands.WORKLOAD)
         self.assertEqual([j["id"] for j in jobs],
-                         ["add-an-order", "read-the-size-menu", "read-the-embedded-page"])
+                         ["add-an-order", "read-the-size-menu", "read-the-embedded-page",
+                          "read-the-empty-order", "find-the-last-item", "replace-the-order-summary"])
 
     def test_rejects_empty_workloads_and_non_fixture_steps(self):
         with tempfile.TemporaryDirectory() as directory:

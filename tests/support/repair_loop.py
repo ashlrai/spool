@@ -110,7 +110,12 @@ def forge(root, args):
     row = {"number": list(CASES).index(name) + 1, "isCrossRepository": False, "baseRefName": "main"}
     row["url"] = f"{FORGE}/pull/{row['number']}"
     if args[1] == "list":
-        print(json.dumps([row] if receipt.exists() and json.loads(receipt.read_text())["head"] == branch else []))
+        exists = receipt.exists() and json.loads(receipt.read_text())["head"] == branch
+        stop = root / "stop-after-repeat"
+        if exists and name == "rubygems" and stop.exists():
+            subprocess.run([stop.read_text(), "queue", "stop"], cwd=root, check=True, stdout=subprocess.DEVNULL)
+            stop.unlink()
+        print(json.dumps([row] if exists else []))
         return
     assert args[args.index("--base") + 1] == "main"
     assert args[args.index("--body-file") + 1] == "-"

@@ -323,16 +323,18 @@ fn recurring_repairs_open_one_tested_pr_per_new_advisory_within_the_hour() {
     }
     f.json(&["improve", "run", "improve.json", "--plan"]);
     assert!(!root.join("npm.queries").exists());
+    fs::write(root.join("stop-after-repeat"), env!("CARGO_BIN_EXE_spool")).unwrap();
     let report = f.json(&[
         "improve",
         "run",
         "improve.json",
         "--for-seconds",
-        "12",
+        "180",
         "--interval-seconds",
         "1",
     ]);
     assert_ne!(report["repairs"]["status"], "error", "{report}");
+    assert_eq!(report["status"], "stopped", "{report}");
     let published: u64 = fs::read_to_string(root.join("published"))
         .expect("the loop never made its initial advisory scan")
         .parse()
@@ -342,6 +344,11 @@ fn recurring_repairs_open_one_tested_pr_per_new_advisory_within_the_hour() {
         f.git(&[&[git_dir.as_str()][..], args].concat())
     };
     for (ecosystem, files, _) in cases {
+        assert_eq!(
+            report["repairs"]["ecosystems"][ecosystem]["proposals"][0]["delivery"]["status"],
+            "already_opened",
+            "{report}"
+        );
         let queries = fs::read_to_string(root.join(format!("{ecosystem}.queries"))).unwrap();
         assert!(queries.starts_with("0\n"), "{ecosystem}: {queries:?}");
         assert!(
