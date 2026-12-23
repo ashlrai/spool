@@ -118,6 +118,35 @@ fn first_change_clock(f: &Factory, args: &[&str]) -> std::process::Output {
 
 #[cfg(unix)]
 #[test]
+#[ignore = "offline performance fixture; run explicitly with --ignored --nocapture"]
+fn first_change_clock_with_a_one_second_check() {
+    let f = first_change_fixture();
+    let app = f.root().join("app");
+    fs::write(
+        app.join("Makefile"),
+        "test-hello:\n\tsleep 1\n\tpython3 -B -m unittest test_hello\n",
+    )
+    .unwrap();
+    f.commit("Run one slow check");
+    f.program(json!({"aim":"Let a greeting name its recipient.",
+        "areas":[{"id":"hello","files":["hello.py"],"tests":["test_hello.py"],
+            "test":["make","test-hello"],"parallel_proof_seconds":60}],
+        "judges":["bob"],"budget":4}));
+    let spool = std::env::var("SPOOL_FIRST_CHANGE_EXEC").ok();
+    let args = spool
+        .as_deref()
+        .map_or_else(Vec::new, |path| vec!["--spool", path]);
+    let run = first_change_clock(&f, &args);
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    println!("{}", String::from_utf8_lossy(&run.stdout));
+}
+
+#[cfg(unix)]
+#[test]
 fn first_change_clock_times_setup_checks_and_a_proven_change() {
     let f = first_change_fixture();
     let head = f.git(&["rev-parse", "HEAD"]);
@@ -4425,6 +4454,85 @@ fn a_queued_proof_has_time_for_three_test_runs() {
     let mission: Value =
         serde_json::from_slice(&fs::read(job.join("mission.json")).unwrap()).unwrap();
     assert_eq!(mission["timeout_ms"], 90_000, "{mission}");
+}
+
+#[test]
+fn a_queued_parallel_proof_budget_covers_serial_fallback_and_setup() {
+    let f = Factory::new();
+    f.program(
+        json!({"timeout_ms":1000,"areas":[{"id":"mean","files":["code_.py"],
+        "tests":["check.py"],"test":[PYTHON,"-B","check.py"],"parallel_proof_seconds":1190}]}),
+    );
+    f.pass();
+    f.pass();
+    let job = fs::read_dir(f.root().join(".spool/queue/jobs"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let mission: Value =
+        serde_json::from_slice(&fs::read(job.join("mission.json")).unwrap()).unwrap();
+    assert_eq!(mission["timeout_ms"], 3_600_000, "{mission}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_queue_worker_can_run_both_proof_sides_on_four_cores() {
+    let size = std::mem::size_of::<libc::cpu_set_t>();
+    // SAFETY: Both affinity calls get a live cpu_set_t of the specified size.
+    let (mut available, mut four): (libc::cpu_set_t, libc::cpu_set_t) =
+        unsafe { std::mem::zeroed() };
+    assert_eq!(
+        unsafe { libc::sched_getaffinity(0, size, &mut available) },
+        0
+    );
+    let first: Vec<_> = (0..libc::CPU_SETSIZE as usize)
+        .filter(|&cpu| unsafe { libc::CPU_ISSET(cpu, &available) })
+        .take(4)
+        .collect();
+    if first.len() != 4 {
+        return;
+    }
+    for cpu in first {
+        unsafe { libc::CPU_SET(cpu, &mut four) };
+    }
+
+    let f = Factory::new();
+    let scratch = f.root().join("scratch");
+    fs::create_dir(&scratch).unwrap();
+    let check = r#"from pathlib import Path
+import sys, time
+root = Path(sys.argv[1])
+side = "after" if 'if rows else' in Path('code_.py').read_text() else "before"
+(root / side).touch()
+while not (root / ("before" if side == "after" else "after")).exists():
+    time.sleep(0.01)
+assert side == "after"
+"#;
+    f.changes(FIXED, check, "Return zero for an empty list.");
+    f.program(
+        json!({"areas":[{"id":"mean","files":["code_.py"],"tests":["check.py"],
+        "test":[PYTHON,"-B","check.py",f.root()],"parallel_proof_seconds":10}]}),
+    );
+    f.pass();
+    let mut work = f.spool(&["queue", "work", "--live"]);
+    work.env("TMPDIR", &scratch).env_remove("SPOOL_CORES");
+    // SAFETY: sched_setaffinity only changes the new child's affinity.
+    unsafe {
+        work.pre_exec(move || {
+            if libc::sched_setaffinity(0, size, &four) == 0 {
+                Ok(())
+            } else {
+                Err(std::io::Error::last_os_error())
+            }
+        });
+    }
+    let out = work.output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert!(f.root().join("before").exists(), "{out:?}");
+    assert!(f.root().join("after").exists(), "{out:?}");
+    assert_eq!(f.pass()["open"][0]["state"], "judging");
 }
 
 #[test]
