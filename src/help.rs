@@ -484,6 +484,7 @@ spool team sync --grok-bot
 spool team --expect-pool=DIGEST promote --id ask --mission mission.json --revision 1
 spool teammates
 spool teammates --refresh
+spool teammates --hand dot --issue 12
 spool outside
 spool outside --off
 spool team proposal offer mission.json --agent desk --id slots

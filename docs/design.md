@@ -39,7 +39,8 @@ only you can decide.
   and the traces of that work say what to improve next. A tool that cannot keep its own
   project going would not keep yours. ([improve.rs](../src/queue/improve.rs))
 - **Everything is open.** You can read each line, [each
-  change](https://github.com/ashlrai/spool/commits/main) and who wrote it before you trust it.
+  change](https://github.com/ashlrai/spool/commits/main) and who wrote it before you trust it,
+  and [count yourself](numbers.md) how many of them a check has proven.
   Spool comes out of two years of daily work with agents and several
   [earlier open tools](https://github.com/ashlrai?tab=repositories).
 
