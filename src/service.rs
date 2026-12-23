@@ -948,7 +948,18 @@ impl Keeper<'_> {
         let (done, error) = match command.stdin(Stdio::null()).output() {
             Ok(out) => {
                 let told = |raw: &[u8]| serde_json::from_slice(raw).unwrap_or(Value::Null);
-                (told(&out.stdout), told(&out.stderr)["error"].take())
+                let mut error = told(&out.stderr)["error"].take();
+                if error.is_null() && !out.status.success() {
+                    let said = String::from_utf8_lossy(&out.stderr);
+                    let said = said.trim();
+                    let why = if said.is_empty() || out.status.code().is_none() {
+                        out.status.to_string()
+                    } else {
+                        said.chars().take(500).collect()
+                    };
+                    error = json!(why);
+                }
+                (told(&out.stdout), error)
             }
             Err(err) => (Value::Null, json!(err.to_string())),
         };

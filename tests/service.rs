@@ -1062,3 +1062,26 @@ fn stopping_one_command_does_not_report_another_as_finishing() {
     place.until("end of the queue", || place.kept().is_empty());
     place.end();
 }
+
+#[test]
+fn upkeep_logs_plain_errors_when_it_fails() {
+    let place = Place::new();
+    place.start("queue work --live --for-seconds 1");
+    let broken = r#"#!/bin/sh
+here=${0%/*}
+case "$*" in
+*" upkeep "*) echo "disk full" >&2; exit 1;;
+esac
+exec "$here/real" "$@"
+"#;
+    let new = place.tools().join("broken");
+    executable(&new, broken);
+    fs::rename(new, place.program()).unwrap();
+    let before = place.events("upkeep").len();
+    place.until("two more upkeeps", || {
+        place.events("upkeep").len() >= before + 2
+    });
+    let last = place.events("upkeep").pop().unwrap();
+    assert!(says(&last, "error", "disk full"), "{last}");
+    place.end();
+}
