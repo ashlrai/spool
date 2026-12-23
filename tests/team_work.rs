@@ -1233,6 +1233,27 @@ fn project_import_refuses_linked_instruction_files() {
 }
 
 #[test]
+fn project_import_refuses_instruction_files_that_are_not_plain_files() {
+    let f = Fixture::new();
+    f.init();
+    let docs = f.path("docs");
+    fs::create_dir(&docs).unwrap();
+    fs::create_dir(docs.join("AGENTS.md")).unwrap();
+    let before = f.ok(&["status"]);
+    let out = f
+        .child(&["project", "docs"], None)
+        .wait_with_output()
+        .unwrap();
+    let message = String::from_utf8_lossy(&out.stderr).into_owned();
+    Fixture::result(out, false);
+    assert!(
+        message.contains("plain project instruction files"),
+        "{message}"
+    );
+    assert_eq!(f.ok(&["status"]), before);
+}
+
+#[test]
 fn project_import_accepts_relative_plain_directories() {
     let f = Fixture::new();
     f.init();
