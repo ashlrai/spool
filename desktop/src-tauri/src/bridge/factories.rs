@@ -20,6 +20,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "factories/trust.rs"]
+mod trust;
+use trust::Bounds;
+
 const CHOICE: &str = "workspace.json";
 /// The engine reads the jobs of every factory for its list. The window and the
 /// menu bar ask more often than that needs.
@@ -52,6 +56,8 @@ struct Allowed {
     /// What that version said, to tell later what changed. An earlier Spool did
     /// not keep it.
     settings: Option<Settings>,
+    #[serde(default)]
+    bounds: Option<Bounds>,
 }
 
 fn sha(text: &[u8]) -> String {
@@ -89,11 +95,6 @@ fn settings(ws: &Workspace) -> Option<Settings> {
 impl Allowed {
     /// What is different now, in groups that the window has words for. None if
     /// nobody kept what the old version said.
-    ///
-    /// A limit that went down is no such difference, nor is another order or
-    /// layout of the same settings. They let nobody do more than this person
-    /// allowed, so access goes on. All else has to ask, also what looks
-    /// harmless: only the person knows what a setting is for.
     fn changes(&self, ws: &Workspace) -> Option<Changes> {
         let (old, new) = (self.settings.as_ref()?, &settings(ws)?);
         let on = |all: &Settings, id: &str| {
@@ -150,6 +151,7 @@ impl Bridge {
         let workspace = workspace.clone();
         let name = id(&workspace.file) + ".json";
         let allowed = Allowed {
+            bounds: Bounds::read(&workspace),
             workspace,
             settings,
         };
@@ -185,8 +187,16 @@ impl Bridge {
         if let Some(prior) = self.allowed(&ws.file) {
             if prior.workspace.token == ws.token {
                 ws.inherit(prior.workspace)?;
-            } else if prior.changes(&ws).is_some_and(|all| all.is_empty()) {
-                ws.configure(prior.workspace.access)?;
+            } else if let Some((old, next)) = prior.bounds.as_ref().zip(Bounds::read(&ws)) {
+                let unchanged_access = old.permits(&next, false)
+                    || old.permits(&next, true)
+                        && self
+                            .engine
+                            .json(Some(&ws.file), &["pool", "--trust-policy"], None)
+                            .is_ok_and(|reply| reply["auto_trust_safe_updates"] == true);
+                if unchanged_access {
+                    ws.configure(prior.workspace.access)?;
+                }
             }
         }
         Ok(ws)
@@ -226,6 +236,19 @@ impl Bridge {
         let open = self.current()?.pool.clone();
         if let Some(ws) = open {
             if ws.validate(&ws.token).is_ok() {
+                if !ws.access.trusted
+                    && self
+                        .allowed_version(&ws.file)
+                        .is_some_and(|token| token != ws.token)
+                {
+                    let next = self.open(&ws.file)?;
+                    if next.token == ws.token && next.access.trusted {
+                        return self.select(Workspace {
+                            found: ws.found,
+                            ..next
+                        });
+                    }
+                }
                 return Ok(self.view(&ws));
             }
             // Its file changed. The factory stays open for all to see, and what

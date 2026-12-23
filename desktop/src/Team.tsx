@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { ArrowLeft, BookOpen, CheckCheck, ChevronRight, Copy, Eye, FileText, Inbox, LockKeyhole, Mail, MessageSquare, Pencil, Plus, RefreshCw, Reply, Search, Play, Send, Trash2, Users, X } from 'lucide-react'
 import { useLasting } from './lasting'
 import { Brand, identityMark } from './brands'
-import { MemberMark, memberName } from './members'
+import { MemberMark, memberName, useMemberName } from './members'
 import { absolute, count, elapsed, formatNum, pretty, soloWriters, targetLabel, targetReady } from './model'
 import { Dot, Empty, IconButton, Spin, useMore } from './ui'
 import { DialogFrame } from './dialog'
@@ -43,10 +43,11 @@ const operator='operator'
 const alias=memberName
 
 function Identity({id,members}:{id:string; members:Map<string,Agent>}){
+  const name=useMemberName()
   const member=members.get(id)
   return <span className="tmIdentity" title={id}>
     <MemberMark id={id} provider={member?.provider} worker={member?.worker} size={20} fallback={16}/>
-    <span>{alias(id)}</span>
+    <span>{name(id)}</span>
   </span>
 }
 
@@ -64,6 +65,7 @@ export function Team({app,thread,back}:TeamProps){
 }
 
 function TeamView({app,thread,back}:TeamProps){
+  const name=useMemberName()
   const {data,error,busy,load}=useReport<TeamReport>(app,{op:'team'},10000)
   const [receipt,setReceipt]=useState<TeamReport|null>(null)
   // A poll started before a change may finish after its receipt. Never let
@@ -248,7 +250,7 @@ function TeamView({app,thread,back}:TeamProps){
         {' '}{pretty(roster.state).toLowerCase()}, read {elapsed(roster.observed_at,app.now)}.{roster.truncated&&' Partial roster.'}</p>}
       {page==='mail'&&thread&&filter==='thread'&&<div className="tmControls tmThread">
         <button className="link" onClick={()=>back()}><ArrowLeft size={14}/>Deliveries</button>
-        <Brand id="slack" size={20}/><b>{alias(thread.agent)}</b>
+        <Brand id="slack" size={20}/><b>{name(thread.agent)}</b>
         <span className="caption">{count(mail.length,'reply','replies')} in {thread.root}</span>
         <button className="link" onClick={()=>change('mail','inbox')}>All replies for me</button>
       </div>}
@@ -285,7 +287,7 @@ function TeamView({app,thread,back}:TeamProps){
           {page==='members'&&agents.slice(0,shown).map(agent=>
             <div className="tmRow" key={agent.id}>
               <Identity members={members} id={agent.id}/>
-              <small>{pretty(agent.role)}{agent.parent?', reports to '+alias(agent.parent):''}</small>
+              <small>{pretty(agent.role)}{agent.parent?', reports to '+name(agent.parent):''}</small>
               <span className="tmChannel">{channel(agent.channel)}
                 {agent.worker&&(app.snapshot?.workers[agent.worker]?
                   <button className="link" onClick={()=>app.open({type:'agent',id:agent.worker!})}>{agent.worker}</button>:<small>{agent.worker}</small>)}</span>
@@ -314,6 +316,7 @@ type DialogProps=ReplyProps&{
   save:(request:Change,message:string)=>void; show:(p:Panel|null)=>void
 }
 function TeamDialog({panel,team,working,issue,now,save,show,app,refresh,openReply,accepted}:DialogProps){
+  const name=useMemberName()
   const dialog=useRef<HTMLDialogElement>(null)
   const [shared]=useState(team.share_all)
   const [edit,setEdit]=useState(!panel.item)
@@ -363,7 +366,7 @@ function TeamDialog({panel,team,working,issue,now,save,show,app,refresh,openRepl
     if(!ready||working||!edit||forget)return
     if(memory)save({op:'teamRemember',id,text,shareAll:shared,...(entry?{expect:entry.sha256}:{})},entry?'Memory updated.':'Memory saved.')
     else save({op:'teamSend',id,text,to,...(reply?{replyTo:reply}:{})},
-      slackDraft?'Saved locally for review. Nothing sent to Slack.':'Delivered to '+alias(to)+' in the local mailbox.')
+      slackDraft?'Saved locally for review. Nothing sent to Slack.':'Delivered to '+name(to)+' in the local mailbox.')
   }
   return <DialogFrame box={dialog} label={title} className="tmDialog" close={close} closeText="Close private detail" disabled={working||waiting} title={title}>
       {recorded?<p role="status" className="hint">Message ID {id} is already in the local mailbox. Close this draft to review its receipt.</p>:
@@ -397,9 +400,9 @@ function TeamDialog({panel,team,working,issue,now,save,show,app,refresh,openRepl
             <h3><Brand id={(service??replyOrigin)!} size={20}/>{replyOrigin?'Teammate response':seen?.relay?'Forwarded reply':'External reply'}</h3>
             <details><summary>Local ID</summary><code>{id}</code></details>
           </div>:<h3>{id}</h3>}
-          {entry&&<p>By {alias(entry.author)}, revision {entry.revision}, {absolute(entry.updated_at)}
+          {entry&&<p>By {name(entry.author)}, revision {entry.revision}, {absolute(entry.updated_at)}
             {entry.expires_at!=null&&', expires '+absolute(entry.expires_at)}</p>}
-          {seen&&<p>From {alias(seen.from)} to {alias(seen.to)}, {absolute(seen.at)}
+          {seen&&<p>From {name(seen.from)} to {name(seen.to)}, {absolute(seen.at)}
             {replyOrigin?<span title={seen.reply_to}>, about a Slack reply</span>:seen.reply_to&&', reply to '+seen.reply_to}
             {seen.acknowledged_at==null?', pending locally':', acknowledged locally '+absolute(seen.acknowledged_at)}</p>}
           <div className="statement tmBody" dir="auto"><Markdown app={app} text={text} title={memory?'Project memory':'Local message'}/></div>

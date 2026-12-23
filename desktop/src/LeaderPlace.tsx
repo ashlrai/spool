@@ -1,13 +1,14 @@
-import { useState, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode } from 'react'
+import { useContext, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import { Move, PanelBottom, PanelLeft, PanelRight, PictureInPicture2 } from 'lucide-react'
-import { leaderRange, lowRange, sides, tallRange, type Layout, type LayoutState, type Side } from './layout'
+import { leaderRange, lowRange, sides, tallRange, type Layout, type LayoutState, type Point, type Side } from './layout'
+import { LeaderAvatar, LeaderIdentity, leaderName } from './LeaderProfile'
 
 const icons={left:PanelLeft,right:PanelRight,bottom:PanelBottom,float:PictureInPicture2}
 /** Where the leader stands, to choose with the mouse or with keys. */
 export function Sides({state,done}:{state:LayoutState;done?:()=>void}){
   return <div className="segmented" role="group" aria-label="Leader position">{(Object.keys(sides) as Side[]).map(id=>{const Icon=icons[id]
-    return <button key={id} aria-pressed={state.layout.side===id} aria-label={sides[id]} title={sides[id]} onClick={()=>{state.change({side:id});done?.()}}><Icon size={14}/><span>{sides[id]}</span></button>})}</div>
+    return <button key={id} aria-pressed={!state.layout.orb&&state.layout.side===id} aria-label={sides[id]} title={sides[id]} onClick={()=>{state.change({side:id,orb:false});done?.()}}><Icon size={14}/><span>{sides[id]}</span></button>})}</div>
 }
 
 const within=(n:number,[least,most]:readonly number[],room:number)=>Math.round(Math.max(least,Math.min(n,most,room)))
@@ -51,6 +52,7 @@ const edge=(x:number,y:number):Side=>x<64?'left':x>innerWidth-64?'right':y>inner
 /** The head of the leader. Whoever drags it takes the leader along, to an edge or over the page. */
 export function Head({state,children}:{state:LayoutState;children:ReactNode}){
   const [choosing,setChoosing]=useState(false)
+  const {profile}=useContext(LeaderIdentity),orb=state.layout.orb
   function drag(e:PointerEvent<HTMLElement>){
     if(e.button!==0||(e.target as Element).closest('button'))return
     const {clientX:x,clientY:y}=e,from=box().getBoundingClientRect(),to=shell(),before=state.layout
@@ -75,8 +77,55 @@ export function Head({state,children}:{state:LayoutState;children:ReactNode}){
   // Or the browser marks the text that the pointer passes.
   const still=(e:MouseEvent)=>{if(!(e.target as Element).closest('button'))e.preventDefault()}
   const keys=(e:KeyboardEvent)=>{if(e.key==='Escape'&&choosing){e.stopPropagation();setChoosing(false)}}
-  return <div onKeyDown={keys}><div className="leaderTitle" onPointerDown={drag} onMouseDown={still}><h2>Leader</h2><span className="push"/>
-      <button className="iconButton" aria-label="Move leader" title="Move leader, or drag its head" aria-expanded={choosing} onClick={()=>setChoosing(!choosing)}><Move size={16}/></button>
+  return <div onKeyDown={keys}><div className="leaderTitle" onPointerDown={orb?undefined:drag} onMouseDown={orb?undefined:still}>
+      {(profile.avatar||profile.image)&&<LeaderAvatar profile={profile}/>}
+      <h2 title={profile.name.trim()||undefined}>{leaderName(profile)}</h2><span className="push"/>
+      {!orb&&<button className="iconButton" aria-label="Move leader" title="Move leader, or drag its head" aria-expanded={choosing} onClick={()=>setChoosing(!choosing)}><Move size={16}/></button>}
       {children}
-    </div>{choosing&&<div className="leaderSides"><Sides state={state} done={()=>setChoosing(false)}/></div>}</div>
+    </div>{!orb&&choosing&&<div className="leaderSides"><Sides state={state} done={()=>setChoosing(false)}/></div>}</div>
+}
+
+export function LeaderOrb({state,open}:{state:LayoutState;open:()=>void}){
+  const {profile}=useContext(LeaderIdentity)
+  const drag=useRef<{id:number;start:Point;base:Point;spot?:Point}>(null)
+  const dragged=useRef(false)
+  const [spot,setSpot]=useState<Point>()
+  const name='Open '+(profile.name.trim()||'leader')
+  const bound=(x:number,y:number,orb:HTMLButtonElement):Point=>
+    [within(x,[8,innerWidth-8],innerWidth-orb.offsetWidth-8),within(y,[8,innerHeight-8],innerHeight-orb.offsetHeight-8)]
+  function move(e:PointerEvent<HTMLButtonElement>){
+    const d=drag.current
+    if(!d||d.id!==e.pointerId)return
+    const x=e.clientX-d.start[0],y=e.clientY-d.start[1]
+    if(!d.spot&&Math.hypot(x,y)<4)return
+    d.spot=bound(d.base[0]+x,d.base[1]+y,e.currentTarget)
+    dragged.current=true
+    setSpot(d.spot)
+  }
+  function stop(e:PointerEvent<HTMLButtonElement>,save:boolean){
+    const d=drag.current
+    if(!d||d.id!==e.pointerId)return
+    drag.current=null
+    if(save&&d.spot)state.change({orbSpot:d.spot})
+    setSpot(undefined)
+  }
+  return <button className={'leaderOrb'+(spot?' dragging':'')} id="leader-orb" aria-label={name} title={name+'\nDrag or use arrow keys to move'}
+    aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown"
+    style={spot?{left:spot[0],top:spot[1]}:undefined}
+    onPointerDown={e=>{
+      if(!e.isPrimary||e.button!==0)return
+      const {left,top}=e.currentTarget.getBoundingClientRect()
+      drag.current={id:e.pointerId,start:[e.clientX,e.clientY],base:[left,top]}
+      dragged.current=false
+      e.currentTarget.setPointerCapture(e.pointerId)
+    }}
+    onPointerMove={move} onPointerUp={e=>stop(e,true)} onPointerCancel={e=>stop(e,false)} onLostPointerCapture={e=>stop(e,false)}
+    onKeyDown={e=>{
+      const x=e.key==='ArrowLeft'?-16:e.key==='ArrowRight'?16:0,y=e.key==='ArrowUp'?-16:e.key==='ArrowDown'?16:0
+      if(!x&&!y)return
+      e.preventDefault()
+      const {left,top}=e.currentTarget.getBoundingClientRect()
+      state.change({orbSpot:bound(left+x,top+y,e.currentTarget)})
+    }}
+    onClick={e=>{if(!dragged.current||e.detail===0)open();dragged.current=false}}><LeaderAvatar profile={profile} size={28}/></button>
 }

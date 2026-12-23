@@ -169,6 +169,48 @@ test('a changed pool file stays open to look at and needs one answer',async({pag
   await soon(page,expect=>expect(asks(page)).toContainText('New agents: Claude Fable. No longer there: Grok.'))
 })
 
+test('safe pool edits keep access when opted in, but new commands and spending still need an answer',async({page,native})=>{
+  createFleet(native.root)
+  const file=join(native.root,'pool.json'),pool=JSON.parse(readFileSync(file,'utf8')),save=()=>writeFileSync(file,JSON.stringify(pool))
+  pool.groups.paid={billing:'credit',limit:10,slots:1}
+  save()
+  expect(native.cli('pool','--trust').auto_trust_safe_updates).toBe(true)
+  const read=()=>native.invoke<Workspace>({token:'',request:{op:'bootstrap'}})
+  expect((await read()).access.trusted).toBe(false)
+  const original=await native.trust(true)
+  let current=original.token
+  await page.clock.install()
+  await native.load(page,async(request,reply)=>{
+    if(request.op==='bootstrap'&&reply)current=(reply as Workspace).token
+    return reply
+  })
+  await expect(button(page,'Spending mode: All-in')).toBeVisible()
+  pool.groups.workstation.slots=3
+  pool.groups.workstation.limit=200
+  pool.resources.codex.windows=['codex-primary']
+  save()
+  await soon(page,async expect=>expect(current).not.toBe(original.token))
+  const safe=await read()
+  expect(safe.token).not.toBe(original.token)
+  expect(safe.access).toEqual(original.access)
+  await expect(asks(page)).toHaveCount(0)
+
+  const question=asks(page).getByRole('heading',{name:'Allow the new version of your pool file?'})
+  pool.resources.local.command.push('--changed')
+  save()
+  await soon(page,expect=>expect(question).toBeVisible())
+  await expect(asks(page)).toContainText('Runs differently: Local model.')
+  expect((await read()).access.trusted).toBe(false)
+  await button(page,'Allow this version').click()
+  await expect(question).toHaveCount(0)
+
+  pool.groups.paid.limit=11
+  save()
+  await soon(page,expect=>expect(question).toBeVisible())
+  await expect(asks(page)).toContainText('Higher limits: paid.')
+  expect((await read()).access.trusted).toBe(false)
+})
+
 test('a long list of changes ends with a number, and what nobody knows is said',async({page,native})=>{
   createFleet(native.root)
   let changed:Changed={other:Array.from({length:10},(_,n)=>'part-'+n)}

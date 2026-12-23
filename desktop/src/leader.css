@@ -1,5 +1,8 @@
 .leader{display:flex;flex-direction:column;min-height:0;overflow:hidden;background:var(--bg)}
 .leader .leaderTitle{padding:0 12px 0 16px;gap:4px}
+.leaderTitle h2{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.leaderTitle>.leaderAvatar{margin-right:4px}
+.leaderUndocked .leaderTitle{cursor:default}
 .thread{display:flex;flex-direction:column;overflow-y:auto;overflow-x:hidden;gap:24px;min-height:80px;flex:1;padding:16px 16px 8px;overflow-wrap:anywhere}
 /* What is asked of a person stands right above where they write. */
 .thread .empty{margin:auto 0 0;padding:0 0 8px;gap:12px}

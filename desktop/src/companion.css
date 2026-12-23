@@ -1,2 +1,4 @@
 html,body{background:transparent}
 canvas{display:block;width:100vw;height:100vh;cursor:default;-webkit-user-select:none;user-select:none}
+.companionLeader{position:fixed;right:4px;bottom:4px;display:flex;align-items:center;gap:4px;max-width:calc(100vw - 8px);padding:4px 8px;border:1px solid var(--edge);border-radius:16px;background:var(--paper);color:var(--ink);font-size:12px;pointer-events:none}
+.companionLeader>span:last-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

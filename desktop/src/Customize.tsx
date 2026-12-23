@@ -3,6 +3,7 @@ import { ArrowDown, ArrowUp, Eye, EyeOff, GripVertical, Plus, Trash2, X } from '
 import { arranged } from './accounts'
 import { accents, groupings, owners, pagesOf, panelNames, places, promptLimit, sorted, textSizes, type Accent, type LayoutState, type Owner, type Panel, type Place, type Theme } from './layout'
 import { Sides } from './LeaderPlace'
+import { LeaderProfile } from './LeaderProfile'
 import { views } from './model'
 import { Slide } from './motion'
 import type { Page } from './types'
@@ -89,6 +90,7 @@ export function Customize({app,state,close}:{app:App;state:LayoutState;close:()=
           <button aria-pressed={mini} onClick={()=>change({rail:'mini'})}>Icons</button></div></div>
         <div className="choice"><span>Leader</span></div><Sides state={state}/>
       </section>
+      <LeaderProfile/>
       <section><h3>Quick prompts</h3>
         <div className="promptList">{layout.prompts.map((text,i)=><div key={i}>
           <input value={text} autoFocus={!text} maxLength={200} aria-label={'Quick prompt '+(i+1)} placeholder="Ask the leader…" onChange={e=>change({prompts:layout.prompts.map((x,n)=>n===i?e.target.value:x)})}/>

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { invoke } from '@tauri-apps/api/core'
 import { draw } from './looks/characters'
+import { LeaderAvatar, leaderName, useLeaderIdentity } from './LeaderProfile'
 import { moves, type Scene } from './looks/look'
 import { Tips } from './Tip'
 import './style.css'
@@ -16,6 +17,7 @@ function words({tip,threads}:Scene){
 }
 
 function Companion(){
+  const {profile}=useLeaderIdentity(),custom=profile.name.trim()||profile.avatar||profile.image
   const [scene,setScene]=useState<Scene>({tip:'Spool',waits:false,threads:[]})
   const canvas=useRef<HTMLCanvasElement>(null),pressed=useRef<[number,number]>(null)
   // The bridge already knows it. A scene like the last one draws nothing.
@@ -51,12 +53,15 @@ function Companion(){
     return()=>{clearTimeout(timer);window.removeEventListener('resize',show);document.removeEventListener('visibilitychange',show);calm.removeEventListener('change',show);dark.removeEventListener('change',show)}
   },[scene])
   // A press that moves drags the window, and one that does not opens Spool.
-  return <canvas ref={canvas} role="img" aria-label={words(scene)} title={words(scene)}
+  const note=custom?words(scene)+'\nLeader: '+leaderName(profile):words(scene)
+  return <><canvas ref={canvas} role="img" aria-label={note} title={note}
     onPointerDown={e=>{pressed.current=e.button===0?[e.screenX,e.screenY]:null}}
     onPointerMove={e=>{
       const at=pressed.current
       if(at&&Math.hypot(e.screenX-at[0],e.screenY-at[1])>3){pressed.current=null;void wish('drag')}
     }}
     onPointerUp={()=>{if(pressed.current){pressed.current=null;void wish('open')}}}/>
+    {custom&&<span className="companionLeader" aria-hidden="true"><LeaderAvatar profile={profile}/><span>{leaderName(profile)}</span></span>}
+  </>
 }
 createRoot(document.getElementById('root')!).render(<><Companion/><Tips/></>)

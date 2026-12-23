@@ -5,7 +5,7 @@ import {
   ChevronDown, Users, X, type LucideIcon,
 } from 'lucide-react'
 import { Brand, brandKey } from './brands'
-import { MemberMark, memberName } from './members'
+import { MemberMark, useMemberName } from './members'
 import { absolute, count, elapsed, formatNum, pretty } from './model'
 import { useLasting } from './lasting'
 import { bytes } from './Storage'
@@ -74,13 +74,13 @@ const labels=new Map([
   ['reported','Reported'],['observed','Observed'],['stale','Stale'],['verified','Verified'],['configured','Configured'],
 ])
 
-const name=memberName
 function Transport({id}:{id:string}){
   const label=transports.get(id)
   return <span className="bsTransport">{label&&brandKey(id)?<Brand id={id} size={20}/>:<MessageSquare size={16}/>}
     {label??'External route'}</span>
 }
 function Person({id,people}:{id:string; people:People}){
+  const name=useMemberName()
   const agent=people.agents.get(id)
   if(!agent)return <span className="secondary">Unknown member</span>
   return <button className="bsPerson" aria-label={'Focus '+name(id)} aria-pressed={id===people.selected}
@@ -175,6 +175,7 @@ function SlackReplies({row,controls:c}:{row:Receipt;controls:ReplyControls}){
 }
 
 function Delivery({row,people,controls,saved}:{row:Receipt; people:People; controls:ReplyControls; saved:boolean}){
+  const name=useMemberName()
   const kind=kinds.get(row.state)
   const agent=people.agents.has(row.agent)?name(row.agent):'unknown member'
   return <div className="bsDelivery" role="group" aria-current={saved||undefined}
@@ -226,6 +227,7 @@ function Measurements({row}:{row:Device}){
 }
 
 function DeviceMembers({row,people,label}:{row:Device; people:People; label:string}){
+  const name=useMemberName()
   const [open,setOpen]=useState(false)
   const [page,setPage]=useState(0)
   const members=row.shared_by??[]
@@ -256,6 +258,7 @@ function DeviceMembers({row,people,label}:{row:Device; people:People; label:stri
 }
 
 function DeviceRow({row,people,now,edit}:{row:Device; people:People; now:number; edit?:()=>void}){
+  const name=useMemberName()
   const hosted=row.kind==='hosted'
   const Icon=hosted?Cloud:Monitor
   const platform=row.platform&&platforms.get(row.platform)
@@ -297,6 +300,7 @@ export function Bus({app,openInbox,initialThread}:NetworkProps){
 }
 
 function NetworkView({app,openInbox,initialThread}:NetworkProps){
+  const name=useMemberName()
   const {data,busy,error,load}=useReport<BusReport>(app,{op:'bus'},5000)
   const [paused,setPaused]=useState<BusReport|null>(null)
   const [person,setPerson]=useLasting('bus.person','')
