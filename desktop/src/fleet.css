@@ -1,17 +1,16 @@
-.summary{display:flex;align-items:stretch;flex-shrink:0}
-.summary>*{position:relative;display:flex;align-items:flex-start;flex-direction:column;gap:3px;min-width:76px;padding:4px clamp(13px,1.5vw,23px)}
-.summary button::before{position:absolute;content:"";left:0;top:12%;height:76%;width:1px;background:var(--rule)}
-.summary button:last-child{padding-right:5px}
-.summary button:hover{background:var(--float)}
-.summary span{font-size:11.5px;color:var(--soft)}
-.summary b{font-size:20px;font-weight:590;letter-spacing:-.7px;line-height:1.2;color:var(--ink)}
-.summary :is(span,b){white-space:nowrap}
-.summary p b{color:var(--soft);font-weight:500}
+/* What came out, read as one line. */
+.summary,.summary div{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 24px}
+.summary{margin-top:26px}
+.summary :is(p,button){display:flex;align-items:baseline;gap:7px;font-size:13px;font-weight:430;white-space:nowrap}
+.summary button{flex-direction:row-reverse}
+.summary span{color:var(--soft)}
+.summary button:hover span{color:var(--brand);text-decoration:underline;text-underline-offset:3px}
+.summary b{font-size:26px;color:var(--ink)}
 /* What needs a person is one block, however much it is. */
 .needs .noticeRow{border-radius:0}
 .needs .noticeRow+.noticeRow{border-top:1px solid var(--rule)}
-.needs .noticeRow:first-child{border-top-left-radius:9px;border-top-right-radius:9px}
-.needs .noticeRow:last-child{border-bottom-left-radius:9px;border-bottom-right-radius:9px}
+.needs .noticeRow:first-child{border-top-left-radius:12px;border-top-right-radius:12px}
+.needs .noticeRow:last-child{border-bottom-left-radius:12px;border-bottom-right-radius:12px}
 .needs .noticeRow:focus-visible{outline-offset:-2px}
 .challengeList{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:12px}
 .challengeList>button,.communityIntro{border:1px solid var(--rule);border-radius:12px;padding:17px;align-items:stretch;text-align:left;display:flex;flex-direction:column;background:var(--paper);gap:10px}
@@ -22,22 +21,8 @@
 .challengeList b{font-size:14px}
 .communityIntro{flex-direction:row;gap:14px;color:var(--brand);background:var(--haze);border-color:var(--tint-edge)}
 .communityIntro h3{margin-bottom:3px}
-.timeline{border:1px solid var(--rule);border-radius:12px;padding:15px 19px 12px}
 .timeline .sectionHead{margin-bottom:6px}
 .timeline .barsDraw{height:64px}
 .mixList{display:flex;flex-direction:column;gap:12px;margin:20px 0 14px}
 .mixList>div{display:grid;grid-template-columns:minmax(96px,21%) 1fr 92px;gap:12px;align-items:center}
 .mixList b{text-align:right}
-.mixList .meterBar span{background:var(--brand)}
-@container(max-width:720px){
- .summary>:first-child{padding-left:0}
-}
-@container(max-width:520px){
- .summary>*{padding:3px 12px;min-width:0}
- .summary span{font-size:10px}
- .summary b{font-size:17px}
-}
-
-.resourceNames{display:inline-flex;align-items:center;flex-wrap:wrap;gap:4px 12px;white-space:normal}
-.meters .inlineName{gap:10px}
-.meters .spoolBrand{width:17px;height:17px}

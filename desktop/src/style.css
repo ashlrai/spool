@@ -3,37 +3,47 @@
 @import './dialogs.css';
 @import './accents.css';
 
-/* WebKitGTK hands system-ui to fontconfig, which often picks a wide fallback.
-   The -webkit name gives the font chosen for the desktop. */
+/* Spool's own letters and one text face, so the app looks the same on every
+   system. NOTICE.txt beside them says where they are from. */
+@font-face{font-family:Spool;src:url(/fonts/spool.woff2) format("woff2");font-display:block}
+@font-face{font-family:"Hanken Grotesk";src:url(/fonts/hanken-grotesk.woff2) format("woff2");font-weight:400 700;font-display:block}
+
+/* The rest is for signs that the text face lacks. WebKitGTK hands system-ui to
+   fontconfig, which often picks a wide fallback. The -webkit name gives the
+   font chosen for the desktop. */
 :root{
-  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,-webkit-system-font,system-ui,sans-serif;
+  font-family:"Hanken Grotesk",-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,-webkit-system-font,system-ui,sans-serif;
   font-size:13px;line-height:1.5;font-weight:430;color-scheme:light;
+  --letters:Spool,"Hanken Grotesk",system-ui,sans-serif;
   /* Clear paper. WebKitGTK 2.44, which Ubuntu 24.04 came with, fades from
      transparent through grey, because transparent is a clear black. */
   --clear:#fff0;
-  --paper:#fff;--bg:#f6f7fa;--float:#fbfcfe;--hover:#edf0f5;--rule:#e4e7ee;--edge:#d7dce7;
-  --ink:#192233;--text:#354055;--soft:#616d82;--quiet:#697389;--faint:#99a5bb;
-  --brand:#4656d6;--brand-hover:#3544c9;--tint:#e9ecff;--haze:#f1f3ff;--tint-edge:#cbd2ff;
-  --teal:#177c80;--good:#0c7b60;--ok-bg:#e0f6ef;--warn:#9f5f0c;--warn-bg:#fff3dd;
-  --bad:#bd4654;--bad-bg:#ffedef;--shadow:0 1px 2px #2531460b;
-  --line:#e3e8f5;--link:#b3bfdf;--link-strong:#788ff2;--dots:#d9dfed;
+  --paper:#fff;--bg:#f5f6fd;--float:#fafbff;--hover:#eceefa;--rule:#e5e8f5;--edge:#cfd4ea;--bead:#fff;
+  --ink:#171a3d;--text:#33375c;--soft:#575c7c;--quiet:#646989;--faint:#9ba1c2;
+  --teal:#14757a;--good:#0a785c;--ok-bg:#def5ed;--warn:#91550a;--warn-bg:#fff1d9;
+  --bad:#b53b4d;--bad-bg:#ffebee;--shadow:none;
+  --line:#dfe2f2;--link:#b4bbe2;--dots:#dfe2f2;
   --mono:"SFMono-Regular",Consolas,"Liberation Mono",monospace;
-  --rail:186px;--leader:324px;--bar:60px;--pad:clamp(22px,2.2vw,38px);
+  /* The thread, wherever it is a path or a meter: one width and round ends. What is
+     left, done or here is in front, what is used or to come is the lighter one behind.
+     A provider's own dye goes into --thread-left. */
+  --thread-width:4px;--thread-left:var(--brand);--thread-used:var(--tint-edge);--thread-low:#c9770c;
+  --rail:192px;--leader:324px;--bar:60px;--pad:clamp(22px,2.2vw,38px);
   accent-color:var(--solid);
   text-rendering:optimizeLegibility;-webkit-font-smoothing:antialiased;
 }
 :root[data-theme=dark]{
   color-scheme:dark;
-  --clear:#17191e00;--paper:#17191e;--bg:#121418;--float:#1a1d23;--hover:#22262e;--rule:#262a33;--edge:#353b47;
-  --ink:#e4e7ee;--text:#c3c9d5;--soft:#99a2b3;--quiet:#8791a3;--faint:#5f697b;
+  --clear:#17191e00;--paper:#17191e;--bg:#121419;--float:#1c1e25;--hover:#252933;--rule:#282c37;--edge:#3b4050;--bead:#262a34;
+  --ink:#f2f4fa;--text:#cbd0df;--soft:#a6acc4;--quiet:#9096b0;--faint:#626880;
   --teal:#74bfc0;--good:#6cc5a6;--ok-bg:#1a302a;--warn:#d9ab69;--warn-bg:#30271b;--bad:#ee97a2;--bad-bg:#331f25;
-  --shadow:0 1px 2px #08091030;--line:#2a303d;--link:#414d6b;--dots:#282d38;
+  --line:#30343f;--link:#474f78;--dots:#282c37;--thread-low:#e0a552;
 }
 :root[data-theme=dark][data-shade=dim]{
-  --clear:#23262d00;--paper:#23262d;--bg:#1d2026;--float:#272b33;--hover:#2f343d;--rule:#31363f;--edge:#434a57;
-  --ink:#e2e5ec;--text:#c8cdd8;--soft:#a5adbc;--quiet:#98a1b1;--faint:#6c7687;
-  --good:#74c9ab;--ok-bg:#28433b;--warn:#dcb074;--warn-bg:#443826;--bad:#f0a0aa;--bad-bg:#452d34;
-  --line:#363c49;--link:#515d7b;--dots:#363c48;
+  --clear:#23262f00;--paper:#23262f;--bg:#1d1f27;--float:#282b35;--hover:#31353f;--rule:#343843;--edge:#494f60;--bead:#333743;
+  --ink:#eef0f8;--text:#cdd2e0;--soft:#adb3c9;--quiet:#a0a6bd;--faint:#737990;
+  --teal:#7cc4c5;--good:#74c9ab;--ok-bg:#28433b;--warn:#dcb074;--warn-bg:#443826;--bad:#f0a0aa;--bad-bg:#452d34;
+  --line:#3b404d;--link:#565e87;--dots:#343843;
 }
 *{box-sizing:border-box}
 body{margin:0;background:var(--paper);color:var(--text)}
@@ -51,18 +61,22 @@ svg,img{display:block;flex-shrink:0}
 svg.lucide{stroke-width:1.75}
 h1,h2,h3,p,pre{margin:0}
 h1,h2,h3,b,strong{color:var(--ink)}
-h1,h2,h3{font-weight:620;line-height:1.22}
-h1{font-size:26px;letter-spacing:-.95px}
-h2{font-size:16px;letter-spacing:-.36px}
-h3{font-size:14px;letter-spacing:-.18px}
-b,strong{font-weight:570}
+h1,h2,h3{font-weight:630;line-height:1.25}
+h2{font-size:16px;letter-spacing:-.1px}
+h3{font-size:14px}
+b,strong{font-weight:580}
+/* Where a page speaks, it does so in Spool's letters: its name, the first line of
+   a dialog and of what is empty, and the big figures. They are never small text,
+   and the name of a person's own thing stays as they wrote it. */
+h1,.topbar h2,.leaderTitle h2,.modalTitle h2:not(.own),.empty strong,.summary b{font-family:var(--letters);font-weight:400;font-palette:var(--threads);letter-spacing:0;line-height:1.1}
+h1{font-size:34px}
 small,.small{font-size:11.5px;color:var(--soft)}
 p{line-height:1.6;color:var(--soft)}
 code,pre,kbd{font-family:var(--mono);font-size:12px}
 code{overflow-wrap:anywhere}
 .wrap{white-space:pre-wrap;overflow-wrap:anywhere}
 kbd{height:20px;background:var(--float);border:1px solid var(--edge);border-radius:5px;padding:0 5px;display:inline-flex;
-  align-items:center;gap:2px;font-size:11px;color:var(--soft);font-family:inherit;box-shadow:var(--shadow)}
+  align-items:center;gap:2px;font-size:11px;color:var(--soft);font-family:inherit}
 .push{flex:1}
 .between,.inlineName,.miniHeader,.sectionHead,.filterRow,.inlineCheck,.jobMeta{display:flex;align-items:center;gap:9px}
 .between,.filterRow,.sectionHead{justify-content:space-between}
@@ -87,11 +101,11 @@ kbd{height:20px;background:var(--float);border:1px solid var(--edge);border-radi
 .dot{height:6px;width:6px;border-radius:50%;display:inline-block;background:currentColor;flex-shrink:0}
 .dot.dim{background:var(--faint)}
 .spacer{margin-left:auto}
-input,select,textarea{border-radius:7px;background:var(--paper);padding:8px 10px;border:1px solid var(--edge);color:var(--ink);outline:none;min-width:0}
+input,select,textarea{border-radius:9px;background:var(--paper);padding:8px 10px;border:1px solid var(--edge);color:var(--ink);outline:none;min-width:0}
 /* WebKitGTK paints its own grey box over the background. Every system gets the
    same arrow instead, and room for it whatever the padding is. */
 select{appearance:none;padding-right:26px!important;
-  background:var(--paper) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%238791a3' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") right 8px center/13px no-repeat}
+  background:var(--paper) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%239096b0' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") right 8px center/13px no-repeat}
 input::placeholder,textarea::placeholder{color:var(--quiet)}
 input:focus,textarea:focus,select:focus,.search:focus-within,.composer:focus-within{border-color:var(--brand);box-shadow:0 0 0 3px var(--tint)}
 input:is([type=checkbox],[type=radio]){flex-shrink:0;width:14px;height:14px;cursor:pointer;margin:0}
@@ -104,138 +118,160 @@ input[type=checkbox]:focus-visible{outline:2px solid var(--brand);outline-offset
 input:disabled,select:disabled{opacity:.6}
 textarea{resize:vertical}
 .inlineCheck{font-size:12px;gap:7px;color:var(--soft);cursor:pointer}
-.btn,.iconButton{font-weight:530;color:var(--text);font-size:12.5px;white-space:nowrap}
-.btn{background:var(--paper);box-shadow:var(--shadow);border:1px solid var(--edge);min-height:33px;padding:6px 12px;border-radius:8px}
-.btn:hover:not(:disabled){background:var(--bg);border-color:var(--faint)}
-.btn.primary,.send{color:white;background:var(--solid);border:1px solid var(--solid-hover);box-shadow:inset 0 1px #ffffff1f,0 1px 2px #1b233826}
-.btn.primary:hover:not(:disabled),.send:hover:not(:disabled){background:var(--solid-hover);border-color:var(--solid-hover)}
+.btn,.iconButton{font-weight:550;color:var(--text);font-size:12.5px;white-space:nowrap}
+.btn{background:var(--paper);border:1px solid var(--edge);min-height:33px;padding:6px 13px;border-radius:10px}
+.btn:hover:not(:disabled){background:var(--float);border-color:var(--faint)}
+.btn.primary,.send{color:white;background:var(--solid);border-color:transparent}
+.btn.primary:hover:not(:disabled),.send:hover:not(:disabled){background:var(--solid-hover);border-color:transparent}
 .btn:active:not(:disabled),.send:active:not(:disabled){transform:translateY(1px)}
-.iconButton{height:31px;width:31px;color:var(--soft);border-radius:7px;flex-shrink:0}
+.iconButton{height:31px;width:31px;color:var(--soft);border-radius:50%;flex-shrink:0}
 .iconButton:hover:not(:disabled){background:var(--hover);color:var(--ink)}
 .iconButton.active{color:var(--brand);background:var(--haze)}
-.link{font-size:12.5px;color:var(--brand);font-weight:520;gap:5px}
-.link:hover{text-decoration:underline}
+.link{font-size:12.5px;color:var(--brand);font-weight:550;gap:5px}
+.link:hover{text-decoration:underline;text-underline-offset:3px}
 .divider{width:1px;height:20px;background:var(--rule);margin:0 3px}
 .wideButton{width:100%}
 .shell{height:100%;display:grid;grid-template-columns:var(--rail) minmax(0,1fr);isolation:isolate}
 .shell.showLeader{grid-template-columns:var(--rail) minmax(0,1fr) min(var(--leader),44vw)}
-.rail{display:flex;flex-direction:column;background:var(--bg);border-right:1px solid var(--rule);padding:0 12px;gap:4px;overflow:auto}
-.brand{display:flex;align-items:center;gap:9px;height:var(--bar);padding:0 8px;flex-shrink:0}
-.brand strong{font-size:21px;letter-spacing:-1px;font-weight:680}
-.workspace{max-width:100%;margin:6px 0 12px;display:flex;gap:10px;text-align:left;min-height:37px;padding:6px 10px;background:var(--paper);
-  border:1px solid var(--edge);border-radius:8px;box-shadow:var(--shadow);color:var(--soft)}
-.workspace b{font-size:12.5px;flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-.workspace:hover{border-color:var(--faint)}
-.navList{display:flex;flex-direction:column;gap:4px}
-.railLink{color:var(--text);padding:7px 11px;justify-content:start;text-align:left;gap:10px;min-height:35px;font-weight:500;border-radius:8px}
-.railLink svg{color:var(--soft)}
-.railLink.command{color:var(--soft);margin-bottom:8px}
+/* Both sides stand back behind the page, so no line has to part them. */
+.rail{display:flex;flex-direction:column;background:var(--bg);padding:0 12px;gap:4px;overflow:auto}
+.brand{display:flex;align-items:center;gap:9px;height:var(--bar);padding:0 6px;flex-shrink:0}
+.workspace,.railLink{justify-content:start;text-align:left;gap:9px;padding:0 9px 0 4px;border-radius:19px;font-weight:530;color:var(--text)}
+.workspace:hover,.railLink.command:hover{background:var(--hover);color:var(--ink)}
+.workspace{max-width:100%;margin-top:2px;min-height:37px;color:var(--soft)}
+.workspace b{font-size:13px;flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.workspace svg:first-child,.railLink svg:not(kbd svg){box-sizing:content-box;padding:6px;border-radius:50%}
+.railLink.command{color:var(--soft);min-height:37px;margin-bottom:12px}
 .railLink.command kbd{margin-left:auto}
-.railLink:hover{background:var(--hover)}
-.railLink[aria-current=page]{background:var(--tint);color:var(--brand);font-weight:590}
-.railLink[aria-current=page] svg{color:var(--brand)}
-.rail .push{min-height:12px}
+/* Only what stands between the places and the tools gives way in a low window. */
+.rail>*{flex-shrink:0}
+/* The places are beads on one thread. The bead with the dye is where you are. It
+   goes along the thread, behind the others, when that changes. */
+.navList{--row:36px;--gap:5px;position:relative;isolation:isolate;display:flex;flex-direction:column;gap:var(--gap)}
+.navList::before,.navList::after{content:"";position:absolute;z-index:-1}
+.navList::before{left:calc(18.5px - var(--thread-width)/2);top:18px;bottom:18px;width:var(--thread-width);background:var(--thread-used)}
+.navList::after{left:4px;top:calc(var(--row)/2 - 14.5px);width:29px;height:29px;border-radius:50%;background:var(--solid);transform:translateY(calc((var(--row) + var(--gap))*var(--at)));transition:transform .3s cubic-bezier(.3,.7,.2,1)}
+.navList:not(:has([aria-current]))::after{opacity:0}
+.navList .railLink{min-height:var(--row)}
+.navList .railLink svg{background:var(--bead);color:var(--soft)}
+.navList .railLink:hover,.navList .railLink:hover svg{color:var(--brand)}
+.navList .railLink[aria-current=page]{color:var(--ink);font-weight:650}
+.navList .railLink[aria-current=page] svg{background:none;color:#fff}
+.rail .push{flex:1 0 12px}
 .railTools{display:flex;justify-content:space-between;padding:0 3px}
 .railTools button{position:relative}
 .railTools .dot{position:absolute;right:5px;top:5px;box-shadow:0 0 0 2px var(--bg)}
-.railTools button::after{content:attr(aria-label);position:absolute;z-index:9;bottom:calc(100% + 5px);left:50%;transform:translateX(-50%);padding:3px 8px;border-radius:6px;
-  background:var(--ink);color:var(--paper);font-size:11.5px;font-weight:500;white-space:nowrap;pointer-events:none;opacity:0}
+.railTools button::after{content:attr(aria-label);position:absolute;z-index:9;bottom:calc(100% + 5px);left:50%;transform:translateX(-50%);padding:3px 9px;border-radius:8px;
+  background:var(--ink);color:var(--paper);font-size:11.5px;font-weight:530;white-space:nowrap;pointer-events:none;opacity:0}
 .railTools button:first-child::after{left:0;transform:none}
 .railTools button:last-child::after{left:auto;right:0;transform:none}
 .railTools button:hover::after,.railTools button:focus-visible::after{opacity:1;transition:opacity .12s .2s}
-.badge{font-size:10.5px;color:var(--brand);font-weight:600;min-width:19px;border-radius:6px;text-align:center;background:var(--haze);padding:1px 4px;margin-left:auto}
-.badge.warn{color:var(--warn);background:var(--warn-bg)}
-.connection{margin-top:12px;padding:9px 0 11px;border-top:1px solid var(--rule)}
+.badge{font-size:12px;color:var(--soft);font-weight:600;margin-left:auto}
+.badge.warn{color:var(--warn);background:var(--warn-bg);border-radius:9px;padding:0 6px}
+.connection{padding:6px 0 11px}
 .workbench{min-width:0;display:flex;flex-direction:column;overflow:hidden;background:var(--paper)}
-.workbench main{overflow:auto;flex:1;min-height:0;container-type:inline-size;scrollbar-gutter:stable}
-.topbar,.leaderTitle{height:var(--bar);min-height:var(--bar);border-bottom:1px solid var(--rule);display:flex;align-items:center;gap:9px}
+/* The line under the bar shows only once something has gone beneath it: a strip of
+   paper that moves with the page covers it until then. */
+.workbench main{overflow:auto;flex:1;min-height:0;container-type:inline-size;scrollbar-gutter:stable;
+  background:linear-gradient(var(--paper),var(--paper)) 0 0/100% 1px no-repeat local,linear-gradient(var(--rule),var(--rule)) 0 0/100% 1px no-repeat}
+.topbar,.leaderTitle{height:var(--bar);min-height:var(--bar);display:flex;align-items:center;gap:9px}
 .topbar{padding:0 var(--pad)}
-.topbar h2,.leaderTitle h2{font-size:14px;font-weight:600;letter-spacing:-.1px;white-space:nowrap}
-.topbar .systemState{display:flex;align-items:center;color:var(--soft);margin-left:7px;gap:7px;font-size:12px}
-.topbar .systemState::before{content:"";height:15px;width:1px;background:var(--edge);margin-right:6px}
-.topbar:has(+.tabs){border-color:transparent}
-.tabs{display:flex;flex:none;gap:22px;padding:0 var(--pad);margin-top:-8px;border-bottom:1px solid var(--rule);overflow-x:auto;scrollbar-width:none}
-.tabs button{height:38px;color:var(--soft);font-weight:510;white-space:nowrap;border-radius:0}
+.topbar h2,.leaderTitle h2{font-size:22px;white-space:nowrap}
+.topbar .systemState{display:flex;align-items:center;color:var(--soft);margin:1px 0 0 6px;gap:7px;font-size:12.5px}
+/* The same thread, lying down: one line under all tabs, with the dye where you are. */
+.tabs{position:relative;display:flex;flex:none;gap:22px;padding:0 var(--pad);margin-top:-6px;overflow-x:auto;scrollbar-width:none}
+.tabs button{position:relative;height:38px;color:var(--soft);font-weight:550;white-space:nowrap;border-radius:0}
 .tabs button:hover,.tabs button[aria-current=page]{color:var(--ink)}
-.tabs button[aria-current=page]{box-shadow:inset 0 -2px var(--brand)}
+.tabs button::after{content:"";position:absolute;left:-11px;right:-11px;bottom:0;height:var(--thread-width);background:var(--thread-used)}
+.tabs button:first-child::after{left:0;border-radius:2px 0 0 2px}
+.tabs button:last-child::after{right:0;border-radius:0 2px 2px 0}
+.tabs button[aria-current=page]::before{content:"";position:absolute;z-index:1;left:0;right:0;bottom:0;height:var(--thread-width);border-radius:2px;background:var(--thread-left)}
 .tabs button:focus-visible{outline-offset:-3px}
-/* The place and its tabs already name the page. The heading stays for screen readers. */
-.tabs+main :is(.view>h1,.intro h1){position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
-.view{margin:auto;max-width:1420px;padding:26px var(--pad) 46px;display:flex;flex-direction:column;gap:23px}
+/* The bar and its tabs already name the page. The heading stays for screen readers. */
+.view>h1,.intro:not(.hero) h1{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.view{margin:auto;max-width:1420px;padding:24px var(--pad) 60px;display:flex;flex-direction:column;gap:30px}
 .intro{display:flex;align-items:center;justify-content:space-between;gap:12px}
 /* On a tab the text gives way before the buttons do. */
-.tabs+main .intro>div:first-child{flex:1}
-.intro h1{margin-bottom:3px}
-.intro p{font-size:12.5px}
-.sectionHead{min-height:24px;gap:13px;margin-bottom:12px}
+.intro:not(.hero)>div:first-child{flex:1}
+.intro p{font-size:13px}
+.sectionHead{min-height:24px;gap:13px;margin-bottom:8px}
 .sectionHead h2{font-size:15px}
-.noticeRow{display:flex;justify-content:space-between;background:var(--haze);color:var(--brand);font-weight:500;text-align:left;padding:11px 14px;width:100%;border-radius:9px}
+.noticeRow{display:flex;justify-content:space-between;background:var(--haze);color:var(--brand);font-weight:500;text-align:left;padding:11px 16px;width:100%;border-radius:12px}
 .noticeRow.warn{color:var(--warn);background:var(--warn-bg)}
 .noticeRow:hover{text-decoration:underline}
-.segmented{background:var(--hover);border:1px solid var(--rule);display:inline-flex;align-self:flex-start;align-items:stretch;padding:2px;gap:1px;border-radius:8px}
-.segmented button{padding:5px 10px;font-size:12px;line-height:17px;font-weight:510;color:var(--soft);border-radius:6px;gap:6px;white-space:nowrap}
-.segmented button span{color:var(--soft);font-size:11px;font-weight:480}
+.segmented{background:var(--hover);display:inline-flex;align-self:flex-start;align-items:stretch;padding:3px;gap:1px;border-radius:11px}
+.segmented button{padding:5px 10px;font-size:12px;line-height:17px;font-weight:550;color:var(--soft);border-radius:8px;gap:6px;white-space:nowrap}
+.segmented button span{color:var(--soft);font-size:11.5px;font-weight:500}
 .segmented button:hover{color:var(--ink)}
-.segmented button[aria-pressed=true]{color:var(--ink);background:var(--paper);box-shadow:0px 1px 3px #20304d18,0 0 0 1px #20304d08}
+.segmented button[aria-pressed=true]{color:var(--ink);background:var(--paper)}
+[data-theme=dark] .segmented button[aria-pressed=true]{background:var(--edge)}
 .filterRow{gap:10px;flex-wrap:wrap}
-.search{display:flex;align-items:center;gap:6px;color:var(--soft);border:1px solid var(--edge);background:var(--paper);border-radius:8px;
-  height:34px;min-width:140px;padding:0 9px;font-size:12.5px;width:195px}
+.search{display:flex;align-items:center;gap:6px;color:var(--soft);border:1px solid var(--edge);background:var(--paper);border-radius:10px;
+  height:33px;min-width:140px;padding:0 10px;font-size:12.5px;width:195px}
 .search input,.search input:focus{padding:0;border:none;outline:none;box-shadow:none;background:none;width:100%}
-.tableWrap{border:1px solid var(--rule);border-radius:12px;overflow:auto;max-width:100%}
+/* Rows need only a hairline. What a row says starts where the heading above it does,
+   so the wash under the pointer reaches a little out. */
+.tableWrap{overflow:auto;max-width:calc(100% + 24px);margin-inline:-12px}
 .tableWrap+.caption{margin-top:10px}
-table{border-collapse:collapse;width:100%;text-align:left;font-size:12.5px;line-height:18px;white-space:nowrap;font-variant-numeric:tabular-nums}
-th{font-weight:510;font-size:11.5px;color:var(--soft);background:var(--float)}
-th,td{height:40px;padding:8px 15px}
-th{height:34px;padding-top:6px;padding-bottom:6px}
-td{border-top:1px solid var(--rule);max-width:230px;text-overflow:ellipsis;overflow:hidden}
-td b,td button{font-weight:540}
+table{border-collapse:separate;border-spacing:0;width:100%;text-align:left;font-size:13px;line-height:18px;white-space:nowrap;font-variant-numeric:tabular-nums}
+th{font-weight:530;font-size:12px;color:var(--soft)}
+th,td{height:42px;padding:9px 12px}
+th{height:30px;padding-top:4px;padding-bottom:6px}
+td{background:linear-gradient(var(--rule),var(--rule)) 0 0/100% 1px no-repeat;max-width:230px;text-overflow:ellipsis;overflow:hidden}
+td b,td button{font-weight:570}
 td .inlineName{max-width:100%}
 tr:has(.rowButton){cursor:pointer}
-tr:has(.rowButton):hover{background:var(--float)}
+td:first-child{background-position:12px 0;border-radius:10px 0 0 10px}
+td:last-child{background-size:calc(100% - 12px) 1px;border-radius:0 10px 10px 0}
+tr:has(.rowButton):hover td{background-color:var(--float)}
 .rowButton{color:var(--ink);display:inline-block;padding-block:1px;max-width:100%;overflow:hidden;text-overflow:ellipsis;text-align:left;white-space:nowrap;vertical-align:middle}
 .rowButton:focus-visible{outline-offset:0}
 .rowButton:hover{color:var(--brand)}
+/* The job takes the room that the short facts leave. */
+.jobs :is(th,td):first-child{width:64%}
 .jobs th:nth-last-child(3),.jobs .number{text-align:right}
+.jobs .secondary{font-size:inherit}
 .jobs td:last-child{color:var(--quiet);padding-left:1px}
-.jobs small{display:block;color:var(--soft);white-space:normal;font-size:12px;line-height:17px}
+.jobs small{display:block;color:var(--soft);white-space:normal;font-size:12px;line-height:17px;font-weight:430}
 .jobs small:empty{display:none}
 .barCell{display:flex;align-items:center;gap:12px}
 .barCell b{min-width:53px;text-align:right;color:var(--text);font-weight:490}
-.meterBar{height:6px;width:100%;min-width:36px;overflow:hidden;background:var(--hover);border-radius:10px}
-.meterBar span{display:block;height:100%;background:var(--fill);border-radius:inherit;transition:width .3s}
-.meterBar.urgent span{background:#e67d56}
-.meterBar.tight span{background:#dea14d}
-.meterBar.unknown{background:repeating-linear-gradient(-45deg,var(--hover),var(--hover) 3px,var(--float) 3px,var(--float) 5px)}
+/* How much is left: the thread as long as that, over the lighter one behind it. */
+.meterBar{height:var(--thread-width);width:100%;min-width:36px;overflow:hidden;background:var(--thread-used);border-radius:2px}
+.meterBar span{display:block;height:100%;background:var(--thread-left);border-radius:inherit;transition:width .3s}
+.meterBar:is(.tight,.urgent) span{background:var(--thread-low)}
+.meterBar.unknown{background:repeating-linear-gradient(90deg,var(--thread-used),var(--thread-used) 5px,var(--clear) 5px,var(--clear) 9px)}
 .meters td:nth-child(2){width:35%;min-width:135px}
 .meters td:last-child{font-size:12px;max-width:162px}
 .meters td:last-child::first-letter{text-transform:uppercase}
 .empty,.loading{min-height:157px;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;gap:9px;color:var(--soft);padding:25px}
-.empty{background:var(--float);border-radius:12px;border:1px dashed var(--edge)}
-.empty>svg{color:var(--quiet);margin-bottom:4px}
-.empty .btn{margin-top:5px}
-.empty p{max-width:380px;font-size:12.5px}
+/* An empty place says what to do, where a page would begin. */
+.empty{align-items:flex-start;text-align:left;padding:22px 0}
+.empty>svg{display:none}
+.empty strong{font-size:27px}
+.empty .btn{margin-top:6px}
+.empty p{max-width:440px;font-size:13px}
 .loading{height:100%}
 .spin{animation:spin .88s linear infinite}
 @keyframes spin{to{transform:rotate(360deg)}}
-@media(min-width:1550px){:root{--rail:202px;--leader:360px;--pad:34px}}
-@media(max-width:1300px){:root{--rail:172px;--leader:304px;--pad:23px}.rail{padding:0 9px}}
+@media(min-width:1550px){:root{--rail:206px;--leader:360px;--pad:40px}}
+@media(max-width:1300px){:root{--rail:178px;--leader:304px;--pad:26px}.rail{padding:0 10px}}
 @media(max-width:1200px){:root{--pad:22px}}
 .shell.mini{--rail:65px}
-.mini .rail{padding:0 11px;gap:6px}.mini .rail .brand{padding:0;justify-content:center}.mini .railLink,.mini .workspace,.mini .modeButton{justify-content:center;padding:8px}
-.mini .railLink{min-height:38px}.mini .rail .brand strong,.mini .railLink span,.mini .railLink kbd,.mini .workspace b,.mini .workspace svg:last-child,.mini .modeButton span,.mini .modeButton svg{display:none}
-.mini .workspace{border:0;background:none;box-shadow:none;margin:0}.mini .workspace:hover{background:var(--hover)}
-.mini .modeButton .dot{width:8px;height:8px}.mini .railLink svg{width:19px;height:19px}
-.mini .railLink{position:relative}.mini .railLink .badge{display:block;position:absolute;top:2px;right:0;min-width:15px;padding:0 3px;font-size:9.5px;line-height:14px}
+.mini .rail{padding:0 14px}.mini .rail .brand{padding:0;justify-content:center}.mini .modeButton{justify-content:center;padding:8px}
+.mini .rail .brand strong,.mini .railLink span,.mini .railLink kbd,.mini .workspace b,.mini .workspace svg:last-child,.mini .modeButton span,.mini .modeButton svg{display:none}
+.mini :is(.workspace,.railLink){padding:0 4px}
+.mini .modeButton .dot{width:8px;height:8px}
+.mini .railLink{position:relative}.mini .railLink .badge{display:block;position:absolute;top:0;right:-3px;min-width:16px;padding:0 4px;border-radius:8px;text-align:center;font-size:10px;line-height:16px;color:var(--brand);background:var(--tint)}
+.mini .railLink .badge.warn{color:var(--warn);background:var(--warn-bg)}
 .mini .railTools{flex-direction:column;align-items:center}
 .mini .railTools button::after{position:fixed;left:calc(var(--rail) + 2px);right:auto;bottom:auto;transform:none}
 @media(max-width:1139px){.shell.showLeader{grid-template-columns:var(--rail) minmax(0,1fr)}}
-@container(max-width:720px){th,td{padding-left:10px;padding-right:10px}.intro{align-items:flex-start}
-  .intro:has(.summary){flex-direction:column}.view{gap:18px}.jobs td:first-child{max-width:145px}
-}
+@container(max-width:720px){.intro{align-items:flex-start}.view{gap:24px}.jobs td:first-child{max-width:145px}}
 /* The sheet of a job has what goes here. */
 @container(max-width:450px){.jobs :is(th,td){padding-left:7px;padding-right:7px}.jobs :is(th,td):is(:nth-last-child(3),:nth-last-child(4)){display:none}.filterRow .segmented{overflow:auto;max-width:100%}}
-@media(max-width:680px){:root{--pad:14px;--bar:53px}.shell.mini{--rail:51px}.mini .rail{padding:0 7px}.topbar .railToggle{display:none}.topbar{gap:4px}.topbar .systemState,.topbar .divider{display:none}
-  .topbar .btn{padding:5px 8px}.topbar h2{font-size:13px}.view{padding-top:18px}.btn{font-size:12px}.topbar .iconButton{width:27px}}
+@media(max-width:680px){:root{--pad:16px;--bar:53px}.shell.mini{--rail:51px}.mini .rail{padding:0 7px}.topbar .railToggle{display:none}.topbar{gap:4px}.topbar .systemState,.topbar .divider{display:none}
+  .topbar .btn{padding:5px 8px}.topbar h2{font-size:19px}.view{padding-top:18px}.btn{font-size:12px}.topbar .iconButton{width:27px}}
 @media(max-width:495px){.topbar h2{display:none}.topbar .btn{gap:3px}.topbar .push{display:none}.topbar{justify-content:space-between}
   .topbar .btn svg:last-child{display:none}.search{width:100%}.intro{flex-wrap:wrap}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
