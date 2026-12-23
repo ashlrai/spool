@@ -480,47 +480,39 @@ function system({userAgent, maxTouchPoints}) {
   return name === 'iPhone' || name === 'Mac' && maxTouchPoints > 1 ? undefined : name
 }
 
-/* The visitor's own system comes first, with one button. Some browsers also tell
-   the processor. The others get the common one, and the other stays beside it. */
-async function get(systems) {
+/* The visitor's own system is chosen, and the button at the top gives its file.
+   Some browsers also tell the processor. The others get the common one. */
+async function get(part) {
   const name = system(navigator)
-  if (!name) {
-    // The app runs on a computer. A phone can send it the way there.
-    if (!navigator.share) return
-    const button = document.createElement('button')
-    button.className = 'button'
-    button.textContent = 'Send the link to my computer'
-    button.onclick = () => navigator.share({title: 'Spool', url: `${location.origin}/#get`}).catch(() => {}) // Somebody closed it again.
-    systems.before(button)
-    return
-  }
-  const mine = one(`[data-system="${name}"]`, systems)
-  const hero = one('#download'), files = one('.files', mine), show = chip => {
-    const link = one(`[data-chip="${chip}"]`, files)
-    if (!link) return
-    for (const el of all('a', files)) el.classList.toggle('button', el === link)
-    files.prepend(link)
-    hero.href = link.href
-  }
-  mine.classList.add('mine')
-  systems.classList.add('known')
-  systems.prepend(mine)
-  hero.replaceChildren(one('.bead', mine).cloneNode(true), `Download for ${one('h3', mine).textContent}`)
-  hero.onclick = () => one('#get').scrollIntoView() // What happens at the first start is told there.
-  show(name === 'Mac' ? 'arm' : 'x86')
+  if (!name) return
+  const choice = one(`[value="${name}"]`, part), hero = one('#download')
+  choice.checked = true
+  const files = one(`[data-system="${name}"] .files`, part), show = () => { hero.href = one('.button', files).href }
+  hero.replaceChildren(one('.mark', choice.parentNode).cloneNode(), one('.button b', files).textContent)
+  hero.onclick = () => part.scrollIntoView() // What happens at the first start is told there.
+  show()
   const {architecture} = await navigator.userAgentData?.getHighEntropyValues(['architecture']) ?? {}
-  show(architecture)
+  const link = one(`[data-chip="${architecture}"]`, files)
+  if (!link) return
+  for (const el of all('a', files)) el.classList.toggle('button', el === link)
+  files.prepend(link)
+  show()
 }
-if (one('.systems')) get(one('.systems'))
+if (one('#get')) get(one('#get'))
 
 for (const box of all('.copy')) {
-  const button = document.createElement('button')
-  button.className = 'button'
-  button.textContent = 'Copy'
-  button.onclick = async () => {
-    await navigator.clipboard.writeText(one('code', box).textContent)
+  const text = () => one('code', box).textContent, add = (name, act) => {
+    const button = document.createElement('button')
+    button.className = 'button'
+    button.textContent = name
+    button.onclick = () => act(button)
+    box.append(button)
+  }
+  add('Copy', async button => {
+    await navigator.clipboard.writeText(text())
     button.textContent = 'Copied'
     setTimeout(() => { button.textContent = 'Copy' }, 1600)
-  }
-  box.append(button)
+  })
+  // On a phone, an agent is one more app that takes a text.
+  if ('send' in box.dataset && navigator.share && navigator.maxTouchPoints) add('Send', () => navigator.share({text: text()}).catch(() => {}))
 }
