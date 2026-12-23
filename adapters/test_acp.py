@@ -129,8 +129,8 @@ class Desk(unittest.TestCase):
             input=json.dumps({**BASE, "goal": f"Fix it. DO:{do}\nEND", **request}), env=env, capture_output=True, text=True,
             timeout=150, start_new_session=True)
 
-    def work(self, do, **more):
-        done = self.worker(do=do, **more)
+    def work(self, do, words=(), **more):
+        done = self.worker(*words, do=do, **more)
         rows = [json.loads(line) for line in done.stderr.splitlines() if line.startswith("{")]
         self.steps, self.used = [row for row in rows if "n" in row], [row["used"] for row in rows if "used" in row]
         seen = self.kept / "seen.json"
@@ -333,7 +333,8 @@ update("token_usage", model="model-3", usage="much")
             (["acp"], "need the agent after --"),
             (["codex", "--", "agent"], "need the agent after --"),
             (["codex", "--keep", ".agent"], "--keep needs"),
-            (["acp", "--model", "m", "--", "agent"], "the agent's own words"),
+            (["acp", "--model", "m", "--", "agent"], "from its own words"),
+            (["acp", "--effort", "high", "--", "agent"], "needs an agent that takes one"),
             (["acp", "--keep", ".", "--", "agent"], "not the home folder"),
         ):
             with self.subTest(words):

@@ -1009,7 +1009,7 @@ impl Round<'_> {
             files: files.into_keys().collect(),
             writable: vec![answer.into()],
             verify: vec![
-                std::env::current_exe()?
+                crate::upkeep::program()?
                     .to_str()
                     .context("expected a UTF-8 path")?
                     .into(),
