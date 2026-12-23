@@ -25,12 +25,19 @@ export const panelNames:Record<Panel,string>={work:'Recent work',allowances:'Res
 export const accents=['indigo','woad','verdigris','cochineal','walnut','graphite'] as const
 export type Accent=typeof accents[number]
 export type Theme='light'|'dim'|'dark'
+/** In percent of the usual size. */
+export const textSizes=[[90,'Small'],[100,'Normal'],[115,'Large'],[135,'Very large']] as const
+export type TextSize=typeof textSizes[number][0]
 export const groupings={kind:'Kind',maker:'Maker',none:'Nothing'} as const
+/** Where the leader stands. */
+export const sides={left:'Left',right:'Right',bottom:'Bottom',float:'Floating'} as const
+export type Side=keyof typeof sides
 type Order<T>={order:T[];hidden:T[]}
-export type Layout={version:2;night:'dim'|'dark';prompts:string[];rail:'open'|'mini'|null;side:'left'|'right';leader:number|null;wide:number|null;accent:Accent;roomy:boolean;
+export type Layout={version:2;night:'dim'|'dark';prompts:string[];rail:'open'|'mini'|null;side:Side;leader:number|null;wide:number|null;tall:number|null;low:number|null;spot:[number,number]|null;accent:Accent;roomy:boolean;
   pool:Order<string>&{by:keyof typeof groupings;soon:boolean;used:boolean;full:boolean;shut:boolean;closed:string[]}
   nav:Order<Place>;tabs:Order<Page>;overview:Order<Panel>;resources:Order<Owner>&{grid:boolean;map:boolean}}
-export const leaderRange=[280,620] as const
+/** How wide the leader can be, how tall over the page, and how tall at the bottom. */
+export const leaderRange=[280,620] as const,tallRange=[360,900] as const,lowRange=[240,700] as const
 /** How wide the sidebar can be with its names. Narrower than that it shows only icons. */
 export const railRange=[180,360] as const
 const within=(n:unknown,[least,most]:readonly[number,number])=>typeof n==='number'&&Number.isFinite(n)?Math.round(Math.min(most,Math.max(least,n))):null
@@ -64,12 +71,13 @@ function upgrade(v:Partial<Layout>):Partial<Layout>{
 const texts=(list:unknown)=>Array.isArray(list)?[...new Set(list)].filter((x):x is string=>typeof x==='string').slice(0,200):[]
 export function clean(value:unknown):Layout{
   const v=upgrade((value&&typeof value==='object'?value:{}) as Partial<Layout>)
+  const spot=Array.isArray(v.spot)&&v.spot.length===2&&v.spot.every(Number.isFinite)?v.spot:null
   const prompts=Array.isArray(v.prompts)?v.prompts.filter(x=>typeof x==='string').map(x=>x.slice(0,200)).slice(0,promptLimit):starters
   // Results come before the map now. Who never chose an order gets the new one.
   const overview=v.version!==2&&String(v.overview?.order)==='map,allowances,work'?{...v.overview,order:[...panels]}:v.overview
   return {
-    version:2,night:v.night==='dark'?'dark':'dim',prompts,rail:v.rail==='open'||v.rail==='mini'?v.rail:null,side:v.side==='left'?'left':'right',
-    leader:within(v.leader,leaderRange),wide:within(v.wide,railRange),
+    version:2,night:v.night==='dark'?'dark':'dim',prompts,rail:v.rail==='open'||v.rail==='mini'?v.rail:null,side:Object.hasOwn(sides,String(v.side))?v.side!:'right',
+    leader:within(v.leader,leaderRange),tall:within(v.tall,tallRange),low:within(v.low,lowRange),spot,wide:within(v.wide,railRange),
     accent:accents.includes(v.accent as Accent)?v.accent as Accent:'indigo',roomy:v.roomy!==false,
     // Another pool has other accounts, so what this one does not know stays.
     pool:{order:texts(v.pool?.order),hidden:texts(v.pool?.hidden),by:Object.hasOwn(groupings,String(v.pool?.by))?v.pool!.by:'kind',soon:v.pool?.soon===true,used:v.pool?.used===true,

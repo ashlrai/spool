@@ -449,17 +449,17 @@ fn older_receipts_are_visible_without_inflating_the_current_backlog() {
     f.pool["groups"]["desktop"]["limit"] = json!(31);
     let switched = f.cli(&["status", "--jobs"]);
     assert_ne!(old["pool_sha256"], switched["pool_sha256"]);
-    assert_eq!(switched["next"], "pool_changed");
+    assert_eq!(switched["next"], "start_consumer");
     assert_eq!(switched["queue"]["all_counts"], before["queue"]["counts"]);
-    assert_eq!(switched["queue"]["counts"], json!({}));
+    assert_eq!(switched["queue"]["counts"], json!({"queued":1}));
     assert_eq!(switched["queue"]["units"], 0);
     assert!(switched["queue"]["last_verified_at"].is_null());
-    assert_eq!(switched["queue"]["other_pool_pending"], 1);
+    assert_eq!(switched["queue"]["other_pool_pending"], 0);
     assert_eq!(switched["queue"]["jobs"], before["queue"]["jobs"]);
     f.add("new", 200);
     let current = f.cli(&["status", "--jobs"]);
     let q = &current["queue"];
-    assert_eq!(q["counts"], json!({"queued":1}));
+    assert_eq!(q["counts"], json!({"queued":2}));
     assert_eq!(q["all_counts"], json!({"queued":2,"verified":1}));
     assert_eq!(q["jobs"][0]["id"], "new");
     assert_eq!(q["jobs"][0]["pool_sha256"], current["pool_sha256"]);
@@ -470,7 +470,7 @@ fn older_receipts_are_visible_without_inflating_the_current_backlog() {
     f.cli(&["queue", "pause"]);
     assert_eq!(f.cli(&["status"])["next"], "paused");
     f.cli(&["queue", "resume"]);
-    assert_eq!(f.cli(&["status"])["next"], "pool_changed");
+    assert_eq!(f.cli(&["status"])["next"], "start_consumer");
 }
 
 #[test]
@@ -495,8 +495,8 @@ fn uncertain_charges_survive_pool_changes_until_explicit_settlement() {
     let other = f.cli(&["status", "--jobs"]);
     assert_eq!(other["next"], "reservations");
     assert_eq!(other["pending_reservations"], 1);
-    assert_eq!(other["queue"]["counts"], json!({}));
-    assert_eq!(other["queue"]["other_pool_pending"], 1);
+    assert_eq!(other["queue"]["counts"], json!({"uncertain":1}));
+    assert_eq!(other["queue"]["other_pool_pending"], 0);
     assert_eq!(other["queue"]["jobs"], q["jobs"]);
     // The synthetic process has exited. Settlement keeps its debit.
     f.cli(&["settle", "q-missing", "--workers-stopped"]);
@@ -594,10 +594,10 @@ fn large_snapshots_preserve_order_and_distinguish_settled_from_pending_claims() 
     let details = f.cli(&["queue", "status", "--all"]);
     assert_eq!(
         q["counts"],
-        json!({"abandoned":1,"uncertain":1,"queued":256})
+        json!({"abandoned":1,"held":1,"uncertain":1,"queued":256})
     );
     assert_eq!(q["units"], 3);
-    assert_eq!(q["other_pool_pending"], 1);
+    assert_eq!(q["other_pool_pending"], 0);
     assert_eq!(q["unreadable"], 2);
     assert_eq!(details["unreadable"], json!(["item-003", "item-257"]));
     assert_eq!(q["all_counts"], details["counts"]);

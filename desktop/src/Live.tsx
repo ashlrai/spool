@@ -2,9 +2,10 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { AppWindow, ArrowRight, Check, CircleSlash, Coffee, MessageSquarePlus, MessageSquareText, Pause, Radio, Unplug, X } from 'lucide-react'
 import { absolute, count, duration, jobName, runJob, runName, time, usd, workerName } from './model'
 import { useLasting } from './lasting'
+import { Slide } from './motion'
 import type { AtWork } from './inventory'
 import { short, spent } from './Spend'
-import { openTrace } from './Trace'
+import { openTrace, traceSays } from './Trace'
 import { AgentLabel, Empty, JobName, useWidth, WorkerLabel } from './ui'
 import './live.css'
 import { useSeconds, type App } from './useSpool'
@@ -105,7 +106,7 @@ export const doing=(call?:Pick<ActivityCall,'role'>|null)=>!call?'checks':call.r
 function NowCall({app,run,worker,call,since,took,children}:{app:App;run:Pick<ActivityRun,'run'|'job'>;worker:string;call?:Pick<ActivityCall,'role'|'step'>&Partial<ActivityCall>;since:number;took:string;children?:React.ReactNode}){
   const id=runJob(run.run), name=jobName(id), attempt=call&&call.step>1?', attempt '+call.step:''
   const does=[children||call?.role!=='writer'?doing(call):'',sum(call)].filter(Boolean).join(', ')
-  return <><button className="nowCall" title={id+attempt} aria-label={[workerName(worker),name+attempt,does,took].filter(Boolean).join(', ')+'. Show its steps'}
+  return <><button className="nowCall" title={id+attempt} aria-label={[workerName(worker),name+attempt,does,took].filter(Boolean).join(', ')+'. '+traceSays(app,run.run)}
       onClick={()=>openTrace(app,run.run,call&&{worker,step:call.step,start:since})}>
       {children}<span className="nowJob"><JobName id={id}/>{does&&<small>{does}</small>}</span><time>{took}</time></button>
     {run.job&&<button className="iconButton" title="Steer with a note" aria-label={'Steer '+name} onClick={()=>{
@@ -132,8 +133,8 @@ export function WorkingNow({app,all}:{app:App;all:AtWork}){
   const places=used.filter(at=>at>app.now-120).length
   return <section aria-label="Working now"><div className="sectionHead"><h2>Working now</h2>{all.length>FEW&&<span className="secondary">{FEW} of {all.length}</span>}<span className="push"/>
       <button className="link" aria-label="View all in Live" onClick={()=>app.navigate('live')}>View all</button></div>
-      <ul className="nowList">{open.map(({key,row,job,since})=><li key={key}><NowCall app={app} run={{run:job.run,job:job.id}} worker={row.worker!} call={job.calling} since={since} took={duration(app.now-since)}><AgentLabel id={row.worker!}/></NowCall></li>)}
-        {Array.from({length:Math.max(0,places-open.length)},(_,i)=><li key={i} aria-hidden/>)}</ul>
+      <Slide as="ul" className="nowList">{open.map(({key,row,job,since})=><li key={key}><NowCall app={app} run={{run:job.run,job:job.away?null:job.id}} worker={row.worker!} call={job.calling} since={since} took={duration(app.now-since)}><AgentLabel id={row.worker!}/></NowCall></li>)}
+        {Array.from({length:Math.max(0,places-open.length)},(_,i)=><li key={i} aria-hidden/>)}</Slide>
       {!places&&<p className="caption">No agent has a call right now.</p>}
       {data&&<Hands app={app} data={data}/>}</section>
 }

@@ -22,7 +22,7 @@ use crate::{
 use anyhow::{Context, Result, bail, ensure};
 #[cfg(windows)]
 pub(crate) use keep::ORIGINAL;
-pub(crate) use keep::{asks, begin, go_on, pause, program, text};
+pub(crate) use keep::{asks, begin, go_on, off, pause, program, text};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -863,8 +863,6 @@ pub fn run(pool: &Pool, state: &Path, cmd: Action) -> Result<Value> {
 mod tests {
     use super::*;
     use crate::store::now;
-    #[cfg(unix)]
-    use std::thread;
 
     #[cfg(unix)]
     #[test]
@@ -874,22 +872,11 @@ mod tests {
         fs::create_dir_all(state.join("queue")).unwrap();
         File::create(state.join("queue/worker.lock")).unwrap();
         File::create(state.join("software.lock")).unwrap();
-        let hold = |path: &Path, shared: bool| {
-            let path = path.display().to_string();
-            let kind = if shared { "LOCK_SH" } else { "LOCK_EX" };
-            std::process::Command::new("python3")
-                .args([
-                    "-c",
-                    &format!(
-                        "import fcntl,time; f=open({path:?},'r+'); fcntl.flock(f, fcntl.{kind}); time.sleep(8)"
-                    ),
-                ])
-                .spawn()
-                .unwrap()
-        };
-        let mut worker = hold(&state.join("queue/worker.lock"), false);
-        let mut tools = hold(&state.join("software.lock"), true);
-        thread::sleep(Duration::from_millis(200));
+        // Other handles of the same files, as another process has them.
+        let worker = File::open(state.join("queue/worker.lock")).unwrap();
+        worker.lock().unwrap();
+        let tools = File::open(state.join("software.lock")).unwrap();
+        tools.lock_shared().unwrap();
         let began = now();
         let err = match rest_until(state, began + 1) {
             Ok(_) => panic!("the wait ended while a call was still going"),
@@ -899,10 +886,6 @@ mod tests {
         assert!(now() > began);
         assert!(now() < began + 8);
         assert!(Queue::new(state).hold().unwrap().is_none());
-        let _ = worker.kill();
-        let _ = tools.kill();
-        let _ = worker.wait();
-        let _ = tools.wait();
     }
 
     #[test]

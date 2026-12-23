@@ -1186,8 +1186,13 @@ fn herald(server: &Weak<Server>) {
             // A long standstill is told once. An agent that rests and a crash hold up nobody.
             let long = |row: &&Value| {
                 let since = row["since"].as_u64().unwrap_or(u64::MAX);
-                !["worker", "crash"].contains(&said(row, "kind"))
-                    && since.saturating_add(LONG) <= now()
+                let long = match said(row, "kind") {
+                    "worker" | "crash" | "newest" => return false,
+                    // By then the other one has started it again if it can.
+                    "ended" => 60,
+                    _ => LONG,
+                };
+                since.saturating_add(long) <= now()
             };
             let rows: Vec<_> = stands(&state).filter(long).collect();
             let new = rows.iter().filter(|row| !still.contains(said(row, "id")));

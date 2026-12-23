@@ -1,7 +1,8 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, type Locator, type Page } from '@playwright/test'
 import { soon, visit } from './app'
+import { demo, keeps } from './demo'
 import { answer, createFleet, test } from './native'
 import type { Snapshot } from '../src/types'
 
@@ -128,6 +129,50 @@ test('the leader resizes from either side and keeps its width',async({page,nativ
   expect(await width()).toBe(start)
 })
 
+test('the leader goes where a person drags it, and stays there',async({page,native})=>{
+  createFleet(native.root)
+  await native.trust(true)
+  await page.setViewportSize({width:1440,height:930})
+  await native.load(page)
+  const leader=page.getByRole('complementary',{name:'Leader'}),main=page.locator('main')
+  const at=async()=>(await leader.boundingBox())!,page_=async()=>(await main.boundingBox())!
+  const drag=async(x:number,y:number)=>{
+    const b=(await leader.getByRole('heading',{name:'Leader'}).boundingBox())!
+    await page.mouse.move(b.x+20,b.y+10);await page.mouse.down();await page.mouse.move(x+30,y-40,{steps:4});await page.mouse.move(x,y,{steps:4});await page.mouse.up()
+  }
+  await expect(leader).toBeVisible()
+  await drag(20,500)
+  expect((await at()).x).toBeLessThan((await page_()).x)
+  await drag(700,920)
+  expect((await at()).y).toBeGreaterThanOrEqual((await page_()).y+(await page_()).height-1)
+  expect((await at()).width).toBeCloseTo((await page_()).width,0)
+  // Over the page, where nothing gives way to it. What it is called stays under the pointer.
+  await drag(600,300)
+  const spot=await at(),wide=(await page_()).width
+  expect(Math.abs(spot.y-290)).toBeLessThan(40)
+  expect(wide).toBeGreaterThan(1100)
+  await page.reload()
+  await expect(leader).toBeVisible()
+  expect(await at()).toEqual(spot)
+  await page.getByRole('separator',{name:'Resize leader'}).focus()
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('ArrowRight')
+  expect((await at()).height-spot.height).toBe(16)
+  expect((await at()).width-spot.width).toBe(16)
+  await page.setViewportSize({width:900,height:640})
+  const small=await at()
+  expect(small.x+small.width).toBeLessThanOrEqual(900)
+  expect(small.y+small.height).toBeLessThanOrEqual(640)
+  // The same without a mouse, and a press on the head alone moves nothing.
+  await page.setViewportSize({width:1440,height:930})
+  await leader.getByRole('heading',{name:'Leader'}).click()
+  expect((await at()).x).toBe(spot.x)
+  await leader.getByRole('button',{name:'Move leader'}).press('Enter')
+  await leader.getByRole('group',{name:'Leader position'}).getByRole('button',{name:'Right'}).press('Enter')
+  expect((await at()).x+(await at()).width).toBe(1440)
+  await expect(leader.getByRole('group',{name:'Leader position'})).toHaveCount(0)
+})
+
 test('spending mode switches in place and drops options that need all-in',async({page,native})=>{
   createFleet(native.root)
   await native.trust(true)
@@ -144,6 +189,55 @@ test('spending mode switches in place and drops options that need all-in',async(
   await mode.click()
   await page.keyboard.press('Escape')
   await expect(page.getByRole('group',{name:'Spending mode'})).toHaveCount(0)
+})
+
+test('how much of the plans Spool may use is one choice, and an account can have its own',async({page,native})=>{
+  createFleet(native.root)
+  await native.trust(true)
+  await page.setViewportSize({width:1440,height:930})
+  await native.load(page)
+  const mode=page.getByRole('button',{name:/^Spending mode/}),menu=page.getByRole('group',{name:'Spending mode'}),chosen=()=>native.cli('pool')
+  await mode.click()
+  await menu.getByRole('button',{name:/^Up to a share/}).click()
+  await expect(mode).toHaveAccessibleName('Spending mode: Up to 80%')
+  await expect(menu).toContainText('The last 20% stays yours.')
+  const share=menu.getByRole('textbox',{name:'Percent of every plan'})
+  await share.fill('65')
+  await share.press('Enter')
+  await expect(mode).toHaveAccessibleName('Spending mode: Up to 65%')
+  expect(chosen().may_use).toEqual({how:'share',percent:65})
+  // Nothing and everything are not a share.
+  await menu.getByRole('textbox').fill('0')
+  await menu.getByRole('textbox').blur()
+  await expect(menu.getByRole('textbox')).toHaveValue('65')
+  await shot(page,'share')
+  await page.keyboard.press('Escape')
+  await visit(page,'Usage')
+  const claude=page.getByRole('combobox',{name:'How much of Claude subscription Spool may use'})
+  await expect(claude).toHaveValue('pool')
+  await expect(claude.locator('option:checked')).toHaveText('Like the pool: up to 65%')
+  await claude.selectOption('share')
+  const own=page.getByRole('textbox',{name:'Percent of Claude subscription'})
+  await expect(own).toHaveValue('80')
+  await own.fill('50')
+  await own.press('Enter')
+  await expect.poll(()=>chosen().accounts.anthropic).toMatchObject({how:'share',percent:50,own:true})
+  await page.getByRole('combobox',{name:/^How much of Codex/}).selectOption('leftover')
+  await expect.poll(()=>chosen().accounts.openai).toMatchObject({how:'leftover',own:true})
+  await expect(page.locator('.shares')).toContainText('Spool knows of nothing that would be lost.')
+  await shot(page,'shares')
+  await claude.selectOption('pool')
+  await expect.poll(()=>chosen().accounts.anthropic).toMatchObject({percent:65,own:false})
+  await mode.click()
+  await expect(menu).toContainText('Some accounts have a choice of their own.')
+  await menu.getByRole('button',{name:/^Only leftovers/}).click()
+  await expect(mode).toHaveAccessibleName('Spending mode: Only leftovers')
+  // What is local stays so, whatever was chosen for the plans.
+  await mode.click()
+  await menu.getByRole('button',{name:/^Local only/}).click()
+  await expect(mode).toHaveAccessibleName('Spending mode: Local only')
+  await expect(page.locator('.shares')).toHaveCount(0)
+  expect(chosen().may_use).toEqual({how:'leftover'})
 })
 
 test('a dialog opened with the mouse starts without a ring',async({page,native})=>{
@@ -264,6 +358,7 @@ test('fleet map threads meet their cards at every width',async({page,native})=>{
 test('lists and empty boxes look the same on every system',async({page,native})=>{
   createFleet(native.root)
   native.cli('queue','add','mission.json','--id','before-the-change')
+  native.cli('queue','cancel','before-the-change')
   const file=join(native.root,'pool.json')
   writeFileSync(file,readFileSync(file,'utf8').replace('"limit":100,','"limit":99,'))
   await native.trust(true)
@@ -360,4 +455,56 @@ test('Safari 15.4 lays out its pages without the features it lacks',async({page,
   await visit(page,'Analytics')
   await expect(page.locator('.anResults section')).toHaveCount(2)
   expect(await page.locator('main').evaluate(e=>e.scrollWidth<=e.clientWidth)).toBe(true)
+})
+
+test('where leftovers go is seen beside how much is used, and ends with one press',async({page,native})=>{
+  createFleet(native.root)
+  await native.trust(true)
+  const kept=join(native.root,'.spool'),at=Math.floor(Date.now()/1000)-3600
+  mkdirSync(kept,{recursive:true})
+  writeFileSync(join(kept,'leftovers.json'),JSON.stringify({version:1,projects:['someone/app','ashlrai/spool'],label:'agent ready',accounts:['anthropic'],most:40,open:2,no_numbers:false,check:[],since:at}))
+  const done=(issue:number,state:string,more={})=>({at,repo:'ashlrai/spool',issue,title:'Say what [is] missing',account:'anthropic',agent:'claude',model:'Opus 5.6',percent:1.5,state,...more})
+  writeFileSync(join(kept,'contributions.json'),JSON.stringify([done(4,'landed',{url:'https://github.com/ashlrai/spool/pull/9',place:3}),done(5,'check_failed')]))
+  await page.setViewportSize({width:1440,height:1400})
+  await native.load(page)
+  await visit(page,'Usage')
+  const section=page.locator('section',{has:page.getByRole('heading',{name:'Where leftovers go'})})
+  await expect(section).toContainText('goes to someone/app, then ashlrai/spool, at most 40% of each plan in a week.')
+  await expect(section).toContainText('1 of 2 jobs landed, 0 still open')
+  await expect(section).toContainText('3.0% of Claude subscription')
+  await expect(section).toContainText('You are the 3rd person whose change landed there.')
+  await expect(section.locator('.given li')).toHaveText([/^Not sent/,/^Landed.*Say what is missing/])
+  // Nothing keeps it going here, and that is said.
+  await expect(section).toContainText('Nothing keeps it going at the moment.')
+  await shot(page,'leftovers')
+  await section.getByRole('button',{name:'Stop'}).click()
+  await expect(section.getByRole('button',{name:'Give them to a project'})).toBeVisible()
+  expect(existsSync(join(kept,'leftovers.json'))).toBe(false)
+  // What came of it stays.
+  await expect(section).toContainText('1 of 2 jobs landed')
+})
+
+test('a person says once where leftovers go, how much and from which plans',async({page})=>{
+  await demo(page,keeps)
+  await page.evaluate(()=>{
+    const shell=window as unknown as {sent:unknown[];__TAURI_INTERNALS__:{invoke:(name:string,frame:{request:{op:string}})=>unknown}},{invoke}=shell.__TAURI_INTERNALS__
+    shell.sent=[]
+    shell.__TAURI_INTERNALS__.invoke=(name,frame)=>{if(frame.request.op==='leftovers')shell.sent.push(frame.request);return invoke(name,frame)}
+  })
+  await visit(page,'Usage')
+  await page.getByRole('button',{name:'Give them to a project'}).click()
+  const form=page.getByRole('dialog',{name:'Give leftovers to a project'}),go=form.getByRole('button',{name:'Go on every week'}),projects=form.getByRole('textbox')
+  await expect(form).toContainText('both in your name on GitHub')
+  await expect(projects).toHaveValue('ashlrai/spool')
+  await projects.fill('--yes')
+  await expect(form).toContainText('--yes is not a project.')
+  await expect(go).toBeDisabled()
+  await projects.fill('someone/app, ashlrai/spool')
+  await form.getByRole('spinbutton',{name:/percent of a plan/}).fill('30')
+  for(const name of await form.getByRole('checkbox').all())await name.uncheck()
+  await expect(go).toBeDisabled()
+  await form.getByRole('checkbox',{name:'Claude subscription'}).check()
+  await go.click()
+  await expect(form).toHaveCount(0)
+  expect(await page.evaluate(()=>(window as unknown as {sent:unknown}).sent)).toEqual([{op:'leftovers',yes:{projects:['someone/app','ashlrai/spool'],most:30,open:3,accounts:['claude']}}])
 })

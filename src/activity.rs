@@ -32,6 +32,9 @@ pub struct Options {
     /// List every call of that time, not only open ones and the last 20 that ended.
     #[arg(long)]
     pub(crate) all: bool,
+    /// Print one picture of right now, in characters.
+    #[arg(long, conflicts_with = "all")]
+    pub(crate) still: bool,
 }
 
 #[derive(Default, Serialize)]
@@ -54,6 +57,8 @@ pub(crate) struct Call {
     pub(crate) end: Option<u64>,
     pub(crate) elapsed_ms: Option<u64>,
     pub(crate) outcome: &'static str,
+    #[serde(skip)]
+    pub(crate) cancelled: bool,
     /// Why it ended without an answer, in Spool's own words.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) why: Option<String>,
@@ -165,6 +170,7 @@ pub(crate) fn calls(record: &Record, dir: &Path, alive: bool) -> (Vec<Call>, Vec
                 .find(|c| c.end.is_none() && detail["worker"] == c.worker)
             {
                 call.outcome = outcome;
+                call.cancelled = detail["stage"] == "dropped";
                 call.why = why(kind, detail);
                 if let Some(uses) = uses(detail) {
                     call.uses = Some(uses);
@@ -211,6 +217,7 @@ pub(crate) fn calls(record: &Record, dir: &Path, alive: bool) -> (Vec<Call>, Vec
                         end: None,
                         elapsed_ms: None,
                         outcome: "working",
+                        cancelled: false,
                         why: None,
                         notes: detail["notes"].as_array().map_or(0, Vec::len),
                     });
@@ -635,7 +642,17 @@ mod tests {
         let _checks = save("checks", "running", call(3).into());
         save("both", "verified", (4..=7).flat_map(call).collect());
         save("late", "verified", (8..=26).flat_map(call).collect());
-        let show = |all| run(state.path(), &Options { minutes: 15, all }).unwrap();
+        let show = |all| {
+            run(
+                state.path(),
+                &Options {
+                    minutes: 15,
+                    all,
+                    still: false,
+                },
+            )
+            .unwrap()
+        };
         let calls = |report: &Value| {
             let runs = report["runs"].as_array().unwrap().iter();
             let mut runs: Vec<_> = runs
@@ -713,6 +730,7 @@ mod tests {
         let options = Options {
             minutes: 15,
             all: false,
+            still: false,
         };
         let shown = || run(state.path(), &options).unwrap()["runs"].clone();
         let lock = fs::File::create(dir.join("lock")).unwrap();

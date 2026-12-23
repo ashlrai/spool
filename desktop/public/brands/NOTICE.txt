@@ -219,6 +219,7 @@ Drawn after the owner's own icon
   chatgpt-dot.svg         After the icon of a dot in the ChatGPT app. Owned by OpenAI.
   claude-duet.svg         After the icon of the Claude Duet app. Owned by Anthropic.
   devin.svg               Traced from the application icon of Devin Desktop 3.17.27
+  devin-bot.svg           After a bot in the picture of Devin Bots. Owned by Cognition.
   paradev.svg             After the icon of https://paradev.com/, in one color. Owned by Paradev.
   instinct.svg            Traced from the figure on https://instinct.com/. Owned by Instinct.
 

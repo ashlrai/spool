@@ -201,6 +201,12 @@ test('what the leader does stands below its answer with the reason, and a person
   await expect(step('Cancelled old')).toBeVisible()
   // It says what it does. One more button for the same would be one too many.
   await expect(turn.getByRole('button',{name:'Open the queue'})).toHaveCount(0)
+  // Dragging the leader away marks nothing of what it said, also where the pointer runs ahead of it.
+  const head=(await panel(page).getByRole('heading',{name:'Leader'}).boundingBox())!
+  await page.mouse.move(head.x+20,head.y+10);await page.mouse.down()
+  for(const y of [300,page.viewportSize()!.height-30])await page.mouse.move(600,y,{steps:4})
+  expect(await page.evaluate(()=>String(getSelection()))).toBe('')
+  await page.mouse.up()
 })
 
 test('a long answer is read from its start, and who scrolls away stays there',async({page,native})=>{

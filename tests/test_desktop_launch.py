@@ -1,6 +1,7 @@
 """Synthetic packaging checks. No window, application or existing profile is opened."""
 
 import ctypes
+import errno
 import importlib.util
 import os
 from pathlib import Path
@@ -71,18 +72,23 @@ class DesktopTests(unittest.TestCase):
                 if kind == "nsis":
                     self.assertTrue(Path(env["WEBVIEW2_USER_DATA_FOLDER"]).is_relative_to(folder))
 
-    def test_waits_for_released_windows_handles_without_hiding_cleanup_errors(self):
-        busy = OSError()
-        busy.winerror = 32
+    def test_waits_for_what_the_window_started_without_hiding_cleanup_errors(self):
+        held = OSError()
+        held.winerror = 32
         with (patch.object(tempfile, "TemporaryDirectory") as create, patch.object(smoke.time, "sleep")):
             area = create.return_value
             area.name = str(self.root)
-            area.cleanup.side_effect = [busy, None]
-            with smoke.scratch(self.root) as path:
-                self.assertEqual(path, self.root)
-            self.assertEqual(area.cleanup.call_count, 2)
-            area.cleanup.side_effect = busy
-            with self.assertRaises(OSError), smoke.scratch(self.root):
+            for busy in held, OSError(errno.ENOTEMPTY, "Directory not empty"):
+                area.cleanup.reset_mock()
+                area.cleanup.side_effect = [busy, None]
+                with smoke.scratch(self.root) as path:
+                    self.assertEqual(path, self.root)
+                self.assertEqual(area.cleanup.call_count, 2)
+                area.cleanup.side_effect = busy
+                with self.assertRaises(OSError), smoke.scratch(self.root):
+                    pass
+            area.cleanup.side_effect = [PermissionError(errno.EACCES, "Permission denied"), None]
+            with self.assertRaises(PermissionError), smoke.scratch(self.root):
                 pass
 
     def test_checks_only_extracted_package(self):

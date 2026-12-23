@@ -1085,7 +1085,7 @@ fn all_in_starter_can_allocate_the_last_basis_point_without_enabling_other_accou
     let mut pool: Value =
         serde_json::from_slice(&fs::read(root.join("pool.json")).unwrap()).unwrap();
     assert_eq!(pool["windows"]["grok-week"]["limit"], 10000);
-    assert_eq!(pool["groups"]["grok"]["limit"], u32::MAX);
+    assert!(pool["groups"]["grok"]["limit"].is_null());
     assert_eq!(pool["groups"]["devin"]["limit"], 5);
     let at = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1184,6 +1184,17 @@ fn lost_calls_hold_the_job_without_an_ask_until_a_worker_answers() {
     f.cli(&shift, 0);
     assert_eq!(f.cli(&job(), 0)["status"], "held");
     assert_eq!(f.calls(), calls);
+
+    f.pool["groups"]["first"]["slots"] = json!(2);
+    f.cli(&shift, 0);
+    assert_eq!(f.cli(&job(), 0)["status"], "held");
+    assert_eq!(f.calls(), calls);
+    let trace = f.invoke(&["trace", "q-repair"], 0);
+    assert!(
+        trace.lines().any(|line| {
+            serde_json::from_str::<Value>(line).unwrap()["event"] == "pool_changed"
+        })
+    );
 
     f.mission["allow_resources"] = json!(["primary"]);
     f.cli(&["queue", "add", "mission.json", "--id", "recovery"], 0);

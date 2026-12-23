@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
     fs,
-    path::Path,
+    path::{Path, PathBuf},
     process::Command,
     thread::JoinHandle,
     time::{Duration, Instant},
@@ -316,6 +316,21 @@ pub(super) fn shorten(text: &mut String, max: usize) {
     text.truncate(end);
 }
 
+/// What these lines of a log say, from the first that tells what failed.
+fn reason(lines: &[impl AsRef<str>]) -> String {
+    let lines = lines.iter().map(|l| l.as_ref().trim());
+    let from = lines.clone().position(checks::fails);
+    let text = lines
+        .skip(from.unwrap_or(0))
+        .filter(|l| l.contains(char::is_alphanumeric));
+    let mut text = text.collect::<Vec<_>>().join(" | ");
+    if from.is_none() {
+        return end(&text, 800);
+    }
+    shorten(&mut text, 1400);
+    text
+}
+
 /// The last letters of a text. A log says at its end what went wrong.
 fn end(text: &str, most: usize) -> String {
     let skip = text.chars().count().saturating_sub(most);
@@ -367,6 +382,13 @@ pub struct Seen<'a> {
     pub checks: Vec<&'a Value>,
     /// Runs that need not end, because a check in them holds nothing up.
     excused: Vec<&'a str>,
+}
+
+impl Watch {
+    /// Whether nothing of it runs now.
+    pub fn quiet(&self) -> bool {
+        self.then.is_none() && self.here.is_none() && self.all.is_none() && self.mend.is_none()
+    }
 }
 
 impl<'a> Seen<'a> {
@@ -843,16 +865,15 @@ impl<'a> Hub<'a> {
         made.retain(|(_, text)| text.contains("\nSpool-Job: "));
         let mut out = vec![];
         for check in bad {
-            let said = self.said(check);
-            if let Some(change) =
-                self.tree
-                    .pointed(&said, &d.commit, made.iter().map(|(c, _)| c))?
-            {
-                out.push(Out {
-                    change: change.clone(),
-                    why: why(named(check), &said),
-                    guess: true,
-                });
+            for said in self.faults(check) {
+                let made = made.iter().map(|(c, _)| c);
+                if let Some(change) = self.tree.pointed(&said, &d.commit, made)? {
+                    out.push(Out {
+                        change: change.clone(),
+                        why: why(named(check), &said),
+                        guess: true,
+                    });
+                }
             }
         }
         Ok(out)
@@ -1021,6 +1042,14 @@ impl<'a> Hub<'a> {
 
     /// What the log of a failed check says about it, as one line of text.
     fn said(&self, check: &Value) -> String {
+        let mut text = self.faults(check).join(" | ");
+        shorten(&mut text, 1400);
+        text
+    }
+
+    /// The same, one for each of ours that failed in it. A job runs many of them,
+    /// and each can be the fault of another change.
+    fn faults(&self, check: &Value) -> Vec<String> {
         // Each line begins with its job, its step and the time.
         let plain = |l: &'_ str| {
             let text = l.splitn(3, '\t').last().unwrap_or(l);
@@ -1039,25 +1068,15 @@ impl<'a> Hub<'a> {
             let mut report = serde_json::Deserializer::from_str(&report).into_iter::<Value>();
             let report = report.next().and_then(Result::ok).unwrap_or_default();
             let failed = report["failed"].as_array().into_iter().flatten();
-            let ends: Vec<_> = failed.filter_map(|f| f["end"].as_str()).collect();
+            let ends = failed.filter_map(|f| f["end"].as_str());
+            let ends: Vec<_> = ends
+                .map(|end| reason(&Vec::from_iter(end.lines())))
+                .collect();
             if !ends.is_empty() {
-                lines = ends.join("\n").lines().map(str::to_owned).collect();
+                return ends;
             }
         }
-        let from = lines.iter().position(|line| checks::fails(line));
-        let text: Vec<_> = lines[from.unwrap_or(0)..]
-            .iter()
-            .map(|l| l.trim())
-            .collect();
-        let text = text
-            .into_iter()
-            .filter(|l| l.contains(char::is_alphanumeric));
-        let mut text = text.collect::<Vec<_>>().join(" | ");
-        if from.is_none() {
-            return end(&text, 800);
-        }
-        shorten(&mut text, 1400);
-        text
+        vec![reason(&lines)]
     }
 
     /// Write down how long the changes in this merge were under way.
@@ -1278,9 +1297,30 @@ impl<'a> Hub<'a> {
         Ok(!log.iter().any(|c| c.unread() || look::faulty(&log, c)))
     }
 
-    /// A clean copy of what was merged, for the follow-up to run in.
-    fn then(&self, commit: &str, dir: &Path) -> Result<JoinHandle<Result<bool>>> {
-        let room = dir.join("shipped");
+    /// The newest commit there that is `wanted` and has passed all its checks, but none
+    /// from before one that is not.
+    pub fn green(&self, wanted: impl Fn(&str) -> bool) -> Result<Option<String>> {
+        let args = ["git", "rev-list", "--first-parent", "-12", &self.there()];
+        let log = self.text(&args, &[])?;
+        for commit in log.lines().take_while(|commit| wanted(commit)) {
+            let path = format!("repos/{{owner}}/{{repo}}/commits/{commit}/check-runs?per_page=100");
+            let each = ".check_runs[] | [.name, .conclusion // \"\"] | @tsv";
+            let said = self.text(&["gh", "api", &path, "--paginate", "--jq", each], &[])?;
+            let passed = |line: &str| {
+                let (name, said) = line.split_once('\t').unwrap_or((line, ""));
+                ["success", "skipped", "neutral"].contains(&said)
+                    || self.ship.ignore.iter().any(|ignored| ignored == name)
+            };
+            if !said.is_empty() && said.lines().all(passed) {
+                return Ok(Some(commit.into()));
+            }
+        }
+        Ok(None)
+    }
+
+    /// A clean copy of a commit, beside the progress of the loop.
+    pub fn copy(&self, commit: &str, name: &str) -> Result<PathBuf> {
+        let room = self.dir.join(name);
         let path = room.to_str().context("expected a UTF-8 path")?;
         if room.join(".git").exists() {
             transport::project_git(&room, &["reset", "--hard", commit], &[], None)?;
@@ -1294,6 +1334,12 @@ impl<'a> Hub<'a> {
             String::from_utf8_lossy(&at.stdout).trim() == commit,
             "cannot prepare what was merged"
         );
+        Ok(room)
+    }
+
+    /// The follow-up runs in a clean copy of what was merged.
+    fn then(&self, commit: &str, dir: &Path) -> Result<JoinHandle<Result<bool>>> {
+        let room = self.copy(commit, "shipped")?;
         let keep: Vec<String> = std::env::vars().map(|(name, _)| name).collect();
         let mut command = transport::command(&self.ship.then, &room, &keep)?;
         command.env("SPOOL_COMMIT", commit);

@@ -5,6 +5,7 @@ import { count, ms, named, ownName, pretty, time, usesOf, workerName } from './m
 import type { Action, Trace, TraceCall, Turn } from './types'
 import { useSeconds, type App } from './useSpool'
 import { leaderRange, type LayoutState } from './layout'
+import { Corner, Head } from './LeaderPlace'
 import { Resize } from './Resize'
 import { useLasting } from './lasting'
 import { Empty, IconButton, Mark, WorkerMark } from './ui'
@@ -26,7 +27,7 @@ const actions:Record<Exclude<Action,'none'>,string>={
 
 /** Who answers: its model, or its own name as long as nobody knows that. */
 function Speaker({id,uses,at}:{id?:string|null;uses?:{name:string;mark?:string|null;effort?:string|null;fast?:boolean};at:string}){
-  return <div className="speaker">{uses?<Who mark={uses.mark} name={uses.name} way={uses} size={19}/>:
+  return <div className="speaker">{uses?<Who mark={uses.mark} name={uses.name} way={uses} size={20}/>:
     <>{id?<WorkerMark id={id} of="model" size={20}/>:<Mark size={16}/>}<b>{id?workerName(id):'Leader'}</b></>}<small>{at}</small></div>
 }
 /** What an answer took: "42 s, 3,210 tokens, about $0.04, included in your plans". */
@@ -156,12 +157,14 @@ export function Leader({app,state,close}:{app:App;state:LayoutState;close:()=>vo
   }
   const pickRoute=()=>{if(app.requireTrust())app.open({type:'route'})}
   const picked=()=>{flushSync(()=>setPicking(null));box.current?.focus()}
-  return <aside className="leader" aria-label="Leader"><Resize name="Resize leader" of=".leader" variable="--leader" range={leaderRange} most={.44} usual={324}
-      width={state.layout.leader} grows={state.layout.side==='left'?1:-1} save={leader=>state.change({leader})}/>
-    <div className="leaderTitle"><h2>Leader</h2><span className="push"/>
+  const {side,leader:width}=state.layout
+  return <aside className="leader" aria-label="Leader">{side==='bottom'||side==='float'?<Corner state={state}/>:
+      <Resize name="Resize leader" of=".leader" variable="--leader" range={leaderRange} most={.44} usual={324}
+        width={width} grows={side==='left'?1:-1} save={leader=>state.change({leader})}/>}
+    <Head state={state}>
       <IconButton text="Reload conversation" icon={RefreshCw} run={()=>app.pullHistory().catch(app.report)} disabled={!app.session?.access.trusted}/>
       <IconButton text="Close leader" icon={X} run={close}/>
-    </div>
+    </Head>
     <Inbox app={app} first/>
     <div className="thread" ref={ref} onScroll={e=>{follows.current=Math.abs(e.currentTarget.scrollTop-place())<32}}>
       {app.history.unreadable>0&&<p className="caption warn">{app.history.unreadable===1?'1 answer':app.history.unreadable+' answers'} could not be read.</p>}
@@ -183,7 +186,7 @@ export function Leader({app,state,close}:{app:App;state:LayoutState;close:()=>vo
           }}/>
         <div className="between">
           <button className="whoButton" id="leader-model" title="Who answers" aria-label={'Who answers: '+(who?[who.m.name,manner(who.way)].filter(Boolean).join(', '):'Auto')} aria-haspopup="dialog" aria-expanded={!!picking} aria-keyshortcuts="Meta+J Control+J" onClick={e=>setPicking(e.currentTarget)}>
-            {who?<Who mark={who.m.mark} name={who.m.name} way={who.way} size={18}/>:<><Mark size={18}/><b>Auto</b></>}<ChevronDown size={13}/>
+            {who?<Who mark={who.m.mark} name={who.m.name} way={who.way} size={20}/>:<><Mark size={16}/><b>Auto</b></>}<ChevronDown size={13}/>
           </button>
           <button className="send" aria-label="Send message" onClick={send} disabled={!input.trim()||app.sending}><ArrowUp size={18}/></button>
         </div>

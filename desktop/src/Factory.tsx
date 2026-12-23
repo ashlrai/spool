@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { ArrowDown, ArrowUp, Check, ChevronRight, Copy, FileCode, FolderOpen, Gauge, Layers3, Play, Plus, Server, ShieldCheck, Users, X } from 'lucide-react'
 import { commandLine, count, displayName, running, soloWriters, waitingJobs, workerName } from './model'
+import { TextSizes } from './Customize'
 import { CheckRow, Detail, IconButton, MeterName, Modal, RadioItem, State, WorkerLabel, WorkerNames, ResourceName } from './ui'
 import { Tell } from './Inbox'
 import { mac } from './MacAccess'
@@ -18,6 +19,14 @@ function MenuBar({app:{call,report}}:{app:App}){
   return <CheckRow title={'Show Spool in the '+bar} checked={!!on} disabled={on===undefined}
     onChange={on=>void call<boolean>({op:'menuBar',on}).then(setOn,report)}
     detail={'See what runs and what needs you without this window.'+(mac?' Closing the window then keeps Spool open.':'')+' Changes at once, for every factory.'}/>
+}
+/** Its window opens and closes at once, whatever this one does. */
+function Companion({app:{call,report}}:{app:App}){
+  const [on,setOn]=useState<boolean>()
+  useEffect(()=>{call<boolean>({op:'companion'}).then(setOn,()=>undefined)},[call])
+  return <CheckRow title="Show the companion on the desktop" checked={!!on} disabled={on===undefined}
+    onChange={on=>void call<boolean>({op:'companion',on}).then(setOn,report)}
+    detail="A small spool above your other windows. Each job at work is a thread, a change that passed ends in a knot and one that failed in a frayed end. Drag it where you like."/>
 }
 export function Settings({app}:{app:App}){
   const ws=app.session!
@@ -62,7 +71,7 @@ export function Settings({app}:{app:App}){
         <p>A plan can get room back before its reset. Once two fresh checks say so, Spool works with it again.</p>
         <div className="choiceGrid">{supported.map(id=><CheckRow key={id} title={<MeterName id={id} s={s}/>} checked={rolling.includes(id)} disabled={kept} onChange={()=>setRolling(toggle(rolling,id))}/>)}</div>
       </section>}
-      <section className="formSection"><h3>This app</h3><MenuBar app={app}/><Tell app={app}/></section>
+      <section className="formSection"><h3>This app</h3><div className="choice textSize"><span>Text size</span><TextSizes app={app}/></div><MenuBar app={app}/><Companion app={app}/><Tell app={app}/></section>
     </div>
     <div className="modalActions"><button className="link" onClick={()=>app.navigate('updates')}>Updates</button><button className="link" onClick={()=>app.navigate('community')}>Contribute</button><span className="push"/>
       <button className="btn" onClick={app.choose} disabled={disabled}><FolderOpen size={16}/>Open another pool</button>

@@ -348,12 +348,19 @@ mod tests {
         let program = "print('ok', end='', flush=True); open('done', 'w')";
         let argv = [PYTHON, "-I", "-S", "-c", program].map(String::from);
         let command = command(&argv, dir.path(), &[])?;
-        let result = run(command, b"", 1, 2, |_| {
-            while !dir.path().join("done").exists() {
-                thread::sleep(Duration::from_millis(10));
-            }
-            thread::sleep(Duration::from_secs(1));
-        })?;
+        let result = run(
+            command,
+            b"",
+            1,
+            2,
+            |_| {
+                while !dir.path().join("done").exists() {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                thread::sleep(Duration::from_secs(1));
+            },
+            None,
+        )?;
         assert!(result.success);
         assert_eq!(result.stdout, b"ok");
         Ok(())
