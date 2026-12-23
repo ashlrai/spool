@@ -17,6 +17,9 @@ fn git(cwd: &Path, args: &[&str], input: &[u8]) -> Result<Output> {
     let mut argv = vec![
         "git".into(),
         "--no-pager".into(),
+        // A repository around the temporary directory must not add its
+        // config, attributes or filter commands.
+        "--git-dir=/dev/null".into(),
         "-c".into(),
         "core.autocrlf=false".into(),
     ];
