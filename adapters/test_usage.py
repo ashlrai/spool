@@ -361,6 +361,22 @@ print(json.dumps(%r))
         self.reject({}, *CLAUDE, "--require-complete")
         self.assertFalse((home / "called").exists())
 
+    def test_posix_fetch_never_launches_a_cli_from_a_relative_path(self):
+        env = dict(HOME="home", PATH=".")
+        installed = str(FILTER.resolve().with_name("codex"))
+        for found, error in (("./codex", ValueError), (installed, RuntimeError)):
+            launch = Mock(side_effect=RuntimeError)
+            with self.subTest(found=found), _DIRECT, patch.multiple(
+                usage,
+                WINDOWS=False,
+                os=Mock(environ=env, path=usage.os.path),
+                shutil=Mock(which=Mock(return_value=found)),
+                subprocess=Mock(Popen=launch),
+            ):
+                with self.assertRaises(error):
+                    usage.fetch("codex", 1)
+                self.assertEqual(launch.called, found == installed)
+
     def test_windows_fetch_never_launches_a_cli_from_the_current_folder(self):
         env = dict(HOME="home", PATH="path", SYSTEMROOT="root", USERPROFILE="home")
         installed = str(FILTER.resolve().with_name("codex.exe"))

@@ -512,14 +512,14 @@ def fetch(provider, timeout, *, want_models=True):
     env = {"HOME": os.environ.get("HOME"), "PATH": os.environ.get("PATH")}
     if not env["PATH"]:
         not_started(provider)
+    # Keep shell launchers on Windows and relative PATH entries out of the trusted command path.
+    binary = shutil.which(command[0] + (".exe" if WINDOWS else ""), path=env["PATH"])
+    if binary is None:
+        not_started(provider)
+    # A relative lookup can resolve into an untrusted folder.
+    require(os.path.isabs(binary) and (not WINDOWS or binary.lower().endswith(".exe")))
+    command[0] = binary
     if WINDOWS:
-        # Keep shell launchers out of the trusted native command path.
-        binary = shutil.which(command[0] + ".exe")
-        if binary is None:
-            not_started(provider)
-        # The lookup tries the current folder first, which may be untrusted.
-        require(os.path.isabs(binary) and binary.lower().endswith(".exe"))
-        command[0] = binary
         env["HOME"] = env["HOME"] or os.environ.get("USERPROFILE")
         env.update(SYSTEMROOT=os.environ.get("SYSTEMROOT"), USERPROFILE=env["HOME"])
     if not env["HOME"]:
