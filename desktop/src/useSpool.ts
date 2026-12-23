@@ -108,6 +108,7 @@ export function useSpool(){
   const active=useRef(last?.session.token??'')
   const epoch=useRef(0)
   const inAction=useRef(false)
+  const choices=useRef<Promise<unknown>>(Promise.resolve())
   const refreshingRef=useRef(false)
   const workingRef=useRef(false)
   const asking=useRef(false)
@@ -323,10 +324,11 @@ export function useSpool(){
     tell(workerName(id)+(on?' is on. It can get work again.':' is off. It gets no new work.'))
   })
   /** Without accounts it is for the whole pool. */
-  const mayUse=(accounts:string[],how:string)=>perform(async()=>{
+  const mayUse=(accounts:string[],how:string)=>{
     if(!requireTrust())return
-    try{await call({op:'mayUse',accounts,how})}finally{await pull()}
-  })
+    // One after the other, because somebody who goes down the list is faster than the engine, and each choice counts.
+    return choices.current=choices.current.then(()=>call({op:'mayUse',accounts,how})).then(()=>setError(''),report).then(()=>pull())
+  }
   async function work(jobs:number,duration:number,keep:boolean){
     if(!requireTrust()||workingRef.current)return
     setError('');close();setWorking(true);workingRef.current=true
