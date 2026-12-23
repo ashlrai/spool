@@ -257,9 +257,10 @@ impl Part {
             return None;
         }
         let own = self.can("ShowMenu").then_some(self.at);
+        let pass = if self.lists() { own } else { own.or(list) };
         let mut inside = None;
         for kid in &mut self.kids {
-            inside = inside.or(kid.lend_menu(own));
+            inside = inside.or(kid.lend_menu(pass));
         }
         self.menu = if self.role == "Row" {
             own.or(list).or(inside)

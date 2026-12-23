@@ -66,9 +66,10 @@ print(json.dumps(dict(brief='PRIVATE',edits=dict(value=answer))))
         "actions":{"repair":{"writer":"writer"}}});
     write(&root.join("pool.json"), &pool);
     fs::write(root.join("value"), "PRIVATE").unwrap();
+    fs::write(root.join("extra"), "PRIVATE").unwrap();
     for id in ["good", "bad"] {
         let mission = json!({"version":1,"family":"repair","root":".","goal":format!("PRIVATE {id}"),
-            "files":["value"],"writable":["value"],"budget":4,"attempts":1,"timeout_ms":5000,
+            "files":["value","extra"],"writable":["value"],"budget":4,"attempts":1,"timeout_ms":5000,
             "verify":["python3","-I","-S",worker,"check"],"verify_files":[worker]});
         write(&root.join("task.json"), &mission);
         cli(root, &["queue", "add", "task.json", "--id", id], 0);
@@ -246,6 +247,25 @@ fn a_deleted_receipt_is_not_credited_and_does_not_block_the_others() {
     assert_eq!(fs::read(&ledger).unwrap(), before);
 }
 
+#[test]
+fn an_unfinished_receipt_is_not_credited_and_does_not_block_the_others() {
+    let tmp = fixture();
+    let root = tmp.path();
+    let ledger = root.join(".spool/capacity.json");
+    let receipt = root.join(".spool/queue/jobs/good/receipt.json");
+    let before = fs::read(&ledger).unwrap();
+    let full = cli(root, INSPECT, 0);
+    // The receipt was only partly written.
+    let raw = fs::read(&receipt).unwrap();
+    fs::write(&receipt, &raw[..raw.len() / 2]).unwrap();
+    let report = cli(root, INSPECT, 0);
+    assert_eq!(report["accepted_jobs"], 1);
+    assert_eq!(report["audit"]["proven_unrelated_units"], 4);
+    assert_eq!(report["audit"]["proposed_bound"], 9);
+    apply(root, full["preview_sha256"].as_str().unwrap(), 2);
+    assert_eq!(fs::read(&ledger).unwrap(), before);
+}
+
 #[cfg(unix)]
 #[test]
 fn an_aliased_run_without_a_record_is_refused_and_not_skipped() {
@@ -301,6 +321,19 @@ fn a_frozen_source_file_shared_with_another_path_is_refused() {
     cli(root, INSPECT, 2);
     fs::remove_file(&link).unwrap();
     assert_eq!(cli(root, INSPECT, 0), full);
+}
+
+#[test]
+fn an_aliased_frozen_source_file_is_refused_even_when_another_is_gone() {
+    let tmp = fixture();
+    let root = tmp.path();
+    let source = root.join(".spool/queue/jobs/good/source");
+    let link = root.join("outside");
+    fs::hard_link(source.join("value"), &link).unwrap();
+    fs::remove_file(source.join("extra")).unwrap();
+    cli(root, INSPECT, 2);
+    fs::remove_file(&link).unwrap();
+    assert_eq!(cli(root, INSPECT, 0)["accepted_jobs"], 1);
 }
 
 #[test]

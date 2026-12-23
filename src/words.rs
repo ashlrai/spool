@@ -92,7 +92,11 @@ fn known(mut book: Book, state: &Path) -> Book {
     let lexicon = lexicon.and_then(|path| Ok(fs::read_to_string(path)?));
     let (mut aliases, mut listing) = (None, false);
     for line in lexicon.iter().flat_map(|text| text.lines()) {
-        let line = line.trim().trim_start_matches("- ");
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let line = line.trim_start_matches("- ");
         let value = |s: &str| s.trim().trim_matches(['"', '\'']).to_owned();
         if let Some(canonical) = line.strip_prefix("canonical:") {
             aliases = Some(book.entry(value(canonical)).or_default());
@@ -132,8 +136,10 @@ impl Names {
         let mut names = Self(BTreeMap::new());
         for (name, heard) in book {
             for said in heard.iter().chain([name]) {
-                let same = names.0.entry(fold(said)).or_default();
-                same.insert(name.clone());
+                let key = fold(said);
+                if !key.is_empty() {
+                    names.0.entry(key).or_default().insert(name.clone());
+                }
             }
         }
         names

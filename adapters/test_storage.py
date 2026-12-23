@@ -542,6 +542,13 @@ class StorageTests(unittest.TestCase):
             self.assertIsNone(self.opened(), "this program itself has to be on the list")
         self.assertTrue((folder / storage.TAG).exists() and (work / "t/output").exists())
 
+    def test_malformed_lsof_output_is_treated_as_unknown(self):
+        for output in (b"\n", b"p1\nDnothex\ni2\n"):
+            run = storage.subprocess.CompletedProcess([], 0, stdout=output)
+            with patch.object(storage, "WINDOWS", False), patch.object(storage, "MAC", True), \
+                    patch.object(storage.subprocess, "run", return_value=run):
+                self.assertIsNone(self.opened())
+
     @unittest.skipUnless(POSIX and os.getuid(), "owners and modes")
     def test_what_belongs_to_somebody_else_or_cannot_be_read_stays(self):
         folder = self.target()

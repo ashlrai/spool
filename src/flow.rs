@@ -27,7 +27,7 @@ const DAY: u64 = 86_400;
 /// The parts of the way in their order, and what each is in a sentence.
 const PARTS: [(&str, &str); 11] = [
     ("idea", "waiting for its turn"),
-    ("place", "waiting for a free agent"),
+    ("place", "waiting for an agent with room"),
     ("agent", "the work of its agent"),
     ("proof", "its own test"),
     ("again", "another try after that test failed"),

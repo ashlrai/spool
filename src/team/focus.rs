@@ -22,7 +22,9 @@ pub(crate) struct Focused {
 
 impl Focus {
     fn read_lock(pool: &Pool, state: &Path) -> Result<File> {
-        let path = state::directory(state, pool, false)?.join("team.lock");
+        let dir = state::directory(state, pool, false)?;
+        ensure!(dir.is_dir(), "team is not initialized for this pool");
+        let path = dir.join("team.lock");
         let meta = path
             .symlink_metadata()
             .context("cannot read team.lock, restore it in the team folder and retry")?;
