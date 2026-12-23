@@ -1,0 +1,47 @@
+# Time to a useful reply
+
+[Issue #113](https://github.com/ashlrai/spool/issues/113) asks whether new contributors to Spool get a useful answer within an hour. Run the collector from a checkout:
+
+```sh
+python3 -B bench/reply_clock.py
+```
+
+It reads public `ashlrai/spool` issues, PRs, comments and submitted reviews, plus Discussions and replies when enabled. It prints JSON and does not post, assign or change anything. It needs enough GitHub API quota to read prior activity, so a GitHub read credential in `GITHUB_TOKEN` may be needed for a larger history. GitHub's GraphQL API requires authentication when Discussions is enabled. The collector does not ask for write access or print a token. If a read or pagination fails, it exits without a partial report.
+
+## Review what counts
+
+Run with an explicit `--until` cutoff for a weekly report or to repeat a review. `--since` defaults to seven days before that cutoff. Both accept timestamps with a timezone. The start is included; the cutoff is not. Earlier activity is still read to avoid counting repeat contributors as new. GitHub author association and public event history are proxies for newcomer status; they do not prove who typed a message. A later edit or reopen does not restart the clock. Deleted events and earlier versions of edited text are not available in this snapshot.
+
+1. Read the public links under `unclassified_arrival_candidates`. For a newcomer's first comment on an existing thread, record `question` if it starts a substantive request, or `not_question` otherwise. Unknown users stay unclassified. A known account with ambiguous association can be marked `newcomer` or `not_newcomer` only after checking its prior public activity. Maintainers, bots and known repeat contributors do not start the clock. Openings are counted without needing a separate question decision.
+2. Read the public links under each arrival's `candidates`. Mark each `useful` or `not_useful`, oldest first. An actionable reply answers the question, gives a verified next step, or asks for one specific fact needed to proceed. An agent can give a useful answer if it identifies itself as an agent and gives the person something to do. A generic acknowledgment or progress update is not an answer. The collector excludes exact short bot acknowledgments as a separate count; broader boilerplate and weak candidates need a review decision. Self-replies and empty text are excluded. A reply with the same timestamp as the arrival is not treated as demonstrably later.
+3. Record confirmed faults separately. Link an `agent ready` issue with a failing test as `failing_test_job`, or the verified repair as `repair`. Review that evidence before recording either. The fault clock starts at confirmation, not at initial arrival.
+
+Put the decisions in a local JSON file. Use IDs from your report and public evidence links. The following is synthetic:
+
+```json
+{
+  "newcomers": {"pr:example": "newcomer"},
+  "questions": {"comment:example": "question"},
+  "answers": {"issue:example": {"comment:ack": "not_useful", "review:answer": "useful"}},
+  "faults": {
+    "issue:example": {
+      "confirmed_at": "2026-01-01T12:00:00Z",
+      "result": {
+        "kind": "repair",
+        "at": "2026-01-01T14:00:00Z",
+        "url": "https://github.com/ashlrai/spool/pull/999999"
+      }
+    }
+  }
+}
+```
+
+Rerun the same window with `--review FILE`. Exactly 60:00 is on time. An unanswered arrival remains `hour_open` until it is an hour old, then becomes `unanswered_overdue` if no reply is waiting on review. If a possible earlier reply is unreviewed, the first useful answer is `review_pending`. An empty mature cohort or an unresolved mature rating produces a `null` rate; report it as N/A, not 100%. Keep the candidate, answered-late and overdue counts separate when reviewing the numbers before posting. Weekly browsing, review and publication are not automated by this command.
+
+## Check the collector
+
+```sh
+python3 -B -m unittest discover -s bench -p test_reply_clock.py
+```
+
+Fixtures are synthetic, use no account and make no network requests.
