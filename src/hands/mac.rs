@@ -880,7 +880,12 @@ impl Desk for Mac {
 }
 
 #[cfg(test)]
+#[path = "../../tests/support/fenced.rs"]
+mod fenced;
+
+#[cfg(test)]
 mod tests {
+    use super::fenced::{fenced, skipped};
     use super::*;
     use std::{io::Write, process::Child};
 
@@ -964,6 +969,9 @@ mod tests {
 
     #[test]
     fn a_build_is_judged_by_what_runs_and_quits_only_if_spool_started_it() {
+        if fenced() {
+            return skipped("a sandbox keeps the check of a signature from working");
+        }
         let (_folder, mine, theirs) = apps();
         let mut mac = Mac::load().unwrap();
         assert!(!mac.attach(&mine, true).unwrap());
@@ -996,6 +1004,9 @@ mod tests {
 
     #[test]
     fn a_build_is_known_by_where_it_was_started_however_that_is_written() {
+        if fenced() {
+            return skipped("a sandbox keeps the check of a signature from working");
+        }
         let (_folder, mine, _theirs) = apps();
         let app = mine.with_file_name("Caf\u{e9}.app");
         fs::rename(&mine, &app).unwrap();
@@ -1016,6 +1027,9 @@ mod tests {
 
     #[test]
     fn an_app_that_turns_into_another_program_counts_as_gone() {
+        if fenced() {
+            return skipped("a sandbox keeps the check of a signature from working");
+        }
         let (_folder, mine, _theirs) = apps();
         let mut mac = Mac::load().unwrap();
         let mut running = Running::new(&mine);

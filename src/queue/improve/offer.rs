@@ -352,7 +352,7 @@ fn choose(p: &mut Round, hub: &Hub) -> Result<Option<Offer>> {
         idea,
         angle,
         text,
-    }) = p.pick(Some(away))?
+    }) = p.pick(Some(away), false)?
     else {
         return Ok(None);
     };

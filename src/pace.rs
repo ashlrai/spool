@@ -17,7 +17,7 @@ pub(crate) struct Pace {
     pub funded: u64,
     limiting_groups: Vec<String>,
     limiting_windows: Vec<String>,
-    free_slots: u64,
+    pub free_slots: u64,
     paused: bool,
     pub spend_by: Option<u64>,
     pub next_hour: Option<u64>,
