@@ -42,7 +42,7 @@ const QUERY: &str = "query($owner: String!, $name: String!) {
 }
 fragment pull on PullRequest {
   number title url state headRefName isCrossRepository createdAt bodyText authorAssociation
-  commits(last: 5) { nodes { commit { committedDate parents { totalCount } } } }
+  commits(last: 5) { nodes { commit { committedDate parents { totalCount } statusCheckRollup { state } } } }
   comments(last: 20) { nodes { createdAt bodyText url authorAssociation } }
 }";
 
@@ -71,6 +71,9 @@ pub struct Teammate {
     /// Its number or mail address in Messages. With it Spool may write to it from this Mac.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     messages: Option<String>,
+    /// The label of the issues that Spool hands it there by itself, one after the other.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    work: Option<String>,
     /// Whether it may merge its own pull requests once every check has passed.
     #[serde(default, skip_serializing_if = "crate::spec::is_false")]
     merges: bool,
@@ -110,6 +113,13 @@ impl Teammate {
             "`messages` of teammate {name} has to be a number such as +15550100000 or a mail address"
         );
         ensure!(
+            self.work.is_none()
+                || self
+                    .work()
+                    .is_some_and(|(_, l, _)| line(l, 50) == l && !l.is_empty()),
+            "`work` of teammate {name} is a label of at most 50 letters, and needs `project` and `messages` too"
+        );
+        ensure!(
             self.project.is_some() || self.file.is_some(),
             "teammate {name} needs a project or a file, where its work can be seen"
         );
@@ -119,6 +129,15 @@ impl Teammate {
     /// Where it leaves its signs. The rest of the entry says nothing about them.
     fn leaves(&self) -> (&Option<String>, &[String], &Option<PathBuf>) {
         (&self.project, &self.branches, &self.file)
+    }
+
+    /// The project, the label there and the address, for one that Spool keeps supplied.
+    fn work(&self) -> Option<(&str, &str, &str)> {
+        Some((
+            self.project.as_deref()?,
+            self.work.as_deref()?,
+            self.messages.as_deref()?,
+        ))
     }
 
     fn branches<'a>(&'a self, name: &'a String) -> &'a [String] {
@@ -182,7 +201,7 @@ impl Seen {
 }
 
 /// The seconds of a time as GitHub writes it, such as 2026-01-02T08:00:00Z.
-pub(crate) fn seconds(time: &Value) -> Option<u64> {
+pub fn seconds(time: &Value) -> Option<u64> {
     let part = |at: usize, long: usize| time.as_str()?.get(at..at + long)?.parse::<u64>().ok();
     let (year, month, day) = (part(0, 4)?, part(5, 2)?, part(8, 2)?);
     // A year that begins in March has its leap day at the end.
@@ -278,7 +297,13 @@ fn signs(found: &Value, project: &str, name: &String, of: &Teammate) -> (Vec<Sig
             let at = &last["commit"]["committedDate"];
             sign(at, format!("Pushed to #{number}"), &url, None);
         }
-        let work = work(pull);
+        let mut work = work(pull);
+        // Then it is somebody else's turn.
+        if let Some(last) = nodes(&pull["commits"]).last()
+            && last["commit"]["statusCheckRollup"]["state"] == "SUCCESS"
+        {
+            work["green"] = json!(true);
+        }
         if pull["state"] == "OPEN" && !open.contains(&work) {
             open.push(work);
         }
@@ -420,6 +445,10 @@ pub struct Options {
     /// Send them from Messages on this Mac, to the address in the pool.
     #[arg(long, requires = "hand")]
     send: bool,
+    /// Look, then thank, hand over the next issue and ask where nothing moves, as the
+    /// queue does every five minutes. This can send messages.
+    #[arg(long, conflicts_with_all = ["hand", "talk"])]
+    go_on: bool,
     /// Read all that was said with this one.
     #[arg(long, value_name = "NAME", conflicts_with = "refresh")]
     talk: Option<String>,
@@ -434,8 +463,11 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
     if let Some(name) = &options.talk {
         return talk::said(pool, state, name);
     }
-    if options.refresh {
+    if options.refresh || options.go_on {
         look(pool, state)?;
+    }
+    if options.go_on {
+        talk::go_on(pool, state)?;
     }
     Ok(json!({"teammates":view(pool, state, now())}))
 }
@@ -449,7 +481,7 @@ pub fn follow(pool: &Pool, state: &Path) -> Sender<()> {
     let (pool, state) = (pool.clone(), state.to_owned());
     thread::spawn(move || {
         loop {
-            let _ = look(&pool, &state);
+            let _ = look(&pool, &state).and_then(|()| talk::go_on(&pool, &state));
             if stopped.recv_timeout(EVERY) != Err(RecvTimeoutError::Timeout) {
                 break;
             }

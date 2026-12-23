@@ -61,6 +61,7 @@ precondition([raise,dedicated].allSatisfy { $0.contains("(count of tabs of w) is
 
 precondition((try? PanelAction(["--reload"])) == .reload)
 precondition((try? PanelAction(["--open","--reload"])) == .focusAndReload)
+precondition((try? PanelAction(["--behind","--reload"])) == .reloadBehind)
 precondition((try? PanelAction(["--redeem-free","15","5"])) == .redeemFree(deadline:15,remaining:5))
 for flags in [[],["--open"],["--reload","--open"],["--reload","--reload"],["--reload","--redeem-free","1","2"],
               ["--open","--reload","--redeem-free"],["--redeem-free","1","--reload"],["--reload",route]] {
