@@ -564,13 +564,8 @@ class Server:
             worker.join()
 
 
-class Options(argparse.ArgumentParser):
-    def error(self, _):
-        raise ValueError()
-
-
 def main():
-    parser = Options(prog="team_mcp.py", allow_abbrev=False)
+    parser = argparse.ArgumentParser(prog="team_mcp.py", allow_abbrev=False, exit_on_error=False)
     for flag in ("spool", "pool", "actor", "expect-pool"):
         parser.add_argument("--" + flag, required=True)
     parser.add_argument("--proposal", help="Only serve this assigned proposal, without ordinary team tools")
@@ -579,7 +574,7 @@ def main():
     try:
         args = parser.parse_args()
         native = Native(args)
-    except (OSError, ValueError, RuntimeError):
+    except (OSError, ValueError, RuntimeError, argparse.ArgumentError):
         print("Invalid Spool team configuration.", file=sys.stderr)
         return 2
     try:
