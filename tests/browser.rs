@@ -477,6 +477,23 @@ fn register_recovers_an_exact_launcher_left_without_a_manifest() {
 }
 
 #[test]
+fn unregister_can_retry_after_the_launcher_could_not_be_removed() {
+    let f = Reader::registered();
+    let path = f.registry("chrome");
+    let host = f.root.join(READER).join(format!("host-chrome-{ID}"));
+    // A directory here makes file removal fail, even for root.
+    fs::remove_file(&host).unwrap();
+    fs::create_dir(&host).unwrap();
+    f.link("unregister", "chrome", ID, 2);
+    assert!(path.exists());
+
+    // The launcher is gone but its manifest remains, as after an interruption.
+    fs::remove_dir(&host).unwrap();
+    f.link("unregister", "chrome", ID, 0);
+    assert!(!path.exists() && !host.exists());
+}
+
+#[test]
 fn deleted_reader_can_only_unregister_the_original_host() {
     let f = Reader::registered();
     fs::remove_dir_all(f.root.join(READER)).unwrap();
@@ -902,6 +919,24 @@ fn access_pin_mismatch_names_the_pool_and_next_step() {
     let error = body["error"].as_str().unwrap();
     assert!(error.contains("does not match the current pool"), "{error}");
     assert!(error.contains("spool browser access"), "{error}");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn access_names_a_missing_pool() {
+    let f = Reader::new();
+    fs::remove_file(f.root.join("pool.json")).unwrap();
+    let out = f
+        .command(Path::new(env!("CARGO_BIN_EXE_spool")))
+        .args(["browser", "access"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(out.stdout.is_empty());
+    let body: Value = serde_json::from_slice(&out.stderr).unwrap();
+    let error = body["error"].as_str().unwrap();
+    assert!(error.contains("No pool file at"), "{error}");
+    assert!(error.contains("pool.json"), "{error}");
 }
 
 #[test]

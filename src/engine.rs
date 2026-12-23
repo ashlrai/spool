@@ -1344,11 +1344,22 @@ impl Engine<'_> {
     ) -> Result<Record> {
         let dir = run_dir(self.state, id)?;
         let _lease = crate::upkeep::using_tools(self.state)?;
+        // The plan is recorded before any call. A folder without a record was
+        // left by a crash and holds no work, so a fresh run can take it over.
+        let unused = || -> Result<()> {
+            let planned = dir.join("record.json").try_exists()?;
+            ensure!(!planned, "run directory exists, inspect status or resume");
+            Ok(())
+        };
         if fresh {
-            fs::create_dir_all(dir.parent().unwrap())?;
-            fs::create_dir(&dir).context("run directory exists, inspect status or resume")?;
+            unused()?;
+            fs::create_dir_all(&dir)?;
         }
         let _guard = lock(&dir.join("lock"))?;
+        if fresh {
+            // Another process may have planned this run before the lock.
+            unused()?;
+        }
         run(&dir)
     }
 

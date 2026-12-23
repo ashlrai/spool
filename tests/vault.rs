@@ -521,6 +521,29 @@ fn a_comment_after_an_empty_value_is_not_a_key() {
 }
 
 #[test]
+fn a_comment_after_a_tab_is_not_part_of_a_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let file = home.join(".env");
+    let before = format!("OPENAI_API_KEY={KEY}\t# real\nXAI_API_KEY=\t#required\n");
+    fs::write(&file, &before).unwrap();
+    let out = good(
+        spool(home, &["vault", "import", ".env", "--clean"])
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(
+        out,
+        json!({"kept": ["OPENAI_API_KEY"], "already_different": [], "needs_a_host": [], "cleaned": true})
+    );
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        before.replace(KEY, "kept-in-spool-vault")
+    );
+    assert!(holding(&home.join("config"), "#required").is_empty());
+}
+
+#[test]
 fn an_import_that_changes_nothing_writes_no_list() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path();

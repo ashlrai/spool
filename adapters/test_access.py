@@ -159,6 +159,20 @@ class Readiness(unittest.TestCase):
         for name, row in report["providers"].items():
             self.assertEqual(row, IN if name == "codex" else UNKNOWN)
 
+    def test_thread_limit_only_hides_the_provider_that_could_not_start(self):
+        real, threads = access.Thread, []
+
+        def limited(**kwargs):
+            thread = real(**kwargs)
+            if not threads:
+                thread.start = Mock(side_effect=RuntimeError("can't start new thread"))
+            threads.append(thread)
+            return thread
+
+        with patch.object(access, "Thread", side_effect=limited):
+            report = access.observe()
+        self.assertEqual(report["providers"], {**dict.fromkeys(access.PROVIDERS, MISSING), "codex": UNKNOWN})
+
     def test_clean_environment_and_blocked_arbitrary_commands(self):
         sensitive = ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "DEVIN_API_KEY",
                      "NODE_OPTIONS", "SSH_AUTH_SOCK", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "PYTHONPATH")

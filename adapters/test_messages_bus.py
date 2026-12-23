@@ -153,6 +153,25 @@ class PacketTests(unittest.TestCase):
                     self.assertEqual(result["reason"], "shortcuts_unavailable")
                     self.assertEqual(calls, [[bus.SHORTCUTS, "list"]])
 
+    def test_shortcut_list_timeout_or_os_error_is_held_as_shortcuts_unavailable(self):
+        with tempfile.TemporaryDirectory() as root:
+            engine = Path(root) / "spool"
+            engine.touch(mode=0o700)
+            cmd = ["--spool", str(engine), "--pool", str(engine), "--expect-pool", "a" * 64,
+                   "--id", "task", "--target", "instinct", "submit", "--expect", "b" * 64,
+                   "--confirm", "instinct"]
+            for err in [subprocess.TimeoutExpired([bus.SHORTCUTS, "list"], 10), OSError("gone")]:
+                stdout = io.StringIO()
+                with patch.object(bus.sys, "platform", "darwin"), \
+                        patch.object(bus.os, "access", return_value=True), \
+                        patch.object(bus.subprocess, "run", side_effect=err) as runner, \
+                        redirect_stdout(stdout):
+                    self.assertEqual(bus.main(cmd), 2)
+                self.assertEqual(json.loads(stdout.getvalue()), {
+                    "state": "held", "reason": "shortcuts_unavailable", "check_local_receipt": True})
+                self.assertEqual(runner.call_count, 1)
+                self.assertEqual(runner.call_args[0][0], [bus.SHORTCUTS, "list"])
+
     def test_confirmation_cannot_be_omitted_or_abbreviated(self):
         cmd = ["--spool", "/trusted/spool", "--pool", "/trusted/pool.json", "--expect-pool",
                "a" * 64, "--id", "task", "--target", "instinct", "submit"]

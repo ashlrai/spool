@@ -346,6 +346,12 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
             "select an enabled, tracked worker"
         );
     }
+    if let Some(expected) = &opts.expect_model {
+        ensure!(
+            opts.resource.len() == 1 && clean_id(expected),
+            "review one model candidate"
+        );
+    }
     let write = opts.refresh || opts.releases || opts.qualify;
     let _guard = if write {
         fs::create_dir_all(state)?;
@@ -379,10 +385,6 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     }
     let mut checks = Map::new();
     if let Some(expected) = &opts.expect_model {
-        ensure!(
-            opts.resource.len() == 1 && clean_id(expected),
-            "review one model candidate"
-        );
         let track = pool.resources[&opts.resource[0]]
             .follow
             .as_ref()

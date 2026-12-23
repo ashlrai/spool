@@ -453,6 +453,31 @@ fn missing_mission_file_names_the_missing_path() {
 }
 
 #[test]
+fn a_changed_input_says_how_to_continue() {
+    let d = Example::new();
+    let first = d.advance();
+    let file = d.root().join("solution.py");
+    let initial = fs::read_to_string(&file).unwrap();
+    fs::write(&file, format!("{initial}\n# edited\n")).unwrap();
+    let out = d
+        .cmd(&["advance", "plan.json", "--id", "fix"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(out.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("restore it or start over with a new --id"),
+        "{stderr}"
+    );
+    // Both suggested steps work.
+    let other = d.run(&["advance", "plan.json", "--id", "other"]);
+    assert_eq!(other["job"], "seq-other-1", "{other}");
+    fs::write(&file, initial).unwrap();
+    assert_eq!(d.advance()["job"], first["job"]);
+}
+
+#[test]
 fn an_interrupted_checkpoint_names_the_torn_write() {
     let d = Example::new();
     let first = d.advance();

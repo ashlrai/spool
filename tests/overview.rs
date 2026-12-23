@@ -324,6 +324,25 @@ fn stale_or_withdrawn_usage_never_displays_a_percentage_or_funds_aliases() {
 }
 
 #[test]
+fn a_full_capacity_check_never_suggests_running_itself_again() {
+    let f = Fleet::new();
+    f.write("cpu.invalid", "");
+    f.write("remaining", "0");
+    let command = "spool status --all-in --refresh";
+    let partial = f.cli(&["status", "--live"]);
+    assert_eq!(partial["next"], "check_capacity");
+    assert!(partial["message"].as_str().unwrap().contains(command));
+    let full = f.cli(&["status", "--live", "--all-in", "--refresh"]);
+    assert_eq!(full["next"], "check_capacity");
+    let message = full["message"].as_str().unwrap();
+    assert!(!message.contains(command), "{message}");
+    assert!(message.contains("blocked workers"), "{message}");
+    // The reasons it points to are in the same view.
+    assert!(full["workers"]["cpu"]["blocked"].is_string());
+    assert!(full["workers"]["main"]["blocked"].is_string());
+}
+
+#[test]
 fn bad_probes_remain_metadata_only_and_never_authorize_a_worker() {
     let f = Fleet::new();
     f.write("cpu.invalid", "");
@@ -889,6 +908,30 @@ fn doctor_never_probes_workers_whose_group_has_expired() {
     // The same worker is probed while its group is still valid.
     f.pool["groups"]["cash"]["expires_at"] = json!(4102444800u64);
     f.cli(&live);
+    assert!(f.root().join("api.probe").exists());
+}
+
+#[test]
+fn doctor_never_probes_workers_that_cost_more_than_their_group_has_left() {
+    let mut f = Fleet::new();
+    f.pool["groups"]["cash"]["billing"] = json!("local");
+    f.pool["resources"]["api"]["units"] = json!(2);
+    fs::create_dir(f.root().join(".spool")).unwrap();
+    let spend = |units: u64| {
+        let ledger = json!({"spent":{"cash":units},"pending":{}});
+        f.write(".spool/capacity.json", &ledger.to_string());
+    };
+    spend(2);
+    let report = f.cli(&["doctor", "--live"]);
+    assert!(f.root().join("cpu.probe").exists());
+    assert!(!f.root().join("api.probe").exists());
+    let worker = &report["resources"]["api"];
+    assert_eq!(worker["remaining_units"], 1);
+    assert!(worker["blocked"].is_string());
+    assert!(worker["observation"].is_null());
+    // Exactly enough units for one call make the answer useful again.
+    spend(1);
+    f.cli(&["doctor", "--live"]);
     assert!(f.root().join("api.probe").exists());
 }
 

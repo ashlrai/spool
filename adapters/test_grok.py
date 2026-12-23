@@ -376,6 +376,30 @@ print(commands[tuple(sys.argv[2:])])
             self.assertEqual(len(self.calls), 5)
             self.assertEqual(sum(body is not None for _, _, body in self.calls), 1)
 
+    def test_recovered_run_is_looked_up_once_when_reading_it_fails(self):
+        self.lose = True
+        _, launch, check = self.params()
+
+        def limited(host, path, body=None):
+            reply = self.provider(host, path, body)
+            if path.endswith("/runs/" + RUN):
+                raise grok.Problem("rate_limited")
+            return reply
+
+        with patch("grok.exchange", side_effect=limited):
+            self.invoke(launch, 1)
+            counts = []
+            for _ in range(3):
+                before = len(self.calls)
+                self.assertEqual(self.invoke(check, 1)["state"], "rate_limited")
+                counts.append(len(self.calls) - before)
+            self.assertEqual(counts, [3, 1, 1])
+        with patch("grok.exchange", side_effect=self.provider):
+            before = len(self.calls)
+            self.assertEqual(self.invoke(check)["run_id"], RUN)
+            self.assertEqual(len(self.calls), before + 1)
+        self.assertEqual(sum(body is not None for _, _, body in self.calls), 1)
+
     def test_torn_run_receipt_is_recovered_without_another_post(self):
         key, launch, check = self.params()
         path = self.state / (key + ".run.json")

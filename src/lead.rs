@@ -546,6 +546,11 @@ fn execute(pool: &Pool, state: &Path, opts: Options, assignment: Option<&str>) -
             Err(err) => return Err(err.into()),
         };
         ensure!(meta.is_dir(), "leader run directory replaced");
+        // A crash can leave the directory without the request it was made for.
+        ensure!(
+            snapshot_path.try_exists()?,
+            "leader run {id} has no saved request, start again under a new --id"
+        );
         let s: Snapshot = history::checkpoint(&snapshot_path)?;
         ensure!(
             assignment.is_none_or(|msg| msg == s.request.message

@@ -111,7 +111,7 @@ fn words_from_elsewhere_cannot_steer_the_terminal() {
             "plan.json",
             json!({"version":1,"missions":["job.json"],"budget":1}).to_string(),
         ),
-        ("odd.json", json!({"\u{1b}[2J":1}).to_string()),
+        ("odd.json", json!({"\u{1b}[2J\u{202e}":1}).to_string()),
     ] {
         fs::write(dir.path().join(name), text).unwrap();
     }
@@ -134,7 +134,11 @@ fn words_from_elsewhere_cannot_steer_the_terminal() {
         ),
         (
             &["queue", "add", "odd.json", "--id", "odd"],
-            "field `\u{fffd}[2J`",
+            "field `\u{fffd}[2J\u{fffd}`",
+        ),
+        (
+            &["queue", "add", "odd.json", "--id", "odd", "--json"],
+            "field `\\u001b[2J\u{fffd}`",
         ),
         (&patch, shown),
         (&plan, shown),
@@ -142,6 +146,9 @@ fn words_from_elsewhere_cannot_steer_the_terminal() {
         let (_, shown) = run(true, args);
         assert!(shown.contains(said), "{shown:?}");
     }
+    // So does a program that reads the error.
+    let (_, piped) = run(false, &["queue", "add", "odd.json", "--id", "odd"]);
+    assert!(piped.contains("[2J\u{202e}`"), "{piped:?}");
     // Git needs every byte.
     for args in [&patch[..], &plan] {
         let (_, piped) = run(false, args);
@@ -485,6 +492,31 @@ fn activity_says_why_the_last_failed_call_ended_and_where_to_look() {
     assert_eq!(code, 0, "{shown}");
     let told = "a: it ran out of time (see spool status q-slow)";
     assert!(shown.contains(told), "{shown}");
+}
+
+#[test]
+fn removing_a_name_that_was_not_added_shows_which_can_be_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (code, shown) = run(dir.path(), false, &["up", "demo"]);
+    assert_eq!(code, 0, "{shown}");
+    let words = |args: &[&str]| {
+        let args = [&["--pool", "demo/pool.json", "words"], args].concat();
+        run(dir.path(), false, &args)
+    };
+    let (code, shown) = words(&["remove", "Github"]);
+    assert_eq!(code, 2, "{shown}");
+    let none = "you have not added Github. Names you can remove: none.";
+    assert!(shown.contains(none), "{shown}");
+
+    let (code, shown) = words(&["add", "GitHub", "--heard", "git hub"]);
+    assert_eq!(code, 0, "{shown}");
+    let (code, shown) = words(&["remove", "Github"]);
+    assert_eq!(code, 2, "{shown}");
+    assert!(shown.contains("Names you can remove: GitHub."), "{shown}");
+    assert!(shown.contains("your Lexicon or this project"), "{shown}");
+    // The name as the message has it works.
+    let (code, shown) = words(&["remove", "GitHub"]);
+    assert_eq!(code, 0, "{shown}");
 }
 
 #[test]

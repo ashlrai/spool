@@ -263,6 +263,18 @@ fn an_interrupted_check_says_to_wait_or_close() {
 }
 
 #[test]
+fn an_answer_saved_with_a_byte_order_mark_is_accepted() {
+    let t = Lab::new();
+    let body = t.candidate("CASE_CORRECT\n").to_string();
+    t.write("return.json", format!("\u{feff}{body}"));
+    let receipt = t.get(&[SUBMIT, &["--file", "return.json"]].concat());
+    assert_eq!(receipt["status"], "submitted");
+    // The mark is not part of the answer.
+    assert_eq!(receipt, t.proposal(SUBMIT, Some(&body), 0));
+    t.clean();
+}
+
+#[test]
 fn an_answered_request_is_not_handed_out_again() {
     let t = Lab::new();
     let body = t.candidate("CASE_WRONG\n").to_string();

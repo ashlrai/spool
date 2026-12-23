@@ -129,7 +129,10 @@ pub(crate) fn each(valid: Vec<String>, mut read: impl FnMut(&[u8]) -> bool + Sen
             "an example is no longer valid"
         );
         let mut odd = Odd::new(5);
-        done.send((0..MANY).filter(|_| give(odd.text(&valid))).count())
+        // An example that came out unchanged says nothing about odd text.
+        let new = |text: &Vec<u8>| valid.iter().all(|example| example.as_bytes() != text);
+        let texts = (0..MANY).map(|_| odd.text(&valid));
+        done.send(texts.filter(new).map(give).filter(|took| *took).count())
     });
     let took = end.recv_timeout(PATIENCE).unwrap_or_else(|_| {
         let given = given.lock().unwrap().clone();

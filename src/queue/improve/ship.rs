@@ -364,11 +364,14 @@ impl Hub<'_> {
                 "--state",
                 "open",
                 "--json",
-                "number,url",
+                "number,url,isCrossRepository",
             ],
             &[],
         )?;
-        if let Some(open) = known.get(0) {
+        // A fork can have a branch of the same name. That one is a stranger's.
+        let ours = |p: &&Value| p["isCrossRepository"] == false;
+        let known = known.as_array().and_then(|all| all.iter().find(ours));
+        if let Some(open) = known {
             d.number = open["number"].as_u64();
             d.url = open["url"].as_str().map(str::to_owned);
             let number = d.number.context("missing number")?.to_string();

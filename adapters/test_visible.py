@@ -19,6 +19,8 @@ PRIVATE = "PRIVATE_BROWSER_DATA"
 NO_OBSERVATION = "No observation. Check the focused usage page, label and options.\n"
 EXPIRED_RESET = ("The reset time has passed. Set --reset-at to a future Unix "
                  "timestamp and retry.\n")
+READ_FAILED = ("The browser read failed. Open the --url page in the front tab, allow "
+               "Automation and JavaScript from Apple Events, and retry.\n")
 TIMED_OUT = ("The browser did not answer in time. Check for a macOS permission "
              "prompt or a hung browser and retry.\n")
 
@@ -345,11 +347,19 @@ class VisibleTests(unittest.TestCase):
         self.child.kill.assert_called_once()
         self.child.wait.side_effect = None
         self.child.wait.return_value = 1
-        self.observe()
+        self.observe(error=READ_FAILED)
         self.read.assert_not_called()
         self.child.wait.return_value = 0
         self.clock.side_effect = [NOW, RESET]
         self.observe(error=EXPIRED_RESET)
+
+    def test_failed_read_names_the_page_and_permissions_to_check(self):
+        self.child.wait.return_value = 1
+        self.observe(error=READ_FAILED)
+        # A read that worked but matched nothing is not a permission problem.
+        self.child.wait.return_value = 0
+        self.read.return_value = b"\n"
+        self.observe()
 
     def test_dashboard_shapes_and_scoped_programs(self):
         examples = {

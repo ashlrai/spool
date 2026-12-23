@@ -366,6 +366,24 @@ class SourceTests(unittest.TestCase):
         self.assertFalse(list(outside.iterdir()))
 
     @unittest.skipUnless(os.name == "posix" and sys.version_info >= (3, 11), "macOS source build")
+    def test_a_failed_cache_cleanup_does_not_replace_the_build_result(self):
+        self.prepare_targets()
+        Builder.unpack(self.source, TAG, SHA, self.output)
+        row = {"sha": SHA, "tag": TAG}
+        with Builder.targets(self.root, self.output, row) as targets:
+            shutil.rmtree(targets)
+        self.assertIsNone(source._BUILD_LEASE.get())
+        with self.assertRaisesRegex(Stop, "source_build_failed"):
+            with Builder.targets(self.root, self.output, row) as targets:
+                shutil.rmtree(targets)
+                raise Stop("source_build_failed")
+        with patch("os.rmdir", side_effect=OSError("busy")) as failed:
+            with Builder.targets(self.root, self.output, row) as targets:
+                (targets / "desktop").mkdir()
+            failed.assert_called()
+        self.assertIsNone(source._BUILD_LEASE.get())
+
+    @unittest.skipUnless(os.name == "posix" and sys.version_info >= (3, 11), "macOS source build")
     def test_a_cache_that_cannot_hold_a_lease_falls_back_and_leaves_nothing(self):
         self.prepare_targets()
         Builder.unpack(self.source, TAG, SHA, self.output)

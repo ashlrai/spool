@@ -484,6 +484,22 @@ fn resume_says_which_input_changed_and_what_to_do() {
 }
 
 #[test]
+fn a_run_that_died_before_its_plan_was_saved_can_start_again() {
+    let p = Project::new();
+    let other = parse(&p.out(&["run", "m.json", "--id", "other"], 0).stdout);
+    let candidate = Path::new(other["candidate"].as_str().unwrap());
+    // A crash left only the folder and its lock.
+    let dir = candidate.parent().unwrap().with_file_name("test");
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("lock"), "").unwrap();
+    assert_eq!(p.run(0)["status"], "verified");
+    let again = p.run(2);
+    let error = again["error"].as_str().unwrap();
+    assert!(error.contains("run directory exists"), "{error}");
+    assert_eq!(p.read(".spool/capacity.json")["spent"]["shared"], 2);
+}
+
+#[test]
 fn already_passing_inputs_use_no_workers() {
     let p = Project::new();
     fs::write(p.root().join("code"), "new").unwrap();

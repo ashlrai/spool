@@ -371,8 +371,8 @@ def draft(tag, sha, target):
         run("gh", "release", "create", tag, "--repo", REPO, "--draft", "--verify-tag",
             "--target", sha, "--title", f"Spool {tag}", "--notes", notes, *assets, bundle, timeout=300)
         check_tag(tag, sha)
-    except ReleaseError:
-        # An upload that was cut off, or whose tag moved meanwhile, leaves its draft behind,
+    except BaseException:
+        # An upload that was cut off or interrupted, or whose tag moved meanwhile, leaves its draft behind,
         # and the gate would refuse every retry.
         try:
             for number in release_ids(tag):

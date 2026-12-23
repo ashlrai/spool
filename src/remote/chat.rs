@@ -484,7 +484,8 @@ fn commit(server: &Server, line: &Line, cursor: &str) -> bool {
 }
 
 /// True the first time this id is handled. The record survives a restart.
-fn claim(state: &Path, service: Service, id: &str) -> bool {
+/// An error means it could not be recorded, so it must not act.
+fn claim(state: &Path, service: Service, id: &str) -> Result<bool> {
     static GATE: Mutex<()> = Mutex::new(());
     let _gate = GATE.lock().expect("chat seen");
     let path = service.file(state, "seen");
@@ -493,13 +494,14 @@ fn claim(state: &Path, service: Service, id: &str) -> bool {
         .and_then(|raw| serde_json::from_slice(&raw).ok())
         .unwrap_or_default();
     if ids.iter().any(|seen| seen == id) {
-        return false;
+        return Ok(false);
     }
     ids.push(id.to_owned());
     if ids.len() > SEEN {
         ids.drain(0..ids.len() - SEEN);
     }
-    save(&path, &ids).is_ok()
+    save(&path, &ids)?;
+    Ok(true)
 }
 
 fn connect(server: &Arc<Server>, settings: &Settings) -> Result<Arc<Line>> {
@@ -855,8 +857,20 @@ impl Server {
             return;
         }
         // Recorded before it can act. A crash can lose one, and cannot repeat it.
-        if !claim(&self.state, service, &message.id) {
-            return;
+        match claim(&self.state, service, &message.id) {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(_) => {
+                // The cursor has moved on, so only its sender can repeat it.
+                if device.is_some() || offered(&message.text).is_some() {
+                    line.send(
+                        &message.chat,
+                        "Spool could not record this message, so nothing was done. Check your computer’s disk, then send it again.",
+                        &message.id,
+                    );
+                }
+                return;
+            }
         }
         let Some(device) = device else {
             if let Some(text) = self.introduce(service, &message, strangers) {
@@ -1321,6 +1335,7 @@ mod tests {
     fn a_message_id_is_handled_once_and_remembered_after_a_restart() {
         let dir = tempfile::tempdir().unwrap();
         let state = dir.path();
+        let claim = |state: &Path, service, id: &str| claim(state, service, id).unwrap();
         fs::create_dir_all(state.join("chat")).unwrap();
         assert!(claim(state, Service::Telegram, "early"));
         assert!(!claim(state, Service::Telegram, "early"));

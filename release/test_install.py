@@ -1269,6 +1269,23 @@ class UpdateTests(unittest.TestCase):
         self.assertTrue(recovered["managed"])
         self.assertFalse(recovered["pending"])
 
+    def test_recovery_of_an_interrupted_first_adoption_removes_its_cached_copy(self):
+        identity = self.developer_build("0.9.0")
+        app = self.app()
+        normal = updater.probe
+        def fault(path, *args, **options):
+            if path == app.destination:
+                raise PowerLoss()
+            normal(path, *args, **options)
+        with patch.object(updater, "probe", side_effect=fault), self.assertRaises(PowerLoss):
+            app.run("adopt", None, **identity)
+        self.assertEqual(len(list(app.base.glob("cache-*"))), 1)
+        self.assertEqual(self.app().run("recover", None)["status"], "recovered")
+        self.assertFalse(app.destination.exists())
+        self.assertEqual(list(app.base.glob("cache-*")), [])
+        self.assertEqual(self.app().run("adopt", None, **identity)["status"], "adopted")
+        self.assertEqual(len(list(app.base.glob("cache-*"))), 1)
+
     def test_duplicate_activation_is_serialized(self):
         app = self.app()
         app.run("stage", None)

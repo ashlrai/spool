@@ -426,6 +426,26 @@ else:
                 self.assertNotIn("No reliable model inventory", err.getvalue())
                 self.assertNotIn(PRIVATE, err.getvalue())
 
+    def test_outdated_cli_names_the_missing_command_and_next_step(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = str(Path(tmp, "fake.exe"))
+            env = dict(HOME=tmp, PATH=tmp, SYSTEMROOT=tmp)
+            for source, command in (("codex", "app-server"), ("agy", "models")):
+                out, err = io.StringIO(), io.StringIO()
+                with (
+                    redirect_stdout(out),
+                    redirect_stderr(err),
+                    patch.dict(os.environ, env, clear=True),
+                    patch("models.shutil.which", return_value=binary),
+                    patch("models.run_cli", return_value=PRIVATE.encode()) as launch,
+                ):
+                    code = models.main([source])
+                launch.assert_called_once()
+                self.assertEqual((code, out.getvalue()), (1, ""))
+                self.assertIn(f"the {command} command", err.getvalue())
+                self.assertIn(f"Update {source}", err.getvalue())
+                self.assertNotIn(PRIVATE, err.getvalue())
+
     def test_public_catalogs_use_fixed_get_paths_and_never_return_text(self):
         endpoints = {}
 

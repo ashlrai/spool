@@ -247,7 +247,8 @@ def cli(source):
         deadline = time.monotonic() + TIMEOUT
         # Older releases can treat an unrecognized subcommand as a prompt.
         help_text = run_cli([binary, "--help"], cwd, env, deadline, help_only=True)
-        require(re.search(rb"(?m)^[ \t]+" + subcommand.encode() + rb"[ \t]+\S", help_text))
+        if not re.search(rb"(?m)^[ \t]+" + subcommand.encode() + rb"[ \t]+\S", help_text):
+            raise NotImplementedError(subcommand)
         reply = run_cli([binary, subcommand], cwd, env, deadline, rpc=is_codex)
         return reply if is_codex else agy(reply)
 
@@ -420,6 +421,13 @@ def main(args):
     except FileNotFoundError:
         print(
             f"{args[0]} is not installed or not on PATH. Install it or fix PATH, then retry.",
+            file=sys.stderr,
+        )
+        return 1
+    except NotImplementedError as exc:
+        print(
+            f"The installed {args[0]} does not list the {exc} command in --help. "
+            f"Update {args[0]}, then retry.",
             file=sys.stderr,
         )
         return 1

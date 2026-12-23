@@ -52,6 +52,7 @@ fn guidance(
     routes: usize,
     pending: usize,
     failed: bool,
+    checked: bool,
 ) -> (&'static str, &'static str) {
     // These go on by themselves, after a broken-off call once its agent has ended.
     let waits = count(q, "paused") + count(q, "uncertain") + count(q, "interrupted");
@@ -90,6 +91,12 @@ fn guidance(
         (
             "waiting",
             "Inspect waiting jobs with spool queue status and check their allowed workers.",
+        )
+    } else if checked && (failed || routes == 0) {
+        // Never send the reader back to the command that just ran.
+        (
+            "check_capacity",
+            "Access and usage were just checked. Fix the reasons shown for blocked workers and usage windows, then check again.",
         )
     } else if failed || routes == 0 {
         (
@@ -256,6 +263,7 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
         actions.len(),
         ledger.pending.len(),
         usage["status"] == "blocked",
+        p.all_in && opts.refresh,
     );
     let mut snapshot = json!({
         "version":1,"as_of":at,"pool_sha256":usage["pool_sha256"],"status":usage["status"],

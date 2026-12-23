@@ -65,7 +65,11 @@ def background(fn, *args):
         except Exception as exc:
             future.set_exception(exc)
 
-    Thread(target=work, daemon=True).start()
+    try:
+        Thread(target=work, daemon=True).start()
+    except RuntimeError as exc:
+        # A host at its thread limit loses this probe, not the whole report.
+        future.set_exception(exc)
     return future
 
 

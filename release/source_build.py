@@ -329,8 +329,10 @@ class SourceBuild:
             finally:
                 _BUILD_LEASE.reset(token)
                 # Retain the lease through normal success and failure cleanup.
-                if os.path.samestat(info, os.stat(name, dir_fd=parent, follow_symlinks=False)):
-                    shutil.rmtree(name, dir_fd=parent)
+                # A folder that is gone or busy must not cost the build result.
+                with suppress(OSError):
+                    if os.path.samestat(info, os.stat(name, dir_fd=parent, follow_symlinks=False)):
+                        shutil.rmtree(name, ignore_errors=True, dir_fd=parent)
 
     @classmethod
     def build(cls, home, source, row, destination):

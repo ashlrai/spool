@@ -578,7 +578,11 @@ fn scan(report: &mut Report, pool: &Pool, state: &Path) -> Result<()> {
         match dir.symlink_metadata() {
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             meta => ensure!(
-                meta?.is_dir(),
+                meta.with_context(|| format!(
+                    "could not read {}. Check its permissions, then retry",
+                    dir.display()
+                ))?
+                .is_dir(),
                 "{} is not a directory. Move it, or replace a link with its target, then retry",
                 dir.display()
             ),
@@ -588,7 +592,13 @@ fn scan(report: &mut Report, pool: &Pool, state: &Path) -> Result<()> {
     // has no call in it. The extra day is for a clock that was set back.
     let floor = SystemTime::UNIX_EPOCH + Duration::from_secs(report.since.saturating_sub(DAY));
     let mut paths = Vec::new();
-    for (i, entry) in fs::read_dir(&runs)?.enumerate() {
+    let entries = fs::read_dir(&runs).with_context(|| {
+        format!(
+            "could not read {}. Check its permissions, then retry",
+            runs.display()
+        )
+    })?;
+    for (i, entry) in entries.enumerate() {
         if i == DIRECTORY_LIMIT {
             report.coverage.truncated = true;
             break;
@@ -637,8 +647,11 @@ fn scan(report: &mut Report, pool: &Pool, state: &Path) -> Result<()> {
             let previous = receipt.pool_sha256 != report.pool_sha256;
             let mut calls = receipt.calls(&id, (!previous).then_some(pool))?;
             calls.retain(|c| (report.since..=report.as_of).contains(&c.at));
+            let qualification = receipt.qualification(&control);
             // The marker only decides where calls in the window are counted.
+            // The receipt alone already decides that for a qualification.
             let lead = !calls.is_empty()
+                && !qualification
                 && match dir.join("lead.json").symlink_metadata() {
                     Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
                     meta => {
@@ -646,7 +659,7 @@ fn scan(report: &mut Report, pool: &Pool, state: &Path) -> Result<()> {
                         true
                     }
                 };
-            Ok(report.include(calls, previous, lead, receipt.qualification(&control)))
+            Ok(report.include(calls, previous, lead, qualification))
         })();
         match result {
             Ok(true) => {}

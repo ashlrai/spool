@@ -332,7 +332,9 @@ impl Catalog {
                 .flatten()
                 .rev()
                 .filter(|a| {
-                    a.status == "verified"
+                    // A check can finish just before its status is saved. Its
+                    // run record below still has to prove that it passed.
+                    matches!(a.status.as_str(), "verified" | "started")
                         && a.model.starts_with(&t.prefix)
                         && sample.models.iter().any(|m| {
                             m.id == a.model

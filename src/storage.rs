@@ -153,7 +153,7 @@ impl Snapshot for Look {
                 && self.kinds.iter().all(|(kind, row)| {
                     KINDS.iter().any(|(id, _)| id == kind)
                         && row.freed <= row.bytes
-                        && row.bytes < 1 << 60
+                        && row.bytes.max(row.removable) < 1 << 60
                 })
                 && self
                     .refused
@@ -419,7 +419,13 @@ fn page(host: &str, row: &Value, look: Option<&Look>, free: bool) -> Result<Stri
     }
     let place = place(host);
     let can = |id: &str| look.kinds.get(id).map_or(0, |kind| kind.removable);
-    if !free && can("checks") + can("caches") + can("work") > 0 {
+    // These go only where the pool says so.
+    let others = if row["leftovers"] == true {
+        can("leftovers")
+    } else {
+        0
+    };
+    if !free && can("checks") + can("caches") + can("work") + others > 0 {
         write!(text, "\n  Free it now: spool storage --free{place}")?;
     }
     let left = look.kinds.get("leftovers").map_or(0, |kind| kind.bytes);

@@ -325,6 +325,37 @@ fn restoring_a_changed_schedule_keeps_the_new_limit() {
 }
 
 #[test]
+fn a_long_rolling_window_shares_history_rows_between_nearby_charges() {
+    let mut f = Fleet::new();
+    f.pool["windows"] = json!({"week":{"kind":"rolling","seconds":604800,"limit":40}});
+    for id in ["a", "b"] {
+        f.pool["groups"][id]["windows"] = json!(["week"]);
+    }
+    let root = f.root.path();
+    let job = root.join("job.json");
+    let mut mission: Value = serde_json::from_slice(&fs::read(&job).unwrap()).unwrap();
+    for id in ["one", "two", "three"] {
+        mission["goal"] = json!(format!("repair {id}"));
+        fs::write(&job, mission.to_string()).unwrap();
+        fs::write(root.join("code"), "broken").unwrap();
+        f.cli(&["run", "job.json", "--id", id, "--all-in"]);
+        // Each charge lands in a different second.
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
+    let ledger: Value =
+        serde_json::from_slice(&fs::read(root.join(".spool/capacity.json")).unwrap()).unwrap();
+    let text = ledger.to_string();
+    let (_, rest) = text.split_once("\"events\":[[").unwrap();
+    let (rows, _) = rest.split_once("]]").unwrap();
+    // Three nearby charges can straddle at most one group boundary.
+    assert!(rows.split("],[").count() <= 2, "{rows}");
+    let usage = f.cli(&["usage"]);
+    let week = &usage["windows"]["week"];
+    assert_eq!(week["error"], Value::Null);
+    assert_eq!(week["remaining"], 37);
+}
+
+#[test]
 fn a_changed_window_asks_for_a_reading_once_its_period_ended() {
     let mut f = Fleet::new();
     let root = f.root.path();
@@ -593,6 +624,28 @@ fn mix_does_not_save_a_shared_balance_for_a_team_that_loses_a_reader() {
     f.pool["actions"]["b"] = json!({"readers":["a"],"writer":"b"});
     let report = f.cli(&["usage", "--pace"]);
     let mix = &report["pace"]["mix"];
+    assert_eq!(mix["windows"]["week"], json!({"budget":100,"planned":100}));
+    assert_eq!(mix["calls"], json!({"a":100}));
+    assert!(!f.root.path().join("calls").exists());
+}
+
+#[test]
+fn mix_does_not_save_a_shared_balance_for_a_team_over_a_window_limit() {
+    let mut f = Fleet::new();
+    f.pool["windows"] = json!({
+        "week":{"kind":"rolling","seconds":604800,"limit":100},
+        "short":{"kind":"rolling","seconds":300,"limit":1}
+    });
+    f.pool["groups"]["a"]["windows"] = json!(["week"]);
+    f.pool["groups"]["a"]["expires_at"] = json!(f.at + 1800);
+    // The team needs two short units at once. No reset can provide them.
+    f.pool["groups"]["b"]["windows"] = json!(["week", "short"]);
+    f.pool["resources"]["c"] = f.pool["resources"]["b"].clone();
+    f.pool["actions"]["b"] = json!({"readers":["c"],"writer":"b"});
+    let report = f.cli(&["usage", "--pace"]);
+    let pace = &report["pace"];
+    assert_eq!(pace["actions"]["b"]["funded"], 0);
+    let mix = &pace["mix"];
     assert_eq!(mix["windows"]["week"], json!({"budget":100,"planned":100}));
     assert_eq!(mix["calls"], json!({"a":100}));
     assert!(!f.root.path().join("calls").exists());

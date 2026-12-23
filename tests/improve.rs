@@ -851,6 +851,24 @@ fn a_job_that_no_shift_goes_on_with_is_not_waited_for() {
 }
 
 #[test]
+fn a_change_whose_writer_left_the_pool_does_not_stop_the_loop() {
+    let f = Factory::new();
+    f.turns(1);
+    let asked = f.asked(false);
+    let by = asked[0]["by"].as_str().unwrap();
+    let file = f.root().join("pool.json");
+    let pool = fs::read_to_string(&file).unwrap();
+    fs::write(file, pool.replace(&format!("\"{by}\""), "\"cy\"")).unwrap();
+
+    let done = f.pass();
+    assert_eq!(done["refused"], 1, "{done}");
+    let why = "No worker on another account could judge it.";
+    assert_eq!(done["recent"][0]["why"], why);
+    assert!(f.asked(true).is_empty());
+    assert_eq!(f.round()["landed"], 1);
+}
+
+#[test]
 fn status_sees_a_loop_that_is_already_running() {
     let f = Factory::new();
     f.json(&["improve", "pause"]);
@@ -1011,7 +1029,7 @@ elif verb == "list":
     print(json.dumps([now] if now and now["state"] == "OPEN" else []))
 elif verb == "create":
     now = dict(number=7, url="https://github.com/acme/app/pull/7", state="OPEN", body=sys.stdin.read(),
-               title=argv[argv.index("--title") + 1], mergeCommit=None)
+               title=argv[argv.index("--title") + 1], mergeCommit=None, isCrossRepository=False)
     print(now["url"])
 elif verb == "view":
     now["headRefOid"] = git("rev-parse", "spool/improve")
@@ -1330,6 +1348,23 @@ fn a_shipped_change_is_merged_and_released_without_anyone() {
     assert_eq!(status["delivery"]["waits"], Value::Null);
     // Nobody asked for issues, so GitHub was not asked for them either.
     assert_eq!(calls("graphql"), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_pull_request_from_a_fork_is_never_taken_for_its_own() {
+    let f = on_github();
+    f.program(json!({"ship":{"every_minutes":0}}));
+    f.ci("");
+    // A stranger's branch has the same name, and its request was there first.
+    let theirs = json!({"number":3,"url":"https://github.com/acme/app/pull/3","state":"OPEN",
+        "title":"Mine","body":"","mergeCommit":null,"isCrossRepository":true});
+    fs::write(f.root().join("request"), theirs.to_string()).unwrap();
+    let done = f.round();
+    assert_eq!(done["delivery"]["stage"], "checking", "{done}");
+    assert_eq!(done["delivery"]["number"], 7);
+    let calls = fs::read_to_string(f.root().join("calls")).unwrap();
+    assert!(!calls.contains("\"edit\""), "{calls}");
 }
 
 #[cfg(unix)]
@@ -1781,6 +1816,24 @@ fn a_worker_closes_no_issue_wherever_its_words_name_one() {
     let title = f.request()["title"].as_str().unwrap().to_owned();
     assert!(title.starts_with("GH- 97"), "{title}");
     assert_eq!(f.still_open(), [97]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_worker_calls_nobody_on_github_with_its_words() {
+    let f = with_issues(&[issue(12, "An empty list fails", &["mean"])]);
+    // A bot would take this for a wish of the operator.
+    f.change(
+        FIXED,
+        "Ask @claude about an empty list. It gives zero now, so (@claude) can release it.",
+    );
+    assert_eq!(f.round()["landed"], 1);
+    let request = f.request();
+    assert_eq!(request["title"], "Ask @ claude about an empty list");
+    let said = f.git(&["log", "-1", "--format=%B", "spool/improve"]);
+    for text in [request["body"].as_str().unwrap(), &said] {
+        assert!(!text.contains("@claude"), "{text}");
+    }
 }
 
 #[cfg(unix)]

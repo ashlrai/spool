@@ -169,12 +169,25 @@ pub(crate) fn scan(pool: &Pool, state: &Path, hosts: &[String], refresh: bool) -
                 })
                 .map(|row| (row, None))
         };
-        let failed = result.is_err();
+        let scan_error = result.as_ref().err().map(|error| {
+            let reason = if refresh {
+                format!("sign-in scan failed: {error}")
+            } else if cached().is_err() {
+                "saved sign-in report could not be read".to_owned()
+            } else {
+                "last sign-in check did not finish".to_owned()
+            };
+            format!("{reason}; run access --host {host} --refresh to try again")
+        });
+        let failed = scan_error.is_some();
         let (view, cache_error) = result.unwrap_or_else(|_| (cached().ok().flatten(), None));
         let at = now();
         let mut out = json!({"scan_failed":failed,"fresh":false,"providers":{}});
         if let Some(error) = cache_error {
             out["cache_error"] = json!(error);
+        }
+        if let Some(error) = scan_error {
+            out["scan_error"] = json!(error);
         }
         if let Some(row) = &view {
             out["observed_at"] = json!(row.observed_at);

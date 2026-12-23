@@ -265,6 +265,25 @@ fn changed_pool_does_not_present_a_claimed_offer_as_fresh() {
 }
 
 #[test]
+fn a_claimed_offer_stays_spent_after_its_week_renews() {
+    let (p, mut l) = claimed();
+    let (_, _, mut view) = fixture();
+    let claim = l.claude_offer.as_mut().unwrap().claim.as_mut().unwrap();
+    claim.reset_at = 150;
+    view.observed_at = 160;
+    l.usage.observe(&p, WEEK, 2000, 12000, 160, 160).unwrap();
+    let mut e = decide(&p, &mut l, &view, 160, true).unwrap();
+    assert!(e.matched);
+    assert!(!e.unspent());
+    assert_eq!(e.state(160), "submitted");
+    let d = tempfile::tempdir().unwrap();
+    assert_eq!(reserve(&p, &l, d.path(), &view, &mut e, 160).unwrap(), None);
+    assert_eq!(e.claim.as_ref().unwrap().requested_at, 131);
+    assert_eq!(e.hold("claude", 221), None);
+    assert_eq!(e.state(1200), "stale");
+}
+
+#[test]
 fn an_old_reading_says_its_age_and_asks_for_a_new_one() {
     let (p, mut l, view) = fixture();
     assert!(decide(&p, &mut l, &view, 130, true).is_ok());
@@ -272,6 +291,20 @@ fn an_old_reading_says_its_age_and_asks_for_a_new_one() {
     assert_eq!(
         error.to_string(),
         "Claude usage reading is 31 seconds old (limit 30); take a new reading"
+    );
+}
+
+#[test]
+fn a_reader_that_closes_early_is_not_called_malformed() {
+    for input in ["", "\n"] {
+        assert_eq!(
+            capture(input.as_bytes()).unwrap_err().to_string(),
+            "browser reader closed without a reading; run it again"
+        );
+    }
+    assert_eq!(
+        capture(&b"{\"version\":1,"[..]).unwrap_err().to_string(),
+        "invalid offer reading"
     );
 }
 

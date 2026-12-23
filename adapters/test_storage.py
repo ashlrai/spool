@@ -495,6 +495,11 @@ class StorageTests(unittest.TestCase):
         with patch.object(storage, "opened", return_value=None):
             self.assertEqual(self.freed("--free", "all", "--leftovers"), set())
             self.assertEqual(told.remove(row), 0)
+            for mac, source in ((True, "/usr/sbin/lsof"), (False, "/proc")):
+                with patch.object(storage, "MAC", mac):
+                    refused = self.sweep("--free", "all")["refused"]
+                self.assertEqual(list(refused), [source])
+                self.assertIn("nothing can be removed, check that", refused[source])
         with patch.object(storage, "WINDOWS", False), patch.object(storage.os, "getpid", return_value=0), \
                 patch.object(storage, "MAC", True), patch.object(storage, "open_on_mac", lambda: [("7", (1, 2))]):
             self.assertIsNone(self.opened(), "this program itself has to be on the list")

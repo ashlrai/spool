@@ -92,6 +92,11 @@ fn scan(queue: &Queue<'_>, pool: &Pool, ledger: &Ledger) -> Result<Evidence> {
     if jobs.try_exists()? {
         for item in fs::read_dir(&jobs)? {
             let item = item?;
+            // A plain file, such as one a file manager leaves, is no job and
+            // credits nothing. A link is still refused.
+            if item.file_type()?.is_file() {
+                continue;
+            }
             let id = item.file_name().into_string().ok().context("invalid job")?;
             validate_id(&id)?;
             ensure!(item.file_type()?.is_dir(), "aliased job");

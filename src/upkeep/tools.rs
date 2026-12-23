@@ -330,8 +330,13 @@ pub fn apply(
                 .as_deref()
                 .is_some_and(|v| v == last.to || newer(v, &last.to));
             if !installed || !matches!(row.state.as_str(), "current" | "available") {
+                let next = format!(
+                    "The update of {tool} to {} was not confirmed. Install that version or a \
+                     newer one on {host} by hand, and Spool can update it again.",
+                    last.to
+                );
                 return Ok(
-                    json!({"status":"held","host":host,"tool":tool,"attempt":last,"result":row}),
+                    json!({"status":"held","host":host,"tool":tool,"attempt":last,"result":row,"next":next}),
                 );
             }
             let confirmed = Receipt {

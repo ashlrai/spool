@@ -49,6 +49,9 @@ pub(crate) fn allow_sleep(yes: bool) {
 struct States {
     here: &'static str,
     hosts: Map<&'static str>,
+    // What to do about each state above that needs a person.
+    #[serde(skip_serializing_if = "Map::is_empty")]
+    next: Map<&'static str>,
     #[serde(skip)]
     saved: bool,
 }
@@ -70,10 +73,21 @@ impl Report {
             return;
         }
         if let Some(path) = &self.path {
+            let all = states.hosts.values().chain([&states.here]);
+            let next = all.filter_map(|s| Some(((*s).into(), advice(s)?)));
+            states.next = next.collect();
             // Only a status line. Failing to write it cannot stop a shift, and
             // the next report tries again.
             states.saved = save(path, &*states).is_ok();
         }
+    }
+}
+
+fn advice(state: &str) -> Option<&'static str> {
+    match state {
+        "refused" | "unsupported" => Some("Turn off automatic sleep on each such computer."),
+        "unreachable" => Some("Spool keeps trying. Check its power and ssh login."),
+        _ => None,
     }
 }
 

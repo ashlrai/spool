@@ -293,6 +293,20 @@ fn a_check_cannot_give_the_sandbox_an_option() {
 }
 
 #[test]
+#[cfg(unix)]
+fn a_check_cannot_give_the_sandbox_a_variable() {
+    let mut lab = Lab::new();
+    // The examples in the docs end like this.
+    lab.pool["check_inside"] = json!(["env", "TMPDIR={dir}"]);
+    lab.text(&["run", "m.json", "--id", "plain"], 0);
+    assert_eq!(lab.asked(), 1);
+
+    lab.mission["verify"] = json!(["MODE=strict", PYTHON, "-c", CHECK]);
+    lab.text(&["run", "m.json", "--id", "variable"], 2);
+    assert_eq!(lab.asked(), 1);
+}
+
+#[test]
 fn a_sandbox_that_does_not_start_uses_no_units() {
     let mut lab = Lab::new();
     let broken = lab.root().join("broken");

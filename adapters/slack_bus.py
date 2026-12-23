@@ -108,8 +108,12 @@ def api(token, method, params):
             elif code == "ratelimited":
                 # The same state as an HTTP 429.
                 code = "rate_limited"
+            elif code in ("internal_error", "fatal_error", "request_timeout"):
+                # The same state as an HTTP 5xx: Slack failed, it did not refuse.
+                code = "service_unavailable"
             raise Hold(code if code in ("not_in_channel", "channel_not_found", "missing_scope",
-                                        "invalid_auth", "token_revoked", "rate_limited") else "service_declined")
+                                        "invalid_auth", "token_revoked", "rate_limited",
+                                        "service_unavailable") else "service_declined")
         if method == "conversations.info":
             data["_service_time"] = service_time(response.getheader("Date"))
         return data
