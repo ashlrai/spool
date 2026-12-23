@@ -258,6 +258,73 @@ class NpmRepairTests(unittest.TestCase):
 
 
 class AdvisoryTests(unittest.TestCase):
+    def test_checks_exact_pypi_pins_and_uses_normalized_fix_evidence(self):
+        pypi = {"name": "public", "url": "https://pypi.org/simple", "verify_ssl": True}
+        pin = {"index": "public", "version": "==1!2.0rc1.post2.dev3"}
+        lock = {
+            "_meta": {"pipfile-spec": 6},
+            "default": {
+                "Example_Pkg": pin,
+                "implicit": {"version": "==2.3"},
+                "wildcard": {"index": "public", "version": "==1.*"},
+                "local": {**pin, "path": "."},
+                "git-package": {**pin, "git": "https://example.test/repo"},
+                "private-package": {**pin, "index": "private"},
+                "insecure-package": {**pin, "index": "insecure"},
+            },
+            "develop": {"example-pkg": pin},
+            "tools": {"tooling": {"index": "public", "version": "==3.0"}},
+        }
+        detail = {"id": "OSV-example", "affected": [
+            {"package": {"ecosystem": "PyPI", "name": "EXAMPLE.PKG"},
+             "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "1!2.0.post1"}]}]},
+        ]}
+        for sources, pins, skipped in [
+            ([pypi], [("implicit", "2.3"), ("tooling", "3.0")], 5),
+            ([pypi, {"name": "private", "url": "https://private.example.test/simple", "verify_ssl": True},
+              {**pypi, "name": "insecure", "verify_ssl": False}], [("tooling", "3.0")], 6),
+        ]:
+            with self.subTest(sources=sources), tempfile.TemporaryDirectory() as folder, \
+                    patch.object(news, "osv_batch") as batch, \
+                    patch.object(news, "osv_json", return_value=detail) as details:
+                lock["_meta"]["sources"] = sources
+                path = Path(folder) / "Pipfile.lock"
+                path.write_text(json.dumps(lock), encoding="utf-8")
+                batch.return_value = {"results": [{"vulns": [{"id": "OSV-example"}]}, *({} for _ in pins)]}
+                report = news.advisories(path, fixes=True)
+                batch.assert_called_once_with([
+                    {"package": {"ecosystem": "PyPI", "name": name}, "version": version}
+                    for name, version in [("example-pkg", "1!2.0rc1.post2.dev3"), *pins]
+                ])
+                details.assert_called_once_with("GET", "/v1/vulns/OSV-example")
+                self.assertEqual((report["checked"], report["skipped"]), (len(pins) + 1, skipped))
+                self.assertEqual(report["findings"], [{
+                    "package": "example-pkg", "version": "1!2.0rc1.post2.dev3",
+                    "advisories": ["OSV-example"], "reachability": "unknown",
+                    "fixes": [{"advisory": "OSV-example", "status": "reported", "versions": ["1!2.0.post1"]}],
+                }])
+
+    def scan_pipenv_pin(self, url, pin):
+        lock = {"_meta": {"pipfile-spec": 6, "sources": [{"name": "pypi", "url": url, "verify_ssl": True}]},
+                "default": {"example": {"version": "==1.0", **pin}}, "develop": {}}
+        with tempfile.TemporaryDirectory() as folder, patch.object(news, "osv_batch") as batch:
+            path = Path(folder) / "Pipfile.lock"
+            path.write_text(json.dumps(lock), encoding="utf-8")
+            batch.return_value = {"results": [{}]}
+            report = news.advisories(path)
+            batch.assert_called_once_with([
+                {"package": {"ecosystem": "PyPI", "name": "example"}, "version": "1.0"},
+            ])
+        self.assertEqual((report["checked"], report["skipped"]), (1, 0))
+
+    def test_checks_pins_from_the_legacy_pypi_index(self):
+        for url in ("https://pypi.python.org/simple", "https://pypi.python.org/simple/"):
+            with self.subTest(url=url):
+                self.scan_pipenv_pin(url, {})
+
+    def test_checks_pypi_pins_that_disallow_binary_distributions(self):
+        self.scan_pipenv_pin("https://pypi.org/simple", {"no_binary": True})
+
     def test_go_mod_ignores_empty_blocks(self):
         lock = b"""module example.org/project
 require()
