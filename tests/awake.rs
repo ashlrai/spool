@@ -20,10 +20,10 @@ case "$*" in
     [ -e "$SPOOL_FAKE/killed" ] && kill -9 $$
     printf 'Welcome to the \377 peer\n'
     [ -e "$SPOOL_FAKE/prompt" ] && printf 'peer: '
+    [ -e "$SPOOL_FAKE/leak" ] && { sleep 60 & }
     [ -e "$SPOOL_FAKE/plain" ] && exit 1
     [ -e "$SPOOL_FAKE/posing" ] && echo held && exit 1
     [ -e "$SPOOL_FAKE/forged" ] && echo spool held && exit 1
-    [ -e "$SPOOL_FAKE/leak" ] && { sleep 60 & }
     PATH="$SPOOL_FAKE/linux:$PATH" sh -c "$*"
     touch "$SPOOL_FAKE/released";;
   *) exec sh -c "$*";;
@@ -323,6 +323,20 @@ fn output_left_open_while_starting_cannot_hold_up_the_end_of_a_shift() {
     shift.finish(work);
     // The holder never finished starting, and a child still has its output.
     assert!(ending.elapsed() < Duration::from_secs(15));
+}
+
+#[test]
+fn output_left_open_cannot_hide_why_a_holder_exited() {
+    let shift = Shift::new();
+    fs::write(shift.root().join("leak"), "").unwrap();
+    fs::write(shift.root().join("plain"), "").unwrap();
+    let work = shift.work(&["--live"]);
+    shift.file("started");
+    shift.until("settled peer", || {
+        shift.awake()["hosts"]["studio"] != "starting"
+    });
+    assert_eq!(shift.awake()["hosts"]["studio"], "unsupported");
+    shift.finish(work);
 }
 
 #[test]

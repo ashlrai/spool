@@ -210,11 +210,11 @@ fn watch(
         let first = loop {
             let wait = GRACE.min(deadline.saturating_duration_since(Instant::now()));
             let reply = lines.recv_timeout(wait);
-            if reply != Err(RecvTimeoutError::Timeout)
-                || Instant::now() >= deadline
-                || !running(slot)
-            {
+            if reply != Err(RecvTimeoutError::Timeout) || Instant::now() >= deadline {
                 break reply;
+            }
+            if !running(slot) {
+                break lines.try_recv().map_err(|_| RecvTimeoutError::Disconnected);
             }
         };
         if first.as_deref() == Ok("held") {
