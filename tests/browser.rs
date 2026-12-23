@@ -939,6 +939,32 @@ fn access_names_a_missing_pool() {
     assert!(error.contains("pool.json"), "{error}");
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn access_says_when_the_pool_cannot_be_opened() {
+    let f = Reader::new();
+    let path = f.root.join("pool.json");
+    let check = || {
+        let out = f
+            .command(Path::new(env!("CARGO_BIN_EXE_spool")))
+            .args(["browser", "access"])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+        assert!(out.stdout.is_empty());
+        let body: Value = serde_json::from_slice(&out.stderr).unwrap();
+        let error = body["error"].as_str().unwrap();
+        assert!(error.contains("Cannot open the pool file at"), "{error}");
+        assert!(error.contains("pool.json"), "{error}");
+    };
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+    check();
+    // A link to itself exists but can never be opened.
+    fs::remove_file(&path).unwrap();
+    std::os::unix::fs::symlink(&path, &path).unwrap();
+    check();
+}
+
 #[test]
 fn grok_review_is_offline_and_pins_a_private_mapping_and_the_pool() {
     let r = Reader::new();
