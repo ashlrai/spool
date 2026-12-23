@@ -41,9 +41,11 @@ pub(crate) fn begin(shift: bool, work: bool) {
         .filter(|&n| n > 0);
     let terminal = || stdin().is_terminal() || stdout().is_terminal() || stderr().is_terminal();
     let ci = || {
-        std::env::var("CI").is_ok_and(|value| {
-            let value = value.trim();
-            !value.is_empty() && value != "0" && !value.eq_ignore_ascii_case("false")
+        std::env::var_os("CI").is_some_and(|value| {
+            value.to_str().is_none_or(|value| {
+                let value = value.trim();
+                !value.is_empty() && value != "0" && !value.eq_ignore_ascii_case("false")
+            })
         })
     };
     let watched = || terminal() || ci();

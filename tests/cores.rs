@@ -4,8 +4,9 @@
 #![cfg(unix)]
 use serde_json::{Value, json};
 use std::{
+    ffi::OsStr,
     fs::{self, File},
-    os::unix::fs::PermissionsExt,
+    os::unix::{ffi::OsStrExt, fs::PermissionsExt},
     path::PathBuf,
     process::{Child, Command, Stdio},
     thread,
@@ -283,4 +284,34 @@ fn falsy_ci_env_still_gives_way_and_waits_for_shared_cores() {
     assert_eq!(end(waits)["ran"], 2);
     let start = format!("check 1 {}", nice().max(5));
     assert_eq!(place.log(), [&*start, "end", &*start, "end"]);
+}
+
+#[test]
+fn non_unicode_ci_env_keeps_priority_and_does_not_wait() {
+    let place = Place::new();
+    place.json("pool", &["compute", "--cores", "1"]);
+    let _core = place.hold("0");
+    let mut ci = Command::new(env!("CARGO_BIN_EXE_spool"));
+    place.set(&mut ci, "app", &["check", "--all"]);
+    let mut child = ci
+        .env("CI", OsStr::from_bytes(b"\xff"))
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    let done = loop {
+        if child.try_wait().unwrap().is_some() {
+            break true;
+        }
+        if start.elapsed() > Duration::from_secs(5) {
+            let _ = child.kill();
+            break false;
+        }
+        thread::sleep(Duration::from_millis(20));
+    };
+    assert!(done, "non-Unicode CI check waited for shared cores");
+    assert_eq!(end(child)["ran"], 2);
+    let log = place.log();
+    let start = log.iter().filter(|line| line.starts_with("check"));
+    let same = start.filter(|line| line.ends_with(&format!(" {}", nice())));
+    assert_eq!(same.count(), 2, "{log:?}");
 }
