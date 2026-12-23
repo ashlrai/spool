@@ -81,6 +81,18 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(end.exception.code, 69)
         self.assertIn("not a folder", said.getvalue())
 
+    def test_an_unreadable_folder_exits_with_an_error(self):
+        with tempfile.TemporaryDirectory() as place:
+            said = io.StringIO()
+            with patch("sys.platform", "linux"), patch("shutil.which", return_value="/usr/bin/bwrap"), \
+                    patch("sys.argv", ["fence.py", "--write", place, "--", "true"]), \
+                    patch("os.open", side_effect=PermissionError(13, "Permission denied", place)), \
+                    redirect_stderr(said), self.assertRaises(SystemExit) as end:
+                fence.main()
+        self.assertEqual(end.exception.code, 69)
+        self.assertIn("Could not open a folder to write in", said.getvalue())
+        self.assertIn("Permission denied", said.getvalue())
+
     def test_an_outer_folder_goes_before_one_inside_it(self):
         with tempfile.TemporaryDirectory() as place:
             outer = os.path.realpath(place)
