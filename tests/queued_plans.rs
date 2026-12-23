@@ -696,3 +696,16 @@ fn completed_plans_leave_the_open_index_so_work_scans_only_active_plans() {
     assert_eq!(open_count(), 0);
     assert_eq!(d.calls(), 2);
 }
+
+#[test]
+fn the_first_indexed_registration_keeps_earlier_plans_open() {
+    let d = Shift::new(&["old", "new"]);
+    d.enqueue("old", false);
+    // A queue from before the index has registrations but no open directory.
+    fs::remove_dir_all(d.root().join(".spool/queue/registered/open")).unwrap();
+    d.enqueue("new", false);
+    let report = d.run(&["work", "--all-in"]);
+    verified(&report, "old");
+    verified(&report, "new");
+    assert_eq!(d.calls(), 4);
+}

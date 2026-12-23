@@ -162,7 +162,16 @@ pub(super) fn register(p: &Producer) -> Result<Value> {
             "plan job ID already used"
         );
     }
-    fs::create_dir_all(open_dir(q))?;
+    let open = open_dir(q);
+    if !open.try_exists()? {
+        // Index every earlier plan too, and publish the index only once it is whole.
+        let next = open.with_extension("next");
+        fs::create_dir_all(&next)?;
+        for earlier in ids(q)? {
+            fs::write(next.join(earlier), b"")?;
+        }
+        fs::rename(next, &open)?;
+    }
     fs::write(open_path(q, id)?, b"")?;
     save(&dest, &item)?;
     reply(&item, false)
