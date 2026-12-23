@@ -1520,7 +1520,7 @@ def main(argv=None):
             install, result = task.result()
             if args.apply and result["detail"] == "restart_to_update":
                 result = restart(install, result["available"], args.now)
-            elif args.apply and result["state"] == "available":
+            elif args.apply and not args.now and result["state"] == "available":
                 result = apply(install, result["available"])
         tools[tool] = result
     print(

@@ -3,7 +3,7 @@
 use crate::{
     fleet::{self, Snapshot},
     spec::{Map, Pool, hash, read, unique_map},
-    store::{lock, now, save, saved},
+    store::{Ledger, lock, now, save, saved},
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
     fs,
-    path::Path,
+    path::{Path, PathBuf},
     time::{Duration, SystemTime},
 };
 
@@ -86,7 +86,10 @@ pub struct Tool {
 impl Tool {
     /// The app itself brought the new version. It takes its place once the app ends.
     pub fn restarts(&self) -> bool {
-        self.detail == "restart_to_update"
+        // The detail says so, or why the last try was no good moment.
+        self.state == "available"
+            && matches!(self.manager.as_str(), "app" | "homebrew-cask")
+            && self.detail != "newer_release"
     }
     fn valid(&self) -> bool {
         self.current.as_deref().is_none_or(version)
@@ -180,7 +183,9 @@ impl Report {
 enum Probe<'a> {
     Local,
     Check,
-    Apply(&'a str, &'a str),
+    /// From one version to another, and whether a person said that it may
+    /// interrupt what an app does.
+    Apply([&'a str; 2], bool),
 }
 
 fn inspect(
@@ -196,7 +201,7 @@ fn inspect(
     match mode {
         Probe::Local => {}
         Probe::Check => args.push("--check".into()),
-        Probe::Apply(a, b) => {
+        Probe::Apply([a, b], now) => {
             ensure!(
                 tools.len() == 1 && a != b && version(a) && version(b),
                 "expected one tool and two exact versions"
@@ -208,14 +213,8 @@ fn inspect(
                 "--expect-available".into(),
                 b.into(),
             ]);
-            timeout = if matches!(
-                tools[0].as_str(),
-                "cursor-cli" | "claude-desktop" | "claude-duet" | "grok-bot"
-            ) {
-                465_000
-            } else {
-                245_000
-            };
+            args.extend(now.then(|| "--now".into()));
+            timeout = 465_000;
         }
     }
     for id in tools {
@@ -232,7 +231,7 @@ fn inspect(
         report.tools.len() == expected && tools.iter().all(|id| report.tools.contains_key(id)),
         "incomplete software inventory"
     );
-    if let Probe::Apply(_, target) = mode {
+    if let Probe::Apply([_, target], _) = mode {
         let result = &report.tools[&tools[0]];
         ensure!(
             !matches!(result.state.as_str(), "updated" | "current")
@@ -287,14 +286,82 @@ const LOOKED: &str = "software-looked";
 
 /// Whether an hour has passed since then.
 pub fn due(state: &Path) -> bool {
-    let age = saved(&state.join(LOOKED)).and_then(|at| at.elapsed().ok());
-    age.is_none_or(|age| age >= Duration::from_secs(3600))
+    older(state, LOOKED, 3600)
+}
+
+fn older(state: &Path, mark: &str, seconds: u64) -> bool {
+    let age = saved(&state.join(mark)).and_then(|at| at.elapsed().ok());
+    age.is_none_or(|age| age >= Duration::from_secs(seconds))
+}
+
+fn mark(state: &Path, mark: &str) -> Result<()> {
+    Ok(fs::File::create(state.join(mark))?.set_modified(SystemTime::now())?)
+}
+
+/// Apps on this computer that have their update ready restart for it, once nobody
+/// uses them and nothing works in them. The script finds that moment.
+pub fn restart(state: &Path, pool: &Pool, allowed: &[String]) -> Result<()> {
+    const TRIED: &str = "software-restarted";
+    let Some(report) = Report::cached(state, pool, "local")?.filter(|_| older(state, TRIED, 300))
+    else {
+        return Ok(());
+    };
+    mark(state, TRIED)?;
+    let _guard = super::using_tools(state)?;
+    // An agent of the queue may be using one of these apps.
+    let hands = pool
+        .resources
+        .values()
+        .any(|worker| !worker.apps.is_empty());
+    if hands && !Ledger::load(state)?.pending.is_empty() {
+        return Ok(());
+    }
+    for (tool, row) in report.tools.iter().filter(|(_, row)| row.restarts()) {
+        if allowed.contains(tool)
+            && let (Some(from), Some(to)) = (&row.current, &row.available)
+        {
+            let _ = apply(state, pool, "local", tool, [from, to], Some(row), false);
+        }
+    }
+    Ok(())
+}
+
+/// An app that a person has to restart: its update waits for a day, or it did not
+/// end when Spool asked.
+pub struct Stuck {
+    pub tool: String,
+    pub from: String,
+    pub to: String,
+    pub refused: bool,
+}
+
+pub fn stuck(state: &Path, pool: &Pool) -> Vec<Stuck> {
+    let report = Report::cached(state, pool, "local").ok().flatten();
+    let rows = report.into_iter().flat_map(|report| report.tools);
+    rows.filter(|(_, row)| row.restarts())
+        .filter_map(|(tool, row)| {
+            let last: Option<Receipt> = receipt(state, "local", &tool)
+                .ok()
+                .and_then(|p| read(&p).ok());
+            let refused =
+                last.is_some_and(|last| Some(&last.to) == row.available.as_ref() && last.held());
+            let old = row
+                .since
+                .is_some_and(|since| now().saturating_sub(since) >= 86400);
+            (refused || old).then_some(Stuck {
+                from: row.current?,
+                to: row.available?,
+                tool,
+                refused,
+            })
+        })
+        .collect()
 }
 
 /// Know what waits on each computer without anybody asking. It changes nothing.
 pub fn look(pool: &Pool, state: &Path) -> Result<()> {
     if due(state) {
-        fs::File::create(state.join(LOOKED))?.set_modified(SystemTime::now())?;
+        mark(state, LOOKED)?;
         let _guard = super::using_tools(state)?;
         fleet::parallel(&fleet::machines(pool), |host| {
             check(state, pool, host, &[]).is_ok()
@@ -319,14 +386,28 @@ struct Receipt {
     status: String,
 }
 
+impl Receipt {
+    /// Nobody knows how it ended, so nothing repeats it.
+    fn held(&self) -> bool {
+        matches!(self.status.as_str(), "started" | "failed" | "unknown")
+    }
+}
+
+/// One in-flight effect per host/tool, shared by all pools in this authority
+/// directory. Crashes and ambiguous writes require inspection.
+fn receipt(state: &Path, host: &str, tool: &str) -> Result<PathBuf> {
+    let id = hash(&(host, tool))?;
+    Ok(state.join("updates").join(format!("{id}.json")))
+}
+
 pub fn apply(
     state: &Path,
     pool: &Pool,
     host: &str,
     tool: &str,
-    current: &str,
-    target: &str,
+    [current, target]: [&str; 2],
     seen: Option<&Tool>,
+    asked: bool,
 ) -> Result<Value> {
     fleet::allowed(pool, host)?;
     let tools = [tool.to_owned()];
@@ -335,20 +416,16 @@ pub fn apply(
         version(current) && version(target) && current != target,
         "expected exact current and target versions"
     );
-    let dir = state.join("updates");
-    fs::create_dir_all(&dir)?;
-    // One in-flight effect per host/tool, shared by all pools in this
-    // authority directory. Crashes and ambiguous writes require inspection.
-    let id = hash(&(host, tool))?;
-    let path = dir.join(format!("{id}.json"));
-    let _guard = lock(&dir.join(format!("{id}.lock")))?;
+    fs::create_dir_all(state.join("updates"))?;
+    let path = receipt(state, host, tool)?;
+    let _guard = lock(&path.with_extension("lock"))?;
     if path.try_exists()? {
         let last: Receipt = read(&path)?;
         ensure!(
             last.version == 1 && last.host == host && last.tool == tool,
             "invalid update history"
         );
-        if matches!(last.status.as_str(), "started" | "failed" | "unknown") {
+        if last.held() && !asked {
             // Only fresh evidence that the exact target or a newer version is
             // installed can clear an interrupted write. A maintenance pass
             // has just seen it, so it does not ask the provider again.
@@ -399,7 +476,13 @@ pub fn apply(
         status: "started".into(),
     };
     save(&path, &receipt)?;
-    let mut report = inspect(state, pool, host, &tools, Probe::Apply(current, target))?;
+    let mut report = inspect(
+        state,
+        pool,
+        host,
+        &tools,
+        Probe::Apply([current, target], asked),
+    )?;
     let result = report
         .tools
         .remove(tool)
