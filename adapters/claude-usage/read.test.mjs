@@ -183,6 +183,43 @@ test("without a full HOME or PATH it says what is missing instead of blaming Cla
   }
 });
 
+test("pass the resolved temporary folder to Claude Code in its environment", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "spool-tmp-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const scratch = join(root, "scratch");
+  const sdk = join(root, "node_modules", "@anthropic-ai", "claude-agent-sdk");
+  mkdirSync(scratch);
+  mkdirSync(sdk, { recursive: true });
+  copyFileSync(new URL("./read.mjs", import.meta.url), join(root, "read.mjs"));
+  writeFileSync(join(sdk, "package.json"), JSON.stringify({ type: "module", main: "read.mjs" }));
+  writeFileSync(join(sdk, "read.mjs"), `
+    import { dirname } from "node:path";
+    export function query({prompt, options}) {
+      const want = ${JSON.stringify(realpathSync.native(scratch))};
+      const got = process.platform === "win32"
+        ? options.env.TEMP === want && options.env.TMP === want
+        : options.env.TMPDIR === want;
+      if (!got || dirname(options.cwd) !== want) throw new Error("missing temp");
+      return {
+        async supportedCommands() { return ${JSON.stringify([builtin])} },
+        async *[Symbol.asyncIterator]() { await prompt.next(); yield* ${JSON.stringify(events())} },
+        close() {},
+      };
+    }
+  `);
+  const win = process.platform === "win32";
+  writeFileSync(join(root, win ? "claude.exe" : "claude"), "", { mode: 0o700 });
+  for (const dir of [scratch, "scratch"]) {
+    const env = { PATH: root, HOME: root, TMPDIR: dir, TEMP: dir, TMP: dir };
+    if (win) Object.assign(env, { USERPROFILE: root, SYSTEMROOT: process.env.SYSTEMROOT });
+    const end = spawnSync(process.execPath, [join(root, "read.mjs")], {
+      cwd: root, env, timeout: 5000, encoding: "utf8",
+    });
+    assert.equal(end.status, 0, end.stdout + end.stderr);
+    assert.equal(JSON.parse(end.stdout).windows["claude-week"].remaining_bps, 3998);
+  }
+});
+
 test("Windows lookup skips cmd, bat, directories and links to non-exe files", (t) => {
   const root = mkdtempSync(join(tmpdir(), "spool-bin-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
