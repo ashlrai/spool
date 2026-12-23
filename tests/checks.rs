@@ -1085,3 +1085,31 @@ fn a_first_plan_asks_a_tool_for_its_version_once() {
     let calls = fs::read_to_string(&calls).unwrap();
     assert_eq!(calls.lines().count(), 1, "{calls}");
 }
+
+#[test]
+fn a_first_plan_for_uv_and_poetry_runs_their_workflow_checks() {
+    let repo = Repo::plain(&[
+        ("pyproject.toml", "[tool.pytest.ini_options]\n"),
+        ("src/words.py", "slug = str.lower\n"),
+        ("tests/test_words.py", "assert True\n"),
+        (
+            ".github/workflows/ci.yml",
+            "steps:\n  - run: |\n      uv run ruff check\n      uv run ruff format --check\n      \
+             uv run ruff format\n      poetry run pytest\n",
+        ),
+    ]);
+    for tool in ["uv", "poetry"] {
+        repo.program(
+            tool,
+            "#!/bin/sh\nexec cat src/words.py tests/test_words.py\n",
+        );
+    }
+    let Some(said) = drafted(&repo) else { return };
+    assert_eq!(ids(&said), ["ruff-check", "ruff-format", "pytest"]);
+    assert_eq!(left(&said, "uv run ruff format"), "It can change files");
+    let plan = fs::read_to_string(repo.root().join("checks.json")).unwrap();
+    assert!(
+        plan.contains("\"fix\": [\"uv\", \"run\", \"ruff\", \"format\"]"),
+        "{plan}"
+    );
+}
