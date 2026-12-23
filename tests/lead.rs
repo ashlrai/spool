@@ -249,8 +249,6 @@ fn ordered_solo_writer_sees_frozen_fleet_and_private_conversation_only() {
     assert_eq!(fleet["queue"]["paused"], false);
     assert_eq!(fleet["pending_reservations"], 0);
     assert_eq!(fleet["workers"]["remote"]["remote"], true);
-    assert_eq!(fleet["windows"]["week"]["observed_remaining_bps"], 4234);
-    assert_eq!(fleet["windows"]["week"]["remaining_units"], 42);
     assert_eq!(fleet["workers"]["api"]["state"], "blocked");
     assert_eq!(f.cli(&["queue", "status"], "", 0)["paused"], false);
     assert!(!f.dir.path().join("next.input").exists());
@@ -268,6 +266,61 @@ fn ordered_solo_writer_sees_frozen_fleet_and_private_conversation_only() {
     );
     f.cli(RESUME, "", 2);
     assert_eq!(before, f.calls());
+}
+
+#[test]
+fn the_leader_is_told_how_each_worker_is_paid_and_who_is_idle() {
+    let mut f = Fixture::new();
+    f.pool["groups"]["agent"] = json!({"slots":1,"billing":"subscription","limit":9});
+    f.pool["groups"]["agent"]["name"] = json!("The dot of the team");
+    f.pool["resources"]["primary"]["context_bytes"] = json!(65536);
+    for (id, model) in [
+        ("local", "qwen3.8:35b"),
+        ("remote", "/PRIVATE_PATH/qwen3.8"),
+    ] {
+        let command = f.pool["resources"][id]["command"].as_array_mut().unwrap();
+        command.extend([json!("--model"), json!(model)]);
+    }
+    f.cli(LEAD, TURN, 0);
+    let request = f.read("primary.input");
+    let files = &request["files"];
+    let fleet: Value = serde_json::from_str(files["fleet.json"].as_str().unwrap()).unwrap();
+    let of = |worker: &str| {
+        let id = &fleet["workers"][worker]["account"];
+        let all = fleet["accounts"].as_array().unwrap();
+        let account = all.iter().find(|a| a["id"] == *id).unwrap();
+        (account["kind"].as_str().unwrap(), account)
+    };
+    let says = |worker: &str| of(worker).1["paid"].as_str().unwrap();
+    assert_eq!(of("primary").0, "Subscription");
+    assert!(says("primary").starts_with("a paid plan at a fixed price"));
+    assert_eq!(of("api").0, "API key");
+    assert_eq!(says("api"), "money for each call");
+    assert_eq!(of("local").0, "Local model");
+    assert!(says("local").contains("memory, disk and power"));
+    // What is left of a credit, and until when.
+    let (kind, credit) = of("next");
+    assert_eq!(kind, "API credit");
+    let week = &credit["limits"][0];
+    assert_eq!(week["percent_left"], 42.34);
+    let left = week["time_left"].as_str().unwrap();
+    assert!(
+        left.starts_with("23h ") || left.starts_with("1d "),
+        "{left}"
+    );
+    // The one that answers is working.
+    let idle: Vec<String> = serde_json::from_value(fleet["nothing_to_do"].clone()).unwrap();
+    let is = |id: &str| idle.iter().any(|one| one == id);
+    assert!(is("next") && !is("api"), "{idle:?}");
+    let goal = request["goal"].as_str().unwrap();
+    assert!(goal.contains("no worker or model is free of cost"));
+    assert!(goal.contains("House rule: use the plans first"));
+    let raw = request.to_string().to_lowercase();
+    assert_eq!(
+        raw.matches("free").count() - raw.matches("free_").count(),
+        1
+    );
+    assert!(!raw.contains("private_path") && !raw.contains("private_host"));
 }
 
 #[test]
