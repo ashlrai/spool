@@ -49,16 +49,18 @@ impl Team {
                 author == OPERATOR || old.author == author,
                 "only the author or operator may revise a memory"
             );
+            let current = digest(old.text.as_bytes());
             if old.author == author
                 && old.text == text
                 && old.expires_at == expires_at
                 && old.source == source
+                && expect.as_deref().is_none_or(|e| e == current.as_str())
             {
                 return Ok(false);
             }
             ensure!(
-                expect == Some(digest(old.text.as_bytes())),
-                "memory changed, supply the current digest to update it"
+                expect.as_deref() == Some(current.as_str()),
+                "memory changed (current digest {current}), run `spool team read --kind memory --id {id}` and supply the current digest to update it"
             );
         } else {
             ensure!(expect.is_none(), "expected memory is missing");

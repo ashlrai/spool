@@ -1636,3 +1636,75 @@ fn stale_forget_expectation_reports_current_digest_and_read_command() {
     );
     f.ok(&["forget", "--id", "note", "--expect", &current]);
 }
+
+#[test]
+fn stale_remember_expectation_rejects_unchanged_text_and_reports_current_digest() {
+    let f = Fixture::new();
+    f.init();
+    let save = |args: &[&str], text: &str| {
+        f.child(args, Some(json!({"text": text})))
+            .wait_with_output()
+            .unwrap()
+    };
+    Fixture::result(
+        save(
+            &["remember", "--agent", "operator", "--id", "note"],
+            "Run the tests.",
+        ),
+        true,
+    );
+    let current = f.ok(&["read", "--kind", "memory", "--id", "note"])["sha256"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let before = f.ok(&["status"]);
+    for text in ["Run the tests.", "Keep changes small."] {
+        let out = save(
+            &[
+                "remember",
+                "--agent",
+                "operator",
+                "--id",
+                "note",
+                "--expect",
+                "stale",
+            ],
+            text,
+        );
+        let message = String::from_utf8_lossy(&out.stderr).into_owned();
+        Fixture::result(out, false);
+        assert!(message.contains(&current), "{message}");
+        assert!(
+            message.contains("spool team read --kind memory --id note"),
+            "{message}"
+        );
+    }
+    assert_eq!(f.ok(&["status"]), before);
+    Fixture::result(
+        save(
+            &["remember", "--agent", "operator", "--id", "note"],
+            "Run the tests.",
+        ),
+        true,
+    );
+    assert_eq!(f.ok(&["status"]), before);
+    Fixture::result(
+        save(
+            &[
+                "remember",
+                "--agent",
+                "operator",
+                "--id",
+                "note",
+                "--expect",
+                &current,
+            ],
+            "Keep changes small.",
+        ),
+        true,
+    );
+    assert_eq!(
+        f.ok(&["read", "--kind", "memory", "--id", "note"])["text"],
+        "Keep changes small."
+    );
+}
