@@ -1398,6 +1398,10 @@ pub fn run(opts: Options) -> Result<Value> {
     if opts.write {
         return draft::write(&repo, &memory, jobs, opts.list);
     }
+    // An agent could take the silence for a hang.
+    if let Some(said) = cores::others().filter(|_| !opts.list) {
+        eprintln!("{said}");
+    }
     let choice = Choice {
         again: opts.all,
         list: opts.list,

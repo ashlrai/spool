@@ -143,8 +143,8 @@ for by themselves, so splitting them is up to you.
 - **By what it reads.** Two commands with their own `needs` are better than one
   that needs both.
 - **`cores`** says how many of them a check keeps busy, so that heavy ones wait for
-  each other. The check finds the number in `SPOOL_CORES`. If you do not watch in a
-  terminal, it also waits for the checks of [other Spool programs](queue.md#keep-room-for-yourself).
+  each other. The check finds the number in `SPOOL_CORES`. Outside of a terminal and
+  of CI, it also waits for the checks of [other Spool programs](queue.md#keep-room-for-yourself).
 
 A build over 3 GB that has grown to three times its first size starts again from
 nothing, and one that nobody used for two days is removed. A check that takes a

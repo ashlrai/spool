@@ -79,8 +79,9 @@ impl Place {
             .env("XDG_CACHE_HOME", self.path("cache"))
             .env("XDG_CONFIG_HOME", self.path("config"))
             .env("LOG", self.path("log"))
-            // Set when this very test runs in a check of Spool.
+            // Set when this very test runs in a check of Spool, or on GitHub.
             .env_remove("SPOOL_CORES")
+            .env_remove("CI")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -113,9 +114,11 @@ impl Place {
 
 fn end(child: Child) -> Value {
     let out = child.wait_with_output().unwrap();
-    let said = String::from_utf8_lossy(&out.stderr);
-    assert!(out.status.success(), "{said}");
-    serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{said}"))
+    let told = String::from_utf8(out.stderr).unwrap();
+    assert!(out.status.success(), "{told}");
+    let mut said: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{told}"));
+    said["told"] = json!(told);
+    said
 }
 
 fn until(what: &str, done: impl Fn() -> bool) {
@@ -165,7 +168,12 @@ fn a_check_with_its_own_number_of_cores_waits_for_nobody() {
     let ran = place.log().len();
     assert_eq!(ran, 4, "the other one still waits");
     drop(core);
-    assert_eq!(end(waits)["ran"], 2);
+    let waits = end(waits);
+    assert_eq!(waits["ran"], 2);
+    // Whoever started it did not have to take the silence for a hang.
+    let others = "Other checks here use 1 of 1 cores.";
+    let told = [&waits, &own].map(|said| said["told"].as_str().unwrap().contains(others));
+    assert_eq!(told, [true, false]);
     assert_eq!(
         spool(),
         json!({"cores_in_use":0,"cores_allowed":1,"work_waits":false,
@@ -174,10 +182,13 @@ fn a_check_with_its_own_number_of_cores_waits_for_nobody() {
 }
 
 #[test]
-fn a_check_typed_into_a_terminal_keeps_its_priority_and_does_not_wait() {
+fn a_check_in_a_terminal_or_in_ci_keeps_its_priority_and_does_not_wait() {
     let place = Place::new();
     place.json("pool", &["compute", "--cores", "1"]);
     let _core = place.hold("0");
+    let mut ci = Command::new(env!("CARGO_BIN_EXE_spool"));
+    place.set(&mut ci, "app", &["check", "--all"]);
+    assert_eq!(end(ci.env("CI", "true").spawn().unwrap())["ran"], 2);
     let mut terminal = Command::new("/usr/bin/env");
     let script = "import pty, sys; pty.spawn(sys.argv[1:])";
     let spool = env!("CARGO_BIN_EXE_spool");
@@ -200,7 +211,7 @@ fn a_check_typed_into_a_terminal_keeps_its_priority_and_does_not_wait() {
     let log = place.log();
     let start = log.iter().filter(|line| line.starts_with("check"));
     let same = start.filter(|line| line.ends_with(&format!(" {}", nice())));
-    assert_eq!(same.count(), 2, "{log:?}");
+    assert_eq!(same.count(), 4, "{log:?}");
 }
 
 #[test]

@@ -30,10 +30,11 @@ thread_local!(static MINE: Cell<usize> = const { Cell::new(0) });
 
 /// Called once and before any other thread starts, because Linux counts the
 /// priority for each. A `shift` goes on by itself. For other `work` somebody
-/// can wait, and then a terminal shows it.
+/// can wait, and then a terminal shows it. A computer for CI does nothing else.
 pub(crate) fn begin(shift: bool, work: bool) {
     let given = std::env::var(GIVEN).ok().and_then(|n| n.parse().ok());
-    let watched = || stdin().is_terminal() || stdout().is_terminal() || stderr().is_terminal();
+    let terminal = || stdin().is_terminal() || stdout().is_terminal() || stderr().is_terminal();
+    let watched = || terminal() || std::env::var_os("CI").is_some();
     if given.is_none() && (shift || work && !watched()) {
         give_way();
     } else {
@@ -220,13 +221,28 @@ fn memory() -> Option<bool> {
     (told != 0).then_some(now.dwMemoryLoad > 90)
 }
 
+fn taken(name: &str) -> bool {
+    folder().is_ok_and(|dir| held(&dir.join(name)))
+}
+
+fn used() -> usize {
+    (0..all()).filter(|n| taken(&n.to_string())).count()
+}
+
 /// What checks and builds of all Spool programs here take now, and what they leave.
 pub(crate) fn report() -> Value {
-    let taken = |name: &str| folder().is_ok_and(|dir| held(&dir.join(name)));
-    let used = (0..all()).filter(|n| taken(&n.to_string())).count();
     let allowed = allowed();
-    json!({"cores_in_use":used,"cores_allowed":allowed,"cores_left":all() - allowed,
+    json!({"cores_in_use":used(),"cores_allowed":allowed,"cores_left":all() - allowed,
         "work_waits":taken("door")})
+}
+
+/// For whoever starts a check that shares the cores, before it can go on.
+pub(crate) fn others() -> Option<String> {
+    let used = used();
+    (OWN.load(Ordering::Relaxed) == 0 && used > 0).then(|| {
+        let allowed = allowed();
+        format!("Other checks here use {used} of {allowed} cores. These take turns with them.")
+    })
 }
 
 #[cfg(test)]
