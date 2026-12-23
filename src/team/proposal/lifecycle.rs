@@ -420,6 +420,10 @@ impl Hub<'_> {
     }
 
     pub(super) fn close(&self, id: &str, expected: &str) -> Result<Value> {
+        ensure!(
+            pin(expected),
+            "proposal changed, review the latest state before closing"
+        );
         let _lease = self.lease(id)?;
         self.update(|team| {
             let p = team.proposals.get_mut(id).context("unknown proposal")?;

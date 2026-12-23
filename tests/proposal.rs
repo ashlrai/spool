@@ -694,3 +694,27 @@ fn an_unknown_or_closed_proposal_creates_no_lock_file() {
     assert_eq!(locks(), 0);
     t.clean();
 }
+
+#[test]
+fn a_malformed_close_digest_creates_no_lock_file() {
+    let t = Lab::new();
+    t.share();
+    let dir = t.path(".spool/team").join(&t.scope);
+    let locks = || {
+        fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().starts_with("code-"))
+            .count()
+    };
+    for bad in ["", "CLOSE_SHA256", &"A".repeat(64)] {
+        t.with_pin("close", bad, 2);
+    }
+    assert_eq!(locks(), 0);
+    let row = t.row();
+    assert_eq!(
+        t.with_pin("close", row["close_sha256"].as_str().unwrap(), 0)["status"],
+        "closed"
+    );
+    t.clean();
+}
