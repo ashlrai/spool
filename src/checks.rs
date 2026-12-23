@@ -24,7 +24,7 @@ use std::{
 
 mod away;
 mod draft;
-pub(crate) use away::{elsewhere, serve};
+pub(crate) use away::{Said, elsewhere, serve};
 
 pub(crate) const FILE: &str = "checks.json";
 const DAY: u64 = 86_400;

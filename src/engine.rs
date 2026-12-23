@@ -1837,17 +1837,19 @@ impl Engine<'_> {
         ((!own || proof) && !crate::storage::trial(self.state)).then(|| cores::take(None))
     }
 
-    /// The same, or false when another computer proved the change meanwhile. A
+    /// The same, or how the proof of the change ended on another computer meanwhile. A
     /// sandbox is set up for this computer alone, so its checks stay here.
-    fn room(&self, files: &Map<String>, command: &[String]) -> (Option<cores::Turn>, bool) {
+    fn room(
+        &self,
+        files: &Map<String>,
+        command: &[String],
+    ) -> Result<Option<cores::Turn>, crate::checks::Said> {
         let hosts = crate::fleet::checkers(self.pool);
         let alone = hosts.is_empty() || self.pool.check_inside.is_some();
         if alone || !self.proves(files, command).1 {
-            return (self.turn(files, command), true);
+            return Ok(self.turn(files, command));
         }
-        let turn = crate::checks::elsewhere(hosts, command, files);
-        let here = turn.is_some();
-        (turn, here)
+        crate::checks::elsewhere(hosts, command, files).map(Some)
     }
 
     fn test_command(
@@ -1858,18 +1860,25 @@ impl Engine<'_> {
         admitted: &dyn Fn() -> Result<()>,
     ) -> Result<(crate::transport::Output, Option<&'static str>)> {
         // It can take a while, so it is no part of the time for the check.
-        let (_turn, here) = self.room(files, command);
+        let room = self.room(files, command);
         self.verify_inputs()?;
-        if !here {
-            admitted()?;
-            let proven = crate::transport::Output {
-                success: true,
-                code: Some(0),
-                signal: None,
-                stdout: vec![],
-            };
-            return Ok((proven, None));
-        }
+        let _turn = match room {
+            Ok(turn) => turn,
+            Err(why) => {
+                admitted()?;
+                // As `spool prove` answers here.
+                let stdout = why.as_ref().map_or(vec![], |why| {
+                    json!({"version":1,"failed":[why]}).to_string().into_bytes()
+                });
+                let proven = crate::transport::Output {
+                    success: why.is_none(),
+                    code: Some(why.is_some().into()),
+                    signal: None,
+                    stdout,
+                };
+                return Ok((proven, None));
+            }
+        };
         let once = || {
             let dir = crate::storage::Folder::new()?;
             materialize(dir.path(), files)?;
