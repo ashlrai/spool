@@ -166,8 +166,8 @@ _TABLE = r"""
     });
     if (tables.length !== 1) return '';
     const table = tables[0];
-    if (table.closest('[aria-busy="true"]') ||
-        table.querySelector('input,textarea,select,[contenteditable],table,iframe,[aria-busy="true"],[role="progressbar"]') ||
+    if (table.closest('form,[aria-busy="true"]') ||
+        table.querySelector('form,input,textarea,select,[contenteditable],table,iframe,[aria-busy="true"],[role="progressbar"]') ||
         document.querySelectorAll('[aria-label*="pagination" i],a[rel="next"],a[rel="prev"]').length) return '';
     for (const body of Array.from(table.tBodies)) {
         for (const tr of Array.from(body.rows)) {

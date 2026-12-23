@@ -247,7 +247,8 @@ for (const bad of [
   (_,r)=>r.hidden=true, (_,r)=>r.cells[1].hidden=true, (_,r)=>r.cells[2].rowSpan=2,
   t=>t.tHead.rows[0].cells[2].colSpan=2,
   (_,r)=>r.getAttribute=()=>"9", t=>t.getAttribute=()=>"7",
-  t=>t.closest=()=>true, t=>t.querySelector=()=>true, (_,r,c)=>c.value="Next page",
+  t=>t.closest=s=>s.includes("aria-busy"), t=>t.closest=s=>s.includes("form"),
+  t=>t.querySelector=s=>s.includes("form"), t=>t.querySelector=()=>true, (_,r,c)=>c.value="Next page",
   (_,r,c)=>{ c.value="Load more"; c.closest=s=>s.includes("table"); },
 ]) if (project(bad)!=="") process.exit(2);
 """
