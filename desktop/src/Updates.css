@@ -38,18 +38,23 @@
 .upToolPicker label:has(input:checked){border-color:var(--tint-edge);background:var(--haze);color:var(--ink)}
 .upFooter{font-size:12px}
 .upFooter>div:first-child{flex:1 1 260px}
-.renewal{position:sticky;top:0;z-index:2;display:flex;align-items:center;flex-wrap:wrap;gap:5px 14px;padding:8px var(--pad);background:var(--haze);font-size:13px}
+.renewal{position:sticky;top:0;z-index:2;display:flex;align-items:center;flex-wrap:wrap;gap:4px 16px;padding:8px var(--pad);background:var(--haze);font-size:13px}
 .renewal>span{flex:1 1 260px;min-width:0;overflow-wrap:anywhere}
+.renewal .link,.upReceipts summary{min-height:28px}
 /* The answer, then the list. Only the list has lines. */
 .upItself{display:grid;gap:16px}
-.upItself h1+p{margin-top:8px;max-width:72ch}
+.upItself h1+p{margin-top:8px;max-width:60ch}
+.upItself .upLine{gap:16px}
+.upItself :is(.upActions,summary){gap:8px}
 .upItself :is(.upControls,.upReceipts){border:0;padding:0}
+.upItself .upControls{justify-content:flex-start;flex-wrap:nowrap}
 .upItself :is(.upComputers,.upReceipts *){font-size:13px}
-.upComputers{list-style:none;margin:0;padding:0;overflow-wrap:anywhere}
-.upComputers li{display:grid;grid-template-columns:minmax(130px,1fr) 3fr;gap:16px;padding:8px 0}
+.upComputers{list-style:none;margin:0;padding:0}
+.upComputers :is(li,p){line-height:20px}
+.upComputers li{display:grid;grid-template-columns:minmax(130px,1fr) repeat(2,minmax(0,1.5fr));gap:16px;padding:8px 0}
 .upComputers li+li{border-top:1px solid var(--rule)}
-.upComputers li>:first-child{color:var(--ink);font-weight:580}
-.upReceipts ul{margin:8px 0 0;padding-left:18px;line-height:1.6;overflow-wrap:anywhere}
+.upComputers .inlineName{color:var(--ink);font-weight:550;white-space:nowrap}
+.upReceipts ul{margin:4px 0 0;padding-left:16px;line-height:1.6;overflow-wrap:anywhere}
 .upTable small{display:block;margin-top:1px}
 .upMachines{border-bottom:1px solid var(--rule);margin-bottom:12px;overflow:auto;gap:18px}
 .upMachines button{gap:7px;padding:5px 2px 11px;border-bottom:2px solid transparent;border-radius:0;color:var(--soft);font-size:12.5px;white-space:nowrap;flex-shrink:0}

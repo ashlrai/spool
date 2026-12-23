@@ -539,7 +539,17 @@ pub(super) fn told(place: &Place) -> Option<String> {
 pub(super) fn report(pool: Option<(&Pool, &Path)>) -> Value {
     let base = folder();
     let on = base.as_ref().map(|base| !base.join("off").exists());
-    let record = base.as_deref().map(Record::load).unwrap_or_default();
+    let mut record = base.as_deref().map(Record::load).unwrap_or_default();
+    // This can change at any moment, so the record does not say it.
+    let works = record.waits()
+        && factories::known(None)
+            .iter()
+            .any(|one| super::works(&one.state()));
+    for place in record.places.values_mut() {
+        if works && place.reason.as_deref() == Some("in_use") {
+            place.reason = Some("at_work".into());
+        }
+    }
     let mut computers = vec![computer("local", &record.places, on)];
     if let Some((pool, state)) = pool {
         computers.extend(hosts::rows(pool, state));
@@ -550,15 +560,9 @@ pub(super) fn report(pool: Option<(&Pool, &Path)>) -> Value {
     let here = record.here().filter(|_| on == Some(true));
     let ready = here.filter(|p| p.state == "ready");
     let ready = ready.and_then(|p| p.to.clone());
-    // This can change at any moment, so the record does not say it.
-    let works = || {
-        factories::known(None)
-            .iter()
-            .any(|one| super::works(&one.state()))
-    };
     json!({"answer":answer,"on":on,"version":VERSION,"latest":record.latest,"notes":record.notes,
         "checked_at":record.checked_at,"next_at":record.next_at,"updated":record.updated,
-        "works":ready.is_some() && works(),"ready":ready,
+        "works":works,"ready":ready,
         "failed":here.filter(|p| p.state == "failed" || p.reason.as_deref() == Some("did_not_open")).and_then(told),
         "registered":record.places.values().any(|p| p.state == "own"),
         "computers":computers})

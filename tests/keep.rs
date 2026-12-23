@@ -419,6 +419,17 @@ fn the_app_is_exchanged_once_it_has_ended_and_opens_again_behind_the_others() {
     assert_eq!(said["ready"], json!(newer()), "{said}");
     let answer = said["answer"].as_str().unwrap();
     assert!(answer.contains("once nobody uses the old one"), "{answer}");
+    // Agents at work hold it up too, and one of both is enough to say.
+    computer.factory(None);
+    let shift = ["--pool", "pool.json", "queue", "work"];
+    computer.json(&computer.engine(), &shift);
+    let lease = fs::File::create(computer.path(".spool/software.lock")).unwrap();
+    lease.lock().unwrap();
+    let said = &computer.json(&computer.engine(), &["upkeep", "status"])["spool"];
+    let answer = said["answer"].as_str().unwrap();
+    assert!(answer.contains("once the agents make a pause"), "{answer}");
+    assert_eq!(said["works"], true);
+    drop(lease);
     let _ = fs::remove_file(computer.path("asked"));
     assert_eq!(computer.restart(app), [newer()]);
     // The command line reads the same files, so it came with the app.

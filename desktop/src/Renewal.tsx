@@ -76,7 +76,7 @@ export function useRenewal(loading:boolean,settled:boolean,tell:(text:string)=>v
   return {spool,hear,restart,renewed,seeRenewed:()=>setRenewed(false)}
 }
 
-const RestartNow=({app,kind}:{app:App;kind:string})=>app.spool?.ready&&!app.spool.works?
+const RestartNow=({app,spool,kind}:{app:App;spool:Renewal;kind:string})=>spool.ready&&!spool.works?
   <button className={kind} onClick={()=>void app.restart()}>Restart now</button>:null
 
 /** Above every page but Updates, which says more. */
@@ -86,7 +86,7 @@ export function RenewalLine({app}:{app:App}){
   const [first]=spool.latest===spool.version?spool.notes:[]
   return <div className="renewal" role="status">{spool.ready?<>
     <span>Spool {spool.ready} is ready. It restarts by itself once {spool.works?'the agents make a pause':'nobody uses it'}.</span>
-    <RestartNow app={app} kind="link"/></>:<>
+    <RestartNow app={app} spool={spool} kind="link"/></>:<>
     <span>This is Spool {spool.version} now.{first&&' New: '+first}</span>
     <button className="link" onClick={()=>{seeRenewed();app.navigate('updates')}}>What is new</button>
     <IconButton icon={X} text="Dismiss" run={seeRenewed}/></>}
@@ -100,15 +100,15 @@ export function Itself({app,spool,children}:{app:App;spool:Renewal;children?:Rea
   return <section className="upItself" aria-label="Spool itself">
     <div className="upLine">
       <div><h1>{head}</h1><p>{answer.slice(head.length+2)}</p></div>
-      <div className="upActions">{children}<RestartNow app={app} kind="btn primary"/></div>
+      <div className="upActions">{children}<RestartNow app={app} spool={spool} kind="btn"/></div>
     </div>
-    <ul className="upComputers">{computers.map(c=><li key={c.id}>
-      <Host name={c.id==='local'?null:c.id}/><div>{c.has}{c.waits&&!answer.includes(c.waits)&&<p>{c.waits}</p>}</div></li>)}</ul>
+    <ul className="upComputers">{computers.map(c=><li key={c.id} title={c.id==='local'?undefined:c.id}>
+      <Host name={c.id==='local'?null:c.id}/><div>{c.has}</div>{c.waits&&!answer.includes(c.waits)&&<p>{c.waits}</p>}</li>)}</ul>
     {computers.length>1&&!app.session?.access.allIn&&<p className="caption">Spool looks after the other computers once you give it <button className="link" onClick={()=>app.open({type:'access'})}>all-in access</button>.</p>}
     {notes.length>0&&<details className="upReceipts"><summary>New in Spool {spool.latest}<ChevronDown size={14}/></summary>
       <ul>{notes.map((note,i)=><li key={i}>{note}</li>)}</ul></details>}
     {on!=null&&<div className="upLine upControls">
-      <span>Spool updates itself. It checks where each release comes from, and restarts once nobody needs it.</span>
+      <span>Spool updates itself, and restarts once nobody needs it.</span>
       <Switch name="Spool updates itself" on={on} disabled={app.pendingOp} run={turn}/></div>}
   </section>
 }

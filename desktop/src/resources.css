@@ -61,6 +61,7 @@
 .rs-off .rsWho>.spoolBrand,.rs-off .rsBar,.rs-off .spoolGauge{opacity:.45}
 .rs-off .rsName{color:var(--soft)}
 .switch{width:28px;height:16px;flex:none;position:relative;border-radius:8px;background:var(--rule)}
+.switch::before{content:"";position:absolute;inset:-6px}
 .switch::after{content:"";position:absolute;left:3px;top:3px;width:10px;height:10px;border-radius:50%;background:var(--quiet);transition:transform .14s ease}
 .switch[aria-checked=true]{background:var(--tint-edge)}
 .switch[aria-checked=true]::after{background:var(--brand);transform:translateX(12px)}
