@@ -590,8 +590,9 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
         }
     }
     let report = summary(&batch, options, &mut results, &manifest.binding);
-    if !options.plan {
-        save(&dir.join("report.json"), &report)?;
+    let report_path = dir.join("report.json");
+    if !options.plan && (wave > 0 || !report_path.try_exists()?) {
+        save(&report_path, &report)?;
     }
     Ok(report)
 }

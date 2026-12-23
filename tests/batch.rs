@@ -608,6 +608,24 @@ fn resume_never_rewrites_an_unchanged_manifest() {
 }
 
 #[test]
+fn resume_never_rewrites_an_unchanged_report() {
+    let batch = Batch::new(&[("one", "a")]);
+    batch.run(&[], 0);
+    // Trailing whitespace is valid JSON, but any rewrite would drop it.
+    let path = batch.root().join(".spool/batches/tasks/report.json");
+    let marked = fs::read_to_string(&path).unwrap() + "\n\n";
+    let mut rewrites = 0;
+    for _ in 0..3 {
+        fs::write(&path, &marked).unwrap();
+        let done = batch.run(&["--resume"], 0);
+        assert_eq!(done["status"], "verified");
+        rewrites += usize::from(fs::read_to_string(&path).unwrap() != marked);
+    }
+    assert_eq!(rewrites, 0);
+    assert_eq!(batch.calls(), "a writer\n");
+}
+
+#[test]
 #[cfg(unix)]
 fn failure_before_the_first_checkpoint_names_the_run_and_cause() {
     let batch = Batch::new(&[("one", "a")]);
