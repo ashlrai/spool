@@ -11,6 +11,7 @@ use std::{
     collections::BTreeSet,
     fs,
     path::Path,
+    process::Command,
     thread::JoinHandle,
     time::{Duration, Instant},
 };
@@ -162,6 +163,9 @@ pub struct Delivery {
     /// anything lands or goes out.
     #[serde(default, skip_serializing_if = "crate::spec::is_false")]
     unchecked: bool,
+    /// GitHub was told to merge it, and has not done so yet.
+    #[serde(default, skip_serializing_if = "crate::spec::is_false")]
+    queued: bool,
     /// What they had there when a search found none of our changes to blame.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     in_vain: Option<String>,
@@ -313,6 +317,9 @@ impl Hub<'_> {
     /// Git and gh act as the operator here, on the account the repository
     /// belongs to when one was added.
     pub fn call(dir: &Path, argv: &[&str], input: &[u8]) -> Result<transport::Output> {
+        transport::run(Self::command(dir, argv)?, input, 120_000, 8 << 20)
+    }
+    pub fn command(dir: &Path, argv: &[&str]) -> Result<Command> {
         let mut full: Vec<String> = vec![];
         if accounts::covers(dir) {
             let me = crate::upkeep::program()?;
@@ -348,7 +355,7 @@ impl Hub<'_> {
             .env("GH_PROMPT_DISABLED", "1")
             .env("NO_COLOR", "1")
             .env("GIT_ATTR_NOSYSTEM", "1");
-        transport::run(command, input, 120_000, 8 << 20)
+        Ok(command)
     }
     fn run(&self, argv: &[&str], input: &[u8]) -> Result<transport::Output> {
         Self::call(&self.tree.dir, argv, input)
@@ -446,6 +453,19 @@ impl Hub<'_> {
         let args = ["merge-tree", "--write-tree", &self.there(), head];
         // It has no answer without that commit, or before Git 2.38.
         Ok(self.tree.git(&args, &[])?.code == Some(1))
+    }
+
+    /// Whether GitHub will still merge this request by itself.
+    fn queued(&self, number: &str) -> Result<bool> {
+        const ASK: &str = "query=query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){isInMergeQueue autoMergeRequest{enabledAt}}}}";
+        let number = format!("number={number}");
+        let argv = [
+            &["gh", "api", "graphql", "-F", "owner={owner}"][..],
+            &["-F", "name={repo}", "-F", &number, "-f", ASK],
+            &["--jq", ".data.repository.pullRequest"],
+        ];
+        let now = self.hub(&argv.concat(), &[])?;
+        Ok(now["isInMergeQueue"] == true || !now["autoMergeRequest"].is_null())
     }
 
     /// Send the branch and open its pull request, or bring the open one up to date.
@@ -567,6 +587,7 @@ impl Hub<'_> {
         d.again = false;
         d.search = None;
         d.unchecked = !self.tree.elsewhere;
+        d.queued = false;
         Ok(())
     }
 
@@ -701,7 +722,10 @@ impl Hub<'_> {
         let mut out = vec![];
         for check in bad {
             let said = self.said(check);
-            if let Some(change) = self.tree.pointed(&said, made.iter().map(|(c, _)| c))? {
+            if let Some(change) =
+                self.tree
+                    .pointed(&said, &d.commit, made.iter().map(|(c, _)| c))?
+            {
                 out.push(Out {
                     change: change.clone(),
                     why: why(named(check), &said),
@@ -926,6 +950,7 @@ impl Hub<'_> {
         self.tree.take(&self.there())?;
         d.stage = Stage::Idle;
         d.merged += 1;
+        d.queued = false;
         d.why = None;
         d.search = None;
         if self.ship.then.is_empty() {
@@ -1087,6 +1112,17 @@ impl Hub<'_> {
             }
             return Ok(None);
         }
+        if d.queued {
+            if self.queued(&number)? {
+                d.why = Some("In GitHub's merge queue".into());
+            } else if !self.merged(d, &view()?)? {
+                // The queue gave it back, because a check failed together with what
+                // landed before it. Taken in, that shows on the request itself.
+                self.fetch_target()?;
+                self.send(d)?;
+            }
+            return Ok(None);
+        }
         // Only the exact commit whose checks were read here.
         self.text(
             &[
@@ -1100,6 +1136,7 @@ impl Hub<'_> {
             ],
             &[],
         )?;
+        d.queued = true;
         // Mostly it is merged by now. If not, the next look will tell.
         _ = view().and_then(|now| self.merged(d, &now));
         Ok(None)
