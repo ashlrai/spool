@@ -185,7 +185,7 @@ def grants(source, rows, zone, now, grant, *, evidence=None):
                 # Some providers omit the expiration of an inactive award.
                 start = date_time(received, zone)
                 require(start <= now)
-                if expires != "-":
+                if state == "Expired" or expires != "-":
                     end = date_time(expires, zone)
                     require(start < end and (state != "Expired" or end <= now))
                 matched = True

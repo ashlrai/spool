@@ -353,7 +353,7 @@ class Dashboard(unittest.TestCase):
             )
             with self.assertRaises(D["NoEligibleGrant"]):
                 D["grants"]("openai", [expired], ZONE, NOW, None)
-        for expires in ("Jan 1, 2030, 12:01 PM EST", "Jan 5, 2030"):
+        for expires in ("-", "Jan 1, 2030, 12:01 PM EST", "Jan 5, 2030"): 
             expired = ["Nov 1, 2029", "Expired", "$0.00 / $120.00", expires]
             for table in ([expired], [expired, active]):
                 with self.assertRaises(ValueError) as raised:
