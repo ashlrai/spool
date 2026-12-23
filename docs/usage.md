@@ -71,8 +71,8 @@ about all plans together, and each limit has its own sentence below the table.
   that is less. If the last hours lead somewhere else, it says so.
 - It needs an hour, or a twentieth of the time that is still ahead if that is more. Until
   then it says that it is too early.
-  The first reading tells how fast it went since the limit started over. It is not sure
-  before it saw the last hours. It stays for an hour if a reader fails.
+- The first reading tells how fast it went since the limit started over. The forecast is
+  not sure before it saw the last hours. It stays for an hour if a reader fails.
 - Where one limit is part of another, as five hours are of a week, you see which one
   holds the work back. Only what the longer one has left in the end counts as lost.
 - A reset that comes early ends a period too. You see when it came and what was left. If
