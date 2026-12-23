@@ -199,8 +199,8 @@ const usedUpSays=(gone:Account[])=>gone.length>1?gone.length+' accounts are used
 export function Usage({app,children,show=true,showRefresh=true}:{app:App;children?:React.ReactNode;show?:boolean;showRefresh?:boolean}){
   const s=app.snapshot!,mix=Object.entries(s.mix.calls),most=Math.max(...mix.map(x=>x[1]))
   const [says,more]=lasts(s,app.now)??[],windows=Object.values(s.windows),read=Math.max(0,...windows.map(r=>r.observed_at??0))
-  const own=Object.entries(s.groups).flatMap(([id,g])=>{
-    const limit=ownLimit(g),workers=Object.keys(s.workers).filter(w=>s.workers[w].group===id)
+  const own=Object.keys(s.groups).flatMap(id=>{
+    const limit=ownLimit(s,id),workers=Object.keys(s.workers).filter(w=>s.workers[w].group===id)
     return limit&&workers.length?[{id,workers,names:workers.map(workerName),...limit}]:[]
   }).sort((a,b)=>a.share-b.share)
   return <div className="view">
@@ -214,7 +214,7 @@ export function Usage({app,children,show=true,showRefresh=true}:{app:App;childre
       <button className="btn" onClick={()=>app.open({type:'factory'})}>Connect an account</button></Empty>}
     {show&&<>
     {windows.length>0&&<SpoolRack s={s} now={app.now}/>}
-    {own.length>0&&<section><div className="sectionHead"><h2>Spool’s own limits</h2></div>
+    {own.length>0&&<section><div className="sectionHead"><h2>Your limits for Spool</h2></div>
       <div className="mixList">{own.map(({id,workers,names,share,text})=><div key={id}>
         <button className="rowButton inlineName" title={names.join(', ')} onClick={()=>app.navigate('agents','"'+id+'"')}><WorkerMark id={workers[0]} of={names.length<3?'model':'account'} size={20}/>
           <span>{names.length<3?names.join(', '):ownName(id)+', '+names.length+' agents'}</span></button>
