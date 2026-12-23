@@ -956,6 +956,13 @@ fn run_repair(
     security_report(
         |child| {
             child.env("PATH", path).arg(flag).arg(project).args(pins);
+            if ecosystem.is_none() {
+                for key in ["HOME", "PYTHONUSERBASE"] {
+                    if let Some(value) = std::env::var_os(key) {
+                        child.env(key, value);
+                    }
+                }
+            }
             if matches!(ecosystem, Some(RepairEcosystem::Cargo)) {
                 let rustup = std::env::var_os("RUSTUP_HOME")
                     .map(PathBuf::from)

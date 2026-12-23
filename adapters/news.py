@@ -22,6 +22,7 @@ import json
 import os
 import re
 import signal
+import site
 import subprocess
 import sys
 import tempfile
@@ -1309,6 +1310,8 @@ def pipenv_repair_command(root, workspace, args, **options):
                PIPENV_DONT_LOAD_ENV="1", PIPENV_IGNORE_VIRTUALENVS="1", PIPENV_VENV_IN_PROJECT="0",
                WORKON_HOME=str(workspace / "virtualenvs"), PIPENV_CACHE_DIR=str(workspace / "pipenv-cache"),
                PIP_CACHE_DIR=str(workspace / "pip-cache"), PIP_CONFIG_FILE=os.devnull)
+    if userbase := site.getuserbase():
+        env["PYTHONUSERBASE"] = str(Path(userbase).resolve())
     return repair_command(root, ["pipenv", *args], env=env, **options)
 
 

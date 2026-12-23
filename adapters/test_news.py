@@ -220,6 +220,28 @@ class PypiRepairTests(unittest.TestCase):
                 self.single()
         self.assertEqual(self.tested, ["good-pkg"] * 3)
 
+    def test_pipenv_can_load_user_site_packages_with_an_isolated_home(self):
+        home = self.repo / "home"
+        workspace = self.repo / "workspace"
+        workspace.mkdir()
+        env = dict(os.environ, HOME=str(home))
+        env.pop("PYTHONUSERBASE", None)
+        env.pop("PYTHONNOUSERSITE", None)
+        usersite = Path(subprocess.check_output(
+            [sys.executable, "-S", "-c", "import site; print(site.getusersitepackages())"], env=env, text=True,
+        ).strip())
+        usersite.mkdir(parents=True)
+        (usersite / "fixture_pipenv.py").write_text("import os; print(os.environ['HOME'])", encoding="utf-8")
+
+        def run(root, args, **options):
+            self.assertEqual(args[0], "pipenv")
+            return self.command(root, [sys.executable, "-m", "fixture_pipenv"], **options)
+
+        with patch.dict(os.environ, env, clear=True), patch.object(news.site, "USER_BASE", None), \
+                patch.object(news, "repair_command", side_effect=run):
+            result = news.pipenv_repair_command(self.root, workspace, ["verify"], capture=True)
+        self.assertEqual(Path(os.fsdecode(result.stdout).strip()), workspace)
+
 
 class CargoRepairTests(unittest.TestCase):
     def setUp(self):
