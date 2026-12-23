@@ -1053,6 +1053,11 @@ impl Queue<'_> {
         }
         if !self.idle(&e)? {
             ensure!(!retry, "its agent may still work");
+            let asked = self.wish(&e.run).is_some_and(|wish| wish.exists());
+            ensure!(
+                asked || self.consumer_active()?,
+                "its agent may still work, and no shift runs that could end it"
+            );
             return self.drop_soon(&e);
         }
         // A shift can die between the end of a run and its receipt.

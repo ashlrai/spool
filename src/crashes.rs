@@ -276,7 +276,7 @@ mod tests {
         let worker = report(&macos("Python", "spool", &["_PyEval_EvalFrame"])).unwrap();
         assert_eq!(worker.key, "Python");
         assert_eq!(worker.file.as_deref(), Some("adapters/worker.py"));
-        assert!(worker.evidence.get("frames").is_none());
+        assert!(!worker.evidence.contains_key("frames"));
         assert!(report(&macos("Python", "zsh", &[])).is_none());
         assert!(report(&macos("spooler", "launchd", &[])).is_none());
         assert!(report("{}\nnot JSON").is_none());
