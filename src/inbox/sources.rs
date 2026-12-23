@@ -2,10 +2,15 @@
 //! contacts nobody.
 use super::*;
 use crate::{
-    access, fleet::LOCAL, hands, holdings, kit, queue, report::countdown, service, show::usd,
-    sign_ins, store::Ledger, team, topology, upkeep,
+    access, fleet::LOCAL, hands, holdings, kit, offers, queue, report::countdown, service,
+    show::usd, sign_ins, store::Ledger, team, topology, upkeep,
 };
 use std::{cell::OnceCell, collections::BTreeMap, time::UNIX_EPOCH};
+
+/// Whether Spool itself reads Claude's usage page here. Elsewhere Chrome's extension does.
+pub(super) fn has_page(pool: &Pool) -> bool {
+    cfg!(target_os = "macos") && offers::tracks_duet(pool)
+}
 
 struct See<'a> {
     pool: &'a Pool,
@@ -38,6 +43,7 @@ pub(super) fn all(pool: &Pool, state: &Path, book: &Book, data: &Value) -> Vec<E
         See::computers,
         See::sign_ins,
         See::credits,
+        See::page,
         See::agents,
         See::team,
         See::deliveries,
@@ -472,12 +478,7 @@ impl<'a> See<'a> {
             });
             let ended = ledger.signed_out[host][tool];
             let check = ["access", "--refresh", "--host", host];
-            let key = match tool {
-                "openai" => Some("OpenAI"),
-                "anthropic" => Some("Anthropic"),
-                "xai" => Some("xAI"),
-                _ => None,
-            };
+            let key = holdings::key_from(tool).filter(|_| !sign_ins::signs_in(tool));
             let (name, place) = (key.unwrap_or(topology::title(tool)), on(host));
             // Only some tools can say that somebody is signed in.
             let done = if ended.told {
@@ -582,6 +583,52 @@ impl<'a> See<'a> {
             })
         };
         self.pool.windows.keys().filter_map(entry).collect()
+    }
+
+    /// Only Claude's usage page says what Duet has left. A day later the last
+    /// number says little, and where Spool may read it alone, an hour later.
+    fn page(&self) -> Vec<Entry> {
+        let read = self.data["windows"]["duet-week"]["observed_at"].as_u64();
+        let hours = if self.book.always.contains(PAGE) {
+            1
+        } else {
+            24
+        };
+        let fresh = read.is_some_and(|read| self.at < read + hours * HOUR);
+        if fresh || !has_page(self.pool) {
+            return vec![];
+        }
+        let missed = Ledger::load(self.state).unwrap_or_default().claude_page;
+        let mut answers = vec![
+            Answer::new(
+                "read",
+                "Read it now",
+                &["offers", "--refresh", "--open-usage"],
+            )
+            .here()
+            .slow("Reading Claude's usage page…", "Duet's credit is read."),
+            Answer::go("Do without it"),
+        ];
+        if missed.is_some() {
+            answers.insert(
+                1,
+                Answer::open("See what it needs", "offers", &["browser", "access"]),
+            );
+        }
+        vec![Entry {
+            account: Some("claude-duet".into()),
+            provider: Some("claude".into()),
+            answers,
+            ..Entry::new(
+                PAGE,
+                &format!("duet-{}", read.unwrap_or(0)),
+                "Read what Claude Duet has left.",
+                missed.map_or_else(
+                    || "Only Claude's usage page says it. Spool opens it in Google Chrome.".into(),
+                    |missed| missed.why,
+                ),
+            )
+        }]
     }
 
     /// One entry for all jobs that the same would help.

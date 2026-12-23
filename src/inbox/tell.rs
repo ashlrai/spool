@@ -259,6 +259,7 @@ fn called(kind: &str) -> (&'static str, &'static str) {
         "message" => ("a message", "messages"),
         "signin" => ("a sign-in", "sign-ins"),
         "credit" => ("a new credit", "new credits"),
+        "page" => ("a page to read", "pages to read"),
         "disk" => ("a full disk", "full disks"),
         "policy" => ("updates to approve", "updates to approve"),
         "install" => ("a new version of Spool", "new versions of Spool"),

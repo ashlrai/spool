@@ -105,11 +105,12 @@ const REVIEW: &str = "review";
 const QUESTION: &str = "question";
 const CLOSED: &str = "closed";
 const SCRIPT: &str = "script";
+const PAGE: &str = "page";
 const MESSAGE: &str = "message";
 const FAILING: &str = "failing";
 /// The kinds that a person can leave to Spool, and what it does then. Nothing
 /// that signs in, spends, sends, cancels or permits something is in here.
-const SAFE: [(&str, &str); 6] = [
+const SAFE: [(&str, &str); 7] = [
     (HELD, "Try a job that broke off again, up to three times."),
     (
         QUESTION,
@@ -119,6 +120,10 @@ const SAFE: [(&str, &str); 6] = [
     (REVIEW, "Let changes go that came back as you asked."),
     (CLOSED, "Let closed pull requests go."),
     (SCRIPT, "Keep the scripts that you changed."),
+    (
+        PAGE,
+        "Read Duet's credit on Claude's usage page, once an hour, behind your other windows.",
+    ),
 ];
 
 #[derive(clap::Args)]
@@ -431,9 +436,10 @@ impl Book {
         self.always.contains(entry.kind) && self.tried(&entry.id).0 < PAUSES.len()
     }
 
-    fn kinds(&self) -> Vec<Value> {
+    fn kinds(&self, pool: &Pool) -> Vec<Value> {
         let row = |(kind, says)| json!({"kind":kind,"says":says,"on":self.always.contains(kind)});
-        SAFE.into_iter().map(row).collect()
+        let has = |(kind, _): &(&str, _)| *kind != PAGE || sources::has_page(pool);
+        SAFE.into_iter().filter(has).map(row).collect()
     }
 }
 
@@ -464,7 +470,7 @@ pub(crate) fn list(pool: &Pool, state: &Path, data: &Value) -> Value {
     let done: Vec<_> = done.collect();
     let entries: Vec<_> = entries.iter().map(|entry| json!(entry)).collect();
     let tell = book.tell.report(&entries);
-    json!({"entries":entries,"done":done,"always":book.kinds(),"tell":tell})
+    json!({"entries":entries,"done":done,"always":book.kinds(pool),"tell":tell})
 }
 
 fn everything(pool: &Pool, state: &Path) -> Result<(Book, Vec<Entry>)> {
@@ -631,12 +637,20 @@ pub(crate) fn by_itself(pool: &Pool, state: &Path, path: &Path) -> Result<()> {
         if answer.goes() || busy || now() < last + PAUSES[count] {
             continue;
         }
+        let mut run = answer.run.clone();
+        if entry.kind == PAGE {
+            // That is no failed try. It just waits.
+            if !crate::browser::access::behind() {
+                continue;
+            }
+            run = words(&["offers", "--refresh", "--behind"]);
+        }
         // Counted first, so what breaks off here does not go on without end.
         Book::edit(state, |book| {
             Ok(book.tries.insert(entry.id.clone(), (count + 1, now())))
         })?;
         // What does not work comes to a person once the tries are used up.
-        let _ = act(state, path, entry, &answer.run, answer.says.as_deref());
+        let _ = act(state, path, entry, &run, answer.says.as_deref());
     }
     Ok(())
 }
@@ -950,7 +964,7 @@ pub fn run(pool: &Pool, state: &Path, path: &Path, options: Options) -> Result<V
             answer((pool, state, path), &id, &said, false)
         }
         Some(Action::Always { kind: None, .. }) => {
-            Ok(json!({"version":1,"always":Book::load(state)?.kinds()}))
+            Ok(json!({"version":1,"always":Book::load(state)?.kinds(pool)}))
         }
         Some(Action::Always {
             kind: Some(kind),
@@ -996,7 +1010,7 @@ pub(crate) fn always(
             book.always.remove(kind);
             book.gone.extend(gone.into_iter().map(|id| (id, now())));
         }
-        Ok(book.kinds())
+        Ok(book.kinds(pool))
     })?;
     if on {
         by_itself(pool, state, path)?;

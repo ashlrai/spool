@@ -76,9 +76,14 @@ pub(crate) fn may(ledger: &Ledger, pool: &Pool, id: &str, at: u64) -> bool {
     ended(ledger, pool, id).is_none_or(|ended| ended.again <= at)
 }
 
+/// Whether a person signs in to this tool. Others need a key.
+pub(crate) fn signs_in(tool: &str) -> bool {
+    HOW.iter().any(|(id, ..)| *id == tool)
+}
+
 /// Whether Spool can open the sign-in of this tool.
 pub(crate) fn opens(tool: &str) -> bool {
-    cfg!(unix) && HOW.iter().any(|(id, ..)| *id == tool)
+    cfg!(unix) && signs_in(tool)
 }
 
 /// Workers that need somebody to sign in.

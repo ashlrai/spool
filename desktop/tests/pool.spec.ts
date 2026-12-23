@@ -25,7 +25,7 @@ const duet:Account={id:'claude-duet',name:'Claude Duet',kind:'Persistent agent',
   limits:[limit('duet-day','24-hour credit',0,-hour,{state:'started_over',percent_left:undefined,read_at:now-21*hour,help:"Spool reads it on Claude's usage page in Google Chrome when it checks for offers."}),
     limit('duet-week','Weekly credit',74,2*day+23*hour,{state:'old',read_at:now-21*hour,tightest:true,help:"Spool reads it on Claude's usage page in Google Chrome when it checks for offers."})]}
 const credit:Account={id:'anthropic',name:'Anthropic organization',kind:'API credit',maker:'Anthropic',mark:'anthropic',state:'ready',groups:['anthropic'],workers:['anthropic'],
-  about:'It pays for calls with an API key and is not part of a subscription.',
+  about:'It pays for calls of the API and is not part of a subscription.',
   limits:[{id:'anthropic-grant',name:'Credit',state:'current',percent_left:62,ends_at:now+12*day+5*hour,read_at:now-40,tightest:true}]}
 const here:Account={id:'local',name:'This computer',kind:'Local model',state:'ready',groups:['local'],workers:['local'],limits:[]}
 const more:Account[]=[

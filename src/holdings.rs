@@ -90,6 +90,12 @@ fn known(id: &str) -> Option<(usize, &str)> {
         .map(|(_, n, rest)| (n, rest))
 }
 
+/// Who gave the key that this tool works with, if it needs one.
+pub(crate) fn key_from(tool: &str) -> Option<&'static str> {
+    let (n, _) = known(tool)?;
+    KNOWN[n].key.map(|_| KNOWN[n].maker)
+}
+
 /// The row for a group. A plan that is called after its maker is not the organization
 /// of that name. What runs out on it says which plan it is.
 fn plan<'a>(pool: &'a Pool, id: &'a str) -> Option<(usize, &'a str)> {
@@ -514,9 +520,7 @@ impl View<'_> {
             (_, Some("claude-duet")) => {
                 "When its credit is used up, Duet draws from the same Claude plan as chat and Claude Code. The offer was to end on January 8, 2027."
             }
-            ("API credit", _) => {
-                "It pays for calls with an API key and is not part of a subscription."
-            }
+            ("API credit", _) => "It pays for calls of the API and is not part of a subscription.",
             ("API key", _) => "Each call costs money. It is not part of a subscription.",
             ("Subscription", Some("claude-code")) => {
                 "Chat and Claude Code share this plan. Claude Duet draws from it too, once its own credit is used up."

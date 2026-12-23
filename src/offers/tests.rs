@@ -330,6 +330,7 @@ fn what_keeps_duet_from_being_read_is_remembered() {
             refresh: true,
             redeem_free: false,
             open_usage: false,
+            behind: false,
             capture: false,
             pool_sha256: None,
             all_in: false,

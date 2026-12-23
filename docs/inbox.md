@@ -83,6 +83,10 @@ one back. In a terminal `spool inbox always` lists them, and `--off` takes one b
 | `review` | It lets a change go that came back as you asked |
 | `closed` | It lets a closed pull request go |
 | `script` | It keeps the scripts that you changed |
+| `page` | On a Mac, it reads what Claude Duet has left on Claude's usage page, once an hour |
+
+For `page` it opens a window of Chrome behind the one you work in, and waits while Chrome is
+in front or closed.
 
 This happens while the queue runs. The second try comes after ten minutes, the third
 after an hour. What still does not work comes to you. Nothing else has such a switch:

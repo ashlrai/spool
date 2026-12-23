@@ -52,6 +52,7 @@ function go(app:App,{job,provider,host,account:of}:Entry,to:string){
       const account=snapshot!.accounts?.find(a=>a.id===of)
       return account?open({type:'credit',account}):navigate('usage')
     }
+    case 'offers':return navigate('usage','Offers')
     case 'queue':case 'improve':case 'updates':return navigate(to)
     default:navigate(({disk:'compute',proposal:'memory',outbox:'network'} as const)[to]??'overview')
   }
