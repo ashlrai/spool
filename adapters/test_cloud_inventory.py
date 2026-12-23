@@ -387,6 +387,30 @@ class InventoryTests(unittest.TestCase):
         self.assertIn("PROFILE=" + resolved, seen["argv"])
         self.assertEqual(seen["env"]["CLAUDE_CONFIG_DIR"], resolved)
 
+    def test_missing_home_directory_does_not_lose_mac_report(self):
+        app = Path("/Applications/ChatGPT.app/Contents/Info.plist")
+        with patch.object(cloud, "MAC", True), patch.object(cloud, "WINDOWS", False), \
+                patch.object(Path, "home", side_effect=RuntimeError("no home")), \
+                patch.object(Path, "is_file", lambda file: file == app):
+            self.assertEqual(cloud.report()["computer_use"],
+                             {"freefall": False, "noca": False, "chatgpt_desktop": True})
+
+    def test_windows_usage_line_with_extension_is_parsed(self):
+        with patch.object(cloud, "WINDOWS", True):
+            flags, commands = cloud.help_fields(
+                "Usage: codex.exe [OPTIONS]\nCommands:\n  exec  Run\n",
+                "codex",
+            )
+            self.assertEqual(commands, {"exec"})
+            self.assertEqual(flags, set())
+            flags, _ = cloud.help_fields(
+                "Usage: codex.exe exec [OPTIONS]\n  --cloud\n",
+                "codex exec",
+            )
+            self.assertEqual(flags, {"cloud"})
+            with self.assertRaises(cloud.Invalid):
+                cloud.help_fields("Usage: other.exe [OPTIONS]\n", "codex")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -108,15 +108,15 @@ fn pace_table(text: &mut String, pace: &Value, now: u64) {
 }
 
 fn escape(text: &str) -> String {
-    text.chars()
-        .map(|c| {
-            if c.is_control() {
-                c.escape_default().to_string()
-            } else {
-                c.to_string()
-            }
-        })
-        .collect()
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c.is_control() {
+            write!(out, "{}", c.escape_default()).unwrap();
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// Names and errors must not forge rows or send commands to the terminal.
@@ -285,8 +285,19 @@ pub fn table(report: &Value) -> String {
             write!(text, "\n  {id}: {}", why.as_str().unwrap_or_default()).unwrap();
         }
     }
-    if !sentences.is_empty() {
-        write!(text, "\n{}", show::wrap(&sentences).trim_end()).unwrap();
+    // What a job takes, where somebody knows it.
+    let accounts = report["accounts"].as_array().into_iter().flatten();
+    let known = accounts.filter(|a| a["cost"]["jobs"].is_u64());
+    let known = known.filter_map(|a| Some((a["name"].as_str()?, a["cost"]["says"].as_str()?)));
+    let known: Vec<_> = known.collect();
+    let width = known.iter().map(|(name, _)| name.chars().count()).max();
+    let width = width.unwrap_or(0);
+    let mut takes = String::new();
+    for (name, says) in known {
+        write!(takes, "\n{name:width$}  {says}").unwrap();
+    }
+    for lines in [sentences, takes].iter().filter(|lines| !lines.is_empty()) {
+        write!(text, "\n{}", show::wrap(lines).trim_end()).unwrap();
     }
     if let Some(pace) = report.get("pace").filter(|p| p.is_object()) {
         pace_table(&mut text, pace, now);

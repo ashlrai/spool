@@ -65,6 +65,8 @@ fn status_and_usage_name_the_same_accounts_and_a_name_changes_no_fingerprint() {
     let models = account.remove("models").unwrap();
     assert_eq!(models[0]["ways"], json!([{"worker":"writer","usual":true}]));
     assert_eq!(status["accounts"], before["accounts"]);
+    let unknown = json!({"says":"What a job takes of Claude's week is not known yet."});
+    assert_eq!(status["accounts"][0]["cost"], unknown);
     assert_eq!(status["accounts"][0]["workers"], json!(["writer"]));
 
     pool["groups"]["claude"]["name"] = json!("Claude at work");
@@ -144,4 +146,34 @@ fn a_plan_without_its_key_says_which_one_until_the_vault_has_it() {
     let made_up = json!(1234567890123456u64);
     spool(root, &["vault", "set", key, "--for", "api.z.ai"], &made_up).unwrap();
     assert_eq!(says(), [json!("off"), Value::Null, json!("turn_on")]);
+}
+
+#[test]
+fn a_duet_day_reset_before_its_reading_does_not_panic() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("pool.json"), pool().to_string()).unwrap();
+    let (at, future) = (now(), now() + 900);
+    let day = json!({"remaining_bps":10000,"reset_at":future});
+    let reading = json!({"version":1,"observed_at":at,"windows":{"duet-day":day}});
+    spool(root, &["observe"], &reading).unwrap();
+    let ledger = root.join(".spool/capacity.json");
+    let text = fs::read_to_string(&ledger).unwrap();
+    let future = future.to_string();
+    assert!(text.contains(&future));
+    fs::write(&ledger, text.replace(&future, &(at - 60).to_string())).unwrap();
+    let usage = spool(root, &["usage"], &Value::Null).unwrap();
+    let duet = usage["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == "Claude Duet")
+        .unwrap();
+    let day = duet["limits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == "duet-day")
+        .unwrap();
+    assert_eq!(day["state"], "started_over");
 }

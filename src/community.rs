@@ -338,11 +338,14 @@ fn export(job: String, pool: &Path, mission: Option<PathBuf>) -> Result<Packet> 
 
 fn verify(c: Challenge, expected: &str) -> Result<Value> {
     ensure!(contract(c)? == expected, "community challenge changed");
+    let path = filename(c);
+    ensure!(
+        !fs::symlink_metadata(&path)?.file_type().is_symlink(),
+        "expected a regular case file"
+    );
     // One byte over the limit is enough for `numbers` to refuse the file.
     let mut data = Vec::new();
-    fs::File::open(filename(c))?
-        .take(129)
-        .read_to_end(&mut data)?;
+    fs::File::open(&path)?.take(129).read_to_end(&mut data)?;
     let valid = if let Some(values) = numbers(&data) {
         c.replay(values)?.is_some()
     } else {
@@ -386,8 +389,11 @@ struct Prepared {
 
 /// Whether nobody but the stand-in below works here.
 pub(crate) fn practice(pool: &Pool) -> bool {
-    let mut commands = pool.resources.values().map(|r| r.command.get(1..3));
-    commands.all(|command| command.is_some_and(|c| c == ["community", "search"]))
+    pool.resources.values().all(|r| {
+        r.command
+            .get(1..3)
+            .is_some_and(|c| c == ["community", "search"])
+    })
 }
 
 fn prepare(

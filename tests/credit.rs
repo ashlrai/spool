@@ -172,6 +172,16 @@ fn nothing_goes_beyond(f: Fixture) {
         assert!(!fine, "{left} until {ends}: {why}");
         assert_eq!(f.calls(), 0);
     }
+    let (fine, said) = f.cli(&["credit", "anthropic", "--left", "0", "--of", "200"]);
+    assert!(fine && said["ends_at"].is_null(), "{said}");
+    let text = said["summary"].as_str().unwrap();
+    assert!(text.ends_with("$0 of $200 left."), "{text}");
+    assert!(!f.run("empty").0);
+    assert_eq!(
+        f.cli(&["usage"]).1["windows"]["anthropic-grant"]["remaining"],
+        0
+    );
+    assert_eq!(f.calls(), 0);
     f.enter("0.19", later, &[]);
     assert!(f.run("last").0);
     assert_eq!(f.calls(), 1);
@@ -199,4 +209,31 @@ fn what_cannot_be_a_credit_is_refused() {
         assert!(!fine);
         assert!(said["error"].as_str().unwrap().contains(why), "{said}");
     }
+    // The next one comes with the next month, if nothing else is known.
+    let empty = [
+        "credit",
+        "anthropic",
+        "--left",
+        "0",
+        "--of",
+        "2",
+        "--monthly",
+        "--next",
+        "4",
+    ];
+    let (fine, said) = f.cli(&empty);
+    let (comes, at) = (said["ends_at"].as_u64().unwrap(), now());
+    assert!(
+        fine && comes > at && comes <= at + 31 * DAY && comes % DAY == 0,
+        "{said}"
+    );
+    assert_eq!(said["credit"]["next_micro_usd"], 4_000_000);
+    let text = said["summary"].as_str().unwrap();
+    assert!(
+        text.contains("$0 of $2.00 left. The next one is $4.00 and comes in "),
+        "{text}"
+    );
+    let (fine, said) = f.cli(&["credit", "anthropic", "--left", "1", "--of", "2"]);
+    assert!(!fine);
+    assert!(said["error"].as_str().unwrap().contains("--ends"), "{said}");
 }

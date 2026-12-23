@@ -231,8 +231,9 @@ test('the keyboard and a finger open the same tooltip',async({page})=>{
 test('a dot has no limit to show, and says what counts against a limit and what does not',async({page})=>{
   await page.setViewportSize({width:1280,height:860})
   const dot:Account={id:'chatgpt-dot',name:'OpenAI Dot',kind:'Persistent agent',maker:'OpenAI',mark:'chatgpt-dot',state:'no_limit',groups:['dot'],workers:[],limits:[],
-    about:'Talking to it takes nothing from the limits of ChatGPT.'}
-  const {pool,account,tip}=await open(page,{accounts:[claude,duet,dot,...never]})
+    about:'Talking to it takes nothing from the limits of ChatGPT.',cost:{says:'How much a task takes is not known.'}}
+  const cost={says:'A job takes at most about 0.12% of Claude\'s week, from 40 jobs.',jobs:40}
+  const {pool,account,tip}=await open(page,{accounts:[{...claude,cost},duet,dot,...never]})
   await expect(headings(pool)).toHaveText(['Subscriptionsleftresets','Persistent agents','Not read yet'])
   await expect(account('OpenAI Dot')).toHaveText('OpenAI Dotno limit for conversations')
   // It stands alone below the name, so it begins like a sentence.
@@ -241,7 +242,11 @@ test('a dot has no limit to show, and says what counts against a limit and what 
   await account('OpenAI Dot').hover()
   await expect(tip).toContainText('Persistent agent from OpenAI')
   await expect(tip).toContainText('takes nothing from the limits of ChatGPT')
+  await expect(tip).not.toContainText('not known')
   await shot(page,'tooltip-dot')
+  await account('Claude subscription').hover()
+  await expect(tip).toContainText('A job takes at most about 0.12% of Claude’s week, from 40 jobs.')
+  await shot(page,'tooltip-cost')
   // One line has no room for it, and "no limit" alone would not be true.
   await pool.getByRole('button',{name:'Arrange the resource pool'}).click()
   await page.getByRole('button',{name:'One line'}).click()
@@ -307,13 +312,39 @@ test('what is left of a credit is entered once, and a new key leads there',async
   await dialog.getByLabel('Dollars at first').fill('300')
   await dialog.getByLabel('Ends on').fill('2027-01-20')
   await dialog.getByLabel(/^A new one comes/).check()
+  await dialog.getByLabel(/^Dollars of the next one/).fill('400')
   await dialog.getByLabel(/^The page says that calls are blocked/).check()
   await dialog.getByLabel('Opens again on').fill('2027-01-01')
   await shot(page,'credit-form')
   await dialog.getByRole('button',{name:'Save'}).click()
   await expect(dialog).toHaveCount(0)
   expect(calls.slice(1)).toEqual([{op:'openPage',page:'openaiCredit'},
-    {op:'credit',window:'openai-grant',left:-.54,of:300,ends:'2027-01-20',monthly:true,blockedUntil:'2027-01-01',because:'its own spending limit'}])
+    {op:'credit',window:'openai-grant',left:-.54,of:300,ends:'2027-01-20',monthly:true,next:400,blockedUntil:'2027-01-01',because:'its own spending limit'}])
+})
+
+test('a credit with nothing left asks for the next one and for no end',async({page})=>{
+  const empty={...credit,state:'used_up',fix:'credit',limits:[{...credit.limits[0],state:'used_up',percent_left:0,dollars_left:0,dollars:200,ends_at:undefined}]} as Account
+  // At this moment it is still December in America.
+  const soon={...empty,id:'second',name:'Second',limits:[{...empty.limits[0],next_at:Date.UTC(2027,0,1)/1000,next_dollars:400}]}
+  const {account,tip,calls}=await open(page,{accounts:[claude,empty,soon]})
+  await expect(account('Anthropic organization')).toHaveText('Anthropic organizationCreditused up')
+  await expect(account('Second')).toHaveText('SecondCreditnext $400 in Jan')
+  await expect(account('Second')).toHaveAccessibleName('Second, Credit used up, next $400 in January. Enter what is left')
+  expect(await cutOff(account('Second').locator('.limit > *'))).toEqual([])
+  await account('Second').hover()
+  await expect(tip).toContainText('Creditused up, next $400 in January')
+  await shot(page,'credit-next')
+  await account('Anthropic organization').click()
+  const dialog=page.getByRole('dialog',{name:'Credit of Anthropic organization'}),save=dialog.getByRole('button',{name:'Save'}),end=dialog.getByLabel('Ends on')
+  await dialog.getByLabel('Dollars left').fill('5')
+  await save.click()
+  expect(calls).toEqual([])
+  await expect(end).toHaveJSProperty('required',true)
+  await dialog.getByLabel('Dollars left').fill('0')
+  await expect(end).toHaveJSProperty('required',false)
+  await save.click()
+  await expect(dialog).toHaveCount(0)
+  expect(calls).toEqual([{op:'credit',window:'anthropic-grant',left:0,of:200,monthly:false}])
 })
 
 test('an organization that signs in with the tool of Anthropic says how',async({page})=>{

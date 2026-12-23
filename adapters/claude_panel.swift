@@ -76,12 +76,14 @@ func descendants(_ root: AXUIElement, findDialogs: Bool = false) throws -> [AXUI
     for _ in 0..<1800 {
         guard let n = todo.popLast() else { return out }
         let r = role(n)
-        if r == "AXGroup" && ["AXApplicationDialog","AXApplicationAlertDialog","AXDialog"].contains(text(n, "AXSubrole")) {
+        let kind = r == "AXGroup" ? text(n, "AXSubrole") : r
+        let dialog = ["AXApplicationDialog","AXApplicationAlertDialog","AXDialog","AXSheet"].contains(kind)
+        if dialog {
             // A confirmation can be inside the dialog that it covers.
             if findDialogs {out.append(n)} else {continue}
         }
         if !findDialogs {out.append(n)}
-        if ["AXGroup","AXList","AXScrollArea","AXTabGroup","AXSplitGroup","AXLandmarkRegion"].contains(r) {
+        if ["AXGroup","AXList","AXScrollArea","AXTabGroup","AXSplitGroup","AXLandmarkRegion"].contains(r) || dialog {
             todo.append(contentsOf:try children(n))
         }
     }
@@ -655,7 +657,7 @@ func opened<Element: Equatable>(
     var last: RenderedUsage<Element>?
     for _ in 0..<40 {
         pause()
-        guard let current = try lookup() else { continue }
+        guard let current = try lookup() else { last = nil; continue }
         try check(current.window == target.window && current.tab == target.tab && current.site == target.site)
         let next = current.loading ? nil : read(current.url)
         if let usage = next {
