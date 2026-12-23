@@ -67,8 +67,6 @@ def fill(binary, factory, jobs, days):
         spool(binary, factory, "queue", "add", f"{task}/mission.json", "--id", task)
     spool(binary, factory, "queue", "work", "--live", "--learn")
     state = factory / ".spool"
-    # Outcomes keep one row for each task, however often it runs, so the engine
-    # already wrote all of them.
     units = sum(repeat(state, TASKS[n % len(TASKS)], f"job-{n:05}", n * days * DAY // jobs)
                 for n in range(1, jobs - len(TASKS) + 1))
     ledger = load(state / "capacity.json")

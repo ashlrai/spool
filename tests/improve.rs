@@ -384,6 +384,40 @@ fn a_refused_change_is_never_committed_and_its_reason_is_remembered() {
 }
 
 #[test]
+fn the_queue_hears_once_that_a_good_answer_did_not_land() {
+    for case in ["landed", "refused", "broke"] {
+        let f = Factory::new();
+        match case {
+            "refused" => f.verdict("refuse", "Callers rely on the error for an empty list."),
+            "broke" => {
+                let whole =
+                    "import inspect, code_\nassert 'if rows' not in inspect.getsource(code_)\n";
+                fs::write(f.root().join("app/whole.py"), whole).unwrap();
+                f.commit("Keep it simple");
+            }
+            _ => {}
+        }
+        assert_eq!(f.round()[case], 1);
+        f.pass();
+        let results = fs::read_to_string(f.root().join(".spool/queue/results.jsonl")).unwrap();
+        let results: Vec<Value> = results
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        // Each language is a kind of job of its own.
+        assert_eq!(
+            (&results[0]["family"], &results[0]["passed"]),
+            (&json!("improve-py"), &json!(true))
+        );
+        let lost: Vec<_> = results.iter().filter_map(|r| r.get("lost")).collect();
+        match case {
+            "landed" => assert!(lost.is_empty(), "{lost:?}"),
+            _ => assert_eq!(lost, [&results[0]["job"]], "{case}"),
+        }
+    }
+}
+
+#[test]
 fn a_review_that_ends_without_a_verdict_is_asked_for_once_more() {
     let f = Factory::new();
     f.verdict("land", "Fine.");
