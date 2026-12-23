@@ -1046,6 +1046,49 @@ impl Engine<'_> {
         cache: &mut Map<health::Observation>,
         at: u64,
     ) -> Result<Choice> {
+        self.route(forced, policy, planner, ledger, (cache, true), at)
+    }
+
+    pub(crate) fn preview(
+        &self,
+        forced: Option<&str>,
+        policy: Option<&Policy>,
+        planner: bool,
+        snapshot: Option<(&Ledger, u64)>,
+    ) -> Result<Choice> {
+        let (ledger, at) = if let Some(snapshot) = snapshot {
+            snapshot
+        } else {
+            let at = now();
+            let ledger = self.ledger(at)?;
+            return self.route(
+                forced,
+                policy,
+                planner,
+                &ledger,
+                (&mut Map::new(), false),
+                at,
+            );
+        };
+        self.route(
+            forced,
+            policy,
+            planner,
+            ledger,
+            (&mut Map::new(), false),
+            at,
+        )
+    }
+
+    fn route(
+        &self,
+        forced: Option<&str>,
+        policy: Option<&Policy>,
+        planner: bool,
+        ledger: &Ledger,
+        (cache, recover): (&mut Map<health::Observation>, bool),
+        at: u64,
+    ) -> Result<Choice> {
         let pool = self.pool;
         ensure!(
             !self.permissions.all_in || (forced.is_none() && policy.is_none() && !planner),
@@ -1062,6 +1105,11 @@ impl Engine<'_> {
         for name in pool.actions.keys() {
             if let Err(err) = self.eligible(name, ledger, &active, at, sizes) {
                 excluded.insert(name.clone(), err.to_string());
+            } else if !recover
+                && let Some(key) =
+                    workers(&pool.actions[name]).find(|id| rests::needs_probe(ledger, id))
+            {
+                excluded.insert(name.clone(), format!("{key} needs a recovery probe"));
             }
         }
         let pinned = if let Some(id) = forced {
@@ -1108,19 +1156,27 @@ impl Engine<'_> {
             .collect();
         let keys: std::collections::BTreeSet<_> =
             candidates.iter().flat_map(|(_, a)| workers(a)).collect();
-        let fresh = health::inspect(
-            pool,
-            self.state,
-            self.permissions,
-            keys.iter().copied().filter(|id| !cache.contains_key(*id)),
-        );
+        let fresh = if recover {
+            health::inspect_dispatch(
+                pool,
+                self.state,
+                self.permissions,
+                keys.iter().copied(),
+                ledger,
+                cache,
+            )
+        } else {
+            health::inspect(pool, self.state, self.permissions, keys.iter().copied())
+        };
         cache.extend(fresh);
         let observations = keys
             .into_iter()
             .filter_map(|id| cache.get(id).map(|value| (id.clone(), value.clone())))
             .collect();
         for (id, a) in candidates {
-            if let Err(err) = health::require(&observations, self.permissions, workers(a)) {
+            let ready = health::require_recovery(&observations, ledger, workers(a))
+                .and_then(|_| health::require(&observations, self.permissions, workers(a)));
+            if let Err(err) = ready {
                 excluded.insert(id.clone(), err.to_string());
             }
         }
@@ -1357,20 +1413,23 @@ impl Engine<'_> {
         let required = || keys.iter().chain(projected_writer);
         // In a queue, somebody else can take the place right before this.
         let waits = self.permissions.all_in || queue.is_some();
-        if self.permissions.live {
+        let ledger = self.books()?;
+        if self.permissions.live || required().any(|key| rests::needs_probe(&ledger, key)) {
             attempt.recheck()?;
             // A probe starts a program, maybe on another computer. Do not ask
             // a worker whose account cannot take the call anyway.
             if !waits {
-                let mut ledger = self.books()?;
+                let mut ledger = ledger.clone();
                 stage_dispatch(&mut ledger, self.pool, keys, projected_writer, now())?;
             }
         }
-        let observations = health::inspect(
+        let observations = health::inspect_dispatch(
             self.pool,
             self.state,
             self.permissions,
-            required().filter(|id| !checked.contains_key(*id)),
+            required(),
+            &ledger,
+            checked,
         );
         if self.permissions.live {
             rec.event(
@@ -1397,6 +1456,12 @@ impl Engine<'_> {
             let mut trial = l.clone();
             trial.first = self.leads();
             let admission = health::require(checked, self.permissions, required())
+                .and_then(|_| {
+                    for key in required() {
+                        ensure!(!rests::needs_probe(l, key), "{key} needs a recovery probe");
+                    }
+                    Ok(())
+                })
                 .and_then(|_| stage_dispatch(&mut trial, self.pool, keys, projected_writer, now()));
             let groups = match admission {
                 Ok(groups) => groups,
@@ -1408,7 +1473,7 @@ impl Engine<'_> {
             };
             *l = trial;
             let until = now() + self.longest(keys) + 60;
-            rests::sent(l, &rec.pool_sha256, keys, until);
+            rests::sent(l, &rec.pool_sha256);
             l.pending.insert(
                 rec.id.clone(),
                 Reservation {
