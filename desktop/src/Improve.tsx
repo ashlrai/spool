@@ -1,5 +1,6 @@
 import { useState, type FormEvent, type ReactNode } from 'react'
-import { ArrowRight, ChevronRight, Copy } from 'lucide-react'
+import { ChevronRight, Copy } from 'lucide-react'
+import { NeedAccess } from './Benefit'
 import { useLasting } from './lasting'
 import { Bars, type Bar } from './Bars'
 import { count, elapsed, formatNum } from './model'
@@ -175,8 +176,7 @@ export function Improve({app}:{app:App}){
     finally{setActing(false)}
   }
   if(!trusted)return <div className="view improve"><h1>Improve</h1>
-    <div className="reviewAccess"><p>Review this factory before sending it an idea or pausing the loop.</p>
-      <button className="link" onClick={()=>app.open({type:'access'})}>Review access <ArrowRight size={15}/></button></div></div>
+    <NeedAccess app={app}>Review this factory before sending it an idea or pausing the loop.</NeedAccess></div>
   const ids=shown?.areas.map(item=>item.id)??[]
   const chosen=ids.length?ids.includes(area)?area:ids[0]:area
   const ready=!!shown&&areaOk(chosen,ids)&&[...text.trim()].length>3

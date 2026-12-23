@@ -1,8 +1,6 @@
-.analytics {font-variant-numeric:tabular-nums}
 .analytics .sectionHead {margin-bottom:3px}
 .analytics .sectionHead+.caption {margin:0;max-width:80ch}
 .analytics section>.sectionHead+.caption {margin-bottom:12px}
-.analytics .intro {flex-wrap:wrap}
 .anTools {display:flex;align-items:center;gap:6px}
 .anTools select {font-size:12.5px;padding:6px 8px;min-height:32px;color:var(--text)}
 .anPartial {display:flex;align-items:center;gap:8px;background:var(--warn-bg);color:var(--warn);border-radius:8px;padding:9px 12px;font-size:12px}
@@ -14,7 +12,6 @@
 .anResults b {font-variant-numeric:normal}
 .anResults section>b {margin:3px 0 5px;font-size:30px;font-weight:590;letter-spacing:-1px;line-height:1.15}
 .anResults small {font-size:14px;font-weight:500;letter-spacing:0;color:var(--soft)}
-.anResults section>p {font-size:12.5px}
 .anResults .bars {margin-top:auto;padding-top:15px}
 
 .anCompare {display:flex;flex-direction:column;gap:12px;min-width:0}
@@ -23,17 +20,11 @@
 .anCompare th,.anCompare td {padding-inline:clamp(8px,1.3cqi,16px);text-align:right}
 .anCompare th button {min-height:22px;gap:3px;color:inherit}
 .anCompare th[aria-sort] button,.anCompare th button:hover {color:var(--ink)}
-.anCompare th[aria-sort] button svg {color:var(--brand)}
 .anCompare .anCol-name {text-align:left;padding-left:9px}
-.anCompare .anCol-rate span {color:var(--soft)}
-.anCompare tbody tr:hover:not(:has(.anMore)),.anCompare .anOpen {background:var(--float)}
-.anCompare .anOpen .anExpand svg,.anCoverage[open] summary svg:last-child {transform:rotate(90deg)}
 .anIdentity,.anShare {display:flex;align-items:center}
 .anIdentity {gap:5px;min-width:0}
 .anIdentity .anExpand {width:22px;height:24px;flex-shrink:0;color:var(--soft)}
-.anIdentity .anExpand:hover {background:var(--hover);color:var(--ink)}
 .anName {min-width:0;justify-content:start;color:var(--ink);height:24px}
-.anName:hover {color:var(--brand)}
 .anName .inlineName {max-width:100%;overflow:hidden}
 .anShare {gap:10px;justify-content:end}
 .anShare .meterBar {width:clamp(36px,9vw,110px)}
@@ -43,20 +34,15 @@
 .anDetails strong {font-size:13px;overflow-wrap:anywhere}
 .anDetails dl {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:7px 24px;margin:10px 0}
 .anDetails dl div {display:flex;justify-content:space-between;gap:7px;font-size:12px;flex-wrap:wrap}
-.anDetails dt {color:var(--soft)}
 .anDetails dd {margin:0;color:var(--ink);white-space:nowrap}
 .anDetails p,.anCoverage p {font-size:12px}
 .anCompare>.btn {align-self:start}
 
 .anCoverage {border-top:1px solid var(--rule);color:var(--soft);font-size:12px}
 .anCoverage summary {display:flex;align-items:center;gap:8px;cursor:pointer;padding:13px 0;list-style:none}
-.anCoverage summary::-webkit-details-marker {display:none}
-.anCoverage summary span {margin-left:auto}
-.anCoverage summary:hover {color:var(--ink)}
 .anCoverage>div {display:grid;gap:10px;max-width:78ch}
 .anBreakdown>div {display:grid;grid-template-columns:1.3fr repeat(3,1fr);gap:10px;align-items:center;padding:4px 0}
 .anBreakdown>div:nth-child(3) {border-top:1px solid var(--rule);margin-top:6px;padding-top:9px}
-.anBreakdown span {text-align:right}
 
 @container(max-width:755px) {
   .anResults {grid-template-columns:minmax(0,1fr)}
@@ -73,7 +59,7 @@
   .anCompare th,.anCompare td {padding-inline:5px}
   .anCompare .anCol-name {max-width:150px;padding-left:3px}
   .anCompare th button {white-space:normal;text-align:right}
-  .anCompare td.anCol-rate span {display:none}
+  
   .anBreakdown>div {grid-template-columns:repeat(3,1fr);gap:2px 6px}
   .anBreakdown strong {grid-column:1/-1}
   .anBreakdown span {text-align:left}

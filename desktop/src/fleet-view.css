@@ -1,16 +1,13 @@
 .benefit,.reviewAccess{padding:24px;border:1px solid var(--rule);border-radius:13px}
 .benefitTop,.benefitStats>div>span,.reviewAccess{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.benefitTop .subtle{font-size:12px;color:var(--soft)}
 .benefit p,.reviewAccess p,.benefitStats span{font-size:13px;color:var(--soft);line-height:1.6}
 .benefit p{margin:12px 0}
 .benefitStats{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(154px,100%),1fr));gap:24px;margin:24px 0;padding:16px 0;border-block:1px solid var(--rule)}
 .benefitStats strong,.benefitStats small{display:block;font-variant-numeric:tabular-nums}
 .benefitStats strong{padding:4px 0;font-size:22px;font-weight:550;letter-spacing:-.7px}
-.benefitStats small{font-size:12px;color:var(--soft)}
 .grantUsage>p{font-size:13px;line-height:1.55;margin-top:8px}
 .grantCards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,316px),1fr));gap:16px;margin:16px 0;align-items:start}
 .grantCard{min-width:0;padding:16px}
-.grantCard h2{display:flex}
 .grantCard p{margin:8px 0 12px}
 .grantCard .benefitStats{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;padding:16px 0;margin:12px 0}
 .grantCard .benefitStats small{line-height:1.45}
