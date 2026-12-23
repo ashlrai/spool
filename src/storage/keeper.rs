@@ -23,7 +23,7 @@ use std::{
 
 const LOOK: Duration = Duration::from_secs(60);
 const SWEEP: Duration = Duration::from_secs(300);
-/// The first reading of this computer comes before the first job.
+/// Wait for the first disk readings before starting jobs.
 const FIRST: Duration = Duration::from_secs(15);
 
 #[derive(Clone, PartialEq, Serialize)]
@@ -53,9 +53,8 @@ impl Keeper {
         if trial(state) {
             return keeper;
         }
-        let (known, first) = mpsc::channel();
-        let mut known = Some(known);
-        for host in std::iter::once(LOCAL.to_owned()).chain(health::peers(pool, permissions)) {
+        let hosts = std::iter::once(LOCAL.to_owned()).chain(health::peers(pool, permissions));
+        let first = watch_disks(hosts, |host, known| {
             let (stop, stopped) = mpsc::channel();
             keeper.stop.push(stop);
             let watch = Watch {
@@ -65,9 +64,8 @@ impl Keeper {
                 host,
                 holds: keeper.holds.clone(),
             };
-            let known = known.take();
-            thread::spawn(move || watch.run(&stopped, known));
-        }
+            thread::spawn(move || watch.run(&stopped, Some(known)));
+        });
         let _ = first.recv_timeout(FIRST);
         keeper
     }
@@ -89,6 +87,17 @@ impl Keeper {
     }
 }
 
+fn watch_disks(
+    hosts: impl IntoIterator<Item = String>,
+    mut start: impl FnMut(String, Sender<()>),
+) -> Receiver<()> {
+    let (known, first) = mpsc::channel();
+    for host in hosts {
+        start(host, known.clone());
+    }
+    first
+}
+
 /// A factory in a temp folder is a trial. It leaves this computer's caches alone.
 /// A Mac has two of them, and a program that hears of neither can lie in both.
 pub(crate) fn trial(state: &Path) -> bool {
@@ -108,7 +117,7 @@ struct Watch {
 impl Watch {
     fn run(&self, stopped: &Receiver<()>, mut known: Option<Sender<()>>) {
         let disk_only = || crate::compute::local_disk(&self.pool);
-        let mut first = known.is_some().then(disk_only).flatten();
+        let mut first = (self.host == LOCAL).then(disk_only).flatten();
         if let Some(disk) = first.as_ref() {
             self.judge(Some(disk), None);
             known.take();
@@ -219,6 +228,23 @@ mod tests {
     use super::{super::GIB, *};
     use crate::compute::Pressure;
     use serde_json::json;
+
+    #[test]
+    fn the_first_disk_reading_barrier_waits_for_peers_too() {
+        let mut pending = Map::new();
+        let first = watch_disks(
+            [LOCAL.into(), "studio".into(), "lab".into()],
+            |host, ready| {
+                pending.insert(host, ready);
+            },
+        );
+        for host in [LOCAL, "studio"] {
+            drop(pending.remove(host).unwrap());
+            assert_eq!(first.try_recv(), Err(mpsc::TryRecvError::Empty));
+        }
+        drop(pending.remove("lab").unwrap());
+        assert_eq!(first.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+    }
 
     #[test]
     fn a_full_disk_lets_go_when_there_is_room_to_spare_and_not_for_want_of_a_reading() {

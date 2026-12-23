@@ -787,6 +787,7 @@ fn a_full_disk_of_a_peer_names_the_command_that_shows_what_can_go() {
     place.disk("local", 500, 0);
     place.disk("studio", 1, 0);
     place.add("mine", "here");
+    place.add("theirs", "there");
     let mut shift = place.work(&["--for-seconds", "60"]);
     let file = place.path("pool/.spool/queue/storage.json");
     until("command", || {
@@ -794,6 +795,8 @@ fn a_full_disk_of_a_peer_names_the_command_that_shows_what_can_go() {
             .unwrap_or_default()
             .contains("Run spool storage --host studio to see what can go.")
     });
+    until("peer job held", || place.job("theirs").1 == "disk_full");
+    assert_eq!(place.job("theirs").0, "blocked");
     place.json("pool", &["queue", "stop"]);
     assert!(shift.wait().unwrap().success());
 }
