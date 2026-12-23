@@ -36,7 +36,7 @@ pub struct Options {
     /// Project routes and capacity without dispatching or writing state.
     #[arg(long, conflicts_with = "resume")]
     plan: bool,
-    /// Poll configured usage collectors before scheduling and during long batches.
+    /// Poll configured usage collectors when scheduling lacks fresh readings.
     #[arg(long, conflicts_with = "plan")]
     refresh: bool,
     /// Share this wait budget across unstarted jobs and confirmed quota pauses.
@@ -469,15 +469,6 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
         || (!paused.is_empty() && !waiting.is_zero())
     {
         wave += 1;
-        if refresh
-            && refreshed.is_none_or(|last| last.elapsed() >= REFRESH_INTERVAL)
-            && (!handoffs(&resuming, &manifest.started).is_empty()
-                || !handoffs(&paused, &manifest.started).is_empty()
-                || !candidates(&remaining).is_empty())
-        {
-            crate::meter::refresh(pool, state)?;
-            refreshed = Some(Instant::now());
-        }
         // A job whose agent may still work is uncertain and never enters this
         // set. Only an explicit resume may recover running work.
         if !resuming.is_empty() {
@@ -493,6 +484,9 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
             projection = Ledger::load(state)?;
         }
         let at = if options.plan { preview_time } else { now() };
+        let due = refresh
+            && refreshed.is_none_or(|last| last.elapsed() >= REFRESH_INTERVAL);
+        let before = due.then(|| projection.clone());
         let mut cache = Map::<health::Observation>::new();
         let mut chosen = vec![];
         for &i in &remaining {
@@ -516,21 +510,35 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
             if options.plan {
                 results[i] = json!({"run":t.run,"units":0,"status":"planned","wave":wave,
                     "projected_units":units,"action":choice.action,"next_reset":choice.next_reset});
-            } else {
-                manifest
-                    .started
-                    .insert(t.run.clone(), choice.action.clone());
             }
             chosen.push((i, choice));
             if chosen.len() == usize::from(options.jobs) {
                 break;
             }
         }
+        let (pending, handoffs) = if before.is_some() || chosen.is_empty() {
+            let mut unchosen = remaining.clone();
+            for (i, _) in &chosen {
+                unchosen.remove(i);
+            }
+            (candidates(&unchosen), handoffs(&paused, &manifest.started))
+        } else {
+            (vec![], vec![])
+        };
+        if let Some(before) = before {
+            if chosen.len() < usize::from(options.jobs)
+                && (!pending.is_empty() || !handoffs.is_empty())
+            {
+                projection = before;
+                crate::meter::refresh(pool, state)?;
+                refreshed = Some(Instant::now());
+                resuming = std::mem::take(&mut paused);
+                continue;
+            }
+        }
         if chosen.is_empty() {
             // Waiting cannot help when no remaining or paused job has a granted
             // action or resource within its mission's allowed resources.
-            let pending = candidates(&remaining);
-            let handoffs = handoffs(&paused, &manifest.started);
             if waiting.is_zero() || (pending.is_empty() && handoffs.is_empty()) {
                 break;
             }
@@ -568,9 +576,14 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
             siblings_finished = false;
             continue;
         }
-        for (i, _) in &chosen {
+        for (i, choice) in &chosen {
             remaining.remove(i);
             projection.pending.remove(&tasks[*i].run);
+            if !options.plan {
+                manifest
+                    .started
+                    .insert(tasks[*i].run.clone(), choice.action.clone());
+            }
         }
         if !options.plan {
             // Record intent before launching. Even if the coordinator dies

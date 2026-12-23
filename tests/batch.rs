@@ -397,10 +397,7 @@ fn all_in_plan_is_offline_and_immediate_handoff_keeps_the_initial_route() {
     batch.run(&["--resume", "--all-in"], 0);
     assert_eq!(batch.calls(), "alias reader\na writer\nb writer\n");
     assert_eq!(batch.ledger()["spent"], json!({"shared":2,"other":1}));
-    assert_eq!(
-        fs::read_to_string(batch.root().join("polls")).unwrap(),
-        "polled\n"
-    );
+    assert!(!batch.root().join("polls").exists());
 }
 
 #[test]
@@ -769,6 +766,28 @@ fn wait_for_a_rolling_release_never_replays_finished_jobs() {
     assert_eq!(batch.calls(), "a writer\nalias writer\n");
     batch.run(&["--resume", "--wait-seconds", "1"], 0);
     assert_eq!(batch.calls().lines().count(), 2);
+}
+
+#[test]
+fn routable_work_does_not_pay_for_unneeded_collector_polls() {
+    let mut polls = 0;
+    for _ in 0..10 {
+        let batch = Batch::with_passive_window(&[("local", "a")]);
+        let path = batch.root().join("pool.json");
+        let mut pool: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        pool["windows"]["dashboard"]["max_age_seconds"] = json!(3600);
+        pool["groups"]["shared"]["windows"] = json!(["dashboard"]);
+        fs::write(&path, pool.to_string()).unwrap();
+        batch.observe("dashboard", now() + 3600);
+        let result = batch.run(&["--refresh"], 0);
+        assert_eq!(result["status"], "verified");
+        assert_eq!(batch.calls(), "a writer\n");
+        let log = batch.root().join("polls");
+        if log.exists() {
+            polls += fs::read_to_string(log).unwrap().lines().count();
+        }
+    }
+    assert_eq!(polls, 0);
 }
 
 #[test]
