@@ -1209,65 +1209,56 @@ fn history_rejects_dispatch_flags_and_out_of_range_limits() {
 
 #[test]
 fn unrelated_local_turn_preserves_a_pending_subscription_return() {
-    for mode in ["--rolling-return", "--recover-window"] {
-        let mut f = Fixture::new();
-        f.pool["groups"]["grant"]["billing"] = json!("subscription");
-        let poll = ["usage", "--refresh", mode, "week"];
-        f.write("remaining", "0");
-        f.cli(&poll, "", 0);
-        f.write("remaining", "6250");
-        f.cli(&poll, "", 0);
-        let path = ".spool/capacity.json";
-        let prior = f.read(path)["usage"]["week"].clone();
-        assert_eq!(prior["observation"]["recovery"]["state"], "pending");
-        let turn = [
-            "lead",
-            "--id",
-            "local-only",
-            "--resource",
-            "local",
-            "--all-in",
-        ];
-        assert_eq!(f.cli(&turn, TURN, 0)["writer"], "local");
-        assert_eq!(f.read(path)["usage"]["week"], prior);
-        assert_eq!(f.calls().lines().filter(|k| *k == "meter").count(), 2);
+    let mut f = Fixture::new();
+    f.pool["groups"]["grant"]["billing"] = json!("subscription");
+    let poll = ["usage", "--refresh"];
+    f.write("remaining", "0");
+    f.cli(&poll, "", 0);
+    f.write("remaining", "6250");
+    f.cli(&poll, "", 0);
+    let path = ".spool/capacity.json";
+    let prior = f.read(path)["usage"]["week"].clone();
+    assert_eq!(prior["observation"]["remaining_bps"], 6250);
+    let turn = [
+        "lead",
+        "--id",
+        "local-only",
+        "--resource",
+        "local",
+        "--all-in",
+    ];
+    assert_eq!(f.cli(&turn, TURN, 0)["writer"], "local");
+    assert_eq!(f.read(path)["usage"]["week"], prior);
+    assert_eq!(f.calls().lines().filter(|k| *k == "meter").count(), 2);
 
-        // Only the selected account's opted-in poll may confirm this
-        // return. Bring the first sample back 35s in this isolated ledger.
-        let mut ledger = f.read(path);
-        let sample = &mut ledger["usage"]["week"]["observation"];
-        sample["observed_at"] = json!(sample["observed_at"].as_u64().unwrap() - 35);
-        for key in ["first_at", "committed_at"] {
-            sample["recovery"][key] = json!(sample["recovery"][key].as_u64().unwrap() - 35);
-        }
-        f.write(path, &ledger.to_string());
-        f.write("remaining", "6100");
-        let args = [
-            "lead",
-            "--id",
-            "restored",
-            "--resource",
-            "next,local",
-            "--all-in",
-            mode,
-            "week",
-        ];
-        let result = f.cli(&args, TURN, 0);
-        assert_eq!(result["writer"], "next");
-        let usage = f.read(path);
-        assert_eq!(
-            usage["usage"]["week"]["observation"]["recovery"]["restored"],
-            61
-        );
-        assert_eq!(usage["spent"]["grant"], 1);
-        let before = f.calls();
-        assert_eq!(
-            f.cli(&["lead", "--id", "restored", "--resume", "--all-in"], "", 0),
-            result
-        );
-        assert_eq!(before, f.calls());
-        assert_eq!(f.cli(HISTORY, "", 0)["unreadable"], 0);
-    }
+    // Only a poll of the selected account may confirm this
+    // return. Bring the first sample back 35s in this isolated ledger.
+    let mut ledger = f.read(path);
+    let sample = &mut ledger["usage"]["week"]["observation"];
+    sample["observed_at"] = json!(sample["observed_at"].as_u64().unwrap() - 35);
+    sample["doubt"]["at"] = json!(sample["doubt"]["at"].as_u64().unwrap() - 35);
+    f.write(path, &ledger.to_string());
+    f.write("remaining", "6100");
+    let args = [
+        "lead",
+        "--id",
+        "restored",
+        "--resource",
+        "next,local",
+        "--all-in",
+    ];
+    let result = f.cli(&args, TURN, 0);
+    assert_eq!(result["writer"], "next");
+    let usage = f.read(path);
+    assert_eq!(usage["usage"]["week"]["observation"]["remaining_bps"], 6100);
+    assert_eq!(usage["spent"]["grant"], 1);
+    let before = f.calls();
+    assert_eq!(
+        f.cli(&["lead", "--id", "restored", "--resume", "--all-in"], "", 0),
+        result
+    );
+    assert_eq!(before, f.calls());
+    assert_eq!(f.cli(HISTORY, "", 0)["unreadable"], 0);
 }
 
 #[test]
@@ -1396,34 +1387,6 @@ fn spool_answers_from_the_map_when_the_leaders_have_no_quota() {
 }
 
 #[test]
-fn recovery_options_reject_unknown_or_unapproved_windows_before_collecting() {
-    let mut f = Fixture::new();
-    // Credits and subscriptions have different return rules.
-    f.cli(&[LEAD, &["--rolling-return", "week"]].concat(), TURN, 2);
-    f.pool["groups"]["grant"]["billing"] = json!("subscription");
-    f.cli(&[LEAD, &["--rolling-return", "missing"]].concat(), TURN, 2);
-    f.cli(
-        &[
-            LEAD,
-            &["--recover-window", "week", "--rolling-return", "week"],
-        ]
-        .concat(),
-        TURN,
-        2,
-    );
-    for mode in ["--recover-window", "--rolling-return"] {
-        f.command(
-            &["lead", "--id", "turn", "--resource", "next", mode, "week"],
-            "",
-            2,
-        );
-        f.command(&["lead", "--history", "--all-in", mode, "week"], "", 2);
-    }
-    assert!(f.calls().is_empty());
-    assert!(!f.dir.path().join(".spool").exists());
-}
-
-#[test]
 fn paused_continuation_polls_the_same_authorized_pool_without_touching_other_collectors() {
     let mut f = Fixture::new();
     f.pool["groups"]["grant"]["billing"] = json!("subscription");
@@ -1436,27 +1399,24 @@ fn paused_continuation_polls_the_same_authorized_pool_without_touching_other_col
     f.pool["collectors"]["extra"] = extra;
     f.write("primary", "stop");
     f.write("next.offline", "");
-    let first = [LEAD, &["--rolling-return", "week"]].concat();
-    let again = [RESUME, &["--rolling-return", "week"]].concat();
-    assert_eq!(f.cli(&first, TURN, 1)["status"], "paused");
+    assert_eq!(f.cli(LEAD, TURN, 1)["status"], "paused");
     let before = f.calls();
     assert!(!before.contains("unrelated"));
     assert_eq!(before.lines().filter(|k| *k == "meter").count(), 1);
-    f.cli(&[again.as_slice(), &["--allow", "api"]].concat(), "", 2);
+    f.cli(&[RESUME, &["--allow", "api"]].concat(), "", 2);
     assert_eq!(before, f.calls());
     fs::remove_file(f.dir.path().join("next.offline")).unwrap();
     // A busy resume must fail before refreshing a subscription meter.
     let lock = f.lock_turn();
-    f.cli(&again, "", 2);
+    f.cli(RESUME, "", 2);
     assert_eq!(before, f.calls());
     drop(lock);
-    let result = f.cli(&again, "", 0);
+    let result = f.cli(RESUME, "", 0);
     assert_eq!(result["writer"], "next");
     assert_eq!(result["units"], 2);
     let done = f.calls();
     assert_eq!(done.lines().filter(|k| *k == "meter").count(), 2);
     assert!(!done.contains("unrelated"));
-    assert_eq!(f.cli(&again, "", 0), result);
     assert_eq!(f.cli(RESUME, "", 0), result);
     assert_eq!(f.cli(TEXT, "", 0)["turns"][0]["answer"], result["answer"]);
     assert_eq!(done, f.calls());

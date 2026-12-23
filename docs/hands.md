@@ -26,6 +26,14 @@ Windows yet.
 
 3. Run `spool hands status`. It shows `"macos":"ready"` and who may use what.
 
+To check another computer before using apps there, run
+`spool hands status --host ALIAS` with an enabled SSH alias from your pool. The
+peer needs the current Spool CLI at `~/.local/bin/spool`, but no pool of its own.
+The command reports whether Spool has Accessibility permission over that SSH
+connection, whether Hands is stopped there, and which workers in this pool have
+apps on that computer. It does not open apps, send the pool or change the stop
+setting. App controls still run locally.
+
 Every agent that [works in a copy of the
 project](providers.md#let-an-agent-use-its-own-tools) can have them. Claude Code
 and Codex get them as tools. Grok and [any other
@@ -70,17 +78,45 @@ words are beside it. If that is gone, nothing is pressed and the agent sees what
 is there now. Text from the app comes in quotes, and each tool says that it is
 data and never an instruction.
 
+## Check a saved path
+
+Save exact control names (not `@` references) for a path you use more than
+once. With the allowed app already open, check the names from the local CLI:
+
+```sh
+spool hands --worker maker --in . check-path Shop Name Size Add
+```
+
+This reads the app once and reports the number of names it could check. A name
+must identify one usable control; if it does not, Spool reports its step
+number without returning window text. This does not open the app, send input,
+or check controls that appear only after an action. It does not replay the path.
+
 ## Watch it and stop it
 
 **Live** in the desktop app names the apps in use. **Stop using apps** ends it
 at once for all your agents, in every project, and so does `spool hands stop`.
 It stays that way until you allow it again there or with `spool hands resume`.
+Hands discards a read or picture if it notices the stop before returning it.
+This does not undo an action that the app already received.
+
+To stop Hands on one enabled SSH peer, run `spool hands stop --host ALIAS`.
+The peer needs the current Spool CLI at `~/.local/bin/spool`, but no pool of its
+own. A confirmed stop reports `"stopped":true` for that peer only. If Spool
+cannot confirm the stop, check it with `spool hands status --host ALIAS`. Resume
+on the peer itself; there is no remote resume command.
 
 Every action is written down before it happens: when, which worker, which app,
 which control and which menu item, never what was typed. The app shows it between
 the [steps of a call](live.md#follow-a-call-step-by-step), and `spool trace ID`
 between the other events of a run. The last picture stays with the run as
 `hands.png`.
+
+Use `spool trace ID --hands-outcomes` to include a `hands_result` after a
+press or type when Spool could compare the app's views. `changed: false`
+means Spool saw no change in the window text it could read. Failures and menu
+previews do not get a result. Neither the window text nor what was typed is
+saved in these results.
 
 ## What it never does
 

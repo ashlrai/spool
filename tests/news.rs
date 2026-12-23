@@ -284,6 +284,356 @@ fn npm_batch_repair_needs_no_pool_or_network_when_there_are_no_pins() {
 }
 
 #[test]
+#[cfg(unix)]
+fn go_repair_dispatches_both_modes_without_a_pool_or_network() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = tempfile::tempdir().unwrap();
+    fs::write(root.path().join("go.mod"), "module example.org/project\n").unwrap();
+    fs::write(root.path().join("go.sum"), "").unwrap();
+    let go = root.path().join("go");
+    fs::write(
+        &go,
+        r#"#!/bin/sh
+[ "$*" = 'mod edit -json' ] || exit 1
+[ -z "$HOME" ] || exit 1
+for dir in "$GOPATH" "$GOCACHE" "$GOMODCACHE"; do
+    [ "${dir%/*}" = "${PWD%/*}" ] || exit 1
+done
+printf '%s\n' '{"Require":null}'
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&go, fs::Permissions::from_mode(0o755)).unwrap();
+    for args in [
+        &["init", "-q"][..],
+        &["add", "go.mod", "go.sum"],
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "-qm",
+            "Fixture",
+        ],
+    ] {
+        assert!(
+            Command::new("git")
+                .current_dir(root.path())
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    let path = std::env::join_paths(
+        std::iter::once(root.path().to_owned())
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(root.path())
+            .env("PATH", &path)
+            .args(["news", "repair", ".", "--ecosystem", "go"])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let single = run(&["example.org/missing", "GO-2026-1234", "v1.0.1"]);
+    assert!(!single.status.success());
+    assert!(String::from_utf8_lossy(&single.stderr).contains("selected direct module in go.mod"));
+    let batch = run(&["--all"]);
+    assert!(
+        batch.status.success(),
+        "{}",
+        String::from_utf8_lossy(&batch.stderr)
+    );
+    let report: Value = serde_json::from_slice(&batch.stdout).unwrap();
+    assert_eq!(report["checked"], 0);
+    assert_eq!(report["repairs"], json!([]));
+    fs::write(
+        root.path().join("improve.json"),
+        r#"{"version":1,"repo":".","budget":1,"go_repairs":"dependencies",
+            "areas":[{"id":"dependencies","files":["go.mod","go.sum"],
+                      "tests":["project_test.go"],"test":["go","test","./..."]}]}"#,
+    )
+    .unwrap();
+    let proposals = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(root.path())
+        .env("PATH", &path)
+        .args(["improve", "repairs", "improve.json"])
+        .output()
+        .unwrap();
+    assert!(
+        proposals.status.success(),
+        "{}",
+        String::from_utf8_lossy(&proposals.stderr)
+    );
+    let report: Value = serde_json::from_slice(&proposals.stdout).unwrap();
+    assert_eq!(report["checked"], 0);
+    assert_eq!(report["proposed"], 0);
+    assert_eq!(report["proposals"], json!([]));
+    assert!(!root.path().join(".spool").exists());
+}
+
+#[test]
+#[cfg(unix)]
+fn cargo_repair_dispatches_both_modes_without_a_pool_or_network() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = tempfile::tempdir().unwrap();
+    fs::write(
+        root.path().join("Cargo.toml"),
+        "[package]\nname = \"fixture\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    fs::write(root.path().join("Cargo.lock"), "version = 4\n").unwrap();
+    let cargo = root.path().join("cargo");
+    fs::write(&cargo, r#"#!/bin/sh
+[ "$*" = 'metadata --locked --offline --no-deps --format-version 1' ] || exit 1
+[ "${CARGO_HOME%/*}" = "${PWD%/*}" ] || exit 1
+[ "${CARGO_TARGET_DIR%/*}" = "${PWD%/*}" ] || exit 1
+[ "$CARGO_HOME" != "$CARGO_TARGET_DIR" ] || exit 1
+[ "$RUSTUP_HOME" = "$(cd "${0%/*}" && pwd -P)/fixture-rustup" ] || exit 1
+[ "$RUSTUP_TOOLCHAIN" = "fixture-toolchain" ] || exit 1
+printf '{"workspace_root":"%s","packages":[{"manifest_path":"%s/Cargo.toml","dependencies":[]}]}\n' "$PWD" "$PWD"
+"#).unwrap();
+    fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755)).unwrap();
+    for args in [
+        &["init", "-q"][..],
+        &["add", "Cargo.toml", "Cargo.lock"],
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "-qm",
+            "Fixture",
+        ],
+    ] {
+        assert!(
+            Command::new("git")
+                .current_dir(root.path())
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    let path = std::env::join_paths(
+        std::iter::once(root.path().to_owned())
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(root.path())
+            .env("PATH", &path)
+            .env("RUSTUP_HOME", "fixture-rustup")
+            .env("RUSTUP_TOOLCHAIN", "fixture-toolchain")
+            .args(["news", "repair", ".", "--ecosystem", "cargo"])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let single = run(&["missing", "RUSTSEC-2026-0001", "1.0.1"]);
+    assert!(!single.status.success());
+    assert!(String::from_utf8_lossy(&single.stderr).contains("exact direct crates.io pin"));
+    let batch = run(&["--all"]);
+    assert!(
+        batch.status.success(),
+        "{}",
+        String::from_utf8_lossy(&batch.stderr)
+    );
+    let report: Value = serde_json::from_slice(&batch.stdout).unwrap();
+    assert_eq!(report["checked"], 0);
+    assert_eq!(report["repairs"], json!([]));
+    fs::write(
+        root.path().join("improve.json"),
+        r#"{"version":1,"repo":".","budget":1,"cargo_repairs":"dependencies",
+            "areas":[{"id":"dependencies","files":["Cargo.toml","Cargo.lock"],
+                      "tests":["src/lib.rs"],"test":["cargo","test"]}]}"#,
+    )
+    .unwrap();
+    let improve = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(root.path())
+        .env("PATH", &path)
+        .env("RUSTUP_HOME", "fixture-rustup")
+        .env("RUSTUP_TOOLCHAIN", "fixture-toolchain")
+        .args(["improve", "repairs", "improve.json"])
+        .output()
+        .unwrap();
+    assert!(
+        improve.status.success(),
+        "{}",
+        String::from_utf8_lossy(&improve.stderr)
+    );
+    let report: Value = serde_json::from_slice(&improve.stdout).unwrap();
+    assert_eq!(report["checked"], 0);
+    assert_eq!(report["proposed"], 0);
+    assert_eq!(report["proposals"], json!([]));
+    assert!(!root.path().join(".spool").exists());
+}
+
+#[test]
+#[cfg(unix)]
+fn pypi_repair_dispatches_both_modes_without_a_pool_or_network() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(root.path().join("Pipfile"), "[packages]\n").unwrap();
+    fs::write(
+        root.path().join("Pipfile.lock"),
+        r#"{"_meta":{"pipfile-spec":6,"sources":[{"name":"pypi","url":"https://pypi.org/simple","verify_ssl":true}]},"default":{},"develop":{}}"#,
+    )
+    .unwrap();
+    for args in [
+        &["init", "-q"][..],
+        &["add", "Pipfile", "Pipfile.lock"],
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "-qm",
+            "Fixture",
+        ],
+    ] {
+        assert!(
+            Command::new("git")
+                .current_dir(root.path())
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(root.path())
+            .args(["news", "repair", ".", "--ecosystem", "pypi"])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let single = run(&["missing", "OSV-fixture", "1.1"]);
+    assert!(!single.status.success());
+    assert!(String::from_utf8_lossy(&single.stderr).contains("exact direct public PyPI pin"));
+    let batch = run(&["--all"]);
+    assert!(
+        batch.status.success(),
+        "{}",
+        String::from_utf8_lossy(&batch.stderr)
+    );
+    let report: Value = serde_json::from_slice(&batch.stdout).unwrap();
+    assert_eq!(report["checked"], 0);
+    assert_eq!(report["repairs"], json!([]));
+    assert_improve_dispatches_empty_repair(
+        root.path(),
+        "pypi",
+        ["Pipfile", "Pipfile.lock"],
+        &["pipenv", "run", "python", "-m", "pytest"],
+    );
+    assert!(!root.path().join(".spool").exists());
+}
+
+#[test]
+fn rubygems_repair_dispatches_both_modes_without_a_pool_or_network() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(
+        root.path().join("Gemfile"),
+        "source 'https://rubygems.org'\n",
+    )
+    .unwrap();
+    fs::write(
+        root.path().join("Gemfile.lock"),
+        "GEM\n  remote: https://rubygems.org/\n  specs:\n\nPLATFORMS\n  ruby\n\nDEPENDENCIES\n",
+    )
+    .unwrap();
+    for args in [
+        &["init", "-q"][..],
+        &["add", "Gemfile", "Gemfile.lock"],
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "-qm",
+            "Fixture",
+        ],
+    ] {
+        assert!(
+            Command::new("git")
+                .current_dir(root.path())
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(root.path())
+            .args(["news", "repair", ".", "--ecosystem", "rubygems"])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let single = run(&["missing", "OSV-fixture", "1.1"]);
+    assert!(!single.status.success());
+    assert!(String::from_utf8_lossy(&single.stderr).contains("exact direct public RubyGems pin"));
+    let batch = run(&["--all"]);
+    assert!(
+        batch.status.success(),
+        "{}",
+        String::from_utf8_lossy(&batch.stderr)
+    );
+    let report: Value = serde_json::from_slice(&batch.stdout).unwrap();
+    assert_eq!(report["checked"], 0);
+    assert_eq!(report["repairs"], json!([]));
+    #[cfg(unix)]
+    assert_improve_dispatches_empty_repair(
+        root.path(),
+        "rubygems",
+        ["Gemfile", "Gemfile.lock"],
+        &["bundle", "exec", "rake", "test"],
+    );
+    assert!(!root.path().join(".spool").exists());
+}
+
+#[cfg(unix)]
+fn assert_improve_dispatches_empty_repair(
+    root: &Path,
+    ecosystem: &str,
+    files: [&str; 2],
+    test: &[&str],
+) {
+    let mut config = json!({"version":1,"repo":".","budget":1,"areas":[
+        {"id":"dependencies","files":files,"tests":["fixture"],"test":test}
+    ]});
+    config[format!("{ecosystem}_repairs")] = json!("dependencies");
+    fs::write(root.join("improve.json"), config.to_string()).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(root)
+        .args(["improve", "repairs", "improve.json"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["checked"], 0);
+    assert_eq!(report["proposed"], 0);
+    assert_eq!(report["proposals"], json!([]));
+    assert!(report.get("opened").is_none());
+}
+
+#[test]
 fn go_module_files_need_no_project_code_or_pool() {
     let root = tempfile::tempdir().unwrap();
     for (name, content) in [
@@ -336,6 +686,15 @@ fn a_worker_reads_once_and_only_its_small_form_is_kept() {
     f.answer(json!([{"change":0,"kind":"fix","summary":"See https://evil.example","advice":"Go.","spool":false}]));
     let out = f.run(&["news", "read", "--resource", "solo", "--live"]);
     assert!(!out.status.success());
+    let home = f.json(&["status", "--jobs"]);
+    assert_eq!(home["queue"]["jobs"], json!([]));
+    assert!(
+        home["inbox"]["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|entry| entry["kind"] != "failed")
+    );
     let status = f.json(&["news", "status"]);
     assert_eq!(
         (&status["unread"], &status["findings"]),

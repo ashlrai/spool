@@ -373,6 +373,32 @@ impl Queue {
 }
 
 #[test]
+fn a_job_whose_check_cannot_start_says_what_is_missing() {
+    let q = Queue::new();
+    q.define("typo", &["a"]);
+    let path = q.root().join("typo/m.json");
+    let mut mission: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    mission["verify"] = json!(["no-such-check"]);
+    fs::write(&path, mission.to_string()).unwrap();
+    q.invoke(&["add", "typo/m.json", "--id", "typo"], 0);
+    let worked = q.json(&["work"]);
+    assert_eq!(worked["jobs"][0]["reason"], "execution_error");
+    assert_eq!(worked["more"], "spool queue status ID");
+    let job = q.json(&["status", "typo"]);
+    assert_eq!(job["status"], "held");
+    let why = job["why"].as_str().unwrap();
+    assert!(
+        why.starts_with("could not start command no-such-check"),
+        "{why}"
+    );
+    let again = q.json(&["retry", "typo"]);
+    assert_eq!(
+        (&again["status"], &again["why"]),
+        (&json!("queued"), &Value::Null)
+    );
+}
+
+#[test]
 fn the_list_has_all_that_goes_on_and_the_latest_that_ended() {
     let q = Queue::new();
     q.add("done", &["a"], 0);
@@ -432,6 +458,14 @@ fn the_list_has_all_that_goes_on_and_the_latest_that_ended() {
     let one = q.json(&["status", "waits"]);
     assert_eq!(one["why"], why);
     assert_eq!(one["input_sha256"], seed["input_sha256"]);
+
+    // Without a shift nobody is busy.
+    let busy = "Everyone who may do it is busy.";
+    put("late", json!({"status":"queued","why":busy}));
+    assert_eq!(q.json(&["status", "late"])["why"], Value::Null);
+    let shift = fs::File::create(q.root().join(".spool/queue/worker.lock")).unwrap();
+    shift.lock().unwrap();
+    assert_eq!(q.json(&["status", "late"])["why"], busy);
 }
 
 #[test]

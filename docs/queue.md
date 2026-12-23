@@ -80,10 +80,11 @@ you quit the app.
 
 While the answer of an agent is checked, that agent already works on the next job. So
 agents have work as long as jobs wait. By default they work on as many jobs at once as
-your pool has places, the `slots` of all accounts together. `--jobs 3` allows fewer. As
-many jobs again can be checked meanwhile. If more of them wait for your computer, nothing
-new begins, because another answer would only wait too. With `--jobs 1` there is one job
-at a time, and the next begins when its check is over.
+your pool has places, the `slots` of all accounts together and [some
+more](usage.md#more-at-once-before-it-is-lost) while a plan would lose something.
+`--jobs 3` allows fewer. As many jobs again can be checked meanwhile. If more of them
+wait for your computer, nothing new begins, because another answer would only wait too.
+With `--jobs 1` there is one job at a time, and the next begins when its check is over.
 
 Whoever can write to the queue decides which programs run as checks and which files
 leave this computer. Keep the pool to yourself. Read [what all-in may
@@ -257,7 +258,7 @@ What only you can change is also in [your inbox](inbox.md), with a button for ea
 | `blocked` with `signed_out` | An agent that could take it is signed out | Sign in to it there, then run `spool access --refresh`. A running queue also finds out by itself, after about ten minutes |
 | `paused` | It waits for capacity | With `--for-seconds` it goes on by itself. Otherwise start `queue work` again later |
 | `failed` | No attempt passed the check, or the budget is used up | Read `spool trace q-ID`. [Say what should change](#send-a-patch-back), or add it again with a larger budget |
-| `held` | The check itself broke, or a file changed | Repair that, then `spool queue retry ID` |
+| `held` | The check itself broke, or a file changed | `spool queue status ID` says what broke. Repair that, then `spool queue retry ID` |
 | `held` with `asked` | Its agent has a question | [Answer it](inbox.md) |
 | `uncertain` | A call broke off, and its agent may still work | The same as for `paused`. It goes on once [that agent has ended](protocol.md#settle-an-uncertain-call) |
 | `interrupted` | `queue work` ended in the middle | Start it again |
@@ -400,6 +401,10 @@ each agent it asked. With `--learn`, this decides who gets the next one:
 - **An agent goes on with the model that did best.** This holds for one whose command names
   no exact model: none at all, or a family such as `opus` or `gemini-neon`. It keeps to the
   models and efforts that its tool lists. One in `pool.json` such as `gpt-6.2-sol` stays.
+- **A plan that runs out early does with less.** If its last day leads to nothing left
+  before the reset, an agent takes the cheapest model or effort that does such jobs well as
+  often as its best, once each has five of them with a price. Judges, jobs you sent back
+  and those with a `--priority` still get the best.
 - **One such job in 20 tries something new**, such as a model that came out today. It
   changes one thing at a time: the model, or the effort by one step. Judging and other
   urgent jobs are left out. After 5 tries Spool compares, and what takes more than twice

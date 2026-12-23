@@ -3,8 +3,9 @@
 #![cfg(unix)]
 use serde_json::{Value, json};
 use std::{
-    fs,
+    env, fs,
     io::Write,
+    os::unix::fs::PermissionsExt,
     path::Path,
     process::{Command, Stdio},
 };
@@ -172,6 +173,248 @@ fn the_operator_sees_who_may_use_what_and_stops_all_of_it() {
 }
 
 #[test]
+fn a_peer_reports_its_own_readiness_and_only_its_enabled_workers() {
+    let project = Project::new();
+    let root = project.path();
+    let file = root.join("pool.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    let mut peer = pool["resources"]["maker"].clone();
+    peer["host"] = json!("desk.invalid");
+    peer["apps"] = json!(["/Applications/Preview.app"]);
+    pool["resources"]["peer"] = peer.clone();
+    peer["disabled"] = json!(true);
+    pool["resources"]["off"] = peer.clone();
+    peer["host"] = json!("off.invalid");
+    pool["resources"]["other"] = peer;
+    fs::write(file, pool.to_string()).unwrap();
+    let ssh = root.join("ssh");
+    fs::write(
+        &ssh,
+        r#"#!/bin/sh
+set -eu
+printf '%s\n' "$@" > "$HOME/args"
+if read -r input; then exit 2; fi
+test -z "${FIXTURE_PRIVATE:-}"
+if test -f "$HOME/unavailable"; then exit 255; fi
+cat "$HOME/receipt"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(ssh, fs::Permissions::from_mode(0o700)).unwrap();
+    let path = env::join_paths(
+        [root.to_owned()]
+            .into_iter()
+            .chain(env::split_paths(&env::var_os("PATH").unwrap_or_default())),
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(root)
+            .env("HOME", root)
+            .env("XDG_CONFIG_HOME", root.join("local-config"))
+            .env("PATH", &path)
+            .env("FIXTURE_PRIVATE", "not shared")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let denied = |args: &[&str], message: &str| {
+        let out = run(args);
+        assert!(!out.status.success());
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(error.contains(message), "{error}");
+    };
+    for host in ["missing.invalid", "off.invalid"] {
+        denied(&["hands", "status", "--host", host], "enabled SSH alias");
+    }
+    denied(
+        &["hands", "status", "--host", "user@desk.invalid"],
+        "use an SSH config alias",
+    );
+    denied(
+        &["hands", "resume", "--host", "desk.invalid"],
+        "unexpected argument",
+    );
+    assert!(!root.join("args").exists());
+    fs::write(
+        root.join("receipt"),
+        r#"{"version":1,"stopped":true,"macos":"ready"}"#,
+    )
+    .unwrap();
+    let out = run(&["hands", "status", "--host", "desk.invalid"]);
+    assert!(out.status.success(), "{:?}", out);
+    let answer: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        answer,
+        json!({"version":1,"host":"desk.invalid","stopped":true,"macos":"ready",
+            "workers":{"peer":["/Applications/Preview.app"]}})
+    );
+    let args = fs::read_to_string(root.join("args")).unwrap();
+    let args: Vec<_> = args.lines().collect();
+    for flag in [
+        "-oBatchMode=yes",
+        "-oStrictHostKeyChecking=yes",
+        "-oForwardAgent=no",
+        "-oForwardX11=no",
+        "-oClearAllForwardings=yes",
+        "-oPermitLocalCommand=no",
+    ] {
+        assert!(args.contains(&flag));
+    }
+    assert!(args.ends_with(&[
+        "--",
+        "desk.invalid",
+        r#"exec "$HOME/.local/bin/spool" --json hands status --computer-only"#,
+    ]));
+    assert_eq!(project.json(&["hands", "status"])["stopped"], false);
+    fs::write(root.join("receipt"), "").unwrap();
+    denied(
+        &["hands", "status", "--host", "desk.invalid"],
+        "Expected a Hands status from the peer",
+    );
+    fs::write(
+        root.join("receipt"),
+        r#"{"version":2,"stopped":true,"macos":"ready"}"#,
+    )
+    .unwrap();
+    denied(
+        &["hands", "status", "--host", "desk.invalid"],
+        "Invalid Hands status from the peer",
+    );
+    fs::write(root.join("unavailable"), "").unwrap();
+    denied(
+        &["hands", "status", "--host", "desk.invalid"],
+        "Could not check Hands on desk.invalid",
+    );
+}
+
+#[test]
+fn computer_only_status_needs_no_pool_and_reports_no_workers() {
+    let project = Project::new();
+    project.json(&["hands", "stop"]);
+    let status = project.json(&[
+        "--pool",
+        "missing.json",
+        "hands",
+        "status",
+        "--computer-only",
+    ]);
+    assert_eq!(status["version"], 1);
+    assert_eq!(status["stopped"], true);
+    assert!(status["macos"].as_str().is_some_and(|s| !s.is_empty()));
+    assert!(status.get("workers").is_none());
+}
+
+#[test]
+fn the_operator_can_stop_only_the_named_peer_without_a_peer_pool() {
+    let project = Project::new();
+    let root = project.path();
+    let pool_file = root.join("pool.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(&pool_file).unwrap()).unwrap();
+    let mut peer = pool["resources"]["plain"].clone();
+    peer["host"] = json!("desk.invalid");
+    pool["resources"]["peer"] = peer.clone();
+    peer["host"] = json!("off.invalid");
+    peer["disabled"] = json!(true);
+    pool["resources"]["off"] = peer;
+    fs::write(pool_file, pool.to_string()).unwrap();
+
+    let remote = root.join("remote");
+    fs::create_dir_all(remote.join(".local/bin")).unwrap();
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_spool"), remote.join(".local/bin/spool"))
+        .unwrap();
+    let ssh = root.join("ssh");
+    fs::write(
+        &ssh,
+        r#"#!/bin/sh
+set -eu
+touch "$HOME/connected"
+if read -r input; then exit 2; fi
+if test -f "$HOME/unavailable"; then exit 255; fi
+if test -f "$HOME/reply"; then exec cat "$HOME/reply"; fi
+while test "$1" != --; do shift; done
+shift
+test "$1" = desk.invalid
+shift
+test "$#" = 1
+case "$1" in
+  'exec "$HOME/.local/bin/spool" --json hands stop --computer-only'|\
+  'exec "$HOME/.local/bin/spool" --json hands status --computer-only') ;;
+  *) exit 2 ;;
+esac
+cd "$HOME/remote"
+exec env -i "HOME=$PWD" "PATH=$PATH" /bin/sh -c "$1"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(ssh, fs::Permissions::from_mode(0o700)).unwrap();
+    let path = env::join_paths(
+        [root.to_owned()]
+            .into_iter()
+            .chain(env::split_paths(&env::var_os("PATH").unwrap_or_default())),
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(root)
+            .env("HOME", root)
+            .env("XDG_CONFIG_HOME", root.join("config"))
+            .env("PATH", &path)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let answer = |args: &[&str]| {
+        let out = run(args);
+        assert!(out.status.success(), "{out:?}");
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let denied = |args: &[&str], message: &str| {
+        let out = run(args);
+        assert!(!out.status.success());
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(error.contains(message), "{error}");
+    };
+    for host in ["missing.invalid", "off.invalid"] {
+        denied(&["hands", "stop", "--host", host], "enabled SSH alias");
+    }
+    denied(
+        &["hands", "stop", "--host", "me@desk.invalid"],
+        "use an SSH config alias",
+    );
+    denied(
+        &["hands", "--through", ".", "stop", "--host", "desk.invalid"],
+        "--host does not take worker, run or folder options",
+    );
+    denied(
+        &["hands", "resume", "--host", "desk.invalid"],
+        "unexpected argument",
+    );
+    assert!(!root.join("connected").exists());
+    let stop = ["hands", "stop", "--host", "desk.invalid"];
+    let status = ["hands", "status", "--host", "desk.invalid"];
+    let marker = remote.join(".config/spool/hands.stop");
+    assert_eq!(answer(&status)["stopped"], false);
+    assert_eq!(
+        answer(&stop),
+        json!({"version":1,"host":"desk.invalid","stopped":true})
+    );
+    assert!(marker.is_file());
+    assert_eq!(answer(&status)["stopped"], true);
+    assert_eq!(answer(&["hands", "status"])["stopped"], false);
+
+    fs::write(&marker, "existing marker").unwrap();
+    assert_eq!(answer(&stop)["stopped"], true);
+    assert_eq!(fs::read_to_string(marker).unwrap(), "existing marker");
+    for reply in ["", r#"{"version":1,"stopped":false}"#] {
+        fs::write(root.join("reply"), reply).unwrap();
+        denied(&stop, "Could not confirm that Hands stopped");
+    }
+    fs::write(root.join("unavailable"), "").unwrap();
+    denied(&stop, "Could not confirm that Hands stopped");
+}
+
+#[test]
 fn a_request_that_is_too_long_gets_one_answer() {
     let project = Project::new();
     let mut command = Command::new(env!("CARGO_BIN_EXE_spool"));
@@ -317,6 +560,62 @@ fn a_refusal_on_the_command_line_is_plain_text() {
         see("nobody").2,
         "unknown worker nobody. Run spool hands status to see who may use apps.\n"
     );
+}
+
+#[test]
+fn checking_a_saved_path_requires_names_and_keeps_the_existing_app_scope() {
+    let project = Project::new();
+    let (code, _, why) = project.spool(&["hands", "--worker", "maker", "check-path", "Demo"]);
+    assert_ne!(code, 0);
+    assert!(why.contains("<NAMES>"), "{why}");
+
+    let (code, answer, why) =
+        project.spool(&["hands", "--worker", "maker", "check-path", "Mail", "Add"]);
+    assert_eq!((code, answer.as_str()), (2, ""));
+    assert!(why.contains("is not one of your apps"), "{why}");
+
+    let (code, answer, why) = project.spool(&[
+        "hands",
+        "--worker",
+        "maker",
+        "--through",
+        ".",
+        "check-path",
+        "Demo",
+        "Add",
+    ]);
+    assert_eq!((code, answer.as_str()), (2, ""));
+    assert!(why.contains("An agent can only see, press"), "{why}");
+}
+
+#[test]
+fn only_requested_playback_includes_hands_outcomes() {
+    let project = Project::new();
+    project.run("maker");
+    let outcomes = ["trace", "maker", "--hands-outcomes"];
+    let (code, trace, why) = project.spool(&outcomes);
+    assert_eq!(code, 0, "{why}");
+    assert!(!trace.contains("hands_result"));
+    let result = json!({"at":1,"event":"hands_result",
+        "detail":{"worker":"maker","app":"Demo","did":"press","changed":false}});
+    let mut log = fs::File::options()
+        .append(true)
+        .open(project.path().join(".spool/runs/maker/hands.jsonl"))
+        .unwrap();
+    writeln!(log, "{result}").unwrap();
+    let (code, trace, why) = project.spool(&outcomes);
+    assert_eq!(code, 0, "{why}");
+    assert!(
+        trace
+            .lines()
+            .any(|l| serde_json::from_str::<Value>(l).unwrap() == result)
+    );
+    let (code, trace, why) = project.spool(&["trace", "maker"]);
+    assert_eq!(code, 0, "{why}");
+    assert!(!trace.contains("hands_result"));
+    let (code, _, why) = project.spool(&["trace", "--hands-outcomes"]);
+    assert_ne!(code, 0);
+    assert!(why.contains("<ID>"), "{why}");
 }
 
 #[test]
@@ -555,8 +854,8 @@ fn target_only_quotes_the_name_on_error() {
     assert_eq!(team::proposal::CHECKS.with(|n| n.get()), 0);
 }
 
-/// A window with a field, a password, a popup, a button, a text, a page and a list
-/// that is longer than what one look reads.
+/// A shop with a field, a password, a popup, a button, a text, a page, a list
+/// that is longer than what one look reads, and a second window.
 #[cfg(target_os = "macos")]
 const APP: &str = r#"
 import WebKit
@@ -564,6 +863,10 @@ final class Shop: NSObject, NSApplicationDelegate, NSTableViewDataSource, NSTabl
     let name = NSTextField(), secret = NSSecureTextField(), size = NSPopUpButton()
     let count = NSTextField(labelWithString: "Empty"), window = NSWindow(), page = WKWebView()
     let items = NSTableView(), menu = NSMenu()
+    let details = NSTextField(labelWithString: "Details: Empty")
+    let detailWindow = NSWindow(
+        contentRect: NSRect(x: 0, y: 0, width: 240, height: 100),
+        styleMask: [.titled, .closable], backing: .buffered, defer: false)
     func applicationDidFinishLaunching(_: Notification) {
         name.placeholderString = "Name"
         secret.placeholderString = "Password"
@@ -571,22 +874,42 @@ final class Shop: NSObject, NSApplicationDelegate, NSTableViewDataSource, NSTabl
         size.addItems(withTitles: ["Small", "Large"])
         size.setAccessibilityLabel("Size")
         let add = NSButton(title: "Add", target: self, action: #selector(sum))
+        let show = NSButton(title: "Show details", target: self, action: #selector(showDetails))
+        let review = NSButton(title: "Review", target: self, action: #selector(reviewOrder))
         page.loadHTMLString("<button>Order</button>", baseURL: nil)
         page.heightAnchor.constraint(equalToConstant: 99).isActive = true
         menu.addItem(withTitle: "Drop", action: #selector(drop), keyEquivalent: "").target = self
         items.addTableColumn(NSTableColumn())
         (items.dataSource, items.delegate, items.menu) = (self, self, menu)
         window.styleMask = [.titled, .closable]
-        window.contentView = NSStackView(views: [name, secret, size, add, count, page, items])
+        window.contentView = NSStackView(views: [name, secret, size, add, count, show, review, page, items])
         window.title = "Shop"
+        detailWindow.title = "Order details"
+        detailWindow.isReleasedWhenClosed = false
+        detailWindow.contentView = NSStackView(views: [details])
         window.orderBack(nil)
     }
-    @objc func sum() { count.stringValue = "\(size.titleOfSelectedItem!) for \(name.stringValue)" }
+    func status(_ value: String) {
+        count.stringValue = value
+        details.stringValue = "Details: \(value)"
+    }
+    @objc func sum() { status("\(size.titleOfSelectedItem!) for \(name.stringValue)") }
+    @objc func showDetails() { detailWindow.orderBack(nil) }
+    @objc func reviewOrder() {
+        guard window.attachedSheet == nil else { return }
+        let alert = NSAlert()
+        alert.messageText = "Review summary"
+        alert.addButton(withTitle: "Confirm")
+        alert.addButton(withTitle: "Cancel")
+        alert.beginSheetModal(for: window) { response in
+            if response == .alertFirstButtonReturn { self.sum() }
+        }
+    }
     func numberOfRows(in _: NSTableView) -> Int { 60 }
     func tableView(_: NSTableView, viewFor _: NSTableColumn?, row: Int) -> NSView? {
         NSTextField(labelWithString: "Item \(row)")
     }
-    @objc func drop() { count.stringValue = "Dropped \(items.selectedRow)" }
+    @objc func drop() { status("Dropped \(items.selectedRow)") }
 }
 let shop = Shop()
 NSApplication.shared.setActivationPolicy(.accessory)
@@ -656,6 +979,8 @@ fn a_real_app_is_read_and_used_out_of_sight() {
         view.contains("password field \"Password\"\n") && !view.contains("hunter2"),
         "{view}"
     );
+    assert!(!view.contains("row \"Item 59\""), "{view}");
+    assert!(done(&["see", "Demo", "Item 59"]).contains("row \"Item 59\""));
     // Another process draws the page, but it belongs to the app.
     assert!(done(&["wait", "Demo", "Order"]).contains("button \"Order\" @"));
     assert!(done(&["type", "Demo", "Name", "Ada"]).contains("= \"Ada\""));
@@ -666,16 +991,54 @@ fn a_real_app_is_read_and_used_out_of_sight() {
     assert!(done(&["press", "Demo", "Size", "Large"]).contains("= \"Large\""));
     let pressed = done(&["press", "Demo", "Add"]);
     assert_eq!(pressed, "-   text \"Empty\"\n+   text \"Large for Ada\"\n");
+    assert!(done(&["type", "Demo", "Name", "Lee"]).contains("= \"Lee\""));
+    assert!(done(&["press", "Demo", "Size", "Small"]).contains("= \"Small\""));
+    let pressed = done(&["press", "Demo", "Add"]);
+    assert_eq!(
+        pressed,
+        "-   text \"Large for Ada\"\n+   text \"Small for Lee\"\n"
+    );
     // The menu of a list comes after all its rows, and is about the selected one.
     let row = view.lines().find(|l| l.contains("row \"Item 7\"")).unwrap();
     let row = row.rsplit(' ').next().unwrap();
     assert!(done(&["press", "Demo", row, "Drop"]).contains("text \"Dropped 7\""));
+    assert!(!view.contains("window \"Order details\""), "{view}");
+    done(&["press", "Demo", "Show details"]);
+    let details = done(&["wait", "Demo", "Details: Dropped 7"]);
+    assert!(
+        details.contains("window \"Order details\"")
+            && details.contains("text \"Details: Dropped 7\""),
+        "{details}"
+    );
+    done(&["press", "Demo", "Add"]);
+    let details = done(&["wait", "Demo", "Details: Small for Lee"]);
+    assert!(
+        details.contains("window \"Order details\"")
+            && details.contains("text \"Details: Small for Lee\""),
+        "{details}"
+    );
     assert!(
         hands(&["type", "Demo", "Password", "x"])
             .2
             .contains("Only a person")
     );
     assert!(hands(&["picture", "Demo"]).2.contains("out of sight"));
+
+    assert!(done(&["type", "Demo", "Name", "Ada"]).contains("= \"Ada\""));
+    assert!(!done(&["see", "Demo"]).contains("button \"Confirm\""));
+    done(&["press", "Demo", "Review"]);
+    let sheet = done(&["wait", "Demo", "Confirm"]);
+    assert!(sheet.contains("button \"Confirm\" @"), "{sheet}");
+    done(&["press", "Demo", "Cancel"]);
+    done(&["wait", "Demo", "Confirm", "--gone"]);
+    assert!(done(&["see", "Demo", "Small for Lee"]).contains("text \"Small for Lee\""));
+
+    done(&["press", "Demo", "Review"]);
+    done(&["wait", "Demo", "Confirm"]);
+    done(&["press", "Demo", "Confirm"]);
+    done(&["wait", "Demo", "Confirm", "--gone"]);
+    assert!(done(&["wait", "Demo", "Small for Ada"]).contains("text \"Small for Ada\""));
+
     assert_eq!(done(&["close", "Demo"]), "The app has quit.\n");
     assert!(hands(&["see", "Demo"]).2.contains("Open it first"));
 }

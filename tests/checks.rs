@@ -777,6 +777,190 @@ fn a_first_plan_installs_packages_once_for_all_that_it_tries() {
 }
 
 #[test]
+fn a_proof_reuses_the_checks_install_without_sharing_test_writes() {
+    let repo = Repo::new(
+        json!([{
+            "id":"test","run":["npm","test"],"needs":["**"],
+            "first":["npm","ci"],"first_needs":["package-lock.json"],"keep":["node_modules"]
+        }]),
+        &[
+            ("package-lock.json", "{}\n"),
+            ("code", "before\n"),
+            ("test.sh", "test -f node_modules/item\n"),
+        ],
+    );
+    let memory = repo.0.path().join("memory");
+    let count = repo.0.path().join("installs");
+    repo.program(
+        "npm",
+        &format!(
+            "#!/bin/sh\ncase $* in\n\
+             ci) echo x >> '{}'; rm -rf node_modules; mkdir node_modules; touch node_modules/item ;;\n\
+             test) exec sh test.sh ;;\n\
+             *) exit 1 ;;\nesac\n",
+            count.display()
+        ),
+    );
+    let (ok, said) = repo.check(&["--memory", memory.to_str().unwrap()]);
+    assert!(ok, "{said}");
+    assert_eq!(installs(&repo), 1);
+
+    let old = repo.0.path().join("old");
+    let work = repo.0.path().join("work");
+    for dir in [&old, &work] {
+        fs::create_dir(dir).unwrap();
+    }
+    fs::write(old.join("code"), "before\n").unwrap();
+    fs::write(work.join("code"), "after\n").unwrap();
+    let places = repo.0.path().join("places");
+    fs::write(
+        work.join("test.sh"),
+        format!(
+            "pwd >> '{}'\n\
+             test -f node_modules/item && test ! -e node_modules/dirty || exit 0\n\
+             touch node_modules/dirty\n\
+             grep -qx after code\n",
+            places.display()
+        ),
+    )
+    .unwrap();
+    let prove = || {
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(&work)
+            .env("PATH", repo.path())
+            .env("XDG_CACHE_HOME", repo.0.path().join("cache"))
+            .args(["prove", "--project"])
+            .arg(repo.root())
+            .args(["--memory"])
+            .arg(&memory)
+            .args(["--at", "HEAD", "--original"])
+            .arg(&old)
+            .args([
+                "--test-file",
+                "test.sh",
+                "--",
+                "sh",
+                "-c",
+                "npm ci && npm test",
+            ])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let said: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(said["status"], "proven", "{said}");
+    };
+    prove();
+    if cfg!(target_os = "macos") {
+        assert_eq!(installs(&repo), 0);
+        let places = fs::read_to_string(&places).unwrap();
+        let runs: Vec<_> = places.lines().collect();
+        assert_eq!(runs.len(), 2, "{places}");
+        assert_ne!(runs[0], runs[1]);
+    } else {
+        assert_eq!(installs(&repo), 2);
+    }
+
+    fs::write(work.join("package-lock.json"), "{\"changed\":true}\n").unwrap();
+    prove();
+    assert_eq!(installs(&repo), 2);
+}
+
+#[test]
+fn a_first_plan_tries_independent_checks_together_and_keeps_their_order() {
+    let repo = Repo::plain(&[
+        (
+            "Makefile",
+            "test-one:\n\tpython3 -B probe.py one two\ntest-two:\n\tpython3 -B probe.py two one\n",
+        ),
+        ("code.txt", "hello\n"),
+    ]);
+    repo.write(
+        "probe.py",
+        &format!(
+            r#"from pathlib import Path
+import sys
+import time
+
+own, other = sys.argv[1:]
+signals = Path({signals:?})
+(signals / own).touch()
+deadline = time.monotonic() + 30
+while not (signals / other).exists():
+    if time.monotonic() >= deadline:
+        sys.exit("the other check did not start while this one was running")
+    time.sleep(0.02)
+assert Path("code.txt").read_text().strip() == "hello"
+"#,
+            signals = repo.0.path().to_str().unwrap(),
+        ),
+    );
+    let (ok, said) = repo.check(&["--write", "--jobs", "2"]);
+    let order = ["make-test-one", "make-test-two"];
+    assert!(ok && ids(&said) == order, "{said}");
+    let plan: Value =
+        serde_json::from_slice(&fs::read(repo.root().join("checks.json")).unwrap()).unwrap();
+    let groups = plan["groups"].as_array().unwrap();
+    assert_eq!(
+        groups
+            .iter()
+            .map(|g| g["id"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        order
+    );
+}
+
+#[test]
+fn a_first_plan_retries_a_contended_probe_alone() {
+    let repo = Repo::plain(&[
+        (
+            "Makefile",
+            "test-holder:\n\tpython3 -B probe.py holder\ntest-waiter:\n\tpython3 -B probe.py waiter\n",
+        ),
+        ("code.txt", "hello\n"),
+    ]);
+    repo.write(
+        "probe.py",
+        &format!(
+            r#"from pathlib import Path
+import sys
+import time
+
+signals = Path({signals:?})
+held = signals / "held"
+failed = signals / "failed"
+twice = signals / "twice"
+deadline = time.monotonic() + 30
+
+def wait_for(marker):
+    while not marker.exists():
+        if time.monotonic() >= deadline:
+            sys.exit(f"missing {{marker}}")
+        time.sleep(0.02)
+
+if Path.cwd().is_relative_to(signals / "cache"):
+    if sys.argv[1] == "holder":
+        held.touch()
+        wait_for(twice)
+        held.unlink()
+    else:
+        wait_for(held if not twice.exists() else twice)
+        if held.exists():
+            (twice if failed.exists() else failed).touch()
+            sys.exit("shared resource busy")
+assert Path("code.txt").read_text().strip() == "hello"
+"#,
+            signals = repo.0.path().to_str().unwrap(),
+        ),
+    );
+    let (ok, said) = repo.check(&["--write", "--jobs", "2"]);
+    assert!(repo.0.path().join("twice").exists(), "{said}");
+    assert!(
+        ok && ids(&said) == ["make-test-holder", "make-test-waiter"],
+        "{said}"
+    );
+}
+
+#[test]
 fn a_first_plan_tries_a_failing_install_once() {
     let scripts: serde_json::Map<_, _> = (0..12)
         .map(|n| (format!("test:{n}"), json!("cat a.js")))

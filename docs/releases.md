@@ -21,8 +21,8 @@ that `spool` starts. It puts `spool` in `~/.local/bin`, on Windows in
 app goes to `~/Applications`. On Debian and Ubuntu, apt installs the app and asks for your
 password. On Windows, its setup program runs without questions and puts it in the Start
 menu. From then on Spool [keeps itself up to date](#keep-spool-up-to-date). You can still
-run the line again, for the app after you quit it. When you have the newest version,
-nothing changes.
+run the line again, for the app after you quit it. When you have the newest version, or a
+newer one than GitHub names, nothing changes. To go back to an older one, delete yours first.
 
 If there is no file for your computer, or it does not open, build Spool yourself. The
 [command line](start.md#1-install-it) takes one command, the
@@ -115,7 +115,7 @@ GitHub notes for each file which workflow built it from which commit. Download o
 example is for a Mac with an Apple chip. The table above has the names of the other files:
 
 ```sh
-tag=v0.1.17
+tag=v0.1.18
 file="spool-$tag-aarch64-apple-darwin"
 curl -fLO "https://github.com/ashlrai/spool/releases/download/$tag/$file"
 ```
@@ -144,7 +144,7 @@ only exit code 0 tells. Stop if it fails or a file is missing. `commit` comes fr
 repository, not from the page you are checking. If it is empty, `:?` stops, because the
 check would pass without it.
 
-In PowerShell, write `curl.exe`, `$tag = 'v0.1.17'` and `$file = "..."`, put the first word
+In PowerShell, write `curl.exe`, `$tag = 'v0.1.18'` and `$file = "..."`, put the first word
 that `git ls-remote` prints in place of `"${commit:?}"`, and each command on one line.
 
 Then make a downloaded file executable with `chmod +x`, except on Windows. Rename it to
@@ -241,7 +241,7 @@ To choose the moment for each version, turn the rest `off` and run this. Next to
 `pool.json`, `install` is refused while agents work there.
 
 ```sh
-tag=v0.1.17
+tag=v0.1.18
 spool upkeep self check
 spool upkeep self stage --tag "$tag"
 spool upkeep self install --tag "$tag"

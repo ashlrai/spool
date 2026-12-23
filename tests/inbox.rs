@@ -273,6 +273,18 @@ fn labels(entry: &Value) -> Vec<&str> {
 }
 
 #[test]
+fn a_background_answer_does_not_wait_for_the_operator() {
+    let f = Factory::new(&["a"]);
+    for family in ["review", "changelog"] {
+        f.add(family, json!({"family":family}));
+        f.says(&[json!({"brief":QUESTION,"edits":{}})]);
+        f.work();
+        assert_eq!(f.job(family)["status"], "unanswered");
+        assert!(f.inbox().iter().all(|entry| entry["job"] != family));
+    }
+}
+
+#[test]
 fn a_job_asks_waits_and_goes_on_with_the_answer() {
     let f = Factory::new(&["a"]);
     f.add("name", json!({}));
@@ -486,7 +498,10 @@ fn what_most_jobs_wait_for_comes_first_and_an_answer_lets_them_go_on() {
     let allow = f.entry("allow");
     assert_eq!(allow["answers"][0]["open"], "work");
     let only = f.refused(&["inbox", "answer", allow["id"].as_str().unwrap(), "1"]);
-    assert_eq!(only, "only you can do this. `spool inbox` says where");
+    assert_eq!(
+        only,
+        "only you can do this, with `spool queue work --all-in --live`"
+    );
 
     let off = f.entry("off");
     assert_eq!(labels(&off), ["Turn on b", "Not now"]);
@@ -965,6 +980,65 @@ fn a_tool_without_a_sign_in_is_one_entry_for_all_its_agents() {
 }
 
 #[test]
+fn a_tool_spool_no_longer_understands_is_one_entry_per_computer_until_it_works() {
+    let f = Factory::new(&["a", "b", "c", "d"]);
+    f.change("pool.json", |pool| {
+        for name in ["b", "c", "d"] {
+            pool["resources"][name]["command"] = json!(["python3", "worker.py", "claude"]);
+        }
+        pool["resources"]["d"]["host"] = json!("other");
+    });
+    f.add("one", json!({"allow_resources":["b","c"]}));
+    f.add("two", json!({"allow_resources":["c"]}));
+    f.add("unrelated", json!({"allow_resources":["a"]}));
+    for job in ["one", "two", "unrelated"] {
+        f.became(job, "blocked", "no_eligible_route");
+    }
+    let entries = || {
+        f.inbox()
+            .into_iter()
+            .filter(|entry| entry["kind"] == "outgrown")
+            .collect::<Vec<_>>()
+    };
+    assert!(entries().is_empty());
+    f.json(&["pool", "--off", "a"]);
+    f.json(&["pool", "--on", "a"]);
+    let rehearse = |rehearsed: Value| {
+        f.change(".spool/capacity.json", |ledger| {
+            ledger["rehearsed"] = rehearsed;
+        });
+    };
+    let local = json!({"version":"1.2.3","misread":{"b":"output","c":"output"}});
+    let remote = json!({"version":"1.2.4","misread":{"d":"output"}});
+    rehearse(json!({"local":{"claude":local},"other":{"claude":remote}}));
+    let [here, there] = &entries()[..] else {
+        panic!("Expected one entry on each computer: {:?}", entries());
+    };
+    assert_eq!(here["id"], "outgrown-claude-local");
+    assert_eq!(here["provider"], "claude");
+    assert_eq!(here["host"], "local");
+    assert_eq!(here["waiting"], 2);
+    assert_eq!(here["ask"], "Claude Code is too new on this computer.");
+    assert!(here["why"].as_str().unwrap().contains("Update Spool"));
+    assert_eq!(here["answers"][0]["run"], json!(["upkeep", "status"]));
+    assert_eq!(there["id"], "outgrown-claude-other");
+    assert_eq!(there["waiting"], 0);
+
+    let mut fallback = local;
+    fallback["fits"] = json!({"b":"1.2.2","c":"1.2.2"});
+    rehearse(json!({"local":{"claude":fallback},"other":{"claude":remote}}));
+    assert_eq!(f.entry("outgrown")["id"], "outgrown-claude-other");
+    f.json(&["pool", "--off", "d"]);
+    assert!(entries().is_empty());
+    f.json(&["pool", "--on", "d"]);
+    assert_eq!(entries().len(), 1);
+    rehearse(
+        json!({"local":{"claude":{"version":"1.2.3"}},"other":{"claude":{"version":"1.2.4"}}}),
+    );
+    assert!(entries().is_empty());
+}
+
+#[test]
 fn a_key_that_was_refused_is_replaced_and_no_answer_claims_that_it_works() {
     let f = Factory::new(&["a", "b"]);
     f.change("pool.json", |pool| {
@@ -973,6 +1047,12 @@ fn a_key_that_was_refused_is_replaced_and_no_answer_claims_that_it_works() {
     signed_out(&f, "openai", false);
     let entry = f.entry("signin");
     assert_eq!(entry["ask"], "Replace the key of OpenAI on this computer.");
+    assert!(
+        entry["why"]
+            .as_str()
+            .unwrap()
+            .contains("outside Spool's vault")
+    );
     assert_eq!(answers(&entry), ["done", "off"]);
     let done = &entry["answers"][0];
     assert_eq!(
@@ -989,6 +1069,65 @@ fn a_key_that_was_refused_is_replaced_and_no_answer_claims_that_it_works() {
     signed_out(&f, "glm", false);
     let ask = f.entry("signin")["ask"].take();
     assert_eq!(ask, "Replace the key of Z.ai on this computer.");
+}
+
+#[test]
+fn replacing_a_refused_vault_key_lets_the_next_call_try_it() {
+    let f = Factory::new(&["a", "openai"]);
+    f.change("pool.json", |pool| {
+        pool["resources"]["openai"]["command"] = json!(["python3", "worker.py", "openai"]);
+        pool["resources"]["openai"]["env"] = json!(["OPENAI_API_KEY"]);
+    });
+    let command = |args: &[&str], external: bool| {
+        let mut command = f.command(args);
+        command.env("XDG_CONFIG_HOME", f.root().join("config"));
+        command.env_remove("OPENAI_API_KEY");
+        if external {
+            command.env("OPENAI_API_KEY", "external-fixture");
+        }
+        command
+    };
+    let inbox = |external| {
+        let out = command(&["inbox"], external).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+        report["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["kind"] == "signin")
+            .cloned()
+    };
+    let key = "OPENAI_API_KEY";
+    let save = |args: &[&str], value| f.told(command(args, false), &json!(value));
+    let out = save(
+        &["vault", "set", "--for", "example.invalid", key],
+        "first-fixture",
+    );
+    assert!(out.status.success(), "{out:?}");
+    assert!(inbox(false).is_none());
+
+    signed_out(&f, "openai", false);
+    let entry = inbox(false).unwrap();
+    assert_eq!(entry["account"], "openai");
+    assert_eq!(entry["key"], key);
+    assert_eq!(answers(&entry), ["open", "off"]);
+    assert_eq!(entry["answers"][0]["label"], "Enter the new key");
+    assert_eq!(entry["answers"][0]["open"], "key");
+    assert_eq!(answers(&inbox(true).unwrap()), ["done", "off"]);
+
+    let replace = ["vault", "set", "--replace", key];
+    let out = save(&replace, "short");
+    assert!(!out.status.success());
+    assert!(inbox(false).is_some());
+    let out = save(&replace, "second-fixture");
+    assert!(out.status.success(), "{out:?}");
+    let kept: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(kept["hosts"], json!(["example.invalid"]));
+    assert!(inbox(false).is_none());
+
+    signed_out(&f, "openai", false);
+    assert!(inbox(false).is_some());
 }
 
 /// A stand-in for the tool itself. It answers while no file `wait` is there.
@@ -1367,6 +1506,35 @@ fn what_ends_for_good_soon_is_asked_once_where_only_a_person_can_use_it() {
         )
     );
     assert_eq!(answers(&entry), ["open", "go"]);
+    f.answer(&entry, "go");
+    assert_eq!(f.kinds(), [""; 0]);
+
+    // The key is there, but nobody was set up to draw on it.
+    let end = credit(4, "PATH");
+    let alone = |pool: &mut Value| {
+        pool["resources"].as_object_mut().unwrap().remove("meta");
+        pool["actions"].as_object_mut().unwrap().remove("meta");
+    };
+    f.change("pool.json", alone);
+    let entry = f.entry("ends");
+    assert_eq!(
+        (&entry["ask"], &entry["why"], &entry["due"]),
+        (
+            &json!("Use the credit of Meta Model API before it ends?"),
+            &json!("100% of it is left, and no agent here draws on it."),
+            &json!(end)
+        )
+    );
+    assert_eq!(entry["answers"][0]["open"], "factory");
+    // It goes as soon as somebody can use it.
+    let file = f.read("pool.json");
+    f.change("pool.json", |pool| {
+        pool["resources"]["other"] = pool["resources"]["claude"].clone();
+        pool["resources"]["other"]["group"] = json!("meta");
+        pool["actions"]["other"] = json!({"writer":"other"});
+    });
+    assert!(!f.kinds().contains(&"ends".into()));
+    f.write("pool.json", &file);
     f.answer(&entry, "go");
     assert_eq!(f.kinds(), [""; 0]);
 
@@ -2025,4 +2193,52 @@ fn a_worker_cannot_answer_or_reopen_what_the_leader_decided() {
         inside(&["inbox", "answer", entry["id"].as_str().unwrap(), "1"]),
         never
     );
+}
+
+#[test]
+fn what_claude_duet_leaves_of_its_week_is_said_two_days_ahead() {
+    let f = Factory::new(&["a"]);
+    f.change("pool.json", |pool| {
+        pool["windows"] =
+            json!({"duet-week":{"kind":"observed","limit":100,"max_age_seconds":3600}});
+    });
+    let read = |hours: u64, left: u64| {
+        let (at, end) = (now(), now() + hours * 3600);
+        let window = &f.read("pool.json")["windows"]["duet-week"];
+        let seen = json!({"observed_at":at,"reset_at":end,"revision":1,
+            "remaining_bps":left * 100,"local_units":0,"last_charge_at":0});
+        let usage = json!({"duet-week":{"window":window,"last_at":at,"events":[],"used":0,"observation":seen}});
+        f.write(
+            ".spool/capacity.json",
+            &json!({"spent":{},"pending":{},"usage":usage}),
+        );
+        end
+    };
+    let ends = || f.waiting().iter().filter(|kind| *kind == "ends").count();
+    for (hours, left) in [(60, 90), (30, 9), (30, 0)] {
+        read(hours, left);
+        assert_eq!(ends(), 0, "{hours} {left}");
+    }
+    // 60% are there. As fast as so far, 9% more go in the last 30 hours.
+    let end = read(30, 60);
+    let entry = f.entry("ends");
+    let why =
+        "About 51% of this week's credit would be left over, and none of it is carried over. ";
+    assert_eq!(
+        (&entry["ask"], &entry["due"]),
+        (&json!("Give Claude Duet more to do?"), &json!(end))
+    );
+    assert_eq!(
+        entry["why"],
+        format!("{why}Duet can work on issues of your project.")
+    );
+    // Where Spool hands it issues already, more of those are enough.
+    f.change("pool.json", |pool| {
+        pool["teammates"] =
+            json!({"duet":{"kind":"claude-duet","project":"acme/app","work":"ready","messages":"+15550100000"}});
+    });
+    let more = "Duet takes the issues with the label ready.";
+    assert_eq!(f.entry("ends")["why"], format!("{why}{more}"));
+    f.answer(&f.entry("ends"), "go");
+    assert_eq!(ends(), 0);
 }

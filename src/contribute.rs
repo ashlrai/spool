@@ -44,6 +44,8 @@ const OPEN_PR_LIMIT: &str = "open_pr_limit";
 const TOO_MANY_PRS: &str = "The project has enough open pull requests from you or from Spool. --max-open-prs says how many.";
 const GITHUB_MS: u64 = 300_000;
 const CALL_MS: u64 = 600_000;
+/// A shift waits for this answer before a job begins.
+const VISIBLE_MS: u64 = 20_000;
 const CHECK_MS: u64 = 1_800_000;
 const DAY: u64 = 86_400;
 
@@ -119,14 +121,23 @@ fn repository(text: &str) -> Result<String, String> {
         .ok_or_else(|| "expected OWNER/REPO".into())
 }
 
-/// Whether GitHub says that everybody can read the repository this folder comes from. No
-/// answer means no.
-pub(crate) fn public(dir: &Path) -> bool {
+/// The repository this folder comes from, without a key that its address may hold.
+pub(crate) fn origin(dir: &Path) -> Option<String> {
     let origin = transport::project_git(dir, &["remote", "get-url", "origin"], &[], None);
-    let origin = origin.ok().filter(|out| out.success);
-    let Some(origin) = origin.and_then(|out| String::from_utf8(out.stdout).ok()) else {
-        return false;
+    let origin = origin.ok().filter(|out| out.success)?;
+    let origin = String::from_utf8(origin.stdout).ok()?;
+    let origin = origin.trim();
+    let Some((scheme @ ("http" | "https"), rest)) = origin.split_once("://") else {
+        return Some(origin.into());
     };
+    let (host, path) = rest.split_once('/')?;
+    let host = host.rsplit('@').next().unwrap_or(host);
+    Some(format!("{scheme}://{host}/{path}"))
+}
+
+/// Whether GitHub says that everybody can read this repository. No answer means no. It is
+/// asked with the account that the folder belongs to.
+pub(crate) fn public(dir: &Path, origin: &str) -> bool {
     let argv = [
         "gh",
         "repo",
@@ -137,7 +148,8 @@ pub(crate) fn public(dir: &Path) -> bool {
         ".visibility",
         "--",
     ];
-    let said = Hub::call(dir, &[&argv[..], &[origin.trim()]].concat(), &[]);
+    let said = Hub::command(dir, &[&argv[..], &[origin]].concat())
+        .and_then(|gh| transport::run(gh, &[], VISIBLE_MS, 4096));
     said.is_ok_and(|out| out.success && out.stdout.trim_ascii() == b"PUBLIC")
 }
 
@@ -527,7 +539,11 @@ fn ask(
     end: u64,
     request: &[u8],
 ) -> Result<Option<Reply>> {
-    let resource = &pool.resources[worker];
+    let mut resource = pool.resources[worker].clone();
+    let ledger = Ledger::load(state).ok();
+    if let Some(old) = ledger.and_then(|all| crate::rehearsal::fits(&all, pool, worker)) {
+        resource.command.extend(["--release".into(), old]);
+    }
     let run = format!("contribute-{}", &hash(&(now(), std::process::id()))?[..24]);
     let mut booked = false;
     store::change(state, |ledger| {
@@ -549,7 +565,7 @@ fn ask(
         return Ok(None);
     }
     let time = CALL_MS.min(end.saturating_sub(now()).saturating_mul(1000));
-    let out = transport::worker(resource, Some((request, time.max(1))), None, None);
+    let out = transport::worker(&resource, Some((request, time.max(1))), None, None);
     store::change(state, |ledger| {
         ledger.pending.remove(&run);
         Ok(())

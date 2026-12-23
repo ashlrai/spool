@@ -28,7 +28,7 @@ the [map](map.md).
   one folder for an account: a copy of it would count the same plan again.
 - In a pipe a command prints one JSON object, and in a terminal text for people.
   `--json` prints the JSON there too. Pass it if you are an agent whose shell is a
-  terminal. `spool trace RUN` and `usage --watch` print one object per line. Where a
+  terminal. There `spool trace RUN` and `usage --watch` print one object per line. Where a
   command has `--table`, it prints the text in a pipe. `spool docs` and `spool changelog`
   print Markdown there, and JSON only with `--json`.
 - A report that grows with the work is short. It has what is open and the last 20 that
@@ -63,6 +63,8 @@ One job, with everything needed to do it and to judge it:
 }
 ```
 
+`timeout_ms` and `attempts` may be missing, and so may each field below that is not here.
+
 | Field | What it says |
 | --- | --- |
 | `family` | A name for this kind of job. Spool learns per family who is good at it |
@@ -71,7 +73,7 @@ One job, with everything needed to do it and to judge it:
 | `writable` | Which of them it may change |
 | `verify` | The command that decides. It runs in a fresh copy of the files. 0 is a pass, 1 a wrong answer, anything else an error that stops the job |
 | `verify_files` | Absolute paths of other files the check reads. If one changes, the job stops |
-| `timeout_ms` | The most one agent call or one check may take, up to an hour. A bundled worker stops its agent a little earlier, to say how it went |
+| `timeout_ms` | The most one agent call or one check may take, up to an hour. Ten minutes without it. A bundled worker stops its agent a little earlier, to say how it went |
 | `budget` | Units this job may spend in all. A call costs one unless the pool says more |
 | `attempts` | How often to try, 1 to 8. One without it. An attempt in which nobody gave a usable answer counts too |
 | `allow_resources` | Only these workers may do it |
@@ -104,7 +106,8 @@ Who can do the work, and whose account pays. `spool init`
 ```
 
 - A **group** is one account. `billing` is `local`, `subscription`, `credit` or
-  `api`. `slots` says how many calls may run at once and `limit` how many units
+  `api`. `slots` says how many calls may run at once, and
+  [sometimes one more](usage.md#more-at-once-before-it-is-lost), and `limit` how many units
   it may spend in all. It does not start over with a new week. Left out, only the provider
   sets one. `windows` names the [limits that start over](usage.md#limits-of-your-own).
   `expires_at` ends it. With

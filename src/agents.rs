@@ -67,7 +67,10 @@ pub fn programs() -> impl Iterator<Item = (&'static str, &'static str)> {
 /// What `--connect` takes.
 pub fn names() -> PossibleValuesParser {
     let here = ALL.iter().filter(|agent| !agent.persistent());
-    PossibleValuesParser::new(here.map(|agent| agent.id.as_str()))
+    PossibleValuesParser::new(
+        here.map(|agent| agent.id.as_str())
+            .chain([crate::init::CONSOLE]),
+    )
 }
 
 /// The agents that the table alone describes.

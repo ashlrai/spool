@@ -55,10 +55,10 @@
 .account>em{grid-column:4/-1}
 .account>.help{color:var(--brand)}
 .account:hover>.help{text-decoration:underline}
-/* A share or leftovers is a second line, so the name, the number and the time stay as they are. */
+/* A share or a session goes below the name, so the number and time stay as they are. */
 .account.part{height:auto;padding:2px 4px;grid-template-rows:18px auto 6px}
 .account.part.plain{grid-template-rows:18px auto}
-.account>.may{grid-column:2/-1;grid-row:2;margin-left:4px;overflow:hidden;text-overflow:ellipsis;text-align:left;color:var(--quiet)}
+.account>.may{grid-column:2/-1;grid-row:2;display:flex;flex-wrap:wrap;column-gap:8px;margin-left:4px;text-align:left;color:var(--quiet)}
 .account.full>.may{grid-row:auto}
 /* A persistent agent: whether it is there, and what is left where it has a limit. */
 .mate>.share{grid-column:4/-1}

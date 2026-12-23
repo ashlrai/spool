@@ -579,13 +579,16 @@ impl History {
 
     /// The pool in which each worker that leaves it open works as it did this kind of
     /// job best. It works as the pool says until something else is known to be better.
+    ///
+    /// For an `ordinary` job, one whose plan runs out early does with less. A judge and
+    /// what came back get the best that is known.
     pub(crate) fn picked<'a>(
         &self,
         pool: &'a Pool,
         open: &[Way],
         ledger: &Ledger,
         family: &str,
-        at: u64,
+        (at, ordinary): (u64, bool),
     ) -> Cow<'a, Pool> {
         let mut picked = Cow::Borrowed(pool);
         let average = self.average(family, at);
@@ -614,12 +617,50 @@ impl History {
             let sums = own.map(|(_, name)| (self.recent(family, name, at), name));
             let known = sums.filter(|(sum, _)| sum.known());
             let best = known.min_by_key(|(sum, _)| sum.cost(average));
-            let best = best.filter(|(_, name)| **name != now);
-            if let Some(way) = best.and_then(|(_, name)| offered(name)) {
+            let mut best = best.map_or(&now, |(_, name)| name);
+            if ordinary && ledger.early.contains(&pool.resources[id].group) {
+                let usable = |name: &str| name == now || offered(name).is_some();
+                best = self.cheaper(family, best, usable, at).unwrap_or(best);
+            }
+            if let Some(way) = offered(best).filter(|_| *best != now) {
                 way.take(picked.to_mut());
             }
         }
         picked
+    }
+
+    /// The way of the same worker that costs least of those that do such jobs well as
+    /// often as `than`. None while too little is known.
+    fn cheaper(
+        &self,
+        family: &str,
+        than: &str,
+        usable: impl Fn(&str) -> bool,
+        at: u64,
+    ) -> Option<&String> {
+        let worker = |name: &str| name.split(' ').next().map(str::to_owned);
+        let (usual, price) = (self.recent(family, than, at), self.price(family, than, at)?);
+        let own = self
+            .tries
+            .keys()
+            .filter(|(kind, name)| kind == family && worker(name) == worker(than) && usable(name));
+        let priced = own.filter_map(|(_, name)| Some((self.price(family, name, at)?, name)));
+        let good = priced.filter(|(other, name)| {
+            let sum = self.recent(family, name, at);
+            *other < price && sum.passed * usual.jobs >= usual.passed * sum.jobs
+        });
+        Some(good.min()?.1)
+    }
+
+    /// What one such job lately took of the plan, at API prices. That is not what anybody
+    /// paid, but a plan counts a dear model about as much faster.
+    fn price(&self, family: &str, way: &str, at: u64) -> Option<u64> {
+        let tries = self.tries.get(&(family.into(), way.into()))?;
+        let recent = tries.iter().filter(|t| t.at.saturating_add(WEEKS) > at);
+        let prices: Vec<_> = recent.filter_map(|t| t.micro_usd).collect();
+        let sum = self.recent(family, way, at);
+        (sum.known() && prices.len() as u64 >= ENOUGH)
+            .then(|| prices.iter().sum::<u64>() / prices.len() as u64)
     }
 
     /// Something new for one job in a few, from who has room and needs no more money: the
@@ -677,7 +718,7 @@ impl History {
         let kinds: BTreeSet<_> = self.tries.keys().map(|(kind, _)| kind).collect();
         let mut rows = vec![];
         for kind in kinds {
-            let fleet = name::fleet(&self.picked(pool, &open, ledger, kind, at), ledger);
+            let fleet = name::fleet(&self.picked(pool, &open, ledger, kind, (at, false)), ledger);
             // Two that did a job together say nothing about one of them.
             let alone = |(of, way): &&(String, String)| of == kind && !way.contains(", ");
             for (_, way) in self.tries.keys().filter(alone) {
@@ -715,6 +756,21 @@ impl History {
             .as_ref()?;
         let sum = |pool| self.recent(family, &ways(pool, ledger)[action], at);
         let (old, before, now) = (called(pool, action, ledger), sum(pool), sum(picked));
+        let price = |pool| self.price(family, &ways(pool, ledger)[action], at);
+        let early = ledger
+            .early
+            .contains(&pool.resources[&pool.actions[action].writer].group);
+        if early
+            && let (Some(usual), Some(less)) = (price(pool), price(picked))
+            && less < usual
+            && now.passed * before.jobs >= before.passed * now.jobs
+        {
+            return Some(format!(
+                " Its plan runs out early, so it steps in for {old}: {} such jobs succeeded, at {}% of the price.",
+                now.told().0,
+                (100 * less / usual).max(1)
+            ));
+        }
         Some(if before.jobs > 0 && now.passed == 0 {
             format!(" With {old}, {} such jobs succeeded.", before.told().0)
         } else if before.known() {
@@ -1187,8 +1243,14 @@ mod tests {
 
     /// So many jobs of each way, how many of them went well, and the seconds of each.
     fn results(rows: &[(&str, u64, u64, u64)]) -> History {
+        let rows = rows.iter().map(|r| (r.0, r.1, r.2, r.3, 0));
+        priced(&rows.collect::<Vec<_>>())
+    }
+
+    /// The same with what each job cost, or 0 where nobody knows.
+    fn priced(rows: &[(&str, u64, u64, u64, u64)]) -> History {
         let mut history = History::default();
-        for (way, jobs, good, seconds) in rows {
+        for (way, jobs, good, seconds, price) in rows {
             for n in 0..*jobs {
                 history.take(Line::Try(Try {
                     job: format!("{way}-{n}"),
@@ -1197,7 +1259,7 @@ mod tests {
                     at: AT,
                     ms: seconds * 1000,
                     passed: n < *good,
-                    micro_usd: None,
+                    micro_usd: Some(*price).filter(|n| *n > 0),
                 }));
             }
         }
@@ -1243,7 +1305,7 @@ mod tests {
             ),
         ] {
             let history = results(rows);
-            let picked = history.picked(&pool, &open, &ledger, FAMILY, AT);
+            let picked = history.picked(&pool, &open, &ledger, FAMILY, (AT, true));
             assert_eq!(ways(&picked, &ledger)["fast"], works, "{rows:?}");
             assert_eq!(
                 ways(&picked, &ledger)["slow"],
@@ -1252,6 +1314,68 @@ mod tests {
             let told = history.took_over((&pool, &picked), "fast", &ledger, FAMILY, AT);
             assert_eq!(told.as_deref(), why, "{rows:?}");
         }
+    }
+
+    #[test]
+    fn a_plan_that_runs_out_early_does_with_a_cheaper_way_that_passes_as_often() {
+        let (pool, mut ledger) = tools();
+        let group = pool.resources["fast"].group.clone();
+        let open = pick::open(&pool, &ledger, AT);
+        let (low, high) = ("fast gpt-6.2-sol low", "fast gpt-6.2-sol high");
+        let astra = "fast gpt-6.3-astra high";
+        // So many jobs, how many of them went well, and the price of each.
+        let known = |rows: &[(&str, u64, u64, u64)]| {
+            let quick = |way: &str| if way == astra { 10 } else { 30 };
+            let rows: Vec<_> = rows
+                .iter()
+                .map(|r| (r.0, r.1, r.2, quick(r.0), r.3))
+                .collect();
+            priced(&rows)
+        };
+        let works = |history: &History, ledger: &Ledger, ordinary| {
+            let picked = history.picked(&pool, &open, ledger, FAMILY, (AT, ordinary));
+            let told = history.took_over((&pool, &picked), "fast", ledger, FAMILY, AT);
+            (ways(&picked, ledger)["fast"].clone(), told)
+        };
+        // The quickest is the dearest too.
+        let rows = [(low, 6, 6, 300), (high, 6, 6, 100), (astra, 6, 6, 900)];
+        let history = known(&rows);
+        let plenty = ledger.clone();
+        ledger.early.insert(group);
+        assert_eq!(
+            works(&history, &plenty, true).0,
+            astra,
+            "it would lose something"
+        );
+        assert_eq!(
+            works(&history, &ledger, false).0,
+            astra,
+            "a judge, or what came back"
+        );
+        let (way, why) = works(&history, &ledger, true);
+        assert_eq!(way, high);
+        assert_eq!(
+            why.as_deref(),
+            Some(
+                " Its plan runs out early, so it steps in for GPT-6.2-Sol low: 6 of 6 such \
+                 jobs succeeded, at 33% of the price."
+            )
+        );
+        // Neither what fails more often nor what is hardly known takes the place.
+        let fails = known(&[(low, 6, 6, 300), (high, 6, 5, 100), (astra, 6, 6, 900)]);
+        assert_eq!(works(&fails, &ledger, true).0, low);
+        let new = known(&[(low, 6, 6, 300), (high, 4, 4, 100), (astra, 6, 6, 900)]);
+        assert_eq!(works(&new, &ledger, true).0, low);
+        // Nobody knows what the best one costs.
+        assert_eq!(
+            works(
+                &results(&[(astra, 6, 6, 10), (low, 6, 6, 30)]),
+                &ledger,
+                true
+            )
+            .0,
+            astra
+        );
     }
 
     #[test]

@@ -95,9 +95,9 @@ const RETRY: Duration = Duration::from_secs(300);
 pub enum Action {
     /// Queue, land and review improvements until the time is up or nothing is left to do.
     Run(Run),
-    /// Prepare independent local branches for opt-in tested npm repairs.
+    /// Prepare independent branches for opt-in tested dependency repairs.
     Repairs {
-        /// The improvement program that opts into npm repairs.
+        /// The improvement program that opts into dependency repairs.
         program: PathBuf,
     },
     /// Show what landed, what was refused and why, and what is being worked on.
@@ -171,6 +171,33 @@ pub struct Program {
     /// Area allowed to propose tested repairs to the root npm pins.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     npm_repairs: Option<String>,
+    /// Branch on origin to open tested npm repair pull requests against.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    npm_repair_prs: Option<String>,
+    /// Area allowed to propose tested repairs to the root Go modules.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    go_repairs: Option<String>,
+    /// Branch on origin to open tested Go repair pull requests against.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    go_repair_prs: Option<String>,
+    /// Area allowed to propose tested repairs to the root Cargo pins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cargo_repairs: Option<String>,
+    /// Branch on origin to open tested Cargo repair pull requests against.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cargo_repair_prs: Option<String>,
+    /// Area allowed to propose tested repairs to the root PyPI pins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pypi_repairs: Option<String>,
+    /// Branch on origin to open tested PyPI repair pull requests against.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pypi_repair_prs: Option<String>,
+    /// Area allowed to propose tested repairs to the root RubyGems pins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rubygems_repairs: Option<String>,
+    /// Branch on origin to open tested RubyGems repair pull requests against.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rubygems_repair_prs: Option<String>,
     /// Workers who may judge a change. Always on another account than its writer.
     #[serde(default)]
     judges: Vec<String>,
@@ -277,7 +304,7 @@ struct Area {
 
 impl Program {
     fn project(path: &Path) -> Result<(Self, PathBuf)> {
-        let path = path.canonicalize().context("cannot find the program")?;
+        let path = find(path)?;
         let p: Self = read(&path)?;
         ensure!(p.version == 1, "unsupported program version");
         let repo = path.parent().context("missing parent")?.join(&p.repo);
@@ -288,17 +315,7 @@ impl Program {
             repo.join(".git").exists(),
             "`repo` must be the top folder of a Git repository"
         );
-        if let Some(id) = &p.npm_repairs {
-            let area = p
-                .area(id)
-                .with_context(|| format!("unknown npm repair area: {id}"))?;
-            ensure!(
-                repairs::FILES
-                    .iter()
-                    .all(|file| area.files.iter().any(|name| name == file)),
-                "npm repair area {id} must allow package.json and package-lock.json"
-            );
-        }
+        repairs::validate(&p, &repo)?;
         Ok((p, repo))
     }
 
@@ -1010,7 +1027,7 @@ impl Round<'_> {
     /// Whether an account that is shared may take part. Asked for each job, because a
     /// repository can become private at any time.
     fn public(&self) -> bool {
-        self.pool.groups.values().any(|g| g.shared) && crate::contribute::public(&self.tree.dir)
+        self.pool.groups.values().any(|g| g.shared) && Source::of(&self.tree.dir).public()
     }
 
     /// One request, with the test files it has to extend.
@@ -1043,6 +1060,7 @@ impl Round<'_> {
             last_time: String::new(),
             limits: Map::new(),
             revision: None,
+            source: Source::default(),
         };
         (mission, tests)
     }
@@ -1099,9 +1117,11 @@ impl Round<'_> {
         let entry = self.q.get(job)?;
         Ok(match entry.status {
             Status::Verified => Some(Some(entry)),
-            Status::Failed | Status::Abandoned | Status::Cancelled | Status::AlreadyPassing => {
-                Some(None)
-            }
+            Status::Failed
+            | Status::Unanswered
+            | Status::Abandoned
+            | Status::Cancelled
+            | Status::AlreadyPassing => Some(None),
             Status::Running => None,
             // Something stopped it, and nobody may ever try it again. This shift does not
             // go on with one that began with other options. One whose agent asked something
@@ -1266,6 +1286,8 @@ impl Round<'_> {
             last_time: String::new(),
             limits: Map::new(),
             revision: None,
+            // Its files are the judge's own folder, but they come from the project.
+            source: Source::of(&self.tree.dir),
         };
         self.progress.granted += 2;
         self.save()?;
@@ -1955,6 +1977,9 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     let mut build = newest::Watch::default();
     let mut requests = None;
     let mut found = issues::Watch::default();
+    let interval = Duration::from_secs(opts.interval_seconds);
+    let mut next_repair = repairs::enabled(&p.program).then(Instant::now);
+    let mut repair_report = None;
     let end = Instant::now() + Duration::from_secs(opts.for_seconds);
     crate::store::patient(opts.for_seconds);
     let stops = queue.stop_generation()?;
@@ -2028,6 +2053,33 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         moved |= p.repeats()?;
         // A pause finishes what is already out and asks for nothing new.
         let held = p.paused()?;
+        let repair_active = !stopped && !held && next_repair.is_some() && !queue.paused()?;
+        let start = Instant::now();
+        if repair_active
+            && next_repair.is_some_and(|due| start >= due)
+            && (repair_report.is_none() || start < end)
+        {
+            next_repair = Some(start + interval);
+            let report = repairs::pass(
+                &p.program,
+                &repo,
+                Some(&p.tree),
+                &|| Ok(queue.stop_generation()? != generation),
+                crate::news::repair_batch,
+            )
+            .unwrap_or_else(|error| json!({"status":"error","reason":format!("{error:#}")}));
+            if report["status"] == "error" {
+                eprintln!("dependency repair pass: {report}");
+            }
+            let bound = interval + start.elapsed();
+            if bound >= Duration::from_secs(3600) {
+                eprintln!(
+                    "dependency repair interval plus this pass took {:.1} s; the one-hour target is not guaranteed",
+                    bound.as_secs_f64()
+                );
+            }
+            repair_report = Some(report);
+        }
         moved |= issues::step(&mut p, &mut found, held || queue.paused()?)?;
         if let Some(ship) = p.program.ship.as_ref().filter(|_| !held) {
             p.others.look(&p.tree, ship);
@@ -2097,16 +2149,23 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
             || p.progress.tracker.sorting()
             || p.progress.log.iter().any(|c| c.state.open())
             || look::waits(&p);
-        // With nothing left to do, the next issue can still come in.
-        if !moved && !busy && !held && (time_is_up || p.program.issues.is_none()) {
+        // Even when paused, there may be more issues or repairs to check later.
+        if !moved
+            && !busy
+            && !held
+            && (time_is_up || p.program.issues.is_none() && next_repair.is_none())
+        {
             break "resting";
         }
         if time_is_up {
             break if held && !busy { "paused" } else { "working" };
         }
         if !moved {
-            let rest = Duration::from_secs(opts.interval_seconds);
-            p.rest(rest.min(end.saturating_duration_since(Instant::now())));
+            let now = Instant::now();
+            let wake = next_repair
+                .filter(|_| repair_active)
+                .map_or(end, |due| end.min(due));
+            p.rest(interval.min(wake.saturating_duration_since(now)));
         }
     };
     if p.flight.is_some() {
@@ -2120,6 +2179,9 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         p.save()?;
     }
     let mut out = p.view()?;
+    if let Some(report) = repair_report {
+        out["repairs"] = report;
+    }
     out["status"] = json!(status);
     if status == "changes" {
         let left = end.saturating_duration_since(Instant::now()).as_secs();

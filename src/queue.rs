@@ -1,7 +1,6 @@
 //! One private, persistent inbox per pool. Publication is an atomic directory
 //! rename. Neither editing a live checkout nor appending work changes a claim.
 mod advance;
-mod attribution;
 mod copies;
 mod counts;
 mod discover;
@@ -9,14 +8,15 @@ mod finishing;
 mod forecast;
 pub(crate) mod improve;
 mod land;
+mod receipt;
 mod tree;
 pub(crate) use forecast::forecast;
 pub(crate) mod notes;
 pub(crate) mod revise;
 mod work;
 pub use advance::Plan;
-pub(crate) use attribution::open_receipt;
 pub use discover::Discovery;
+pub(crate) use receipt::open_receipt;
 
 use crate::{
     activity::{self, Spent},
@@ -64,14 +64,6 @@ pub enum Command {
     },
     /// Show the goal, files, limits and workers of a job.
     Describe { id: String },
-    /// Compare the reserve of an older plan with what its jobs used.
-    Reconcile {
-        /// One collected subscription window with a legacy reserve.
-        window: String,
-        /// Apply this preview only if queue and ledger have always shared one history.
-        #[arg(long, value_name = "PREVIEW_SHA256")]
-        apply_shared_history: Option<String>,
-    },
     /// Start no new jobs. Those that run may finish.
     Pause,
     /// End the shift once the jobs it has begun are done.
@@ -155,6 +147,7 @@ pub(crate) enum Status {
     Verified,
     AlreadyPassing,
     Failed,
+    Unanswered,
     Abandoned,
 }
 
@@ -166,6 +159,7 @@ impl Status {
                 | Self::Verified
                 | Self::AlreadyPassing
                 | Self::Failed
+                | Self::Unanswered
                 | Self::Abandoned
         )
     }
@@ -191,6 +185,9 @@ pub(crate) struct Identity {
     // From a trial that is over. A job that had begun is bound to all of this.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     as_before: Option<bool>,
+    // Which repository was public when the job came, and the folder it was in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    origin: Option<(PathBuf, String)>,
     // In a trial of a part of a request, the half that this job is in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     trial: Option<improve::Lot>,
@@ -294,6 +291,8 @@ pub(crate) struct Queue<'a> {
     reviewing: std::sync::Mutex<Map<String>>,
     // Runs whose last answer is only checked here just now.
     checking: std::sync::Mutex<BTreeSet<String>>,
+    // Runs whose repository is not public anymore. GitHub is not asked again.
+    closed: std::sync::Mutex<BTreeSet<String>>,
 }
 
 impl<'a> Queue<'a> {
@@ -303,6 +302,7 @@ impl<'a> Queue<'a> {
             dir: state.join("queue"),
             reviewing: Default::default(),
             checking: Default::default(),
+            closed: Default::default(),
         }
     }
 
@@ -341,6 +341,12 @@ pub(crate) struct Snapshot {
     root: PathBuf,
 }
 
+/// Where GitHub is asked about it before an account that is shared gets it.
+fn origin(mission: &Mission, root: &Path) -> Option<(PathBuf, String)> {
+    let named = || mission.source.at.clone().or_else(|| Source::of(root).at);
+    mission.public.then(named).flatten()
+}
+
 impl Snapshot {
     fn team_binding(&self, proof: &str) -> Result<String> {
         hash(&("team-job-v1", proof, &self.mission, &self.files))
@@ -369,6 +375,7 @@ impl Snapshot {
             input_sha256: hash(&(&mission, &files, &verifier))?,
             definition_sha256,
             pool_sha256: hash(pool)?,
+            origin: origin(&mission, &root),
             ..Identity::default()
         };
         Ok(Self {
@@ -390,66 +397,6 @@ impl Queue<'_> {
                 report[key] = row;
             }
         }
-    }
-
-    fn reconcile(
-        &self,
-        pool: &Pool,
-        pool_path: &Path,
-        id: &str,
-        apply: Option<&str>,
-    ) -> Result<Value> {
-        let policy = crate::quota::recovery::Policy::configured(pool, &[], &[id.to_owned()])?;
-        let before = Ledger::load(self.state)?;
-        let clock = now();
-        ensure!(before.pending.is_empty(), "outstanding reservations");
-        ensure!(
-            before.usage.window_deadline(pool, id, clock, 0).is_some(),
-            "refresh the subscription before reconciliation"
-        );
-        // Terminal evidence is immutable. Do all filesystem scans outside
-        // the capacity lock. Bind the decision to this exact ledger snapshot.
-        let evidence = attribution::inspect(self, pool, &before)?;
-        let ledger_hash = hash(&before)?;
-        let pool_hash = hash(pool)?;
-        let mut preview = before.clone();
-        let audit = policy.reconcile(id, &mut preview, &evidence.credited, clock)?;
-        let proof = hash(&(
-            "reconcile-v1",
-            &pool_hash,
-            id,
-            &ledger_hash,
-            &evidence,
-            &audit,
-        ))?;
-        if let Some(expected) = apply {
-            ensure!(expected == proof, "preview changed, inspect again");
-            ensure!(
-                audit["previous_bound"] != audit["proposed_bound"],
-                "no improvement"
-            );
-            change(self.state, |ledger| {
-                let at = now();
-                ensure!(
-                    hash(ledger)? == ledger_hash && hash(&read::<Pool>(pool_path)?)? == pool_hash,
-                    "pool or ledger changed during reconciliation"
-                );
-                ensure!(
-                    ledger.usage.window_deadline(pool, id, at, 0).is_some(),
-                    "subscription expired during reconciliation"
-                );
-                ensure!(
-                    policy.reconcile(id, ledger, &evidence.credited, at)? == audit,
-                    "reconciliation changed"
-                );
-                Ok(())
-            })?;
-        }
-        Ok(
-            json!({"version":1,"window":id,"status":if apply.is_some() {"applied"} else {"preview"},
-            "preview_sha256":proof,"pool_sha256":pool_hash,
-            "accepted_jobs":evidence.accepted,"skipped_jobs":evidence.skipped,"audit":audit}),
-        )
     }
 
     fn path(&self, id: &str) -> PathBuf {
@@ -809,6 +756,10 @@ impl Queue<'_> {
         let mut view = serde_json::to_value(e)?;
         // The map answers for it. In a list of thousands it would only take time.
         view.as_object_mut().map(|row| row.remove("spent"));
+        // The last shift left it, and without one nobody is busy.
+        if !active && e.why.as_deref() == Some(work::BUSY) {
+            view.as_object_mut().map(|row| row.remove("why"));
+        }
         // Only a call whose agent may still work is in there.
         let call = ledger.pending.get(&e.run);
         view["pending"] = json!(call.is_some());
@@ -1027,6 +978,31 @@ impl Queue<'_> {
         let mut snapshot = Snapshot::frozen(mission, parent, pool)?;
         snapshot.identity.trial = project.and_then(|(_, lot)| lot);
         self.publish(id.into(), 0, snapshot)
+    }
+
+    /// Add a job that Spool wrote itself. Its files are in a folder of its own, and what it
+    /// changes belongs into `root`.
+    pub(crate) fn hand_in(
+        &self,
+        id: &str,
+        pool: &Pool,
+        mission: Mission,
+        parent: &Path,
+        root: PathBuf,
+    ) -> Result<Value> {
+        fs::create_dir_all(&self.dir)?;
+        let mut snapshot = Snapshot::frozen(mission, parent, pool)?;
+        snapshot.root = root;
+        self.publish(id.into(), 0, snapshot)
+    }
+
+    /// Whether a job of this family has not ended.
+    pub(crate) fn unfinished_of(&self, family: &str) -> Result<bool> {
+        let mut open = self.entries()?.0.into_iter();
+        Ok(open.any(|entry| {
+            let job = || self.stored_snapshot(&entry);
+            !entry.status.finished() && job().is_ok_and(|job| job.mission.family == family)
+        }))
     }
 
     pub(crate) fn unfinished(&self, id: &str) -> bool {
@@ -1273,6 +1249,8 @@ impl Queue<'_> {
         let _ = self.wish(&e.run).map(fs::remove_file);
         let old = e.clone();
         e.set(Status::Queued, None);
+        // What stopped it is repaired, as far as anybody knows.
+        e.why = None;
         self.save_receipt(&old, &e)?;
         Ok(serde_json::to_value(e)?)
     }
@@ -1379,7 +1357,8 @@ fn brief(report: &mut Value, omitted: usize) {
         report["more"] = json!("spool queue status --all");
     }
     // That can be a line for each agent, so a list only says where it is.
-    if older == 0 && jobs.iter().any(|job| job["status"] == "blocked") {
+    let told = |job: &Value| job["status"] == "blocked" || job["reason"] == "execution_error";
+    if older == 0 && jobs.iter().any(told) {
         report["more"] = json!("spool queue status ID");
     }
     // A terminal cuts a long table, so what still needs somebody comes first.
@@ -1508,7 +1487,9 @@ pub(crate) fn activity(
     for (e, row) in entries.iter().zip(rows) {
         let row = row?;
         // A person cancels a job or gives it up, so that is no work of a factory.
-        if let Status::Verified | Status::AlreadyPassing | Status::Failed = e.status {
+        if let Status::Verified | Status::AlreadyPassing | Status::Failed | Status::Unanswered =
+            e.status
+        {
             last_finished = last_finished.max(Some(e.updated_at));
         }
         let status = row["status"].as_str().context("invalid receipt status")?;
@@ -1692,14 +1673,24 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
                     discover::repair::run(&queue, &pool, pool_path, options)
                 }
                 Command::Advance(options) => advance::run(&queue, &pool, pool_path, options),
-                Command::Add(s) => queue.add(s, &pool),
+                Command::Add(s) => {
+                    let mut job = queue.add(s, &pool)?;
+                    if job["duplicate"] != true {
+                        let next = if queue.paused()? {
+                            "The queue is paused. `spool queue resume` allows new jobs again."
+                        } else if queue.consumer_active()? {
+                            "The shift that runs takes it."
+                        } else {
+                            "`spool queue work --all-in --live` starts a shift."
+                        };
+                        let id = job["id"].as_str().context("missing ID")?;
+                        job["summary"] = json!(format!("{id} is in the queue. {next}"));
+                    }
+                    Ok(job)
+                }
                 Command::Revise { job, id, text } => {
                     queue.revise(&job, id, &text.map_or_else(notes::stdin, Ok)?, &pool)
                 }
-                Command::Reconcile {
-                    window,
-                    apply_shared_history,
-                } => queue.reconcile(&pool, pool_path, &window, apply_shared_history.as_deref()),
                 Command::Inspect { mission } => Ok(serde_json::to_value(
                     Snapshot::capture(&mission, &pool)?.identity,
                 )?),

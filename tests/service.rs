@@ -573,9 +573,9 @@ fn a_command_that_cannot_do_its_work_waits_longer_each_time() {
     };
     let row = start();
     assert_eq!((&row["status"], pause(&row)), (&json!("failed"), 10));
-    assert!(says(&row, "error", "cannot find the program"));
+    assert!(says(&row, "error", "cannot find missing.json"));
     assert!(says(&row, "summary", "starts again in"));
-    assert!(says(&row, "summary", "cannot find the program"));
+    assert!(says(&row, "summary", "cannot find missing.json"));
     // The next try has only what is left of the round.
     thread::sleep(Duration::from_secs(1));
     for (starts, wait) in [(2, 20), (3, 40)] {
@@ -680,6 +680,11 @@ fn whoever_stops_the_queue_means_it() {
     place.until("end of the queue", || place.kept() == ["remote"]);
     assert!(kill(place.supervisor(), libc::SIGKILL));
     place.until("next supervisor", || place.events("began").len() == 2);
+    // The run from before the kill can still look running until the new
+    // supervisor starts this command again.
+    place.until("remote started again", || {
+        place.status()["commands"]["remote"]["starts"] == 2
+    });
     let row = place.until_status("remote", "running");
     assert_eq!(row["ended"], "cut off", "nobody saw how it ended");
     assert_eq!(place.kept(), ["remote"]);

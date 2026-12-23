@@ -8,7 +8,7 @@ export type TopologyEdge = {from:string; to:string; relation:string}
 export type TopologyReport = {version:1; as_of:number; pool_sha256:string; nodes:TopologyNode[]; edges:TopologyEdge[]}
 
 export type Page = 'overview'|'live'|'queue'|'changes'|'agents'|'usage'|'compute'|'integrations'|'routes'|'memory'|'network'|'analytics'|'spend'|'improve'|'updates'|'community'
-export type Access = {trusted:boolean; allIn:boolean; autoRefresh:boolean; monitorCompute?:boolean; monitorOffers?:boolean; redeemFree?:boolean; rolling:string[]}
+export type Access = {trusted:boolean; allIn:boolean; autoRefresh:boolean; monitorCompute?:boolean; monitorOffers?:boolean; redeemFree?:boolean}
 export type GrantSource = 'anthropic'|'openai'
 export type Workspace = {name:string; file:string; token:string; access: Access; maintenance?:string|null;
   grokBinding?:string|null; grantBindings?:Partial<Record<GrantSource,string>>; changed?:Changed}
@@ -76,7 +76,7 @@ export type Did = {kind:string; worker:string; model?:string|null; state:'used'|
 export type ExecutionTarget = {kind:'hosted_session'|'vm'|'serverless'|'computer'; provider:string; accelerator?:string}
 export type Worker = WorkerInfo & {
   target?:ExecutionTarget|null
-  state: 'eligible'|'ready'|'blocked'; peer: string|null; blocked:string|null; leader_blocked?:string|null; probe:boolean; off?:boolean; signed_out?:boolean; model:string|null; channel:string|null; capabilities:string[]; context_bytes:number; slot_limit:number; units:number;
+  state: 'eligible'|'ready'|'blocked'; peer: string|null; blocked:string|null; leader_blocked?:string|null; probe:boolean; off?:boolean; signed_out?:boolean; model:string|null; capabilities:string[]; context_bytes:number; slot_limit:number; units:number;
   observation: null | {state:string; evidence:string; checked_at:number}; funding:Grant
 }
 /** A job that is open for others on GitHub, and who is at it: an agent, or a name there after an @. */
@@ -97,7 +97,7 @@ export type Counts = Record<string,number|undefined>
 /** What a person can answer. `open` is a page here or a link, where they do it themselves. */
 export type Answer = {id:string;label:string;then?:string;run?:string[];says?:string;doing?:string;done?:string;open?:string;away:boolean}
 /** Something that waits for a person. `src/inbox.rs` says what each part means. */
-export type Entry = {id:string;kind:string;ask:string;why:string;from?:string;job?:string;account?:string;provider?:string;host?:string
+export type Entry = {id:string;kind:string;ask:string;why:string;from?:string;job?:string;account?:string;key?:string;provider?:string;host?:string
   waiting:number;since?:number;due?:number;doing?:{says:string;since:number};failed?:string;answers:Answer[];text?:{label:string;then?:string;run?:string[]}
   // Why the first answer is the first, what happens without one, and the same about all that are like it.
   best?:string;nothing?:string;all?:{ask:string;why:string;answers:{label:string;then:string}[]}}
@@ -110,7 +110,7 @@ export type Told = {about:'everything'|'stops';quiet:string|null;app:boolean;mac
 export type Still = {id:string;kind:string;key:string;since:number;places:number;what:string;says:string}
 export type Snapshot = {
   as_of:number; all_in:boolean; pool_sha256:string; live:boolean; status:string; message:string; next:string; pending_reservations:number; updates?:number;
-  may_use?:MayUse; leftovers?:Leftovers|null; accounts?:Account[]; model_sources:string[]; recovery_windows:string[]; windows:Record<string,Reading>; collectors:Record<string,boolean>; groups:Record<string,{active:number;slots:number;used:number;limit:number;billing:string;windows:string[];expires_at:number|null;paused_until:number|null}>;
+  may_use?:MayUse; leftovers?:Leftovers|null; accounts?:Account[]; windows:Record<string,Reading>; collectors:Record<string,boolean>; groups:Record<string,{active:number;slots:number;used:number;limit:number;billing:string;windows:string[];expires_at:number|null;paused_until:number|null}>;
   workers:Record<string,Worker>; disabled_workers:Record<string,WorkerInfo>;
   actions:Record<string,{readers:string[];writer:string}>; eligible_actions:Record<string,Grant>;
   mix:{calls:Record<string,number>};
@@ -200,7 +200,8 @@ export type Sheet =
   | {type:'challenge'; challenge:Challenge}
   | {type:'case'; item:Case; job?:string}
   | {type:'setup'; setup:Setup}
-  | {type:'credit'|'connect'; account:Account}
+  | {type:'credit'; account:Account}
+  | {type:'connect'; account:Account; replacement?:string}
   | {type:'offer'; offer:MoreOffer}
   | {type:'keys'; vault:Vault; item?:VaultKey|VaultAccount; forget?:boolean; start?:string}
 export type DeviceLink =
@@ -247,12 +248,14 @@ export type Operation =
   | {op:'chatAdd';service:ChatService;secret:string;person:string|null;servers:[string,string]|null}
   | {op:'chatLink'|'chatRemove';service:ChatService}
   | {op:'keys'}
-  | {op:'keyAdd';name:string;hosts:string[];open:boolean;secret:string}
+  | {op:'keyAdd';name:string;hosts:string[];open:boolean;replace?:boolean;secret:string}
   | {op:'keyImport';clean:boolean}
   | {op:'accountAdd';name:string;owners:string[];email:string;sshKey:boolean|null}
   | {op:'keyForget'|'accountForget';name:string}
   | {op:'compute';refresh:boolean;cores?:number}
   | {op:'integrations'|'upkeep'|'topology'|'accessReport';refresh:boolean}
+  | {op:'prepareConsole';model:string}
+  | {op:'signInConsole'}
   | {op:'peerSetup';poolSha256:string;host:string;expect?:string}
   | {op:'team'|'teamSync'|'bus'}
   | {op:'busDevice';poolSha256:string;head:number;link:DeviceLink}
