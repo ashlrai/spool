@@ -387,28 +387,22 @@ impl Line {
     fn send(&self, chat: &str, text: &str, reply: &str) {
         self.write(&json!({"chat":chat, "text":text, "reply":reply}));
     }
-    /// The adapter finishes what it was given, then leaves.
-    fn hang_up(&self) {
-        self.input.lock().expect("chat line").take();
-    }
     /// Wait until what it already read has been handled. Kill it if it stays.
     fn stop(&self) {
-        self.hang_up();
-        let deadline = Instant::now() + STOP;
-        while !self.ended.load(Ordering::Acquire) && Instant::now() < deadline {
-            thread::sleep(Duration::from_millis(20));
-        }
-        if !self.ended.load(Ordering::Acquire) {
-            self.kill();
+        let wait = || {
             let deadline = Instant::now() + STOP;
             while !self.ended.load(Ordering::Acquire) && Instant::now() < deadline {
                 thread::sleep(Duration::from_millis(20));
             }
-        }
-    }
-    fn kill(&self) {
-        if let Some(child) = self.child.lock().expect("chat child").as_mut() {
-            let _ = child.kill();
+            self.ended.load(Ordering::Acquire)
+        };
+        // The adapter finishes what it was given, then leaves.
+        self.input.lock().expect("chat line").take();
+        if !wait() {
+            if let Some(child) = self.child.lock().expect("chat child").as_mut() {
+                let _ = child.kill();
+            }
+            wait();
         }
     }
     /// The reader has consumed every line. Reap the process, then say so.
