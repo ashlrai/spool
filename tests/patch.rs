@@ -434,3 +434,32 @@ fn refuses_unverified_runs_and_mismatched_receipts() {
         fs::write(path, original).unwrap();
     }
 }
+
+#[test]
+fn missing_or_truncated_records_say_how_to_continue() {
+    let tmp = project();
+    let root = tmp.path();
+    let path = root.join(RECORD);
+    let original = fs::read(&path).unwrap();
+    let explained = || {
+        let out = spool(root, "patch");
+        assert_eq!(out.status.code(), Some(2));
+        assert!(out.stdout.is_empty(), "partial patch emitted");
+        let error = String::from_utf8(out.stderr).unwrap();
+        assert!(
+            error.contains("run record is missing or unreadable"),
+            "{error}"
+        );
+        assert!(
+            error.contains("restore record.json or run again with a new --id"),
+            "{error}"
+        );
+    };
+    fs::remove_file(&path).unwrap();
+    explained();
+    fs::write(&path, &original[..original.len() / 2]).unwrap();
+    explained();
+    fs::write(&path, original).unwrap();
+    assert!(spool(root, "patch").status.success());
+}
+

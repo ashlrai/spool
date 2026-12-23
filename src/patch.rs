@@ -134,8 +134,10 @@ pub(crate) fn verified(
     let guard = fs::File::open(lock)?;
     share(&guard).context("run is busy; wait for it to finish, then try again")?;
     let path = dir.join("record.json");
-    regular(&path)?;
-    let rec: Record = read(&path)?;
+    let unreadable =
+        "run record is missing or unreadable; restore record.json or run again with a new --id";
+    regular(&path).context(unreadable)?;
+    let rec: Record = read(&path).context(unreadable)?;
     ensure!(rec.id == id, "expected a run record with matching ID");
     ensure!(
         rec.status == "verified",
