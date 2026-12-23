@@ -302,18 +302,15 @@ def main():
         raise InvalidCommand(
             "--grant is required for anthropic and not allowed for other sources"
         )
-    if args.account is not None:
-        try:
-            require_text(args.account, compact=True)
-        except ValueError:
-            raise InvalidCommand(
-                "--account must be 1-128 printable characters with single spaces"
-            )
-    if args.grant is not None:
-        try:
-            require_text(args.grant)
-        except ValueError:
-            raise InvalidCommand("--grant must be 1-128 printable characters")
+    for value, compact, message in (
+        (args.account, True, "--account must be 1-128 printable characters with single spaces"),
+        (args.grant, False, "--grant must be 1-128 printable characters"),
+    ):
+        if value is not None:
+            try:
+                require_text(value, compact=compact)
+            except ValueError:
+                raise InvalidCommand(message)
     try:
         zone = ZoneInfo(args.timezone)
     except Exception:
