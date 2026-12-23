@@ -2324,6 +2324,78 @@ fn stop_drains_claims_and_leaves_late_jobs_for_the_next_consumer() {
 }
 
 #[test]
+fn a_new_shift_begins_while_the_old_one_finishes_its_jobs() {
+    let q = Queue::new();
+    assert_eq!(q.json(&["stop", "--hand-over"])["stop_requested"], false);
+    q.add("hold", &["a"], 0);
+    thread::scope(|scope| {
+        let old = scope.spawn(|| q.json(&["work", "--for-seconds", "30"]));
+        q.wait("hold.started");
+        let ack = q.json(&["stop", "--hand-over"]);
+        assert_eq!(ack["handed_over"], true, "{ack}");
+        assert!(ack["summary"].to_string().contains("finishes 1 job."));
+        // Its job is no leftover, also while nobody has the queue.
+        let state = q.json(&["status"]);
+        assert_eq!(state["consumer_active"], false);
+        assert_eq!(state["finishing"], 1);
+        q.status("hold", "running", 1);
+        q.add("same-account", &["a"], 1);
+        q.add("late", &["b"], 0);
+        // The new shift leaves the job alone, and so the place of its account.
+        assert_eq!(q.json(&["work"])["finished"], 1);
+        q.status("late", "verified", 1);
+        q.status("hold", "running", 1);
+        assert_eq!(q.json(&["status", "same-account"])["units"], 0);
+        assert_eq!(q.calls(), "hold a\nlate b\n");
+        // A longer one goes on with everything as soon as there is room.
+        let new = scope.spawn(|| q.json(&["work", "--for-seconds", "30"]));
+        fs::write(q.root().join("release"), "").unwrap();
+        let ended = old.join().unwrap();
+        assert_eq!(
+            (&ended["status"], &ended["finished"]),
+            (&json!("stopped"), &json!(1))
+        );
+        q.wait("same-account.finished");
+        q.json(&["stop"]);
+        assert_eq!(new.join().unwrap()["finished"], 1);
+    });
+    q.status("hold", "verified", 1);
+    q.status("same-account", "verified", 1);
+    assert_eq!(q.calls(), "hold a\nlate b\nsame-account a\n");
+    let left = fs::read_dir(q.root().join(".spool/queue/finishing"));
+    assert_eq!(left.unwrap().count(), 0);
+}
+
+#[test]
+fn a_job_goes_on_as_after_a_crash_when_its_old_shift_is_killed() {
+    let q = Queue::new();
+    q.add("hold", &["a"], 0);
+    q.add("dropped", &["b"], 0);
+    fs::write(q.root().join("gate-worker"), "").unwrap();
+    let mut old = q.command(&["work", "--for-seconds", "30"]);
+    let mut old = old.stdout(Stdio::null()).spawn().unwrap();
+    q.wait("hold.started");
+    q.wait("dropped.started");
+    assert_eq!(q.json(&["stop", "--hand-over"])["handed_over"], true);
+    // Cancelling still reaches the agent of the old shift.
+    assert!(q.json(&["cancel", "dropped"])["cancels"].is_string());
+    let start = Instant::now();
+    while q.json(&["status", "dropped"])["status"] == "running" {
+        assert!(start.elapsed() < Duration::from_secs(12));
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(q.json(&["status"])["finishing"], 1);
+    old.kill().unwrap();
+    old.wait().unwrap();
+    assert_eq!(q.json(&["work"])["finished"], 0);
+    q.status("hold", "uncertain", 1);
+    q.ends("hold");
+    q.json(&["work"]);
+    q.status("hold", "verified", 2);
+    assert_eq!(q.calls().matches("hold a\n").count(), 2);
+}
+
+#[test]
 fn a_drain_with_a_limit_starts_nothing_after_it() {
     let q = Queue::new();
     q.add("hold", &["a"], 1);
