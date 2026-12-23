@@ -1115,3 +1115,19 @@ fn a_dot_or_underscore_is_not_a_space_between_words() {
     let fixed = words(&["fix", "see git.hub and fix_auth, then git hub"]);
     assert_eq!(fixed["text"], "see git.hub and fix_auth, then GitHub");
 }
+
+#[test]
+fn added_spaces_do_not_keep_four_words_from_becoming_a_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let (code, shown) = run(dir.path(), false, &["up", "demo"]);
+    assert_eq!(code, 0, "{shown}");
+    let words = |args: &[&str]| {
+        let args = [&["--pool", "demo/pool.json", "words"], args].concat();
+        let (code, shown) = run(dir.path(), false, &args);
+        assert_eq!(code, 0, "{shown}");
+        serde_json::from_str::<Value>(&shown).unwrap()
+    };
+    words(&["add", "LongName", "--heard", "one two three four"]);
+    let fixed = words(&["fix", "ask one  two three four  now"]);
+    assert_eq!(fixed["text"], "ask LongName  now");
+}
