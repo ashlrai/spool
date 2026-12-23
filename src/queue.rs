@@ -182,9 +182,12 @@ pub(crate) struct Identity {
     pub(crate) revises: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     revision_sha256: Option<String>,
-    // In a trial of second tries, whether this job has one as it was before.
+    // From a trial that is over. A job that had begun is bound to all of this.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     as_before: Option<bool>,
+    // In a trial of a part of a request, the half that this job is in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    trial: Option<improve::Lot>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -947,7 +950,7 @@ impl Queue<'_> {
         mission: &Path,
         tests: &[String],
         note: &str,
-        project: Option<([&Path; 3], Option<bool>)>,
+        project: Option<([&Path; 3], Option<improve::Lot>)>,
     ) -> Result<Value> {
         let path = find(mission)?;
         let mut mission: Mission = read(&path)?;
@@ -997,7 +1000,7 @@ impl Queue<'_> {
         mission.goal.push_str(note);
         let parent = path.parent().context("missing parent")?;
         let mut snapshot = Snapshot::frozen(mission, parent, pool)?;
-        snapshot.identity.as_before = project.and_then(|(_, as_before)| as_before);
+        snapshot.identity.trial = project.and_then(|(_, lot)| lot);
         self.publish(id.into(), 0, snapshot)
     }
 

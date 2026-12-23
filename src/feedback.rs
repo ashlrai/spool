@@ -44,7 +44,7 @@ pub fn select(approved: &Map<String>, stdout: &[u8]) -> Vec<String> {
 fn with_earlier(
     rec: &Record,
     prior: u8,
-    files: Option<&Map<String>>,
+    files: &Map<String>,
     edits: &Map<String>,
     mut writer: String,
     mut tell: impl FnMut(&[Value]) -> String,
@@ -73,7 +73,7 @@ fn with_earlier(
             fits
         };
         if !add(json!(reply.edits))
-            && let Some(diff) = files.and_then(|files| changed(files, &reply.edits))
+            && let Some(diff) = changed(files, &reply.edits)
         {
             add(json!(diff));
         }
@@ -166,8 +166,7 @@ impl Feedback {
                     .or_else(|| fits(format!(" as a diff:\n{}", changed(files, edits)?)))
                     .or_else(|| fits(format!("{long} Files edited: {names}")))
                     .unwrap_or_else(|| say(long));
-                let older = Some(files);
-                let writer = with_earlier(rec, prior, older, edits, writer.clone(), |earlier| {
+                let writer = with_earlier(rec, prior, files, edits, writer.clone(), |earlier| {
                     format!(
                         "{writer} Earlier edits that also failed: {}",
                         json!(earlier)
@@ -246,15 +245,11 @@ impl Feedback {
                 (fuller.to_string().len() <= LIMIT).then_some(fuller)
             };
             let names = edits.keys().collect::<Vec<_>>();
-            let plan = rec.events.first();
-            let as_before = plan.is_some_and(|plan| plan["detail"]["as_before"] == true);
-            let diff = || changed(files, edits).filter(|_| !as_before);
             let mut told = fits("previous_edits", json!(edits))
-                .or_else(|| fits("previous_diff", json!(diff()?)))
+                .or_else(|| fits("previous_diff", json!(changed(files, edits)?)))
                 .or_else(|| fits("previous_edits_omitted", json!(names)))
                 .unwrap_or_else(|| message.clone());
-            let older = (!as_before).then_some(files);
-            writer = with_earlier(rec, prior, older, edits, told.to_string(), |earlier| {
+            writer = with_earlier(rec, prior, files, edits, told.to_string(), |earlier| {
                 told["earlier_edits"] = json!(earlier);
                 told.to_string()
             });
