@@ -1,20 +1,23 @@
-"""Release what is on main, start to finish: a version, its checks, the
-packages of every system and the public page. Nobody has to approve a step.
-Run it again at any time. It carries on where it stopped, and does nothing
-when everything on main is already released.
+"""Release what is on main, start to finish: a version, what is new in it, its
+checks, the packages of every system and the public page. Nobody has to approve
+a step. Run it again at any time. It carries on where it stopped, and does
+nothing when everything on main is already released.
 """
 
 import argparse
 from datetime import datetime, timedelta, timezone
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "release"))
+import changelog  # noqa: E402
 from spool_release import PLATFORMS, REPO, ReleaseError, api, check_versions, names, require, run  # noqa: E402
 
 # Two files per system, the source, the checksums and the provenance.
@@ -22,8 +25,19 @@ ASSETS = 2 * len(PLATFORMS) + 3
 VERSIONED = ("Cargo.toml", "Cargo.lock", "desktop/src-tauri/Cargo.toml", "desktop/src-tauri/Cargo.lock",
              "desktop/src-tauri/tauri.conf.json", "desktop/package.json", "desktop/package-lock.json",
              "docs/releases.md")
+CHANGELOG = "CHANGELOG.md"
 # The version, date and downloads that the website shows. `site/build.mjs` reads it.
 SITE = "site/release.json"
+# A release waits so many minutes for an agent to write what is new.
+PATIENCE = 8
+SYSTEMS = {
+    "aarch64-apple-darwin": ("Mac, Apple chip", "Spool.app"),
+    "x86_64-apple-darwin": ("Mac, Intel", "Spool.app"),
+    "x86_64-pc-windows-msvc": ("Windows, x64", "Setup"),
+    "aarch64-pc-windows-msvc": ("Windows, Arm", "Setup"),
+    "x86_64-unknown-linux-gnu": ("Debian and Ubuntu, x64", ".deb"),
+    "aarch64-unknown-linux-gnu": ("Debian and Ubuntu, Arm", ".deb"),
+}
 
 
 def say(text):
@@ -115,14 +129,14 @@ def newest_main():
     return head
 
 
-def commit(title, files, change):
+def commit(message, files, change):
     """Change these files on main, or leave everything as it was."""
     head = run("git", "rev-parse", "HEAD")
     saved = {name: (ROOT / name).read_bytes() for name in files}
     try:
         change()
         # Names the files instead of staging them, so a failure leaves nothing staged.
-        run("git", "commit", "--quiet", "-m", title, "--", *files)
+        run("git", "commit", "--quiet", "-m", message, "--", *files)
     except BaseException:
         # Also after Ctrl-C. Changes left here would block the next run.
         for name, data in saved.items():
@@ -156,16 +170,136 @@ def website(release):
                   lambda: (ROOT / SITE).write_text(text, encoding="utf-8"))
 
 
-def notes(tag, before, given):
-    if given:
-        words = Path(given).read_text(encoding="utf-8").strip()
-    else:
-        range_ = f"{before}..{tag}" if before else tag
-        titles = run("git", "log", "--no-merges", "--format=%s", range_).splitlines()
-        # Anyone may have written a title. As code it mentions nobody and loads nothing. Cut first, so each is closed.
-        text = "\n".join(t.replace("`", "'") for t in titles if not t.startswith("Spool v"))[:20000]
-        words = "## What changed\n\n" + "\n".join(f"- `{t}`" for t in text.splitlines())
-    return words
+def merged(since):
+    """What came to main since then: first what somebody sent, then what Spool made by itself."""
+    try:
+        rows = json.loads(run("gh", "pr", "list", "--repo", REPO, "--state", "merged", "--limit", "500",
+                              "--json", "mergeCommit,title,body,isCrossRepository"))
+    except (ReleaseError, ValueError):
+        rows = []  # The commits say most of it too.
+    # Who cannot write here could still change this text after the merge. Their commits stay as they were.
+    told = {row["mergeCommit"]["oid"]: row for row in rows if row["mergeCommit"] and not row["isCrossRepository"]}
+
+    def change(sha, title, text, most):
+        # What follows is for those who check a change, or a tool put it there.
+        text = re.split(r"<!--|\U0001f916|^(?:Reviewed by |Spool-Job: |Co-Authored-By: )", text, flags=re.M)[0]
+        return {"commit": sha[:8], "title": title, "text": " ".join(text.split())[:most]}
+
+    sent, own = [], []
+    for sha in run("git", "rev-list", "--first-parent", f"{since}..HEAD").split():
+        fields = run("git", "log", "-z", "--no-merges", "--format=%H%x00%an%x00%s%x00%b", f"{sha}^..{sha}").split("\0")
+        inside = [row for row in zip(*[iter(fields)] * 4) if not row[2].startswith("Spool v")]
+        others = [row for row in inside if row[1] != "Spool"]
+        own += [change(row[0], row[2], row[3], 120) for row in inside if row[1] == "Spool"]
+        if others and sha in told:
+            # Its commits are the way there. Its own words say what came of it.
+            others = [(sha, "", told[sha]["title"], told[sha]["body"])]
+        sent += [change(row[0], row[2], row[3], 1500) for row in others]
+    return sent, own
+
+
+def written(before, changes):
+    """An entry by an agent of the factory at work on this computer, or None."""
+    def spool(*argv):
+        return json.loads(run(os.environ.get("SPOOL_BIN", "spool"), *argv))
+
+    try:
+        working = [row["pool"] for row in spool("factories", "--json")["factories"] if row["state"] == "working"]
+        if not working:
+            return None
+        # The one that this checkout is a part of, if there are several.
+        pool = max(working, key=lambda path: Path(path).parent in ROOT.parents)
+        # All of it has to fit in one request, with room for what else is in it. The more there is, the less each one says.
+        changes, most = changes[:800], 1500
+        while len(json.dumps(changes)) > 110_000 and most:
+            most //= 2
+            changes = [{**change, "text": change["text"][:most]} for change in changes]
+        older = (ROOT / CHANGELOG).read_text(encoding="utf-8").split("\n## v")[1:3]
+        pages = {path.stem: path.read_text(encoding="utf-8").splitlines()[0][2:]
+                 for path in sorted((ROOT / "docs").glob("*.md")) if path.stem != "README"}
+        files = dict(zip(changelog.FILES, ("", json.dumps(changes, indent=0, ensure_ascii=False),
+                                           "\n## v".join(["", *older]), json.dumps(pages, indent=0))))
+        check = str(ROOT / "release/changelog.py")
+        mission = {"version": 1, "family": "changelog", "root": ".", "goal": changelog.goal(before),
+                   "files": list(files), "writable": ["entry.md"], "verify": [sys.executable, "-I", "-S", check],
+                   "verify_files": [check], "verify_hints": changelog.RULES,
+                   "timeout_ms": 240_000, "budget": 6, "attempts": 3}
+        with tempfile.TemporaryDirectory() as room:
+            for name, text in {**files, "mission.json": json.dumps(mission)}.items():
+                Path(room, name).write_text(text, encoding="utf-8")
+            job = f"changelog-{int(time.time())}"
+            spool("--pool", pool, "queue", "add", f"{room}/mission.json", "--id", job, "--priority", "255")
+        say("An agent writes what is new")
+        end = time.monotonic() + PATIENCE * 60
+        while time.monotonic() < end:
+            time.sleep(5)
+            status = spool("--pool", pool, "queue", "status", job)["status"]
+            if status == "verified":
+                return spool("--pool", pool, "queue", "patch", job, "--json")["edits"]["entry.md"]
+            if status not in ("queued", "running", "paused"):
+                return None
+        # One that has begun ends by itself.
+        spool("--pool", pool, "queue", "cancel", job)
+    except (OSError, ValueError, KeyError, ReleaseError):
+        pass  # A release goes out without it.
+    return None
+
+
+def entry(tag, before):
+    """What is new in a version, for the changelog."""
+    if not before:
+        return "The first release."
+    # Up to there the last entry goes. Some of what came later was released with it.
+    noted = run("git", "log", "-1", "--format=%(trailers:key=Changes-Until,valueonly)", "-S", f"## {before} (", "--", CHANGELOG)
+    sent, own = merged(noted or before)
+    text = written(before, sent + own) or changelog.titles(sent + own, before, tag)
+    return text.strip() + (f"\n\nSpool made {len(own)} of the changes since {before} by itself." if own else "")
+
+
+def state(tag, text):
+    """Write a version everywhere, and what is new in it."""
+    bump(ROOT, tag[1:])
+    if text:
+        path = ROOT / CHANGELOG
+        old, date = path.read_text(encoding="utf-8"), datetime.now(timezone.utc).date()
+        require(not changelog.find(old, tag), f"Another run wrote about {tag}. Run this again.")
+        path.write_text(changelog.add(old, tag, date, changelog.finished(text, tag)), encoding="utf-8")
+
+
+def notes(tag, before, release):
+    """The page of a release: where to get it, and what the changelog says about it."""
+    text = changelog.find((ROOT / CHANGELOG).read_text(encoding="utf-8"), tag)
+    # Without an entry somebody tagged it by hand.
+    first, _, rest = (text or f"[What changed]({changelog.SOURCE}/compare/{before}...{tag})").partition("\n\n")
+    files = f"https://github.com/{REPO}/releases/download/{tag}"
+    rows = "\n".join(f"| {system} | [{app}]({files}/{names(tag, target)[1]}) | [spool]({files}/{names(tag, target)[0]}) |"
+                     for target, (system, app) in SYSTEMS.items())
+    docs = f"https://github.com/{REPO}/blob/{tag}/docs"
+    return f"""Spool turns the coding agents, models and computers you already have into one team. {first}
+
+## Get it
+
+| System | App | Command line |
+| --- | --- | --- |
+{rows}
+
+For the command line alone, one line is enough, also to update:
+
+```sh
+curl -fsSL https://spool.ashlr.ai/install.sh | sh
+```
+
+On Windows it is `irm https://spool.ashlr.ai/install.ps1 | iex`.
+
+To update the app, put the new one in the place of the old one, or [let Spool do it]({docs}/releases.md#keep-spool-up-to-date). Your pool, limits and jobs stay. Your system may ask before it opens the app: [what to do then]({docs}/releases.md#open-the-app-for-the-first-time).
+
+{rest.replace("### ", "## ")}
+
+[Read the docs](https://github.com/{REPO}/tree/{tag}/docs) or [talk to us on Discord](https://discord.gg/rtBcPuDJxG).
+
+---
+
+{release["body"] or ""}"""
 
 
 def publish(given, every=0):
@@ -202,7 +336,13 @@ def publish(given, every=0):
         while "v" + new in known or tagged("v" + new):
             new = successor(new)
         tag, release, at = "v" + new, None, None
-        head = commit(f"Spool {tag}", VERSIONED, lambda: bump(ROOT, new))
+    found = changelog.find((ROOT / CHANGELOG).read_text(encoding="utf-8"), tag)
+    if not at and not (found and tag == "v" + version(ROOT)):
+        # The program tells what is new in it, so its source has to say it before the tag.
+        text = "" if found else given or entry(tag, before)
+        newest_main()
+        # The message keeps what each point rests on. What came in while an agent wrote is left to the next entry.
+        head = commit(f"Spool {tag}\n\n{text}\n\nChanges-Until: {head}", (*VERSIONED, CHANGELOG), lambda: state(tag, text))
     say(f"Releasing {tag} from {head[:12]}")
     if not release:
         wait("the checks on main", lambda: newest("ci.yml", head, "push"), 90)
@@ -237,12 +377,11 @@ def publish(given, every=0):
         return say(f"{tag} was published by another run.")
     require(release, f"Expected a draft of {tag}.")
     require(len(release["assets"]) == ASSETS, f"{tag} has {len(release['assets'])} files instead of {ASSETS}.")
-    body = notes(tag, before, given) + "\n\n---\n\n" + (release["body"] or "")
     subprocess.run(["gh", "release", "edit", tag, "--repo", REPO, "--draft=false", "--latest", "--notes-file", "-"],
-                   input=body.encode(), cwd=ROOT, check=True, stdout=subprocess.DEVNULL, timeout=120)
+                   input=notes(tag, before, release).encode(), cwd=ROOT, check=True, stdout=subprocess.DEVNULL, timeout=120)
     say(f"Published https://github.com/{REPO}/releases/tag/{tag}")
     if older:
-        return publish(None, every)
+        return publish(given, every)
     # Main moved on while the packages were built.
     newest_main()
     website(drafted(tag))
@@ -250,11 +389,11 @@ def publish(given, every=0):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--notes", metavar="FILE", help="Markdown to lead the release page with")
+    parser.add_argument("--notes", metavar="FILE", type=Path, help="What is new, in your own words")
     parser.add_argument("--every", metavar="HOURS", type=int, default=0, help="Do nothing if the last one is younger")
     options = parser.parse_args()
     try:
-        publish(options.notes, options.every)
+        publish(options.notes and options.notes.read_text(encoding="utf-8").strip(), options.every)
     except ReleaseError as error:
         sys.exit(f"Release stopped. {error}")
     except (OSError, ValueError, KeyError, TypeError, IndexError, subprocess.SubprocessError) as error:
