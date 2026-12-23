@@ -438,19 +438,19 @@ spool pool --connect opencode --project /absolute/path/to/repository
 | [Aider](https://aider.chat/docs/install.html) | `aider` | Yes, 0.86.2 |
 | [Pi](https://github.com/earendil-works/pi) | `pi` | Yes, 1.11.0 |
 | [Cline](https://docs.cline.bot/usage/cli-overview) | `cline` |  |
-| [Kilo Code](https://kilo.ai/docs/code-with-ai/platforms/cli) | `kilo` |  |
+| [Kilo Code](https://kilo.ai/docs/code-with-ai/platforms/cli) | `kilo` | Yes, 7.11.2 |
 | [Kiro](https://kiro.dev/docs/cli) | `kiro` |  |
 | [Kimi Code](https://moonshotai.github.io/kimi-code/) | `kimi` |  |
-| [Qwen Code](https://qwenlm.github.io/qwen-code-docs/) | `qwen-code` |  |
-| [Mistral Vibe](https://docs.mistral.ai/vibe/code/overview) | `vibe` |  |
+| [Qwen Code](https://qwenlm.github.io/qwen-code-docs/) | `qwen-code` | Yes, 0.31.0 |
+| [Mistral Vibe](https://docs.mistral.ai/vibe/code/overview) | `vibe` | Yes, 3.2.8 |
 | [Droid](https://docs.factory.ai/cli/getting-started/quickstart) | `droid` |  |
 | [Auggie](https://docs.augmentcode.com/cli/overview) | `auggie` |  |
 | [Junie](https://junie.jetbrains.com/docs/junie-cli.html) | `junie` |  |
 | [Amp](https://github.com/tao12345666333/amp-acp) | `amp` |  |
 | [Hermes](https://hermes-agent.nousresearch.com/docs/) | `hermes` |  |
-| [OpenHands](https://docs.openhands.dev/openhands/usage/cli/installation) | `openhands` |  |
+| [OpenHands](https://docs.openhands.dev/openhands/usage/cli/installation) | `openhands` | Yes, 1.16.0 |
 | [GitLab Duo](https://docs.gitlab.com/user/gitlab_duo_cli/) | `duo` |  |
-| [Continue](https://docs.continue.dev/cli/headless-mode) | `continue` |  |
+| [Continue](https://docs.continue.dev/cli/headless-mode) | `continue` | Yes, 1.5.47 |
 | [Warp](https://docs.warp.dev/reference/cli/) | `warp` |  |
 | [OpenClaw](https://docs.openclaw.ai/cli/agent) | `openclaw` |  |
 | [Crush](https://github.com/charmbracelet/crush) | `crush` |  |
