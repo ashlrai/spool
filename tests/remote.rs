@@ -1592,7 +1592,26 @@ fn a_linked_chat_steers_asks_and_hears_back_and_strangers_do_nothing() {
     let holds = json!({"studio":{"status":"full","words":words}});
     fs::write(&full, holds.to_string()).unwrap();
     assert!(chat.ask("status").contains(words));
+    // A standstill is told once it is a long one, without the words of a check, which can
+    // name private files. An agent that rests holds up nobody.
+    let before = chat.replies().len();
+    factory.json(&["inbox", "tell", "--quiet", "none"]);
+    let event = |kind: &str, key: &str, minutes: u64| {
+        json!({"id":format!("{kind}-{key}"), "kind":kind, "key":key, "places":1,
+            "since":Chat::now() - minutes * 60, "why":"a change failed a check with the others",
+            "does":"It is out.", "said":{"by":"a check","text":"see private/plans.txt"}})
+    };
+    let still = json!({"as_of":Chat::now(), "began":0, "events":[event("landing", "main", 40),
+        event("landing", "docs", 20), event("worker", "solo", 40)]});
+    factory.until("standstill", || {
+        // The shift looks too, and finds nothing.
+        fs::write(factory.root().join(".spool/still.json"), still.to_string()).unwrap();
+        chat.replies().len() > before
+    });
+    let says = "Nothing landed for 40 minutes: a change failed a check with the others. It is out.";
+    assert_eq!(chat.replies()[before].1, says);
     // The shift ends in quiet hours. That is told after them.
+    hush(&factory);
     let before = chat.replies().len();
     fs::remove_file(factory.root().join("hold")).unwrap();
     let status = || factory.json(&["queue", "status"]);
