@@ -372,6 +372,16 @@ print(commands[tuple(sys.argv[2:])])
             self.assertEqual(report["state"], "arguments")
             self.assertEqual(len(self.calls), before)
 
+    def test_missing_or_file_state_directory_is_reported_as_invalid_state(self):
+        _, launch, check = self.params()
+        self.assertEqual(self.invoke(check, 1)["state"], "invalid_state")
+        self.state.write_text("not a directory")
+        self.assertEqual(self.invoke(launch, 1)["state"], "invalid_state")
+        self.assertEqual(self.state.read_text(), "not a directory")
+        nested = [*launch[:-3], self.root / "missing" / "state", *launch[-2:]]
+        self.assertEqual(self.invoke(nested, 1)["state"], "invalid_state")
+        self.network.assert_not_called()
+
     def test_result_never_becomes_the_receipt_of_another_job(self):
         _, launch, check = self.params()
         other, launch_other, _ = self.params([*MISSION[:-1], "alias-4"])
