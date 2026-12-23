@@ -401,7 +401,11 @@ def scan(cli, binary, keys, deadline):
             os.environ.get("USERPROFILE") if WINDOWS else None
         )
         require(home and os.path.isabs(home))
-        env = {"HOME": home, "PATH": os.environ.get("PATH", os.defpath)}
+        # Relative or empty entries resolve against the scratch directory below.
+        path = os.environ.get("PATH")
+        if path is not None:
+            path = os.pathsep.join(p for p in path.split(os.pathsep) if os.path.isabs(p))
+        env = {"HOME": home, "PATH": os.defpath if path is None else path}
         if WINDOWS:
             env.update(USERPROFILE=home, SYSTEMROOT=os.environ["SYSTEMROOT"])
         with tempfile.TemporaryDirectory(prefix="spool-integrations-") as cwd:
