@@ -652,3 +652,21 @@ exec git "$@"
     assert_eq!(t.with_pin("verify", pin, 0)["status"], "verified");
     t.clean();
 }
+
+#[test]
+fn an_unknown_or_closed_proposal_creates_no_lock_file() {
+    let t = Lab::new();
+    let dir = t.path(".spool/team").join(&t.scope);
+    let locks = || {
+        fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().starts_with("code-"))
+            .count()
+    };
+    let pin = "a".repeat(64);
+    t.proposal(&["verify", "--id", "unknown", "--expect", &pin], None, 2);
+    t.proposal(&["close", "--id", "unknown", "--expect", &pin], None, 2);
+    assert_eq!(locks(), 0);
+    t.clean();
+}

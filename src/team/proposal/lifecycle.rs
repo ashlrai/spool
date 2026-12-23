@@ -349,6 +349,9 @@ impl Hub<'_> {
     // verifier process has given up this exact proposal's lock.
     fn lease(&self, id: &str) -> Result<fs::File> {
         ensure!(key(id), "invalid proposal ID");
+        let team = get(self.pool, self.state)?;
+        let p = team.proposals.get(id).context("unknown proposal")?;
+        ensure!(p.status != Status::Closed, "proposal closed");
         let root = state::directory(self.state, self.pool, false)?;
         let file = root.join(format!("code-{}.lock", digest(id.as_bytes())));
         if let Ok(meta) = file.symlink_metadata() {
