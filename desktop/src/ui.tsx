@@ -47,7 +47,7 @@ export function WorkerNames({ids}:{ids:string[]}){
   return <span className="resourceNames">{ids.map(id=><WorkerLabel id={id} key={id}/>)}</span>
 }
 export function WorkerLabel({id}:{id:string|null|undefined}){
-  return id?<span className="inlineName" title={calledOn(id)&&id}><WorkerMark id={id} size={19}/><span>{workerName(id)}</span></span>:<span className="secondary">Unassigned</span>
+  return id?<span className="inlineName" title={calledOn(id)?id:workerName(id)}><WorkerMark id={id} size={19}/><span>{workerName(id)}</span></span>:<span className="secondary">Unassigned</span>
 }
 /** Who works and with what: the account first, then the model it runs just now. That of a session is chosen where it runs. */
 export function AgentLabel({id}:{id:string}){

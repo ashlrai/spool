@@ -37,9 +37,10 @@ you see one step, waiting. A worker of your own can [tell its steps
 too](protocol.md#tell-what-a-call-is-doing). A [session in the
 cloud](hosted.md#sessions-in-the-cloud) shows its steps on the page of its maker.
 
-Spool keeps the kind of a step, its times and the name of a file or program. After some
-programs, such as `git` and `cargo`, it also keeps up to two plain words, as in `cargo
-test`. It never keeps other arguments, what was said or what is in a file.
+Spool keeps the kind of a step, its times and the name of a file or program, and how many
+tokens of which model the call used. After some programs, such as `git` and `cargo`, it
+also keeps up to two plain words, as in `cargo test`. It never keeps other arguments, what
+was said or what is in a file.
 
 What it adds up to is under [Where the time goes](analytics.md#see-where-the-time-goes).
 

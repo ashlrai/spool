@@ -8,7 +8,7 @@ import { Wordmark } from './Spools'
 import { FleetView, UsageView } from './FleetView'
 import { Community, Home, Work } from './Overview'
 import { Resources, Routes, Together } from './Resources'
-import { Leader, whoAnswers } from './Leader'
+import { Leader, leaderPart, whoAnswers } from './Leader'
 import { Live } from './Live'
 import { Improve } from './Improve'
 import { Sheets } from './Sheets'
@@ -76,7 +76,7 @@ function Topbar({app,state,leader}:{app:App;state:LayoutState;leader:()=>void}){
     <span className="railToggle"><IconButton icon={PanelLeft} text={state.mini?'Expand sidebar':'Collapse sidebar'} run={state.toggleRail}/></span>
     <h2>{place?places[place]:views[app.page]}</h2>
     {s&&<span className="systemState" title={'Ledger checked '+elapsed(s.as_of,app.now)}>
-      <Dot tone={failing(s)?'bad':active?'good':s.queue.paused?'warn':'dim'}/>{nextStatus(s)}</span>}
+      <Dot tone={failing(s)?'bad':active?'good':s.queue.paused?'warn':'dim'}/>{nextStatus(s)}{app.now-s.as_of>60&&', read '+elapsed(s.as_of,app.now)}</span>}
     <span className="push"/>
     <IconButton text="Refresh usage and probes" icon={RefreshCw} busy={app.refreshing} run={()=>app.pull(true)}/>
     <button className="btn" disabled={!s} onClick={()=>{if(app.requireTrust())app.open({type:'work'})}}>
@@ -152,7 +152,7 @@ function Desktop(){
   const customize=()=>setEditing(true)
   const stopEditing=()=>{setEditing(false);document.getElementById('customize')?.focus()}
   // In a small window it lies over the page, so the focus goes into it and back to its button.
-  const showLeader=()=>{app.setPanel(true);requestAnimationFrame(()=>document.getElementById('leader-message')?.focus())}
+  const showLeader=()=>leaderPart(app,'leader-message')?.focus()
   const hideLeader=()=>{app.setPanel(false);document.querySelector<HTMLElement>('.topbar>:last-child')?.focus()}
   const main=useRef<HTMLElement>(null)
   useEffect(()=>{main.current?.scrollTo(0,0)},[app.page])

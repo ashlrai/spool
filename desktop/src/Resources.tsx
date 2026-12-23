@@ -1,11 +1,12 @@
 import { useCallback, useMemo, useState, type KeyboardEvent } from 'react'
-import { ArrowRight, Bot, Box, EyeOff, GripVertical, Laptop, LayoutGrid, List, Plug, RefreshCw, Server, Star, Waypoints, Workflow } from 'lucide-react'
+import { ArrowRight, Bot, EyeOff, GripVertical, Laptop, LayoutGrid, List, Plug, RefreshCw, Server, Star, Waypoints, Workflow } from 'lucide-react'
 import { Brand, brandKey } from './brands'
 import { Bus } from './Bus'
 import { move, owners, standard, type LayoutState, type Owner } from './layout'
 import { absolute, formatNum, jobName, jobsOf, pretty, soloWriters, tones, until, views, workerName, workerState, type Mode } from './model'
 import { counts, inventory, kinds, matches, moment, tally, type Kind, type Row } from './inventory'
 import { Keys, useVault } from './Keys'
+import { hostName } from './names'
 import { SpoolGauge } from './Spools'
 import { Team } from './Team'
 import { FleetMap } from './Topology'
@@ -17,11 +18,10 @@ import { wordsOf } from './vault'
 import './resources.css'
 
 const ways:[Page,string][]=[['routes','Who reads and who writes for each kind of job.'],['memory','Decisions and messages the agents share.'],['network','Deliveries, handoffs and devices as they happen.']]
-const ownerMarks:Partial<Record<Owner,string>>={anthropic:'anthropic',openai:'openai',google:'gemini',xai:'xai',cognition:'devin',zai:'zai'}
 // The first of a long list. The rest is one press away.
 const few=24
 
-export function RowMark({row,size=22}:{row:Pick<Row,'kind'|'mark'|'host'|'key'>;size?:number}){
+export function RowMark({row,size=20}:{row:Pick<Row,'kind'|'mark'|'host'|'key'>;size?:number}){
   if(row.kind!=='computer'&&row.mark)return <Brand id={row.mark} size={size}/>
   const Icon=row.kind==='agent'?Bot:row.key==='host:local'?Laptop:Server
   return <Icon className="rsIcon" size={size-3}/>
@@ -34,17 +34,19 @@ function Account({row:r,app,report,grid,leads}:{row:Row;app:App;report:TopologyR
   const low=left?.share!=null&&left.share<=10
   // Each fact stands once. What is used up and when it starts over is said beside it.
   const note=mode!=='limited'?r.why:r.until&&r.until!==left?.at?'Until '+moment(r.until):left?.share===0?undefined:r.why
+  const when=left&&(left.old??(left.at?(left.ends?'Ends in ':'Resets in ')+until(left.at,s.as_of):left.title))
+  // Nothing said means this computer.
+  const elsewhere=r.host&&r.host!==hostName()
   return <li className={'rsRow rs-'+mode} data-thread={r.mark} onClick={e=>{if(!(e.target as Element).closest('button'))open()}}>
     <span className="rsWho"><RowMark row={r}/><span><button className="rsName" title={r.name} onClick={open}>{r.account??r.name}</button>{r.account&&r.worker?<ModelLine id={r.worker}/>:
       r.kind!=='local'&&r.kind!=='computer'&&<small>{kinds[r.kind]}</small>}</span></span>
-    <span className="rsWhat">{r.account?<span><span>{r.tool}</span></span>:r.detail&&<span title={r.detail}>{r.model&&brandKey(r.model)&&<Brand id={r.model} size={14}/>}<span>{r.detail}</span></span>}
-      {r.host&&<small>{r.host}</small>}</span>
-    <span className="rsLeft">{left?<>
-      {left.share!=null&&(grid?<SpoolGauge left={left.share} old={!!left.old}/>:<i className={'rsBar'+(left.old?' old':low?' low':'')}><i style={{width:left.share+'%'}}/></i>)}
-      {left.share!=null?<button title={left.title+(left.exact?', '+left.exact+' left':'')} className={left.old?'dim':low?'warn':undefined} onClick={()=>app.navigate('usage')}>{left.text} left</button>:
-        left.old?<button className="link" disabled={app.refreshing} onClick={()=>void app.pull(true)}>Check usage</button>:<span>{left.text}</span>}
-      {(left.share!=null||!left.old)&&<small title={left.at?absolute(left.at):left.title}>{left.old??(left.at?(left.ends?'Ends in ':'Resets in ')+until(left.at,s.as_of):left.title)}</small>}
-    </>:id?<span className="dim">No limit set</span>:null}</span>
+    <span className="rsWhat">{r.account?<span title={r.tool}><span>{r.tool}</span></span>:r.detail&&r.detail!==r.name&&<span title={r.detail}>{r.model&&brandKey(r.model)&&<Brand id={r.model} size={14}/>}<span>{r.detail}</span></span>}
+      {elsewhere&&<span>On {r.host}</span>}</span>
+    <span className="rsLeft">{!left?id&&<span className="secondary">No limit set</span>:
+      left.share!=null?<button title={left.title+(left.exact?', '+left.exact+' left':'')+(left.at?'\n'+absolute(left.at):'')} onClick={()=>app.navigate('usage')}>
+        {grid?<SpoolGauge left={left.share} old={!!left.old}/>:<i className={'rsBar'+(left.old?' old':low?' low':'')}><i style={{width:left.share+'%'}}/></i>}
+        <span className={left.old?'secondary':low?'warn':undefined}>{left.text} left</span><small>{when}</small></button>:
+      left.old?<button className="link" disabled={app.refreshing} onClick={()=>void app.pull(true)}>Check usage</button>:<><span>{left.text}</span><small title={left.title}>{when}</small></>}</span>
     <span className="rsState"><span className={'status '+tones[mode]}><Dot tone={tones[mode]}/>{r.state}</span>
       {jobs.length?<small title={jobs.map(j=>j.id).join(', ')}>{jobs.length>1?jobs.length+' jobs':jobName(jobs[0].id)}</small>:note&&<small title={note}>{note}</small>}</span>
     {id&&<span className="rsActs">
@@ -81,7 +83,7 @@ export function Resources({app,state}:{app:App;state:LayoutState}){
   // Until someone arranges them, the providers that agents run on come first.
   const used=(id:Owner)=>Number(rows.some(r=>r.owner===id&&r.worker&&!r.disabled))
   const order=look.order.join()===standard.resources.order.join()?[...look.order].sort((a,b)=>used(b)-used(a)):look.order
-  const agents=rows.filter(r=>r.worker&&!r.disabled),watched=Object.keys(s.windows).length>0
+  const agents=rows.filter(r=>r.worker&&!r.disabled),able=agents.length?agents.filter(r=>r.mode==='working'||r.mode==='ready').length:undefined,watched=Object.keys(s.windows).length>0
   // A computer without an agent says nothing about a factory without agents.
   const groups=order.map(id=>({id,rows:found.filter(r=>r.owner===id)})).filter(g=>g.rows.length&&(agents.length||g.id!=='computers'))
   const visible=groups.filter(g=>!look.hidden.includes(g.id)),hidden=groups.filter(g=>look.hidden.includes(g.id))
@@ -107,18 +109,18 @@ export function Resources({app,state}:{app:App;state:LayoutState}){
     all[all.indexOf(at)+step]?.focus()
   }
   return <div className={'view resources'+(width<800?' rsSlim':'')+(width<600?' rsThin':'')} ref={box}>
-    <div className="intro"><div><h1>Everything</h1>
-      <div className="segmented rsStates" role="group" aria-label="State">{counts(rows.filter(counted),mode).map(c=>
+    <div className="intro"><div><h1>Everything</h1>{able!==undefined&&<p className="lead">{able?able===1?'1 agent can work':formatNum(able)+' agents can work':'No agent can work now'}</p>}
+      <div className="rsStates" role="group" aria-label="State">{counts(rows.filter(counted),mode).map(c=>
         <button key={c.mode} aria-pressed={mode===c.mode} onClick={()=>setMode(mode===c.mode?'':c.mode)}><Dot tone={tones[c.mode]}/>{c.text}</button>)}</div></div>
-      {tools&&<SearchBox app={app} what="accounts"/>}
       <button className="btn" disabled={checking} title="Read usage, sign-ins and what is installed on each computer. This may start MCP servers you have set up."
         onClick={()=>void check()}><RefreshCw size={14} className={checking?'spin':''}/>{checking?'Checking…':'Check now'}</button></div>
     {!app.session?.access.trusted&&<button className="noticeRow" onClick={()=>app.open({type:'access'})}>Review this pool to see the tools, keys and agents on its computers.<ArrowRight size={15}/></button>}
     {error&&<p role="alert" className="errorBox">{error}</p>}
-    {tools&&<div className="filterRow rsFilters">
+    {tools&&<div className="filterRow">
       <div className="segmented" role="group" aria-label="Kind">{(['',...Object.keys(kinds)] as (Kind|'')[]).map(id=>{
         const n=id?rows.filter(r=>r.kind===id).length:rows.length
         return (n>0||kind===id)&&<button key={id} aria-pressed={kind===id} onClick={()=>setKind(id)}>{id?kinds[id]:'All'}<span>{n}</span></button>})}</div>
+      <span className="push"/><SearchBox app={app} what="accounts"/>
       <IconButton icon={Waypoints} text={look.map?'Hide the fleet map':'Show the fleet map'} active={look.map} run={()=>save({map:!look.map})}/>
       <IconButton icon={look.grid?List:LayoutGrid} text={look.grid?'Show as a list':'Show as a grid'} run={()=>save({grid:!look.grid})}/>
     </div>}
@@ -136,7 +138,7 @@ export function Resources({app,state}:{app:App;state:LayoutState}){
           <button className="iconButton rsGrip" aria-label={'Move '+owners[id]+', '+(i+1)+' of '+visible.length} title="Drag, or press the up and down arrow keys" onKeyDown={e=>{
             const step=e.key==='ArrowDown'?1:e.key==='ArrowUp'?-1:0,grip=e.currentTarget
             if(step){e.preventDefault();place(id,visible[i+step]?.id);requestAnimationFrame(()=>grip.focus())}}}><GripVertical size={14}/></button>
-          <h2>{ownerMarks[id]?<Brand id={ownerMarks[id]!} size={17}/>:id==='computers'?<Laptop size={16}/>:<Box size={16}/>}{owners[id]}</h2><span className="caption">{tally(list)}</span>
+          <h2>{owners[id]}</h2>{list.length>3&&<span className="secondary">{tally(list)}</span>}
           <span className="push"/><IconButton icon={EyeOff} text={'Hide '+owners[id]} run={()=>save({hidden:[...look.hidden,id]})}/></header>
         <ul>{(whole?list:list.slice(0,few)).map(r=><Account key={r.key} row={r} app={app} report={report} grid={look.grid} leads={!!r.worker&&leads.has(r.worker)}/>)}</ul>
         {!whole&&<button className="link" onClick={()=>setFull([...full,id])}>Show {list.length-few} more</button>}

@@ -320,7 +320,7 @@ impl Desk<'_, '_> {
             state: State::Landed,
             issue: Some(number),
             judge: None,
-            again: false,
+            first_judge: None,
             title: Some(pull.title.clone()),
             why: Some(format!("It came in as #{id}, for the job in #{number}.")),
             by: Some(pull.by.clone()),

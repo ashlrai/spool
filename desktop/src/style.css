@@ -295,7 +295,7 @@ tr:has(.rowButton):hover td{background-color:var(--float)}
 .spin{animation:spin .88s linear infinite}
 @keyframes spin{to{transform:rotate(360deg)}}
 @media(min-width:1550px){:root{--leader:360px}}
-@media(max-width:1300px){:root{--rail:206px;--leader:304px;--pad:24px}}
+@media(max-width:1300px){:root{--leader:304px;--pad:24px}}
 .shell.mini{--rail:60px}
 .mini .rail .brand{padding:0;justify-content:center}.mini :is(.workspace,.railLink,.modeButton){grid-template-columns:28px;padding:0 4px}
 .mini .rail .brand strong,.mini .railLink span,.mini .railLink kbd,.mini .workspace b,.mini .workspace svg:last-child,.mini .modeButton span,.mini .modeButton svg{display:none}
