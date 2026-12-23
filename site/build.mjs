@@ -158,9 +158,10 @@ const facts = {
   day: long(release.date),
   sizes: `${Math.min(...sizes)} to ${Math.max(...sizes)} MB`,
   ...Object.fromEntries(apps.map(([target, { url }]) => [target, url])),
-  'macos first': release.notarized
-    ? 'Unzip it and move Spool to Applications. macOS asks once whether you want to open it.'
-    : `Unzip it and move Spool to Applications. Apple has not checked this app, so macOS stops it once: open it, click <b>Done</b>, then <a href="https://support.apple.com/en-us/102445">Open Anyway</a> in System Settings, under Privacy &amp; Security.`,
+  // A Mac app comes as a disk image. Older releases have only a zip.
+  'macos first': (apps[0][1].url.endsWith('.dmg') ? 'Open it and drag Spool into Applications. ' : 'Unzip it and move Spool to Applications. ') + (release.notarized
+    ? 'macOS asks once whether you want to open it.'
+    : `Apple has not checked this app, so macOS stops it once: open Spool, click <b>Done</b>, then <a href="https://support.apple.com/en-us/102445">Open Anyway</a> in System Settings, under Privacy &amp; Security.`),
   written: written
     ? `Spool’s own agents wrote <a href="${REPO}/commits/main?author=spool@localhost">${written.toLocaleString('en-US')} of its ${all.toLocaleString('en-US')} changes</a> so far.`
     : 'Agents write most of Spool.',

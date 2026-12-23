@@ -589,6 +589,7 @@ fn prepare(
         let Ok(mut choice) = choose(ledger) else {
             let mut roomy = ledger.clone();
             roomy.pending.clear();
+            roomy.sessions.clear();
             if let Err(nobody) = choose(&roomy) {
                 roomy.full.clear();
                 let may = |id: &String| !ledger.off.contains(id) && engine.allowed(id).is_ok();

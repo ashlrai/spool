@@ -5,7 +5,7 @@ use crate::{
     hands,
     models::name,
     prices::{Bill, Used},
-    show,
+    queue, show,
     spec::Map,
     store::{Record, now, record_head, spread},
     trace,
@@ -34,7 +34,7 @@ pub struct Options {
     pub(crate) all: bool,
 }
 
-#[derive(Serialize)]
+#[derive(Default, Serialize)]
 pub(crate) struct Call {
     /// Which event of the record sent it. Its steps are kept by this number.
     #[serde(skip)]
@@ -388,6 +388,39 @@ pub fn run(state: &Path, options: &Options) -> Result<Value> {
             run: record.id,
         }
     })?;
+    // A session on a maker's own computer has no run here. It is one call.
+    let away = queue::improve::away(state).into_iter();
+    rows.extend(
+        away.filter(|a| a.end.is_none() || a.at() >= since)
+            .map(|a| {
+                let mark = |at| Mark {
+                    at,
+                    kind: "passed",
+                    step: 1,
+                    worker: None,
+                    from: None,
+                };
+                Run {
+                    run: a.job,
+                    job: None,
+                    status: a.status.into(),
+                    units: a.units,
+                    marks: a.passed.into_iter().map(mark).collect(),
+                    calls: vec![Call {
+                        way: a.worker.clone(),
+                        worker: a.worker,
+                        role: "writer".into(),
+                        step: 1,
+                        start: a.start,
+                        end: a.end,
+                        elapsed_ms: a.end.map(|end| (end - a.start) * 1000).filter(|ms| *ms > 0),
+                        outcome: a.outcome,
+                        ..Call::default()
+                    }],
+                    hands: None,
+                }
+            }),
+    );
     let mut report = json!({
         "version":1, "as_of":as_of, "since":since,
         "unreadable":unreadable, "truncated":truncated
