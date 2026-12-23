@@ -2486,6 +2486,18 @@ fn a_note_is_refused_when_the_run_ended_before_its_receipt() {
 }
 
 #[test]
+fn a_note_for_a_verified_job_points_to_revise() {
+    let q = Queue::new();
+    q.add("done", &["a"], 0);
+    q.json(&["work"]);
+    q.status("done", "verified", 1);
+    let refused = q.note("done", "PRIVATE_NOTE", 2);
+    let said = refused["error"].as_str().unwrap();
+    assert!(said.contains("done is verified"), "{said}");
+    assert!(said.contains("`spool queue revise done --id "), "{said}");
+}
+
+#[test]
 fn a_note_that_misses_the_last_call_is_reported_unread() {
     let q = Queue::new();
     q.add("solo", &["a"], 0);

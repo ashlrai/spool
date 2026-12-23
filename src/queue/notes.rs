@@ -161,10 +161,14 @@ impl Queue<'_> {
         // A repeated click or retried command must not send the text twice. Its
         // first answer can be lost, so confirm it even after the job finished.
         let duplicate = notes.iter().any(|note| note.text == text);
-        ensure!(
-            duplicate || reachable(&entry, self.record(&entry).as_ref()),
-            "this job will not call another agent, so no agent would read a note"
-        );
+        if !duplicate && !reachable(&entry, self.record(&entry).as_ref()) {
+            if entry.status == Status::Verified {
+                bail!(
+                    "{id} is verified, so no agent would read a note; use `spool queue revise {id} --id <new-id>` to send the change back"
+                );
+            }
+            bail!("this job will not call another agent, so no agent would read a note");
+        }
         // The hosted runner accepts one exact public request. Any extra text
         // would make it stop after the call was already reserved.
         let mission: Mission = read(&self.path(id).join("mission.json"))?;
