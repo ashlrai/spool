@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import tempfile
 import time
@@ -29,6 +30,24 @@ def missing_grants(pool, resource, allowed):
     if resource.get("host"):
         required.append("ssh")
     return [kind for kind in required if kind not in allowed]
+
+
+def run_process(argv, cwd, env, timeout):
+    with subprocess.Popen(argv, cwd=cwd, env=env, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, text=True,
+                          start_new_session=os.name == "posix") as child:
+        try:
+            stdout, stderr = child.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            if os.name == "posix":
+                try:
+                    os.killpg(child.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            else:
+                child.kill()
+            raise
+        return subprocess.CompletedProcess(argv, child.returncode, stdout, stderr)
 
 
 def measure(args):
@@ -83,8 +102,7 @@ def measure(args):
             left = args.timeout if deadline is None else deadline - time.monotonic()
             if left <= 0:
                 raise ValueError("timed out before the first proven change")
-            out = subprocess.run(argv, cwd=cwd, env=env, capture_output=True,
-                                 text=True, timeout=left)
+            out = run_process(argv, cwd, env, left)
             if out.returncode:
                 raise ValueError(f"{Path(argv[0]).name} {argv[1]} exited {out.returncode}: "
                                  f"{out.stderr.strip() or out.stdout.strip()}")
