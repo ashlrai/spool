@@ -137,6 +137,15 @@ def claude_meter(value):
     return (total - used) * 10000 // total
 
 
+def meter_row(row):
+    require(
+        isinstance(row, (list, tuple))
+        and len(row) == 3
+        and all(isinstance(cell, str) for cell in row)
+    )
+    return row
+
+
 def fingerprint(data):
     raw = json.dumps(data, separators=(",", ":"), ensure_ascii=True).encode()
     return hashlib.sha256(raw).hexdigest()
@@ -249,11 +258,7 @@ def normalize(source, rows, zone, now, mappings, grant=None, account=None):
     if source == "claude":
         require(isinstance(rows, (list, tuple)))
         for row in rows:
-            require(
-                isinstance(row, (list, tuple))
-                and len(row) == 3
-                and all(isinstance(cell, str) for cell in row)
-            )
+            meter_row(row)
             by_label.setdefault(row[0], []).append(row)
     for key, dest in mapped.items():
         evidence = None
@@ -264,13 +269,7 @@ def normalize(source, rows, zone, now, mappings, grant=None, account=None):
                 require(end <= now + 86400)
         elif source == "grok":
             require(isinstance(rows, (list, tuple)) and len(rows) == 1)
-            row = rows[0]
-            require(
-                isinstance(row, (list, tuple))
-                and len(row) == 3
-                and all(isinstance(cell, str) for cell in row)
-            )
-            label, value, reset = row
+            label, value, reset = meter_row(rows[0])
             require(label == "weekly" and value.endswith("% used"))
             match = re.fullmatch(
                 r"Resets ([A-Z][a-z]{2} [0-9]{1,2}, [0-9]{4}) \(UTC\)", reset
