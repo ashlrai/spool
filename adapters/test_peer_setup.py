@@ -732,3 +732,15 @@ class PeerSetupTests(unittest.TestCase):
         self.assertEqual(set(self.folder.iterdir()), {self.worker, self.backup, *keep})
         for path in keep:
             self.assertEqual(path.read_bytes(), b"keep")
+
+    def test_repeated_upgrades_load_libc_once(self):
+        import ctypes
+        self.prior()
+        current = BEFORE
+        with patch.object(ctypes, "CDLL", wraps=ctypes.CDLL) as load:
+            for step in range(10):
+                data = f"raise RuntimeError('worker {step}')\n".encode()
+                sha = hashlib.sha256(data).hexdigest()
+                self.call("upgraded", current, data.hex(), current=sha, backup=current, sha=sha)
+                current = sha
+        self.assertLessEqual(load.call_count, 1)

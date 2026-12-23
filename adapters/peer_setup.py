@@ -20,6 +20,7 @@ BESIDE = "fence.py"
 FENCE = None
 LIMIT = 1024 * 1024
 DIGEST = re.compile("[a-f0-9]{64}")
+RENAME = {}
 
 
 class Changed(Exception):
@@ -88,12 +89,16 @@ def move(folder, source, target, exchange):
     # Python's os.replace can destroy an unreviewed concurrent edit. Require
     # native no-clobber creation or a swap that keeps both entries intact.
     import ctypes as c
-    libc = c.CDLL(None, use_errno=True)
-    require(sys.platform in ("darwin", "linux"))
-    name, create = ("renameatx_np", 4) if sys.platform == "darwin" else ("renameat2", 1)
-    rename = getattr(libc, name, None)
-    require(rename is not None)
-    rename.argtypes = [c.c_int, c.c_char_p, c.c_int, c.c_char_p, c.c_uint]
+    entry = RENAME.get(sys.platform)
+    if entry is None:
+        libc = c.CDLL(None, use_errno=True)
+        require(sys.platform in ("darwin", "linux"))
+        name, create = ("renameatx_np", 4) if sys.platform == "darwin" else ("renameat2", 1)
+        rename = getattr(libc, name, None)
+        require(rename is not None)
+        rename.argtypes = [c.c_int, c.c_char_p, c.c_int, c.c_char_p, c.c_uint]
+        entry = RENAME[sys.platform] = (libc, rename, create)
+    _, rename, create = entry
     if rename(folder, os.fsencode(source), folder, os.fsencode(target), 2 if exchange else create) != 0:
         if c.get_errno() in (errno.EEXIST, errno.ENOENT):
             raise Changed()
