@@ -5,7 +5,7 @@ import { createInterface } from 'node:readline'
 import { join, resolve } from 'node:path'
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import type { Operation, Workspace } from '../src/types'
+import type { Operation, Snapshot, Workspace } from '../src/types'
 
 const ext = process.platform==='win32'?'.exe':''
 const host = /^host: (\S+)/m.exec(execFileSync('rustc',['-vV'],{encoding:'utf8'}))![1]
@@ -100,10 +100,12 @@ export const test=base.extend<{native:ReturnType<typeof nativeBridge>}>({
   }
 })
 
-/** From now on the page gets this answer, or this error, as if the factory had given it. */
+/** From now on the page gets this answer, or this error, as if the factory had given it.
+ * A snapshot is always one of right now, since the page drops what is older than the last true one. */
 export const answer=(page:Page,op:Operation['op'],value:unknown,fails=false)=>page.evaluate(([op,value,fails])=>{
   const shell=(window as unknown as {__TAURI_INTERNALS__:{invoke:(command:string,frame:Frame)=>unknown}}).__TAURI_INTERNALS__,real=shell.invoke
-  shell.invoke=(command,frame)=>frame.request.op===op?Promise[fails?'reject':'resolve'](value):real(command,frame)
+  const now=()=>op==='snapshot'&&!fails?{...value as Snapshot,as_of:Math.floor(Date.now()/1000)}:value
+  shell.invoke=(command,frame)=>frame.request.op===op?Promise[fails?'reject':'resolve'](now()):real(command,frame)
 },[op,value,fails] as const)
 export function createFleet(root:string) {
   const python=process.platform==='win32'?'python':'python3'
