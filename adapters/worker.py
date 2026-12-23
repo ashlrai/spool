@@ -236,9 +236,8 @@ def counts(usage, **about):
     told = {}
     for name, value in (usage or {}).items():
         told.update(value if isinstance(value, dict) else {name: value})
-    prompt, everything = told.get("prompt_tokens"), told.get("total_tokens")
-    if type(prompt) is int and type(everything) is int:
-        told["completion_tokens"] = everything - prompt  # At xAI only the total has the thinking.
+    with suppress(KeyError, TypeError):  # At xAI only the total has the thinking.
+        told["completion_tokens"] = told["total_tokens"] - told["prompt_tokens"]
     names = {part: next((name for name in names.split() if told.get(name) is not None), None) for part, names in COUNTS.items()}
     row = {part: told[name] for part, name in names.items() if name}
     if any(type(n) is not int or n < 0 for n in row.values()) or not any(row.values()):
@@ -246,7 +245,7 @@ def counts(usage, **about):
     if "input" in row:
         row["input"] = max(0, row["input"] - sum(row[part] for part in ("cached", "written") if names[part] in WITHIN))
     about["fast"] = about.get("fast") or told.get("speed") == "fast"
-    return {**{k: v for k, v in about.items() if v}, **row}
+    return {**{k: v for k, v in about.items() if v and isinstance(v, (str, int))}, **row}
 
 
 def at_the_end(event):

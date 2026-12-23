@@ -40,7 +40,7 @@ fn each(mut sums: Sums, name: &'static str) -> Option<Sums> {
     let count = sums.remove(name).filter(|n| *n > 0)?;
     sums.retain(|name, _| !["calls", "finished"].contains(name));
     for sum in sums.values_mut() {
-        *sum = (*sum + count / 2) / count;
+        *sum /= count;
     }
     sums.insert(name, count);
     Some(sums)

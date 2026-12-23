@@ -193,17 +193,19 @@ class StepTests(unittest.TestCase):
         helper = by("claude-haiku-5-5", "m2", dict(input_tokens=50, output_tokens=20), parent_tool_use_id="c")
         helper["message"]["stop_reason"] = "end_turn"
         # Each part of an answer repeats its counts, and those of its output are not real yet.
-        lines = [CLAUDE[0], by("claude-opus-5-6", "m1", first), by("claude-opus-5-6", "m1", first), helper, by("<synthetic>", "m3", dict(input_tokens=0, output_tokens=0)), 0.3]
+        opus = lambda key, usage: by("claude-opus-5-6", key, usage)
+        lines = [CLAUDE[0], opus("m1", first), opus("m1", first), helper, by("<synthetic>", "m3", dict(input_tokens=0, output_tokens=0)),
+                 opus("m4", dict(input_tokens=1, output_tokens=1, speed="fast")), opus("m5", dict(input_tokens=0, output_tokens=1)), 0.3]
         models = {
             "claude-haiku-5-5": dict(inputTokens=50, outputTokens=20, cacheReadInputTokens=0, cacheCreationInputTokens=0, webSearchRequests=0, costUSD=0.1),
             "claude-opus-5-6[1m]": dict(inputTokens=4, outputTokens=90, thinkingTokens=70, cacheReadInputTokens=300, cacheCreationInputTokens=100, cacheCreationEphemeral1hInputTokens=60),
         }
         end = dict(CLAUDE[-1], result=REPLY, usage=dict(first, output_tokens=90), modelUsage=models)
-        opus = dict(model="claude-opus-5-6", fast=True, input=4, cached=300, written=100, written_long=60)
-        so_far = [opus, dict(model="claude-haiku-5-5", input=50, output=20)]
+        fast = dict(model="claude-opus-5-6", fast=True, input=5, cached=300, written=100, written_long=60)
+        so_far = [fast, dict(model="claude-haiku-5-5", input=50, output=20), dict(model="claude-opus-5-6", input=0)]
         done, _ = self.call("claude", [*lines, end])
         self.assertEqual((json.loads(done.stdout)["tokens"], self.used[-2]), (564, so_far))
-        self.assertEqual(self.used[-1], [dict(opus, model="claude-opus-5-6[1m]", output=90, thinking=70), dict(model="claude-haiku-5-5", input=50, cached=0, written=0, output=20)])
+        self.assertEqual(self.used[-1], [dict(fast, model="claude-opus-5-6[1m]", input=4, output=90, thinking=70), dict(model="claude-haiku-5-5", input=50, cached=0, written=0, output=20)])
         # What a stopped call told until then is what it cost at least, and a failed one still counts.
         done, _ = self.call("claude", [*lines, 5], "--timeout", "1")
         self.assertEqual((done.returncode, self.used[-1]), (68, so_far))
@@ -223,7 +225,9 @@ class StepTests(unittest.TestCase):
         steps = worker.Steps()
         usage = lambda *n: dict(zip(("input_tokens", "output_tokens", "thinking_tokens", "cache_read_tokens"), n), total_tokens=n[0] + n[1])
         step = lambda n, *used: {"event": "step_update", "step_update": {"step_index": n, "state": "DONE", "step_type": "agent_response", **({"usage": usage(*used)} if used else {})}}
-        for event in (step(0), step(3, 9000, 1, 0, 0), step(3, 10418, 589, 551, 8113), step(4, 116, 7, 0, None), step(5, -1, 7, 0, 0)):
+        odd = step(6)
+        odd["step_update"]["usage"] = "much"
+        for event in (step(0), step(3, 9000, 1, 0, 0), step(3, 10418, 589, 551, 8113), step(4, 116, 7, 0, None), step(5, -1, 7, 0, 0), odd):
             steps.feed(event)
         self.assertEqual(steps.used(), [dict(input=10534, output=596, thinking=551, cached=8113)])
         steps.feed({"event": "result", "result": {"status": "ERROR", "usage": {}}})
@@ -239,13 +243,14 @@ class StepTests(unittest.TestCase):
         self.assertEqual(self.used[0][0]["input"], 10**6 + 29)
 
     def test_windows_tells_it_once_the_call_has_ended(self):
-        with mock.patch.dict(os.environ, LC_SPOOL_TRACE="1"), mock.patch.object(worker.os, "write"):
-            steps = worker.Steps()
-        with mock.patch.object(worker, "WINDOWS", True), tempfile.TemporaryFile() as output:
-            with self.assertRaises(ZeroDivisionError), steps.follow(output, "."):
-                output.write(b"no event\n" + json.dumps(CODEX[-1]).encode() + b"\n")
-                1 / 0
-        self.assertEqual(steps.used(), [dict(input=1, cached=4, output=2)])
+        for asked, used in ("1", [dict(input=1, cached=4, output=2)]), ("0", []):
+            with mock.patch.dict(os.environ, LC_SPOOL_TRACE=asked), mock.patch.object(worker.os, "write"):
+                steps = worker.Steps()
+            with mock.patch.object(worker, "WINDOWS", True), tempfile.TemporaryFile() as output:
+                with self.assertRaises(ZeroDivisionError), steps.follow(output, "."):
+                    output.write(b"no event\n" + json.dumps(CODEX[-1]).encode() + b"\n")
+                    1 / 0
+            self.assertEqual(steps.used(), used)
 
     def test_a_command_in_the_shell_of_the_fence_is_a_command(self):
         given = {"command": "npx playwright test --key hunter2", "seconds": 60}

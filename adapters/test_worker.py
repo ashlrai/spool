@@ -419,6 +419,9 @@ if sys.stdin.readline():
                     response=json.dumps(ANSWER), usage=dict(total_tokens=123))
         final = dict(event="result", result=data)
         self.assertEqual(parse([user, done, final]), (data["response"], 123))
+        # Its total leaves out what came from the cache.
+        usage = dict(input_tokens=100, output_tokens=23, cache_read_tokens=877, total_tokens=123)
+        self.assertEqual(parse([user, done, dict(event="result", result=dict(data, usage=usage))])[1], 1000)
         for bad in (
             [user, done], [user, final], [done, final], [user, user, done, final],
             [user, done, final, final], [user, done, final, done],
@@ -1816,7 +1819,7 @@ print("You are not authenticated.")
 
     def test_an_api_tells_what_its_answer_used_even_when_that_is_useless(self):
         self.env["LC_SPOOL_TRACE"] = "1"
-        openai = dict(prompt_tokens=100, completion_tokens=7, total_tokens=107,
+        openai = dict(prompt_tokens=100, completion_tokens=7,
                       prompt_tokens_details=dict(cached_tokens=60, cache_write_tokens=30),
                       completion_tokens_details=dict(reasoning_tokens=5))
         xai = dict(prompt_tokens=32, completion_tokens=9, total_tokens=135,
@@ -1825,7 +1828,9 @@ print("You are not authenticated.")
                       cache_creation=dict(ephemeral_5m_input_tokens=15, ephemeral_1h_input_tokens=5), service_tier="priority")
         cut = dict(finish_reason="length", message=dict(content="{"))
         for provider, body, used in (
-            ("openai", dict(choices=[cut], usage=openai, service_tier="priority"),
+            ("openai", dict(choices=[cut], usage=dict(openai, total_tokens=107), service_tier="priority"),
+             dict(fast=True, input=10, cached=60, written=30, output=7, thinking=5)),
+            ("openai", dict(choices=[cut], usage=openai, service_tier="fast"),
              dict(fast=True, input=10, cached=60, written=30, output=7, thinking=5)),
             ("openai", dict(choices=[cut], usage=openai, service_tier="default"),
              dict(input=10, cached=60, written=30, output=7, thinking=5)),
@@ -1835,15 +1840,20 @@ print("You are not authenticated.")
             ("anthropic", dict(stop_reason="max_tokens", content=[], usage=claude),
              dict(input=10, cached=30, written=20, written_long=5, output=1)),
             ("ollama", dict(done=True, done_reason="length", prompt_eval_count=9, eval_count=2), dict(input=9, output=2)),
+            ("ollama", dict(done=True, done_reason="length", eval_count=2, model=["odd"]), dict(output=2)),
             ("openai", dict(choices=[cut], usage=dict(total_tokens=107)), None),
-            ("openai", dict(choices=[cut], usage=dict(openai, prompt_tokens="100")), None),
         ):
             with self.subTest(provider, used=used):
-                done = self.invoke_mock_http(provider, 200, dict(body, model="exact-1"))
+                done = self.invoke_mock_http(provider, 200, dict(dict(model="exact-1"), **body))
                 self.assertEqual(done.returncode, 68, done.stderr)
                 rows = [json.loads(line) for line in done.stderr.splitlines() if line.startswith(b"{")]
                 said = [row["used"] for row in rows if "used" in row]
-                self.assertEqual(said, [[dict(used, model="exact-1", requests=1)]] if used else [])
+                model = {} if "model" in body else dict(model="exact-1")
+                self.assertEqual(said, [[dict(used, requests=1, **model)]] if used else [])
+        # An odd count costs no answer.
+        for usage in (None, dict(total_tokens=11, prompt_tokens="9"), dict(total_tokens=11, prompt_tokens=9.5)):
+            done = self.invoke_mock_http("openai", 200, dict(CHAT, usage=usage))
+            self.assertEqual((done.returncode, b"used" in done.stderr), (0, False), done.stderr)
 
     def test_anthropic_cache_tokens_count_toward_usage(self):
         usage = dict(

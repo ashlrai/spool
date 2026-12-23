@@ -342,6 +342,8 @@ mod tests {
             ("GLM-5.4", "glm-5.4"),
             ("grok-4.20-0309-reasoning", "grok-4.20-0309-reasoning"),
             ("gpt-5-2026-10-20-sol", "gpt-5-2026-10-20-sol"),
+            ("one-20b-turbo", "one-20b-turbo"),
+            ("one-200", "one-200"),
         ] {
             assert_eq!(plain(told), name);
         }
