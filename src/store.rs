@@ -51,7 +51,7 @@ pub(crate) fn spread<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Syn
         done
     };
     let mut done = std::thread::scope(|scope| {
-        let start = |_| std::thread::Builder::new().spawn_scoped(scope, &some).ok();
+        let start = |_| std::thread::Builder::new().spawn_scoped(scope, some).ok();
         let helpers = 1..THREADS.min(items.len().div_ceil(PART));
         let helpers: Vec<_> = helpers.filter_map(start).collect();
         let mut done = some();
