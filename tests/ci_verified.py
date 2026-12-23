@@ -16,6 +16,32 @@ MAX_LINES = 15
 MAX_SNIPPET_CHARS = 1500
 MAX_COMMENT_CHARS = 60000
 
+def gate_ok(
+    plan_result: str,
+    same_tree: bool,
+    run_macos_1: bool,
+    run_macos_2: bool,
+    results: dict[str, str],
+) -> tuple[bool, list[str]]:
+    """Return (passed, reasons). Skipped jobs count as green only when planned."""
+    reasons: list[str] = []
+    if plan_result != "success":
+        reasons.append(f"plan={plan_result or 'missing'}")
+    expected = {
+        "check": not same_tree,
+        "windows": not same_tree,
+        "macos_1": (not same_tree) and run_macos_1,
+        "macos_2": (not same_tree) and run_macos_2,
+    }
+    for name, must_run in expected.items():
+        res = results.get(name, "")
+        if must_run:
+            if res != "success":
+                reasons.append(f"{name}={res or 'missing'}")
+        elif res not in ("success", "skipped"):
+            reasons.append(f"{name}={res or 'missing'}")
+    return (not reasons, reasons)
+
 
 def rerun_command(check_id: str, command: str | None = None) -> str:
     if command:
@@ -165,7 +191,7 @@ def fetch_failed_jobs(repo: str, run_id: str, token: str, opener=urllib.request.
         for job in jobs
         if isinstance(job, dict)
         and job.get("name") != "Verified"
-        and job.get("conclusion") != "success"
+        and job.get("conclusion") not in ("success", "skipped")
     ]
 
 
@@ -204,10 +230,24 @@ def main(argv: list[str] | None = None) -> int:
 
     reports = load_reports(reports_dir)
     failed_jobs = fetch_failed_jobs(repo, run_id, token)
+    plan_result = os.environ.get("PLAN_RESULT", "success")
+    same_tree = os.environ.get("SAME_TREE", "").lower() == "true"
+    run_macos_1 = os.environ.get("RUN_MACOS_1", "true").lower() == "true"
+    run_macos_2 = os.environ.get("RUN_MACOS_2", "true").lower() == "true"
     needs_results = {
+        "plan": plan_result,
         "check": os.environ.get("CHECK_RESULT", ""),
+        "macos_1": os.environ.get("MACOS_1_RESULT", ""),
+        "macos_2": os.environ.get("MACOS_2_RESULT", ""),
         "windows": os.environ.get("WINDOWS_RESULT", ""),
     }
+    if args and args[0] == "--check-gate":
+        ok, reasons = gate_ok(plan_result, same_tree, run_macos_1, run_macos_2, needs_results)
+        if ok:
+            print("All verification jobs passed.")
+            return 0
+        print("Verification failed: " + ", ".join(reasons), file=sys.stderr)
+        return 1
     body = format_comment(reports, sha=sha, run_url=run_url, failed_jobs=failed_jobs, needs_results=needs_results)
 
     summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "")

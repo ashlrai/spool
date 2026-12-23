@@ -251,6 +251,7 @@ exit "$RESULT"
     def test_the_gate_waits_for_every_job_that_checks_a_change(self):
         text = (release.ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         rows = re.findall(r"\{name: ([\w ]+), .*part: (\d)/(\d)", text)
+        rows += re.findall(r"name: (macOS \d)\n(?:.|\n)*?--part (\d)/(\d)", text)
         count = len(re.search(r"part: \[(.*?)\]", text)[1].split(","))
         self.assertIn(f"tests/windows.py ${{{{ matrix.part }}}}/{count}", text)
         rows += [(f"Windows {k}", k, count) for k in range(1, count + 1)]
@@ -632,6 +633,25 @@ exit "$RESULT"
             release.draft(TAG, SHA, self.root)
         self.assertFalse(self.call)
         self.assertIsNone(self.uploaded)
+
+    def test_gate_accepts_green_verified_with_skipped_macos_or_same_tree_jobs(self):
+        self.jobs = [
+            {"name": n, "head_sha": SHA, "status": "completed",
+             "conclusion": "skipped" if n.startswith("macOS") else "success"}
+            for n in sorted(release.REQUIRED_CI)
+        ] + [{"name": "Verified", "head_sha": SHA, "status": "completed", "conclusion": "success"}]
+        with patch.object(release, "run", side_effect=self.fake_gh):
+            release.check_ci(SHA)
+
+    def test_gate_rejects_skipped_jobs_when_verified_is_missing_or_failed(self):
+        self.jobs = [
+            {"name": n, "head_sha": SHA, "status": "completed",
+             "conclusion": "skipped" if n.startswith("macOS") else "success"}
+            for n in sorted(release.REQUIRED_CI)
+        ] + [{"name": "Verified", "head_sha": SHA, "status": "completed", "conclusion": "failure"}]
+        with patch.object(release, "run", side_effect=self.fake_gh):
+            with self.assertRaises(release.ReleaseError):
+                release.check_ci(SHA)
 
 
 if __name__ == "__main__":

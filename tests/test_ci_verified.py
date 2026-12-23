@@ -144,6 +144,48 @@ class VerifiedCommentTests(unittest.TestCase):
             "python -B tests/rust.py run community",
         )
 
+    def test_gate_ok_allows_planned_skips_and_rejects_unexpected_skips(self):
+        ok, reasons = ci_verified.gate_ok(
+            "success",
+            False,
+            False,
+            False,
+            {"check": "success", "macos_1": "skipped", "macos_2": "skipped", "windows": "success"},
+        )
+        self.assertTrue(ok, reasons)
+
+        # Same-tree push on main skips all check jobs cleanly.
+        ok, reasons = ci_verified.gate_ok(
+            "success",
+            True,
+            False,
+            False,
+            {"check": "skipped", "macos_1": "skipped", "macos_2": "skipped", "windows": "skipped"},
+        )
+        self.assertTrue(ok, reasons)
+
+        # Unexpected skip when planner said macos_1 must run MUST fail.
+        ok, reasons = ci_verified.gate_ok(
+            "success",
+            False,
+            True,
+            False,
+            {"check": "success", "macos_1": "skipped", "macos_2": "skipped", "windows": "success"},
+        )
+        self.assertFalse(ok)
+        self.assertIn("macos_1=skipped", reasons)
+
+        # Failed planner MUST fail even if downstream jobs were skipped.
+        ok, reasons = ci_verified.gate_ok(
+            "failure",
+            True,
+            False,
+            False,
+            {"check": "skipped", "macos_1": "skipped", "macos_2": "skipped", "windows": "skipped"},
+        )
+        self.assertFalse(ok)
+        self.assertIn("plan=failure", reasons)
+
 
 if __name__ == "__main__":
     unittest.main()
