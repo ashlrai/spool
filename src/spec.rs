@@ -648,7 +648,7 @@ impl Mission {
             );
             let path = root.join(name);
             ensure!(
-                path.canonicalize()? == path && path.is_file(),
+                find(&path)? == path && path.is_file(),
                 "input file {name} must be a regular file without symlinks. Replace it or remove it from files"
             );
             bytes += fs::metadata(&path)?.len();

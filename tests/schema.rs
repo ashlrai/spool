@@ -478,6 +478,32 @@ fn rust_names_an_input_file_that_is_not_utf8_text() {
 }
 
 #[test]
+fn rust_names_a_missing_input_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write(root, "pool.json", &pool());
+    let mut m = mission();
+    m["files"] = json!(["missing_input"]);
+    m["writable"] = json!(["missing_input"]);
+    write(root, "mission.json", &m);
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .args(["queue", "inspect", "mission.json"])
+        .current_dir(root)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stderr),
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert!(
+        text.contains("cannot find ") && text.contains("missing_input"),
+        "{text}"
+    );
+}
+
+#[test]
 fn rust_counts_verifier_hint_characters_not_bytes() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
