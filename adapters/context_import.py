@@ -101,7 +101,12 @@ def safe_text(text):
 
 
 def source_file(path, limit):
-    require(path.is_absolute() and path.resolve(strict=True) == path, "source_path")
+    require(path.is_absolute(), "source_path")
+    try:
+        resolved = path.resolve(strict=True)
+    except OSError:
+        raise Refused("source_path")
+    require(resolved == path, "source_path")
     info = path.lstat()
     require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, "not_regular")
     require(0 < info.st_size <= limit, "source_size")

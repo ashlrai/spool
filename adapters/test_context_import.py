@@ -427,6 +427,14 @@ class Import(unittest.TestCase):
                     self.convert(*save)
                 self.assertEqual(self.run_adapter(save, ok=False)["reason"], "output_path")
 
+    def test_missing_or_file_source_path_reports_source_path(self):
+        for path in (self.root / "missing.md", self.note / "missing.md"):
+            args = self.args("markdown", path)
+            with self.subTest(path=str(path)):
+                with self.assertRaisesRegex(converter.Refused, "source_path"):
+                    self.convert(*args)
+                self.assertEqual(self.run_adapter(args, ok=False)["reason"], "source_path")
+
     @unittest.skipUnless(ENGINE, "set SPOOL_BIN for native team import verification")
     def test_real_spool_import_requires_second_review_and_keeps_local_only(self):
         exe = Path(ENGINE).resolve(strict=True)
