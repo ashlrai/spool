@@ -293,11 +293,18 @@ pub fn table(report: &Value) -> String {
         }
     }
     // What a job takes, where somebody knows it.
-    let known: Vec<_> = report["accounts"].as_array().into_iter().flatten()
+    let known: Vec<_> = report["accounts"]
+        .as_array()
+        .into_iter()
+        .flatten()
         .filter(|a| a["cost"]["jobs"].is_u64())
         .filter_map(|a| Some((a["name"].as_str()?, a["cost"]["says"].as_str()?)))
         .collect();
-    let width = known.iter().map(|(name, _)| name.chars().count()).max().unwrap_or(0);
+    let width = known
+        .iter()
+        .map(|(name, _)| name.chars().count())
+        .max()
+        .unwrap_or(0);
     let mut takes = String::new();
     for (name, says) in known {
         write!(takes, "\n{name:width$}  {says}").unwrap();
