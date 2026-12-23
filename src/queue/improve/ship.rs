@@ -37,10 +37,10 @@ const AGAIN: &str = "What failed on GitHub runs once more";
 pub struct Ship {
     /// The Git remote to deliver to, on GitHub.
     #[serde(default = "remote")]
-    remote: String,
+    pub(super) remote: String,
     /// The branch there that changes are merged into.
     #[serde(default = "into")]
-    into: String,
+    pub(super) into: String,
     /// Begin a request at most this often, and only once the last one is merged.
     /// Changes in between go out together.
     #[serde(default = "often")]

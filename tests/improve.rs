@@ -1828,6 +1828,34 @@ fn a_request_says_what_matters_in_the_project_and_then_in_this_part() {
 }
 
 #[test]
+fn what_the_project_wants_now_reaches_everybody_once_it_is_committed() {
+    let f = Factory::new();
+    let says = |text: &str| {
+        let text = format!("# Rules\n\n## What we want now\n\n{text}\n\n## Style\n\nShort.\n");
+        fs::write(f.root().join("app/AGENTS.md"), text).unwrap();
+    };
+    says("Fewer steps.");
+    f.commit("Say what we want");
+    says("More steps.");
+    f.turns(1);
+    f.pass();
+    f.json(&["queue", "work", "--live"]);
+    let start = "About this project: Small, exact sums.\n\nWhat we want now: Fewer steps.\n\n";
+    for judge in [false, true] {
+        let asked = f.asked(judge).remove(0);
+        let goal = asked["goal"].as_str().unwrap();
+        assert!(goal.starts_with(start), "{goal}");
+        assert!(!goal.contains("More steps.") && !goal.contains("Short."));
+    }
+    // The next request has what was committed since, without a new start.
+    f.commit("Want something else");
+    f.turns(2);
+    let asked = f.asked(false).pop().unwrap();
+    let goal = asked["goal"].as_str().unwrap();
+    assert!(goal.contains("What we want now: More steps.\n\n"), "{goal}");
+}
+
+#[test]
 fn an_area_goes_only_to_a_worker_that_can_do_what_it_requires() {
     let f = Factory::new();
     let pool = fs::read(f.root().join("pool.json")).unwrap();
@@ -1963,6 +1991,46 @@ fn four_are_ready(file: &str, text: &str, log: &str) -> Factory {
         "detailsUrl":"https://github.com/acme/app/actions/runs/1/job/22"}]),
     );
     f
+}
+
+#[cfg(unix)]
+#[test]
+fn files_that_a_pushed_branch_changes_come_last() {
+    // The order in which the parts are asked about, while a branch there changes `a`.
+    let order = |age: u64, more: &dyn Fn(&Factory)| -> String {
+        let f = four_parts("import a, b, c, d");
+        f.ships();
+        f.json(&["improve", "continue"]);
+        f.git(&["checkout", "-q", "-b", "theirs"]);
+        fs::write(f.root().join("app/a.py"), "# Begun\n").unwrap();
+        let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+        let made = Command::new("git")
+            .current_dir(f.root().join("app"))
+            .args(["-c", "user.name=Op", "-c", "user.email=op@localhost"])
+            .args(["-c", "commit.gpgsign=false", "commit", "-qam", "Begin"])
+            .env("GIT_COMMITTER_DATE", format!("{} +0000", now - age))
+            .status();
+        assert!(made.unwrap().success());
+        f.git(&["push", "-q", "origin", "theirs"]);
+        f.git(&["checkout", "-q", "main"]);
+        more(&f);
+        let done = f.pass();
+        let open = done["open"].as_array().unwrap().iter();
+        open.map(|row| row["area"].as_str().unwrap()).collect()
+    };
+    // It is an order and no lock.
+    assert_eq!(order(0, &|_| ()), "bcda");
+    // Nobody waits for one that was left alone, or for one that is merged.
+    assert_eq!(order(90_000, &|_| ()), "abcd");
+    let merged = |f: &Factory| {
+        f.git(&["push", "-q", "origin", "theirs:main"]);
+    };
+    assert_eq!(order(0, &merged), "abcd");
+    // What a person asks for does not wait either.
+    let asked = |f: &Factory| {
+        f.json(&["improve", "idea", "a", "Give two."]);
+    };
+    assert_eq!(order(0, &asked), "abcd");
 }
 
 /// The four are out, and one of them fails there.
