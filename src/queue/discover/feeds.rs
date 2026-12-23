@@ -272,25 +272,6 @@ fn source_missing(t: &Campaign) -> bool {
     })
 }
 
-fn sync_clean(feed: &mut Prepared<'_>, clean: &BTreeSet<String>) -> Result<()> {
-    if clean.is_empty() {
-        return Ok(());
-    }
-    feed.scanner.load_clean()?;
-    let mut changed = false;
-    for target in 0..feed.template.targets.len() {
-        let job = format!("find-{}", hash(&feed.template.snapshot(target)?.identity)?);
-        if clean.contains(&job) && feed.scanner.clean.get(&target) != Some(&job) {
-            feed.scanner.clean.insert(target, job);
-            changed = true;
-        }
-    }
-    if changed {
-        feed.scanner.save_clean()?;
-    }
-    Ok(())
-}
-
 pub(in crate::queue) fn follow(
     mut feeds: Vec<Prepared<'_>>,
     released: &AtomicBool,
@@ -323,13 +304,6 @@ pub(in crate::queue) fn follow(
     let mut wake = Instant::now();
     let mut refill = false;
     let mut clean = BTreeSet::new();
-    for feed in &mut feeds {
-        feed.scanner.load_clean()?;
-        clean.extend(feed.scanner.clean.values().cloned());
-    }
-    for feed in &mut feeds {
-        sync_clean(feed, &clean)?;
-    }
     loop {
         rotate(&mut feeds)?;
         for feed in &feeds {
@@ -461,7 +435,21 @@ pub(in crate::queue) fn follow(
                     Err(error) => return Err(error),
                 };
                 feed.cap = Capacity::load(feed.scanner.q, &feed.template, &feed.scanner.opts.id)?;
-                sync_clean(feed, &clean)?;
+                if !clean.is_empty() {
+                    feed.scanner.load_clean()?;
+                    let mut changed = false;
+                    for target in 0..feed.template.targets.len() {
+                        let job =
+                            format!("find-{}", hash(&feed.template.snapshot(target)?.identity)?);
+                        if clean.contains(&job) && feed.scanner.clean.get(&target) != Some(&job) {
+                            feed.scanner.clean.insert(target, job);
+                            changed = true;
+                        }
+                    }
+                    if changed {
+                        feed.scanner.save_clean()?;
+                    }
+                }
             }
         }
     }

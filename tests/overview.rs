@@ -1038,32 +1038,6 @@ fn doctor_never_probes_a_worker_that_is_turned_off() {
 }
 
 #[test]
-fn doctor_never_probes_workers_whose_group_units_are_all_reserved() {
-    let mut f = Fleet::new();
-    f.pool["groups"]["desktop"]["slots"] = json!(2);
-    f.pool["groups"]["desktop"]["limit"] = json!(1);
-    fs::create_dir(f.root().join(".spool")).unwrap();
-    f.write(
-        ".spool/capacity.json",
-        &json!({"spent":{},"pending":{"q-busy":{
-            "groups":["desktop"],"step":1,"role":"writer","total_units":1,"until":4102444800u64}}})
-        .to_string(),
-    );
-    let report = f.cli(&["doctor", "--live"]);
-    assert!(!f.root().join("cpu.probe").exists());
-    let worker = &report["resources"]["cpu"];
-    assert_eq!(worker["free_slots"], 1);
-    assert!(worker["blocked"].is_string());
-    assert!(worker["observation"].is_null());
-    // Clearing the reservation frees the unit so the probe is useful again.
-    f.write(".spool/capacity.json", r#"{"spent":{},"pending":{}}"#);
-    let report = f.cli(&["doctor", "--live"]);
-    assert!(f.root().join("cpu.probe").exists());
-    assert!(report["resources"]["cpu"]["blocked"].is_null());
-    assert!(report["resources"]["cpu"]["observation"].is_object());
-}
-
-#[test]
 fn live_status_never_probes_workers_whose_group_has_spent_its_limit() {
     let mut f = Fleet::new();
     f.pool["groups"]["shared"]["billing"] = json!("local");

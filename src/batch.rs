@@ -252,14 +252,8 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
     identifier(&options.id)?;
     let batch: Batch = read(&options.file)?;
     ensure!(
-        batch.version == 1,
-        "expected batch v1, got v{}",
-        batch.version
-    );
-    ensure!(
-        (1..=128).contains(&batch.jobs.len()),
-        "expected 1 to 128 batch jobs, got {}",
-        batch.jobs.len()
+        batch.version == 1 && (1..=128).contains(&batch.jobs.len()),
+        "expected batch v1 with 1 to 128 jobs"
     );
     let all_in = options.permissions.all_in;
     ensure!(
@@ -268,19 +262,12 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
     );
     let policy: Option<Policy> = options.policy.as_deref().map(read).transpose()?;
     if let Some(p) = &policy {
-        ensure!(p.version == 1, "expected policy v1, got v{}", p.version);
         ensure!(
-            p.pool_sha256 == hash(pool)?,
-            "batch policy does not match the current pool, regenerate it"
+            p.version == 1
+                && p.pool_sha256 == hash(pool)?
+                && p.routes.values().all(|a| pool.actions.contains_key(a)),
+            "invalid batch policy"
         );
-        for (family, action) in &p.routes {
-            ensure!(
-                pool.actions.contains_key(action),
-                "batch policy routes family {} to unknown action {}",
-                family,
-                action
-            );
-        }
     }
     let base = options.file.parent().unwrap();
     // A bare file name has an empty parent, which cannot be resolved.
@@ -297,16 +284,8 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
         );
         if let Some(a) = &job.action {
             ensure!(
-                policy.is_none(),
-                "job {} cannot set action {} with --policy",
-                job.id,
-                a
-            );
-            ensure!(
-                pool.actions.contains_key(a),
-                "unknown action {} for job {}",
-                a,
-                job.id
+                policy.is_none() && pool.actions.contains_key(a),
+                "invalid action or action combined with policy"
             );
         }
         let path = base.join(&job.mission);
@@ -372,7 +351,7 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
     let dir = state.join("batches").join(&options.id);
     let path = dir.join("manifest.json");
     let _guard = if options.resume {
-        ensure!(dir.try_exists()?, "batch {} does not exist", options.id);
+        ensure!(dir.try_exists()?, "batch does not exist");
         Some(lock(&dir.join("lock"))?)
     } else {
         None
@@ -390,8 +369,7 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
     } else {
         ensure!(
             options.resume || !dir.try_exists()?,
-            "batch {} exists, inspect runs or use --resume",
-            options.id
+            "batch exists, inspect runs or use --resume"
         );
         Manifest {
             binding,
@@ -498,12 +476,9 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
             .map(|key| (&[] as &[String], key))
             .collect()
     };
-    let refresh_due = |refreshed: Option<Instant>| {
-        refresh && refreshed.is_none_or(|last| last.elapsed() >= REFRESH_INTERVAL)
-    };
     while !remaining.is_empty()
         || !resuming.is_empty()
-        || (!paused.is_empty() && (!waiting.is_zero() || refresh_due(refreshed)))
+        || (!paused.is_empty() && !waiting.is_zero())
     {
         wave += 1;
         // A job whose agent may still work is uncertain and never enters this
@@ -521,7 +496,7 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
             projection = Ledger::load(state)?;
         }
         let at = if options.plan { preview_time } else { now() };
-        let due = refresh_due(refreshed);
+        let due = refresh && refreshed.is_none_or(|last| last.elapsed() >= REFRESH_INTERVAL);
         let before = due.then(|| projection.clone());
         let mut cache = Map::<health::Observation>::new();
         let mut chosen = vec![];
@@ -567,15 +542,16 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
         } else {
             (vec![], vec![])
         };
-        if let Some(before) = before
-            && chosen.len() < usize::from(options.jobs)
-            && (!pending.is_empty() || !handoffs.is_empty())
-        {
-            projection = before;
-            crate::meter::refresh(pool, state)?;
-            refreshed = Some(Instant::now());
-            resuming = std::mem::take(&mut paused);
-            continue;
+        if let Some(before) = before {
+            if chosen.len() < usize::from(options.jobs)
+                && (!pending.is_empty() || !handoffs.is_empty())
+            {
+                projection = before;
+                crate::meter::refresh(pool, state)?;
+                refreshed = Some(Instant::now());
+                resuming = std::mem::take(&mut paused);
+                continue;
+            }
         }
         if chosen.is_empty() {
             // Waiting cannot help when no remaining or paused job has a granted
@@ -584,10 +560,7 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
                 break;
             }
             let snapshot = summary(&batch, options, &mut results, &manifest.binding);
-            let report_path = dir.join("report.json");
-            if read::<Value>(&report_path).ok().as_ref() != Some(&snapshot) {
-                save(&report_path, &snapshot)?;
-            }
+            save(&dir.join("report.json"), &snapshot)?;
             // wait_for_capacity only detects blocked -> available changes
             // after this snapshot. A short cooldown can expire during the
             // worker's join and checkpoint writes, before waiting even starts.
@@ -658,7 +631,7 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
     }
     let report = summary(&batch, options, &mut results, &manifest.binding);
     let report_path = dir.join("report.json");
-    if !options.plan && read::<Value>(&report_path).ok().as_ref() != Some(&report) {
+    if !options.plan && (wave > 0 || !report_path.try_exists()?) {
         save(&report_path, &report)?;
     }
     Ok(report)

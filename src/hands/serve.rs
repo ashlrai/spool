@@ -71,10 +71,8 @@ pub fn serve(mut hands: Hands) -> Result<()> {
         all.remove(&id.to_string())
     };
     for frame in frames {
-        // Cancelled before its turn, or the agent already left, so nobody reads an answer.
-        if frame.get("id").is_some_and(cancelled)
-            || frame["method"] == "tools/call" && waiting.closed.load(Relaxed)
-        {
+        // Cancelled before its turn, so nobody reads an answer.
+        if frame.get("id").is_some_and(cancelled) {
             continue;
         }
         if let Some(reply) = answer(&mut hands, &frame) {

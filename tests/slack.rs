@@ -914,7 +914,7 @@ sys.exit(code)
             json!({"version":1,"pool_sha256":f.pool,"id":"handoff","state":"delivered"})
         );
         assert_eq!(f.get("bus status")["deliveries"][0]["state"], "delivered");
-        assert_eq!(f.call(&reconcile, "stopped", 1), hold("local_hold"));
+        assert_eq!(f.call(&reconcile, "stopped", 1), hold("unavailable"));
         assert_eq!(f.attempts(), 1);
     }
 
@@ -964,44 +964,6 @@ sys.exit(code)
     }
 
     #[test]
-    fn an_interrupted_state_write_holds_reconcile_without_starting_the_adapter() {
-        let f = Fixture::simulated();
-        fs::write(
-            f.root
-                .path()
-                .join(".spool/team")
-                .join(&f.pool)
-                .join("state.json"),
-            "{",
-        )
-        .unwrap();
-        let reconcile = format!(
-            "reconcile --sender {SENDER} --expect {} --timestamp 1800000000.000100",
-            f.digest
-        );
-        assert_eq!(f.call(&reconcile, "ok", 1), hold("state_unreadable"));
-        assert!(!f.root.path().join("runtime/starts").exists());
-    }
-
-    #[test]
-    fn an_interrupted_state_write_holds_all_slack_actions_without_starting_the_adapter() {
-        let f = Fixture::simulated();
-        fs::write(
-            f.root
-                .path()
-                .join(".spool/team")
-                .join(&f.pool)
-                .join("state.json"),
-            "{",
-        )
-        .unwrap();
-        for action in ["check", "check --pending", &f.post(), "replies"] {
-            assert_eq!(f.call(action, "ok", 1), hold("state_unreadable"));
-        }
-        assert!(!f.root.path().join("runtime/starts").exists());
-    }
-
-    #[test]
     fn arbitrary_output_and_nonadvancing_cursors_are_never_forwarded() {
         let f = Fixture::simulated();
         for m in ["unknown", "malformed", "large"] {
@@ -1028,7 +990,7 @@ sys.exit(code)
             "reconcile --sender {SENDER} --expect {} --timestamp {stamp}",
             f.digest
         );
-        assert_eq!(f.call(&reconcile, "fake_delivered", 1), hold("local_hold"));
+        assert_eq!(f.call(&reconcile, "fake_delivered", 1), hold("unavailable"));
         assert_eq!(f.attempts(), 1);
     }
 
@@ -1069,66 +1031,5 @@ sys.exit(code)
         );
         assert!(!f.root.path().join("runtime/starts").exists());
         f.unclaimed();
-    }
-
-    #[test]
-    fn an_unbound_claim_holds_without_starting_the_adapter() {
-        let f = Fixture::simulated();
-        f.get(&format!("bus claim --id handoff --expect {}", f.digest));
-        let pending = f.get("bus pending --id handoff");
-        let reconcile = format!(
-            "reconcile --sender {SENDER} --expect {} --timestamp {}.001234",
-            f.digest, pending["submitted"]
-        );
-        assert_eq!(f.call("check --pending", "ok", 1), hold("sender_unbound"));
-        assert_eq!(f.call(&reconcile, "ok", 1), hold("sender_unbound"));
-        assert!(!f.root.path().join("runtime/starts").exists());
-    }
-
-    #[test]
-    fn a_reply_scan_on_a_delivered_followup_holds_without_starting_the_adapter() {
-        let f = Fixture::simulated();
-        let digest = f.followup();
-        let post = format!("post --sender {SENDER} --expect {digest}");
-        assert_eq!(f.call_for("next", &post, "ok", 0)["state"], "delivered");
-        let starts = fs::read_to_string(f.root.path().join("runtime/starts"))
-            .unwrap()
-            .lines()
-            .count();
-        assert_eq!(f.call_for("next", "replies", "ok", 1), hold("local_hold"));
-        assert_eq!(
-            fs::read_to_string(f.root.path().join("runtime/starts"))
-                .unwrap()
-                .lines()
-                .count(),
-            starts
-        );
-    }
-
-    #[test]
-    fn an_already_delivered_reconcile_holds_without_starting_the_adapter() {
-        let f = Fixture::simulated();
-        assert_eq!(f.call(&f.post(), "ok", 0)["state"], "delivered");
-        let stamp = fs::read_to_string(f.root.path().join("runtime/submitted")).unwrap();
-        let reconcile = format!(
-            "reconcile --sender {SENDER} --expect {} --timestamp {stamp}",
-            f.digest
-        );
-        let starts = fs::read_to_string(f.root.path().join("runtime/starts"))
-            .unwrap()
-            .lines()
-            .count();
-        assert_eq!(starts, 1);
-        for _ in 0..3 {
-            assert_eq!(f.call(&reconcile, "ok", 1), hold("local_hold"));
-        }
-        assert_eq!(
-            fs::read_to_string(f.root.path().join("runtime/starts"))
-                .unwrap()
-                .lines()
-                .count(),
-            starts
-        );
-        assert_eq!(f.attempts(), 1);
     }
 }

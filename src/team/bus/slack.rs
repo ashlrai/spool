@@ -338,12 +338,6 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
         return Ok(hold("invalid_paths"));
     }
     let _lease = crate::upkeep::using_tools(&state)?;
-    let Some(_) = (match load(pool, &state) {
-        Ok(team) => team,
-        Err(_) => return Ok(hold("state_unreadable")),
-    }) else {
-        return Ok(hold("local_hold"));
-    };
     // A claimed message can never be posted again, nor checked for a first
     // post. A pending check requires an unresolved attempt, a reconcile
     // requires an attempt, and a reply scan requires a delivered thread. Do
@@ -362,25 +356,18 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
                 Err(_) => true,
             }
         }
-        Action::Reconcile { .. } | Action::Check { pending: true, .. } => {
-            match delivery::pending(pool, &state, &opts.id) {
-                Ok(pending) => {
-                    if pending.get("sender_sha256").is_none() {
-                        return Ok(hold("sender_unbound"));
-                    }
-                    false
-                }
-                Err(_) => true,
-            }
-        }
-        Action::Replies { .. } => {
-            !delivered(pool, &state, scope, &opts.id)
-                || delivery::thread(pool, &state, &opts.id).is_err()
-        }
+        Action::Reconcile { .. } => load(pool, &state)
+            .ok()
+            .flatten()
+            .is_some_and(|t| !t.bus.outgoing(&opts.id)),
+        Action::Replies { .. } => !delivered(pool, &state, scope, &opts.id),
+        Action::Check { pending: true, .. } => delivery::pending(pool, &state, &opts.id).is_err(),
     };
     if held {
         return Ok(hold("local_hold"));
     }
+    let was_delivered =
+        matches!(opts.action, Action::Reconcile { .. }) && delivered(pool, &state, scope, &opts.id);
     let result = invoke(path, scope, &opts.id, &args, &token)
         .and_then(|out| accepted(pool, &state, &opts, scope, out))
         .unwrap_or_else(|| hold("unavailable"));
@@ -388,6 +375,7 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
     // adapter stops or reports unavailable after recording it.
     if result["state"] == "unavailable"
         && matches!(opts.action, Action::Post(_) | Action::Reconcile { .. })
+        && !was_delivered
         && delivered(pool, &state, scope, &opts.id)
     {
         return Ok(json!({

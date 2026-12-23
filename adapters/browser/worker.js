@@ -89,27 +89,13 @@ async function capture({ source, account, labels, offers }, ticket, lease) {
       if (!state.loaded) continue;
       const target = documentId ? { tabId: tab.id, documentIds: [documentId] } :
         { tabId: tab.id, frameIds: [0] };
-      const before = state.url;
       // A busy computer can need seconds for a look. Date it from before, so
       // that a reset in between cannot move old usage into the next window.
       const observed_at = Math.floor(Date.now() / 1000);
-      let result;
-      try {
-        result = await bounded(chrome.scripting.executeScript({
-          target, func: readDashboard, args: offers ? [source, account, labels, true] : [source, account, labels],
-        }), deadline - Date.now());
-      } catch (err) {
-        if (ticket !== generation || Date.now() >= deadline || state.sampled ||
-            !await current(state) || ticket !== generation ||
-            (state.loaded && state.url === before)) throw err;
-        previous = undefined;
-        continue;
-      }
-      if (ticket !== generation || !await current(state) || ticket !== generation) return null;
-      if (!state.loaded || state.url !== before) {
-        previous = undefined;
-        continue;
-      }
+      const result = await bounded(chrome.scripting.executeScript({
+        target, func: readDashboard, args: offers ? [source, account, labels, true] : [source, account, labels],
+      }), deadline - Date.now());
+      if (ticket !== generation || !await current(state) || !state.loaded) return null;
       const entry = result[0];
       if (result.length !== 1 || entry?.frameId !== 0 || typeof entry.documentId !== "string" || !entry.documentId ||
           (documentId && entry.documentId !== documentId)) {

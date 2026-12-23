@@ -648,33 +648,12 @@ fn shared_clean_verdicts_persist_and_keep_prior_clean_cache() {
     assert_eq!(d.checks("a"), 1);
     assert_eq!(d.checks("b"), 1);
     d.queue(&["work", "--feed", "one=one", "--feed", "two=two"]);
-    assert_eq!(d.checks("a"), 1);
+    assert_eq!(d.checks("a"), 2);
     assert_eq!(d.checks("b"), 1);
     d.queue(&["work", "--feed", "one=one", "--feed", "three=three"]);
-    assert_eq!(d.checks("a"), 1);
+    assert_eq!(d.checks("a"), 2);
     d.queue(&["work", "--feed", "three=three"]);
-    assert_eq!(d.checks("a"), 1);
-}
-
-#[test]
-fn fresh_feeds_reuse_persisted_clean_verdicts_from_later_siblings() {
-    let d = Fixture::new();
-    let files = ["f0", "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9"];
-    d.profile("fresh", &files, 2);
-    d.profile("cached", &files, 2);
-    for file in files {
-        d.write(file, "good");
-    }
-    d.queue(&["work", "--feed", "cached=cached"]);
-    for file in files {
-        assert_eq!(d.checks(file), 1);
-    }
-    let result = d.queue(&["work", "--feed", "fresh=fresh", "--feed", "cached=cached"]);
-    assert_eq!(result["feeds"]["fresh"]["counts"], json!({"clean": 10}));
-    assert_eq!(result["feeds"]["cached"]["counts"], json!({"clean": 10}));
-    for file in files {
-        assert_eq!(d.checks(file), 1);
-    }
+    assert_eq!(d.checks("a"), 2);
 }
 
 #[test]

@@ -565,6 +565,7 @@ spool news repair . --all
 spool news repair . --ecosystem go --all
 spool news repair . --ecosystem cargo --all
 spool news repair . --ecosystem pypi --all
+spool news repair . --ecosystem rubygems --all
 spool news status
 spool news read --resource claude --all-in --live
 spool news improve FINDING --mission mission.json --test-file test_app.py

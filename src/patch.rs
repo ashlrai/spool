@@ -117,7 +117,13 @@ fn inputs(mission_path: &Path, expected: &str) -> Result<(Mission, Map<String>)>
     Ok((mission, before))
 }
 
-fn open_verified(state: &Path, id: &str) -> Result<(std::path::PathBuf, fs::File, Record)> {
+/// Return the exact input and checked candidate, without running Git or
+/// reading mutable candidate files as the source of a later repair.
+pub(crate) fn verified(
+    state: &Path,
+    mission_path: &Path,
+    id: &str,
+) -> Result<(Map<String>, Map<String>)> {
     let dir = past_run(state, id)?;
     ensure!(
         dir.canonicalize()? == dir,
@@ -138,28 +144,25 @@ fn open_verified(state: &Path, id: &str) -> Result<(std::path::PathBuf, fs::File
         "expected a verified run, but its status is {}; run again with a new --id",
         rec.status
     );
-    Ok((dir, guard, rec))
-}
 
-/// Return the exact input and checked candidate, without running Git or
-/// reading mutable candidate files as the source of a later repair.
-pub(crate) fn verified(
-    state: &Path,
-    mission_path: &Path,
-    id: &str,
-) -> Result<(Map<String>, Map<String>)> {
-    let (dir, _guard, rec) = open_verified(state, id)?;
     // Keep the run lock while reconstructing and rechecking the unlocked
     // source and verified candidate before releasing the maps.
     let (mission, before) = inputs(mission_path, &rec.input_sha256)?;
     let after = candidate(&rec, &mission, &before)?;
-    check_candidate(&dir, &after)?;
+    let changed =
+        "verified candidate changed; restore the run's candidate/ or run again with a new --id";
+    ensure!(
+        tree_hash(&dir.join("candidate")).context(changed)? == hash(&after)?,
+        changed
+    );
+    inputs(mission_path, &rec.input_sha256)?;
     Ok((before, after))
 }
 
 /// The changed lines alone, for a person.
 pub(crate) fn changed_lines(state: &Path, mission_path: &Path, id: &str) -> Result<String> {
-    let patch = String::from_utf8(verified_diff(state, mission_path, id)?)?;
+    let (before, after) = verified(state, mission_path, id)?;
+    let patch = String::from_utf8(diff(&before, &after)?)?;
     let lines = patch
         .split_once("\n@@")
         .and_then(|(_, rest)| rest.split_once('\n'));
@@ -167,29 +170,8 @@ pub(crate) fn changed_lines(state: &Path, mission_path: &Path, id: &str) -> Resu
 }
 
 pub fn emit(state: &Path, mission_path: &Path, id: &str) -> Result<()> {
-    print(verified_diff(state, mission_path, id)?)
-}
-
-fn verified_diff(state: &Path, mission_path: &Path, id: &str) -> Result<Vec<u8>> {
-    let (dir, _guard, rec) = open_verified(state, id)?;
-    // Keep the run lock through diff construction and recheck the unlocked
-    // source and verified candidate before releasing any patch bytes.
-    let (mission, before) = inputs(mission_path, &rec.input_sha256)?;
-    let after = candidate(&rec, &mission, &before)?;
-    let patch = diff(&before, &after)?;
-    check_candidate(&dir, &after)?;
-    inputs(mission_path, &rec.input_sha256)?;
-    Ok(patch)
-}
-
-fn check_candidate(dir: &Path, after: &Map<String>) -> Result<()> {
-    let changed =
-        "verified candidate changed; restore the run's candidate/ or run again with a new --id";
-    ensure!(
-        tree_hash(&dir.join("candidate")).context(changed)? == hash(after)?,
-        changed
-    );
-    Ok(())
+    let (before, after) = verified(state, mission_path, id)?;
+    print(diff(&before, &after)?)
 }
 
 /// A person reads it in a terminal. Git reads it from a pipe.

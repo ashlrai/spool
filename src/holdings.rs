@@ -77,8 +77,8 @@ static KNOWN: LazyLock<Vec<Known>> = LazyLock::new(|| {
 /// Names already matched. The catalog does not change during a listing.
 thread_local! {
     static FOUND: RefCell<BTreeMap<String, Option<(usize, &'static str)>>> =
-        const { RefCell::new(BTreeMap::new()) };
-    static READS: Cell<u64> = const { Cell::new(0) };
+        RefCell::new(BTreeMap::new());
+    static READS: Cell<u64> = Cell::new(0);
 }
 
 fn rest_of<'a>(id: &'a str, own: &str) -> Option<&'a str> {

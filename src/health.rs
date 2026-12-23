@@ -373,19 +373,11 @@ pub fn doctor(pool: &Pool, state: &Path, permissions: &Permissions) -> Result<Va
         let r = &pool.resources[id];
         let g = &pool.groups[&r.group];
         let (busy, remaining) = room(&ledger, pool, &r.group);
-        let blocked = ledger
+        let off = ledger
             .clone()
             .stage_at(pool, std::slice::from_ref(id), at)
-            .err()
-            .map(|e| e.to_string());
-        let window_error = blocked.as_deref().is_some_and(|e| {
-            g.windows
-                .iter()
-                .chain(&r.windows)
-                .any(|w| windows[w]["error"].as_str() == Some(e))
-        });
-        (blocked.is_none() || window_error)
-            && busy < g.slots as usize
+            .is_err_and(|e| e.to_string() == format!("{id} is turned off"));
+        !off && busy < g.slots as usize
             && remaining as u128 >= r.units as u128
             && g.expires_at.is_none_or(|t| t > at)
             && g.windows.iter().chain(&r.windows).all(|w| {
