@@ -282,7 +282,7 @@ invalid(bar,"AXSubrole",["AXProgressIndicator",nil])
 invalid(bar,"AXDescription",["Used",nil])
 invalid(bar,"AXValue",["1","2% used",nil])
 invalid(bar,"AXValueDescription",["1","2% used",nil])
-for node in [area,main,panel,bar] { invalid(node,kAXElementBusyAttribute,["busy"]) }
+for node in [area,main,nav,button,panel,bar,reset] { invalid(node,kAXElementBusyAttribute,["busy"]) }
 invalid(reset,"AXValue",["Resets today",line+" extra","Resets Dec 28, 2026 (PT)",
                          "Resets Dec 0, 2026 (UTC)","Resets Xxx 2, 2026 (UTC)",nil])
 for (parent,node) in [(nav,button),(main,panel),(panel,bar),(panel,reset),(panel,credits),
@@ -449,7 +449,7 @@ if openAI {
     invalid(info,"AXDescription",["Filters",nil])
     invalid(info,"AXRole",["AXButton"])
 }
-for node in [main,table,active,money,money.items[0]] { invalid(node,kAXElementBusyAttribute,["busy"]) }
+for node in [area,main,button,table,active,money,money.items[0]] { invalid(node,kAXElementBusyAttribute,["busy"]) }
 precondition(grantField(kCFBooleanTrue,kAXElementBusyAttribute) == "busy")
 precondition(grantField(kCFBooleanFalse,kAXElementBusyAttribute) == nil)
 for extra in [table,button,Node("AXButton",[],"Next page"),Node("AXLink",[],"Show more"),
