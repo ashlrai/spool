@@ -861,6 +861,10 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
         }
         (guard, stops)
     };
+    // Whoever runs a newer Spool beside this one can write what it wants.
+    let speaks = queue.dir.join("worker.json");
+    save(&speaks, &json!({"version":env!("CARGO_PKG_VERSION")}))?;
+    crate::store::patient(opts.for_seconds);
     factories::remember(pool_path, pool);
     if opts.for_seconds != 0 && std::io::stderr().is_terminal() {
         eprintln!(
@@ -916,6 +920,7 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
         Ok((report?, scanned))
     })?;
     drop(awake);
+    let _ = fs::remove_file(speaks);
     drop(consumer);
     let mut summary = queue.summary(false)?;
     summary["skipped"] = json!(report.skipped);
@@ -1206,6 +1211,7 @@ fn consume(
                         queue.replace(&slot.entry, &receipt, None, None)?,
                         "job changed during execution"
                     );
+                    let receipt = queue.dropped(receipt)?;
                     // Notify only after the receipt exposing the free slot is durable.
                     signals.released.store(true, Ordering::Release);
                     let peer_finished = releases > slot.releases_at_start;
@@ -1334,14 +1340,6 @@ fn consume(
                         cache.blocked.remove(&e.id);
                         continue;
                     }
-                    if lost_calls
-                        && !(e.identity.pool_sha256 == digest
-                            && queue
-                                .record(&e)
-                                .is_some_and(|rec| rec.worker_recovered(&calls)))
-                    {
-                        continue;
-                    }
                     if (!timed && paused.contains(&e.id))
                         || active.iter().any(|a| a.entry.id == e.id)
                         // A child receipt can appear before the plan has
@@ -1364,6 +1362,19 @@ fn consume(
                     // left it at running.
                     if e.binding.is_some() && calls.pending.contains_key(&e.run) {
                         queue.defer(&e, Status::Uncertain, "unconfirmed_dispatch", None)?;
+                        continue;
+                    }
+                    if e.binding.is_some() && queue.wish(&e.run).is_some_and(|w| w.exists()) {
+                        e.set(Status::Paused, None);
+                        queue.dropped(e)?;
+                        continue;
+                    }
+                    if lost_calls
+                        && !(e.identity.pool_sha256 == digest
+                            && queue
+                                .record(&e)
+                                .is_some_and(|rec| rec.worker_recovered(&calls)))
+                    {
                         continue;
                     }
                     if !lost_calls

@@ -12,6 +12,7 @@ mod compute;
 mod contribute;
 mod cores;
 mod cost;
+mod crashes;
 mod credit;
 mod docs;
 mod engine;
