@@ -1044,3 +1044,23 @@ fn repeated_discovery_reuses_persisted_clean_results_until_input_changes() {
     assert_eq!(d.run(SCAN)["counts"], json!({"queued":1}));
     assert_eq!(d.read("checks").lines().count(), 3);
 }
+
+#[test]
+fn clean_cache_loader_ignores_a_symlink_and_replaces_it_with_a_file() {
+    let d = Example::new();
+    d.single("src/clean.py");
+    d.prepend(
+        "check.py",
+        "with (root / 'checks').open('a') as log: print(sys.argv[1], file=log)",
+    );
+    assert_eq!(d.run(SCAN)["counts"], json!({"clean":1}));
+    let cache = d.root().join(".spool/queue/discovery-clean/scan.json");
+    let external = d.root().join("cached.json");
+    fs::rename(&cache, &external).unwrap();
+    std::os::unix::fs::symlink(&external, &cache).unwrap();
+    assert_eq!(d.run(SCAN)["counts"], json!({"clean":1}));
+    assert_eq!(d.read("checks").lines().count(), 2);
+    assert!(fs::symlink_metadata(&cache).unwrap().is_file());
+    assert_eq!(d.run(SCAN)["counts"], json!({"clean":1}));
+    assert_eq!(d.read("checks").lines().count(), 2);
+}

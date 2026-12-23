@@ -512,7 +512,7 @@ impl Scanner<'_> {
             return Ok(());
         }
         let path = self.clean_cache_path();
-        if !path.try_exists()? {
+        if !path.symlink_metadata().is_ok_and(|m| m.is_file()) {
             return Ok(());
         }
         if let Ok(cache) = read::<CleanCache>(&path)
