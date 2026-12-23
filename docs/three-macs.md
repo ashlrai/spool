@@ -41,7 +41,8 @@ Spool did not publish is `unmanaged` and stays as it is. No pool, key or sign-in
 is sent. Installing is refused while `queue work` runs or an agent may still be at
 work. Check again until the status is `current`. After `changed` or `unconfirmed`,
 always check before you install once more. A newer Spool can bring a newer worker, so
-check again after an update.
+check again after an update. A worker from a Spool that you built between two releases
+is `unmanaged` for the next one. Delete it there, and check again.
 
 ## Let them work together
 
