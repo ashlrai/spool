@@ -441,8 +441,14 @@ pub(crate) fn for_git(path: &Path) -> std::path::PathBuf {
 /// Flags that keep a repository from starting a program of its own. Command
 /// line `-c` wins over `.git/config`, including settings an include brings in.
 pub(crate) fn git_guard(repo: &Path, isolate: bool) -> Result<Vec<String>> {
+    let mut args = git_defaults();
+    args.extend(filter_blanks(repo, isolate)?);
+    Ok(args)
+}
+
+fn git_defaults() -> Vec<String> {
     let null = git_null();
-    let mut args = vec![
+    vec![
         "-c".into(),
         format!("core.hooksPath={null}"),
         "-c".into(),
@@ -461,9 +467,7 @@ pub(crate) fn git_guard(repo: &Path, isolate: bool) -> Result<Vec<String>> {
         "sequence.editor=true".into(),
         "-c".into(),
         "protocol.ext.allow=never".into(),
-    ];
-    args.extend(filter_blanks(repo, isolate)?);
-    Ok(args)
+    ]
 }
 
 /// Blank every filter driver the repository names. Git has no wildcard for
@@ -518,7 +522,19 @@ pub(crate) fn project_command(repo: &Path, args: &[&str]) -> Result<Command> {
     let null = git_null();
     let repo = for_git(repo);
     let mut cmd = command(&["git".into()], &repo, &[])?;
-    cmd.args(git_guard(&repo, true)?)
+    // These queries read refs or raw objects, never file contents through a
+    // filter. In particular, cat-file with --filters is not a raw object read.
+    let guard = match args {
+        [
+            "rev-parse" | "check-ref-format" | "symbolic-ref" | "show-ref" | "merge-base"
+            | "ls-tree",
+            ..,
+        ]
+        | ["cat-file", "-e" | "blob", _]
+        | ["cat-file", "--batch" | "--batch-check"] => git_defaults(),
+        _ => git_guard(&repo, true)?,
+    };
+    cmd.args(guard)
         .args(args)
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", null)
