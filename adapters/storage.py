@@ -179,6 +179,9 @@ def open_on_linux():
 
 def hold(path):
     """Take a lock that nobody has. An error when somebody does."""
+    folder = os.path.dirname(os.path.abspath(path))
+    if os.path.realpath(folder) != folder:
+        raise OSError(path)
     handle = os.open(path, os.O_RDWR | getattr(os, "O_NOFOLLOW", 0))
     try:
         if WINDOWS:

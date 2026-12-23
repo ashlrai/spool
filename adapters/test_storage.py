@@ -566,6 +566,18 @@ class StorageTests(unittest.TestCase):
         self.assertTrue((other / "t/output").exists())
         self.assertIsNone(seen)
 
+    @unittest.skipUnless(POSIX, "links")
+    def test_a_lock_behind_a_link_is_not_opened(self):
+        folder = self.target()
+        told, row = self.seen(folder)
+        outside = self.file(self.precious.parent / ".cargo-lock", b"")
+        shutil.rmtree(folder / "debug")
+        (folder / "debug").symlink_to(self.precious.parent, target_is_directory=True)
+        with patch.object(storage.os, "open", wraps=os.open) as opened:
+            self.assertEqual(told.remove(row), 0)
+        self.assertEqual(opened.call_count, 0)
+        self.assertTrue(outside.exists())
+
     def test_a_folder_that_changed_since_the_look_is_put_back(self):
         def build_started(folder):
             self.addCleanup(os.close, storage.hold(str(folder / "debug/.cargo-lock")))
