@@ -477,6 +477,35 @@ fn a_row_in_a_group_keeps_its_lists_context_menu() {
     assert_eq!(row.part.menu, Some(2));
 }
 
+#[test]
+fn a_foreign_menu_hides_its_items() {
+    let item = view::Part {
+        role: "MenuItem".into(),
+        name: "Secret".into(),
+        does: vec!["Press".into()],
+        ..Default::default()
+    };
+    let menu = view::Part {
+        role: "Menu".into(),
+        foreign: true,
+        kids: vec![item],
+        ..Default::default()
+    };
+    let bar = view::Part {
+        role: "MenuBarItem".into(),
+        name: "File".into(),
+        kids: vec![menu],
+        ..Default::default()
+    };
+    let look = view::Look {
+        menus: vec![bar],
+        ..Default::default()
+    };
+    let view = view::View::new(look, 200);
+    assert!(view.matching("Secret").is_empty());
+    assert!(view.target("Secret").unwrap().is_none());
+}
+
 /// A window with a field, a password, a popup, a button, a text, a page and a list
 /// that is longer than what one look reads.
 #[cfg(target_os = "macos")]

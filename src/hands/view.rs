@@ -527,6 +527,9 @@ impl View {
     }
 
     fn add_menu(&mut self, mut part: Part, path: &str) {
+        if part.foreign {
+            return;
+        }
         let kids = std::mem::take(&mut part.kids);
         if part.role == "Menu" {
             return kids.into_iter().for_each(|k| self.add_menu(k, path));
