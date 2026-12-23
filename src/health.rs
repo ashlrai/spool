@@ -279,8 +279,7 @@ pub fn doctor(pool: &Pool, state: &Path, permissions: &Permissions) -> Result<Va
             .clone()
             .stage_at(pool, std::slice::from_ref(id), at)
             .is_err_and(|e| e.to_string() == format!("{id} is turned off"));
-        !off
-            && busy < g.slots as usize
+        !off && busy < g.slots as usize
             && remaining as u128 >= r.units as u128
             && g.expires_at.is_none_or(|t| t > at)
             && g.windows.iter().chain(&r.windows).all(|w| {
