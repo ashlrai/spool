@@ -252,8 +252,14 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
     identifier(&options.id)?;
     let batch: Batch = read(&options.file)?;
     ensure!(
-        batch.version == 1 && (1..=128).contains(&batch.jobs.len()),
-        "expected batch v1 with 1 to 128 jobs"
+        batch.version == 1,
+        "expected batch v1, got v{}",
+        batch.version
+    );
+    ensure!(
+        (1..=128).contains(&batch.jobs.len()),
+        "expected 1 to 128 batch jobs, got {}",
+        batch.jobs.len()
     );
     let all_in = options.permissions.all_in;
     ensure!(

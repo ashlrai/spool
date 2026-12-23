@@ -1293,3 +1293,32 @@ fn invalid_batch_policy_says_why_it_was_rejected() {
     assert!(!batch.root().join(".spool").exists());
     assert!(!batch.root().join("calls").exists());
 }
+
+#[test]
+fn invalid_batch_file_says_why_it_was_rejected() {
+    let batch = Batch::new(&[("one", "a")]);
+    let jobs_path = batch.root().join("queue/jobs.json");
+    let cases = [
+        (
+            json!({"version": 2, "jobs": batch.jobs}),
+            "expected batch v1, got v2",
+        ),
+        (
+            json!({"version": 1, "jobs": []}),
+            "expected 1 to 128 batch jobs, got 0",
+        ),
+    ];
+    for (body, expected) in cases {
+        fs::write(&jobs_path, body.to_string()).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(batch.root())
+            .args(["batch", "queue/jobs.json", "--id", "tasks"])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(2), "{stderr}");
+        assert!(stderr.contains(expected), "{stderr}");
+    }
+    assert!(!batch.root().join(".spool").exists());
+    assert!(!batch.root().join("calls").exists());
+}
