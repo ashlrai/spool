@@ -113,6 +113,13 @@ fn separator_or_end_after_quoted_text_keeps_the_whole_word() {
 }
 
 #[test]
+fn tabs_separate_words_in_odd_text() {
+    assert_eq!(odd::word(b"a\t123", 0), 0..1);
+    assert_eq!(odd::word(b"a\t123", 3), 2..5);
+    assert_eq!(odd::word(b"\"a b\"\t\"c\"", 5), 0..5);
+}
+
+#[test]
 fn a_huge_odd_text_does_not_flood_the_log() {
     let named = |example: String| {
         let failed = std::panic::catch_unwind(|| odd::each(vec![example], |_| panic!("broke")));
