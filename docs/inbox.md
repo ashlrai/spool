@@ -143,9 +143,10 @@ direction of the project, and what nobody can take back. It is one decision in t
 leader's own words, with what it would do and up to three choices. The raw text of
 the agent is not shown.
 
-What the leader decided stands with **Undo**. Undo asks you the question and tells
-the job that the answer no longer holds. An agent's process still answers nothing:
-`SPOOL_WORKER` cannot answer or undo.
+When nothing waits, Home says so in one line. Below it stands what came out since
+you left, and then what the leader decided, with **Undo**. Undo asks you the
+question and tells the job that the answer no longer holds. An agent's process
+still answers nothing: `SPOOL_WORKER` cannot answer or undo.
 
 ## Be told while you look elsewhere
 

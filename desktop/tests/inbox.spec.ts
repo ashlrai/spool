@@ -2,6 +2,7 @@ import type { Page } from '@playwright/test'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, home, soon } from './app'
+import { calm, demo } from './demo'
 import { answer, createFleet, nativeBridge, test } from './native'
 import { ask, hopeless, hour, kinds, minute, now, older, several } from './waiting'
 import type { Account, Entry, Inbox, Job, Snapshot } from '../src/types'
@@ -377,4 +378,32 @@ test('a person who looks elsewhere is told once, for all of it, and only after t
   says('allowed')
   await shown();later(700)
   expect(await shown()).toMatchObject({title:'An agent asks something'})
+})
+
+test('when nothing waits, Home says so, shows what came out, and Undo asks the question again',async({page})=>{
+  await demo(page,calm)
+  await expect(home(page)).toBeVisible()
+  await expect(main(page).getByText('Nothing needs you.')).toBeVisible()
+  await expect(page.locator('.summary')).toBeVisible()
+  const decided=page.getByLabel('What the leader decided')
+  await expect(decided).toContainText('Answered quiet-option')
+  await expect(decided).toContainText('quiet')
+  await expect(decided.getByRole('button',{name:'Undo'})).toBeVisible()
+  expect(await page.locator('.ibCalm,.summary,.ibDecided').evaluateAll(all=>all.map(e=>e.className.split(' ')[0]))).toEqual(['ibCalm','summary','ibDecided'])
+  await page.evaluate(()=>{
+    const shell=(window as unknown as {__TAURI_INTERNALS__:{invoke:(command:string,frame:{request:{op:string}})=>unknown}}).__TAURI_INTERNALS__,real=shell.invoke
+    const seen:{op:string;id?:string;n?:number;undo?:boolean}[]=[]
+    ;(window as unknown as {leadUndo:typeof seen}).leadUndo=seen
+    shell.invoke=(command,frame)=>{
+      if(frame.request.op==='leadStep'){seen.push(frame.request as typeof seen[number]);return Promise.resolve({version:1})}
+      if(frame.request.op==='snapshot')return Promise.resolve(real(command,frame)).then(said=>{
+        const s=said as Snapshot
+        return seen.length?{...s,inbox:{...s.inbox!,decided:[]}}:s
+      })
+      return real(command,frame)
+    }
+  })
+  await decided.getByRole('button',{name:'Undo'}).click()
+  await expect(decided).toHaveCount(0)
+  expect(await page.evaluate(()=>(window as unknown as {leadUndo:unknown}).leadUndo)).toEqual([{op:'leadStep',id:'asks-quiet',n:1,undo:true}])
 })

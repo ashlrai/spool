@@ -358,6 +358,7 @@ pub(crate) fn answered(state: &Path) -> Vec<Value> {
         .map(|row| {
             json!({
                 "id": row.id,
+                "n": row.n,
                 "says": row.says,
                 "text": row.step.text,
                 "why": row.step.why,
