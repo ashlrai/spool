@@ -150,6 +150,30 @@ class IssueTests(unittest.TestCase):
                 self.assertEqual(issue["body"].count("### "), 1)
                 self.assertIn(f"Cannot read {Path(room) / FEDORA / 'result.json'}", log.getvalue())
 
+    def test_a_malformed_result_file_does_not_silence_the_report(self):
+        for bad in ("null", "[]", "{}", json.dumps({"system": FEDORA, "failed": ["demo"]})): 
+            calls, log = [], io.StringIO()
+
+            def github(route, *options, **more):
+                if "input" in more:
+                    calls.append((route, json.loads(more["input"])))
+                return ""
+
+            with self.subTest(bad=bad), tempfile.TemporaryDirectory() as room, \
+                    patch.object(newcomer, "github", github), patch.dict(os.environ, GITHUB_RUN_ID="7"), \
+                    contextlib.redirect_stdout(log):
+                for row in results():
+                    folder = Path(room) / row["system"]
+                    folder.mkdir()
+                    text = bad if row["system"] == FEDORA else json.dumps(row)
+                    (folder / "result.json").write_text(text, encoding="utf-8")
+                newcomer.main(["report", room])
+                ((route, issue),) = calls
+                self.assertEqual(route, "issues")
+                self.assertIn(f"### {FEDORA}\n\n{newcomer.STEPS['result']}", issue["body"])
+                self.assertEqual(issue["body"].count("### "), 1)
+                self.assertIn(f"Cannot read {Path(room) / FEDORA / 'result.json'}", log.getvalue())
+
     def test_an_unusual_line_break_in_an_issue_does_not_cut_its_row(self):
         rows = [{"number": 2, "body": "a\u2028b\u2029c\x85d\ne"}, {"number": 3, "body": ""}]
         told = "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows)
