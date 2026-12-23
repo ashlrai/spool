@@ -53,6 +53,8 @@ def contained(parent, name, kind):
     candidate = parent / name
     require(candidate.resolve().is_relative_to(parent))
     require((found := locate(candidate, kind)).is_relative_to(parent))
+    if any(part.lower() == ".git" for part in found.relative_to(parent).parts):
+        raise Refused("invalid", "mission")
     return candidate, found
 
 
@@ -162,9 +164,6 @@ class Mission:
         except (ValueError, KeyError, TypeError):
             raise Refused("invalid", "mission") from None
         root, self.root = contained(self.path.parent, spec["root"], "source_root")
-        parts = self.root.relative_to(self.path.parent).parts
-        if any(part.lower() == ".git" for part in parts):
-            raise Refused("invalid", "mission")
         pins.roots[root] = self.root
         if not self.root.is_dir():
             raise Refused("missing", "source_root")
