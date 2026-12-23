@@ -225,6 +225,7 @@ fn people_and_agents_hear_what_would_expire() {
     assert!(first.ends_with(" at 6 PM."), "{table}");
     assert!(rest.starts_with("Window "), "{table}");
     assert!(rest.contains("\nclaude-week   At this pace "), "{table}");
+    assert!(!rest.contains("not known"), "{table}");
     let table = plan.text(&["usage", "--table"], "EAST-5", true);
     assert!(
         table.lines().next().unwrap().ends_with(" at 11 PM."),
