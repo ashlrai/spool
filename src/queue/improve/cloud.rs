@@ -14,7 +14,7 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 use std::{
     iter::once,
     thread::{JoinHandle, spawn},
@@ -31,13 +31,16 @@ const REST: u64 = 3600;
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Session {
     pub worker: String,
+    units: u64,
     at: u64,
     looked: u64,
     /// What its maker calls it. Without it nobody knows whether it began.
     id: Option<String>,
-    url: Option<String>,
-    /// The pull request it opened, if its maker says so.
+    pub url: Option<String>,
+    /// The pull request it opened. Its maker says so, or its branch does.
     pub pull: Option<String>,
+    /// When it last added something to that.
+    pub handed: Option<u64>,
     /// It asked the operator something.
     waits: bool,
     pub over: bool,
@@ -64,17 +67,83 @@ struct Answer {
     why: Option<String>,
 }
 
+/// A session as the reports show it: a job with one call of its agent.
+pub struct Away {
+    pub job: String,
+    pub worker: String,
+    pub units: u64,
+    pub status: &'static str,
+    pub start: u64,
+    /// When it handed in, or ended without that.
+    pub end: Option<u64>,
+    pub outcome: &'static str,
+    /// When its pull request was merged.
+    pub passed: Option<u64>,
+    /// The issue with the job, and where to look.
+    issue: Value,
+}
+
+impl Away {
+    pub(super) fn of(number: u64, offer: &Offer) -> Option<Self> {
+        let session = offer.session.as_ref()?;
+        let alive = !session.over && now() < session.at + SHIFT;
+        let open = offer.pulls.values().any(|p| p.by == session.worker);
+        let merged = format!("/pull/{}", offer.done.unwrap_or_default());
+        let own = session.pull.as_ref().is_some_and(|p| p.ends_with(&merged));
+        let (end, outcome) = match session.handed {
+            _ if alive && !open && !own => (None, "working"),
+            Some(at) => (Some(at), "replied"),
+            None if session.over && session.id.is_some() => (Some(session.looked), "stopped"),
+            // Nobody knows when.
+            None => (Some(session.at), "lost"),
+        };
+        let status = match alive {
+            _ if own => "verified",
+            true => "running",
+            false if open => "ended",
+            // Somebody closed the job, or another answer to it was merged.
+            false if offer.withdrawn || offer.done.is_some() => "cancelled",
+            false => "failed",
+        };
+        Some(Self {
+            job: offer.job.clone(),
+            worker: session.worker.clone(),
+            units: session.units,
+            status,
+            start: session.at,
+            end,
+            outcome,
+            passed: offer.over.filter(|_| own),
+            issue: offer.view(number),
+        })
+    }
+
+    /// When something last happened.
+    pub fn at(&self) -> u64 {
+        self.passed.or(self.end).unwrap_or(self.start)
+    }
+
+    /// The same as a job of the queue.
+    pub fn view(&self) -> Value {
+        let calling = self
+            .end
+            .is_none()
+            .then(|| json!({"workers":[self.worker], "role":"writer", "step":1, "at":self.start}));
+        json!({"id":self.job, "run":self.job, "status":self.status, "writer":self.worker,
+            "units":self.units, "updated_at":self.at(), "calling":calling, "away":self.issue})
+    }
+}
+
 impl Session {
-    pub fn status(&self) -> String {
-        let (worker, url) = (&self.worker, self.url.as_deref().unwrap_or_default());
+    pub fn status(&self) -> &'static str {
         if self.over {
-            format!("Spool waits no longer for a session of {worker}. {url}")
+            "Spool waits no longer for its session."
         } else if self.id.is_none() {
-            format!("{worker} was asked to start a session.")
+            "It was asked to start a session."
         } else if self.waits {
-            format!("A session of {worker} waits for your answer: {url}")
+            "Its session waits for your answer."
         } else {
-            format!("A session of {worker} works on it: {url}")
+            "A session works on it."
         }
     }
 
@@ -160,6 +229,7 @@ fn start(p: &mut Round, watch: &mut issues::Watch) -> Result<Option<u64>> {
         let offer = p.progress.tracker.offers.jobs.get_mut(&number);
         offer.context("missing job")?.session = Some(Session {
             worker: id,
+            units,
             at: now(),
             looked: now(),
             ..Session::default()
@@ -243,7 +313,7 @@ pub fn hear(p: &mut Round, errand: &mut Option<Errand>, wait: bool, hub: &Hub) -
     session.pull = said.pull_request.or(session.pull.take());
     session.over = action == "stop" || said.state == "ended";
     let mut left = session.over;
-    let mut units = 0;
+    let mut unused = 0;
     if action == "start" && said.state == "started" {
         (session.id, session.url) = (said.id, said.url);
     } else if action == "start" {
@@ -253,17 +323,17 @@ pub fn hear(p: &mut Round, errand: &mut Option<Errand>, wait: bool, hub: &Hub) -
         offers.resting.insert(worker.clone(), why);
         if said.state == "refused" {
             // Nothing began, so it costs nothing and somebody else can have it.
+            unused = session.units;
             offer.session = None;
             left = true;
-            units = p.pool.resources.get(&worker).map_or(0, |r| r.units.into());
         }
     }
     if left {
-        p.progress.granted = p.progress.granted.saturating_sub(units);
+        p.progress.granted = p.progress.granted.saturating_sub(unused);
         change(p.q.state, |ledger| {
             if let Some((group, _)) = ledger.sessions.remove(&job) {
                 let spent = ledger.spent.entry(group).or_default();
-                *spent = spent.saturating_sub(units);
+                *spent = spent.saturating_sub(unused);
             }
             Ok(())
         })?;

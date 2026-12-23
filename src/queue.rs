@@ -1150,6 +1150,10 @@ pub(crate) fn activity(
     q.computers(active, &mut report);
     if include_jobs {
         report["jobs"] = Value::Array(jobs);
+        let day = now().saturating_sub(86_400);
+        let away = improve::away(state).into_iter();
+        let away = away.filter(|a| a.status == "running" || a.at() > day);
+        report["away"] = away.map(|a| a.view()).collect();
     }
     Ok(report)
 }

@@ -1254,6 +1254,17 @@ fn load(dir: &Path) -> Result<Progress> {
     }
 }
 
+/// The sessions on a maker's own computers that the loops here started. The
+/// queue does not know them.
+pub(crate) fn away(state: &Path) -> Vec<cloud::Away> {
+    let folders = fs::read_dir(state.join("improve"));
+    let folders = folders.into_iter().flatten().flatten();
+    let loops = folders.filter_map(|folder| load(&folder.path()).ok());
+    loops
+        .flat_map(|p| p.tracker.offers.away().collect::<Vec<_>>())
+        .collect()
+}
+
 pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     let id = match &action {
         Action::Run(Run { id, .. })

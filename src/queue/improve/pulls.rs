@@ -37,7 +37,9 @@ type Tried = std::result::Result<(), String>;
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Pull {
+    /// The worker whose session opened it, or the name on GitHub after an `@`.
     pub by: String,
+    pub url: String,
     title: String,
     /// It comes from a copy of the project, so its author may not push here.
     pub fork: bool,
@@ -254,8 +256,22 @@ impl Desk<'_, '_> {
                 continue;
             }
             pull.looked = now();
-            let author = there.author.as_ref().map_or("somebody", |a| &a.login);
-            pull.by = line(author, 60);
+            let branch = format!("/spool-{number}");
+            let session = offer.session.as_mut().filter(|s| {
+                !there.is_cross_repository
+                    && (s.pull.as_ref() == Some(&there.url)
+                        || there.head_ref_name.ends_with(&branch))
+            });
+            pull.by = match (session, &there.author) {
+                (Some(session), _) => {
+                    session.pull = Some(there.url.clone());
+                    session.handed = Some(pull.since);
+                    session.worker.clone()
+                }
+                (None, Some(author)) => format!("@{}", line(&author.login, 60)),
+                (None, None) => "somebody".into(),
+            };
+            pull.url.clone_from(&there.url);
             pull.title = line(&unlinked(&there.title), 72);
             pull.fork = there.is_cross_repository;
             if there.is_draft {
@@ -279,8 +295,8 @@ impl Desk<'_, '_> {
             let argv = ["gh", "issue", "close", &number.to_string(), "--reason"];
             let argv = [&argv[..], &["completed"]].concat();
             self.hub.text(&argv, &[])?;
-            offer.over = Some(now());
         }
+        offer.over = Some(now());
         let (progress, pull) = (&mut self.p.progress, &offer.pulls[&id]);
         self.hub.landed(&mut progress.delivery, commit);
         progress.log.push(Change {

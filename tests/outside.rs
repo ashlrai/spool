@@ -272,13 +272,19 @@ impl Outside {
         }
     }
     /// What the report says about an issue.
-    fn status(&self, number: u64) -> String {
+    fn row(&self, number: u64) -> Value {
         let report = self.json(&["improve", "status"]);
         let rows = report["issues"]["open"].as_array().cloned();
-        let rows = rows.unwrap_or_default();
-        let row = rows.iter().find(|r| r["id"] == number);
-        let text = row.and_then(|r| r["status"].as_str());
-        text.unwrap_or("not listed").to_owned()
+        let mut rows = rows.unwrap_or_default().into_iter();
+        rows.find(|r| r["id"] == number).unwrap_or_default()
+    }
+    fn status(&self, number: u64) -> String {
+        let row = self.row(number);
+        row["status"].as_str().unwrap_or("not listed").to_owned()
+    }
+    /// The session as a job beside those of the queue.
+    fn away(&self) -> Value {
+        self.json(&["status", "--jobs"])["queue"]["away"][0].clone()
     }
     /// Somebody answers the first job with a pull request, or adds to it.
     fn hand_in(&self, number: u64, more: Value, change: impl Fn(&Path)) {
@@ -359,7 +365,7 @@ fn a_job_for_others_says_all_it_takes_and_the_loop_leaves_its_files_alone() {
         "No new dependencies",
         "Comment `Taking this.`",
         "Branch from `main`.",
-        "\nJob: offer-main-mean-1\n",
+        "\nJob: improve-main-mean-1\n",
     ] {
         assert!(text.contains(part), "{part} is missing in {text}");
     }
@@ -424,15 +430,22 @@ fn what_answers_a_job_is_proven_and_merged_without_a_person() {
     f.hand_in(50, json!({}), good);
     f.pass();
     assert_eq!(f.state(50), "OPEN");
-    let waits = "#50 by helper: Its new test still has to be tried.";
-    assert_eq!(f.status(41), waits);
+    let row = f.row(41);
+    assert_eq!(row["status"], "#50: Its new test still has to be tried.");
+    assert_eq!(
+        (&row["by"], &row["pull"]),
+        (
+            &json!("@helper"),
+            &json!("https://github.com/acme/app/pull/50")
+        )
+    );
     f.pass();
     assert_eq!(f.state(50), "MERGED");
     let done = f.pass();
     let landed = &done["landings"][0];
     assert_eq!(
         (&landed["by"], &landed["issue"]),
-        (&json!("helper"), &json!(41))
+        (&json!("@helper"), &json!(41))
     );
     assert_eq!(landed["title"], "Return zero for an empty list");
     assert_eq!(
@@ -550,9 +563,10 @@ fn a_change_from_a_fork_is_judged_and_shown_and_neither_runs_nor_goes_in() {
     let status = f.status(41);
     let judged = "A worker would merge it: With an empty list it divided by zero";
     assert!(
-        status.starts_with("#50 by stranger: ") && status.contains(judged),
+        status.starts_with("#50: ") && status.contains(judged),
         "{status}"
     );
+    assert_eq!(f.row(41)["by"], "@stranger");
     assert_eq!((f.state(50).as_str(), ran.exists()), ("OPEN", false));
     let said = f.said(50);
     assert!(said.len() == 1 && said[0].starts_with("Nothing is missing. It comes from a fork"));
@@ -575,7 +589,7 @@ fn a_change_from_a_fork_is_judged_and_shown_and_neither_runs_nor_goes_in() {
     let gh = f.root().join("bin/gh");
     let merge = ["pr", "merge", "50", "--match-head-commit", &head];
     assert!(Command::new(gh).args(merge).status().unwrap().success());
-    assert_eq!(f.pass()["landings"][0]["by"], "stranger");
+    assert_eq!(f.pass()["landings"][0]["by"], "@stranger");
 }
 
 #[test]
@@ -679,7 +693,7 @@ fn a_pull_request_that_answers_no_job_is_left_alone() {
     f.pass();
     f.pass();
     assert_eq!((f.state(50).as_str(), f.said(50).len()), ("OPEN", 0));
-    assert_eq!(f.status(41), "#51 by helper: It is a draft.");
+    assert_eq!(f.status(41), "#51: It is a draft.");
 }
 
 const STARTED: &str =
@@ -714,12 +728,11 @@ fn a_session_gets_one_job_and_a_place_of_its_own() {
     // Others see that it is taken, and the second job waits for the one place.
     let comments = &f.read("issues")[0]["comments"]["nodes"];
     assert_eq!(comments[0]["bodyText"], "Taking this.");
-    let works = "A session of sky works on it: https://claude.ai/code/session_1";
     assert_eq!(
         (f.status(41).as_str(), f.status(42).as_str()),
-        (works, "Open for others.")
+        ("A session works on it.", "Open for others.")
     );
-    assert_eq!(f.taken()["offer-main-mean-1"][0], "sky");
+    assert_eq!(f.taken()["improve-main-mean-1"][0], "sky");
 
     // Its maker knows the pull request, so nothing else has to name the job.
     let link = "https://github.com/acme/app/pull/50";
@@ -739,7 +752,72 @@ fn a_session_gets_one_job_and_a_place_of_its_own() {
     f.pass();
     assert_eq!(f.state(50), "MERGED");
     let next = &f.started()[1];
-    assert_eq!(next["job"], "offer-main-top-3");
+    assert_eq!(next["job"], "improve-main-top-3");
+}
+
+#[test]
+fn a_session_shows_beside_the_agents_here_and_gets_the_credit() {
+    let f = Outside::new(json!({"cloud":["sky"]}));
+    fs::write(f.root().join("sky.start"), STARTED).unwrap();
+    // Its maker does not say how it goes.
+    f.write("sky.look", &json!({"version":1,"state":"unknown"}));
+    let shown = || {
+        let run = f.json(&["activity", "--all"])["runs"][0].clone();
+        (f.away(), run)
+    };
+    f.pass();
+    let (job, run) = shown();
+    assert_eq!(
+        (&job["id"], &job["status"], &job["calling"]["workers"]),
+        (
+            &json!("improve-main-mean-1"),
+            &json!("running"),
+            &json!(["sky"])
+        )
+    );
+    assert_eq!(job["away"]["session"], "https://claude.ai/code/session_1");
+    assert_eq!((&run["run"], &run["job"]), (&job["id"], &Value::Null));
+    let call = |run: &Value| {
+        let call = &run["calls"][0];
+        let minutes = call["elapsed_ms"].as_u64().map(|ms| ms / 60_000);
+        (call["outcome"].as_str().unwrap().to_owned(), minutes)
+    };
+    assert_eq!(call(&run), ("working".into(), None));
+
+    // Its branch tells whose it is. Whoever has a copy of the project can use
+    // the same name.
+    f.later(20 * 60);
+    let branch = |fork: bool| {
+        json!({"headRefName":"claude/spool-41","closingIssuesReferences":[],
+            "isCrossRepository":fork})
+    };
+    f.hand_in(50, branch(true), good);
+    f.pass();
+    assert_eq!(f.row(41)["by"], "@helper");
+    assert_eq!(call(&shown().1), ("working".into(), None));
+    f.hand_in(50, branch(false), good);
+    f.later(3600);
+    f.pass();
+    let (job, run) = shown();
+    assert_eq!(
+        (&job["status"], &job["calling"], &job["away"]["by"]),
+        (&json!("running"), &Value::Null, &json!("sky"))
+    );
+    assert_eq!(job["away"]["pull"], "https://github.com/acme/app/pull/50");
+    // Its call goes until it last added something.
+    assert_eq!(call(&run), ("replied".into(), Some(80)));
+
+    f.pass();
+    let done = f.pass();
+    assert_eq!(done["landings"][0]["by"], "sky");
+    let (job, run) = shown();
+    assert_eq!(
+        (&job["status"], &job["away"]["status"]),
+        (&json!("verified"), &json!("#50 was merged for it."))
+    );
+    assert_eq!(run["marks"][0]["kind"], "passed");
+    f.later(2 * DAY);
+    assert_eq!(shown(), (Value::Null, Value::Null));
 }
 
 #[test]
@@ -772,12 +850,13 @@ fn a_start_without_an_answer_is_never_repeated_and_given_up_after_a_while() {
     f.later(2 * 3600);
     f.pass();
     assert_eq!(f.started().len(), 1);
-    assert_eq!(f.status(41), "sky was asked to start a session.");
-    assert_eq!(f.taken()["offer-main-mean-1"][0], "sky");
+    assert_eq!(f.status(41), "It was asked to start a session.");
+    assert_eq!(f.taken()["improve-main-mean-1"][0], "sky");
     f.later(4 * 3600);
     f.pass();
     f.pass();
     assert_eq!((f.started().len(), f.taken()), (1, Value::Null));
+    assert_eq!(f.away()["status"], "failed");
     let why = "A session worked on it, and nothing of that was merged.";
     assert_eq!(f.read("closed")[0]["comment"], why);
 }
@@ -804,6 +883,7 @@ fn a_session_stops_with_its_job_and_a_paused_loop_starts_none() {
         (&json!("stop"), &json!("session_1"))
     );
     assert_eq!(f.taken(), Value::Null);
+    assert_eq!(f.away()["status"], "cancelled");
 }
 
 #[test]

@@ -61,7 +61,7 @@ pub struct Offer {
     pub session: Option<cloud::Session>,
     /// The open pull requests that answer it.
     pub pulls: BTreeMap<u64, pulls::Pull>,
-    /// When it was closed. A late answer still counts for a while.
+    /// When it was closed or done. A late answer still counts for a while.
     pub over: Option<u64>,
     /// Somebody else closed it, so nothing that answers it is merged from here.
     pub withdrawn: bool,
@@ -152,8 +152,13 @@ impl Offers {
     pub fn view(&self) -> Vec<Value> {
         let open = self.jobs.iter();
         let open = open.filter(|(_, o)| o.over.is_none() || !o.pulls.is_empty());
-        let row = |(n, o): (&u64, &Offer)| json!({"id":n, "status":o.status(), "title":o.title});
-        open.map(row).collect()
+        open.map(|(number, offer)| offer.view(*number)).collect()
+    }
+
+    /// Every session that worked on one of them.
+    pub fn away(&self) -> impl Iterator<Item = cloud::Away> {
+        let jobs = self.jobs.iter();
+        jobs.filter_map(|(number, offer)| cloud::Away::of(*number, offer))
     }
 
     pub fn trouble(&self) -> Option<String> {
@@ -189,14 +194,27 @@ impl Offer {
     fn status(&self) -> String {
         if let Some((number, pull)) = self.pulls.first_key_value() {
             let judged = pull.verdict.as_deref().unwrap_or_default();
-            let said = format!("#{number} by {}: {} {judged}", pull.by, pull.status);
-            return said.trim().into();
+            return format!("#{number}: {} {judged}", pull.status).trim().into();
         }
-        match &self.session {
+        if let Some(number) = self.done {
+            return format!("#{number} was merged for it.");
+        }
+        let said = match &self.session {
             Some(session) => session.status(),
-            None if self.taken() => "Somebody took it.".into(),
-            None => "Open for others.".into(),
-        }
+            None if self.taken() => "Somebody took it.",
+            None => "Open for others.",
+        };
+        said.into()
+    }
+
+    /// How it stands, who is at it and where to look.
+    pub fn view(&self, number: u64) -> Value {
+        let (pull, session) = (self.pulls.values().next(), self.session.as_ref());
+        let by = pull.map(|p| &p.by).or(session.map(|s| &s.worker));
+        let link = pull.map(|p| &p.url);
+        json!({"id":number, "status":self.status(), "title":self.title, "by":by,
+            "session":session.and_then(|s| s.url.as_ref()),
+            "pull":link.or(session.and_then(|s| s.pull.as_ref()))})
     }
 
     /// The job itself, the same for whoever does it.
@@ -332,7 +350,7 @@ fn choose(p: &mut Round, hub: &Hub) -> Result<Option<Offer>> {
     before.drain(..before.len().saturating_sub(BEFORE));
     let what = title(&unlinked(idea.as_deref().unwrap_or(text)));
     Ok(Some(Offer {
-        job: p.id("offer", &area),
+        job: p.id("improve", &area),
         title: format!("{area}: {what}"),
         angle: angle.into(),
         area,
