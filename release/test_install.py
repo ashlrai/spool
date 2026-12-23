@@ -1569,6 +1569,20 @@ class UpdateTests(unittest.TestCase):
             keeper.ask(100)
         self.assertEqual(json.loads(keeper.record.read_bytes())["notes"], ["A plain change"])
 
+    def test_malformed_parcel_rows_report_invalid_metadata(self):
+        cases = (
+            {"notes": []},
+            {"rows": None},
+            {"rows": ["cli latest"]},
+            {"rows": {"cli latest": "bad"}},
+        )
+        for parcel in cases:
+            with self.subTest(parcel=parcel), patch.object(updater, "PARCEL", parcel):
+                with self.assertRaisesRegex(updater.Stop, "invalid_metadata"):
+                    updater.published("cli", self.target)
+        with patch.object(updater, "PARCEL", {"rows": {"cli latest": None}}):
+            self.assertIsNone(updater.published("cli", self.target))
+
     def test_receive_rejects_invalid_parcel_file_entries(self):
         folder = self.home / "parcel"
         folder.mkdir()

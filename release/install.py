@@ -224,8 +224,12 @@ def published(kind, target, tag=None, source=False):
     """The newest release, or the one with this tag. None if it is not public."""
     if PARCEL:
         key = f"{kind} {tag or 'latest'}"
-        require(key in PARCEL["rows"], "not_sent")
-        return PARCEL["rows"][key]
+        rows = PARCEL.get("rows")
+        require(isinstance(rows, dict), "invalid_metadata")
+        require(key in rows, "not_sent")
+        row = rows[key]
+        require(row is None or isinstance(row, dict), "invalid_metadata")
+        return row
     wanted = tag
     try:
         repository = api("")
