@@ -85,7 +85,9 @@ check it.
 ## Check a download before you run it
 
 GitHub notes for each file which workflow built it from which commit. With
-[GitHub's command line](https://cli.github.com) 2.88.1 or newer, signed in:
+[GitHub's command line](https://cli.github.com) 2.88.1 or newer, signed in.
+Choose the command line filename for your system from the table above. This example is
+for a Mac with an Apple chip:
 
 ```sh
 tag=v0.1.10
@@ -113,7 +115,8 @@ path. [Start](start.md#2-see-it-work) goes on from there.
 
 Run the first line of this page again. Or let Spool do it, which also checks who built the
 file and can [go back](#go-back). Run this next to a `pool.json`, because Spool first looks
-there whether agents work. It needs Python 3.9 and GitHub's command line, and no sign-in.
+there whether agents work. It needs Python 3.9 and GitHub's command line 2.88.1
+or newer, and no sign-in.
 
 ```sh
 tag=v0.1.10
@@ -122,7 +125,9 @@ spool upkeep self stage --tag "$tag"
 spool upkeep self install --tag "$tag"
 ```
 
-`check` names the newest version, the only one `stage` takes. `stage` downloads it and
+`check` names the newest version, the only one `stage` takes. If it returns
+`network_error`, the check could not finish; do not stage or install a version
+until it succeeds. Check that your computer can reach GitHub. `stage` downloads it and
 checks where it comes from, as above. `install` checks it again and puts it at
 `~/.local/share/spool/bin/spool`, or `%USERPROFILE%\.local\share\spool\bin\spool.exe`. A
 `spool` that you installed in another way stays as it is, so put this folder before it on

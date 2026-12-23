@@ -39,6 +39,7 @@ class SourceTests(unittest.TestCase):
     def test_everything_the_code_embeds_is_in_the_archive(self):
         root = Path(__file__).resolve().parents[1]
         embeds = re.compile(r'include_(str|bytes|image)!\(\s*"([^"]+)"')
+        self.assertTrue(Builder.allowed("docs/queue.md"))  # A macro makes the names of the pages.
         names = set()
         for file in [*root.glob("src/**/*.rs"), *root.glob("desktop/src-tauri/src/**/*.rs")]:
             for kind, name in embeds.findall(file.read_text(encoding="utf-8")):

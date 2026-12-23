@@ -268,7 +268,7 @@ On exit 1 the check prints which of them apply, up to four:
 {"version": 1, "failed": ["empty"]}
 ```
 
-The next attempt gets that text, and its own last edits if they fit. For a check
+The next attempt gets that text and the last edits, long ones as a diff. For a check
 you cannot change, `verify_failure_line` names one exact line of its standard
 output that stands for a single hint. Exit 1 without that line is an error. Python's
 `unittest` writes to standard error.
