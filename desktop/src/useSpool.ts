@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Theme } from './layout'
 import { invoke } from '@tauri-apps/api/core'
 import type { Access, Asked, Catalog, Control, Draft, Factory, FactoryRow, History, LeadFocus, Maintenance, Operation, Page, Setup, Sheet, Snapshot, Turn, Workspace } from './types'
@@ -104,7 +104,7 @@ export function useSpool(){
   const asking=useRef(false)
   const lastLive=useRef(0)
   const token=session?.token??''
-  const leaders=snapshot?leaderRouting(snapshot,chosen):[]
+  const leaders=useMemo(()=>snapshot?leaderRouting(snapshot,chosen):[],[snapshot,chosen])
   const call=useCallback(async<T,>(request:Operation)=>{await opened.catch(()=>null);return dispatch<T>(token,request)},[opened,token])
   const report=useCallback((e:unknown)=>{setNotice('');setError(errorText(e))},[])
   const tell=useCallback((txt:string)=>{setError('');setNotice(txt)},[])
