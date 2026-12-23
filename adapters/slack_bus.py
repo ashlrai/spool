@@ -315,13 +315,14 @@ def receive(local, token, msg, after=None, replay=False):
     if not replay:
         after = packet["after"]
     boundary = stamp(root)
-    check(stamp(thread) <= boundary)
     args = {"ts": thread, "channel": packet["target"], "limit": 15}
     if thread != root:
+        check(stamp(thread) <= boundary)
         args.update(oldest=root, inclusive="false")
     if after is not None:
-        check(stamp(after) > boundary)
-        boundary = stamp(after)
+        current = stamp(after)
+        check(current > boundary)
+        boundary = current
         args.update(oldest=after, inclusive="false")
     connected(token, packet["workspace"], packet["target"])
     data = api(token, "conversations.replies", args)

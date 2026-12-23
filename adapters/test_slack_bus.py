@@ -299,6 +299,24 @@ class SlackTests(unittest.TestCase):
                     bus.publish(local, TOKEN, "issue", packet["expect"], USER)
                 self.assertEqual(calls, ["preview", "claim"])
 
+    def test_page_reads_parse_each_boundary_timestamp_once(self):
+        root, cursor, answer = (f"1700000000.00000{n}" for n in "123")
+        packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", external_id=root, thread=None,
+                      text=BODY, page_sha256="1" * 64, after=None, expect="2" * 64)
+
+        def call(action, msg, digest=None, data=None, **kw):
+            if action == "thread":
+                return packet
+            return {"state": "recorded", "id": msg, "imported": len(data["rows"])}
+
+        rows = [dict(ts=root, text=BODY), dict(ts=answer, thread_ts=root, text="answer")]
+        with patch.object(bus, "connected", return_value=USER), \
+                patch.object(bus, "api", return_value={"messages": rows}), \
+                patch.object(bus, "stamp", wraps=bus.stamp) as parsed:
+            result = bus.receive(SimpleNamespace(call=call), TOKEN, "issue", cursor)
+        self.assertEqual((result["imported"], result["replay"]), (1, True))
+        self.assertEqual([item.args[0] for item in parsed.call_args_list], [root, cursor, answer])
+
 
 @unittest.skipUnless(BIN.is_file(), "build the engine before the Slack receipt tests")
 class BridgeTests(unittest.TestCase):
