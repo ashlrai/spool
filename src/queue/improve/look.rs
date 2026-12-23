@@ -317,3 +317,46 @@ pub fn undo(p: &Round, undo: &Change) -> Result<(Vec<u8>, i64)> {
     };
     Ok((p.tree.patch(commit, true)?, -faulty.lines.unwrap_or(0)))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_judge_shows_what_it_read_before_its_word_counts() {
+        let files = [
+            ("1.diff", "Return one\n\n+    return 1\n"),
+            ("2.diff", "+ok\n"),
+            ("2.request.txt", "Return one, please."),
+        ];
+        let files: Map<String> = files.map(|(n, text)| (n.into(), text.into())).into();
+        let said = |read: Value, faults: Value| {
+            let raw = json!({"read":read,"faults":faults}).to_string();
+            heard(raw.as_bytes(), &files).map(|all| json!(all))
+        };
+        let quote = json!({"1.diff":" return 1 "});
+        let fault = |name, input| json!({"change":name,"input":input,"wrong":"It\nfails."});
+
+        assert_eq!(said(quote.clone(), json!([])), Some(json!({"1.diff":""})));
+        let both = json!([fault("1.diff", "No rows."), fault("1.diff", "Two rows")]);
+        let text = "No rows: It fails. Two rows: It fails.";
+        assert_eq!(said(quote.clone(), both), Some(json!({"1.diff":text})));
+
+        // No line, one that is not there, one too short to tell, and one from
+        // what is no change.
+        for (name, line) in [
+            ("1.diff", ""),
+            ("1.diff", "return 2"),
+            ("2.diff", "+ok"),
+            ("2.request.txt", "Return one"),
+        ] {
+            assert_eq!(said(json!({name:line}), json!([])), None, "{line}");
+        }
+        // A fault has to say where it is and how to see it.
+        for (name, input) in [("3.diff", "No rows."), ("1.diff", "None")] {
+            let faults = json!([fault(name, input)]);
+            assert_eq!(said(quote.clone(), faults), None, "{name}: {input}");
+        }
+        assert!(heard(b"No faults.", &files).is_none());
+    }
+}
