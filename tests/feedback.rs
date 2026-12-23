@@ -253,6 +253,30 @@ fn a_retry_without_a_matching_hint_says_what_happened() {
 }
 
 #[test]
+fn a_retry_keeps_the_baseline_hints_when_the_last_check_named_no_cause() {
+    let p = Project::new();
+    // The first proposal breaks the check, so it prints a log instead.
+    let verify = VERIFY.replace(r#"{"version":1,"failed":["empty-range"]}"#, "PRIVATE_LOG");
+    p.write("verify.py", &verify);
+    let worker = WORKER.replace(
+        r#""unexpected hints""#,
+        r#""fixed" if "Handle zero." in req["feedback"] else "unexpected hints""#,
+    );
+    p.write("worker.py", &worker);
+    assert_eq!(p.call(RUN, 0)["status"], "verified");
+    assert_eq!(p.read("checks"), "original\nintermediate\nfixed\n");
+    assert_eq!(p.hints(), [1, 0, 0]);
+    p.charges(4);
+    let requests = p.requests();
+    let mut expected = json!({"version":1,"stage":"retry","hints":[],
+        "hints_for_original_files":["Handle zero."],
+        "message":"The checks rejected the previous proposal without naming a cause. Try a different approach."});
+    assert_eq!(parse(requests[2]["feedback"].as_str().unwrap()), expected);
+    expected["previous_edits"] = json!({"code":"intermediate"});
+    assert_eq!(parse(requests[3]["feedback"].as_str().unwrap()), expected);
+}
+
+#[test]
 fn a_retry_after_an_unchanged_proposal_says_that_it_was_not_checked() {
     let p = Project::new();
     p.write("baseline", "");

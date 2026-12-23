@@ -449,6 +449,24 @@ class ChatTests(unittest.TestCase):
                 chat.deliver(box, dict(chat="me@gmail.com", text="hi"), Never())
         self.assertEqual(sent.call_count, 1)
 
+    def test_a_mail_reply_refused_for_now_is_sent_again(self):
+        class Never:
+            def wait(self, _):
+                pass
+
+        me, smtp = "me@gmail.com", chat.smtplib
+        for error, tries in [(smtp.SMTPSenderRefused(421, b"busy", me), 2),
+                             (smtp.SMTPRecipientsRefused({me: (451, b"later")}), 2),
+                             (smtp.SMTPDataError(452, b"later"), 2),
+                             (smtp.SMTPRecipientsRefused({me: (550, b"no")}), 1),
+                             (smtp.SMTPDataError(554, b"no"), 1),
+                             (smtp.SMTPServerDisconnected("gone"), 1)]:
+            with patch("smtplib.SMTP_SSL.connect", return_value=(220, b"")), \
+                 patch("smtplib.SMTP_SSL.login"), \
+                 patch("smtplib.SMTP_SSL.send_message", side_effect=[error, {}]) as sent:
+                chat.deliver(chat.Email(EMAIL), dict(chat=me, text="hi"), Never())
+            self.assertEqual(sent.call_count, tries, repr(error))
+
     def test_a_failed_outgoing_sign_in_closes_the_socket(self):
         class FakeSMTP:
             def __init__(self):

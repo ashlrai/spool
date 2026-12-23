@@ -154,7 +154,7 @@ class TerminalPipeline(unittest.TestCase):
         self.assertFalse(row["pending"] or row["evidence_recorded"])
         trace = self.cli("trace", "q-task")
         ends = [e["detail"] for e in trace if e["event"] == end]
-        self.assertEqual(ends, [dict(worker="first", step=1, role="writer", **detail)])
+        self.assertEqual(ends, [dict(worker="first", step=1, role="writer", model="sonnet", **detail)])
         usage = self.cli("usage")
         self.assertEqual(usage["spent"], dict(first=1, second=1))
         self.assertIsNone(usage["groups"]["first"]["paused_until"])

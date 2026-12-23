@@ -230,7 +230,7 @@ def cli(source):
     # environment as the installed usage collectors. Never launch a shell.
     home = os.environ.get("HOME") or (os.environ.get("USERPROFILE") if WINDOWS else None)
     require(home and os.path.isabs(home))
-    entries = [entry for entry in os.environ["PATH"].split(os.pathsep) if os.path.isabs(entry)]
+    entries = [entry for entry in os.environ.get("PATH", "").split(os.pathsep) if os.path.isabs(entry)]
     env = {"HOME": home, "PATH": os.pathsep.join(entries)}
     if WINDOWS:
         env.update(USERPROFILE=home, SYSTEMROOT=os.environ["SYSTEMROOT"])

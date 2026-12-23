@@ -178,12 +178,12 @@ function Forget({app,vault,item}:{app:App;vault:Vault;item:Item}){
 
 const what={key:'Key',env:'.env file',account:'Account'}
 /** Every dialog of the section: add, change, forget. */
-export function KeySheet({app,vault,item,forget}:{app:App;vault:Vault;item?:Item;forget?:boolean}){
+export function KeySheet({app,vault,item,forget,start}:{app:App;vault:Vault;item?:Item;forget?:boolean;start?:string}){
   const [kind,setKind]=useState<keyof typeof what>('key')
   if(item&&forget)return <Forget app={app} vault={vault} item={item}/>
   if(item)return <Modal key={nameOf(item)} app={app} own title={nameOf(item)}>{'account' in item?<AccountForm app={app} vault={vault} old={item}/>:<KeyForm app={app} vault={vault} old={item}/>}</Modal>
-  const Form={key:KeyForm,env:EnvForm,account:AccountForm}[kind]
-  return <Modal app={app} title="Add a key or an account"><Form app={app} vault={vault}>
+  const Form:(p:{app:App;vault:Vault;start?:string;children:ReactNode})=>ReactNode={key:KeyForm,env:EnvForm,account:AccountForm}[kind]
+  return <Modal app={app} title="Add a key or an account"><Form app={app} vault={vault} start={start}>
     <div className="segmented" role="group" aria-label="What to add">{(Object.keys(what) as (keyof typeof what)[]).map(id=>
       <button key={id} type="button" aria-pressed={kind===id} onClick={()=>{app.tell('');setKind(id)}}>{what[id]}</button>)}</div></Form></Modal>
 }

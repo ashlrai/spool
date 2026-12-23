@@ -402,6 +402,32 @@ fn no_inventory_name_can_select_fable_without_its_allowance() {
 }
 
 #[test]
+fn a_provider_path_cannot_select_fable_without_its_allowance() {
+    let mut f = Setup::new();
+    f.inventory("anthropic/claude-fable-5", false);
+    for prefix in [
+        "anthropic/",
+        "anthropic/claude-",
+        "anthropic/claude-fable-5",
+        "router/anthropic/",
+    ] {
+        f.1["resources"]["worker"]["follow"]["prefix"] = json!(prefix);
+        let error = f.command("models --refresh", 2).to_string();
+        assert!(error.contains("separate fable allowance"), "{error}");
+    }
+    assert!(f.events().is_empty());
+    f.1["resources"]["worker"]["follow"]["prefix"] = json!("anthropic/claude-sonnet-");
+    let r = f.run("models --refresh");
+    assert!(r["tracks"]["worker"]["candidate"].is_null(), "{r}");
+    f.inventory("anthropic/claude-sonnet-5", false);
+    let r = f.run("models --refresh");
+    assert_eq!(
+        r["tracks"]["worker"]["candidate"], "anthropic/claude-sonnet-5",
+        "{r}"
+    );
+}
+
+#[test]
 fn tracked_worker_rejects_model_flag_as_program() {
     let mut f = Setup::new();
     f.1["resources"]["worker"]["command"] = json!(["--model", "legacy"]);

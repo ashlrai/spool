@@ -93,7 +93,7 @@ pub fn run(path: &Path, opts: Options) -> Result<Value> {
         opts.expect_pool
             .as_ref()
             .map_or(opts.config, |s| s == &scope),
-        "MCP pool changed, review the team before reconnecting"
+        "MCP pool changed. Review the team, rerun this command with --config and without --expect-pool, then give the client the new configuration"
     );
     let state = path
         .parent()

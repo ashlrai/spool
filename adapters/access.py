@@ -290,5 +290,7 @@ def observe():
 
 if __name__ == "__main__":
     if len(sys.argv) != 1:
+        print("access.py takes no arguments. Run it again without them to print every CLI's sign-in status as JSON.",
+              file=sys.stderr)
         raise SystemExit(2)
     print(json.dumps(observe(), separators=(",", ":")))

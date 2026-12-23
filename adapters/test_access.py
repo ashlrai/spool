@@ -336,6 +336,14 @@ class Readiness(unittest.TestCase):
             self.assertEqual(start.call_args.kwargs["stdin"], subprocess.DEVNULL)
             self.assertEqual(start.call_args.kwargs["stderr"], subprocess.STDOUT)
 
+    def test_extra_arguments_explain_how_to_get_the_report(self):
+        proc = subprocess.run([sys.executable, "-I", "-S", access.__file__, "PRIVATE"],
+                              stdin=subprocess.DEVNULL, capture_output=True, timeout=16)
+        self.assertEqual(proc.returncode, 2)
+        self.assertEqual(proc.stdout, b"")
+        self.assertIn(b"takes no arguments. Run it again without them", proc.stderr)
+        self.assertNotIn(b"PRIVATE", proc.stderr)
+
     @unittest.skipIf(access.WINDOWS, "POSIX fake executable")
     def test_stdin_reader_runs_synthetic_commands_and_never_forwards_identity_or_rows(self):
         for tool, version in VERSIONS.items():

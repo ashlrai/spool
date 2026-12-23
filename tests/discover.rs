@@ -243,6 +243,31 @@ fn source_changed_before_later_check_is_unstable_not_a_check_error() {
 }
 
 #[test]
+fn source_changed_during_a_failed_check_is_unstable_not_a_check_error() {
+    let d = Example::new();
+    d.single(FIRST);
+    d.prepend(
+        "check.py",
+        r#"
+(root / 'checking').touch()
+while not (root / 'release').exists(): time.sleep(.02)
+if Path(sys.argv[1]).read_bytes() != Path(sys.argv[2]).read_bytes(): sys.exit(2)
+"#,
+    );
+    let report = thread::scope(|scope| {
+        let scan = scope.spawn(|| d.run(SCAN));
+        wait_until(|| d.root().join("checking").exists());
+        d.write(FIRST, &format!("{}# PRIVATE_NEWER\n", d.read(FIRST)));
+        d.write("release", "");
+        scan.join().unwrap()
+    });
+    assert_eq!(report["counts"], json!({"unstable":1}));
+    assert_eq!(report["status"], "idle");
+    assert_eq!(report["granted_units"], 0);
+    assert_eq!(d.run(SCAN)["counts"], json!({"queued":1}));
+}
+
+#[test]
 fn clean_campaigns_pin_authority_even_before_the_first_grant() {
     let d = Example::new();
     d.single("src/clean.py");

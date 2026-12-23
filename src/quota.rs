@@ -56,25 +56,16 @@ impl Window {
 
     // A new limit can change headroom, but a change to the clock would
     // silently reinterpret or discard debits already made under this ID.
-    fn clock(mut self) -> Self {
-        match &mut self {
-            Self::Periodic {
-                limit,
-                seconds,
-                anchor,
-            } => {
-                *limit = 0;
-                if *seconds > 0 {
-                    *anchor %= *seconds;
-                }
-            }
-            Self::Monthly { limit } | Self::Rolling { limit, .. } | Self::Expires { limit, .. } => {
-                *limit = 0
-            }
-            // Observed percentages were converted using this exact limit.
-            Self::Observed { .. } => {}
+    fn clock(self) -> Self {
+        let mut window = self.with_limit(0);
+        if let Self::Periodic {
+            seconds, anchor, ..
+        } = &mut window
+            && *seconds > 0
+        {
+            *anchor %= *seconds;
         }
-        self
+        window
     }
 
     // Restoring a clock must not undo a limit the operator has since changed.

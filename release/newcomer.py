@@ -265,7 +265,7 @@ def received(folder):
 def report(folder):
     failing = trouble(received(folder))
     issues = ((row["number"], [row["body"], *(c["body"] for c in written(f"issues/{row['number']}/comments?"))])
-              for row in written("issues?state=open&direction=asc&"))
+              for row in written("issues?state=open&direction=asc&") if STATE.search(row["body"]))
     link = f"https://github.com/{REPO}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
     for method, route, fields in decide(failing, issues, link):
         print(method, route)
