@@ -880,7 +880,7 @@ def api_request(args, task, role):
         if args.response_schema:
             payload["format"] = response_schema(role, json.loads(task)["writable"], args.replace)
     elif provider == "openai":
-        headers["Authorization"] = "Bearer " + key("OPENAI_API_KEY")
+        headers["Authorization"] = "Bearer " + key(args.key)
         for name in ("Organization", "Project"):
             env = "OPENAI_" + name.upper() + "_ID"
             if os.environ.get(env):
@@ -2219,6 +2219,10 @@ def options():
     parser.add_argument("--effort", help="how hard the agent should think, in its own word, such as high")
     parser.add_argument("--fast", action="store_true", help="the fast mode of Codex, which uses more of the plan")
     parser.add_argument("--require-account", action="store_true", help="require a scoped API grant")
+    parser.add_argument(
+        "--key", default="OPENAI_API_KEY", metavar="NAME",
+        help="with openai, the variable with the key, for a second project beside the usual one",
+    )
     parser.add_argument("--port", type=int, help="loopback port only")
     parser.add_argument(
         "--models", dest="models_in", type=Path, metavar="FOLDER",

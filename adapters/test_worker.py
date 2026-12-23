@@ -2086,7 +2086,8 @@ HTTPServer((host, int(port)), Handler).serve_forever()
                 result.status = 200
                 result.read.return_value = json.dumps({**response, "model": "exact"}).encode()
                 args = worker.argparse.Namespace(
-                    provider=name, model="test", timeout=3, max_tokens=123, replace=False, steps=Mock(spent={})
+                    provider=name, model="test", timeout=3, max_tokens=123, replace=False, steps=Mock(spent={}),
+                    key="OPENAI_API_KEY",
                 )
                 content, usage = worker.api_request(args, "data", "writer")
                 args.steps.tell.assert_called_once_with(model="exact")
@@ -2101,6 +2102,20 @@ HTTPServer((host, int(port)), Handler).serve_forever()
                 self.assertEqual(json.loads(raw)[token_key], 123)
                 self.assertNotIn("tools", json.loads(raw))
                 http.close.assert_called_once()
+
+    @patch.dict(os.environ, {"OPENAI_API_KEY": "k1", "OPENAI_SHARED_KEY": "k2"}, clear=True)
+    def test_a_second_project_of_openai_has_a_key_of_its_own(self):
+        for words, sent in [([], "k1"), (["--key", "OPENAI_SHARED_KEY"], "k2")]:
+            with patch("http.client.HTTPSConnection") as factory:
+                result = factory.return_value.getresponse.return_value
+                result.status = 200
+                result.read.return_value = json.dumps(CHAT).encode()
+                with patch.object(sys, "argv", ["worker.py", "openai", "--allow-remote", "--model", "test", *words]):
+                    args = worker.options()
+                args.steps = Mock(spent={})
+                worker.api_request(args, "data", "writer")
+                headers = factory.return_value.request.call_args.args[3]
+                self.assertEqual(headers["Authorization"], "Bearer " + sent)
 
     def test_an_api_tells_what_its_answer_used_even_when_that_is_useless(self):
         self.env["LC_SPOOL_TRACE"] = "1"
