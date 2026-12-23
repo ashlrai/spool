@@ -69,7 +69,10 @@ def observe():
     options = dict(env={"PATH": "/usr/bin:/bin"}, cwd="/", stderr=subprocess.DEVNULL)
     try:
         # A broken install is not an unsupported host.
-        require(SWIFT.is_file() and not SWIFT.is_symlink())
+        if SWIFT.is_symlink() or not SWIFT.is_file():
+            print("grokbot.swift is missing or is a link; restore the file beside grokbot.py, then retry",
+                  file=sys.stderr)
+            raise Invalid()
         tools = subprocess.run(["/usr/bin/xcode-select", "--print-path"], **options,
                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, timeout=2, check=False)
         # A check killed by a signal says nothing about the host.

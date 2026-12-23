@@ -147,8 +147,10 @@ class RosterTests(unittest.TestCase):
     def test_missing_helper_is_a_failure_not_an_unsupported_host(self):
         missing = Path(grokbot.__file__).resolve().with_name("missing-grokbot.swift")
         with patch.object(grokbot.sys, "platform", "darwin"), patch.object(grokbot, "SWIFT", missing), \
+                patch.object(grokbot.sys, "stderr", new_callable=io.StringIO) as hint, \
                 patch.object(grokbot.subprocess, "run") as launch:
             self.assertEqual(grokbot.observe()["state"], "failed")
+            self.assertIn("restore the file beside grokbot.py, then retry", hint.getvalue())
             launch.assert_not_called()
 
     def test_killed_tools_check_is_a_failure_not_an_unsupported_host(self):
