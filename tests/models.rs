@@ -677,19 +677,9 @@ fn unavailable_workers_do_not_prove_the_sandbox() {
     let wrapper = "import pathlib,subprocess,sys; pathlib.Path(sys.argv[1]).open('a').write('sandbox\\n'); sys.exit(subprocess.call(sys.argv[2:]))";
     let mut f = Setup::new();
     f.1["groups"]["shared"]["limit"] = json!(1);
-    f.1["check_inside"] = json!([
-        python,
-        "-I",
-        "-S",
-        "-c",
-        wrapper,
-        f.path().join("events")
-    ]);
+    f.1["check_inside"] = json!([python, "-I", "-S", "-c", wrapper, f.path().join("events")]);
     let first = f.run("models --refresh --qualify --live");
-    assert_eq!(
-        first["checks"]["worker"]["status"], "verified",
-        "{first}"
-    );
+    assert_eq!(first["checks"]["worker"]["status"], "verified", "{first}");
     let before = f.events().matches("sandbox\n").count();
     assert!(before > 0);
     f.inventory("example-2", true);
