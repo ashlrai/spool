@@ -99,7 +99,11 @@ def environment(folder, status):
         # An env-cleared Claude process can report a false sign-out when
         # USER is missing. Recover the OS identity, never a provider account.
         import pwd
-        user = pwd.getpwuid(os.geteuid()).pw_name
+        try:
+            user = pwd.getpwuid(os.geteuid()).pw_name
+        except KeyError:
+            # A UID that no passwd entry names, as in a container, keeps its number.
+            user = str(os.geteuid())
         env.update(USER=user, LOGNAME=user)
     return env
 

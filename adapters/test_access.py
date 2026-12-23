@@ -297,6 +297,18 @@ class Readiness(unittest.TestCase):
                     access.run(self.root, tool, args, folder, time.monotonic()+2)
             start.assert_not_called()
 
+    @unittest.skipIf(access.WINDOWS, "POSIX identity")
+    def test_a_uid_that_no_passwd_entry_names_still_probes(self):
+        import pwd
+        fake = Mock(returncode=0, stdout=io.BytesIO(b'{"loggedIn":true}'))
+        fake.wait.return_value = 0
+        # A container or CI runner can start under a UID that no passwd entry names.
+        with patch.object(pwd, "getpwuid", side_effect=KeyError("getpwuid(): uid not found: 1")), \
+                patch.object(access.subprocess, "Popen", return_value=fake) as start:
+            self.assertEqual(access.run(self.root, "claude", ("auth", "status"), self.root, time.monotonic()+2),
+                             (0, '{"loggedIn":true}'))
+        self.assertEqual([start.call_args.kwargs["env"][key] for key in ("USER", "LOGNAME")], [str(os.geteuid())] * 2)
+
     def test_executable_rejects_paths_outside_search_directories(self):
         outside = self.root.parent / "outside-probe"
         with patch.object(os.path, "isfile", return_value=True) as is_file:
