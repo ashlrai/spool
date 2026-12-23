@@ -1028,3 +1028,25 @@ fn team_mcp_rejects_bidi_controls_and_bare_carriage_returns_in_text() {
     s.finish();
     assert_eq!(f.get(&["team", "status"])["revision"], 1);
 }
+
+#[test]
+fn unknown_changelog_version_tells_client_to_omit_version() {
+    let mut f = Fixture::new();
+    f.init(true);
+    let mut s = f.server(&[]);
+    let missing = s.modern(
+        1,
+        "tools/call",
+        json!({"name":"spool_changelog","arguments":{"version":"9999.0.0"}}),
+    );
+    assert_eq!(missing["result"]["isError"], true, "{missing}");
+    let advice = missing["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(advice.contains("Leave out `version`"), "{advice}");
+    let all = s.modern(
+        2,
+        "tools/call",
+        json!({"name":"spool_changelog","arguments":{}}),
+    );
+    assert_eq!(all["result"]["isError"], false, "{all}");
+    s.finish();
+}
