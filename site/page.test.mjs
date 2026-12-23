@@ -150,7 +150,7 @@ test('The night opens as a table over the page', async () => {
 
 test('On a phone there is room for a finger', async () => {
   const page = await visit({ viewport: { width: 390, height: 780 } })
-  for (const thing of await page.locator('nav a, .actions a, summary, .views label').all()) {
+  for (const thing of await page.locator('nav a, .actions a, summary, .views label, .systems label, .files a, .copy .button').all()) {
     if (await thing.isVisible()) assert.ok((await thing.boundingBox()).height >= 44, `${await thing.textContent()} is too low`)
   }
 })

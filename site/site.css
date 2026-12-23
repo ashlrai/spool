@@ -310,7 +310,8 @@ footer .small {max-width: 52em; margin: 24px 0 40px}
   .keys li {gap: 20px}
   .keys li img {width: 78px; height: 78px; padding: 16px}
   .copy {padding: 0 0 16px}
-  .copy .button {position: static; margin: 0 0 0 18px}
+  .copy .button {position: static; margin: 0 0 0 18px; padding: .75em 1.2em; font-size: 16px}
+  .files a:not(.button) {padding-block: .7em}
   .copy .button + .button {margin-left: 10px}
   .reels {grid-template-columns: repeat(3, 1fr); gap: 32px 12px; margin-top: 44px; font-size: 14px}
   .reels span {width: min(104px, 100%); margin-bottom: 12px}
