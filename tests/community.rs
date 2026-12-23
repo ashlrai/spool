@@ -222,6 +222,15 @@ fn only_small_typed_data_can_be_replayed_and_claimed_evidence_is_recomputed() {
 }
 
 #[test]
+fn a_case_saved_with_a_byte_order_mark_is_accepted() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let record = cli(root, &["community", "demo", "alias-1"]);
+    fs::write(root.join("input"), format!("\u{feff}{record}\r\n")).unwrap();
+    assert_eq!(cli(root, &["community", "check", "input"]), record);
+}
+
+#[test]
 fn a_null_claim_in_the_evidence_is_refused() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
