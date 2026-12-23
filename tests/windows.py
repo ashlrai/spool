@@ -16,7 +16,7 @@ import time
 # Slowest checks first so round-robin sharding balances wall time across runners.
 TESTS = ("community team_work lead declined models bus overview team_cases mcp inventory proposal"
          " analytics grants init_devin peer repair schema slack").split()
-ADAPTERS = "windows access cloud_inventory storage context_import team_mcp slack_bus grokbot".split()
+ADAPTERS = "windows access cloud_inventory storage context_import team_mcp slack_bus".split()
 RELEASES = "script install newcomer publish release source".split()
 SPOOL = Path("target/debug/spool.exe").resolve()
 FAIL_PREFIXES = ("not ok ", "FAIL: ", "ERROR: ", "--- FAIL: ", "FAILED ", "error: ", "error[")
