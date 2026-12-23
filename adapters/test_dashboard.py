@@ -370,6 +370,20 @@ class Dashboard(unittest.TestCase):
             with self.assertRaises(ValueError):
                 D["dollars"](value)
 
+    def test_date_times_reject_browser_text_with_the_wrong_case_or_spacing(self):
+        valid = "Feb 4, 2030, 2:23 PM EST"
+        self.assertEqual(
+            D["date_time"](valid, ZONE),
+            int(datetime.datetime(2030, 2, 4, 19, 23, tzinfo=ZoneInfo("UTC")).timestamp()),
+        )
+        for value in (
+            "feb 4, 2030, 2:23 PM EST",
+            "Feb 4, 2030, 2:23 pm EST",
+            "Feb  4, 2030, 2:23 PM EST",
+        ):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                D["date_time"](value, ZONE)
+
     def test_date_only_grants_stop_at_the_first_instant_of_a_dst_date(self):
         # Havana skips midnight in March and repeats it in November.
         havana = ZoneInfo("America/Havana")

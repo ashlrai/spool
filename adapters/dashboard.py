@@ -74,6 +74,11 @@ def date_time(value, zone):
         day = datetime.strptime(value, "%b %d, %Y")
         return int(day.replace(tzinfo=zone, fold=0).timestamp())
     clock, shown = value.rsplit(" ", 1)
+    require(
+        re.fullmatch(
+            r"[A-Z][a-z]{2} \d{1,2}, \d{4}, \d{1,2}:\d{2} [AP]M", clock
+        )
+    )
     local = datetime.strptime(clock, "%b %d, %Y, %I:%M %p")
     require(shown in zone_names(local, zone))
     return timestamp(local, zone)
