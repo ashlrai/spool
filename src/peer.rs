@@ -20,6 +20,7 @@ const PATH: &str = "spool-home/worker.py";
 // `python3 tests/last_worker.py` tells which one is missing.
 // Locally modified, unrecognized and custom-path adapters remain untouched.
 const PREVIOUS: &[&str] = &[
+    "c1b4bc46d040a6cc91a49b313184193b9cf99e9dfef8abb4df08df32ca012df8", // 59abb8f
     "2c9bd2f37a72238133a164f4e605d3c19985517c3d1bc6a51e419023b8de0fe8", // 24c98b5b
     "d8d0638685d5130001c2c0050323e4a9600b339c72c0bcb139b0188d4efff9c2", // a7725b2
     "902526892298dcf50da6e9e1e811bc88a6c5610ff511778eed5624e088dd9db8", // b31a620
