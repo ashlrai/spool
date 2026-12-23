@@ -249,8 +249,9 @@ def prepare(directory, resources, seeds=None):
     directory.mkdir(mode=0o700, parents=True)
     source = Path(__file__).resolve()
     shutil.copyfile(source, directory / source.name)
-    for adapter in {item[0] for item in TASKS.values()}:
-        shutil.copyfile(source.parents[2] / "adapters" / adapter, directory / adapter)
+    adapters = source.parents[2] / "adapters"
+    for adapter in {item[0] for item in TASKS.values()} | {"runtime.py"}:
+        shutil.copyfile(adapters / adapter, directory / adapter)
     jobs = []
     for name, (adapter, task) in TASKS.items():
         target = name + ".json"

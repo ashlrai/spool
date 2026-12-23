@@ -18,6 +18,7 @@ export default defineConfig({
     colorScheme: 'light',
     reducedMotion: 'reduce',
     launchOptions: {executablePath:chrome},
+    permissions: ['clipboard-read', 'clipboard-write'],
     // Safari's engine on a Mac and Chrome's elsewhere, as in the app itself.
     browserName: chrome || process.platform !== 'darwin' ? 'chromium' : 'webkit',
     screenshot: 'only-on-failure',

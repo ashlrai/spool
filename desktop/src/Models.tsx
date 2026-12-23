@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { AlertCircle, ArrowUpRight, CheckCheck, ChevronDown, Copy, Download, FlaskConical, GitBranch, LoaderCircle, RefreshCw, Search, ShieldCheck } from 'lucide-react'
-import { absolute, duration, elapsed, pretty, shortId, until, workerName } from './model'
+import { absolute, duration, elapsed, ownName, pretty, shortId, until, workerName } from './model'
 import { readable } from './MacAccess'
 import { Providers, type ProviderReport } from './Providers'
 import { Dot, Empty, IconButton, ResourceName, Spin, WorkerLabel } from './ui'
@@ -34,7 +34,7 @@ function approved(t:Track,now:number){
 }
 function saved(at:number|null,now:number){return at?<time title={absolute(at)}>{elapsed(at,now)}</time>:'Never'}
 function SourceName({id}:{id:string}){
-  return <ResourceName id={id}>{workerName(id)}</ResourceName>
+  return <ResourceName id={id}>{ownName(id)}</ResourceName>
 }
 function State({tone,children}:{tone:string;children:string}){
   return <span className={'status '+tone}><Dot tone={tone}/>{children}</span>
@@ -312,7 +312,7 @@ function Browser({app}:Props){
     </div>
     {makers.length>0&&<div className="segmented" role="group" aria-label="Model views">
       <button aria-pressed={!own} onClick={()=>setOwn(false)}>New models</button>
-      <button aria-pressed={own} onClick={()=>setOwn(true)}>{makers.map(workerName).join(' and ')}</button></div>}
+      <button aria-pressed={own} onClick={()=>setOwn(true)}>{makers.map(ownName).join(' and ')}</button></div>}
     {!trusted&&<div className="modelPolicy"><span>Review this factory to check models.</span>
       <button className="link" onClick={()=>app.open({type:'access'})}>Review access</button></div>}
     {own?<>
