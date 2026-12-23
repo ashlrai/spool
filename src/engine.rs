@@ -345,6 +345,8 @@ pub struct Choice {
     pub best: Option<String>,
     /// Nobody did this kind of job well yet, so such a try goes to who had none.
     pub unproven: bool,
+    /// In a trial of second tries, whether this one has them as they were before.
+    pub as_before: Option<bool>,
     pub next_reset: Option<u64>,
     pub pace: Option<pace::Pace>,
     pub action: String,
@@ -1131,6 +1133,7 @@ impl Engine<'_> {
             learning: None,
             best: None,
             unproven: false,
+            as_before: None,
             next_reset: self.deadline(&pool.actions[&name], ledger, at),
             pace: self
                 .permissions
@@ -1789,6 +1792,9 @@ impl Engine<'_> {
         }
         if c.unproven {
             plan["unproven"] = json!(true);
+        }
+        if let Some(as_before) = c.as_before {
+            plan["as_before"] = json!(as_before);
         }
         let workers = self.pool.resources.iter();
         let picks: Map<_> = workers

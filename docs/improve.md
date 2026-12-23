@@ -118,7 +118,8 @@ the code now breaks a promise. Each fault becomes the next request for that part
 before any other idea, with the judge's words as information. If two tries bring no
 repair that passes, Spool takes the change back with a commit of its own. If that no
 longer fits either, the change stays, and its row in `spool improve status` says what
-is wrong with it.
+is wrong with it. A job that nobody had begun when the pool changed is no
+try. It counts as overtaken, and the repair or the issue goes out again.
 
 There, `unread` counts the landed changes that nobody has judged yet, and `since` is
 when the first of them landed. `faults` says how many were found, repaired or taken
@@ -229,6 +230,22 @@ changes. Nothing is written to an issue.
 In a worker's own words `#12` becomes `# 12`, so that it closes no issue.
 
 `spool improve status` shows each issue and what it waits for.
+
+## Find out what helps a second try
+
+A change whose test failed gets a second try. That goes to the agent that does best at
+this kind of work, and it sees what the first one changed. Whether this helps in your
+project, a trial can tell:
+
+```json
+"trial": true
+```
+
+By lot, half of the jobs then have a second try as it was before: with the names of the
+changed files only, and mostly by the same agent. Under **Trial**, `spool improve status`
+says how many passed in each half. The trial ends by itself once the difference is clear,
+or after 150 second tries in each half, and all go on with what was better. If you take the
+setting out, there is no second half anymore.
 
 ## Checks
 

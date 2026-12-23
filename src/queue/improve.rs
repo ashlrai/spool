@@ -13,6 +13,7 @@ mod issues;
 mod look;
 mod ship;
 pub(crate) mod still;
+mod trial;
 use super::{
     tree::{Glance, Tree, Trial},
     *,
@@ -169,6 +170,10 @@ pub struct Program {
     #[serde(default)]
     #[schemars(length(min = 1, max = 50))]
     issues: Option<String>,
+    /// Find out whether a second try is better since it goes to the best agent and sees
+    /// what the first one changed. Until that is clear, half of them are as before.
+    #[serde(default)]
+    trial: bool,
 }
 fn branch() -> String {
     "spool/improve".into()
@@ -341,6 +346,8 @@ struct Progress {
     delivery: ship::Delivery,
     #[serde(default)]
     tracker: issues::Tracker,
+    #[serde(default)]
+    trial: trial::SecondTries,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -399,7 +406,8 @@ enum State {
     Refused,
     /// No attempt passed its own test.
     Nothing,
-    /// It no longer applies on top of what landed in the meantime.
+    /// It no longer applies on top of what landed in the meantime, or the pool
+    /// changed before anybody began it.
     Overtaken,
     /// The project's checks failed with it.
     Broke,
@@ -914,9 +922,17 @@ impl Round<'_> {
         self.save()?;
         let at = self.tree.head()?;
         let memory = checks::home(&self.tree.dir)?;
-        let project = Some([self.tree.dir.as_path(), Path::new(&at), &memory]);
-        self.q
-            .improve(&job, self.pool, &path, &tests, "", project)?;
+        let project = [self.tree.dir.as_path(), Path::new(&at), &memory];
+        let on = self.program.trial;
+        let as_before = on.then(|| self.progress.trial.half(&job)).flatten();
+        self.q.improve(
+            &job,
+            self.pool,
+            &path,
+            &tests,
+            "",
+            Some((project, as_before)),
+        )?;
         Ok(Some(job))
     }
 
@@ -1123,6 +1139,11 @@ impl Round<'_> {
                 continue;
             };
             moved = true;
+            if change.state == State::Writing
+                && let Some(rec) = self.q.get(job).ok().and_then(|e| self.q.record(&e))
+            {
+                self.progress.trial.count(&rec);
+            }
             match (change.state, ended) {
                 (State::Writing, Some(entry)) => self.judge(index, &entry)?,
                 (State::Judging, Some(entry)) => self.hear(index, &entry)?,
@@ -1139,8 +1160,13 @@ impl Round<'_> {
                     self.judge(index, &entry)?;
                 }
                 (state, _) => {
+                    let job = self.q.get(&change.job);
                     let change = &mut self.progress.log[index];
-                    if state == State::Writing {
+                    if job.is_ok_and(|j| j.status == Status::Cancelled && j.units == 0) {
+                        // Nobody had begun it when the pool changed, so nobody failed.
+                        change.repairs = None;
+                        change.turn(State::Overtaken);
+                    } else if state == State::Writing {
                         change.turn(State::Nothing);
                     } else {
                         change.why = Some(UNFINISHED.into());
@@ -1415,6 +1441,7 @@ fn view(
         "workers":workers.iter().map(|(id, (landed, closed))| json!({"id":id, "landed":landed, "closed":closed})).collect::<Vec<_>>(),
         "branch":program.map(|p| &p.branch), "delivery":progress.delivery.view(&tree, all),
         "issues":progress.tracker.view(), "trouble":progress.trouble,
+        "trial":progress.trial.told(program.is_some_and(|p| p.trial)),
     });
     let resting = |t: &Track| t.missing.is_some() || t.ideas.is_empty() && t.tried >= ANGLES.len();
     if all {

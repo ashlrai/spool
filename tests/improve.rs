@@ -674,6 +674,22 @@ fn not_repaired() -> Factory {
 }
 
 #[test]
+fn a_repair_that_nobody_began_is_no_failed_try() {
+    let f = faulty();
+    for limit in [80, 81] {
+        assert_eq!(f.pass()["faults"]["open"], 1);
+        f.new_pool(limit);
+    }
+    let done = f.pass();
+    assert_eq!(
+        (&done["overtaken"], &done["nothing"]),
+        (&json!(2), &json!(0))
+    );
+    assert_eq!(done["faults"], json!({"found":1,"repaired":0,"open":1}));
+    assert_eq!(done["open"][0]["repairs"], "improve-main-mean-1");
+}
+
+#[test]
 fn what_nobody_can_repair_is_taken_back() {
     let f = not_repaired();
     let done = f.pass();
@@ -1507,6 +1523,20 @@ fn a_paused_loop_asks_for_nothing_until_it_is_continued() {
     assert!(f.root().join(".spool/queue/jobs").exists());
 }
 
+fn edit(path: &Path, change: impl Fn(&mut Value)) {
+    let mut data: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    change(&mut data);
+    fs::write(path, data.to_string()).unwrap();
+}
+
+impl Factory {
+    /// The queue goes on with no job from before.
+    fn new_pool(&self, limit: u64) {
+        let pool = self.root().join("pool.json");
+        edit(&pool, |pool| pool["groups"]["ann"]["limit"] = json!(limit));
+    }
+}
+
 #[test]
 fn a_job_that_no_shift_goes_on_with_is_not_waited_for() {
     for why in ["pool", "options", "held"] {
@@ -1520,15 +1550,9 @@ fn a_job_that_no_shift_goes_on_with_is_not_waited_for() {
         let [old] = &jobs()[..] else {
             panic!("one change to an area at a time")
         };
-        let edit = |path: &Path, change: &dyn Fn(&mut Value)| {
-            let mut data: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
-            change(&mut data);
-            fs::write(path, data.to_string()).unwrap();
-        };
         let receipt = old.join("receipt.json");
         if why == "pool" {
-            let pool = f.root().join("pool.json");
-            edit(&pool, &|pool| pool["groups"]["ann"]["limit"] = json!(80));
+            f.new_pool(80);
         } else {
             // So the queue leaves what a shift with other options began, and what
             // something stopped before its agent got it.
@@ -1537,7 +1561,7 @@ fn a_job_that_no_shift_goes_on_with_is_not_waited_for() {
                 _ => ("held", "execution_error"),
             };
             let becomes = |status: &str, reason: &str| {
-                edit(&receipt, &|job| {
+                edit(&receipt, |job| {
                     job["status"] = json!(status);
                     job["reason"] = json!(reason);
                 });
@@ -3224,6 +3248,20 @@ fn an_issue_that_fits_nowhere_waits_for_an_area() {
 
 #[cfg(unix)]
 #[test]
+fn an_issue_whose_job_nobody_began_goes_again() {
+    let f = with_issues(&[issue(12, "An empty list fails", &["mean"])]);
+    f.pass();
+    f.new_pool(80);
+    let done = f.round();
+    assert_eq!(
+        (&done["landed"], &done["overtaken"]),
+        (&json!(1), &json!(1))
+    );
+    assert_eq!(done["recent"][0]["issue"], 12);
+}
+
+#[cfg(unix)]
+#[test]
 fn an_issue_waits_when_its_area_is_gone() {
     let f = with_issues(&[issue(12, "An empty list fails", &[])]);
     f.sorts("mean");
@@ -3908,6 +3946,45 @@ fn in_flight_writing_reserves_its_judging_budget() {
     let done = f.round();
     assert_eq!(done["landed"], 1);
     assert!(done["granted_units"].as_u64().unwrap() <= 6);
+}
+
+/// Every proposal fails, so each job has a second try.
+#[test]
+fn a_trial_gives_half_of_the_second_tries_as_before_and_counts_both() {
+    let f = Factory::new();
+    let long: String = (0..400).map(|n| format!("# line {n}\n")).collect();
+    fs::write(f.root().join("app/code_.py"), format!("{long}{CODE}")).unwrap();
+    f.commit("Say more");
+    f.program(json!({"trial":true}));
+    f.change(&format!("{long}{CODE}# no repair\n"), "It is no repair.");
+    f.turns(6);
+    let status = f.pass();
+    let asked = fs::read_to_string(f.root().join("asked")).unwrap();
+    let asked: Vec<Value> = asked
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let mut tries = [0, 0];
+    for (n, pair) in asked.chunks(2).enumerate() {
+        let job = format!("improve-main-mean-{}", n + 1);
+        let as_before = f.json(&["queue", "status", &job])["as_before"] == true;
+        tries[usize::from(as_before)] += 1;
+        let told = pair[1]["feedback"].as_str().unwrap();
+        assert_eq!(told.contains("+# no repair"), !as_before, "{told}");
+        assert_eq!(told.contains("previous_edits_omitted"), as_before, "{told}");
+    }
+    let [now, before] = tries;
+    assert!(now > 0 && before > 0, "{tries:?}");
+    let trial = status["trial"].as_str().unwrap();
+    let both = [format!("Now 0 of {now} "), format!("before 0 of {before} ")];
+    assert!(both.iter().all(|half| trial.contains(half)), "{trial}");
+    // Without the setting there is none. The next job was already waiting.
+    f.program(json!({}));
+    f.turns(1);
+    f.pass();
+    let job = format!("improve-main-mean-{}", now + before + 2);
+    let job = f.json(&["queue", "status", &job]);
+    assert!(job["as_before"].is_null(), "{job}");
 }
 
 #[test]

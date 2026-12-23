@@ -94,8 +94,11 @@ nobody. A question that had to wait for capacity goes on with `spool lead --id I
 ## What the leader sees
 
 - Your question and the history you gave.
-- How many jobs are in which state, your workers and their accounts by name, whether
-  each can work now, and what is left of each limit.
+- How many jobs are in which state, your workers and their models, whether each can work
+  now and who has nothing to do.
+- Your accounts by name, how you pay for each, what a job takes from it, and what is left
+  of each limit until when. It is told to use your plans first, each before it starts
+  over, and a model on your own computer only for what they leave.
 - What is [new in your tools](news.md), if you had it read.
 - If you [share notes with a team](team.md): the notes that fit, up to four open
   requests to the leader and which channels and computers there are.
