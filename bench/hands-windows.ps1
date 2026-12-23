@@ -15,6 +15,7 @@ $status = $shop.FindName('Status')
 $items = $shop.FindName('Items')
 $add = $shop.FindName('AddOrder')
 $details = $shop.FindName('ShowDetails')
+$reset = $shop.FindName('ResetSummary')
 $load = $shop.FindName('LoadPreview')
 $preview = $shop.FindName('Preview')
 $previewTimer = [Windows.Threading.DispatcherTimer]::new()
@@ -118,6 +119,7 @@ $add.Add_Click({
     }
 })
 $details.Add_Click({ Show-Details })
+$reset.Add_Click({ Set-ShopStatus 'No order' })
 $load.Add_Click({
     if ($previewTimer.IsEnabled) { return }
     $load.IsEnabled = $false
@@ -172,6 +174,9 @@ if ($SelfTest) {
     }
 
     Check $status.Text 'No order'
+    $menuClick = [Windows.RoutedEventArgs]::new([Windows.Controls.MenuItem]::ClickEvent)
+    $reset.RaiseEvent($menuClick)
+    Check $status.Text 'No order'
     Check (Get-Order) $null
     Check $status.Text 'Enter a name'
     $name.Text = 'Ada'
@@ -190,6 +195,11 @@ if ($SelfTest) {
     Show-Details
     Check $state.DetailWindow.Title 'Order details'
     Check $state.DetailText.Text 'Large for Ada'
+    $reset.RaiseEvent($menuClick)
+    Check $status.Text 'No order'
+    Check $state.DetailText.Text 'No order'
+    Check $name.Text 'Ada'
+    Check $size.SelectedIndex 1
     Check $items.Items.Count 60
     $items.SelectedIndex = 59
     Check $status.Text 'Selected Item 60'

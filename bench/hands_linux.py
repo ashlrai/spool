@@ -23,6 +23,7 @@ class Shop:
         self.window = gtk.Window(title="Shop", default_width=360, default_height=420)
         content = gtk.Box(orientation=gtk.Orientation.VERTICAL, spacing=8, margin=12)
         self.window.add(content)
+        content.pack_start(self.order_menu(), False, False, 0)
 
         self.name = gtk.Entry()
         self.name.get_accessible().set_name("Name")
@@ -64,6 +65,18 @@ class Shop:
         self.dialog = None
         self.second = None
         self.window.connect("destroy", self.close_children)
+
+    def order_menu(self):
+        gtk = self.gtk
+        bar = gtk.MenuBar()
+        order = gtk.MenuItem(label="Order")
+        menu = gtk.Menu()
+        reset = gtk.MenuItem(label="Reset summary")
+        reset.connect("activate", lambda _item: self.set_status("No order"))
+        menu.append(reset)
+        order.set_submenu(menu)
+        bar.append(order)
+        return bar
 
     def drag_area(self):
         from gi.repository import Gdk
