@@ -33,6 +33,7 @@ function Companion(){
   },[])
   useEffect(()=>{
     const element=canvas.current!,to=element.getContext('2d')!,calm=matchMedia('(prefers-reduced-motion: reduce)')
+    const dark=matchMedia('(prefers-color-scheme: dark)')
     let timer=0
     function show(){
       clearTimeout(timer)
@@ -40,13 +41,14 @@ function Companion(){
       const {innerWidth:w,innerHeight:h,devicePixelRatio:dense}=window,now=Date.now()/1000
       if(element.width!==Math.round(w*dense)||element.height!==Math.round(h*dense)){element.width=Math.round(w*dense);element.height=Math.round(h*dense)}
       to.setTransform(dense,0,0,dense,0,0)
-      draw(to,scene,now,w,h,calm.matches)
+      draw(to,scene,now,w,h,calm.matches,dark.matches)
       element.dataset.drawn=String(Number(element.dataset.drawn??0)+1)
       if(!calm.matches&&moves(scene,now))timer=window.setTimeout(show,FRAME)
     }
     show()
     window.addEventListener('resize',show);document.addEventListener('visibilitychange',show);calm.addEventListener('change',show)
-    return()=>{clearTimeout(timer);window.removeEventListener('resize',show);document.removeEventListener('visibilitychange',show);calm.removeEventListener('change',show)}
+    dark.addEventListener('change',show)
+    return()=>{clearTimeout(timer);window.removeEventListener('resize',show);document.removeEventListener('visibilitychange',show);calm.removeEventListener('change',show);dark.removeEventListener('change',show)}
   },[scene])
   // A press that moves drags the window, and one that does not opens Spool.
   return <canvas ref={canvas} role="img" aria-label={words(scene)} title={words(scene)}

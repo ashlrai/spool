@@ -590,13 +590,19 @@ impl Desk<'_, '_> {
                     }
                     None => None,
                 };
-                pull.verdict = Some(match said {
+                pull.verdict = match said {
                     Some(v) if v.verdict == "land" => {
-                        format!("A worker would merge it: {}", line(&v.reason, 600))
+                        Some(format!("A worker would merge it: {}", line(&v.reason, 600)))
                     }
-                    Some(v) => format!("A worker would not merge it: {}", line(&v.reason, 600)),
-                    None => "No worker could judge it.".into(),
-                });
+                    Some(v) => Some(format!(
+                        "A worker would not merge it: {}",
+                        line(&v.reason, 600)
+                    )),
+                    None => {
+                        pull.judge = None;
+                        None
+                    }
+                };
             }
             return Ok(());
         }
