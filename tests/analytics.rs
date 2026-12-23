@@ -537,6 +537,29 @@ fn a_blocked_runs_directory_is_named_with_the_next_step() {
 
 #[cfg(unix)]
 #[test]
+fn a_symlinked_runs_directory_is_named_as_a_link_with_the_next_step() {
+    let p = Fleet::new();
+    let target = p.root.path().join("target_runs");
+    let runs = p.root.path().join(".spool/runs");
+    fs::create_dir(&target).unwrap();
+    fs::create_dir(p.root.path().join(".spool")).unwrap();
+    std::os::unix::fs::symlink(&target, &runs).unwrap();
+    let out = p.cli(&["analytics"]);
+    assert!(!out.status.success());
+    let text = format!("{out:?}");
+    assert!(
+        text.contains(
+            "runs is a symbolic link, not a directory. Replace it with its target, then retry"
+        ),
+        "{text}"
+    );
+    fs::remove_file(&runs).unwrap();
+    fs::rename(&target, &runs).unwrap();
+    assert_eq!(p.analytics(&[])["workload"]["calls"], 0);
+}
+
+#[cfg(unix)]
+#[test]
 fn an_unreadable_runs_directory_is_named_with_the_next_step() {
     use std::os::unix::fs::PermissionsExt;
     let p = Fleet::new();
