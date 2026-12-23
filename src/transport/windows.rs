@@ -246,6 +246,7 @@ pub(super) fn run(
         Ok(Output {
             success: status.success(),
             code: status.code(),
+            signal: None,
             stdout: output.context("missing command output")?,
         })
     })

@@ -90,6 +90,7 @@ the files that decide whether a change is right.
 | Shared context, routing messages and MCP | `src/team/`, `src/mcp.rs`, `adapters/slack_bus.py`, `tests/mcp.rs` |
 | Public challenges and portable examples | `src/community/cases.rs`, `examples/community/`, `tests/community.rs` |
 | Pool and mission validation | `src/spec.rs`, `tests/schema.rs` |
+| Which factories there are, and access to each | `src/factories.rs`, `tests/factories.rs`, `desktop/src-tauri/src/bridge/factories.rs` |
 | Routing, execution and verification | `src/engine.rs` |
 | Verifier hints and retry feedback | `src/feedback.rs`, `tests/feedback.rs` |
 | Live prerequisite checks | `src/health.rs`, `adapters/worker.py` |
@@ -101,6 +102,7 @@ the files that decide whether a change is right.
 | Dependent repairs | `src/queue/advance.rs`, `tests/advance.rs` |
 | Verified Git patches | `src/patch.rs`, `tests/patch.rs` |
 | Reservations and recovery | `src/store.rs` |
+| Commands that are kept going | `src/service.rs`, `src/service/entry.rs`, `tests/service.rs` |
 | Process limits and cleanup | `src/transport.rs` |
 | Learning and comparison | `src/lab.rs`, `training/` |
 | Desktop apps for agents | `src/hands.rs`, `src/hands/`, `tests/hands.rs` |

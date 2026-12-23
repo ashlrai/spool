@@ -482,7 +482,7 @@ esac
         );
         assert_eq!(
             fs::read_to_string(root.join("commands"))?,
-            "status\nbrowser grants anthropic\nbrowser grants anthropic\nbrowser grants openai\n"
+            "status\nfactories\nbrowser grants anthropic\nbrowser grants anthropic\nbrowser grants openai\n"
         );
         assert_eq!(
             bridge.handle(&ws.token, usage(Some(&anthropic), true))?["status"],
@@ -710,7 +710,7 @@ esac
         assert!(bridge.handle(&ws.token, check("c".repeat(64))).is_err());
         assert_eq!(
             fs::read_to_string(root.join("commands"))?,
-            "status\nbrowser grok\n"
+            "status\nfactories\nbrowser grok\n"
         );
         fs::write(root.join("manual"), sample("unavailable").to_string())?;
         assert_eq!(

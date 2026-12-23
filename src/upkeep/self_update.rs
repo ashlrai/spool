@@ -200,6 +200,9 @@ fn stage(kind: &str, source: bool) -> Value {
     let (Some(tag), Some(sha)) = (check["tag"].as_str(), check["sha"].as_str()) else {
         return failed(kind, "the release check named no tag or commit");
     };
+    if !exact(tag.strip_prefix('v').unwrap_or_default(), sha) {
+        return failed(kind, "the release check named a malformed tag or commit");
+    }
     if status["staged"] == check["latest"] && status["staged_sha"] != sha {
         return json!({"version":1,"kind":kind,"status":"error","reason":"revision_changed"});
     }
@@ -213,6 +216,18 @@ fn stage(kind: &str, source: bool) -> Value {
         false,
         sha,
     )
+}
+
+/// Release names come from outside. Only a plain version and a full commit
+/// may become arguments of the installer.
+fn exact(version: &str, sha: &str) -> bool {
+    let number = |n: &str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
+    version.split('.').count() == 3
+        && version.split('.').all(number)
+        && sha.len() == 40
+        && sha
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 
 /// A staged target wins over the installed version. An adopted local copy
@@ -237,11 +252,7 @@ fn target(v: &Value, source: bool) -> Option<(&str, &str)> {
         }
         (v["installed"].as_str()?, v["installed_sha"].as_str()?)
     };
-    (sha.len() == 40
-        && sha
-            .bytes()
-            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()))
-    .then_some((version, sha))
+    exact(version, sha).then_some((version, sha))
 }
 
 /// The one release both halves can reach, if there is one.

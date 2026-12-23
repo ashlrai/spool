@@ -245,7 +245,11 @@ impl Campaign {
             profile.version == 1
                 && (1..=4096).contains(&profile.max_jobs)
                 && (1..=64).contains(&profile.backlog),
-            "expected discovery v1, 1–4096 jobs and backlog 1–64"
+            "discovery profile {} has version {}, max_jobs {} and backlog {}; set version to 1, max_jobs to 1–4096 and backlog to 1–64",
+            path.display(),
+            profile.version,
+            profile.max_jobs,
+            profile.backlog
         );
         let mut templates = Vec::new();
         let mut targets = Vec::new();
@@ -558,17 +562,18 @@ impl Scanner<'_> {
             return Ok(Detection::Interrupted("unstable"));
         }
         crate::sandbox::prove(self.pool)?;
-        let (clean, ids) = engine.assess(&s.files)?;
-        if clean {
+        let first = engine.assess(&s.files)?;
+        if first.passed {
             return Ok(Detection::Clean);
         }
         if let Some(reason) = self.controls()? {
             return Ok(Detection::Interrupted(reason));
         }
-        ensure!(!ids.is_empty(), "expected approved diagnostics");
-        let (passed, reproduced) = engine.assess(&s.files)?;
-        ensure!(!passed && ids == reproduced, "inconsistent diagnostics");
-        Ok(Detection::Finding(ids))
+        ensure!(!first.hints.is_empty(), "expected approved diagnostics");
+        let again = engine.assess(&s.files)?;
+        let same = !again.passed && first.hints == again.hints;
+        ensure!(same, "inconsistent diagnostics");
+        Ok(Detection::Finding(again.hints))
     }
 
     fn inspect(&mut self, t: &Campaign, index: usize, cap: &mut Capacity) -> Result<Value> {

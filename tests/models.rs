@@ -530,6 +530,29 @@ fn a_damaged_model_cache_names_the_file_and_the_next_step() {
 }
 
 #[test]
+fn a_refresh_with_nothing_due_does_not_save_the_cache_again() {
+    let f = Setup::new();
+    let first = f.run("models --refresh");
+    let key = first["pool_sha256"].as_str().unwrap();
+    let cache_path = f.path().join(".spool").join(format!("models-{key}.json"));
+    // Any save drops the leading blank line, so it marks an untouched file.
+    let marked = format!("\n{}", fs::read_to_string(&cache_path).unwrap());
+    let mut saves = 0;
+    for _ in 0..3 {
+        fs::write(&cache_path, &marked).unwrap();
+        f.run("models --refresh --if-due");
+        saves += usize::from(fs::read_to_string(&cache_path).unwrap() != marked);
+    }
+    assert_eq!(saves, 0);
+    assert_eq!(f.events(), "inventory\n");
+    f.inventory("example-2", true);
+    f.run("models --refresh");
+    assert_ne!(fs::read_to_string(&cache_path).unwrap(), marked);
+    let saved = f.run("models");
+    assert_eq!(saved["tracks"]["worker"]["candidate"], "example-2");
+}
+
+#[test]
 fn refresh_recovers_from_a_future_cached_inventory_timestamp() {
     let f = Setup::new();
     let initial = f.run("models --refresh");

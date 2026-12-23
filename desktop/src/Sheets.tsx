@@ -3,11 +3,12 @@ import { ArrowRight, Check, ChevronRight, Clipboard, Copy, Download, FileDiff, G
 import { Brand } from './brands'
 import { inventory, isCredit, kinds, linksOf, nodeStates, ownLimit, readAt, ties, why } from './inventory'
 import { numbered, placeOf, places } from './layout'
-import { absolute, count, currentJobs, duration, elapsed, formatNum, jobName, jobSays, jobsOf, lastUsed, meterName, modelName, named, otherCapabilities, outdated, percent, plain, pretty, readingValid, recent, runName, shortId, targetLabel, targetReady, tones, until, views, waits, workerName, workerState } from './model'
+import { absolute, count, currentJobs, duration, elapsed, formatNum, jobName, jobSays, jobsOf, lastUsed, meterName, modelName, named, otherCapabilities, outdated, percent, plain, pretty, readingValid, recent, runName, running, shortId, targetLabel, targetReady, tones, until, views, waits, workerName, workerState } from './model'
 import { hostIn, hostName, loginOf } from './names'
 import { KeySheet } from './Keys'
 import { RowMark } from './Resources'
 import { AddJob, LeaderOrder, NewFactory, Review, Settings, SetupGuide, WorkControls } from './Factory'
+import { SwitchFactory } from './Factories'
 import { CheckRow, Detail, Dot, Empty, Host, Kbd, Modal, Spin, State, Status, Switch, WorkerLabel, WorkerMark, WorkerNames, ResourceName } from './ui'
 import { PhoneAccess } from './Phone'
 import { NoteBar, NoteList, ReviseBar, takesNotes, useNotes } from './Notes'
@@ -168,7 +169,7 @@ function JobSheet({app,job:j,diff,focus}:{app:App;job:Job;diff:boolean;focus?:st
       {j.status==='held'&&!j.pending&&<button className="btn" onClick={()=>app.control('retry',j.id)}>Try again</button>}
       {[...waits,'held'].includes(j.status)&&!j.pending&&<button className="btn" onClick={()=>app.control('cancel',j.id)}>Cancel job</button>}
       {j.status!=='verified'&&<button className="btn" onClick={app.close}>Close</button>}
-      {!s.queue.consumer_active&&!outdated(s,j)&&waits.includes(j.status)&&
+      {!running(s)&&!outdated(s,j)&&waits.includes(j.status)&&
         <button className="btn primary" onClick={()=>app.open({type:'work'})}>{s.queue.paused?'Allow new work':'Run queue'}</button>}
     </div>
   </Modal>
@@ -249,6 +250,7 @@ function CommandMenu({app}:{app:App}){
       return {name:views[page],note:place&&places[place]!==views[page]?places[place]:'',also:before[page],key:at<0?'':String((at+1)%10),run:()=>app.navigate(page)}}),
     {name:'New job',key:'N',run:()=>{if(app.requireTrust())app.open({type:'add'})}},
     {name:'Settings',key:',',run:()=>app.open({type:'access'})},
+    {name:'Switch factory',key:'',run:()=>app.open({type:'switch'})},
     {name:'Phone access',key:'',run:()=>{if(app.requireTrust())app.open({type:'phone'})}},
     {name:'Leader order',key:'',run:()=>app.open({type:'route'})},
     {name:'Refresh usage and probes',key:'R',run:()=>{app.close();void app.pull(true)}},
@@ -279,6 +281,7 @@ function CommandMenu({app}:{app:App}){
 export function Sheets({app,sheet}:{app:App;sheet:Sheet}){
   switch(sheet.type){
     case 'factory':return <NewFactory app={app} starter={sheet.starter}/>
+    case 'switch':return <SwitchFactory app={app}/>
     case 'access':return <Settings app={app}/>
     case 'route':return <LeaderOrder app={app}/>
     case 'phone':return <PhoneAccess app={app}/>

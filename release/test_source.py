@@ -189,6 +189,20 @@ class SourceTests(unittest.TestCase):
             with self.subTest(key=key), self.assertRaisesRegex(Stop, "unsupported_lockfile"):
                 Builder.npm_cache(lock, self.root, self.output)
 
+    def test_a_damaged_or_outdated_lockfile_is_reported_as_unsupported(self):
+        lock, cargo = self.root / "desktop/package-lock.json", self.root / "Cargo.lock"
+        lock.parent.mkdir()
+        cases = [(lock, body) for body in ('{"packages"', '{"lockfileVersion":1}', "[]",
+                                           '{"packages":{"node_modules/x":null}}')]
+        if sys.version_info >= (3, 11):
+            cases += [(cargo, body) for body in ("[[package", '[[package]]\nname = "x"\n', "version = 4\n")]
+        for file, body in cases:
+            lock.write_text('{"packages":{}}')
+            file.write_text(body)
+            with self.subTest(file=file.name, body=body), patch.object(Builder, "run"), \
+                    self.assertRaisesRegex(Stop, "unsupported_lockfile"):
+                Builder.preflight(self.root, self.root / "operator", self.output, {})
+
     def test_offline_preflight_uses_no_operator_config_or_unverified_scripts(self):
         home, fresh = self.root / "operator", self.root / "fresh"
         with patch.dict(os.environ, {"TOKEN":"private", "CARGO_HOME":"external", "NPM_TOKEN":"hidden"}):

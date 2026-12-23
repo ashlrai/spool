@@ -418,6 +418,32 @@ fn a_checked_loss_by_the_successor_prevents_a_preference() {
 }
 
 #[test]
+fn a_loss_by_another_backup_does_not_block_a_proven_successor() {
+    let mut f = Fixture::new();
+    let script = f.root.path().join("worker.py");
+    let mut backup = f.pool["resources"]["b"].clone();
+    backup["command"] = json!(worker::command(&script, &["c"]));
+    backup["group"] = json!("c");
+    f.pool["resources"]["c"] = backup;
+    f.pool["groups"]["c"] = f.pool["groups"]["b"].clone();
+    f.pool["actions"]["c"] = json!({"writer":"c"});
+
+    f.mission["allow_resources"] = json!(["a", "c"]);
+    f.prepare("counter", 3);
+    f.cli(&["queue", "add", "mission.json", "--id", "counter"], 0);
+    f.cli(&["queue", "work", "--all-in", "--learn", "--live"], 0);
+    let row = f.cli(&["queue", "status", "counter"], 0);
+    assert_eq!(f.calls(), "aac");
+    assert_eq!(row["status"], "failed");
+    assert_eq!(row["recovery_recorded"], true);
+
+    f.mission["allow_resources"] = json!(["a", "b"]);
+    f.train();
+    f.job("three", "three", 2, LEARN, "ab");
+    assert_eq!(f.first_check("three")["retry"]["action"], "b");
+}
+
+#[test]
 fn a_failed_backup_counts_even_when_the_first_writer_failed_differently() {
     let mut f = Fixture::new();
     f.mission["verify_hints"]["third"] = json!("PRIVATE_third");

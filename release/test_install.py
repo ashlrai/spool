@@ -1367,6 +1367,25 @@ class UpdateTests(unittest.TestCase):
             with self.assertRaisesRegex(updater.Stop, "network_error"):
                 self.download("https://github.com/example", updater.MIB)
 
+    def test_a_cut_off_api_answer_is_a_network_error(self):
+        class Socket:
+            def __init__(self, body):
+                self.body = body
+
+            def makefile(self, mode):
+                return io.BytesIO(b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n" + self.body)
+
+        def download(body):
+            reply = http.client.HTTPResponse(Socket(body))
+            reply.begin()
+            with patch.object(updater, "build_opener") as opener:
+                opener.return_value.open.return_value = reply
+                return self.download("https://api.github.com/example", updater.MIB)
+
+        self.assertEqual(download(b'{"id": 1}'), {"id": 1})
+        with self.assertRaisesRegex(updater.Stop, "network_error"):
+            download(b'{"id": ')
+
     def test_non_https_and_unknown_redirects_are_rejected(self):
         for url in ("http://github.com/example", "https://other.invalid/a", "https://github.com@other.invalid/a"):
             with self.assertRaisesRegex(updater.Stop, "unexpected_redirect"):

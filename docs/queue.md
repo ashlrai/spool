@@ -4,6 +4,11 @@ Write down what you want and how to tell that it is done. Spool finds someone to
 do it, checks the result and keeps it as a patch. You can add jobs at any time, and
 your files stay as they are until you take a patch.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/queue-dark.webp">
+  <img src="images/queue.webp" alt="The work queue in the app. A chart shows when jobs passed or failed in the last 24 hours. Below it, each job has a row with its status, its writer, what it cost in units and its age.">
+</picture>
+
 ## Your first job
 
 This uses `my-project` and `spool-home` from [Start](start.md). If you merged the
@@ -35,6 +40,9 @@ spool queue patch empty-mean > empty-mean.patch
 end. A `status` of `verified` means exactly that. Read the patch, then apply it with
 `git -C ../my-project apply ../spool-home/empty-mean.patch`.
 
+If the program of a check crashes, the check runs once more. A second crash counts as
+not passed. The trace says so with `crashed`, also when the second run was fine.
+
 The queue keeps a copy of the files as they were when you added the job. Adding
 the same job again changes nothing. A changed job needs a new ID.
 
@@ -47,7 +55,8 @@ spool queue work --all-in --live --learn --jobs 3 --for-seconds 28800
 This takes new jobs for eight hours and up to three at a time. When all plans are
 used up, it waits for the next one to start over. Meanwhile it [keeps computers
 awake](#keep-computers-awake) and [frees disk space](storage.md). After the time is
-up, it finishes what it began.
+up, it finishes what it began. To have a next shift each time, [keep it
+running](#keep-it-running).
 
 While the answer of an agent is checked, that agent already works on the next job. So
 `--jobs` can be higher than the number of calls your accounts allow at once, as far as
@@ -75,6 +84,52 @@ spend](all-in.md) first.
 
 After `stop --checkpoint`, calls that run are finished and nothing new is asked.
 Start `spool queue work` with the same options and each job goes on where it was.
+
+## Keep it running
+
+A shift ends with its time, with its terminal and when the computer restarts. To go on
+until you say stop, run these next to your `pool.json`:
+
+```sh
+spool service start queue work --all-in --live --learn --jobs 6
+spool service start improve run improve.json
+spool service status
+```
+
+Spool starts each of them again when it ends, after a crash and when you sign in. That
+works for every command that can run for long, `remote serve` too. A command goes by its
+first word. To keep two of a kind, name one: `spool service start --name nights` and then
+the command. The same name again replaces what it stood for.
+
+They run in rounds of four hours, or as long as the longest `--for-seconds` says. Between
+two rounds nothing runs. Then Spool [updates the agents' programs and
+itself](integrations.md#let-it-happen-by-itself), if you allowed that, and goes on with the
+new version. A command that fails at once is tried again after 10 seconds, and then waits
+twice as long each time, up to ten minutes. `status` says why it failed.
+
+```sh
+spool service stop improve
+spool service stop
+```
+
+The first line ends one command, the second all of them. What runs is finished first.
+Nothing starts again after that, also not after a restart. `spool queue stop`, your phone
+and the app stop for good too. They end every kept `queue` and `improve`.
+
+- **Keys.** What the system starts does not know what you set in your terminal. Of all that,
+  Spool keeps only `PATH`. Put keys for workers in [the vault](vault.md#one-vault-for-everything).
+- **Sleep.** A queue that never ends [keeps computers awake](#keep-computers-awake) day and
+  night. If they may sleep, begin with `spool service start --allow-sleep queue work`.
+- **Mac.** If your files are on the Desktop, in Documents or in Downloads, macOS asks whether
+  `spool` may read them, and can ask again after an update. Until you agree, nothing runs.
+  Files in other folders need no answer. In System Settings, Login Items also has a switch
+  for `spool`. While that is off, it does not start when you sign in.
+- **Linux.** This needs systemd. It begins when you sign in. With `loginctl enable-linger`
+  it also runs while you are signed out.
+- **Windows.** It begins when you sign in. If the part of Spool that starts the others
+  crashes, it is back only after the next sign-in.
+
+`.spool/service.log` tells when each command started and how it ended.
 
 ## Steer a job with a note
 

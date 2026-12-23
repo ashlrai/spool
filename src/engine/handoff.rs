@@ -588,6 +588,11 @@ impl Engine<'_> {
         } else if pending.is_empty() {
             // The mission, context ceilings, checked hints and completed
             // reviews are immutable on resume. No reset can make them fit.
+            detail["why"] = json!(
+                "no agent left has room for the files, hints and reviews of this job. \
+                 Name fewer files or allow an agent with a larger context_bytes, \
+                 then start it as a new job"
+            );
             "context_exhausted"
         } else {
             "capacity_exhausted"

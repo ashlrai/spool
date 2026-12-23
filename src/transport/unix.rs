@@ -195,6 +195,7 @@ pub(super) fn run(
     Ok(Output {
         success: status.success(),
         code: status.code(),
+        signal: std::os::unix::process::ExitStatusExt::signal(&status),
         stdout: output,
     })
 }

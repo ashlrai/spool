@@ -418,7 +418,11 @@ def once(path, obj):
 
 def export(args, obj):
     path = Path(args.out).absolute()
-    require(path.parent.resolve() == path.parent and location(args.pool).parent not in path.parents, "unsafe_output")
+    # Another project's ledger or receipts are as private as our own. Some
+    # filesystems ignore case. A pool may itself live in such a directory.
+    require(path.parent.resolve() == path.parent
+            and (path.parent == Path(args.pool).parent or ".spool" not in map(str.lower, path.parts)),
+            "unsafe_output")
     once(path, obj)
 
 

@@ -27,6 +27,10 @@ INCLUDED_PLANS = {"max", "pro", "team", "teams"}
 SWE = re.compile(r"swe-(\d{1,3})(?:-(\d{1,3}))?(-flash)?(?:-(low|medium|high|xhigh|max))?")
 
 
+class PlanError(ValueError):
+    """The plan cannot include a model. The message holds no raw CLI output."""
+
+
 def require(ok):
     if not ok:
         raise ValueError("Devin inventory unavailable")
@@ -199,7 +203,11 @@ def inventory(included_only=False):
         mode = ["--process-model", "in-process"] if modern else []
         plan = parse_plan(call("auth", "status", *mode, stderr=True))
         # No catalog can make another plan eligible, so do not fetch one.
-        require(not included_only or plan in INCLUDED_PLANS)
+        if included_only and plan not in INCLUDED_PLANS:
+            raise PlanError(
+                f"Devin plan is {plan}, not one of {', '.join(sorted(INCLUDED_PLANS))}; "
+                "run devin auth status, sign in with one of those plans and try again"
+            )
         report = project(call("models", "list", "--format", "json", *mode), plan)
         return report, modern
 
@@ -227,5 +235,7 @@ if __name__ == "__main__":
         print(json.dumps(channels(report, preview) if args else report, separators=(",", ":")))
     except (TimeoutError, subprocess.TimeoutExpired):
         sys.exit("Devin did not answer within 20 seconds; check the connection and try again")
+    except PlanError as error:
+        sys.exit(str(error))
     except Exception:
         sys.exit("Devin inventory unavailable")

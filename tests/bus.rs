@@ -1031,6 +1031,54 @@ fn a_thread_answer_requires_an_inbound_receipt_separate_approval_and_exact_readb
 }
 
 #[test]
+fn an_answer_older_than_an_unconfirmed_post_does_not_stop_the_reading() {
+    let s = Workspace::new();
+    let root_args = s.message("root");
+    let root = s.ok("bus pending --id root")["submitted"].clone();
+    let mut msg = route();
+    msg["external_id"] = json!(format!("{root}.000001"));
+    msg["text"] = json!("PRIVATE_HANDOFF");
+    s.input(&format!("bus deliver {root_args}"), msg.clone(), true);
+    msg["thread"] = msg["external_id"].clone();
+    msg["external_id"] = json!(format!("{root}.000002"));
+    msg["text"] = json!("PRIVATE_INBOUND");
+    let inbound = s.input(&format!("bus receive {root_args}"), msg.clone(), true);
+    s.input(
+        &format!(
+            "team send --from operator --to room --id answer --reply-to {}",
+            inbound["id"].as_str().unwrap()
+        ),
+        json!({"text":"PRIVATE_RESPONSE"}),
+        true,
+    );
+    let preview = s.ok("bus preview --id answer");
+    let scope = preview["pool_sha256"].as_str().unwrap();
+    let args = format!(
+        "--id answer --expect {}",
+        preview["expect"].as_str().unwrap()
+    );
+    let sender = "a".repeat(64);
+    let service = now() + 3;
+    s.ok(&format!(
+        "bus --expect-pool {scope} claim {args} --sender-sha256 {sender} --service-time {service}"
+    ));
+    // The same words from before the claim cannot be the pending post.
+    msg["external_id"] = json!(format!("{root}.000003"));
+    msg["text"] = json!("PRIVATE_RESPONSE");
+    for _ in 0..2 {
+        let older = s.input(&format!("bus receive {root_args}"), msg.clone(), true);
+        assert_eq!(older["state"], "received");
+    }
+    assert_eq!(s.ok("team inbox --agent operator")["total"], 2);
+    // A later one still can be, and waits for its receipt.
+    msg["external_id"] = json!(format!("{service}.000001"));
+    s.input(&format!("bus receive {root_args}"), msg.clone(), false);
+    msg["sender_sha256"] = json!(sender);
+    s.input(&format!("bus deliver {args}"), msg, true);
+    assert_eq!(s.ok("team inbox --agent operator")["total"], 2);
+}
+
+#[test]
 fn the_outbox_recomputes_reviewable_drafts_on_each_load_without_claims() {
     let s = Workspace::new();
     let paired = json!({"transport":"grok-bot","workspace":"shared","target":"agent"});

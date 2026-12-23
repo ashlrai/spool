@@ -88,6 +88,9 @@ pub(crate) struct Choice<'a> {
     pub(crate) part: Option<(usize, usize)>,
     /// One failure is enough. A check in `only` that is not there cannot fail.
     pub(crate) quick: bool,
+    /// Only what waits for no shared build, and one whose time is up does not
+    /// count. Somebody else runs them all.
+    pub(crate) light: bool,
 }
 
 /// `checks.json`, at the top of the repository.
@@ -499,6 +502,8 @@ struct Outcome {
     id: String,
     seconds: f64,
     passed: bool,
+    /// It was stopped, because its time was up.
+    late: bool,
     /// What the first try said, when there was a second.
     first: Option<String>,
     log: PathBuf,
@@ -507,6 +512,24 @@ struct Outcome {
 /// What a group's build is called where checks are listed.
 fn first(group: &Group) -> String {
     format!("{}: first", group.id)
+}
+
+/// The checks that failed in what `spool check` said, here or on another
+/// computer. The last try of each one counts.
+pub(crate) fn failed(said: &str) -> Vec<String> {
+    let mut failed = BTreeSet::new();
+    for line in said.lines() {
+        let passed = line.contains("✓ ");
+        let after = line.split_once(if passed { "✓ " } else { "✗ " });
+        // Its name, and then how long it took.
+        let id = after.and_then(|(_, row)| row.trim_end().rsplitn(3, ' ').nth(2));
+        match id {
+            Some(id) if passed => _ = failed.remove(id),
+            Some(id) => _ = failed.insert(id.to_owned()),
+            None => {}
+        }
+    }
+    failed.into_iter().collect()
 }
 
 /// The end of a log, where the reason is.
@@ -596,9 +619,9 @@ impl Room<'_> {
 
     /// Where its group was built, or in a fresh folder with a few files and what
     /// another group built.
-    fn check(&self, check: &Check, files: &Files, kept: Option<&Kept>) -> Result<bool> {
+    fn check(&self, check: &Check, files: &Files, kept: Option<&Kept>, limit: u64) -> Result<bool> {
         let (id, env) = (&check.id, &check.group.env);
-        let run = |dir: &Path| self.command(id, &check.run, env, check.limit, dir);
+        let run = |dir: &Path| self.command(id, &check.run, env, limit, dir);
         if let Some(kept) = kept.filter(|_| check.group.built()) {
             return run(&kept.dir);
         }
@@ -980,6 +1003,7 @@ pub(crate) fn run_all(
         only,
         except,
         quick,
+        light,
         ..
     } = choice;
     let built = |id: &String, build: Option<&Group>| build.is_some_and(|b| first(b) == *id);
@@ -992,7 +1016,10 @@ pub(crate) fn run_all(
     }
     let mut chosen: Vec<_> = plan.groups.iter().collect();
     chosen.retain(|g| {
-        g.here() && (only.is_empty() || only.iter().any(|id| of(id, g))) && !except.contains(&g.id)
+        g.here()
+            && (only.is_empty() || only.iter().any(|id| of(id, g)))
+            && !except.contains(&g.id)
+            && !(light && (g.from.is_some() || !g.first.is_empty()))
     });
     let (mut tools, mut missing) = (vec![], BTreeSet::new());
     for tool in &plan.tools {
@@ -1079,15 +1106,21 @@ pub(crate) fn run_all(
     let changed = Condvar::new();
     let habits = Mutex::new(habits);
     let builds = Mutex::new(vec![]);
+    // Whether it passes, and if not, whether only its time was up.
+    let run = |check: &Check, files: &Files, kept: Option<&Kept>, limit: u64| {
+        let began = Instant::now();
+        let passed = room.check(check, files, kept, limit)?;
+        Ok::<_, anyhow::Error>((passed, !passed && began.elapsed().as_secs() >= limit))
+    };
     let one = |check: &Check, kept: Option<&Kept>| -> Result<Outcome> {
         let began = Instant::now();
         let mut key = check.key.clone();
-        let mut passed = room.check(check, &check.files, kept)?;
+        let (mut passed, mut late) = run(check, &check.files, kept, check.limit)?;
         let mut wide = check.all.is_none();
         // With no other file to add, it would only repeat the same run.
         let more = check.all.as_ref().filter(|all| **all != check.files);
         if let (false, Some(all)) = (passed, more) {
-            passed = room.check(check, all, kept)?;
+            (passed, late) = run(check, all, kept, check.limit)?;
             key = room.key(check, all)?;
             wide = passed;
         }
@@ -1107,6 +1140,7 @@ pub(crate) fn run_all(
             id: check.id.clone(),
             seconds,
             passed,
+            late,
             first: None,
             log: room.log(&check.id),
         })
@@ -1141,15 +1175,25 @@ pub(crate) fn run_all(
                         Task::Check(check, kept) => one(check, kept.as_deref()).map(|o| {
                             if o.passed {
                                 (vec![o], vec![])
+                            } else if light && o.late {
+                                (vec![], vec![])
                             } else {
                                 (vec![], vec![Task::Again(check, kept, o)])
                             }
                         }),
-                        Task::Again(_, _, outcome) if many => Ok((vec![outcome], vec![])),
+                        Task::Again(_, _, outcome) if many && !outcome.late => {
+                            Ok((vec![outcome], vec![]))
+                        }
                         Task::Again(check, kept, mut outcome) => (|| {
                             outcome.first = Some(tail(&outcome.log));
                             let all = check.all.as_ref().unwrap_or(&check.files);
-                            outcome.passed = room.check(check, all, kept.as_deref())?;
+                            // Other work on this computer can slow it down.
+                            let limit = match outcome.late {
+                                true => 2 * check.group.seconds,
+                                false => check.limit,
+                            };
+                            (outcome.passed, outcome.late) =
+                                run(check, all, kept.as_deref(), limit)?;
                             Ok((vec![outcome], vec![]))
                         })(),
                         Task::Build(group, own) => (|| {
@@ -1177,6 +1221,7 @@ pub(crate) fn run_all(
                                     id,
                                     seconds,
                                     passed: false,
+                                    late: false,
                                     first: None,
                                 }],
                                 vec![],
@@ -1193,7 +1238,8 @@ pub(crate) fn run_all(
                             for task in next {
                                 // The first in the list comes last.
                                 let again = matches!(task, Task::Again(..));
-                                b.failed += usize::from(again);
+                                let late = matches!(&task, Task::Again(_, _, o) if o.late);
+                                b.failed += usize::from(again && !late);
                                 let at = if again { 0 } else { b.open.len() };
                                 b.open.insert(at, task);
                             }
@@ -1379,7 +1425,7 @@ pub fn run(opts: Options) -> Result<Value> {
         only: &opts.only,
         except: &opts.except,
         part: opts.part,
-        quick: false,
+        ..Choice::default()
     };
     if opts.fix {
         // What passed on these very files needs no repair.
@@ -1419,6 +1465,13 @@ mod tests {
         assert_eq!(some.keys().collect::<Vec<_>>(), ["a/x.py"]);
         assert_eq!(varying("a/test_{name}.py", "a/test_x.py"), Some("x"));
         assert_eq!(varying("a/test_{name}.py", "a/x.py"), None);
+    }
+
+    #[test]
+    fn a_log_names_the_checks_that_failed_in_the_end() {
+        let said = "job\tstep\t2026-01-01T12:00:00.1Z ✗ engine/a 1.0 s\n✗ engine/b 2.0 s\r\n\
+            ✓ docs 0.1 s\n✓ engine/b 2.1 s\n✗ ui: first 60.0 s\n ✗ \nIt failed.";
+        assert_eq!(failed(said), ["engine/a", "ui: first"]);
     }
 
     #[test]

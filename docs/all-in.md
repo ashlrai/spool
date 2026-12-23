@@ -2,7 +2,8 @@
 
 All-in is one permission: use the plans, credits and computers in my pool as you
 see fit, to their end, and pass a job on when one of them runs dry. You give it
-with `--all-in`, for one command at a time.
+with `--all-in`, for one command at a time. A command that you [keep
+running](queue.md#keep-it-running) has it until you stop it.
 
 ```sh
 spool init my-pool --all-in --track claude-cli,codex --connect claude,codex

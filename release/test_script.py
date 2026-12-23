@@ -2,24 +2,58 @@
 
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import io
 import os
 from pathlib import Path
 import platform
+import shlex
 import subprocess
+import sys
 import tempfile
 from threading import Thread
 import unittest
+from unittest.mock import patch
+import zipfile
 
+import install as updater
 from spool_release import PLATFORMS
 
 SITE = Path(__file__).resolve().parents[1] / "site"
 WINDOWS = os.name == "nt"
+MAC = sys.platform == "darwin"
 HERE = ("aarch64" if platform.machine().lower() in ("arm64", "aarch64") else "x86_64") + {
     "Darwin": "-apple-darwin", "Linux": "-unknown-linux-gnu", "Windows": "-pc-windows-msvc"}[platform.system()]
 
 
+# Windows as the installer meets it. A file is the installed app, so that no test
+# starts a setup program or touches the registry.
+WINDOWS_TOOLS = """
+function Get-Process { if (Test-Path "$env:HOME\\runs") { 'spool-desktop' } }
+function Get-ItemProperty { @{ DisplayVersion = Get-Content "$env:HOME\\app" -ErrorAction SilentlyContinue } }
+function Start-Process($Path, $With, [switch]$Wait, [switch]$PassThru) {
+  if ($With -ne '/S' -or -not $Wait) { throw 'It would ask, or not be ready.' }
+  Copy-Item $Path "$env:HOME\\app"
+  @{ ExitCode = 0 }
+}
+"""
+
+
 def named(tag, target):
     return f"spool-{tag}-{target}" + (".exe" if "windows" in target else "")
+
+
+def package(tag, target):
+    """The name of the app for a system, and a stand-in for it that knows its version."""
+    kind, ending = PLATFORMS[target]
+    data = tag[1:].encode()
+    if kind == "app":
+        file = io.BytesIO()
+        with zipfile.ZipFile(file, "w") as archive:
+            program = zipfile.ZipInfo("Spool.app/Contents/MacOS/spool")
+            program.external_attr = 0o100755 << 16
+            archive.writestr(program, f"#!/bin/sh\necho spool {tag[1:]}\n")
+        data = file.getvalue()
+    return f"Spool-{tag}-{target}{ending}", data
 
 
 class ScriptTests(unittest.TestCase):
@@ -31,6 +65,11 @@ class ScriptTests(unittest.TestCase):
         self.program = self.to / ("spool.exe" if WINDOWS else "spool")
         self.tools = self.root / "tools"
         self.tools.mkdir()
+        # Whoever runs this test may have the app open, or in the folder for all.
+        self.tool("pgrep", "[ -e ~/runs ]")
+        self.everyone = self.root / "everyone"
+        self.apps = self.root / "Applications"
+        self.target = HERE
         self.files = files = {}
 
         class Page(BaseHTTPRequestHandler):
@@ -62,20 +101,30 @@ class ScriptTests(unittest.TestCase):
         for target in PLATFORMS:
             name = named(tag, target)
             data = program + b"# " + name.encode() + b"\n"
-            self.files[f"/download/{tag}/{name}"] = data
-            sums += f"{hashlib.sha256(data).hexdigest()}  {name}\n{'0' * 64}  S{name[1:]}.zip\n"
+            for name, data in ((name, data), package(tag, target)):
+                self.files[f"/download/{tag}/{name}"] = data
+                sums += f"{hashlib.sha256(data).hexdigest()}  {name}\n"
         self.files["/latest/download/SHA256SUMS"] = sums.encode()
 
-    def install(self, part=1.0, path=""):
+    def tool(self, name, says):
+        """Stand in for a program of a Unix system."""
+        (self.tools / name).write_text(f"#!/bin/sh\n{says}\n")
+        (self.tools / name).chmod(0o755)
+
+    def install(self, part=1.0, path="", app=None, stderr=subprocess.PIPE):
         script = (SITE / ("install.ps1" if WINDOWS else "install.sh")).read_text(encoding="utf-8")
-        script = script[:int(len(script) * part)]
+        script = script[:int(len(script) * part)].replace("=/Applications", "=" + shlex.quote(str(self.everyone)))
         env = dict(os.environ, HOME=str(self.root), SPOOL_RELEASES=self.url, SPOOL_INSTALL_DIR=str(self.to),
                    PATH=os.pathsep.join([str(self.tools), path, os.environ["PATH"]]))
         if WINDOWS:
-            (self.root / "script").write_text(script, encoding="utf-8")
+            (self.root / "script").write_text(WINDOWS_TOOLS + script, encoding="utf-8")
+            if app:
+                env["SPOOL_APP"] = "1"
             argv = ["powershell", "-NoProfile", "-Command", f"Get-Content -Raw '{self.root / 'script'}' | iex"]
             return subprocess.run(argv, env=env, capture_output=True, text=True, timeout=120, check=False)
-        return subprocess.run(["sh"], input=script, env=env, capture_output=True, text=True, timeout=60, check=False)
+        argv = ["sh", "-s", "--", app] if app else ["sh"]
+        return subprocess.run(argv, input=script, env=env, stdout=subprocess.PIPE, stderr=stderr, text=True,
+                              timeout=60, check=False)
 
     def installed(self, tag, target=HERE):
         self.assertEqual(self.program.read_bytes(), self.files[f"/download/{tag}/{named(tag, target)}"])
@@ -139,9 +188,8 @@ class ScriptTests(unittest.TestCase):
                 ("Darwin x86_64", 1, "aarch64-apple-darwin"), ("Linux x86_64", 0, "x86_64-unknown-linux-gnu"),
                 ("Linux aarch64", 0, "aarch64-unknown-linux-gnu"), ("FreeBSD amd64", 0, None)):
             name, cpu = system.split()
-            for tool, says in (("uname", f'[ "$1" = -s ] && echo {name} || echo {cpu}'), ("sysctl", f"echo {silicon}")):
-                (self.tools / tool).write_text(f"#!/bin/sh\n{says}\n")
-                (self.tools / tool).chmod(0o755)
+            self.tool("uname", f'[ "$1" = -s ] && echo {name} || echo {cpu}')
+            self.tool("sysctl", f"echo {silicon}")
             done = self.install()
             if target:
                 self.assertEqual(done.returncode, 0, done.stderr)
@@ -155,6 +203,136 @@ class ScriptTests(unittest.TestCase):
         done = self.install()
         self.assertIn("This system cannot run the download", done.stderr)
         self.assertFalse(self.program.exists())
+
+    def app(self):
+        """The version of the app that is there."""
+        app = self.root / "app"
+        if PLATFORMS[self.target][0] == "app":
+            app = self.apps / "Spool.app/Contents/MacOS/spool"
+            return app.exists() and subprocess.check_output([app, "--version"], text=True).split()[1]
+        return app.exists() and app.read_text()
+
+    def linux(self):
+        """Debian or Ubuntu, with a file as the installed package."""
+        self.target = "x86_64-unknown-linux-gnu"
+        self.tool("uname", "[ $1 = -s ] && echo Linux || echo x86_64")
+        self.tool("id", "echo 0")
+        self.tool("dpkg-query", '[ -e ~/app ] && echo "$3" | sed "s/[$]{Package}/$4/; s/[$]{Version}/$(cat ~/app)/; '
+                                's/[$]{db:Status-Status}/${STATE-installed}/"')
+        self.tool("apt-get", 'echo "$@" >> ~/calls; [ "$1 $2" = "install -y" ] && cp "$3" ~/app')
+
+    def updates_the_app(self):
+        self.release("v9.8.7")
+        done = self.install(app="--app")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("The app is here", done.stdout)
+        self.assertEqual(self.app(), "9.8.7")
+        self.installed("v9.8.7", self.target)
+        done = self.install(app="--app")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("The app 9.8.7 is already here", done.stdout)
+        self.assertNotIn("Downloading", done.stdout)
+        self.release("v9.9.0")
+        (self.root / "runs").touch()
+        done = self.install(app="--app")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("Quit Spool", done.stderr)
+        self.assertEqual(self.app(), "9.8.7")
+        self.installed("v9.9.0", self.target)
+        (self.root / "runs").unlink()
+        file = f"/download/v9.9.0/{package('v9.9.0', self.target)[0]}"
+        good, self.files[file] = self.files[file], b"something else"
+        done = self.install(app="--app")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("does not match its checksum", " ".join(done.stderr.split()))
+        self.assertEqual(self.app(), "9.8.7")
+        self.files[file] = good
+        done = self.install(app="--app")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.app(), "9.9.0")
+
+    @unittest.skipUnless(MAC or WINDOWS, "the test for Debian and Ubuntu follows")
+    def test_the_app_comes_when_asked_and_is_updated_by_the_same_line(self):
+        self.updates_the_app()
+        if MAC:
+            self.assertEqual([p.name for p in self.apps.iterdir()], ["Spool.app"])
+
+    @unittest.skipIf(WINDOWS, "stands in for the tools of Debian")
+    def test_debian_and_ubuntu_get_a_package(self):
+        self.linux()
+        self.updates_the_app()
+        # Removed, with its settings left behind.
+        with patch.dict(os.environ, STATE="config-files"):
+            self.assertIn("The app is here", self.install(app="--app").stdout)
+
+    @unittest.skipIf(WINDOWS, "stands in for the tools of Debian")
+    def test_the_system_asks_for_the_password_where_somebody_sees_it(self):
+        self.linux()
+        self.release("v9.8.7")
+        self.tool("pkexec", 'echo pkexec >> ~/calls; exec "$@"')
+        for user, free, terminal, asks in ((0, 1, 0, []), (1000, 1, 0, ["sudo"]), (1000, 0, 1, ["sudo"]),
+                                           (1000, 0, 0, ["pkexec"])):
+            with self.subTest(user=user, free=free, terminal=terminal):
+                self.tool("id", f"echo {user}")
+                self.tool("sudo", f'[ $1 = -n ] && exit {1 - free}; echo sudo >> ~/calls; exec "$@"')
+                screen = os.openpty() if terminal else ()
+                done = self.install(app="--app", stderr=screen[1] if screen else subprocess.PIPE)
+                for end in screen:
+                    os.close(end)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                calls = (self.root / "calls").read_text().splitlines()
+                self.assertEqual(calls[:-1], asks)
+                self.assertRegex(calls[-1], "^install -y /.*/Spool-v9.8.7-x86_64-unknown-linux-gnu.deb$")
+                (self.root / "calls").unlink()
+                (self.root / "app").unlink()
+
+    @unittest.skipIf(WINDOWS, "stands in for the tools of Debian")
+    def test_what_cannot_have_the_app_is_left_as_it_is(self):
+        self.release("v9.8.7")
+        self.assertIn("The only option is --app", self.install(app="--desktop").stderr)
+        self.linux()
+        (self.tools / "apt-get").unlink()
+        (self.tools / "sh").symlink_to("/bin/sh")
+        with patch.dict(os.environ, PATH=str(self.tools)):
+            self.assertIn("a package for Debian and Ubuntu", self.install(app="--app").stderr)
+        self.assertFalse(self.to.exists())
+
+    @unittest.skipUnless(MAC, "needs ditto")
+    def test_a_mac_app_that_fails_leaves_the_one_before(self):
+        self.release("v9.8.7")
+        self.install(app="--app")
+        self.release("v9.9.0")
+        for tool, says in (("ditto", "exit 1"),
+                           ("ditto", '/usr/bin/ditto "$@"; echo exit 1 > "$4/Spool.app/Contents/MacOS/spool"'),
+                           ("mv", 'case $1 in */.spool-*/Spool.app) exit 1 ;; esac; exec /bin/mv "$@"')):
+            with self.subTest(tool=tool, says=says):
+                self.tool(tool, says)
+                self.assertNotEqual(self.install(app="--app").returncode, 0)
+                self.assertEqual(self.app(), "9.8.7")
+                self.assertEqual([p.name for p in self.apps.iterdir()], ["Spool.app"])
+                (self.tools / tool).unlink()
+
+    @unittest.skipUnless(MAC, "needs ditto")
+    def test_a_mac_app_that_spool_updates_itself_is_left_to_it(self):
+        self.release("v9.8.7")
+        keeper = updater.Installer(self.root, "desktop", updater.MAC, "9.8.7")
+        keeper.tree(keeper.base, create=True)
+        keeper.save()
+        self.assertEqual(self.install(app="--app").returncode, 0)
+        keeper.save(installed={"tag": "v9.8.7"})
+        self.assertEqual(self.install(app="--app").returncode, 0)
+        self.release("v9.9.0")
+        done = self.install(app="--app")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("Spool keeps this app up to date itself", done.stderr)
+        self.assertEqual(self.app(), "9.8.7")
+
+    @unittest.skipUnless(MAC, "needs ditto")
+    def test_a_second_mac_app_is_named(self):
+        self.release("v9.8.7")
+        self.assertNotIn("Another one is at", self.install(app="--app").stdout)
+        (self.everyone / "Spool.app").mkdir(parents=True)
+        self.assertIn(f"Another one is at {self.everyone / 'Spool.app'}", self.install(app="--app").stdout)
 
 
 if __name__ == "__main__":

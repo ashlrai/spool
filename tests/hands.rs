@@ -204,6 +204,45 @@ fn a_request_that_is_too_long_gets_one_answer() {
 }
 
 #[test]
+fn a_request_that_was_cancelled_before_its_turn_costs_nothing() {
+    let project = Project::new();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_spool"));
+    let mut server = command
+        .current_dir(project.path())
+        .env("XDG_CONFIG_HOME", project.path().join("config"))
+        .args(["hands", "--worker", "maker", "serve"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = server.stdin.take().unwrap();
+    // The server hears of each cancellation before the turn of its request.
+    for id in 1..10 {
+        let cancel = json!({"jsonrpc":"2.0","method":"notifications/cancelled",
+            "params":{"requestId":id}});
+        let see = json!({"jsonrpc":"2.0","id":id,"method":"tools/call",
+            "params":{"name":"see","arguments":{"app":"Demo"}}});
+        writeln!(input, "{cancel}\n{see}").unwrap();
+    }
+    let ping = json!({"jsonrpc":"2.0","id":10,"method":"ping"});
+    writeln!(input, "{ping}").unwrap();
+    drop(input);
+    let out = server.wait_with_output().unwrap();
+    assert!(out.status.success());
+    let said = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(said.lines().count(), 1, "{said}");
+    let said: Value = serde_json::from_str(&said).unwrap();
+    assert_eq!(said, json!({"jsonrpc":"2.0","id":10,"result":{}}));
+    let mut find = Command::new("find");
+    let found = find
+        .arg(project.path())
+        .args(["-name", "hands.jsonl"])
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8(found.stdout).unwrap(), "");
+}
+
+#[test]
 fn an_interrupted_write_hides_no_other_action() {
     let project = Project::new();
     project.run("maker");
