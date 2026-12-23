@@ -559,7 +559,7 @@ fn whoever_turns_it_off_is_left_alone_for_good() {
         let why = if by_variable {
             "DISABLE_UPDATES=1"
         } else {
-            "you"
+            "You turned"
         };
         assert!(answer.contains(why), "{answer}");
         assert_eq!(
@@ -711,6 +711,12 @@ fn a_long_shift_makes_a_pause_for_an_update_and_goes_on_with_its_time() {
     let done = || pool(&["queue", "status"])["counts"]["verified"] == 2;
     wait("the second job", done);
     assert!(shift.0.try_wait().unwrap().is_none());
+    let mut list = Command::new("/bin/ps");
+    list.args(["-ww", "-o", "args=", "-p", &shift.0.id().to_string()]);
+    let args = String::from_utf8(list.output().unwrap().stdout).unwrap();
+    let left = args.rsplit_once("--for-seconds ").expect(&args).1;
+    let left: u64 = left.split(' ').next().unwrap().parse().unwrap();
+    assert!((600..900).contains(&left), "{args}");
     pool(&["queue", "stop"]);
     assert!(shift.0.wait().unwrap().success());
     let report: Value = serde_json::from_reader(shift.0.stdout.take().unwrap()).unwrap();
@@ -772,7 +778,7 @@ fn the_other_computers_follow_once_this_one_has_the_new_version() {
     let row = || {
         // The app asks like this, and it decides itself when to look.
         let mut ask = computer.command(&tool, &["--pool", "pool.json", "upkeep", "status"]);
-        let said = ask.env("SPOOL_APP", "1").output().unwrap().stdout;
+        let said = ask.env("SPOOL_FROM_APP", "1").output().unwrap().stdout;
         let status: Value = serde_json::from_slice(&said).unwrap();
         status["spool"]["computers"][1].clone()
     };

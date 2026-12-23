@@ -175,7 +175,7 @@ impl Engine {
     fn prepare(&self, pool: Option<&Path>, args: &[&str], bare: bool) -> Result<Command> {
         let mut cmd = command(&self.0, args, pool.is_some_and(Path::is_absolute) && bare);
         // The app decides when to look for updates, and for which factory.
-        cmd.env("SPOOL_APP", "1");
+        cmd.env("SPOOL_FROM_APP", "1");
         // A test may not find the keys of the person who runs it. A factory in
         // the folder of another one belongs to the same made-up person.
         #[cfg(test)]

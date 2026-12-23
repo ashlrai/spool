@@ -21,8 +21,9 @@ impl Bridge {
         self.note().exists().then(|| read().unwrap_or_default())
     }
 
-    /// Write down where it stands, unless something here is half done. A shift
-    /// is no reason to wait: it goes on without the app.
+    /// Write down where it stands, unless something here is half done. The page
+    /// asks before whether agents work. A shift that began here can still be
+    /// there, but only in its pause, and it goes on without the app.
     pub fn leave(&self, stands: &Value) -> Result<()> {
         let turns = [
             &self.leader,
@@ -80,7 +81,7 @@ mod tests {
             assert!(restart().unwrap_err().to_string().contains("once it has"));
         }
         assert!(app.stood().is_none() && !app.leaving.load(Ordering::Relaxed));
-        // A shift goes on without the app.
+        // A shift that makes its pause goes on without the app.
         let _shift = app.worker.lock();
         restart()?;
         assert!(app.leaving.load(Ordering::Relaxed));
@@ -105,7 +106,7 @@ mod tests {
         let calls = root.path().join("calls");
         // As the engine does it: a look that failed ends with 1, and says why.
         let script = format!(
-            "#!/bin/sh\necho \"$SPOOL_APP $*\" >> '{}'\ncase \"$*\" in\n*'self update') echo '{{\"status\":\"error\"}}'; exit 1;;\n\
+            "#!/bin/sh\necho \"$SPOOL_FROM_APP $*\" >> '{}'\ncase \"$*\" in\n*'self update') echo '{{\"status\":\"error\"}}'; exit 1;;\n\
              *) echo '{{\"spool\":{{\"on\":false}}}}';;\nesac\n",
             calls.display()
         );

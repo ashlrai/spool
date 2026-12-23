@@ -35,7 +35,11 @@ pub struct Options {
 }
 
 fn installed_digest(value: &str) -> std::result::Result<String, &'static str> {
-    if value.len() == 64 && value.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')) {
+    if value.len() == 64
+        && value
+            .bytes()
+            .all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
+    {
         Ok(value.into())
     } else {
         Err("expected installed_sha256 from upkeep self status")

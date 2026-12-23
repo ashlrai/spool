@@ -36,8 +36,8 @@ export function FleetView({app}:Props){
   const report=useReport<AnalyticsReport|ComputeReport|ConnectionReport>(app,op,
     page==='compute'&&monitoring?10000:page==='analytics'&&app.snapshot?.queue.consumer_active?12000:0)
   const spent=useReport<TraceSummary>(app,page==='analytics'?{op:'traceSummary',days}:null,app.snapshot?.queue.consumer_active?60000:0)
-  if(!app.session?.access.trusted)return <div className="view"><h1>{views[page]}</h1>
-    {page==='updates'&&app.spool&&<Itself app={app} spool={app.spool}/>}<NeedAccess app={app}/></div>
+  if(!app.session?.access.trusted)return <div className="view">
+    {page==='updates'&&app.spool?<Itself app={app} spool={app.spool}/>:<h1>{views[page]}</h1>}<NeedAccess app={app}/></div>
   const shared={snapshot:app.snapshot!,busy:report.busy,onWorker:(id:string)=>app.open({type:'agent',id}),onSettings:()=>app.open({type:'access'})}
   return <>
     <Failure error={report.error||spent.error}/>

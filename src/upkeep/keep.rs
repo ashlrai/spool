@@ -47,6 +47,8 @@ pub(super) fn folder() -> Option<PathBuf> {
 }
 
 const VARIABLE: &str = "DISABLE_UPDATES=1 was set";
+const PERSON: &str = "You turned that off";
+const OWN: &str = "This is a build of your own. It does not update itself.";
 
 fn forbidden() -> bool {
     env::var_os("DISABLE_UPDATES").is_some_and(|v| v == "1")
@@ -138,31 +140,32 @@ fn never(base: &Path, why: &str) -> Result<()> {
 /// Every command passes here. When it is time, a pass starts beside it. For
 /// the one who typed the command that costs a look at one small file.
 pub fn begin(pool: &Path) {
-    let begin = || -> Result<()> {
-        let Some(base) = folder() else { return Ok(()) };
-        // Without PATH, as from another program, a pass finds none of its tools.
-        // The app looks by itself, and for a factory only if its user allowed that.
-        let elsewhere = env::var_os("PATH").is_none() || env::var_os("SPOOL_APP").is_some();
-        if elsewhere || base.join("off").exists() {
-            return Ok(());
-        }
-        if forbidden() {
-            return never(&base, VARIABLE);
-        }
-        if !base.join("auto.json").exists() {
-            // Whoever just installed it has the newest one, and may only try it out.
-            return note(&base, json!({"next_at":now() + 3600}));
-        }
-        // Only a factory that somebody works with has other computers to look after.
-        let pool = pool.canonicalize().ok();
-        let pool = pool.filter(|pool| pool.with_file_name(".spool").is_dir());
-        if Record::load(&base).due() || pool.as_ref().is_some_and(|pool| hosts::due(pool)) {
-            start(&base, pool.as_deref())?;
-        }
-        Ok(())
+    // Without PATH, as from another program, a pass finds none of its tools.
+    // The app looks by itself, and for a factory only if its user allowed that.
+    if env::var_os("PATH").is_some() && env::var_os("SPOOL_FROM_APP").is_none() {
+        // Whatever goes wrong, the command itself still works.
+        let _ = look(Some(pool));
+    }
+}
+
+fn look(pool: Option<&Path>) -> Result<()> {
+    let Some(base) = folder().filter(|base| !base.join("off").exists()) else {
+        return Ok(());
     };
-    // Whatever went wrong, the command itself still works.
-    let _ = begin();
+    if forbidden() {
+        return never(&base, VARIABLE);
+    }
+    if !base.join("auto.json").exists() {
+        // Whoever just installed it has the newest one, and may only try it out.
+        return note(&base, json!({"next_at":now() + 3600}));
+    }
+    // Only a factory that somebody works with has other computers to look after.
+    let pool = pool.and_then(|pool| pool.canonicalize().ok());
+    let pool = pool.filter(|pool| pool.with_file_name(".spool").is_dir());
+    if Record::load(&base).due() || pool.as_ref().is_some_and(|pool| hosts::due(pool)) {
+        start(&base, pool.as_deref())?;
+    }
+    Ok(())
 }
 
 fn start(base: &Path, pool: Option<&Path>) -> Result<()> {
@@ -236,12 +239,13 @@ fn apart(_name: &str) {
 }
 
 /// Whether a shift should make a pause now, because something waits until
-/// nobody works. A shift can last for days, so it also looks for new versions.
-pub fn pause(pool: &Path, began: Instant) -> bool {
+/// nobody works. It can last for days and longer than the app that started it,
+/// so it also looks for new versions.
+pub fn pause(began: Instant) -> bool {
     if cfg!(windows) || began.elapsed().as_secs() < patience(ROUND) {
         return false;
     }
-    begin(pool);
+    let _ = look(None);
     folder().is_some_and(|base| !base.join("off").exists() && Record::load(&base).waits())
 }
 
@@ -254,14 +258,10 @@ pub fn go_on(pool: &Path, rest: &[String]) -> Result<Value> {
     }
     let mut next = Command::new(&program);
     next.args(env::args_os().skip(1)).args(rest);
+    // On Windows no shift makes a pause.
     #[cfg(unix)]
-    let error = std::os::unix::process::CommandExt::exec(&mut crate::own_umask(next));
-    #[cfg(windows)]
-    let error = match next.status() {
-        Ok(_) => return Ok(Value::Null),
-        Err(error) => error,
-    };
-    Err(error).with_context(|| format!("cannot go on with {}", program.display()))
+    let next = std::os::unix::process::CommandExt::exec(&mut crate::own_umask(next));
+    anyhow::bail!("cannot go on with {}: {next:?}", program.display())
 }
 
 /// Turn it off for good, or on again.
@@ -277,7 +277,7 @@ pub(super) fn turn(on: bool) -> Result<Value> {
             _ => note(&base, json!({"next_at":0}))?,
         }
     } else {
-        never(&base, "you turned that off")?;
+        never(&base, PERSON)?;
     }
     Ok(json!({"version":1,"status":if on { "on" } else { "off" }}))
 }
@@ -448,9 +448,9 @@ pub(super) fn exact() -> bool {
 /// What a person can do about it, or what it waits for.
 pub(super) fn why(reason: &str) -> String {
     match reason {
-        "in_use" => "it starts once nobody uses the old one",
-        "at_work" => "it starts once the agents make a pause",
-        "with_app" => "it comes together with the app",
+        "in_use" => "It starts once nobody uses the old one",
+        "at_work" => "It starts once the agents make a pause",
+        "with_app" => "It comes together with the app",
         "gh_required" => {
             "GitHub's command line proves where a release comes from, and it is missing. Get gh from cli.github.com, no sign-in needed"
         }
@@ -458,30 +458,29 @@ pub(super) fn why(reason: &str) -> String {
             "GitHub's command line proves where a release comes from, and this one is too old. Update gh to 2.88.1 or newer"
         }
         "python_required" => {
-            "that needs Python 3.9 or newer, and there is none. On a Mac, xcode-select --install brings it"
+            "That needs Python 3.9 or newer, and there is none. On a Mac, xcode-select --install brings it"
         }
         "installer_unavailable" => {
-            "its installer did not run. It needs Python 3.9 or newer and some room on the disk"
+            "Its installer did not run. It needs Python 3.9 or newer and some room on the disk"
         }
-        "unsupported_platform" => "there is no release for this system",
-        "disk_full" => "the disk has too little room",
+        "unsupported_platform" => "There is no release for this system",
+        "disk_full" => "The disk has too little room",
         "network_error" => "GitHub cannot be reached",
         "rate_limited" => "GitHub asks to wait",
-        "update_busy" => "another update is at work",
-        "interrupted" => "the last try broke off",
-        "destination_busy" => "another program holds the file",
-        "not_writable" => "its folder belongs to somebody else",
-        "package" => "installing it needs your password",
+        "update_busy" => "Another update is at work",
+        "interrupted" => "The last try broke off",
+        "destination_busy" => "Another program holds the file",
+        "not_writable" => "Its folder belongs to somebody else",
         "os_not_approved" => "Apple has not approved the new app, as it has the one that is there",
-        "swap_failed" => "the new one could not take its place",
-        "setup_failed" => "the setup program did not finish",
+        "swap_failed" => "The new one could not take its place",
+        "setup_failed" => "The setup program did not finish",
         "attestation_failed" | "subject_mismatch" | "digest_mismatch" => {
-            "the download does not carry the proof of Spool's own release"
+            "The download does not carry the proof of Spool's own release"
         }
-        "unreachable" => "it does not answer",
-        "agent_works" => "an agent works there",
-        "local_first" => "this computer comes first",
-        other => return format!("the installer stopped with {other}"),
+        "unreachable" => "It does not answer",
+        "agent_works" => "An agent works there",
+        "local_first" => "This computer comes first",
+        other => return format!("The installer stopped with {other}"),
     }
     .into()
 }
@@ -505,31 +504,33 @@ pub(super) fn told(place: &Place) -> Option<String> {
     let name = named(&place.kind);
     let to = place.to.as_deref().unwrap_or("a new version");
     let reason = place.reason.as_deref();
-    let because = |reason: Option<&str>| reason.map_or(String::new(), |r| format!(": {}", why(r)));
+    let because = |reason: Option<&str>| reason.map_or(String::new(), |r| format!(". {}", why(r)));
     Some(match place.state.as_str() {
         "ready" => format!("{to} is ready for the {name}{}", because(reason)),
         "waiting" if place.to.is_some() => {
-            format!("the {name} waits for {to}{}", because(reason))
+            format!("The {name} waits for {to}{}", because(reason))
         }
         "failed" => format!(
-            "{to} did not start as the {name}, so {} stays until the next version{}",
+            "{to} did not start as the {name}. {} stays until the next version{}",
             place.version,
             because(reason)
         ),
         "held" if reason == Some("did_not_open") => {
             format!(
-                "{to} did not open, so {} is back until the next version",
+                "{to} did not open. {} is back until the next version",
                 place.version
             )
         }
-        "held" => format!("you went back from {to}, so the {name} waits for the next version"),
+        "held" => format!("You went back from {to}. The {name} waits for the next version"),
         "manual" => match (&place.package, reason) {
             (Some(package), _) => {
-                format!("{to} is checked. Install it with: sudo apt install {package}")
+                format!(
+                    "The app needs your password for {to}. Install it with: sudo apt install {package}"
+                )
             }
-            (_, reason) => format!("the {name} needs you for {to}{}", because(reason)),
+            (_, reason) => format!("The {name} needs you for {to}{}", because(reason)),
         },
-        "own" => format!("the {name} is a build of your own, so nothing replaces it"),
+        "own" => format!("The {name} is a build of your own. Nothing replaces it"),
         _ => return None,
     })
 }
@@ -543,6 +544,7 @@ pub(super) fn report(pool: Option<(&Pool, &Path)>) -> Value {
     if let Some((pool, state)) = pool {
         computers.extend(hosts::rows(pool, state));
         computers.extend(team::computers(pool, state).iter().filter_map(said));
+        computers[1..].sort_by_key(|one| one["state"] == "current");
     }
     let answer = answer(on, &record, &computers);
     let here = record.here().filter(|_| on == Some(true));
@@ -594,20 +596,19 @@ fn computer(id: &str, places: &Map<Place>, on: Option<bool>) -> Value {
         "waiting"
     };
     json!({"id":id,"has":first_upper(&names.join(", ")),"state":state,
-        "waits":(state == "waiting").then(|| first_upper(&waits.join(". ")))})
+        "waits":(state == "waiting").then(|| waits.join(". "))})
 }
 
+/// The first sentence is the head of the page. The rest says why.
 fn answer(on: Option<bool>, record: &Record, computers: &[Value]) -> String {
-    let own = record.here().is_some_and(|place| place.state == "own");
-    match on {
-        None => return "This is a build of your own. It does not update itself.".into(),
-        Some(false) => {
-            let why = folder().and_then(|base| fs::read_to_string(base.join("off")).ok());
-            let why = why.filter(|why| why == VARIABLE);
-            let why = why.as_deref().unwrap_or("you turned that off");
-            return format!("Spool does not update itself, because {why}.");
-        }
-        _ => (),
+    if on == Some(false) {
+        let why = folder().and_then(|base| fs::read_to_string(base.join("off")).ok());
+        let why = why.filter(|why| why == VARIABLE);
+        let why = why.as_deref().unwrap_or(PERSON);
+        return format!("Spool does not update itself. {why}.");
+    }
+    if on.is_none() {
+        return OWN.into();
     }
     // Then what is known about the rest is old, so this is all there is to say.
     match record.reason.as_deref() {
@@ -616,10 +617,10 @@ fn answer(on: Option<bool>, record: &Record, computers: &[Value]) -> String {
             | "gh_upgrade_required"
             | "python_required"
             | "unsupported_platform"),
-        ) => return format!("Spool cannot update itself: {}.", why(reason)),
+        ) => return format!("Spool cannot update itself. {}.", why(reason)),
         Some(reason) => {
             let why = why(reason);
-            return format!("The last look for a new version stopped: {why}. It tries again soon.");
+            return format!("The last look for a new version failed. {why}. It tries again soon.");
         }
         None => (),
     }
@@ -630,7 +631,7 @@ fn answer(on: Option<bool>, record: &Record, computers: &[Value]) -> String {
     if let Some(first) = waiting.first() {
         let who = match first["id"].as_str() {
             Some("local") | None => String::new(),
-            Some(id) => format!("{id}: "),
+            Some(id) => format!("{id} waits. "),
         };
         let more = match waiting.len() - 1 {
             0 => String::new(),
@@ -639,8 +640,8 @@ fn answer(on: Option<bool>, record: &Record, computers: &[Value]) -> String {
         };
         return format!("{who}{}.{more}", first["waits"].as_str().unwrap_or("waits"));
     }
-    if own {
-        return "This is a build of your own. It does not update itself.".into();
+    if record.here().is_some_and(|place| place.state == "own") {
+        return OWN.into();
     }
     match record.checked_at {
         0 => format!("Spool {VERSION} updates itself. It has not looked for a new version yet."),

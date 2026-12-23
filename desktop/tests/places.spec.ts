@@ -28,7 +28,7 @@ test('five places hold every page, and each old number key still leads to its pa
     await expect(rail(page).locator('.navList [aria-current=page]')).toHaveAccessibleName(place)
   }
   // Old names still find their page, and pages without a tab show theirs while open.
-  for(const [word,name] of [['work queue','Queue'],['topology','All at rest'],['integrations','Connections'],['memory','Shared memory'],['updates','Updates'],['challenges','Contribute']]){
+  for(const [word,name] of [['work queue','Queue'],['topology','All at rest'],['integrations','Connections'],['memory','Shared memory'],['updates','This is a build of your own'],['challenges','Contribute']]){
     await visit(page,word)
     await expect(page.getByRole('heading',{level:1,name,exact:true})).toBeAttached()
   }

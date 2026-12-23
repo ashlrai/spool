@@ -43,7 +43,7 @@ function factory(){
     gemini:{manager:'none',current:null,available:null,state:'missing',detail:'not_found',observed_at:now}}})
   const spool:Renewal={answer:'Everything is current. Checked 5m ago.',on:true,version:'0.1.0',latest:'0.1.0',notes:['Jobs start twice as fast'],
     ready:null,works:false,failed:null,registered:false,computers:[{id:'local',has:'App 0.1.0, command line 0.1.0',waits:null},
-      {id:'studio',has:'Worker of 0.1.0',waits:'An agent works there'}]}
+      {id:'studio',has:'Worker 0.1.0',waits:null}]}
   const tools=['codex','gemini']
   const machines={local:inventory('1.2.3'),studio:inventory('1.2.4')}
   const policy:Maintenance={models:false,qualify:false,integrations:false,cleanup:false,tools:['codex'],fleet:false,
@@ -92,7 +92,7 @@ function factory(){
             spool_desktop:p.spoolDesktop,source:p.source,interval_hours:p.intervalHours},
           checked:req.refresh?{...header,machines}:undefined}
       }
-      case 'updateItself':return state.spool={...state.spool,on:req.on,answer:req.on?'Everything is current.':'Spool does not update itself, because you turned that off.'}
+      case 'updateItself':return state.spool={...state.spool,on:req.on,answer:req.on?'Everything is current. Checked 1s ago.':'Spool does not update itself. You turned that off.'}
       case 'restart':
         if(state.halfDone)throw Error('Spool restarts once it has done what it is doing')
         return null
@@ -318,18 +318,31 @@ test('the page Updates begins with the answer, one line for each computer, and t
   await page.goto('/')
   await visit(page,'Updates')
   const itself=page.getByRole('region',{name:'Spool itself'}),turned=itself.getByRole('switch',{name:'Spool updates itself'})
-  await expect(itself.getByRole('heading',{name:'Everything is current.'})).toBeVisible()
+  await expect(itself.getByRole('heading',{name:'Everything is current',exact:true})).toBeVisible()
+  await expect(itself.getByText('Checked 5m ago.',{exact:true})).toBeVisible()
   await expect(itself.getByRole('listitem').filter({hasText:'This computer'})).toContainText('App 0.1.0, command line 0.1.0')
-  await expect(itself.getByRole('listitem').filter({hasText:'studio'})).toContainText('An agent works there')
-  await itself.getByText('What is new in 0.1.0').click()
+  await expect(itself.getByRole('listitem').filter({hasText:'studio'})).toContainText('Worker 0.1.0')
+  await itself.getByText('New in Spool 0.1.0').click()
   await expect(itself.getByText('Jobs start twice as fast')).toBeVisible()
   await shot(page,'desk-updates')
   await turned.click()
-  await expect(itself.getByRole('heading',{name:/because you turned that off/})).toBeVisible()
+  await expect(itself.getByRole('heading',{name:'Spool does not update itself',exact:true})).toBeVisible()
+  await expect(itself.getByText('You turned that off.')).toBeVisible()
   await expect(turned).not.toBeChecked()
   expect(fixture.calls.filter(c=>c.op==='updateItself')).toEqual([{op:'updateItself',on:false}])
+  // What waits here is the answer, and each other computer says it for itself.
+  const waits='0.2.0 is ready for the app. It starts once nobody uses the old one',[local,studio]=fixture.spool.computers
+  fixture.spool={...fixture.spool,on:true,latest:'0.2.0',ready:'0.2.0',answer:waits+'. One more computer waits.',
+    computers:[{...local,waits},{...studio,waits:'An agent works there'}]}
+  await tell(page,fixture.spool)
+  await expect(itself.getByRole('heading',{name:'0.2.0 is ready for the app',exact:true})).toBeVisible()
+  await expect(itself.getByText(/It starts once nobody uses the old one/)).toHaveCount(1)
+  await expect(itself.getByRole('listitem').filter({hasText:'studio'})).toContainText('An agent works there')
+  await expect(button(itself,'Restart now')).toBeVisible()
+  await shot(page,'desk-updates-ready')
   // A version that did not start is not tried again without a click.
-  Object.assign(fixture.spool={...fixture.spool,on:true,failed:'0.2.0 did not start as the app'})
+  const failed='0.2.0 did not start as the app. 0.1.0 stays until the next version. The new one could not take its place'
+  fixture.spool={...fixture.spool,ready:null,failed,answer:failed+'.'}
   await tell(page,fixture.spool)
   await button(itself,'Try again').click()
   await expect.poll(()=>fixture.calls.filter(c=>c.op==='upkeep'&&c.refresh).length).toBe(1)
@@ -340,9 +353,9 @@ test('without a trusted factory the page still says whether Spool is current',as
   await page.goto('/')
   await visit(page,'Updates')
   await tell(page,fixture.spool)
-  await expect(page.getByRole('heading',{name:'Everything is current.'})).toBeVisible()
+  await expect(page.getByRole('heading',{name:'Everything is current'})).toBeVisible()
   await page.getByRole('switch',{name:'Spool updates itself'}).click()
-  await expect(page.getByRole('heading',{name:/because you turned that off/})).toBeVisible()
+  await expect(page.getByRole('heading',{name:'Spool does not update itself'})).toBeVisible()
 })
 
 /** The app says this once a minute. */
@@ -456,7 +469,7 @@ test('after a restart the app stands where it stood and says what is new',async(
   await expect(page.getByText('This is Spool 0.1.0 now. New: Jobs start twice as fast')).toBeVisible()
   await shot(page,'desk-updated')
   await button(page,'What is new').click()
-  await expect(page.getByRole('heading',{name:'Everything is current.'})).toBeVisible()
+  await expect(page.getByRole('heading',{name:'Everything is current'})).toBeVisible()
   await visit(page,'Queue')
   await expect(page.getByText('This is Spool 0.1.0 now.')).toHaveCount(0)
   // Later that is long ago. A reload begins as usual.

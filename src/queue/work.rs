@@ -31,7 +31,8 @@ pub struct Options {
     /// Start nothing new after this long, even while jobs wait.
     #[arg(long, hide = true, value_name = "SECONDS", overrides_with = "at_most")]
     at_most: Option<u64>,
-    /// What this shift had finished before it made a pause for an update.
+    /// What this shift had finished before it made a pause for an update. The
+    /// older version says this to the newer one, so it has to stay.
     #[arg(
         long,
         hide = true,
@@ -825,7 +826,8 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
     drop(consumer);
     let mut summary = queue.summary(false)?;
     summary["skipped"] = json!(report.skipped);
-    summary["status"] = json!(if report.stopping { "stopped" } else { "idle" });
+    let stopped = report.stopping && !report.pause;
+    summary["status"] = json!(if stopped { "stopped" } else { "idle" });
     let finished = opts.finished_before + report.finished;
     summary["finished"] = json!(finished);
     let left = |all: u64| all.saturating_sub(began.elapsed().as_secs()).to_string();
@@ -1012,8 +1014,7 @@ fn consume(
                 || opts
                     .at_most
                     .is_some_and(|most| began.elapsed().as_secs() >= most);
-            pause =
-                !ends && (pause || timed && !stopping && crate::upkeep::pause(pool_path, began));
+            pause = !ends && (pause || timed && !stopping && crate::upkeep::pause(began));
             stopping = stopping || ends || pause;
             if stopping && active.is_empty() {
                 break;

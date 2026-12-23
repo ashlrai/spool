@@ -287,7 +287,7 @@ struct Last {
     updates: Value,
     #[serde(default, skip_serializing_if = "Value::is_null")]
     storage: Value,
-    /// Up to version 0.1.9 Spool itself was a part of the policy.
+    /// Older versions had Spool itself in the policy.
     #[serde(default, skip_serializing_if = "Value::is_null")]
     releases: Value,
 }
@@ -397,7 +397,7 @@ fn maintain(
     let policy = Policy::load(state, pool)?;
     // In a pause of the service nothing stands in the way of what waited. The app
     // has none, and it ends for an update by itself.
-    let app = std::env::var_os("SPOOL_APP").is_some();
+    let app = std::env::var_os("SPOOL_FROM_APP").is_some();
     let own = keep::pass(if app { "due" } else { "pause" }, Some((pool, state)));
     let spool = json!({"status":own["status"],"reason":own["reason"],
         "computers":hosts::renew(pool, state, true)["status"]});

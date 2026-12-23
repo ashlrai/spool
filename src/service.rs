@@ -570,7 +570,7 @@ fn release(program: &Path, pool: &Path, more: &[&str]) -> Result<()> {
     }
     let mut command = apart(program);
     // The app can end, and this goes on.
-    command.env_remove("SPOOL_APP");
+    command.env_remove("SPOOL_FROM_APP");
     command.arg("--pool").arg(pool).args(["service", "run"]);
     command
         .args(more)

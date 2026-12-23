@@ -237,7 +237,7 @@ pub(super) fn rows(pool: &Pool, state: &Path) -> Vec<Value> {
             }
             json!({"id":name,"has":keep::first_upper(&has.join(", ")),"at":host.at,
                 "state":if host.waits.is_some() { "waiting" } else { "current" },
-                "waits":host.waits.as_deref().map(keep::first_upper)})
+                "waits":host.waits})
         })
         .collect()
 }

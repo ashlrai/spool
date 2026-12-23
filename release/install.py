@@ -1589,7 +1589,7 @@ class Keeper:
         if app.destination is None and self.target in DEB_ARCH:
             return {**row, "state": "manual", "reason": "package", "package": str(app.package(staged))}
         ready = {**row, "state": "ready", "reason": "in_use"}
-        # One up to version 0.1.9 has the command line do this when it ends.
+        # An older app has the command line do this when it ends.
         if self.ends and in_use(path) and self.app in (None, path):
             # The app reads this, and ends if nobody uses it.
             self.save(places={**self.data["places"], str(path): ready})

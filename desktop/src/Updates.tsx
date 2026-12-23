@@ -342,24 +342,20 @@ function Board({app}:Props){
     const poll=setInterval(()=>{if(!document.hidden)void load('status')},20000)
     return ()=>{clearInterval(poll);sequence.current++;pending.current=false}
   },[load,session])
-  const {on,ready}=app.spool??{}
+  const {on,ready}=app.spool??{},spool=report?.spool??app.spool
   useEffect(()=>void load('status'),[load,on,ready])
   const running=busy==='run'||!!report?.maintaining
   const mismatch=!!report&&!!app.snapshot&&app.snapshot.pool_sha256!==report.pool_sha256
   const locked=!!busy||running||app.pendingOp
   return <div className="view updatesView">
-    <div className="intro">
-      <div><h1>Updates</h1><p>What is new in the tools your agents use, and what Spool keeps up to date.</p></div>
-      <button className="btn" disabled={locked||mismatch} onClick={()=>void load('check')}>
-        <RefreshCw className={busy==='check'?'spin':''} size={15}/>{busy==='check'?'Checking…':'Check for updates'}
-      </button>
-    </div>
+    {spool?<Itself app={app} spool={spool}><button className="btn" disabled={locked||mismatch} onClick={()=>void load('check')}>
+      <RefreshCw className={busy==='check'?'spin':''} size={15}/>{busy==='check'?'Checking…':spool.failed?'Try again':'Check for updates'}
+    </button></Itself>:<h1>Updates</h1>}
     {(error||mismatch)?<div className="upLine upError" role="alert"><span>{mismatch?'The factory changed. Reload its status before continuing.':error}</span>
       <button className="btn" disabled={locked} onClick={()=>void load('status')}>Retry</button></div>:
      message&&<div className="upMessage" role="status">{message}</div>}
     {!report?!error&&<Spin text="Reading maintenance settings…"/>:
       <>
-        <Itself app={app} spool={report.spool} again={()=>void load('check')}/>
         <WhatsNew app={app} locked={locked||mismatch}/>
         <Schedule app={app} key={report.policy_sha256??'none'} report={report} now={app.now} allIn={!!session?.access.allIn} busy={locked||mismatch||!!error}
           running={running} onSave={p=>void app.configureMaintenance(p)} onRun={()=>void load('run')}/>
