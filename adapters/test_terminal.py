@@ -144,7 +144,8 @@ class TerminalPipeline(unittest.TestCase):
         return first, (self.root / "calls").read_text().splitlines()
 
     def passed_on(self, mode, end, **detail):
-        """The first call ended without a usable answer, so the second worker gets the job."""
+        """The first call ended without a usable answer, so the second worker gets the job.
+        Returns what the first one used for nothing."""
         row, calls = self.exercise(mode)
         self.assertEqual(calls, ["first", "second"])
         self.assertEqual(
@@ -154,15 +155,17 @@ class TerminalPipeline(unittest.TestCase):
         self.assertFalse(row["pending"] or row["evidence_recorded"])
         trace = self.cli("trace", "q-task")
         ends = [e["detail"] for e in trace if e["event"] == end]
+        used = ends[0].pop("used", None)
         self.assertEqual(ends, [dict(worker="first", step=1, role="writer", model="sonnet", **detail)])
         usage = self.cli("usage")
         self.assertEqual(usage["spent"], dict(first=1, second=1))
         self.assertIsNone(usage["groups"]["first"]["paused_until"])
+        return used
 
     def test_a_complete_answer_that_is_no_proposal(self):
         for mode in ("reject", "forged"):
             with self.subTest(mode=mode):
-                self.passed_on(mode, "proposal_rejected")
+                self.assertEqual(self.passed_on(mode, "proposal_rejected"), [dict(model="sonnet", input=50, output=41)])
 
     def test_a_stream_that_is_cut_short_or_contradicts_itself(self):
         for mode, stage in (("lost", "terminal"), ("mismatch", "text_mismatch"), ("bad-usage", "usage")):

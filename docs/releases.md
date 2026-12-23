@@ -90,7 +90,7 @@ need [GitHub's command line](https://cli.github.com) 2.88.1 or newer, signed in.
 example is for a Mac with an Apple chip. The table above has the names of the other files:
 
 ```sh
-tag=v0.1.10
+tag=v0.1.11
 file="spool-$tag-aarch64-apple-darwin"
 gh release download "$tag" --repo ashlrai/spool \
   --pattern "$file" --pattern "spool-$tag.intoto.jsonl"
@@ -105,7 +105,7 @@ chmod +x "$file"
 COMMIT is the full commit of the tag. Take it from a clone of Spool with
 `git rev-parse "$tag^{commit}"`, not from the page you are checking. Stop if the check
 fails or a file is missing. The last command needs no account and stays on your computer.
-In PowerShell, write `$tag = 'v0.1.10'` and `$file = "..."`, put each command on one line,
+In PowerShell, write `$tag = 'v0.1.11'` and `$file = "..."`, put each command on one line,
 leave out `chmod` and start the last one with `&`.
 
 Then rename the file to `spool`, or `spool.exe` on Windows, and move it to a folder on your
@@ -188,7 +188,7 @@ To choose the moment for each version, turn the rest `off` and run this. Next to
 `pool.json`, `install` is refused while agents work there.
 
 ```sh
-tag=v0.1.10
+tag=v0.1.11
 spool upkeep self check
 spool upkeep self stage --tag "$tag"
 spool upkeep self install --tag "$tag"
@@ -266,10 +266,10 @@ python3 -B release/publish.py
 ```
 
 It fetches the newest `main` and takes the version in the files, or, if that is taken, the
-next one. It commits that to `main`, together with [what is new](#say-what-is-new). It
-waits for the checks of that commit, tags it, starts the
-[release workflow](../.github/workflows/release.yml), waits for the packages and makes the
-release public. Last it writes the version, the links and the sizes of the apps into
+next one. It commits that to `main`, together with [what is new](#say-what-is-new), tags it
+and starts the [release workflow](../.github/workflows/release.yml). The packages are built
+while the checks of that commit run, and only if all of them are green does it make the
+release public. While `main` is red it begins none. Last it writes the version, the links and the sizes of the apps into
 `site/release.json` and pushes that, and the website shows them.
 Nobody confirms a step. If it stops, run it again. It finishes the release
 it had begun, unless its build failed, and then takes up what came since. An
