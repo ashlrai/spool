@@ -656,7 +656,7 @@ fn job([a, b, c, d]: Numbers, changed: bool) -> Result<[u64; 2]> {
         choice.action == "a",
         "the plan that ends first is not used first"
     );
-    engine.rank_queue_choice(&mut choice, &costs, &ledger, 0)?;
+    engine.rank_queue_choice(&mut choice, &costs, false, &ledger, 0)?;
     match choice.action.as_str() {
         "a" => Ok([1, 0]),
         "b" => Ok([0, 1]),
