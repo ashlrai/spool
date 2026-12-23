@@ -288,9 +288,12 @@ def sign_alike(pem, desktop, app):
     with tempfile.TemporaryDirectory() as temp:
         key, keychain, password = Path(temp) / "key.pem", Path(temp) / "spool.keychain-db", secrets.token_hex()
         key.write_text(pem, encoding="ascii")
-        # With another home the keychains of whoever runs this stay as they are.
+        # codesign looks only into listed keychains. The list is in the home folder, so with another home the
+        # one of whoever runs this stays as it is.
         env = {"PATH": os.defpath, "HOME": temp}
+        (Path(temp) / "Library/Preferences").mkdir(parents=True)
         for step in (("create-keychain", "-p", password, keychain), ("unlock-keychain", "-p", password, keychain),
+                     ("list-keychains", "-d", "user", "-s", keychain),
                      ("import", key, "-k", keychain, "-f", "pemseq", "-T", "/usr/bin/codesign"),
                      ("set-key-partition-list", "-S", "apple-tool:,apple:", "-s", "-k", password, keychain)):
             run("/usr/bin/security", *step, env=env)

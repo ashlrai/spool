@@ -240,6 +240,7 @@ exit "$RESULT"
                 self.assertEqual(args[1].parent, Path(env["HOME"]))
                 self.key = args[1]
             if args[0] == "--force":
+                self.assertIn(("list-keychains", "-d", "user", "-s", self.key.parent / "spool.keychain-db"), calls)
                 given = dict(zip(args[1::2], args[2::2]))
                 self.assertEqual(given["--options"], "runtime")
                 says[args[-1]] = f'identifier "{given["--identifier"]}" and certificate leaf = H"{given["--sign"]}"'
