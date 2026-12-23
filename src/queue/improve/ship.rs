@@ -356,9 +356,14 @@ pub struct Hub<'a> {
 
 impl<'a> Hub<'a> {
     /// For what others hand in, which has nothing to do with our own log.
-    pub(super) fn new(ship: &'a Ship, tree: &'a Tree) -> Self {
+    pub(super) fn new(ship: &'a Ship, tree: &'a Tree, dir: &'a Path) -> Self {
         let log = &[];
-        Self { ship, tree, log }
+        Self {
+            ship,
+            tree,
+            log,
+            dir,
+        }
     }
     pub fn remote(&self) -> &str {
         &self.ship.remote

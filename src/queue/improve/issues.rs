@@ -570,7 +570,7 @@ pub fn step(p: &mut Round, watch: &mut Watch, held: bool) -> Result<bool> {
         Some(label) => {
             let mut found = ask(&p.tree.dir, label)?;
             if let Some(ship) = &p.program.ship {
-                branches(&Hub::new(ship, &p.tree), &mut found)?;
+                branches(&Hub::new(ship, &p.tree, &p.dir), &mut found)?;
             }
             Ok(found)
         }

@@ -477,8 +477,8 @@ pub fn step(p: &mut Round, watch: &mut issues::Watch, held: bool) -> Result<bool
             _ => {}
         }
     }
-    let tree = p.tree.clone();
-    let hub = Hub::new(&ship, &tree);
+    let (tree, dir) = (p.tree.clone(), p.dir.clone());
+    let hub = Hub::new(&ship, &tree, &dir);
     // What goes wrong with one of these does not keep the others from going on.
     let mut done = cloud::hear(p, &mut watch.offers.errand, false, &hub);
     done = done.and(pulls::hear(p, &mut watch.offers.proof, false));
@@ -507,11 +507,11 @@ pub fn step(p: &mut Round, watch: &mut issues::Watch, held: bool) -> Result<bool
 
 /// What a worker was told to do and a test that is being tried are waited for.
 pub fn finish(p: &mut Round, watch: &mut Watch) {
-    let (ship, tree) = (p.program.ship.clone(), p.tree.clone());
+    let (ship, tree, dir) = (p.program.ship.clone(), p.tree.clone(), p.dir.clone());
     let Some(ship) = ship else {
         return;
     };
-    let heard = cloud::hear(p, &mut watch.errand, true, &Hub::new(&ship, &tree));
+    let heard = cloud::hear(p, &mut watch.errand, true, &Hub::new(&ship, &tree, &dir));
     if let Err(error) = heard.and(pulls::hear(p, &mut watch.proof, true)) {
         issues::note(&mut p.progress.tracker.offers.why, &error);
     }
