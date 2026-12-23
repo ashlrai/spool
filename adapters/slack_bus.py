@@ -356,6 +356,25 @@ def receive(local, token, msg, after=None, replay=False):
             "after": receipts[-1]["external_id"] if receipts else after}
 
 
+def drain(local, token, msg):
+    """Read up to ten pages. Each keeps its own access check and commit."""
+    total = receive(local, token, msg)
+    for _ in range(9):
+        if not total["more"]:
+            break
+        try:
+            page = receive(local, token, msg)
+        except Hold as err:
+            # Committed pages stand. The next run resumes from the saved cursor.
+            if str(err) != "rate_limited":
+                raise
+            break
+        total.update(more=page["more"], after=page["after"],
+                     matched=total["matched"] + page["matched"],
+                     imported=total["imported"] + page["imported"])
+    return total
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--spool", required=True, type=Path)
@@ -389,8 +408,10 @@ def main():
             result = publish(local, token, args.id, args.expect, args.sender)
         elif args.action == "reconcile":
             result = reconcile(local, token, args.id, args.expect, args.timestamp, args.sender)
-        else:
+        elif args.after is not None or args.replay:
             result = receive(local, token, args.id, args.after, args.replay)
+        else:
+            result = drain(local, token, args.id)
         print(json.dumps(result))
         return 0
     except ReconcileRequired as err:
