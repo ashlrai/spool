@@ -1173,3 +1173,22 @@ fn grant_prompts_state_the_cost_inequalities() {
         "{prompt}"
     );
 }
+
+#[test]
+fn verification_refuses_a_directory_answer() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    cli(
+        root,
+        &["community", "prepare", "alias-1", "work", "--practice"],
+    );
+    let work = root.join("work");
+    let mission: Value =
+        serde_json::from_slice(&fs::read(work.join("mission.json")).unwrap()).unwrap();
+    let verify: Vec<String> = serde_json::from_value(mission["verify"].clone()).unwrap();
+    let fixture = work.join("case-alias-1.json");
+    fs::remove_file(&fixture).unwrap();
+    fs::create_dir(&fixture).unwrap();
+    let args: Vec<&str> = verify[1..].iter().map(String::as_str).collect();
+    assert_eq!(refusal(&work, &args), "expected a regular case file");
+}
