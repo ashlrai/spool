@@ -100,6 +100,8 @@ def start(*argv, **options):
         code, out, err = done.returncode, done.stdout, done.stderr
     except subprocess.TimeoutExpired as late:
         code, out, err = 1, late.stdout or b"", (late.stderr or b"") + b"\nIt took more than %d seconds." % SECONDS
+    except OSError as error:
+        code, out, err = 1, b"", f"{error}\n".encode("utf-8")
     out, err = (text.decode("utf-8", "replace") for text in (out, err))
     log = f"$ {' '.join(argv)}\n{out}{err}\n"
     print(log, flush=True)

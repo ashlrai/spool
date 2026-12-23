@@ -339,6 +339,14 @@ class PersonTests(unittest.TestCase):
         self.assertIn(newcomer.STEPS["result"], issue)
         self.assertIn("Is a directory", issue)
 
+    def test_a_missing_command_is_reported_instead_of_crashing(self):
+        with patch.object(newcomer.subprocess, "run",
+                          side_effect=FileNotFoundError(2, "No such file or directory", "gh")):
+            failed = self.tried()
+        self.assertEqual(list(failed), ["result"])
+        self.assertIn("Cannot get ready", failed["result"])
+        self.assertIn("No such file or directory", failed["result"])
+
     def test_an_installer_that_fails_or_never_came_ends_it(self):
         self.installer = "echo 'no room' >&2; exit 1"
         self.assertIn("no room", self.tried()["install"])
