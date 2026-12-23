@@ -235,20 +235,16 @@ fn answer(wrong: &Value) -> String {
 pub fn hello(path: &Path) -> Result<Value> {
     let about = "Spool turns the coding agents, models and computers you have into one team.";
     if path == Path::new("pool.json") && !path.exists() {
-        // Each agent and what tracking its plan is called.
-        let mut agents = vec![
-            ("claude", "claude-cli"),
-            ("codex", "codex"),
-            ("agy", "agy"),
-            ("grok", "grok"),
-        ];
+        let mut agents = vec!["claude", "codex", "agy", "grok"];
         let dirs = env::var_os("PATH").unwrap_or_default();
-        let here = |(name, _): &(&str, &str)| {
+        let here = |name: &&str| {
             let file = format!("{name}{}", env::consts::EXE_SUFFIX);
             env::split_paths(&dirs).any(|dir| dir.join(&file).is_file())
         };
         agents.retain(here);
-        let (connect, track): (Vec<_>, Vec<_>) = agents.into_iter().unzip();
+        let connect = agents.join(",");
+        // Only tracking the plan of claude is called something else.
+        let track = connect.replace("claude", "claude-cli");
         let (make, init) = if connect.is_empty() {
             (
                 "Spool found no claude, codex, agy or grok on your PATH.\n\
@@ -256,7 +252,6 @@ pub fn hello(path: &Path) -> Result<Value> {
                 "spool init factory --model qwen3:4b".to_owned(),
             )
         } else {
-            let (track, connect) = (track.join(","), connect.join(","));
             (
                 "Make your own with the agents you have",
                 format!("spool init factory --all-in --track {track} --connect {connect}"),
