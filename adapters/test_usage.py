@@ -770,6 +770,12 @@ print(json.dumps({"id":2, "error":%r}), flush=True)
         self.assertIn("5h", usage.agy_limits(data, "Gemini Models"))
         self.assertEqual(scans, [1])
 
+    def test_agy_limits_rejects_none_group_even_with_one_group(self):
+        data = agy()
+        data["command"]["data"]["groups"] = data["command"]["data"]["groups"][-1:]
+        with self.assertRaises(ValueError):
+            usage.agy_limits(data, None)
+
     def inventory(self, data, *args):
         before = int(time.time())
         result = self.invoke(data, *INVENTORY, *args)

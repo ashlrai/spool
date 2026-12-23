@@ -204,7 +204,10 @@ def codex_inventory(data, now):
     return report
 
 
-def agy_groups(data, wanted=None):
+_ALL = object()
+
+
+def agy_groups(data, wanted=_ALL):
     require(data["status"] == "SUCCESS" and "error" not in data)
     require(type(data["num_turns"]) is int and data["num_turns"] == 0)
     command = data["command"]
@@ -222,7 +225,7 @@ def agy_groups(data, wanted=None):
         names.add(folded)
         if name == wanted:
             matches.append(group)
-    return groups if wanted is None else matches
+    return groups if wanted is _ALL else matches
 
 
 def agy_limits(data, group):
