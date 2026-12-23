@@ -925,7 +925,10 @@ class Installer:
             row["payload"] = original
             if app:
                 row.update(engine_sha256=checksum, desktop_sha256=desktop_checksum)
-            self.save(installed=row)
+            staged = self.state["staged"]
+            keep = staged if staged and tag_version(staged["tag"]) > tag_version(row["tag"]) else None
+            self.save(installed=row, staged=keep)
+            self.discard(staged)
             self.managed = True
             return self.result("adopted", row, path)
         finally:
@@ -1073,8 +1076,9 @@ class Installer:
                 installed.update(engine_sha256=digest(nested / "spool"),
                                  desktop_sha256=digest(nested / "spool-desktop"))
             self.save(installed=installed, previous=None if rollback else old, pending=None,
-                      # A local replacement is always newer than the staged release.
-                      staged=staged if rollback or adopted and not replacement else None)
+                      # Keep a staged release only if it can still be installed later.
+                      staged=staged if rollback or adopted and not replacement
+                      and staged and tag_version(staged["tag"]) > tag_version(row["tag"]) else None)
             self.managed = True
             self.discard(old if rollback else previous)
             self.discard(staged)

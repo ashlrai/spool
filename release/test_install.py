@@ -384,6 +384,23 @@ class UpdateTests(unittest.TestCase):
         self.assertFalse(back["verified"])
         self.assertEqual(back["local_sha256"], identity["checksum"])
 
+    def test_adopt_drops_a_staged_release_that_is_not_newer(self):
+        staged = self.app().run("stage", self.tag)
+        adopted = self.app("1.0.0").run("adopt", None, **self.developer_build("1.0.0"))
+        self.assertIsNone(adopted["staged"])
+        self.assertFalse(Path(staged["path"]).parent.exists())
+        status = self.app("1.0.0").run("status", None)
+        self.assertEqual((status["tag"], status["path"]), ("v1.0.0", adopted["path"]))
+        self.kind, self.target = "desktop", updater.MAC
+        self.release("v1.0.0")
+        staged = self.app().run("stage", self.tag)
+        build = self.developer_build("1.1.0", in_place=True)
+        adopted = self.app("1.1.0").run("adopt", None, **build)
+        self.assertIsNone(adopted["staged"])
+        self.assertFalse(Path(staged["path"]).parent.exists())
+        status = self.app("1.1.0").run("status", None)
+        self.assertEqual((status["tag"], status["path"]), ("v1.1.0", adopted["path"]))
+
     def test_adoption_requires_the_current_bytes_and_never_replaces_another_file(self):
         running = self.home / "local-engine"
         running.write_bytes(native_binary(self.target, b"spool 0.9.0\n"))
