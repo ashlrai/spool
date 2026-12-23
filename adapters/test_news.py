@@ -1399,6 +1399,20 @@ class NewsTests(unittest.TestCase):
             self.assertEqual(news.main(["--offers"]), 0)
         self.assertEqual(json.loads(shown.call_args[0][0]), {"https://maker.example/open": ["$7"]})
 
+        # What an agent gets is what the check looked at, up to a limit.
+        long = page + "<p>" + "more " * news.PAGE
+        for name, text in [("open", long), ("closed", None)]:
+            with patch.object(news, "fetch", lambda url: long if url.endswith("open") else fetch(url)), \
+                    patch("builtins.print") as shown:
+                self.assertEqual(news.main(["--offer-page", "https://maker.example/" + name]), 0)
+            got = json.loads(shown.call_args[0][0])
+            if text is None:
+                self.assertEqual(got, {})
+            else:
+                self.assertRegex(got["day"], r"^20\d\d-\d\d-\d\d$")
+                self.assertTrue(got["text"].startswith("Up to $1,000 a month, or US$20. Ultra plan more"))
+                self.assertEqual(len(got["text"]), news.PAGE)
+
     def test_a_refused_list_of_sources_says_what_is_wrong_with_it(self):
         for names, problem in [(["codex", "codexx"], "Unknown source: 'codexx'."),
                                (["codex", "codex"], "A source is named twice. Name each one once."),

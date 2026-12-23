@@ -1006,6 +1006,18 @@ impl Queue<'_> {
         self.publish(id.into(), 0, snapshot)
     }
 
+    /// Add a job that Spool wrote itself. Its files are in a folder of its own.
+    pub(crate) fn hand_in(
+        &self,
+        id: &str,
+        pool: &Pool,
+        mission: Mission,
+        parent: &Path,
+    ) -> Result<Value> {
+        fs::create_dir_all(&self.dir)?;
+        self.publish(id.into(), 0, Snapshot::frozen(mission, parent, pool)?)
+    }
+
     pub(crate) fn unfinished(&self, id: &str) -> bool {
         read::<Entry>(&self.receipt(id)).is_ok_and(|e| !e.status.finished())
     }

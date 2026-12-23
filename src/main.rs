@@ -417,6 +417,8 @@ enum Command {
     #[command(hide = true)]
     CheckReading,
     #[command(hide = true)]
+    CheckOffer { original: PathBuf },
+    #[command(hide = true)]
     CheckVerdict,
     /// Runs checks for the Spool on another computer, which starts it over SSH.
     #[command(hide = true)]
@@ -485,6 +487,9 @@ fn app(cli: Cli) -> Result<Value> {
     }
     if matches!(cmd, Command::CheckReading) {
         return news::check_reading();
+    }
+    if let Command::CheckOffer { original } = &cmd {
+        return offers::check(original);
     }
     let cmd = match cmd {
         Command::Check(options) => return checks::run(options, &cli.pool),
@@ -1049,6 +1054,7 @@ impl Command {
                 Self::Prove(_)
                     | Self::CheckLead
                     | Self::CheckReading
+                    | Self::CheckOffer { .. }
                     | Self::CheckVerdict
                     | Self::Hands(_)
             ),
