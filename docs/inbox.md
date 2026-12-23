@@ -45,13 +45,15 @@ below the first of them. In a terminal, put commas between the IDs.
 | It is about | Your answers |
 | --- | --- |
 | A question of an agent | One of its choices, **You decide**, or your own words |
+| A step of the [leader](lead.md#it-acts) that can cost money, or that nobody can take back | Do it, or no |
 | A job whose check broke, or that needs a file as it was | Try it again, or cancel it |
 | A job that failed | Let it go, see what happened, or say what should change. With your words an agent starts again |
 | A change that you [sent back](queue.md#send-a-patch-back) | It is good, or say what should still change |
 | A call that broke off | It stopped, so give the job up. Only somebody at the computer can know that. Without an answer the job goes on once the time of the call is up |
 | Jobs that wait while nobody works | Start the agents, or allow new jobs again |
 | Jobs for agents that are off, not allowed or missing | Turn one on, choose who may work, or connect an account |
-| A sign-in that ended, or a key that was refused | Sign in or replace the key, or do without those agents |
+| A sign-in that ended, or a key that was refused | Sign in or replace the key, or do without those agents. **Sign in** [opens a terminal](providers.md#see-who-is-signed-in) for it |
+| A sign-in that ends within a week | Sign in again before it does, or later |
 | A [free reset](usage.md#use-a-free-claude-reset) of a plan that ends within two days, or while the plan is used up | Use it on its page, or let it go. Whoever lets Spool use resets is not asked |
 | A credit that ends within a week, and that no agent can use because its key is missing | Connect it, or let it end |
 | A full disk | See [what takes the space](storage.md) |

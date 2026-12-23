@@ -66,7 +66,7 @@ spool access --refresh
 ```
 
 Run it in the folder with your `pool.json`. Spool asks each tool's own status
-command and never starts a sign-in. Antigravity's asks Google. Add `--fleet`
+command, which starts no sign-in. Antigravity's asks Google. Add `--fleet`
 for your other computers.
 
 | Tool | Sign in with | Spool can see |
@@ -82,8 +82,21 @@ for your other computers.
 `missing` means the tool is not on the path. `unknown` means it gave no clear
 answer. A sign-in says nothing about the plan, its limits or its models.
 
+Where nobody is signed in, your [inbox](inbox.md) has one entry for the tool and the
+computer. **Sign in** opens a terminal with the tool's own command, also for another
+computer, through SSH. You sign in with the provider. Then Spool asks the tool, the entry
+goes, and the jobs that wait go on. The same without the inbox:
+
+```sh
+spool access --sign-in codex
+spool access --sign-in codex --host studio
+```
+
+This needs macOS, or a Linux with `xdg-terminal-exec`. Elsewhere Spool says which command
+to run yourself.
+
 Claude Code also tells when its sign-in ends, however much you use it. `ends_at` is the
-moment from which that can happen. Sign in again before it.
+moment from which that can happen. Seven days before, there is an entry for it too.
 
 Spool also asks by itself. It does so when a call ended and nobody knows why, and now and
 then while `queue work` runs. Where nobody is signed in, no more calls go until somebody
@@ -110,7 +123,7 @@ Antigravity and Devin cannot be led to a stand-in. How a tool behaves on a whole
 at a limit or signed out is not tried. On a Mac the tool can reach nothing but the
 stand-in, and nothing can write into your home folder.
 
-People sign in themselves, on the computer that does the work. Spool copies no
+People sign in themselves, for each computer that does the work. Spool copies no
 sign-in, opens no credential store and prints no account names.
 
 ## What is special about each
@@ -218,6 +231,34 @@ OpenAI needs `OPENAI_API_KEY` and `OPENAI_ORGANIZATION_ID`, and may need
 `OPENAI_PROJECT_ID`. Anthropic needs `ANTHROPIC_API_KEY` and `ANTHROPIC_WORKSPACE_ID`.
 `XAI_API_KEY` works with the worker `xai`, and `META_API_KEY` for Meta's Muse models with
 the worker `meta`. You add these two [by hand](protocol.md#the-pool).
+
+OpenAI refuses Codex for an organization with promotional credit. The worker `openai`
+asks the API itself, and that works.
+
+Claude Code can work for an organization at Anthropic without a key that you copy. Sign it
+in once more, with a folder of its own, so that your plan stays as it is:
+
+```sh
+CLAUDE_CONFIG_DIR=~/.claude-organization ANTHROPIC_CONFIG_DIR=~/.claude-organization claude auth login --console
+```
+
+[It opens the browser](https://code.claude.com/docs/en/authentication), where you choose
+the organization. The worker belongs into a group with the billing `credit`:
+
+```json
+{"group": "anthropic", "units": 1, "context_bytes": 65536, "env": ["HOME"],
+ "command": ["python3", "-I", "worker.py", "claude", "--console", "~/.claude-organization",
+             "--model", "claude-sonnet-5-6", "--allow-remote", "--replace"]}
+```
+
+It gets no tools and answers at once, so there is a most that a call can cost. Claude Code
+asks up to three more times when an answer is longer than `--max-tokens`, which is 32768
+unless you set it. So much has to be left of the credit, and what a call did not need comes
+back.
+
+An organization can also reach a spending limit that it set itself. Anthropic then says
+until when it refuses every call, and Spool waits until that day. If it says that the
+balance is too low, Spool pauses the account and tries it again later.
 
 A provider may go on charging after credits run out. Set a hard limit there.
 
