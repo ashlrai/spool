@@ -41,8 +41,6 @@
 .stepAxis{height:20px;font-size:12px;color:var(--soft)}
 .stepAxis>span{position:relative;height:100%}
 .stepAxis time:first-child{transform:none}
-.steps .callTip{top:0;transform:translate(var(--at),calc(-100% - 8px));overflow-wrap:anywhere}
-.steps .callTip.below{top:100%;transform:translate(var(--at),8px)}
 .record>summary span{margin-left:auto;font-size:12px}
 .record .events{padding-left:24px}
 

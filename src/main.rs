@@ -36,6 +36,7 @@ mod mcp;
 mod meter;
 mod models;
 mod news;
+mod numbers;
 #[cfg(test)]
 mod odd;
 mod offers;
@@ -233,6 +234,8 @@ enum Command {
     },
     /// Lend your agents to an open project that has jobs for them.
     Contribute(contribute::Options),
+    /// Count what a project on GitHub has proven, and who wrote it.
+    Numbers(numbers::Options),
     /// Print the JSON Schema of a pool, a mission or another file.
     Schema {
         #[arg(value_parser=["pool","mission","plan","discovery","request","reply","experiment","cycle","policy","batch","observation","browser","improvement","checks","map"])]
@@ -453,6 +456,7 @@ fn app(cli: Cli) -> Result<Value> {
         Command::As(options) => return accounts::act(options),
         Command::Factories(options) => return factories::run(options, &cli.pool),
         Command::Docs(options) => return docs::run(&options, cli.json),
+        Command::Numbers(options) => return numbers::run(&options),
         Command::Changelog(options) => return docs::changes(&options, cli.json),
         Command::News {
             action: news::Action::Advisories { lockfile, fixes },
@@ -1083,6 +1087,7 @@ fn serve() -> std::process::ExitCode {
         Some(Command::Upkeep { command }) if person && command.tells() => Some(upkeep::text),
         Some(Command::Inbox(_)) if person => Some(inbox::text),
         Some(Command::Teammates(o)) if person && o.hand.is_some() => Some(teammates::text),
+        Some(Command::Numbers(_)) if person => Some(numbers::text),
         // These go into a file as they are.
         Some(Command::Schema { .. } | Command::Mcp(_)) if person => Some(|out| format!("{out:#}")),
         Some(Command::Community {

@@ -26,7 +26,7 @@ use std::{
         mpsc,
     },
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 #[derive(clap::Args)]
@@ -252,7 +252,7 @@ impl Task {
         Ok(group.cloned())
     }
 
-    fn execute(self, queue: &Queue, pool: &Pool, options: &Options) -> Entry {
+    fn execute(self, queue: &Queue, pool: &Pool, options: &Options, limits: Map<u64>) -> Entry {
         let Self {
             mut mission,
             files,
@@ -265,7 +265,7 @@ impl Task {
         if !matches!(mission.family.split('-').next(), Some("improve" | "review")) {
             mission.last_time = crate::trace::last_time(queue.state, &entry.run, &mission, &files);
         }
-        mission.limits = outcomes::limits(queue.state, pool, &mission.family);
+        mission.limits = limits;
         let engine = Engine {
             state: queue.state,
             pool,
@@ -960,20 +960,65 @@ const OTHER_POOL: &str = "Some jobs are skipped, because the pool changed after 
 const POOL_CHANGED: &str =
     "pool changed, restart the queue. For jobs added before, undo the edit or use new IDs";
 
-// An editor can leave the file missing or cut off for a moment while it saves.
-fn check_pool(path: &Path, digest: &str) -> Result<()> {
-    let mut tries = 0;
-    let pool = loop {
-        match read::<Pool>(path) {
-            Err(_) if tries < 50 => {
-                tries += 1;
-                thread::sleep(Duration::from_millis(100));
+#[derive(PartialEq, Eq)]
+struct PoolStamp {
+    len: u64,
+    modified: SystemTime,
+    #[cfg(unix)]
+    identity: (u64, u64, i64, i64),
+}
+
+impl PoolStamp {
+    fn read(path: &Path) -> Option<Self> {
+        let meta = fs::metadata(path).ok()?;
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        Some(Self {
+            len: meta.len(),
+            modified: meta.modified().ok()?,
+            #[cfg(unix)]
+            identity: (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec()),
+        })
+    }
+}
+
+#[derive(Default)]
+struct PoolCheck(Option<PoolStamp>);
+
+impl PoolCheck {
+    fn check(&mut self, path: &Path, digest: &str) -> Result<()> {
+        let mut tries = 0;
+        loop {
+            let before = PoolStamp::read(path);
+            if before.is_some() && before == self.0 {
+                return Ok(());
             }
-            last => break last.context("cannot read the pool, repair it and restart the queue")?,
+            let read = read::<Pool>(path).and_then(|pool| {
+                let after = PoolStamp::read(path);
+                ensure!(
+                    before.is_none() || before == after,
+                    "pool changed while it was read"
+                );
+                Ok(pool)
+            });
+            match read {
+                Ok(pool) => {
+                    ensure!(hash(&pool)? == digest, POOL_CHANGED);
+                    self.0 = before;
+                    return Ok(());
+                }
+                // An editor can leave the file missing or cut off for a moment.
+                Err(_) if tries < 50 => {
+                    tries += 1;
+                    thread::sleep(Duration::from_millis(100));
+                }
+                Err(error) => {
+                    return Err(error)
+                        .context("cannot read the pool, repair it and restart the queue");
+                }
+            }
         }
-    };
-    ensure!(hash(&pool)? == digest, POOL_CHANGED);
-    Ok(())
+    }
 }
 
 /// How many agents could take a job now and have none.
@@ -1086,10 +1131,12 @@ fn consume(
     // Held together with other shifts, and let go while new jobs wait for an update.
     let mut tools = take_tools(queue.state)?;
     let digest = hash(pool)?;
+    let mut pool_check = PoolCheck::default();
     let timed = opts.for_seconds != 0;
     let watching = timed && (opts.discover.is_some() || !opts.feed.is_empty());
     let mut meter_keys = Map::new();
     let mut cache = Checks::default();
+    let mut timeouts = outcomes::History::default();
     let mut checked = Map::<Wait>::new();
     let mut paused = BTreeSet::new();
     // During a single drain, resume a contended handoff only after a
@@ -1333,7 +1380,7 @@ fn consume(
                 left = !jobs.is_empty();
                 // A job skipped for its pool can mean that ours is the old one.
                 if left || skipped.values().any(|why| why == "pool_changed") {
-                    check_pool(pool_path, &digest)?;
+                    pool_check.check(pool_path, &digest)?;
                 }
                 if left {
                     // Poll on admission. A slow collector needed only by later work
@@ -1487,7 +1534,7 @@ fn consume(
                             checked.remove(&e.id);
                             continue;
                         }
-                        check_pool(pool_path, &digest)?;
+                        pool_check.check(pool_path, &digest)?;
                         if cancelled.load(Ordering::Acquire) || (timed && Instant::now() >= end) {
                             break;
                         }
@@ -1498,6 +1545,16 @@ fn consume(
                         meter_keys.remove(&e.id);
                         reserve_projection(queue, &mut ledger, pool, &task.entry, now());
                         let planned = engine::planned(pool, &ledger, queue.state, &task.entry.run);
+                        let history = if opts.learn {
+                            &mut cache.history
+                        } else {
+                            &mut timeouts
+                        };
+                        let limits = if history.refresh(queue.state).is_ok() {
+                            history.limits(&planned, &task.mission.family)
+                        } else {
+                            Map::new()
+                        };
                         let mut ways = outcomes::ways(&planned, &ledger);
                         active.push(Slot {
                             entry: task.entry.clone(),
@@ -1507,7 +1564,7 @@ fn consume(
                             resume_group,
                             handle: scope.spawn(move || {
                                 let _notice = Completion(signal);
-                                task.execute(queue, &planned, opts)
+                                task.execute(queue, &planned, opts, limits)
                             }),
                         });
                         started = true;
