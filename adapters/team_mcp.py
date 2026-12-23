@@ -558,6 +558,10 @@ class Server:
                     if packet is not None:
                         self.write(packet)
         finally:
+            with self.lock:
+                self.disconnected = True
+                for event in self.pending.values():
+                    event.set()
             self.jobs.put(None)
             worker.join()
 
