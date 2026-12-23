@@ -1,4 +1,4 @@
-use super::Output;
+use super::{End, Output, Silence};
 use anyhow::{Context, Result, ensure};
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
@@ -149,6 +149,19 @@ pub(crate) fn ended(note: &Path) -> bool {
         && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
 }
 
+/// End the group that was noted there, if it still runs.
+pub(crate) fn end(note: &Path) {
+    if ended(note) {
+        return;
+    }
+    let group = std::fs::read_to_string(note).ok();
+    let group = group.and_then(|id| id.parse().ok()).filter(|id| *id > 1);
+    if let Some(id) = group {
+        // SAFETY: the note is the group this Spool started for that call.
+        unsafe { libc::killpg(id, libc::SIGKILL) };
+    }
+}
+
 fn nonblocking(pipe: &impl AsRawFd) -> io::Result<()> {
     let fd = pipe.as_raw_fd();
     // SAFETY: the borrowed pipe keeps its descriptor live for both calls.
@@ -167,19 +180,23 @@ pub(super) fn run(
     timeout_ms: u64,
     limit: usize,
     started: impl FnOnce(u32),
+    end: Option<End>,
+    silence: Option<Silence>,
 ) -> Result<Output> {
     command.process_group(0);
     let start = Instant::now();
     let timeout = Duration::from_millis(timeout_ms);
     let mut group = Group {
         child: super::spawn(&mut command).map_err(|e| {
-            let program = Path::new(command.get_program()).display();
-            let hint = if e.kind() == io::ErrorKind::NotFound {
+            let program = Path::new(command.get_program());
+            let hint = if e.kind() == io::ErrorKind::NotFound
+                && !(program.is_absolute() && program.exists())
+            {
                 ". Check that it is installed and on PATH"
             } else {
                 ""
             };
-            let what = format!("could not start command {program}{hint}");
+            let what = format!("could not start command {}{hint}", program.display());
             anyhow::Error::new(e).context(what)
         })?,
         stopped: false,
@@ -201,6 +218,7 @@ pub(super) fn run(
     let mut output = Vec::new();
     let mut buffer = [0; 16384];
     let mut idle = 1;
+    let (mut looked, mut asked) = (start, None);
     loop {
         let exited = match group.exited() {
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
@@ -209,7 +227,25 @@ pub(super) fn run(
         // Spool itself may have been paused past the limit. A command that
         // finished meanwhile has a result, so only a running one is too late.
         ensure!(exited || start.elapsed() < timeout, "command timed out");
+        if !exited && looked.elapsed() >= End::EVERY {
+            looked = Instant::now();
+            if asked.is_none() && end.as_ref().is_some_and(End::wanted) {
+                // Without the connection a worker elsewhere ends by itself. One here
+                // takes this signal for its deadline, and says that it has ended.
+                ensure!(end.as_ref().is_some_and(|end| end.here), End::TOLD);
+                // SAFETY: the child is not reaped yet, so the ID is still its own.
+                unsafe { libc::kill(group.child.id() as i32, libc::SIGALRM) };
+                asked = Some(looked);
+            }
+            ensure!(
+                asked.is_none_or(|at| at.elapsed() < End::PATIENCE),
+                End::TOLD
+            );
+        }
         ensure!(!super::stopped(), "stopped");
+        if !exited && let Some(silence) = &silence {
+            silence.check(start.elapsed(), end.as_ref())?;
+        }
         if exited {
             group.stop();
         }

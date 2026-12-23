@@ -7,6 +7,7 @@ import { PoolSettings, useSort } from './Customize'
 import type { LayoutState } from './layout'
 import { duration, formatNum, jobName, jobsOf, workerName, workerState } from './model'
 import { hostIn, hostName, loginOf } from './names'
+import { amount } from './Share'
 import { beside, useTip } from './Tip'
 import type { Account, Limit, Snapshot } from './types'
 import { RingThread } from './ui'
@@ -72,7 +73,7 @@ export function Pool({app,state}:{app:App;state:LayoutState}){
   return <section className={'pool'+(shut?' shut':'')} aria-label="Resource pool" ref={root}>
     <header className="poolHead">{shut?
       <h2><button className="poolFact" aria-label={'Open the resource pool'+(fact?'. '+fact.a.name+', '+fact.says:'')} title="Open the resource pool" onClick={()=>resize({shut:false})}>
-        {fact&&<Brand id={fact.a.mark??'local'} size={17}/>}<b>{fact?short(fact.a):'Resource pool'}</b>{fact&&<span className={fact.warn?'warn':undefined}>{fact.says}</span>}<ChevronsUpDown size={14}/></button></h2>:<>
+        {fact&&<Brand id={fact.a.mark??'local'} size={16}/>}<b>{fact?short(fact.a):'Resource pool'}</b>{fact&&<span className={fact.warn?'warn':undefined}>{fact.says}</span>}<ChevronsUpDown size={14}/></button></h2>:<>
       {!mini&&<h2>Resource pool</h2>}
       {!mini&&!full&&step('Show every limit',{full:true},ChevronsUpDown)}
       {!mini&&step(full?'One line for each account':'Close the resource pool',full?{full:false}:{shut:true},ChevronsDownUp)}
@@ -98,16 +99,19 @@ export function Pool({app,state}:{app:App;state:LayoutState}){
 function Row({app,a,mini,full,used,quiet,stop,onStop}:{app:App;a:Account;mini:boolean;full:boolean;used:boolean;quiet:boolean;stop:boolean;onStop:()=>void}){
   const {now}=app,s=app.snapshot!,l=tightest(a),mate=a.teammate,help=helpFor(a),threads=drawn(a)
   const busy=a.groups.reduce((n,id)=>n+(s.groups[id]?.active??0),0),row=glance(a,now,used,busy),{known,word,number,time}=row,wait=lacks(a)
+  // Everything is the usual case, so the row names a share or leftovers only.
+  const part=a.may_use&&a.may_use.how!=='all'?amount(a.may_use):undefined
   // With room for them, each limit has a line of its own, and the first line says how long all of it lasts.
   const lines=full&&(!mate||threads.length>0)?a.limits:[],out=Math.min(...a.limits.map(l=>!l.only_for&&l.runs_out_at||Infinity)),sign=full&&mate?.seen_at?(mate.seen??'Seen')+', '+roughly(now-mate.seen_at)+' ago':''
   const on=useTip(()=><AccountTip s={s} a={a} now={now} used={used}/>,quiet)
   const open=()=>help?help[2](app,a):mate?.url?app.copy(mate.url):/^(Organization|API credit)$/.test(a.kind)&&a.limits.length?app.requireTrust()&&app.open({type:'credit',account:a}):a.limits.length?app.navigate('usage'):a.workers.length===1?app.open({type:'agent',id:a.workers[0]}):app.navigate('agents')
-  return <button className={'account'+(resting(a)?' resting':'')+(lines.length||sign?' full':threads.length?'':' plain')+(mate?' mate '+mate.state:'')} data-thread={a.mark??''} data-account={a.id} aria-label={spoken(a,now,used)+(help?'. '+help[1]:mate?.url?'. Copy the link to that':'')}
+  return <button className={'account'+(resting(a)?' resting':'')+(lines.length||sign?' full':threads.length?'':' plain')+(part&&!mini?' part':'')+(mate?' mate '+mate.state:'')} data-thread={a.mark??''} data-account={a.id} aria-label={spoken(a,now,used)+(part?', '+part:'')+(help?'. '+help[1]:mate?.url?'. Copy the link to that':'')}
     aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" tabIndex={stop?0:-1} onClick={open} {...on} onFocus={onStop}>
-    {mini?<Ring a={a}/>:<><Brand id={a.mark??'local'} size={17}/><b className={known?undefined:'wide'}>{short(a)}</b>
+    {mini?<Ring a={a}/>:<><Brand id={a.mark??'local'} size={16}/><b className={known?undefined:'wide'}>{short(a)}</b>
       {lines.length&&!mate?(wait||out<Infinity)&&<em className={wait?'help':'warn'}>{wait?.[0]??'out in '+roughly(out-now)}</em>:<>
         {known&&<small>{known}</small>}
         {word?<em className={wait?'help':undefined}>{word}</em>:<><span className={'share'+(l?.runs_out_at?' warn':'')}>{number}</span>{!mate&&<time>{time}</time>}</>}</>}
+      {part&&<small className="may">{part}</small>}
       {lines.length>0?lines.map(l=><Line key={l.id} l={l} now={now} used={used}/>):threads.length>0&&<span className="threads">{threads.map(l=><Strand key={l.id} l={l}/>)}</span>}
       {sign&&<span className="sign">{sign}</span>}</>}
   </button>
@@ -128,7 +132,7 @@ function Strand({l}:{l:Limit}){
 function Ring({a}:{a:Account}){
   const [l,second]=drawn(a)
   return <span className={'ring '+(l?.state??'')}>{l&&<RingThread left={l.percent_left} second={second?.percent_left}/>}
-    <Brand id={a.mark??'local'} size={17}/>{(a.state==='signed_out'||a.teammate?.state==='waits')&&<em>!</em>}</span>
+    <Brand id={a.mark??'local'} size={16}/>{(a.state==='signed_out'||a.teammate?.state==='waits')&&<em>!</em>}</span>
 }
 
 /** "Friday 6:00 PM", or "at 6:00 PM" where that is today. */
@@ -162,10 +166,11 @@ function AccountTip({s,a,now,used}:{s:Snapshot;a:Account;now:number;used:boolean
   }
   const others=s.accounts?.filter(o=>o.uses===a.id)??[],uses=s.accounts?.find(o=>o.id===a.uses)
   return <div className="accountTip" data-thread={a.mark??''}>
-    <header><Brand id={a.mark??'local'} size={22}/><span><b>{a.name}</b>
+    <header><Brand id={a.mark??'local'} size={20}/><span><b>{a.name}</b>
       <small>{a.kind}{a.maker&&a.maker!==a.name&&' from '+a.maker}{a.tool&&a.tool!==a.name&&', through '+a.tool}</small></span></header>
     {a.state==='signed_out'&&<p className="warn">It needs a sign-in.{login&&' Run '+login+' on '+hostIn(hostName(first.peer))+'.'}</p>}
     {a.paused_until&&<p className="warn">A call was refused. Spool uses it again {clock(a.paused_until,now)}, in {duration(a.paused_until-now)}.</p>}
+    {a.may_use?.says&&<p>{tidy(a.may_use.says)}</p>}
     {a.teammate&&<Signs a={a} now={now}/>}
     {a.limits.map(l=>{
       const end=l.resets_at??l.ends_at,over=l.state==='ended'||l.state==='started_over'

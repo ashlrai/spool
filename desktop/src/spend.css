@@ -8,4 +8,5 @@
   .spendRows .barCell{justify-content:end}
 }
 /* What it cost and what each took is what a phone has room for. */
-@container(max-width:440px){.spendRows :is(th,td):is(:nth-child(3),:nth-child(6)){display:none}.spendRows :is(th,td):not(:first-child){padding-left:4px}.spendRows td:first-child{max-width:112px}}
+@container(max-width:560px){.spendRows :is(th,td):nth-child(6){display:none}}
+@container(max-width:440px){.spendRows :is(th,td):nth-child(3){display:none}.spendRows :is(th,td):not(:first-child){padding-left:4px}.spendRows td:first-child{max-width:112px}}

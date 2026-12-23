@@ -454,10 +454,27 @@ class VisibleTests(unittest.TestCase):
         for raw in (b"\n", b"[]\n", b"[[1,2,3]]\n", b'[["This week","0%"]]\n',
                     b'[["Other","0%","Resets later"]]\n', b'[["Fable","0%","?"]]\n',
                     b'[["Fable","0%","Resets soon"]]\n\n',
-                    PRIVATE.encode() * 500 + b"\n", b'[["PRIVATE_BROWSER_DATA"]]\n'):
+                    PRIVATE.encode() * 500 + b"\n", b'[["PRIVATE_BROWSER_DATA"]]\n',
+                    b'[["This week","PRIVATE_BROWSER_DATA","Resets later"]]\n'):
             self.read.return_value = raw
             with self.assertRaisesRegex(ValueError, "^No matching visible usage dashboard.$"):
                 visible.capture_dashboard("safari", "claude")
+
+    def test_dashboard_reports_timeout_read_failure_and_unsupported_os(self):
+        self.child.wait.side_effect = subprocess.TimeoutExpired(PRIVATE, 5)
+        with self.assertRaisesRegex(ValueError, "^" + TIMED_OUT.strip() + "$"):
+            visible.capture_dashboard("safari", "claude")
+        self.child.wait.side_effect = None
+        self.child.wait.return_value = 1
+        with self.assertRaisesRegex(
+                ValueError,
+                "^The browser read failed\\. Open the usage dashboard in the front tab, "
+                "allow Automation and JavaScript from Apple Events, and retry\\.$"):
+            visible.capture_dashboard("safari", "claude")
+        self.mock("visible.sys.platform", "linux")
+        with self.assertRaisesRegex(
+                ValueError, "^Reading the browser directly is only supported on macOS\\.$"):
+            visible.capture_dashboard("safari", "claude")
 
 
 if __name__ == "__main__":

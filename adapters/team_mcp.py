@@ -180,8 +180,8 @@ def arguments(name, fields, actor, proposal=None):
             require(number(value, 1))
         else:
             require(matches(value, FIELDS[key]["pattern"]))
-            if key == "query":
-                require(len(value) <= 128)
+        if "maxLength" in FIELDS[key]:
+            require(len(value) <= FIELDS[key]["maxLength"])
     if op in PUBLIC:
         require(len(fields) < 2)
         return [op, *("--find=" + value if key == "find" else value for key, value in fields.items())], b""

@@ -26,9 +26,36 @@ export function worksWith(id:string,account?:string|null){
   const uses=usesOf(id),own=workerName(id)
   return uses?.title??(!uses?own:account?.startsWith(own)?uses.name:own+', model not known yet')
 }
+const effortWord=(effort:string)=>effort==='xhigh'||effort==='extra_high'||effort==='extra-high'?'extra high':effort==='none'?'without thinking':effort
+/** Where the thinking level comes from, for a tooltip. The first line of a tip is the name. */
+export function effortSays(id:string,tool?:string|null){
+  const uses=usesOf(id),effort=uses?.effort
+  if(!effort)return
+  const word=effortWord(effort),of=tool==='Claude'||tool==='GLM'?'Claude Code':tool==='Grok'?'Grok Build':tool||'the tool'
+  switch(uses.from?.effort){
+    case 'command':return word+', given with --effort'
+    case 'settings':return word+', from the settings of '+of
+    case 'default':return word+', the default of '+of
+    case 'list':return word+', from the list of '+of
+    case 'tool':return word+', as the tool said'
+    case null:case undefined:return word
+    default:{const never:never=uses.from.effort;return never}
+  }
+}
+/** The name of a worker, and where its thinking level comes from. */
+export function workerTitle(id:string,tool?:string|null){
+  const name=calledOn(id)?id:workerName(id),says=effortSays(id,tool)
+  return says?name+'\n'+says:name
+}
+/** Who an agent on GitHub says it is: behind its account, as in "@somebody dot", or in front of its branch, as in "dot/spool-12". */
+export const calledOn=(id:string)=>id.startsWith('@')?id.split(' ')[1]:/^(.+?)\//.exec(id)?.[1]
 /** The name of a tool, a maker or a group, and of an agent in its pool. Several of one kind say which they are: "devin-air" is Devin Air, and "studio-qwen" is Qwen Studio. */
 export function ownName(id:string){
   if(Object.hasOwn(providers,id))return providers[id]
+  const said=calledOn(id)
+  if(said)return ownName(said)
+  // Somebody on GitHub can have the name of an agent in theirs.
+  if(id.startsWith('@'))return id
   const words=id.split('-'),of=(kind:string,own:string[])=>own.join('')&&Object.hasOwn(providers,kind)&&providers[kind]+' '+pretty(own.join('-'))
   return of(words[0],words.slice(1))||of(words[words.length-1],words.slice(0,-1))||id
 }
@@ -115,13 +142,21 @@ export function sortedWindows(s:Snapshot,now:number){
   return Object.entries(s.windows).sort(([a,x],[b,y])=>Number(usedPercent(x,now)===null)-Number(usedPercent(y,now)===null)||
     (x.reset_at??x.expires_at??Infinity)-(y.reset_at??y.expires_at??Infinity)||a.localeCompare(b))
 }
+/** A step of a plan, a find and a message of a team are approved for one version of the pool.
+ * Any other job that is not over goes on after an edit. */
+export const ofPool=(s:Snapshot,j:Job)=>j.pool_sha256===s.pool_sha256||
+  !(j.plan||j.grant_sha256||j.team_sha256)&&[...waits,'running','held'].includes(j.status)
 export function currentJobs(s:Snapshot){
-  return s.queue.jobs.filter(j=>j.pool_sha256===s.pool_sha256)
+  return s.queue.jobs.filter(j=>ofPool(s,j))
 }
+/** The jobs of the queue, and what sessions do on their makers' own computers. */
+export const allWork=(s:Snapshot)=>[...s.queue.jobs,...s.queue.away??[]]
+/** How much of it goes on. The queue counts only its own. */
+export const countAtWork=(s:Snapshot)=>(s.queue.counts.running??0)+(s.queue.away??[]).filter(j=>j.status==='running').length
 const found=new WeakMap<Snapshot,Job[]>()
 /** Every agent asks for them, so thousands of jobs are looked through once for each snapshot. */
 function runningJobs(s:Snapshot){
-  const jobs=found.get(s)??currentJobs(s).filter(j=>j.status==='running')
+  const jobs=found.get(s)??[...currentJobs(s),...s.queue.away??[]].filter(j=>j.status==='running')
   found.set(s,jobs)
   return jobs
 }
@@ -147,8 +182,8 @@ export function jobState(state:string){
 export const running=(s:Snapshot)=>s.queue.consumer_active||!!s.queue.kept
 /** Why such a queue cannot do its work now, though it is tried again and again. */
 export const failing=({queue:q}:Snapshot)=>q.consumer_active?null:q.kept?.error
-/** Nobody takes a job whose pool changed after it was added. */
-export const outdated=(s:Snapshot,j:Job)=>j.pool_sha256!==s.pool_sha256&&[...waits,'held'].includes(j.status)
+/** Nobody takes a job that was approved for the pool as it was. */
+export const outdated=(s:Snapshot,j:Job)=>!ofPool(s,j)&&[...waits,'held'].includes(j.status)
 /** Whether a person has to settle this job. */
 export const toReview=(s:Snapshot,j:Job)=>j.status==='held'||outdated(s,j)
 const answers:Record<string,string>={
@@ -157,7 +192,9 @@ const answers:Record<string,string>={
 }
 /** What the state of a job means and what to do about it. */
 export function jobSays(s:Snapshot,j:Job){
-  if(outdated(s,j))return 'The pool changed after it was added, so nobody takes it.'+(j.pending?'':' Cancel it, and add it again if you still want it.')
+  if(j.away)return j.away.status
+  if(j.cancels)return 'It is cancelled once its agent has ended.'
+  if(outdated(s,j))return 'It was approved for the pool as it was, so nobody takes it.'+(j.pending?'':' Cancel it, and approve it again if you still want it.')
   const {paused,hold}=s.queue,on=running(s)
   const again=paused?'It goes on when you allow new work.':on?'It goes on by itself.':'It goes on when you run the queue.'
   switch(j.status){
@@ -253,7 +290,8 @@ export function stateForMore(s:Snapshot,w:Worker){
   // With all-in, a shift reads what it needs before it starts an agent.
   if(late)return s.all_in&&s.windows[late[1]]?.reads?'Not checked':'No reading'
   if(why&&!why.includes('requires --live'))return why.startsWith('collector')?'No reading':'Blocked'
-  if(w.target&&!targetReady(s,w))return 'Unverified'
+  // The loop asks the maker of a session by itself, right before it starts one.
+  if(w.target&&!targetReady(s,w))return w.target.kind==='hosted_session'?'Not checked':'Unverified'
   return 'Ready'
 }
 /** When a limited worker can go on, if anything says so. */
@@ -286,7 +324,7 @@ export function leaderRouting(s:Snapshot,chosen:string[]|null){
 }
 export function nextStatus(s:Snapshot){
   const q=s.queue
-  return q.stopping?'Draining':q.paused?'Paused':q.hold&&q.hold.until>s.as_of?'Updating':failing(s)?'Failing':running(s)?(q.counts.running?'Working':'Listening'):'Idle'
+  return q.stopping?'Draining':q.paused?'Paused':q.hold&&q.hold.until>s.as_of?'Updating':failing(s)?'Failing':running(s)?(countAtWork(s)?'Working':'Listening'):'Idle'
 }
-export const views:Record<Page,string> = { overview:'Home', live:'Live', queue:'Queue', changes:'Changes', agents:'Everything', usage:'Usage', models:'Models', compute:'Compute', integrations:'Connections',
+export const views:Record<Page,string> = { overview:'Home', live:'Live', queue:'Queue', changes:'Changes', agents:'Everything', usage:'Usage', compute:'Compute', integrations:'Connections',
   routes:'Routes', memory:'Shared memory', network:'Network', analytics:'Analytics', spend:'Spend', improve:'Improve', updates:'Updates', community:'Contribute' }

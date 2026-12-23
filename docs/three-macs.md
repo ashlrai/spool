@@ -130,9 +130,12 @@ On a Mac, **Disk available** can be much more than **Disk free**, because of its
 apart, **Disk forecast** says how fast the disk fills up, and when it is full if that is
 within a week.
 
-When two local models suit a job equally well, Spool takes the computer with
-less pressure, or with processors 15 points less busy. It uses samples of the last
-45 seconds and takes none itself while planning.
+A computer has no room for more work when its processors are 90 percent busy, more programs
+want to run than it has cores, its memory is short or it is on its battery. Then agents on
+other computers go first, also before those here whose plan starts over sooner. What a plan
+here would lose within the hour still goes first, and no work moves from a plan to a paid
+API for this. Spool uses the samples of the last two minutes and takes none itself while
+planning.
 
 The sampler says whether the computer runs on its battery, and names the model servers it
 knows, such as Ollama, if they hold at least 1 GiB. It sends nothing else about programs,

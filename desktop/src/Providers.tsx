@@ -82,7 +82,7 @@ function PreviewCommand({uid,host,devin,onCopy,now}:{
   if(!['pro','max'].includes(devin.plan)||!/^[a-z0-9][a-z0-9._-]{0,126}$/.test(uid)||
     uid.includes('..')||/^(?:swe)(?:$|[._-])|(?:^|[._-])(?:default|latest|auto)$/.test(uid))return null
   const command='spool init devin-preview --track devin-'+devin.plan+
-    ' --all-in --connect devin --devin-workspace "TRUSTED_EMPTY_FOLDER" --follow-models --devin-preview '+uid
+    ' --all-in --connect devin --devin-workspace "TRUSTED_EMPTY_FOLDER" --devin-preview '+uid
   return <div className="pvPreview">
     <strong>Free in Devin, {absolute(devin.observed_at)}</strong>
     {recent?<><p>Put the full path of an empty folder in place of TRUSTED_EMPTY_FOLDER. The new factory tries this one model.</p>

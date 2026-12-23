@@ -543,7 +543,7 @@ impl View<'_> {
             (None, Some(host)) => host.into(),
             _ => pretty(id),
         });
-        let model = |r: &Resource| r.follow.is_some() || r.argument(|a| a == "--model").is_some();
+        let model = |r: &Resource| r.argument(|a| a == "--model").is_some();
         let kind = match billing {
             _ if mate.is_some() || agent.is_some() => "Persistent agent",
             _ if row.is_some_and(|k| k.name.ends_with(" organization")) => "Organization",
@@ -612,6 +612,7 @@ impl View<'_> {
         };
         let offer = self.ledger.claude_offer.as_ref().filter(|_| id == "claude");
         let sha = self.usage["pool_sha256"].as_str().unwrap_or_default();
+        let first = groups.first().map(|id| id.as_str());
         Some(Account {
             id,
             name,
@@ -626,6 +627,7 @@ impl View<'_> {
                 "tool":row.and_then(|k| k.tool).filter(|_| kind == "Subscription"),
                 "about":(!about.is_empty()).then_some(about),"state":state,
                 "note":(!note.is_empty()).then_some(note),
+                "may_use":first.map(|id| &self.usage["groups"][id]["may_use"]),
                 "needs_key":key,"fix":fix,
                 "teammate":mate,"uses":agent.and_then(|(_, agent)| agent.uses.as_ref()),
                 "paused_until":paused.filter(|_| state == "paused"),

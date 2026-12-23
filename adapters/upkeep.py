@@ -289,7 +289,7 @@ def downloaded(install):
     with suppress(Exception):
         said = decode(bounded(order))
         app, goal = (Path(unquote(urlsplit(said[key]).path)) for key in ("updateBundleURL", "targetBundleURL"))
-        if goal == install.path and app.is_relative_to(order.parent):
+        if goal == install.path and app.resolve(strict=True).is_relative_to(order.parent.resolve(strict=True)):
             apps.append((app, order))
     ready = []
     for app, mark in apps:
@@ -523,12 +523,10 @@ def desktop_package(tool, cwd):
 
 def catalog(install):
     token = install.package
-    if install.manager == "homebrew-formula":
-        meta = decode(public("formulae.brew.sh", f"/api/formula/{token}.json"))
-        require(meta.get("name") == token and meta.get("tap") == "homebrew/core")
-    else:
-        meta = decode(public("formulae.brew.sh", f"/api/cask/{token}.json"))
-        require(meta.get("token") == token and meta.get("tap") == "homebrew/cask")
+    formula = install.manager == "homebrew-formula"
+    kind, key, tap = ("formula", "name", "homebrew/core") if formula else ("cask", "token", "homebrew/cask")
+    meta = decode(public("formulae.brew.sh", f"/api/{kind}/{token}.json"))
+    require(meta.get(key) == token and meta.get("tap") == tap)
     require(not any(meta.get(k) for k in ("disabled", "deprecated", "pinned")), "unsupported_package")
     return meta
 
@@ -1074,8 +1072,12 @@ def validate_zip(archive, expected):
                 links.add(key)
             else:
                 require(stat.S_ISREG(mode) or stat.S_ISDIR(mode), "unsupported_package")
-    for name in names:
-        require(not any(p.as_posix() in links for p in Path(name).parents), "unsupported_package")
+    if links:
+        for name in names:
+            parent = name
+            while "/" in parent:
+                parent = parent.rsplit("/", 1)[0]
+                require(parent not in links, "unsupported_package")
 
 
 def stage_app(install, archive, stage, cwd):
@@ -1473,7 +1475,11 @@ def apply(install, target):
 
 class Parser(argparse.ArgumentParser):
     def error(self, message):
-        self.exit(2, "Invalid upkeep request. See --help.\n")
+        self.exit(
+            2,
+            "Nothing was updated. Invalid upkeep request. "
+            "Run with --help for valid options and tool names.\n",
+        )
 
 
 def parse(argv):

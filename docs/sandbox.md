@@ -24,9 +24,8 @@ discovery and a team proposal. A mission that names a sandbox of its own is refu
 None of the examples stops a check that uses a hole in the system below, or one that uses
 up the processor, memory or disk.
 
-Do this before you add jobs. Those that wait are
-[skipped](queue.md#when-a-job-does-not-get-done) once the pool changes, and runs, policies
-and teams stay with the pool as it was.
+Jobs that wait in the [queue](queue.md) run inside as well, once it has the new pool. Runs,
+policies, plans and teams stay with the pool as it was, so do this before you start them.
 
 ## On a Mac
 
@@ -131,8 +130,8 @@ code 7: `sh -c 'exit 7'`, and on Windows also `cmd /d /c "exit 7"`. Any other en
 run before an agent is called, so it uses no units.
 
 After you have repaired it, go on with `spool resume` for a run and `spool queue retry` for
-a held job. A team proposal stays as it was and can be verified again. If you had to change
-`pool.json`, start again with a new ID.
+a held job, also if you had to change `pool.json`. A run needs a new ID then. A team proposal
+stays as it was and can be verified again.
 
 This shows only that the sandbox starts, not that it holds anything back. One that stops
 working later in the same run can still look like a wrong answer. `spool trace` has

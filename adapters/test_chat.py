@@ -580,6 +580,88 @@ class ChatTests(unittest.TestCase):
                 self.assertEqual(list(box.read()), [])
         self.assertEqual(len(mail.searches), 0)
 
+    def test_closing_stdin_stops_retrying_a_failed_open(self):
+        class Fake:
+            opens = 0
+
+            def open(self):
+                self.opens += 1
+                raise chat.Trouble("offline", 30)
+
+        link, left = Fake(), chat.threading.Event()
+        lines = b'{"service": "fake"}\n'
+        with patch.dict(chat.SERVICES, fake=lambda _setup: link), \
+             patch.object(chat.sys, "stdin", io.TextIOWrapper(io.BytesIO(lines), "utf-8")), \
+             patch.object(chat.os, "_exit", lambda _code: left.set()), \
+             patch.object(chat, "say"):
+            chat.main()
+            self.assertTrue(left.wait(5))
+        self.assertLessEqual(link.opens, 1)
+
+    def test_input_waits_until_the_link_is_open(self):
+        calls, sent, left = [], chat.threading.Event(), chat.threading.Event()
+
+        class Fake:
+            pause, opens = 0.01, 0
+
+            def open(self):
+                self.opens += 1
+                if self.opens == 1:
+                    time.sleep(0.2)
+                    raise chat.Trouble("offline", 0)
+                calls.append("open")
+                return dict(name="spool", link="", chat=None)
+
+            def read(self):
+                return []
+
+            def confirm(self, _cursor):
+                calls.append("ack")
+
+            def send(self, *_):
+                calls.append("send")
+                sent.set()
+
+        class Engine:
+            def reconfigure(self, **_):
+                pass
+
+            def readline(self):
+                return '{"service": "fake"}\n'
+
+            def __iter__(self):
+                yield '{"ack": "5"}\n'
+                yield '{"chat": "1", "text": "hi"}\n'
+                sent.wait(5)
+
+        with patch.dict(chat.SERVICES, fake=lambda _setup: Fake()), \
+             patch.object(chat.sys, "stdin", Engine()), \
+             patch.object(chat.os, "_exit", lambda _code: left.set()), \
+             patch.object(chat, "say"):
+            chat.main()
+            self.assertTrue(left.wait(5))
+        self.assertEqual(calls, ["open", "ack", "send"])
+
+    def test_discord_rejects_a_channel_id_that_could_change_the_request_path(self):
+        bot = chat.Discord(DISCORD)
+        for bad in ("../users/@me", "55/pins#x", "55?limit=1", "55\n"):
+            wire, on = through((200, {}), (200, {}))
+            with on:
+                with self.assertRaises(ValueError):
+                    bot.send(bad, "hi", "")
+                with self.assertRaises(ValueError):
+                    bot.typing(bad)
+                bot.room = bad
+                with self.assertRaises(ValueError):
+                    list(bot.read())
+            self.assertEqual(wire.sent, [])
+        wire, on = through((200, dict(id="1")), (200, dict(username="spool")),
+                           (200, dict(id="../users/@me")))
+        with on, patch.object(chat, "say"):
+            with self.assertRaises(ValueError):
+                bot.open()
+        self.assertEqual(len(wire.sent), 3)
+
 
 if __name__ == "__main__":
     unittest.main()

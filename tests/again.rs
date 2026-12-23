@@ -1,0 +1,252 @@
+#![cfg(unix)]
+//! A shift or a loop that ended without being told to is named at once and started
+//! again, and neither ends with the program that started it. Real processes, whose
+//! agents have nothing to do.
+use serde_json::{Value, json};
+use std::{
+    fs,
+    path::Path,
+    process::{Command, Output, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+
+const SPOOL: &str = env!("CARGO_BIN_EXE_spool");
+
+struct Factory(tempfile::TempDir);
+
+impl Factory {
+    fn new() -> Self {
+        let f = Self(tempfile::tempdir().unwrap());
+        let group = json!({"billing":"local","slots":1,"limit":100});
+        let worker =
+            |group: &str| json!({"group":group,"units":1,"context_bytes":8192,"command":["true"]});
+        let pool = json!({"version":1,"default":"a","groups":{"a":group,"b":group},
+            "resources":{"a":worker("a"),"b":worker("b")},
+            "actions":{"a":{"writer":"a"},"b":{"writer":"b"}}});
+        fs::write(f.root().join("pool.json"), pool.to_string()).unwrap();
+        let app = f.root().join("app");
+        fs::create_dir(&app).unwrap();
+        fs::write(app.join("sum.py"), "total = 1\n").unwrap();
+        fs::write(app.join("test.py"), "import sum\n").unwrap();
+        let checks = json!({"version":1,"groups":[{"id":"all","run":["true"],"needs":["*.py"]}]});
+        fs::write(app.join("checks.json"), checks.to_string()).unwrap();
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["add", "."],
+            &["commit", "-qm", "Start"],
+        ] {
+            let mut git = Command::new("git");
+            git.args(["-c", "user.name=Op", "-c", "user.email=op@localhost"]);
+            git.args(["-c", "commit.gpgsign=false"]).current_dir(&app);
+            assert!(git.args(args).status().unwrap().success());
+        }
+        let program = json!({"version":1,"repo":"app","budget":9,
+            "areas":[{"id":"sum","files":["sum.py"],"tests":["test.py"],"test":["true"]}]});
+        fs::write(f.root().join("improve.json"), program.to_string()).unwrap();
+        // It looks and asks for nothing.
+        assert!(f.cli(&["improve", "pause"]).status.success());
+        f
+    }
+
+    fn root(&self) -> &Path {
+        self.0.path()
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut spool = Command::new(SPOOL);
+        spool.arg("--pool").arg(self.root().join("pool.json"));
+        spool.args(args).current_dir(self.root());
+        spool.env("HOME", self.root());
+        spool
+    }
+
+    fn cli(&self, args: &[&str]) -> Output {
+        self.command(args).output().unwrap()
+    }
+
+    fn json(&self, args: &[&str]) -> Value {
+        let out = self.cli(args);
+        let error = String::from_utf8_lossy(&out.stderr);
+        serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{error}"))
+    }
+
+    /// The first line of everything that says how it is.
+    fn says(&self) -> String {
+        let still = self.json(&["queue", "status"])["still"][0].clone();
+        still["says"].as_str().unwrap_or("").to_owned()
+    }
+
+    fn working(&self) -> bool {
+        self.json(&["queue", "status"])["consumer_active"] == true
+    }
+
+    fn improving(&self) -> bool {
+        self.json(&["improve", "status"])["running"] == true
+    }
+
+    /// The processes of this factory with these words.
+    fn processes(&self, words: &str) -> Vec<String> {
+        let all = Command::new("ps").args(["-Awwo", "pid=,args="]).output();
+        let all = String::from_utf8(all.unwrap().stdout).unwrap();
+        let own = format!("{}/pool.json {words}", self.root().display());
+        let own = all.lines().filter(|line| line.contains(&own));
+        own.map(|line| line.trim().to_owned()).collect()
+    }
+
+    /// As a computer without memory does it, or whoever wants room.
+    fn kill(&self, words: &str) {
+        for line in self.processes(words) {
+            let pid = line.split(' ').next().unwrap();
+            // One that ended meanwhile cannot be killed, and that is as good.
+            Command::new("kill").args(["-9", pid]).output().unwrap();
+        }
+    }
+}
+
+impl Drop for Factory {
+    fn drop(&mut self) {
+        self.cli(&["queue", "stop"]);
+        self.kill("");
+    }
+}
+
+fn soon(what: &str, done: impl Fn() -> bool) {
+    let began = Instant::now();
+    while !done() {
+        assert!(began.elapsed() < Duration::from_secs(40), "{what}");
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+const SHIFT: [&str; 7] = [
+    "queue",
+    "work",
+    "--jobs",
+    "3",
+    "--for-seconds",
+    "3000",
+    "--background",
+];
+const LOOP: [&str; 7] = [
+    "improve",
+    "run",
+    "improve.json",
+    "--interval-seconds",
+    "1",
+    "--for-seconds",
+    "3000",
+];
+
+#[test]
+fn a_shift_outlives_its_starter_and_a_killed_one_is_named_and_started_again() {
+    let f = Factory::new();
+    // The app that starts it, which then ends with all in its group.
+    let mut app = Command::new("sh");
+    app.args(["-c", "\"$@\"; sleep 60", "app"]);
+    let shift = f.command(&SHIFT);
+    app.arg(shift.get_program()).args(shift.get_args());
+    app.current_dir(f.root()).env("HOME", f.root());
+    std::os::unix::process::CommandExt::process_group(&mut app, 0);
+    let mut app = app
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    soon("the shift works", || f.working());
+    let group = format!("-{}", app.id());
+    assert!(
+        Command::new("kill")
+            .args(["-9", "--", &group])
+            .status()
+            .unwrap()
+            .success()
+    );
+    app.wait().unwrap();
+    assert!(f.working());
+    assert_eq!(f.says(), "");
+
+    f.kill("queue work");
+    soon("the shift is gone", || !f.working());
+    assert_eq!(
+        f.says(),
+        "The shift ended 1 minute ago: nobody told it to, and it left no word. Nothing runs \
+         that could start it again. spool queue again does."
+    );
+
+    // The loop comes, and nobody has to do anything.
+    let mut watch = f
+        .command(&LOOP)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    soon("it starts again", || f.working());
+    assert_eq!(f.says(), "");
+    let shift = &f.processes("queue work")[0];
+    assert!(shift.contains("--jobs 3"), "{shift}");
+    let left = shift.rsplit(' ').next().unwrap().parse::<u64>().unwrap();
+    assert!((2900..=3000).contains(&left), "{shift}");
+
+    // Somebody ends both, and that is an end.
+    assert!(f.cli(&["queue", "stop"]).status.success());
+    assert!(watch.wait().unwrap().success());
+    soon("the shift ends", || !f.working());
+    assert_eq!(f.says(), "");
+    assert_eq!(f.json(&["queue", "again"])["started"], json!([]));
+    assert!(!f.working());
+}
+
+#[test]
+fn a_loop_that_ends_with_an_error_says_why_and_is_tried_again() {
+    let f = Factory::new();
+    assert!(f.cli(&SHIFT).status.success());
+    let mut improve = f.command(&LOOP);
+    let mut improve = improve
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let note = f.root().join(".spool/again/improve-main.json");
+    soon("the loop looks", || note.exists());
+    // What it reads in each round is damaged.
+    let tree = f.root().join(".spool/improve/main/tree");
+    let away = f.root().join("tree");
+    fs::rename(&tree, &away).unwrap();
+    fs::write(&tree, "").unwrap();
+    assert_eq!(improve.wait().unwrap().code(), Some(2));
+    let says = f.says();
+    assert!(
+        says.starts_with("The improvement loop ended 1 minute ago: ") && !says.contains("no word"),
+        "{says}"
+    );
+
+    // The shift tries it at once, and then not all the time.
+    // Each try works for a moment before it reads that, and says at its end what it was.
+    let said = note.with_extension("log");
+    soon("it is tried again and ends again", || {
+        fs::read(&said).is_ok_and(|said| !said.is_empty()) && !f.improving()
+    });
+    let says = f.says();
+    assert!(
+        says.ends_with(". Spool tries it again every few minutes."),
+        "{says}"
+    );
+    let still = f.json(&["status"])["still"][0].clone();
+    assert_eq!(
+        (&still["kind"], &still["key"]),
+        (&json!("ended"), &json!("improve-main"))
+    );
+    assert_eq!(still["evidence"]["tries"], 1);
+    assert_eq!(still["helps"][0], json!({"run":["queue","again"]}));
+
+    // Whoever has repaired it need not wait for that.
+    fs::remove_file(&tree).unwrap();
+    fs::rename(&away, &tree).unwrap();
+    assert_eq!(
+        f.json(&["queue", "again"])["started"],
+        json!(["improve-main"])
+    );
+    assert!(f.improving());
+    assert_eq!(f.says(), "");
+}

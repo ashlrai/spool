@@ -30,11 +30,11 @@ test('the item says what the window shows, and each row opens its place',async({
   const busy=await read()
   expect(busy).toMatchObject({running:1,waits:false,tip:'Spool: 1 running, 1 waiting'})
   expect(busy.rows[0].text).toBe('1 running, 1 waiting')
-  expect(busy.rows.slice(-4).map(r=>r.text)).toEqual(['Pause new work','','Open Spool','Quit Spool'])
+  expect(busy.rows.slice(-5).map(r=>r.text)).toEqual(['Pause new work','','Open Spool','Show the desktop companion','Quit Spool'])
   await native.invoke({token,request:{op:'control',action:'pause'}})
   const paused=await read()
   expect(paused.rows[0].text).toBe('Paused. 1 running, 1 waiting')
-  expect(paused.rows.at(-4)).toEqual({id:'resume',text:'Allow new work'})
+  expect(paused.rows.at(-5)).toEqual({id:'resume',text:'Allow new work'})
   rmSync(join(native.root,'hold'))
   await work
   const [job]=below(busy,'Running')
@@ -47,13 +47,14 @@ test('the item says what the window shows, and each row opens its place',async({
   const mission=JSON.parse(readFileSync(join(native.root,'mission.json'),'utf8'))
   writeFileSync(join(native.root,'broken.json'),JSON.stringify({...mission,verify:['no-such-program']}))
   native.cli('queue','add','broken.json','--id','broken-check')
-  await native.invoke({token,request:{op:'work',jobs:1,seconds:0}})
+  // The app works all-in, and then Spool sees to both by itself.
+  native.cli('queue','work','--live','--jobs','1')
   await read(true)
   const idle=await read()
   expect(idle).toMatchObject({running:0,waits:true,tip:'Spool: Nothing is running, 1 waiting. Needs you'})
   expect(below(idle,'Running')).toEqual([])
   const needs=below(idle,'Needs you'),plans=below(idle,'Plans')
-  expect(needs.map(r=>r.text)).toEqual(['next-job: Has the agent of this job stopped?','broken-check: Try this job again?'])
+  expect(needs.map(r=>r.text)).toEqual(['Has the agent of “Next job” stopped?','The check of “Broken check” broke. Try again?'])
   expect(plans.map(r=>r.text.split(', resets in ')[0]))
     .toEqual(['Google weekly, 7.5% left','Claude weekly, 28% left','Claude Fable, 38% left','Codex, 57% left'])
   expect(plans[1].text).toMatch(/, resets in 1d [23]h$/)
@@ -62,8 +63,8 @@ test('the item says what the window shows, and each row opens its place',async({
   await native.load(page)
   await page.getByRole('button',{name:'Refresh usage and probes'}).click()
   const main=page.getByRole('main')
-  await expect(main.getByRole('region',{name:'Needs you'}).getByRole('heading')).toHaveText('Has the agent of this job stopped?')
-  await expect(main.getByRole('region',{name:'Also waits'}).getByRole('row')).toHaveText([/^Try this job again\?broken-check/])
+  await expect(main.getByRole('region',{name:'Needs you'}).getByRole('heading')).toHaveText('Has the agent of “Next job” stopped?')
+  await expect(main.getByRole('region',{name:'Also waits'}).getByRole('row')).toHaveText([/^The check of “Broken check” broke\. Try again\?/])
   const spools=main.getByRole('list',{name:'Allowance left by provider'})
   for(const {text} of plans)await expect(spools).toContainText(/[\d.]+% left/.exec(text)![0])
 
@@ -74,7 +75,7 @@ test('the item says what the window shows, and each row opens its place',async({
   await expect(page.getByRole('dialog')).toHaveCount(0)
   await expect(main.getByRole('heading',{level:1})).toHaveText('Usage')
   // The one that was chosen is the question, on another page and on its own.
-  for(const [row,ask] of [[needs[1],'Try this job again?'],[needs[0],'Has the agent of this job stopped?']] as const){
+  for(const [row,ask] of [[needs[1],'The check of “Broken check” broke. Try again?'],[needs[0],'Has the agent of “Next job” stopped?']] as const){
     await choose(row)
     await expect(main.getByRole('region',{name:'Needs you'}).getByRole('heading')).toHaveText(ask)
   }
@@ -85,7 +86,7 @@ test('the item says what the window shows, and each row opens its place',async({
 test('the item never offers to pause a pool that nobody trusted',async({page,native})=>{
   createFleet(native.root)
   native.cli('queue','add','mission.json','--id','held-job')
-  expect((await glance(native))!.rows.map(r=>r.text)).toEqual(['No factory is open','','Open Spool','Quit Spool'])
+  expect((await glance(native))!.rows.map(r=>r.text)).toEqual(['No factory is open','','Open Spool','Show the desktop companion','Quit Spool'])
   await native.load(page)
   await expect(home(page)).toBeVisible()
   const view=(await glance(native))!

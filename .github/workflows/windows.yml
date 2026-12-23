@@ -1,0 +1,44 @@
+# Windows checks `main` after a merge. This tries a branch there before:
+# gh workflow run windows.yml --ref BRANCH
+# It is not part of `Verified`, so it can neither hold a request back nor let one through.
+name: Try Windows
+on: workflow_dispatch
+permissions:
+  contents: read
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: never
+jobs:
+  windows:
+    name: Try Windows ${{ matrix.part }}
+    runs-on: windows-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - run: rustup default stable
+      # Main's build, so that only what changed is compiled.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+            target
+          key: built-Windows-v2-${{ matrix.part }}-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}-${{ github.sha }}
+          restore-keys: |
+            built-Windows-v2-${{ matrix.part }}-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}-
+            built-Windows-v2-${{ matrix.part }}-
+      - run: python -B tests/windows.py ${{ matrix.part }}/4
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
