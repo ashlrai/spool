@@ -1777,10 +1777,15 @@ def pack(home, target, needs, number):
     # It can have been withdrawn since this computer took it.
     require((rows["cli latest"] or {}).get("tag") == "v" + number, "tag_mismatch")
     paths = []
+    packed = {}
     for need in needs:
         kind, _, old = need.partition("@")
         tag = "v" + (old or number)
+        if (kind, tag) in packed:
+            rows[f"{kind} {tag if old else 'latest'}"] = packed[(kind, tag)]
+            continue
         row = published(kind, target, tag)
+        packed[(kind, tag)] = row
         rows[f"{kind} {tag if old else 'latest'}"] = row
         if row is None:
             continue  # Nobody published that one, so over there it is a build of one's own.

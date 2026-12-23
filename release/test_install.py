@@ -1643,6 +1643,19 @@ class UpdateTests(unittest.TestCase):
                     self.app().run("stage", None)
         self.assertIsNone(self.app().run("status", None)["staged"])
 
+    def test_pack_verifies_each_needed_release_once(self):
+        def api(path):
+            if path == "/releases/tags/" + self.tag:
+                return self.api("/releases/latest")
+            return self.api(path)
+
+        with patch.object(updater, "api", side_effect=api), \
+             patch.object(updater, "verify", wraps=updater.verify) as verified:
+            report = updater.pack(self.home, self.target, ["cli"] * 20, "1.0.0")
+        self.assertEqual(report["status"], "packed")
+        self.assertEqual(len(report["paths"]), 2)
+        self.assertEqual(verified.call_count, 1)
+
 
 if __name__ == "__main__":
     unittest.main()
