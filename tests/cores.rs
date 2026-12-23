@@ -312,3 +312,18 @@ fn non_unicode_ci_env_keeps_priority_and_does_not_wait() {
     let same = start.filter(|line| line.ends_with(&format!(" {}", nice())));
     assert_eq!(same.count(), 2, "{log:?}");
 }
+
+#[test]
+fn waiting_check_tells_how_to_skip_the_wait_or_raise_the_limit() {
+    let place = Place::new();
+    place.json("pool", &["compute", "--cores", "1"]);
+    let core = place.hold("0");
+    let waits = place.start("app", &["check", "--all"]);
+    let spool = || place.json("pool", &["compute"])["spool"].clone();
+    until("waiting check", || spool()["work_waits"] == true);
+    drop(core);
+    let waits = end(waits);
+    let told = waits["told"].as_str().unwrap();
+    assert!(told.contains("--jobs"), "{told}");
+    assert!(told.contains("spool compute --cores"), "{told}");
+}
