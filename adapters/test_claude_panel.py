@@ -308,10 +308,23 @@ do {
 } catch let error as PanelError {
     precondition(error == .accountMismatch)
     let message = panelFailure(["--grok","--reload"], error)
-    precondition(message.contains("browser.json") && message.contains(url) && !message.contains("Other"))
+    precondition(message.contains("exactly one account button") && message.contains("browser.json") && message.contains(url) && !message.contains("Other"))
 } catch {
     preconditionFailure("Unexpected error")
 }
+let duplicateAccount = Node("AXPopUpButton")
+duplicateAccount.fields["AXTitle"] = label
+nav.items.append(duplicateAccount)
+do {
+    _ = try grokRows(area,account:label,field:{ $0.field($1) },descend:{ $0.items })
+    preconditionFailure("Expected duplicate account error")
+} catch let error as PanelError {
+    precondition(error == .accountMismatch)
+} catch {
+    preconditionFailure("Unexpected error")
+}
+nav.items.removeLast()
+precondition(result() == expected)
 button.fields["AXRole"] = "AXButton"
 nav.fields["AXRole"] = "AXLandmarkNavigation"
 panel.fields["AXRole"] = "AXLandmarkRegion"
@@ -468,6 +481,18 @@ do {
 } catch {
     preconditionFailure("Unexpected error")
 }
+let extraAccount = Node("AXPopUpButton",[],label)
+area.items.append(extraAccount)
+do {
+    _ = try grantRows(area,site:site,account:label,field:{ $0.field($1) },list:{ $0.nodes($1) })
+    preconditionFailure("Expected duplicate account error")
+} catch let error as PanelError {
+    precondition(error == .accountMismatch)
+} catch {
+    preconditionFailure("Unexpected error")
+}
+area.items.removeLast()
+precondition(capture() == expected)
 button.fields["AXDescription"] = nil
 precondition(capture() == expected)
 func invalid(_ node: Node, _ key: String, _ values: [String?]) {

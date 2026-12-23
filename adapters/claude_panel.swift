@@ -341,8 +341,7 @@ func grokRows<Element>(
         try check(items.count <= 512 && items.count + pending.count <= budget)
         pending.append(contentsOf:items.map { ($0,next) })
     }
-    try check(accounts > 0, .accountMismatch)
-    try check(accounts == 1)
+    try check(accounts == 1, .accountMismatch)
     let bar = try only(bars), panel = try only(panels), reset = try only(resets)
     // Chrome reports a zero numeric range on a text-valued meter. Require
     // both strings to match. Never derive capacity from min/max alone.
@@ -420,8 +419,7 @@ func grantRows<Element: Equatable>(
             pending.append(contentsOf:try items(node))
         }
     }
-    try check(accounts > 0, .accountMismatch)
-    try check(accounts == 1)
+    try check(accounts == 1, .accountMismatch)
 
     func value(_ node: Element) throws -> String {
         try check(field(node,"AXRole") == "AXStaticText" && field(node,kAXElementBusyAttribute) == nil)
@@ -977,7 +975,7 @@ func panelFailure(_ arguments: [String], _ error: Error = PanelError.unavailable
     case .accountInput:
         return "Invalid account input on standard input. Pass a single JSON object like {\"account\":\"...\"} matching `account` in `browser.json`.\n"
     case .accountMismatch:
-        return "No account button matched `account` in `browser.json` on \(page). Check that you are signed into that account and that `account` matches the page's account button letter by letter.\n"
+        return "The page did not show exactly one account button matching `account` in `browser.json` on \(page). Check that you are signed into that account, that `account` matches the page's account button letter by letter, and that only one matching account button is shown; then try again.\n"
     case .unavailable:
         return "No unique \(site) Usage panel. Run `spool browser access`, then leave only one signed-in copy of that page, in English, alone in a normal Chrome window that is not minimized.\n"
     }
