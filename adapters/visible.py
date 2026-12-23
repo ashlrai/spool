@@ -64,12 +64,12 @@ _CAPTURE = r"""
         for (const p of path) concealed.set(p, result);
         return result;
     };
+    const range = document.createRange();
     let previous = null, count = 0, node;
     while ((node = walker.nextNode())) {
         if (++count > 3000) return '';
         const el = node.parentElement, line = node.data.trim();
         if (!el || !line) continue;
-        const range = document.createRange();
         range.selectNodeContents(node);
         const rects = range.getClientRects();
         if (!rects.length) continue;

@@ -99,6 +99,37 @@ if (styles !== 1) process.exit(2);
 """
         self.node(harness, body)
 
+    def test_capture_reuses_one_range_across_text_nodes(self):
+        body = visible._CAPTURE.replace("EXPECTED_URL", '"page"')
+        harness = r"""
+function capture() {
+    let ranges = 0, next = 0, current = null;
+    const location = {href:"page"}, window = {}, top = window;
+    const innerWidth = 100, innerHeight = 100, NodeFilter = {SHOW_TEXT:4};
+    const root = {parentElement:null, closest:()=>null};
+    const rect = {left:0, top:0, right:10, bottom:10, width:10, height:10};
+    const nodes = [];
+    for (let i = 0; i < 20; i++) {
+        const data = "Grant " + i + ": $" + i;
+        nodes.push({data, length:data.length, parentElement:root});
+    }
+    const getComputedStyle = () => ({visibility:"visible", opacity:"1", color:"black"});
+    const document = {visibilityState:"visible", hasFocus:()=>true, body:root,
+        createTreeWalker:()=>({nextNode:()=>current = nodes[next++]}),
+        createRange:()=>{
+            ranges++;
+            return {selectNodeContents:()=>null, getClientRects:()=>[rect]};
+        },
+        elementFromPoint:()=>current.parentElement};
+    const result = BODY;
+    return {ranges, count:JSON.parse(result).length};
+}
+const {ranges, count} = capture();
+if (count !== 20) process.exit(1);
+if (ranges !== 1) process.exit(2);
+"""
+        self.node(harness, body)
+
     def test_dashboard_shared_ancestors_are_styled_once(self):
         body = visible._DASHBOARD.replace("EXPECTED_URL", '"page"').replace(
             "COLLECT_ROWS", "for (const cell of cells) if (visible(cell)) rows.push([text(cell)]);")
