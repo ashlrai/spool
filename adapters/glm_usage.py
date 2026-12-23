@@ -79,7 +79,9 @@ def fetch():
         if response.status != 200:
             raise QuotaError(NO_READING)
         size = response.length
-        require(size is None or 0 <= size <= MAX_BYTES)
+        if size is not None and size > MAX_BYTES:
+            raise QuotaError("The quota response is too large.")
+        require(size is None or size >= 0)
         try:
             raw = response.read(MAX_BYTES + 1)
         except http.client.IncompleteRead:
@@ -129,7 +131,9 @@ def number(text):
 
 
 def limits(raw):
-    require(0 < len(raw) <= MAX_BYTES)
+    if len(raw) > MAX_BYTES:
+        raise QuotaError("The quota response is too large.")
+    require(len(raw) > 0)
     data = json.loads(
         raw.decode("utf-8"),
         object_pairs_hook=unique,

@@ -510,6 +510,14 @@ class GlmTests(unittest.TestCase):
                     self.invoke(envelope(SHORT, WEEK), *args, reason="saved file")
         self.stdin.buffer.read.assert_not_called()
 
+    def test_oversize_response_says_it_is_too_large(self):
+        oversize = b" " * (glm_usage.MAX_BYTES + 1)
+        self.invoke(oversize, reason="too large")
+        self.invoke(oversize, "--fetch", reason="too large")
+        self.response.length = glm_usage.MAX_BYTES + 1
+        self.invoke(envelope(SHORT), "--fetch", reason="too large")
+        self.assertEqual(self.response.read.call_count, 1)
+
 
 if __name__ == "__main__":
     unittest.main()
