@@ -427,10 +427,17 @@ fn prepare(
     source: &Path,
 ) -> Result<Prepared> {
     fresh(dir)?;
-    let exe = std::env::current_exe()?;
     let offline = resources.is_empty();
-    let pool: Pool = if offline {
+    if offline {
         resources.push("search".into());
+    }
+    let keys: BTreeSet<_> = resources.iter().collect();
+    ensure!(
+        keys.len() == resources.len(),
+        "select distinct, enabled resources from --pool"
+    );
+    let exe = std::env::current_exe()?;
+    let pool: Pool = if offline {
         serde_json::from_value(json!({
             "version":1,"default":"local",
             "groups":{"local":{"billing":"local","slots":1,"limit":budget}},
@@ -442,12 +449,9 @@ fn prepare(
         read(source)?
     };
     pool.validate()?;
-    let keys: BTreeSet<_> = resources.iter().collect();
     ensure!(
-        keys.len() == resources.len()
-            && keys
-                .iter()
-                .all(|k| pool.resources.get(*k).is_some_and(|r| !r.disabled)),
+        keys.iter()
+            .all(|k| pool.resources.get(*k).is_some_and(|r| !r.disabled)),
         "select distinct, enabled resources from --pool"
     );
     ensure!(
