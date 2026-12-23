@@ -271,7 +271,8 @@ decides who gets the next one:
   jobs alone gets the next attempt, if a call costs no more than one of the first agent.
 
 A job went well when its check passed. In a [loop of improvements](improve.md) its change
-must not have broken the project either, and each language is a `family` of its own.
+must not have broken the project either, nor had a fault that somebody had to repair, and
+each language is a `family` of its own.
 
 None of this moves a job past a limit or to a paid API you did not allow. Spool leaves out
 what says nothing about an agent: a used-up plan, a refusal, an unknown end, a job with a
