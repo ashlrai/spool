@@ -13,7 +13,7 @@ const reading=(bps:number,seconds:number,reset:number)=>({kind:'observed',limit:
   reset_at:now+reset,expires_at:null,valid_until:now+800,expired:false,error:null}) as Reading
 const funding={free_slots:1,funded:9,paused:false,spend_by:null,next_hour:null,limiting_groups:[],limiting_windows:[]}
 const agent=(group:string,windows:string[],more:Partial<Worker>={}):Worker=>({group,billing:'subscription',kind:'cli',peer:null,remote:false,windows,probe:true,state:'ready',blocked:null,model:null,
-  channel:null,capabilities:['code'],slot_limit:4,units:1,context_bytes:200_000,observation:{state:'available',evidence:'worker_ready',checked_at:now-20},funding,...more})
+  capabilities:['code'],slot_limit:4,units:1,context_bytes:200_000,observation:{state:'available',evidence:'worker_ready',checked_at:now-20},funding,...more})
 const workers:Record<string,Worker>={
   opus:agent('claude',['claude-week','claude-short']),sonnet:agent('claude',['claude-week','claude-short']),codex:agent('openai',['codex-primary'],{state:'blocked',blocked:'quota exhausted in window codex-primary'}),
   grok:agent('xai',['grok-week']),agy:agent('google',['google-week','google-short']),devin:agent('cognition',['devin-pro-week'],{target:{kind:'vm',provider:'devin'}}),
@@ -61,7 +61,7 @@ const away=issues.slice(0,2).map((issue,i)=>({...job(92+i,'running',i*400+130,{w
 const solo=Object.fromEntries(Object.keys(workers).map(writer=>[writer,{readers:[],writer}]))
 const slots=(billing:string,used:number,limit:number,windows:string[]=[])=>({active:1,slots:4,used,limit,billing,windows,expires_at:null,paused_until:null})
 const inbox:Inbox={done:[],always:kinds.map((k,i)=>({...k,on:!i})),entries:several.map(e=>({...e,since:e.since&&e.since+now-today}))}
-const snapshot:Snapshot={...head,inbox,all_in:true,live:true,status:'ok',message:'',next:'',pending_reservations:0,updates:2,model_sources:['codex','claude'],recovery_windows:[],collectors:{},
+const snapshot:Snapshot={...head,inbox,all_in:true,live:true,status:'ok',message:'',next:'',pending_reservations:0,updates:2,recovery_windows:[],collectors:{},
   accounts,windows,may_use:{how:'all'},
   leftovers:{yes:{projects:['ashlrai/spool'],most:50,open:3,accounts:['claude','google']},runs:true,landed:2,open:1,tried:4,took:{claude:6.4,google:2.1},
     welcome:'Your first change is in ashlrai/spool: Say which file is missing. You are the 12th person whose change landed there. Thank you! Come and meet the others: https://discord.gg/rtBcPuDJxG',
