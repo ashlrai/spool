@@ -13,20 +13,29 @@ fn lost_call(event: &Value) -> bool {
 }
 
 fn lost_workers(rec: &Record, step: u8) -> usize {
-    rec.events
-        .iter()
-        .rev()
-        .take_while(|e| {
-            e["event"] != "worker_recovered"
-                && !matches!(
-                    e["event"].as_str(),
-                    Some("reply" | "asked" | "edit_rejected" | "proposal_rejected")
-                )
-        })
-        .filter(|e| e["detail"]["step"] == step && lost_call(e))
-        .filter_map(|e| e["detail"]["worker"].as_str())
-        .collect::<BTreeSet<_>>()
-        .len()
+    let mut workers = BTreeSet::new();
+    let mut reader_answered = false;
+    for e in rec.events.iter().rev() {
+        let detail = &e["detail"];
+        match e["event"].as_str() {
+            // A reader reply does not erase a loss in the same parallel dispatch.
+            Some("reply") if detail["role"] == "reader" => reader_answered = true,
+            Some("dispatch") if reader_answered => break,
+            Some(
+                "reply" | "asked" | "edit_rejected" | "proposal_rejected" | "worker_recovered",
+            ) => {
+                break;
+            }
+            _ => {}
+        }
+        if detail["step"] == step
+            && lost_call(e)
+            && let Some(worker) = detail["worker"].as_str()
+        {
+            workers.insert(worker);
+        }
+    }
+    workers.len()
 }
 
 /// How many calls of a worker in this attempt ended without a usable answer, and

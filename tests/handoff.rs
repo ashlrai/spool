@@ -552,6 +552,23 @@ fn only_an_explicit_solo_action_can_drop_the_last_review() {
 }
 
 #[test]
+fn a_lost_parallel_reader_holds_the_job_in_either_reader_order() {
+    for readers in [["review", "long"], ["long", "review"]] {
+        let mut f = Fixture::new();
+        f.add_long_review();
+        f.pool["resources"]["primary"]["context_bytes"] = json!(8192);
+        f.pool["actions"]["team"]["readers"] = json!(readers);
+        f.mission["allow_resources"] = json!(["review", "long", "primary"]);
+        fs::write(f.dir.path().join("review"), STOPPED).unwrap();
+        let held = f.run(1);
+        assert_eq!(held["status"], "held", "{readers:?}");
+        assert_eq!(held["units"], 2);
+        assert_eq!(f.resume(1), held);
+        assert_eq!(f.calls().lines().count(), 2);
+    }
+}
+
+#[test]
 fn mandatory_review_overflow_ends_the_job_without_replay_even_after_a_partial_join() {
     for partial in [false, true] {
         let mut f = Fixture::new();
