@@ -517,10 +517,22 @@ class VisibleTests(unittest.TestCase):
         self.assertIn("querySelectorAll('button", first.args[0][4])
 
     def test_dashboard_rejects_unknown_scopes_before_reading(self):
-        for source, account in (("unknown", None), (URL, None), ("claude", "Sample"),
-                                ("openai", "  "), ("anthropic", "x" * 129)):
-            with self.assertRaises(ValueError):
-                visible.capture_dashboard("chrome", source, account)
+        cases = (
+            ("firefox", "claude", None, "^Unsupported browser\\. Use 'chrome' or 'safari'\\.$"),
+            ("chrome", "unknown", None,
+             "^Unsupported dashboard source\\. Use one of: anthropic, claude, openai\\.$"),
+            ("chrome", URL, None,
+             "^Unsupported dashboard source\\. Use one of: anthropic, claude, openai\\.$"),
+            ("chrome", "claude", "Sample",
+             "^Account matching is not supported for claude\\. Omit account and retry\\.$"),
+            ("chrome", "openai", "  ",
+             "^Invalid account name\\. Pass 1 to 128 printable characters\\.$"),
+            ("chrome", "anthropic", "x" * 129,
+             "^Invalid account name\\. Pass 1 to 128 printable characters\\.$"),
+        )
+        for browser, source, account, pattern in cases:
+            with self.assertRaisesRegex(ValueError, pattern):
+                visible.capture_dashboard(browser, source, account)
         self.spawn.assert_not_called()
 
     def test_dashboard_missing_or_malformed_data_is_private(self):
