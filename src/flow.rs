@@ -4,8 +4,8 @@
 pub(crate) mod places;
 
 use crate::{
-    spec::{Map, read},
-    store::{Record, now},
+    spec::Map,
+    store::{Record, now, record_head},
     trace::{long, many},
 };
 use anyhow::Result;
@@ -117,7 +117,7 @@ fn parts(way: &Way, events: &[Value]) -> Map<u64> {
 /// Write down how a change got here.
 pub(crate) fn arrived(state: &Path, way: &Way) -> Result<()> {
     let run = state.join("runs").join(format!("q-{}", way.job));
-    let record: Record = read(&run.join("record.json"))?;
+    let record: Record = record_head(&run.join("record.json"), MOST)?;
     let arrival = Arrival {
         job: way.job.into(),
         area: way.area.into(),

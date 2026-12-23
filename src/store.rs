@@ -35,6 +35,35 @@ pub(crate) fn saved(path: &Path) -> Option<SystemTime> {
     fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
+/// Do the same with many files on a few threads. Most of the time goes into
+/// opening them, and that can overlap. The results keep the order of `items`.
+/// If the system starts fewer threads, the others do their part.
+pub(crate) fn spread<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    const THREADS: usize = 8;
+    const PART: usize = 32;
+    let parts = std::sync::Mutex::new(items.chunks(PART).enumerate());
+    let next = || parts.lock().expect("parts").next();
+    let some = || {
+        let mut done = vec![];
+        while let Some((at, part)) = next() {
+            done.push((at, part.iter().map(&work).collect::<Vec<_>>()));
+        }
+        done
+    };
+    let mut done = std::thread::scope(|scope| {
+        let start = |_| std::thread::Builder::new().spawn_scoped(scope, some).ok();
+        let helpers = 1..THREADS.min(items.len().div_ceil(PART));
+        let helpers: Vec<_> = helpers.filter_map(start).collect();
+        let mut done = some();
+        for helper in helpers {
+            done.extend(helper.join().expect("helper"));
+        }
+        done
+    });
+    done.sort_unstable_by_key(|(at, _)| *at);
+    done.into_iter().flat_map(|(_, rows)| rows).collect()
+}
+
 /// This person's own Spool folder, shared by every project. Private, like all
 /// that Spool writes.
 pub(crate) fn home() -> Result<PathBuf> {
@@ -601,11 +630,42 @@ pub struct Record {
     pub units: u64,
     pub events: Vec<Value>,
     pub candidate_sha256: Option<String>,
+    /// Reports stop reading here, so what one of them needs stands above.
     pub replies: Map<Reply>,
     // Stage zero is the baseline. Keep selected IDs in the private
     // checkpoint, separate from metadata-only trace events.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub hint_ids: std::collections::BTreeMap<u8, Vec<String>>,
+}
+
+/// A record up to its replies. They are most of it and come after all that a
+/// report needs, so the rest of the file is not even read.
+pub(crate) fn record_head<T: serde::de::DeserializeOwned>(path: &Path, most: u64) -> Result<T> {
+    use std::io::Read;
+    // JSON has no line breaks inside a text, so only the field looks like this.
+    const REPLIES: &[u8] = b"\n  \"replies\": ";
+    let mut file = crate::queue::open_receipt(path)?.take(most + 1);
+    let (mut raw, mut end) = (vec![0; 16 * 1024], 0);
+    loop {
+        let got = file.read(&mut raw[end..])?;
+        let from = end.saturating_sub(REPLIES.len());
+        end += got;
+        let mut places = raw[from..end].windows(REPLIES.len());
+        // One that somebody wrote in another order is read whole.
+        if let Some(at) = places.position(|text| text == REPLIES)
+            && let head = [&raw[..from + at], b"\"replies\": {}}"].concat()
+            && let Ok(record) = serde_json::from_slice(&head)
+        {
+            return Ok(record);
+        }
+        if got == 0 {
+            ensure!(end as u64 <= most, "run is too large");
+            return Ok(serde_json::from_slice(&raw[..end])?);
+        }
+        if end == raw.len() {
+            raw.resize(end * 2, 0);
+        }
+    }
 }
 
 // Use the same allowlist when ingesting adapter diagnostics and when
@@ -687,7 +747,8 @@ impl Record {
             .map(str::to_owned)
             .collect();
         for id in silent {
-            let detail = json!({"worker":id,"step":sent["step"],"role":sent["role"]});
+            let mut detail = json!({"worker":id,"step":sent["step"],"role":sent["role"]});
+            crate::trace::note_used(&mut detail, dir, call, &id);
             self.event(dir, "unknown", detail)?;
         }
         self.event(
@@ -888,6 +949,35 @@ mod tests {
         };
         patiently(look).unwrap();
         assert!(looks.get() > 2);
+    }
+
+    #[test]
+    fn work_on_several_threads_keeps_the_order() {
+        for n in [0, 1, 33, 1000] {
+            let all: Vec<_> = (0..n).collect();
+            assert_eq!(spread(&all, |n| n + 1), (1..=n).collect::<Vec<_>>());
+        }
+    }
+
+    #[test]
+    fn the_head_of_a_record_is_all_before_its_replies() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("record.json");
+        let head = |most| record_head::<Value>(&path, most).ok();
+        // More than one read takes, and it only looks as if the replies came.
+        let text = "\n  \"replies\": {}}".repeat(3000);
+        let full = json!({"action":text, "id":"q-job", "replies":{"ann":"done"}});
+        save(&path, &full).unwrap();
+        let mut bare = full.clone();
+        bare["replies"] = json!({});
+        assert_eq!(head(1 << 20), Some(bare));
+        assert_eq!(head(1000), None);
+        // On one line it cannot be told apart, so all of it is read.
+        fs::write(&path, full.to_string()).unwrap();
+        assert_eq!(head(1 << 20), Some(full));
+        assert_eq!(head(1000), None);
+        fs::write(&path, "{\"id\": \"q-job\"").unwrap();
+        assert_eq!(head(1 << 20), None);
     }
 
     #[test]

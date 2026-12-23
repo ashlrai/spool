@@ -9,7 +9,7 @@ import { KeySheet } from './Keys'
 import { RowMark } from './Resources'
 import { AddJob, LeaderOrder, NewFactory, Review, Settings, SetupGuide, WorkControls } from './Factory'
 import { SwitchFactory } from './Factories'
-import { whoAnswers } from './Leader'
+import { leaderPart, whoAnswers } from './Leader'
 import { CheckRow, Detail, Dot, Empty, Host, JobName, Kbd, Modal, Spin, State, Status, Switch, WorkerLabel, WorkerMark, WorkerNames, ResourceName } from './ui'
 import { PhoneAccess } from './Phone'
 import { NoteBar, NoteList, ReviseBar, takesNotes, useNotes } from './Notes'
@@ -137,8 +137,8 @@ function JobSheet({app,job:j,diff,focus}:{app:App;job:Job;diff:boolean;focus?:st
     <div className="body">
       <div className="jobMeta"><Status state={j.status}/>
         {j.calling?<><WorkerNames ids={j.calling.workers}/><span>{j.calling.role==='reader'?'reviewing':'writing'}, attempt {j.calling.step}, {duration(app.now-j.calling.at)}</span></>:
-          <WorkerLabel id={j.writer}/>}
-        <span>{j.units} {j.units===1?'unit':'units'}</span>{j.handoffs>0&&<span>{j.handoffs} {j.handoffs===1?'handoff':'handoffs'}</span>}</div>
+          j.writer&&<WorkerLabel id={j.writer}/>}
+        {j.units>0&&<span>{count(j.units,'unit')}</span>}{j.handoffs>0&&<span>{j.handoffs} {j.handoffs===1?'handoff':'handoffs'}</span>}</div>
       <div className="segmented">
         <button aria-pressed={tab==='details'} onClick={()=>setTab('details')}>Mission</button>
         {(takesNotes(j)||!!j.notes)&&<button aria-pressed={tab==='notes'} onClick={()=>setTab('notes')}>Notes{!!j.notes&&<span>{j.notes}</span>}</button>}
@@ -154,8 +154,8 @@ function JobSheet({app,job:j,diff,focus}:{app:App;job:Job;diff:boolean;focus?:st
         <Detail label="Kind of work">{details.family}</Detail>
         <Detail label="May change">{details.writable.join(', ')}</Detail>
         <Detail label="Agents">{details.resources?.length?<WorkerNames ids={details.resources}/>:'Any that can do it'}</Detail>
-        {why&&!says.includes(why)&&<Detail label="Why this agent">{why}</Detail>}
-        <Detail label="Budget">{j.units} of {count(details.budget,'unit')} · up to {count(details.attempts,'attempt')}</Detail>
+        {why&&!waits.includes(j.status)&&<Detail label="Why this agent">{why}</Detail>}
+        <Detail label="Budget">{j.units} of {count(details.budget,'unit')}, up to {count(details.attempts,'attempt')}</Detail>
         <Detail label="Updated">{absolute(j.updated_at)}</Detail>
         {j.candidate_sha256&&<Detail label="Hash of the change"><code>{j.candidate_sha256}</code></Detail>}
       </>}
@@ -255,7 +255,7 @@ function CommandMenu({app}:{app:App}){
     {name:'Phone access',key:'',run:()=>{if(app.requireTrust())app.open({type:'phone'})}},
     {name:'Leader order',key:'',run:()=>app.open({type:'route'})},
     {name:'Refresh usage and probes',key:'R',run:()=>{app.close();void app.pull(true)}},
-    {name:'Message the leader',key:'L',run:()=>{app.close();app.setPanel(true);requestAnimationFrame(()=>document.getElementById('leader-message')?.focus())}},
+    {name:'Message the leader',key:'L',run:()=>{app.close();leaderPart(app,'leader-message')?.focus()}},
     {name:'Choose who answers',key:'J',run:()=>{app.close();whoAnswers(app)}},
     ...Object.keys(app.snapshot?.workers??{}).map(id=>({worker:id,name:workerName(id)+' · '+id,key:'',run:()=>app.open({type:'agent',id})})),
     ...recent(app.snapshot?.queue.jobs??[]).map(j=>({job:true,name:jobTitle(j.id),note:[shortId(j.id),pretty(j.status).toLowerCase()].filter(x=>x!==jobTitle(j.id)).join(', '),key:'',run:()=>{if(app.requireTrust())app.open({type:'job',id:j.id})}}))

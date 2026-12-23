@@ -70,7 +70,7 @@ b,strong{font-weight:550}
 /* Where a page speaks, it does so in Spool's letters: its name, the first line of
    a dialog and of what is empty, and the big figures. They are never small text,
    and the name of a person's own thing stays as they wrote it. */
-h1,.topbar h2,.leaderTitle h2,.modalTitle h2:not(.own),.empty strong,.summary b{font-family:var(--letters);font-weight:400;font-palette:var(--threads);letter-spacing:0;line-height:1.1}
+h1,.topbar h2,.leaderTitle h2,.modalTitle h2:not(.own),.empty strong,.summary b,.lead{font-family:var(--letters);font-weight:400;font-palette:var(--threads);letter-spacing:0;line-height:1.1}
 h1{font-size:34px}
 small,.small{font-size:12px;color:var(--soft)}
 p{line-height:1.6;color:var(--soft)}
@@ -210,6 +210,10 @@ textarea{resize:vertical}
 /* On a tab the text gives way before the buttons do. */
 .intro:not(.hero)>div:first-child{flex:1}
 .intro p{font-size:13px}
+/* What a person comes to a page for is the first and the largest thing on it. */
+.intro:has(.lead){align-items:flex-start}
+.intro .lead{max-width:none;font-size:28px;line-height:32px;color:var(--ink)}
+.lead+p{margin-top:4px}
 .sectionHead{min-height:24px;gap:12px;margin-bottom:8px}
 .sectionHead h2{font-size:16px}
 .noticeRow{display:flex;justify-content:space-between;background:var(--haze);color:var(--brand);font-weight:550;text-align:left;padding:12px 16px;width:100%;border-radius:12px}
@@ -248,16 +252,27 @@ tr:has(.rowButton):hover td{background-color:var(--float)}
 .jobName{display:inline-flex;align-items:baseline;min-width:0;max-width:100%;white-space:pre;vertical-align:bottom}
 .jobName>span{overflow:hidden;text-overflow:ellipsis}
 .jobName small{color:var(--quiet);font-weight:430}
-/* The job takes the room that the short facts leave. */
-.jobs :is(th,td):first-child{width:64%}
+/* The same columns under every heading. The job takes the room that the short facts leave. */
+.jobs{table-layout:fixed}
+.jobs td:nth-child(2){width:128px}
+.jobs td:nth-child(3){width:192px}
+.jobs td:nth-child(4){width:80px}
+.jobs td:nth-child(5){width:96px}
+.jobs td:nth-child(n+4){text-align:right}
+.jobs td:is(:nth-child(2),:nth-child(n+4)){color:var(--soft)}
 /* A line has only four things, so none is far from the next. */
 .results td:first-child{width:44%}
 .results td:last-child{color:var(--quiet);text-align:right}
-.jobs th:nth-last-child(3),.jobs .number{text-align:right}
-.jobs .secondary{font-size:inherit}
-.jobs td:last-child{color:var(--quiet);padding-left:1px}
-.jobs td>small{display:block;color:var(--soft);overflow:hidden;text-overflow:ellipsis;line-height:16px;font-weight:430}
-.jobs td>small:empty{display:none}
+.jobs td>small{display:block;overflow:hidden;text-overflow:ellipsis;line-height:16px}
+/* One thing to know: its mark in the column of all marks, what it is, and what to do about it. */
+.markLine{display:flex;align-items:center;gap:8px;min-height:40px;max-width:none;white-space:nowrap;color:var(--soft)}
+.markLine>:first-child{flex:0 0 20px}
+.markLine>span:not(.push){overflow:hidden;text-overflow:ellipsis}
+.markLine b{color:var(--ink)}
+/* Jobs that wait stand under what they wait for. */
+.waits+.waits{margin-top:16px}
+.waits .tableWrap{margin-left:16px}
+.waits .more{margin:4px 0 0 28px}
 .barCell{display:flex;align-items:center;gap:12px}
 .barCell b{min-width:53px;text-align:right;color:var(--text);font-weight:430}
 /* How much is left: the thread as long as that, over the lighter one behind it. */
@@ -279,7 +294,7 @@ tr:has(.rowButton):hover td{background-color:var(--float)}
 .spin{animation:spin .88s linear infinite}
 @keyframes spin{to{transform:rotate(360deg)}}
 @media(min-width:1550px){:root{--leader:360px}}
-@media(max-width:1300px){:root{--rail:206px;--leader:304px;--pad:24px}}
+@media(max-width:1300px){:root{--leader:304px;--pad:24px}}
 .shell.mini{--rail:60px}
 .mini .rail .brand{padding:0;justify-content:center}.mini :is(.workspace,.railLink,.modeButton){grid-template-columns:28px;padding:0 4px}
 .mini .rail .brand strong,.mini .railLink span,.mini .railLink kbd,.mini .workspace b,.mini .workspace svg:last-child,.mini .modeButton span,.mini .modeButton svg{display:none}
@@ -289,9 +304,9 @@ tr:has(.rowButton):hover td{background-color:var(--float)}
 .mini .railTools{flex-direction:column;align-items:center}
 .mini .railTools button::after{position:fixed;left:calc(var(--rail) + 2px);right:auto;bottom:auto;transform:none}
 @media(max-width:1139px){.shell.showLeader{grid-template-columns:var(--rail) minmax(0,1fr)}}
-@container(max-width:720px){.intro{align-items:flex-start}.view{gap:24px}.jobs td:first-child{max-width:145px}}
+@container(max-width:720px){.intro{align-items:flex-start}.view{gap:24px}}
 /* The sheet of a job has what goes here. */
-@container(max-width:450px){.jobs :is(th,td){padding-left:8px;padding-right:8px}.jobs :is(th,td):is(:nth-last-child(3),:nth-last-child(4)){display:none}.filterRow .segmented{overflow:auto;max-width:100%}}
+@container(max-width:560px){.jobs td:is(:nth-child(3),:nth-child(4)){display:none}.jobs td:nth-child(2){width:96px}.filterRow .segmented{overflow:auto;max-width:100%}}
 @media(max-width:680px){:root{--pad:16px;--bar:52px}.shell.mini{--rail:52px}.mini .rail{padding:0 8px}.topbar .railToggle{display:none}.topbar{gap:4px}.topbar .systemState,.topbar .divider{display:none}
   .topbar .btn{padding:4px 8px}.topbar h2{font-size:22px}.view{padding-top:16px}.btn{font-size:12px}.topbar .btn{min-height:28px}}
 @media(max-width:495px){.topbar h2{display:none}.topbar .btn{gap:4px}.topbar .push{display:none}.topbar{justify-content:space-between}
