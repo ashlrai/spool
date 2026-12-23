@@ -301,6 +301,10 @@ impl Task {
         if reconcile(&mut entry, &engine, options, completed.is_ok()).is_err() {
             entry.set(Status::Held, Some("checkpoint_mismatch"));
         }
+        // Nobody can repair what they are not told. Who got the job says less now.
+        if let (Err(error), Some("execution_error")) = (completed, entry.reason.as_deref()) {
+            entry.why = Some(improve::line(&format!("{error:#}"), 600));
+        }
         entry
     }
 }

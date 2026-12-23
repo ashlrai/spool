@@ -132,8 +132,8 @@ Protocol](providers.md#use-any-other-agent) tell their thoughts and words as the
 Antigravity only its words. Codex tells each thought once it is whole. From others, and on
 Windows from all but Antigravity, the answer comes in one piece.
 
-In a terminal, `spool trace lead-1` has both for each call, as `thought` and `text`, also
-while it works.
+In a terminal, `spool trace lead-1` shows both for each call, also while it works. With
+`--json` they are its `thought` and `text`.
 
 ## Keep a conversation
 

@@ -29,6 +29,8 @@ use std::{
     time::{Instant, SystemTime},
 };
 
+mod page;
+
 /// Asks a worker for its steps. SSH servers on macOS and Debian accept LC_*
 /// variables, and a worker that does not know this one ignores it.
 const ASK: &str = "LC_SPOOL_TRACE";
@@ -425,22 +427,30 @@ impl Run {
     }
 }
 
-/// Print one run as JSON lines, one for each event.
-pub fn print(state: &Path, id: &str) -> Result<()> {
+/// Print one run as JSON lines, one for each event, or in words for a person.
+pub fn print(state: &Path, id: &str, person: bool) -> Result<()> {
     let dir = past_run(state, id)?;
     let mut record: Record = read(&dir.join("record.json"))?;
     let mut told = BTreeMap::<usize, Vec<Told>>::new();
-    for call in Run::load(&dir, &record, crate::activity::alive(&dir)).calls {
+    let alive = crate::activity::alive(&dir);
+    for call in Run::load(&dir, &record, alive).calls {
         told.entry(call.call.event).or_default().push(call);
     }
-    for (event, calls) in told {
-        record.events[event]["calls"] = json!(calls);
+    if !person {
+        for (event, calls) in &told {
+            record.events[*event]["calls"] = json!(calls);
+        }
     }
     // What was done in apps stands between the events of its time.
     let hands = crate::hands::record(&dir);
     if !hands.is_empty() {
         record.events.extend(hands);
         record.events.sort_by_key(|e| e["at"].as_u64());
+    }
+    if person {
+        let text = page::page(&record, alive, &record.events, &told);
+        print!("{}", crate::show::plain(&text));
+        return Ok(());
     }
     for event in record.events {
         println!("{event}");

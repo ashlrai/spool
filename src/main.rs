@@ -487,7 +487,10 @@ fn app(cli: Cli) -> Result<Value> {
         return news::check_reading();
     }
     let cmd = match cmd {
-        Command::Check(options) => return checks::run(options, &cli.pool),
+        Command::Check(options) => {
+            let person = std::io::IsTerminal::is_terminal(&std::io::stdout()) && !cli.json;
+            return checks::run(options, &cli.pool, person);
+        }
         Command::Away => return checks::serve(),
         Command::Vault { action } => return vault::run(action),
         Command::Account { action } => return accounts::run(action),
@@ -600,7 +603,8 @@ fn app(cli: Cli) -> Result<Value> {
             return Ok(Value::Null);
         }
         Command::Trace(trace::Options { id: Some(id), .. }) => {
-            trace::print(state, id)?;
+            let person = std::io::IsTerminal::is_terminal(&std::io::stdout()) && !cli.json;
+            trace::print(state, id, person)?;
             return Ok(Value::Null);
         }
         Command::Status(overview::Options { id: Some(id), .. }) => {
@@ -1163,6 +1167,7 @@ fn serve() -> std::process::ExitCode {
             options.table.then_some(overview::table)
         }
         Some(Command::Activity(_)) if person => Some(activity::table),
+        Some(Command::Check(_)) if person => Some(checks::text),
         Some(Command::Improve {
             action: queue::improve::Action::Status { .. },
         }) if person => Some(queue::improve::newest::text),
