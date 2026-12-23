@@ -47,6 +47,9 @@ pub struct Options {
 struct Indicator {
     state: String,
     evidence: String,
+    /// From here on it can end at any moment. Only Claude Code tells.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ends_at: Option<u64>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -73,10 +76,11 @@ impl Snapshot for Access {
                     .iter()
                     .all(|(id, s)| PROVIDERS.contains(&id.as_str())
                         && matches!(
-                            (s.state.as_str(), s.evidence.as_str()),
-                            ("signed_in" | "signed_out", "status")
-                                | ("unknown", "unsupported" | "unavailable")
-                                | ("missing", "missing")
+                            (s.state.as_str(), s.evidence.as_str(), s.ends_at),
+                            ("signed_in", "status", _)
+                                | ("signed_out", "status", None)
+                                | ("unknown", "unsupported" | "unavailable", None)
+                                | ("missing", "missing", None)
                         )),
             "invalid sign-in report"
         );

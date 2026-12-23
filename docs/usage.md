@@ -3,6 +3,10 @@
 Spool reads what is left of each plan and credit, adds what it has given out itself,
 and spends first what would be lost first.
 
+Run these commands inside the folder containing your `pool.json`. On a new pool,
+`spool usage` without `--refresh` lets you inspect the saved state before signing in
+to any provider. There may be no readings yet.
+
 ```sh
 spool usage --refresh
 ```
@@ -218,12 +222,18 @@ until the next good reading. If it only takes too long or ends with exit code 75
 last reading counts until it is `max_age_seconds` old. Numbers from elsewhere go in the
 same form to `spool observe`.
 
-A source that gets `SPOOL_MODELS` can also say what the short model names of its tool
-stand for now. `default` is what runs when nobody chooses:
+A source that gets `SPOOL_MODELS` can also list the models of its tool, each by the name
+that the tool takes for it. `default` is what runs when nobody chooses:
 
 ```json
-{"models": {"claude": {"opus": {"model": "claude-opus-5-6"}, "default": {"model": "claude-opus-5-6"}}}}
+{"models": {"claude": {"opus": {"model": "claude-opus-5-6", "place": 0, "efforts": ["high", "max"]},
+                       "default": {"model": "claude-opus-5-6"}}}}
 ```
+
+Only `model` is required. `effort` and `fast` say how it runs by itself, `efforts` what
+else it takes, and `faster` that it has a fast mode. `place` is its place in the list,
+the first one 0. Spool keeps the last list of each tool, and [the leader](lead.md#choose-a-model)
+offers what is in it.
 
 Some plans start a limit with its first use and name no reset before that. Then give a
 time five minutes ahead.

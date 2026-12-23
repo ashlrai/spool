@@ -314,7 +314,7 @@ struct Collected {
     disabled_windows: Vec<String>,
     /// What the models of a tool are called, for each tool and alias.
     #[serde(default)]
-    models: Map<Map<name::Use>>,
+    models: Map<Map<name::Offer>>,
 }
 
 impl Collected {
@@ -355,8 +355,8 @@ impl Collected {
         }
         .apply(pool, ledger, at, Some(before))?;
         for (tool, models) in self.models {
-            let plain = |uses: name::Use| uses.shown(|text| trace::shown(text, &[]));
-            let models = models.into_iter().map(|(id, uses)| (id, plain(uses)));
+            let plain = |offer: name::Offer| offer.shown(|text| trace::shown(text, &[]));
+            let models = models.into_iter().map(|(id, offer)| (id, plain(offer)));
             let (at, models) = (self.observed_at, models.collect());
             ledger.listed.insert(tool, name::Listed { at, models });
         }

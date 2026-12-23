@@ -116,7 +116,7 @@ pub(crate) fn is_credit(pool: &Pool, window: &str) -> bool {
         || matches!(parts(window).1, "grant" | "credit")
 }
 
-fn pretty(id: &str) -> String {
+pub(crate) fn pretty(id: &str) -> String {
     let words = id.replace(['-', '_'], " ");
     let mut letters = words.chars();
     let first = letters.next().into_iter().flat_map(char::to_uppercase);

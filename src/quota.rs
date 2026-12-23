@@ -664,8 +664,7 @@ impl Usage {
 
     pub(crate) fn windows<'a>(&self, pool: &'a Pool, key: &str) -> Result<BTreeSet<&'a String>> {
         let r = pool.resources.get(key).context("unknown worker")?;
-        let g = pool.groups.get(&r.group).context("unknown group")?;
-        Ok(g.windows.iter().chain(&r.windows).collect())
+        Ok(pool.limits(r).collect())
     }
 
     pub(crate) fn remaining(&self, pool: &Pool, id: &str, at: u64) -> Result<u64> {
