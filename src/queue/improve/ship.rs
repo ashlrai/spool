@@ -11,6 +11,7 @@ use std::{
     collections::BTreeSet,
     fs,
     path::Path,
+    process::Command,
     thread::JoinHandle,
     time::{Duration, Instant},
 };
@@ -313,6 +314,9 @@ impl Hub<'_> {
     /// Git and gh act as the operator here, on the account the repository
     /// belongs to when one was added.
     pub fn call(dir: &Path, argv: &[&str], input: &[u8]) -> Result<transport::Output> {
+        transport::run(Self::command(dir, argv)?, input, 120_000, 8 << 20)
+    }
+    pub fn command(dir: &Path, argv: &[&str]) -> Result<Command> {
         let mut full: Vec<String> = vec![];
         if accounts::covers(dir) {
             let me = crate::upkeep::program()?;
@@ -348,7 +352,7 @@ impl Hub<'_> {
             .env("GH_PROMPT_DISABLED", "1")
             .env("NO_COLOR", "1")
             .env("GIT_ATTR_NOSYSTEM", "1");
-        transport::run(command, input, 120_000, 8 << 20)
+        Ok(command)
     }
     fn run(&self, argv: &[&str], input: &[u8]) -> Result<transport::Output> {
         Self::call(&self.tree.dir, argv, input)
