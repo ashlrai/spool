@@ -668,6 +668,55 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(calls, {"memory": 1, "times": 1})
         self.assertEqual(still_open, [])
 
+    def test_windows_running_closes_process_handle_on_early_exit_or_error(self):
+        still_open = []
+        fail = [False]
+
+        class Kernel:
+            @staticmethod
+            def K32EnumProcesses(ids, _size, used):
+                ids[0] = 1
+                used._obj.value = 4
+                return 1
+
+            @staticmethod
+            def OpenProcess(_rights, _inherit, pid):
+                still_open.append(pid.value)
+                return pid.value
+
+            @staticmethod
+            def QueryFullProcessImageNameW(_program, _flags, path, _length):
+                if fail[0]:
+                    raise OSError("query failed")
+                path.value = "C:\\Program Files\\Ollama\\ollama.exe"
+                return 1
+
+            @staticmethod
+            def K32GetProcessMemoryInfo(_program, memory, _size):
+                memory._obj.used = 2 * m.GIB
+                return 1
+
+            @staticmethod
+            def GetProcessTimes(_program, _made, _ended, kernel, user):
+                kernel._obj.value, user._obj.value = 10_000_000, 5_000_000
+                return 1
+
+            @staticmethod
+            def CloseHandle(program):
+                still_open.remove(program.value)
+
+        host = m.Windows.__new__(m.Windows)
+        host.kernel = Kernel()
+        gen = host.running()
+        self.assertEqual(next(gen), (2 * m.GIB, 1.5, "ollama.exe"))
+        gen.close()
+        self.assertEqual(still_open, [])
+
+        fail[0] = True
+        with self.assertRaises(OSError):
+            list(host.running())
+        self.assertEqual(still_open, [])
+
     def test_windows_physical_fallback_never_substitutes_commit_for_swap(self):
         class Limited:
             @staticmethod

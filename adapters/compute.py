@@ -446,17 +446,19 @@ class Windows:
             program = handle(self.kernel.OpenProcess(UINT(0x1000), 0, UINT(pid)))
             if not program:
                 continue
-            path, length, memory = c.create_unicode_buffer(1024), UINT(1024), ProcessMemory()
-            memory.cb = c.sizeof(memory)
-            made, ended, kernel, user = U64(), U64(), U64(), U64()
-            if self.kernel.QueryFullProcessImageNameW(program, UINT(0), path, c.byref(length)):
-                folder, _, name = path.value.rpartition("\\")
-                command = "/.lmstudio/" if "\\.lmstudio" in folder.lower() else name
-                if SERVER.match(command) \
-                        and self.kernel.K32GetProcessMemoryInfo(program, c.byref(memory), memory.cb) \
-                        and self.kernel.GetProcessTimes(program, *map(c.byref, (made, ended, kernel, user))):
-                    yield memory.used, (kernel.value + user.value) / 1e7, command
-            self.kernel.CloseHandle(program)
+            try:
+                path, length, memory = c.create_unicode_buffer(1024), UINT(1024), ProcessMemory()
+                memory.cb = c.sizeof(memory)
+                made, ended, kernel, user = U64(), U64(), U64(), U64()
+                if self.kernel.QueryFullProcessImageNameW(program, UINT(0), path, c.byref(length)):
+                    folder, _, name = path.value.rpartition("\\")
+                    command = "/.lmstudio/" if "\\.lmstudio" in folder.lower() else name
+                    if SERVER.match(command) \
+                            and self.kernel.K32GetProcessMemoryInfo(program, c.byref(memory), memory.cb) \
+                            and self.kernel.GetProcessTimes(program, *map(c.byref, (made, ended, kernel, user))):
+                        yield memory.used, (kernel.value + user.value) / 1e7, command
+            finally:
+                self.kernel.CloseHandle(program)
 
     def disk(self, path):
         # shutil reports the free bytes of the whole volume. A quota can
