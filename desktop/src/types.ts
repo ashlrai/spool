@@ -39,8 +39,10 @@ export type Uses = {words:string; name:string; more?:string|null; exact:boolean;
   /** One line that names this agent and no other one, if its model is known at all. */
   title?:string|null; from:Partial<Record<'model'|'effort'|'fast','tool'|'command'|'settings'|'list'|null>>}
 /** What runs out on an account and starts over, or ends. */
-export type Limit = {id:string; name:string; state:'current'|'used_up'|'old'|'started_over'|'ended'|'unread'; percent_left?:number; units_left?:number; units?:number;
+export type Limit = {id:string; name:string; state:'current'|'used_up'|'old'|'started_over'|'ended'|'unread'|'blocked'; percent_left?:number; units_left?:number; units?:number;
   resets_at?:number; ends_at?:number; read_at?:number; tried_at?:number; lasts_until_reset?:boolean; runs_out_at?:number; counted_by_spool?:boolean; note?:string; help?:string
+  /** Of a credit in dollars, and whether Spool counted on from what a person read. */
+  dollars_left?:number; dollars?:number; estimated?:boolean
   /** The workers it holds for, where that is not all of them. */
   only_for?:string[]; tightest?:boolean}
 /** What somebody pays for, was given or owns. The engine names it and its limits. */
@@ -74,6 +76,8 @@ export type Answer = {id:string;label:string;run?:string[];says?:string;doing?:s
 export type Entry = {id:string;kind:string;ask:string;why:string;from?:string;job?:string;account?:string;provider?:string;host?:string
   waiting:number;since?:number;due?:number;doing?:{says:string;since:number};failed?:string;answers:Answer[];text?:{label:string;run?:string[]}}
 export type Inbox = {entries:Entry[];done:{id:string;says:string;at:number}[];always:{kind:string;says:string;on:boolean}[]}
+/** What a person is told while they look elsewhere. `mac` is what macOS says about it. */
+export type Told = {about:'everything'|'stops';quiet:string|null;app:boolean;mac:'none'|'unsigned'|'ask'|'denied'|'allowed'}
 export type Snapshot = {
   as_of:number; all_in:boolean; pool_sha256:string; live:boolean; status:string; message:string; next:string; pending_reservations:number; updates?:number;
   accounts?:Account[]; model_sources:string[]; recovery_windows:string[]; windows:Record<string,Reading>; collectors:Record<string,boolean>; groups:Record<string,{active:number;slots:number;used:number;limit:number;billing:string;windows:string[];expires_at:number|null;paused_until:number|null}>;
@@ -93,7 +97,7 @@ export type Snapshot = {
   teammates?:Record<string,Teammate>
 }
 /** An agent with a computer of its own. Its state comes only from what it left, and `seen` says what that was. */
-export type Teammate = {kind:string;state:'working'|'waits'|'free'|'unseen';seen_at?:number;seen?:string;url?:string
+export type Teammate = {kind:string;state:'working'|'waits'|'idle'|'unseen';seen_at?:number;seen?:string;url?:string
   asks?:string;open:{number:number;title:string;url:string}[];checked_at?:number;failed?:string}
 export type PhonePolicy = {start:boolean;leaders:string[]}
 export type PhoneStatus = {policy:PhonePolicy|null;running:boolean;error:string|null;address:string|null;pairing_expires_at:number|null
@@ -129,7 +133,9 @@ export type Notes = {job:string;open:boolean;notes:Note[];remaining:number;max_b
 export type StepKind = 'thinking'|'replying'|'reading'|'searching'|'editing'|'command'|'testing'|'waiting'
 // Times are milliseconds from the start of the call.
 export type Step = {n:number;kind:StepKind;at:number;end:number|null;target?:string;failed?:boolean;undone?:boolean;tokens?:number}
-export type TraceCall = ActivityCall & {steps:Step[]|null;truncated:boolean}
+export type TraceCall = ActivityCall & {steps:Step[]|null;truncated:boolean
+  /** What its model thinks, and its answer as far as it goes. Only for the leader. */
+  thought?:string;text?:string}
 export type Trace = {event:string; at:number; seq:number; run:string; detail:Record<string,unknown>; calls?:TraceCall[]}
 export type TimeSplit = Partial<Record<StepKind,number>>
 export type TraceSummary = {pool_sha256:string;as_of:number;since:number;runs:number;unreadable:number;truncated:boolean
@@ -144,7 +150,7 @@ export type Case = {challenge:string; values:number[]; case_sha256:string;eviden
 export type Control = 'pause'|'resume'|'drain'|'checkpoint'|'retry'|'cancel'|'handsStop'|'handsResume'
 export type Action = 'status'|'queue'|'agents'|'usage'|'changes'|'refresh'|'none'|'pause'|'resume'|'checkpoint'|'drain'
 export type LeadFocus = {id:string;revision:number;sha256:string;poolSha256:string}
-export type Turn = {id:string;uses?:Omit<Uses,'from'>;focus?:{id:string;from:string};message:string;answer:string|null;at:number;action:Action|null;writer:string|null;units:number;handoffs:number;status:string;resume:{allIn:boolean;live:boolean}|null}
+export type Turn = {id:string;uses?:Omit<Uses,'from'>;focus?:{id:string;from:string};message:string;answer:string|null;at:number;action:Action|null;writer:string|null;units:number;elapsed_ms?:number|null;bills?:Pick<ActivityCall,'tokens'|'micro_usd'|'billing'>[]|null;handoffs:number;status:string;resume:{allIn:boolean;live:boolean}|null}
 export type History = {turns:Turn[];unreadable:number}
 export type StarterProvider = 'codex'|'claude'|'devin'|'agy'
 export type Setup = {workspace:Workspace;enabled:string[];tracking:boolean;steps:{id:string;why:string;command:string;contacts:string[]}[]}
@@ -174,6 +180,7 @@ export type Operation =
   | {op:'nameFactory';id:string;name:string}
   | {op:'snapshot';refresh:boolean;since?:number}
   | {op:'menuBar';on?:boolean}
+  | {op:'tell';about?:Told['about'];quiet?:string;app?:boolean}
   | {op:'restart';page:{kept:Record<string,unknown>;scroll?:number};seen:boolean}
   | {op:'resumed'}
   | {op:'updateItself';on?:boolean}
