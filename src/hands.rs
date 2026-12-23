@@ -1107,13 +1107,7 @@ fn stop_on(shared: &Path) -> Result<()> {
     Ok(())
 }
 
-#[derive(Clone, Copy)]
-enum PeerCommand {
-    Status,
-    Stop,
-}
-
-fn peer_call(pool: &Pool, host: &str, command: PeerCommand) -> Result<Vec<u8>> {
+fn peer_call(pool: &Pool, host: &str, action: &str, failure: &str) -> Result<Vec<u8>> {
     ssh_alias(host)?;
     fleet::allowed(pool, host)?;
     let mut argv = transport::ssh(host);
@@ -1126,17 +1120,9 @@ fn peer_call(pool: &Pool, host: &str, command: PeerCommand) -> Result<Vec<u8>> {
         ]
         .map(String::from),
     );
-    let (remote, failure) = match command {
-        PeerCommand::Status => (
-            r#"exec "$HOME/.local/bin/spool" --json hands status --computer-only"#,
-            format!("Could not check Hands on {host}"),
-        ),
-        PeerCommand::Stop => (
-            r#"exec "$HOME/.local/bin/spool" --json hands stop --computer-only"#,
-            format!("Could not confirm that Hands stopped on {host}"),
-        ),
-    };
-    argv.push(remote.into());
+    argv.push(format!(
+        r#"exec "$HOME/.local/bin/spool" --json hands {action} --computer-only"#
+    ));
     let out = transport::invoke(
         &argv,
         &std::env::temp_dir(),
@@ -1145,7 +1131,7 @@ fn peer_call(pool: &Pool, host: &str, command: PeerCommand) -> Result<Vec<u8>> {
         4096,
         &transport::SSH_ENV.map(String::from),
     )
-    .with_context(|| failure.clone())?;
+    .with_context(|| failure.to_owned())?;
     ensure!(
         out.success,
         "{failure}. Check SSH and install the current Spool CLI there."
@@ -1155,7 +1141,12 @@ fn peer_call(pool: &Pool, host: &str, command: PeerCommand) -> Result<Vec<u8>> {
 
 fn peer_status(pool: &Path, host: &str) -> Result<Value> {
     let pool: Pool = read(pool)?;
-    let reply = peer_call(&pool, host, PeerCommand::Status)?;
+    let reply = peer_call(
+        &pool,
+        host,
+        "status",
+        &format!("Could not check Hands on {host}"),
+    )?;
     let status: Readiness =
         transport::object(&reply).context("Expected a Hands status from the peer")?;
     ensure!(
@@ -1177,10 +1168,9 @@ fn peer_status(pool: &Path, host: &str) -> Result<Value> {
 }
 
 fn peer_stop(pool: &Path, host: &str) -> Result<Value> {
-    let reply = peer_call(&read(pool)?, host, PeerCommand::Stop)?;
-    let unconfirmed = format!(
-        "Could not confirm that Hands stopped on {host}. Check it with spool hands status --host {host}."
-    );
+    let failure = format!("Could not confirm that Hands stopped on {host}");
+    let reply = peer_call(&read(pool)?, host, "stop", &failure)?;
+    let unconfirmed = format!("{failure}. Check it with spool hands status --host {host}.");
     let receipt: StopReceipt = transport::object(&reply).with_context(|| unconfirmed.clone())?;
     ensure!(receipt.version == 1 && receipt.stopped, "{unconfirmed}");
     Ok(json!({"version":receipt.version,"host":host,"stopped":receipt.stopped}))
@@ -1189,20 +1179,17 @@ fn peer_stop(pool: &Path, host: &str) -> Result<Value> {
 pub fn run(options: Options, pool: &Path, state: &Path) -> Result<Value> {
     if let Command::Stop {
         host: Some(host), ..
-    } = &options.command
-    {
-        options.computer_scope("--host")?;
-        if host != fleet::LOCAL {
-            return peer_stop(pool, host);
-        }
     }
-    if let Command::Status {
+    | Command::Status {
         host: Some(host), ..
     } = &options.command
     {
         options.computer_scope("--host")?;
         if host != fleet::LOCAL {
-            return peer_status(pool, host);
+            return match &options.command {
+                Command::Stop { .. } => peer_stop(pool, host),
+                _ => peer_status(pool, host),
+            };
         }
     }
     let shared = options.shared.clone().map_or_else(home, Ok)?;
