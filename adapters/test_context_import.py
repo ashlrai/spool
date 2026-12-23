@@ -408,6 +408,16 @@ class Import(unittest.TestCase):
                 self.assertFalse(os.path.lexists(out))
         self.assertEqual(read.call_count, 0)
 
+    def test_missing_or_file_output_parent_reports_output_path(self):
+        args = self.args("markdown", self.note, "--lines", "2-2")
+        key = self.convert(*args)["preview_sha256"]
+        for out in (self.root / "missing" / "packet.json", self.note / "packet.json"):
+            save = [*args, "--expect", key, "--out", str(out)]
+            with self.subTest(out=str(out)):
+                with self.assertRaisesRegex(converter.Refused, "output_path"):
+                    self.convert(*save)
+                self.assertEqual(self.run_adapter(save, ok=False)["reason"], "output_path")
+
     @unittest.skipUnless(ENGINE, "set SPOOL_BIN for native team import verification")
     def test_real_spool_import_requires_second_review_and_keeps_local_only(self):
         exe = Path(ENGINE).resolve(strict=True)

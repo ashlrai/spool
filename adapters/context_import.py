@@ -250,8 +250,13 @@ def selected_text(args, raw):
 
 
 def check_output(path):
-    require(path.is_absolute() and path.suffix == ".json" and path.parent.resolve(strict=True) == path.parent
+    require(path.is_absolute() and path.suffix == ".json"
             and all(piece.lower() not in (".spool", ".git") for piece in path.parts), "output_path")
+    try:
+        parent = path.parent.resolve(strict=True)
+    except OSError:
+        raise Refused("output_path")
+    require(parent == path.parent and parent.is_dir(), "output_path")
 
 
 def write_packet(path, packet):
