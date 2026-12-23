@@ -20,8 +20,8 @@ fn requests_do_not_accept_paths_or_commands() {
         json!({"op":"control","action":"settle","id":"test"}),
         json!({"op":"keyImport","clean":true,"file":"/untrusted/.env"}),
         json!({"op":"accountAdd","name":"work","owners":["acme"],"email":"","sshKey":"/untrusted"}),
-        json!({"op":"settings","access":{"trusted":true,"autoRefresh":true,"allIn":true,"rolling":[],"allow":["api"]}}),
-        json!({"op":"allow","access":{"trusted":true,"autoRefresh":true,"allIn":true,"rolling":[]}}),
+        json!({"op":"settings","access":{"trusted":true,"autoRefresh":true,"allIn":true,"allow":["api"]}}),
+        json!({"op":"allow","access":{"trusted":true,"autoRefresh":true,"allIn":true}}),
         json!({"op":"openFactory","id":"a","pool":"/untrusted/pool.json"}),
         json!({"op":"nameFactory","id":"a","name":"b","pool":"/untrusted/pool.json"}),
     ] {
@@ -53,14 +53,6 @@ fn pool_trust_is_scoped_to_path_and_contents() -> Result<()> {
         ws.configure(Access {
             trusted: false,
             all_in: true,
-            ..Access::default()
-        })
-        .is_err()
-    );
-    assert!(
-        ws.configure(Access {
-            trusted: true,
-            rolling: vec!["week".into()],
             ..Access::default()
         })
         .is_err()
@@ -124,6 +116,95 @@ fn until(done: impl Fn() -> bool) {
         assert!(start.elapsed() < Duration::from_secs(30));
         thread::sleep(Duration::from_millis(10));
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn console_setup_requires_review_before_opening_the_local_sign_in() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut app = setup(root.path())?;
+    let original = local_workspace(root.path(), &app)?;
+    let worker = root.path().join("worker.py");
+    rewrite(&original.file, |pool| {
+        pool["resources"]["local"]["command"] = json!(["python3", "-I", worker, "unused"]);
+    })?;
+    let mut ws = Workspace::open(&original.file)?;
+    app.select(ws.clone())?;
+    wrap(
+        root.path(),
+        &mut app,
+        r#"
+if [ "$3" = access ]; then
+    [ "$#" = 7 ] && [ "$4 $5 $6 $7" = "--sign-in claude-console --host local" ] || exit 2
+    touch signed-in
+    printf '{"state":"ok"}\n'
+    exit 0
+fi
+"#,
+    )?;
+    let prepare = |model: &str| Request::PrepareConsole {
+        model: model.into(),
+    };
+    let sign_in = || Request::SignInConsole {};
+    let folder = root.path().join(".spool/claude-console");
+    assert!(app.handle(&ws.token, prepare("claude-sonnet-5-6")).is_err());
+    assert!(app.handle(&ws.token, sign_in()).is_err());
+    assert!(!folder.exists());
+    ws.configure(all_in())?;
+    app.select(ws.clone())?;
+    assert!(app.handle(&ws.token, prepare("--help")).is_err());
+    assert!(!folder.exists());
+    let receipt = app.handle(&ws.token, prepare("claude-sonnet-5-6"))?;
+    assert_eq!(receipt["connected"], json!(["claude-console"]));
+    assert!(folder.is_dir());
+    assert!(app.handle(&ws.token, sign_in()).is_err());
+    let changed = app.handle("", Request::Bootstrap {})?;
+    let token = changed["token"].as_str().unwrap();
+    assert_ne!(token, ws.token);
+    assert_eq!(changed["access"]["trusted"], false);
+    assert!(app.handle(token, sign_in()).is_err());
+    assert!(!root.path().join("signed-in").exists());
+    app.handle(token, Request::Allow {})?;
+    assert_eq!(app.handle(token, sign_in())?["state"], "ok");
+    assert!(root.path().join("signed-in").is_file());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn sign_in_monitor_respects_trust_readings_and_all_in() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut app = setup(root.path())?;
+    let mut ws = local_workspace(root.path(), &app)?;
+    wrap(
+        root.path(),
+        &mut app,
+        r#"if [ "$3" = access ]; then
+    printf '%s\n' "$@" > sign-ins
+    printf '{}\n'
+    exit 0
+fi"#,
+    )?;
+    let calls = root.path().join("sign-ins");
+    assert!(app.check_sign_ins(&ws.token)?.is_null());
+    assert!(!calls.exists());
+
+    ws.access.trusted = false;
+    app.select(ws.clone())?;
+    assert!(app.check_sign_ins(&ws.token).is_err());
+    assert!(!calls.exists());
+
+    ws.access.trusted = true;
+    ws.access.auto_refresh = true;
+    app.select(ws.clone())?;
+    app.check_sign_ins(&ws.token)?;
+    assert!(fs::read_to_string(&calls)?.ends_with("access\n--if-idle\n"));
+
+    ws.access.all_in = true;
+    app.select(ws.clone())?;
+    app.check_sign_ins(&ws.token)?;
+    assert!(fs::read_to_string(&calls)?.ends_with("access\n--if-idle\n--fleet\n"));
+    Ok(())
 }
 
 #[test]
@@ -911,34 +992,11 @@ fn a_factory_keeps_the_name_that_this_person_gives_it() -> Result<()> {
 }
 
 #[test]
-fn unsupported_or_repeated_returns_leave_the_saved_grant_unchanged() -> Result<()> {
-    let root = tempfile::tempdir()?;
-    let app = setup(root.path())?;
-    let mut ws = local_workspace(root.path(), &app)?;
-    let saved = fs::read(app.data.join("workspace.json"))?;
-    for ids in [vec!["week"], vec!["week", "week"]] {
-        let access = Access {
-            trusted: true,
-            all_in: true,
-            rolling: ids.into_iter().map(str::to_owned).collect(),
-            ..Access::default()
-        };
-        assert!(app.handle(&ws.token, Request::Settings { access }).is_err());
-        assert!(!app.workspace(&ws.token)?.access.all_in);
-        assert_eq!(fs::read(app.data.join("workspace.json"))?, saved);
-    }
-    ws.configure(Access {
-        trusted: true,
-        all_in: true,
-        rolling: vec!["week".into()],
-        ..Access::default()
-    })?;
-    ws.validate_rolling(&json!({"recovery_windows":["week", "model"]}))?;
-    assert!(
-        ws.validate_rolling(&json!({"recovery_windows":["model"]}))
-            .is_err()
-    );
-    assert!(ws.validate_rolling(&json!({})).is_err());
+fn a_choice_from_before_early_resets_were_noticed_still_counts() -> Result<()> {
+    let older = json!({"trusted":true,"allIn":true,"autoRefresh":true,"rolling":["week"]});
+    let access: Access = serde_json::from_value(older)?;
+    assert!(access.trusted && access.all_in && access.auto_refresh);
+    assert!(json!(access).get("rolling").is_none());
     Ok(())
 }
 
@@ -1049,8 +1107,6 @@ else:
             "primary,backup",
             "--live",
             "--all-in",
-            "--rolling-return",
-            "week",
         ],
         Some(json!({"version":1,"message":"Which allowance is left?"})),
     )?;
@@ -1067,7 +1123,7 @@ else:
             monitor_compute: false,
             monitor_offers: false,
             redeem_free: false,
-            rolling: if all_in { vec!["week".into()] } else { vec![] },
+            ..Access::default()
         },
     };
     let resume = || Request::ResumeLead {
@@ -1076,7 +1132,6 @@ else:
     app.handle(token, access(false))?;
     assert!(app.handle(token, resume()).is_err());
     let full = app.handle(token, access(true))?;
-    assert_eq!(full["access"]["rolling"], json!(["week"]));
     drop(app);
 
     let reopened = setup(root.path())?;
@@ -1212,7 +1267,12 @@ fn a_changed_preview_cannot_publish_and_an_untrusted_pool_cannot_execute() -> Re
         .is_err()
     );
     assert!(app.handle(token, Request::FirstMission {}).is_err());
-    app.handle(token,request(json!({"op":"settings","access":{"trusted":true,"allIn":false,"autoRefresh":false,"rolling":[]}})))?;
+    app.handle(
+        token,
+        request(
+            json!({"op":"settings","access":{"trusted":true,"allIn":false,"autoRefresh":false}}),
+        ),
+    )?;
     let draft = app.handle(token, Request::FirstMission {})?;
     let path = kit.join(draft["writable"][0].as_str().unwrap());
     let before = fs::read(&path)?;

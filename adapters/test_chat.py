@@ -2,6 +2,7 @@
 import io
 import json
 import re
+import socket
 import time
 import unittest
 from email.message import EmailMessage
@@ -210,6 +211,10 @@ class ChatTests(unittest.TestCase):
         # With no text, a phone's subject line is the message.
         self.assertEqual(box.parse(self.letter(box, body="", Subject="pause"))["text"], "pause")
 
+    def test_a_mail_tag_cannot_change_the_search_command(self):
+        for tag in ('injected" OR 1:', "injected\r\nNOOP", "injectedtag\\"):
+            self.trouble("bad_person", lambda: chat.Email(dict(EMAIL, tag=tag)))
+
     def test_html_only_mail_keeps_the_words_and_drops_marked_quotes(self):
         box = chat.Email(EMAIL)
         html = """<html><head><title>unlink</title><style>pause { color: red }</style>
@@ -227,6 +232,14 @@ class ChatTests(unittest.TestCase):
         both.set_content("jobs")
         both.add_alternative("<p>run</p>", subtype="html")
         self.assertEqual(box.parse(bytes(both))["text"], "jobs")
+
+    def test_html_mail_with_no_head_end_still_keeps_the_words(self):
+        box = chat.Email(EMAIL)
+        for page in ("<html><head><title>unlink</title><body><p>status</p></body></html>",
+                     "<html><head><title>unlink</title><div>status</div></html>"):
+            text = box.parse(self.html(box, page))["text"]
+            self.assertEqual(text, "status", page)
+            self.assertNotIn("unlink", text)
 
     def html(self, box, html):
         m = EmailMessage()
@@ -252,7 +265,7 @@ class ChatTests(unittest.TestCase):
         self.assertIn("TO", mail.searches[0])
         # An old cursor has no generation. Adopting the current one must not
         # skip the mail that was already waiting.
-        self.assertEqual(box.after, 41)
+        self.assertEqual(box.after, 99)
 
         box = chat.Email(dict(EMAIL, cursor="5:40"))
         mail = self.mailbox(9, 10, {4: kept, 11: kept})
@@ -580,6 +593,26 @@ class ChatTests(unittest.TestCase):
                 self.assertEqual(list(box.read()), [])
         self.assertEqual(len(mail.searches), 0)
 
+    def test_unrelated_mail_advances_the_cursor_and_stops_repeated_searches(self):
+        box = chat.Email(dict(EMAIL, cursor="8:40"))
+        mail = self.mailbox(8, 45, {})
+        with patch.object(box, "inbox", return_value=mail):
+            first = list(box.read())
+            for _ in range(3):
+                self.assertEqual(list(box.read()), [])
+        self.assertEqual(first, [dict(event="cursor", cursor="8:44")])
+        self.assertEqual(box.after, 44)
+        self.assertEqual(len(mail.searches), 1)
+
+    def test_ignored_mail_advances_the_stored_cursor(self):
+        box = chat.Email(dict(EMAIL, cursor="8:4"))
+        ignored = self.letter(box, Auto_Submitted="auto-replied")
+        mail = self.mailbox(8, 6, {5: ignored})
+        with patch.object(box, "inbox", return_value=mail):
+            rows = list(box.read())
+        self.assertEqual(rows, [dict(event="cursor", cursor="8:5")])
+        self.assertEqual(box.after, 5)
+
     def test_closing_stdin_stops_retrying_a_failed_open(self):
         class Fake:
             opens = 0
@@ -661,6 +694,224 @@ class ChatTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 bot.open()
         self.assertEqual(len(wire.sent), 3)
+
+    def test_call_reuses_https_connection_across_requests(self):
+        class CountingWire(Wire):
+            opens = 0
+
+            def __call__(self, host, port, timeout, context):
+                self.opens += 1
+                return super().__call__(host, port, timeout, context)
+
+        wire = CountingWire(*[(200, dict(ok=True))] * 20)
+        with patch.object(chat.http.client, "HTTPSConnection", wire):
+            for _ in range(20):
+                self.assertEqual(chat.call("discord.com", "GET", "/api/v10/users/@me", {}),
+                                 (200, dict(ok=True)))
+        self.assertEqual(wire.opens, 1)
+        self.assertEqual(len(wire.sent), 20)
+
+    def test_an_oserror_during_inbox_sign_in_closes_the_connection(self):
+        class FakeIMAP:
+            left = 0
+
+            def login(self, *_):
+                raise OSError("timed out")
+
+            def logout(self):
+                self.left += 1
+
+        mail = FakeIMAP()
+        with patch.object(chat.imaplib, "IMAP4_SSL", return_value=mail):
+            self.trouble("offline", chat.Email(EMAIL).inbox)
+        self.assertEqual(mail.left, 1)
+
+    def test_a_shut_idle_link_is_replaced_and_never_asked(self):
+        # A link the server shut while it waited: ready to read and empty.
+        class Shut:
+            asked = 0
+
+            def __init__(self):
+                end, self.sock = socket.socketpair()
+                end.close()
+
+            def request(self, *_):
+                self.asked += 1
+
+            def getresponse(self):
+                raise chat.http.client.RemoteDisconnected("shut")
+
+            def close(self):
+                self.sock.close()
+
+        wire, on = through((200, dict(ok=True)))
+        shut = Shut()
+        with on:
+            chat._POOL.conns = {"discord.com": (wire, shut)}
+            # A reply is a POST and is not asked again, so it must not go on a
+            # link that will get no answer.
+            self.assertEqual(chat.call("discord.com", "POST", "/api/v10/x", {}),
+                             (200, dict(ok=True)))
+        self.assertEqual(shut.asked, 0)
+        self.assertEqual(wire.sent, [("discord.com", "POST", "/api/v10/x", None, {})])
+
+    def test_closing_stdin_with_queued_input_stops_when_open_fails(self):
+        class Fake:
+            def open(self):
+                raise chat.Trouble("offline", 30)
+
+            def send(self, *_):
+                raise AssertionError("sent before open")
+
+        link, left = Fake(), chat.threading.Event()
+        lines = b'{"service": "fake"}\n{"chat": "1", "text": "hi"}\n'
+        with patch.dict(chat.SERVICES, fake=lambda _setup: link), \
+             patch.object(chat.sys, "stdin", io.TextIOWrapper(io.BytesIO(lines), "utf-8")), \
+             patch.object(chat.os, "_exit", lambda _code: left.set()), \
+             patch.object(chat, "say"):
+            chat.main()
+            self.assertTrue(left.wait(1))
+
+    def test_email_reuses_imap_connection_across_polls(self):
+        counts = dict(opens=0, logins=0, selects=0, logouts=0)
+        created = []
+
+        class FakeIMAP:
+            def __init__(self):
+                self.broken = False
+
+            def login(self, *_):
+                counts["logins"] += 1
+                return ("OK", [b"logged in"])
+
+            def select(self, *_args, **_kwargs):
+                counts["selects"] += 1
+                if self.broken:
+                    raise chat.imaplib.IMAP4.abort("gone")
+                return ("OK", [b"1"])
+
+            def response(self, name):
+                values = {"UIDVALIDITY": b"8", "UIDNEXT": b"41"}
+                return ("OK", [values.get(name)])
+
+            def logout(self):
+                counts["logouts"] += 1
+
+        def connect(*_args, **_kwargs):
+            counts["opens"] += 1
+            mail = FakeIMAP()
+            created.append(mail)
+            return mail
+
+        box = chat.Email(dict(EMAIL, cursor="8:40"))
+        with patch.object(chat.imaplib, "IMAP4_SSL", side_effect=connect):
+            for _ in range(20):
+                self.assertEqual(list(box.read()), [])
+            self.assertEqual(counts, dict(opens=1, logins=1, selects=20, logouts=0))
+            # A link dropped while idle is closed and replaced on the next poll.
+            created[0].broken = True
+            self.assertEqual(list(box.read()), [])
+        self.assertEqual(counts, dict(opens=2, logins=2, selects=22, logouts=1))
+
+    def test_mail_open_clears_the_cached_imap_connection_after_logout(self):
+        class FakeIMAP:
+            def __init__(self):
+                self.logged_out = False
+                self.selects = 0
+
+            def login(self, *_):
+                return ("OK", [b"logged in"])
+
+            def select(self, *_args, **_kwargs):
+                self.selects += 1
+                if self.logged_out:
+                    raise AssertionError("selected a logged-out connection")
+                return ("OK", [b"1"])
+
+            def logout(self):
+                self.logged_out = True
+
+        class FakeSMTP:
+            def quit(self):
+                pass
+
+        first, second = FakeIMAP(), FakeIMAP()
+        box = chat.Email(EMAIL)
+        with patch.object(chat.imaplib, "IMAP4_SSL", side_effect=[first, second]), \
+             patch.object(box, "outgoing", return_value=FakeSMTP()):
+            box.open()
+            self.assertIsNone(box.box)
+            self.assertIs(box.inbox(), second)
+        self.assertTrue(first.logged_out)
+        self.assertEqual(first.selects, 1)
+
+    def test_non_object_json_on_stdin_does_not_stop_replies_or_shutdown(self):
+        class Fake:
+            pause, reads = 0.01, 0
+
+            def __init__(self):
+                self.sent = []
+
+            def open(self):
+                return dict(name="spool", link="", chat=None)
+
+            def read(self):
+                self.reads += 1
+                if self.reads > 200:
+                    raise AssertionError("still polling after the engine left")
+                return []
+
+            def send(self, _chat, text, _reply):
+                self.sent.append(text)
+
+        link, left = Fake(), chat.threading.Event()
+        lines = b'{"service": "fake"}\n[]\nnull\n{"chat": "1", "text": "hi"}\n'
+        with patch.dict(chat.SERVICES, fake=lambda _setup: link), \
+             patch.object(chat.sys, "stdin", io.TextIOWrapper(io.BytesIO(lines), "utf-8")), \
+             patch.object(chat.os, "_exit", lambda _code: left.set()), \
+             patch.object(chat, "say"):
+            chat.main()
+            self.assertTrue(left.wait(5))
+        self.assertEqual(link.sent, ["hi"])
+
+    def test_email_reuses_smtp_connection_across_replies(self):
+        counts = dict(opens=0, logins=0, noops=0, sent=0, closes=0)
+        created = []
+
+        class FakeSMTP:
+            def __init__(self):
+                self.broken = False
+
+            def login(self, *_):
+                counts["logins"] += 1
+
+            def noop(self):
+                counts["noops"] += 1
+                if self.broken:
+                    raise chat.smtplib.SMTPServerDisconnected("gone")
+                return (250, b"ok")
+
+            def send_message(self, _letter):
+                counts["sent"] += 1
+
+            def close(self):
+                counts["closes"] += 1
+
+        def connect(*_args, **_kwargs):
+            counts["opens"] += 1
+            server = FakeSMTP()
+            created.append(server)
+            return server
+
+        box = chat.Email(EMAIL)
+        with patch.object(chat.smtplib, "SMTP_SSL", side_effect=connect):
+            for _ in range(20):
+                box.send("me@gmail.com", "hi", "")
+            self.assertEqual(counts, dict(opens=1, logins=1, noops=19, sent=20, closes=0))
+            # A link dropped while idle is closed and replaced on the next reply.
+            created[0].broken = True
+            box.send("me@gmail.com", "hi", "")
+        self.assertEqual(counts, dict(opens=2, logins=2, noops=20, sent=21, closes=1))
 
 
 if __name__ == "__main__":

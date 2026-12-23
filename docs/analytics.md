@@ -39,7 +39,8 @@ In a row:
 - **Tokens** is the sum of what workers reported. **Token samples** says how many did.
 - **P50** is the usual time of an answered call, and **P95** that of a slow one.
 
-A narrow terminal leaves out columns. `--json` has them all, with names such as
+A part in which nothing happened is only named, in the last lines. A narrow terminal leaves
+out columns. `--json` has them all, with names such as
 `handoffs_out` and `p50_ms`.
 
 Agents get different tasks, so a high share may only mean easy ones. To compare

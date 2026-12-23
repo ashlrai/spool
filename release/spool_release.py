@@ -571,9 +571,12 @@ def draft(tag, sha, target):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="op", required=True)
-    for name in ("gate", "extract", "sign", "assemble", "draft"):
-        commands.add_parser(name)
+    commands.add_parser("gate")
+    commands.add_parser("extract")
+    commands.add_parser("sign")
     commands.add_parser("stage").add_argument("target", choices=PLATFORMS)
+    commands.add_parser("assemble")
+    commands.add_parser("draft")
     args = parser.parse_args()
     trial = not os.environ["SPOOL_RELEASE_TAG"]
     require(not trial or args.op in ("gate", "extract", "sign", "stage"), "A trial releases nothing.")

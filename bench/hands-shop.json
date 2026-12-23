@@ -1,0 +1,45 @@
+[
+  {
+    "id": "add-an-order",
+    "steps": [
+      {"args": ["type", "Name", "Ada"], "contains": ["= \"Ada\""]},
+      {"args": ["press", "Size", "Large"], "contains": ["= \"Large\""]},
+      {"args": ["press", "Add"], "contains": ["+   text \"Large for Ada\""]}
+    ]
+  },
+  {
+    "id": "read-the-size-menu",
+    "steps": [
+      {"args": ["press", "Size"], "contains": ["choices:", "\"Small\"", "\"Large\""]}
+    ]
+  },
+  {
+    "id": "read-the-embedded-page",
+    "steps": [
+      {"args": ["wait", "Order"], "contains": ["button \"Order\" @"]}
+    ]
+  },
+  {
+    "id": "read-the-empty-order",
+    "steps": [
+      {"args": ["see"], "contains": ["window \"Shop\"", "text \"Empty\""]}
+    ]
+  },
+  {
+    "id": "find-the-last-item",
+    "steps": [
+      {"args": ["see", "Item 59"], "contains": ["row \"Item 59\""]}
+    ]
+  },
+  {
+    "id": "replace-the-order-summary",
+    "steps": [
+      {"args": ["type", "Name", "Ada"], "contains": ["= \"Ada\""]},
+      {"args": ["press", "Size", "Large"], "contains": ["= \"Large\""]},
+      {"args": ["press", "Add"], "contains": ["+   text \"Large for Ada\""]},
+      {"args": ["type", "Name", "Lee"], "contains": ["= \"Lee\""]},
+      {"args": ["press", "Size", "Small"], "contains": ["= \"Small\""]},
+      {"args": ["press", "Add"], "contains": ["-   text \"Large for Ada\"", "+   text \"Small for Lee\""]}
+    ]
+  }
+]

@@ -70,7 +70,7 @@ class CodexTests(unittest.TestCase):
         said = self.say("starts", *codex, "start")
         self.assertEqual(said, dict(state="started", id="0199-synthetic", url="https://chatgpt.com/codex"))
         self.assertEqual(self.say("starts", *codex, "look"), dict(state="working"))
-        self.assertEqual(self.say("starts", *codex, "start")["state"], "unclear")
+        self.assertEqual(self.say("starts", *codex, "start"), said)
         [call] = self.called()
         self.assertEqual(call["said"], TASK)
         self.assertEqual(call["argv"], ["exec", "--cloud", "--env", ENVIRONMENT, "--ignore-user-config",
@@ -119,6 +119,11 @@ class CodexTests(unittest.TestCase):
         self.assertEqual(self.say("starts", "codex", "--environment", ENVIRONMENT, "start")["state"], "refused")
         self.assertEqual(len(self.called()), 2)
 
+    def test_a_refused_codex_start_says_what_codex_said(self):
+        said = self.say("The model `gpt-99` does not exist.", "codex", "--environment", ENVIRONMENT, "start")
+        self.assertEqual(said["state"], "refused")
+        self.assertIn("It said: The model `gpt-99` does not exist.", said["why"])
+
     def test_a_probe_starts_nothing_and_says_what_is_missing(self):
         ready = dict(state="available", evidence="worker_ready", billing_class="subscription")
         codex, claude = ["codex", "--environment", ENVIRONMENT], ["claude", "--routine", ROUTINE]
@@ -136,6 +141,119 @@ class CodexTests(unittest.TestCase):
         self.env["PATH"] = str(self.root)
         self.assertEqual(self.say("starts", *codex, "--probe")["evidence"], "cli_missing")
         self.assertEqual(self.called(), [])
+
+    def test_codex_rejects_non_positive_seconds(self):
+        for bad in ("0", "-1"):
+            args = ["codex", "--environment", ENVIRONMENT, "--seconds", bad]
+            self.assertEqual(self.say("starts", *args, "--probe"),
+                             dict(state="unavailable", evidence="settings_missing"))
+            self.assertEqual(self.say("starts", *args, "start")["state"], "refused")
+        self.assertEqual(self.called(), [])
+
+    def test_codex_start_reads_the_log_once_while_waiting(self):
+        path = hosted.codex_log(self.job)
+        args = hosted.argparse.Namespace(environment=ENVIRONMENT, model=None, seconds=10)
+        read, real, polls = [], Path.open, [0]
+
+        def opened(target, *open_args, **options):
+            file = real(target, *open_args, **options)
+            if target == path and "r" in (open_args[0] if open_args else "r"):
+                inner = file.read
+
+                def counted(*most):
+                    data = inner(*most)
+                    read.append(len(data))
+                    return data
+
+                file.read = counted
+            return file
+
+        class FakeRun:
+            stdin = io.BytesIO()
+            poll = staticmethod(lambda: None)
+
+        def start(argv, stdout, **options):
+            stdout.write(b"Starting...\n" * 100)
+            stdout.flush()
+            return FakeRun()
+
+        def wait(_):
+            polls[0] += 1
+            if polls[0] == 5:
+                with real(path, "ab") as log:
+                    log.write(b'{"type": "thread.started", "thread_id": "0199-synthetic"}\n')
+
+        with patch.object(hosted.subprocess, "Popen", start), patch.object(hosted.time, "sleep", wait), \
+                patch.object(Path, "open", opened):
+            said = hosted.codex_start(args, self.job)
+        self.assertEqual(said["id"], "0199-synthetic")
+        self.assertEqual(sum(read), path.stat().st_size)
+
+    def test_a_refused_codex_start_reads_a_long_log_once_in_chunks(self):
+        path = hosted.codex_log(self.job)
+        args = hosted.argparse.Namespace(environment=ENVIRONMENT, model=None, seconds=10)
+        read, real = [], Path.open
+        body = (b"x" * 1000 + b"\n") * 1000 + b"The model does not exist.\n"
+
+        def opened(target, *open_args, **options):
+            file = real(target, *open_args, **options)
+            if target == path and "r" in (open_args[0] if open_args else "r"):
+                inner = file.read
+
+                def counted(*most):
+                    data = inner(*most)
+                    read.append(len(data))
+                    return data
+
+                file.read = counted
+            return file
+
+        class FakeRun:
+            stdin = io.BytesIO()
+            poll = staticmethod(lambda: 1)
+
+        def start(argv, stdout, **options):
+            stdout.write(body)
+            stdout.flush()
+            return FakeRun()
+
+        with patch.object(hosted.subprocess, "Popen", start), patch.object(Path, "open", opened), \
+                self.assertRaises(hosted.Refused) as raised:
+            hosted.codex_start(args, self.job)
+        self.assertIn("It said: The model does not exist.", str(raised.exception))
+        self.assertFalse(path.exists())
+        self.assertEqual(sum(read), len(body))
+        self.assertLessEqual(max(read), 1 << 16)
+
+    def test_codex_rejects_a_job_id_that_escapes_its_folder(self):
+        (self.root / "cloud").mkdir()
+        (self.root / "outside.jsonl").write_text('{"type": "turn.completed"}\n')
+        self.job["job"] = "../outside"
+        self.assertEqual(self.say("starts", "codex", "--environment", ENVIRONMENT, "look"), dict(state="unknown"))
+        self.job["job"] = "../new"
+        self.assertEqual(self.say("starts", "codex", "--environment", ENVIRONMENT, "start")["state"], "unclear")
+        self.assertFalse((self.root / "new.jsonl").exists())
+        self.assertEqual(self.called(), [])
+
+    def test_codex_refuses_and_cleans_up_when_cli_cannot_start(self):
+        path = hosted.codex_log(self.job)
+        args = hosted.argparse.Namespace(environment=ENVIRONMENT, model=None, seconds=10)
+        with patch.object(hosted.subprocess, "Popen", side_effect=PermissionError(13, "Permission denied")), \
+                self.assertRaises(hosted.Refused) as raised:
+            hosted.codex_start(args, self.job)
+        self.assertIn("Permission denied", str(raised.exception))
+        self.assertFalse(path.exists())
+
+    def test_codex_look_does_not_scan_path_for_the_cli(self):
+        path = hosted.codex_log(self.job)
+        path.parent.mkdir()
+        path.write_text('{"type": "turn.completed"}\n')
+        args = hosted.argparse.Namespace(maker="codex", action="look", probe=False, environment=ENVIRONMENT,
+                                         seconds=10, routine=None, organization=None, most_acus=None, model=None)
+        with patch.object(hosted.shutil, "which", wraps=hosted.shutil.which) as which, \
+                patch.object(sys, "stdin", io.StringIO(json.dumps(self.job))):
+            self.assertEqual(hosted.answer(args), dict(state="ended"))
+        self.assertEqual(which.call_count, 0)
 
 
 class ServiceTests(unittest.TestCase):
@@ -217,7 +335,10 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(said, dict(version=1, state="started", id="devin-1", url="https://app.devin.ai/sessions/1"))
         self.assertEqual(self.asked, [("POST", self.PLACE, dict(
             prompt=TASK, title="tree: Repair it", repos=["ashlrai/spool"], tags=["spool"], max_acu_limit=5))])
-        self.assertEqual(self.say(*self.DEVIN[:3], "start")["state"], "refused")
+        for bad in (self.DEVIN[:3], ["devin", "--organization", "org-1", "--most-acus", "-1"],
+                    ["devin", "--organization", "../other", "--most-acus", "5"]):
+            self.assertEqual(self.say(*bad, "--probe")["evidence"], "settings_missing")
+            self.assertEqual(self.say(*bad, "start")["state"], "refused")
         self.assertEqual(len(self.asked), 1)
 
     def test_devin_is_looked_at_and_stopped(self):
@@ -263,6 +384,52 @@ class ServiceTests(unittest.TestCase):
                 self.assertEqual(self.say("grok", "start")["state"], state)
         self.replies = [(401, {})]
         self.assertEqual(self.say(*self.DEVIN, "look")["state"], "unknown")
+
+    def test_a_probe_rejects_malformed_api_keys(self):
+        for key, args in [
+            (hosted.CLAUDE_KEY, ["claude", "--routine", ROUTINE]),
+            (hosted.DEVIN_KEY, self.DEVIN),
+            (hosted.GROK_KEY, ["grok"]),
+        ]:
+            for bad in ("short", "bad key"):
+                with self.subTest((key, bad)), patch.dict(os.environ, {key: bad}):
+                    self.assertEqual(self.say(*args, "--probe"),
+                                     dict(version=1, state="unavailable", evidence="settings_missing"))
+
+    def test_only_github_remotes_are_accepted(self):
+        for remote in (
+            "https://github.com/ashlrai/spool.git",
+            "https://keeper:secret@github.com/ashlrai/spool.git",
+            "git@github.com:ashlrai/spool.git",
+            "ssh://git@github.com/ashlrai/spool",
+        ):
+            self.assertEqual(hosted.repository(remote), "ashlrai/spool")
+        for bad in (
+            "https://notgithub.com/ashlrai/spool.git",
+            "https://evil.example/github.com/ashlrai/spool.git",
+            "git@notgithub.com:ashlrai/spool.git",
+        ):
+            with self.subTest(bad), self.assertRaises(hosted.Refused):
+                hosted.repository(bad)
+
+    def test_refused_start_names_the_missing_or_invalid_setting(self):
+        with patch.dict(os.environ, {hosted.GROK_KEY: ""}):
+            self.assertIn(hosted.GROK_KEY, self.say("grok", "start")["why"])
+        self.assertIn("--routine", self.say("claude", "--routine", "main", "start")["why"])
+        self.assertIn("--most-acus", self.say("devin", "--organization", "org-1", "start")["why"])
+
+    def test_untrusted_session_urls_fall_back_to_the_makers_page(self):
+        for maker, args, reply in [
+            ("claude", ["claude", "--routine", ROUTINE],
+             (200, dict(claude_code_session_id="session_1", claude_code_session_url="https://evil.example/s"))),
+            ("devin", self.DEVIN,
+             (200, dict(session_id="devin-1", url="javascript:alert(1)"))),
+            ("grok", ["grok"],
+             (201, dict(agent=dict(id="bc-1", url="https://cursor.com/agents/1\nfake")))),
+        ]:
+            with self.subTest(maker):
+                self.replies = [reply]
+                self.assertEqual(self.say(*args, "start")["url"], hosted.PAGES[maker])
 
 
 if __name__ == "__main__":

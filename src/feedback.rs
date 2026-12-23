@@ -125,7 +125,8 @@ impl Feedback {
         let allowed = |(id, reply): (&String, &Reply)| {
             let reader = id.split('-').nth(1) == Some("reader");
             let mut edited = reply.edits.keys();
-            edited.all(|path| !reader && m.writable.contains(path))
+            (reader || !reply.edits.is_empty())
+                && edited.all(|path| !reader && m.writable.contains(path))
         };
         ensure!(
             rec.replies.iter().all(allowed),

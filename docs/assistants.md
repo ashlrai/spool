@@ -4,8 +4,10 @@ Any assistant that can run a command can work with Spool. Give it the
 [Spool skill](../skills/spool/SKILL.md), which says how to look, plan, run and
 report. It installs nothing and opens no account.
 
-> Read skills/spool/SKILL.md. Run `spool community demo` offline and check its result in a
-> new file. Tell me which worker got more calls and why. Leave my pool alone.
+> Read skills/spool/SKILL.md. Run `spool up spool-demo`, which needs no account. Tell me
+> which way of working got the next job and why. Leave my pool alone.
+
+`spool community demo` solves one of the public challenges offline, for practice.
 
 To set up Spool for a project, give it this:
 
@@ -29,7 +31,7 @@ The program has all of these pages. They fit its version and need no network:
 
 ```sh
 spool docs --find "use two accounts"
-spool docs vault#keys-and-accounts
+spool docs vault#one-vault-for-everything
 ```
 
 The first line prints the three places that answer best, with their text, and the commands

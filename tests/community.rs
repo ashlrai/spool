@@ -585,6 +585,22 @@ fn weekly_prompts_state_that_the_hourly_budget_covers_a_call_of_b() {
 }
 
 #[test]
+fn size_one_prompts_use_singular_units() {
+    let tmp = tempfile::tempdir().unwrap();
+    for (id, phrase) in [
+        ("alias-1", "exactly 1 call from c."),
+        ("tie-1", "lose exactly 1 call in"),
+        ("weekly-1", "gets exactly 1 call from"),
+        ("pause-1", "exactly 1 minute after"),
+        ("turn-1", "exactly 1 minute longer"),
+    ] {
+        let raw = invoke(tmp.path(), &["community", "prompt", id], 0);
+        let prompt = String::from_utf8(raw).unwrap();
+        assert!(prompt.contains(phrase), "{id}: {prompt}");
+    }
+}
+
+#[test]
 fn covered_challenges_allow_offline_practice_but_never_generate_a_duplicate_patch() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
@@ -859,4 +875,31 @@ fn demo_with_an_output_path_ending_in_a_slash_skips_the_offline_worker() {
     let msg = reply["error"].as_str().unwrap();
     assert!(msg.contains("--out") && msg.contains("filename"), "{msg}");
     assert!(!root.join("PRIVATE new").exists());
+}
+
+#[test]
+fn export_refuses_a_directory_as_the_mission_without_leaking_paths() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let prep = cli(
+        root,
+        &["community", "prepare", "alias-1", "work", "--practice"],
+    );
+    let pool = prep["pool"].as_str().unwrap();
+    fs::create_dir(root.join("PRIVATE dir")).unwrap();
+    assert_eq!(
+        refusal(
+            root,
+            &[
+                "--pool",
+                pool,
+                "community",
+                "export",
+                "once",
+                "--mission",
+                "PRIVATE dir",
+            ]
+        ),
+        "expected a mission file"
+    );
 }

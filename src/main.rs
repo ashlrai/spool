@@ -18,6 +18,7 @@ mod crashes;
 mod credit;
 mod docs;
 mod engine;
+mod extra;
 mod factories;
 mod feedback;
 mod fleet;
@@ -287,7 +288,7 @@ enum Command {
         #[arg(long, requires = "uses", value_name = "TIME")]
         until: Option<String>,
         /// Connect one more agent. Repeat for more.
-        #[arg(long, requires = "project", value_delimiter = ',', value_parser = agents::names(), conflicts_with_all = ["off", "on", "uses"])]
+        #[arg(long, value_delimiter = ',', value_parser = agents::names(), conflicts_with_all = ["off", "on", "uses"])]
         connect: Vec<String>,
         /// Git repository it works in, in a copy of it.
         #[arg(long, requires = "connect", value_name = "PATH")]
@@ -298,6 +299,9 @@ enum Command {
         /// Read what is left of its plan, and give it work only then. Repeat for more.
         #[arg(long, requires = "connect", value_delimiter = ',', value_parser = ["muse"])]
         track: Vec<String>,
+        /// Pin a model for --connect claude-console.
+        #[arg(long, requires = "connect", conflicts_with_all = ["project", "track", "may_cost_money"])]
+        anthropic_model: Option<String>,
     },
     /// See which workers can take work now, and why others cannot.
     Doctor {
@@ -345,12 +349,6 @@ enum Command {
         /// Poll only these collectors, retaining other readings. Repeat per source.
         #[arg(long, requires = "refresh", value_name = "NAME", value_delimiter = ',')]
         collector: Vec<String>,
-        /// Confirm one return per subscription period across two fresh polls. Repeat per window.
-        #[arg(long, requires = "refresh", value_name = "ID", value_delimiter = ',')]
-        recover_window: Vec<String>,
-        /// Confirm each return after exhaustion in the same subscription period. Repeat per window.
-        #[arg(long, requires = "refresh", value_name = "ID", value_delimiter = ',')]
-        rolling_return: Vec<String>,
     },
     /// Say what is left of a credit that ends, as its page shows it.
     Credit(credit::Options),
@@ -416,6 +414,8 @@ enum Command {
     CheckLead,
     #[command(hide = true)]
     CheckReading,
+    #[command(hide = true)]
+    CheckOffer { original: PathBuf },
     #[command(hide = true)]
     CheckVerdict,
     /// Runs checks for the Spool on another computer, which starts it over SSH.
@@ -486,10 +486,17 @@ fn app(cli: Cli) -> Result<Value> {
     if matches!(cmd, Command::CheckReading) {
         return news::check_reading();
     }
+    if let Command::CheckOffer { original } = &cmd {
+        return offers::check(original);
+    }
     let cmd = match cmd {
-        Command::Check(options) => return checks::run(options, &cli.pool),
+        Command::Check(options) => {
+            let person = std::io::IsTerminal::is_terminal(&std::io::stdout()) && !cli.json;
+            return checks::run(options, &cli.pool, person);
+        }
+        Command::Hands(ref options) if options.computer_only()? => return options.run_computer(),
         Command::Away => return checks::serve(),
-        Command::Vault { action } => return vault::run(action),
+        Command::Vault { action } => return vault::run(action, &cli.pool),
         Command::Account { action } => return accounts::run(action),
         Command::As(options) => return accounts::act(options),
         Command::Factories(options) => return factories::run(options, &cli.pool),
@@ -599,8 +606,13 @@ fn app(cli: Cli) -> Result<Value> {
             patch::emit(state, mission, id)?;
             return Ok(Value::Null);
         }
-        Command::Trace(trace::Options { id: Some(id), .. }) => {
-            trace::print(state, id)?;
+        Command::Trace(trace::Options {
+            id: Some(id),
+            hands_outcomes,
+            ..
+        }) => {
+            let person = std::io::IsTerminal::is_terminal(&std::io::stdout()) && !cli.json;
+            trace::print(state, id, *hands_outcomes, person)?;
             return Ok(Value::Null);
         }
         Command::Status(overview::Options { id: Some(id), .. }) => {
@@ -795,21 +807,12 @@ fn app(cli: Cli) -> Result<Value> {
         Command::Usage {
             refresh,
             collector,
-            recover_window,
-            rolling_return,
             watch,
             table,
             pace,
         } => {
             let snapshot = || -> Result<Value> {
-                let mut value = meter::usage(
-                    &pool,
-                    state,
-                    refresh,
-                    &recover_window,
-                    &rolling_return,
-                    &collector,
-                )?;
+                let mut value = meter::usage(&pool, state, refresh, &collector)?;
                 if pace {
                     pace::add_report(&pool, &mut value);
                 }
@@ -863,10 +866,23 @@ fn app(cli: Cli) -> Result<Value> {
             project,
             may_cost_money,
             track,
+            anthropic_model,
         } => {
+            if let Some(model) = anthropic_model {
+                ensure!(
+                    connect == [init::CONSOLE],
+                    "--anthropic-model needs --connect claude-console"
+                );
+                return init::add_console(&path, state, pool, &model);
+            }
+            ensure!(
+                !connect.iter().any(|id| id == init::CONSOLE),
+                "--connect claude-console needs --anthropic-model MODEL"
+            );
             if let Some(project) = project {
                 return agents::add(&path, &connect, &project, &track, may_cost_money);
             }
+            ensure!(connect.is_empty(), "--connect needs --project REPOSITORY");
             let chose = !uses.is_empty();
             if !off.is_empty() || !on.is_empty() || chose {
                 let until = until.map(|time| share::end(&time, now())).transpose()?;
@@ -1049,6 +1065,7 @@ impl Command {
                 Self::Prove(_)
                     | Self::CheckLead
                     | Self::CheckReading
+                    | Self::CheckOffer { .. }
                     | Self::CheckVerdict
                     | Self::Hands(_)
             ),
@@ -1163,6 +1180,7 @@ fn serve() -> std::process::ExitCode {
             options.table.then_some(overview::table)
         }
         Some(Command::Activity(_)) if person => Some(activity::table),
+        Some(Command::Check(_)) if person => Some(checks::text),
         Some(Command::Improve {
             action: queue::improve::Action::Status { .. },
         }) if person => Some(queue::improve::newest::text),

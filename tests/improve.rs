@@ -247,6 +247,208 @@ impl Factory {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn recurring_repairs_open_one_tested_pr_per_new_advisory_within_the_hour() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let f = Factory::new();
+    let root = f.root().canonicalize().unwrap();
+    let app = root.join("app");
+    let cases = [
+        ("npm", ["package-lock.json", "package.json"], "test.py"),
+        ("go", ["go.mod", "go.sum"], "module_test.go"),
+        ("cargo", ["Cargo.lock", "Cargo.toml"], "project.rs"),
+        ("pypi", ["Pipfile", "Pipfile.lock"], "test_project.py"),
+        ("rubygems", ["Gemfile", "Gemfile.lock"], "Rakefile"),
+    ];
+    let helper = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/repair_loop.py");
+    let out = Command::new(PYTHON)
+        .args(["-B", "-c", "import sys; print(sys.executable)"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let python = String::from_utf8(out.stdout).unwrap();
+    let seeded = Command::new(python.trim())
+        .arg("-B")
+        .arg(&helper)
+        .arg("seed")
+        .arg(&app)
+        .output()
+        .unwrap();
+    assert!(
+        seeded.status.success(),
+        "{}",
+        String::from_utf8_lossy(&seeded.stderr)
+    );
+    f.commit("Five repair fixtures");
+    let original = f.git(&["rev-parse", "main"]);
+    let origin = root.join("remote.git");
+    f.git(&["clone", "-q", "--bare", ".", origin.to_str().unwrap()]);
+    f.git(&["remote", "add", "origin", origin.to_str().unwrap()]);
+    f.git(&["clone", "-q", ".", "../upstream"]);
+    fs::write(root.join("upstream/merged.txt"), "An upstream change\n").unwrap();
+    f.git(&["-C", "../upstream", "add", "merged.txt"]);
+    f.git(&["-C", "../upstream", "commit", "-qm", "An upstream change"]);
+    let baseline = f.git(&["-C", "../upstream", "rev-parse", "HEAD"]);
+    let mut program = json!({"budget":1,"areas":[]});
+    for (ecosystem, files, test) in cases {
+        program["areas"].as_array_mut().unwrap().push(json!({
+            "id": ecosystem, "files": files, "tests": [test], "test": [PYTHON, "-V"]
+        }));
+        program[format!("{ecosystem}_repairs")] = json!(ecosystem);
+        program[format!("{ecosystem}_repair_prs")] = json!("main");
+    }
+    f.program(program.clone());
+    let help = f.run(&["improve", "run", "--help"]);
+    assert!(help.status.success());
+    let help = String::from_utf8(help.stdout).unwrap();
+    let (_, interval) = help.split_once("--interval-seconds").unwrap();
+    let (_, default) = interval.split_once("[default: ").unwrap();
+    let default_interval: f64 = default.split_once(']').unwrap().0.parse().unwrap();
+    fs::create_dir(root.join("bin")).unwrap();
+    for (name, mode) in [("python3", "adapter"), ("gh", "forge")] {
+        let wrapper = root.join("bin").join(name);
+        fs::write(
+            &wrapper,
+            format!(
+                "#!/bin/sh\nexec \"{}\" -B \"{}\" {mode} \"{}\" \"$@\"\n",
+                python.trim(),
+                helper.display(),
+                root.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    f.json(&["improve", "run", "improve.json", "--plan"]);
+    assert!(!root.join("npm.queries").exists());
+    fs::write(root.join("stop-after-repeat"), env!("CARGO_BIN_EXE_spool")).unwrap();
+    let report = f.json(&[
+        "improve",
+        "run",
+        "improve.json",
+        "--for-seconds",
+        "180",
+        "--interval-seconds",
+        "1",
+    ]);
+    assert_ne!(report["repairs"]["status"], "error", "{report}");
+    assert_eq!(report["status"], "stopped", "{report}");
+    let published: u64 = fs::read_to_string(root.join("published"))
+        .expect("the loop never made its initial advisory scan")
+        .parse()
+        .unwrap();
+    let remote = |args: &[&str]| {
+        let git_dir = format!("--git-dir={}", origin.display());
+        f.git(&[&[git_dir.as_str()][..], args].concat())
+    };
+    for (ecosystem, files, _) in cases {
+        assert_eq!(
+            report["repairs"]["ecosystems"][ecosystem]["proposals"][0]["delivery"]["status"],
+            "already_opened",
+            "{report}"
+        );
+        let queries = fs::read_to_string(root.join(format!("{ecosystem}.queries"))).unwrap();
+        assert!(queries.starts_with("0\n"), "{ecosystem}: {queries:?}");
+        assert!(
+            queries.lines().filter(|query| *query == "1").count() >= 4,
+            "{ecosystem} did not check and test on two passes after publication: {queries:?}"
+        );
+        let receipt: Value =
+            serde_json::from_slice(&fs::read(root.join(format!("{ecosystem}.pull"))).unwrap())
+                .unwrap();
+        let head = receipt["head"].as_str().unwrap();
+        assert_eq!(
+            remote(&[
+                "for-each-ref",
+                "--format=%(refname:short)",
+                &format!("refs/heads/spool/{ecosystem}-repair-prs/")
+            ]),
+            head
+        );
+        assert_eq!(remote(&["rev-parse", &format!("{head}^")]), baseline);
+        assert_eq!(
+            remote(&["diff", "--name-only", &baseline, head]),
+            files.join("\n")
+        );
+        let opened = receipt["at"].as_u64().unwrap();
+        let seconds = opened.checked_sub(published).unwrap() as f64 / 1e9;
+        let bound = default_interval + seconds;
+        println!("{ecosystem}: {seconds:.3} s advisory to PR; {bound:.3} s with default interval");
+        assert!(bound < 3600.0, "{ecosystem}: {bound:.3} s");
+    }
+    assert_eq!(remote(&["rev-parse", "main"]), baseline);
+    assert_eq!(f.git(&["rev-parse", "main"]), original);
+
+    let go_queries = fs::read(root.join("go.queries")).unwrap();
+    fs::write(root.join("stop-after-npm"), env!("CARGO_BIN_EXE_spool")).unwrap();
+    let stopped = f.json(&["improve", "run", "improve.json"]);
+    assert_eq!(stopped["status"], "stopped", "{stopped}");
+    let delivered = root.join("delivery-after-stop").exists();
+    let scanned = fs::read(root.join("go.queries")).unwrap() != go_queries;
+    assert!(
+        !delivered && !scanned,
+        "after stop: delivery={delivered}, next scan={scanned}"
+    );
+    fs::remove_file(root.join("stop-after-npm")).unwrap();
+    fs::remove_file(root.join("stop-sent")).unwrap();
+
+    for (ecosystem, _, _) in cases.into_iter().skip(1) {
+        let settings = program.as_object_mut().unwrap();
+        settings.remove(&format!("{ecosystem}_repairs"));
+        settings.remove(&format!("{ecosystem}_repair_prs"));
+    }
+    f.program(program);
+
+    fs::write(root.join("stop-after-npm"), env!("CARGO_BIN_EXE_spool")).unwrap();
+    let stopped = f.json(&["improve", "run", "improve.json"]);
+    let report = &stopped["repairs"];
+    assert_eq!(stopped["status"], "stopped", "{stopped}");
+    assert_eq!(report["status"], "stopped", "{report}");
+    assert_eq!(report["repairs"][0]["status"], "tested", "{report}");
+    assert_eq!(report["proposals"], json!([]), "{report}");
+    assert!(report.get("ecosystems").is_none(), "{report}");
+    fs::remove_file(root.join("stop-after-npm")).unwrap();
+    fs::remove_file(root.join("stop-sent")).unwrap();
+
+    let warned = f.run(&[
+        "improve",
+        "run",
+        "improve.json",
+        "--interval-seconds",
+        "3600",
+    ]);
+    assert!(warned.status.success(), "{:?}", warned);
+    let report: Value = serde_json::from_slice(&warned.stdout).unwrap();
+    assert_eq!(report["repairs"]["opened"], 0, "{report}");
+    let stderr = String::from_utf8_lossy(&warned.stderr);
+    assert!(
+        stderr.contains("the one-hour target is not guaranteed"),
+        "{stderr}"
+    );
+
+    f.json(&["queue", "pause"]);
+    let queries = fs::read(root.join("npm.queries")).unwrap();
+    let began = std::time::Instant::now();
+    let paused = f.json(&[
+        "improve",
+        "run",
+        "improve.json",
+        "--for-seconds",
+        "3",
+        "--interval-seconds",
+        "1",
+    ]);
+    assert!(paused.get("repairs").is_none(), "{paused}");
+    assert_eq!(fs::read(root.join("npm.queries")).unwrap(), queries);
+    assert!(
+        began.elapsed() >= std::time::Duration::from_secs(3),
+        "the paused loop exited early after {:?}: {paused}",
+        began.elapsed()
+    );
+}
+
 #[test]
 fn an_accepted_change_lands_on_its_own_branch_and_the_checkout_never_moves() {
     let f = Factory::new();

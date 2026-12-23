@@ -946,14 +946,10 @@ fn discovery_refusals_name_the_mission_and_missing_requirement() {
     for (bad, expected, other) in [
         (
             "verify_hints",
-            "approved verifier hints",
+            "needs verify_hints",
             "distinct writable files",
         ),
-        (
-            "writable",
-            "distinct writable files",
-            "approved verifier hints",
-        ),
+        ("writable", "distinct writable files", "needs verify_hints"),
     ] {
         let d = suite(&[(&["a"], 1), (&["b"], 1)], 2, 2);
         d.edit("job-1.json", |m| {
@@ -1030,4 +1026,21 @@ fn a_symlink_cannot_send_an_outside_file_to_a_job() {
     fs::remove_file(&live).unwrap();
     d.write(FIRST, &original);
     assert_eq!(d.run(SCAN)["counts"], json!({"queued":1}));
+}
+
+#[test]
+fn repeated_discovery_reuses_persisted_clean_results_until_input_changes() {
+    let d = Example::new();
+    d.single("src/clean.py");
+    d.prepend(
+        "check.py",
+        "with (root / 'checks').open('a') as log: print(sys.argv[1], file=log)",
+    );
+    for _ in 0..10 {
+        assert_eq!(d.run(SCAN)["counts"], json!({"clean":1}));
+    }
+    assert_eq!(d.read("checks").lines().count(), 1);
+    d.write("src/clean.py", &d.read(FIRST));
+    assert_eq!(d.run(SCAN)["counts"], json!({"queued":1}));
+    assert_eq!(d.read("checks").lines().count(), 3);
 }

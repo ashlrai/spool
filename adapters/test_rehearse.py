@@ -87,6 +87,11 @@ class Rehearsal(unittest.TestCase):
         self.assertEqual(json.loads(said["lines"][0])["where"], "ROOM")
         self.assertIn(rehearse.MARK, said["lines"][1])
 
+    def test_project_subagent_option_is_left_out_of_the_text_rehearsal(self):
+        prefix = [sys.executable, "-I", WORKER, "claude", "--allow-remote"]
+        provider, words = rehearse.job([*prefix, "--project", "/nowhere", "--no-subagents", "--model", "sonnet"])
+        self.assertEqual((provider, words), ("claude", [*prefix, "--model", "sonnet", "--timeout", "60"]))
+
     def test_the_last_version_that_its_installer_kept_is_tried_too(self):
         versions = self.bin.parent / ".local/share/claude/versions"
         versions.mkdir(parents=True)

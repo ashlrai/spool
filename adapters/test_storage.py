@@ -368,6 +368,22 @@ class StorageTests(unittest.TestCase):
             os.link(folder / "debug/deps/libapp.rlib", folder / "debug/libapp.rlib")
         self.assertEqual(self.sweep()["kinds"], once)
 
+    def test_a_cache_root_listed_twice_is_not_scanned_twice(self):
+        folder = self.target()
+        self.given["CACHES"] = [str(self.work), str(self.work)]
+        scanned = []
+        scandir = os.scandir
+
+        def counting(path):
+            scanned.append(path)
+            return scandir(path)
+
+        models = storage.argparse.Namespace(found={})
+        with self.later(24), patch.object(storage.os, "scandir", counting):
+            rows = list(storage.Storage(60).caches(models))
+        self.assertEqual([row.path for row in rows], [str(folder)])
+        self.assertEqual(scanned.count(str(self.work)), 1)
+
     def test_another_disk_is_left_alone(self):
         folder = self.target()
         look, lstat = storage.Storage.look, os.lstat
@@ -550,6 +566,26 @@ class StorageTests(unittest.TestCase):
         self.assertTrue((other / "t/output").exists())
         self.assertIsNone(seen)
 
+    @unittest.skipUnless(POSIX, "links")
+    def test_a_lock_behind_a_link_is_not_opened(self):
+        folder = self.target()
+        told, row = self.seen(folder)
+        outside = self.file(self.precious.parent / ".cargo-lock", b"")
+        shutil.rmtree(folder / "debug")
+        (folder / "debug").symlink_to(self.precious.parent, target_is_directory=True)
+        with patch.object(storage.os, "open", wraps=os.open) as opened:
+            self.assertEqual(told.remove(row), 0)
+        self.assertEqual(opened.call_count, 0)
+        self.assertTrue(outside.exists())
+
+    @unittest.skipUnless(POSIX, "links")
+    def test_hold_opens_a_lock_under_a_linked_folder(self):
+        folder = self.target()
+        link = self.root / "linked"
+        link.symlink_to(folder, target_is_directory=True)
+        handle = storage.hold(str(link / "debug/.cargo-lock"))
+        os.close(handle)
+
     def test_a_folder_that_changed_since_the_look_is_put_back(self):
         def build_started(folder):
             self.addCleanup(os.close, storage.hold(str(folder / "debug/.cargo-lock")))
@@ -579,6 +615,31 @@ class StorageTests(unittest.TestCase):
                 before = sorted(p.relative_to(folder) for p in folder.rglob("*"))
                 self.assertEqual(told.remove(row), 0)
                 self.assertEqual(sorted(p.relative_to(folder) for p in folder.rglob("*")), before)
+
+    def test_a_build_that_stays_keeps_its_list(self):
+        (self.root / "clones/app").mkdir(parents=True)
+        build = self.cache(self.root / "clones/app") / "built/unit/0"
+        listed = build.with_suffix(".json")
+        told, row = self.seen(build, "checks", build=True)
+        with patch.object(storage, "opened", return_value=None):
+            self.assertEqual(told.remove(row), 0)
+        self.assertTrue(build.exists() and listed.exists())
+        told, row = self.seen(build, "checks", build=True)
+        with patch.object(storage, "opened", return_value={row.key}):
+            self.assertEqual(told.remove(row), 0)
+        self.assertTrue(build.exists() and listed.exists())
+        told, row = self.seen(build, "checks", build=True)
+        with patch.object(storage.os, "rename", side_effect=OSError):
+            self.assertEqual(told.remove(row), 0)
+        self.assertTrue(build.exists() and listed.exists())
+        told, row = self.seen(build, "checks", build=True)
+        time.sleep(0.02)
+        self.file(build / "target/debug/new", b"new")
+        self.assertEqual(told.remove(row), 0)
+        self.assertTrue(build.exists() and listed.exists())
+        told, row = self.seen(build, "checks", build=True)
+        self.assertGreater(told.remove(row), 0)
+        self.assertFalse(build.exists() or listed.exists())
 
     def test_a_build_that_starts_in_the_middle_keeps_its_new_folder(self):
         for unsure in (False, True):
@@ -645,6 +706,43 @@ class StorageTests(unittest.TestCase):
             self.assertIsNone(self.opened(), "this program itself has to be on the list")
         self.assertTrue((folder / storage.TAG).exists() and (work / "t/output").exists())
 
+    def test_a_folder_that_cannot_go_is_not_walked_again_during_removal(self):
+        folder = self.target()
+        for n in range(10):
+            self.file(folder / f"debug/deps/crate_{n}/lib.rlib")
+        told, row = self.seen(folder)
+        scanned = []
+        scandir = os.scandir
+
+        def counting(path):
+            scanned.append(path)
+            return scandir(path)
+
+        for busy in (None, {row.key}):
+            with patch.object(storage, "opened", return_value=busy), patch.object(storage.os, "scandir", counting):
+                self.assertEqual(told.remove(row), 0)
+        self.assertEqual(len(scanned), 0)
+        self.assertTrue((folder / "debug/deps/crate_0/lib.rlib").exists())
+
+    def test_a_folder_that_changed_is_not_walked_again_during_removal(self):
+        folder = self.target()
+        for n in range(20):
+            self.file(folder / f"debug/deps/crate_{n}/lib.rlib")
+        told, row = self.seen(folder)
+        self.file(folder / "report.txt", b"new")
+        os.utime(folder, (row.used + 1, row.used + 1))
+        scanned = []
+        scandir = os.scandir
+
+        def counting(path):
+            scanned.append(path)
+            return scandir(path)
+
+        with patch.object(storage.os, "scandir", counting):
+            self.assertEqual(told.remove(row), 0)
+        self.assertEqual(len(scanned), 0)
+        self.assertTrue((folder / "report.txt").exists())
+
     def test_malformed_lsof_output_is_treated_as_unknown(self):
         for output in (b"\n", b"p1\nDnothex\ni2\n"):
             run = storage.subprocess.CompletedProcess([], 0, stdout=output)
@@ -695,7 +793,17 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(self.freed("--free", "all", "--leftovers", hours=0), {"checks", "leftovers"})
         self.assertEqual(list(self.root.rglob(".spool-removing-*")), [])
 
-    def pulled(self, store, name, *layers, tree="manifests/registry.ollama.ai"):
+    def test_an_interrupted_work_removal_is_not_counted_as_a_leftover(self):
+        folder = self.made()
+        told, row = self.seen(folder, "work")
+        with patch.object(storage.shutil, "rmtree", side_effect=KeyboardInterrupt), \
+                self.assertRaises(KeyboardInterrupt):
+            told.remove(row)
+        report = self.sweep()["kinds"]
+        self.assertEqual(report["work"]["items"], 1)
+        self.assertNotIn("leftovers", report)
+
+    def pulled(self, store, name, *layers, tree="manifests/registry.ollama.ai"): 
         """What Ollama leaves of a model whose layers have these names and sizes."""
         layers = [dict(digest=digest, size=size) for digest, size in layers]
         self.file(store / tree / "library" / name.replace(":", "/"), json.dumps(dict(layers=layers)).encode())
@@ -749,12 +857,45 @@ class StorageTests(unittest.TestCase):
             "Chat-4bit": ([["LM Studio", "Chat-4bit"], ["oMLX", "fast"]], 7200, False),
             "own": ([["oMLX", "own"]], None, False), "Earlier prompts": ([], None, True)})
 
+    def test_a_tagged_folder_that_holds_models_is_never_taken(self):
+        # Hugging Face tags the folder that keeps every model it downloaded.
+        hub = self.root / "cache/huggingface/hub"
+        kept = self.file(hub / "models--org--name/snapshots/1/model.safetensors")
+        self.file(hub / storage.TAG, SIGNED)
+        cache = self.root / "cache/other"
+        self.file(cache / "debug/lib")
+        self.file(cache / storage.TAG, SIGNED)
+        self.given["CACHES"] = [str(self.root / "cache")]
+        self.assertIn("org/name", self.models())
+        self.assertEqual(self.sweep()["kinds"]["caches"]["items"], 1, "what holds models is no cache")
+        self.assertEqual(self.freed("--free", "all"), {"caches"})
+        self.assertFalse(cache.exists())
+        self.assertTrue(kept.exists())
+
+    def test_a_tagged_model_folder_is_never_taken(self):
+        model = self.root / "cache/huggingface/hub/models--org--name"
+        kept = self.file(model / "snapshots/1/model.safetensors")
+        self.file(model / storage.TAG, SIGNED)
+        self.given["CACHES"] = [str(self.root / "cache")]
+        self.assertIn("org/name", self.models())
+        self.assertNotIn("caches", self.sweep()["kinds"])
+        self.assertEqual(self.freed("--free", "all"), set())
+        self.assertTrue(kept.exists())
+
     def test_a_keeper_that_changed_hides_no_other(self):
         self.file(self.home / ".ollama/models/manifests/registry.ollama.ai/library/m/latest", b"no list")
         self.file(self.home / ".lmstudio/models/maker/Chat-4bit/model.safetensors")
         report = self.sweep("--free", 0)
         self.assertEqual([row["name"] for row in report["models"]], ["Chat-4bit"])
         self.assertEqual(report["refused"], {"~/.ollama": "keeps its models in a way that Spool does not know"})
+
+    def test_missing_sqlite3_hides_no_omlx_models(self):
+        self.file(self.home / ".omlx/models/own/model.safetensors")
+        self.file(self.home / ".omlx/usage.sqlite3", b"")
+        with patch.dict(sys.modules, {"sqlite3": None}):
+            report = self.sweep("--free", 0)
+        self.assertEqual([row["name"] for row in report["models"]], ["own"])
+        self.assertEqual(report["refused"], {})
 
     def test_a_server_of_ollama_is_asked_and_one_that_is_gone_says_nothing(self):
         with socket.socket() as free:
@@ -764,6 +905,11 @@ class StorageTests(unittest.TestCase):
             server.return_value.getresponse.return_value.read.return_value = b'{"models": [{"name": "m"}]}'
             self.assertEqual(self.ask(11435, "ps"), [{"name": "m"}])
             server.return_value.request.assert_called_once_with("GET", "/api/ps")
+
+    def test_a_server_of_ollama_with_null_models_says_nothing(self):
+        with patch.object(storage.http.client, "HTTPConnection") as server:
+            server.return_value.getresponse.return_value.read.return_value = b'{"models": null}'
+            self.assertEqual(self.ask(11435, "ps"), [])
 
     @unittest.skipUnless(POSIX, "folder locks")
     def test_the_engine_sends_it_as_text_and_only_one_cleans_at_a_time(self):

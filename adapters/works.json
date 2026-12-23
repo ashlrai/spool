@@ -1,0 +1,26 @@
+{
+  "models": [
+    {"name": "OpenAI", "mark": "openai", "how": "Answers with a key, and Spool counts what is left of the credit. `--connect openai`", "page": "docs/providers.md#api-credits"},
+    {"name": "Anthropic", "mark": "anthropic", "how": "Answers with a key, and Spool counts what is left of the credit. `--connect anthropic`", "page": "docs/providers.md#api-credits"},
+    {"name": "xAI", "mark": "xai", "how": "Answers with a key in `XAI_API_KEY`. You add this worker by hand.", "page": "docs/providers.md#api-credits"},
+    {"name": "Meta", "mark": "meta", "how": "Its Muse models answer with a key in `META_API_KEY`. You add this worker by hand.", "page": "docs/providers.md#api-credits"},
+    {"name": "Z.ai", "mark": "zai", "how": "Answers from your coding plan, and Spool reads what is left of it. `--connect glm`", "page": "docs/providers.md#zai-coding-plan"},
+    {"name": "Ollama", "mark": "ollama", "how": "Any model you have at home. `spool init my-pool --model NAME`", "page": "docs/providers.md#local-models"},
+    {"name": "LM Studio", "mark": "lmstudio", "how": "Any model it serves on your computer. `spool init my-pool --model NAME --port PORT`", "page": "docs/providers.md#choose-the-accounts"},
+    {"name": "vLLM", "mark": "vllm", "how": "Any model it serves on your computer. `spool init my-pool --model NAME --port PORT`", "page": "docs/providers.md#choose-the-accounts"}
+  ],
+  "chat": [
+    {"name": "Telegram", "mark": "telegram", "how": "Ask, steer and get news through a bot of your own. `spool remote chat add telegram`", "page": "docs/chat.md#set-it-up"},
+    {"name": "Slack", "mark": "slack", "how": "Ask, steer and get news through an app of your own. `spool remote chat add slack`", "page": "docs/chat.md#set-it-up"},
+    {"name": "Discord", "mark": "discord", "how": "Ask, steer and get news through a bot of your own. `spool remote chat add discord`", "page": "docs/chat.md#set-it-up"},
+    {"name": "Gmail", "mark": "gmail", "how": "Ask, steer and get news by email, from iCloud and Fastmail too. `spool remote chat add email`", "page": "docs/chat.md#set-it-up"},
+    {"name": "iMessage", "mark": "apple", "how": "Sends a message that you have read, through a shortcut on your Mac. It cannot read an answer.", "page": "docs/bus.md#send-through-imessage"}
+  ],
+  "places": [
+    {"name": "Mac", "mark": "apple", "how": "The app, the command line and every agent here. It reaches your other ones over SSH.", "page": "docs/three-macs.md"},
+    {"name": "Linux", "mark": "linux", "how": "The app, the command line and every agent here. It reaches your other ones over SSH.", "page": "docs/three-macs.md"},
+    {"name": "Windows", "mark": "microsoft", "how": "The app and the command line. An agent that works in a copy of your project needs WSL2.", "page": "docs/providers.md#on-windows"},
+    {"name": "Tailscale", "mark": "tailscale", "how": "Opens the page for your phone, and nobody else can reach it. `spool remote serve`", "page": "docs/phone.md#set-it-up"},
+    {"name": "GitHub", "mark": "github", "how": "Offers jobs as issues, checks what answers them and merges what is good, once you allow it.", "page": "docs/hosted.md"}
+  ]
+}

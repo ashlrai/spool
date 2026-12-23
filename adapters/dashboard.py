@@ -7,9 +7,11 @@ Use an IANA timezone matching the display. No background sign-in or requests.
 """
 
 import argparse
+import contextlib
 from datetime import datetime, timedelta
 from fractions import Fraction
 import hashlib
+import io
 import json
 from pathlib import Path
 import re
@@ -135,6 +137,15 @@ def claude_meter(value):
     return (total - used) * 10000 // total
 
 
+def meter_row(row):
+    require(
+        isinstance(row, (list, tuple))
+        and len(row) == 3
+        and all(isinstance(cell, str) for cell in row)
+    )
+    return row
+
+
 def fingerprint(data):
     raw = json.dumps(data, separators=(",", ":"), ensure_ascii=True).encode()
     return hashlib.sha256(raw).hexdigest()
@@ -164,10 +175,11 @@ def grants(source, rows, zone, now, grant, *, evidence=None):
     issued = {}
     for row in rows:
         require(isinstance(row, list) and len(row) == (5 if source == "anthropic" else 4))
+        row = tuple(row)
         for cell in row:
             require_text(cell, 256)
-        require(tuple(row) not in seen)
-        seen.add(tuple(row))
+        require(row not in seen)
+        seen.add(row)
         if source == "anthropic":
             name, balance, scope, expires, received = row
             left, total = cents_pair(balance, " of ")
@@ -225,14 +237,18 @@ def grants(source, rows, zone, now, grant, *, evidence=None):
 def destinations(source, mappings):
     """Check everything about the mappings that does not need a page."""
     found = {}
-    require(mappings)
+    used = set()
+    require(source in ("claude", "grok", "openai", "anthropic"))
+    require(isinstance(mappings, (list, tuple)) and mappings)
     for mapping in mappings:
+        require(isinstance(mapping, str))
         key, dest = mapping.split("=")
         require_text(key, compact=True)
         require(re.fullmatch("[a-zA-Z0-9_-]{1,96}", dest))
-        require(key not in found and dest not in found.values())
+        require(key not in found and dest not in used)
         require(source == "claude" or key == ("weekly" if source == "grok" else "credit"))
         found[key] = dest
+        used.add(dest)
     return found
 
 
@@ -242,18 +258,24 @@ def normalize(source, rows, zone, now, mappings, grant=None, account=None):
     mapped = destinations(source, mappings)
     by_label = {}
     if source == "claude":
+        require(isinstance(rows, (list, tuple)))
         for row in rows:
-            by_label.setdefault(row[0], []).append(row)
+            meter_row(row)
+            label = row[0]
+            if label in mapped:
+                by_label[label] = None if label in by_label else row
     for key, dest in mapped.items():
         evidence = None
         if source == "claude":
-            ((_, value, reset),) = by_label.get(key, ())
+            row = by_label.get(key)
+            require(row is not None)
+            _, value, reset = row
             bps, end = claude_meter(value), next_reset(reset, zone, now)
             if key == "24-hour limit":
                 require(end <= now + 86400)
         elif source == "grok":
-            require(len(rows) == 1)
-            label, value, reset = rows[0]
+            require(isinstance(rows, (list, tuple)) and len(rows) == 1)
+            label, value, reset = meter_row(rows[0])
             require(label == "weekly" and value.endswith("% used"))
             match = re.fullmatch(
                 r"Resets ([A-Z][a-z]{2} [0-9]{1,2}, [0-9]{4}) \(UTC\)", reset
@@ -276,7 +298,7 @@ def normalize(source, rows, zone, now, mappings, grant=None, account=None):
 
 class Parser(argparse.ArgumentParser):
     def error(self, message):
-        raise ValueError()
+        raise InvalidCommand(message)
 
 
 def main():
@@ -291,30 +313,52 @@ def main():
         action="append",
         required=True,
         metavar="LABEL=WINDOW",
-        help="meter label=window (use credit=WINDOW for anthropic and openai)",
+        help="meter label=window (use credit=WINDOW for anthropic and openai); "
+        "WINDOW is 1-96 letters, digits, '_' or '-',"
     )
+    args = cli.parse_args()
+    if (args.account is not None) != (args.source != "claude"):
+        raise InvalidCommand(
+            "--account is required for anthropic and openai and not allowed for claude"
+        )
+    if (args.grant is not None) != (args.source == "anthropic"):
+        raise InvalidCommand(
+            "--grant is required for anthropic and not allowed for other sources"
+        )
+    for value, compact, message in (
+        (args.account, True, "--account must be 1-128 printable characters with single spaces"),
+        (args.grant, False, "--grant must be 1-128 printable characters"),
+    ):
+        if value is not None:
+            try:
+                require_text(value, compact=compact)
+            except ValueError:
+                raise InvalidCommand(message)
     try:
-        args = cli.parse_args()
-        require(bool(args.account) == (args.source != "claude"))
-        require(bool(args.grant) == (args.source == "anthropic"))
-        if args.account is not None:
-            require_text(args.account, compact=True)
-        if args.grant is not None:
-            require_text(args.grant)
         zone = ZoneInfo(args.timezone)
+    except Exception:
+        raise InvalidCommand(
+            f"--timezone {args.timezone!r} is not a valid IANA time zone"
+        )
+    try:
         # A mapping that can never be accepted must not cost a capture on every run.
         destinations(args.source, args.map)
     except Exception:
-        raise InvalidCommand()
+        raise InvalidCommand(
+            "--map must use unique LABEL=WINDOW pairs whose WINDOW is 1-96 letters, "
+            "digits, '_' or '-' (credit=WINDOW for anthropic and openai)"
+        )
     try:
         capture = runpy.run_path(str(Path(__file__).with_name("visible.py")))[
             "capture_dashboard"
         ]
+        require(callable(capture))
     except Exception:
         raise ReaderUnavailable()
     # A slow capture must not carry old usage past a reset into the next window.
     now = int(time.time())
-    rows = capture(args.browser, args.source, args.account)
+    with contextlib.redirect_stdout(io.StringIO()):
+        rows = capture(args.browser, args.source, args.account)
     print(
         json.dumps(
             normalize(args.source, rows, zone, now, args.map, args.grant, args.account)
@@ -325,11 +369,15 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except InvalidCommand:
+    except InvalidCommand as error:
+        detail = "".join(
+            ch if ch.isprintable() else repr(ch)[1:-1] for ch in str(error)
+        ).rstrip(".")
+        if len(detail) > 256:
+            detail = detail[:253] + "..."
         sys.exit(
-            "No observation. The page was not read because the command is invalid. "
-            "Correct the source, --browser, --timezone (IANA name), --account (anthropic and openai only), "
-            "--grant (anthropic only) or --map; --help lists them."
+            f"No observation. The page was not read because the command is invalid: {detail}. "
+            "Run --help to list valid options."
         )
     except ReaderUnavailable:
         sys.exit(

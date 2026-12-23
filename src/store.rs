@@ -344,6 +344,12 @@ pub struct Ledger {
     /// now, or it would be gone long before it ends.
     #[serde(skip)]
     pub given: std::collections::BTreeSet<String>,
+    /// Accounts of `early` with less than a tenth left, and whether who asks has to leave
+    /// that to judges and second tries.
+    #[serde(skip)]
+    pub last: std::collections::BTreeSet<String>,
+    #[serde(skip)]
+    pub leaves_last: bool,
     /// What providers just said, also what the rest of this does not count. It goes
     /// into the history of each window.
     #[serde(skip)]
@@ -354,6 +360,9 @@ pub struct Ledger {
     pub first: bool,
     pub spent: Map<u64>,
     pub pending: Map<Reservation>,
+    /// Places that accounts have beside `slots`, as something of them would be lost.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub extra: Map<crate::extra::Extra>,
     /// Sessions on a maker's own computers by the job they do, with their
     /// account and until when they hold its place. They go on for hours, and
     /// nothing here waits for them as it does for a call.
@@ -871,10 +880,16 @@ impl Ledger {
             r.group
         );
         ensure!(
+            !self.leaves_last || !self.last.contains(&r.group),
+            "the last tenth of the plan of {} is for judges and second tries",
+            r.group
+        );
+        ensure!(
             !pool.waits(key, &others.all),
             "another model works on the computer of {key}"
         );
-        let places = g.slots + u32::from(self.first && g.billing != "local");
+        let places = crate::extra::places(self, pool, &r.group, at)
+            + u32::from(self.first && g.billing != "local");
         ensure!(active < places, "no free slots in {}", r.group);
         ensure!(
             g.limit.saturating_sub(used) >= u64::from(r.units),
@@ -1005,12 +1020,7 @@ pub(crate) fn change_authorized(
     authorize: Option<TurnAuthorization<'_>>,
     f: impl FnOnce(&mut Ledger) -> Result<()>,
 ) -> Result<()> {
-    let guard = File::options()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(state.join("capacity.lock"))?;
+    let guard = lock_file(&state.join("capacity.lock"))?;
     let (_sharing, mut ledger) = loop {
         let sharing = if let Some(check) = authorize {
             // Team before capacity. Do not block an operator revoking sharing
@@ -1658,7 +1668,7 @@ mod tests {
             let sessions = json!({"job":["account", until]});
             save(&path, &json!({"spent":{},"pending":{},"sessions":sessions}))?;
             let mut ledger = Ledger::load(state.path())?;
-            let report = crate::meter::usage(&p, state.path(), false, &[], &[], &[])?;
+            let report = crate::meter::usage(&p, state.path(), false, &[])?;
             assert_eq!(report["groups"]["account"]["active"], u8::from(!free));
             let mut fits = |id: &str| ledger.stage_at(&p, &[id.into()], now()).is_ok();
             assert_eq!((fits("alias"), fits("backup")), (free, true));
@@ -1951,7 +1961,7 @@ mod tests {
         l.pause_group(&p, "alias", None, at);
         let dir = tempfile::tempdir()?;
         save(&dir.path().join("capacity.json"), &l)?;
-        let report = crate::meter::usage(&p, dir.path(), false, &[], &[], &[])?;
+        let report = crate::meter::usage(&p, dir.path(), false, &[])?;
         assert_eq!(report["groups"]["account"]["paused_until"], at + 300);
         assert_eq!(report["groups"]["account"]["remaining"], 8);
         assert!(report["groups"]["other"]["paused_until"].is_null());

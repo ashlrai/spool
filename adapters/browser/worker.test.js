@@ -29,7 +29,7 @@ function area(data) {
 function worker(opts = {}) {
   const { local = {}, session = {} } = opts;
   const tabs = new Map();
-  const log = { opened: [], closed: [], reads: [], sent: [], badges: [], titles: [], local, session };
+  const log = { opened: [], closed: [], reads: [], sent: [], badges: [], titles: [], loading: 0, local, session };
   let alarm;
   let now = 2_000_000_000_000;
   const timers = new Map();
@@ -73,11 +73,12 @@ function worker(opts = {}) {
         log.opened.push(structuredClone(options));
         const id = log.opened.length;
         const tab = { ...options, id, windowId: 17, status: "complete" };
-        opts.open?.(tab);
+        opts.open?.(tab, { chrome, wait });
         tabs.set(id, tab);
         return { ...tab };
       },
       get: async id => {
+        if (!log.reads.length) log.loading++;
         const tab = tabs.get(id);
         if (!tab) throw Error("closed");
         opts.get?.(tab);
@@ -177,12 +178,18 @@ test("fresh tabs per approved source, no account information in native messages"
 });
 
 test("waits for complete and requires consecutive matching readings across dynamic loading", async () => {
-  let gets = 0;
+  let complete = false;
   const w = worker({
-    open: tab => { tab.status = "loading"; },
-    get: tab => { if (++gets === 3) Object.assign(tab, { status: "complete", url: redirect }); },
+    open: (tab, { chrome, wait }) => {
+      tab.status = "loading";
+      wait(1000).then(() => {
+        complete = true;
+        Object.assign(tab, { status: "complete", url: redirect });
+        chrome.tabs.onUpdated.fire(tab.id, { status: "complete" }, { ...tab });
+      });
+    },
     read: ({ result, n }) => {
-      if (gets < 3) throw Error("premature");
+      if (!complete) throw Error("premature");
       if (n === 2) result.result = null;
       if (n === 3) result.result = [[rows[0][0], "13% used", rows[0][2]]];
     },
@@ -192,6 +199,21 @@ test("waits for complete and requires consecutive matching readings across dynam
   assert.deepEqual(w.sent[0].payload.rows, rows);
   assert.equal(w.sent[0].payload.observed_at, 2_000_000_003);
   assert.deepEqual(w.closed, [1]);
+});
+
+test("a loading tab waits for Chrome events instead of ownership polling", async () => {
+  const w = worker({
+    open: (tab, { chrome, wait }) => {
+      tab.status = "loading";
+      wait(4900).then(() => {
+        tab.status = "complete";
+        chrome.tabs.onUpdated.fire(tab.id, { status: "complete" }, { ...tab });
+      });
+    },
+  });
+  await w.click();
+  assert.deepEqual(w.sent[0].payload.rows, rows);
+  assert.equal(w.loading, 1);
 });
 
 test("a busy computer may take seconds to look at the page", async () => {
@@ -230,6 +252,32 @@ test("initial about:blank is only provisional with an exact pending URL", async 
     assert.equal(unknown.sent[0].payload.rows, null);
     assert.match(unknown.titles.at(-1), /paused/);
   }
+});
+
+test("accepts an allowed Claude redirect while the initial blank tab is pending", async () => {
+  for (const [blank, next] of [["", redirect], ["about:blank", redirect + "#settings/usage"]]) {
+    let gets = 0;
+    const w = worker({
+      open: tab => Object.assign(tab, { pendingUrl: start, url: blank, status: "loading" }),
+      get: tab => {
+        if (++gets === 1) tab.pendingUrl = next;
+        else { tab.url = next; tab.status = "complete"; delete tab.pendingUrl; }
+      },
+    });
+    await w.click();
+    assert.deepEqual(w.sent[0].payload.rows, rows);
+    assert.deepEqual(w.closed, [1]);
+    assert.deepEqual(w.session, {});
+  }
+  const other = worker({
+    profiles: [{ source: "grok", account: "Example Org", labels: ["weekly"] }],
+    open: tab => Object.assign(tab, { pendingUrl: redirect, url: "about:blank", status: "loading" }),
+  });
+  await other.click();
+  assert.deepEqual(other.closed, []);
+  assert.deepEqual(other.reads, []);
+  assert.equal(other.sent[0].payload.rows, null);
+  assert.equal(other.session["paused.grok"], true);
 });
 
 test("alarm wakes a fresh worker, respects persistent pauses and continues other sources", async () => {
@@ -428,4 +476,126 @@ test("host rejection and native messaging failure are distinct and private", asy
   await broken.click();
   assert.match(broken.titles.at(-1), /native host unavailable/);
   assert.doesNotMatch(broken.titles.at(-1), /sensitive/);
+});
+
+test("missing site access explains how to re-enable it and recovers on the next poll", async () => {
+  const denied = ["https://claude.ai/*"];
+  const w = worker({ denied });
+  await w.click();
+  assert.deepEqual(w.opened, []);
+  assert.equal(w.sent[0].payload.rows, null);
+  assert.deepEqual(w.session, {});
+  assert.equal(w.badges.at(-1), "!");
+  assert.match(w.titles.at(-1), /claude: dashboard unavailable\. Site access is off\. Allow it in chrome:\/\/extensions\./);
+  denied.length = 0;
+  await w.tick();
+  assert.deepEqual(w.sent[1].payload.rows, rows);
+  assert.equal(w.badges.at(-1), "ON");
+  assert.match(w.titles.at(-1), /claude: accepted/);
+
+  const unreadable = worker({ read: ({ result }) => { result.result = null; } });
+  await unreadable.click();
+  assert.match(unreadable.titles.at(-1), /claude: dashboard unavailable$/);
+});
+
+test("loading tab updates that keep ownership do not burn read attempts", async () => {
+  const w = worker({
+    open: (tab, { chrome, wait }) => {
+      tab.status = "loading";
+      for (let i = 1; i <= 25; i++) {
+        wait(i * 100).then(() => {
+          chrome.tabs.onUpdated.fire(tab.id, { title: "Loading " + i }, { ...tab });
+        });
+      }
+      wait(3000).then(() => {
+        tab.status = "complete";
+        chrome.tabs.onUpdated.fire(tab.id, { status: "complete" }, { ...tab });
+      });
+    },
+  });
+  await w.click();
+  assert.deepEqual(w.sent[0].payload.rows, rows);
+  assert.deepEqual(w.closed, [1]);
+  assert.equal(w.loading, 1);
+
+  for (const breakTab of [
+    (tab, chrome) => {
+      tab.url = "https://claude.ai/login";
+      chrome.tabs.onUpdated.fire(tab.id, { url: tab.url }, { ...tab });
+    },
+    (tab, chrome) => {
+      chrome.tabs.onUpdated.fire(tab.id, { pinned: true }, { ...tab, pinned: true });
+    },
+  ]) {
+    const lost = worker({
+      open: (tab, { chrome, wait }) => {
+        tab.status = "loading";
+        wait(200).then(() => breakTab(tab, chrome));
+      },
+    });
+    await lost.click();
+    assert.equal(lost.sent[0].payload.rows, null);
+    assert.deepEqual(lost.closed, []);
+    assert.equal(lost.session["paused.claude"], true);
+    assert.equal(lost.sent[0].payload.observed_at, 2_000_000_000);
+  }
+});
+
+test("allowed Claude redirects during executeScript wait for the new page instead of aborting", async () => {
+  const slow = worker({
+    read: ({ tab, result, chrome, wait, n }) => {
+      if (n !== 1) return;
+      result.result = [["This week", "99% used", rows[0][2]]];
+      tab.status = "loading";
+      tab.pendingUrl = redirect;
+      chrome.tabs.onUpdated.fire(tab.id, { status: "loading" }, { ...tab });
+      wait(200).then(() => {
+        tab.url = redirect;
+        tab.status = "complete";
+        delete tab.pendingUrl;
+        chrome.tabs.onUpdated.fire(tab.id, { status: "complete", url: redirect }, { ...tab });
+      });
+    },
+  });
+  await slow.click();
+  assert.deepEqual(slow.sent[0].payload.rows, rows);
+  assert.deepEqual(slow.closed, [1]);
+  assert.equal(slow.reads.length, 3);
+
+  for (const settled of [false, true]) {
+    const interrupted = worker({
+      read: ({ tab, chrome, wait, n }) => {
+        if (n !== 1) return;
+        if (settled) {
+          tab.url = redirect;
+        } else {
+          tab.status = "loading";
+          tab.pendingUrl = redirect;
+          wait(200).then(() => {
+            tab.url = redirect;
+            tab.status = "complete";
+            delete tab.pendingUrl;
+            chrome.tabs.onUpdated.fire(tab.id, { status: "complete", url: redirect }, { ...tab });
+          });
+        }
+        throw Error("frame navigated");
+      },
+    });
+    await interrupted.click();
+    assert.deepEqual(interrupted.sent[0].payload.rows, rows);
+    assert.deepEqual(interrupted.closed, [1]);
+    assert.equal(interrupted.reads.length, 3);
+  }
+
+  const afterSample = worker({
+    read: ({ tab, n }) => {
+      if (n !== 2) return;
+      tab.url = redirect;
+      throw Error("frame navigated");
+    },
+  });
+  await afterSample.click();
+  assert.equal(afterSample.sent[0].payload.rows, null);
+  assert.deepEqual(afterSample.closed, []);
+  assert.equal(afterSample.session["paused.claude"], true);
 });

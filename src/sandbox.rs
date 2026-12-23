@@ -100,7 +100,7 @@ const HARMLESS: &[&[&str]] = &[
     &[
         "sh",
         "-c",
-        r#"set -C && echo <probe >made && p="${TMPDIR:-/tmp}/spool-probe-$$" && echo <probe >"$p" && rm -f "$p" && test -r probe && exit 7"#,
+        r#"set -C && echo <probe >made && p="${TMPDIR:-/tmp}/spool-probe-$$" && echo <probe >"$p" && rm -f -- "$p" && test -r probe && exit 7"#,
     ],
 ];
 

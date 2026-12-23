@@ -147,6 +147,25 @@ fn reconcile_required(id: &str) -> Value {
 }
 
 #[test]
+fn an_invalid_preview_digest_explains_where_to_find_it() {
+    let f = Fixture::setup();
+    let output = f
+        .slack(&format!("post --sender {SENDER} --expect invalid"))
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(output.stdout.is_empty());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("expect from bus preview --id"), "{error}");
+    // Following the message gets past this check.
+    let preview = f.get("bus preview --id handoff");
+    let expect = preview["expect"].as_str().unwrap();
+    let next = f.slack(&format!("post --sender {SENDER} --expect {expect}"));
+    assert_eq!(receipt(next, 1), hold("missing_oauth"));
+    f.unclaimed();
+}
+
+#[test]
 fn command_and_review_must_be_exact_even_before_a_token_is_present() {
     let f = Fixture::setup();
     for action in [

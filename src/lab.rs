@@ -12,6 +12,15 @@ use std::{
     time::Instant,
 };
 
+const DEMO_TASKS: [&str; 6] = [
+    include_str!("../bench/tasks/slot-packs.json"),
+    include_str!("../bench/tasks/context-tail.json"),
+    include_str!("../bench/tasks/relay-reach.json"),
+    include_str!("../bench/tasks/fair-limit.json"),
+    include_str!("../bench/tasks/stitch-handoff.json"),
+    include_str!("../bench/tasks/finish-time.json"),
+];
+
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Experiment {
@@ -356,12 +365,17 @@ fn preflight(
         .max()
         .unwrap_or(1);
     check_quota(pool, state, base, train, test)?;
+    check_health(pool, state, permissions)?;
     // Checks can be slow, so run them only once the whole panel fits.
     if !checked {
         for task in train.iter().chain(test) {
             check_failing(pool, state, permissions, task)?;
         }
     }
+    Ok(peak)
+}
+
+fn check_health(pool: &Pool, state: &Path, permissions: &crate::Permissions) -> Result<()> {
     let panel = pool
         .actions
         .values()
@@ -374,25 +388,27 @@ fn preflight(
             a.readers.iter().chain([&a.writer]),
         )?;
     }
-    Ok(peak)
+    Ok(())
 }
 
 // A cycle checks every round with this before its first round spends.
 fn check_samples(pool: &Pool, floor: usize, train: &[Task], test: &[Task]) -> Result<()> {
     ensure!(
-        floor > 0 && !train.is_empty() && pool.actions.len() >= 2,
+        floor > 0 && pool.actions.len() >= 2,
         "supply a sample floor and at least two actions"
     );
+    ensure!(!train.is_empty(), "supply at least one training task");
     let families: BTreeSet<_> = train
         .iter()
         .chain(test)
         .map(|t| t.mission.family.clone())
         .collect();
     for family in families {
-        for split in [train, test] {
+        for (name, split) in [("train", train), ("test", test)] {
+            let count = split.iter().filter(|t| t.mission.family == family).count();
             ensure!(
-                split.iter().filter(|t| t.mission.family == family).count() >= floor,
-                "insufficient samples for {family}"
+                count >= floor,
+                "insufficient samples for {family} in {name}: found {count}, need {floor}. Add tasks or lower minimum_per_family."
             );
         }
     }
@@ -418,7 +434,7 @@ fn load_round(pool: &Pool, path: &Path, seen: &mut BTreeSet<String>) -> Result<R
 // Checks and probes can be slow, so refuse a used directory before them.
 fn check_fresh(out: &Path) -> Result<()> {
     ensure!(
-        !out.exists(),
+        out.symlink_metadata().is_err(),
         "{} is already there. Name another output directory.",
         out.display()
     );
@@ -435,7 +451,8 @@ pub fn experiment(
 ) -> Result<Value> {
     check_fresh(out)?;
     let round = load_round(pool, path, &mut BTreeSet::new())?;
-    trial(pool, state, permissions, round, out, incumbent, false)
+    let base = resolve_base(pool, incumbent)?;
+    trial(pool, state, permissions, round, out, base, false)
 }
 
 // A cycle has already seen these exact sources fail, so it sets `checked`.
@@ -445,11 +462,10 @@ fn trial(
     permissions: &crate::Permissions,
     round: Round,
     out: &Path,
-    incumbent: Option<Policy>,
+    base: Policy,
     checked: bool,
 ) -> Result<Value> {
     let start = Instant::now();
-    let base = resolve_base(pool, incumbent)?;
     let Round { train, test, floor } = round;
     let peak = preflight(pool, state, permissions, &base, &train, &test, checked)?;
     fs::create_dir(out).context("use a fresh experiment output directory")?;
@@ -654,22 +670,9 @@ pub fn up(dir: &Path, model: Option<&str>, port: Option<u16>, probe: bool) -> Re
     pool.validate()?;
     save(&root.join("pool.json"), &pool)?;
     let mut spec = json!({"train":[],"test":[],"minimum_per_family":1});
-    for text in [
-        include_str!("../bench/tasks/slot-packs.json"),
-        include_str!("../bench/tasks/context-tail.json"),
-        include_str!("../bench/tasks/relay-reach.json"),
-        include_str!("../bench/tasks/fair-limit.json"),
-        include_str!("../bench/tasks/stitch-handoff.json"),
-        include_str!("../bench/tasks/finish-time.json"),
-    ] {
+    for text in DEMO_TASKS {
         let task: Value = serde_json::from_str(text)?;
         let path = write_task(&root, &task, live)?;
-        let loaded = load_task(&path, path.clone())?;
-        let e = engine(&pool, &state, &permissions, &loaded);
-        for (field, expected) in [("reference", true), ("mutant", false), ("source", false)] {
-            let files = Map::from([("solution.py".into(), task[field].as_str().unwrap().into())]);
-            ensure!(e.check(&files)? == expected, "demo check failed on {field}");
-        }
         spec[task["split"].as_str().unwrap()]
             .as_array_mut()
             .unwrap()
@@ -794,19 +797,19 @@ pub fn cycle(
     for task in &work {
         check_work(pool, state, permissions, task)?;
     }
-    let base = resolve_base(pool, incumbent)?;
-    check_quota(pool, state, &base, &rounds[0].train, &rounds[0].test)?;
+    let mut policy = resolve_base(pool, incumbent)?;
+    check_quota(pool, state, &policy, &rounds[0].train, &rounds[0].test)?;
+    check_health(pool, state, permissions)?;
     for round in &rounds {
         for task in round.train.iter().chain(&round.test) {
             check_failing(pool, state, permissions, task)?;
         }
     }
     fs::create_dir(out).context("use a fresh cycle output directory")?;
-    let mut active = Some(base);
     let mut history = vec![];
     for (index, tasks) in rounds.into_iter().enumerate() {
         let round = out.join(format!("round-{}", index + 1));
-        let report = match trial(pool, state, permissions, tasks, &round, active, true) {
+        let report = match trial(pool, state, permissions, tasks, &round, policy, true) {
             Ok(report) => report,
             Err(err) => {
                 if index == 0 {
@@ -815,7 +818,7 @@ pub fn cycle(
                 return Err(err);
             }
         };
-        let policy: Policy = read(&round.join("active.json"))?;
+        policy = read(&round.join("active.json"))?;
         ensure!(
             hash(&policy)? == report["active_sha256"],
             "active policy changed"
@@ -824,9 +827,7 @@ pub fn cycle(
             "active_sha256":report["active_sha256"],"report":round.join("report.json")}));
         save(&out.join("history.json"), &history)?;
         save(&out.join("active.json"), &policy)?;
-        active = Some(policy);
     }
-    let policy = active.context("no policy")?;
     let prefix = hash(&out.canonicalize()?)?[..12].to_string();
     let mut receipts = vec![];
     let mut status = "already_passing";
@@ -845,4 +846,35 @@ pub fn cycle(
         }
     }
     Ok(json!({"status":status,"history":history,"work":receipts}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bundled_demo_examples_match_their_checkers() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let pool = demo_pool(root, None, None)?;
+        let state = root.join(".spool");
+        fs::create_dir(&state)?;
+        let permissions = crate::Permissions {
+            all_in: false,
+            allow: vec![],
+            live: false,
+        };
+        for text in DEMO_TASKS {
+            let task: Value = serde_json::from_str(text)?;
+            let path = write_task(root, &task, false)?;
+            let loaded = load_task(&path, path.clone())?;
+            let e = engine(&pool, &state, &permissions, &loaded);
+            for (field, expected) in [("reference", true), ("mutant", false), ("source", false)] {
+                let files =
+                    Map::from([("solution.py".into(), task[field].as_str().unwrap().into())]);
+                assert_eq!(e.check(&files)?, expected, "{}: {field}", task["id"]);
+            }
+        }
+        Ok(())
+    }
 }

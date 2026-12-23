@@ -86,6 +86,76 @@ class OfferReaderTests(unittest.TestCase):
         self.assertEqual(D["parse"](panel, START)["duet"], {})
         self.assertEqual(calls, 0)
 
+    def test_malformed_duet_rows_fail_closed(self):
+        panel = labels()
+        panel["rows"][1][1] = "credit was cut short"
+        with self.assertRaises(ValueError):
+            D["parse"](panel, START)
+
+    def test_repeated_parses_reuse_resolved_offer_deadlines(self):
+        zone_calls = ts_calls = 0
+        orig_zones, orig_ts = D["METER"]["zone_names"], D["METER"]["timestamp"]
+
+        def count_zones(*args, **kwargs):
+            nonlocal zone_calls
+            zone_calls += 1
+            return orig_zones(*args, **kwargs)
+
+        def count_ts(*args, **kwargs):
+            nonlocal ts_calls
+            ts_calls += 1
+            return orig_ts(*args, **kwargs)
+
+        D["METER"]["zone_names"] = count_zones
+        D["METER"]["timestamp"] = count_ts
+        self.addCleanup(D["METER"].__setitem__, "zone_names", orig_zones)
+        self.addCleanup(D["METER"].__setitem__, "timestamp", orig_ts)
+        panel = dict(labels(), weekly_reset="Dec 26, 2:59 AM EST",
+                     claim_by="Dec 26, 2:59 AM EST", boost_until="Jan 4, 4 PM PT")
+        first = D["parse"](panel, START)
+        for step in range(1, 20):
+            self.assertEqual(D["parse"](panel, START + step * 60)["weekly_expires_at"],
+                             first["weekly_expires_at"])
+        self.assertEqual(zone_calls, 1)
+        self.assertEqual(ts_calls, 3)
+
+    def test_repeated_parses_reuse_parsed_claude_meter(self):
+        calls = 0
+        original = D["METER"]["claude_meter"]
+
+        def counted(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            return original(*args, **kwargs)
+
+        D["METER"]["claude_meter"] = counted
+        self.addCleanup(D["METER"].__setitem__, "claude_meter", original)
+        panel = labels()
+        panel["rows"][0][1] = "65% used"
+        first = D["parse"](panel, START)
+        for step in range(1, 20):
+            self.assertEqual(D["parse"](panel, START + step * 60)["remaining_bps"],
+                             first["remaining_bps"])
+        self.assertEqual(calls, 1)
+
+    def test_matching_claim_by_reuses_parsed_weekly_reset(self):
+        calls = 0
+        parse_globals = D["parse"].__globals__
+        original = parse_globals["end_time"]
+
+        def counted(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            return original(*args, **kwargs)
+
+        parse_globals["end_time"] = counted
+        self.addCleanup(parse_globals.__setitem__, "end_time", original)
+        panel = labels()
+        for step in range(5):
+            result = D["parse"](panel, START + step * 60)
+            self.assertTrue(result["holiday_weekly"])
+        self.assertEqual(calls, 10)
+
     def test_blank_duet_label_does_not_hide_the_weekly_meter(self):
         for row in (1, 2):
             for cell in (1, 2):
@@ -101,6 +171,18 @@ class OfferReaderTests(unittest.TestCase):
             panel["rows"][0][cell] = ""
             with self.subTest(weekly=cell), self.assertRaises(ValueError):
                 D["parse"](panel, START)
+
+    def test_whitespace_only_duet_label_does_not_hide_the_weekly_meter(self):
+        for blank in (" ", "\u00a0", "\u202f"):
+            for row in (1, 2):
+                for cell in (1, 2):
+                    with self.subTest(blank=ascii(blank), row=row, cell=cell):
+                        panel = labels()
+                        panel["rows"][row][cell] = blank
+                        result = D["parse"](panel, START)
+                        self.assertEqual(result["remaining_bps"], 3000)
+                        self.assertEqual(result["weekly_expires_at"], 1798185540)
+                        self.assertEqual(result["duet"], {})
 
     def test_an_unused_day_of_duet_does_not_hide_its_weekly_credit(self):
         week = D["parse"](labels(), START)["duet"]["duet-week"]
@@ -212,6 +294,15 @@ class OfferReaderTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 D["parse"](dict(labels(), timezone="../_/Outside"), START)
 
+    def test_time_zone_rejects_backslashes(self):
+        with self.assertRaises(ValueError):
+            D["parse"](dict(labels(), timezone="America\\New_York"), START)
+
+    def test_time_zone_rejects_control_characters(self):
+        for bad in ("America/New_York\n", "America/New_York\x1b"):
+            with self.subTest(timezone=bad), self.assertRaises(ValueError):
+                D["parse"](dict(labels(), timezone=bad), START)
+
     def test_unknown_time_zone_says_what_to_send(self):
         payload = json.dumps(dict(labels(), timezone="PRIVATE Time")).encode()
         bad = subprocess.run([sys.executable, "-I", "-S", "-O", SCRIPT],
@@ -247,6 +338,44 @@ class OfferReaderTests(unittest.TestCase):
         self.assertIn(b"Could not confirm Claude offer labels.", bad.stderr)
         self.assertIn(b"Usage dialog", bad.stderr)
         self.assertNotIn(b"PRIVATE", bad.stderr)
+
+    def test_passed_offer_date_says_to_read_the_dialog_again(self):
+        past = datetime.datetime.now(ZoneInfo("America/New_York")) - datetime.timedelta(days=3)
+        hour = past.hour % 12 or 12
+        panel = labels()
+        panel.update(weekly_reset=f"{past:%b} {past.day}, {hour}:{past:%M} {past:%p} {past:%Z}",
+                     claim_by="", boost_until="")
+        bad = subprocess.run([sys.executable, "-I", "-S", "-O", SCRIPT],
+                             input=json.dumps(panel).encode(), capture_output=True, timeout=10)
+        self.assertEqual(bad.returncode, 1)
+        self.assertEqual(bad.stdout, b"")
+        self.assertIn(b"not within the next 100 days", bad.stderr)
+        self.assertIn(b"Read the Usage dialog again", bad.stderr)
+        self.assertNotIn(b"Could not confirm", bad.stderr)
+
+    def test_invalid_offer_date_reports_format_error(self):
+        for bad_label in ("Feb 30, 1:00 PM EST", "Dec 25, 2:59 AM EDT"):
+            panel = labels()
+            panel.update(weekly_reset=bad_label, claim_by="", boost_until="")
+            with self.subTest(label=bad_label):
+                bad = subprocess.run([sys.executable, "-I", "-S", "-O", SCRIPT],
+                                     input=json.dumps(panel).encode(), capture_output=True, timeout=10)
+                self.assertEqual(bad.returncode, 1)
+                self.assertEqual(bad.stdout, b"")
+                self.assertIn(b"Could not confirm Claude offer labels.", bad.stderr)
+                self.assertNotIn(b"not within the next 100 days", bad.stderr)
+
+    def test_ambiguous_clock_change_date_is_not_reported_as_out_of_range(self):
+        with self.assertRaises(ValueError) as exc:
+            D["end_time"]("Nov 1, 1:15 AM EDT", ZoneInfo("America/New_York"), START - 70*86400)
+        self.assertNotEqual(exc.exception.args, ("date not within 100 days",))
+
+    def test_passed_leap_day_offer_date_is_reported_as_out_of_range(self):
+        utc = datetime.timezone.utc
+        now = int(datetime.datetime(2028, 3, 5, 19, 0, tzinfo=utc).timestamp())
+        with self.assertRaises(ValueError) as exc:
+            D["end_time"]("Feb 29, 2:59 AM EST", ZoneInfo("America/New_York"), now)
+        self.assertEqual(exc.exception.args, ("date not within 100 days",))
 
 
 if __name__ == "__main__":

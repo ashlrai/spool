@@ -60,7 +60,10 @@ WINDOWS = ("irm https://spool.ashlr.ai/install.ps1 | iex",
 
 # A bare image lacks what the README asks for, Git and Python, and some lack what
 # the line itself needs, curl and certificates. The images with dnf have those two.
-PREPARE = ("if command -v apk; then apk add --no-cache ca-certificates curl git python3; "
+# The packages of Debian 11 have moved to Debian's archive.
+PREPARE = ("if grep -q bullseye /etc/os-release; then "
+           "sed -i s/deb.debian.org/archive.debian.org/ /etc/apt/sources.list; fi; "
+           "if command -v apk; then apk add --no-cache ca-certificates curl git python3; "
            "elif command -v dnf; then dnf -y install git python3; else apt-get update && "
            "apt-get install -y --no-install-recommends ca-certificates curl git python3; fi")
 
@@ -100,6 +103,8 @@ def start(*argv, **options):
         code, out, err = done.returncode, done.stdout, done.stderr
     except subprocess.TimeoutExpired as late:
         code, out, err = 1, late.stdout or b"", (late.stderr or b"") + b"\nIt took more than %d seconds." % SECONDS
+    except OSError as error:
+        code, out, err = 1, b"", f"{error}\n".encode("utf-8")
     out, err = (text.decode("utf-8", "replace") for text in (out, err))
     log = f"$ {' '.join(argv)}\n{out}{err}\n"
     print(log, flush=True)
@@ -220,8 +225,9 @@ def state(failing):
 
 
 def describe(failing, link):
-    # GitHub takes 65,536 characters. This leaves room if everything fails everywhere.
-    most = min(2000, 24000 // sum(map(len, failing.values())))
+    # GitHub takes 65,536 characters. `tail` may come back nearly twice `most`, by
+    # indents and by `@`. This leaves room if everything fails everywhere.
+    most = min(2000, 16000 // sum(map(len, failing.values())))
     parts = [f"<!-- newcomer {state(failing)} -->\nWe did what the README says on {len(SYSTEMS)} systems. "
              f"It fails on {len(failing)}. [The run]({link}) has the whole log of each."]
     for system, failed in failing.items():
@@ -287,7 +293,10 @@ def received(folder):
     """Each result that can be read. A system whose file was cut short counts as one without a result."""
     for path in Path(folder).rglob("*.json"):
         try:
-            yield json.loads(path.read_text(encoding="utf-8"))
+            row = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(row, dict) or not isinstance(row.get("system"), str) or not isinstance(row.get("failed"), dict):
+                raise ValueError("not a result")
+            yield row
         except ValueError as error:
             print(f"Cannot read {path}: {error}")
 

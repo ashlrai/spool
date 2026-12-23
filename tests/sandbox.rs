@@ -433,6 +433,18 @@ fn a_sandbox_probe_does_not_overwrite_a_file_in_the_temp_folder() {
 
 #[test]
 #[cfg(unix)]
+fn a_sandbox_probe_handles_a_temp_folder_starting_with_a_dash() {
+    let mut lab = Lab::new();
+    let dash = r#"mkdir -p -- -tmp && TMPDIR=-tmp exec "$@""#;
+    lab.pool["check_inside"] = json!(["sh", "-c", dash, "sh"]);
+    assert_eq!(
+        lab.spool(&["run", "m.json", "--id", "run"])["status"],
+        "verified"
+    );
+}
+
+#[test]
+#[cfg(unix)]
 fn a_sandbox_that_makes_the_folder_read_only_uses_no_units() {
     let user = Command::new("id").arg("-u").output().unwrap();
     if user.stdout == b"0\n" {
@@ -490,7 +502,7 @@ fn a_pool_without_a_sandbox_is_what_it_was() {
 
 /// The example for one tool, as docs/sandbox.md has it.
 #[cfg(unix)]
-fn example(tool: &str) -> Vec<String> {
+fn example(tool: &str, variant: usize) -> Vec<String> {
     let docs = fs::read_to_string("docs/sandbox.md").unwrap();
     docs.split("```json")
         .skip(1)
@@ -498,7 +510,8 @@ fn example(tool: &str) -> Vec<String> {
             let pool: Value = serde_json::from_str(part.split("```").next().unwrap()).unwrap();
             serde_json::from_value::<Vec<String>>(pool["check_inside"].clone()).unwrap()
         })
-        .find(|command| command[0] == tool)
+        .filter(|command| command[0] == tool)
+        .nth(variant)
         .unwrap()
 }
 
@@ -597,7 +610,7 @@ fn the_bubblewrap_example_holds() {
     match try_it {
         Err(_) => skipped("bubblewrap is not installed"),
         Ok(out) if !out.status.success() => skipped("bubblewrap may not start on this computer"),
-        Ok(_) => holds(example("bwrap"), 2),
+        Ok(_) => holds(example("bwrap", 0), 2),
     }
 }
 
@@ -605,7 +618,7 @@ fn the_bubblewrap_example_holds() {
 #[test]
 fn the_container_example_holds() {
     use std::os::unix::fs::MetadataExt;
-    let mut inside = example("docker");
+    let mut inside = example("docker", 0);
     let image = inside.iter().position(|arg| arg == "timeout").unwrap() - 1;
     let found = Command::new("docker")
         .args(["image", "inspect", &inside[image]])
@@ -626,5 +639,65 @@ fn the_mac_example_holds() {
     if fenced::fenced() {
         return skipped("this test is inside a sandbox already");
     }
-    holds(example("sandbox-exec"), 1);
+    holds(example("sandbox-exec", 0), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn the_mac_improve_example_hides_home_and_allows_loopback() {
+    let mut inside = example("sandbox-exec", 1);
+    if !cfg!(target_os = "macos") || fenced::fenced() {
+        return skipped("the spool improve fence needs an unsandboxed Mac");
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().canonicalize().unwrap();
+    let project = home.join("project");
+    fs::create_dir(&project).unwrap();
+    fs::write(project.join("visible"), "ok").unwrap();
+    fs::write(home.join("private"), "hidden").unwrap();
+    fs::create_dir(home.join(".cargo")).unwrap();
+    fs::write(home.join(".cargo/config.toml"), "ok").unwrap();
+    for name in ["credentials", "credentials.toml"] {
+        fs::write(home.join(".cargo").join(name), "hidden").unwrap();
+    }
+    for arg in &mut inside {
+        match arg.as_str() {
+            "HOME=/Users/you" => *arg = format!("HOME={}", home.display()),
+            "PROJECT=/path/to/project" => *arg = format!("PROJECT={}", project.display()),
+            _ => {}
+        }
+    }
+    let check = r#"
+import socket, sys
+from pathlib import Path
+home = Path(sys.argv[1])
+assert Path("code").read_text() == "new"
+assert (home / "project/visible").read_text() == "ok"
+assert (home / ".cargo/config.toml").read_text() == "ok"
+for name in ("private", ".cargo/credentials", ".cargo/credentials.toml"):
+    try:
+        (home / name).read_text()
+    except PermissionError:
+        continue
+    raise AssertionError(f"able to read {name}")
+with socket.socket() as server:
+    server.settimeout(5)
+    server.bind(("127.0.0.1", 0))
+    server.listen()
+    with socket.create_connection(server.getsockname(), timeout=5) as client:
+        peer, _ = server.accept()
+        with peer:
+            client.sendall(b"x")
+            assert peer.recv(1) == b"x"
+"#;
+    let mut lab = Lab::new();
+    lab.pool["check_inside"] = json!(inside);
+    lab.mission["verify"] = json!([PYTHON, "-I", "-S", "-c", check, home]);
+    let out = lab
+        .command(&["run", "m.json", "--id", "tight"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(lab.sandboxed("tight"), [true, true]);
 }

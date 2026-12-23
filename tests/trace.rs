@@ -806,3 +806,26 @@ fn a_note_reads_only_the_latest_matching_run() {
     assert!(note.contains("Recorded by Spool"), "{note}");
     assert_eq!(reads.try_iter().count(), 1);
 }
+
+#[test]
+fn a_corrupt_step_time_on_disk_is_dropped() {
+    let f = Factory::new();
+    f.steps(&[step(1, "reading", 0, 100, json!({"target":"src/a.rs"}))]);
+    f.work("app", "one");
+    f.work("app", "two");
+    let kept = f.root().join(".spool/runs/q-one/steps/2-ann.jsonl");
+    let mut raw = fs::read_to_string(&kept).unwrap();
+    raw.push_str(&format!(
+        "{}\n{}\n",
+        step(2, "reading", 0, u64::MAX, json!({})),
+        step(3, "reading", 500, 400, json!({})),
+    ));
+    fs::write(&kept, raw).unwrap();
+    let steps = f.call("one")["steps"].as_array().unwrap().clone();
+    assert_eq!(steps.len(), 1);
+    assert_eq!(steps[0]["n"], 1);
+    assert_eq!(
+        f.summary()["workers"]["ann"]["time"],
+        json!({"reading":200})
+    );
+}

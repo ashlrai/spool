@@ -54,3 +54,106 @@ python3 -B -m unittest discover -s bench -p test_reply_clock.py
 ```
 
 Fixtures are synthetic, use no account and make no network requests. Weekly collection, human review and posting are not automated by this command.
+
+## A Linux window fixture for Hands
+
+`hands_linux.py` opens a local GTK Shop with a size popup, a scrolling list
+of sixty items, a confirmation dialog and a second window that reflects the
+current status. It uses synthetic data and needs no account or network.
+Run it with `python3 -B bench/hands_linux.py` on X11 or Wayland. On Debian
+and Ubuntu the program needs `python3-gi` and `gir1.2-gtk-3.0`; use
+`/usr/bin/python3` if those packages are installed for the system Python.
+
+The fixture is for future AT-SPI checks; Spool does not drive it yet.
+To exercise the GTK controls without using your desktop, run the smoke
+tests in a virtual display with a temporary home (`xvfb` and `xauth`):
+
+```sh
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+HOME="$scratch" XDG_CONFIG_HOME="$scratch" XDG_CACHE_HOME="$scratch" \
+  XDG_DATA_HOME="$scratch" NO_AT_BRIDGE=1 SPOOL_TEST_GTK_FIXTURE=1 \
+  xvfb-run -a /usr/bin/python3 -B -m unittest discover -s bench -p test_hands_linux.py
+```
+
+To check what an AT-SPI client actually sees, also install `at-spi2-core`
+and `gir1.2-atspi-2.0`. With the same temporary home, run the bus test
+with a fresh display and D-Bus session:
+
+```sh
+HOME="$scratch" XDG_CONFIG_HOME="$scratch" XDG_CACHE_HOME="$scratch" \
+  XDG_DATA_HOME="$scratch" SPOOL_TEST_ATSPI=1 \
+  env -u NO_AT_BRIDGE -u AT_SPI_BUS_ADDRESS xvfb-run -a dbus-run-session -- \
+  /usr/bin/python3 -B -m unittest discover -s bench -p test_hands_linux.py
+```
+
+This starts Shop in a separate process and reads only its accessibility tree.
+It checks the roles and names of the input, popup, buttons and scrolling list
+without sending any input.
+
+## Time steps in a Hands fixture
+
+[Issue #349](https://github.com/ashlrai/spool/issues/349) asks how often a
+window job finishes, and how long each step takes besides the model. On a Mac
+with [Hands allowed](../docs/hands.md#allow-it), pass a built, disposable copy
+of the Shop test app from `tests/hands.rs`:
+
+```sh
+python3 -B bench/hands.py target/debug/spool /path/to/Demo.app
+```
+
+The six jobs in `hands-shop.json` are smoke cases, not the twenty-job target.
+They check the empty order, the size popup, the embedded page, finding the
+last item beyond the short view, and adding and replacing an order summary.
+The opt-in native test also checks that the Shop's second window shows
+updates from the main window, that cancelling in the Shop's confirmation
+sheet leaves the summary unchanged, and that confirming updates it.
+Run it on a Mac with Hands allowed:
+
+```sh
+cargo test --locked --test hands -- --ignored a_real_app_is_read_and_used_out_of_sight
+```
+
+Use `--workload FILE` for another fixture and write a JSON list of jobs with
+unique IDs. Each step names `see`, `press`, `type` or `wait`, then its arguments
+without the app name, and lists the text that must appear in the answer. Use
+only a local test app with fake data. The runner does not use a model or an
+existing pool. It opens and closes the app for each job but never removes the
+bundle. The normal Hands stop setting still applies.
+
+The JSON report says which jobs passed and which steps took strictly less
+than 500 ms. Step times include starting the Spool command but exclude the
+separate app launch and close. A failed command or missing observation fails
+the job, even if it was fast. The report does not include window text.
+
+## A Windows window fixture for Hands
+
+The WPF Shop has a size popup, a scrolling list of sixty items, a modal
+confirmation window, and a second window that shows the current status.
+It uses only synthetic data. From the repository folder on Windows, launch
+it with the built-in Windows PowerShell:
+
+```powershell
+powershell.exe -NoProfile -STA -File bench/hands-windows.ps1
+```
+
+The fixture is for future UI Automation checks; Spool does not drive it yet.
+The Windows smoke test exercises the native controls without displaying a
+window:
+
+```powershell
+python -B -m unittest discover -s bench -p test_hands_windows.py
+```
+
+On an interactive Windows test desktop, opt into the separate UI Automation
+check. It displays Shop, reads only that process's window, sends no input,
+and closes Shop when the test ends:
+
+```powershell
+$env:SPOOL_TEST_UIA = '1'
+try {
+    python -B -m unittest discover -s bench -p test_hands_windows.py
+} finally {
+    Remove-Item Env:SPOOL_TEST_UIA
+}
+```

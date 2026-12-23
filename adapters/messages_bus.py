@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import unicodedata
 
 SHORTCUTS = "/usr/bin/shortcuts"
 ALIAS = r"[a-z][a-z0-9_-]{0,63}"
@@ -74,8 +75,9 @@ def packet(args, action, reviewed=None):
     check(isinstance(row["agent"], str) and re.fullmatch(KEY, row["agent"])
           and isinstance(row["expect"], str) and re.fullmatch(DIGEST, row["expect"]))
     body = row["text"]
-    check(isinstance(body, str) and body.strip()
+    check(isinstance(body, str) and len(body) <= 4096 and body.strip()
           and not re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\ud800-\udfff]", body)
+          and not any(unicodedata.category(char) == "Cf" for char in body)
           and len(body.encode("utf-8")) <= 4096)
     return row
 
@@ -88,19 +90,9 @@ def available(name):
         listed = run([SHORTCUTS, "list"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
     except (OSError, subprocess.TimeoutExpired):
         return False
-    if listed.returncode != 0:
-        return False
-    needle = name.encode("utf-8")
-    out = listed.stdout
-    start = 0
-    while True:
-        pos = out.find(needle, start)
-        if pos == -1:
-            return False
-        end = pos + len(needle)
-        if (pos == 0 or out[pos - 1] in (10, 13)) and (end == len(out) or out[end] in (10, 13)):
-            return True
-        start = pos + 1
+    exact = re.compile(rb"(?:\A|(?<=[\n\r]))" + re.escape(name.encode("utf-8")) + rb"(?=[\n\r]|\Z)")
+    first = listed.returncode == 0 and re.search(exact, listed.stdout)
+    return bool(first) and exact.search(listed.stdout, first.end()) is None
 
 
 def bridge(args):
@@ -157,10 +149,24 @@ def main(argv=None):
         if str(reason) == "local_hold":
             result["next"] = ("The engine refused and this run sent nothing. To see why, run: spool --pool POOL "
                               "bus --expect-pool POOL_SHA256 preview --id ID")
+        if str(reason) == "engine_unavailable":
+            result["next"] = ("The engine could not be started or did not answer in time, so this run "
+                              "wrote no claim and sent nothing. Confirm that the trusted spool binary "
+                              "runs, then retry.")
         if str(reason) == "review_required":
             result["next"] = ("The reviewed values were not confirmed, so this run sent nothing. "
                               "Run preview again, then pass its expect digest as --expect "
                               "and its target as --confirm.")
+        if str(reason) == "preview_changed":
+            result["next"] = ("The queued message no longer matches --expect, so this run wrote "
+                              "no claim and sent nothing. Run preview again, review the current "
+                              "message, and submit with the new expect digest.")
+        if str(reason) == "shortcuts_unavailable":
+            result["next"] = ("The Shortcut could not be verified before claiming, so no claim was "
+                              "written and nothing was sent. This bridge requires macOS. Confirm "
+                              "that /usr/bin/shortcuts list completes and prints a line exactly "
+                              "'Spool iMessage - %s'; create or rename that Shortcut if needed, "
+                              "then submit again." % args.target)
     except (Exception, KeyboardInterrupt):
         code, result = 2, {"state": "unavailable", "check_local_receipt": True}
     try:
@@ -171,8 +177,14 @@ def main(argv=None):
             sys.stdout.close()  # Otherwise exit flushes the broken pipe again.
         except OSError:
             pass
-        print("Output closed before the result was written (state: %s). Check the local receipt."
-              % result["state"], file=sys.stderr)
+        try:
+            print("Output closed before the result was written (state: %s). Check the local receipt."
+                  % result["state"], file=sys.stderr)
+        except OSError:
+            try:
+                sys.stderr.close()
+            except OSError:
+                pass
     return code
 
 

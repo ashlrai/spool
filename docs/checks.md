@@ -106,11 +106,11 @@ told to with `noatime`. Then every check gets every file, and the result says so
 
 ## How a pass is remembered
 
-A pass belongs to the command, the versions in `tools` and the content of the
-files the check could use. As long as these stay the same, it counts: in every
-branch and worktree, and after you go back to an older version. It is kept for 30
-days. A failure is never remembered. A check that failed first and passed alone
-is reported as unsteady and has to pass again.
+A pass belongs to the command, the versions in `tools` and the content of the files the
+check could use. As long as these stay the same, it counts: in every branch and
+worktree, and after you go back to an older version. It is kept for 30 days. A failure
+is never remembered. In a terminal the end of what it said comes last. A check that
+failed first and passed alone is reported as unsteady and has to pass again.
 
 ## Install packages once
 
@@ -200,8 +200,9 @@ learns how long each check takes on each computer. `--away` leaves everything th
 them, also when there is room here.
 
 A factory with this pool also lets them [prove its changes](improve.md#checks) while this
-computer is full, unless its checks run [in a sandbox](sandbox.md). A change that is not
-proven there is proven here before anything is said about it.
+computer is full, unless its checks run [in a sandbox](sandbox.md). Once the same tests have
+passed there, a change that fails them there has failed, and its agent hears why. Before that,
+after five failures in a row and when the time was up, it is proven here again.
 
 - **What it needs there.** The same system and kind of processor, Python, Git and an SSH
   connection that asks for nothing. Spool sends itself and the files that the checks use,

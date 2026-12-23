@@ -3,7 +3,6 @@
 use super::*;
 use crate::{
     Permissions, health,
-    quota::recovery::Policy,
     store::{Ledger, run_dir},
 };
 use std::{
@@ -31,9 +30,6 @@ pub(super) struct Options {
     /// Maximum new requests to try. Existing turns never consume this allowance.
     #[arg(long,default_value_t=8,value_parser=clap::value_parser!(u8).range(1..=32))]
     limit: u8,
-    /// Apply the usual repeated subscription return checks to this window.
-    #[arg(long, requires = "all_in", value_delimiter = ',')]
-    rolling_return: Vec<String>,
     #[command(flatten)]
     permissions: Permissions,
 }
@@ -98,7 +94,6 @@ impl Request<'_> {
             id: self.key.to_owned(),
             fallback: Vec::new(),
             resume: false,
-            rolling_return: opts.rolling_return.clone(),
             permissions: Permissions {
                 live: true,
                 all_in: opts.permissions.all_in,
@@ -204,7 +199,8 @@ fn drain(
     let (done, results) = std::sync::mpsc::channel();
     let limit = usize::from(opts.limit);
     let dir = state::directory(state, pool, false)?;
-    let mut active = Map::<String>::new();
+    let mut active = Map::<(String, &str)>::new();
+    let mut ready = BTreeSet::<&str>::new();
     thread::scope(|scope| -> Result<()> {
         loop {
             if !queue.is_empty() && report.attempted + active.len() < limit {
@@ -238,7 +234,7 @@ fn drain(
                         .iter()
                         .filter(|(id, _)| !active.contains_key(*id))
                         .flat_map(|(_, r)| &r.groups);
-                    for group in active.values().chain(others) {
+                    for group in active.values().map(|(group, _)| group).chain(others) {
                         *slots.entry(group.clone()).or_default() += 1;
                     }
                     while active.len() < cap {
@@ -246,6 +242,10 @@ fn drain(
                             let group = &pool.resources[r.worker].group;
                             slots.get(group).copied().unwrap_or(0) < pool.groups[group].slots
                                 && !pool.waits(r.worker, &slots)
+                                && (ready.contains(r.worker.as_str())
+                                    || !active
+                                        .values()
+                                        .any(|(_, worker)| *worker == r.worker.as_str()))
                         }) else {
                             break;
                         };
@@ -265,7 +265,7 @@ fn drain(
                         }
                         let group = pool.resources[request.worker].group.clone();
                         *slots.entry(group.clone()).or_default() += 1;
-                        active.insert(request.run.clone(), group);
+                        active.insert(request.run.clone(), (group, request.worker.as_str()));
                         let done = done.clone();
                         scope.spawn(move || {
                             let row = std::panic::catch_unwind(|| {
@@ -288,6 +288,8 @@ fn drain(
             report.record(row, true);
             if refused {
                 report.hold_if(queue, "worker_unavailable", |r| r.worker == worker);
+            } else {
+                ready.insert(worker.as_str());
             }
         }
         Ok(())
@@ -355,7 +357,6 @@ pub(super) fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     );
     selected.sort_by_key(|(id, m)| (m.at, *id));
     let eligible = selected.len();
-    Policy::configured(pool, &[], &opts.rolling_return)?;
     let dir = state::directory(state, pool, false)?;
     respond::exists(&state.join("runs"))?;
     let ledger = Ledger::load(state)?;

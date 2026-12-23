@@ -121,6 +121,86 @@ fn a_terminal_gets_words_and_a_pipe_gets_json() {
     );
 }
 
+#[test]
+fn a_person_reads_what_happened_in_a_run_and_a_program_gets_every_event() {
+    let dir = tempfile::tempdir().unwrap();
+    run(dir.path(), false, &["up", "demo"]);
+    let pool = dir.path().join("demo/pool.json");
+    let with = |args: &[&'static str]| [&["--pool", pool.to_str().unwrap()], args].concat();
+
+    let (code, raw) = run(dir.path(), false, &with(&["trace", "next"]));
+    assert_eq!(code, 0, "{raw}");
+    let events: Vec<Value> = raw
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(events[0]["event"], "plan");
+    let (_, asked) = run(dir.path(), true, &with(&["trace", "next", "--json"]));
+    assert_eq!(asked, raw);
+
+    let (code, shown) = run(dir.path(), true, &with(&["trace", "next"]));
+    assert_eq!(code, 0, "{shown}");
+    let place = |text: &str| {
+        shown
+            .find(text)
+            .unwrap_or_else(|| panic!("{text}: {shown}"))
+    };
+    let order = [
+        place("next: verified, "),
+        place("0s       Chose "),
+        place("The check failed before anything was changed, as it should\n"),
+        place(" to read. It answered after "),
+        place(" to write. It answered after "),
+        place("The check passed"),
+    ];
+    assert!(order.is_sorted(), "{shown}");
+    assert!(!shown.contains('{') && !shown.contains("sha256"), "{shown}");
+}
+
+#[test]
+fn a_person_reads_why_a_check_failed_and_a_program_gets_the_same_as_json() {
+    let dir = tempfile::tempdir().unwrap();
+    let memory = tempfile::tempdir().unwrap();
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(dir.path())
+            .output();
+        assert!(out.unwrap().status.success());
+    };
+    git(&["init", "-q"]);
+    let list = json!({"version":1,"groups":[
+        {"id":"words","run":["sh","-c","echo first; echo 'say \"why\"'; exit 1"],"needs":["**"]},
+        {"id":"fine","run":["true"],"needs":["**"]}]});
+    fs::write(dir.path().join("checks.json"), list.to_string()).unwrap();
+    git(&["add", "."]);
+    let check = |terminal, args: &[&str]| {
+        let memory = ["check", "--memory", memory.path().to_str().unwrap()];
+        run(dir.path(), terminal, &[&memory, args].concat())
+    };
+    let (code, shown) = check(true, &[]);
+    assert_eq!(code, 1, "{shown}");
+    let (before, after) = shown.split_once("\nwords failed:\n\n").expect(&shown);
+    assert!(
+        before.contains("Status") && before.contains("failed"),
+        "{shown}"
+    );
+    assert!(
+        after.starts_with("  first\n  say \"why\"\n\nAll that it said is in "),
+        "{shown}"
+    );
+    assert!(!shown.contains('{'), "{shown}");
+    for (terminal, args) in [(true, &["--json"][..]), (false, &[])] {
+        let (code, raw) = check(terminal, args);
+        assert_eq!(code, 1, "{raw}");
+        // Beside it is what stderr says, before or after.
+        let from = &raw[raw.find("{\n").unwrap()..];
+        let mut values = serde_json::Deserializer::from_str(from).into_iter::<Value>();
+        let said = values.next().unwrap().unwrap();
+        assert_eq!(said["failed"][0]["id"], "words");
+    }
+}
+
 /// Presses a key once the picture is there. Prints all that was written, whether the
 /// terminal is as it was, and how Spool ended.
 const PICTURE: &str = r#"
@@ -152,6 +232,48 @@ while not over:
     while select.select([ours], [], [], 0.01)[0]: out += os.read(ours, 4096)
 print(json.dumps([out.decode(), termios.tcgetattr(theirs) == before, run.returncode]))
 "#;
+
+#[test]
+fn a_new_job_an_empty_list_and_a_missing_file_say_what_to_do() {
+    let dir = tempfile::tempdir().unwrap();
+    let at = |name: &str| dir.path().join(name);
+    let mission = json!({"version":1,"family":"fix","goal":"Fix it.","root":".","files":["a.txt"],
+        "writable":["a.txt"],"verify":["false"],"budget":1,"timeout_ms":5000});
+    let worker = json!({"group":"cpu","units":1,"context_bytes":8192,"command":["true"]});
+    let pool = json!({"version":1,"default":"one","groups":{"cpu":{"billing":"local","slots":1,"limit":5}},
+        "resources":{"one":worker},"actions":{"one":{"writer":"one"}}});
+    fs::write(at("a.txt"), "a\n").unwrap();
+    fs::write(at("mission.json"), mission.to_string()).unwrap();
+    fs::write(at("pool.json"), pool.to_string()).unwrap();
+    let run = |args: &[&str]| run(dir.path(), true, args);
+
+    let add = |id| run(&["queue", "add", "mission.json", "--id", id]);
+    let next = "`spool queue work --all-in --live` starts a shift.\n";
+    assert_eq!(add("one"), (0, format!("one is in the queue. {next}")));
+    // Who adds it again sees how far it is.
+    let (code, again) = add("one");
+    assert!(
+        code == 0 && again.contains("Duplicate          yes\n"),
+        "{again}"
+    );
+    run(&["queue", "pause"]);
+    let (_, paused) = add("two");
+    assert!(paused.contains("`spool queue resume`"), "{paused}");
+
+    let (code, said) = run(&["improve", "run", "improve.json", "--plan"]);
+    assert_eq!(code, 2);
+    assert!(
+        said.starts_with("spool: cannot find improve.json: "),
+        "{said}"
+    );
+
+    let (code, off) = run(&["outside", "--off"]);
+    assert_eq!(code, 0);
+    assert_eq!(
+        off,
+        "Spool does not look. `spool outside --on` turns it on again.\n"
+    );
+}
 
 #[test]
 fn a_picture_leaves_the_terminal_as_it_was() {
@@ -678,6 +800,7 @@ fn activity_says_when_a_run_cannot_be_read_or_is_left_out() {
         .find(|row| row["run"] == "q-old")
         .unwrap_or_else(|| panic!("{piped}"));
     assert_eq!(old["calls"][0]["outcome"], "replied");
+    assert_eq!(report["unreadable"].as_u64(), Some(2), "{report}");
 }
 
 #[test]
@@ -765,6 +888,46 @@ fn activity_says_why_the_last_failed_call_ended_and_where_to_look() {
     assert_eq!(code, 0, "{shown}");
     let told = "a: it ran out of time (see spool status q-slow)";
     assert!(shown.contains(told), "{shown}");
+}
+
+#[test]
+fn an_answer_that_is_missing_or_unknown_shows_which_there_are() {
+    let dir = tempfile::tempdir().unwrap();
+    let (code, shown) = run(dir.path(), false, &["up", "demo"]);
+    assert_eq!(code, 0, "{shown}");
+    let inbox = |args: &[&str]| {
+        let args = [&["--pool", "demo/pool.json"], args].concat();
+        run(dir.path(), true, &args)
+    };
+    let ask = [
+        "ask",
+        "Which name?",
+        "--choice",
+        "quiet",
+        "--from",
+        "builder",
+    ];
+    assert_eq!(inbox(&ask).0, 0);
+    let list = run(dir.path(), false, &["--pool", "demo/pool.json", "inbox"]);
+    let list: Value = serde_json::from_str(&list.1).unwrap();
+    let id = list["entries"][0]["id"].as_str().unwrap();
+    // Without an answer it used to wait for JSON and say nothing.
+    let (code, shown) = inbox(&["inbox", "answer", id]);
+    assert_eq!(code, 2, "{shown}");
+    let ways = "choose an answer: 1 (quiet), 2 (You decide), your own words in quotes";
+    assert!(shown.contains(ways), "{shown}");
+    let (code, shown) = inbox(&["inbox", "answer", "question-0", "1"]);
+    assert_eq!(code, 2, "{shown}");
+    let none = "nothing waits as question-0. `spool inbox` shows what does";
+    assert!(shown.contains(none), "{shown}");
+
+    // What was turned off is still there to be turned on.
+    assert_eq!(inbox(&["inbox", "always", "held"]).0, 0);
+    let (_, shown) = inbox(&["inbox", "always"]);
+    assert!(shown.contains("inbox always held --off  "), "{shown}");
+    assert_eq!(inbox(&["inbox", "always", "held", "--off"]).0, 0);
+    let (_, shown) = inbox(&["inbox", "always"]);
+    assert!(shown.contains("inbox always held      "), "{shown}");
 }
 
 #[test]
@@ -1012,7 +1175,7 @@ fn blank_lines_and_comments_in_lexicon_are_not_aliases() {
     fs::create_dir_all(lexicon.parent().unwrap()).unwrap();
     fs::write(
         &lexicon,
-        "- canonical: Ashlr.AI\n  aliases:\n    - ashler ai\n    # a note\n\n- canonical: GitHub\n",
+        "- canonical: Ashlr.AI\n  aliases:\n    - ashler ai\n    # a note\n    - # another note\n\n- canonical: GitHub\n",
     )
     .unwrap();
     let words = |args: &[&str]| {
@@ -1025,4 +1188,224 @@ fn blank_lines_and_comments_in_lexicon_are_not_aliases() {
     assert_eq!(list["names"]["Ashlr.AI"], json!(["ashler ai"]));
     let fixed = words(&["fix", "ask ashler ai - now"]);
     assert_eq!(fixed["text"], "ask Ashlr.AI - now");
+}
+
+#[test]
+fn empty_lexicon_entries_do_not_erase_words() {
+    let dir = tempfile::tempdir().unwrap();
+    let (code, shown) = run(dir.path(), false, &["up", "demo"]);
+    assert_eq!(code, 0, "{shown}");
+    let lexicon = dir.path().join("config/lexicon/lexicon.yaml");
+    fs::create_dir_all(lexicon.parent().unwrap()).unwrap();
+    fs::write(
+        &lexicon,
+        "- canonical:\n  aliases:\n    - orphan\n- canonical: Ashlr.AI\n  aliases:\n    - \"\"\n    - ashler ai\n",
+    )
+    .unwrap();
+    let words = |args: &[&str]| {
+        let args = [&["--pool", "demo/pool.json", "words"], args].concat();
+        let (code, shown) = run(dir.path(), false, &args);
+        assert_eq!(code, 0, "{shown}");
+        serde_json::from_str::<Value>(&shown).unwrap()
+    };
+    let list = words(&[]);
+    assert!(list["names"].get("").is_none(), "{list}");
+    assert_eq!(list["names"]["Ashlr.AI"], json!(["ashler ai"]));
+    let fixed = words(&["fix", "ask orphan and ashler ai"]);
+    assert_eq!(fixed["text"], "ask orphan and Ashlr.AI");
+}
+
+#[test]
+fn a_broken_pool_symlink_is_reported_as_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink("missing.json", dir.path().join("pool.json")).unwrap();
+    let (code, shown) = run(dir.path(), false, &[]);
+    assert_eq!(code, 2, "{shown}");
+    let wrong = serde_json::from_str::<Value>(&shown).unwrap();
+    let error = wrong["error"].as_str().unwrap();
+    assert!(error.contains("pool.json"), "{error}");
+}
+
+#[test]
+fn a_broken_version_symlink_is_reported_as_unreadable_in_changelog() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("config/spool/version.json");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink("missing.json", &file).unwrap();
+    let (code, shown) = run(dir.path(), false, &["changelog"]);
+    assert_eq!(code, 0, "{shown}");
+    assert!(shown.contains("spool cannot read "), "{shown}");
+    assert!(
+        shown.contains("so nobody knows which version worked here before.\n"),
+        "{shown}"
+    );
+    let (code, shown) = run(dir.path(), false, &["changelog", "--json"]);
+    assert_eq!(code, 0, "{shown}");
+    let report: Value = serde_json::from_str(&shown).unwrap();
+    let path = report["unreadable"].as_str().unwrap();
+    assert!(path.ends_with("version.json"), "{report}");
+}
+
+#[test]
+fn a_broken_words_symlink_is_reported_as_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let (code, shown) = run(dir.path(), false, &["up", "demo"]);
+    assert_eq!(code, 0, "{shown}");
+    let file = dir.path().join("config/spool/words.json");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink("missing.json", &file).unwrap();
+    let (code, shown) = run(dir.path(), false, &["--pool", "demo/pool.json", "words"]);
+    assert_eq!(code, 2, "{shown}");
+    let wrong = serde_json::from_str::<Value>(&shown).unwrap();
+    let error = wrong["error"].as_str().unwrap();
+    assert!(error.contains("words.json"), "{error}");
+}
+
+#[test]
+fn a_dot_or_underscore_is_not_a_space_between_words() {
+    let dir = tempfile::tempdir().unwrap();
+    let (code, shown) = run(dir.path(), false, &["up", "demo"]);
+    assert_eq!(code, 0, "{shown}");
+    let words = |args: &[&str]| {
+        let args = [&["--pool", "demo/pool.json", "words"], args].concat();
+        let (code, shown) = run(dir.path(), false, &args);
+        assert_eq!(code, 0, "{shown}");
+        serde_json::from_str::<Value>(&shown).unwrap()
+    };
+    words(&["add", "GitHub", "--heard", "git hub"]);
+    words(&["add", "fix-auth", "--heard", "fix auth"]);
+    let fixed = words(&["fix", "see git.hub and fix_auth, then git hub"]);
+    assert_eq!(fixed["text"], "see git.hub and fix_auth, then GitHub");
+}
+
+#[test]
+fn added_spaces_do_not_keep_four_words_from_becoming_a_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let (code, shown) = run(dir.path(), false, &["up", "demo"]);
+    assert_eq!(code, 0, "{shown}");
+    let words = |args: &[&str]| {
+        let args = [&["--pool", "demo/pool.json", "words"], args].concat();
+        let (code, shown) = run(dir.path(), false, &args);
+        assert_eq!(code, 0, "{shown}");
+        serde_json::from_str::<Value>(&shown).unwrap()
+    };
+    words(&["add", "LongName", "--heard", "one two three four"]);
+    let fixed = words(&["fix", "ask one  two three four  now"]);
+    assert_eq!(fixed["text"], "ask LongName  now");
+}
+
+#[test]
+fn a_plain_name_written_as_one_word_is_heard_in_several_words() {
+    let dir = tempfile::tempdir().unwrap();
+    let (code, shown) = run(dir.path(), false, &["up", "demo"]);
+    assert_eq!(code, 0, "{shown}");
+    let words = |args: &[&str]| {
+        let args = [&["--pool", "demo/pool.json", "words"], args].concat();
+        let (code, shown) = run(dir.path(), false, &args);
+        assert_eq!(code, 0, "{shown}");
+        serde_json::from_str::<Value>(&shown).unwrap()
+    };
+    words(&["add", "fixauth", "--heard", "fix auth"]);
+    let fixed = words(&["fix", "please fix auth now"]);
+    assert_eq!(fixed["text"], "please fixauth now");
+    let fixed = words(&["fix", "Fixauth is a word"]);
+    assert_eq!(fixed["text"], "Fixauth is a word");
+    words(&["add", "fix2", "--heard", "fix two"]);
+    let fixed = words(&["fix", "Fix2 is a word and fix two"]);
+    assert_eq!(fixed["text"], "Fix2 is a word and fix2");
+}
+
+#[test]
+fn a_trailing_slash_in_origin_url_still_names_the_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let (code, shown) = run(dir.path(), false, &["up", "demo"]);
+    assert_eq!(code, 0, "{shown}");
+    let demo = dir.path().join("demo");
+    for args in [
+        &["init", "-q"][..],
+        &[
+            "config",
+            "remote.origin.url",
+            "https://example.com/org/my-project/",
+        ],
+    ] {
+        let status = Command::new("git")
+            .args(args)
+            .current_dir(&demo)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+    let words = |args: &[&str]| {
+        let args = [&["--pool", "demo/pool.json", "words"], args].concat();
+        let (code, shown) = run(dir.path(), false, &args);
+        assert_eq!(code, 0, "{shown}");
+        serde_json::from_str::<Value>(&shown).unwrap()
+    };
+    let list = words(&[]);
+    assert!(list["names"].get("my-project").is_some(), "{list}");
+    let fixed = words(&["fix", "open my project"]);
+    assert_eq!(fixed["text"], "open my-project");
+}
+
+#[test]
+fn bare_list_markers_in_lexicon_are_not_aliases() {
+    let dir = tempfile::tempdir().unwrap();
+    let (code, shown) = run(dir.path(), false, &["up", "demo"]);
+    assert_eq!(code, 0, "{shown}");
+    let lexicon = dir.path().join("config/lexicon/lexicon.yaml");
+    fs::create_dir_all(lexicon.parent().unwrap()).unwrap();
+    fs::write(
+        &lexicon,
+        "- canonical: Ashlr.AI\n  aliases:\n    -\n    - ashler ai\n",
+    )
+    .unwrap();
+    let args = ["--pool", "demo/pool.json", "words"];
+    let (code, shown) = run(dir.path(), false, &args);
+    assert_eq!(code, 0, "{shown}");
+    let list: Value = serde_json::from_str(&shown).unwrap();
+    assert_eq!(list["names"]["Ashlr.AI"], json!(["ashler ai"]));
+}
+
+#[test]
+fn inline_comments_in_lexicon_are_not_part_of_names_or_aliases() {
+    let dir = tempfile::tempdir().unwrap();
+    let (code, shown) = run(dir.path(), false, &["up", "demo"]);
+    assert_eq!(code, 0, "{shown}");
+    let lexicon = dir.path().join("config/lexicon/lexicon.yaml");
+    fs::create_dir_all(lexicon.parent().unwrap()).unwrap();
+    fs::write(
+        &lexicon,
+        "- canonical: Ashlr.AI # the project\n  aliases:\n    - ashler ai # how it is heard\n",
+    )
+    .unwrap();
+    let words = |args: &[&str]| {
+        let args = [&["--pool", "demo/pool.json", "words"], args].concat();
+        let (code, shown) = run(dir.path(), false, &args);
+        assert_eq!(code, 0, "{shown}");
+        serde_json::from_str::<Value>(&shown).unwrap()
+    };
+    let list = words(&[]);
+    assert_eq!(list["names"]["Ashlr.AI"], json!(["ashler ai"]));
+    let fixed = words(&["fix", "ask ashler ai"]);
+    assert_eq!(fixed["text"], "ask Ashlr.AI");
+}
+
+#[test]
+fn lexicon_entry_without_canonical_does_not_add_aliases_to_previous_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let (code, shown) = run(dir.path(), false, &["up", "demo"]);
+    assert_eq!(code, 0, "{shown}");
+    let lexicon = dir.path().join("config/lexicon/lexicon.yaml");
+    fs::create_dir_all(lexicon.parent().unwrap()).unwrap();
+    fs::write(
+        &lexicon,
+        "- canonical: Ashlr.AI\n  aliases:\n    - ashler ai\n- note: draft\n  aliases:\n    - draft alias\n",
+    )
+    .unwrap();
+    let args = ["--pool", "demo/pool.json", "words"];
+    let (code, shown) = run(dir.path(), false, &args);
+    assert_eq!(code, 0, "{shown}");
+    let list: Value = serde_json::from_str(&shown).unwrap();
+    assert_eq!(list["names"]["Ashlr.AI"], json!(["ashler ai"]));
 }

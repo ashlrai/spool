@@ -95,7 +95,7 @@ class WindowsAdapters(unittest.TestCase):
         self.addCleanup(ready.set)
         with self.assertRaises(TimeoutError):
             worker.windows_request(0.05, ready.wait, 5)
-        with patch.object(glm_usage, "fetch", side_effect=lambda: ready.wait(5)):
+        with patch.object(glm_usage, "fetch", side_effect=lambda *_: ready.wait(5)):
             with self.assertRaises(FutureTimeout):
                 glm_usage.windows_fetch(0.05)
 

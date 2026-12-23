@@ -89,9 +89,9 @@ fn known(id: &str) -> Option<(usize, &str)> {
 }
 
 /// Who gave the key that this tool works with, if it needs one.
-pub(crate) fn key_from(tool: &str) -> Option<&'static str> {
+pub(crate) fn key_from(tool: &str) -> Option<(&'static str, &'static str)> {
     let (n, _) = known(tool)?;
-    KNOWN[n].key.map(|_| KNOWN[n].maker)
+    KNOWN[n].key.map(|key| (key, KNOWN[n].maker))
 }
 
 /// An agent with a computer of its own. Nobody here starts it.

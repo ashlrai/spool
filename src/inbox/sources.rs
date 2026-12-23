@@ -2,8 +2,8 @@
 //! contacts nobody.
 use super::*;
 use crate::{
-    access, fleet::LOCAL, hands, holdings, kit, lead, offers, queue, report::countdown, service,
-    show::usd, sign_ins, store::Ledger, team, topology, trace::long, upkeep,
+    access, fleet::LOCAL, hands, holdings, kit, lead, offers, queue, rehearsal, report::countdown,
+    service, show::usd, sign_ins, store::Ledger, team, topology, trace::long, upkeep,
 };
 use std::{cell::OnceCell, collections::BTreeMap, time::UNIX_EPOCH};
 
@@ -44,6 +44,7 @@ pub(super) fn all(pool: &Pool, state: &Path, book: &Book, data: &Value) -> Vec<E
         See::queue,
         See::computers,
         See::sign_ins,
+        See::outgrown_tools,
         See::credits,
         See::page,
         See::endings,
@@ -62,6 +63,8 @@ const DAY: u64 = 24 * HOUR;
 /// What the agent hears that starts over on work that failed.
 const AGAIN: &str =
     "Nobody could finish this so far. Find out why first, and then take another way.";
+/// How a person gives work to an agent with a computer of its own.
+const DUET: &str = "https://spool.ashlr.ai/docs/persistent-agents";
 const ELSEWHERE: &str = "It goes on with something else until you answer.";
 
 pub(super) fn said<'a>(row: &'a Value, key: &str) -> &'a str {
@@ -529,6 +532,7 @@ impl<'a> See<'a> {
     /// One entry for all workers of a tool, or of a key, on a computer.
     fn sign_ins(&self) -> Vec<Entry> {
         let ledger = Ledger::load(self.state).unwrap_or_default();
+        let keys = crate::vault::names();
         let mut out = BTreeMap::<_, Vec<_>>::new();
         for id in sign_ins::needed(self.pool, &ledger) {
             // Those that are off need no sign-in.
@@ -546,7 +550,29 @@ impl<'a> See<'a> {
             let ended = ledger.signed_out[host][tool];
             let check = ["access", "--refresh", "--host", host];
             let key = holdings::key_from(tool).filter(|_| !sign_ins::signs_in(tool));
-            let (name, place) = (key.unwrap_or(topology::title(tool)), on(host));
+            let (name, place) = (
+                key.map_or(topology::title(tool), |(_, maker)| maker),
+                on(host),
+            );
+            let replacement = sign_ins::vault_key(self.pool, host, tool)
+                .filter(|name| keys.iter().any(|kept| kept == name));
+            let account = replacement.and_then(|_| {
+                self.data["accounts"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|row| {
+                        row["workers"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .any(|worker| {
+                                worker
+                                    .as_str()
+                                    .is_some_and(|id| ids.iter().any(|found| found == id))
+                            })
+                    })
+            });
             // Only some tools can say that somebody is signed in.
             let done = if ended.told {
                 format!("{name} works again on {place}.")
@@ -556,7 +582,11 @@ impl<'a> See<'a> {
             let (ask, why, label) = if key.is_some() {
                 (
                     format!("Replace the key of {name} on {place}."),
-                    "It was refused, so its agents cannot work.",
+                    if replacement.is_some() {
+                        "The provider refused the key in Spool's vault, so its agents cannot work."
+                    } else {
+                        "The provider refused the key. Replace it where the tool gets it, outside Spool's vault."
+                    },
                     "I replaced it",
                 )
             } else {
@@ -568,7 +598,15 @@ impl<'a> See<'a> {
             };
             let mut answers =
                 Vec::from_iter(key.is_none().then(|| sign_in(tool, host, done.clone())));
-            answers.push(Answer::new("done", label, &check).slow("Checking…", done));
+            if let Some(key) = replacement {
+                answers.push(Answer::open(
+                    "Enter the new key",
+                    "key",
+                    &["vault", "set", "--replace", key],
+                ));
+            } else {
+                answers.push(Answer::new("done", label, &check).slow("Checking…", done));
+            }
             let off = ["pool", "--off", &ids.join(",")];
             answers.push(Answer::new("off", "Do without it", &off));
             Entry {
@@ -578,11 +616,64 @@ impl<'a> See<'a> {
                 answers,
                 provider: Some(tool.into()),
                 host: Some(host.into()),
+                account: account
+                    .and_then(|row| row["id"].as_str())
+                    .map(str::to_owned),
+                key: replacement.map(str::to_owned),
                 ..Entry::new("signin", &format!("{tool}-{host}"), ask, why)
             }
         };
         let soon = self.sign_ins_that_end(&out);
         out.into_iter().map(entry).chain(soon).collect()
+    }
+
+    fn outgrown_tools(&self) -> Vec<Entry> {
+        let ledger = Ledger::load(self.state).unwrap_or_default();
+        let mut tools = BTreeMap::<_, (_, Vec<_>)>::new();
+        for (id, worker) in &self.pool.resources {
+            if !worker.disabled
+                && !ledger.off.contains(id)
+                && let Some((host, tool)) = sign_ins::place(self.pool, id)
+                && let Some(why) = rehearsal::outgrown(&ledger, self.pool, id)
+            {
+                tools
+                    .entry((host, tool))
+                    .or_insert((why, vec![]))
+                    .1
+                    .push(id);
+            }
+        }
+        tools
+            .into_iter()
+            .map(|((host, tool), (why, ids))| {
+                let waiting = self
+                    .stuck()
+                    .iter()
+                    .filter(|(row, mission)| {
+                        row["reason"] == "no_eligible_route"
+                            && ids
+                                .iter()
+                                .any(|id| mission.permits(id, &self.pool.resources[*id]))
+                    })
+                    .count();
+                Entry {
+                    provider: Some(tool.into()),
+                    host: Some(host.into()),
+                    waiting,
+                    answers: vec![Answer::open(
+                        "See updates",
+                        "updates",
+                        &["upkeep", "status"],
+                    )],
+                    ..Entry::new(
+                        "outgrown",
+                        &format!("{tool}-{host}"),
+                        format!("{} is too new on {}.", topology::title(tool), on(host)),
+                        format!("{why}. Update Spool or use a version of the tool it understands."),
+                    )
+                }
+            })
+            .collect()
     }
 
     /// Those that nobody has to renew yet, once, and early enough that no job waits.
@@ -701,17 +792,19 @@ impl<'a> See<'a> {
     }
 
     /// What ends for good soon and only a person can use. The end is in the ID, so
-    /// each is there once. A limit that starts over is not among them.
+    /// each is there once. Of the limits that start over only the credit of Claude Duet is
+    /// among them, because no agent here can use what it leaves.
     fn endings(&self) -> Vec<Entry> {
         let mut out = vec![];
         let accounts = self.data["accounts"].as_array();
         for account in accounts.into_iter().flatten() {
             let (id, name) = (said(account, "id"), said(account, "name"));
             let entry = |what: &str, end: u64, ask: String, why: String, answers| Entry {
-                case: if what == "reset" {
-                    "ends.reset"
-                } else {
-                    "ends.credit"
+                case: match what {
+                    "reset" => "ends.reset",
+                    "credit" => "ends.credit",
+                    "unused" => "ends.unused",
+                    _ => "ends.duet",
                 },
                 account: Some(id.into()),
                 provider: account["mark"].as_str().map(str::to_owned),
@@ -746,13 +839,15 @@ impl<'a> See<'a> {
             let left = |row: &Value| row["percent_left"].as_f64().filter(|left| *left > 0.0);
             let credit = credit.filter_map(|row| Some((row["ends_at"].as_u64()?, left(row)?)));
             let soon = credit.filter(|(end, _)| (self.at..self.at + WEEK).contains(end));
+            let soon = soon.min_by_key(|(end, _)| *end);
+            let ask = format!("Use the credit of {name} before it ends?");
             if let Some(key) = account["needs_key"].as_str()
-                && let Some((end, left)) = soon.min_by_key(|(end, _)| *end)
+                && let Some((end, left)) = soon
             {
                 out.push(entry(
                     "credit",
                     end,
-                    format!("Use the credit of {name} before it ends?"),
+                    ask,
                     format!(
                         "{left:.0}% of it is left, and no agent can use it before it is connected."
                     ),
@@ -761,9 +856,70 @@ impl<'a> See<'a> {
                         Answer::go("Let it end"),
                     ],
                 ));
+            } else if let Some((end, left)) = soon.filter(|_| self.nobody(account)) {
+                out.push(entry(
+                    "unused",
+                    end,
+                    ask,
+                    format!("{left:.0}% of it is left, and no agent here draws on it."),
+                    vec![
+                        Answer::open("Add an agent", "factory", &["providers"]),
+                        Answer::go("Let it end"),
+                    ],
+                ));
+            }
+            if let Some((end, left)) = self.duet(account) {
+                let who = match self.supplied() {
+                    Some(label) => format!("Duet takes the issues with the label {label}."),
+                    None => "Duet can work on issues of your project.".into(),
+                };
+                out.push(entry(
+                    "duet",
+                    end,
+                    "Give Claude Duet more to do?".into(),
+                    format!("About {left:.0}% of this week's credit would be left over, and none of it is carried over. {who}"),
+                    vec![
+                        Answer::open("See how to give it work", DUET, &["teammates", "--help"]),
+                        Answer::go("Let it end"),
+                    ],
+                ));
             }
         }
         out
+    }
+
+    /// Whether an account was set up, but without an agent. One that is off is off because
+    /// somebody wanted that.
+    fn nobody(&self, account: &Value) -> bool {
+        let groups = account["groups"].as_array().into_iter().flatten();
+        let mut groups = groups.filter_map(Value::as_str).peekable();
+        let used = |id: &str| self.pool.resources.values().any(|r| r.group == id);
+        account["workers"].as_array().is_some_and(Vec::is_empty)
+            && account["kind"] != "Persistent agent"
+            && !groups.any(used)
+    }
+
+    /// How much of its credit Claude Duet leaves in the last two days of its week, and when
+    /// that is over.
+    fn duet(&self, account: &Value) -> Option<(u64, f64)> {
+        let mut limits = account["limits"].as_array()?.iter();
+        let week = limits.find(|row| row["id"] == "duet-week")?;
+        let end = week["resets_at"].as_u64()?;
+        // Without a forecast the last reading says it. What it does until then comes off.
+        let ahead = self.data["windows"]["duet-week"]["forecast"]["left_bps"].as_f64();
+        let left = ahead.map(|bps| bps / 100.0);
+        let left = left.or(week["percent_left"].as_f64())?;
+        let soon = (self.at..self.at + 2 * DAY).contains(&end);
+        (soon && left >= 10.0).then_some((end, left))
+    }
+
+    /// The label whose issues Spool hands to Claude Duet by itself.
+    fn supplied(&self) -> Option<&'a str> {
+        let mut mates = self.pool.teammates.values();
+        mates
+            .find(|mate| mate.kind == "claude-duet")?
+            .work
+            .as_deref()
     }
 
     /// One entry for all jobs that the same would help.

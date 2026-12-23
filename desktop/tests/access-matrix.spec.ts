@@ -26,7 +26,7 @@ async function signs(page:Page,allIn=true,trusted=true,starter?:StarterProvider)
   const now=Math.floor(Date.now()/1000)
   const snapshot:Snapshot={
     pool_sha256:hash,as_of:now,all_in:allIn,live:false,status:'ok',message:'',next:'',pending_reservations:0,
-    model_sources:[],recovery_windows:[],windows:{},collectors:{},disabled_workers:{},mix:{calls:{}},
+    windows:{},collectors:{},disabled_workers:{},mix:{calls:{}},
     workers:{},actions:{},eligible_actions:{},groups:{},
     queue:{counts:{},all_counts:{},units:0,consumer_active:false,stopping:false,paused:false,
       other_pool_pending:0,unreadable:0,ready_plans:0,last_verified_at:null,jobs:[]},
@@ -34,7 +34,7 @@ async function signs(page:Page,allIn=true,trusted=true,starter?:StarterProvider)
   const worker=(peer:string|null)=>{
     const funding={free_slots:1,funded:7,paused:false,spend_by:null,next_hour:null,limiting_groups:[],limiting_windows:[]}
     return {billing:'subscription',remote:!!peer,group:'test',windows:[],state:'ready' as const,peer,
-      blocked:null,probe:true,model:null,channel:null,capabilities:[],units:3,context_bytes:16_384,
+      blocked:null,probe:true,model:null,capabilities:[],units:3,context_bytes:16_384,
       slot_limit:1,observation:null,funding}
   }
   snapshot.workers={codex:worker(null),'devin-cedar':worker('Cedar'),'devin-studio':worker('Studio'),'peer-mismatch':worker(null)}
@@ -57,7 +57,7 @@ async function signs(page:Page,allIn=true,trusted=true,starter?:StarterProvider)
   })
   await page.exposeFunction('accessFixture',(frame:{token:string;request:Operation})=>{
     const r=frame.request
-    if(r.op==='bootstrap')return {name:'Test',file:'/test/pool.json',token,access:{trusted,allIn,autoRefresh:false,rolling:[]}}
+    if(r.op==='bootstrap')return {name:'Test',file:'/test/pool.json',token,access:{trusted,allIn,autoRefresh:false}}
     if(r.op==='catalog')return {open:0,covered:0,challenges:[]}
     if(r.op==='outside')return {on:false,sessions:[]}
     if(frame.token!==token&&(!creation.setup||frame.token!==creation.setup.workspace.token))errors.push('Wrong factory')
@@ -395,7 +395,7 @@ for(const mode of ['empty','tracking','local'] as const){
     const {creation,errors,calls,button}=await signs(page,false,true,'codex')
     creation.setup={
       workspace:{name:'New',file:'/fixture/new/pool.json',token:'d'.repeat(64),access:{
-        trusted:true,allIn:false,autoRefresh:false,rolling:[],
+        trusted:true,allIn:false,autoRefresh:false,
       }},
       enabled:mode==='local'?['ollama']:[],tracking:mode!=='empty',
       steps:mode==='empty'?[]:[{id:'refresh',why:'Ask each one how much is left now',command:'spool usage --refresh',contacts:['codex']},

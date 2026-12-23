@@ -55,6 +55,9 @@ pub struct Set {
     /// Hand programs the key itself. For tools that cannot use a stand-in.
     #[arg(long, conflicts_with = "hosts")]
     open: bool,
+    /// Replace a kept key without changing where it may go.
+    #[arg(long, conflicts_with_all = ["hosts", "open"])]
+    replace: bool,
 }
 
 #[derive(Args)]
@@ -73,7 +76,7 @@ enum Place {
     File,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Key {
     /// Where the key may go. Empty when programs get the key itself.
@@ -305,16 +308,31 @@ impl Vault {
 
     fn put(&mut self, name: &str, value: &str, hosts: Vec<String>) -> Result<()> {
         // Cut short after the value, the list must not send it to the old hosts.
-        if self.list.keys.get(name).is_some_and(|k| k.hosts != hosts) {
+        let old = self
+            .list
+            .keys
+            .get(name)
+            .filter(|k| k.hosts != hosts)
+            .cloned();
+        if old.is_some() {
             self.list.keys.remove(name);
             self.save()?;
         }
-        let kept = if keychain::put(name, value) {
+        let written = if keychain::put(name, value) {
             let _ = fs::remove_file(self.file(name));
-            Place::Keychain
+            Ok(Place::Keychain)
         } else {
-            save(&self.file(name), &value)?;
-            Place::File
+            save(&self.file(name), &value).map(|()| Place::File)
+        };
+        let kept = match written {
+            Ok(kept) => kept,
+            Err(error) => {
+                if let Some(old) = old {
+                    self.list.keys.insert(name.to_owned(), old);
+                    let _ = self.save();
+                }
+                return Err(error);
+            }
         };
         let _ = fs::remove_file(self.mark(name));
         let since = now();
@@ -360,7 +378,10 @@ impl Vault {
 }
 
 fn missing(name: &str) -> String {
-    format!("there is no key called {name}. Add it with: spool vault set {name}")
+    let bare = split(name).map(|(_, bare)| bare).unwrap_or(name);
+    let known = KNOWN.iter().any(|k| k.0 == bare);
+    let host = if known { "" } else { " --for HOST" };
+    format!("there is no key called {name}. Add it with: spool vault set {name}{host}")
 }
 
 /// A pool names the variables its workers need. One that is not set may be a
@@ -637,23 +658,15 @@ fn base64(raw: &[u8], pad: bool) -> String {
     out
 }
 
-fn expanded(keys: &[(String, String)]) -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    for (name, secret) in keys {
-        for form in forms(secret) {
-            out.push((name.clone(), form));
-        }
-    }
-    out
-}
-
 /// Copy, with each key replaced by its name. Only an ending that could be the
 /// start of a key waits for more.
 pub(crate) fn scrub(mut from: impl Read, mut to: impl Write, keys: &[(String, String)]) {
     // One key may begin another. The longer one is looked for first, so that
     // its rest does not stay readable. Encoded copies count as the same key.
-    let keys = expanded(keys);
-    let mut keys: Vec<_> = keys.iter().collect();
+    let mut keys: Vec<_> = keys
+        .iter()
+        .flat_map(|(name, secret)| forms(secret).into_iter().map(move |form| (name, form)))
+        .collect();
     keys.sort_by_key(|(_, key)| std::cmp::Reverse(key.len()));
     let (mut held, mut out) = (Vec::new(), Vec::new());
     let mut chunk = [0; 16 * 1024];
@@ -745,7 +758,7 @@ fn set(options: &Set) -> Result<Value> {
         .iter()
         .map(|h| host(h))
         .collect::<Result<_>>()?;
-    if hosts.is_empty() && !options.open {
+    if hosts.is_empty() && !options.open && !options.replace {
         let known = KNOWN.iter().find(|k| k.0 == bare);
         let known = known.with_context(|| {
             format!(
@@ -755,8 +768,17 @@ fn set(options: &Set) -> Result<Value> {
         hosts.push(known.1.to_owned());
     }
     let value = hidden("key")?;
-    usable(&value, hosts.is_empty())?;
     Vault::edit(|vault| {
+        if options.replace {
+            hosts = vault
+                .list
+                .keys
+                .get(&options.name)
+                .with_context(|| missing(&options.name))?
+                .hosts
+                .clone();
+        }
+        usable(&value, hosts.is_empty())?;
         vault.put(&options.name, &value, hosts)?;
         Ok(vault.show(&options.name))
     })
@@ -775,6 +797,10 @@ fn dotenv(line: &str) -> Option<(&str, &str)> {
         .find_map(|q| Some(value.trim().strip_prefix(*q)?.split_once(*q)?.0));
     // A tab before a comment ends the value as a space does.
     let value = quoted.unwrap_or_else(|| {
+        let value = value.trim();
+        if value.starts_with('#') {
+            return "";
+        }
         let mut parts = value.split(" #").flat_map(|v| v.split("\t#"));
         parts.next().unwrap_or_default().trim()
     });
@@ -800,12 +826,13 @@ fn import(file: &Path, clean: bool) -> Result<Value> {
         if value.is_empty() || value == CLEANED {
             continue;
         }
+        let reference = value.contains('$') || value.contains("://");
         match KNOWN.iter().find(|k| k.0 == name) {
-            // No key has these. They are in a reference such as ${KEY} or
+            // No known key has these. They are in a reference such as ${KEY} or
             // op://vault/key, and in the first line of a longer value.
             Some(_) if value.contains(['$', ':', '"', '\'']) => {}
             Some((_, host, _)) if usable(value, false).is_ok() => found.push((name, value, *host)),
-            None if secretive(name) && !unknown.contains(&name) => unknown.push(name),
+            None if secretive(name) && !reference && !unknown.contains(&name) => unknown.push(name),
             _ => {}
         }
     }
@@ -901,9 +928,20 @@ fn send(name: &str, to: &str) -> Result<Value> {
     Ok(json!({"name": name, "sent_to": to}))
 }
 
-pub fn run(action: Action) -> Result<Value> {
+pub fn run(action: Action, pool: &Path) -> Result<Value> {
     match action {
-        Action::Set(options) => set(&options),
+        Action::Set(options) => {
+            let kept = set(&options)?;
+            if options.replace
+                && let Ok(path) = pool.canonicalize()
+                && let Some(folder) = path.parent()
+                && let Ok(pool) = read::<Pool>(&path)
+                && pool.validate().is_ok()
+            {
+                crate::sign_ins::key_replaced(&pool, &folder.join(".spool"), &options.name);
+            }
+            Ok(kept)
+        }
         Action::List => {
             let vault = Vault::open()?;
             let keys: Vec<_> = vault.list.keys.keys().map(|n| vault.show(n)).collect();

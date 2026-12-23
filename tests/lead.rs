@@ -1145,6 +1145,28 @@ fn history_rejects_a_dangling_runs_symlink() {
 }
 
 #[test]
+#[cfg(unix)]
+fn history_reports_a_symlinked_turn_directory_as_unreadable() {
+    let f = Fixture::new();
+    f.cli(LEAD, TURN, 0);
+    let calls = f.calls();
+    let run = f.dir.path().join(".spool/runs/turn");
+    let outside = f.dir.path().join("outside-turn");
+    fs::rename(&run, &outside).unwrap();
+    std::os::unix::fs::symlink(&outside, &run).unwrap();
+    assert_eq!(
+        f.cli(TEXT, "", 0),
+        json!({"version":1,"turns":[],"unreadable":1})
+    );
+    fs::remove_file(&run).unwrap();
+    fs::rename(&outside, &run).unwrap();
+    let restored = f.cli(HISTORY, "", 0);
+    assert_eq!(restored["unreadable"], 0);
+    assert_eq!(restored["turns"][0]["id"], "turn");
+    assert_eq!(f.calls(), calls);
+}
+
+#[test]
 fn history_reports_a_locked_uncertain_turn_as_running() {
     let f = Fixture::new();
     f.write("primary", "lost");
@@ -1209,65 +1231,56 @@ fn history_rejects_dispatch_flags_and_out_of_range_limits() {
 
 #[test]
 fn unrelated_local_turn_preserves_a_pending_subscription_return() {
-    for mode in ["--rolling-return", "--recover-window"] {
-        let mut f = Fixture::new();
-        f.pool["groups"]["grant"]["billing"] = json!("subscription");
-        let poll = ["usage", "--refresh", mode, "week"];
-        f.write("remaining", "0");
-        f.cli(&poll, "", 0);
-        f.write("remaining", "6250");
-        f.cli(&poll, "", 0);
-        let path = ".spool/capacity.json";
-        let prior = f.read(path)["usage"]["week"].clone();
-        assert_eq!(prior["observation"]["recovery"]["state"], "pending");
-        let turn = [
-            "lead",
-            "--id",
-            "local-only",
-            "--resource",
-            "local",
-            "--all-in",
-        ];
-        assert_eq!(f.cli(&turn, TURN, 0)["writer"], "local");
-        assert_eq!(f.read(path)["usage"]["week"], prior);
-        assert_eq!(f.calls().lines().filter(|k| *k == "meter").count(), 2);
+    let mut f = Fixture::new();
+    f.pool["groups"]["grant"]["billing"] = json!("subscription");
+    let poll = ["usage", "--refresh"];
+    f.write("remaining", "0");
+    f.cli(&poll, "", 0);
+    f.write("remaining", "6250");
+    f.cli(&poll, "", 0);
+    let path = ".spool/capacity.json";
+    let prior = f.read(path)["usage"]["week"].clone();
+    assert_eq!(prior["observation"]["remaining_bps"], 6250);
+    let turn = [
+        "lead",
+        "--id",
+        "local-only",
+        "--resource",
+        "local",
+        "--all-in",
+    ];
+    assert_eq!(f.cli(&turn, TURN, 0)["writer"], "local");
+    assert_eq!(f.read(path)["usage"]["week"], prior);
+    assert_eq!(f.calls().lines().filter(|k| *k == "meter").count(), 2);
 
-        // Only the selected account's opted-in poll may confirm this
-        // return. Bring the first sample back 35s in this isolated ledger.
-        let mut ledger = f.read(path);
-        let sample = &mut ledger["usage"]["week"]["observation"];
-        sample["observed_at"] = json!(sample["observed_at"].as_u64().unwrap() - 35);
-        for key in ["first_at", "committed_at"] {
-            sample["recovery"][key] = json!(sample["recovery"][key].as_u64().unwrap() - 35);
-        }
-        f.write(path, &ledger.to_string());
-        f.write("remaining", "6100");
-        let args = [
-            "lead",
-            "--id",
-            "restored",
-            "--resource",
-            "next,local",
-            "--all-in",
-            mode,
-            "week",
-        ];
-        let result = f.cli(&args, TURN, 0);
-        assert_eq!(result["writer"], "next");
-        let usage = f.read(path);
-        assert_eq!(
-            usage["usage"]["week"]["observation"]["recovery"]["restored"],
-            61
-        );
-        assert_eq!(usage["spent"]["grant"], 1);
-        let before = f.calls();
-        assert_eq!(
-            f.cli(&["lead", "--id", "restored", "--resume", "--all-in"], "", 0),
-            result
-        );
-        assert_eq!(before, f.calls());
-        assert_eq!(f.cli(HISTORY, "", 0)["unreadable"], 0);
-    }
+    // Only a poll of the selected account may confirm this
+    // return. Bring the first sample back 35s in this isolated ledger.
+    let mut ledger = f.read(path);
+    let sample = &mut ledger["usage"]["week"]["observation"];
+    sample["observed_at"] = json!(sample["observed_at"].as_u64().unwrap() - 35);
+    sample["doubt"]["at"] = json!(sample["doubt"]["at"].as_u64().unwrap() - 35);
+    f.write(path, &ledger.to_string());
+    f.write("remaining", "6100");
+    let args = [
+        "lead",
+        "--id",
+        "restored",
+        "--resource",
+        "next,local",
+        "--all-in",
+    ];
+    let result = f.cli(&args, TURN, 0);
+    assert_eq!(result["writer"], "next");
+    let usage = f.read(path);
+    assert_eq!(usage["usage"]["week"]["observation"]["remaining_bps"], 6100);
+    assert_eq!(usage["spent"]["grant"], 1);
+    let before = f.calls();
+    assert_eq!(
+        f.cli(&["lead", "--id", "restored", "--resume", "--all-in"], "", 0),
+        result
+    );
+    assert_eq!(before, f.calls());
+    assert_eq!(f.cli(HISTORY, "", 0)["unreadable"], 0);
 }
 
 #[test]
@@ -1396,34 +1409,6 @@ fn spool_answers_from_the_map_when_the_leaders_have_no_quota() {
 }
 
 #[test]
-fn recovery_options_reject_unknown_or_unapproved_windows_before_collecting() {
-    let mut f = Fixture::new();
-    // Credits and subscriptions have different return rules.
-    f.cli(&[LEAD, &["--rolling-return", "week"]].concat(), TURN, 2);
-    f.pool["groups"]["grant"]["billing"] = json!("subscription");
-    f.cli(&[LEAD, &["--rolling-return", "missing"]].concat(), TURN, 2);
-    f.cli(
-        &[
-            LEAD,
-            &["--recover-window", "week", "--rolling-return", "week"],
-        ]
-        .concat(),
-        TURN,
-        2,
-    );
-    for mode in ["--recover-window", "--rolling-return"] {
-        f.command(
-            &["lead", "--id", "turn", "--resource", "next", mode, "week"],
-            "",
-            2,
-        );
-        f.command(&["lead", "--history", "--all-in", mode, "week"], "", 2);
-    }
-    assert!(f.calls().is_empty());
-    assert!(!f.dir.path().join(".spool").exists());
-}
-
-#[test]
 fn paused_continuation_polls_the_same_authorized_pool_without_touching_other_collectors() {
     let mut f = Fixture::new();
     f.pool["groups"]["grant"]["billing"] = json!("subscription");
@@ -1436,27 +1421,24 @@ fn paused_continuation_polls_the_same_authorized_pool_without_touching_other_col
     f.pool["collectors"]["extra"] = extra;
     f.write("primary", "stop");
     f.write("next.offline", "");
-    let first = [LEAD, &["--rolling-return", "week"]].concat();
-    let again = [RESUME, &["--rolling-return", "week"]].concat();
-    assert_eq!(f.cli(&first, TURN, 1)["status"], "paused");
+    assert_eq!(f.cli(LEAD, TURN, 1)["status"], "paused");
     let before = f.calls();
     assert!(!before.contains("unrelated"));
     assert_eq!(before.lines().filter(|k| *k == "meter").count(), 1);
-    f.cli(&[again.as_slice(), &["--allow", "api"]].concat(), "", 2);
+    f.cli(&[RESUME, &["--allow", "api"]].concat(), "", 2);
     assert_eq!(before, f.calls());
     fs::remove_file(f.dir.path().join("next.offline")).unwrap();
     // A busy resume must fail before refreshing a subscription meter.
     let lock = f.lock_turn();
-    f.cli(&again, "", 2);
+    f.cli(RESUME, "", 2);
     assert_eq!(before, f.calls());
     drop(lock);
-    let result = f.cli(&again, "", 0);
+    let result = f.cli(RESUME, "", 0);
     assert_eq!(result["writer"], "next");
     assert_eq!(result["units"], 2);
     let done = f.calls();
     assert_eq!(done.lines().filter(|k| *k == "meter").count(), 2);
     assert!(!done.contains("unrelated"));
-    assert_eq!(f.cli(&again, "", 0), result);
     assert_eq!(f.cli(RESUME, "", 0), result);
     assert_eq!(f.cli(TEXT, "", 0)["turns"][0]["answer"], result["answer"]);
     assert_eq!(done, f.calls());
@@ -2087,6 +2069,70 @@ if mode == 'stop':"#;
         } else {
             assert_eq!(result["status"], "verified");
         }
+    });
+    let inbox = f.cli(&["team", "inbox", "--agent", "operator"], "", 0);
+    assert_eq!(inbox["total"], 1);
+    assert_eq!(inbox["messages"][0]["reply_to"], "busy");
+    assert_eq!(f.calls().lines().filter(|k| *k == "primary").count(), 1);
+}
+
+#[test]
+fn a_waiting_reply_reads_a_busy_mailbox_once() {
+    use std::{thread, time::Duration};
+    let f = Fixture::new();
+    let init = f.cli(&["team", "init", "--share-all"], "", 0);
+    let scope = init["pool_sha256"].as_str().unwrap();
+    let mailbox = format!(".spool/team/{}/state.json", scope);
+    let team_lock = f
+        .dir
+        .path()
+        .join(format!(".spool/team/{}/team.lock", scope));
+    f.send("busy", "operator", "primary", None, "A busy mailbox.");
+    let code = r#"for _ in range(1000):
+    if (root/'release').exists():
+        break
+    time.sleep(0.01)
+if mode == 'stop':"#;
+    f.write(
+        "PRIVATE_COMMAND.py",
+        &WORKER.replace("if mode == 'stop':", code),
+    );
+    let wait = |ready: &dyn Fn() -> bool| {
+        for _ in 0..1000 {
+            if ready() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        panic!("worker made no progress");
+    };
+    let root = f.dir.path();
+    thread::scope(|s| {
+        let args = ["team", "respond", "--id", "busy", "--live", "--all-in"];
+        let f = &f;
+        let turn = s.spawn(move || f.cli(&args, "", 0));
+        wait(&|| root.join("primary.input").exists());
+        let held = fs::File::options()
+            .read(true)
+            .write(true)
+            .open(&team_lock)
+            .unwrap();
+        held.try_lock().unwrap();
+        f.write("release", "");
+        wait(&|| {
+            fs::read_dir(root.join(".spool/runs"))
+                .unwrap()
+                .flatten()
+                .any(|run| run.path().join("lead-completion.json").exists())
+        });
+        thread::sleep(Duration::from_millis(500));
+        let saved = fs::read_to_string(root.join(&mailbox)).unwrap();
+        f.write(&mailbox, "{");
+        thread::sleep(Duration::from_millis(250));
+        f.write(&mailbox, &saved);
+        drop(held);
+        let result = turn.join().unwrap();
+        assert_eq!(result["status"], "verified");
     });
     let inbox = f.cli(&["team", "inbox", "--agent", "operator"], "", 0);
     assert_eq!(inbox["total"], 1);
@@ -3167,6 +3213,19 @@ fn resume_explains_what_to_do_when_a_leader_receipt_changed() {
     let err = f.cli(RESUME, "", 2);
     let message = err["error"].as_str().unwrap();
     assert!(message.contains("leader receipt changed"), "{message}");
+    assert!(message.contains("under a new --id"), "{message}");
+    assert_eq!(f.calls(), calls);
+}
+
+#[test]
+fn resume_explains_what_to_do_when_a_leader_checkpoint_is_corrupt() {
+    let f = Fixture::new();
+    f.cli(LEAD, TURN, 0);
+    let calls = f.calls();
+    f.write(".spool/runs/turn/lead-completion.json", "{");
+    let err = f.cli(RESUME, "", 2);
+    let message = err["error"].as_str().unwrap();
+    assert!(message.contains("invalid leader checkpoint"), "{message}");
     assert!(message.contains("under a new --id"), "{message}");
     assert_eq!(f.calls(), calls);
 }

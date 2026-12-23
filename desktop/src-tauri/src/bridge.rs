@@ -141,7 +141,6 @@ impl Bridge {
             expected_pool.is_none_or(|pin| digest(pin) && status["pool_sha256"] == pin),
             "Review the selected pool again"
         );
-        ws.validate_rolling(&status)?;
         ws.validate(&ws.token)?;
         if ws.access.trusted
             && ws
@@ -189,6 +188,20 @@ impl Bridge {
         let ws = self.current()?.pool.clone().context("Open a pool first")?;
         ws.validate(token)?;
         Ok(ws)
+    }
+
+    #[allow(dead_code)] // The desktop_test harness does not start monitors.
+    pub fn check_sign_ins(&self, token: &str) -> Result<Value> {
+        let ws = self.workspace(token)?;
+        ws.trusted()?;
+        if !ws.access.auto_refresh {
+            return Ok(Value::Null);
+        }
+        let mut args = vec!["access", "--if-idle"];
+        if ws.access.all_in {
+            args.push("--fleet");
+        }
+        self.engine.json(Some(&ws.file), &args, None)
     }
 
     fn draft(&self, ws: &Workspace, path: PathBuf, id: &str) -> Result<Value> {
@@ -367,6 +380,7 @@ impl Bridge {
             | Request::Maintenance { .. }
             | Request::GrokMonitor { .. }
             | Request::GrantMonitor { .. }
+            | Request::PrepareConsole { .. }
             | Request::Settings { .. } => {
                 // Nobody sees the reads in the background, and one of a computer
                 // that is off takes many seconds. A person's change waits for
@@ -701,6 +715,21 @@ impl Bridge {
                 call(&["queue", "notes", identifier(&id)?])
             }
             Request::Answer { ids, answer, text } => self.answer(ws, ids, answer, text),
+            Request::PrepareConsole { model } => {
+                ws.trusted()?;
+                ensure!(cfg!(unix), "Claude Console sign-in needs macOS or Linux");
+                checked_call(&[
+                    "pool",
+                    "--connect",
+                    "claude-console",
+                    &format!("--anthropic-model={model}"),
+                ])
+            }
+            Request::SignInConsole {} => {
+                ws.trusted()?;
+                ensure!(cfg!(unix), "Claude Console sign-in needs macOS or Linux");
+                checked_call(&["access", "--sign-in", "claude-console", "--host", "local"])
+            }
             Request::Credit {
                 window,
                 left,
@@ -769,7 +798,6 @@ impl Bridge {
                 ws.trusted()?;
                 let mut args = vec!["team", "respond", "--id", identifier(&id)?, "--live"];
                 ws.flags(&mut args);
-                ws.rolling(&mut args);
                 call(&args)
             }
             Request::TeamWork {
@@ -807,7 +835,6 @@ impl Bridge {
                     "--live",
                 ];
                 ws.flags(&mut args);
-                ws.rolling(&mut args);
                 call(&args)
             }
             Request::TeamAck { id } => {
@@ -1227,7 +1254,6 @@ impl Bridge {
                         .try_lock()
                         .map_err(|_| anyhow::anyhow!("Already checking usage"))?;
                     args.extend(["--refresh", "--live"]);
-                    ws.rolling(&mut args);
                 }
                 {
                     let mut look = self.look.lock().unwrap();
@@ -1320,7 +1346,6 @@ impl Bridge {
                     .into_iter()
                     .map(|h| json!({"role":h.role,"text":h.text,"quoted":h.quoted}))
                     .collect();
-                ws.rolling(&mut args);
                 let mut body = json!({"version":1,"message":message,"history":history});
                 if let Some(item) = focus {
                     // The engine retrieves the single reviewed body, checks audience and
@@ -1348,7 +1373,6 @@ impl Bridge {
                 // and grants, including turns created outside the desktop.
                 let mut args = vec!["lead", "--id", identifier(&id)?, "--resume", "--live"];
                 ws.leads(&mut args);
-                ws.rolling(&mut args);
                 call(&args)
             }
             Request::LeadStep { id, n, undo } => {
@@ -1386,7 +1410,6 @@ impl Bridge {
                     path_str(&allowed)?,
                 ];
                 ws.flags(&mut args);
-                ws.rolling(&mut args);
                 if keep {
                     args.splice(..0, ["service", "start"]);
                 } else {

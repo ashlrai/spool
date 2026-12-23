@@ -24,11 +24,34 @@ elif name in ("verify","guard"):
         sys.exit(1)
 elif "--probe" in sys.argv:
     (root / (name + ".probe")).touch()
+    if (root / "probe-width").exists():
+        want = int((root / "probe-width").read_text())
+        marker = root / (name + ".wide")
+        marker.touch()
+        high = 0
+        quiet = 0
+        try:
+            while quiet < 300:
+                seen = len(list(root.glob("*.wide")))
+                if seen > high:
+                    high = seen
+                    (root / ("width-" + str(seen))).touch()
+                    quiet = 0
+                else:
+                    quiet += 1
+                if seen >= want:
+                    break
+                time.sleep(0.001)
+        finally:
+            marker.unlink()
     if name == "main" and (root / "probe-cost").exists():
         left = int((root / "remaining").read_text()) - 100
         (root / "remaining").write_text(str(left))
     evidence = "PRIVATE_DIAGNOSTIC" if (root / (name + ".invalid")).exists() else "worker_ready"
-    print(json.dumps(dict(version=1,state="available",evidence=evidence)))
+    reply = dict(version=1,state="available",evidence=evidence)
+    if (root / (name + ".billing")).exists():
+        reply["billing_class"] = (root / (name + ".billing")).read_text().strip()
+    print(json.dumps(reply))
 else:
     req = json.load(sys.stdin)
     with (root / "dispatch").open("a",encoding="utf-8") as out:
@@ -624,26 +647,11 @@ fn incompatible_status_modes_fail_before_any_collector_or_probe() {
         &["status", "id", "--all-in"],
         &["status", "id", "--allow", "api"],
         &["status", "--jobs", "--table"],
-        &["status", "--rolling-return", "week"],
-        &["status", "--recover-window", "week"],
     ] {
         f.raw(args, 2);
     }
     assert!(!f.root().join(".spool").exists());
     f.untouched();
-}
-
-#[test]
-fn a_run_receipt_never_swallows_a_return_confirmation() {
-    let f = Fleet::new();
-    f.add("watch", 1);
-    f.cli(&["queue", "work"]);
-    // The run exists, so only the extra option can make these fail.
-    assert_eq!(f.cli(&["status", "q-watch"])["status"], "verified");
-    for option in ["--recover-window", "--rolling-return"] {
-        let error = f.raw(&["status", "q-watch", option, "week"], 2);
-        assert!(error.contains(option), "{error}");
-    }
 }
 
 #[test]
@@ -667,13 +675,7 @@ fn each_inherited_scope_is_listed_once_in_declaration_order() {
 #[test]
 fn exhaustion_and_returned_percentages_remain_distinct_from_dispatch_units() {
     let f = Fleet::new();
-    let poll = [
-        "status",
-        "--refresh",
-        "--all-in",
-        "--rolling-return",
-        "week",
-    ];
+    let poll = ["status", "--refresh", "--all-in"];
     f.write("remaining", "0");
     let empty = f.cli(&poll);
     assert_eq!(empty["windows"]["week"]["observed_remaining_bps"], 0);
@@ -685,13 +687,11 @@ fn exhaustion_and_returned_percentages_remain_distinct_from_dispatch_units() {
     let w = &pending["windows"]["week"];
     assert_eq!(w["observed_remaining_bps"], 6250);
     assert_eq!(w["remaining"], 0);
-    assert_eq!(w["recovery"]["state"], "pending");
+    assert_eq!(w["doubt"], true);
     assert_eq!(pending["workers"]["main"]["state"], "blocked");
     let text = f.raw(&["status", "--table"], 0);
     assert!(
-        text.contains("37.50%")
-            && text.contains("62.50%")
-            && text.contains("awaiting confirmation")
+        text.contains("37.50%") && text.contains("62.50%") && text.contains("reading it once more")
     );
     // Make the previous poll old enough for confirmation in this isolated
     // ledger, keeping the advertised reset, pool and revision unchanged.
@@ -699,62 +699,15 @@ fn exhaustion_and_returned_percentages_remain_distinct_from_dispatch_units() {
     let mut ledger = f.read(path);
     let first = &mut ledger["usage"]["week"]["observation"];
     first["observed_at"] = json!(first["observed_at"].as_u64().unwrap() - 35);
-    for key in ["first_at", "committed_at"] {
-        first["recovery"][key] = json!(first["recovery"][key].as_u64().unwrap() - 35);
-    }
+    first["doubt"]["at"] = json!(first["doubt"]["at"].as_u64().unwrap() - 35);
     f.write(path, &ledger.to_string());
     f.write("remaining", "6100");
     let restored = f.cli(&poll);
     let confirmed = &restored["windows"]["week"];
-    assert_eq!(confirmed["recovery"]["state"], "confirmed");
+    assert!(confirmed["doubt"].is_null());
     assert_eq!(confirmed["remaining"], 61);
     assert_eq!(restored["workers"]["alias"]["state"], "eligible");
     assert_eq!(restored["pending_reservations"], 0);
-    assert!(!f.root().join("dispatch").exists());
-}
-
-#[test]
-fn recovery_windows_match_the_subscription_policy_for_group_and_model_scopes() {
-    let mut f = Fleet::new();
-    for key in [
-        "api", "credit", "cross", "model", "orphan", "passive", "short",
-    ] {
-        f.pool["windows"][key] = f.pool["windows"]["week"].clone();
-    }
-    f.pool["windows"]["short"]["max_age_seconds"] = json!(30);
-    f.pool["windows"]["model"]["max_age_seconds"] = json!(31);
-    f.pool["windows"]["monthly"] = json!({"kind":"monthly","limit":100});
-    f.pool["groups"]["grant"] =
-        json!({"billing":"credit","slots":1,"limit":10,"windows":["credit"]});
-    f.pool["groups"]["shared"]["windows"] = json!(["week", "short", "cross", "passive", "monthly"]);
-    f.pool["resources"]["alias"]["windows"] = json!(["model"]);
-    f.pool["resources"]["api"]["windows"] = json!(["cross", "api"]);
-    let monitored = ["week", "model", "short", "cross", "api", "credit", "orphan"];
-    f.pool["collectors"]["meter"]["windows"] = json!(monitored);
-    f.write("collected", &monitored.join(" "));
-
-    let view = f.cli(&["status"]);
-    assert_eq!(view["recovery_windows"], json!(["model", "week"]));
-    // A disconnected source, a short-lived observation, passive readings
-    // or even a single non-subscription consumer invalidates opt-in.
-    for id in [
-        "api", "credit", "cross", "orphan", "passive", "short", "monthly",
-    ] {
-        f.raw(&["status", "--refresh", "--rolling-return", id], 2);
-    }
-    f.untouched();
-    let opts = [
-        "status",
-        "--jobs",
-        "--refresh",
-        "--rolling-return",
-        "model",
-        "--rolling-return",
-        "week",
-    ];
-    let refreshed = f.cli(&opts);
-    assert_eq!(refreshed["recovery_windows"], view["recovery_windows"]);
-    assert_eq!(refreshed["collectors"], json!({"meter":true}));
     assert!(!f.root().join("dispatch").exists());
 }
 
@@ -998,6 +951,23 @@ fn doctor_never_probes_workers_whose_saved_window_is_exhausted() {
 }
 
 #[test]
+fn doctor_never_probes_a_worker_that_is_turned_off() {
+    let f = Fleet::new();
+    f.cli(&["pool", "--off", "cpu"]);
+    let report = f.cli(&["doctor", "--live"]);
+    assert!(!f.root().join("cpu.probe").exists());
+    let worker = &report["resources"]["cpu"];
+    assert_eq!(worker["blocked"], "cpu is turned off");
+    assert!(worker["observation"].is_null());
+    // Turning the worker back on makes the probe useful again.
+    f.cli(&["pool", "--on", "cpu"]);
+    let report = f.cli(&["doctor", "--live"]);
+    assert!(f.root().join("cpu.probe").exists());
+    assert!(report["resources"]["cpu"]["blocked"].is_null());
+    assert!(report["resources"]["cpu"]["observation"].is_object());
+}
+
+#[test]
 fn live_status_never_probes_workers_whose_group_has_spent_its_limit() {
     let mut f = Fleet::new();
     f.pool["groups"]["shared"]["billing"] = json!("local");
@@ -1126,4 +1096,43 @@ fn a_call_that_broke_off_waits_for_its_agent_and_then_for_the_queue() {
     let view = f.cli(&["status"]);
     assert_eq!(view["next"], "start_consumer");
     assert_eq!(view["queue"]["counts"], json!({"uncertain":1}));
+}
+
+#[test]
+fn live_status_overlaps_forty_probes_in_one_round() {
+    let mut f = Fleet::new();
+    let template = f.pool["resources"]["cpu"].clone();
+    let mut resources = json!({});
+    let mut actions = json!({});
+    for i in 0..40 {
+        let id = format!("w{i:02}");
+        let mut worker = template.clone();
+        let mut command = worker["command"].as_array().unwrap().clone();
+        command[4] = json!(id.clone());
+        worker["command"] = json!(command);
+        resources[id.as_str()] = worker;
+        actions[id.as_str()] = json!({"writer":id.clone()});
+    }
+    f.pool["default"] = json!("w00");
+    f.pool["resources"] = resources;
+    f.pool["actions"] = actions;
+    f.write("probe-width", "40");
+    let view = f.cli(&["status", "--live"]);
+    assert_eq!(view["workers"].as_object().unwrap().len(), 40);
+    assert_eq!(view["workers"]["w39"]["state"], "ready");
+    assert!(f.root().join("width-40").exists());
+}
+
+#[test]
+fn billing_mismatch_probe_tells_the_operator_to_check_pool_json() {
+    let f = Fleet::new();
+    f.write("cpu.billing", "api");
+    let view = f.cli(&["status", "--live"]);
+    let cpu = &view["workers"]["cpu"];
+    assert_eq!(cpu["state"], "blocked");
+    assert_eq!(cpu["observation"]["evidence"], "billing_mismatch");
+    assert_eq!(
+        cpu["blocked"],
+        "probe unknown: cpu (billing_mismatch). Check its group billing in pool.json."
+    );
 }

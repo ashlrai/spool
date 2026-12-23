@@ -30,6 +30,7 @@ LOCAL = {"local": 8000, "ollama": 11434}
 API = {"openai": "api.openai.com", "anthropic": "api.anthropic.com", "xai": "api.grok.com", "meta": "api.meta.ai"}
 ANY = ("acp", "command")
 CLI = ("agy", "codex", "claude", "glm", "grok", "devin", *ANY)
+CODEX_NO_SUBAGENTS = ("--disable", "multi_agent", "--disable", "multi_agent_v2")
 WINDOWS = os.name == "nt"
 KEYS = re.compile(r"(KEY|TOKEN|SECRET|PASSWORD)$", re.IGNORECASE)
 # A pool can name a link to the newest folder. A call that runs keeps the files it began with.
@@ -1476,11 +1477,9 @@ def cli_request(args, task, role, tmp):
             "shell_snapshot",
             "hooks",
             "plugins",
-            "multi_agent",
-            "multi_agent_v2",
         ):
             argv.extend(["--disable", feature])
-        argv.extend(["--json", *model, "-"])
+        argv.extend([*CODEX_NO_SUBAGENTS, "--json", *model, "-"])
     elif provider in ("claude", "glm"):
         argv = [
             "claude",
@@ -2012,15 +2011,13 @@ def project_copy(args, request, room, agent_env):
         # Git settings can name programs to run, and the agent could write the
         # copy's. So use the original's, except filters, which would run on the
         # agent's files, and the list of files from before the agent started.
-        settings = git(args.project, "config", "--list", "--name-only", "-z").split("\0")
-        plain = [word for name in settings if name.startswith("filter.") for word in ("-c", name + "=")]
         with tempfile.NamedTemporaryFile(dir=room.parent) as kept:
             kept.write(names)
             kept.flush()
             # Git looks closer at files as new as this list.
             os.utime(kept.name, ns=(at, at))
             env["GIT_INDEX_FILE"] = kept.name
-            found = git(args.project, "--work-tree", str(room), *plain, "ls-files", "-z", "--modified", "--others",
+            found = git(args.project, "--work-tree", str(room), "ls-files", "-z", "--modified", "--others",
                         "--directory", "--no-empty-directory", "--exclude-standard")
         return sorted(name for name in found.split("\0") if name)
 
@@ -2074,7 +2071,7 @@ def hands_command(args, room, env, prompt):
         return [
             "grok", "--no-auto-update", "--prompt-file", str(prompt), "--cwd", str(room), "--sandbox", "workspace",
             "--always-approve", "--deny", "MCPTool(*)", "--no-memory", "--max-turns", "200",
-            "--output-format", "stream-json", *live, *model,
+            *(["--no-subagents"] if args.no_subagents else []), "--output-format", "stream-json", *live, *model,
         ], b""
     if args.provider in ANY:
         return args.program, prompt.read_bytes()
@@ -2082,10 +2079,11 @@ def hands_command(args, room, env, prompt):
         sandbox = {"enabled": True, "autoAllowBashIfSandboxed": True, "allowUnsandboxedCommands": False}
         told = {name: {"command": words[0], "args": words[1:], "alwaysLoad": True} for name, words in servers.items()}
         use = ["--mcp-config", json.dumps({"mcpServers": told}), "--allowedTools", ",".join("mcp__" + name for name in told)] if told else []
+        deny = ["--disallowedTools", "Agent", "Task"] if args.no_subagents else []
         return [
             "claude", "--print", "--output-format", "stream-json", "--verbose", "--permission-mode", "acceptEdits",
             "--settings", json.dumps({"sandbox": sandbox, **(THOUGHTS if live else {})}), "--strict-mcp-config", *use,
-            "--no-session-persistence", "--no-chrome", *live, *model,
+            *deny, "--no-session-persistence", "--no-chrome", *live, *model,
         ], prompt.read_bytes()
     # JSON strings and lists are TOML too. Without the approval, "never ask"
     # would mean "never allow".
@@ -2095,7 +2093,8 @@ def hands_command(args, room, env, prompt):
         told["shell"] += ",tool_timeout_sec=%d,env_vars=%s" % (args.timeout, json.dumps(sorted(env)))
     return [
         "codex", "-a", "never", "exec", "--sandbox", "workspace-write", "--ignore-user-config", "--ephemeral",
-        "--cd", str(room), "-c", 'forced_login_method="chatgpt"', "-c", "mcp_servers={%s}" % ",".join("%s={%s}" % each for each in told.items()), "--json", *model, "-",
+        "--cd", str(room), "-c", 'forced_login_method="chatgpt"', "-c", "mcp_servers={%s}" % ",".join("%s={%s}" % each for each in told.items()),
+        *(CODEX_NO_SUBAGENTS if args.no_subagents else ()), "--json", *model, "-",
     ], prompt.read_bytes()
 
 
@@ -2441,6 +2440,9 @@ def options():
     )
     parser.add_argument("--at", default="HEAD", metavar="COMMIT", help="with --project, the commit or branch to copy")
     parser.add_argument(
+        "--no-subagents", action="store_true", help="with --project, disable built-in sub-agents in Claude Code, Codex or Grok"
+    )
+    parser.add_argument(
         "--setup", metavar="COMMAND", help="with --project, a shell command to run in the copy before the agent starts"
     )
     parser.add_argument(
@@ -2533,6 +2535,10 @@ def options():
         require(not (args.replace or args.quota_events), "--project returns whole files")
         require(args.project.is_absolute() and not args.at.startswith("-"), "--project needs an absolute path")
     require(args.project or not (args.setup or args.carry), "--setup and --carry need --project")
+    require(
+        not args.no_subagents or args.project and args.provider in ("claude", "codex", "grok"),
+        "--no-subagents needs --project with Claude Code, Codex or Grok",
+    )
     require(1 <= args.setup_timeout <= 3600, "invalid setup timeout")
     for name in map(Path, args.carry):
         require(

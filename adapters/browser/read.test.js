@@ -177,6 +177,15 @@ test("reject duplicate grants, invalid balances and unbounded output", () => {
   assert.equal(run("anthropic", [button(), table(large, true)]), null);
 });
 
+test("reject grant scopes outside the fixed API names", () => {
+  for (const scope of ["API, private note", "private note", "API access"]) {
+    const row = [promo[0], promo[1], scope, promo[3], promo[4]];
+    assert.equal(run("anthropic", [button(), table([row], true)], { labels: [] }), null);
+  }
+  const batch = [promo[0], promo[1], "Batch API", promo[3], promo[4]];
+  assert.deepEqual(run("anthropic", [button(), table([batch], true)], { labels: [] }), [batch]);
+});
+
 test("retain complete overlapping credit rows without adding balances or inferring dates", () => {
   const later = ["Jan 8, 2031", "Active", "$40 / $60", "Feb 8, 2031"];
   const exhausted = ["Jan 1, 2031", "Active", "$0 / $20", "Feb 1, 2031"];
@@ -313,4 +322,99 @@ test("an old OpenAI grant row carries only dates or a dash to the host", () => {
       assert.equal(run("openai", [button(), table([bad, credit])]), null);
     }
   }
+});
+
+test("an old OpenAI grant row allows fixed no-expiry words only when inactive", () => {
+  for (const expires of ["Never", "None", "N/A"]) {
+    for (const state of ["Expired", "Inactive"]) {
+      const old = ["Oct 1, 2030", state, "$0 / $10", expires];
+      assert.deepEqual(run("openai", [button(), table([old, credit])]), [old, credit]);
+      assert.equal(run("openai", [button(), table([old.with(0, expires), credit])]), null);
+    }
+    assert.equal(run("openai", [button(), table([credit.with(3, expires)])]), null);
+  }
+  for (const bad of ["never", "Nevermind", "N/A note"]) {
+    assert.equal(run("openai", [button(), table([["Oct 1, 2030", "Expired", "$0 / $10", bad], credit])]), null);
+  }
+});
+
+test("hidden subtrees and visible ancestors are checked once per read", () => {
+  let styles = 0;
+  const hidden = Array.from({ length: 60 }, (_, i) => {
+    const b = button("Item " + i);
+    Object.defineProperty(b, "css", { get() { styles++; return {}; } });
+    return b;
+  });
+  const drawer = element("div", {}, hidden);
+  Object.defineProperty(drawer, "css", { get() { styles++; return { display: "none" }; } });
+  assert.deepEqual(run("openai", [button(), drawer, table()]), [credit]);
+  assert.equal(styles, 1);
+
+  const rows = Array.from({ length: 32 }, (_, i) => [String(i), ...promo.slice(1)]);
+  const t = table(rows, true);
+  let checks = 0;
+  const orig = t.matches;
+  t.matches = function (selector) {
+    if (selector.includes("[hidden]")) checks++;
+    return orig.call(this, selector);
+  };
+  assert.deepEqual(run("anthropic", [button(), t], { labels: [] }), rows);
+  assert.equal(checks, 1);
+});
+
+test("reject grant tables paginated by a form button or padded aria-label", () => {
+  const padded = () => element("button", { "aria-label": " Go to\nnext page " }, [], ">");
+  for (const extra of [
+    element("form", {}, [button("Next page")]),
+    element("form", {}, [padded()]),
+    padded(),
+  ]) {
+    assert.equal(run("openai", [button(), table(), extra]), null);
+  }
+  const hidden = element("form", { hidden: "" }, [button("Next page")]);
+  assert.deepEqual(run("openai", [button(), table(), hidden]), [credit]);
+  const t = table();
+  const foot = element("tfoot", {}, [element("button", { "aria-label": " Load more " }, [], "+")]);
+  foot.parentElement = t;
+  t.children.push(foot);
+  assert.equal(run("openai", [button(), t]), null);
+});
+
+test("Claude usage counts meters once instead of rescanning the dialog per meter", () => {
+  const card = ([key, amount, reset]) => element("div", {}, [
+    element("div", {}, [element("div", { role: "meter", "aria-valuetext": amount })]),
+  ], [key, reset].join("\n"));
+  const cards = [
+    card(week),
+    ...Array.from({ length: 20 }, (_, i) => card(["Other " + i, "10% used", week[2]])),
+  ];
+  const list = element("div", {}, cards);
+  const dialog = element("section", { role: "dialog" }, [
+    element("h2", {}, [], "Usage"),
+    list,
+  ]);
+  let meterScans = 0, unsafeScans = 0;
+  const origList = list.querySelectorAll;
+  list.querySelectorAll = function (selector) {
+    if (selector.includes("meter")) meterScans++;
+    if (selector.includes("input")) unsafeScans++;
+    return origList.call(this, selector);
+  };
+  let cardMeterScans = 0;
+  const origCard = cards[0].querySelectorAll;
+  cards[0].querySelectorAll = function (selector) {
+    if (selector.includes("meter")) cardMeterScans++;
+    return origCard.call(this, selector);
+  };
+  assert.deepEqual(run("claude", [dialog]), [week]);
+  assert.equal(meterScans, 1);
+  assert.equal(unsafeScans, 0);
+  assert.equal(cardMeterScans, 1);
+
+  const shared = element("div", {}, [
+    element("div", { role: "meter", "aria-valuetext": week[1] }),
+    element("div", { hidden: "" }, [element("div", { role: "meter", "aria-valuetext": daily[1] })]),
+  ], [week[0], week[2]].join("\n"));
+  const mixed = element("section", { role: "dialog" }, [element("h2", {}, [], "Usage"), shared]);
+  assert.equal(run("claude", [mixed]), null);
 });

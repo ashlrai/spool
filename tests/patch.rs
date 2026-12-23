@@ -368,14 +368,20 @@ fn missing_mission_root_says_how_to_continue() {
     );
     let moved = root.join("moved");
     fs::rename(&work, &moved).unwrap();
-    let out = spool(root, "patch");
-    assert_eq!(out.status.code(), Some(2));
-    assert!(out.stdout.is_empty(), "partial patch emitted");
-    let error = String::from_utf8(out.stderr).unwrap();
-    assert!(
-        error.contains("restore them or run again with a new --id"),
-        "{error}"
-    );
+    let explained = || {
+        let out = spool(root, "patch");
+        assert_eq!(out.status.code(), Some(2));
+        assert!(out.stdout.is_empty(), "partial patch emitted");
+        let error = String::from_utf8(out.stderr).unwrap();
+        assert!(
+            error.contains("restore them or run again with a new --id"),
+            "{error}"
+        );
+    };
+    explained();
+    symlink(&moved, &work).unwrap();
+    explained();
+    fs::remove_file(&work).unwrap();
     fs::rename(&moved, &work).unwrap();
     assert!(spool(root, "patch").status.success());
 }
@@ -404,6 +410,50 @@ fn unverified_runs_and_mismatched_ids_are_told_apart() {
 }
 
 #[test]
+fn unverified_runs_say_how_to_continue() {
+    let tmp = project();
+    let root = tmp.path();
+    let path = root.join(RECORD);
+    let original = fs::read(&path).unwrap();
+    let mut modified: Value = serde_json::from_slice(&original).unwrap();
+    modified["status"] = json!("uncertain");
+    fs::write(&path, modified.to_string()).unwrap();
+    let out = spool(root, "patch");
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty(), "partial patch emitted");
+    let error = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        error.contains("its status is uncertain; run again with a new --id"),
+        "{error}"
+    );
+    fs::write(&path, original).unwrap();
+    assert!(spool(root, "patch").status.success());
+}
+
+#[test]
+fn later_non_check_events_do_not_hide_the_passing_check() {
+    let tmp = project();
+    let root = tmp.path();
+    let expected = spool(root, "patch");
+    assert!(expected.status.success());
+    let path = root.join(RECORD);
+    let original = fs::read(&path).unwrap();
+    let mut modified: Value = serde_json::from_slice(&original).unwrap();
+    modified["events"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"run":"repair","event":"export","detail":{}}));
+    fs::write(&path, modified.to_string()).unwrap();
+    let out = spool(root, "patch");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out.stdout, expected.stdout);
+}
+
+#[test]
 fn refuses_unverified_runs_and_mismatched_receipts() {
     let tmp = project();
     let root = tmp.path();
@@ -427,4 +477,32 @@ fn refuses_unverified_runs_and_mismatched_receipts() {
         refused(root);
         fs::write(path, original).unwrap();
     }
+}
+
+#[test]
+fn missing_or_truncated_records_say_how_to_continue() {
+    let tmp = project();
+    let root = tmp.path();
+    let path = root.join(RECORD);
+    let original = fs::read(&path).unwrap();
+    let explained = || {
+        let out = spool(root, "patch");
+        assert_eq!(out.status.code(), Some(2));
+        assert!(out.stdout.is_empty(), "partial patch emitted");
+        let error = String::from_utf8(out.stderr).unwrap();
+        assert!(
+            error.contains("run record is missing or unreadable"),
+            "{error}"
+        );
+        assert!(
+            error.contains("restore record.json or run again with a new --id"),
+            "{error}"
+        );
+    };
+    fs::remove_file(&path).unwrap();
+    explained();
+    fs::write(&path, &original[..original.len() / 2]).unwrap();
+    explained();
+    fs::write(&path, original).unwrap();
+    assert!(spool(root, "patch").status.success());
 }

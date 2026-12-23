@@ -114,6 +114,12 @@ spool improve continue
 
 `continue` does not start the loop.
 
+On a Mac, a proof can copy [packages already installed by a check](checks.md#install-packages-once).
+Set the area's `test` to the check's install and test commands joined by `&&`,
+for example `["sh", "-c", "npm ci && npm test"]`. Both runs get their own copy
+when the check has matching cached packages. Otherwise the original command
+runs as written.
+
 ## Propose tested npm repairs
 
 For a standalone npm project at the root of the repository, name the area
@@ -131,9 +137,21 @@ Every branch starts from the same tested commit and contains only its own
 repair. A repeat does not overwrite an existing proposal. Pins without a
 tested repair still appear in the report, including mitigation when available.
 
-The command does not need workers or run the improvement loop. By default it
-only creates local branches, even when the program sets `ship`. To also push
-each proposal to GitHub and open a separate pull request, add:
+When any ecosystem's `*_repairs` key is set, `spool improve run improve.json`
+also runs a repair pass. It checks immediately and then at
+`--interval-seconds` (15 seconds by default) while the loop is running. Use
+`--for-seconds` to keep checking for new advisories; without it, the command
+makes one pass. A paused loop or a plan does not start repairs.
+
+Budget at least the poll interval plus the time a full repair pass takes.
+The loop warns if their sum reaches an hour. The interval is not a deadline:
+repairs run in sequence, and a slow pass or other loop work can delay the
+next check. A stopped loop picks up nothing until it runs again.
+
+The standalone repair command does not need workers or run the improvement
+loop. Both commands only create local branches by default, even when the
+program sets `ship`. To also push each repair proposal to GitHub and open a
+separate pull request, add:
 
 ```json
 "npm_repair_prs": "main"
@@ -141,11 +159,37 @@ each proposal to GitHub and open a separate pull request, add:
 
 Name the target branch on `origin` and run from its exact committed tip. Sign in
 to GitHub with `gh` before running the command. Each pull request lists the
-advisories, the fixed version, and the test result, and says reachability is
-unknown. Each affected pin has a stable branch on GitHub, so testing against a
+advisories, the fixed version, the test result, and the static import evidence.
+Package import evidence does not prove that the vulnerable code runs.
+Each affected pin has a stable branch on GitHub, so testing against a
 newer commit does not reopen or replace its pull request.
 This command never queues or merges repair pull requests, even with `ship`.
 The patches were tested separately, not together.
+
+For a standalone Go module at the repository root, use `"go_repairs":
+"dependencies"` and let that area edit both `go.mod` and `go.sum`. Add
+`"go_repair_prs": "main"` to push and open Go repair pull requests. The same
+command and delivery rules apply; Go PRs record the project's passing
+`go test` result and its static import evidence.
+
+For a standalone Cargo package at the repository root, use `"cargo_repairs":
+"dependencies"` and let that area edit both `Cargo.toml` and `Cargo.lock`.
+Add `"cargo_repair_prs": "main"` to push and open Cargo repair pull
+requests. Cargo PRs record the passing `cargo test --locked` result and its
+static import evidence.
+
+For a Pipenv project at the root, use `"pypi_repairs": "dependencies"` with an
+area that allows both `Pipfile` and `Pipfile.lock`. Add
+`"pypi_repair_prs": "main"` to open PRs. They record the passing pytest run
+and the static import evidence, including whether the module name is a guess.
+
+For a Bundler project at the root, use `"rubygems_repairs": "dependencies"`
+with an area that allows both `Gemfile` and `Gemfile.lock`. Add
+`"rubygems_repair_prs": "main"` to open PRs. They record the passing
+`bundle exec rake test` run and the static import evidence.
+
+Enable each ecosystem independently. When more than one is enabled, the report
+gives totals and a separate report for each under `ecosystems`.
 
 ## Judge after or before
 

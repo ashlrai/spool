@@ -78,7 +78,7 @@ function Offers({app}:Props){
     state==='unmatched'?'The usage page and Claude Code show different numbers. Are both signed in to the same account?':
     stale?'Check again to see if the offer still stands.':
     o?.weekly_expires_at&&remaining>0?access.redeemFree?
-    'Spool uses it by itself once the week is used up, or in its last 30 minutes.':
+    'Spool uses it by itself once the week is used up, or in the last hour of the offer.':
     'Use up the week first. Spool does not use the reset by itself.':
     'Spool looks for free resets and bonuses on the usage page of Claude.'
   return <>

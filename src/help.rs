@@ -335,7 +335,11 @@ pub fn make() -> String {
 /// What `spool` alone says: what it is, and what to do next in this folder.
 pub fn hello(path: &Path) -> Result<Value> {
     let about = "Spool turns the coding agents, models and computers you have into one team.";
-    if path == Path::new("pool.json") && !path.exists() {
+    let missing = matches!(
+        path.symlink_metadata(),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound
+    );
+    if path == Path::new("pool.json") && missing {
         let (known, next) = if factories::known(None).is_empty() {
             ("", "spool up")
         } else {
@@ -406,7 +410,6 @@ spool queue advance plan.json --id bounds --enqueue
 spool queue discover profile.json --id checks --plan
 spool queue repair --write app.py --pin test.py --resource codex --goal "Fix it" --budget 2 --failure-line FAILED -- python3 test.py
 spool queue describe first
-spool queue reconcile google-week
 spool queue pause
 spool queue stop
 spool queue resume
@@ -532,6 +535,7 @@ spool hands status
 spool hands open Demo --worker maker --in .
 spool hands see Demo --worker maker --in .
 spool hands see Demo Total --worker maker --in .
+spool hands check-path Demo Name Size Add --worker maker --in .
 spool hands press Demo Save --worker maker --in .
 spool hands press Demo Size Large --worker maker --in .
 spool hands type Demo Name "Ada" --worker maker --in .
@@ -558,6 +562,10 @@ spool news check
 spool news advisories package-lock.json
 spool news repair . example-package GHSA-xxxx-yyyy-zzzz 1.2.3
 spool news repair . --all
+spool news repair . --ecosystem go --all
+spool news repair . --ecosystem cargo --all
+spool news repair . --ecosystem pypi --all
+spool news repair . --ecosystem rubygems --all
 spool news status
 spool news read --resource claude --all-in --live
 spool news improve FINDING --mission mission.json --test-file test_app.py

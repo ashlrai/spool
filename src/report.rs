@@ -169,16 +169,14 @@ pub fn table(report: &Value) -> String {
     let sum = report["leftover"]["summary"].as_str();
     let sum = sum.map_or(String::new(), |sum| show::wrap(sum) + "\n");
     let mut sentences = String::new();
-    for (id, row) in &rows {
-        if let Some(summary) = row["summary"].as_str() {
-            write!(sentences, "\n{id:width$}  {summary}").unwrap();
-        }
-    }
     let mut text = format!(
         "{sum}{:width$}  {:>8}  {:>8}  {:>10}  {:>10}  {}",
         "Window", "Used", "Left", "Units left", "Reset/end", "Reading"
     );
     for (id, row) in rows {
+        if let Some(summary) = row["summary"].as_str() {
+            write!(sentences, "\n{id:width$}  {summary}").unwrap();
+        }
         let error = row["error"].as_str();
         let expired = row["expired"] == true;
         let valid = error.is_none() && !expired;
@@ -205,21 +203,8 @@ pub fn table(report: &Value) -> String {
             e.strip_suffix(&format!(" for {id}"))
                 .unwrap_or(e)
                 .to_owned()
-        } else if row["rolling_return"]["pending"]["state"] == "pending" {
-            "confirming another return".to_owned()
-        } else if let Some(units) = row["rolling_return"]["withheld"].as_u64() {
-            if row["rolling_return"]["legacy_bound"].is_u64() {
-                format!("legacy reserve {units} units")
-            } else {
-                format!("{units} units already charged")
-            }
-        } else if row["recovery"]["state"] == "pending" {
-            "awaiting confirmation".to_owned()
-        } else if row["recovery"]["state"] == "confirmed" && units != 0 {
-            format!(
-                "{}, recovered",
-                age(now.saturating_sub(row["observed_at"].as_u64().unwrap_or(now)))
-            )
+        } else if row["doubt"] == true {
+            "reading it once more".to_owned()
         } else if units == 0 && bps.is_some_and(|v| v > 0) {
             "no units until reset".to_owned()
         } else if let Some(at) = row["observed_at"].as_u64() {
@@ -272,6 +257,9 @@ pub fn table(report: &Value) -> String {
                 )
                 .unwrap();
             }
+            if let Some(why) = group["places_why"].as_str() {
+                write!(text, "\n{id} {why}.").unwrap();
+            }
         }
     }
     if let Some(collectors) = report["collectors"].as_object() {
@@ -295,12 +283,18 @@ pub fn table(report: &Value) -> String {
         }
     }
     // What a job takes, where somebody knows it.
-    let accounts = report["accounts"].as_array().into_iter().flatten();
-    let known = accounts.filter(|a| a["cost"]["jobs"].is_u64());
-    let known = known.filter_map(|a| Some((a["name"].as_str()?, a["cost"]["says"].as_str()?)));
-    let known: Vec<_> = known.collect();
-    let width = known.iter().map(|(name, _)| name.chars().count()).max();
-    let width = width.unwrap_or(0);
+    let known: Vec<_> = report["accounts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|a| a["cost"]["jobs"].is_u64())
+        .filter_map(|a| Some((a["name"].as_str()?, a["cost"]["says"].as_str()?)))
+        .collect();
+    let width = known
+        .iter()
+        .map(|(name, _)| name.chars().count())
+        .max()
+        .unwrap_or(0);
     let mut takes = String::new();
     for (name, says) in known {
         write!(takes, "\n{name:width$}  {says}").unwrap();
@@ -420,19 +414,6 @@ mod tests {
             table(&snapshot),
             format!("{message}\nlocal paused for 1h 0m after a quota stop.")
         );
-    }
-
-    #[test]
-    fn another_pending_return_takes_priority_over_the_original_receipt() {
-        let mut sample = json!({"as_of":100,"windows":{"week":{
-            "remaining":0,"observed_remaining_bps":83,"observed_at":99,"reset_at":300,
-            "recovery":{"state":"confirmed"},"rolling_return":{"pending":{"state":"pending"}}
-        }}});
-        assert!(table(&sample).contains("confirming another return"));
-        sample["windows"]["week"]["rolling_return"] = json!({"withheld":12});
-        assert!(table(&sample).contains("12 units already charged"));
-        sample["windows"]["week"]["rolling_return"]["legacy_bound"] = json!(12);
-        assert!(table(&sample).contains("legacy reserve 12 units"));
     }
 
     #[test]

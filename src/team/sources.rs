@@ -60,18 +60,16 @@ pub(super) fn project(root: &Path) -> Result<Packet> {
     // A trailing slash, dot, or parent component after a link would follow it.
     let mut tip = std::path::PathBuf::new();
     let mut plain = true;
+    let mut linked = false;
     for component in root.components() {
-        if component == std::path::Component::ParentDir
-            && matches!(
-                tip.components().next_back(),
-                Some(std::path::Component::Normal(_))
-            )
-            && !tip.symlink_metadata()?.is_dir()
-        {
+        if component == std::path::Component::ParentDir && linked {
             plain = false;
             break;
         }
         tip.push(component);
+        if matches!(component, std::path::Component::Normal(_)) {
+            linked |= !tip.symlink_metadata()?.is_dir();
+        }
     }
     ensure!(
         plain && tip.symlink_metadata()?.is_dir(),
@@ -96,6 +94,7 @@ pub(super) fn project(root: &Path) -> Result<Packet> {
         let text = file(&path, 65536)
             .and_then(|bytes| Ok(String::from_utf8(bytes)?))
             .with_context(|| format!("{filename} must be a regular UTF-8 file up to 64 KiB"))?;
+        let text = text.replace("\r\n", "\n");
         let mut remaining = text.trim_start_matches('\u{feff}').trim();
         // Projects often keep one copy of the same instructions per agent.
         if !seen.insert(remaining.to_owned()) {
@@ -252,7 +251,10 @@ pub(super) fn apply(
         hash(&("team-import-v1", &current.pool_sha256, revision, &packet))?
     };
     if let Some(value) = expected {
-        ensure!(value == checksum, "team or import changed, review again");
+        ensure!(
+            value == checksum,
+            "team or import changed; rerun without --expect to review again"
+        );
         return edit(pool, state, None, |team| {
             ensure!(team.revision - 1 == revision, "team changed during import");
             merge(team, &packet, &removed, now())

@@ -71,7 +71,7 @@ impl Options {
 #[derive(clap::Args)]
 pub struct Options {
     /// List recent turns in this pool without contacting workers or collectors.
-    #[arg(long, conflicts_with_all = ["id", "resource", "model", "budget", "resume", "all_in", "allow", "live", "recover_window", "rolling_return"])]
+    #[arg(long, conflicts_with_all = ["id", "resource", "model", "budget", "resume", "all_in", "allow", "live"])]
     pub history: bool,
     /// Maximum history rows, 1–100. Defaults to 25.
     #[arg(long, requires = "history", value_parser = clap::value_parser!(u8).range(1..=100))]
@@ -90,12 +90,6 @@ pub struct Options {
     /// Total unit ceiling with handoffs and look-ups. Defaults to one call per writer plus four.
     #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
     budget: Option<u32>,
-    /// Confirm one return per subscription period across two fresh polls. Repeat per window.
-    #[arg(long, requires = "all_in", value_name = "ID", value_delimiter = ',')]
-    recover_window: Vec<String>,
-    /// Confirm each return after exhaustion in the same subscription period. Repeat per window.
-    #[arg(long, requires = "all_in", value_name = "ID", value_delimiter = ',')]
-    rolling_return: Vec<String>,
     /// Continue the original private snapshot without reading stdin.
     #[arg(long)]
     resume: bool,
@@ -523,7 +517,7 @@ impl Snapshot {
         turn.fleet = fleet(&overview::cached(pool, state, &opts.permissions)?);
         // What it is told of the map and of its steps needs room, and so does each round.
         // A quote takes twice its room on the way.
-        let base = InputSizes::minimum(&turn.mission()?, &turn.files()?)?.writer;
+        let base = turn.encoded()?;
         let limits = ids.iter().map(|id| pool.resources[id].input_limit());
         let left = limits.min().unwrap_or(0).saturating_sub(base) / (2 * LEAST);
         rounds = rounds.min(left.try_into().unwrap_or(ROUNDS));
@@ -591,8 +585,12 @@ impl Snapshot {
         Ok(turn)
     }
 
+    fn encoded(&self) -> Result<usize> {
+        Ok(InputSizes::minimum(&self.mission()?, &self.files()?)?.writer)
+    }
+
     fn check_focus_size(&self, pool: &Pool) -> Result<()> {
-        let size = InputSizes::minimum(&self.mission()?, &self.files()?)?.writer;
+        let size = self.encoded()?;
         ensure!(
             self.resources
                 .iter()
@@ -626,11 +624,7 @@ impl Snapshot {
     fn fit_context(&mut self, pool: &Pool, context: Value) -> Result<()> {
         // Size the final wire request, including nested JSON escaping. Do
         // not crowd a previously eligible handoff worker out with memory.
-        let mission = self.mission()?;
-        let encoded = |turn: &Self| -> Result<usize> {
-            Ok(InputSizes::minimum(&mission, &turn.files()?)?.writer)
-        };
-        let base = encoded(self)?;
+        let base = self.encoded()?;
         let Some(limit) = self
             .resources
             .iter()
@@ -643,15 +637,14 @@ impl Snapshot {
         // What it asks the map needs room, too.
         let limit = limit.saturating_sub(usize::from(self.rounds) * 2 * LEAST);
         self.fleet["project_context"] = context;
-        while encoded(self)? > limit {
-            if shorter(&mut self.fleet["project_context"]) {
-                continue;
+        while self.encoded()? > limit {
+            if !shorter(&mut self.fleet["project_context"]) {
+                self.fleet
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("project_context");
+                break;
             }
-            self.fleet
-                .as_object_mut()
-                .unwrap()
-                .remove("project_context");
-            break;
         }
         Ok(())
     }
@@ -661,16 +654,12 @@ impl Snapshot {
         if !p.all_in {
             return Ok(());
         }
-        // An unrelated plain poll would invalidate an in-progress pair of
-        // subscription return checks. Share the queue's collector selection
-        // and confirmation policy, including atomic multi-window snapshots.
-        let mut meters = meter::QueueMeters::new(pool, &opts.recover_window, &opts.rolling_return)?;
         let left = u64::from(self.budget).saturating_sub(spent);
         if pool.collectors.is_empty() || left == 0 {
             return Ok(());
         }
         // A fresh turn includes a cached fleet. The engine checks the final encoding again.
-        let minimum = InputSizes::minimum(&self.mission()?, &self.files()?)?.writer;
+        let minimum = self.encoded()?;
         let keys = self
             .resources
             .iter()
@@ -683,7 +672,7 @@ impl Snapshot {
                 })
             })
             .collect();
-        meters.refresh(pool, state, &mut Ledger::load(state)?, &keys)
+        meter::QueueMeters::default().refresh(pool, state, &mut Ledger::load(state)?, &keys)
     }
 
     fn binding(&self, id: &str, all_in: bool, live: bool) -> Result<String> {
@@ -757,6 +746,7 @@ impl Snapshot {
             last_time: String::new(),
             limits: Map::new(),
             revision: None,
+            source: Default::default(),
         })
     }
 
@@ -894,7 +884,6 @@ pub(crate) struct Assignment {
     pub resume: bool,
     pub message: String,
     pub permissions: Permissions,
-    pub rolling_return: Vec<String>,
 }
 
 const MAP_REPLY: &str = "lead-map.json";
@@ -942,12 +931,10 @@ pub(crate) fn respond(pool: &Pool, state: &Path, job: Assignment) -> Result<Valu
         resource: job.resources,
         budget: None,
         permissions: job.permissions,
-        rolling_return: job.rolling_return,
         resume: job.resume,
         history: false,
         limit: None,
         include_text: false,
-        recover_window: vec![],
         act: false,
         step: None,
         undo: None,
@@ -1066,6 +1053,7 @@ pub(crate) fn repeats(pool: &Pool, state: &Path, facts: &Facts, job: &Mission) -
         last_time: String::new(),
         limits: Map::new(),
         revision: None,
+        source: Default::default(),
     };
     let engine = Engine {
         pool,
@@ -1242,6 +1230,7 @@ pub(crate) fn ask_agents(pool: &Pool, state: &Path, path: &Path) -> Result<Value
         last_time: String::new(),
         limits: Map::new(),
         revision: None,
+        source: Default::default(),
     };
     let engine = Engine {
         pool,

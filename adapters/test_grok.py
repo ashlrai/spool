@@ -119,10 +119,12 @@ print(commands[tuple(sys.argv[2:])])
     def test_older_cli_never_treats_usage_as_a_prompt(self):
         with (
             patch("grok.shutil.which", return_value=str(self.root / "grok.exe")),
-            patch("grok.local_command", side_effect=[b"grok 1.0.0", b"  models   Models"]) as run,
+            patch("grok.local_command", return_value=b"grok 1.0.0") as run,
+            patch("grok.local_scan", return_value=False) as scan,
         ):
             self.assertEqual(self.invoke(["inventory", "--usage"])["usage"], "unsupported")
-            self.assertEqual(run.call_count, 2)
+            self.assertEqual(run.call_count, 1)
+            scan.assert_called_once()
 
     def test_relative_path_entries_are_not_searched_or_inherited(self):
         name = "grok.exe" if grok.WINDOWS else "grok"
@@ -135,6 +137,76 @@ print(commands[tuple(sys.argv[2:])])
         self.assertEqual(result["cli"], "ok")
         self.assertEqual(run.call_args.args[3]["PATH"], str(self.root))
 
+    def test_a_working_directory_match_never_shadows_absolute_path_entries(self):
+        name = "grok.exe" if grok.WINDOWS else "grok"
+        exe = self.root / name
+        exe.write_text("")
+        exe.chmod(0o700)
+        working = self.root / "working"
+        working.mkdir()
+        shadow = working / name
+        shadow.write_text("")
+        shadow.chmod(0o700)
+        os.environ["PATH"] = str(self.root)
+
+        def prepend_working_directory(command, path=None):
+            if os.path.dirname(command):
+                if os.path.isfile(command) and os.access(command, os.X_OK):
+                    return command
+                return None
+            for entry in [os.curdir] + path.split(os.pathsep):
+                candidate = os.path.join(entry, command)
+                if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+                    return candidate
+            return None
+
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(working)
+        with (
+            patch("grok.shutil.which", side_effect=prepend_working_directory),
+            patch("grok.local_command", return_value=b"grok 1.0.0"),
+        ):
+            result = self.invoke(["inventory"])
+        self.assertEqual(result["cli"], "ok")
+
+    def test_help_probes_never_keep_a_whole_transcript(self):
+        class Pipe(io.BytesIO):
+            def __init__(self, raw):
+                super().__init__(raw)
+                self.lengths = []
+
+            def read(self, size=-1):
+                chunk = super().read(size)
+                self.lengths.append(len(chunk))
+                return chunk
+
+        padding = b"x" * (48 * 1024) + b"\n"
+        payloads = {
+            ("--version",): b"grok 1.0.0",
+            ("--help",): padding + b"  usage    Show the plan\n",
+            ("usage", "--help"): padding + b"  --json   Print plan JSON\n",
+            ("usage", "--json"): b"{}",
+        }
+        children = []
+
+        def spawn(command, **kwargs):
+            child = Mock()
+            child.stdout = Pipe(payloads[tuple(command[2:])])
+            child.wait.return_value = 0
+            children.append(child)
+            return child
+
+        name = "grok.exe" if grok.WINDOWS else "grok"
+        with (
+            patch("grok.shutil.which", return_value=str(self.root / name)),
+            patch("grok.subprocess.Popen", side_effect=spawn),
+            patch("grok.stop_child"),
+        ):
+            self.assertEqual(self.invoke(["inventory", "--usage"])["usage"], "unrecognized")
+        self.assertEqual(len(children), 4)
+        lengths = children[1].stdout.lengths + children[2].stdout.lengths
+        self.assertLessEqual(max(lengths) * 32, 128 * 1024)
+
     def test_capability_exposes_only_exact_numeric_first_party_ids(self):
         names = [PRIVATE, "composer-latest", "claude-4.6-sonnet-thinking", MODEL, "composer-2.5"]
         client = self.reply(200, [{"id": name, "displayName": PRIVATE} for name in names])
@@ -143,6 +215,33 @@ print(commands[tuple(sys.argv[2:])])
         self.assertEqual(result["billing"], "unknown")
         self.assertEqual(self.network.call_args.args, (grok.BUILD,))
         self.assertEqual(client.request.call_args.args, ("GET", "/v1/models"))
+
+    def test_malformed_model_rows_are_reported_as_invalid_response(self):
+        client = self.reply(200, [{}])
+        self.assertEqual(self.invoke(["cloud"])["state"], "invalid_response")
+        client.request.assert_called_once()
+
+    def test_multiple_content_types_are_rejected_as_invalid_response(self):
+        client = self.reply(200, [{"id": MODEL}])
+        client.getresponse.return_value.getheader.side_effect = lambda h, default="": (
+            "application/json; charset=utf-8, text/html" if h == "Content-Type" else default
+        )
+        self.assertEqual(self.invoke(["cloud"])["state"], "invalid_response")
+        client.getresponse.return_value.read.assert_not_called()
+
+    def test_identity_content_encoding_is_case_insensitive(self):
+        client = self.reply(200, [{"id": MODEL}])
+
+        def header(name, default=""):
+            if name == "Content-Encoding":
+                return "Identity"
+            if name == "Content-Type":
+                return "application/json"
+            return default
+
+        client.getresponse.return_value.getheader.side_effect = header
+        result = self.invoke(["cloud"])
+        self.assertEqual((result["state"], result["models"]), ("ok", [MODEL]))
 
     def test_whitespace_around_the_build_key_is_not_part_of_it(self):
         os.environ[grok.KEY] = " " + PRIVATE + "\r\n"
@@ -176,6 +275,127 @@ print(commands[tuple(sys.argv[2:])])
         ]:
             with self.assertRaises(grok.Problem):
                 grok.decode(raw)
+
+    def test_plan_prefix_does_not_launch_usage(self):
+        split = grok.UsageScan()
+        split.feed(b"  usage    plan")
+        split.feed(b"ning\n")
+        self.assertFalse(split.end())
+        owned = grok.UsageScan()
+        owned.feed(b"  usage    Print your plan's usage limit")
+        self.assertTrue(owned.end())
+        planted = grok.UsageScan()
+        planted.feed(b"  usage    preplan\n")
+        self.assertFalse(planted.end())
+        whole = grok.UsageScan()
+        whole.feed(b"  usage    Show the plan\n")
+        self.assertTrue(whole.end())
+        prefix = grok.JsonScan()
+        prefix.feed(b"  --json   Print planning JSON\n")
+        self.assertFalse(prefix.end())
+        exact = grok.JsonScan()
+        exact.feed(b"  --json   Print plan JSON\n")
+        self.assertTrue(exact.end())
+        payloads = {
+            ("--version",): b"grok 1.0.0",
+            ("--help",): b"  usage    Show planning\n",
+            ("usage", "--help"): b"  --json   Print plan JSON\n",
+            ("usage", "--json"): b"{}",
+        }
+        seen = []
+
+        def spawn(command, **kwargs):
+            seen.append(tuple(command[2:]))
+            child = Mock()
+            child.stdout = io.BytesIO(payloads[tuple(command[2:])])
+            child.wait.return_value = 0
+            return child
+
+        name = "grok.exe" if grok.WINDOWS else "grok"
+        with (
+            patch("grok.shutil.which", return_value=str(self.root / name)),
+            patch("grok.subprocess.Popen", side_effect=spawn),
+            patch("grok.stop_child"),
+        ):
+            self.assertEqual(self.invoke(["inventory", "--usage"])["usage"], "unsupported")
+        self.assertEqual(seen, [("--version",), ("--help",)])
+
+    def test_help_scans_stop_after_finding_a_match(self):
+        class Counted:
+            def __init__(self, data):
+                self.data = data
+                self.steps = 0
+
+            def __iter__(self):
+                for byte in self.data:
+                    self.steps += 1
+                    yield byte
+
+        tail = b"x" * 4096
+        usage_head = Counted(b"  usage    Show the plan\n" + tail)
+        usage_tail = Counted(tail)
+        usage = grok.UsageScan()
+        usage.feed(usage_head)
+        usage.feed(usage_tail)
+        self.assertTrue(usage.end())
+        self.assertLess(usage_head.steps, 32)
+        self.assertEqual(usage_tail.steps, 0)
+
+        json_head = Counted(b"  --json   Print plan JSON\n" + tail)
+        json_tail = Counted(tail)
+        json_scan = grok.JsonScan()
+        json_scan.feed(json_head)
+        json_scan.feed(json_tail)
+        self.assertTrue(json_scan.end())
+        self.assertLess(json_head.steps, 32)
+        self.assertEqual(json_tail.steps, 0)
+
+    def test_help_probes_stop_reading_at_the_flag_line(self):
+        class Pipe(io.BytesIO):
+            def __init__(self, raw):
+                super().__init__(raw)
+                self.reads = 0
+
+            def read(self, size=-1):
+                self.reads += 1
+                return super().read(size)
+
+        # The flag line comes first, so one chunk holds all the evidence.
+        payloads = {
+            ("--version",): b"grok 1.0.0",
+            ("--help",): b"  usage    Show the plan\n" + b"x" * (120 * 1024),
+            ("usage", "--help"): b"  --json   Print plan JSON\n" + b"x" * (120 * 1024),
+            ("usage", "--json"): b"{}",
+        }
+        children = []
+
+        def spawn(command, **kwargs):
+            child = Mock()
+            child.stdout = Pipe(payloads[tuple(command[2:])])
+            child.wait.return_value = 0
+            children.append(child)
+            return child
+
+        name = "grok.exe" if grok.WINDOWS else "grok"
+        with (
+            patch("grok.shutil.which", return_value=str(self.root / name)),
+            patch("grok.subprocess.Popen", side_effect=spawn),
+            patch("grok.stop_child"),
+        ):
+            self.assertEqual(self.invoke(["inventory", "--usage"])["usage"], "unrecognized")
+        self.assertEqual(len(children), 4)
+        self.assertEqual([children[1].stdout.reads, children[2].stdout.reads], [1, 1])
+
+    def test_capitalized_plan_in_help_output_is_recognized(self):
+        usage = grok.UsageScan()
+        usage.feed(b"  usage    Plan usage\n")
+        self.assertTrue(usage.end())
+        prefix = grok.UsageScan()
+        prefix.feed(b"  usage    Planning\n")
+        self.assertFalse(prefix.end())
+        json_scan = grok.JsonScan()
+        json_scan.feed(b"  --json   Print Plan JSON\n")
+        self.assertTrue(json_scan.end())
 
 
 if __name__ == "__main__":

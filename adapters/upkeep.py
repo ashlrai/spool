@@ -109,7 +109,10 @@ def version(tool, value):
 
 
 def number(value):
-    return tuple(int(part) for part in value.split("-")[0].replace("+", ".").split("."))
+    parts = [int(part) for part in value.split("-")[0].replace("+", ".").split(".")]
+    while len(parts) > 1 and parts[-1] == 0:
+        parts.pop()
+    return tuple(parts)
 
 
 def decode(raw, *, allow_empty_error=False):
@@ -133,10 +136,18 @@ def read_bounded(stream):
     return read_upto(stream, LIMIT)
 
 
+def online(step, *args, **options):
+    # A refused, slow or dropped line is one fixed reason, never its text.
+    try:
+        return step(*args, **options)
+    except (OSError, http.client.HTTPException) as exc:
+        raise Refusal("release_unavailable") from exc
+
+
 def get(conn, path):
     # No ambient proxy, cookies, bearer token, user-supplied URL or redirects.
-    conn.request("GET", path, headers={"User-Agent": "Spool-Upkeep/1"})
-    response = conn.getresponse()
+    online(conn.request, "GET", path, headers={"User-Agent": "Spool-Upkeep/1"})
+    response = online(conn.getresponse)
     require(response.status == 200, "release_unavailable")
     return response
 
@@ -144,7 +155,7 @@ def get(conn, path):
 def public(host, path):
     with closing(http.client.HTTPSConnection(host, timeout=8, context=trust())) as conn:
         response = get(conn, path)
-        raw = read_bounded(response)
+        raw = online(read_bounded, response)
         require(len(raw) <= LIMIT, "release_unavailable")
         require(not isinstance(response.length, int) or response.length <= 0, "release_unavailable")
         return raw
@@ -287,7 +298,12 @@ def downloaded(install):
     apps = [(app, app.parent) for app in
             (caches / bundle / "org.sparkle-project.Sparkle/Installation").glob("*/*/*.app")]
     with suppress(Exception):
-        said = decode(bounded(order))
+        raw = bounded(order)
+        said = decode(raw) if raw.lstrip().startswith(b"{") else plistlib.loads(raw)
+        require(isinstance(said, dict))
+        require(
+            all(isinstance(said.get(key), str) for key in ("updateBundleURL", "targetBundleURL"))
+        )
         app, goal = (Path(unquote(urlsplit(said[key]).path)) for key in ("updateBundleURL", "targetBundleURL"))
         if goal == install.path and app.resolve(strict=True).is_relative_to(order.parent.resolve(strict=True)):
             apps.append((app, order))
@@ -330,20 +346,30 @@ def alive(pid):
 def quiet(install, cwd, now):
     """Refuse while something works in an app. Whatever works there starts a program now
     and then. In an app that rests, the same ones run for hours."""
+    root = os.path.normpath(str(install.path))
+    prefix = root.rstrip(os.sep) + os.sep
     rows = {}
+    children = {}
     for line in command(["/bin/ps", "-ww", "-axo", "pid=,ppid=,etime=,comm="], cwd).splitlines():
         pid, parent, age, image = line.decode("utf-8", "replace").split(None, 3)
         # Days are before a dash.
         hours, minutes, _ = [0, 0, *map(int, age.rpartition("-")[2].split(":"))][-3:]
         young = "-" not in age and not hours and minutes < 15
-        rows[int(pid)] = int(parent), young, Path(image).is_relative_to(install.path)
-    inside = [pid for pid, (parent, _, own) in rows.items() if own and parent == 1]
-    for pid in inside:
-        inside.extend(child for child, row in rows.items() if row[0] == pid)
+        norm = os.path.normpath(image)
+        pid_num, parent_num = int(pid), int(parent)
+        rows[pid_num] = young, norm == root or norm.startswith(prefix)
+        children.setdefault(parent_num, []).append(pid_num)
+    inside = {pid for pid in children.get(1, ()) if rows[pid][1]}
+    queue = list(inside)
+    for pid in queue:
+        for child in children.get(pid, ()):
+            if child not in inside:
+                inside.add(child)
+                queue.append(child)
     require(os.getpid() not in inside, "asked_from_inside")
     if not now:
-        require(not any(own and pid not in inside for pid, (_, _, own) in rows.items()), "used_elsewhere")
-        require(not any(rows[pid][1] for pid in inside), "busy_inside")
+        require(not any(own and pid not in inside for pid, (_, own) in rows.items()), "used_elsewhere")
+        require(not any(rows[pid][0] for pid in inside), "busy_inside")
 
 
 def restart(install, target, now):
@@ -357,8 +383,10 @@ def restart(install, target, now):
             words = ["/usr/bin/osascript", "-l", "JavaScript", "-e", QUIT, APPS[install.tool][1]]
             asked = True
             said = command([*words, "now"] if now else words, cwd, timeout=30).decode().strip()
-            asked = said.isdecimal()
-            require(asked, said)
+            if said in {"not_open_once", "person_at_work", "app_in_front"}:
+                asked = False
+                raise Refusal(said)
+            require(said.isdecimal(), "restart_failed")
             deadline = time.monotonic() + PATIENCE / 3
             while alive(int(said)):
                 require(time.monotonic() < deadline, "app_stays_open")
@@ -659,17 +687,23 @@ def ensure_stopped(install, cwd, scan=None):
     elif install.manager.startswith("homebrew-"):
         kind = "Caskroom" if install.manager == "homebrew-cask" else "Cellar"
         roots.append(install.prefix / kind / install.package)
+    sep = os.sep
+    exact = {os.path.normcase(str(path)) for path in (*paths, *roots)}
+    prefixes = tuple(os.path.normcase(str(root).rstrip(sep) + sep) for root in roots)
+    shipit = os.path.normcase(APPS[install.tool][1] + ".ShipIt") if install.app else None
+    if PLATFORM == "windows":
+        aliases = {os.path.normcase(alias) for alias in aliases}
     images = (scan or process_images)(cwd)
     require(images, "process_state_unavailable")
     for image in images:
-        path = Path(image.strip())
+        norm = os.path.normcase(os.path.normpath(image.strip()))
         # When only a process title is available, err on the side of waiting.
         # A complete path outside these roots belongs to a separate install.
-        if path.is_absolute():
-            busy = path in paths or any(path.is_relative_to(root) for root in roots)
+        if os.path.isabs(norm):
+            busy = norm in exact or norm.startswith(prefixes)
         else:
-            busy = path.name in aliases
-        if install.app and APPS[install.tool][1] + ".ShipIt" in path.parts:
+            busy = norm.rsplit(sep, 1)[-1] in aliases
+        if shipit and shipit in norm and shipit in norm.split(sep):
             busy = True
         require(not busy, "process_running")
 
@@ -774,7 +808,8 @@ def validate_cask(install, cask, target):
     require(cask.get("token") == install.package and cask.get("tap") == "homebrew/cask")
     require(brew_version(install.tool, cask["version"]) == target, "plan_changed")
     require(cask.get("installed") == install.receipt, "plan_changed")
-    require(re.fullmatch("[a-f0-9]{64}", cask.get("sha256", "")), "unpinned_package")
+    checksum = cask.get("sha256")
+    require(isinstance(checksum, str) and re.fullmatch("[a-f0-9]{64}", checksum), "unpinned_package")
     require(not set(cask.get("depends_on", {})) - {"arch", "macos"}, "unexpected_package")
     found = 0
     for item in cask["artifacts"]:
@@ -940,7 +975,7 @@ def fetch_package(source, output, deadline):
         with output.open("xb") as package:
             while package.tell() < length:
                 require(time.monotonic() < deadline, "preflight_timeout")
-                block = response.read(min(LIMIT, length - package.tell()))
+                block = online(response.read, min(LIMIT, length - package.tell()))
                 require(block, "release_unavailable")
                 digest.update(block)
                 package.write(block)
@@ -984,6 +1019,13 @@ def extract_cursor(archive, staged):
     # Never apply member-supplied owners, special modes or link targets.
     with tarfile.open(archive, "r|gz") as bundle:
         total = 0
+        folders = set()
+
+        def directory(path):
+            if path not in folders:
+                path.mkdir(parents=True, exist_ok=True)
+                folders.update((path, *path.parents))
+
         for count, item in enumerate(bundle):
             parts = item.name.split("/")
             require(
@@ -998,9 +1040,10 @@ def extract_cursor(archive, staged):
             total += item.size
             require(0 <= item.size <= total <= MAX_INSTALL, "unsupported_package")
             if item.isdir():
-                file.mkdir(exist_ok=True)
+                directory(file)
                 file.chmod(0o755)
             else:
+                directory(file.parent)
                 with bundle.extractfile(item) as src, file.open("xb") as out:
                     shutil.copyfileobj(src, out, LIMIT)
                     require(out.tell() == item.size)
@@ -1294,9 +1337,7 @@ def apply_package(install, target, cwd):
 
 
 def supported(install):
-    if native_package(install):
-        return True
-    if install.manager == "npm":
+    if native_package(install) or install.manager == "npm":
         return True
     if install.manager in ("homebrew-cask", "homebrew-formula"):
         return install.tool != "grok" and not (install.app and install.tool in {"chrome", "ollama"})
@@ -1509,6 +1550,10 @@ def parse(argv):
         parser.exit(
             2, "Nothing was updated. Use --apply with exactly one --tool, such as --apply --tool codex.\n"
         )
+    if args.now and not args.apply:
+        parser.exit(
+            2, "Nothing was updated. Use --now together with --apply and one --tool.\n"
+        )
     if args.expect_current is not None or args.expect_available is not None:
         try:
             require(args.apply and args.expect_current and args.expect_available)
@@ -1537,7 +1582,7 @@ def main(argv=None):
             install, result = task.result()
             if args.apply and result["detail"] == "restart_to_update":
                 result = restart(install, result["available"], args.now)
-            elif args.apply and not args.now and result["state"] == "available":
+            elif args.apply and result["state"] == "available":
                 result = apply(install, result["available"])
         tools[tool] = result
     print(

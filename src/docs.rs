@@ -79,16 +79,20 @@ struct Part {
 impl Part {
     /// What `spool docs` and a link call it. GitHub makes the same names.
     fn at(&self) -> String {
+        match self.level {
+            1 => self.page.into(),
+            _ => self.anchor(),
+        }
+    }
+
+    fn anchor(&self) -> String {
         let name = |c: char| match c {
             ' ' => Some('-'),
             '-' | '_' => Some(c),
             _ => c.is_alphanumeric().then_some(c),
         };
         let title: String = self.title.to_lowercase().chars().filter_map(name).collect();
-        match self.level {
-            1 => self.page.into(),
-            _ => format!("{}#{title}", self.page),
-        }
+        format!("{}#{title}", self.page)
     }
 
     /// Without its heading.
@@ -201,10 +205,12 @@ fn open(pages: &[Page], typed: &str) -> Result<(Value, String)> {
              `spool docs --find {page}` looks for it in all of them"
         );
     }
-    let at = if part.is_empty() {
+    let at = format!("{page}#{part}");
+    // On GitHub the title of a page has a name, too. Here it stands for the whole page.
+    let at = if part.is_empty() || at == all[0].anchor() {
         page.into()
     } else {
-        format!("{page}#{part}")
+        at
     };
     let Some(first) = all.iter().position(|part| part.at() == at) else {
         let names: Vec<_> = all[1..].iter().map(Part::at).collect();
@@ -721,7 +727,7 @@ impl Versions {
         let said = file.as_ref().and_then(|file| read::<Self>(file).ok());
         // No file is a first start. One that is there and cannot be read
         // lost the version that worked here.
-        let unreadable = file.filter(|file| file.exists() && said.is_none());
+        let unreadable = file.filter(|file| file.symlink_metadata().is_ok() && said.is_none());
         let last = said.unwrap_or_default();
         if last.now == VERSION {
             return (last, unreadable);
@@ -837,10 +843,27 @@ mod tests {
     }
 
     #[test]
+    fn each_place_that_a_page_says_to_open_is_there() {
+        let words = PAGES
+            .iter()
+            .flat_map(|(_, text)| text.split("spool docs ").skip(1));
+        let places = words.filter_map(|rest| rest.split(['`', '\n', ' ']).next());
+        let places: Vec<_> = places.filter(|place| place.contains('#')).collect();
+        assert!(!places.is_empty());
+        for place in places {
+            assert!(open(PAGES, place).is_ok(), "spool docs {place}");
+        }
+    }
+
+    #[test]
     fn a_page_answers_to_every_name_that_links_have_for_it() {
         let open = |typed| open(BOOK, typed);
         let whole = open("queue").unwrap().0;
         assert_eq!(whole["title"], "Give out jobs");
+        assert_eq!(
+            open("queue#give-out-jobs").unwrap().0["text"],
+            whole["text"]
+        );
         let part = open("queue#keep-it-running").unwrap().0;
         let text = part["text"].as_str().unwrap();
         // With what stands below its heading, down to the next of its level.

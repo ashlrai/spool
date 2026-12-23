@@ -100,6 +100,24 @@ impl Device {
             Some(_) => "stale",
         }
     }
+    // Live telemetry refreshes on an already-observed computer update metrics
+    // without flooding the event log. Record only durable fields and freshness.
+    pub(super) fn event_state(&self, at: u64) -> Result<(u64, bool, String)> {
+        let sample = self
+            .sample
+            .as_ref()
+            .map(|s| (&s.platform, s.cpu_threads, s.ram_total_bytes, &s.spool));
+        let sig = hash(&(
+            &self.agent,
+            &self.host,
+            &self.platform,
+            &self.reported_os,
+            &self.shared_by,
+            sample,
+        ))?;
+        let fresh = self.sample.as_ref().is_some_and(|s| s.fresh(at));
+        Ok((self.observed_at, fresh, sig))
+    }
     pub fn row(&self, at: u64) -> Value {
         let mut row = json!({"agent":self.agent,"kind":if self.host.is_some(){"connected"}else{"hosted"},
             "state":self.state(at),"observed_at":self.observed_at});

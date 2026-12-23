@@ -1,6 +1,7 @@
-//! One explicit, revocable, source-only handoff. Source and edit payloads
-//! stay in the private team transaction. Only lifecycle metadata reaches the
-//! bus. An ordinary mailbox message can neither submit nor verify a change.
+//! One explicit, revocable, source-only handoff. Edit payloads stay in the
+//! private team transaction, while shared source is reread only as long as
+//! its recorded digests still match. Only lifecycle metadata reaches the bus.
+//! An ordinary mailbox message can neither submit nor verify a change.
 mod lifecycle;
 mod review;
 use super::{LEADER, OPERATOR, Team, edit, get, key, now, state};
@@ -107,6 +108,8 @@ struct Offer {
     goal: String,
     #[serde(deserialize_with = "unique_map")]
     files: Map<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    file_sha256: Option<Map<String>>,
     writable: Vec<String>,
 }
 
@@ -129,6 +132,13 @@ struct Input {
     edits: Map<String>,
 }
 
+fn file_digests(files: &Map<String>) -> Map<String> {
+    files
+        .iter()
+        .map(|(name, body)| (name.clone(), digest(body.as_bytes())))
+        .collect()
+}
+
 fn regular(path: &Path, max: usize) -> Result<Vec<u8>> {
     let meta = path.symlink_metadata()?;
     ensure!(
@@ -143,6 +153,11 @@ fn regular(path: &Path, max: usize) -> Result<Vec<u8>> {
     Ok(data)
 }
 
+fn portable_path(name: &str) -> bool {
+    let well_formed = spec::source_path(name) && name.split('/').all(spec::windows_component);
+    well_formed && !name.chars().any(char::is_control) && review::visible(name)
+}
+
 fn signature(team: &Team, agent: &str) -> Result<String> {
     ensure!(
         key(agent) && !matches!(agent, OPERATOR | LEADER),
@@ -155,8 +170,12 @@ impl Offer {
     fn binding(&self, pool: &str, profile: &str) -> Result<String> {
         // Bind the private verifier, scope and exact assignment without
         // exposing those inputs to a teammate.
+        let (tag, files) = match &self.file_sha256 {
+            Some(file_sha256) => ("team-proposal-v2", file_sha256),
+            None => ("team-proposal-v1", &self.files),
+        };
         hash(&(
-            "team-proposal-v1",
+            tag,
             pool,
             profile,
             &self.id,
@@ -166,63 +185,72 @@ impl Offer {
             &self.input_sha256,
             &self.definition_sha256,
             &self.goal,
-            &self.files,
+            files,
             &self.writable,
         ))
     }
-    fn unchanged(&self, pool: &Pool) -> Result<()> {
+    fn unchanged(&self, pool: &Pool) -> Result<Snapshot> {
         // A teammate may read this error. Name no private path or verifier.
-        ensure!(
-            review::capture(pool, &self.mission_path, self).is_ok(),
-            "the offered inputs changed, close this proposal"
-        );
-        Ok(())
+        let snapshot = review::capture(pool, &self.mission_path, self)
+            .ok()
+            .context("the offered inputs changed, close this proposal")?;
+        Ok(snapshot)
     }
-    fn packet(&self) -> Value {
+    fn packet(&self, files: &Map<String>) -> Value {
         json!({"version":1,"id":self.id,"agent":self.agent,"request_sha256":self.request_sha256,
-          "role":"writer","goal":self.goal,"files":self.files,"writable":self.writable})
+          "role":"writer","goal":self.goal,"files":files,"writable":self.writable})
     }
     fn check(&self, pool: &str, profile: &str) -> Result<()> {
         let mut portable = std::collections::BTreeSet::new();
+        ensure!(
+            self.files.is_empty() != self.file_sha256.is_none(),
+            "select up to 128 portable text files and a packet up to 256 KiB"
+        );
+        let names = self.file_sha256.as_ref().unwrap_or(&self.files);
         ensure!(
             key(&self.id)
                 && key(&self.agent)
                 && self.mission_path.is_absolute()
                 && self.request_sha256 == self.binding(pool, profile)?
-                && (1..=MAX_FILES).contains(&self.files.len())
+                && (1..=MAX_FILES).contains(&names.len())
                 && !self.writable.is_empty()
-                && self.writable.iter().all(|p| self.files.contains_key(p))
+                && self.writable.iter().all(|p| names.contains_key(p))
                 && self
                     .writable
                     .iter()
                     .collect::<std::collections::BTreeSet<_>>()
                     .len()
                     == self.writable.len()
-                && self.files.iter().all(|(name, body)| spec::source_path(name)
-                    && name.split('/').all(spec::windows_component)
-                    && !name.chars().any(char::is_control)
+                && names.iter().all(|(name, body)| portable_path(name)
                     && portable.insert(name.to_lowercase())
-                    && review::visible(name)
                     && review::visible(body))
                 && review::visible(&self.goal)
-                && serde_json::to_vec(&self.packet())?.len() <= MAX_PACKET,
+                && (self.file_sha256.is_some()
+                    || serde_json::to_vec(&self.packet(names))?.len() <= MAX_PACKET),
             "select up to 128 portable text files and a packet up to 256 KiB"
         );
         Ok(())
+    }
+    fn expected_file_sha256(&self) -> Map<String> {
+        match &self.file_sha256 {
+            Some(sha256) => sha256.clone(),
+            None => file_digests(&self.files),
+        }
     }
     fn create(
         pool: &Pool,
         team: &Team,
         mission: &Path,
         target: Assignment,
-    ) -> Result<(Self, String)> {
+    ) -> Result<(Self, String, Value)> {
         let Assignment { id, agent } = target;
         let profile = signature(team, &agent)?;
         ensure!(
             key(&id) && !team.proposals.contains_key(&id),
             "choose a new proposal ID"
         );
-        let raw = regular(mission, spec::MAX)?;
+        let raw = regular(mission, spec::MAX)
+            .with_context(|| format!("cannot read the mission file {}", mission.display()))?;
         let mission_path = mission.canonicalize()?;
         let snapshot = Snapshot::capture(&mission_path, pool)?;
         ensure!(
@@ -237,14 +265,21 @@ impl Offer {
             input_sha256: snapshot.identity.input_sha256,
             definition_sha256: snapshot.identity.definition_sha256,
             request_sha256: String::new(),
-            goal: snapshot.mission.goal,
-            files: snapshot.files,
-            writable: snapshot.mission.writable,
+            goal: snapshot.mission.goal.clone(),
+            files: Default::default(),
+            file_sha256: Some(file_digests(&snapshot.files)),
+            writable: snapshot.mission.writable.clone(),
         };
         offer.request_sha256 = offer.binding(&team.pool_sha256, &profile)?;
         offer.check(&team.pool_sha256, &profile)?;
+        let packet = offer.packet(&snapshot.files);
+        ensure!(
+            serde_json::to_vec(&packet)?.len() <= MAX_PACKET
+                && snapshot.files.values().all(|body| review::visible(body)),
+            "select up to 128 portable text files and a packet up to 256 KiB"
+        );
         let pin = hash(&("proposal-offer-v1", team.revision, &offer))?;
-        Ok((offer, pin))
+        Ok((offer, pin, packet))
     }
 }
 
@@ -266,10 +301,11 @@ impl Submission {
             self.edits.values().all(|body| review::visible(body)),
             "an edit has hidden control characters, remove them and submit again"
         );
+        let original = offer.expected_file_sha256();
         ensure!(
             self.edits
                 .iter()
-                .any(|(p, s)| offer.files.get(p) != Some(s)),
+                .any(|(p, s)| { original.get(p).cloned() != Some(digest(s.as_bytes())) }),
             "the edits change nothing, send the whole new text of a writable file"
         );
         Ok(())
@@ -332,8 +368,13 @@ pub(super) fn run(pool: &Pool, state: &Path, pool_path: &Path, opts: Options) ->
                 t.proposals[&target.id].status == lifecycle::Status::Offered,
                 "this proposal already has an answer, another one needs a new ID"
             );
-            offer.unchanged(pool)?;
-            Ok(offer.packet())
+            let snapshot = offer.unchanged(pool)?;
+            let packet = offer.packet(&snapshot.files);
+            ensure!(
+                serde_json::to_vec(&packet)?.len() <= MAX_PACKET,
+                "select up to 128 portable text files and a packet up to 256 KiB"
+            );
+            Ok(packet)
         }
         Action::Submit { target, file, mcp } => {
             validate_offer(pool, state, &target.agent, &target.id)?;

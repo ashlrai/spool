@@ -105,6 +105,8 @@ def api(token, method, params):
         if method == "conversations.info":
             data["_service_time"] = service_time(response.getheader("Date"))
         return data
+    except (http.client.HTTPException, OSError):
+        raise Hold("service_unavailable")
     finally:
         conn.close()
 
@@ -134,9 +136,9 @@ def connected(token, workspace, target, labels=None, *, posting=False):
     info = response.get("channel")
     check(isinstance(info, dict) and info.get("id") == target and info.get("is_member") is True
           and info.get("is_archived") is False and info.get("is_ext_shared") is False
-          and not info.get("is_pending_ext_shared")
-          and not info.get("pending_shared") and not info.get("pending_connected_team_ids")
-          and not info.get("is_im") and not info.get("is_mpim"), "channel_not_approved")
+          and not any(info.get(key) for key in ("is_shared", "is_org_shared", "is_pending_ext_shared",
+                                                "pending_shared", "pending_connected_team_ids",
+                                                "is_im", "is_mpim")), "channel_not_approved")
     _label(labels, "channel_name", info.get("name"))
     if posting:
         # Bind the sender and a recent lower bound from Slack's clock in
@@ -211,7 +213,8 @@ class Local:
 
 
 def proof(packet, row, reply=False):
-    check(isinstance(row, dict) and not row.get("edited")
+    # Only our own post must stay unedited. Another author may edit a reply too.
+    check(isinstance(row, dict) and (reply or not row.get("edited"))
           and row.get("team", packet["workspace"]) == packet["workspace"]
           and row.get("channel", packet["target"]) == packet["target"]
           # A reply also sent to the channel is still a reply in this thread.
@@ -222,7 +225,8 @@ def proof(packet, row, reply=False):
     # Slack returns &, < and > as entities. Only our own exact text is restored.
     if not reply and message == html.escape(packet["text"], quote=False):
         message = packet["text"]
-    check(isinstance(message, str) and message.strip() and len(message.encode("utf8")) <= 4096)
+    check(isinstance(message, str) and message.strip() and len(message.encode("utf8")) <= 4096
+          and all(sign.isprintable() or sign in "\n\t" for sign in message))
     stamp = row.get("ts")
     check(isinstance(stamp, str) and re.fullmatch(STAMP, stamp))
     thread = packet.get("thread")
@@ -247,6 +251,8 @@ def publish(local, token, msg, digest, sender):
     check(preview["expect"] == digest, "preview_changed")
     text = html.escape(preview["text"], quote=False)
     check(len(text) <= 4000, "message_too_long")
+    thread = preview.get("thread")
+    check(thread is None or isinstance(thread, str) and re.fullmatch(STAMP, thread))
     user, floor = connected(token, preview["workspace"], preview["target"], posting=True)
     check(user == sender, "different_sender")
     # From here on no error permits a second post. Recovery uses a readback.
@@ -256,9 +262,8 @@ def publish(local, token, msg, digest, sender):
         "channel": packet["target"], "text": text, "mrkdwn": False,
         "parse": "none", "unfurl_links": False, "unfurl_media": False,
     }
-    if packet.get("thread") is not None:
-        check(re.fullmatch(STAMP, packet["thread"]))
-        body.update(thread_ts=packet["thread"], reply_broadcast=False)
+    if thread is not None:
+        body.update(thread_ts=thread, reply_broadcast=False)
     response = api(token, "chat.postMessage", body)
     sent = response.get("message")
     check(response.get("channel") == packet["target"] and isinstance(sent, dict)

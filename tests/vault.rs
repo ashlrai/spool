@@ -172,7 +172,9 @@ raise SystemExit(7)
     let gone = spool(home, &["vault", "run", "--with", "MY_KEY", "--", "true"])
         .output()
         .unwrap();
-    assert!(text(gone).contains("there is no key called MY_KEY"));
+    let gone = text(gone);
+    assert!(gone.contains("there is no key called MY_KEY"));
+    assert!(gone.contains("spool vault set MY_KEY --for HOST"));
     // A new key under the old name was not used yet.
     keep(home, &["MY_KEY", "--for", "a.dev"], KEY);
     assert_eq!(list()["used_at"], Value::Null);
@@ -389,6 +391,27 @@ fn a_change_that_fails_half_way_mixes_nothing_up() {
     let out = spool(home, &["vault", "import", ".env"]).output().unwrap();
     assert!(!out.status.success());
     assert!(holding(&state, KEY).is_empty());
+}
+
+#[test]
+fn a_key_that_cannot_be_replaced_stays_listed() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    keep(home, &["MY_KEY", "--for", "a.dev"], KEY);
+    let values = home.join("config/spool/vault");
+    let stored = values.join("MY_KEY");
+    mode(&stored, 0o400);
+    mode(&values, 0o500);
+    let out = feed(
+        spool(home, &["vault", "set", "MY_KEY", "--for", "b.dev"]),
+        "sk-for-b-only",
+    );
+    mode(&values, 0o700);
+    assert!(!out.status.success());
+    let list = good(spool(home, &["vault", "list"]).output().unwrap());
+    assert_eq!(list["keys"][0]["hosts"], json!(["a.dev"]));
+    assert!(holding(&home.join("config"), "sk-for-b-only").is_empty());
+    assert_eq!(holding(&home.join("config"), KEY), ["MY_KEY"]);
 }
 
 #[test]
@@ -613,6 +636,22 @@ fn a_key_in_a_comment_is_not_imported() {
     assert_eq!(
         fs::read_to_string(&file).unwrap(),
         before.replace(KEY, "kept-in-spool-vault")
+    );
+}
+
+#[test]
+fn a_reference_under_an_unknown_name_is_not_listed() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let file = home.join(".env");
+    let before = format!(
+        "ACME_PASSWORD=pa:ssword123\nACME_TOKEN=${{OTHER_TOKEN}}\nBACKUP_KEY=op://work/backup/key\nOPENAI_API_KEY={KEY}\n"
+    );
+    fs::write(&file, &before).unwrap();
+    let out = good(spool(home, &["vault", "import", ".env"]).output().unwrap());
+    assert_eq!(
+        out,
+        json!({"kept": ["OPENAI_API_KEY"], "already_different": [], "needs_a_host": ["ACME_PASSWORD"], "cleaned": false})
     );
 }
 
@@ -1061,4 +1100,29 @@ fn a_repeated_unknown_key_is_listed_once() {
     fs::write(&file, lines).unwrap();
     let out = good(spool(home, &["vault", "import", ".env"]).output().unwrap());
     assert_eq!(out["needs_a_host"], json!(["ACME_TOKEN"]));
+}
+
+#[test]
+fn a_comment_right_after_equals_is_not_a_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let file = home.join(".env");
+    let before = format!(
+        "OPENAI_API_KEY={KEY}\nOPENAI_API_KEY=#required\nXAI_API_KEY=#required\nACME_TOKEN=# ask Ann\n"
+    );
+    fs::write(&file, &before).unwrap();
+    let out = good(
+        spool(home, &["vault", "import", ".env", "--clean"])
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(
+        out,
+        json!({"kept": ["OPENAI_API_KEY"], "already_different": [], "needs_a_host": [], "cleaned": true})
+    );
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        before.replace(KEY, "kept-in-spool-vault")
+    );
+    assert!(holding(&home.join("config"), "#required").is_empty());
 }

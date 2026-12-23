@@ -167,6 +167,7 @@ impl Observation {
             "signed_out" => ". Sign in to its program.",
             "placeholder" => ". Fill in what its command in pool.json leaves open.",
             "workspace_invalid" => ". Its workspace has to be an empty folder.",
+            "billing_mismatch" => ". Check its group billing in pool.json.",
             "settings_missing" => {
                 ". This page names its keys and settings: \
                  https://github.com/ashlrai/spool/blob/main/docs/providers.md"
@@ -308,7 +309,7 @@ fn inspect_with<'a>(
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
-    for batch in ids.chunks(4) {
+    for batch in ids.chunks(40) {
         thread::scope(|scope| {
             let observe = &observe;
             let jobs: Vec<_> = batch
@@ -364,16 +365,21 @@ pub fn doctor(pool: &Pool, state: &Path, permissions: &Permissions) -> Result<Va
     // A damaged ledger must fail before any probe is spent. Load it again
     // afterwards to include reservations made while the probes ran.
     let ledger = Ledger::load(state)?;
-    // No answer can unblock a worker whose group has no free slots, has
+    // No answer can unblock a worker that is turned off, or whose group has no free slots, has
     // expired, or has too few units left. Never hand its secrets to a command after that.
-    let windows = json!(ledger.balances(pool, now()));
+    let at = now();
+    let windows = json!(ledger.balances(pool, at));
     let ids = pool.resources.keys().filter(|&id| {
         let r = &pool.resources[id];
         let g = &pool.groups[&r.group];
         let (busy, remaining) = room(&ledger, pool, &r.group);
-        busy < g.slots as usize
+        let off = ledger
+            .clone()
+            .stage_at(pool, std::slice::from_ref(id), at)
+            .is_err_and(|e| e.to_string() == format!("{id} is turned off"));
+        !off && busy < crate::extra::places(&ledger, pool, &r.group, at) as usize
             && remaining as u128 >= r.units as u128
-            && g.expires_at.is_none_or(|t| t > now())
+            && g.expires_at.is_none_or(|t| t > at)
             && g.windows.iter().chain(&r.windows).all(|w| {
                 // A missing or stale reading proves nothing about what is left.
                 let left = windows[w]["remaining"].as_u64();
@@ -426,7 +432,7 @@ pub(crate) fn diagnose(
             json!({
                 "group":r.group, "billing":g.billing, "host":r.host,
                 "probe":r.probe, "blocked":blocked, "leader_blocked":leads,
-                "observation":reports.get(id), "free_slots":(g.slots as usize).saturating_sub(busy),
+                "observation":reports.get(id), "free_slots":(crate::extra::places(ledger,pool,&r.group,at) as usize).saturating_sub(busy),
                 "remaining_units":remaining,"expires_at":g.expires_at,
                 "funding":crate::pace::writer(pool,ledger,at,id),
                 "authentication":"unknown","provider_quota":"unknown","credit_balance":"unknown",

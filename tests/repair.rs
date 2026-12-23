@@ -659,3 +659,185 @@ fn repair_pin_outside_root_is_refused_before_checking() {
     assert!(!r.root().join("count").exists());
     assert!(!r.root().join(".spool").exists());
 }
+
+#[test]
+fn resolved_source_paths_fund_one_repair_of_a_file() {
+    let r = Repo::new();
+    let plan = r.repair(&[], 0);
+    let job = plan["job"].as_str().unwrap();
+    assert_eq!(r.repair(&["--submit", job], 0)["state"], "queued");
+    let checks = r.read("count").lines().count();
+    let same = r.call(
+        &[
+            "repair",
+            "--root",
+            "repo in space",
+            "--write",
+            "./src/quota.py",
+            "--context",
+            "src/../private.txt",
+            "--pin",
+            "check script.py",
+            "--pin",
+            "expected.txt",
+            "--failure-line",
+            "PRIVATE_FAILURE",
+            "--resource",
+            "rule",
+            "--budget",
+            "2",
+            "--goal",
+            "PRIVATE_GOAL",
+            "--",
+            PYTHON,
+            "-I",
+            "-S",
+            "check script.py",
+            "two words",
+            "--no-shell",
+            "$HOME",
+        ],
+        0,
+    );
+    assert_eq!(same["state"], "duplicate");
+    assert_eq!(same["job"], job);
+    assert_eq!(same["status"], "queued");
+    assert_eq!(same["granted_units"], 2);
+    assert_eq!(same["files"], json!(["src/quota.py", "private.txt"]));
+    assert_eq!(same["writable"], json!(["src/quota.py"]));
+    assert_eq!(r.read("count").lines().count(), checks);
+    let mut args = vec![
+        "repair",
+        "--root",
+        "repo in space",
+        "--family",
+        "alternate",
+        "--write",
+        "./src/quota.py",
+        "--context",
+        "private.txt",
+        "--pin",
+        "check script.py",
+        "--pin",
+        "expected.txt",
+        "--failure-line",
+        "PRIVATE_FAILURE",
+        "--resource",
+        "rule",
+        "--budget",
+        "2",
+        "--goal",
+        "PRIVATE_GOAL",
+        "--",
+        PYTHON,
+        "-I",
+        "-S",
+        "check script.py",
+        "two words",
+        "--no-shell",
+        "$HOME",
+    ];
+    let other = r.call(&args, 0);
+    assert_eq!(other["state"], "finding");
+    let other_job = other["job"].as_str().unwrap().to_owned();
+    assert_ne!(other_job, job);
+    args.splice(1..1, ["--submit", other_job.as_str()]);
+    let blocked = r.call(&args, 0);
+    assert_eq!(blocked["state"], "active");
+    assert_eq!(blocked["granted_units"], 0);
+    assert_eq!(r.call(&["status"], 0)["counts"], json!({"queued": 1}));
+}
+
+#[test]
+fn paused_repair_submit_reads_no_other_jobs_and_runs_no_checks() {
+    let r = Repo::new();
+    let plan = r.repair(&[], 0);
+    let job = plan["job"].as_str().unwrap();
+    assert_eq!(r.repair(&["--submit", job], 0)["state"], "queued");
+    // Any scan of the whole queue now fails on this job's missing grant.
+    let mut removed = 0;
+    let mut dirs = vec![r.root().join(".spool")];
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path.ends_with("grant.json") {
+                fs::remove_file(path).unwrap();
+                removed += 1;
+            }
+        }
+    }
+    assert_eq!(removed, 1);
+    let fresh = r.repair(&["--family", "alternate"], 0);
+    assert_eq!(fresh["state"], "finding");
+    let other = fresh["job"].as_str().unwrap();
+    r.call(&["pause"], 0);
+    let checks = r.read("count").lines().count();
+    let paused = r.repair(&["--family", "alternate", "--submit", other], 0);
+    assert_eq!(paused["state"], "paused");
+    assert_eq!(paused["granted_units"], 0);
+    assert_eq!(r.read("count").lines().count(), checks);
+}
+
+#[test]
+fn duplicate_or_overlapping_repair_files_are_named_before_checking() {
+    let r = Repo::new();
+    let dup_write = r.repair(&["--write", "./src/quota.py"], 2);
+    let error = dup_write["error"].as_str().unwrap();
+    assert!(
+        error.contains("--write") && error.contains("src/quota.py"),
+        "{error}"
+    );
+    let dup_context = r.repair(&["--context", "./private.txt"], 2);
+    let error = dup_context["error"].as_str().unwrap();
+    assert!(
+        error.contains("--context") && error.contains("private.txt"),
+        "{error}"
+    );
+    let overlap = r.repair(&["--context", "./src/quota.py"], 2);
+    let error = overlap["error"].as_str().unwrap();
+    assert!(
+        error.contains("--write") && error.contains("--context") && error.contains("src/quota.py"),
+        "{error}"
+    );
+    assert!(!r.root().join("count").exists());
+    assert!(!r.root().join(".spool").exists());
+}
+
+#[test]
+fn repair_files_and_pins_inside_queue_directory_are_refused_before_checking() {
+    let r = Repo::new();
+    let plan = r.repair(&[], 0);
+    let job = plan["job"].as_str().unwrap();
+    assert_eq!(r.repair(&["--submit", job], 0)["state"], "queued");
+    let mut grant = None;
+    let mut dirs = vec![r.root().join(".spool")];
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path.ends_with("grant.json") {
+                grant = Some(
+                    path.strip_prefix(r.root())
+                        .unwrap()
+                        .to_str()
+                        .unwrap()
+                        .replace('\\', "/"),
+                );
+            }
+        }
+    }
+    let grant = grant.unwrap();
+    let checks = r.read("count").lines().count();
+    for flag in ["--write", "--context", "--pin"] {
+        let refused = r.repair(&[flag, &grant], 2);
+        let error = refused["error"].as_str().unwrap();
+        assert!(
+            error.contains("outside the queue directory") && error.contains(&grant),
+            "{flag}: {error}"
+        );
+    }
+    assert_eq!(r.read("count").lines().count(), checks);
+}

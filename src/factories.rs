@@ -50,8 +50,8 @@ pub fn run(options: Options, pool: &Path) -> Result<Value> {
         })?;
         let name = name.trim();
         ensure!(
-            name.chars().count() <= 60 && !name.contains(|c: char| c.is_control() || hides(c)),
-            "use a name of at most 60 letters"
+            fits(name),
+            "use a name of at most 60 letters without control or hidden characters"
         );
         let file = record(path, &read(path)?)?;
         write(&file, path, Some(name.to_owned()).filter(|n| !n.is_empty()))?;
@@ -78,7 +78,7 @@ pub fn run(options: Options, pool: &Path) -> Result<Value> {
 /// waits for this and never fails with it.
 pub(crate) fn remember(path: &Path, pool: &Pool) {
     if let Ok(file) = record(path, pool) {
-        if read::<Factory>(&file).is_err() {
+        if !read::<Factory>(&file).is_ok_and(|one| one.pool == path) {
             let _ = write(&file, path, None);
         }
         docs::seen();
@@ -89,6 +89,10 @@ fn write(file: &Path, pool: &Path, name: Option<String>) -> Result<()> {
     fs::create_dir_all(file.parent().unwrap())?;
     let pool = pool.to_owned();
     save(file, &Factory { pool, name })
+}
+
+fn fits(name: &str) -> bool {
+    name.chars().count() <= 60 && !name.contains(|c: char| c.is_control() || hides(c))
 }
 
 /// The file about this factory. Demos and practice pools come and go, so there
@@ -107,10 +111,9 @@ fn record(path: &Path, pool: &Pool) -> Result<PathBuf> {
 fn temporary(pool: &Path, home: &Path) -> bool {
     let places = [env::temp_dir(), "/tmp".into()];
     let within = |path: &Path| {
-        let is = |dir: &PathBuf| {
+        places.iter().any(|dir| {
             path.starts_with(dir) || dir.canonicalize().is_ok_and(|dir| path.starts_with(dir))
-        };
-        places.iter().any(is)
+        })
     };
     within(pool) && !within(home)
 }
@@ -127,13 +130,37 @@ fn list(here: Option<&Path>, check: bool) -> Vec<Factory> {
         .flatten()
         .filter_map(|file| {
             let file = file.ok()?.path();
-            let one: Factory = read(&file).ok()?;
+            if file.extension().and_then(|ext| ext.to_str()) != Some("json") {
+                return None;
+            }
+            let bytes = fs::read(&file).ok()?;
+            let value: Option<Value> = serde_json::from_slice(&bytes).ok();
+            let pool = value
+                .as_ref()
+                .and_then(|v| v.get("pool")?.as_str())
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute());
+            let Some(pool) = pool else {
+                if check {
+                    let _ = fs::remove_file(&file);
+                }
+                return None;
+            };
             // Only what is surely gone. A disk can say no for a while.
-            if check && one.pool.try_exists().is_ok_and(|there| !there) {
+            if check && pool.try_exists().is_ok_and(|there| !there) {
                 let _ = fs::remove_file(file);
                 return None;
             }
-            Some(one)
+            let raw = value.as_ref().and_then(|v| v.get("name"));
+            let name = raw
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|name| !name.is_empty() && fits(name))
+                .map(str::to_owned);
+            if check && raw.is_some_and(|v| !v.is_null() && !v.is_string()) {
+                let _ = write(&file, &pool, None);
+            }
+            Some(Factory { pool, name })
         })
         .collect();
     if let Some(pool) = here
@@ -257,9 +284,9 @@ impl Factory {
     fn row(&self, all: &[Self]) -> Value {
         let state = self.state();
         let jobs = || -> Result<Value> {
+            let ledger = Ledger::load(&state)?;
             let pool: Pool = read(&self.pool)?;
-            queue::activity(&state, &Ledger::load(&state)?, &hash(&pool)?, None)
-                .map(|(jobs, _)| jobs)
+            queue::activity(&state, &ledger, &hash(&pool)?, None).map(|(jobs, _)| jobs)
         };
         // A newer Spool can work with a pool that this one cannot read. Then
         // nobody here knows its jobs.

@@ -139,7 +139,7 @@ pub enum Action {
         #[arg(long)]
         fixes: bool,
     },
-    /// Test npm security pins in temporary copies and report their patches.
+    /// Test dependency security pins in temporary copies and report their patches.
     Repair(Repair),
     /// Have one worker read the new entries and pick out what matters.
     Read {
@@ -170,9 +170,21 @@ pub struct Repair {
     /// The exact version listed by OSV.
     #[arg(required_unless_present = "all")]
     fixed: Option<String>,
-    /// Check and try repairs for all eligible direct npm pins.
+    /// The dependency ecosystem to repair.
+    #[arg(long, value_enum, default_value = "npm")]
+    ecosystem: RepairEcosystem,
+    /// Check and try repairs for all eligible direct pins.
     #[arg(long, conflicts_with_all = ["package", "advisory", "fixed"])]
     all: bool,
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+pub(crate) enum RepairEcosystem {
+    Npm,
+    Go,
+    Cargo,
+    Pypi,
+    Rubygems,
 }
 
 /// The operator's mission decides everything a job may touch or run.
@@ -312,10 +324,9 @@ impl News {
             feed.url = safe_url(page.url);
             // Many pages name only the day, so the last reading's own day counts too.
             let since = match feed.read_at {
-                0 => at,
+                0 => at.saturating_sub(14 * DAY),
                 last => last.saturating_sub(DAY),
-            }
-            .min(at.saturating_sub(14 * DAY));
+            };
             feed.read_at = at;
             let standing: BTreeSet<_> = page.entries.iter().map(|row| row.id.clone()).collect();
             // Without dates, only what stands above a known entry is new. When none
@@ -694,6 +705,7 @@ fn read(pool: &Pool, state: &Path, by: &[String], permissions: &Permissions) -> 
         last_time: String::new(),
         limits: Map::new(),
         revision: None,
+        source: Default::default(),
     };
     let engine = Engine {
         pool,
@@ -705,12 +717,7 @@ fn read(pool: &Pool, state: &Path, by: &[String], permissions: &Permissions) -> 
     };
     if permissions.all_in && !pool.collectors.is_empty() {
         let keys = by.iter().collect();
-        meter::QueueMeters::new(pool, &[], &[])?.refresh(
-            pool,
-            state,
-            &mut Ledger::load(state)?,
-            &keys,
-        )?;
+        meter::QueueMeters::default().refresh(pool, state, &mut Ledger::load(state)?, &keys)?;
     }
     let choice = lead::choose(&engine)?;
     let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
@@ -819,6 +826,11 @@ pub(crate) fn maintain(
 ) -> Result<Value> {
     let looked = check(pool, state, vec![], with.is_some())?;
     let mut out = json!({"status":"checked","unread":looked["unread"]});
+    if let Some(with) = with.filter(|_| permissions.live) {
+        // The changelogs were read, whatever happens to the list of offers.
+        out["offer"] = offers::order(pool, state, &with.mission)
+            .map_or_else(|error| json!({"error":error.to_string()}), |job| json!(job));
+    }
     if by.is_empty() || !permissions.live || !Ledger::load(state)?.pending.is_empty() {
         return Ok(out);
     }
@@ -861,35 +873,51 @@ pub fn advisories(lockfile: &Path, fixes: bool) -> Result<Value> {
 }
 
 pub fn repair(options: &Repair) -> Result<Value> {
+    let ecosystem = options.ecosystem;
     if options.all {
-        return repair_all(&options.project);
+        return repair_batch(&options.project, ecosystem);
     }
     let (Some(package), Some(advisory), Some(fixed)) =
         (&options.package, &options.advisory, &options.fixed)
     else {
-        anyhow::bail!("the npm repair needs a package, advisory and fixed version, or --all");
+        anyhow::bail!("the repair needs a package, advisory and fixed version, or --all");
     };
-    npm_repair(
+    run_repair(
         &options.project,
-        "--npm-repair",
+        ecosystem,
+        match ecosystem {
+            RepairEcosystem::Npm => "--npm-repair",
+            RepairEcosystem::Go => "--go-repair",
+            RepairEcosystem::Cargo => "--cargo-repair",
+            RepairEcosystem::Pypi => "--pypi-repair",
+            RepairEcosystem::Rubygems => "--rubygems-repair",
+        },
         &[package, advisory, fixed],
         20 * 60_000,
         4 * 1024 * 1024,
     )
 }
 
-pub(crate) fn repair_all(project: &Path) -> Result<Value> {
-    npm_repair(
+pub(crate) fn repair_batch(project: &Path, ecosystem: RepairEcosystem) -> Result<Value> {
+    run_repair(
         project,
-        "--npm-repair-all",
+        ecosystem,
+        match ecosystem {
+            RepairEcosystem::Npm => "--npm-repair-all",
+            RepairEcosystem::Go => "--go-repair-all",
+            RepairEcosystem::Cargo => "--cargo-repair-all",
+            RepairEcosystem::Pypi => "--pypi-repair-all",
+            RepairEcosystem::Rubygems => "--rubygems-repair-all",
+        },
         &[],
         60 * 60_000,
         32 * 1024 * 1024,
     )
 }
 
-fn npm_repair(
+fn run_repair(
     project: &Path,
+    ecosystem: RepairEcosystem,
     flag: &str,
     pins: &[&str],
     timeout: u64,
@@ -897,18 +925,42 @@ fn npm_repair(
 ) -> Result<Value> {
     ensure!(
         cfg!(unix),
-        "the npm repair needs Git and npm on macOS or Linux"
+        "repair needs Git and the ecosystem toolchain on macOS or Linux"
     );
-    let path = std::env::var_os("PATH").context("the npm repair needs Git and npm on PATH")?;
+    let path =
+        std::env::var_os("PATH").context("repair needs Git and the ecosystem toolchain on PATH")?;
     let path = std::env::join_paths(std::env::split_paths(&path).filter(|dir| dir.is_absolute()))?;
-    ensure!(!path.is_empty(), "the npm repair needs Git and npm on PATH");
+    ensure!(
+        !path.is_empty(),
+        "repair needs Git and the ecosystem toolchain on PATH"
+    );
     security_report(
         |child| {
             child.env("PATH", path).arg(flag).arg(project).args(pins);
+            if matches!(ecosystem, RepairEcosystem::Pypi) {
+                for key in ["HOME", "PYTHONUSERBASE"] {
+                    if let Some(value) = std::env::var_os(key) {
+                        child.env(key, value);
+                    }
+                }
+            }
+            if matches!(ecosystem, RepairEcosystem::Cargo) {
+                let rustup = std::env::var_os("RUSTUP_HOME")
+                    .map(PathBuf::from)
+                    .or_else(|| {
+                        std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".rustup"))
+                    });
+                if let Some(rustup) = rustup.and_then(|path| std::path::absolute(path).ok()) {
+                    child.env("RUSTUP_HOME", rustup);
+                }
+                if let Some(toolchain) = std::env::var_os("RUSTUP_TOOLCHAIN") {
+                    child.env("RUSTUP_TOOLCHAIN", toolchain);
+                }
+            }
         },
         timeout,
         limit,
-        "the npm repair did not finish",
+        "the dependency repair did not finish",
     )
 }
 

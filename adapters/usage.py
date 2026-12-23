@@ -39,8 +39,21 @@ class Reason(Exception):
     it never holds anything that a provider sent."""
 
 
+def emit(text):
+    """Write the one line of output. A reader that stopped waiting, as Spool
+    may after a late CLI, gets neither shutdown noise nor another exit code."""
+    try:
+        print(text, flush=True)
+    except OSError:
+        with suppress(OSError):
+            devnull = os.open(os.devnull, os.O_WRONLY)
+            os.dup2(devnull, sys.stdout.fileno())
+            os.close(devnull)
+        sys.exit("No observation. Writing to standard output failed.")
+
+
 def refuse(reason, code=1):
-    print(json.dumps({"version": 1, "reason": str(reason)}))
+    emit(json.dumps({"version": 1, "reason": str(reason)}))
     return code
 
 
@@ -280,25 +293,29 @@ def agy_inventory(data, now):
     return {"version": 1, "source": "agy", "observed_at": now, "groups": rows}
 
 
+_TARGET = re.compile(r"[A-Za-z0-9_-]{1,96}")
+
+
 def mappings_for(provider, mappings):
+    allowed = {"claude": ("five_hour", "seven_day", "spend_limit"),
+               "codex": ("primary", "secondary"),
+               "muse": ("window", "weekly")}.get(provider)
     result = {}
+    targets = set()
     for mapping in mappings:
         source, _, target = mapping.rpartition("=")
         require(source and source.isprintable() and source not in result)
-        require(re.fullmatch(r"[A-Za-z0-9_-]{1,96}", target) and target not in result.values())
-        if provider == "claude":
-            require(source in ("five_hour", "seven_day", "spend_limit"))
-        elif provider == "codex":
-            require(source in ("primary", "secondary"))
-        elif provider == "muse":
-            require(source in ("window", "weekly"))
+        require(_TARGET.fullmatch(target) and target not in targets)
+        require(allowed is None or source in allowed)
         result[source] = target
+        targets.add(target)
     require(result)
     return result
 
 
 def normalize(data, provider, mappings, limit_id, group, now, *, require_complete=False):
     require(isinstance(data, dict))
+    observed = now
     if provider == "codex":
         limits, alias = codex_limits(data, limit_id)
         if require_complete:
@@ -312,9 +329,11 @@ def normalize(data, provider, mappings, limit_id, group, now, *, require_complet
         limits = agy_limits(data, group)
     elif provider == "muse":
         limits = data["usage"]
+        require(isinstance(limits, dict))
         # Meta says when it counted, which is not always now.
         require(type(limits["observedAtMs"]) is int)
-        now = min(now, limits["observedAtMs"] // 1000)
+        observed = min(now, limits["observedAtMs"] // 1000)
+        require(observed > 0)
     else:
         limits = data["rate_limits" if provider == "claude" else "quota"]
     require(isinstance(limits, dict))
@@ -349,7 +368,7 @@ def normalize(data, provider, mappings, limit_id, group, now, *, require_complet
         windows[target] = {"remaining_bps": remaining, "reset_at": reset}
     if provider == "codex":
         require_codex_reason(data, (limits, alias), windows.values())
-    result = {"version": 1, "observed_at": now, "windows": windows}
+    result = {"version": 1, "observed_at": observed, "windows": windows}
     if disabled:
         # Only a simultaneous explicit zero in the same group justifies
         # this form. Never synthesize a reset for the disabled sibling.
@@ -382,7 +401,7 @@ def read_muse(child):
     return ask("usage/refresh", 2, {}), {}
 
 
-def read_codex(child):
+def read_codex(child, *, want_models=True):
     send, ask = rpc_client(
         child, MAX_BYTES, reply, require, lambda value: json.dumps(value).encode()
     )
@@ -390,7 +409,7 @@ def read_codex(child):
     ask("initialize", 1, {"clientInfo": client})
     send("initialized")
     limits, models = ask("account/rateLimits/read", 2, {}), {}
-    if os.environ.get("SPOOL_MODELS"):
+    if want_models and os.environ.get("SPOOL_MODELS"):
         # Codex never says in a call which model it uses. Spool starts it without
         # the settings of its user, so it takes the default of this list. The
         # limits count without it.
@@ -411,7 +430,7 @@ def read_codex(child):
                 uses["efforts"] = [level for level in levels if level not in ("ultra", "persistent")]
                 uses["faster"] = not fast and any(tier["id"] == "priority" for tier in row.get("serviceTiers") or ())
                 found[model] = uses
-                if row["isDefault"] is True:
+                if row.get("isDefault") is True:
                     found["default"] = uses
             models = found
     return limits, models
@@ -420,9 +439,21 @@ def read_codex(child):
 def agy_models(binary, cwd, env):
     """The models in the group that Spool reads the limits of. Others of Antigravity
     draw from a group of their own. The effort is a part of each name."""
-    said = subprocess.run([binary, "models"], cwd=cwd, env=env, stdin=subprocess.DEVNULL,
-                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10).stdout
-    names = re.findall(r"(?m)^[ \t]*(gemini-[a-z0-9-]{1,80})[ \t]+\S", said[:MAX_BYTES].decode())
+    child = subprocess.Popen(
+        [binary, "models"],
+        cwd=cwd,
+        env=env,
+        start_new_session=not WINDOWS,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        said = child.stdout.read(MAX_BYTES + 1)
+        require(len(said) <= MAX_BYTES and child.wait(timeout=10) == 0)
+    finally:
+        stop(child)
+    names = re.findall(r"(?m)^[ \t]*(gemini-[a-z0-9-]{1,80})[ \t]+\S", said.decode())
     names = [name for name in names if "orchestrator" not in name]
     return {name: {"model": name, "place": place} for place, name in enumerate(names)}
 
@@ -458,22 +489,24 @@ def stop(child):
             return False
         return True
 
+    with suppress(subprocess.TimeoutExpired):
+        child.wait(timeout=0.5)
     for sig in (signal.SIGTERM, signal.SIGKILL):
-        with suppress(subprocess.TimeoutExpired):
-            child.wait(timeout=0.5)
         if not group_exists():
             return
         with suppress(ProcessLookupError, PermissionError):
             os.killpg(child.pid, sig)
         until = time.monotonic() + 0.5
-        while time.monotonic() < until:
+        delay = 0.01
+        while (remaining := until - time.monotonic()) > 0:
             if not group_exists():
                 return
-            time.sleep(0.01)
+            time.sleep(min(delay, remaining))
+            delay *= 4
     child.wait()
 
 
-def fetch(provider, timeout):
+def fetch(provider, timeout, *, want_models=True):
     command = {"codex": ["codex", "app-server"], "agy": ["agy", "usage", "--json"], "muse": ["muse", "serve"]}[provider]
     read = {"codex": read_codex, "muse": read_muse}.get(provider)
     env = {"HOME": os.environ.get("HOME"), "PATH": os.environ.get("PATH")}
@@ -524,10 +557,10 @@ def fetch(provider, timeout):
             signal.alarm(timeout)
         try:
             if read:
-                return read(child)
+                return read_codex(child, want_models=False) if read is read_codex and not want_models else read(child)
             result, models = decode(child.stdout.read(MAX_BYTES + 1)), {}
             require(child.wait() == 0)
-            if os.environ.get("SPOOL_MODELS"):
+            if want_models and os.environ.get("SPOOL_MODELS"):
                 with suppress(Exception):  # The limits count without it.
                     models = agy_models(command[0], cwd, env)
             return result, models
@@ -580,7 +613,7 @@ def main():
     if args.require_complete:
         require(args.provider == "codex" and mappings and "primary" in mappings)
     if args.fetch:
-        data, models = fetch(args.provider, args.timeout or 30)
+        data, models = fetch(args.provider, args.timeout or 30, want_models=not args.inventory)
     else:
         data, models = decode(sys.stdin.buffer.read(MAX_BYTES + 1)), {}
     now = int(time.time())
@@ -592,15 +625,11 @@ def main():
         if models:
             result["models"] = {args.provider: models}
     wire = json.dumps(result, separators=(",", ":"))
+    if len(wire) + 1 > 65536 and "models" in result:
+        del result["models"]
+        wire = json.dumps(result, separators=(",", ":"))
     require(len(wire) + 1 <= 65536)
-    try:
-        print(wire, flush=True)
-    except OSError:
-        with suppress(OSError):
-            devnull = os.open(os.devnull, os.O_WRONLY)
-            os.dup2(devnull, sys.stdout.fileno())
-            os.close(devnull)
-        sys.exit("No observation. Writing to standard output failed.")
+    emit(wire)
 
 
 if __name__ == "__main__":

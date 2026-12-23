@@ -203,7 +203,7 @@ fn watch(
         return windows(report, asleep);
     }
     loop {
-        let Some(lines) = start(host, stop, slot) else {
+        let Some((lines, open)) = start(host, stop, slot) else {
             if !stop.load(Ordering::Acquire) {
                 report.set(host, "unsupported");
             }
@@ -222,13 +222,19 @@ fn watch(
         };
         if first.as_deref() == Ok("held") {
             report.set(host, "held");
-            // Blocks until the holder exits, because it prints nothing else. A
-            // process it leaves behind can keep its output open, so look at both.
-            while lines.recv_timeout(GRACE) == Err(RecvTimeoutError::Timeout) && running(slot) {
+            // The answer is enough. Later output is not read: a peer can write
+            // for the whole shift. A process left behind can keep the pipe
+            // open, so the process is what says the lock is still held.
+            // Dropping the wake sender ends this wait at once.
+            while !stop.load(Ordering::Acquire)
+                && asleep.recv_timeout(GRACE) == Err(RecvTimeoutError::Timeout)
+                && running(slot)
+            {
                 // Writes only if the last save failed.
                 report.set(host, "held");
             }
         }
+        drop(open);
         let code = exit(slot);
         if stop.load(Ordering::Acquire) {
             return;
@@ -272,7 +278,11 @@ fn exit(slot: &Slot) -> Option<i32> {
     end(slot, Instant::now())
 }
 
-fn start(host: Option<&str>, stop: &AtomicBool, slot: &Slot) -> Option<Receiver<&'static str>> {
+fn start(
+    host: Option<&str>,
+    stop: &AtomicBool,
+    slot: &Slot,
+) -> Option<(Receiver<&'static str>, Sender<()>)> {
     use std::hash::{BuildHasher, RandomState};
     use std::io::{BufRead, BufReader, Read};
     let tag = format!("-{:016x}", RandomState::new().hash_one(()));
@@ -308,6 +318,8 @@ fn start(host: Option<&str>, stop: &AtomicBool, slot: &Slot) -> Option<Receiver<
         stdout
     };
     let (send, lines) = mpsc::channel();
+    // Dropping `open` lets the reader close the pipe.
+    let (open, shut) = mpsc::channel();
     thread::spawn(move || {
         // A login banner can come first. Read a bounded amount of it, and never
         // take a line without this holder's tag for the answer.
@@ -320,12 +332,13 @@ fn start(host: Option<&str>, stop: &AtomicBool, slot: &Slot) -> Option<Receiver<
             words.into_iter().find(|word| word.as_bytes() == answer)
         });
         if word.is_some_and(|word| send.send(word).is_ok()) {
-            // From here on only its end matters, and that has no limit.
-            let mut rest = said.into_inner().into_inner();
-            let _ = std::io::copy(&mut rest, &mut std::io::sink());
+            // Keep the pipe open so a later write is not a signal, and do not
+            // read it. Anything after the answer can write for the whole shift.
+            let _pipe = said.into_inner();
+            let _ = shut.recv();
         }
     });
-    Some(lines)
+    Some((lines, open))
 }
 
 #[cfg(windows)]

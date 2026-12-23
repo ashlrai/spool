@@ -64,6 +64,7 @@ class UpkeepTests(unittest.TestCase):
             ["--apply", "--tool", "grok", "--expect-current", "1.0.116", "--expect-available", "--PRIVATE"],
             ["--apply", "--tool", "codex", "--expect-current", "0.1.0", "--expect-available", "1;PRIVATE"],
             ["--app", "--tool", "claude"],
+            ["--now", "--tool", "grok-bot"],
         ):
             err = io.StringIO()
             with (
@@ -87,6 +88,7 @@ class UpkeepTests(unittest.TestCase):
                 ["--tool", "grok", "--expect-current", "1.0.116", "--expect-available", "1.0.117"],
                 pair,
             ),
+            (["--now", "--tool", "grok-bot"], "--now together with --apply"),
         ):
             err = io.StringIO()
             with (
@@ -98,6 +100,19 @@ class UpkeepTests(unittest.TestCase):
             self.assertEqual(exc.exception.code, 2)
             self.assertIn("Nothing was updated.", err.getvalue())
             self.assertIn(advice, err.getvalue())
+
+    def test_now_does_not_delay_a_command_line_update(self):
+        newer = u.Install("claude", "2.1.346", "native", self.claude.path)
+        updated = u.report("updated", "verified", newer, "2.1.346")
+        with (
+            patch.object(u, "discover", return_value=self.claude),
+            patch.object(u, "release", return_value="2.1.346"),
+            patch.object(u, "process_images", return_value=["/usr/bin/python3"]),
+            patch.object(u, "apply", return_value=updated) as update,
+        ):
+            row = self.cli("--apply", "--now", "--tool", "claude")["claude"]
+        update.assert_called_once_with(self.claude, "2.1.346")
+        self.assertEqual(row["state"], "updated")
 
     def test_invalid_cli_arguments_confirm_no_update_and_point_to_help(self):
         for args in (["--tool", "PRIVATE"], ["--app", "--tool", "claude"]):
@@ -186,6 +201,32 @@ class UpkeepTests(unittest.TestCase):
             response.read.side_effect = [b"2.1.34", b""]
             with self.assertRaises(u.Refusal):
                 u.public("downloads.claude.ai", "/claude-code-releases/stable")
+
+    def test_refused_slow_or_dropped_connections_are_named(self):
+        failures = (ConnectionRefusedError, TimeoutError, u.http.client.RemoteDisconnected)
+        for failure in failures:
+            with self.subTest(failure=failure.__name__):
+                with patch.object(u.http.client, "HTTPSConnection") as http:
+                    http.return_value.request.side_effect = failure("PRIVATE")
+                    with self.assertRaisesRegex(u.Refusal, "release_unavailable"):
+                        u.public("downloads.claude.ai", "/claude-code-releases/stable")
+                    http.return_value.close.assert_called_once()
+                with patch.object(u.http.client, "HTTPSConnection") as http:
+                    response = http.return_value.getresponse.return_value
+                    response.status = 200
+                    response.getheader.return_value = "3"
+                    response.read.side_effect = failure("PRIVATE")
+                    source = ("downloads.claude.ai", "/fake.zip", "d" * 64)
+                    with self.assertRaisesRegex(u.Refusal, "release_unavailable"):
+                        u.fetch_package(source, self.root / failure.__name__, u.time.monotonic() + 10)
+                    http.return_value.close.assert_called_once()
+        with (
+            patch.object(u, "discover", return_value=self.claude),
+            patch.object(u.http.client, "HTTPSConnection") as http,
+        ):
+            http.return_value.getresponse.side_effect = u.http.client.RemoteDisconnected("PRIVATE")
+            row = self.cli("--check", "--tool", "claude")["claude"]
+        self.assertEqual((row["state"], row["detail"]), ("blocked", "release_unavailable"))
 
     def test_grok_validates_local_identity_channel_and_native_version(self):
         row = {
@@ -398,6 +439,27 @@ class UpkeepTests(unittest.TestCase):
         self.assertEqual(receipt["state"], "running")
         launch.assert_not_called()
 
+    def test_ensure_stopped_checks_process_images_without_building_paths(self):
+        images = [f"/usr/bin/worker-{i}" for i in range(50)]
+        with (
+            patch.object(u, "process_images", return_value=images),
+            patch.object(u, "Path", wraps=Path) as path,
+        ):
+            u.ensure_stopped(self.claude, self.root)
+        self.assertEqual(path.call_count, 0)
+
+    def test_ensure_stopped_matches_paths_with_repeated_separators(self):
+        for image in (
+            str(self.claude.path.parent) + os.sep * 2 + self.claude.path.name,
+            str(self.home) + os.sep * 2 + os.path.join(".local", "share", "claude", "versions", "2.1.126"),
+        ):
+            with (
+                self.subTest(image=image),
+                patch.object(u, "process_images", return_value=[image]),
+                self.assertRaisesRegex(u.Refusal, "process_running"),
+            ):
+                u.ensure_stopped(self.claude, self.root)
+
     @unittest.skipIf(os.name == "nt", "macOS app and native symlink layouts")
     def test_claude_single_binary_and_new_signed_bundle_layout(self):
         versions = self.home / ".local/share/claude/versions"
@@ -485,6 +547,15 @@ class UpkeepTests(unittest.TestCase):
                 order.write_text(json.dumps(other))
                 self.assertEqual(self.cli("--tool", "grok-bot")["grok-bot"]["state"], "installed", other)
 
+    def test_shipit_state_property_list_is_read(self):
+        bot = self.bundle(u.MAC_APPS / "Grok Bot.app", "grok-bot", "1.14.0")
+        order = self.home / "Library/Caches/com.anysphere.sand.ShipIt/ShipItState.plist"
+        new = self.bundle(order.parent / "update.x1/Grok Bot.app", "grok-bot", "1.15.0")
+        said = {"targetBundleURL": bot.as_uri() + "/", "updateBundleURL": new.as_uri() + "/"}
+        order.write_bytes(plistlib.dumps(said))
+        os.utime(order, (1000, 1000))
+        self.assertEqual(u.downloaded(u.mac_app("grok-bot")), ("1.15.0", 1000))
+
     def test_an_app_restarts_for_its_update_only_while_nothing_works_in_it(self):
         bot = self.bundle(u.MAC_APPS / "Grok Bot.app", "grok-bot", "1.14.0")
         order = self.home / "Library/Caches/com.anysphere.sand.ShipIt/ShipItState.plist"
@@ -534,6 +605,9 @@ class UpkeepTests(unittest.TestCase):
             for said in ("person_at_work", "app_in_front", "not_open_once"):
                 self.assertEqual(go(), ("available", said))
                 self.assertEqual(calls, [words])
+            said = "PRIVATE"
+            self.assertEqual(go(), ("failed", "restart_failed"))
+            self.assertEqual(calls, [words])
             said, stays = "10", True
             self.assertEqual(go(), ("failed", "app_stays_open"))
             self.assertEqual(calls, [words])
@@ -552,6 +626,21 @@ class UpkeepTests(unittest.TestCase):
             version("1.14.0")
             with patch.dict(os.environ, DISABLE_UPDATES="1"):
                 self.assertEqual(go("--now"), ("available", "updates_disabled"))
+
+    def test_quiet_checks_process_table_without_building_paths(self):
+        bot = u.Install("grok-bot", "1.14.0", "app", u.MAC_APPS / "Grok Bot.app")
+        main = str(bot.path / "Contents/MacOS/Grok Bot")
+        lines = [
+            f"10 1 02-01:00:00 {main}",
+            *(f"{100 + i} 1 01:00:00 /usr/bin/worker-{i}" for i in range(50)),
+        ]
+        raw = "\n".join(lines).encode()
+        with (
+            patch.object(u, "command", return_value=raw),
+            patch.object(u, "Path", wraps=Path) as path,
+        ):
+            u.quiet(bot, self.root, False)
+        self.assertEqual(path.call_count, 0)
 
     @unittest.skipIf(os.name == "nt", "only a Mac asks this")
     def test_a_program_that_ended_is_not_alive(self):
@@ -598,6 +687,7 @@ class UpkeepTests(unittest.TestCase):
             {"tap": "another/cask"},
             {"version": "1.261211"},
             {"sha256": "no_check"},
+            {"sha256": None},
             {"depends_on": {"formula": ["unapproved"]}},
         ):
             with self.assertRaises(u.Refusal):
@@ -853,6 +943,23 @@ class UpkeepTests(unittest.TestCase):
         with patch.object(u.platform, "machine", return_value="x86_64"), self.assertRaises(u.Refusal):
             u.package_source(app, "1.14.0", meta)
 
+    def test_macos_minimum_version_ignores_trailing_zeros(self):
+        app = u.Install("grok-bot", "1.13.0", "app", u.MAC_APPS / "Grok Bot.app")
+        meta = {
+            "version": "1.14.0",
+            "url": "https://downloads.cursor.com/sand/stable/darwin-arm64/1.14.0/Grok_Bot_1.14.0.dmg",
+            "sha256": "e" * 64,
+            "depends_on": {"macos": {">=": ["14.0.0"]}},
+        }
+        with patch.object(u.platform, "machine", return_value="arm64"):
+            with patch.object(u.platform, "mac_ver", return_value=("14.0", ("", "", ""), "")):
+                self.assertEqual(u.package_source(app, "1.14.0", meta)[0], "downloads.cursor.com")
+            with (
+                patch.object(u.platform, "mac_ver", return_value=("13.9", ("", "", ""), "")),
+                self.assertRaisesRegex(u.Refusal, "unsupported_platform"),
+            ):
+                u.package_source(app, "1.14.0", meta)
+
     def test_fetch_rejects_wrong_digest_redirect_or_unbounded_length(self):
         source = ("downloads.claude.ai", "/fake.zip", "d" * 64)
         for i, (code, size) in enumerate([(200, 3), (302, 3), (200, u.MAX_ARCHIVE + 1), (200, 0)]):
@@ -897,6 +1004,35 @@ class UpkeepTests(unittest.TestCase):
                 z.writestr("Claude.app/link/payload", b"bad")
             with self.assertRaises(u.Refusal):
                 u.validate_zip(archive, "Claude.app")
+
+    @unittest.skipIf(os.name == "nt", "POSIX file modes")
+    def test_extract_cursor_creates_missing_parent_directories(self):
+        archive = self.root / "payload.tar.gz"
+        staged = self.root / "stage"
+        members = [
+            ("dist-package/package.json", b'{"name":"@anysphere/agent-cli-runtime"}', 0o644),
+            ("dist-package/node", b"fixture", 0o755),
+            ("dist-package/index.js", b"fixture", 0o644),
+            ("dist-package/cursor-agent", b"fixture", 0o755),
+            ("dist-package/nested/helper.js", b"fixture", 0o644),
+        ]
+        with u.tarfile.open(archive, "w:gz") as tar:
+            for name, data, mode in members:
+                info = u.tarfile.TarInfo(name)
+                info.size = len(data)
+                info.mode = mode
+                tar.addfile(info, io.BytesIO(data))
+        calls = []
+        original = Path.mkdir
+
+        def counted(path, *args, **kwargs):
+            calls.append(path)
+            return original(path, *args, **kwargs)
+
+        with patch.object(Path, "mkdir", counted):
+            u.extract_cursor(archive, staged)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual((staged / "nested/helper.js").read_bytes(), b"fixture")
 
     def test_archive_links_are_matched_as_macos_spells_names(self):
         import zipfile
