@@ -212,6 +212,7 @@ name the pool with `--pool`.
 | `already_passing` | The check passed before anyone started | Write a check that fails without the change |
 | `blocked` with `no_eligible_route` | Nobody may or can take it | Ask for each worker's reason: `spool plan .spool/queue/jobs/ID/mission.json --all-in --live` |
 | `blocked` with `disk_full` | The computers that could take it have no space left | [See what takes the space](storage.md). It goes on by itself once there is room |
+| `blocked` with `signed_out` | An agent that could take it is signed out | Sign in to it there, then run `spool access --refresh`. A running queue also finds out by itself, after about ten minutes |
 | `paused` | It waits for capacity | With `--for-seconds` it goes on by itself. Otherwise start `queue work` again later |
 | `failed` | No attempt passed the check, or the budget is used up | Read `spool trace q-ID`, then write a better goal or a larger budget |
 | `held` | The check itself broke, or a file changed | Repair that, then `spool queue retry ID` |
@@ -266,7 +267,10 @@ decides who gets the next one:
   twice as long as the best goes after the others. An agent without such a job counts
   like the best, to get a chance. So does one with a failure among fewer than five jobs.
 - **A job can wait for a busy agent** that should still deliver before the free one. If
-  that agent takes much longer than usual, the free one gets the job after all.
+  that agent takes much longer than usual, the free one gets the job after all. What a
+  [loop of improvements](improve.md) writes does not wait for a quicker one, because
+  nobody waits for it. A free plan or credit takes it at once, if at least half of its
+  lately finished jobs of this kind went well.
 - **What failed its check goes to the best.** In all-in mode, whoever does best at such
   jobs alone gets the next attempt, if a call costs no more than one of the first agent.
 - **An agent goes on with the model that did best.** This holds for one whose command names

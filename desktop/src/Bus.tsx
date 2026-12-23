@@ -5,7 +5,7 @@ import {
   ChevronDown, Users, X, type LucideIcon,
 } from 'lucide-react'
 import { Brand, brandKey, identityMark } from './brands'
-import { absolute, elapsed, formatNum, pretty, workerName } from './model'
+import { absolute, elapsed, formatNum, ownName, pretty } from './model'
 import { bytes } from './Storage'
 import { DeviceEditor } from './DeviceEditor'
 import { SlackReview, type OpenReview } from './SlackReview'
@@ -76,7 +76,7 @@ function name(id:string){
   if(id==='operator')return 'You'
   if(id==='leader')return 'Leader'
   if(/^gb-[a-f0-9]{32}$/.test(id))return 'Grok Bot · '+id.slice(3,9)
-  const title=workerName(id)
+  const title=ownName(id)
   return typeof title==='string'?title:id
 }
 function Transport({id}:{id:string}){
