@@ -1055,6 +1055,15 @@ pub(crate) fn by_itself(pool: &Pool, state: &Path, path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Answer questions asked in this pass, without retrying jobs that just held.
+pub(crate) fn answer_asks_now(pool: &Pool, state: &Path, path: &Path) -> Result<()> {
+    let book = Book::load(state)?;
+    if book.all_in && book.owns(QUESTION) {
+        answer_asks(pool, state, path)?;
+    }
+    Ok(())
+}
+
 /// One leader turn for all open questions, or the agent decides after three tries.
 fn answer_asks(pool: &Pool, state: &Path, path: &Path) -> Result<()> {
     let open = open_asks(state)?;
