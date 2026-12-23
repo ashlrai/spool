@@ -3,7 +3,7 @@ import { Check, ChevronRight, Clipboard, Copy, Download, FileDiff, GitFork, Laye
 import { Brand } from './brands'
 import { inventory, isCredit, kinds, linksOf, nodeStates, ownLimit, readAt, ties, why } from './inventory'
 import { numbered, placeOf, places } from './layout'
-import { absolute, count, currentJobs, duration, elapsed, formatNum, jobSays, jobsOf, jobTitle, lastUsed, meterName, modelName, named, otherCapabilities, outdated, percent, plain, pretty, readingValid, recent, runName, running, shortId, targetLabel, targetReady, tones, until, views, waits, workerName, workerState } from './model'
+import { absolute, allWork, count, currentJobs, duration, elapsed, formatNum, jobSays, jobsOf, jobTitle, lastUsed, meterName, modelName, named, otherCapabilities, outdated, percent, plain, pretty, readingValid, recent, runName, running, shortId, targetLabel, targetReady, tones, until, views, waits, workerName, workerState } from './model'
 import { hostIn, hostName, loginOf } from './names'
 import { ConnectSheet, CreditSheet } from './Connect'
 import { KeySheet } from './Keys'
@@ -18,7 +18,8 @@ import { NoteBar, NoteList, ReviseBar, takesNotes, useNotes } from './Notes'
 import { TraceView } from './Trace'
 import { Markdown } from './Reading'
 import type { App } from './useSpool'
-import type { Case, Challenge, Details, Did, Job, Page, Sheet, TopologyReport } from './types'
+import type { Case, Challenge, Details, Issue, Job, Page, Sheet, TopologyReport } from './types'
+import type { Did } from './types'
 import { useReport, type Report } from './useReport'
 
 function Ties({app,id,report}:{app:App;id:string;report?:TopologyReport|null}){
@@ -86,7 +87,7 @@ function AgentDetail({app,id,report}:{app:App;id:string;report?:TopologyReport|n
   const offers=s.accounts?.find(a=>a.workers.includes(id))?.models?.map(m=>m.name)??[]
   return <Modal app={app} own title={workerName(id)}>
     <div className="body">
-      <div className="between"><span className="inlineName"><WorkerMark id={id} of="account" size={20}/>{kinds[row.kind]} on {hostIn(row.host!)}</span><span className="inlineName"><State id={id} s={s}/><Switch name={workerName(id)} on={!w.off} run={on=>void app.turn(id,on)}/></span></div>
+      <div className="between"><span className="inlineName"><WorkerMark id={id} of="account" size={20}/>{kinds[row.kind]} {w.target?.kind==='hosted_session'?'in the cloud':'on '+hostIn(row.host!)}</span><span className="inlineName"><State id={id} s={s}/><Switch name={workerName(id)} on={!w.off} run={on=>void app.turn(id,on)}/></span></div>
       {w.off?<p className="hint">Turned off on this computer. It finishes what it is doing and gets no new jobs. The leader may still ask it.</p>:
         row.mode==='signin'?<SignIn app={app} provider={w.provider} host={w.peer}/>:reason&&<p className="hint">{reason}. {help}</p>}
       {now.length>0&&<Detail label="Works on"><span className="resourceNames">{now.map(j=><button className="link" key={j.id} title={j.id} onClick={()=>{if(app.requireTrust())app.open({type:'job',id:j.id})}}><JobName id={j.id}/></button>)}</span></Detail>}
@@ -203,6 +204,21 @@ function JobSheet({app,job:j,diff,focus}:{app:App;job:Job;diff:boolean;focus?:st
   </Modal>
 }
 
+/** A job that a session does on its maker's computers. What Spool knows of it is on GitHub. */
+function SessionSheet({app,job:j,issue}:{app:App;job:Job;issue:Issue}){
+  const {calling:c}=j,[copied,setCopied]=useState('')
+  return <Modal app={app} own title={jobTitle(j.id)}>
+    <div className="body">
+      <div className="jobMeta"><Status state={j.status}/><WorkerLabel id={j.writer}/><span>{c?'writing, '+duration(app.now-c.at):elapsed(j.updated_at,app.now)}</span></div>
+      <p className="hint">{issue.status}</p>
+      <Detail label={'Issue '+issue.id}>{issue.title}</Detail>
+    </div>
+    <div className="modalActions">{([['session',issue.session],['pull request',issue.pull]] as const).map(([what,url])=>url&&
+      <button className="btn" key={what} onClick={async()=>{if(await app.copy(url))setCopied(what)}}>
+        {copied===what?<Check size={14} aria-label="Copied"/>:<Copy size={14}/>}Copy link to {what}</button>)}</div>
+  </Modal>
+}
+
 function ChallengeDetail({app,challenge:c}:{app:App;challenge:Challenge}){
   const [budget,setBudget]=useState(3)
   const [resources,setResources]=useState<string[]>([])
@@ -285,7 +301,7 @@ function CommandMenu({app}:{app:App}){
     {name:'Message the leader',icon:MessageSquareText,key:'L',run:()=>{app.close();leaderPart(app,'leader-message')?.focus()}},
     {name:'Choose who answers',icon:ListOrdered,key:'J',run:()=>{app.close();whoAnswers(app)}},
     ...Object.keys(app.snapshot?.workers??{}).map(id=>({worker:id,name:workerName(id),note:id,key:'',run:()=>app.open({type:'agent',id})})),
-    ...recent(app.snapshot?.queue.jobs??[]).map(j=>({icon:ListTodo,name:jobTitle(j.id),note:[shortId(j.id),pretty(j.status).toLowerCase()].filter(x=>x!==jobTitle(j.id)).join(', '),key:'',run:()=>{if(app.requireTrust())app.open({type:'job',id:j.id})}}))
+    ...recent(app.snapshot?allWork(app.snapshot):[]).map(j=>({icon:ListTodo,name:jobTitle(j.id),note:[shortId(j.id),pretty(j.status).toLowerCase()].filter(x=>x!==jobTitle(j.id)).join(', '),key:'',run:()=>{if(app.requireTrust())app.open({type:'job',id:j.id})}}))
   ].filter((a:Command)=>{const text=[a.name,a.note,a.also].join(' ').toLowerCase();return value.toLowerCase().split(/\s+/).every(word=>text.includes(word))}).slice(0,60) as Command[]
   return <Modal app={app} title="Search and commands">
     <div className="body">
@@ -329,8 +345,8 @@ export function Sheets({app,sheet}:{app:App;sheet:Sheet}){
     case 'command':return <CommandMenu app={app}/>
     case 'trace':return <Modal app={app} own title={runName(sheet.run)} wide><div className="body"><TraceView app={app} run={sheet.run} focus={sheet.call}/></div></Modal>
     case 'job':{
-      const job=app.snapshot?.queue.jobs.find(j=>j.id===sheet.id)
-      return job?<JobSheet app={app} job={job} diff={!!sheet.diff} focus={sheet.call}/>:<Modal app={app} title="Missing job"><p className="body">This job is missing from the latest queue receipt.</p></Modal>
+      const job=app.snapshot&&allWork(app.snapshot).find(j=>j.id===sheet.id)
+      return job?.away?<SessionSheet app={app} job={job} issue={job.away}/>:job?<JobSheet app={app} job={job} diff={!!sheet.diff} focus={sheet.call}/>:<Modal app={app} title="Missing job"><p className="body">This job is missing from the latest queue receipt.</p></Modal>
     }
   }
 }

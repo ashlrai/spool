@@ -89,4 +89,4 @@ somebody else's data, and messages in their name.
   measures it.
 - Comments say why. Text is short and plain, in sentence case, without
   marketing words. Claim only what the code does.
-- No names, machines, private paths or keys in code, tests, docs or pictures.
+- No names, machines, private paths or keys in code, tests, docs or pictures. The owner made one exception: the loop, the spools and the fleet map in `docs/images` and on the website show the factory that builds Spool, with its accounts and computers.
