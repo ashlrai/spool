@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { AlertCircle, ArrowRight, CalendarClock, ChevronDown, History, LoaderCircle, MonitorCog, Play, RefreshCw, ShieldCheck, SlidersHorizontal } from 'lucide-react'
 import { absolute, count, duration, elapsed, pretty, until } from './model'
+import { hostName } from './names'
 import { useLasting } from './lasting'
 import { Itself, type Renewal } from './Renewal'
 import { bytes } from './Storage'
@@ -62,7 +63,6 @@ function State({state,text}:{state:string;text?:string}){
 }
 function hostsOf(report:Report){return ['local',...Object.keys(report.machines).filter(h=>h!=='local').sort()]}
 function prior(item:Inventory){return item?.scan_failed?item.previous:item}
-function hostName(host:string){return host==='local'?'This computer':host}
 function scopeSummary(p:Policy){
   return [p.tools.length?count(p.tools.length,'tool'):'',p.models?p.qualify?'Model checks':'Model catalog':'',
     p.news?p.improve?'Changelogs and improvements':p.news_readers?.length?'Changelog reading':'Changelogs':'',p.integrations?'Integrations':'',p.cleanup?'Cleanup':'',p.spool_cli?'Your own builds':''].filter(Boolean).join(' · ')
