@@ -562,21 +562,19 @@ impl Ledger {
         loop {
             match Self::look(state) {
                 Err(err) if waits(state, &err) => {}
-                done => {
-                    let mut ledger = done?;
-                    ledger.lost.state = Some(state.to_owned());
-                    return Ok(ledger);
-                }
+                done => return done,
             }
         }
     }
 
     fn look(state: &Path) -> Result<Self> {
         let path = state.join(LEDGER);
-        if !path.try_exists()? {
-            return Ok(Self::default());
-        }
-        let mut ledger: Self = read(&path)?;
+        let mut ledger = if path.try_exists()? {
+            read(&path)?
+        } else {
+            Self::default()
+        };
+        ledger.lost.state = Some(state.to_owned());
         // An agent that nobody hears from again gives its place back once it has
         // ended.
         ledger.pending.retain(|run, call| call.holds(state, run));
