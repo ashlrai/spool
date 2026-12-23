@@ -86,13 +86,29 @@ fn edit(change: impl FnOnce(&mut Book) -> Result<()>) -> Result<Value> {
     Ok(json!({"version":1,"names":book}))
 }
 
+/// A hash after whitespace starts a comment, unless it is inside quotes.
+fn uncommented(line: &str) -> &str {
+    let mut quote = None;
+    let mut spaced = true;
+    for (at, c) in line.char_indices() {
+        match (quote, c) {
+            (Some(mark), _) if c == mark => quote = None,
+            (None, '"' | '\'') if spaced => quote = Some(c),
+            (None, '#') if spaced => return line[..at].trim_end(),
+            _ => {}
+        }
+        spaced = c.is_whitespace();
+    }
+    line
+}
+
 /// The operator's own names, their Lexicon, and what this project is called.
 fn known(mut book: Book, state: &Path) -> Book {
     let lexicon = home().map(|spool| spool.with_file_name("lexicon").join("lexicon.yaml"));
     let lexicon = lexicon.and_then(|path| Ok(fs::read_to_string(path)?));
     let (mut aliases, mut listing) = (None, false);
     for raw in lexicon.iter().flat_map(|text| text.lines()) {
-        let line = raw.trim().trim_start_matches("- ").trim();
+        let line = uncommented(raw).trim().trim_start_matches("- ").trim();
         if line.is_empty() || line == "-" || line.starts_with('#') {
             continue;
         }

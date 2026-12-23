@@ -1206,6 +1206,30 @@ fn bare_list_markers_in_lexicon_are_not_aliases() {
 }
 
 #[test]
+fn inline_comments_in_lexicon_are_not_part_of_names_or_aliases() {
+    let dir = tempfile::tempdir().unwrap();
+    let (code, shown) = run(dir.path(), false, &["up", "demo"]);
+    assert_eq!(code, 0, "{shown}");
+    let lexicon = dir.path().join("config/lexicon/lexicon.yaml");
+    fs::create_dir_all(lexicon.parent().unwrap()).unwrap();
+    fs::write(
+        &lexicon,
+        "- canonical: Ashlr.AI # the project\n  aliases:\n    - ashler ai # how it is heard\n",
+    )
+    .unwrap();
+    let words = |args: &[&str]| {
+        let args = [&["--pool", "demo/pool.json", "words"], args].concat();
+        let (code, shown) = run(dir.path(), false, &args);
+        assert_eq!(code, 0, "{shown}");
+        serde_json::from_str::<Value>(&shown).unwrap()
+    };
+    let list = words(&[]);
+    assert_eq!(list["names"]["Ashlr.AI"], json!(["ashler ai"]));
+    let fixed = words(&["fix", "ask ashler ai"]);
+    assert_eq!(fixed["text"], "ask Ashlr.AI");
+}
+
+#[test]
 fn lexicon_entry_without_canonical_does_not_add_aliases_to_previous_name() {
     let dir = tempfile::tempdir().unwrap();
     let (code, shown) = run(dir.path(), false, &["up", "demo"]);
