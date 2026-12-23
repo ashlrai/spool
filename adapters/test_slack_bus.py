@@ -110,6 +110,32 @@ class SlackTests(unittest.TestCase):
             with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
                 bus.receive(local, TOKEN, "issue")
 
+    def test_an_edited_reply_is_received_while_an_edited_post_still_holds_the_page(self):
+        root, answer, later = (f"1700000000.00000{n}" for n in "123")
+        packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", external_id=root, thread=None,
+                      text=BODY, page_sha256="1" * 64, after=None, expect="2" * 64)
+        # A person fixes a typo before the next read, so Slack marks the reply edited.
+        rows = [dict(ts=root, text=BODY),
+                dict(ts=answer, thread_ts=root, text="fixed typo", user=USER, edited={"ts": later}),
+                dict(ts=later, thread_ts=root, text="answer")]
+        pages = []
+
+        def call(action, msg, digest=None, data=None):
+            if action == "thread":
+                return packet
+            pages.append(data)
+            return {"state": "recorded", "id": msg, "imported": len(data["rows"])}
+
+        with patch.object(bus, "connected", return_value=USER), \
+                patch.object(bus, "api", return_value={"messages": rows}):
+            result = bus.receive(SimpleNamespace(call=call), TOKEN, "issue")
+        self.assertEqual((result["imported"], result["after"]), (2, later))
+        self.assertEqual([row["text"] for row in pages[0]["rows"]], ["fixed typo", "answer"])
+        self.assertEqual(pages[0]["rows"][0]["sender_sha256"], bus.sender_key(packet, USER))
+        # Our own post must stay unedited.
+        with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
+            bus.proof(packet, dict(ts=root, text=BODY, edited={"ts": answer}))
+
     def test_replies_also_sent_to_the_channel_are_received_and_do_not_block_the_thread(self):
         root = "1700000000.000001"
         packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", external_id=root, thread=None,

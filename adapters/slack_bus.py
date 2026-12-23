@@ -212,7 +212,8 @@ class Local:
 
 
 def proof(packet, row, reply=False):
-    check(isinstance(row, dict) and not row.get("edited")
+    # Only our own post must stay unedited. Another author may edit a reply too.
+    check(isinstance(row, dict) and (reply or not row.get("edited"))
           and row.get("team", packet["workspace"]) == packet["workspace"]
           and row.get("channel", packet["target"]) == packet["target"]
           # A reply also sent to the channel is still a reply in this thread.
