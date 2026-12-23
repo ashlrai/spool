@@ -49,7 +49,7 @@ the same job again changes nothing. A changed job needs a new ID.
 ## Keep going for hours
 
 ```sh
-spool queue work --all-in --live --learn --jobs 3 --for-seconds 28800
+spool queue work --all-in --live --learn --for-seconds 28800
 ```
 
 This takes new jobs for eight hours and up to three at a time. When all plans are
@@ -59,8 +59,10 @@ up, it finishes what it began. To have a next shift each time, [keep it
 running](#keep-it-running).
 
 While the answer of an agent is checked, that agent already works on the next job. So
-`--jobs` can be higher than the number of calls your accounts allow at once, as far as
-your computer has room for the checks.
+agents have work as long as jobs wait. By default they work on as many jobs at once as
+your pool has places, the `slots` of all accounts together. `--jobs 3` allows fewer. As
+many jobs again can be checked meanwhile. If more of them wait for your computer, nothing
+new begins, because another answer would only wait too.
 
 Whoever can write to the queue decides which programs run as checks and which files
 leave this computer. Keep the pool to yourself. Read [what all-in may
@@ -91,7 +93,7 @@ A shift ends with its time, with its terminal and when the computer restarts. To
 until you say stop, run these next to your `pool.json`:
 
 ```sh
-spool service start queue work --all-in --live --learn --jobs 6
+spool service start queue work --all-in --live --learn
 spool service start improve run improve.json
 spool service status
 ```

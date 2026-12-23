@@ -514,6 +514,45 @@ fn an_agent_works_on_the_next_job_while_its_answer_is_checked() {
 }
 
 #[test]
+fn only_what_an_agent_works_on_counts_as_a_job() {
+    // Five jobs, some with a check that waits. So many calls begin, and then no more.
+    let begin = |jobs: &[&str], checks: usize, hold: &str, calls: usize| {
+        let f = Fleet::new(&["only"]);
+        f.change("pool.json", |pool| {
+            pool["groups"]["only"]["slots"] = json!(4);
+        });
+        for (n, id) in ["a", "b", "c", "d", "e"].into_iter().enumerate() {
+            if n < checks {
+                f.add_slow_check(id, 1);
+            } else {
+                f.add(id);
+            }
+        }
+        fs::write(f.root().join(hold), "").unwrap();
+        let args = [&["queue", "work", "--allow", "subscription"], jobs].concat();
+        let mut work = f.command(&args).stdout(Stdio::null()).spawn().unwrap();
+        let end = Instant::now() + Duration::from_secs(10);
+        while f.calls().lines().count() < calls {
+            assert!(Instant::now() < end, "{jobs:?} {checks} {}", f.calls());
+            thread::sleep(Duration::from_millis(20));
+        }
+        // It looks at the queue twice a second.
+        thread::sleep(Duration::from_millis(1200));
+        assert_eq!(f.calls().lines().count(), calls, "{jobs:?} {checks}");
+        fs::remove_file(f.root().join(hold)).unwrap();
+        assert!(work.wait().unwrap().success());
+        assert_eq!(f.calls().lines().count(), 5);
+    };
+    // Without a number, all places of the pool are used.
+    begin(&[], 0, "hold", 4);
+    begin(&["--jobs", "2"], 0, "hold", 2);
+    // What is only checked keeps nobody from the next job.
+    begin(&["--jobs", "2"], 2, "hold-fixed", 5);
+    // Unless as many jobs again wait for this computer.
+    begin(&["--jobs", "2"], 5, "hold-fixed", 4);
+}
+
+#[test]
 fn another_try_goes_back_to_its_agent_once_that_has_a_place() {
     for how in ["--all-in", "--live"] {
         let f = Fleet::new(&["mine", "other"]);

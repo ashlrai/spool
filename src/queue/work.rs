@@ -24,9 +24,10 @@ use std::{
 
 #[derive(clap::Args)]
 pub struct Options {
-    /// Number of concurrent repairs. The pool can impose a lower limit.
-    #[arg(long,default_value_t=3,value_parser=clap::value_parser!(u8).range(1..=16))]
-    jobs: u8,
+    /// How many jobs agents work on at once, by default as many as the pool has places. As
+    /// many again can be checked meanwhile.
+    #[arg(long,value_parser=clap::value_parser!(u8).range(1..))]
+    jobs: Option<u8>,
     /// Accept arrivals and reconsider blocked work for this long, then drain in-flight jobs.
     #[arg(long,default_value_t=0,value_parser=clap::value_parser!(u64).range(0..=604800))]
     for_seconds: u64,
@@ -928,7 +929,18 @@ fn consume(
     let mut final_rescan = false;
     let mut finished = 0usize;
     let mut inbox = advance::inbox::Inbox::default();
-    let (sender, notices) = mpsc::sync_channel(usize::from(opts.jobs) + MAX_PRODUCERS);
+    let places = || pool.groups.values().map(|group| group.slots as usize).sum();
+    let most = opts.jobs.map_or_else(places, usize::from);
+    // A job that is only checked needs no agent. If as many of them wait here as agents
+    // work, this computer is what holds up the rest, and more answers would not help.
+    let room = |active: &[Slot]| {
+        let checking = queue.checking.lock().expect("runs between calls");
+        let checked = |slot: &&Slot| checking.contains(&slot.entry.run);
+        let checked = active.iter().filter(checked).count();
+        most.saturating_sub(active.len() - checked)
+            .min(2 * most - active.len())
+    };
+    let (sender, notices) = mpsc::sync_channel(2 * most + MAX_PRODUCERS);
     thread::scope(|scope| -> Result<()> {
         let mut active: Vec<Slot> = Vec::new();
         let mut producers: Vec<(String, thread::ScopedJoinHandle<'_, Result<()>>)> = vec![];
@@ -1029,7 +1041,7 @@ fn consume(
             let mut started = false;
             if !stopping
                 && Instant::now() >= next_scan
-                && active.len() < usize::from(opts.jobs)
+                && room(&active) > 0
                 && (!timed || Instant::now() < end)
                 && !queue.paused()?
             {
@@ -1145,7 +1157,7 @@ fn consume(
                     };
                     let mut jobs = jobs.into_iter();
                     while let Some(e) = jobs.next() {
-                        if active.len() >= usize::from(opts.jobs) || interrupted()? {
+                        if room(&active) == 0 || interrupted()? {
                             break;
                         }
                         if refresh {
@@ -1216,7 +1228,7 @@ fn consume(
                             .collect();
                         let peers = placement::Lookahead {
                             entries: jobs.as_slice(),
-                            slots: usize::from(opts.jobs) - active.len(),
+                            slots: room(&active),
                         };
                         let Some(task) =
                             prepare(queue, pool, opts, &e, &ledger, &mut cache, peers)?
