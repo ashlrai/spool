@@ -16,7 +16,7 @@ use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     fs,
     io::{BufRead, BufReader, IsTerminal, Read, Write},
     path::{Path, PathBuf},
@@ -42,6 +42,8 @@ const RETRY: Duration = Duration::from_secs(20);
 const STOP: Duration = Duration::from_secs(2);
 /// Message ids already handled. Old enough to leave this window can act once more.
 const SEEN: usize = 256;
+/// Everything has stood still for so many seconds. Then a person hears it once.
+const LONG: u64 = 1800;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, ValueEnum, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -698,7 +700,19 @@ fn disks(state: &Value) -> impl Iterator<Item = (&str, &str, &str)> {
     })
 }
 
+/// What stands still, the most expensive first.
+fn stands(state: &Value) -> impl Iterator<Item = &Value> {
+    state["still"].as_array().into_iter().flatten()
+}
+
+fn said<'a>(row: &'a Value, key: &str) -> &'a str {
+    row[key].as_str().unwrap_or_default()
+}
+
 fn status_text(state: &Value) -> String {
+    let still: String = stands(state)
+        .map(|row| format!("{}\n\n", said(row, "says")))
+        .collect();
     let open: Vec<_> = state["runs"]
         .as_array()
         .into_iter()
@@ -744,7 +758,7 @@ fn status_text(state: &Value) -> String {
     }
     let trouble = count(state, "held") + count(state, "failed");
     format!(
-        "{text}\n\n{}",
+        "{still}{text}\n\n{}",
         totals(count(state, "verified"), trouble, waiting(state))
     )
 }
@@ -1068,15 +1082,12 @@ impl Server {
                 .into()
             }
             Order::Job(action, id) => {
-                self.control(action, Some(id.clone()), device)?;
-                format!(
-                    "{} {id}",
-                    if action == "retry" {
-                        "Queued"
-                    } else {
-                        "Cancelled"
-                    }
-                )
+                let soon = self.control(action, Some(id.clone()), device)?["soon"] == true;
+                match action {
+                    "retry" => format!("Queued {id}"),
+                    _ if soon => format!("{id} is cancelled once its agent has ended"),
+                    _ => format!("Cancelled {id}"),
+                }
             }
             Order::Note(id, text) => {
                 self.note(id.clone(), text, device)?;
@@ -1141,14 +1152,15 @@ impl Server {
     }
 }
 
-/// Tell linked chats when a shift ends. Nothing is sent about work that was
-/// already over when the server started. What waits for the person is told with
-/// the phones.
+/// Tell linked chats when a shift ends or everything stands still. Nothing is sent
+/// about work that was already over when the server started. What waits for the
+/// person is told with the phones.
 fn herald(server: &Weak<Server>) {
     let mut last: Option<bool> = None;
     // Totals when nothing was last running, so a shift too short to be seen
     // working is still reported.
     let mut idle = (0, 0);
+    let mut still: BTreeSet<String> = BTreeSet::new();
     let mut looked = Instant::now();
     while let Some(server) = server.upgrade() {
         // Look at once when a shift has started or ended, and until there is
@@ -1171,6 +1183,16 @@ fn herald(server: &Weak<Server>) {
             let working = state["queue"]["consumer_active"] == true;
             let failed = count(&state, "held") + count(&state, "failed");
             let verified = count(&state, "verified");
+            // A long standstill is told once. An agent that rests and a crash hold up nobody.
+            let long = |row: &&Value| {
+                let since = row["since"].as_u64().unwrap_or(u64::MAX);
+                !["worker", "crash"].contains(&said(row, "kind"))
+                    && since.saturating_add(LONG) <= now()
+            };
+            let rows: Vec<_> = stands(&state).filter(long).collect();
+            let new = rows.iter().filter(|row| !still.contains(said(row, "id")));
+            let mut news: Vec<_> = new.map(|row| said(row, "says").to_owned()).collect();
+            still = rows.iter().map(|row| said(row, "id").to_owned()).collect();
             if let Some(worked) = last
                 && !working
                 && (worked || verified > idle.0 || failed > idle.1)
@@ -1180,7 +1202,10 @@ fn herald(server: &Weak<Server>) {
                     failed.saturating_sub(idle.1),
                     waiting(&state),
                 );
-                server.tell(&format!("Work has stopped. {done}"));
+                news.push(format!("Work has stopped. {done}"));
+            }
+            if last.is_some() && !news.is_empty() {
+                server.tell(&news.join("\n\n"));
             }
             if last.is_none() || !working {
                 idle = (verified, failed);
