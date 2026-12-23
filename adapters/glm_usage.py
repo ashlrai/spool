@@ -36,6 +36,7 @@ if not globals().get("READY"):
 MAX_BYTES = 256 * 1024
 WINDOWS = os.name == "nt"
 DURATIONS = {"5h": 5 * 3600, "weekly": 7 * 86400}
+WINDOW_NAME = re.compile(r"[A-Za-z0-9_-]{1,96}")
 NO_READING = "The quota service did not return a reading. Try again later."
 # Spool shows a reason to somebody who never started this script.
 LOOK = "Look at both with python3 -I glm_usage.py --fetch --summary in the folder of pool.json."
@@ -273,7 +274,7 @@ def observe(argv):
         if (
             period not in DURATIONS
             or period in mappings
-            or not re.fullmatch(r"[A-Za-z0-9_-]{1,96}", target)
+            or not WINDOW_NAME.fullmatch(target)
             or target in mappings.values()
         ):
             raise QuotaError(
