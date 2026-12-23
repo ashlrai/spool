@@ -191,6 +191,20 @@ impl Bridge {
         Ok(ws)
     }
 
+    #[allow(dead_code)] // The desktop_test harness does not start monitors.
+    pub fn check_sign_ins(&self, token: &str) -> Result<Value> {
+        let ws = self.workspace(token)?;
+        ws.trusted()?;
+        if !ws.access.auto_refresh {
+            return Ok(Value::Null);
+        }
+        let mut args = vec!["access", "--if-idle"];
+        if ws.access.all_in {
+            args.push("--fleet");
+        }
+        self.engine.json(Some(&ws.file), &args, None)
+    }
+
     fn draft(&self, ws: &Workspace, path: PathBuf, id: &str) -> Result<Value> {
         ws.trusted()?;
         let path = path.canonicalize()?;
