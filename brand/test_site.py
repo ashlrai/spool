@@ -513,9 +513,8 @@ class Site(unittest.TestCase):
         self.assertEqual(len({mark for mark, _ in coding}), len(names), "two agents have the same mark")
         alone = {row["name"]: row for row in json.loads((REPO / "adapters/agents.json").read_text()) if row.get("kind") == "persistent"}
         personal = {name for _, name in rows[len(names):]}
-        self.assertLessEqual(personal, set(alone))
-        for name in set(alone) - personal:
-            self.assertNotIn("tried", alone[name], name)
+        self.assertEqual(personal, set(alone) - set(names.values()), "an agent stands in one list, the first that fits")
+        self.assertIn("Meta Muse", personal)
         self.assertIn(f"Of these, {sum('tried' in alone[name] for name in personal)} have", part.partition("<h3>")[2])
         for mark, name in rows:
             self.assertTrue((OUT / mark).is_file(), name)
