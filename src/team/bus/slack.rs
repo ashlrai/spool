@@ -179,6 +179,7 @@ fn accepted(
     state: &Path,
     opts: &Options,
     scope: &str,
+    was_delivered: bool,
     result: transport::Output,
 ) -> Option<Value> {
     if result.code == Some(2) {
@@ -266,7 +267,12 @@ fn accepted(
                 pool_sha256,
                 id,
             },
-        ) => pool_sha256 == scope && *id == opts.id && delivered(pool, state, scope, id),
+        ) => {
+            !was_delivered
+                && pool_sha256 == scope
+                && *id == opts.id
+                && delivered(pool, state, scope, id)
+        }
         (
             Action::Replies {
                 after: prior,
@@ -368,7 +374,7 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
     let was_delivered =
         matches!(opts.action, Action::Reconcile { .. }) && delivered(pool, &state, scope, &opts.id);
     let result = invoke(path, scope, &opts.id, &args, &token)
-        .and_then(|out| accepted(pool, &state, &opts, scope, out))
+        .and_then(|out| accepted(pool, &state, &opts, scope, was_delivered, out))
         .unwrap_or_else(|| hold("unavailable"));
     // The adapter can stop or report unavailable after recording the receipt
     // but before printing it. The ledger, not the lost output, proves this
