@@ -29,7 +29,7 @@ const limit=(id:keyof typeof windows,name:string,more:Partial<Limit>={}):Limit=>
 const accounts:Account[]=([['claude','Claude subscription','Anthropic','claude-code',['opus','sonnet'],[limit('claude-short','5 hours',{lasts_until_reset:true}),limit('claude-week','Weekly',{lasts_until_reset:true,tightest:true})]],
   ['openai','Codex subscription','OpenAI','codex',['codex'],[limit('codex-primary','Weekly',{tightest:true})]],['xai','Grok subscription','xAI','grok',['grok'],[limit('grok-week','Weekly',{tightest:true,runs_out_at:now+32*hour})]],
   ['google','Antigravity','Google','antigravity',['agy'],[limit('google-short','5 hours',{tightest:true,runs_out_at:now+14*minute}),limit('google-week','Weekly')]],['cognition','Devin','Cognition','devin',['devin'],[limit('devin-pro-week','Weekly',{lasts_until_reset:true,tightest:true})]],
-  ['zai','GLM Lite','Z.ai','zai',['glm'],[limit('glm-week','Weekly',{tightest:true})]],['studio','studio',undefined,'qwen',['qwen'],[]],['cedar','cedar',undefined,'gemma',['local'],[]]] as [string,string,string|undefined,string,string[],Limit[]][])
+  ['zai','GLM Lite subscription','Z.ai','zai',['glm'],[limit('glm-week','Weekly',{tightest:true})]],['studio','studio',undefined,'qwen',['qwen'],[]],['cedar','cedar',undefined,'gemma',['local'],[]]] as [string,string,string|undefined,string,string[],Limit[]][])
   .map(([id,name,maker,mark,workers,limits])=>({id,name,maker,mark,workers,limits,kind:maker?'Subscription':'Local model',state:id==='zai'?'signed_out':id==='openai'?'used_up':'ready',groups:[id]}))
 for(const a of accounts)if(a.maker)for(const id of a.workers)Object.assign(workers[id],{account:a.name,provider:{'claude-code':'claude',antigravity:'agy',zai:'glm'}[a.mark!]??a.mark})
 // Three that no worker belongs to: an old reading, one that was never read, and one without a limit.
@@ -181,6 +181,9 @@ function answer(r:Operation):unknown{
     case 'notes':return {job:r.id,open:true,remaining:4,max_bytes:2000,notes:[{id:1,at:now-300,text:'Leave dates before 1970 as they are.',state:'sent',recipients:[{worker:'opus',role:'writer',step:1,at:now-280,replied:true}]}]}
     case 'patch':return {patch}
     case 'factories':return [row('f1','workshop',true),row('f2','website',false)]
+    case 'teamRead':return {id:r.id,pool_sha256:team.pool_sha256,sha256:sha(7),text:'The export writes four digits now. Its test passes, and the **old files** stay as they are.'}
+    case 'chooseMission':return {id:'round-the-totals',token:sha(8),file:'/work/workshop/mission.json',poolHash:sha(3),inputHash:sha(9),root:'/work/workshop',family:'repair',goal:'Round each total once, after it is added up.',
+      files:['src/totals.py','tests/test_totals.py'],writable:['src/totals.py'],resources:null,attempts:3,budget:3,guards:1,verify:['python3','-m','unittest','tests.test_totals'],verifyFiles:['tests/test_totals.py'],guardCommands:[['python3','-m','compileall','src']]}
     case 'proposalList':return {proposals:[]}
     default:return ({traceSummary,topology,integrations,accessReport,compute,models,providers,improve,team,bus,news,upkeep,storage,keys,phone,chatApps} as Record<string,unknown>)[r.op]??null
   }

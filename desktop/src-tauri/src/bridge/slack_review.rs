@@ -256,11 +256,11 @@ fn confirm_with(
             None => id.to_owned(),
         };
         let thread = match view["thread"].as_str() {
-            Some(ts) => format!("Thread {ts} · {}", view["thread_root"].as_str().unwrap()),
+            Some(ts) => format!("Thread {ts}, {}", view["thread_root"].as_str().unwrap()),
             None => "New channel message".into(),
         };
         let detail = format!(
-            "From {}\nWorkspace {} · Channel {}\n{}\nLocal message {id} · {}\n\n{}",
+            "From {}\nWorkspace {}, channel {}\n{}\nLocal message {id}, {}\n\n{}",
             display("sender_name", sender),
             display("workspace_name", view["workspace"].as_str().unwrap()),
             display("channel_name", view["target"].as_str().unwrap()),

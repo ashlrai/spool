@@ -711,6 +711,9 @@ pub struct Record {
     // checkpoint, separate from metadata-only trace events.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub hint_ids: std::collections::BTreeMap<u8, Vec<String>>,
+    /// What the map told a leader after each round. A resumed one reads the same.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub looked: std::collections::BTreeMap<u8, Value>,
 }
 
 /// A record up to its replies. They are most of it and come after all that a

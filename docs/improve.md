@@ -118,11 +118,17 @@ the code now breaks a promise. Each fault becomes the next request for that part
 before any other idea, with the judge's words as information. If two tries bring no
 repair that passes, Spool takes the change back with a commit of its own. If that no
 longer fits either, the change stays, and its row in `spool improve status` says what
-is wrong with it.
+is wrong with it. A job that nobody had begun when the pool changed is no try. It counts
+as overtaken, and the repair or the issue goes out again.
 
-There, `unread` counts the landed changes that nobody has judged yet, and `since` is
-when the first of them landed. `faults` says how many were found, repaired or taken
-back, and are still open.
+A judge that says nothing about a change is followed by one more, and then by nobody. It
+does not count if its calls ended within five seconds, its limit was used up or nobody is
+signed in to it. Then another account is asked.
+
+In `spool improve status`, `unread` counts the landed changes that nobody has judged yet,
+and `since` is when the first of them landed. `unheard` of them had a judge that did not
+count. `given_up` counts those that nobody will judge any more. `faults` says how many
+were found, repaired or taken back, and are still open.
 
 Where one fault would cost more than a slower start, have each change judged before it
 may land:
