@@ -3,6 +3,10 @@
 Spool reads what is left of each plan and credit, adds what it has given out itself,
 and spends first what would be lost first.
 
+Run these commands inside the folder containing your `pool.json`. On a new pool,
+`spool usage` without `--refresh` lets you inspect the saved state before signing in
+to any provider. There may be no readings yet.
+
 ```sh
 spool usage --refresh
 ```
