@@ -9,7 +9,8 @@ export function Mode({app}:{app:App}){
   const [open,setOpen]=useState(false)
   const root=useRef<HTMLDivElement>(null)
   const access=app.session!.access
-  const busy=app.pendingOp||app.working||app.sending||app.refreshing
+  // What goes on until it is stopped keeps the mode that it started in.
+  const kept=!!app.snapshot?.queue.kept, busy=app.pendingOp||app.working||app.sending||app.refreshing||kept
   useEffect(()=>{
     if(!open)return
     const outside=(e:PointerEvent)=>{if(!root.current?.contains(e.target as Node))setOpen(false)}
@@ -28,7 +29,7 @@ export function Mode({app}:{app:App}){
           <small>Use only the models on this computer. Your subscriptions and credits stay as they are.</small></span></button>
         <button aria-pressed={access.allIn} disabled={busy} onClick={()=>choose(true)}><Zap size={17}/><span><b>All-in</b>
           <small>Also use your subscriptions, credits and other computers. Each job keeps its limits.</small></span></button>
-        {app.working&&<p>Stop the queue before switching.</p>}
+        {(app.working||kept)&&<p>Stop the queue before switching.</p>}
       </>:<p>Review this pool before it can use any account.</p>}
       <button className="link" onClick={()=>{setOpen(false);app.open({type:'access'})}}>{access.trusted?'More settings':'Review access'}</button>
     </div>}

@@ -29,7 +29,7 @@ jobs:
           - {name: Linux 3, os: ubuntu-latest, build: engine, part: 2/3, groups: *engine}
           - {name: Linux 4, os: ubuntu-latest, build: engine, part: 3/3, groups: *engine}
           # What differs on a Mac. Only `app` is missing, which a release builds.
-          - {name: macOS, os: macos-latest, build: engine, part: 1/1, groups: --only unit --only smoke --only installer --only engine/awake --only engine/browser --only engine/checks --only engine/hands --only engine/sandbox --only engine/schema --only engine/vault --only adapters/access --only adapters/vault}
+          - {name: macOS, os: macos-latest, build: engine, part: 1/1, groups: --only unit --only smoke --only installer --only engine/awake --only engine/browser --only engine/checks --only engine/hands --only engine/sandbox --only engine/schema --only engine/service --only engine/vault --only adapters/access --only adapters/vault}
           - {name: Interface 1, os: ubuntu-latest, build: ui, part: 1/5, groups: &interface --only ui --only page --only types --only bridge}
           - {name: Interface 2, os: ubuntu-latest, build: ui, part: 2/5, groups: *interface}
           - {name: Interface 3, os: ubuntu-latest, build: ui, part: 3/5, groups: *interface}

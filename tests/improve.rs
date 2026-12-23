@@ -888,6 +888,25 @@ fn status_sees_a_loop_that_is_already_running() {
 }
 
 #[test]
+fn a_kept_loop_ends_once_nobody_holds_its_input() {
+    let f = Factory::new();
+    // While it is paused, it waits until its time is up.
+    f.json(&["improve", "pause"]);
+    let run = "--kept improve run improve.json --for-seconds 600 --interval-seconds 1";
+    let mut kept = f.spool(&run.split(' ').collect::<Vec<_>>());
+    let pipe = std::process::Stdio::piped;
+    let mut kept = kept.stdin(pipe()).stdout(pipe()).spawn().unwrap();
+    while f.json(&["improve", "status"])["running"] != true {
+        assert!(kept.try_wait().unwrap().is_none());
+        std::thread::sleep(std::time::Duration::from_millis(40));
+    }
+    drop(kept.stdin.take());
+    let out = kept.wait_with_output().unwrap();
+    let done: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(done["status"], "stopped");
+}
+
+#[test]
 fn an_unreadable_idea_does_not_stop_the_other_ideas() {
     let f = Factory::new();
     let ideas = f.root().join(".spool/improve/main/ideas");

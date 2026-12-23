@@ -110,10 +110,12 @@ then be without a current reading.
 
 On a Mac, closing the window leaves Spool in the menu bar. Quit with `Cmd+Q`
 or in the menu. If a shift runs, Spool first says what stops. The shift itself
-goes on until it is done. Quit in the Dock and logging out do not ask. A Mac
-hides items that do not fit, but the Dock still opens the window. Windows
-hides new items and some Linux desktops have no tray, so there closing the
-window quits Spool and asks the same question.
+goes on until it is done. A queue that accepts work **Until I stop it** [keeps
+running](../docs/queue.md#keep-it-running), also after a restart. Quit in the
+Dock and logging out do not ask. A Mac hides items that do not fit, but the
+Dock still opens the window. Windows hides new items and some Linux desktops
+have no tray, so there closing the window quits Spool and asks the same
+question.
 
 A switch in **Settings** turns the item off. Then closing the window quits
 Spool everywhere, without a question.

@@ -198,6 +198,7 @@
     "tests/runtime.rs",
     "tests/sandbox.rs",
     "tests/schema.rs",
+    "tests/service.rs",
     "tests/slack.rs",
     "tests/ssh_loopback.py",
     "tests/storage.rs",

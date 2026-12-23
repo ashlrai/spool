@@ -1255,7 +1255,11 @@ impl Bridge {
                 ws.rolling(&mut args);
                 call(&args)
             }
-            Request::Work { jobs, seconds } => {
+            Request::Work {
+                jobs,
+                seconds,
+                keep,
+            } => {
                 ws.trusted()?;
                 let _lock = self
                     .worker
@@ -1279,7 +1283,13 @@ impl Bridge {
                 ];
                 ws.flags(&mut args);
                 ws.rolling(&mut args);
+                if keep {
+                    args.splice(..0, ["service", "start"]);
+                }
                 let report = call(&args)?;
+                if keep && let Some(error) = report["error"].as_str() {
+                    bail!("The queue could not start, and Spool keeps trying: {error}");
+                }
                 Ok(json!({"counts":report["counts"],"finished":report["finished"]}))
             }
             Request::Control { action, id } => {

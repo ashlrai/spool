@@ -60,6 +60,8 @@ spool queue work --all-in --live --for-seconds 21600 &
 spool improve run improve.json --for-seconds 21600
 ```
 
+Both end after six hours. Spool can also [keep them running](queue.md#keep-it-running).
+
 `budget` counts units, one for each call unless the pool says more. A change usually
 sets aside four, half of them for its review. When none are left, the loop asks for
 nothing new until you raise it.
