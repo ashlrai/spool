@@ -62,9 +62,7 @@ impl Focus {
             self.pool_sha256 == hash(pool)?,
             "pool changed, review the selected team message again"
         );
-        let _guard = Self::read_lock(pool, state)?;
-        let team = get(pool, state)?;
-        let selected = self.select(pool, state, writers, &team, true)?;
+        let (_guard, team, selected) = self.select(pool, state, writers, true)?;
         let packet = team.leader_packet(query, now(), 6144, context::Audience::FocusedLeader)?;
         Ok((selected, packet))
     }
@@ -77,23 +75,21 @@ impl Focus {
         saved: &Focused,
         fresh: bool,
     ) -> Result<File> {
-        let guard = Self::read_lock(pool, state)?;
-        let team = get(pool, state)?;
-        ensure!(
-            self.select(pool, state, writers, &team, fresh)? == *saved,
-            "selected team message changed"
-        );
+        let (guard, _, focused) = self.select(pool, state, writers, fresh)?;
+        ensure!(focused == *saved, "selected team message changed");
         Ok(guard)
     }
 
+    // The returned lock keeps the team unchanged while the caller uses it.
     fn select(
         &self,
         pool: &Pool,
         state: &Path,
         writers: &[String],
-        team: &Team,
         fresh: bool,
-    ) -> Result<Focused> {
+    ) -> Result<(File, Team, Focused)> {
+        let guard = Self::read_lock(pool, state)?;
+        let team = get(pool, state)?;
         ensure!(
             self.pool_sha256 == team.pool_sha256
                 && self.revision > 0
@@ -191,6 +187,6 @@ impl Focus {
             &author.worker,
             chain,
         ))?;
-        Ok(Focused { item, provenance })
+        Ok((guard, team, Focused { item, provenance }))
     }
 }

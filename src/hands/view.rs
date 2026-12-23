@@ -205,12 +205,15 @@ impl Part {
     /// The text inside, without what belongs to a control of its own.
     fn texts(kids: &[Part], to: &mut Vec<String>) {
         for kid in kids {
+            if kid.foreign {
+                continue;
+            }
             if kid.role == "StaticText" {
                 let text = kid.value.as_ref().unwrap_or(&kid.name);
                 if !text.is_empty() && !to.contains(text) {
                     to.push(text.clone());
                 }
-            } else if !kid.usable() && !kid.foreign {
+            } else if !kid.usable() {
                 Self::texts(&kid.kids, to);
             }
         }
@@ -218,14 +221,12 @@ impl Part {
 
     /// The first text in here, also what a field holds.
     fn first(&self) -> Option<&str> {
+        if self.foreign {
+            return None;
+        }
         let holds = self.role == "StaticText" || self.takes_text();
         let own = self.value.as_deref().filter(|v| holds && !v.is_empty());
-        own.or_else(|| {
-            self.kids
-                .iter()
-                .filter(|k| !k.foreign)
-                .find_map(Part::first)
-        })
+        own.or_else(|| self.kids.iter().find_map(Part::first))
     }
 
     /// All that is called something in here. A list in it is left out, because

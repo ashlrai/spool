@@ -198,7 +198,9 @@ impl History {
             fs::metadata(file)?.len() <= 4 * 1024 * 1024,
             "invalid machine history"
         );
-        let data: Self = read(file)?;
+        // The parser quotes what it rejects, and that may be private.
+        let data: Self = read(file)
+            .map_err(|_| anyhow!("invalid machine history: unreadable or duplicate entries"))?;
         ensure!(
             data.machines.len() <= 65
                 && data
