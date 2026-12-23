@@ -84,8 +84,12 @@ def table(pairs):
 class Scrub:
     """Replace keys in a stream. Only an ending that may start a key waits."""
 
-    def __init__(self, keys):
-        self.keys = table(tuple((k["name"], k["secret"]) for k in keys))
+    def __init__(self, keys, extra=()):
+        entries = table(tuple((k["name"], k["secret"]) for k in keys))
+        if extra:
+            more = [(form, f"[{k['name']}]".encode()) for k in extra for form in forms(k["secret"].encode())]
+            entries = tuple(sorted((*entries, *more), key=lambda item: len(item[0]), reverse=True))
+        self.keys = entries
         self.rest = b""
 
     def feed(self, data, last=False):
@@ -267,7 +271,7 @@ class Door(BaseHTTPRequestHandler):
                 # It was reached, so asking again could repeat work.
                 raise Refused(502, "the service gave no answer, and may still have acted on the request") from None
             # A service may quote any key it knows, not only the one it was sent.
-            self.back(answer, host, [*self.keys, *pairs])
+            self.back(answer, host, pairs)
             keep = not gone and not answer.will_close and answer.isclosed()
         finally:
             if keep:
@@ -275,12 +279,12 @@ class Door(BaseHTTPRequestHandler):
             else:
                 upstream.close()
 
-    def back(self, answer, host, secret):
+    def back(self, answer, host, extra=()):
         empty = self.command == "HEAD" or answer.status in (204, 304)
         # Some services compress without being asked, and a key would pass unseen.
         if not empty and (answer.getheader("Content-Encoding") or "identity").strip().lower() != "identity":
             raise Refused(502, "the service sent a compressed answer, where a key could not be seen")
-        scrub = Scrub(secret)
+        scrub = Scrub(self.keys, extra) if extra else Scrub(self.keys)
         clean = lambda text: scrub.feed(text.encode("latin-1", "replace"), True).decode("latin-1")
         stream = not empty and self.request_version != "HTTP/1.0"
         drop = HOP | {n.strip().lower() for n in answer.getheader("Connection", "").split(",")}

@@ -422,6 +422,25 @@ class VaultTests(unittest.TestCase):
                 reply.read()
         self.assertEqual(n, 2)
 
+    def test_basic_auth_does_not_rebuild_encodings_for_other_keys(self):
+        n = 0
+        real = vault.forms
+
+        def wrap(secret):
+            nonlocal n
+            n += 1
+            return real(secret)
+
+        vault.table.cache_clear()
+        with patch.object(vault, "forms", wrap):
+            for i in range(5):
+                pair = base64.b64encode(f"user{i}:{TICKET}".encode()).decode()
+                reply = self.ask(Authorization=f"Basic {pair}")
+                self.assertEqual(reply.status, 200)
+                self.assertEqual(reply.headers["X-Echo"], "Basic [KEY]")
+                reply.read()
+        self.assertEqual(n, 7)
+
     def test_one_scrubber_cleans_an_answers_headers_and_body(self):
         n = 0
         real = vault.Scrub
