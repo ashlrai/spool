@@ -317,6 +317,7 @@ const EXAMPLES: &str = r#"spool up
 spool up trial --model qwen3:4b
 spool init factory --all-in --track claude-cli,codex --connect claude,codex
 spool init factory --model qwen3:4b
+spool init factory --agent aider --project /absolute/path/to/repository
 spool access
 spool access --refresh --fleet
 spool doctor --all-in
@@ -417,6 +418,7 @@ spool usage --refresh --watch 120
 spool pool
 spool pool --off codex
 spool pool --on codex
+spool pool --add aider --project /absolute/path/to/repository
 spool providers
 spool providers --refresh --fleet
 spool models

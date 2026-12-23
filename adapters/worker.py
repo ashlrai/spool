@@ -1226,6 +1226,76 @@ def cli_request(args, task, role, tmp):
     return text, tokens
 
 
+def catalog():
+    """The table of agents beside this file. A missing table means no extra names."""
+    path = Path(__file__).with_name("agents.json")
+    if not path.is_file():
+        return {"agents": []}
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def agent_row(program):
+    name = Path(program).name
+    for end in (".exe", ".cmd"):
+        if name.endswith(end):
+            name = name[: -len(end)]
+    return next((row for row in catalog().get("agents", []) if row.get("program") == name), None)
+
+
+def walk(value, path):
+    for key in path:
+        if not isinstance(value, dict) or key not in value:
+            return None
+        value = value[key]
+    return value.strip() if isinstance(value, str) and value.strip() else None
+
+
+def answered_model(row, *blobs):
+    """The model that answered, from the places the catalog names, then a few common ones."""
+    path = list((row or {}).get("model") or [])
+    keys = path[1:] if path[:1] and path[0] in ("session", "event", "initialize") else path
+    if path[:1] and path[0] in ("text", "argv", "env"):
+        keys = []
+    for blob in blobs:
+        found = walk(blob, keys) if keys else None
+        if found:
+            return found
+        if not isinstance(blob, dict):
+            continue
+        for key in ("currentModelId", "modelId", "model"):
+            value = blob.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+        models = blob.get("models")
+        if isinstance(models, dict):
+            value = models.get("currentModelId") or models.get("model")
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+        message = blob.get("message")
+        if isinstance(message, dict) and isinstance(message.get("model"), str) and message["model"].strip():
+            return message["model"].strip()
+    return None
+
+
+def plan_left(row, reading):
+    """What is left of the plan, when the maker offers a reading and the catalog says where."""
+    plan = (row or {}).get("plan")
+    if not isinstance(plan, dict) or reading is None:
+        return None
+    path = plan.get("path") or []
+    if path:
+        found = walk(reading, path) if isinstance(reading, dict) else None
+        if found:
+            return found
+        value = reading
+        for key in path:
+            if not isinstance(value, dict) or key not in value:
+                return None
+            value = value[key]
+        return value
+    return None
+
+
 def stream_reply(provider, output):
     """The last thing the agent said and the tokens it used, from an event
     stream. None when the CLI printed only text."""
@@ -1572,13 +1642,16 @@ def run_any(args, task, room, env, tmp):
         done = False
         try:
             if speaks:
-                text, tokens = acp_reply(agent.stdin, lines(), task, room, scratch), None
+                text, tokens = acp_reply(agent.stdin, lines(), task, room, scratch, args), None
             else:
                 for _ in lines():
                     pass
                 require(agent.wait() == 0, "the agent failed")
                 output.seek(0)
+                raw = output.read()
+                output.seek(0)
                 text, tokens = stream_reply(args.provider, output) or (None, None)
+                args.answered = command_model(args, raw)
                 if text is None:  # Not events but text. Its answer comes last.
                     output.seek(max(0, output.seek(0, os.SEEK_END) - 3000))
                     text = output.read().decode(errors="ignore")
@@ -1597,6 +1670,10 @@ def run_any(args, task, room, env, tmp):
                 pass  # The fence keeps this open until all is gone.
             agent.wait()
             signal.setitimer(signal.ITIMER_REAL, left if done else 0)
+    if getattr(args, "answered", None):
+        step = args.steps.open.get("model")
+        if step:
+            step["target"] = args.answered[:160]
     return text, 0, tokens
 
 
@@ -1648,7 +1725,62 @@ def acp_allows(call, *folders):
     return all({*folders} & {path, *path.parents} for path in paths) and (paths or call.get("kind", "other") != "other")
 
 
-def acp_reply(stdin, lines, task, room, scratch):
+def text_model(row, raw):
+    path = list((row or {}).get("model") or [])
+    if path[:1] != ["text"] or len(path) < 2:
+        return None
+    prefix = path[1]
+    text = raw.decode(errors="ignore") if isinstance(raw, (bytes, bytearray)) else str(raw)
+    for line in text.splitlines():
+        if line.startswith(prefix):
+            rest = line[len(prefix):].strip()
+            return rest.split(" with ")[0].strip() or None
+    return None
+
+
+def argv_model(row, argv):
+    path = list((row or {}).get("model") or [])
+    if path[:1] != ["argv"] or len(path) < 2:
+        return None
+    flag = path[1]
+    words = list(argv or [])
+    if flag in words and words.index(flag) + 1 < len(words):
+        value = words[words.index(flag) + 1]
+        return value if value and not value.startswith("-") else None
+    long = "--model" if flag == "-m" else None
+    if long and long in words and words.index(long) + 1 < len(words):
+        return words[words.index(long) + 1]
+    return None
+
+
+def env_model(row, env):
+    path = list((row or {}).get("model") or [])
+    if path[:1] != ["env"] or len(path) < 2:
+        return None
+    value = (env or {}).get(path[1])
+    return value.strip() if isinstance(value, str) and value.strip() else None
+
+
+def recorded_model(row, stdout="", stderr="", argv=None, env=None):
+    """The model from a recording: events, then text, then the command or the environment."""
+    raw = (stdout or "") + ("\n" + stderr if stderr else "")
+    blobs = []
+    for line in raw.splitlines():
+        with suppress(ValueError, json.JSONDecodeError):
+            event = json.loads(line)
+            if isinstance(event, dict):
+                blobs.append(event)
+    return (answered_model(row, *blobs) or text_model(row, raw)
+            or argv_model(row, argv) or env_model(row, env))
+
+
+def command_model(args, raw):
+    row = agent_row(args.program[0]) if args.program else None
+    text = raw.decode(errors="ignore") if isinstance(raw, (bytes, bytearray)) else str(raw)
+    return recorded_model(row, text, "", args.program, os.environ)
+
+
+def acp_reply(stdin, lines, task, room, scratch, args=None):
     """One turn. The agent gets no servers, and no methods for files or
     terminals: it has tools of its own, and those run inside the fence."""
     said, before, calls = "", "", {}
@@ -1697,6 +1829,12 @@ def acp_reply(stdin, lines, task, room, scratch):
     about = ask(0, "initialize", protocolVersion=1, clientCapabilities=offers, clientInfo={"name": "spool", "version": "1"})
     require(about["protocolVersion"] == 1, "the agent speaks another version of the protocol")
     session = ask(1, "session/new", cwd=str(room), mcpServers=[])
+    if args is not None:
+        args.answered = answered_model(agent_row(args.program[0]), about, session)
+        if args.answered:
+            step = args.steps.open.get("model")
+            if step:
+                step["target"] = args.answered[:160]
     end = ask(2, "session/prompt", sessionId=session["sessionId"], prompt=[{"type": "text", "text": task}])
     require(end["stopReason"] == "end_turn", "the agent did not finish")
     return said if said.strip() else before
@@ -1773,6 +1911,7 @@ def options():
     words, program = split_program(sys.argv[1:])
     args = parser.parse_args(words)
     args.program = program
+    args.answered = None
     if args.devin_home_workspace:
         require(args.provider == "devin" and args.devin_workspace is None, "choose one Devin workspace")
         args.devin_workspace = Path(key("HOME")) / "spool-home" / "devin"

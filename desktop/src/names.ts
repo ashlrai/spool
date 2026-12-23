@@ -18,6 +18,9 @@ const names = new Map(Object.entries({
   openrouter:'OpenRouter', deepseek:'DeepSeek', groq:'Groq', imessage:'iMessage', nvidia:'NVIDIA',
   'phantom-secrets':'Phantom Secrets', 'phantom-review':'Phantom Review', 'linkedin':'LinkedIn',
   opencode:'OpenCode', copilot:'GitHub Copilot', qwen:'Qwen Code', 'kiro-cli':'Kiro',
+  cursor:'Cursor', goose:'Goose', cline:'Cline', droid:'Droid', kilo:'Kilo Code',
+  aider:'Aider', kimi:'Kimi', auggie:'Auggie', vibe:'Mistral Vibe',
+  openhands:'OpenHands', hermes:'Hermes', junie:'Junie', pi:'Pi', amp:'Amp',
   'ashlr-ao':'Ashlr AO', 'ashlr-stack':'Ashlr Stack', 'mongodb':'MongoDB', 'vscode':'VS Code',
 }))
 export const nameOf = (id:string) => names.get(id) ?? pretty(id)

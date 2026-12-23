@@ -127,6 +127,15 @@ test('all declared marks are local, attributed, and contain only static SVG geom
   }
 })
 
+test('each catalog agent with a mark uses one the app already draws', () => {
+  const table = JSON.parse(readFileSync(new URL('../../../adapters/agents.json', import.meta.url), 'utf8'))
+  for (const agent of table.agents) {
+    if (!agent.mark) continue
+    assert.equal(brandKey(agent.mark), agent.mark, agent.id)
+    assert.ok(agent.mark in brandTones, agent.id)
+  }
+})
+
 test('the phone winds its spools in the colors of the app', () => {
   const threads = path => Object.fromEntries(readFileSync(new URL(path, import.meta.url), 'utf8').split('\n').flatMap(line =>
     Array.from(line.matchAll(/\[data-thread=([a-z-]+)\]/g), m => [m[1], line.match(/--thread:([^}]+)/)[1]])))
