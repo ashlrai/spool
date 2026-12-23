@@ -344,6 +344,8 @@ def main(argv):
         reason = "Quota check timed out. Check connectivity to api.z.ai and try again."
     except (OSError, http.client.HTTPException):
         reason = "Could not read the quota response. Check your connection and TLS settings."
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        reason = "The quota response is not valid JSON."
     except Exception:
         reason = "Check the fresh quota response and selected windows."
     # Spool shows this to the person.

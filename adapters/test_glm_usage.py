@@ -299,6 +299,13 @@ class GlmTests(unittest.TestCase):
         )
         self.invoke(envelope(SHORT), *MAPS)
 
+    def test_non_json_input_is_named_instead_of_checked(self):
+        for bad in (b"{", b"\xff"):
+            with self.subTest(bad=bad):
+                self.invoke(bad, reason="not valid JSON")
+                self.invoke(bad, "--summary", reason="not valid JSON")
+                self.invoke(bad, "--fetch", reason="not valid JSON")
+
     def test_inconsistent_envelopes_and_ambiguous_windows(self):
         data = envelope(SHORT)
         for bad in (
