@@ -26,6 +26,9 @@ test('the sidebar collapses, stays collapsed and never traps a small window',asy
   expect(await width()).toBeLessThan(80)
   // An icon alone does not say what it is for. The accounts have a tooltip of their own.
   expect(await page.locator('.rail button:not(.account), .topbar .iconButton').evaluateAll(all=>all.filter(b=>!(b as HTMLElement).title&&!(b as HTMLElement).dataset.title).map(b=>b.ariaLabel))).toEqual([])
+  // The name is hidden then, so the tip says it.
+  await rail(page).getByRole('button',{name:'Resources',exact:true}).hover()
+  await expect(page.getByRole('tooltip')).toHaveText('Resources')
   await page.reload()
   await expect(button(page,'Expand sidebar')).toBeVisible()
   await page.keyboard.press('Control+b')
