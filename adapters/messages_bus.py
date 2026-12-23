@@ -103,7 +103,7 @@ def bridge(args):
         check(path.is_absolute(), "invalid_paths")
         try:
             check(stat.S_ISREG(path.lstat().st_mode), "invalid_paths")
-        except OSError:
+        except (OSError, ValueError):
             raise Hold("invalid_paths") from None
     check(args.spool.name == "spool" and os.access(args.spool, os.X_OK), "invalid_engine")
     name = "Spool iMessage - " + args.target

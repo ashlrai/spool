@@ -143,6 +143,16 @@ class PacketTests(unittest.TestCase):
             self.assertEqual(stats.call_count, 0)
             self.assertEqual(lstats.call_count, 4)
 
+    def test_null_byte_in_path_is_held_as_invalid_paths(self):
+        with tempfile.TemporaryDirectory() as root:
+            engine = Path(root) / "spool"
+            engine.touch(mode=0o700)
+            for spool, pool in [(Path(str(engine) + "\x00"), engine),
+                                (engine, Path(str(engine) + "\x00"))]:
+                self.args.__dict__.update(action="preview", spool=spool, pool=pool)
+                with self.assertRaisesRegex(bus.Hold, "invalid_paths"):
+                    bus.bridge(self.args)
+
     def test_no_contact_or_shell_targets(self):
         for alias in ["-arg", "user@example.invalid", "+15550000", "1234", "A", "  name",
                       "", "../name", "name;", "a\n", "a/b", "x" * 65]:
