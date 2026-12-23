@@ -638,14 +638,18 @@ fn a_model_of_ones_own_loses_the_small_jobs_only_if_it_does_none_well() {
 }
 
 #[test]
-fn the_best_plan_takes_over_a_small_job_that_a_model_of_ones_own_got_wrong() {
-    let f = spare(&["other", "own", "quick"]);
-    f.remember(&[("other", 15, true), ("own", 1, true), ("quick", 10, true)].repeat(2));
-    fs::write(f.root().join("twice"), "").unwrap();
-    f.add_small("one");
-    f.json(&["queue", "work", "--all-in", "--learn"]);
-    assert_eq!(f.calls(), "one own\none quick\n");
-    assert_eq!(f.json(&["queue", "status", "one"])["status"], "verified");
+fn a_plan_takes_over_a_small_job_that_a_model_of_ones_own_got_wrong() {
+    // Of several plans it is the usual one, or the best that is known.
+    for (learn, plan) in [(None, "other"), (Some("--learn"), "quick")] {
+        let f = spare(&["other", "own", "quick"]);
+        f.remember(&[("other", 15, true), ("own", 1, true), ("quick", 10, true)].repeat(2));
+        fs::write(f.root().join("twice"), "").unwrap();
+        f.add_small("one");
+        let args = ["queue", "work", "--all-in"].into_iter().chain(learn);
+        f.json(&args.collect::<Vec<_>>());
+        assert_eq!(f.calls(), format!("one own\none {plan}\n"));
+        assert_eq!(f.json(&["queue", "status", "one"])["status"], "verified");
+    }
 }
 
 #[test]

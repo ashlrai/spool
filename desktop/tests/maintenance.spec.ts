@@ -371,6 +371,7 @@ test('one computer stands without a list, and before the first check the page as
 test('the page says what Spool takes of this computer, and a person sets how much that may be',async({page,fixture})=>{
   const words='oMLX holds 18.8 GB of memory and has not worked for 3h 12m. With an Idle Timeout in its settings it gives that back by itself.'
   fixture.compute.machines.local={...fixture.compute.machines.local,idle_models:[words]}
+  await page.clock.install()
   await page.goto('/')
   await visit(page,'Compute')
   await expect(page.getByRole('region',{name:'This computer details'})).toContainText(words)
@@ -381,6 +382,10 @@ test('the page says what Spool takes of this computer, and a person sets how muc
   await expect(cores.locator('option')).toHaveCount(8)
   await expect(cores.locator('option:checked')).toHaveText('6 cores, as usual')
   await shot(page,'compute-work')
+  // It stays true while somebody looks at it, whether or not computers are monitored.
+  fixture.compute.spool={cores_in_use:3,cores_allowed:6,cores_left:2,work_waits:false}
+  await page.clock.fastForward(10000)
+  await expect(answer).toHaveText('Spool uses 3 of 6 cores, 2 stay yours')
   await cores.selectOption('1 core')
   await expect(answer).toHaveText('Spool uses 0 of 1 core, 7 stay yours')
   await expect(work).not.toContainText('Some wait')
