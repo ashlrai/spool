@@ -499,17 +499,17 @@ def publish(given, every=0):
         # The message keeps what each point rests on. What came in while an agent wrote is left to the next entry.
         head = commit(f"Spool {tag}\n\n{text}\n\nChanges-Until: {head}", (*VERSIONED, WORKERS, CHANGELOG), lambda: state(tag, text))
     say(f"Releasing {tag} from {head[:12]}")
+    if not release and not active:
+        run("git", "fetch", "--quiet", "origin", "main", timeout=300)
+        if run("git", "rev-parse", "origin/main") != head:
+            # GitHub builds the newest commit there. Take along what came in.
+            return publish(given, every)
+    if not at and run("git", "tag", "--list", tag):
+        # An old publisher may have stopped before pushing. Its local ref would
+        # prevent the next fetch from receiving the public tag, even for a resumed draft.
+        require(not tagged(tag), f"Another run put {tag} on GitHub. Run this again.")
+        run("git", "tag", "-d", tag)
     if not release:
-        if not active:
-            run("git", "fetch", "--quiet", "origin", "main", timeout=300)
-            if run("git", "rev-parse", "origin/main") != head:
-                # GitHub builds the newest commit there. Take along what came in.
-                return publish(given, every)
-            if not at and run("git", "tag", "--list", tag):
-                # An old publisher may have stopped before pushing. A stale local ref
-                # would prevent the next fetch from receiving the public tag.
-                require(not tagged(tag), f"Another run put {tag} on GitHub. Run this again.")
-                run("git", "tag", "-d", tag)
         begun = newest_build(tag, head, legacy=bool(at))
         last = None
         if begun and begun["conclusion"] == "success":

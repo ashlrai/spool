@@ -123,6 +123,10 @@ class PublishTests(unittest.TestCase):
                 self.local_tags[argv[-2]] = argv[-1]
             if argv[1] == "fetch" and self.merges:
                 self.head = self.merges.pop(0)
+            if argv[1] == "fetch" and "--tags" in argv:
+                for tag in self.local_tags.keys() & self.tags.keys():
+                    if self.local_tags[tag] != self.tags[tag]:
+                        raise publish.ReleaseError(f"fetch rejected {tag} (would clobber existing tag)")
             if argv[1] == "commit" and self.stop:
                 raise self.stop
             if argv[1] == "push" and self.refused:
@@ -499,6 +503,21 @@ class PublishTests(unittest.TestCase):
             with self.assertRaisesRegex(publish.ReleaseError, "Another run put"):
                 self.run_all()
         self.assertFalse([d for d in self.did if "git tag -m" in d or "git push" in d])
+
+    def test_resuming_an_untagged_draft_clears_the_stale_local_tag_before_publication(self):
+        new = publish.successor(self.now)
+        tag = f"v{new}"
+        publish.bump(self.root, new)
+        self.local_tags[tag] = OLD
+        self.rows = [dict(self.draft(tag), target_commitish=NEW)]
+        self.runs = [dict(id=1, html_url="u", head_sha=NEW, display_title=f"Build {tag}",
+                          status="completed", conclusion="success")]
+        self.assertEqual(self.run_all()[3], tag)
+        self.assertEqual(self.tags, {tag: NEW})
+        self.assertEqual(self.site()["version"], new)
+        self.assertEqual(self.brew(), publish.formula_text(tag, self.sums(tag)))
+        self.since = ""
+        self.assertIsNone(self.run_all())
 
     def test_what_is_new_is_in_the_source_before_the_tag_and_then_on_the_page(self):
         self.rows, self.tags = [self.draft(f"v{self.now}", False)], {f"v{self.now}": OLD}
