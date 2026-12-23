@@ -241,7 +241,8 @@ pub fn table(report: &Value) -> String {
     } else if unobserved {
         text.push_str(
             "\nWindows without a current reading offer no units. Use spool observe\n\
-             for those no collector reads.",
+             for those no collector reads. If --collector left some out,\n\
+             run spool usage --refresh.",
         );
     }
     if let Some(groups) = report["groups"].as_object() {

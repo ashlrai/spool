@@ -44,7 +44,7 @@ while (root / "wait").exists():
 free += disk.get("free_frees", disk["frees"])
 file.write_text(json.dumps(dict(left=disk["left"] + disk["frees"], free=free, frees=0)))
 kind = lambda size, freed: dict(items=3, bytes=size, removable=freed, freed=freed)
-print(json.dumps(dict(version=1, observed_at=now, complete=True, busy=False, refused=disk.get("refused", {}), kinds=dict(
+print(json.dumps(dict(version=1, observed_at=now, complete=True, busy=False, refused=disk.get("refused", {}), before=disk.get("before"), kinds=dict(
     checks=kind(disk.get("checks", 62 << 30), disk["frees"]), caches=kind(0, 0), work=kind(0, 0), leftovers=dict(items=3, bytes=disk.get("leftovers", 210 << 30), removable=disk.get("old", 0), freed=0)))))
 "#;
 
@@ -382,6 +382,19 @@ fn a_peer_that_reports_an_impossible_size_is_told_as_not_read() {
 }
 
 #[test]
+fn a_peer_cannot_make_up_an_earlier_look() {
+    let place = Place::new();
+    place.stand_ins();
+    let disk = json!({"left":500 * GIB,"frees":0,"before":[1, {"checks":1}]});
+    place.write("disk-studio.json", disk.to_string());
+    let told = place.json("pool", &["storage", "--host", "studio"]);
+    let row = &told["machines"]["studio"];
+    assert!(row["look"].is_object(), "{told}");
+    assert!(row["since"].is_null(), "{told}");
+    assert_eq!(row["grew"], json!({}), "{told}");
+}
+
+#[test]
 fn a_check_leaves_nothing_in_the_temp_folder_and_a_killed_run_can_be_told() {
     let place = Place::new();
     let told = place.path("told").display().to_string();
@@ -411,6 +424,11 @@ fn a_check_leaves_nothing_in_the_temp_folder_and_a_killed_run_can_be_told() {
     for name in folders() {
         let note = fs::read_to_string(lock(&name)).unwrap();
         assert!(note.starts_with("Spool made this folder for one program"));
+        let marker = place.path("tmp").join(&name).join(".metadata_never_index");
+        assert_eq!(
+            fs::read(&marker).ok().as_deref(),
+            cfg!(target_os = "macos").then_some(b"".as_slice())
+        );
     }
 }
 

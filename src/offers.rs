@@ -212,9 +212,9 @@ impl Evidence {
         }
         match self.weekly_expires_at {
             Some(end) if end > at => match self.ready_since {
-                Some(t) if self.observed_at >= t + 30 => "ready",
-                Some(_) => "confirming",
-                None => "available",
+                Some(t) if end > at.saturating_add(25) && self.observed_at >= t + 30 => "ready",
+                Some(_) if end > at.saturating_add(25) => "confirming",
+                _ => "available",
             },
             _ if self.boost_until.is_some_and(|t| t > at) => "boost",
             Some(_) => "expired",
