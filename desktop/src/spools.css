@@ -30,7 +30,7 @@
 .spoolGauge {display:block;flex:none;overflow:visible}
 .spoolCore {fill:var(--rule)}
 .spoolFlange {fill:var(--faint)}
-.spoolThread rect {fill:var(--thread);transition:x .45s cubic-bezier(.2,.7,.2,1),width .45s cubic-bezier(.2,.7,.2,1)}
+.spoolThread rect {fill:var(--thread);transition:x var(--slow) var(--ease),width var(--slow) var(--ease)}
 .spoolThread rect:nth-child(even) {fill:var(--second,var(--thread));opacity:.8}
 .spoolGauge.unread .spoolCore {fill:none;stroke:var(--faint);stroke-dasharray:3 3}
 .unreadNote {display:flex;align-items:center;gap:12px;margin:16px 0 0;line-height:1.5;color:var(--soft)}

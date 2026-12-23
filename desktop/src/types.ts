@@ -190,6 +190,7 @@ export type Sheet =
   | {type:'case'; item:Case; job?:string}
   | {type:'setup'; setup:Setup}
   | {type:'credit'|'connect'; account:Account}
+  | {type:'offer'; offer:MoreOffer}
   | {type:'keys'; vault:Vault; item?:VaultKey|VaultAccount; forget?:boolean; start?:string}
 export type DeviceLink =
   | {kind:'connected';host:string;agents:string[]}
@@ -199,6 +200,8 @@ export type DeviceLink =
 export type InboxThread = {root:string; agent:string; pool:string; session:string; draftId?:string}
 
 /** A page of a provider that Spool may show. */
+/** What a maker gives on top of a plan or an API, and what it wants for it. */
+export type MoreOffer = {part:string;name:string;from:string;for:string;get:string;give:string;read_at:number;old:boolean;until:number|null;gone:string[]}
 export type ProviderPage = 'glm'|'openai'|'anthropic'|'openaiCredit'|'anthropicCredit'
 
 export type Operation =
@@ -289,6 +292,7 @@ export type Operation =
   | {op:'answer';ids:string;answer?:string;text?:string}
   | {op:'always';kind:string;on:boolean}
   | {op:'openPage';page:ProviderPage}
+  | {op:'openOffer';name:string}
   | {op:'credit';window:string;left:number;of:number;ends?:string;monthly:boolean;next?:number;blockedUntil?:string;because?:string}
   | {op:'save';kind:'patch'|'contribution'|'contributionPatch';id:string}
   | {op:'saveCheckedCase';caseSha256:string;format:'json'|'patch'}

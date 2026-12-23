@@ -214,6 +214,10 @@ pub enum Request {
     OpenPage {
         page: Page,
     },
+    /// Show the page of an offer that `spool offers` names.
+    OpenOffer {
+        name: String,
+    },
     /// What a person read on the billing page of an organization, in dollars.
     Credit {
         window: String,
