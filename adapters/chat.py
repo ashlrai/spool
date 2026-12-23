@@ -218,31 +218,42 @@ class Discord:
             raise Trouble("refused")
         return data
 
+    @staticmethod
+    def channel(value):
+        text = str(value)
+        if not re.fullmatch(r"[0-9]{1,20}", text):
+            raise ValueError("bad channel")
+        return text
+
     def open(self):
         app = self.api("GET", "/applications/@me")
         say(event="invite", link="https://discord.com/oauth2/authorize?" + urlencode(
             dict(client_id=app["id"], scope="bot", permissions=0)))
         me = self.api("GET", "/users/@me")
-        self.room = self.api("POST", "/users/@me/channels", {"recipient_id": self.person})["id"]
+        self.room = self.channel(
+            self.api("POST", "/users/@me/channels", {"recipient_id": self.person})["id"]
+        )
         return dict(name=me["username"], link="https://discord.com/channels/@me/" + self.room,
                     chat=self.room)
 
     def read(self):
-        rows = self.api("GET", f"/channels/{self.room}/messages?after={self.after}&limit=50")
+        room = self.channel(self.room)
+        rows = self.api("GET", f"/channels/{room}/messages?after={self.after}&limit=50")
         for m in sorted(rows, key=lambda m: int(m["id"])):
             self.after = max(self.after, int(m["id"]))
             if m["author"]["id"] == self.person and m.get("content"):
-                yield dict(id=m["id"], sender=self.person, chat=self.room,
+                yield dict(id=m["id"], sender=self.person, chat=room,
                            at=((int(m["id"]) >> 22) + self.epoch) // 1000,
                            text=m["content"], cursor=str(self.after))
 
     def send(self, chat, text, _reply):
+        room = self.channel(chat)
         post_pieces(text, 1900, lambda part: self.api(
-            "POST", f"/channels/{chat}/messages",
+            "POST", f"/channels/{room}/messages",
             dict(content=part, allowed_mentions={"parse": []}, flags=4)))
 
     def typing(self, chat):
-        self.api("POST", f"/channels/{chat}/typing", {})
+        self.api("POST", f"/channels/{self.channel(chat)}/typing", {})
 
 
 class Slack:

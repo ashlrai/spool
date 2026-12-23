@@ -598,6 +598,26 @@ class ChatTests(unittest.TestCase):
             self.assertTrue(left.wait(5))
         self.assertLessEqual(link.opens, 1)
 
+    def test_discord_rejects_a_channel_id_that_could_change_the_request_path(self):
+        bot = chat.Discord(DISCORD)
+        for bad in ("../users/@me", "55/pins#x", "55?limit=1", "55\n"):
+            wire, on = through((200, {}), (200, {}))
+            with on:
+                with self.assertRaises(ValueError):
+                    bot.send(bad, "hi", "")
+                with self.assertRaises(ValueError):
+                    bot.typing(bad)
+                bot.room = bad
+                with self.assertRaises(ValueError):
+                    list(bot.read())
+            self.assertEqual(wire.sent, [])
+        wire, on = through((200, dict(id="1")), (200, dict(username="spool")),
+                           (200, dict(id="../users/@me")))
+        with on, patch.object(chat, "say"):
+            with self.assertRaises(ValueError):
+                bot.open()
+        self.assertEqual(len(wire.sent), 3)
+
 
 if __name__ == "__main__":
     unittest.main()
