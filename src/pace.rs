@@ -209,11 +209,15 @@ fn project(pool: &Pool, source: Source<'_>, at: u64, readers: &[String], writer:
         let calls = left / units;
         if let Window::Expires { expires_at, .. } = pool.windows[&id] {
             hard = hard.into_iter().chain([expires_at]).min();
-            // No reset follows an expired grant. Without a note this looks
-            // the same as a spent one.
+            // No reset follows an expired or spent grant. Without a note
+            // this looks the same as a renewable window waiting to reset.
             if expires_at <= at {
                 notes.push(format!(
                     "window {id} expired at {expires_at}; add a renewed grant to the pool as a new window, or use another worker"
+                ));
+            } else if left < units {
+                notes.push(format!(
+                    "window {id} cannot fund one whole attempt; raise its limit or add a new window in the pool, or use another worker"
                 ));
             }
             // An equally binding reset cannot release this grant early.
