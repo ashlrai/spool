@@ -81,7 +81,10 @@ impl Options {
             "repair root {:?} is not a directory",
             self.root
         );
-        ensure!(!self.goal.trim().is_empty(), "repair --goal cannot be blank");
+        ensure!(
+            !self.goal.trim().is_empty(),
+            "repair --goal cannot be blank"
+        );
         ensure!(
             !self.family.trim().is_empty(),
             "repair --family cannot be blank"
