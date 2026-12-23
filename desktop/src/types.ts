@@ -90,10 +90,12 @@ export type Job = {
 }
 export type Counts = Record<string,number|undefined>
 /** What a person can answer. `open` is a page here or a link, where they do it themselves. */
-export type Answer = {id:string;label:string;run?:string[];says?:string;doing?:string;done?:string;open?:string;away:boolean}
+export type Answer = {id:string;label:string;then?:string;run?:string[];says?:string;doing?:string;done?:string;open?:string;away:boolean}
 /** Something that waits for a person. `src/inbox.rs` says what each part means. */
 export type Entry = {id:string;kind:string;ask:string;why:string;from?:string;job?:string;account?:string;provider?:string;host?:string
-  waiting:number;since?:number;due?:number;doing?:{says:string;since:number};failed?:string;answers:Answer[];text?:{label:string;run?:string[]}}
+  waiting:number;since?:number;due?:number;doing?:{says:string;since:number};failed?:string;answers:Answer[];text?:{label:string;then?:string;run?:string[]}
+  // Why the first answer is the first, what happens without one, and the same about all that are like it.
+  best?:string;nothing?:string;all?:{ask:string;why:string;answers:{label:string;then:string}[]}}
 export type Inbox = {entries:Entry[];done:{id:string;says:string;at:number;undo?:boolean}[];always:{kind:string;says:string;on:boolean}[]}
 /** What a person is told while they look elsewhere. `mac` is what macOS says about it. */
 export type Told = {about:'everything'|'stops';quiet:string|null;app:boolean;mac:'none'|'unsigned'|'ask'|'denied'|'allowed'}
