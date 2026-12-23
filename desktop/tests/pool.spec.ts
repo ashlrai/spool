@@ -316,6 +316,23 @@ test('what is left of a credit is entered once, and a new key leads there',async
     {op:'credit',window:'openai-grant',left:-.54,of:300,ends:'2027-01-20',monthly:true,blockedUntil:'2027-01-01',because:'its own spending limit'}])
 })
 
+test('a credit with nothing left asks for the next one and for no end',async({page})=>{
+  const empty={...credit,state:'used_up',fix:'credit',limits:[{...credit.limits[0],state:'used_up',percent_left:0,dollars_left:0,dollars:200,ends_at:undefined}]} as Account
+  const {account,calls}=await open(page,{accounts:[claude,empty]})
+  await expect(account('Anthropic organization')).toHaveText('Anthropic organizationCreditused up')
+  await account('Anthropic organization').click()
+  const dialog=page.getByRole('dialog',{name:'Credit of Anthropic organization'}),save=dialog.getByRole('button',{name:'Save'}),end=dialog.getByLabel('Ends on')
+  await dialog.getByLabel('Dollars left').fill('5')
+  await save.click()
+  expect(calls).toEqual([])
+  await expect(end).toHaveJSProperty('required',true)
+  await dialog.getByLabel('Dollars left').fill('0')
+  await expect(end).toHaveJSProperty('required',false)
+  await save.click()
+  await expect(dialog).toHaveCount(0)
+  expect(calls).toEqual([{op:'credit',window:'anthropic-grant',left:0,of:200,monthly:false}])
+})
+
 test('nothing was read yet, and the pool says it once for each',async({page})=>{
   await page.setViewportSize({width:1280,height:860})
   const blank=[claude,codex,...more].map(a=>({...a,state:'unread',never_read:true,fix:'refresh',limits:[unread('x','Weekly')]}) as Account)

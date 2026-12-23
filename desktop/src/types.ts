@@ -263,7 +263,7 @@ export type Operation =
   | {op:'answer';ids:string;answer?:string;text?:string}
   | {op:'always';kind:string;on:boolean}
   | {op:'openPage';page:ProviderPage}
-  | {op:'credit';window:string;left:number;of:number;ends:string;monthly:boolean;blockedUntil?:string;because?:string}
+  | {op:'credit';window:string;left:number;of:number;ends?:string;monthly:boolean;blockedUntil?:string;because?:string}
   | {op:'save';kind:'patch'|'contribution'|'contributionPatch';id:string}
   | {op:'saveCheckedCase';caseSha256:string;format:'json'|'patch'}
   | {op:'lead';id:string;focus?:LeadFocus;message:string;resources:string[];pick?:Asked['pick'];history:{role:string;text:string}[]}

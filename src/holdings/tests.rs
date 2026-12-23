@@ -371,6 +371,18 @@ fn a_credit_that_somebody_entered_shows_its_dollars() {
         (&over["fix"], &over["limits"][0]["monthly"]),
         (&json!("credit"), &json!(true))
     );
+    // Of one with nothing left the page may not say when it ends.
+    let empty = json!({"left":0,"of":200_000_000,"said_at":NOW});
+    for at in [NOW + 600, NOW + 400 * DAY] {
+        let gone = row(&p, empty.clone(), at, true);
+        let limit = &gone["limits"][0];
+        assert_eq!(
+            [&gone["fix"], &limit["state"], &limit["ends_at"]],
+            [&json!("credit"), &json!("used_up"), &Value::Null]
+        );
+        let note = limit["note"].as_str().unwrap();
+        assert!(note.starts_with("When the next credit comes"), "{note}");
+    }
 
     let group = json!({"billing":"credit","slots":1,"limit":u32::MAX,"windows":[window]});
     p.groups

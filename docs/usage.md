@@ -215,13 +215,14 @@ tell Spool once:
 
 ```sh
 spool credit anthropic --left 180 --of 200 --ends 2030-01-20 --monthly
-spool credit openai --left 0 --of 300 --ends 2030-02-01
+spool credit openai --left 0 --of 300
 spool credit anthropic --left 180 --of 200 --ends 2030-01-20 --monthly \
   --blocked-until 2030-01-01 --because "its own spending limit"
 ```
 
 - `--ends` is the last day. Spool stops when that day begins in UTC. For a time, write it
-  in UNIX seconds. If there are several credits, name the one that ends first.
+  in UNIX seconds. If there are several credits, name the one that ends first. Leave it out
+  if nothing is left.
 - `--monthly` says that a new one comes when this one ends. Then its row in the pool says so,
   until you enter it.
 - `--blocked-until` is for a page that says you reached a limit of the organization. Until

@@ -1282,6 +1282,8 @@ fn a_person_enters_what_is_left_of_a_credit() -> Result<()> {
             "ends":"2030-02-01","monthly":true,"blockedUntil":"2030-01-01","because":because});
         app.handle(&ws.token, request(data))
     };
+    let empty = json!({"op":"credit","window":"openai-grant","left":0,"of":300,"monthly":false});
+    app.handle(&ws.token, request(empty))?;
     // No word of a person becomes an option.
     enter("--monthly")?;
     let snapshot = app.handle(&ws.token, request(json!({"op":"snapshot","refresh":false})))?;

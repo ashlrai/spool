@@ -282,7 +282,7 @@ impl Usage {
     pub(crate) fn counted(&self) -> impl Iterator<Item = (String, Level)> {
         self.0.iter().filter_map(|(id, c)| {
             if let Some(credit) = &c.credit {
-                let level = Level::new(c.last_at, credit.share().into(), credit.ends_at);
+                let level = Level::new(c.last_at, credit.share().into(), credit.ends_at?);
                 return Some((id.clone(), level));
             }
             let (_, end) = c.window.period(c.last_at).ok()?;
@@ -367,7 +367,7 @@ impl Usage {
         for id in self.windows(pool, key)? {
             if let Some(counter) = self.0.get_mut(id)
                 && let Some(credit) = &mut counter.credit
-                && at < credit.ends_at
+                && credit.ends_at.is_none_or(|end| at < end)
             {
                 credit.settle(&pool.resources[key], sent, cost);
                 counter.follow(at);
@@ -389,13 +389,13 @@ impl Usage {
         } = window
         {
             if let Some(credit) = prior.and_then(|c| c.credit.as_ref()) {
-                let expired = at >= credit.ends_at;
+                let expired = credit.ends_at.is_some_and(|end| at >= end);
                 let blocked = credit.blocked_until(at);
                 let open = !expired && blocked.is_none();
                 return Ok(Balance {
                     used,
                     remaining: if open { window.limit() - used } else { 0 },
-                    reset_at: blocked.or(Some(credit.ends_at)),
+                    reset_at: blocked.or(credit.ends_at),
                     expired,
                     prune: 0,
                 });

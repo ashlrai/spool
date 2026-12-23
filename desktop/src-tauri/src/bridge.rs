@@ -707,8 +707,8 @@ impl Bridge {
                     identifier(&window)?.into(),
                     format!("--left={left}"),
                     format!("--of={of}"),
-                    format!("--ends={ends}"),
                 ];
+                args.extend(ends.map(|day| format!("--ends={day}")));
                 args.extend(monthly.then(|| "--monthly".into()));
                 args.extend(blocked_until.map(|day| format!("--blocked-until={day}")));
                 args.extend(because.map(|why| format!("--because={why}")));

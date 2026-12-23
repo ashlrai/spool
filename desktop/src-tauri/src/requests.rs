@@ -206,7 +206,7 @@ pub enum Request {
         window: String,
         left: f64,
         of: f64,
-        ends: String,
+        ends: Option<String>,
         monthly: bool,
         blocked_until: Option<String>,
         because: Option<String>,

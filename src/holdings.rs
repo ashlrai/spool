@@ -536,7 +536,7 @@ impl View<'_> {
         let fix = match state {
             "needs_key" => Some("key"),
             "off" => Some("turn_on"),
-            "ended" if entered => Some("credit"),
+            "ended" | "used_up" if entered => Some("credit"),
             _ => windows.first().map(|id| self.source(id)).filter(|_| never),
         };
         let offer = self.ledger.claude_offer.as_ref().filter(|_| id == "claude");
@@ -605,6 +605,9 @@ impl View<'_> {
             _ if state == "blocked" => why.as_deref().unwrap_or("Its provider refuses every call."),
             _ if state == "ended" && said["monthly"] == true => {
                 "The next one has come. Look on its page and enter it."
+            }
+            _ if state == "used_up" && said.is_object() => {
+                "When the next credit comes, look on its page and enter it."
             }
             _ if said["counted"] == true => {
                 "Spool took off what its own calls cost. It cannot see what else used it."
