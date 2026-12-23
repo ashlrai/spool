@@ -436,6 +436,7 @@ impl Snapshot {
             requires: vec![],
             allow_resources: self.resources.clone(),
             last_time: String::new(),
+            limits: Map::new(),
             revision: None,
         })
     }

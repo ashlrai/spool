@@ -799,6 +799,7 @@ impl Round<'_> {
             requires: area.requires.clone(),
             allow_resources: vec![],
             last_time: String::new(),
+            limits: Map::new(),
             revision: None,
         };
         (mission, tests)
@@ -989,6 +990,7 @@ impl Round<'_> {
             requires: vec![],
             allow_resources: workers,
             last_time: String::new(),
+            limits: Map::new(),
             revision: None,
         };
         self.progress.granted += 2;
