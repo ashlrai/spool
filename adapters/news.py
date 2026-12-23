@@ -376,6 +376,8 @@ def go_mod_versions(raw):
             directive = block
         else:
             directive, *fields = fields
+            if fields == ["(", ")"]:
+                continue
             if fields == ["("]:
                 block = directive
                 continue
