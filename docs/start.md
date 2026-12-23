@@ -80,11 +80,9 @@ codex-primary    31.00%    69.00%        6900      4d 14h  0s ago
 Percentages come from providers. Units include local reservations.
 ```
 
-Does a row say `unavailable`? Then that reading failed. Check that you are signed
-in and that paid extra usage is off. If so, your plan may have other limits than
-you named. If it also has one for a few hours, delete `spool-home` and make it again
-with `claude-cli-dual` or `codex-dual`. [Accounts and models](providers.md) has every
-other choice.
+Does a row say `unavailable`? Then that reading failed, and the lines below the
+table say why and what to do. To start over, delete `spool-home` and make it again.
+[Accounts and models](providers.md) has every other choice.
 
 ## 4. Take a project
 

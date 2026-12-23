@@ -312,7 +312,8 @@ fn invoke(
     token: &str,
 ) -> Option<transport::Output> {
     let exe = env::current_exe().ok()?.canonicalize().ok()?;
-    let mut cmd = transport::isolated_python(SCRIPT)?;
+    let script = transport::with_runtime(SCRIPT);
+    let mut cmd = transport::isolated_python(&script)?;
     cmd.arg("--spool")
         .arg(&exe)
         .arg("--pool")

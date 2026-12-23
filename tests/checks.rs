@@ -1063,8 +1063,12 @@ fn a_first_plan_leaves_nothing_else_behind_and_never_writes_over_one() {
     assert_eq!(plan(), before);
 
     let repo = Repo::plain(FILES);
-    let (_, said) = repo.check(&["--write"]);
-    assert_eq!(said["status"], "nothing found");
+    for args in [&["--write", "--list"][..], &["--write"]] {
+        let (_, said) = repo.check(args);
+        assert_eq!(said["status"], "nothing found", "{args:?}");
+        let note = said["note"].as_str().unwrap();
+        assert!(note.contains("/docs/checks.md#what-the-file-says"));
+    }
     assert!(!repo.root().join("checks.json").exists());
 
     // Without its packages it is not the check that fails.
