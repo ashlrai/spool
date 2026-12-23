@@ -1,0 +1,125 @@
+# Answer what waits for you
+
+Agents work without you. A few things only you can do or decide: sign in again, try a
+job once more whose check broke, say which of two names is right. All of that lies in
+one list, the inbox, with its answers beside it. An answer does at once what has to be
+done, and the agents go on.
+
+```sh
+spool inbox
+```
+
+```text
+Which name should the option get?
+  I would take quiet.
+  Its job waits for your answer.
+  from claude, job quiet-option, for 12m 0s, 1 job waits
+    quiet               spool inbox answer question-0a1b2c3d4e5f 1
+    silent              spool inbox answer question-0a1b2c3d4e5f 2
+    You decide          spool inbox answer question-0a1b2c3d4e5f 3
+    Say something else  spool inbox answer question-0a1b2c3d4e5f "…"
+
+Try this job again?
+  The check itself broke, so nobody knows whether its change is good.
+  job parser-errors, for 5h 2m, 1 job waits
+    Try again  spool inbox answer held-parser-errors 1
+    Cancel it  spool inbox answer held-parser-errors 2
+```
+
+What is too late within an hour comes first, then what most jobs wait for. A thing that
+is settled in another way goes from the list by itself.
+
+| Where | How |
+| --- | --- |
+| The app | It is the first thing on **Home**, one question at a time. `Y` gives the first answer, `N` goes to the next question. It also stands above the [leader](lead.md) |
+| Your [phone](phone.md) | It is the first page while something waits |
+| A terminal | `spool inbox`, and `spool inbox answer ID` with the number of an answer, its name or your own words |
+
+Several of one kind can get the same answer at once. The app and the phone offer that
+below the first of them. In a terminal, put commas between the IDs.
+
+## What can wait there
+
+| It is about | Your answers |
+| --- | --- |
+| A question of an agent | One of its choices, **You decide**, or your own words |
+| A job whose check broke, or that needs a file as it was | Try it again, or cancel it |
+| A job that failed | Let it go, see what happened, or say what should change. With your words an agent starts again |
+| A change that you [sent back](queue.md#send-a-patch-back) | It is good, or say what should still change |
+| A call that broke off | It stopped, so give the job up. Only somebody at the computer can know that. Without an answer the job goes on once the time of the call is up |
+| Jobs that wait while nobody works | Start the agents, or allow new jobs again |
+| Jobs for agents that are off, not allowed or missing | Turn one on, choose who may work, or connect an account |
+| A sign-in that ended, or a key that was refused | Sign in or replace the key, or do without those agents |
+| A full disk | See [what takes the space](storage.md) |
+| [Other apps](hands.md) that this Mac does not let agents use | Allow it in System Settings, or do without it |
+| A message or a change from a [teammate](team.md) | Answer it, or read the change |
+| A message of yours to a [channel](bus.md) | Read and send it, or do not send it |
+| The [improvement loop](improve.md) | Leave a pull request closed, or look at why a release or a check fails |
+| [Updates](integrations.md) that you approved, and that something has changed since | Approve them again |
+| A script of Spool that you changed | Keep yours |
+| A pool file that changed | Allow the new version |
+
+What needs nobody is not in there. A change that passed its checks waits in **Changes**,
+and a plan that is used up starts over by itself.
+
+## Let Spool do it from now on
+
+```sh
+spool inbox always held
+```
+
+In the app and on the phone, select **From now on** below the answers. Each kind has
+its own switch. **Spool does 1 thing by itself** shows all of them, and there you take
+one back. In a terminal `spool inbox always` lists them, and `--off` takes one back.
+
+| Kind | What Spool does |
+| --- | --- |
+| `held` | It tries a job that broke off again |
+| `question` | It tells agents to decide their questions themselves |
+| `failed` | It lets failed jobs go |
+| `review` | It lets a change go that came back as you asked |
+| `closed` | It lets a closed pull request go |
+| `script` | It keeps the scripts that you changed |
+
+This happens while the queue runs. The second try comes after ten minutes, the third
+after an hour. What still does not work comes to you. Nothing else has such a switch:
+sign-ins, keys, spending, messages to others and what may run are always yours.
+
+## Let an agent ask
+
+An agent asks only for what it truly cannot decide or do. It says what it would do, and
+it goes on with something else meanwhile. Spool tells its agents so, and nobody else
+waits for the answer.
+
+| Who asks | How |
+| --- | --- |
+| An agent with a job, or the leader | It ends its answer with the lines below |
+| A teammate, also through [MCP](team.md) | It sends the same lines to `operator` |
+| Any other program or agent | `spool ask` |
+
+```text
+Ask the operator: Which name should the option get? I would take quiet.
+- quiet
+- silent
+```
+
+An agent that gave no change along with its question gets the job again once you
+answered. With a change, its job goes on, and your answer comes with the next attempt.
+
+```sh
+spool ask "Which name should the option get? I would take quiet." --choice quiet --choice silent --from builder
+```
+
+It does not wait. The same command again prints the answer once there is one. One asker
+can have three open questions, each with up to four choices.
+
+## Who can answer
+
+Only a person. Spool sets the variable `SPOOL_WORKER` for each agent it starts, and
+`spool inbox answer` refuses whoever has it. It is no wall, though: an agent whose tools
+can run any command as you can also remove it. What your agents can do is up to
+[their own sandbox](sandbox.md) and the pool.
+
+A phone never gets the command behind an answer or the name of a file. Where an agent
+wrote one, it says "a file". What only somebody at the computer can do is not a button
+there.

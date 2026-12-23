@@ -16,9 +16,10 @@ closer. The mark, the letters and the colors are in
 4. **Few edges.** Names begin at one left edge, numbers end at one right edge, and
    all rows of a list are equally high. A mark has a column of its own. It stays
    empty in a row without one.
-5. **One filled button in the window.** It is New job in the bar, or the main
-   action of the dialog in front. What a page offers itself has an outline or is a
-   link. What cannot be taken back stands apart.
+5. **One filled button in the window.** It is New job in the bar, the main action of
+   the dialog in front, or on Home the first answer to what waits for a person. What
+   a page offers itself has an outline or is a link. What cannot be taken back stands
+   apart.
 6. **Color means something.** Dye is what you chose, what you can press and what
    works right now. Green, amber and red are states and never come without a word.
    A maker's color is in its mark and its thread. The rest is ink on paper.

@@ -187,6 +187,11 @@ impl Kept {
         self.error.as_ref().filter(|error| !error.contains(BUSY))
     }
 
+    fn is_queue(&self) -> bool {
+        let first = self.order.args.iter().find(|arg| !arg.starts_with('-'));
+        first.is_some_and(|word| word == "queue")
+    }
+
     fn status(&self, alive: bool) -> &'static str {
         match self.failure() {
             _ if !alive => "off",
@@ -292,13 +297,24 @@ fn edit(state: &Path, change: impl FnOnce(&mut Book)) -> Result<Book> {
 /// For a queue that starts again after each shift, and with the reason if its
 /// last one failed. `stops` says how often somebody has stopped the queue.
 pub(crate) fn kept_queue(state: &Path, stops: u64) -> Option<Value> {
-    let queue = |kept: &Kept| {
-        let first = kept.order.args.iter().find(|arg| !arg.starts_with('-'));
-        first.is_some_and(|word| word == "queue") && !kept.halted(stops)
-    };
     let book = held(&state.join(LIFE)).then(|| load(state).ok())??;
-    let (_, kept) = book.wanted().find(|(_, kept)| queue(kept))?;
+    let mut wanted = book.wanted();
+    let (_, kept) = wanted.find(|(_, kept)| kept.is_queue() && !kept.halted(stops))?;
     Some(json!({"error":kept.failure()}))
+}
+
+/// What is started again and again without success: its name, why it failed,
+/// and whether it is the queue.
+pub(crate) fn failing(state: &Path) -> Vec<(String, String, bool)> {
+    let book = held(&state.join(LIFE)).then(|| load(state).ok());
+    let book = book.flatten().unwrap_or_default();
+    // One that only just started can fail as it did before.
+    let bad = |kept: &Kept| kept.since.is_none_or(|at| now() < at + SOON);
+    let bad = |(name, kept): (&String, &Kept)| {
+        let why = kept.failure().filter(|_| bad(kept))?;
+        Some((name.clone(), why.clone(), kept.is_queue()))
+    };
+    book.wanted().filter_map(bad).collect()
 }
 
 /// One line for everything that happens.
