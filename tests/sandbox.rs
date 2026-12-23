@@ -470,6 +470,18 @@ fn a_sandbox_probe_does_not_overwrite_a_file_in_the_temp_folder() {
 
 #[test]
 #[cfg(unix)]
+fn a_sandbox_probe_handles_a_temp_folder_starting_with_a_dash() {
+    let mut lab = Lab::new();
+    let dash = r#"mkdir -p -- -tmp && TMPDIR=-tmp exec "$@""#;
+    lab.pool["check_inside"] = json!(["sh", "-c", dash, "sh"]);
+    assert_eq!(
+        lab.spool(&["run", "m.json", "--id", "run"])["status"],
+        "verified"
+    );
+}
+
+#[test]
+#[cfg(unix)]
 fn a_sandbox_that_makes_the_folder_read_only_uses_no_units() {
     let user = Command::new("id").arg("-u").output().unwrap();
     if user.stdout == b"0\n" {
