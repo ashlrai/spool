@@ -71,6 +71,16 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(end.exception.code, 69)
         self.assertIn("Install bubblewrap", said.getvalue())
 
+    def test_a_file_cannot_be_a_folder_to_write_in(self):
+        with tempfile.NamedTemporaryFile() as item:
+            said = io.StringIO()
+            with patch("sys.platform", "linux"), patch("shutil.which", return_value="/usr/bin/bwrap"), \
+                    patch("sys.argv", ["fence.py", "--write", item.name, "--", "true"]), \
+                    redirect_stderr(said), self.assertRaises(SystemExit) as end:
+                fence.main()
+        self.assertEqual(end.exception.code, 69)
+        self.assertIn("not a folder", said.getvalue())
+
     def test_an_outer_folder_goes_before_one_inside_it(self):
         with tempfile.TemporaryDirectory() as place:
             outer = os.path.realpath(place)

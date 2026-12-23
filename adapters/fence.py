@@ -329,6 +329,8 @@ def main():
         parser.exit(69, "Install bubblewrap. Its program bwrap keeps this one inside its folders.\n")
     if not all(map(os.path.exists, args.write)):
         parser.exit(69, "A folder to write in is missing.\n")
+    if not all(map(os.path.isdir, args.write)):
+        parser.exit(69, "A path to write in is not a folder. Name a folder instead.\n")
     # Held once for all calls of a server. An agent could put a link in their place later.
     # An outer folder goes first. After one inside it, it would undo the rules of that one.
     given = [os.path.realpath(folder) for folder in args.write]
