@@ -2287,6 +2287,32 @@ fn focus_names_a_missing_team_lock_before_any_call() {
 }
 
 #[test]
+fn focus_reports_an_uninitialized_team_when_no_team_folder_exists() {
+    let f = Fixture::new();
+    let init = f.cli(&["team", "init", "--share-all"], "", 0);
+    let request = json!({
+        "version": 1,
+        "message": "Review this result.",
+        "focus": {
+            "id": "review",
+            "revision": 1,
+            "pool_sha256": init["pool_sha256"],
+            "sha256": "0".repeat(64)
+        }
+    });
+    fs::remove_dir_all(f.dir.path().join(".spool/team")).unwrap();
+    let err = f.cli(LEAD, &request.to_string(), 2);
+    let message = err["error"].as_str().unwrap();
+    assert!(
+        message.contains("team is not initialized for this pool"),
+        "{message}"
+    );
+    assert!(!message.contains("team.lock"), "{message}");
+    assert!(f.calls().is_empty());
+    assert!(!f.dir.path().join(".spool/runs/turn").exists());
+}
+
+#[test]
 fn focus_explains_an_acknowledged_message_before_any_call() {
     let f = Fixture::new();
     f.cli(&["team", "init", "--share-all"], "", 0);
