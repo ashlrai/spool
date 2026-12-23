@@ -394,7 +394,8 @@ enum State {
     Refused,
     /// No attempt passed its own test.
     Nothing,
-    /// It no longer applies on top of what landed in the meantime.
+    /// It no longer applies on top of what landed in the meantime, or the pool
+    /// changed before anybody began it.
     Overtaken,
     /// The project's checks failed with it.
     Broke,
@@ -1057,8 +1058,13 @@ impl Round<'_> {
                     self.judge(index, &entry)?;
                 }
                 (state, _) => {
+                    let job = self.q.get(&change.job);
                     let change = &mut self.progress.log[index];
-                    if state == State::Writing {
+                    if job.is_ok_and(|j| j.status == Status::Cancelled && j.units == 0) {
+                        // Nobody had begun it when the pool changed, so nobody failed.
+                        change.repairs = None;
+                        change.turn(State::Overtaken);
+                    } else if state == State::Writing {
                         change.turn(State::Nothing);
                     } else {
                         change.why = Some(UNFINISHED.into());
