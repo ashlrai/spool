@@ -547,6 +547,16 @@ class InventoryTests(unittest.TestCase):
         )
         self.assertEqual(commands, {"exec", "cloud"})
 
+    def test_command_rows_with_positional_arguments_are_commands(self):
+        text = "Usage: codex\nCommands:\n  exec <prompt>   Run\n  help [command]  Help"
+        _, commands = cloud.help_fields(text, "codex")
+        self.assertEqual(commands, {"exec", "help"})
+        row = self.inspect("codex", "Commands:\n  exec <prompt>   Run non-interactively", {
+            ("exec", "--help"): "Usage: codex exec [OPTIONS]\n      --json",
+        })
+        self.assertEqual(row["evidence"], ["codex_exec", "codex_json"])
+        self.assertIn(("exec", "--help"), self.calls)
+
     def test_windows_computer_use_ignores_unc_localappdata(self):
         checked = []
         real = Path.is_file

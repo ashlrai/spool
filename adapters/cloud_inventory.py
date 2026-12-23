@@ -214,7 +214,7 @@ def help_fields(text, usage):
         if line and not line[0].isspace():
             section = line.strip().lower() in headings
         if section:
-            match = re.match(r"^[ \t]{1,4}([a-z][a-z0-9-]*)(?=,|\s{2,}|\s+\[options\]|$)", line, re.I)
+            match = re.match(r"^[ \t]{1,4}([a-z][a-z0-9-]*)(?=,|\s{2,}|\s+[\[<]|$)", line, re.I)
             if match:
                 commands.add(match[1].lower())
     return flags, commands
