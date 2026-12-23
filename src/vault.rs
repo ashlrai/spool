@@ -811,13 +811,13 @@ pub(crate) fn hidden(what: &str) -> Result<String> {
     Ok(serde_json::from_str(&secret).unwrap_or_else(|_| secret.trim().to_owned()))
 }
 
-fn usable(value: &str, hosts: &[String]) -> Result<()> {
+fn usable(value: &str, open: bool) -> Result<()> {
     ensure!(
         value.len() >= 8,
         "expected a key of at least 8 characters on stdin"
     );
     ensure!(
-        hosts.is_empty() || value.bytes().all(|b| b.is_ascii_graphic()),
+        open || value.bytes().all(|b| b.is_ascii_graphic()),
         "a key for a host must be one line without spaces"
     );
     ensure!(!value.contains('\0'), "expected text");
@@ -846,7 +846,7 @@ fn set(options: &Set) -> Result<Value> {
         hosts.push(known.1.to_owned());
     }
     let value = hidden("key")?;
-    usable(&value, &hosts)?;
+    usable(&value, hosts.is_empty())?;
     Vault::edit(|vault| {
         vault.put(&options.name, &value, hosts)?;
         Ok(vault.show(&options.name))
@@ -885,9 +885,9 @@ fn rewrite(file: &Path, text: &str) -> Result<()> {
 fn import(file: &Path, clean: bool) -> Result<Value> {
     let text =
         || fs::read_to_string(file).with_context(|| format!("cannot read {}", file.display()));
-    let (mut different, mut unknown) = (Vec::new(), Vec::new());
-    let mut found = Vec::new();
-    for (name, value) in text()?.lines().filter_map(dotenv) {
+    let contents = text()?;
+    let (mut different, mut unknown, mut found) = (Vec::new(), Vec::new(), Vec::new());
+    for (name, value) in contents.lines().filter_map(dotenv) {
         if value.is_empty() || value == CLEANED {
             continue;
         }
@@ -895,32 +895,30 @@ fn import(file: &Path, clean: bool) -> Result<Value> {
             // No key has these. They are in a reference such as ${KEY} or
             // op://vault/key, and in the first line of a longer value.
             Some(_) if value.contains(['$', ':', '"', '\'']) => {}
-            Some((_, host, _)) if usable(value, &[host.to_string()]).is_ok() => {
-                found.push((name.to_owned(), value.to_owned(), host.to_string()));
-            }
-            None if secretive(name) => unknown.push(name.to_owned()),
+            Some((_, host, _)) if usable(value, false).is_ok() => found.push((name, value, *host)),
+            None if secretive(name) => unknown.push(name),
             _ => {}
         }
     }
     let kept = Vault::edit(|vault| {
         let mut kept = BTreeMap::new();
         // When a name is there twice, programs use the last one.
-        for (name, value, host) in found.iter().rev() {
+        for &(name, value, host) in found.iter().rev() {
             let other = match kept.get(name) {
-                Some((last, _)) => *last != value,
+                Some(&(last, _)) => last != value,
                 // A person may keep another key under this name on purpose.
-                None => vault.list.keys.contains_key(name) && vault.value(name)? != *value,
+                None => vault.list.keys.contains_key(name) && vault.value(name)? != value,
             };
             if !other {
                 kept.insert(name, (value, host));
-            } else if !different.contains(name) {
-                different.push(name.clone());
+            } else if !different.contains(&name) {
+                different.push(name);
             }
         }
         // Only now, so that a failure above leaves no key that is not listed.
-        for (name, (value, host)) in &kept {
-            if !vault.list.keys.contains_key(*name) {
-                vault.put(name, value, vec![host.to_string()])?;
+        for (&name, &(value, host)) in &kept {
+            if !vault.list.keys.contains_key(name) {
+                vault.put(name, value, vec![host.to_owned()])?;
             }
         }
         Ok(kept)
@@ -932,7 +930,7 @@ fn import(file: &Path, clean: bool) -> Result<Value> {
             .split_inclusive('\n')
             .map(|line| match (dotenv(line), line.split_once('=')) {
                 (Some((name, value)), Some((start, rest)))
-                    if kept.iter().any(|(n, (v, _))| *n == name && *v == value) =>
+                    if kept.get(name).is_some_and(|&(v, _)| v == value) =>
                 {
                     format!("{start}={}", rest.replacen(value, CLEANED, 1))
                 }
