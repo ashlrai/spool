@@ -182,10 +182,10 @@ def grants(source, rows, zone, now, grant, *, evidence=None):
             received, state, balance, expires = row
             left, total = cents_pair(balance, " / ")
             if state in ("Inactive", "Expired"):
-                # Some providers omit the expiration of an inactive award.
+                # Some providers omit the expiration of an inactive or expired award.
                 start = date_time(received, zone)
                 require(start <= now)
-                if state == "Expired" or expires != "-":
+                if expires != "-":
                     end = date_time(expires, zone)
                     require(start < end and (state != "Expired" or end <= now))
                 matched = True
