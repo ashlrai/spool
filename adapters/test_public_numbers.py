@@ -50,6 +50,8 @@ class Project:
         first, late, squashed, lent = self.merges
         required = run("Verified", at="2026-01-03T12:30:00Z")
         self.requests = [
+            # Landed after the clone was made. The next count finds it.
+            request(5, "f" * 40, "2026-01-05T11:59:00Z", [run("Verified")]),
             request(4, lent, "2026-01-04T12:00:00Z", [run("Verified")], login="kim",
                     body="<!-- spool-contribution -->\r\nCloses #1.\r\n\r\n<!-- spool-numbers -->\r\nAgent: codex  \r\nModel: x"),
             # What the project requires decides, also while another workflow goes on.
