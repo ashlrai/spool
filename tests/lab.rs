@@ -756,10 +756,8 @@ fn mission_roots_cannot_escape_their_specification_directory() {
     fs::write(root.join("answer"), "broken").unwrap();
     fs::create_dir(root.join("nested")).unwrap();
     for (name, escaped) in [("train", ".."), ("test", "../test")] {
-        let mut mission: Value = serde_json::from_slice(
-            &fs::read(root.join(format!("{name}.json"))).unwrap(),
-        )
-        .unwrap();
+        let mut mission: Value =
+            serde_json::from_slice(&fs::read(root.join(format!("{name}.json"))).unwrap()).unwrap();
         mission["root"] = json!(escaped);
         fs::write(
             root.join("nested").join(format!("{name}.json")),
