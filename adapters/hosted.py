@@ -100,11 +100,12 @@ def codex_start(args, job):
                 break
             time.sleep(0.2)
     if over:
-        signed_out = "Not logged in" in path.read_text(encoding="utf-8", errors="replace")
+        said = path.read_text(encoding="utf-8", errors="replace")
         path.unlink()
-        raise Refused("Codex is not signed in. Run `codex login`." if signed_out else
-                      "Codex started no session. Its environment has to be published, with this project in it: "
-                      "https://chatgpt.com/codex/settings/environments")
+        last = next((line.strip() for line in reversed(said.splitlines()) if line.strip()), "nothing")
+        raise Refused("Codex is not signed in. Run `codex login`." if "Not logged in" in said else
+                      f"Codex started no session. It said: {last.rstrip('.')[:200]}. Its environment has to be "
+                      "published, with this project in it: https://chatgpt.com/codex/settings/environments")
     raise TimeoutError
 
 

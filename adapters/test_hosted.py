@@ -119,6 +119,11 @@ class CodexTests(unittest.TestCase):
         self.assertEqual(self.say("starts", "codex", "--environment", ENVIRONMENT, "start")["state"], "refused")
         self.assertEqual(len(self.called()), 2)
 
+    def test_a_refused_codex_start_says_what_codex_said(self):
+        said = self.say("The model `gpt-99` does not exist.", "codex", "--environment", ENVIRONMENT, "start")
+        self.assertEqual(said["state"], "refused")
+        self.assertIn("It said: The model `gpt-99` does not exist.", said["why"])
+
     def test_a_probe_starts_nothing_and_says_what_is_missing(self):
         ready = dict(state="available", evidence="worker_ready", billing_class="subscription")
         codex, claude = ["codex", "--environment", ENVIRONMENT], ["claude", "--routine", ROUTINE]
