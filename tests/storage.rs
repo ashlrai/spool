@@ -44,7 +44,7 @@ while (root / "wait").exists():
 free += disk.get("free_frees", disk["frees"])
 file.write_text(json.dumps(dict(left=disk["left"] + disk["frees"], free=free, frees=0)))
 kind = lambda size, freed: dict(items=3, bytes=size, removable=freed, freed=freed)
-print(json.dumps(dict(version=1, observed_at=now, complete=True, busy=disk.get("busy", False), refused=disk.get("refused", {}), before=disk.get("before"), kinds=dict(
+print(json.dumps(dict(version=1, observed_at=disk.get("observed_at", now), complete=True, busy=disk.get("busy", False), refused=disk.get("refused", {}), before=disk.get("before"), kinds=dict(
     checks=kind(disk.get("checks", 62 << 30), disk["frees"]), caches=kind(0, 0), work=kind(0, 0), leftovers=dict(items=3, bytes=disk.get("leftovers", 210 << 30), removable=disk.get("old", 0), freed=0)))))
 "#;
 
@@ -387,6 +387,32 @@ fn a_peer_cannot_make_up_an_earlier_look() {
     place.stand_ins();
     let disk = json!({"left":500 * GIB,"frees":0,"before":[1, {"checks":1}]});
     place.write("disk-studio.json", disk.to_string());
+    let told = place.json("pool", &["storage", "--host", "studio"]);
+    let row = &told["machines"]["studio"];
+    assert!(row["look"].is_object(), "{told}");
+    assert!(row["since"].is_null(), "{told}");
+    assert_eq!(row["grew"], json!({}), "{told}");
+}
+
+#[test]
+fn a_peer_with_an_impossible_or_later_time_does_not_break_growth() {
+    let place = Place::new();
+    place.stand_ins();
+    let disk = json!({"left":500 * GIB,"frees":0,"observed_at":u64::MAX});
+    place.write("disk-studio.json", disk.to_string());
+    let told = place.json("pool", &["storage", "--host", "studio"]);
+    let text = told["summary"].as_str().unwrap();
+    assert!(
+        text.contains("What takes the space could not be read"),
+        "{text}"
+    );
+    let now = told["as_of"].as_u64().unwrap();
+    let first = json!({"left":500 * GIB,"frees":0,"checks":10 * GIB,"observed_at":now - 60});
+    place.write("disk-studio.json", first.to_string());
+    let told = place.json("pool", &["storage", "--host", "studio"]);
+    assert!(told["machines"]["studio"]["look"].is_object(), "{told}");
+    let earlier = json!({"left":500 * GIB,"frees":0,"checks":20 * GIB,"observed_at":now - 120});
+    place.write("disk-studio.json", earlier.to_string());
     let told = place.json("pool", &["storage", "--host", "studio"]);
     let row = &told["machines"]["studio"];
     assert!(row["look"].is_object(), "{told}");
