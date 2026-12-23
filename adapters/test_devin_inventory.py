@@ -304,6 +304,24 @@ class DevinCatalogTests(unittest.TestCase):
                 else:
                     self.assertRaises(ValueError, devin.permit, name)
 
+    def test_newest_skips_catalog_scan_for_concrete_model_ids(self):
+        models = [model(f"swe-{i}-high") for i in range(1, 101)]
+        report = devin.project(payload(family("swe", *models)), "max")
+        calls = 0
+        real = devin.SWE
+
+        def fullmatch(uid):
+            nonlocal calls
+            calls += 1
+            return real.fullmatch(uid)
+
+        with patch.object(devin, "SWE", SimpleNamespace(fullmatch=fullmatch)):
+            self.assertEqual(devin.newest(report, HIGH), HIGH)
+            self.assertEqual(devin.newest(report, "glm-5.3"), "glm-5.3")
+            self.assertEqual(calls, 0)
+            self.assertEqual(devin.newest(report, "swe-high"), "swe-100-high")
+            self.assertEqual(calls, 100)
+
 
 class DevinCommandTests(unittest.TestCase):
     def setUp(self):

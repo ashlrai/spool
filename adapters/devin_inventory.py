@@ -30,6 +30,7 @@ PRICE = {"Free": "free", "Low cost": "low", "Med cost": "medium", "High cost": "
 PLANS = {"max", "pro", "free", "teams", "team", "enterprise", "trial"}
 INCLUDED_PLANS = {"max", "pro", "team", "teams"}
 SWE = re.compile(r"swe-(\d{1,3})(?:-(\d{1,3}))?(-flash)?(?:-(low|medium|high|xhigh|max))?")
+SWE_FAMILY = re.compile(r"swe(?:-flash)?(?:-(?:low|medium|high|xhigh|max))?")
 
 
 def require(ok):
@@ -192,6 +193,8 @@ def inventory(included_only=False):
 
 def newest(report, name):
     """The newest model of a family that Devin lists as free. A name without a version is one, such as swe-high."""
+    if not SWE_FAMILY.fullmatch(name):
+        return name
     free = (uid for family in report["families"] for uid in family["tiers"].get("free", []))
     swe = filter(None, map(SWE.fullmatch, free))
     same = [m for m in swe if re.sub(r"(-\d{1,3}){1,2}", "", m[0], count=1) == name]
