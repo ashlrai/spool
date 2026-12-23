@@ -46,7 +46,8 @@ impl Delivery {
         };
         // A stored cursor must refer to a persisted inbound row or a confirmed
         // reply from this same thread, including pages made only of echoes.
-        stamp(after).is_ok_and(|at| at > root && at.0 <= scan.checked_at.saturating_add(30))
+        // The local clock may step back after that reply, so do not compare it.
+        stamp(after).is_ok_and(|at| at > root)
             && (self.received.contains_key(after)
                 || team.bus.deliveries.iter().any(|(key, d)| {
                     d.agent == self.agent

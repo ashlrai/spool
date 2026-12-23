@@ -428,6 +428,27 @@ fn rust_rejects_control_characters_in_mission_file_names() {
 }
 
 #[test]
+fn rust_names_an_input_file_that_is_not_utf8_text() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write(root, "pool.json", &pool());
+    fs::write(root.join("file"), b"\xff\xfe").unwrap();
+    write(root, "mission.json", &mission());
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .args(["queue", "inspect", "mission.json"])
+        .current_dir(root)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stderr),
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert!(text.contains("cannot read file as UTF-8 text"), "{text}");
+}
+
+#[test]
 fn rust_accepts_observed_identifiers_and_rejects_invalid_window_names() {
     use std::time::{SystemTime, UNIX_EPOCH};
     let tmp = tempfile::tempdir().unwrap();

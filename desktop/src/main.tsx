@@ -44,11 +44,11 @@ function Navigation({app,state,customize}:{app:App;state:LayoutState;customize:(
     ['Settings'+(updates?', '+updates+(updates===1?' update':' updates')+' waiting':''),Settings2,()=>app.open({type:'access'})],
   ]
   return <nav className="rail" aria-label="Factory">
-    <div className="brand"><Mark size={28}/><strong><Wordmark working={!!q?.consumer_active&&!!q.counts.running}/></strong></div>
+    <div className="brand"><Mark size={28}/><strong><Wordmark/></strong></div>
     <button className="workspace" onClick={()=>app.open({type:'factory'})} aria-label="Switch factory" title={app.session?.file}>
       <Layers3 size={17}/><b>{app.session?displayName(app.session):'Open factory'}</b><ChevronsUpDown size={14}/></button>
     <button className="railLink command" aria-label="Search and commands" title="Search and commands" onClick={()=>app.open({type:'command'})}><Search size={17}/><span>Search</span><Kbd command>K</Kbd></button>
-    <div className="navList">
+    <div className="navList" style={{'--at':shown.indexOf(here!)} as CSSProperties}>
       {shown.map(id=>{const Icon=placeIcons[id],[n,what]=counts[id]??[0,''];return <button className="railLink" key={id} onClick={()=>app.navigate(tabsOf(state.layout,id)[0])}
         aria-label={places[id]} aria-current={here===id?'page':undefined} title={n?places[id]+', '+n+what:places[id]}>
         <Icon size={17}/><span>{places[id]}</span>{n>0&&<span className={'badge'+(id==='home'?' warn':'')}>{n}</span>}

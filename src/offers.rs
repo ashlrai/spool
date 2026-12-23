@@ -214,7 +214,7 @@ impl Evidence {
     fn state(&self, at: u64) -> &str {
         if let Some(c) = &self.claim
             && (self.weekly_expires_at.is_none() || self.weekly_expires_at == Some(c.expires_at))
-            && c.reset_at > at
+            && (c.reset_at > at || self.weekly_expires_at.is_some_and(|end| end > at))
         {
             return &c.status;
         }
@@ -397,9 +397,13 @@ fn panel(open: bool) -> Result<Panel> {
     ensure!(result.success, "No reliable Claude offer reading");
     transport::object(&result.stdout).context("invalid offer reading")
 }
-fn capture() -> Result<Panel> {
+fn capture(input: impl Read) -> Result<Panel> {
     let mut bytes = vec![];
-    std::io::stdin().take(8193).read_to_end(&mut bytes)?;
+    input.take(8193).read_to_end(&mut bytes)?;
+    ensure!(
+        !bytes.trim_ascii().is_empty(),
+        "browser reader closed without a reading; run it again"
+    );
     ensure!(bytes.len() <= 8192, "invalid offer reading");
     transport::object(&bytes).context("invalid offer reading")
 }
@@ -485,7 +489,7 @@ pub fn run(pool: &Pool, state: &Path, options: Options) -> Result<Value> {
         let _guard = lock(&state.join("offers.lock")).context("offer check in progress")?;
         let mut updated = false;
         let p = if options.capture {
-            capture()?
+            capture(std::io::stdin())?
         } else {
             let parsed = panel(options.open_usage);
             if parsed.is_err() && tracks_duet(pool) {

@@ -227,7 +227,8 @@ def written(route):
     """What this workflow wrote there, oldest first. Anyone can copy its words, nobody its name."""
     rows = github(f"{route}per_page=100", "--paginate", "--jq",
                   f'.[] | select(.user.login == "{BOT}") | {{number, body: (.body // "")}}')
-    return [json.loads(row) for row in rows.splitlines()]
+    # Not splitlines, because JSON may hold other line breaks, like U+2028, as they are.
+    return [json.loads(row) for row in rows.split("\n") if row]
 
 
 def received(folder):

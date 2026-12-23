@@ -17,11 +17,17 @@ METER = runpy.run_path(str(ROOT / "dashboard.py"))
 require = METER["require"]
 
 
+def plain_spaces(text):
+    """Browsers may show a no-break space, such as before AM or PM."""
+    return re.sub("[\u00a0\u202f]", " ", text)
+
+
 def end_time(label, zone, now, *, pacific=False):
     """Resolve a yearless, minute-granularity promotional deadline."""
     require(isinstance(label, str) and 8 <= len(label) <= 40)
     parts = re.fullmatch(
-        r"([A-Z][a-z]{2} [1-9][0-9]?), ([0-9]{1,2})(:[0-9]{2})? ([AP]M) (\S+)", label
+        r"([A-Z][a-z]{2} [1-9][0-9]?), ([0-9]{1,2})(:[0-9]{2})? ([AP]M) (\S+)",
+        plain_spaces(label)
     )
     require(parts)
     day, hour, minutes, am_pm, tz = parts.groups()
@@ -61,7 +67,9 @@ def parse(panel, now):
     keys = {}
     for row in rows:
         require(isinstance(row, list) and len(row) == 3)
-        require(all(type(v) is str and len(v) <= 85 and v.isprintable() for v in row))
+        require(all(type(v) is str and len(v) <= 85 for v in row))
+        row = [plain_spaces(v) for v in row]
+        require(all(v.isprintable() for v in row))
         require(row[0] in {"This week", "Claude Duet credit", "24-hour limit", "Fable", "Claude Fable"})
         require(row[0] not in keys)
         # A blank Duet or Fable cell must not hide the separate weekly meter.
@@ -88,7 +96,7 @@ def parse(panel, now):
         # for them, and this reading only stands in until the next one.
         unused = bool(used) and not end and METER["claude_meter"](used) == 10000
         windows = ["Claude Duet credit=duet-week", "24-hour limit=duet-day"]
-        duet = METER["normalize"]("claude", [row for row in rows if all(row)], zone, now,
+        duet = METER["normalize"]("claude", [row for row in keys.values() if all(row)], zone, now,
                                    windows[:1] if unused else windows)["windows"]
         if unused:
             duet["duet-day"] = {"remaining_bps": 10000, "reset_at": now + 900}

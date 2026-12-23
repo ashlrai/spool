@@ -224,6 +224,31 @@ fn changed_inputs_say_how_to_continue() {
 }
 
 #[test]
+fn changed_candidates_say_how_to_continue() {
+    let tmp = project();
+    let root = tmp.path();
+    let candidate = root.join(RUN).join("candidate");
+    let explained = || {
+        let out = spool(root, "patch");
+        assert_eq!(out.status.code(), Some(2));
+        assert!(out.stdout.is_empty(), "partial patch emitted");
+        let error = String::from_utf8(out.stderr).unwrap();
+        assert!(
+            error.contains("restore the run's candidate/ or run again with a new --id"),
+            "{error}"
+        );
+    };
+    fs::write(candidate.join(NAME), "changed").unwrap();
+    explained();
+    fs::write(candidate.join(NAME), NEW).unwrap();
+    let moved = root.join("moved");
+    fs::rename(&candidate, &moved).unwrap();
+    explained();
+    fs::rename(&moved, &candidate).unwrap();
+    assert!(spool(root, "patch").status.success());
+}
+
+#[test]
 fn missing_inputs_say_how_to_continue() {
     let tmp = project();
     let root = tmp.path();

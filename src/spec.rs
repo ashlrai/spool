@@ -574,7 +574,9 @@ impl Mission {
             );
             bytes += fs::metadata(&path)?.len();
             ensure!(bytes <= MAX as u64, "mission exceeds 2 MiB");
-            files.insert(name.clone(), fs::read_to_string(&path)?);
+            let body = fs::read_to_string(&path)
+                .with_context(|| format!("cannot read {name} as UTF-8 text"))?;
+            files.insert(name.clone(), body);
         }
         Ok(files)
     }

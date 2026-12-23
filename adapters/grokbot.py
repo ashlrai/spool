@@ -71,11 +71,16 @@ def observe():
         # A broken install is not an unsupported host.
         require(SWIFT.is_file() and not SWIFT.is_symlink())
         tools = subprocess.run(["/usr/bin/xcode-select", "--print-path"], **options,
-                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, timeout=2, check=False)
+                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, timeout=2, check=False)
         # A check killed by a signal says nothing about the host.
         require(tools.returncode >= 0)
         if tools.returncode:
             print("roster reader found no Apple developer tools; run xcode-select --install, then retry",
+                  file=sys.stderr)
+            return empty("unsupported")
+        # The selection can outlive a deleted or moved Xcode.
+        if not os.path.isdir(tools.stdout.rstrip(b"\n")):
+            print("selected Apple developer tools are missing; run sudo xcode-select --reset, then retry",
                   file=sys.stderr)
             return empty("unsupported")
         # The path may have become a link during the tools check. Never run its target.

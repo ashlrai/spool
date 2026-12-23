@@ -312,6 +312,14 @@ fn a_peer_that_cannot_stay_awake_is_reported_and_still_works() {
         let work = shift.work(&["--live"]);
         shift.file("started");
         shift.until(state, || shift.awake()["hosts"]["studio"] == state);
+        // The state alone does not tell a person what to do about it.
+        let next = shift.awake()["next"][state].to_string();
+        let word = if state == "unreachable" {
+            "ssh"
+        } else {
+            "sleep"
+        };
+        assert!(next.contains(word), "{state}: {next}");
         let ending = Instant::now();
         shift.finish(work);
         // A pending retry must not hold up the end of the shift.

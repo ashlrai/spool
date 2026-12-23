@@ -624,6 +624,23 @@ time.sleep(10)
         self.assertEqual(self.inventory(collision)[-1]["5h"], {"state": "disabled"})
         self.reject(collision, "agy", "--group", "gemini models", "--map", "5h=short")
 
+    def test_agy_group_names_are_folded_once_each(self):
+        folds = []
+
+        class Name(str):
+            def casefold(self):
+                folds.append(str(self))
+                return str.casefold(self)
+
+        data = agy()
+        for count in (2, 32):
+            folds.clear()
+            names = [f"Group {i}" for i in range(count)]
+            groups = [{"name": Name(name), "buckets": []} for name in names]
+            data["command"]["data"]["groups"] = groups
+            self.assertEqual(usage.agy_groups(data), groups)
+            self.assertEqual(folds, names)
+
     def inventory(self, data, *args):
         before = int(time.time())
         result = self.invoke(data, *INVENTORY, *args)

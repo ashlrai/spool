@@ -270,6 +270,36 @@ class InventoryTests(unittest.TestCase):
                 self.assertEqual(cloud.report()["computer_use"],
                                  {"freefall": False, "noca": False, "chatgpt_desktop": True})
 
+    def test_failed_folder_cleanup_does_not_lose_the_result(self):
+        real = tempfile.TemporaryDirectory.cleanup
+
+        def cleanup(folder):
+            real(folder)
+            raise PermissionError(13, "Permission denied")
+
+        with patch.object(tempfile.TemporaryDirectory, "cleanup", cleanup):
+            row = self.inspect("claude", "  -p, --print")
+            other = self.inspect("claude", "", version="PRIVATE_vendor 1.0.0")
+        self.assertEqual(row, {"state": "ok", "cli_version": "2.1.354", "local": True, "cloud": False,
+                               "evidence": ["claude_print"], "active_local": None})
+        self.assertEqual(other, cloud.empty("unrecognized"))
+
+    def test_slow_command_at_the_deadline_does_not_lose_the_result(self):
+        def run(binary, argv, cwd, deadline, **kw):
+            if argv == ["--version"]:
+                return VERSION["codex"]
+            if argv == ["--help"]:
+                return "Usage: codex [OPTIONS]\nCommands:\n  exec   Run non-interactively"
+            # Use all the time allowed, then a little more to stop the child.
+            time.sleep(max(0, deadline - time.monotonic()) + 0.3)
+            raise TimeoutError()
+
+        with patch.object(cloud, "DEADLINE", 2.5), patch.object(cloud, "run", side_effect=run), \
+                patch.object(cloud, "executable",
+                             side_effect=lambda name: self.root / name if name == "codex" else None):
+            row = cloud.report()["providers"]["codex"]
+        self.assertEqual(row, {**cloud.empty("ok"), "cli_version": "0.179.0"})
+
     def test_crlf_help_output_is_parsed(self):
         flags, commands = cloud.help_fields(
             "Usage: claude agents\r\nCommands:\r\n  list  List agents\r\nOptions:\r\n  --json\r\n",

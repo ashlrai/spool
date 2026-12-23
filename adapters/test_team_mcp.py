@@ -347,6 +347,20 @@ print(json.dumps(packet))
         self.assertIn("never this call's own id", send["inputSchema"]["properties"]["reply_to"]["description"])
         self.native.call.assert_not_called()
 
+    def test_refused_edit_characters_point_to_the_published_rule(self):
+        self.native.proposal, self.native.contribute = "repair", True
+        listing, *refused = self.exchange(
+            request(1, "tools/list"),
+            *(proposal(i + 2, "submit", request_sha256=SCOPE, edits={"a": text})
+              for i, text in enumerate(["\x0c", "\x1b[0m", "a\rb", "\u202etext"])))
+        for packet in refused:
+            self.assertTrue(packet["result"]["isError"])
+            self.assertIn("descriptions", packet["result"]["content"][0]["text"])
+        [submit] = [t for t in listing["result"]["tools"] if t["name"] == "spool_proposal_submit"]
+        self.assertIn("No control or bidi characters except tab, LF and CRLF",
+                      submit["inputSchema"]["properties"]["edits"]["description"])
+        self.native.call.assert_not_called()
+
     def test_brief_publishes_how_to_continue_a_ranked_page(self):
         [listing] = self.exchange(request(1, "tools/list"))
         [brief] = [t for t in listing["result"]["tools"] if t["name"] == "spool_team_brief"]
@@ -447,6 +461,23 @@ print(json.dumps(packet))
                    agents=[agent], memories=[entry, dict(entry)], next_offset=None)
         with self.assertRaises(ValueError):
             m.project(row, "brief", "alice", SCOPE, 0)
+
+    def test_later_brief_pages_do_not_profile_the_roster_again(self):
+        agents = [dict(id=name, role="agent", channel="local", provider="custom") for name in ("alice", "bob")]
+        text = "shared note"
+        notes = [dict(id=f"n{i}", author="bob", source="agent", revision=1, updated_at=1, text=text,
+                      sha256=hashlib.sha256(text.encode()).hexdigest()) for i in range(13)]
+        row = dict(version=1, pool_sha256=SCOPE, revision=1, agent="alice", total=13, agents=agents)
+        with patch.object(m, "profile", wraps=m.profile) as check:
+            first = m.project(dict(row, memories=notes[:12], next_offset=12), "brief", "alice", SCOPE, 0)
+            later = m.project(dict(row, memories=notes[12:], next_offset=None), "brief", "alice", SCOPE, 12)
+        self.assertEqual(check.call_count, len(agents))
+        self.assertEqual(first["agents"], agents)
+        self.assertNotIn("agents", later)
+        self.assertEqual(later["memories"], notes[12:])
+        with self.assertRaises(ValueError):
+            m.project(dict(row, memories=[dict(notes[12], author="eve")], next_offset=None),
+                      "brief", "alice", SCOPE, 12)
 
     def test_relay_keeps_local_provenance_and_requires_the_untrusted_label(self):
         relay = dict(transport="slack", source="inbound-" + "a" * 48, root="question", untrusted=True)

@@ -410,10 +410,12 @@ fn link(opts: Link, register: bool) -> Result<Value> {
             meta.is_file() && read::<Value>(&path)? == expected,
             "registration does not match this directory and extension"
         );
-        fs::remove_file(&path)?;
+        // Remove the manifest last so an interrupted cleanup can be retried.
         if host.try_exists()? {
-            fs::remove_file(&host)?;
+            fs::remove_file(&host)
+                .context("cannot remove the host launcher, registration kept for a retry")?;
         }
+        fs::remove_file(&path)?;
     }
     Ok(json!({"registered":register,"browser":opts.browser,"manifest":path}))
 }

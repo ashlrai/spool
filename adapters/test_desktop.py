@@ -13,6 +13,7 @@ import unittest
 from unittest.mock import patch
 
 import desktop
+import together
 
 NOW = 1798700000
 PRIVATE = "PRIVATE_DESKTOP_DATA"
@@ -83,23 +84,8 @@ print("ok")
 @unittest.skipUnless(sys.platform == "darwin", "macOS Swift layout fixture")
 class LayoutTests(unittest.TestCase):
     def test_selector_with_synthetic_app_and_no_ax_framework(self):
-        options = dict(cwd="/", env={"PATH": "/usr/bin:/bin"}, capture_output=True)
-        tools = subprocess.run(
-            ["/usr/bin/xcode-select", "--print-path"],
-            stdin=subprocess.DEVNULL,
-            timeout=2,
-            **options,
-        )
-        if tools.returncode:
-            self.skipTest("No selected Apple developer tools")
-        result = subprocess.run(
-            ["/usr/bin/swift", "-D", "SPOOL_SYNTHETIC_AX", "-"],
-            input=(desktop.HELPER.read_text() + "\n" + FIXTURE).encode(),
-            timeout=45,
-            **options,
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout, b"ok\n")
+        source = desktop.HELPER.read_text() + "\n" + FIXTURE
+        self.assertEqual(together.swift(self, "SPOOL_SYNTHETIC_AX", source), b"ok\n")
 
 
 class DesktopTests(unittest.TestCase):
@@ -251,6 +237,20 @@ class DesktopTests(unittest.TestCase):
         self.tools.side_effect = None
         self.child.wait.return_value = 1
         self.assertIn("panel", failure())
+
+    def test_reader_timeout_is_named(self):
+        for step in (self.tools, self.child.wait):
+            step.side_effect = subprocess.TimeoutExpired(PRIVATE, 15)
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                self.assertEqual(desktop.main(["devin"]), 1)
+            step.side_effect = None
+            self.assertEqual(out.getvalue(), "")
+            self.assertIn("timed out", err.getvalue())
+            self.assertNotIn("panel", err.getvalue())
+            self.assertNotIn(PRIVATE, err.getvalue())
+        self.child.kill.assert_called_once()
+        self.read.assert_not_called()
 
     def test_unsupported_computer_is_named(self):
         for key, value in (

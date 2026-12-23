@@ -825,6 +825,24 @@ sys.exit(code)
     }
 
     #[test]
+    fn a_recorded_reconcile_is_delivered_even_when_the_adapter_stops_early() {
+        let f = Fixture::simulated();
+        assert_eq!(f.call(&f.post(), "lost", 1), hold("unavailable"));
+        let stamp = fs::read_to_string(f.root.path().join("runtime/submitted")).unwrap();
+        let reconcile = format!(
+            "reconcile --sender {SENDER} --expect {} --timestamp {stamp}",
+            f.digest
+        );
+        assert_eq!(
+            f.call(&reconcile, "stopped", 0),
+            json!({"version":1,"pool_sha256":f.pool,"id":"handoff","state":"delivered"})
+        );
+        assert_eq!(f.get("bus status")["deliveries"][0]["state"], "delivered");
+        assert_eq!(f.call(&reconcile, "stopped", 1), hold("unavailable"));
+        assert_eq!(f.attempts(), 1);
+    }
+
+    #[test]
     fn symlinked_local_state_is_an_invalid_path() {
         let f = Fixture::simulated();
         let away = f.root.path().join("state-away");

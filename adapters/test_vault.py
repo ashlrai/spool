@@ -169,6 +169,11 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(self.service.seen["authorization"], pair(SECRET))
         self.assertEqual(self.ask(Authorization="Basic %%%").status, 400)
 
+    def test_an_unrelated_basic_header_is_not_treated_as_a_key(self):
+        reply = self.ask(x_api_key=TICKET, Authorization="Basic ")
+        self.assertEqual(reply.status, 200)
+        self.assertEqual(json.loads(reply.read())["path"], "/v1/x?q=1")
+
     def test_uploads_of_unknown_length_and_empty_answers(self):
         reply = self.ask(method="POST", body=iter([b"ab", b"cd" * 40000]), Authorization=TICKET)
         self.assertEqual(json.loads(reply.read())["body"], "ab" + "cd" * 40000)
@@ -211,6 +216,12 @@ class VaultTests(unittest.TestCase):
     def test_a_moved_page_stays_behind_the_door(self):
         moved = self.ask(f"/{self.host}/moved", Authorization=TICKET).headers["Location"]
         self.assertEqual(moved, f"http://127.0.0.1:{self.door.server_address[1]}/{self.host}/next?k=[KEY]")
+
+    def test_a_moved_page_keeps_the_name_the_program_used_for_the_door(self):
+        # Many programs drop their Authorization header when the host changes.
+        door = f"localhost:{self.door.server_address[1]}"
+        reply = self.ask(f"/{self.host}/renamed", Host=door, Authorization=TICKET)
+        self.assertEqual(reply.headers["Location"], f"http://{door}/{self.host}/next")
 
     def test_a_renamed_page_and_the_next_page_stay_behind_the_door_too(self):
         reply = self.ask(f"/{self.host}/renamed", Authorization=TICKET)

@@ -254,12 +254,13 @@ impl Reservation {
         if works && !late {
             return true;
         }
-        match read::<Record>(&dir.join("record.json")) {
+        match own_record(&dir, run) {
             // While a computer sleeps its calls stand still, so the Spool that
             // waits for one knows better than the clock.
             Ok(rec) if works => rec.unclear(),
             Ok(rec) => !self.over(&rec, &dir),
-            Err(_) => !late,
+            // Nothing here tells about this call, so only its end can free it.
+            Err(_) => works || !late,
         }
     }
 

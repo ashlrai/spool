@@ -102,7 +102,9 @@ def notes(tag, before, given):
     else:
         range_ = f"{before}..{tag}" if before else tag
         titles = run("git", "log", "--no-merges", "--format=%s", range_).splitlines()
-        words = "## What changed\n\n" + "\n".join(f"- {t}" for t in titles if not t.startswith("Spool v"))[:20000]
+        # Anyone may have written a title. As code it mentions nobody and loads nothing. Cut first, so each is closed.
+        text = "\n".join(t.replace("`", "'") for t in titles if not t.startswith("Spool v"))[:20000]
+        words = "## What changed\n\n" + "\n".join(f"- `{t}`" for t in text.splitlines())
     return words
 
 

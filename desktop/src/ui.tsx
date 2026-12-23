@@ -95,7 +95,8 @@ export function openDialog(dialog:HTMLDialogElement){
   dialog.querySelector<HTMLElement>('[data-focus]')?.focus()
   return ()=>dialog.close()
 }
-export function Modal({app,title,children,wide=false,close=app.close}:{app:App;title:string;children:ReactNode;wide?:boolean;close?:()=>void}){
+/** `own` marks a title that is somebody's own name for a thing. It keeps the text face. */
+export function Modal({app,title,children,wide=false,own=false,close=app.close}:{app:App;title:string;children:ReactNode;wide?:boolean;own?:boolean;close?:()=>void}){
   const dialog=useRef<HTMLDialogElement>(null)
   // Closed while still on the page, so focus returns to what opened it.
   useLayoutEffect(()=>openDialog(dialog.current!),[])
@@ -103,7 +104,7 @@ export function Modal({app,title,children,wide=false,close=app.close}:{app:App;t
     onKeyDown={e=>e.stopPropagation()} onClick={e=>{if(e.target===e.currentTarget)close()}}
     onCancel={e=>{e.preventDefault();e.stopPropagation();close()}}>
     <div className="modalContent">
-      <div className="modalTitle"><h2>{title}</h2><IconButton icon={X} text="Close" run={close}/></div>
+      <div className="modalTitle"><h2 className={own?'own':undefined}>{title}</h2><IconButton icon={X} text="Close" run={close}/></div>
       {app.error&&<div className="errorBox" role="alert">{app.error}</div>}
       {children}
     </div>

@@ -335,7 +335,11 @@ fn export(job: String, pool: &Path, mission: Option<PathBuf>) -> Result<Packet> 
 
 fn verify(c: Challenge, expected: &str) -> Result<Value> {
     ensure!(contract(c)? == expected, "community challenge changed");
-    let data = fs::read(filename(c))?;
+    // One byte over the limit is enough for `numbers` to refuse the file.
+    let mut data = Vec::new();
+    fs::File::open(filename(c))?
+        .take(129)
+        .read_to_end(&mut data)?;
     let valid = if let Some(values) = numbers(&data) {
         c.replay(values)?.is_some()
     } else {

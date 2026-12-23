@@ -870,7 +870,8 @@ pub fn init(options: Options) -> Result<Value> {
         "verify_files": [root.join("check.py")]
     }))?;
     ensure!(
-        !dir.exists(),
+        // A link to a missing folder does not exist, but its name is taken.
+        !dir.exists() && !root.is_symlink(),
         "{} is already there. Delete it or name another folder.",
         dir.display()
     );

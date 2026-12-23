@@ -9,14 +9,21 @@ function readDashboard(source, account, labels, offers) {
   const valid = text => !!text && text.length <= 256 && !/\p{C}/u.test(text);
   const text = el => clean(el.innerText);
 
+  // The page cannot change during one synchronous read. Look at each style once.
+  const visible = new Set();
+
   // A dedicated tab can be inactive or scrolled. Still require rendered elements.
   function rendered(el) {
     if (el.closest('[hidden],[inert],[aria-hidden="true"],[contenteditable]')) return false;
-    for (let p = el; p; p = p.parentElement) {
+    const path = [];
+    for (let p = el; p && !visible.has(p); p = p.parentElement) {
       const css = getComputedStyle(p);
       if (css.visibility !== "visible" || css.display === "none" ||
           css.contentVisibility === "hidden" || Number(css.opacity) === 0) return false;
+      path.push(p);
     }
+    // Only now is every ancestor known to be visible too.
+    for (const p of path) visible.add(p);
     const r = el.getBoundingClientRect();
     return r.width > 0 && r.height > 0;
   }
@@ -102,6 +109,11 @@ function readDashboard(source, account, labels, offers) {
     return offer && { rows, offer };
   }
 
+  function turnsPage(b) {
+    return [text(b), b.getAttribute("aria-label") || ""].some(v =>
+      /^(?:(?:go to )?(?:next|previous|first|last)(?: page)?|(?:show|load) more)$/i.test(v));
+  }
+
   function matchesAccount(checkPages) {
     if (typeof account !== "string" || !valid(clean(account)) || clean(account).length > 128) return false;
     const wanted = clean(account);
@@ -110,10 +122,8 @@ function readDashboard(source, account, labels, offers) {
     let count = 0;
     for (const b of controls) {
       if (!rendered(b) || b.closest("form,table") || b.querySelector(unsafe)) continue;
-      const label = text(b);
-      if (label === wanted) count++;
-      if (checkPages && [label, b.getAttribute("aria-label") || ""].some(v =>
-        /^(?:(?:go to )?(?:next|previous|first|last)(?: page)?|(?:show|load) more)$/i.test(v))) return false;
+      if (text(b) === wanted) count++;
+      if (checkPages && turnsPage(b)) return false;
     }
     return count === 1;
   }
@@ -154,6 +164,9 @@ function readDashboard(source, account, labels, offers) {
     const table = tables[0];
     if (table.closest('[aria-busy="true"]') || table.querySelector(unsafe + ',[aria-busy="true"],[role="progressbar"]') ||
         [...document.querySelectorAll('[aria-label*="pagination" i],a[rel="next"],a[rel="prev"]')].some(rendered)) return null;
+    // The account check skips tables. This one may load more rows from its footer.
+    if ([...table.querySelectorAll('button,[role="button"]')].some(b =>
+      rendered(b) && !b.closest("tbody") && turnsPage(b))) return null;
     const rows = [];
     const deadlines = new Set();
     let positive = false;

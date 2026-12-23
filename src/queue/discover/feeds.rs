@@ -189,9 +189,13 @@ fn rotate(feeds: &mut [Prepared<'_>]) -> Result<()> {
 }
 
 fn source_missing(t: &Campaign) -> bool {
-    t.templates
-        .iter()
-        .any(|t| t.files.keys().any(|p| !t.mission.root.join(p).is_file()))
+    // An interrupted write can leave a source that is no longer valid text.
+    t.templates.iter().any(|t| {
+        t.files.keys().any(|p| {
+            let path = t.mission.root.join(p);
+            !path.is_file() || fs::read_to_string(path).is_err()
+        })
+    })
 }
 
 pub(in crate::queue) fn follow(
@@ -290,7 +294,7 @@ pub(in crate::queue) fn follow(
             if feed.ready {
                 feed.template = match feed.scanner.reload() {
                     Ok(template) => template,
-                    // A deleted source defers only its own campaign until the
+                    // A lost or unreadable source defers only its campaign until the
                     // next ordinary pass. Changed authority still ends the shift.
                     Err(_) if source_missing(&feed.template) => {
                         let status = feed.scanner.controls()?.unwrap_or("check_error");

@@ -123,7 +123,8 @@ def publish(folder, name, payload, previous, guard):
             unchanged(read(folder, name) == staged)
             guard()
             os.fsync(folder)
-        except (OSError, ValueError, Changed):
+        except BaseException:
+            # Even Ctrl-C must not leave an unverified worker in place.
             current = lookup(folder, name)
             if current and stamp(current) == staged[0]:
                 move(folder, name, stage, swap)

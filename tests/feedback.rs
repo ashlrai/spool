@@ -422,6 +422,44 @@ fn a_third_attempt_does_not_repeat_the_first_failed_edit() {
 }
 
 #[test]
+fn a_third_attempt_without_hints_does_not_repeat_the_first_failed_edit() {
+    let mut p = Project::new();
+    p.mission.as_object_mut().unwrap().remove("verify_hints");
+    p.mission["attempts"] = json!(3);
+    p.mission["budget"] = json!(6);
+    p.pool["groups"]["machine"]["limit"] = json!(6);
+    // This worker proposes the first edit that it was not told has failed.
+    let worker = WORKER
+        .replace(
+            r#"json.loads(req["feedback"])"#,
+            r#"dict(hints=["Guard empty ranges."])"#,
+        )
+        .replace(r#""unassisted""#, r#""first""#)
+        .replace(
+            r#"edits["code"] = "fixed""#,
+            r#"edits["code"] = next(x for x in ["first", "second", "fixed"] if x not in req["feedback"])"#,
+        );
+    p.write("worker.py", &worker);
+    assert_eq!(p.call(RUN, 0)["status"], "verified");
+    // Every edit is checked once.
+    assert_eq!(p.read("checks"), "original\nfirst\nsecond\nfixed\n");
+    p.charges(6);
+    let requests = p.requests();
+    assert_eq!(
+        requests[3]["feedback"],
+        r#"Previous proposal failed. Try a different edit. Previous edits: {"code":"first"}"#
+    );
+    assert_eq!(
+        requests[4]["feedback"],
+        "Previous proposal failed. Try a different approach."
+    );
+    assert_eq!(
+        requests[5]["feedback"],
+        r#"Previous proposal failed. Try a different edit. Previous edits: {"code":"second"} Earlier edits that also failed: [{"code":"first"}]"#
+    );
+}
+
+#[test]
 fn an_oversized_earlier_edit_does_not_hide_smaller_older_ones() {
     let mut p = Project::new();
     p.mission["attempts"] = json!(4);

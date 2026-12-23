@@ -114,7 +114,7 @@
     {
       "id": "site",
       "run": ["python3", "-B", "-m", "unittest", "discover", "-s", "brand"],
-      "needs": ["site/**", "brand/*.py", "docs/images/story*.svg", "desktop/public/brands/**", "*.md", "docs/*.md"]
+      "needs": ["site/**", "brand/*.py", "brand/spool-wordmark.svg", "docs/images/story*.svg", "desktop/public/brands/**", "desktop/public/fonts/**", "desktop/src/Loop.tsx", "*.md", "docs/*.md"]
     },
     {
       "id": "markdown",

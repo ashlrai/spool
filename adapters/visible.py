@@ -284,6 +284,10 @@ class _ExpiredReset(ValueError):
     pass
 
 
+class _ReadFailed(ValueError):
+    pass
+
+
 def require(ok):
     if not ok:
         raise ValueError()
@@ -297,7 +301,8 @@ def _read(browser, script, url, limit, *extra):
         # A legitimate result fits in a single tiny pipe write. A producer
         # filling the pipe is terminated by the same deadline as a hung one.
         try:
-            require(process.wait(timeout=5) == 0)
+            if process.wait(timeout=5) != 0:
+                raise _ReadFailed()
         except subprocess.TimeoutExpired:
             process.kill()
             raise
@@ -403,6 +408,10 @@ def main(argv):
     except _ExpiredReset:
         print("The reset time has passed. Set --reset-at to a future Unix timestamp "
               "and retry.", file=sys.stderr)
+        return 1
+    except _ReadFailed:
+        print("The browser read failed. Open the --url page in the front tab, allow "
+              "Automation and JavaScript from Apple Events, and retry.", file=sys.stderr)
         return 1
     except subprocess.TimeoutExpired:
         print("The browser did not answer in time. Check for a macOS permission prompt "

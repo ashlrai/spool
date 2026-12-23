@@ -328,7 +328,8 @@ fn process(
                 if report.status == "current" {
                     report.status = success;
                     report.backup_sha256 = old;
-                } else {
+                } else if report.status != "unsafe" {
+                    // An unsafe path is a clear answer that needs repair.
                     report.held("unconfirmed")
                 }
             }

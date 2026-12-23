@@ -103,6 +103,11 @@ fn check(
     path: &Path,
     inspect: impl FnOnce(Option<&str>) -> Result<Permissions>,
 ) -> Result<Value> {
+    ensure!(
+        path.try_exists().unwrap_or(true),
+        "No pool file at {}. Run from the folder that has it or pass --pool",
+        path.display()
+    );
     // Parser errors can quote private pool values. Name only the file.
     let pool = read::<Pool>(path).ok().with_context(|| {
         format!(

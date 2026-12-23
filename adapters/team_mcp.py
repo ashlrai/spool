@@ -35,7 +35,8 @@ QUERY = r"^[A-Za-z0-9][A-Za-z0-9_-]*(?: [A-Za-z0-9][A-Za-z0-9_-]*){0,11}$"
 FIELDS = {
     "request_sha256": dict(type="string", pattern=DIGEST, description="Digest from spool_proposal_request."),
     "edits": dict(type="object", minProperties=1, maxProperties=128, additionalProperties=dict(type="string"),
-                  description="Whole replacement text for writable relative paths. Keep the full frame within 64 KiB."),
+                  description="Whole replacement text for writable relative paths. Keep the full frame within 64 KiB. "
+                  "No control or bidi characters except tab, LF and CRLF."),
     "offset": dict(type="integer", minimum=0, maximum=512),
     "revision": dict(type="integer", minimum=1, maximum=2**63 - 1,
                      description="Revision from the first inbox page. Required when offset is above 0."),
@@ -256,16 +257,16 @@ def project(result, op, actor, scope, offset):
         rows = [message(m, actor) for m in rows]
         nxt = result.get("next_offset")
     else:
-        require(isinstance(result["agents"], list) and 1 <= len(result["agents"]) <= 512)
-        members = [profile(a) for a in result["agents"]]
+        members = result["agents"]
+        require(isinstance(members, list) and 1 <= len(members) <= 512)
+        if not offset:
+            # Later pages continue this one. Do not repeat the whole roster.
+            page["agents"] = members = [profile(a) for a in members]
         ids = {a["id"] for a in members}
         require(len(ids) == len(members) and actor in ids)
         rows = [note(m, revision) for m in rows]
         require(all(m["author"] in ids for m in rows))
         nxt = result["next_offset"]
-        if not offset:
-            # Later pages continue this one. Do not repeat the whole roster.
-            page["agents"] = members
     require(len({m["id"] for m in rows}) == len(rows))
     end = offset + len(rows)
     require((nxt is None and end >= total)

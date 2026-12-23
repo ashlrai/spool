@@ -167,7 +167,7 @@ function Forget({app,vault,item}:{app:App;vault:Vault;item:Item}){
     await app.call({op:account?'accountForget':'keyForget',name})
     app.close();app.tell(name+(account?' is removed.':' is forgotten.'))
   })
-  return <Modal app={app} title={(account?'Remove ':'Forget ')+name+'?'}>
+  return <Modal app={app} own title={(account?'Remove ':'Forget ')+name+'?'}>
     <div className="body">{account?<><p><b>{name}</b> and its sign-ins are deleted from this computer. {own.length>0&&'Its keys stay until you forget them: '+own.map(k=>k.name).join(', ')+'.'}</p>
       {account.signed_in.includes('gh')&&<div className="codeBlock">gh keeps its token in the keychain. To take it out, first run:<code>spool as {name} -- gh auth logout</code></div>}</>:
       <p><b>{name}</b> is deleted from this computer. Programs that start from now on do not get it. At its service the key works until you revoke it there.</p>}</div>
@@ -181,7 +181,7 @@ const what={key:'Key',env:'.env file',account:'Account'}
 export function KeySheet({app,vault,item,forget}:{app:App;vault:Vault;item?:Item;forget?:boolean}){
   const [kind,setKind]=useState<keyof typeof what>('key')
   if(item&&forget)return <Forget app={app} vault={vault} item={item}/>
-  if(item)return <Modal key={nameOf(item)} app={app} title={nameOf(item)}>{'account' in item?<AccountForm app={app} vault={vault} old={item}/>:<KeyForm app={app} vault={vault} old={item}/>}</Modal>
+  if(item)return <Modal key={nameOf(item)} app={app} own title={nameOf(item)}>{'account' in item?<AccountForm app={app} vault={vault} old={item}/>:<KeyForm app={app} vault={vault} old={item}/>}</Modal>
   const Form={key:KeyForm,env:EnvForm,account:AccountForm}[kind]
   return <Modal app={app} title="Add a key or an account"><Form app={app} vault={vault}>
     <div className="segmented" role="group" aria-label="What to add">{(Object.keys(what) as (keyof typeof what)[]).map(id=>

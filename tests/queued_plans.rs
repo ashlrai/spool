@@ -312,6 +312,18 @@ fn cancelling_a_plan_retracts_its_published_unclaimed_child() {
 }
 
 #[test]
+fn cancelling_a_plan_with_a_damaged_registration_retracts_its_child() {
+    let d = Shift::blocked();
+    let file = d.root().join(".spool/queue/registered/fix.json");
+    fs::write(&file, "{\"id\":").unwrap();
+    assert_eq!(d.run(&["cancel-plan", "fix"])["status"], "invalid");
+    assert_eq!(d.run(&["status", "seq-fix-1"])["status"], "cancelled");
+    // The damaged file is kept as it was found.
+    assert_eq!(fs::read_to_string(file).unwrap(), "{\"id\":");
+    d.remains_cancelled("invalid");
+}
+
+#[test]
 fn repeated_cancellation_finishes_retraction_without_rewriting_the_plan() {
     use std::os::unix::fs::MetadataExt;
     let d = Shift::blocked();
@@ -356,6 +368,22 @@ fn source_drift_after_a_publication_crash_retracts_the_blocked_child() {
     assert_eq!(report["plans"]["fix"]["status"], "invalid");
     assert_eq!(report["counts"], json!({"cancelled":1}));
     d.remains_cancelled("invalid");
+}
+
+#[test]
+fn restart_retracts_the_blocked_child_of_a_plan_closed_before_a_crash() {
+    for closed in ["cancelled", "invalid"] {
+        let d = Shift::blocked();
+        // Reproduce a crash after the plan was closed, before its child was.
+        d.edit(".spool/queue/registered/fix.json", |t| {
+            t["progress"]["status"] = json!(closed);
+        });
+        // The child still lacks permission, so it never reaches a claim.
+        let report = d.run(&["work"]);
+        assert_eq!(report["plans"]["fix"]["status"], closed);
+        assert_eq!(report["counts"], json!({"cancelled":1}));
+        d.remains_cancelled(closed);
+    }
 }
 
 #[test]

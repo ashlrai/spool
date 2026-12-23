@@ -37,6 +37,36 @@ pub fn select(approved: &Map<String>, stdout: &[u8]) -> Vec<String> {
     d.failed
 }
 
+/// An older edit that failed would only fail again. Name each one once,
+/// newest first, while they fit beside the last.
+fn with_earlier(
+    rec: &Record,
+    prior: u8,
+    edits: &Map<String>,
+    mut writer: String,
+    mut tell: impl FnMut(&[&Map<String>]) -> String,
+) -> String {
+    let mut earlier: Vec<&Map<String>> = vec![];
+    for older in (1..prior).rev() {
+        let start = format!("{older}-writer-");
+        let found = rec.replies.iter().find(|(id, _)| id.starts_with(&start));
+        let Some((_, reply)) = found else {
+            continue;
+        };
+        if reply.edits == *edits || earlier.contains(&&reply.edits) {
+            continue;
+        }
+        earlier.push(&reply.edits);
+        let text = tell(&earlier);
+        if text.len() > LIMIT {
+            earlier.pop();
+            continue;
+        }
+        writer = text;
+    }
+    writer
+}
+
 #[derive(Default)]
 pub struct Feedback {
     pub reader: String,
@@ -76,6 +106,12 @@ impl Feedback {
                         writer = short.into();
                     }
                 }
+                let writer = with_earlier(rec, prior, edits, writer.clone(), |earlier| {
+                    format!(
+                        "{writer} Earlier edits that also failed: {}",
+                        json!(earlier)
+                    )
+                });
                 Self {
                     reader: "Previous proposal failed. Try a different approach.".into(),
                     writer: compact(writer),
@@ -126,28 +162,10 @@ impl Feedback {
                     told = fuller;
                 }
             }
-            writer = told.to_string();
-            // An older edit that failed would only fail again. Name each one
-            // once, newest first, while they fit beside the last.
-            let mut earlier: Vec<&Map<String>> = vec![];
-            for older in (1..prior).rev() {
-                let start = format!("{older}-writer-");
-                let found = rec.replies.iter().find(|(id, _)| id.starts_with(&start));
-                let Some((_, reply)) = found else {
-                    continue;
-                };
-                if reply.edits == *edits || earlier.contains(&&reply.edits) {
-                    continue;
-                }
-                earlier.push(&reply.edits);
+            writer = with_earlier(rec, prior, edits, told.to_string(), |earlier| {
                 told["earlier_edits"] = json!(earlier);
-                let text = told.to_string();
-                if text.len() > LIMIT {
-                    earlier.pop();
-                    continue;
-                }
-                writer = text;
-            }
+                told.to_string()
+            });
         }
         Ok(Self { reader, writer })
     }

@@ -4,7 +4,8 @@
 Stems and round reels, as in the wordmark. Two o's in a row become the endless
 thread, in its own two colors, so every "tool", "loop" and "pool" carries it.
 Text keeps its capitals in the page and shows them as small letters, like the
-name does. Needs fontTools and brotli.
+name does. Figures all take the same room, so they stand in columns. Needs
+fontTools and brotli.
 """
 import math
 from pathlib import Path
@@ -13,16 +14,18 @@ from fontTools.fontBuilder import FontBuilder
 from fontTools.pens.cu2quPen import Cu2QuPen
 from fontTools.pens.ttGlyphPen import TTGlyphPen
 
-OUT = Path(__file__).resolve().parent.parent / "site/spool.woff2"
+ROOT = Path(__file__).resolve().parent.parent
+OUT = ROOT / "site/spool.woff2", ROOT / "desktop/public/fonts/spool.woff2"
 UNIT = 5  # The x-height is 104 in the drawing and 520 in the font.
 TALL, LOW = 148, -50
+FIGURE = 110  # The room that each figure takes.
 # The thread in front and the one behind: on paper, at night and on dye.
 COLORS = [("3f4bd1", "a2afff"), ("a2afff", "5a68dd"), ("ffffff", "8f9bff")]
 
 
 def sweep(x, y, r, a, b):
     """Curves along a circle from one angle to another."""
-    steps = math.ceil(abs(b - a) / 45)
+    steps = math.ceil(abs(b - a) / 90)
     turn = math.radians(b - a) / steps
     k, out = 4 / 3 * math.tan(turn / 4) * r, []
     for i in range(steps):
@@ -76,6 +79,15 @@ def flat(x, y, right, high=24):
     return bar(x, y, y + high, right - x)
 
 
+def away(x, y, a, high, out=48, inner=22):
+    """The thread leaves a reel at this angle, goes on straight, and is cut level at a height."""
+    cos, sin = math.cos(math.radians(a)), math.sin(math.radians(a))
+    on = math.copysign(4, (high - y) / cos)  # It starts a little earlier, so no soft corner shows on the reel.
+    near = [(x + r * cos + sin * on, y + r * sin - cos * on) for r in (out, inner)]
+    far = [(u - sin * (high - v) / cos, high) for u, v in near]
+    return poly(near[0], *far, near[1])
+
+
 def loop():
     """The two o's: one thread crossed round two reels, as draw.py draws it."""
     r, half = 39, 47
@@ -100,6 +112,24 @@ def loop():
     return front, behind
 
 
+def figures():
+    """One height for all, from the same reels, stems and straight thread as the letters."""
+    side = lambda x: poly((x, 47), (x, 101), (x + 26, 101), (x + 26, 47), r=0)
+    six = ring(48, 48, 48, 22) + away(48, 48, 147.6, TALL)
+    return [
+        arc(48, 100, 0, 180, 48, 22) + arc(48, 48, 180, 360, 48, 22) + side(0) + side(70),
+        poly((-1, 105.4), (43.8, TALL), (66, TALL), (66, 0), (40, 0), (40, 108.5), (17, 86.6)),
+        arc(48, 100, -37, 172, 48, 22) + away(48, 100, -37, 0) + flat(0, 0, 94),
+        arc(46, 46.5, -150, 90, 46.5, 20.5) + arc(46, 107.5, -90, 150, 40.5, 14.5) + flat(32, 67, 48, 26),
+        bar(54, 0, TALL) + flat(0, 28, 98) + poly((0, 40), (0, 52), (51, TALL), (80, TALL), (23, 40)),
+        flat(12, 124, 88) + bar(12, 69, TALL) + flat(12, 69, 48, 26) + arc(46, 47.5, -150, 90, 47.5, 21.5),
+        six,
+        poly((0, 124), (0, TALL), (94, TALL), (49, 0), (21.8, 0), (59.5, 124)),
+        ring(46.5, 46.5, 46.5, 20.5) + ring(46.5, 107.5, 40.5, 14.5),
+        ring(48, 100, 48, 22) + away(48, 100, -32.4, 0),
+    ]
+
+
 def letters():
     """Each letter with the space it wants on both sides: round, straight or open."""
     o, n, v, t = 5.5, 7.5, 1, 2.5
@@ -116,21 +146,21 @@ def letters():
         "e": (o, t, arc(52, 52, 0, 310) + flat(20, 43, 103.2, 18)),
         "f": (t, 0, bar(16, 0, 112) + arc(53, 111, 90, 180, 37, 11) + flat(52, 122, 64, 26) + flat(0, 80, 60)),
         "g": (o, n, ring() + bar(78, 1) + arc(52, 2, -148, 0)),
-        "h": (n, n, bar(0, 0, TALL) + arch + bar(70, 0, 57)),
+        "h": (n, n, bar(0, 0, TALL) + arch + bar(70, 0, 60)),
         "i": (n, n, bar(0) + [dot(13, 131.5, 16)]),
         "j": (0, n, bar(8, -14) + arc(-3, -13, -95, 0, 37, 11) + [dot(21, 131.5, 16)]),
         "k": (n, v, bar(0, 0, TALL) + poly((62, 104), (96, 104), (26, 20), (18, 20), (18, 51))
               + poly((68.6, 0), (101, 0), (57.9, 58.3), (38, 60), (28.2, 54.6))),
         "l": (n, n, bar(0, 0, TALL)),
-        "m": (n, n, bar(0) + arc(42, 62, 0, 180, 42, 16) + bar(58, 0, 63) + arc(100, 62, 0, 180, 42, 16) + bar(116, 0, 63)),
-        "n": (n, n, bar(0) + arch + bar(70, 0, 57)),
+        "m": (n, n, bar(0) + arc(42, 62, 0, 180, 42, 16) + bar(58, 0, 66) + arc(100, 62, 0, 180, 42, 16) + bar(116, 0, 66)),
+        "n": (n, n, bar(0) + arch + bar(70, 0, 60)),
         "o": (o, o, ring()),
         "p": (n, o, ring() + bar(0, LOW)),
         "q": (o, n, ring() + bar(78, LOW)),
         "r": (n, 0, bar(0) + arc(50, 54, 90, 180, 50, 24) + flat(49, 78, 63, 26)),
         "s": (o, o, s),
         "t": (t, t, bar(17, 0, 136) + flat(0, 80, 60)),
-        "u": (n, n, bar(70) + arc(48, 48, 180, 360, 48, 22) + bar(0, 47)),
+        "u": (n, n, bar(70) + arc(48, 48, 180, 360, 48, 22) + bar(0, 44)),
         "v": (v, v, poly((0, 104), (28.5, 104), (50, 41.9), (71.5, 104), (100, 104), (64, 0), (36, 0))),
         "w": (v, v, poly((0, 104), (27.5, 104), (45, 40), (61, 104), (87, 104), (103, 40), (120.5, 104), (148, 104),
                          (117, 0), (90, 0), (74, 64), (58, 0), (31, 0))),
@@ -142,6 +172,13 @@ def letters():
         "comma": (o, o, [dot(16, 16, 16)] + poly((14, 14), (32, 16), (16, -26), (0, -26), r=2)),
         "quoteright": (o, o, [dot(16, 132, 16)] + poly((14, 130), (32, 132), (18, 96), (2, 96), r=2)),
         "hyphen": (n, n, flat(0, 41, 44, 22)),
+        "emdash": (n, n, flat(0, 41, 88, 22)),
+        "colon": (o, o, [dot(16, 16, 16), dot(16, 88, 16)]),
+        "ellipsis": (o, o, [dot(16 + 42 * i, 16, 16) for i in range(3)]),
+        "percent": (o, o, ring(30, 118, 30, 11) + ring(118, 30, 30, 11)
+                    + poly((99, TALL), (123, TALL), (49, 0), (25, 0))),
+        "less": (o, o, poly((82, 112), (82, 85), (34, 66), (82, 47), (82, 20), (0, 54), (0, 78))),
+        "greater": (o, o, poly((0, 112), (0, 85), (48, 66), (0, 47), (0, 20), (82, 54), (82, 78))),
         "question": (o, o, arc(44, 104, -52, 172, 44, 18) + bar(31, 44, 74) + [dot(44, 16, 16)]),
         "space": (22, 22, []),
         ".notdef": (n, n, bar(0)),
@@ -153,6 +190,9 @@ def letters():
 
 def main():
     drawn, glyphs, widths = letters(), {}, {}
+    for i, contours in enumerate(figures()):
+        across = [p[0] for c in contours for p in [c[0], *(s[-1] for s in c[1:])]]
+        drawn[f"figure{i}"] = ((FIGURE - min(across) - max(across)) / 2, 0, contours)
     for name, (left, right, contours) in drawn.items():
         ends = [p[0] for c in contours for p in [c[0], *(s[-1] for s in c[1:])]] or [0]
         pen = TTGlyphPen(None)
@@ -165,8 +205,12 @@ def main():
             curved.closePath()
         glyphs[name] = pen.glyph()
         widths[name] = round((left + max(ends) + right) * UNIT) if contours else round((left + right) * UNIT)
+        if name.startswith("figure"):
+            widths[name] = FIGURE * UNIT
     order = [".notdef", *(n for n in drawn if n != ".notdef")]
-    marks = {".": "period", ",": "comma", "'": "quoteright", "\u2019": "quoteright", "-": "hyphen", "?": "question", " ": "space"}
+    marks = {".": "period", ",": "comma", "'": "quoteright", "\u2019": "quoteright", "-": "hyphen", "\u2014": "emdash",
+             "?": "question", ":": "colon", "%": "percent", "\u2026": "ellipsis", "<": "less", ">": "greater", " ": "space"}
+    marks |= {str(i): f"figure{i}" for i in range(10)}
     both = {c: n for n in order if len(n) == 1 for c in (n, n.upper())}
 
     font = FontBuilder(1000, isTTF=True)
@@ -196,9 +240,9 @@ def main():
     font.setupCOLR({"o_o": [("front", 0), ("behind", 1)]}, version=0)
     font.setupCPAL([[tuple(int(c[i : i + 2], 16) / 255 for i in (0, 2, 4)) + (1,) for c in pair] for pair in COLORS])
     font.font.flavor = "woff2"
-    OUT.parent.mkdir(exist_ok=True)
-    font.save(OUT)
-    print(OUT.name, OUT.stat().st_size, "bytes")
+    for file in OUT:
+        font.save(file)
+        print(file.relative_to(ROOT), file.stat().st_size, "bytes")
 
 
 if __name__ == "__main__":

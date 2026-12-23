@@ -51,8 +51,10 @@ struct LastUse {
 // A balance with a distant reset can be spent sooner if every consumer
 // loses access before that reset. Include teams and temporarily unavailable
 // workers here: a busy slot or an empty renewable window can recover.
-// A spent account cap or expiring grant cannot.
-fn last_use(pool: &Pool, source: Source<'_>, workers: &Map<Pace>, at: u64) -> LastUse {
+// A spent account cap or expiring grant cannot. Neither can a renewable
+// window whose full limit is below the cost of one attempt.
+fn last_use(pool: &Pool, data: &Value, workers: &Map<Pace>, at: u64) -> LastUse {
+    let source = Source::Report(data);
     let consumers = pool
         .actions
         .values()
@@ -66,8 +68,11 @@ fn last_use(pool: &Pool, source: Source<'_>, workers: &Map<Pace>, at: u64) -> La
                 .iter()
                 .all(|(id, d)| source.group(pool, id, at).0 >= d.units)
                 && windows.iter().all(|(id, units)| {
-                    !matches!(pool.windows[id], Window::Expires { .. })
-                        || source.window(pool, id, at).0 >= *units
+                    let most = match pool.windows[id] {
+                        Window::Expires { .. } => source.window(pool, id, at).0,
+                        _ => data["windows"][id]["limit"].as_u64().unwrap_or(u64::MAX),
+                    };
+                    most >= *units
                 })
         });
     let mut last = LastUse::default();
@@ -153,7 +158,7 @@ pub(super) fn project(pool: &Pool, data: &Value, workers: &Map<Pace>, at: u64) -
             include(&mut window_costs, key, units);
         }
     }
-    let last = last_use(pool, source, workers, at);
+    let last = last_use(pool, data, workers, at);
     let mut groups: BTreeMap<_, _> = group_costs
         .into_iter()
         .map(|(id, cost)| {

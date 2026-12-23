@@ -661,6 +661,31 @@ fn new_connector_readings_are_reported_when_they_cannot_be_saved() {
     assert!(path.is_file());
 }
 
+#[cfg(unix)]
+#[test]
+fn a_failed_connector_scan_says_how_to_recover() {
+    let p = Pool::new();
+    let offline = ["integrations", "--host", PEER];
+    let refresh = [&offline[..], &["--refresh"]].concat();
+    let next = format!("run integrations --host {PEER} --refresh");
+    // An interrupted write leaves only the start of the file.
+    write(&p.cache("integrations", PEER), r#"{"version":1,"#);
+    let report = p.ok(&offline);
+    let error = report["machines"][PEER]["scan_error"].as_str().unwrap();
+    assert!(error.contains("could not be read"), "{error}");
+    assert!(error.contains(&next), "{error}");
+    p.stub("ssh", &integrations(p.now));
+    let report = p.ok(&refresh);
+    let peer = &report["machines"][PEER];
+    assert_eq!(peer["connectors"], integrations(p.now));
+    assert!(peer.get("scan_error").is_none());
+    p.stub("ssh", &json!({"unexpected":"output"}));
+    let report = p.ok(&refresh);
+    let error = report["machines"][PEER]["scan_error"].as_str().unwrap();
+    assert!(error.contains("scan failed"), "{error}");
+    assert!(error.contains(&next), "{error}");
+}
+
 #[test]
 fn an_unreadable_connector_inventory_is_read_once_for_each_machine() {
     let hosts = ["local", PEER].map(String::from);
@@ -1080,6 +1105,30 @@ fn a_failed_provider_scan_keeps_the_last_catalog() {
     assert_eq!(p.ok(&refresh)["machines"][PEER]["devin"], devin);
     let cached = p.ok(&["providers", "--host", PEER]);
     assert_eq!(cached["machines"][PEER]["devin"], devin);
+}
+
+#[cfg(unix)]
+#[test]
+fn new_account_readings_are_reported_when_they_cannot_be_saved() {
+    let p = Pool::new();
+    let devin = providers(p.now)["devin"].clone();
+    p.stub("ssh", &devin);
+    let refresh = ["providers", "--host", PEER, "--refresh"];
+    // A directory in its place keeps the reading from being written.
+    let path = p.cache("providers", PEER);
+    fs::create_dir_all(&path).unwrap();
+    let report = p.ok(&refresh);
+    let peer = &report["machines"][PEER];
+    assert_eq!(peer["devin"], devin);
+    assert!(peer.get("scan_failed").is_none());
+    let error = peer["cache_error"].as_str().unwrap();
+    assert!(error.contains("refresh again"), "{error}");
+    fs::remove_dir(&path).unwrap();
+    let report = p.ok(&refresh);
+    let peer = &report["machines"][PEER];
+    assert_eq!(peer["devin"], devin);
+    assert!(peer.get("cache_error").is_none());
+    assert!(path.is_file());
 }
 
 #[cfg(unix)]
@@ -1563,6 +1612,39 @@ fn small_peer_clock_lead_stays_fresh_and_rejects_older_reports() {
         p.ok(&["access", "--host", PEER])["machines"][PEER]["fresh"],
         false
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_sign_in_scan_says_how_to_recover() {
+    let p = Pool::new();
+    let offline = ["access", "--host", PEER];
+    let refresh = [&offline[..], &["--refresh"]].concat();
+    let next = format!("run access --host {PEER} --refresh");
+    let path = p.cache("access", PEER);
+    let explains = |args: &[&str], reason: &str| {
+        let report = p.ok(args);
+        let peer = &report["machines"][PEER];
+        assert_eq!(peer["scan_failed"], true);
+        let error = peer["scan_error"].as_str().unwrap();
+        assert!(error.contains(reason), "{error}");
+        assert!(error.contains(&next), "{error}");
+    };
+    // An interrupted write leaves only the start of the file.
+    write(&path, r#"{"version":1,"#);
+    explains(&offline, "could not be read");
+    p.stub("ssh", &json!({"unexpected":"output"}));
+    explains(&refresh, "scan failed: invalid inventory response");
+    // The failed scan left its marker, and no report is saved.
+    fs::remove_file(&path).unwrap();
+    explains(&offline, "did not finish");
+    p.stub("ssh", &sign_ins(p.now));
+    for args in [&refresh[..], &offline] {
+        let report = p.ok(args);
+        let peer = &report["machines"][PEER];
+        assert_eq!(peer["fresh"], true);
+        assert!(peer.get("scan_error").is_none());
+    }
 }
 
 #[cfg(unix)]

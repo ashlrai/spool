@@ -12,6 +12,7 @@ import unittest
 from unittest.mock import patch
 
 import grokbot
+import together
 
 NOW = 1_799_999_000
 PACKET = dict(grokbot.empty("partial"), observed_at=NOW, truncated=True,
@@ -158,6 +159,17 @@ class RosterTests(unittest.TestCase):
             self.assertEqual(launch.call_count, 1)
             self.assertEqual(launch.call_args.args[0], ["/usr/bin/xcode-select", "--print-path"])
 
+    def test_deleted_selected_tools_give_a_hint_and_never_launch_swift(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(grokbot.sys, "platform", "darwin"), \
+                patch.object(grokbot.subprocess, "run") as launch, \
+                patch.object(grokbot.sys, "stderr", new_callable=io.StringIO) as hint:
+            launch.return_value.returncode = 0
+            launch.return_value.stdout = os.fsencode(Path(folder, "gone")) + b"\n"
+            self.assertEqual(grokbot.observe()["state"], "unsupported")
+            self.assertIn("run sudo xcode-select --reset, then retry", hint.getvalue())
+            self.assertEqual(launch.call_count, 1)
+            self.assertEqual(launch.call_args.args[0], ["/usr/bin/xcode-select", "--print-path"])
+
     @unittest.skipUnless(hasattr(os, "O_NOFOLLOW"), "Windows cannot refuse a link")
     def test_helper_swapped_for_a_link_during_the_tools_check_never_runs(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -171,6 +183,7 @@ class RosterTests(unittest.TestCase):
                     helper.symlink_to(other)
                 return subprocess.CompletedProcess([], 0, json.dumps(PACKET).encode())
             with patch.object(grokbot.sys, "platform", "darwin"), patch.object(grokbot, "SWIFT", helper), \
+                    patch.object(grokbot.os.path, "isdir", return_value=True), \
                     patch.object(grokbot.time, "time", return_value=NOW), \
                     patch.object(grokbot.subprocess, "run", side_effect=swap) as launch:
                 self.assertEqual(grokbot.observe(), grokbot.empty("failed"))
@@ -179,6 +192,7 @@ class RosterTests(unittest.TestCase):
 
     def test_process_errors_and_unexpected_fields_are_not_echoed(self):
         with patch.object(grokbot.sys, "platform", "darwin"), patch.object(grokbot.time, "time", return_value=NOW), \
+                patch.object(grokbot.os.path, "isdir", return_value=True), \
                 patch.object(grokbot.subprocess, "run") as launch:
             launch.return_value.returncode = 0
             launch.return_value.stdout = json.dumps(PACKET).encode()
@@ -194,11 +208,5 @@ class RosterTests(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform == "darwin", "macOS Swift fixture")
     def test_exact_visible_sidebar_selectors_never_read_chat_preview_or_main_content(self):
-        options = dict(cwd="/", env={"PATH":"/usr/bin:/bin"}, capture_output=True)
-        if subprocess.run(["/usr/bin/xcode-select","--print-path"], timeout=2, **options).returncode:
-            self.skipTest("No selected Apple developer tools")
         source = Path(grokbot.SWIFT).read_text() + "\n" + FIXTURE
-        result = subprocess.run(["/usr/bin/swift","-D","SPOOL_SYNTHETIC_AX","-"],
-                                input=source.encode(),timeout=45,**options)
-        self.assertEqual(result.returncode,0,result.stderr)
-        self.assertEqual(result.stdout,b"ok\n")
+        self.assertEqual(together.swift(self, "SPOOL_SYNTHETIC_AX", source), b"ok\n")

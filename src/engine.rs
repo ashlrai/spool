@@ -14,7 +14,13 @@ use crate::{
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::json;
-use std::{borrow::Cow, fs, path::Path, thread, time::Instant};
+use std::{
+    borrow::Cow,
+    fs,
+    path::Path,
+    thread,
+    time::{Duration, Instant},
+};
 
 /// What a worker says when it has no answer, and where it got stuck.
 #[derive(serde::Deserialize)]
@@ -66,6 +72,20 @@ impl Attempt<'_> {
 
     fn checkpoint_requested(&self) -> Result<bool> {
         self.queue.map_or(Ok(false), Queue::checkpoint_requested)
+    }
+
+    /// How long to wait for a writer that has no place just now. Another job
+    /// can take it while an answer of this one is checked. Its next place is
+    /// worth about as much time as that answer took.
+    fn patience(&self, rec: &Record, writer: &str) -> Duration {
+        let mut answers = rec
+            .events
+            .iter()
+            .rev()
+            .filter(|e| e["event"] == "reply" && e["detail"]["worker"] == writer);
+        let last = self.queue.and(answers.next());
+        let ms = last.and_then(|e| e["detail"]["elapsed_ms"].as_u64());
+        Duration::from_millis(ms.unwrap_or(0))
     }
 
     fn pause_if_requested(&self, rec: &mut Record, role: &str) -> Result<bool> {
@@ -915,11 +935,13 @@ impl Engine<'_> {
             self.allowed(writer)?;
         }
         let required = || keys.iter().chain(projected_writer);
+        // In a queue, somebody else can take the place right before this.
+        let waits = self.permissions.all_in || queue.is_some();
         if self.permissions.live {
             attempt.recheck()?;
             // A probe starts a program, maybe on another computer. Do not ask
             // a worker whose account cannot take the call anyway.
-            if !self.permissions.all_in {
+            if !waits {
                 let mut ledger = Ledger::load(self.state)?;
                 stage_dispatch(&mut ledger, self.pool, keys, projected_writer, now())?;
             }
@@ -956,7 +978,7 @@ impl Engine<'_> {
                 .and_then(|_| stage_dispatch(&mut trial, self.pool, keys, projected_writer, now()));
             let groups = match admission {
                 Ok(groups) => groups,
-                Err(_) if self.permissions.all_in => {
+                Err(_) if waits => {
                     blocked = true;
                     return Ok(());
                 }
@@ -1344,11 +1366,22 @@ impl Engine<'_> {
     ) -> Result<Record> {
         let dir = run_dir(self.state, id)?;
         let _lease = crate::upkeep::using_tools(self.state)?;
+        // The plan is recorded before any call. A folder without a record was
+        // left by a crash and holds no work, so a fresh run can take it over.
+        let unused = || -> Result<()> {
+            let planned = dir.join("record.json").try_exists()?;
+            ensure!(!planned, "run directory exists, inspect status or resume");
+            Ok(())
+        };
         if fresh {
-            fs::create_dir_all(dir.parent().unwrap())?;
-            fs::create_dir(&dir).context("run directory exists, inspect status or resume")?;
+            unused()?;
+            fs::create_dir_all(&dir)?;
         }
         let _guard = lock(&dir.join("lock"))?;
+        if fresh {
+            // Another process may have planned this run before the lock.
+            unused()?;
+        }
         run(&dir)
     }
 
@@ -1463,8 +1496,9 @@ impl Engine<'_> {
             let revision = self.mission.revision.as_ref();
             let same = revision.is_some_and(|r| r.candidate_sha256 == sha);
             let changed = files != self.files && !same;
+            let check = || self.assess(&files);
             let (passed, ids) = if changed {
-                self.assess(&files)?
+                queue.map_or_else(check, |queue| queue.between_calls(&rec.id, check))?
             } else {
                 // Exact original bytes already failed the frozen baseline.
                 let known = rec.hint_ids.get(&0).filter(|_| !same);

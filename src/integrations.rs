@@ -217,6 +217,17 @@ pub fn observe(pool: &Pool, state: &Path, hosts: &[String], refresh: bool) -> Re
             (saved.flatten(), None)
         });
         let mut machine = json!({"scan_failed":failed,"connectors":connectors,"software":software});
+        if failed {
+            let problem = if refresh {
+                "The connector scan failed; any connectors shown were saved earlier. \
+                 Check that this machine is online and has python3, then"
+            } else {
+                "The saved connector reading could not be read. To replace it,"
+            };
+            machine["scan_error"] = json!(format!(
+                "{problem} run integrations --host {host} --refresh"
+            ));
+        }
         if let Some(error) = unsaved {
             machine["cache_error"] = json!(error);
         }
