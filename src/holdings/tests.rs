@@ -37,6 +37,10 @@ fn read(ledger: &mut Ledger, pool: &Pool, id: &str, left: u16, resets_at: u64, a
 }
 
 fn accounts(pool: &Pool, ledger: &Ledger, at: u64) -> Value {
+    with(pool, ledger, at, &Value::Null)
+}
+
+fn with(pool: &Pool, ledger: &Ledger, at: u64, team: &Value) -> Value {
     let mut usage = meter::snapshot(pool, ledger, at, Default::default()).unwrap();
     crate::leftover::add_report(pool, "no history".as_ref(), &mut usage);
     list(
@@ -46,6 +50,7 @@ fn accounts(pool: &Pool, ledger: &Ledger, at: u64) -> Value {
         &Default::default(),
         &Value::Null,
         &|_| true,
+        team,
     )
 }
 
@@ -418,6 +423,74 @@ fn the_credit_of_duet_is_an_account_of_its_own() {
 }
 
 #[test]
+fn every_persistent_agent_can_be_listed_and_waits_for_nothing() {
+    let plan = json!({"billing":"subscription"});
+    let p = pool(json!({"groups":{
+        "instinct":plan, "grok-bot":plan, "devin-bot":plan, "meta-muse":plan
+    },"resources":{}}));
+    let list = accounts(&p, &Ledger::default(), NOW);
+    assert_eq!(
+        labels(&list),
+        [
+            "Instinct | Persistent agent | - | Instinct | instinct | ",
+            "Grok Bot | Persistent agent | - | xAI | grokbot | ",
+            "Devin Bot | Persistent agent | - | Cognition | devin | ",
+            "Muse | Persistent agent | - | Meta | muse | ",
+        ]
+    );
+    for row in list.as_array().unwrap() {
+        assert_eq!(row["state"], "no_limit", "{row:#}");
+        assert!(row["never_read"].is_null(), "{row:#}");
+    }
+}
+
+#[test]
+fn each_teammate_is_an_account_and_says_what_it_draws_from() {
+    let p = pool(json!({
+        "windows":{"duet-day":{"kind":"observed","limit":100,"max_age_seconds":3600}},
+        "groups":{"devin":{"billing":"subscription"},"dot":{"billing":"subscription"}},
+        "resources":{"devin":worker("devin", "devin")},
+    }));
+    let team = json!({
+        "dot":{"kind":"chatgpt-dot","state":"working","checked_at":NOW},
+        "second":{"kind":"dot","state":"free","checked_at":NOW},
+        "duet":{"kind":"claude-duet","state":"waits","checked_at":NOW},
+        "dev":{"kind":"devin-bot","state":"unseen","checked_at":NOW},
+        "grok":{"kind":"grok-bot","state":"unseen"},
+        "own":{"kind":"codex","name":"Night shift","mark":"codex","state":"free","checked_at":NOW},
+    });
+    let list = with(&p, &Ledger::default(), NOW, &team);
+    let text = |value: &Value| value.as_str().unwrap_or("-").to_owned();
+    let rows = list.as_array().unwrap().iter().map(|a| {
+        let all = [
+            &a["id"],
+            &a["name"],
+            &a["kind"],
+            &a["teammate"]["state"],
+            &a["uses"],
+            &a["fix"],
+        ];
+        all.map(text).join(" | ")
+    });
+    assert_eq!(
+        rows.collect::<Vec<_>>(),
+        [
+            "devin | Devin | Subscription | - | - | -",
+            "claude-duet | Claude Duet | Persistent agent | waits | - | -",
+            "@second | OpenAI Dot (@second) | Persistent agent | free | - | -",
+            "chatgpt-dot | OpenAI Dot | Persistent agent | working | - | -",
+            "grok-bot | Grok Bot | Persistent agent | unseen | grok | refresh",
+            "devin-bot | Devin Bot | Persistent agent | unseen | devin | -",
+            "@own | Night shift | Persistent agent | free | - | -",
+        ]
+    );
+    assert_eq!(one(&list, "Claude Duet")["limits"][0]["id"], "duet-day");
+    // What a person has to do once stands only where nothing was seen of it.
+    let needs = |name: &str| one(&list, name)["note"].is_string();
+    assert!(needs("Devin Bot") && !needs("OpenAI Dot") && !needs("Grok Bot"));
+}
+
+#[test]
 fn a_dot_has_no_limit_to_read_and_says_what_counts_instead() {
     let of = |group: &str, resources: Value| {
         let plan = json!({"billing":"subscription"});
@@ -433,10 +506,9 @@ fn a_dot_has_no_limit_to_read_and_says_what_counts_instead() {
             ["OpenAI Dot | Persistent agent | - | OpenAI | chatgpt-dot | "]
         );
         assert_eq!(dot["state"], "no_limit");
-        // It waits for no reading, so it does not stand among those that do.
-        for nothing in ["note", "fix"] {
-            assert!(dot[nothing].is_null(), "{nothing}: {dot:#}");
-        }
+        // Nothing it left itself says that it is there, so this says what it needs.
+        assert_eq!(dot["fix"], "agent");
+        assert!(dot["note"].as_str().unwrap().contains("GitHub"), "{dot:#}");
         let about = dot["about"].as_str().unwrap();
         for part in ["Codex or ChatGPT Work", "in a day", "OpenAI chooses"] {
             assert!(about.contains(part), "{about}");
@@ -559,7 +631,7 @@ fn an_account_nobody_can_use_says_why() {
     });
     let states = |out: &[&str]| -> Vec<_> {
         let out = out.iter().map(|id| (*id).to_owned()).collect();
-        let list = list(&p, &l, &usage, &out, &seen, &|_| true);
+        let list = list(&p, &l, &usage, &out, &seen, &|_| true, &Value::Null);
         let rows = list.as_array().unwrap().iter();
         rows.map(|a| {
             format!(
@@ -624,7 +696,15 @@ fn what_was_never_read_keeps_its_place_and_says_what_helps() {
     let usage = meter::snapshot(&p, &l, NOW, Default::default()).unwrap();
     let rows = |has: &[&str]| -> Vec<String> {
         let has = |key: &str| has.contains(&key);
-        let list = list(&p, &l, &usage, &Default::default(), &Value::Null, &has);
+        let list = list(
+            &p,
+            &l,
+            &usage,
+            &Default::default(),
+            &Value::Null,
+            &has,
+            &Value::Null,
+        );
         let text = |value: &Value| value.as_str().unwrap_or("-").to_owned();
         let rows = list.as_array().unwrap().iter();
         rows.map(|a| {

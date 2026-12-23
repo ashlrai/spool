@@ -2,7 +2,7 @@ import { type Locator, type Page } from '@playwright/test'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, test } from './app'
-import type { Account, Activity, Limit, Operation, Snapshot, Uses, Worker } from '../src/types'
+import type { Account, Activity, Limit, Operation, Snapshot, Uses, Worker, Teammate } from '../src/types'
 
 // Synthetic accounts only. No engine, account or provider is contacted.
 test.use({timezoneId:'America/Los_Angeles',locale:'en-US'})
@@ -27,7 +27,9 @@ const duet:Account={id:'claude-duet',name:'Claude Duet',kind:'Persistent agent',
 const credit:Account={id:'anthropic',name:'Anthropic organization',kind:'Organization',maker:'Anthropic',mark:'anthropic',state:'ready',groups:['anthropic'],workers:['anthropic'],
   about:'It pays for calls with an API key and is not part of a subscription.',
   limits:[{id:'anthropic-grant',name:'Credit',state:'current',percent_left:62,ends_at:now+12*day+5*hour,read_at:now-40,tightest:true}]}
-const bot=(id:string,name:string,mark:string,maker:string):Account=>({id,name,kind:'Persistent agent',maker,mark,state:'no_limit',groups:[],workers:[],limits:[]})
+/** A persistent agent. Without a sign of it, there is a way to connect it. */
+const bot=(id:string,name:string,mark:string,maker:string,teammate?:Partial<Teammate>,uses?:string):Account=>({id,name,kind:'Persistent agent',maker,mark,state:'no_limit',groups:[],workers:[],limits:[],uses,
+  ...teammate?{teammate:{kind:id,state:'free',open:[],checked_at:now-60,...teammate}}:{fix:'agent'}})
 const here:Account={id:'local',name:'This computer',kind:'Local model',state:'ready',groups:['local'],workers:['local'],limits:[]}
 const more:Account[]=[
   {id:'antigravity',name:'Antigravity',kind:'Subscription',maker:'Google',mark:'antigravity',tool:'Antigravity',state:'ready',groups:['google'],workers:['antigravity'],
@@ -43,7 +45,12 @@ const never:Account[]=[
 const [antigravity,devin]=more,[grok,glm,openai]=never
 const all=[claude,codex,grok,devin,antigravity,glm,duet,bot('chatgpt-dot','OpenAI Dot','chatgpt-dot','OpenAI'),openai,credit,here]
 /** What the owner of a full pool has: every plan, agent, organization and computer at once. */
-const full=[...all.slice(0,8),bot('instinct','Instinct','instinct','Instinct'),bot('grok-bot','Grok Bot','grok','xAI'),bot('devin-bot','Devin Bot','devin','Cognition'),...all.slice(8)]
+const pull=(number:number,title:string)=>({number,title,url:'https://github.com/OWNER/REPO/pull/'+number})
+const full=[...all.slice(0,6),{...duet,teammate:{kind:'claude-duet',state:'free' as const,open:[],checked_at:now-60,seen:'Pushed to #7',seen_at:now-2*hour}},
+  bot('chatgpt-dot','OpenAI Dot','chatgpt-dot','OpenAI',{state:'working',seen:'Pushed to #12',seen_at:now-720,url:pull(12,'').url,open:[pull(12,'Read the page in one step'),pull(14,'Say which file is missing')]}),
+  bot('instinct','Instinct','instinct','Instinct',{seen:'Opened #9',seen_at:now-5*hour}),
+  bot('grok-bot','Grok Bot','grokbot','xAI',{state:'waits',asks:'Waiting for a key of the test server',seen:'Wrote in #5',seen_at:now-hour},'grok'),
+  bot('devin-bot','Devin Bot','devin','Cognition',{state:'unseen',seen:'Opened #2',seen_at:now-9*day},'devin'),...all.slice(8)]
 
 const uses=(name:string,more='',from:Uses['from']['model']='tool'):Uses=>({name,more:more||null,words:(name+' '+more).trim(),title:(name+' '+more).trim(),exact:true,mark:'claude',model:'id-of-'+name,effort:more||null,fast:false,from:{model:from}})
 const runs:Record<string,Partial<Worker>>={claude:{uses:uses('Opus 5.6','high')},'claude-fable':{uses:uses('Fable 5.2')},codex:{uses:{...uses('GPT-6.3-Astra','extra high, fast','command'),mark:'openai'}},
@@ -116,7 +123,7 @@ for(const width of [1280,1920])test('every account has one row under the places,
   expect(mine.y-last.y-last.height).toBeLessThan(24)
   // The groups say what an account is. The columns are named once, and again where they mean something else.
   await expect(headings(pool)).toHaveText(['Subscriptionsleftresets','Persistent agents','Organizationsleftends','Local models'])
-  await expect(pool.locator('.account')).toHaveText(['Claude54%3d','Codex31%4d','Grok1 busyConnect','Devin78%5d','Antigravity1.8%4d','GLM LiteAdd key','Duet74%, 21h old','Dot','OpenAIConnect','Anthropic62%12d','This computerready'])
+  await expect(pool.locator('.account')).toHaveText(['Claude54%3d','Codex31%4d','Grok1 busyConnect','Devin78%5d','Antigravity1.8%4d','GLM LiteConnect','Duet74%, 21h old','DotConnect','OpenAIConnect','Anthropic62%12d','This computerready'])
   // The row has little room, but who cannot see it hears all of it.
   await expect(account('Codex subscription')).toHaveAccessibleName('Codex subscription, Weekly 31% left, resets in 4d 0h, out in 28h')
   await expect(account('Grok subscription')).toHaveAccessibleName('Grok subscription, Weekly not read. Connect its usage page')
@@ -147,12 +154,34 @@ for(const width of [1280,1920])test('every account has one row under the places,
 test('every account of a full pool is in sight at once in a usual window',async({page})=>{
   await page.setViewportSize({width:1372,height:877})
   const {pool,errors}=await open(page,{accounts:full,busy:['claude','grok']})
-  await expect(headings(pool)).toHaveText(['Subscriptionsleftresets','Persistent agents','Organizationsleftends','Local models'])
+  await expect(headings(pool)).toHaveText(['Subscriptionsleftresets','Persistent agentsleft','Organizationsleftends','Local models'])
   await expect(pool.locator('.account')).toHaveCount(14)
   await shot(page,'full')
   for(const row of await pool.locator('.account').all())await expect(row).toBeInViewport({ratio:.99})
   await expect(pool.locator('.poolMore')).toHaveCount(0)
   expect(await pool.locator('.poolList').evaluate(e=>e.scrollHeight<=e.clientHeight)).toBe(true)
+  expect(errors).toEqual([])
+})
+
+test('a persistent agent says whether it is there, and what it draws from',async({page})=>{
+  await page.setViewportSize({width:1372,height:877})
+  const {pool,account,tip,errors}=await open(page,{accounts:full}),rows=pool.getByRole('region',{name:'Persistent agents'})
+  // Only something it left itself says so. The one with limits has what is left beside it.
+  await expect(rows.locator('.account')).toHaveText(['DuetConnected74%','DotWorking','InstinctConnected','Grok BotWaits for you','Devin BotNot seen'])
+  await expect(rows.getByRole('heading')).toHaveText('Persistent agentsleft')
+  await expect(rows.locator('.strand')).toHaveCount(1)
+  expect(await cutOff(rows.locator('.account>:not(.threads,:first-child)'))).toEqual([])
+  await expect(account('Claude Duet')).toHaveAccessibleName('Claude Duet, connected, Weekly credit 74% left, resets in 2d 23h, 21h old')
+  await expect(account('Devin Bot')).toHaveAccessibleName('Devin Bot, not seen for a week')
+  await account('OpenAI Dot').hover()
+  await expect(tip).toContainText('Working. Pushed to #12 12m ago.')
+  await expect(tip.getByRole('listitem')).toHaveText(['#12 Read the page in one step','#14 Say which file is missing'])
+  await shot(page,'agents')
+  await account('Grok Bot').hover()
+  await expect(tip).toContainText('Waits for you: “Waiting for a key of the test server”.')
+  await expect(tip).toContainText('Uses the Grok subscription.')
+  await account('Devin').hover()
+  await expect(tip).toContainText('Devin Bot draws from it too')
   expect(errors).toEqual([])
 })
 
@@ -250,7 +279,7 @@ test('what has no number says why, and one click does what helps',async({page})=
   await account('Codex subscription').click()
   await expect(page.getByRole('dialog')).toContainText('codex login')
   await page.keyboard.press('Escape')
-  await expect(account('GLM Lite')).toHaveText('GLM LiteAdd key')
+  await expect(account('GLM Lite')).toHaveText('GLM LiteConnect')
   await account('GLM Lite').hover()
   await expect(tip).toContainText('Its terms allow only supported tools such as that.')
   await account('GLM Lite').click()

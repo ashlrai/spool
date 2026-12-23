@@ -51,8 +51,6 @@ struct Known {
 static KNOWN: LazyLock<Vec<Known>> = LazyLock::new(|| {
     let mut all = vec![
         Known { ids: vec!["claude", "fable", "opus", "sonnet", "haiku"], name: "Claude subscription", maker: "Anthropic", mark: "claude-code", tool: Some("Claude Code"), key: None },
-        Known { ids: vec!["claude-duet", "duet"], name: "Claude Duet", maker: "Anthropic", mark: "claude-duet", tool: None, key: None },
-        Known { ids: vec!["chatgpt-dot", "openai-dot", "dot"], name: "OpenAI Dot", maker: "OpenAI", mark: "chatgpt-dot", tool: None, key: None },
         Known { ids: vec!["codex", "chatgpt"], name: "Codex subscription", maker: "OpenAI", mark: "codex", tool: Some("Codex"), key: None },
         Known { ids: vec!["grok"], name: "Grok subscription", maker: "xAI", mark: "grok", tool: Some("Grok Build"), key: None },
         Known { ids: vec!["devin", "devin-pro", "devin-max", "devin-included"], name: "Devin", maker: "Cognition", mark: "devin", tool: Some("Devin"), key: None },
@@ -65,11 +63,11 @@ static KNOWN: LazyLock<Vec<Known>> = LazyLock::new(|| {
         Known { ids: vec!["openrouter"], name: "OpenRouter", maker: "OpenRouter", mark: "openrouter", tool: None, key: Some("OPENROUTER_API_KEY") },
     ];
     all.extend(agents::ALL.iter().filter(|agent| agent.kind.is_some()).map(|agent| Known {
-        ids: [Some(agent.id.as_str()), agent.program.as_deref()].into_iter().flatten().collect(),
+        ids: [Some(&agent.id), agent.program.as_ref()].into_iter().flatten().chain(&agent.also).map(String::as_str).collect(),
         name: &agent.name,
         maker: agent.maker.as_deref().unwrap_or(&agent.name),
         mark: &agent.mark,
-        tool: Some(&agent.name),
+        tool: (!agent.persistent()).then_some(&agent.name),
         key: None,
     }));
     all
@@ -88,6 +86,11 @@ fn known(id: &str) -> Option<(usize, &str)> {
         .filter_map(|(n, own)| Some((own.len(), n, rest(own)?)))
         .max_by_key(|(length, ..)| *length)
         .map(|(_, n, rest)| (n, rest))
+}
+
+/// An agent with a computer of its own. Nobody here starts it.
+fn persistent(n: usize) -> Option<&'static agents::Agent> {
+    agents::get(KNOWN[n].ids[0]).filter(|agent| agent.persistent())
 }
 
 /// The row for a group. A plan that is called after its maker is not the organization
@@ -222,9 +225,15 @@ struct View<'a> {
     has: &'a dyn Fn(&str) -> bool,
 }
 
+/// The row for what a teammate is.
+fn kind(mate: &Value) -> Option<usize> {
+    let (n, rest) = known(mate["kind"].as_str()?)?;
+    (rest.is_empty() && persistent(n).is_some()).then_some(n)
+}
+
 /// Every account of a pool. `signed_out` are the workers whose program asks for a
-/// sign-in, `seen` is what a probe said of each worker, and `has` tells whether a
-/// worker would get a key of that name.
+/// sign-in, `seen` is what a probe said of each worker, `has` tells whether a
+/// worker would get a key of that name, and `team` how each teammate is.
 pub(crate) fn list(
     pool: &Pool,
     ledger: &Ledger,
@@ -232,6 +241,7 @@ pub(crate) fn list(
     signed_out: &BTreeSet<String>,
     seen: &Value,
     has: &dyn Fn(&str) -> bool,
+    team: &Value,
 ) -> Value {
     let id = |n: usize| KNOWN[n].ids[0];
     let mut groups = BTreeMap::<&str, Vec<&String>>::new();
@@ -263,6 +273,19 @@ pub(crate) fn list(
         };
         home.entry(window).or_insert(of);
     }
+    // A teammate is an account too, also where nothing here draws from it. One more of
+    // the same kind has a row of its own.
+    let team = team.as_object().into_iter().flatten();
+    let team: Vec<_> = team
+        .map(|(name, mate)| (format!("@{name}"), mate))
+        .collect();
+    let mut mates = BTreeMap::<&str, &Value>::new();
+    for (name, mate) in &team {
+        let own = kind(mate)
+            .map(|n| id(n))
+            .filter(|id| !mates.contains_key(id));
+        mates.insert(own.unwrap_or(name), mate);
+    }
     let view = View {
         pool,
         ledger,
@@ -270,7 +293,8 @@ pub(crate) fn list(
         has,
         at: usage["as_of"].as_u64().unwrap_or(0),
     };
-    let ids: BTreeSet<_> = groups.keys().chain(home.values()).copied().collect();
+    let ids = groups.keys().chain(home.values()).chain(mates.keys());
+    let ids: BTreeSet<_> = ids.copied().collect();
     let mut found: Vec<_> = ids
         .into_iter()
         .filter_map(|id| {
@@ -282,6 +306,7 @@ pub(crate) fn list(
                 id,
                 groups.get(id).map_or(&[], Vec::as_slice),
                 &windows.collect::<Vec<_>>(),
+                mates.get(id).copied(),
             )
         })
         .collect();
@@ -348,6 +373,7 @@ impl View<'_> {
         id: &'a str,
         groups: &[&String],
         windows: &[&str],
+        mate: Option<&Value>,
     ) -> Option<Account<'a>> {
         let pool = self.pool;
         let draws = |r: &Resource, window: &str| {
@@ -387,10 +413,17 @@ impl View<'_> {
         let mut limits: Vec<_> = limits.into_iter().map(|(.., row)| row).collect();
         let billing = groups.first().map(|id| pool.groups[*id].billing.as_str());
         let local = billing == Some("local");
+        let agent = match mate {
+            Some(mate) => kind(mate),
+            None => known(id).map(|(n, _)| n),
+        };
+        let agent = agent.and_then(|n| Some((n, persistent(n)?)));
         // Nothing says what is left of a dot, so there is nothing to wait for either.
-        let dot = is(id, "chatgpt-dot") && limits.is_empty();
+        let dot = (mate.is_some() || agent.is_some())
+            && agent.is_none_or(|(n, _)| KNOWN[n].mark != "claude-duet")
+            && limits.is_empty();
         let nobody = members.is_empty();
-        if on.is_empty() && limits.is_empty() && (local || nobody && !dot) {
+        if on.is_empty() && limits.is_empty() && (local || nobody && !dot && mate.is_none()) {
             return None;
         }
         let read = limits.iter().any(|row| row["state"] != "unread");
@@ -435,9 +468,9 @@ impl View<'_> {
         }
         let mut using = if on.is_empty() { &members } else { &on }.iter();
         let provider = using.find_map(|(_, r)| integrations::adapter(r, "").1);
-        let by_name = groups
-            .iter()
-            .find_map(|id| plan(pool, id))
+        let by_name = agent.filter(|_| mate.is_some()).map(|(n, _)| (n, ""));
+        let by_name = by_name
+            .or_else(|| groups.iter().find_map(|id| plan(pool, id)))
             .or_else(|| plan(pool, id));
         let what = by_name.or_else(|| {
             let by_window = || windows.iter().find_map(|window| known(parts(window).0));
@@ -470,7 +503,8 @@ impl View<'_> {
         };
 
         let given = groups.iter().find_map(|id| pool.groups[*id].name.clone());
-        let named = given.is_some() || what.is_some() && by_name.is_some();
+        let named = given.is_some() || what.is_some() && by_name.is_some() && !id.starts_with('@');
+        let given = given.or_else(|| Some(mate?["name"].as_str()?.to_owned()));
         let mut place = members.iter().filter_map(|(_, r)| r.computer());
         let place = place
             .next()
@@ -484,7 +518,7 @@ impl View<'_> {
         });
         let model = |r: &Resource| r.follow.is_some() || r.argument(|a| a == "--model").is_some();
         let kind = match billing {
-            _ if matches!(mark, Some("claude-duet" | "chatgpt-dot")) => "Persistent agent",
+            _ if mate.is_some() || agent.is_some() => "Persistent agent",
             _ if row.is_some_and(|k| k.name.ends_with(" organization")) => "Organization",
             Some("credit") => "API credit",
             Some("api") => "API key",
@@ -497,10 +531,10 @@ impl View<'_> {
             (_, Some("chatgpt-dot")) => {
                 "Talking to it takes nothing from the limits of ChatGPT. Tasks it starts in Codex or ChatGPT Work do. OpenAI also limits how much it can do in a day, and Spool has no number for that. It works on a computer of its own in the cloud, and OpenAI chooses its models."
             }
-            ("Persistent agent", _) if self.at < DUET_OFFER => {
+            (_, Some("claude-duet")) if self.at < DUET_OFFER => {
                 "Its promotional credit is spent before the plan. When it or its 24-hour part is used up, Duet draws from the same Claude plan as chat and Claude Code. What is left at the weekly reset is lost. The offer ends on January 8, 2027."
             }
-            ("Persistent agent", _) => {
+            (_, Some("claude-duet")) => {
                 "When its credit is used up, Duet draws from the same Claude plan as chat and Claude Code. The offer was to end on January 8, 2027."
             }
             ("Organization", _) if billing == Some("api") => PAID,
@@ -514,12 +548,24 @@ impl View<'_> {
             ("Subscription", Some("codex")) => {
                 "It is part of the ChatGPT plan. Tasks that a dot starts in Codex or ChatGPT Work draw from it too."
             }
+            ("Subscription", Some("grok")) => {
+                "Grok, Grok Build and Grok Bot share one week in the X subscription."
+            }
             ("Subscription", Some("zai")) => {
                 "It runs inside Claude Code, pointed at Z.ai. Its terms allow only supported tools such as that."
             }
             _ => "",
         };
+        // Only something it left itself says that an agent is there.
+        let away = match mate {
+            Some(mate) => mate["state"] == "unseen" && mate["checked_at"].is_u64(),
+            None => dot,
+        };
+        let needs = agent.and_then(|(_, agent)| agent.needs.as_deref());
         let note = match state {
+            _ if mate.is_some() || state == "no_limit" => needs
+                .filter(|_| away)
+                .map_or(String::new(), |needs| format!("{needs}.")),
             "needs_key" => format!(
                 "It needs the key {}, and Spool has none.",
                 key.unwrap_or_default()
@@ -529,8 +575,13 @@ impl View<'_> {
             _ => String::new(),
         };
         let fix = match state {
+            // How it is stands in its row. What reads a limit of it stands with that.
+            _ if mate.is_some() => mate
+                .filter(|mate| mate["checked_at"].is_null())
+                .map(|_| "refresh"),
             "needs_key" => Some("key"),
             "off" => Some("turn_on"),
+            "no_limit" => away.then_some("agent"),
             _ => windows.first().map(|id| self.source(id)).filter(|_| never),
         };
         let offer = self.ledger.claude_offer.as_ref().filter(|_| id == "claude");
@@ -545,11 +596,12 @@ impl View<'_> {
                 place != Some(LOCAL),
             ),
             row: json!({
-                "id":id,"kind":kind,"maker":row.map(|k| k.maker),"mark":mark.or(provider),
+                "id":id,"kind":kind,"maker":row.map(|k| k.maker),"mark":mate.and_then(|mate| mate["mark"].as_str()).or(mark).or(provider),
                 "tool":row.and_then(|k| k.tool).filter(|_| kind == "Subscription"),
                 "about":(!about.is_empty()).then_some(about),"state":state,
                 "note":(!note.is_empty()).then_some(note),
                 "needs_key":key,"fix":fix,
+                "teammate":mate,"uses":agent.and_then(|(_, agent)| agent.uses.as_ref()),
                 "paused_until":paused.filter(|_| state == "paused"),
                 "free_reset":offer.and_then(|offer| offer.free_reset(sha, self.at)),
                 "groups":groups,"workers":on.iter().map(|(id, _)| id).collect::<Vec<_>>(),

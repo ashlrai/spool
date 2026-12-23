@@ -29,6 +29,10 @@
 .account>em{grid-column:4/-1}
 .account>.help{color:var(--brand)}
 .account:hover>.help{text-decoration:underline}
+/* A persistent agent: whether it is there, and what is left where it has a limit. */
+.mate>span:not(.threads,.ring){grid-column:4/-1}
+.mate.working>:is(small,em){color:var(--good)}
+.mate.waits>em{color:var(--warn)}
 /* What is left of the limit to watch, and thinner below it that of the other one. */
 .threads{grid-area:2/2/3/-1;align-self:start;display:grid;gap:1px;margin-left:4px;--thread-width:3px}
 .threads .strand+.strand{--thread-width:2px}

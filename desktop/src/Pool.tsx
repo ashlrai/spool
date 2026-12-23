@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react'
 import { ChevronDown, ChevronUp, Ellipsis } from 'lucide-react'
-import { arranged, drawn, glance, helpFor, resting, roughly, said, spoken, tightest } from './accounts'
+import { arranged, drawn, glance, helpFor, resting, roughly, said, spoken, tightest, mood } from './accounts'
 import { Brand } from './brands'
 import { PoolSettings, useSort } from './Customize'
 import type { LayoutState } from './layout'
@@ -69,9 +69,9 @@ export function Pool({app,state}:{app:App;state:LayoutState}){
         onClick={()=>setOpen(!open)}><Ellipsis size={17}/></button></header>
     {open&&<div className="poolMenu customizeBody" role="group" aria-label="Arrange the resource pool" ref={menu}><PoolSettings app={app} state={state}/></div>}
     <div className="poolList" onKeyDown={keys} onScroll={count} ref={list}>{visible.map(g=>{
-      const {name,rows}=g,known=numbers(rows),ends=known.length>0&&known.every(l=>l!.ends_at)
+      const {name,rows}=g,known=numbers(rows),ends=known.length>0&&known.every(l=>l!.ends_at),agents=rows.every(a=>a.teammate)
       return <section key={name} aria-label={name}>
-        {!mini&&<h3>{name}{(g===top||ends)&&<><span>{pool.used?'used':'left'}</span><span>{ends?'ends':'resets'}</span></>}</h3>}
+        {!mini&&<h3>{name}{agents?known.length>0&&<><span/><span>{pool.used?'used':'left'}</span></>:(g===top||ends)&&<><span>{pool.used?'used':'left'}</span><span>{ends?'ends':'resets'}</span></>}</h3>}
         {rows.map(a=><div key={a.id} className={drag===a.id?'moving':undefined} {...row(a.id)}>
           <Row app={app} a={a} mini={mini} used={pool.used} quiet={open||drag!==null} stop={a.id===stop} onStop={()=>setAt(a.id)}/></div>)}
       </section>})}
@@ -84,15 +84,15 @@ export function Pool({app,state}:{app:App;state:LayoutState}){
 }
 
 function Row({app,a,mini,used,quiet,stop,onStop}:{app:App;a:Account;mini:boolean;used:boolean;quiet:boolean;stop:boolean;onStop:()=>void}){
-  const {now}=app,s=app.snapshot!,l=tightest(a),help=helpFor(a),threads=drawn(a)
+  const {now}=app,s=app.snapshot!,l=tightest(a),mate=a.teammate,help=helpFor(a),threads=drawn(a)
   const busy=a.groups.reduce((n,id)=>n+(s.groups[id]?.active??0),0),{known,word,number,time}=glance(a,now,used,busy)
   const {on,tip}=useTip(()=><AccountTip s={s} a={a} now={now} used={used}/>,quiet)
-  const open=()=>help?help[2](app,a):a.limits.length?app.navigate('usage'):a.workers.length===1?app.open({type:'agent',id:a.workers[0]}):app.navigate('agents')
-  return <><button className={'account'+(resting(a)?' resting':'')+(threads.length?'':' plain')} data-thread={a.mark??''} data-account={a.id} aria-label={spoken(a,now,used)+(help?'. '+help[1]:'')}
+  const open=()=>help?help[2](app,a):mate?.url?app.copy(mate.url):a.limits.length?app.navigate('usage'):a.workers.length===1?app.open({type:'agent',id:a.workers[0]}):app.navigate('agents')
+  return <><button className={'account'+(resting(a)?' resting':'')+(threads.length?'':' plain')+(mate?' mate '+mate.state:'')} data-thread={a.mark??''} data-account={a.id} aria-label={spoken(a,now,used)+(help?'. '+help[1]:mate?.url?'. Copy the link to that':'')}
     aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" tabIndex={stop?0:-1} onClick={open} {...on} onFocus={e=>{onStop();on.onFocus?.(e)}}>
     {mini?<Ring a={a}/>:<><Brand id={a.mark??'local'} size={17}/><b>{short(a)}</b>
       {known&&<small>{known}</small>}
-      {word?<em className={help?'help':undefined}>{word}</em>:<><span className={l?.runs_out_at?'warn':undefined}>{number}</span><time>{time&&roughly(time)}</time></>}
+      {word?<em className={help?'help':undefined}>{word}</em>:<><span className={l?.runs_out_at?'warn':undefined}>{number}</span>{!mate&&<time>{time&&roughly(time)}</time>}</>}
       {threads.length>0&&<span className="threads">{threads.map(l=><Strand key={l.id} l={l}/>)}</span>}</>}
   </button>{tip}</>
 }
@@ -106,7 +106,7 @@ function Strand({l}:{l:Limit}){
 function Ring({a}:{a:Account}){
   const [l,second]=drawn(a)
   return <span className={'ring '+(l?.state??'')}>{l&&<RingThread left={l.percent_left} second={second?.percent_left}/>}
-    <Brand id={a.mark??'local'} size={17}/>{a.state==='signed_out'&&<em>!</em>}</span>
+    <Brand id={a.mark??'local'} size={17}/>{(a.state==='signed_out'||a.teammate?.state==='waits')&&<em>!</em>}</span>
 }
 
 /** "Friday 6:00 PM", or "at 6:00 PM" where that is today. */
@@ -116,6 +116,14 @@ function clock(at:number,now:number){
   return Math.abs(at-now)<6*86400?day.toLocaleDateString('en-US',{weekday:'long'})+' '+hours:day.toLocaleDateString('en-US',{month:'long',day:'numeric'})+', '+hours
 }
 const tidy=(text:string)=>text.replace(/'/g,'’')
+
+/** What says that a persistent agent is there. Its words and titles are those of others, so they are only text. */
+function Signs({a,now}:{a:Account;now:number}){
+  const {state,seen,seen_at,asks,open,failed}=a.teammate!,word=mood(a)!
+  return <><p className={state==='waits'?'warn':undefined}>{word[0].toUpperCase()+word.slice(1)}{asks&&': “'+tidy(asks)+'”'}. {seen_at&&(seen??'Seen')+' '+(now-seen_at<60?'just now':roughly(now-seen_at)+' ago')+'. '}
+    {failed&&'GitHub did not answer the last time.'}</p>
+    {open.length>0&&<ul>{open.slice(0,4).map(o=><li key={o.url}><b>#{o.number}</b> {o.title}</li>)}{open.length>4&&<li>and {open.length-4} more</li>}</ul>}</>
+}
 
 /** All there is to know about an account. There is nothing in it to click. */
 function AccountTip({s,a,now,used}:{s:Snapshot;a:Account;now:number;used:boolean}){
@@ -130,11 +138,13 @@ function AccountTip({s,a,now,used}:{s:Snapshot;a:Account;now:number;used:boolean
     const state=workerState(s,id,s.workers[id]).toLowerCase()
     idle.set(state,[...idle.get(state)??[],workerName(id)])
   }
+  const others=s.accounts?.filter(o=>o.uses===a.id)??[],uses=s.accounts?.find(o=>o.id===a.uses)
   return <div className="accountTip" data-thread={a.mark??''}>
     <header><Brand id={a.mark??'local'} size={22}/><span><b>{a.name}</b>
       <small>{a.kind}{a.maker&&a.maker!==a.name&&' from '+a.maker}{a.tool&&a.tool!==a.name&&', through '+a.tool}</small></span></header>
     {a.state==='signed_out'&&<p className="warn">It needs a sign-in.{login&&' Run '+login+' on '+hostIn(hostName(first.peer))+'.'}</p>}
     {a.paused_until&&<p className="warn">A call was refused. Spool uses it again {clock(a.paused_until,now)}, in {duration(a.paused_until-now)}.</p>}
+    {a.teammate&&<Signs a={a} now={now}/>}
     {a.limits.map(l=>{
       const end=l.resets_at??l.ends_at,over=l.state==='ended'||l.state==='started_over'
       return <section key={l.id} className={l.state}>
@@ -149,10 +159,12 @@ function AccountTip({s,a,now,used}:{s:Snapshot;a:Account;now:number;used:boolean
       </section>})}
     {(at||help)&&<p>{at&&read(at)}{help&&tidy(help)}</p>}
     {a.free_reset&&<p>There is a free reset. It can be used until {clock(a.free_reset.use_by,now).replace(/^at /,'')}.</p>}
-    {(jobs.length>0||idle.size>0)&&<ul>
+    {(jobs.length>0||idle.size>0||others.length>0)&&<ul>
       {jobs.slice(0,4).map(([name,job])=><li key={name+job}><b>{name}</b> works on {job}</li>)}
       {jobs.length>4&&<li>and {jobs.length-4} more</li>}
-      {[...idle].map(([state,names])=><li key={state}><b>{names.join(', ')}</b> {state}</li>)}</ul>}
+      {[...idle].map(([state,names])=><li key={state}><b>{names.join(', ')}</b> {state}</li>)}
+      {others.map(o=><li key={o.id}><b>{o.name}</b> draws from it too</li>)}</ul>}
+    {uses&&<p>Uses the {uses.name.replace(/ subscription$/,'')} subscription.</p>}
     {[a.note,a.about].map(text=>text&&<p key={text}>{tidy(text)}</p>)}
   </div>
 }

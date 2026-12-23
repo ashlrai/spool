@@ -688,6 +688,7 @@ pub fn usage(
         &signed_out,
         &Value::Null,
         &crate::vault::has,
+        &crate::teammates::view(pool, state, now()),
     );
     Ok(usage)
 }

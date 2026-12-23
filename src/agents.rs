@@ -1,5 +1,6 @@
-//! One table of agents, with a line for each. Those with a `kind` need nothing
-//! else: `--connect NAME --project REPOSITORY` writes their worker from it.
+//! One table of agents, with a line for each. Those of the kind `acp` or `command`
+//! need nothing else: `--connect NAME --project REPOSITORY` writes their worker from
+//! it. A persistent one has a computer of its own, and nothing here starts it.
 use crate::spec::{Action, Group, Pool, Resource, find};
 use anyhow::{Context, Result, bail, ensure};
 use clap::builder::PossibleValuesParser;
@@ -25,6 +26,11 @@ pub struct Agent {
     pub mark: String,
     /// How the worker asks it: `acp` or `command`. None for the workers of our own.
     pub kind: Option<String>,
+    /// What else people call it in a pool.
+    #[serde(default)]
+    pub also: Vec<String>,
+    /// The account it draws from, by the id of its row in the pool.
+    pub uses: Option<String>,
     /// Only one agent has it, so a program in a pool tells which agent it is.
     pub program: Option<String>,
     #[serde(default)]
@@ -34,9 +40,17 @@ pub struct Agent {
     pub keep: Vec<String>,
     #[serde(default)]
     pub env: Vec<String>,
+    /// What a person has to do once before it can work.
+    pub needs: Option<String>,
     pub docs: Option<String>,
     /// The version that did a job here.
     pub tried: Option<String>,
+}
+
+impl Agent {
+    pub fn persistent(&self) -> bool {
+        self.kind.as_deref() == Some("persistent")
+    }
 }
 
 pub static ALL: LazyLock<Vec<Agent>> =
@@ -54,7 +68,8 @@ pub fn programs() -> impl Iterator<Item = (&'static str, &'static str)> {
 
 /// What `--connect` takes.
 pub fn names() -> PossibleValuesParser {
-    PossibleValuesParser::new(ALL.iter().map(|agent| agent.id.as_str()))
+    let here = ALL.iter().filter(|agent| !agent.persistent());
+    PossibleValuesParser::new(here.map(|agent| agent.id.as_str()))
 }
 
 /// The agents that the table alone describes.

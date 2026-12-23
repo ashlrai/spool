@@ -46,7 +46,9 @@ export type Limit = {id:string; name:string; state:'current'|'used_up'|'old'|'st
 /** What somebody pays for, was given or owns. The engine names it and its limits. */
 export type Account = {id:string; name:string; kind:string; maker?:string; mark?:string; tool?:string; about?:string; state:string; note?:string; paused_until?:number
   /** What helps, where it is signed out or nobody ever read a number of it. */
-  needs_key?:string; fix?:'key'|'turn_on'|'sign_in'|'refresh'|'offers'|'page'|'program'
+  needs_key?:string; fix?:'key'|'turn_on'|'sign_in'|'refresh'|'offers'|'page'|'program'|'agent'
+  /** How a persistent agent is, and the account it draws from. */
+  teammate?:Teammate; uses?:string
   free_reset?:{use_by:number;read_at:number}; groups:string[]; workers:string[]; limits:Limit[]; models?:Model[]}
 /** Whom a message is for: a worker, and what it is told where another model is asked for than its own. */
 export type Asked = {worker:string; pick?:{model:string;effort?:string;fast?:boolean}}
