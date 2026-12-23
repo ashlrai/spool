@@ -170,28 +170,12 @@ impl Offer {
     fn binding(&self, pool: &str, profile: &str) -> Result<String> {
         // Bind the private verifier, scope and exact assignment without
         // exposing those inputs to a teammate.
-        if self.file_sha256.is_none() {
-            return hash(&(
-                "team-proposal-v1",
-                pool,
-                profile,
-                &self.id,
-                &self.agent,
-                &self.mission_path,
-                &self.mission_sha256,
-                &self.input_sha256,
-                &self.definition_sha256,
-                &self.goal,
-                &self.files,
-                &self.writable,
-            ));
-        }
-        let file_sha256 = self
-            .file_sha256
-            .as_ref()
-            .context("invalid proposal files")?;
+        let (tag, files) = match &self.file_sha256 {
+            Some(file_sha256) => ("team-proposal-v2", file_sha256),
+            None => ("team-proposal-v1", &self.files),
+        };
         hash(&(
-            "team-proposal-v2",
+            tag,
             pool,
             profile,
             &self.id,
@@ -201,7 +185,7 @@ impl Offer {
             &self.input_sha256,
             &self.definition_sha256,
             &self.goal,
-            file_sha256,
+            files,
             &self.writable,
         ))
     }
