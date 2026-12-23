@@ -209,9 +209,11 @@ python -B -m unittest discover -s bench -p test_hands_windows.py
 ```
 
 On an interactive Windows test desktop, opt into the separate UI Automation
-check. It displays Shop and uses only that process's window to invoke
-**Load preview**. It checks that **Preview ready** appears without changing
-the order status, then closes Shop. It does not send mouse or keyboard input:
+check. It displays Shop and uses only that process's windows. It invokes
+**Load preview** through UI Automation and checks that **Preview ready**
+appears without changing the order status, then invokes **Show details** and
+**Add order** and checks that both windows show **Enter a name** for an empty
+form. It sends no mouse or keyboard input and closes Shop when the test ends:
 
 ```powershell
 $env:SPOOL_TEST_UIA = '1'
