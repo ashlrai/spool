@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Cable, ChevronDown, ChevronRight, CircleAlert, CodeXml, Download, Layers3, Plug, Puzzle, RefreshCw, Search, X, type LucideIcon } from 'lucide-react'
 import { useLasting } from './lasting'
 import { Brand, brandKey } from './brands'
+import { Joins } from './Joins'
 import { hostName, nameOf } from './names'
 import { readable } from './MacAccess'
 import { absolute, count, elapsed, pretty, ownName } from './model'
@@ -265,14 +266,14 @@ function Inspector({row,rows,snapshot,select,close,onWorker}:InspectorProps) {
 }
 
 export function Connections({app,data,snapshot,busy,onRefresh,onWorker,onUpdates}:Props & {app:App}) {
-  const [tab,setTab]=useLasting<'tools'|'access'|'models'>('connections.tab','tools')
+  const [tab,setTab]=useLasting<'tools'|'access'|'models'|'agents'>('connections.tab','tools')
   const [filters,setFilters]=useLasting<Filters>('connections.filters',initial)
   // These two tell their own tools what they offer, and what it costs.
   const makers=['devin','grok'].filter(id=>[...Object.values(snapshot.workers),...Object.values(snapshot.disabled_workers)].some(w=>w.provider===id))
   const lists=useReport<ProviderReport>(app,tab==='models'?{op:'providers',refresh:false}:null)
   const access=useReport<AccessReport>(app,tab==='access'?{op:'accessReport',refresh:false}:null,30000)
   const nodes=useMemo(()=>data?inventory(data):[],[data])
-  const read=nodes.some(n=>n.connectors||n.issues.length), tools=tab==='tools'
+  const read=nodes.some(n=>n.connectors||n.issues.length), tools=tab==='tools', join=tab==='agents'
   const all=nodes.flatMap(n=>n.entries), waits=lines(all.filter(row=>row.signal.attention)).length
   const last=Math.max(...nodes.map(n=>n.connectors?.observed_at??0),0)
   const change=(update:Partial<Filters>)=>setFilters(f=>({...f,...update}))
@@ -287,12 +288,12 @@ export function Connections({app,data,snapshot,busy,onRefresh,onWorker,onUpdates
         <p className="lead">{waits?count(waits,'tool')+(waits===1?' needs you':' need you'):'No tool needs you'}</p>
         <p>{count(lines(all).length,'tool')}{nodes.length>1&&' on '+nodes.length+' computers'}{last>0&&<>, <span title={absolute(last)}>read {elapsed(last,Math.max(data!.as_of,snapshot.as_of))}</span></>}. {starts}</p>
         <Unread nodes={nodes}/>
-      </div>:signIns&&<div><p className="lead">{signIns.lead}</p><p>{signIns.text}</p></div>}
+      </div>:join?<div><p className="lead">Who can join</p><p>Copy the command or the steps. One that is not here can join, too.</p></div>:signIns&&<div><p className="lead">{signIns.lead}</p><p>{signIns.text}</p></div>}
       <div className="cnActions">
         {tools&&<button className="btn" onClick={onUpdates}><Download size={16}/>Updates</button>}
         {tools?check('Check tools',busy,onRefresh,starts):tab==='models'?
           check('Check models',lists.busy,()=>void lists.load({op:'providers',refresh:true,cloud:false}),'Asks which models there are. No model runs.'):
-          check('Check sign-ins',access.busy,()=>void access.load({op:'accessReport',refresh:true}),
+          !join&&check('Check sign-ins',access.busy,()=>void access.load({op:'accessReport',refresh:true}),
             'Antigravity may contact Google to answer. No model runs, and no sign-in leaves its computer.')}
       </div>
     </div>
@@ -301,7 +302,11 @@ export function Connections({app,data,snapshot,busy,onRefresh,onWorker,onUpdates
         <button aria-pressed={tools} onClick={()=>setTab('tools')}>Tools</button>
         <button aria-pressed={tab==='access'} onClick={()=>setTab('access')}>Sign-ins</button>
         {makers.length>0&&<button aria-pressed={tab==='models'} onClick={()=>setTab('models')}>{makers.map(ownName).join(' and ')}</button>}
+        <button aria-pressed={join} onClick={()=>setTab('agents')}>Agents</button>
       </div>
+      {join&&<><span className="push"/><label className="search"><Search size={16}/>
+        <input type="search" placeholder="Filter" aria-label="Filter agents" value={filters.query} onChange={e=>change({query:e.target.value})}/>
+      </label></>}
       {tools&&read&&<>
         <span role="status" className="secondary">{filtered&&count(found.length,'result')}</span>
         {filtered&&<button className="link" onClick={()=>setFilters(initial)}>Clear filters</button>}
@@ -318,7 +323,7 @@ export function Connections({app,data,snapshot,busy,onRefresh,onWorker,onUpdates
         </select>
       </>}
     </div>
-    {tab==='access'?<AccessMatrix app={app} report={access}/>:tab==='models'?<>
+    {join?<Joins app={app} query={filters.query}/>:tab==='access'?<AccessMatrix app={app} report={access}/>:tab==='models'?<>
       {lists.error&&<div className="fleetError" role="alert">{lists.error}</div>}
       <Providers data={lists.data} snapshot={snapshot} busy={lists.busy} allIn={!!app.session?.access.allIn}
         onCloud={()=>void lists.load({op:'providers',refresh:true,cloud:true})} onWorker={onWorker} onSettings={()=>app.open({type:'access'})}
