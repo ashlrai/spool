@@ -841,3 +841,22 @@ fn verification_refuses_a_symlinked_answer() {
     let args: Vec<&str> = verify[1..].iter().map(String::as_str).collect();
     assert_eq!(refusal(&work, &args), "expected a regular case file");
 }
+
+#[cfg(unix)]
+#[test]
+fn demo_with_an_output_path_ending_in_a_slash_skips_the_offline_worker() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(root)
+        .env("TMPDIR", root.join("PRIVATE missing tmp"))
+        .args(["community", "demo", "alias-1", "--out", "PRIVATE new/"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(out.stdout.is_empty());
+    let reply: Value = serde_json::from_slice(&out.stderr).unwrap();
+    let msg = reply["error"].as_str().unwrap();
+    assert!(msg.contains("--out") && msg.contains("filename"), "{msg}");
+    assert!(!root.join("PRIVATE new").exists());
+}

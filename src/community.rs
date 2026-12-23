@@ -521,7 +521,12 @@ fn check_out(out: &Option<PathBuf>) -> Result<()> {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(_) => bail!(OUTPUT_FAILED),
         }
-        ensure!(folder(path).is_dir(), OUTPUT_FAILED);
+        // A trailing separator names a directory, so no file can be saved there.
+        ensure!(
+            !path.to_string_lossy().ends_with(std::path::is_separator)
+                && folder(path).is_dir(),
+            OUTPUT_FAILED
+        );
     }
     Ok(())
 }
