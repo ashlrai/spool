@@ -54,7 +54,7 @@ PYPI_VERSION = re.compile(
     r"(?:\+[a-z0-9]+(?:[-_.][a-z0-9]+)*)?",
     re.IGNORECASE | re.ASCII,
 )
-PIPENV_PIN_FIELDS = {"version", "hashes", "index", "markers", "extras"}
+PIPENV_PIN_FIELDS = {"version", "hashes", "index", "markers", "extras", "no_binary"}
 VERSION_PATTERN = {"npm": SEMVER_VERSION, "RubyGems": GEM_FIX_VERSION,
                    "crates.io": SEMVER_VERSION, "PyPI": PYPI_VERSION}
 ADVISORY_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}")
