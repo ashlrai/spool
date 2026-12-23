@@ -18,8 +18,9 @@ func attr(_ node: AXUIElement, _ key: String) -> CFTypeRef? {
 func text(_ node: AXUIElement, _ key: String) -> String {
     (attr(node, key) as? String ?? "").split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
 }
-// Roles already read for this snapshot. Each one is a call to Chrome.
+// Roles and parent links already read for this snapshot. Keep one copy per reading.
 var knownRoles = [AXUIElement: String]()
+var knownParents = [AXUIElement: AXUIElement]()
 func role(_ node: AXUIElement) -> String {
     if let known = knownRoles[node] { return known }
     let value = text(node, "AXRole")
@@ -79,6 +80,7 @@ func areas(_ site: UsageSite = .claude) throws -> [AXUIElement] {
 }
 func descendants(_ root: AXUIElement, findDialogs: Bool = false) throws -> [AXUIElement] {
     var todo = try children(root)
+    for item in todo {knownParents[item]=root}
     var out = [AXUIElement]()
     for _ in 0..<1800 {
         guard let n = todo.popLast() else { return out }
@@ -91,7 +93,9 @@ func descendants(_ root: AXUIElement, findDialogs: Bool = false) throws -> [AXUI
         }
         if !findDialogs {out.append(n)}
         if ["AXGroup","AXList","AXScrollArea","AXTabGroup","AXSplitGroup","AXLandmarkRegion"].contains(r) || dialog {
-            todo.append(contentsOf:try children(n))
+            let items=try children(n)
+            for item in items {knownParents[item]=n}
+            todo.append(contentsOf:items)
         }
     }
     throw PanelError.unavailable
@@ -99,6 +103,7 @@ func descendants(_ root: AXUIElement, findDialogs: Bool = false) throws -> [AXUI
 func usage(at url: String? = nil) throws -> (area:AXUIElement, panel:AXUIElement, nodes:[AXUIElement]) {
     // A previous reading must not answer this one.
     knownRoles.removeAll()
+    knownParents.removeAll()
     var matches = [(AXUIElement, AXUIElement, [AXUIElement])]()
     let candidates = try areas().filter { url == nil || address($0) == url }
     // A refresh must be unambiguous even when another dialog (for example a
@@ -107,9 +112,10 @@ func usage(at url: String? = nil) throws -> (area:AXUIElement, panel:AXUIElement
     for area in candidates {
         let dialogs = try descendants(area,findDialogs:true)
         if url != nil { try check(dialogs.count == 1) }
-        // Drop roles from the dialog search. The next walk is the snapshot
+        // Drop roles and parent links from the dialog search. The next walk is the snapshot
         // reused for the heading, meters and offers.
         knownRoles.removeAll()
+        knownParents.removeAll()
         for dialog in dialogs {
             let nodes = try descendants(dialog)
             if nodes.contains(where: { role($0) == "AXHeading" && (named($0,"Usage") || text($0,"AXValue") == "Usage") }) {
@@ -129,19 +135,33 @@ func parent(_ n: AXUIElement) throws -> AXUIElement {
     return value as! AXUIElement
 }
 
-func meter(_ bar: AXUIElement, _ panel: AXUIElement) throws -> [String]? {
+func meter(_ bar: AXUIElement, _ panel: AXUIElement, _ nodes: [AXUIElement]) throws -> [String]? {
     let keys = ["This week","Claude Duet credit","24-hour limit","Fable","Claude Fable"]
     guard let label = keys.first(where:{named(bar,$0)}) else {return nil}
     let value = text(bar,"AXValueDescription")
     let readable = value.count <= 80 && value.range(of:#"^([0-9.]+%|\$[0-9.,]+ / \$[0-9.,]+ USD) used$"#, options:.regularExpression) != nil
+    var grouped=[AXUIElement:[AXUIElement]]()
+    for node in nodes {
+        let parent=try knownParents[node].unwrap()
+        grouped[parent,default:[]].append(node)
+    }
+    func inside(_ root: AXUIElement) throws -> [AXUIElement] {
+        var todo=grouped[root] ?? [], out=[AXUIElement]()
+        for _ in 0..<1800 {
+            guard let n=todo.popLast() else {return out}
+            out.append(n)
+            todo.append(contentsOf:grouped[n] ?? [])
+        }
+        throw PanelError.unavailable
+    }
     var reset = "", p = bar
     for _ in 0..<6 where reset.isEmpty {
-        p = try parent(p)
+        p = try knownParents[p].unwrap()
         if CFEqual(p,panel) {break}
-        let nodes=try descendants(p)
+        let scope=try inside(p)
         // Past its own card, a reset can belong to another meter.
-        if nodes.filter({role($0)=="AXLevelIndicator"}).count != 1 {break}
-        let resets=nodes.filter{role($0)=="AXStaticText"}.map{text($0,"AXValue")}.filter{
+        if scope.filter({role($0)=="AXLevelIndicator"}).count != 1 {break}
+        let resets=scope.filter{role($0)=="AXStaticText"}.map{text($0,"AXValue")}.filter{
             $0.range(of:#"^Resets (?:at|[A-Za-z]{3,9}) [0-9]{1,2}:[0-9]{2} [AP]M$"#, options:.regularExpression) != nil
         }
         if !resets.isEmpty {reset=try only(resets)}
@@ -176,7 +196,7 @@ struct View {
         try check(bars.count <= 32)
         var rows=[[String]]()
         for b in bars {
-            if let row=try meter(b,panel) {rows.append(row)}
+            if let row=try meter(b,panel,nodes) {rows.append(row)}
         }
         try check(rows.filter{$0[0]=="This week"}.count==1)
         self.rows=rows

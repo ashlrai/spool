@@ -494,7 +494,7 @@ FileHandle.standardOutput.write(result)
 # the ones that ask macOS, so no permission, app or window is involved.
 CLAUDE_FIXTURE = r"""
 var fields = [AXUIElement:[String:Any]](), page = AXUIElementCreateApplication(900_000)
-var reads = [AXUIElement:Int](), pressed = [AXUIElement](), modal = page
+var reads = [AXUIElement:Int](), childReads = [AXUIElement:Int](), pressed = [AXUIElement](), modal = page
 func press(_ b: AXUIElement, _ area: AXUIElement) throws {
     pressed.append(b)
     if pressed.count > 1 { return }
@@ -504,6 +504,7 @@ func press(_ b: AXUIElement, _ area: AXUIElement) throws {
 }
 func attr(_ node: AXUIElement, _ key: String) -> CFTypeRef? {
     if key == "AXRole" { reads[node,default:0] += 1 }
+    if key == "AXChildren" { childReads[node,default:0] += 1 }
     return fields[node]?[key] as CFTypeRef?
 }
 func areas(_ site: UsageSite = .claude) throws -> [AXUIElement] { [page] }
@@ -518,6 +519,12 @@ func card(_ name: String, _ used: String, _ reset: String) -> AXUIElement {
     let bar = node("AXLevelIndicator",["AXSubrole":"AXMeter","AXDescription":name,"AXValueDescription":used])
     return node("AXGroup",[:],[bar] + [name,used,reset].map { node("AXStaticText",["AXValue":$0]) })
 }
+func deepCard(_ name: String, _ used: String, _ reset: String) -> AXUIElement {
+    let bar = node("AXLevelIndicator",["AXSubrole":"AXMeter","AXDescription":name,"AXValueDescription":used])
+    var box = node("AXGroup",[:],[bar] + [name,used].map { node("AXStaticText",["AXValue":$0]) })
+    for _ in 0..<4 { box = node("AXGroup",[:],[box]) }
+    return node("AXGroup",[:],[box,node("AXStaticText",["AXValue":reset])])
+}
 func rows(_ cards: [[String]], _ others: [AXUIElement] = []) -> [[String]]? {
     let dialog = node("AXGroup",["AXSubrole":"AXApplicationDialog"],[
         node("AXHeading",["AXTitle":"Usage"]),node("AXGroup",[:],cards.map { card($0[0],$0[1],$0[2]) })] + others)
@@ -529,6 +536,11 @@ let week = ["This week","70% used","Resets Friday 6:00 PM"]
 let credit = ["Claude Duet credit","$3.48 / $15 USD used","Resets Fri 6:00 PM"]
 let day = ["24-hour limit","$3.21 / $20 USD used","Resets at 9:08 AM"]
 precondition(rows([day,credit,week]) == [week,credit,day])
+childReads = [:]
+let deepWeek = deepCard(week[0],week[1],week[2])
+let deepCredit = deepCard(credit[0],credit[1],credit[2])
+precondition(rows([],[deepWeek,deepCredit]) == [week,credit])
+precondition(childReads.values.reduce(0){ $0+max(0,$1-2) } == 0)
 // Duet can show no reset before its first use. Never lend it another meter's.
 let unused = [day[0],"$0 / $20 USD used",""]
 precondition(rows([unused,credit,week]) == [week,credit,unused])
