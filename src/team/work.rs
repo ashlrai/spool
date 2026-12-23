@@ -355,9 +355,6 @@ pub(super) fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     );
     selected.sort_by_key(|(id, m)| (m.at, *id));
     let eligible = selected.len();
-    let mut active = pool.clone();
-    crate::models::attach(&mut active, state)?;
-    let pool = &active;
     Policy::configured(pool, &[], &opts.rolling_return)?;
     let dir = state::directory(state, pool, false)?;
     respond::exists(&state.join("runs"))?;

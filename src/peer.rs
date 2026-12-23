@@ -20,6 +20,7 @@ const PATH: &str = "spool-home/worker.py";
 // to one of them leaves these lists alone.
 // Locally modified, unrecognized and custom-path adapters remain untouched.
 const PREVIOUS: &[&str] = &[
+    "864dfadcbb51524f10caa19dfbff1501072679f93ab239632cf03a6c4765c121", // v0.1.16
     "da949e3f390c3c531eb046723d63e4bafd5e2279de2268a434916f8e658da3db", // v0.1.15
     "18ce5b5538cc45b87c2d61562f26b23244c298c3c2ec4f7add219753e5a8fcb5", // v0.1.14
     "8952d7f5fd6f06ef1abab308e2c33b3d1a2817ba6a1adeb91afa3887cdc6f5ff", // v0.1.13

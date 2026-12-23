@@ -22,6 +22,9 @@ button>svg.lucide{transition:rotate var(--slow) var(--land),translate var(--slow
   .bead:hover,.standing button:hover{scale:1.1}
 }
 .bead,.standing button{transition:scale var(--slow) var(--land)}
+/* One more at work. */
+.bead{animation:beadIn var(--slow) var(--land)}
+@keyframes beadIn{from{scale:0}}
 
 /* What is chosen in a row of choices goes from one to the next, see motion.ts. */
 .segmented{isolation:isolate}
@@ -38,6 +41,7 @@ dialog[open]::backdrop{animation:fadeIn var(--slow) var(--ease)}
 dialog.picker[open],.poolMenu{animation:fadeIn var(--fast) var(--ease)}
 .leader{animation:asideIn var(--slow) var(--ease)}
 .leaderLeft .leader{animation-name:asideInLeft}
+:is(.leaderBottom,.leaderFloat) .leader{animation-name:asideUp}
 .toast{animation:toastIn var(--slow) var(--land)}
 main>.view{animation:pageIn var(--move) var(--ease)}
 @keyframes fadeIn{from{opacity:0}}
@@ -46,6 +50,7 @@ main>.view{animation:pageIn var(--move) var(--ease)}
 @keyframes sheetOut{to{opacity:0;translate:0 8px;scale:.99}}
 @keyframes asideIn{from{opacity:0;translate:24px 0}}
 @keyframes asideInLeft{from{opacity:0;translate:-24px 0}}
+@keyframes asideUp{from{opacity:0;translate:0 24px}}
 @keyframes toastIn{from{opacity:0;translate:0 16px}}
 @keyframes pageIn{from{opacity:.3;translate:0 6px}}
 

@@ -1097,43 +1097,7 @@ impl Bridge {
                 }
                 call(&args)
             }
-            Request::Models {
-                refresh,
-                qualify,
-                resource,
-                expect_model,
-            } => {
-                let mut args = vec!["models"];
-                if refresh || qualify {
-                    ws.trusted()?;
-                }
-                if refresh {
-                    if !ws.access.all_in {
-                        args.push("--local-only")
-                    }
-                    args.extend(["--refresh", "--releases"])
-                }
-                if qualify {
-                    ensure!(
-                        ws.access.all_in && resource.is_some() && expect_model.is_some(),
-                        "Review one candidate in an all-in factory"
-                    );
-                    ws.flags(&mut args);
-                    args.extend(["--qualify", "--live"]);
-                }
-                if let Some(id) = resource.as_ref() {
-                    ensure!(qualify, "Choose a model check before selecting a worker");
-                    args.extend(["--resource", identifier(id)?]);
-                }
-                if let Some(model) = expect_model.as_deref() {
-                    ensure!(
-                        qualify && !model.starts_with('-') && model.len() <= 128,
-                        "Select a model candidate"
-                    );
-                    args.extend(["--expect-model", model]);
-                }
-                call(&args)
-            }
+            Request::Models => call(&["models"]),
             Request::Upkeep { refresh } => {
                 ws.trusted()?;
                 let mut args = vec!["upkeep", "status"];
@@ -1168,8 +1132,8 @@ impl Bridge {
                 if let Some(p) = policy {
                     ensure!((1..=24).contains(&p.interval_hours), "Choose 1–24 hours");
                     ensure!(
-                        ws.access.all_in || (!p.fleet && !p.qualify),
-                        "Remote updates and model qualification need all-in access"
+                        ws.access.all_in || !p.fleet,
+                        "Updates on other computers need all-in access"
                     );
                     let interval = p.interval_hours.to_string();
                     let mut args = vec!["upkeep", "configure", "--interval-hours", &interval];
@@ -1189,8 +1153,6 @@ impl Bridge {
                     for (enabled, flag) in [
                         (p.fleet, "--fleet"),
                         (p.news, "--news"),
-                        (p.models, "--models"),
-                        (p.qualify, "--qualify"),
                         (p.integrations, "--integrations"),
                         (p.cleanup, "--cleanup"),
                         (p.spool_cli, "--spool-cli"),

@@ -53,3 +53,14 @@ test('a sheet has a moment to leave, and none with reduced motion',async({page})
   await expect(sheet).toBeVisible()
   await expect(page.locator('.leaving')).toHaveCount(0)
 })
+
+test('the leader comes from where it stands',async({page})=>{
+  await demo(page)
+  await alive(page)
+  await page.getByRole('button',{name:'Customize'}).first().click()
+  const from=async(place:string)=>{
+    await page.getByRole('group',{name:'Leader position'}).getByRole('button',{name:place}).click()
+    return page.getByRole('complementary',{name:'Leader'}).evaluate(e=>getComputedStyle(e).animationName)
+  }
+  expect([await from('Left'),await from('Right'),await from('Bottom'),await from('Floating')]).toEqual(['asideInLeft','asideIn','asideUp','asideUp'])
+})
