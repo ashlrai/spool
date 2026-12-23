@@ -593,10 +593,10 @@ class Windows:
     def disk(self, path):
         # shutil reports the free bytes of the whole volume. A quota can
         # leave this user less, so ask for what the caller may write.
-        free = U64()
-        if not self.kernel.GetDiskFreeSpaceExW(str(path), c.byref(free), None, None):
+        available, total, whole = U64(), U64(), U64()
+        if not self.kernel.GetDiskFreeSpaceExW(str(path), c.byref(available), c.byref(total), c.byref(whole)):
             raise OSError
-        return shutil.disk_usage(path)._replace(free=free.value)
+        return shutil._ntuple_diskusage(total.value, total.value - whole.value, available.value)
 
     def identity(self):
         def read(path, name):

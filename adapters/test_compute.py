@@ -740,8 +740,10 @@ class ComputeTests(unittest.TestCase):
         def read(free, ok=1):
             class Kernel:
                 @staticmethod
-                def GetDiskFreeSpaceExW(_path, available, _total, _free):
+                def GetDiskFreeSpaceExW(_path, available, total, whole):
                     available._obj.value = free * m.GIB
+                    total._obj.value = 10 * m.GIB
+                    whole._obj.value = 6 * m.GIB
                     return ok
             windows = m.Windows.__new__(m.Windows)
             windows.kernel = Kernel()
@@ -753,6 +755,29 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(read(0), (0, "critical"))
         self.assertEqual(read(4), (4 * m.GIB, "normal"))
         self.assertEqual(read(4, ok=0), (None, "unknown"))
+
+    def test_windows_disk_asks_the_volume_for_every_number_once(self):
+        calls = []
+
+        class Kernel:
+            @staticmethod
+            def GetDiskFreeSpaceExW(path, available, total, free):
+                calls.append(path)
+                available._obj.value = 3 * m.GIB
+                if total is not None:
+                    total._obj.value = 10 * m.GIB
+                if free is not None:
+                    free._obj.value = 6 * m.GIB
+                return 1
+
+        host = m.Windows.__new__(m.Windows)
+        host.kernel = Kernel()
+        again = Mock(return_value=self.usage("/"))
+        with patch.object(m.shutil, "disk_usage", again):
+            usage = host.disk("C:/")
+        self.assertEqual(calls, ["C:/"])
+        again.assert_not_called()
+        self.assertEqual((usage.total, usage.used, usage.free), (10 * m.GIB, 4 * m.GIB, 3 * m.GIB))
 
     def test_dynamic_commit_limit_keeps_physical_and_pagefile_observations(self):
         counters = m.Performance(physical=1_000_000, available=300_000, limit=900_000,
