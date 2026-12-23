@@ -184,10 +184,10 @@ struct View {
     let area: AXUIElement
     let panel: AXUIElement
     let rows: [[String]]
-    let buttons: [AXUIElement]
-    let expiration: String
-    let boost: String
-    let deadline: String
+    var buttons = [AXUIElement]()
+    var expiration = ""
+    var boost = ""
+    var deadline = ""
     init(at url: String? = nil, replacing prior: AXUIElement? = nil) throws {
         let (area,panel,nodes) = try usage(at:url,replacing:prior)
         self.area=area
@@ -199,24 +199,13 @@ struct View {
             around.append(try parent(p))
         }
         try check(!(around+nodes).contains{attr($0,kAXElementBusyAttribute) as? Bool==true})
-        // Each role is a call to Chrome. Ask once for all the searches below.
-        let roles=Dictionary(grouping:nodes,by:role)
-        var grouped=[AXUIElement:[AXUIElement]]()
-        for node in nodes {
-            let parent=try knownParents[node].unwrap()
-            grouped[parent,default:[]].append(node)
-        }
-        let bars=roles["AXLevelIndicator",default:[]].filter{text($0,"AXSubrole")=="AXMeter"}
-        let sections=roles["AXGroup",default:[]].filter{text($0,"AXSubrole")=="AXApplicationGroup"}
+        let grouped=try Dictionary(grouping:nodes){try knownParents[$0].unwrap()}
+        let bars=nodes.filter{role($0)=="AXLevelIndicator" && text($0,"AXSubrole")=="AXMeter"}
+        let sections=nodes.filter{role($0)=="AXGroup" && text($0,"AXSubrole")=="AXApplicationGroup"}
         try check(bars.count <= 32)
-        var rows=[[String]]()
-        for b in bars {
-            if let row=try meter(b,panel,grouped) {rows.append(row)}
-        }
+        rows=try bars.compactMap{try meter($0,panel,grouped)}
         try check(rows.filter{$0[0]=="This week"}.count==1)
-        self.rows=rows
         let groups=sections.filter{named($0,"Weekly reset")}
-        var until="", controls=[AXUIElement]()
         if !groups.isEmpty {
             let items=try inside(try only(groups),grouped)
             let labels=items.filter{role($0)=="AXStaticText"}.map{text($0,"AXValue")}
@@ -224,29 +213,24 @@ struct View {
                 matches($0,#"^Expires [A-Za-z]{3} [0-9]{1,2}, [0-9]{1,2}:[0-9]{2} [AP]M [A-Z]{2,6}(?:[+-][0-9:]{1,5})?$"#)
             }
             if expires.count==1 {
-                controls=items.filter{role($0)=="AXButton" && named($0,"Reset for free Weekly reset") && attr($0,"AXEnabled") as? Bool==true}
-                if controls.count==1 && labels.contains("Weekly reset") {
-                    until=String(expires[0].dropFirst(8))
+                buttons=items.filter{role($0)=="AXButton" && named($0,"Reset for free Weekly reset") && attr($0,"AXEnabled") as? Bool==true}
+                if buttons.count==1 && labels.contains("Weekly reset") {
+                    expiration=String(expires[0].dropFirst(8))
                 }
             }
         }
-        buttons=controls
-        expiration=until
         let promo = sections.filter{named($0,"2x usage and a free reset")}
-        var bonus="", claimBy=""
         if promo.count==1 {
             let texts=try inside(promo[0],grouped).filter{role($0)=="AXStaticText"}.map{text($0,"AXValue")}
             let re = try NSRegularExpression(pattern:#"^As a holiday gift, you get up to 2x usage until ([A-Z][a-z]{2} [0-9]{1,2}, [0-9]{1,2}(?::[0-9]{2})? [AP]M PT), plus a limit reset to use by ([A-Z][a-z]{2} [0-9]{1,2}, [0-9]{1,2}:[0-9]{2} [AP]M [A-Z]{2,6}(?:[+-][0-9:]{1,5})?)\."#)
             for t in texts {
                 if let m=re.firstMatch(in:t,range:NSRange(t.startIndex...,in:t)), let a=Range(m.range(at:1),in:t),let b=Range(m.range(at:2),in:t) {
-                    try check(bonus.isEmpty)
-                    bonus=String(t[a])
-                    claimBy=String(t[b])
+                    try check(boost.isEmpty)
+                    boost=String(t[a])
+                    deadline=String(t[b])
                 }
             }
         }
-        boost=bonus
-        deadline=claimBy
         try check(permitted(area))
         if let url { try check(address(area) == url) }
     }
