@@ -266,6 +266,7 @@ decides who gets the next one:
   failure costs extra, because somebody has to do the job again. Whoever needs more than
   twice as long as the best goes after the others. An agent without such a job counts
   like the best, to get a chance. So does one with a failure among fewer than five jobs.
+  Until somebody did such a job well, whoever failed least goes first.
 - **A job can wait for a busy agent** that should still deliver before the free one. If
   that agent takes much longer than usual, the free one gets the job after all. What a
   [loop of improvements](improve.md) writes does not wait for a quicker one, because
@@ -273,6 +274,7 @@ decides who gets the next one:
   lately finished jobs of this kind went well.
 - **What failed its check goes to the best.** In all-in mode, whoever does best at such
   jobs alone gets the next attempt, if a call costs no more than one of the first agent.
+  While nobody is known to be good at them, somebody who had no attempt at this job gets it.
 - **An agent goes on with the model that did best.** This holds for one whose command names
   no exact model: none at all, or a family such as `opus` or `gemini-neon`. It keeps to the
   models and efforts that its tool lists. One in `pool.json` such as `gpt-6.2-sol` stays.

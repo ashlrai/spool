@@ -361,10 +361,17 @@ impl Engine<'_> {
         } else {
             None
         };
-        // After a failed check it goes to whoever does best at this kind of job.
-        let plan = rec.events.first();
+        // After a failed check it goes to whoever does best at this kind of job. While
+        // nobody is known to be good at it, to somebody who had no try yet.
+        let plan = rec.events.first().filter(|_| initial.readers.is_empty());
         let best = plan.and_then(|plan| plan["detail"]["best"].as_str());
-        let best = best.filter(|_| initial.readers.is_empty());
+        let unproven = plan.is_some_and(|plan| plan["detail"]["unproven"] == true);
+        let tried = |key: &str| {
+            rec.events.iter().any(|e| {
+                let d = &e["detail"];
+                e["event"] == "dispatch" && d["role"] == "writer" && d["workers"][0] == key
+            })
+        };
         routes.sort_by_cached_key(|(id, a)| {
             let key = &a.writer;
             let resource = &pool.resources[key];
@@ -387,7 +394,8 @@ impl Engine<'_> {
                 !fresh,
                 !alternative,
                 step == 1 && *id != &rec.action,
-                !(best == Some(id.as_str()) && cost(key) <= cost(&initial.writer)),
+                !(best == Some(id.as_str()) && cost(key) <= cost(&initial.writer)
+                    || unproven && a.readers.is_empty() && !self.paid(a) && !tried(key)),
                 *id != &rec.action,
                 pace.spend_by.is_none(),
                 pace.spend_by.unwrap_or(u64::MAX),

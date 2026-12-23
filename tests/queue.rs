@@ -1631,8 +1631,8 @@ fn uncertain_handoff_preserves_the_last_reply_and_charge_through_settlement() {
     q.define("study-loss", &["a", "b"]);
     let path = q.root().join("study-loss/m.json");
     let mut mission: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    mission["budget"] = json!(3);
-    mission["attempts"] = json!(3);
+    mission["budget"] = json!(2);
+    mission["attempts"] = json!(2);
     fs::write(path, mission.to_string()).unwrap();
     q.json(&["add", "study-loss/m.json", "--id", "study-loss"]);
     let work = ["work", "--all-in", "--learn"];
@@ -1667,7 +1667,7 @@ fn uncertain_handoff_preserves_the_last_reply_and_charge_through_settlement() {
     assert_eq!(held["pending"], true);
     q.invoke(&["retry", "study-loss"], 2);
     assert_eq!(q.json(&work)["finished"], 0);
-    // The synthetic backup has exited. Settlement retains all three debits.
+    // The synthetic backup has exited. Settlement retains both debits.
     raw(&["settle", "q-study-loss", "--workers-stopped"], 0);
     let settled = q.json(&["status", "study-loss"]);
     let final_run = raw(&["status", "q-study-loss"], 1);
@@ -1683,14 +1683,14 @@ fn uncertain_handoff_preserves_the_last_reply_and_charge_through_settlement() {
         assert_eq!(row["pending"], false);
     }
     assert_eq!(q.json(&work)["finished"], 0);
-    assert_eq!(q.calls(), "study-loss a\nstudy-loss a\nstudy-loss b\n");
-    assert_eq!(raw(&["usage"], 0)["spent"], json!({"a":2,"b":1}));
+    assert_eq!(q.calls(), "study-loss a\nstudy-loss b\n");
+    assert_eq!(raw(&["usage"], 0)["spent"], json!({"a":1,"b":1}));
     assert_eq!(running["status"], "running");
     assert_eq!(running["pending"], true);
     for row in [
         &run, &held, &stored, &listed, &final_run, &settled, &recovered, &running,
     ] {
-        assert_eq!(row["units"], 3, "{row}");
+        assert_eq!(row["units"], 2, "{row}");
         assert_eq!(row["handoffs"], 1, "{row}");
         assert_eq!(row["writer"], "a", "{row}");
     }
