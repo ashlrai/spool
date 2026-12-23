@@ -89,6 +89,26 @@ then while `queue work` runs. Where nobody is signed in, no more calls go until 
 has signed in, and the jobs that wait for it say so. A key that its provider refuses
 gets one more call after a minute, and then one each hour.
 
+## When a tool updates itself
+
+Agents update themselves, and a new version may write its answers in another way. So
+Spool tries each new version once, at the same time as it asks who is signed in. The
+installed tool does one made-up job in an empty home folder, and a stand-in on the same
+computer answers in place of its provider. That takes about a second. It needs no
+account, asks no model and costs nothing.
+
+If the worker cannot read the answer, the agent rests, and `spool usage` and the app say
+that its version answers in a way that this Spool does not understand. It is tried again
+every ten minutes while `queue work` runs, and after each `spool access --refresh`. It
+goes on by itself once a new version of the tool or of Spool fits. An
+[`improve`](improve.md) program with `adapters/worker.py` in one of its areas gets the
+defect as its next idea.
+
+This covers Claude Code, also with Z.ai, Codex and Grok Build, on macOS and Linux.
+Antigravity and Devin cannot be led to a stand-in. How a tool behaves on a whole project,
+at a limit or signed out is not tried. On a Mac the tool can reach nothing but the
+stand-in, and nothing can write into your home folder.
+
 People sign in themselves, on the computer that does the work. Spool copies no
 sign-in, opens no credential store and prints no account names.
 

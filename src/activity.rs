@@ -103,7 +103,7 @@ pub(crate) fn alive(dir: &Path) -> bool {
 
 fn outcome(kind: &str) -> Option<&'static str> {
     Some(match kind {
-        "reply" => "replied",
+        "reply" | "asked" => "replied",
         "quota_paused" => "quota",
         "dispatch_declined" => "declined",
         "edit_rejected" | "proposal_rejected" => "rejected",
