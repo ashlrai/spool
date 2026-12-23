@@ -126,6 +126,13 @@ fn unquoted_words_stop_at_adjacent_quotes() {
 }
 
 #[test]
+fn word_clamps_an_index_past_the_end_of_text() {
+    assert_eq!(odd::word(b"a b", 10), 2..3);
+    assert_eq!(odd::word(br#""a b""#, 10), 0..5);
+    assert_eq!(odd::word(b"", 1), 0..0);
+}
+
+#[test]
 fn a_huge_odd_text_does_not_flood_the_log() {
     let named = |example: String| {
         let failed = std::panic::catch_unwind(|| odd::each(vec![example], |_| panic!("broke")));
