@@ -16,16 +16,9 @@ use std::{
     path::PathBuf,
 };
 
-macro_rules! pages {
-    ($($name:literal)*) => { [$(($name, include_str!(concat!("../docs/", $name, ".md")))),*] };
-}
-/// In the order of the index. A test fails when one is missing here or there.
-const PAGES: [(&str, &str); 33] = pages!(
-    "start" "releases" "about" "providers" "usage" "browser" "three-macs" "hands" "integrations"
-    "queue" "discovery" "advance" "improve" "checks" "news" "inbox" "live" "analytics" "phone" "chat" "lead"
-    "vault" "all-in" "sandbox" "storage" "protocol" "assistants" "team" "proposals" "bus" "hosted"
-    "signing" "design"
-);
+type Page = (&'static str, &'static str);
+/// Each name and its text, in the order of the index. `build.rs` finds them.
+const PAGES: &[Page] = include!(concat!(env!("OUT_DIR"), "/docs.rs"));
 const INDEX: &str = include_str!("../docs/README.md");
 const CHANGELOG: &str = include_str!("../CHANGELOG.md");
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -105,9 +98,9 @@ impl Part {
     }
 }
 
-fn parts() -> Vec<Part> {
+fn parts(pages: &[Page]) -> Vec<Part> {
     let mut all = vec![];
-    for (page, text) in PAGES {
+    for &(page, text) in pages {
         let (mut at, mut from, mut code) = (0, 0, false);
         let mut add = |from: usize, to: usize| {
             let text = &text[from..to];
@@ -148,9 +141,9 @@ fn groups() -> impl Iterator<Item = (&'static str, Vec<(&'static str, &'static s
 
 pub fn run(options: &Options, json: bool) -> Result<Value> {
     let (answer, text) = match &options.page {
-        Some(page) => open(page)?,
+        Some(page) => open(PAGES, page)?,
         None if options.find.is_empty() => list(),
-        None => find(&options.find.join(" ")),
+        None => find(&parts(PAGES), &help::every(), &options.find.join(" ")),
     };
     Ok(say(answer, text, json))
 }
@@ -196,12 +189,12 @@ fn list() -> (Value, String) {
 }
 
 /// A page, or one part of it with everything below its heading.
-fn open(typed: &str) -> Result<(Value, String)> {
+fn open(pages: &[Page], typed: &str) -> Result<(Value, String)> {
     // Links in the pages, files and addresses of the website name the same thing.
     let name = typed.rsplit('/').next().unwrap_or_default();
     let (page, part) = name.split_once('#').unwrap_or((name, ""));
     let page = page.trim_end_matches(".md");
-    let mut all = parts();
+    let mut all = parts(pages);
     all.retain(|part| part.page == page);
     if all.is_empty() {
         bail!(
@@ -282,8 +275,7 @@ fn relink(text: &str, end: impl Fn(&mut String, &str)) -> String {
 
 /// The three places that answer a question best, with their text, and the
 /// commands for it.
-fn find(asked: &str) -> (Value, String) {
-    let parts = parts();
+fn find(parts: &[Part], every: &[help::One], asked: &str) -> (Value, String) {
     let title = |page: &str| {
         let first = parts.iter().find(|part| part.page == page);
         first.map_or("", |part| &part.title)
@@ -312,7 +304,6 @@ fn find(asked: &str) -> (Value, String) {
         places.push(json!({"at": at, "page": page, "title": part.title, "text": body.trim()}));
     }
 
-    let every = help::every();
     let texts = every.iter().map(|one| {
         let title = words(&format!("{} {}", one.path, one.about));
         [title, vec![], words(&one.more)]
@@ -340,7 +331,7 @@ fn find(asked: &str) -> (Value, String) {
         );
         commands.push(
             json!({"command": one.path, "about": one.about, "example": one.example,
-            "docs": about(&one.path)}),
+            "docs": where_is(parts, &one.path)}),
         );
     }
     if text.is_empty() {
@@ -426,14 +417,17 @@ fn best(asked: &[(String, f64)], texts: &[Text], more: impl Fn(usize) -> f64) ->
 /// shows it first, in a block of code if there is one. A command that no page
 /// shows is on the page of the one above it.
 pub fn about(command: &str) -> Option<String> {
-    let parts = parts();
+    where_is(&parts(PAGES), command)
+}
+
+fn where_is(parts: &[Part], command: &str) -> Option<String> {
     let mut path = command;
     while let Some(name) = path.split(' ').nth(1) {
         let place = ELSEWHERE
             .iter()
             .find(|(_, names)| names.split(' ').any(|other| other == name));
         let home = place.map_or(name, |(page, _)| page);
-        if path.matches(' ').count() == 1 && PAGES.iter().any(|(page, _)| *page == name) {
+        if path.matches(' ').count() == 1 && parts.iter().any(|part| part.page == name) {
             return Some(name.into());
         }
         let shown = parts
@@ -738,60 +732,103 @@ mod tests {
     use super::*;
     use std::{collections::BTreeSet, fs};
 
+    /// Pages that nobody edits. So these tests fail for a fault in here, and not
+    /// for a new sentence in the documentation.
+    const BOOK: &[Page] = &[
+        (
+            "queue",
+            "# Give out jobs\n\nWrite down what you want, and `spool queue add` takes it.\n\n\
+             ## Keep going for hours\n\n```sh\nspool queue work --for-seconds 28800\n```\n\n\
+             It stops after eight hours.\n\n\
+             ## Keep it running\n\nTo go on after that, run `spool service start`.\n\n\
+             ### After a restart\n\nIt goes on until you stop it.\n",
+        ),
+        (
+            "vault",
+            "# Keys and accounts\n\nAn agent uses a key without holding it.\n\n\
+             ## The right account for each job\n\n```sh\nspool account add work\n```\n\n\
+             Each of your two accounts gets a name, and a job says which one to use.\n",
+        ),
+        (
+            "storage",
+            "# Keep disks free\n\nIt removes what nobody needs. See [jobs](queue.md).\n",
+        ),
+        (
+            "team",
+            "# Work together\n\nTwo people use one list of jobs, and a disk they share.\n",
+        ),
+    ];
+
     #[test]
-    fn every_page_is_in_the_program_and_in_the_index() {
+    fn every_page_of_the_folder_is_in_the_program() {
         let folder = fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/docs")).unwrap();
         let files = folder.map(|file| file.unwrap().file_name().into_string().unwrap());
-        let files: BTreeSet<_> = files
+        let mut files: Vec<_> = files
             .filter_map(|file| Some(file.strip_suffix(".md")?.to_owned()))
             .filter(|page| page != "README")
             .collect();
-        let here = PAGES.map(|(page, _)| page);
-        assert_eq!(
-            files,
-            here.map(str::to_owned).into(),
-            "the folder and PAGES"
-        );
+        let here = |(page, text): &Page| {
+            assert!(text.starts_with("# "), "docs/{page}.md needs a title");
+            page.to_string()
+        };
+        let mut here: Vec<_> = PAGES.iter().map(here).collect();
+        // `tests/docs.py` says which page is not in the index yet. The others keep its order.
         let index: Vec<_> = groups().flat_map(|(_, pages)| pages).collect();
-        let index: Vec<_> = index.iter().map(|(page, _)| *page).collect();
-        assert_eq!(index, here, "docs/README.md and PAGES");
+        for (at, (page, _)) in index.iter().enumerate() {
+            assert_eq!(here[at], *page);
+        }
+        here.sort();
+        files.sort();
+        assert_eq!(files, here);
     }
 
     #[test]
     fn every_command_leads_to_a_page_that_is_there() {
         let every = help::every();
         for one in &every {
-            let at = about(&one.path).unwrap_or_else(|| panic!("ELSEWHERE needs {}", one.path));
-            open(&at).unwrap();
+            let at = about(&one.path).unwrap_or_else(|| {
+                panic!(
+                    "no page shows `{}`. Show it in one, or name its page in ELSEWHERE",
+                    one.path
+                )
+            });
+            open(PAGES, &at).unwrap();
         }
         let mut seen = BTreeSet::new();
         for (home, names) in ELSEWHERE {
-            open(home).unwrap();
+            open(PAGES, home).unwrap();
             for name in names.split(' ') {
                 assert!(seen.insert(name), "{name} is in ELSEWHERE twice");
                 let command = format!("spool {name}");
                 assert!(every.iter().any(|one| one.path == command), "{command}");
             }
         }
+        let book = parts(BOOK);
         for (command, at) in [
             ("spool queue", "queue"),
-            ("spool queue land", "queue#land-finished-changes-together"),
+            ("spool queue work", "queue#keep-going-for-hours"),
+            ("spool service start", "queue#keep-it-running"),
             // No page shows this one, but the command above it.
-            ("spool bus slack reconcile", "bus"),
+            ("spool service stop", "queue#keep-it-running"),
         ] {
-            assert_eq!(about(command).unwrap(), at);
+            assert_eq!(where_is(&book, command).unwrap(), at);
         }
+        assert_eq!(where_is(&book, "spool bench"), None);
     }
 
     #[test]
     fn a_page_answers_to_every_name_that_links_have_for_it() {
+        let open = |typed| open(BOOK, typed);
         let whole = open("queue").unwrap().0;
         assert_eq!(whole["title"], "Give out jobs");
         let part = open("queue#keep-it-running").unwrap().0;
         let text = part["text"].as_str().unwrap();
+        // With what stands below its heading, down to the next of its level.
         assert!(text.starts_with("## Keep it running"), "{text}");
-        assert!(!text.contains("\n## "), "{text}");
+        assert!(text.contains("### After a restart"), "{text}");
         assert!(whole["text"].as_str().unwrap().contains(text));
+        let above = open("queue#keep-going-for-hours").unwrap().0;
+        assert!(!above["text"].to_string().contains("running"), "{above}");
         for (typed, page) in [
             ("queue.md", &whole),
             ("docs/queue.md", &whole),
@@ -801,9 +838,6 @@ mod tests {
         ] {
             assert_eq!(&open(typed).unwrap().0, page, "{typed}");
         }
-        // With what stands below its heading, down to the next of its level.
-        let text = open("releases#keep-spool-up-to-date").unwrap().0["text"].to_string();
-        assert!(text.contains("### Go back"), "{text}");
 
         let wrong = |typed| open(typed).err().unwrap().to_string();
         assert!(wrong("jobs").ends_with("`spool docs --find jobs` looks for it in all of them"));
@@ -825,7 +859,7 @@ mod tests {
         for (page, text) in PAGES {
             relink(&away(text, page), |_, to| {
                 if !to.contains("://") {
-                    open(to).unwrap_or_else(|err| panic!("{page}: {err}"));
+                    open(PAGES, to).unwrap_or_else(|err| panic!("{page}: {err}"));
                 }
             });
         }
@@ -833,60 +867,84 @@ mod tests {
 
     #[test]
     fn a_question_finds_the_place_and_the_command_that_answer_it() {
-        let named = |rows: &Value, name: &str| -> Vec<String> {
-            let rows = rows.as_array().unwrap().iter();
-            rows.map(|row| row[name].as_str().unwrap().into()).collect()
+        let one = |path: &str, about: &str, more: &str| help::One {
+            path: path.into(),
+            about: about.into(),
+            example: "spool --help",
+            more: more.into(),
         };
-        for (asked, at) in [
+        let every = [
+            one("spool queue work", "Give jobs to who is free", "End after"),
+            one("spool service start", "Keep it going", "Stop it with"),
+            one("spool account add", "Add an account", ""),
+            one("spool storage", "Show what fills a disk", ""),
+        ];
+        let book = parts(BOOK);
+        for (asked, place, command) in [
             (
                 "use two accounts",
-                "vault#the-right-account-for-each-organization",
+                "vault#the-right-account-for-each-job",
+                "spool account add",
             ),
-            ("use two accounts", "spool account add"),
-            ("a second computer", "three-macs"),
-            ("roll back spool", "releases#go-back"),
-            ("free claude reset", "spool offers"),
-            ("github issues", "improve#take-work-from-issues"),
-            ("which computer is busy", "spool compute"),
-            ("delete a key", "vault#bring-the-keys-you-already-have"),
-            ("stop after eight hours", "spool queue work"),
+            // Both commands have one of the words. The better place decides.
             (
-                "keep going when the lid is closed",
-                "queue#keep-computers-awake",
+                "stop after eight hours",
+                "queue#keep-going-for-hours",
+                "spool queue work",
             ),
-            ("names it hears wrong", "chat#names-you-dictate"),
-            ("run the tests that a change needs", "spool check"),
+            // A title says more than a word in a text.
+            ("a disk", "storage", "spool storage"),
         ] {
-            let (answer, _) = find(asked);
-            let found = [
-                named(&answer["places"], "at"),
-                named(&answer["commands"], "command"),
-            ];
-            assert!(
-                found.concat().iter().any(|one| one == at),
-                "{asked}: {found:?}"
-            );
-            assert!(
-                found.iter().all(|rows| rows.len() <= 3),
-                "{asked}: {found:?}"
-            );
+            let (answer, _) = find(&book, &every, asked);
+            assert_eq!(answer["places"][0]["at"], place, "{asked}");
+            assert_eq!(answer["commands"][0]["command"], command, "{asked}");
         }
-        let (answer, text) = find("use two accounts");
+        let (answer, text) = find(&book, &every, "use two accounts");
         assert_eq!(
-            answer["commands"][0]["docs"],
-            "vault#the-right-account-for-each-organization"
+            answer["commands"],
+            json!([{"command": "spool account add", "about": "Add an account",
+                "example": "spool --help", "docs": "vault#the-right-account-for-each-job"}])
         );
         let place = answer["places"][0]["text"].as_str().unwrap();
         assert!(text.contains(place), "{text}");
         assert!(text.contains("\n- `spool account add`: "), "{text}");
+        // Five places have this word, and three are enough.
+        let (many, _) = find(&book, &every, "it");
+        assert_eq!(many["places"].as_array().unwrap().len(), 3, "{many}");
+        // A command that shares only a small word with the question is none.
+        let (few, _) = find(&book, &every, "a key after a restart");
+        assert_eq!(few["commands"], json!([]));
         assert_eq!(
-            find("zzz").1,
+            find(&book, &every, "zzz").1,
             "Nothing here has these words. `spool docs` lists all pages.\n"
         );
         assert_eq!(
             words("Stopped stopping stops: a queue's entries"),
             words("stop stop stop a queue s entry")
         );
+    }
+
+    /// Only questions that the real pages answer by a wide margin, so that a
+    /// sentence somewhere else cannot change it.
+    #[test]
+    fn a_reader_finds_the_right_page() {
+        for (asked, page) in [
+            ("update spool", "releases"),
+            ("free claude reset", "usage"),
+            ("which computer is busy", "three-macs"),
+            ("local models", "providers"),
+            ("github issues", "improve"),
+            ("stop after eight hours", "queue"),
+            ("delete a key", "vault"),
+            ("the disk is full", "storage"),
+        ] {
+            let places = find(&parts(PAGES), &[], asked).0["places"].to_string();
+            assert!(
+                places.contains(&format!("\"at\":\"{page}")),
+                "`spool docs --find \"{asked}\"` no longer leads to docs/{page}.md. If another page \
+                 answers it now, name that one here: {places}"
+            );
+        }
     }
 
     /// Without what makes letters bold.
