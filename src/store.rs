@@ -602,8 +602,8 @@ pub struct Record {
     pub hint_ids: std::collections::BTreeMap<u8, Vec<String>>,
 }
 
-/// A record without its replies. They are most of it and come after all that
-/// a report needs, so the rest of the file is not even read.
+/// A record up to its replies. They are most of it and come after all that a
+/// report needs, so the rest of the file is not even read.
 pub(crate) fn record_head<T: serde::de::DeserializeOwned>(path: &Path, most: u64) -> Result<T> {
     use std::io::Read;
     // JSON has no line breaks inside a text, so only the field looks like this.
@@ -910,6 +910,35 @@ mod tests {
         };
         patiently(look).unwrap();
         assert!(looks.get() > 2);
+    }
+
+    #[test]
+    fn work_on_several_threads_keeps_the_order() {
+        for n in [0, 1, 33, 1000] {
+            let all: Vec<_> = (0..n).collect();
+            assert_eq!(spread(&all, |n| n + 1), (1..=n).collect::<Vec<_>>());
+        }
+    }
+
+    #[test]
+    fn the_head_of_a_record_is_all_before_its_replies() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("record.json");
+        let head = |most| record_head::<Value>(&path, most).ok();
+        // More than one read takes, and it only looks as if the replies came.
+        let text = "\n  \"replies\": {}}".repeat(3000);
+        let full = json!({"action":text, "id":"q-job", "replies":{"ann":"done"}});
+        save(&path, &full).unwrap();
+        let mut bare = full.clone();
+        bare["replies"] = json!({});
+        assert_eq!(head(1 << 20), Some(bare));
+        assert_eq!(head(1000), None);
+        // On one line it cannot be told apart, so all of it is read.
+        fs::write(&path, full.to_string()).unwrap();
+        assert_eq!(head(1 << 20), Some(full));
+        assert_eq!(head(1000), None);
+        fs::write(&path, "{\"id\": \"q-job\"").unwrap();
+        assert_eq!(head(1 << 20), None);
     }
 
     #[test]

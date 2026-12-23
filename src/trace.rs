@@ -670,7 +670,7 @@ mod tests {
                     assert!(step.target.is_none_or(|t| !t.contains(char::is_control)));
                 }
                 let mut sum = Sum::default();
-                sum.add(dir.path(), &record, false);
+                sum.add(Run::load(dir.path(), &record, false));
                 assert!(told(&sum, ROWS).contains("1 agent call took"));
                 let _ = fs::remove_file(&file);
                 lines.clear();
