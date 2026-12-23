@@ -98,7 +98,7 @@ def needed_files(name, files):
     if name.startswith("release/"):
         return [p for p in files if p in {"LICENSE", "Cargo.toml", "Cargo.lock", "tests/windows.py",
                                           "docs/releases.md", "docs/signing.md"}
-                or p.startswith(("release/", "site/install.", ".github/", "tests/"))
+                or p.startswith(("release/", "site/install.", ".github/", "tests/", "Formula/"))
                 and not p.endswith(".rs")]
     return files
 
