@@ -204,7 +204,9 @@ def count(repo, options, agents, now):
     (older,) = github(f"repos/{repo}/branches/{branch}")
     required = set(options.check or [one["context"] for rule in rules for one in rule] + (
         (older.get("protection") or {}).get("required_status_checks") or {}).get("contexts", []))
-    rows = proven(repo, required, now)
+    # What landed since this clone was made, or on another branch, would make the list longer than the count.
+    here = {step["commit"] for step in line}
+    rows = {merge: row for merge, row in proven(repo, required, now).items() if merge in here}
     changes = [change | {"landed": min(step["landed"], now), "merge": step["merge"], "verified": step["commit"] in rows}
                for step in line for change in step["changes"]]
     landed = sorted(change["landed"] for change in changes)
