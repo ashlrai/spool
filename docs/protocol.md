@@ -294,7 +294,8 @@ in full. Each part is optional, and a later line adds to the ones before it.
 - `model` and `effort` are the maker's own words. Leave out what you only expect.
 
 Spool reads `--model` and `--effort` from the command itself. What was said comes first,
-then the command, then the settings, then what the tool's own list has as the default.
+then the command, then the settings, then what the tool's own list has as the default,
+then the default that the maker documents. A model whose maker names no default has none.
 The record of a call keeps `model`, `effort` and `fast`. Under `uses`, `spool status` has
 the words for people beside the exact ID.
 

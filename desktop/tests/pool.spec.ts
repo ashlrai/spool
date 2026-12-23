@@ -52,8 +52,8 @@ const full=[...all.slice(0,6),{...duet,teammate:{kind:'claude-duet',state:'idle'
   bot('grok-bot','Grok Bot','grokbot','xAI',{state:'waits',asks:'Waiting for a key of the test server',seen:'Wrote in #5',seen_at:now-hour},'grok'),
   bot('devin-bot','Devin Bot','devin-bot','Cognition',{state:'unseen',seen:'Opened #2',seen_at:now-9*day},'devin'),...all.slice(8)]
 
-const uses=(name:string,more='',from:Uses['from']['model']='tool'):Uses=>({name,more:more||null,words:(name+' '+more).trim(),title:(name+' '+more).trim(),exact:true,mark:'claude',model:'id-of-'+name,effort:more||null,fast:false,from:{model:from}})
-const runs:Record<string,Partial<Worker>>={claude:{uses:uses('Opus 5.6','high')},'claude-fable':{uses:uses('Fable 5.2')},codex:{uses:{...uses('GPT-6.3-Astra','extra high, fast','command'),mark:'openai'}},
+const uses=(name:string,more='',from:Uses['from']['model']='tool',effortFrom:Uses['from']['effort']=from):Uses=>({name,more:more||null,words:(name+' '+more).trim(),title:(name+' '+more).trim(),exact:true,mark:'claude',model:'id-of-'+name,effort:more||null,fast:false,from:{model:from,effort:more?effortFrom:undefined}})
+const runs:Record<string,Partial<Worker>>={claude:{uses:uses('Opus 5.6','high'),provider:'claude',tool:'Claude Code'},'claude-fable':{uses:uses('Fable 5.2','medium','tool','default'),provider:'claude',tool:'Claude Code'},codex:{uses:{...uses('GPT-6.3-Astra','extra high, fast','command'),mark:'openai'},provider:'codex',tool:'Codex'},
   antigravity:{uses:{...uses('Gemini 4 Neon','low','command'),mark:'gemini'}},'devin-air':{uses:{...uses('SWE 2.1','max','command'),mark:'devin'},peer:'air'},'devin-studio':{uses:{...uses('SWE 2.1','high','command'),mark:'devin'},peer:'studio'},
   grok:{uses:{...uses('Model not known yet'),words:'Model not known yet',title:null,exact:false,mark:null,model:null,from:{}}},
   local:{kind:'local_api',provider:null,billing:'local',uses:{...uses('Model "fast"','','command'),exact:false,mark:null,model:'fast'}}}
@@ -300,7 +300,7 @@ test('a tooltip beside the sidebar says all there is to know',async({page})=>{
   const {rail,account,tip}=await open(page,{busy:'claude'})
   await account('Claude subscription').hover()
   for(const words of ['Subscription from Anthropic, through Claude Code','5 hours82% left','Resets at 10:12 PM, in 3h 12m. At this pace it lasts until then.','Weekly54% left','Resets Friday 6:00 PM, in 2d 23h.',
-    'Fable weeklyused up','Only for Fable 5.2.','Read just now.','There is a free reset. It can be used until December 24, 7:00 PM.','Opus 5.6 high works on parser-42','Fable 5.2 ready','Claude Duet draws from it too, once its own credit is used up.'])
+    'Fable weeklyused up','Only for Fable 5.2 medium.','Read just now.','There is a free reset. It can be used until December 24, 7:00 PM.','Opus 5.6 high works on parser-42','Fable 5.2 medium ready','Claude Duet draws from it too, once its own credit is used up.'])
     await expect(tip).toContainText(words)
   await expect(account('Claude subscription')).toHaveAccessibleDescription(/82% left/)
   await shot(page,'tooltip-claude')
@@ -737,10 +737,23 @@ test('the fleet map gives each model its version, its effort and its speed',asyn
   await open(page,{busy:'claude'})
   const models=page.getByRole('region',{name:'Fleet map'}).locator('.tpModel')
   await expect.poll(async()=>(await models.allInnerTexts()).map(text=>text.replace(/\n+/g,', ')).sort()).toEqual(
-    ['Fable 5.2','GPT-6.3-Astra, extra high, fast','Gemini 4 Neon, low','Model "fast"','Model not known yet','Opus 5.6, high','SWE 2.1, high','SWE 2.1, max'])
+    ['Fable 5.2, medium','GPT-6.3-Astra, extra high, fast','Gemini 4 Neon, low','Model "fast"','Model not known yet','Opus 5.6, high','SWE 2.1, high','SWE 2.1, max'])
   expect(await cutOff(models.locator('b,small'))).toEqual([])
   // Only Spool counts the units of a group. They are not what the account has left.
   await expect(page.getByRole('region',{name:'Fleet map'}).getByRole('button',{name:/^Devin, on air/})).toHaveAccessibleName('Devin, on air, Ready')
   // The exact ID is there for who needs it.
   await expect(models.filter({hasText:'Opus 5.6'})).toHaveAttribute('title',/id-of-Opus 5\.6/)
+})
+
+test('a model shows the thinking level that applies, and the tooltip says where it comes from',async({page})=>{
+  await page.setViewportSize({width:1372,height:877})
+  await open(page,{busy:['claude','claude-fable']})
+  const now=page.getByRole('region',{name:'Working now'})
+  await expect(now.locator('.agentLabel').filter({hasText:'Opus 5.6'})).toContainText('high')
+  await expect(now.locator('.agentLabel').filter({hasText:'Fable 5.2'})).toContainText('medium')
+  await now.locator('.modelLine').filter({hasText:'Opus 5.6'}).hover()
+  await expect(page.getByRole('tooltip')).toContainText('high, as the tool said')
+  await now.locator('.modelLine').filter({hasText:'Fable 5.2'}).hover()
+  await expect(page.getByRole('tooltip')).toContainText('medium, the default of Claude Code')
+  await shot(page,'effort-level')
 })
