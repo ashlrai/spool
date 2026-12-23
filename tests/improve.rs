@@ -865,7 +865,7 @@ fn a_judge_that_ends_at_once_refuses_nothing_before_the_landing_either() {
         // Or it would rest before the second job is over.
         f.json(&["pool", "--on", "ann", "--on", "bob"]);
     }
-    assert_eq!(f.requests("verdict").len(), read + 4);
+    assert_eq!(f.requests("verdict").len(), read + 2);
     fs::remove_file(&away).unwrap();
     let done = f.round();
     assert_eq!((&done["landed"], &done["refused"]), (&json!(1), &json!(0)));

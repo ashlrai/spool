@@ -916,7 +916,19 @@ impl Record {
 
     /// Whether something can still become of it.
     pub(crate) fn open(&self) -> bool {
-        matches!(self.status.as_str(), "running" | "paused" | "uncertain")
+        matches!(
+            self.status.as_str(),
+            "running" | "paused" | "uncertain" | "held"
+        )
+    }
+
+    pub(crate) fn worker_recovered(&self, ledger: &Ledger) -> bool {
+        self.events.last().is_some_and(|e| {
+            e["event"] == "held"
+                && e["detail"]["answers"]
+                    .as_u64()
+                    .is_some_and(|n| ledger.calls.answers > n)
+        })
     }
 
     /// What became of it, given whether a Spool works on it.

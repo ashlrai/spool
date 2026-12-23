@@ -994,7 +994,7 @@ impl Round<'_> {
     }
 
     /// Whether a job is over, and whether it succeeded.
-    fn over(&self, job: &str) -> Result<Option<Option<Entry>>> {
+    fn over(&self, job: &str, keep_held: bool) -> Result<Option<Option<Entry>>> {
         if !self.q.has_job(job)? {
             return Ok(Some(None));
         }
@@ -1009,7 +1009,9 @@ impl Round<'_> {
             // goes on with a job from before the pool changed, and this shift not with
             // one that began with other options. One whose agent asked something waits
             // for the answer.
-            _ if (entry.status == Status::Held && entry.reason.as_deref() != Some("asked"))
+            _ if (entry.status == Status::Held
+                && !(entry.reason.as_deref() == Some("asked")
+                    || keep_held && entry.reason.as_deref() == Some("lost_calls")))
                 || entry.identity.pool_sha256 != hash(self.pool)?
                 || entry.reason.as_deref() == Some("requires_original_mode") =>
             {
@@ -1213,7 +1215,7 @@ impl Round<'_> {
                 State::Judging => change.judge.as_ref().context("missing judge")?,
                 _ => continue,
             };
-            let Some(ended) = self.over(job)? else {
+            let Some(ended) = self.over(job, change.state == State::Writing)? else {
                 continue;
             };
             moved = true;

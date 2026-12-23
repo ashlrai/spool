@@ -134,6 +134,7 @@ impl<'a> See<'a> {
             let retry = |label| Answer::new("retry", label, &["queue", "retry", id]);
             let run = format!("q-{id}");
             out.push(match (status, reason) {
+                ("held", "lost_calls") => continue,
                 ("uncertain", _) if row["until"].as_u64().is_some_and(|end| end > self.at) => {
                     let stopped = Answer::new(
                         "stopped",

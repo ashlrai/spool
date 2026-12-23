@@ -2,16 +2,47 @@
 //! verification attempt. Keep completed work and move only the unfinished
 //! part of the same attempt. A call whose agent may still work never gets here.
 use super::*;
+use serde_json::Value;
 use std::collections::BTreeSet;
 
+const LOST_WORKERS: usize = 3;
+
+fn lost_call(event: &Value) -> bool {
+    (event["event"] == "worker_stopped" && event["detail"]["stage"] != "signed_out")
+        || (event["event"] == "unknown" && event["detail"]["elapsed_ms"].is_u64())
+}
+
+fn lost_workers(rec: &Record, step: u8) -> usize {
+    rec.events
+        .iter()
+        .rev()
+        .take_while(|e| {
+            e["event"] != "worker_recovered"
+                && !matches!(
+                    e["event"].as_str(),
+                    Some("reply" | "asked" | "edit_rejected" | "proposal_rejected")
+                )
+        })
+        .filter(|e| e["detail"]["step"] == step && lost_call(e))
+        .filter_map(|e| e["detail"]["worker"].as_str())
+        .collect::<BTreeSet<_>>()
+        .len()
+}
+
 /// How many calls of a worker in this attempt ended without a usable answer, and
-/// how many nobody heard from.
+/// how many may still have been working after the call broke off.
 fn misses(rec: &Record, key: &str, step: u8, role: &str) -> (usize, usize) {
     let (mut ended, mut lost) = (0, 0);
-    for event in &rec.events {
+    let mut recovered = false;
+    for event in rec.events.iter().rev() {
+        recovered |= event["event"] == "worker_recovered";
         let d = &event["detail"];
         let reads = d["role"] == "reader";
-        if d["step"] != step || d["worker"] != key || reads != (role == "reader") {
+        if d["step"] != step
+            || d["worker"] != key
+            || reads != (role == "reader")
+            || (recovered && lost_call(event))
+        {
             continue;
         }
         match event["event"].as_str() {
@@ -103,6 +134,24 @@ fn repeated_snapshot(rec: &Record, step: u8) -> Result<Option<RepeatedSnapshot<'
 }
 
 impl Engine<'_> {
+    fn hold_for_worker(&self, attempt: Attempt, rec: &mut Record) -> Result<()> {
+        let answers = Ledger::load(self.state)?.calls.answers;
+        rec.status = "held".into();
+        rec.event(
+            attempt.dir,
+            "held",
+            json!({"step":attempt.step,"reason":"lost_calls","answers":answers}),
+        )
+    }
+
+    pub(super) fn too_many_lost(&self, attempt: Attempt, rec: &mut Record) -> Result<bool> {
+        let hold = lost_workers(rec, attempt.step) >= LOST_WORKERS;
+        if hold {
+            self.hold_for_worker(attempt, rec)?;
+        }
+        Ok(hold)
+    }
+
     /// Whether a writer could take a call if only nobody else kept it busy.
     fn busy(&self, writer: &[String]) -> Result<bool> {
         let mut ledger = self.books()?;
@@ -145,6 +194,9 @@ impl Engine<'_> {
     }
 
     pub(super) fn attempt(&self, attempt: Attempt, rec: &mut Record) -> Result<Option<Reply>> {
+        if self.too_many_lost(attempt, rec)? {
+            return Ok(None);
+        }
         // Whoever was lost is asked last, so first come all writers that can do
         // without a lost reader.
         let readers = &self.pool.actions[&rec.action].readers;
@@ -592,7 +644,14 @@ impl Engine<'_> {
         // A worker that is only busy is worth waiting for. One that is off, resting
         // or out of reach can stay so for days, so only the last attempt waits for
         // it. The others go on, and the next one may ask everybody again.
-        let more = had_rejection && step < initial.attempts(self.mission) && !busy && !self.leads();
+        let answered = rec.events.iter().any(|e| {
+            e["detail"]["step"] == step
+                && matches!(
+                    e["event"].as_str(),
+                    Some("edit_rejected" | "proposal_rejected")
+                )
+        });
+        let more = answered && step < initial.attempts(self.mission) && !busy && !self.leads();
         if later && !more {
             rec.status = "paused".into();
             if !rec
@@ -604,6 +663,10 @@ impl Engine<'_> {
                 detail["waiting_for"] = json!(waiting_for);
                 rec.event(dir, "paused", detail)?;
             }
+            return Ok(None);
+        }
+        if !answered && lost_workers(rec, step) > 0 {
+            self.hold_for_worker(attempt, rec)?;
             return Ok(None);
         }
         let failure = if more || rejected_all {
