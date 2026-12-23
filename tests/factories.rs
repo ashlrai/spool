@@ -431,3 +431,31 @@ fn a_record_whose_name_is_not_text_keeps_its_pool() {
     assert!(!text.contains("\"name\":7"), "{text}");
     assert!(!text.contains("\"name\": 7"), "{text}");
 }
+
+#[cfg(unix)]
+#[test]
+fn an_unreadable_factory_record_is_left_in_place() {
+    use std::os::unix::fs::PermissionsExt;
+    let here = Computer::new();
+    let dir = here.factory("steady");
+    here.run(&dir, &["factories"]);
+    let records = here.path("config/spool/factories");
+    let record = fs::read_dir(&records)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    fs::set_permissions(&record, fs::Permissions::from_mode(0o000)).unwrap();
+
+    let mut command = here.spool(&here.path(""), &["factories"]);
+    support::like_anyone(&mut command);
+    let list = answer(command.output().unwrap());
+    assert!(list["factories"].as_array().unwrap().is_empty());
+    assert_eq!(here.records(), 1);
+
+    fs::set_permissions(&record, fs::Permissions::from_mode(0o600)).unwrap();
+    let [row] = here.list().try_into().unwrap();
+    assert_eq!(row["name"], "steady");
+    assert_eq!(row["pool"], json!(dir.join("pool.json")));
+}

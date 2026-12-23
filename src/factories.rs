@@ -121,12 +121,8 @@ pub(crate) fn known(here: Option<&Path>) -> Vec<Factory> {
 }
 
 /// The pool of a record whose name is not text.
-fn pool_kept(file: &Path) -> Option<Factory> {
-    let text = fs::read_to_string(file).ok()?;
-    if serde_json::from_str::<Factory>(&text).is_ok() {
-        return None;
-    }
-    let value: Value = serde_json::from_str(&text).ok()?;
+fn pool_kept(bytes: &[u8]) -> Option<Factory> {
+    let value: Value = serde_json::from_slice(bytes).ok()?;
     let pool = PathBuf::from(value.get("pool")?.as_str()?);
     if pool.as_os_str().is_empty() {
         return None;
@@ -144,9 +140,12 @@ fn list(here: Option<&Path>, check: bool) -> Vec<Factory> {
             if file.extension().and_then(|ext| ext.to_str()) != Some("json") {
                 return None;
             }
-            let (mut one, repair) = match read::<Factory>(&file) {
+            let Ok(bytes) = fs::read(&file) else {
+                return None;
+            };
+            let (mut one, repair) = match serde_json::from_slice::<Factory>(&bytes) {
                 Ok(one) => (one, false),
-                Err(_) => match pool_kept(&file) {
+                Err(_) => match pool_kept(&bytes) {
                     Some(one) => (one, true),
                     None => {
                         if check {
