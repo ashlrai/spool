@@ -195,7 +195,10 @@ fn steps(text: &str) -> Vec<(String, bool)> {
 
 /// The commands of a script, one at a time and without what it only says.
 fn parts(script: &str) -> Vec<String> {
-    let script = script.replace("\\\n", " ").replace("2>&1", "");
+    let script = script
+        .replace("\\\r\n", " ")
+        .replace("\\\n", " ")
+        .replace("2>&1", "");
     let lines = script
         .lines()
         .map(|l| l.trim_start_matches(['\t', ' ', '@', '-', '+']));
@@ -217,7 +220,7 @@ fn makes(path: &str) -> bool {
 /// variables hold.
 fn targets(text: &str) -> Vec<(String, String)> {
     let (mut out, mut last, mut inside) = (Vec::<(String, String)>::new(), 0, false);
-    for line in text.replace("\\\n", " ").lines() {
+    for line in text.replace("\\\r\n", " ").replace("\\\n", " ").lines() {
         inside &= !line.starts_with("endef");
         // A project can choose another start than a tab, and most take this.
         if inside || line.starts_with(['\t', '>']) {
