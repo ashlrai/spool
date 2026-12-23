@@ -547,12 +547,14 @@ spool news improve FINDING --mission mission.json --test-file test_app.py
 spool news dismiss FINDING
 spool upkeep status
 spool upkeep check
-spool upkeep configure --spool-cli --spool-desktop
+spool upkeep configure --all-tools --integrations
 spool upkeep check --tool codex
 spool upkeep apply --tool codex --expect-current 1.2.0 --expect-available 1.3.0
 spool upkeep maintain --if-due
 spool upkeep disable
-spool upkeep self check --kind cli
+spool upkeep self update
+spool upkeep self off
+spool upkeep self rollback
 spool changelog
 spool changelog 0.1.9
 spool changelog --all

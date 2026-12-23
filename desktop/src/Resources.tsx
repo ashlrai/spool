@@ -1,5 +1,6 @@
 import { useCallback, useMemo, useState, type KeyboardEvent } from 'react'
 import { ArrowRight, Bot, EyeOff, GripVertical, Laptop, LayoutGrid, List, Plug, RefreshCw, Server, Star, Waypoints, Workflow } from 'lucide-react'
+import { useLasting } from './lasting'
 import { Brand, brandKey } from './brands'
 import { Bus } from './Bus'
 import { move, owners, standard, type LayoutState, type Owner } from './layout'
@@ -61,11 +62,11 @@ function Account({row:r,app,report,grid,leads}:{row:Row;app:App;report:TopologyR
 export function Resources({app,state}:{app:App;state:LayoutState}){
   const s=app.snapshot!,{query,setQuery,navigate}=app,{resources:look}=state.layout
   const {data:report,error,busy,load}=useReport<TopologyReport>(app,{op:'topology',refresh:false},15000)
-  const [kind,setKind]=useState<Kind|''>(''),[mode,setMode]=useState<Mode|''>(''),[full,setFull]=useState<Owner[]>([])
+  const [kind,setKind]=useLasting<Kind|''>('agents.kind',''),[mode,setMode]=useLasting<Mode|''>('agents.mode',''),[full,setFull]=useLasting<Owner[]>('agents.full',[])
   const [drag,setDrag]=useState<{from:Owner;over:Owner}|null>(null),[looking,setLooking]=useState(false)
   // A starter pool lists every tool Spool knows, most of them turned off.
   // Those stay out of the way until asked for.
-  const [parked,setParked]=useState(false),[box,width]=useWidth<HTMLDivElement>(900,20)
+  const [parked,setParked]=useLasting('agents.parked',false),[box,width]=useWidth<HTMLDivElement>(900,20)
   const all=useMemo(()=>inventory(s,report),[s,report]),rows=useMemo(()=>parked?all:all.filter(r=>!r.disabled),[all,parked])
   // A computer takes the state of its agents. Counted beside them it would say it twice.
   const counted=useCallback((r:Row)=>kind?r.kind===kind:r.kind!=='computer',[kind])
@@ -181,7 +182,7 @@ export function Routes({app}:{app:App}){
 /** Shared memory and the network. A thread can be opened from one in the other. */
 export function Together({app}:{app:App}){
   const {page,navigate}=app
-  const [kept,setKept]=useState<{to:Page;thread:InboxThread}>()
+  const [kept,setKept]=useLasting<{to:Page;thread:InboxThread}|undefined>('together',undefined)
   const thread=kept?.to===page&&kept.thread.session===app.session!.token&&kept.thread.pool===app.snapshot!.pool_sha256?kept.thread:undefined
   const go=(to:Page,next=thread)=>{setKept(next&&{to,thread:next});navigate(to)}
   return <div className="view"><h1>{views[page]}</h1>
