@@ -11,9 +11,11 @@ says how to start the worker, which account pays and how much may be used.
 
 ```sh
 spool init my-pool --all-in --track claude-cli,codex --connect claude,codex
+cd my-pool
 ```
 
-This writes the files and contacts nobody. Then follow the steps it prints.
+The first command writes the files and contacts nobody. Enter the new folder before
+running commands that use `pool.json`. Then follow the steps printed by `spool init`.
 [Start](start.md) shows the whole way with real output.
 
 ## Choose the accounts
@@ -127,6 +129,9 @@ job if not. Two other ways:
   when a plan runs out, so check that setting with Devin.
 - `--devin-preview UID` with `--follow-models` tries another model for as long as
   it is free.
+
+Its models sometimes think for minutes and end without a word. The worker then asks for
+the answer once more in the same session, so that the thinking is not lost.
 
 `spool providers --refresh` lists the models of your plan by price. Spool never
 starts Devin Cloud.

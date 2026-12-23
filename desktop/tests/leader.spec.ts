@@ -1,0 +1,189 @@
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { type Locator, type Page } from '@playwright/test'
+import { expect } from './app'
+import { answer, createFleet, test } from './native'
+import type { Snapshot } from '../src/types'
+
+const panel=(page:Page)=>page.getByRole('complementary',{name:'Leader'})
+const who=(page:Page)=>panel(page).getByRole('button',{name:/^Who answers/})
+const list=(page:Page)=>page.getByRole('listbox',{name:'Who can answer'})
+const row=(page:Page,name:string|RegExp)=>list(page).getByRole('option',{name})
+const box=(page:Page)=>page.getByLabel('Message the leader')
+async function named(rows:Locator,names:(string|RegExp)[]){
+  await expect(rows).toHaveCount(names.length)
+  for(const [i,name] of names.entries())await expect(rows.nth(i)).toHaveAccessibleName(name)
+}
+
+/** Claude and Codex of this fleet are asked like the real tools, and say what models they have. */
+function withModels(root:string){
+  createFleet(root)
+  const pool=JSON.parse(readFileSync(join(root,'pool.json'),'utf8')),own=join(root,'tools','worker.py')
+  mkdirSync(join(root,'tools'))
+  writeFileSync(own,`import runpy, sys
+with open(${JSON.stringify(join(root,'asked'))}, "a", encoding="utf-8") as log:
+    print(*sys.argv[1:], file=log)
+sys.argv[:1] = [${JSON.stringify(resolve('tests','worker.py'))}, ${JSON.stringify(root)}]
+runpy.run_path(sys.argv[0], run_name="__main__")
+`)
+  for(const [id,...args] of [['claude','claude'],['fable','claude','--model','fable'],['codex','codex']]){
+    const {command}=pool.resources[id]
+    pool.resources[id].command=[...command.slice(0,3),own,...args]
+  }
+  offers(root,'gpt-6.3-astra','gpt-6.2-astra','gpt-6.2-sol','gpt-6.1-terra','gpt-6-astra','gpt-6-luna')
+  writeFileSync(join(root,'pool.json'),JSON.stringify(pool))
+}
+/** What the tools say they have, from the next live check on. */
+function offers(root:string,...gpt:string[]){
+  const efforts=['low','medium','high','xhigh','max'],codex=gpt.map((model,place)=>[model,{model,effort:'medium',place,efforts,faster:true}])
+  const opus={model:'claude-opus-5-6',place:0,efforts}
+  writeFileSync(join(root,'models.json'),JSON.stringify({
+    claude:{opus,default:opus,sonnet:{model:'claude-sonnet-5-6',place:1,efforts},haiku:{model:'claude-haiku-5-5',place:2},
+      fable:{model:'claude-fable-5-2',place:3,efforts}},
+    codex:Object.fromEntries([...codex,['default',codex[0][1]]]),
+  }))
+}
+const asked=(root:string)=>readFileSync(join(root,'asked'),'utf8').split('\n').filter(line=>line.includes('--model')&&!line.includes('--probe'))
+
+// The list starts a live check by itself. The folder of a test can only go when that has ended.
+test.afterEach(({page})=>expect(page.getByRole('button',{name:'Refresh usage and probes',includeHidden:true})).toBeEnabled())
+
+test('a message goes to the model, the effort and the speed that a person chose',async({page,native})=>{
+  withModels(native.root)
+  await native.trust(true)
+  await native.load(page)
+  await expect(who(page)).toHaveAccessibleName('Who answers: Auto')
+  // From here on the keyboard is enough.
+  await page.keyboard.press('ControlOrMeta+j')
+  await expect(row(page,'Opus 5.6')).toBeVisible()
+  await expect(row(page,/^Auto/)).toHaveAttribute('aria-selected','true')
+  await page.keyboard.type('opus max')
+  await named(list(page).getByRole('option'),['Opus 5.6, max'])
+  await page.keyboard.press('Enter')
+  await expect(who(page)).toHaveAccessibleName('Who answers: Opus 5.6, max')
+  await expect(box(page)).toBeFocused()
+  await expect(panel(page).locator('.disclosure')).toContainText('Nobody else gets it')
+  await page.keyboard.type('Is anything stuck?')
+  await page.keyboard.press('Enter')
+  await expect(panel(page).locator('.speaker')).toContainText('Opus 5.6max')
+  expect(asked(native.root)).toEqual(['claude --model opus --effort max'])
+  // An effort is chosen with the arrows too, and fast mode comes after the last one.
+  await page.keyboard.press('ControlOrMeta+j')
+  await page.keyboard.type('6.3')
+  await expect(row(page,'GPT-6.3-Astra, medium')).toHaveAttribute('aria-selected','true')
+  await page.keyboard.press('ArrowRight')
+  await expect(row(page,'GPT-6.3-Astra, high')).toBeVisible()
+  for(let i=0;i<4;i++)await page.keyboard.press('ArrowRight')
+  await expect(row(page,'GPT-6.3-Astra, medium, fast')).toContainText('Fast mode answers sooner')
+  await page.keyboard.press('Enter')
+  await page.keyboard.type('And now?')
+  await page.keyboard.press('Enter')
+  await expect(panel(page).locator('.speaker').last()).toContainText('GPT-6.3-Astramedium, fast')
+  expect(asked(native.root)[1]).toBe('codex --model gpt-6.3-astra --effort medium --fast')
+  // Both are on top now, and the choice is still there after a restart.
+  await page.reload()
+  await expect(who(page)).toHaveAccessibleName('Who answers: GPT-6.3-Astra, medium, fast')
+  await who(page).click()
+  await named(list(page).getByRole('group',{name:'Last used'}).getByRole('option'),['GPT-6.3-Astra, medium, fast, chosen','Opus 5.6, max'])
+})
+
+test('a mouse finds each effort too, and older models wait behind one line',async({page,native})=>{
+  withModels(native.root)
+  const {token}=await native.trust(true)
+  await native.invoke({token,request:{op:'snapshot',refresh:true}})
+  await native.load(page)
+  await who(page).click()
+  const codex=list(page).getByRole('group',{name:/^Codex subscription, 57% left/}).getByRole('option')
+  const newest=['GPT-6.3-Astra, medium','GPT-6.2-Astra, medium','GPT-6.2-Sol, medium','GPT-6.1 Terra, medium']
+  await named(codex,[...newest,'2 more models'])
+  await row(page,'2 more models').click()
+  await named(codex,[...newest,'GPT-6-Astra, medium','GPT-6-Luna, medium'])
+  await expect(row(page,/^GPT-6-Astra/)).toHaveAttribute('aria-selected','true')
+  await row(page,/^GPT-6-Luna/).click()
+  await expect(who(page)).toHaveAccessibleName('Who answers: GPT-6-Luna, medium')
+  // Fast mode goes with every effort, so the list stays. An effort is the last word.
+  await who(page).click()
+  await row(page,/^GPT-6.1 Terra/).getByRole('button',{name:'medium'}).click()
+  await row(page,/^GPT-6.1 Terra/).getByRole('button',{name:'fast'}).click()
+  await expect(who(page)).toHaveAccessibleName('Who answers: GPT-6.1 Terra, medium, fast')
+  await row(page,/^GPT-6.1 Terra/).last().getByRole('button',{name:'extra high'}).click()
+  await expect(who(page)).toHaveAccessibleName('Who answers: GPT-6.1 Terra, extra high, fast')
+  await expect(list(page)).toHaveCount(0)
+  await who(page).click()
+  await row(page,'Sonnet 5.6').click()
+  await expect(who(page)).toHaveAccessibleName('Who answers: Sonnet 5.6')
+  // A click beside it leaves all as it was.
+  await who(page).click()
+  await page.mouse.click(300,300)
+  await expect(list(page)).toHaveCount(0)
+  await expect(who(page)).toHaveAccessibleName('Who answers: Sonnet 5.6')
+})
+
+test('a model that its tool has no more gives way to its successor, and a new one is there at once',async({page,native})=>{
+  withModels(native.root)
+  await native.trust(true)
+  await native.load(page)
+  const pick=async(words:string,name:string)=>{
+    await who(page).click()
+    await page.getByRole('combobox').fill(words)
+    await expect(row(page,name)).toHaveAttribute('aria-selected','true')
+    await page.keyboard.press('Enter')
+    await expect(who(page)).toHaveAccessibleName('Who answers: '+name)
+  }
+  const check=async(...gpt:string[])=>{
+    offers(native.root,...gpt)
+    await page.getByRole('button',{name:'Refresh usage and probes'}).click()
+  }
+  await pick('6.2-astra high','GPT-6.2-Astra, high')
+  await check('gpt-6.4-astra','gpt-6.1-terra')
+  await expect(panel(page)).toContainText('GPT-6.2-Astra is no longer offered, so GPT-6.4-Astra answers.')
+  await expect(who(page)).toHaveAccessibleName('Who answers: GPT-6.4-Astra, high')
+  await who(page).click()
+  await named(list(page).getByRole('group',{name:/^Codex/}).getByRole('option'),['GPT-6.4-Astra, high, chosen','GPT-6.1 Terra, medium'])
+  await page.keyboard.press('Escape')
+  await page.keyboard.type('Is anything stuck?')
+  await page.keyboard.press('Enter')
+  await expect(panel(page).locator('.speaker')).toContainText('GPT-6.4-Astrahigh')
+  expect(asked(native.root)).toEqual(['codex --model gpt-6.4-astra --effort high'])
+  // Once is enough.
+  await expect(panel(page)).not.toContainText('no longer offered')
+  await pick('terra','GPT-6.1 Terra, medium')
+  await check('gpt-6.4-astra')
+  await expect(panel(page)).toContainText('GPT-6.1 Terra is no longer offered, so Spool picks.')
+  await expect(who(page)).toHaveAccessibleName('Who answers: Auto')
+})
+
+test('who cannot answer says why and when, and leads to what helps',async({page,native})=>{
+  withModels(native.root)
+  const {token}=await native.trust(true)
+  const s=await native.invoke<Snapshot>({token,request:{op:'snapshot',refresh:true}}),of=(id:string)=>s.accounts!.find(a=>a.workers.includes(id))!
+  await native.load(page)
+  await expect(who(page)).toBeVisible()
+  await page.keyboard.press('ControlOrMeta+j')
+  await page.keyboard.type('opus high')
+  await page.keyboard.press('Enter')
+  await expect(who(page)).toHaveAccessibleName('Who answers: Opus 5.6, high')
+  // Fable has a week of its own. The rest of Claude goes on when that is used up.
+  const fable=of('claude').limits.find(l=>l.id==='fable')!
+  Object.assign(fable,{state:'used_up',percent_left:0,resets_at:s.as_of+3*86400+60})
+  s.workers.agy.off=true
+  Object.assign(of('codex').limits[0],{state:'used_up',percent_left:0,resets_at:s.as_of+3*3600+60})
+  await answer(page,'snapshot',{...s,as_of:s.as_of+1})
+  await who(page).click()
+  await expect(row(page,'Fable 5.2, used up, back in 3d')).toBeVisible()
+  await named(list(page).getByRole('group',{name:'Cannot answer now'}).getByRole('option'),['Codex subscription, used up, back in 3h','Antigravity, turned off'])
+  await page.keyboard.press('Escape')
+  s.workers.claude.signed_out=true
+  of('claude').state='signed_out'
+  await answer(page,'snapshot',{...s,as_of:s.as_of+2})
+  await expect(panel(page)).toContainText('Opus 5.6 cannot answer now: signed out.')
+  await who(page).click()
+  await expect(row(page,'Claude subscription, signed out')).toBeVisible()
+  await expect(row(page,/^Opus/)).toHaveCount(0)
+  await page.keyboard.type('opus')
+  await page.keyboard.press('Enter')
+  await expect(page.getByRole('dialog')).toContainText('claude')
+  await page.keyboard.press('Escape')
+  await panel(page).getByRole('button',{name:'Let Spool pick'}).click()
+  await expect(who(page)).toHaveAccessibleName('Who answers: Auto')
+})

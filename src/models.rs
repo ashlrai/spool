@@ -2,6 +2,8 @@
 //! Readiness requires a matching signed-in inventory and a local verification
 //! receipt. Runtime selections never change the serialized pool or its limits.
 mod catalog;
+pub(crate) mod name;
+pub(crate) mod pick;
 mod qualify;
 
 use crate::{
@@ -241,7 +243,9 @@ pub fn validate(pool: &Pool) -> Result<()> {
             );
         }
         // Any source whose prefix admits Fable could select it, whatever its name.
-        if t.prefix.starts_with("claude-fable-") || "claude-fable-".starts_with(&t.prefix) {
+        // An ID may name its provider first, like anthropic/claude-fable-5.
+        let family = t.prefix.rsplit('/').next().unwrap_or_default();
+        if t.prefix.contains("claude-fable-") || "claude-fable-".starts_with(family) {
             ensure!(
                 r.windows
                     .iter()
@@ -255,7 +259,7 @@ pub fn validate(pool: &Pool) -> Result<()> {
 }
 
 pub fn require_ready(r: &Resource) -> Result<()> {
-    if let Some(t) = &r.follow {
+    if let Some(t) = r.follow.as_ref().filter(|_| r.pick.is_none()) {
         ensure!(
             t.active.as_ref().is_some_and(|a| now() < a.valid_until),
             "model requires current inventory and qualification"
@@ -268,6 +272,21 @@ pub fn require_ready(r: &Resource) -> Result<()> {
 /// immutable for one command, including retries and concurrent readers.
 pub fn command(r: &Resource) -> Result<Vec<String>> {
     let mut argv = r.command.clone();
+    if let Some(pick) = &r.pick {
+        // It takes the place of all that the command says about this.
+        for (flag, value) in [("--model", 1), ("--effort", 1), ("--fast", 0)] {
+            if let Some(i) = argv.iter().position(|s| s == flag) {
+                argv.drain(i..argv.len().min(i + 1 + value));
+            }
+        }
+        let (model, effort) = (&pick.uses.model, &pick.uses.effort);
+        for (flag, value) in [("--model", model), ("--effort", effort)] {
+            let words = value.iter().flat_map(|value| [flag, value]);
+            argv.extend(words.map(str::to_owned));
+        }
+        argv.extend(pick.uses.fast.map(|_| "--fast".to_owned()));
+        return Ok(argv);
+    }
     if let Some(t) = &r.follow {
         let a = t.active.as_ref().context("missing qualified model")?;
         if let Some(i) = argv.iter().position(|s| s == "--model") {
@@ -279,8 +298,13 @@ pub fn command(r: &Resource) -> Result<Vec<String>> {
     Ok(argv)
 }
 
-pub fn annotate<'a>(pool: &Pool, keys: impl Iterator<Item = &'a String>, value: &mut Value) {
+pub fn annotate<'a>(
+    pool: &Pool,
+    keys: impl Iterator<Item = &'a String> + Clone,
+    value: &mut Value,
+) {
     let selected: Map<_> = keys
+        .clone()
         .filter_map(|id| {
             let a = pool.resources[id].follow.as_ref()?.active.as_ref()?;
             Some((id.clone(), &a.model))
@@ -288,6 +312,12 @@ pub fn annotate<'a>(pool: &Pool, keys: impl Iterator<Item = &'a String>, value: 
         .collect();
     if !selected.is_empty() {
         value["models"] = json!(selected)
+    }
+    let picked: Map<_> = keys
+        .filter_map(|id| Some((id.clone(), &pool.resources[id].pick.as_ref()?.exact)))
+        .collect();
+    if !picked.is_empty() {
+        value["picked"] = json!(picked)
     }
 }
 

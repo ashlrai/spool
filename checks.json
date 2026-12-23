@@ -11,7 +11,7 @@
     {
       "id": "lint",
       "run": ["cargo", "clippy", "--all-targets", "--locked", "--", "-D", "warnings"],
-      "needs": ["Cargo.*", "src/**", "tests/**", "adapters/**", "!adapters/test_*", "brand/**", "release/**", "!release/test_*", "examples/**", "bench/**", "desktop/public/**", "desktop/src/markdown.mjs"],
+      "needs": ["Cargo.*", "src/**", "tests/**", "adapters/**", "!adapters/test_*", "brand/**", "release/**", "!release/test_*", "examples/**", "bench/**", "desktop/public/**", "desktop/src/markdown.mjs", "docs/*.md", "CHANGELOG.md"],
       "keep": ["target"],
       "cores": 6
     },
@@ -26,7 +26,7 @@
       "id": "engine",
       "each": "tests/{name}.rs",
       "run": ["python3", "-B", "tests/rust.py", "run", "{name}"],
-      "needs": ["Cargo.*", "src/**", "tests/**", "adapters/**", "!adapters/test_*", "brand/**", "release/**", "!release/test_*", "examples/**", "bench/**", "desktop/public/**", "desktop/src/markdown.mjs", "docs/sandbox.md"],
+      "needs": ["Cargo.*", "src/**", "tests/**", "adapters/**", "!adapters/test_*", "brand/**", "release/**", "!release/test_*", "examples/**", "bench/**", "desktop/public/**", "desktop/src/markdown.mjs", "docs/*.md", "CHANGELOG.md"],
       "first": ["python3", "-B", "tests/rust.py", "build"],
       "keep": ["target"],
       "cores": 3
@@ -40,7 +40,7 @@
     {
       "id": "docs",
       "run": ["python3", "-B", "tests/docs.py", "target/debug/spool"],
-      "needs": ["tests/*.py", "**/*.md", "*.json", "LICENSE", ".github/workflows/*", "docs/images/*", "site/images/*", "site/llms.txt", "site/install.*", "desktop/src-tauri/*.plist", "src/**", "adapters/**", "!adapters/test_*", "release/**", "!release/test_*", "examples/**", "bench/**"],
+      "needs": ["tests/*.py", "**/*.md", "*.json", "LICENSE", ".github/workflows/*", "docs/images/*", "site/images/*", "site/llms.txt", "site/install.*", "desktop/tests/design.spec.ts", "desktop/src-tauri/*.plist", "src/**", "adapters/**", "!adapters/test_*", "release/**", "!release/test_*", "examples/**", "bench/**"],
       "from": "engine"
     },
     {
@@ -114,7 +114,7 @@
       "id": "page",
       "run": ["node", "--test", "site/page.test.mjs"],
       "needs": ["site/**", "docs/**", "desktop/src/markdown.mjs", "desktop/public/fonts/*.woff2", "desktop/package.json", "skills/spool/**", "README.md"],
-      "from": "ui",
+      "from": "types",
       "env": ["SPOOL_TEST_CHROME"],
       "cores": 2
     },
@@ -132,8 +132,8 @@
       "id": "ui",
       "each": "desktop/tests/{name}.spec.ts",
       "run": ["sh", "-c", "cd desktop && NODE_COMPILE_CACHE=$PWD/../target/node npx playwright test tests/{name}.spec.ts --workers 3 --output test-results/{name}"],
-      "needs": ["Cargo.*", "src/**", "adapters/**", "!adapters/test_*", "brand/**", "release/**", "!release/test_*", "examples/**", "bench/**", "skills/**", "desktop/**", "!desktop/README.md"],
-      "first": ["sh", "-c", "cd desktop && npm ci --ignore-scripts --no-audit --no-fund && npm run pretest"],
+      "needs": ["Cargo.*", "src/**", "adapters/**", "!adapters/test_*", "brand/**", "release/**", "!release/test_*", "examples/**", "bench/**", "skills/**", "docs/*.md", "CHANGELOG.md", "desktop/**", "!desktop/README.md"],
+      "first": ["sh", "-c", "cd desktop && (cmp -s package-lock.json node_modules/.spool-lock || (npm ci --ignore-scripts --no-audit --no-fund && cp package-lock.json node_modules/.spool-lock)) && npm run pretest"],
       "keep": ["target", "desktop/node_modules", "desktop/dist", "desktop/src-tauri/target", "desktop/src-tauri/binaries", "desktop/src-tauri/gen"],
       "env": ["SPOOL_TEST_CHROME", "HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy", "NODE_EXTRA_CA_CERTS"],
       "cores": 2
@@ -141,16 +141,16 @@
     {
       "id": "types",
       "run": ["sh", "-c", "cd desktop && npx tsc --noEmit"],
-      "needs": ["Cargo.*", "src/**", "adapters/**", "!adapters/test_*", "brand/**", "release/**", "!release/test_*", "examples/**", "bench/**", "skills/**", "desktop/**", "!desktop/README.md"],
-      "first": ["sh", "-c", "cd desktop && npm ci --ignore-scripts --no-audit --no-fund && npm run pretest"],
-      "keep": ["target", "desktop/node_modules", "desktop/dist", "desktop/src-tauri/target", "desktop/src-tauri/binaries", "desktop/src-tauri/gen"],
+      "needs": ["desktop/package.json", "desktop/package-lock.json", "desktop/tsconfig.json", "desktop/vite.config.ts", "desktop/playwright.config.ts", "desktop/src/**", "desktop/tests/**"],
+      "first": ["sh", "-c", "cd desktop && (cmp -s package-lock.json node_modules/.spool-lock || (npm ci --ignore-scripts --no-audit --no-fund && cp package-lock.json node_modules/.spool-lock))"],
+      "keep": ["desktop/node_modules"],
       "env": ["HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy", "NODE_EXTRA_CA_CERTS"]
     },
     {
       "id": "bridge",
       "run": ["sh", "-c", "cd desktop/src-tauri && cargo fmt --all -- --check && cargo clippy --locked --no-default-features --all-targets -- -D warnings && cargo test --locked --no-default-features --all-targets"],
-      "needs": ["Cargo.*", "src/**", "adapters/**", "!adapters/test_*", "brand/**", "release/**", "!release/test_*", "examples/**", "bench/**", "skills/**", "desktop/**", "!desktop/README.md"],
-      "first": ["sh", "-c", "cd desktop && npm ci --ignore-scripts --no-audit --no-fund && npm run pretest"],
+      "needs": ["Cargo.*", "src/**", "adapters/**", "!adapters/test_*", "brand/**", "release/**", "!release/test_*", "examples/**", "bench/**", "skills/**", "docs/*.md", "CHANGELOG.md", "desktop/**", "!desktop/README.md"],
+      "first": ["sh", "-c", "cd desktop && (cmp -s package-lock.json node_modules/.spool-lock || (npm ci --ignore-scripts --no-audit --no-fund && cp package-lock.json node_modules/.spool-lock)) && npm run pretest"],
       "keep": ["target", "desktop/node_modules", "desktop/dist", "desktop/src-tauri/target", "desktop/src-tauri/binaries", "desktop/src-tauri/gen"],
       "env": ["HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy", "NODE_EXTRA_CA_CERTS"],
       "cores": 2
@@ -159,8 +159,8 @@
       "id": "app",
       "on": ["macos"],
       "run": ["sh", "-c", "cd desktop/src-tauri && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked --all-targets"],
-      "needs": ["Cargo.*", "src/**", "adapters/**", "!adapters/test_*", "brand/**", "release/**", "!release/test_*", "examples/**", "bench/**", "skills/**", "desktop/**", "!desktop/README.md"],
-      "first": ["sh", "-c", "cd desktop && npm ci --ignore-scripts --no-audit --no-fund && npm run pretest"],
+      "needs": ["Cargo.*", "src/**", "adapters/**", "!adapters/test_*", "brand/**", "release/**", "!release/test_*", "examples/**", "bench/**", "skills/**", "docs/*.md", "CHANGELOG.md", "desktop/**", "!desktop/README.md"],
+      "first": ["sh", "-c", "cd desktop && (cmp -s package-lock.json node_modules/.spool-lock || (npm ci --ignore-scripts --no-audit --no-fund && cp package-lock.json node_modules/.spool-lock)) && npm run pretest"],
       "keep": ["target", "desktop/node_modules", "desktop/dist", "desktop/src-tauri/target", "desktop/src-tauri/binaries", "desktop/src-tauri/gen"],
       "env": ["HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy", "NODE_EXTRA_CA_CERTS"],
       "cores": 4

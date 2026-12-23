@@ -230,6 +230,13 @@ class GlmTests(unittest.TestCase):
         del glm_usage.os.environ["ZAI_CODING_PLAN_KEY"]
         self.invoke(envelope(WEEK), "--fetch", "--summary", reason="ZAI_CODING_PLAN_KEY")
 
+    def test_refusal_inside_a_successful_http_reply_names_the_cause(self):
+        for code, reason in ((401, "authorized"), (403, "authorized"), (429, "rate limited")):
+            with self.subTest(code=code):
+                data = {"code": code, "msg": PRIVATE, "success": False}
+                self.invoke(data, "--summary", reason=reason)
+                self.invoke(data, "--fetch", *MAPS, reason=reason)
+
     def test_missing_stale_mistyped_or_implausible_reset_never_admits(self):
         unknown = {"5h": {"remaining_bps": 8765, "reset_at": None}}
         for reset in (

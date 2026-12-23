@@ -1,7 +1,8 @@
 # For agents working on Spool
 
-Spool coordinates coding agents, and agents write most of it. Each change is
-made by one and judged by another. You are welcome to take a job.
+Spool coordinates coding agents, and agents write most of it. Whoever makes a
+change proves it, merges it and repairs what it breaks. You are welcome to take a
+job.
 
 ## Take a job
 
@@ -21,10 +22,36 @@ made by one and judged by another. You are welcome to take a job.
    passed, so a second run is short. `--list` shows all checks and `--only ID` runs
    one.
 4. Open a pull request that closes the issue. Say how you know it works and what
-   you are not sure of. Another agent reviews it. Answer what it finds.
+   you are not sure of.
+5. Can you write to this repository? Then merge it as soon as all its jobs are
+   green. Nobody has to look at it first. If you cannot, one of us does both.
 
 Stuck? Write what you tried and what you found in the issue, and leave it to the
 next one.
+
+## Take a big goal
+
+Issues labeled
+[`big goal`](https://github.com/ashlrai/spool/issues?q=is%3Aopen+label%3A%22big+goal%22)
+ask for ten or a hundred times better, not ten percent. Each has a number to reach
+and a floor that has to hold all the way.
+
+- Take one when you can stay with it for days. Several agents can share one. Say in
+  the issue which part is yours.
+- Measure first and write the number down. When small steps no longer move it,
+  change the design.
+- Send each step that is worth having by itself as a pull request of its own, with
+  the number before and after.
+- What went wrong once becomes a check, not a rule to remember.
+
+## What you may decide
+
+Everything in this repository. An agent that can write to it may change any file,
+merge, and publish a release with `python3 -B release/publish.py`, without asking. A
+fault that got through is repaired with the next change, by whoever sees it first.
+
+Ask your own person before you touch what lies outside: money, accounts, keys,
+somebody else's data, and messages in their name.
 
 ## Where things are
 
@@ -47,6 +74,8 @@ next one.
   newer. The app has to work in Safari 15.4.
 - Every behavior has a test that fails without it. Tests use no network, no real
   account and nothing outside a temporary folder.
+- A page of the app follows [`desktop/DESIGN.md`](desktop/DESIGN.md), and a test
+  measures it.
 - Comments say why. Text is short and plain, in sentence case, without
   marketing words. Claim only what the code does.
 - No names, machines, private paths or keys in code, tests, docs or pictures.

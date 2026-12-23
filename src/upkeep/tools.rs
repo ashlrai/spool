@@ -122,7 +122,7 @@ impl Tool {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Report {
     version: u8,
@@ -152,12 +152,7 @@ impl Snapshot for Report {
 impl Report {
     fn cache(&self, state: &Path, pool: &Pool, host: &str) -> Result<()> {
         // A targeted check must not erase other tools or refresh their ages.
-        let mut merged = Self {
-            version: 1,
-            observed_at: self.observed_at,
-            platform: self.platform.clone(),
-            tools: self.tools.clone(),
-        };
+        let mut merged = self.clone();
         if let Ok(Some(old)) = Report::cached(state, pool, host)
             && old.platform == self.platform
         {
@@ -170,7 +165,6 @@ impl Report {
     }
 }
 
-#[derive(PartialEq, Eq)]
 enum Probe<'a> {
     Local,
     Check,

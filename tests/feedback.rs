@@ -253,6 +253,30 @@ fn a_retry_without_a_matching_hint_says_what_happened() {
 }
 
 #[test]
+fn a_retry_keeps_the_baseline_hints_when_the_last_check_named_no_cause() {
+    let p = Project::new();
+    // The first proposal breaks the check, so it prints a log instead.
+    let verify = VERIFY.replace(r#"{"version":1,"failed":["empty-range"]}"#, "PRIVATE_LOG");
+    p.write("verify.py", &verify);
+    let worker = WORKER.replace(
+        r#""unexpected hints""#,
+        r#""fixed" if "Handle zero." in req["feedback"] else "unexpected hints""#,
+    );
+    p.write("worker.py", &worker);
+    assert_eq!(p.call(RUN, 0)["status"], "verified");
+    assert_eq!(p.read("checks"), "original\nintermediate\nfixed\n");
+    assert_eq!(p.hints(), [1, 0, 0]);
+    p.charges(4);
+    let requests = p.requests();
+    let mut expected = json!({"version":1,"stage":"retry","hints":[],
+        "hints_for_original_files":["Handle zero."],
+        "message":"The checks rejected the previous proposal without naming a cause. Try a different approach."});
+    assert_eq!(parse(requests[2]["feedback"].as_str().unwrap()), expected);
+    expected["previous_edits"] = json!({"code":"intermediate"});
+    assert_eq!(parse(requests[3]["feedback"].as_str().unwrap()), expected);
+}
+
+#[test]
 fn a_retry_after_an_unchanged_proposal_says_that_it_was_not_checked() {
     let p = Project::new();
     p.write("baseline", "");
@@ -382,6 +406,70 @@ fn long_previous_edits_are_named_instead_of_cut_without_hints() {
     assert_eq!(
         requests[3]["feedback"],
         "Previous proposal failed. Try a different edit. Previous edits were too long to include. Files edited: [\"code\"]"
+    );
+}
+
+#[test]
+fn a_long_file_comes_back_as_the_lines_that_changed() {
+    for hints in [true, false] {
+        let mut p = Project::new();
+        let long: String = (0..900).map(|n| format!("line {n}\n")).collect();
+        p.write("long", &long);
+        for list in ["files", "writable"] {
+            p.mission[list] = json!(["code", "long"]);
+        }
+        for resource in ["reader", "writer"] {
+            p.pool["resources"][resource]["context_bytes"] = json!(65536);
+        }
+        let mut worker = WORKER.replace(
+            r#"    hints = feedback.get("hints", [])"#,
+            r#"    hints = feedback.get("hints", [])
+    edits["long"] = req["files"]["long"].replace("line 7\n", "line seven\n")"#,
+        );
+        if !hints {
+            p.mission.as_object_mut().unwrap().remove("verify_hints");
+            worker = worker.replace(
+                r#"json.loads(req["feedback"])"#,
+                r#"dict(hints=["Guard empty ranges."])"#,
+            );
+        }
+        p.write("worker.py", &worker);
+        assert_eq!(p.call(RUN, 0)["status"], "verified");
+        let requests = p.requests();
+        let told = |n: usize| requests[n]["feedback"].as_str().unwrap();
+        assert!(!told(2).contains("line seven"), "{}", told(2));
+        let diff = if hints {
+            parse(told(3))["previous_diff"].as_str().unwrap().to_owned()
+        } else {
+            let start =
+                "Previous proposal failed. Try a different edit. Previous edits as a diff:\n";
+            told(3).strip_prefix(start).unwrap().to_owned()
+        };
+        assert!(diff.contains("\n-line 7\n+line seven\n"), "{diff}");
+        assert!(
+            diff.contains("b/code") && !diff.contains("line 100"),
+            "{diff}"
+        );
+    }
+}
+
+#[test]
+fn a_tight_context_drops_previous_edits_without_hints_too() {
+    let mut p = Project::new();
+    p.mission.as_object_mut().unwrap().remove("verify_hints");
+    p.pool["resources"]["writer"]["context_bytes"] = json!(900);
+    let worker = WORKER
+        .replace(
+            r#"json.loads(req["feedback"])"#,
+            r#"dict(hints=["Guard empty ranges."])"#,
+        )
+        .replace(r#""unassisted""#, r#""x" * 1000"#);
+    p.write("worker.py", &worker);
+    assert_eq!(p.call(RUN, 0)["status"], "verified");
+    p.charges(4);
+    assert_eq!(
+        p.requests()[3]["feedback"],
+        "Previous proposal failed. Try a different approach."
     );
 }
 

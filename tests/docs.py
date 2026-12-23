@@ -97,7 +97,8 @@ def main(room):
     for page in pages:
         text = page.read_text(encoding="utf-8")
         found = list(links(page, text))
-        for words in commands(page, text):
+        # An old version can name a command that is gone by now.
+        for words in commands(page, text) if page.name != "CHANGELOG.md" else ():
             if words[0].split("/")[-1] == "spool" and words[1:]:
                 found.append(refusal(room, *words[1:]))
             elif words[0] == "python3" and any(word.endswith(".py") for word in words):

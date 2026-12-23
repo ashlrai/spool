@@ -183,7 +183,12 @@ impl Receipt {
             return false;
         };
         let d = &dispatch.detail;
-        dispatches.next().is_none()
+        // A quota stop can be followed by a retry of the same dispatch.
+        let repeated = dispatches.all(|e| {
+            let r = &e.detail;
+            (r.step, &r.role, &r.models, &r.family) == (d.step, &d.role, &d.models, &d.family)
+        });
+        repeated
             && d.role == "writer"
             && d.models.len() == 1
             && match &d.family {

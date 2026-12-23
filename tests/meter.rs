@@ -679,6 +679,32 @@ fn usage_table_says_how_to_restore_uncollected_readings_after_a_failed_refresh()
 }
 
 #[test]
+fn usage_table_says_how_to_restore_readings_a_failed_scoped_refresh_left_out() {
+    let mut f = Fixture::new();
+    f.pool["collectors"]["second"] = json!({
+        "command":["git","--version"],"windows":["other"]
+    });
+    f.cli(&["observe"], &f.sample.to_string(), 0);
+    let path = f.dir.path().join(".spool/capacity.json");
+    let mut ledger: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    for id in ["account", "day"] {
+        let at = &mut ledger["usage"][id]["observation"]["observed_at"];
+        *at = json!(at.as_u64().unwrap() - 600);
+    }
+    fs::write(&path, ledger.to_string()).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(f.dir.path())
+        .args(["usage", "--refresh", "--collector", "second", "--table"])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stdout} {stderr}");
+    assert!(stdout.contains("Collector second failed."), "{stdout}");
+    assert!(stdout.contains("run spool usage --refresh"), "{stdout}");
+}
+
+#[test]
 fn usage_table_explains_several_failed_collectors_once() {
     let mut f = Fixture::new();
     f.pool["collectors"]["second"] = json!({
