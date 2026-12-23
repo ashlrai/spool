@@ -6,6 +6,7 @@ Only normalized feature IDs, versions and an optional local count leave it.
 """
 
 from concurrent.futures import TimeoutError as FutureTimeout
+from functools import lru_cache
 import json
 import os
 from pathlib import Path
@@ -38,6 +39,11 @@ IDENTITIES = {
 # otherwise resolve a file from the current checkout before PATH.
 SEARCH = tuple(p for p in map(Path, os.environ.get("PATH", "").split(os.pathsep))
                if p.is_absolute() and (not WINDOWS or re.fullmatch(r"[A-Za-z]:", p.drive)))
+
+
+@lru_cache(maxsize=1)
+def search_path(entries):
+    return os.pathsep.join(map(str, entries))
 
 
 class Invalid(Exception):
@@ -105,7 +111,7 @@ def environment(folder):
     )}
     if WINDOWS and "SystemRoot" in os.environ:
         clean["SystemRoot"] = os.environ["SystemRoot"]
-    clean.update(PATH=os.pathsep.join(map(str, SEARCH)), LANG="C", CI="true", NO_COLOR="1",
+    clean.update(PATH=search_path(SEARCH), LANG="C", CI="true", NO_COLOR="1",
                  DISABLE_AUTOUPDATER="1", DISABLE_UPDATES="1", DISABLE_TELEMETRY="1",
                  CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1")
     return clean

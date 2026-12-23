@@ -210,6 +210,20 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(env["HOME"], str(home))
         self.assertEqual(env["CLAUDE_CONFIG_DIR"], str(home))
 
+    def test_repeated_child_environments_render_the_search_path_once(self):
+        renders = []
+
+        class Entry:
+            def __str__(self):
+                renders.append(1)
+                return "/spool-bin"
+
+        with patch.object(cloud, "SEARCH", (Entry(),)):
+            for _ in range(16):
+                env = cloud.environment(self.root)
+        self.assertEqual(len(renders), 1)
+        self.assertEqual(env["PATH"], "/spool-bin")
+
     def test_bounded_subprocess_reader_and_invalid_arguments(self):
         together.outside(self, "Another one")
         for code, errors in [("print('x'*10000)",cloud.Invalid), ("import sys;sys.exit(4)",OSError),
