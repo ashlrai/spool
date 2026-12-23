@@ -446,6 +446,8 @@ impl History {
         let stats: Vec<_> = self
             .recent(family, at)
             .into_iter()
+            // A damaged run can name anything. Only the pool's actions count.
+            .filter(|(id, _)| pool.actions.contains_key(id))
             .map(|(id, v)| {
                 let ms: u64 = v.iter().map(|t| t.ms).sum();
                 let passed = v.iter().filter(|t| t.passed).count() as u64;
@@ -738,6 +740,8 @@ mod tests {
                 .is_none()
         );
         assert!(history(&many).costs(&pool, "other", day).is_none());
+        let foreign = history(&[("foreign", 5000, 1, true)]);
+        assert!(foreign.costs(&pool, "fix", 6000).is_none());
     }
 
     #[test]
