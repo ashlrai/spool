@@ -43,6 +43,9 @@ pub struct Options {
     /// Git repository that connected agents without --track work in, in a copy of it.
     #[arg(long, requires = "connect", value_name = "PATH")]
     project: Option<PathBuf>,
+    /// Let agents work that may cost money, where Spool cannot see who pays. Without it, a terminal asks.
+    #[arg(long, requires = "project")]
+    may_cost_money: bool,
     /// Follow signed-in Claude, Codex, Antigravity and included Devin channels after qualification.
     #[arg(long, requires = "connect")]
     follow_models: bool,
@@ -644,6 +647,7 @@ pub fn init(options: Options) -> Result<Value> {
         all_in,
         connect,
         project,
+        may_cost_money,
         follow_models,
         glm_model,
         openai_model,
@@ -807,7 +811,7 @@ pub fn init(options: Options) -> Result<Value> {
             }
         }
         for group in pool.groups.values_mut().filter(|g| !g.windows.is_empty()) {
-            group.limit = u64::from(u32::MAX);
+            group.limit = crate::spec::unlimited();
         }
         for window in pool.windows.values_mut() {
             if let crate::quota::Window::Observed { limit, .. } = window {
@@ -827,7 +831,13 @@ pub fn init(options: Options) -> Result<Value> {
             "--project is for agents without --track"
         );
         let script = script.to_str().context("expected a UTF-8 path")?;
-        told = agents::connect(&mut pool, [PYTHON, script], project, &described)?;
+        told = agents::connect(
+            &mut pool,
+            [PYTHON, script],
+            project,
+            &described,
+            may_cost_money,
+        )?;
     }
     let own: Vec<_> = connect
         .iter()
@@ -940,7 +950,7 @@ pub fn init(options: Options) -> Result<Value> {
     mission.snapshot(&root)?;
     mission.verifier(&root)?;
     save(&root.join("mission.json"), &mission)?;
-    save(&root.join("pool.json"), &pool)?;
+    save(&root.join("pool.json"), &pool.file()?)?;
     cleanup.armed = false;
     factories::remember(&root.join("pool.json"), &pool);
     let peer_info: Vec<_> = team

@@ -959,6 +959,7 @@ impl Server {
         let hour = activity::Options {
             minutes: 60,
             all: true,
+            still: false,
         };
         // The calls first. So the job of each one that works already names it.
         let live = activity::run(&self.state, &hour)?;
