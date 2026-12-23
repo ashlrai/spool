@@ -303,6 +303,7 @@ To update the app, put the new one in the place of the old one, or [let Spool do
 
 
 def publish(given, every=0):
+    require(run("git", "branch", "--show-current") == "main", "Switch to main first.")
     require(not run("git", "status", "--porcelain", "--untracked-files=no"), "Commit or undo your changes first.")
     head = newest_main()
     rows = releases()

@@ -34,7 +34,7 @@ class PublishTests(unittest.TestCase):
         (self.root / publish.SITE).parent.mkdir()
         (self.root / publish.SITE).write_text("{}", encoding="utf-8")
         self.now = publish.version(self.root)
-        self.did, self.tags, self.head = [], {}, NEW
+        self.did, self.tags, self.head, self.branch = [], {}, NEW, "main"
         self.local_tags = {}
         self.rows, self.merges, self.out, self.building = [], [], [], None
         self.stop = self.refused = None
@@ -70,6 +70,8 @@ class PublishTests(unittest.TestCase):
     def run_all(self, checks="success", every=0, given=None):
         def run(*argv, timeout=60):
             self.did.append(" ".join(argv))
+            if argv[1] == "branch":
+                return self.branch
             if argv[1] == "rev-parse" and argv[-1].endswith("^{commit}"):
                 name = argv[-1][:-len("^{commit}")]
                 if name not in self.local_tags:
@@ -124,6 +126,12 @@ class PublishTests(unittest.TestCase):
                 patch.object(publish.subprocess, "run", side_effect=edit) as edited:
             publish.publish(given, every)
         return edited.call_args[0][0] if edited.called else None
+
+    def test_another_branch_is_refused_before_anything_changes(self):
+        self.branch = "topic"
+        with self.assertRaisesRegex(publish.ReleaseError, "Switch to main"):
+            self.run_all()
+        self.assertEqual(self.did, ["git branch --show-current"])
 
     def test_a_new_version_is_checked_tagged_built_and_published(self):
         done = self.run_all()
