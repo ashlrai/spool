@@ -131,7 +131,8 @@ class Desk(unittest.TestCase):
 
     def work(self, do, **more):
         done = self.worker(do=do, **more)
-        self.steps = [json.loads(line) for line in done.stderr.splitlines() if line.startswith("{")]
+        rows = [json.loads(line) for line in done.stderr.splitlines() if line.startswith("{")]
+        self.steps, self.used = [row for row in rows if "n" in row], [row["used"] for row in rows if "used" in row]
         seen = self.kept / "seen.json"
         self.seen = json.loads(seen.read_text()) if seen.exists() else None
         return done.returncode, json.loads(done.stdout)
@@ -149,7 +150,8 @@ update("something_new", more=1)
         self.assertEqual((code, reply), (0, {"brief": brief, "edits": {"sum.py": "a + b\n"}}))
         start, session, turn = self.seen["heard"][:3]
         self.assertEqual(start["params"]["protocolVersion"], 1)
-        self.assertEqual(start["params"]["clientCapabilities"], {"fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False})
+        self.assertEqual(start["params"]["clientCapabilities"], {
+            "fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False, "session": {"tokenUsage": {}}})
         # The agent works in the copy, and Spool gives it no connectors.
         self.assertEqual(session["params"], {"cwd": self.seen["cwd"], "mcpServers": []})
         self.assertIn("- sum.py", turn["params"]["prompt"][0]["text"])
@@ -228,6 +230,21 @@ update("tool_call", toolCallId="6", title="PRIVATE", kind="think", rawInput="PRI
             ("command", "git push", False), ("editing", "name", False), ("searching", "web_search", False), ("command", "think", False)])
         self.assertTrue(all("end" in step for step in last.values()))
         self.assertLess(last[2]["at"] - last[1]["end"], 200)  # It waited until the first thought.
+
+    def test_it_tells_what_each_of_its_answers_used(self):
+        first = dict(totalTokens=21000, inputTokens=18000, outputTokens=3000, cachedReadTokens=12000, thoughtTokens=500)
+        answers = f"""
+update("token_usage", model="model-1", usage={first})
+update("token_usage", model="model-1", usage=dict(inputTokens=1000, outputTokens=10, cachedReadTokens=600, cachedWriteTokens=300))
+update("token_usage", model="model-2", usage=dict(inputTokens=5, cachedReadTokens=9, outputTokens=5))
+update("token_usage", model="model-3", usage="much")
+"""
+        one = dict(model="model-1", input=6100, cached=12600, written=300, output=3010, thinking=500)
+        code, reply = self.work(answers + FIX)
+        self.assertEqual((code, reply["tokens"], self.used[-1]), (0, 22024, [one, dict(model="model-2", input=0, cached=9, output=5)]))
+        # It is as much when the agent gives up afterwards.
+        code, reply = self.work(answers + "sys.exit()")
+        self.assertEqual((code, self.used[-1][0]), (68, one))
 
     def test_every_ending_is_told_and_leaves_nothing(self):
         cases = {

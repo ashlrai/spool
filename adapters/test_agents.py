@@ -23,7 +23,7 @@ MUSE = """#!PYTHON
 import json, os, pathlib, sys
 
 def say(method, **params):
-    print(json.dumps(dict(method=method, params=dict(params, sessionId="s", sourceRange={}, viewCursor="c"))), flush=True)
+    print(json.dumps(dict(method=method, params=dict(dict(sessionId="s", sourceRange={}, viewCursor="c"), **params))), flush=True)
 
 def item(when, kind, **more):
     say("item/" + when, item=dict(itemId=more.pop("id", "i"), kind=kind, turnId="t", revision=1, **more))
@@ -31,6 +31,11 @@ def item(when, kind, **more):
 def tool(name, args, status="completed", id="call"):
     item("started", "toolCall", id=id, status="inProgress", tool=name, callId="c", args=args)
     item("completed", "toolCall", id=id, status=status, tool=name, callId="c", args=args, visibleOutput="PRIVATE")
+
+def used(key, prompt, cached, output, thinking=0):
+    raw = dict(inputTokens=prompt, cachedTokens=cached, outputTokens=output, reasoningTokens=thinking)
+    say("session/tokenUsage", turnId="t", modelId="muse-spark-1.3", usage=raw, cumulative={}, promptTokens=prompt,
+        totalTokens=prompt + output, viewCursor=key)
 
 def end(terminal, **more):
     say("turn/completed", turnId="t", terminal=terminal, **more)
@@ -43,7 +48,8 @@ say("turn/started", turnId="t", commandId="c")
 item("completed", "userMessage", status="completed", text="PRIVATE")
 exec(task.split("DO:", 1)[1].split("END", 1)[0])
 item("completed", "agentMessage", status="completed", text="Fixed the sum.", messagePhase="finalAnswer")
-end("completed", usage=dict(inputTokens=9000, outputTokens=400, cachedTokens=7000, reasoningTokens=0))
+used("c9", 6000, 5000, 100)
+end("completed", usage=dict(inputTokens=9000, outputTokens=400, cachedTokens=7000, reasoningTokens=50))
 """
 
 
@@ -90,15 +96,15 @@ item("completed", "reasoning", id="r", status="completed", text="PRIVATE")
 tool("read_file", json.dumps(dict(path="sum.py")))
 tool("shell", json.dumps(dict(command="cargo test --token PRIVATE")), "failed")
 tool("edit_file", "{broken", id="other")
-say("session/tokenUsage", turnId="t", modelId="muse-spark-1.3", usage={}, cumulative={}, promptTokens=1, totalTokens=2)
+used("c1", 3000, 2000, 300, 50)
 item("completed", "agentMessage", status="completed", text="I look once more.", messagePhase="commentary")
 say("something/new", more=1)
 """)
         self.assertEqual((code, reply), (0, {"brief": "Fixed the sum.", "edits": {"sum.py": "a + b\n"}, "tokens": 9400}))
         self.assertEqual(self.seen[:-1], TABLE["muse"]["args"][:-1])
         self.assertNotIn("PRIVATE", json.dumps(self.steps))
-        self.assertIn("muse-spark-1.3", [step.get("model") for step in self.steps])
-        found = {(step["kind"], step.get("target"), step.get("failed", False)) for step in self.steps if "n" in step}
+        self.assertEqual(self.used[-1], [{"model": "muse-spark-1.3", "input": 2000, "cached": 7000, "output": 400, "thinking": 50}])
+        found = {(step["kind"], step.get("target"), step.get("failed", False)) for step in self.steps}
         self.assertLessEqual({("reading", "sum.py", False), ("testing", "cargo test", True), ("editing", "edit_file", False)}, found)
 
     def test_why_it_did_not_finish(self):
@@ -120,7 +126,8 @@ say("something/new", more=1)
 [ "$1" = --version ] && echo "Muse Code 1.5.2 (abc)" && exit
 echo OK > answer.txt
 echo '{"method":"item/completed","params":{"item":{"kind":"agentMessage","text":"Done in '$HOME'/x for me@example.com."}}}'
-echo '{"method":"turn/completed","params":{"terminal":"completed","usage":{"inputTokens":7,"outputTokens":2}}}'
+echo '{"method":"session/tokenUsage","params":{"modelId":"muse-spark-1.3","viewCursor":"1","promptTokens":7,"usage":{"cachedTokens":0,"outputTokens":2,"reasoningTokens":0}}}'
+echo '{"method":"turn/completed","params":{"terminal":"completed"}}'
 """)
         for name in ("adapters/agents/record.py", "adapters/worker.py", "adapters/fence.py", "adapters/agents.json"):
             (self.home / name).parent.mkdir(parents=True, exist_ok=True)
@@ -130,7 +137,7 @@ echo '{"method":"turn/completed","params":{"terminal":"completed","usage":{"inpu
         done = subprocess.run([sys.executable, self.home / "adapters/agents/record.py", "muse"], env=env, capture_output=True, text=True)
         self.assertIn("Muse Code 1.5.2 did it", done.stdout, done.stderr)
         kept = json.loads((self.home / "adapters/agents/muse.json").read_text())
-        self.assertEqual(kept["expect"], {"model": None, "said": "Done in ~/x for someone.", "tokens": 9})
+        self.assertEqual(kept["expect"], {"model": "muse-spark-1.3", "said": "Done in ~/x for someone.", "tokens": 9})
         table = (self.home / "adapters/agents.json").read_text()
         self.assertEqual({row["id"]: row for row in json.loads(table)}["muse"], {**TABLE["muse"], "tried": "1.5.2"})
         self.assertEqual(len(table.splitlines()), len((ROOT / "adapters/agents.json").read_text().splitlines()))
