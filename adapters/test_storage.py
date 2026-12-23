@@ -880,6 +880,16 @@ class StorageTests(unittest.TestCase):
         self.assertFalse(cache.exists())
         self.assertTrue(kept.exists())
 
+    def test_a_tagged_model_folder_is_never_taken(self):
+        model = self.root / "cache/huggingface/hub/models--org--name"
+        kept = self.file(model / "snapshots/1/model.safetensors")
+        self.file(model / storage.TAG, SIGNED)
+        self.given["CACHES"] = [str(self.root / "cache")]
+        self.assertIn("org/name", self.models())
+        self.assertNotIn("caches", self.sweep()["kinds"])
+        self.assertEqual(self.freed("--free", "all"), set())
+        self.assertTrue(kept.exists())
+
     def test_a_keeper_that_changed_hides_no_other(self):
         self.file(self.home / ".ollama/models/manifests/registry.ollama.ai/library/m/latest", b"no list")
         self.file(self.home / ".lmstudio/models/maker/Chat-4bit/model.safetensors")

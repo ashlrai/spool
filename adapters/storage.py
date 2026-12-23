@@ -541,7 +541,7 @@ class Storage:
                 if path in (self.base, self.peer_base) or "pyvenv.cfg" in names or "lock" in names and noted(path):
                     continue
                 # Hugging Face tags the folder that keeps its models. It holds models, so it stays.
-                if TAG in names and any(str(model).startswith(path + os.sep) for model in models.found):
+                if TAG in names and any(model == path or str(model).startswith(path + os.sep) for model in models.found):
                     continue
                 if path != root and TAG in names and tagged(path):
                     half = bool(ASIDE.fullmatch(os.path.basename(path)))
