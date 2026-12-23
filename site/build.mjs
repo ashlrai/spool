@@ -51,6 +51,15 @@ if (git('rev-parse', '--is-shallow-repository') === 'false') {
   }
 }
 
+/* What a page needs to look right has its content in its name. So a page never gets the script of
+   another version, and a browser keeps the file as long as it likes. */
+const named = name => {
+  const text = read(`site/${name}`), to = name.replace('.', `.${createHash('sha256').update(text).digest('hex').slice(0, 8)}.`)
+  write(to, text)
+  return `/${to}`
+}
+const files = { styles: named('site.css'), script: named('site.js') }
+
 /* The changelog up to the version that people can get. A newer one is in the file
    while its packages are built. */
 const release = JSON.parse(read('site/release.json')), CHANGELOG = 'CHANGELOG.md'
@@ -70,7 +79,7 @@ const pages = new Map([
 ])
 
 /** What the website has of its own folder as it is. */
-const kept = name => !/^\.|\.(mjs|json|md)$|^(out|index\.html)$/.test(name)
+const kept = name => !/^\.|\.(mjs|json|md|js|css)$|^(out|index\.html|404\.html)$/.test(name)
 
 /** Where a link in a file of the repository leads on the website. What is not here is on GitHub,
     also the parts of the README, because the first page has others. */
@@ -154,6 +163,7 @@ function toMarkdown(file) {
 
 const apps = Object.entries(release.apps), sizes = apps.map(([, { size }]) => Math.round(size / 1e6))
 const facts = {
+  ...files,
   version: release.version,
   day: long(release.date),
   sizes: `${Math.min(...sizes)} to ${Math.max(...sizes)} MB`,
@@ -221,10 +231,16 @@ function page(file, address, { title, about, nodes, main, words }) {
 
 page('README.md', '/', { title: 'Spool: Claude Code, Codex, Grok and local models as one team', about, nodes: data })
 
+/* The same page with a script before all others that says on the screen what the browser does with it. */
+const first = readFileSync(join(OUT, 'index.html'), 'utf8')
+write('look.html', first.replace('<script src=', `<meta name="robots" content="noindex">\n  <script src="${named('look.js')}"></script>\n  <script src=`))
+write('404.html', fill(read('site/404.html'), files))
+
 const link = (file, name, here) => `<a href="${pages.get(file)}"${file === here ? ' aria-current="page"' : ''}>${safe(name)}</a>`
+const papers = named('docs.css')
 const paper = (here, { body, parts }, more = `<a href="${REPO}/edit/main/${here}">Change this page</a>`) => {
   const item = ({ file, name }) => `<li>${link(file, name, here)}${file === here && parts.length > 1 ? `<ul>${parts.map(([id, text]) => `<li><a href="#${id}">${safe(text)}</a></li>`).join('')}</ul>` : ''}</li>`
-  return `<link rel="stylesheet" href="/docs.css">
+  return `<link rel="stylesheet" href="${papers}">
 <main id="content" class="doc">
 <article>
 ${body}

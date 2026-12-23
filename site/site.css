@@ -75,6 +75,7 @@ img {display: block; max-width: 100%; height: auto}
 .actions {display: flex; flex-wrap: wrap; align-items: center; gap: 14px 26px}
 .actions a {white-space: nowrap}
 .quiet {font-weight: 600; font-size: 17px}
+.play {align-self: start; border: 1.5px solid var(--line); background: var(--paper); color: var(--dye)}
 .key {display: flex; flex-wrap: wrap; gap: 8px 22px; margin: 0; padding: 0; color: var(--soft); font-size: 15px; list-style: none}
 .key li {display: flex; align-items: center; gap: 9px}
 .key i {width: 26px; height: 12px; border: 1.5px solid var(--dye); border-radius: 6px; background: var(--dye)}
@@ -133,6 +134,9 @@ td:nth-child(n + 2) {min-width: 130px; color: var(--soft)}
   .plain .stage, .plain .step canvas {height: 92vw; max-height: 94vh}
   .step canvas {display: none}
   .plain .step canvas {display: block; width: 100vw; max-width: none; margin: 0 calc(-1 * var(--edge))}
+  /* Nothing moves then. A finished picture appears slowly. */
+  .plain.calm canvas {opacity: 0; transition: opacity 1.2s}
+  .plain.calm canvas.seen {opacity: 1}
 
   /* A long list opens over the page and leaves the words in peace. */
   .words details[open] {

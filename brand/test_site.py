@@ -473,7 +473,11 @@ class Site(unittest.TestCase):
             self.assertTrue({newcomer.UNIX[0], newcomer.WINDOWS[0]} <= set(lines) <= tried, (name, lines))
 
     def test_it_loads_at_once(self):
-        first = ["index.html", "site.css", "site.js", "logos.svg", "spool.woff2", "mark.svg"]
+        # Script and styles have their content in their name. So no page gets those of another version.
+        files = re.findall(r'(?:src|href)="/([\w.]+\.(?:js|css))"', HOME.source)
+        self.assertEqual(files, [name.replace(".", f".{hashlib.sha256((SITE / name).read_bytes()).hexdigest()[:8]}.")
+                                 for name in ("site.css", "site.js")])
+        first = ["index.html", *files, "logos.svg", "spool.woff2", "mark.svg"]
         systems = ["systems/macos.svg", "systems/windows.svg", "systems/linux.svg"]
         for names, most in ((first, 64_000), (systems, 4_500)):
             self.assertLess(sum(len(gzip.compress((OUT / name).read_bytes())) for name in names), most)
