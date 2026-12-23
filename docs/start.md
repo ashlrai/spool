@@ -3,8 +3,9 @@
 Install Spool, see it work without an account, connect the agents you already
 use, and let them make one change that a test and a second agent have checked.
 
-You need Git and Python 3.9 or newer. From step 3 on you need two agents you are
-signed in to, or one and a model on your own computer, and Node.js 22 with npm if
+You need Git and Python 3.9 or newer, plus curl, trusted CA certificates
+and a SHA-256 checksum tool for the installer. From step 3 on you need two agents
+you are signed in to, or one and a model on your own computer, and Node.js 22 with npm if
 one of them is Claude. An agent can do all of this for you: give it
 [these instructions](../site/llms.txt). The commands are for macOS and Linux.
 [On Windows](providers.md#on-windows) a few things differ.
@@ -88,12 +89,14 @@ other choice.
 ## 4. Take a project
 
 Any Git repository with a test will do. This makes a small one next to
-`spool-home`:
+`spool-home`, with an example commit identity local to that repository:
 
 ```sh
 cd ..
 git init -b main my-project
 cd my-project
+git config user.name "Spool demo"
+git config user.email "spool-demo@example.invalid"
 cat > mean.py <<'PY'
 def mean(rows):
     return sum(rows) / len(rows)
@@ -189,6 +192,11 @@ or refuse a change. `spool improve status` says what landed, what was refused an
 why. If nothing moves, see [when a job does not get done](queue.md#when-a-job-does-not-get-done).
 
 ## 6. Keep going
+
+These pages follow the code on `main`, which can be ahead of the latest
+release. Run `spool --help` to see which commands your version has. If an
+optional command such as `factories` or `service` is not listed, skip that step
+until you update.
 
 - **Take the change.** In `my-project`, run `git merge spool/improve`. Spool can
   also [merge and release by itself](improve.md#give-it-full-authority).
