@@ -3,6 +3,10 @@
 //! before it. Only then does the branch move. Your checkout is never touched.
 use super::*;
 use crate::{checks, transport};
+use std::{
+    collections::BTreeMap,
+    time::{Duration, Instant},
+};
 
 #[derive(Clone)]
 pub(super) struct Tree {
@@ -11,10 +15,17 @@ pub(super) struct Tree {
     /// Every check has to pass. Otherwise those that failed before may go on
     /// failing, and a project without a list of checks has none to fail.
     pub(super) strict: bool,
-    /// Everything is checked on GitHub before it is merged. So here only what
-    /// is quick, for a branch that others can go on from.
+    /// Everything is checked on GitHub before it is merged. So nothing waits for
+    /// a check here, and a landing gets no more than a short look.
     pub(super) elsewhere: bool,
 }
+
+/// How long that may take, however busy this computer is.
+const LOOK: Duration = Duration::from_secs(60);
+
+/// What the project's own tools did to many changes at once is a commit, but no
+/// change of anyone's.
+const ORDER: &str = "Put the latest changes in order";
 
 impl Tree {
     pub(super) fn git(&self, args: &[&str], input: &[u8]) -> Result<transport::Output> {
@@ -85,17 +96,39 @@ impl Tree {
             "Spool's own worktree is on {on}, not on `{branch}`. Save what you need from {}, delete that folder and run this again",
             tree.dir.display()
         );
-        // Git leaves this behind when it is interrupted, and then refuses to
-        // go on. Nobody else works here, so it is not in use.
-        let left = tree.text(&["rev-parse", "--git-path", "index.lock"])?;
-        let left = tree.dir.join(left);
+        tree.clear("HEAD")?;
+        Ok(tree)
+    }
+
+    /// Only what this commit has, also after an interruption.
+    fn clear(&self, commit: &str) -> Result<()> {
+        // Git leaves this behind then, and refuses to go on. Nobody else works
+        // here, so it is not in use.
+        let left = self.text(&["rev-parse", "--git-path", "index.lock"])?;
+        let left = self.dir.join(left);
         if left.exists() {
             fs::remove_file(&left).with_context(|| format!("cannot remove {}", left.display()))?;
         }
-        tree.text(&["reset", "--hard", "HEAD"])?;
+        self.text(&["reset", "--hard", commit])?;
         // A reset keeps new files that no commit has.
-        tree.text(&["clean", "-fdq"])?;
-        Ok(tree)
+        self.text(&["clean", "-fdq"])?;
+        Ok(())
+    }
+
+    /// Another worktree of Spool's own with this commit, so that work there
+    /// keeps nobody from working here.
+    pub(super) fn beside(&self, name: &str, commit: &str) -> Result<Self> {
+        let dir = self.dir.with_file_name(name);
+        if !dir.join(".git").exists() {
+            let dir = dir.to_str().context("expected a UTF-8 path")?;
+            self.text(&["worktree", "add", "--force", "--detach", dir, commit])?;
+        }
+        let beside = Self {
+            dir,
+            ..self.clone()
+        };
+        beside.clear(commit)?;
+        Ok(beside)
     }
 
     /// Carry on from the project's newest commit, before or after a merge.
@@ -199,7 +232,7 @@ impl Tree {
             let most = if alone { 1 } else { own.len() };
             // Those before one that was taken out are still good.
             let on = made.iter().flatten().next_back().unwrap_or(&last).clone();
-            made.extend(self.stack(&on, &own[made.len()..most], true)?);
+            made.extend(self.stack(&on, &own[made.len()..most], !self.elsewhere)?);
             match self.trial(&last, &made)? {
                 Trial::Passed => {
                     for ((_, change), made) in own.drain(..most).zip(made.drain(..)) {
@@ -219,7 +252,13 @@ impl Tree {
                 ),
             }
         }
-        Ok((commit(&format!("{last}^{{tree}}"), &lost)?, lost))
+        let mut files = format!("{last}^{{tree}}");
+        if self.elsewhere {
+            self.text(&["read-tree", "--reset", "-u", &last])?;
+            self.tidy(base)?;
+            files = self.text(&["write-tree"])?;
+        }
+        Ok((commit(&files, &lost)?, lost))
     }
 
     /// What makes `head` out of `base`, change by change: a commit without any
@@ -232,7 +271,7 @@ impl Tree {
         head: &str,
         last: &[String],
     ) -> Result<Option<Vec<String>>> {
-        let mut own = self.made(&format!("{base}..{head}"))?;
+        let mut own = self.every(&format!("{base}..{head}"))?;
         own.sort_by_key(|(change, _)| last.contains(change));
         let own = own
             .into_iter()
@@ -266,6 +305,13 @@ impl Tree {
     /// The changes in this range and what they say about themselves, without
     /// those that were left out.
     pub(super) fn made(&self, range: &str) -> Result<Vec<(String, String)>> {
+        let mut made = self.every(range)?;
+        made.retain(|(_, text)| text != ORDER);
+        Ok(made)
+    }
+
+    /// The same, and what put them in order.
+    pub(super) fn every(&self, range: &str) -> Result<Vec<(String, String)>> {
         let left = self.left_out(range)?;
         let form = "--format=%H%n%s%n%n%b";
         let all = self.text(&["log", "--no-merges", "--reverse", "-z", form, range])?;
@@ -332,8 +378,6 @@ impl Tree {
             only,
             again: !only.is_empty(),
             quick: self.strict || !only.is_empty(),
-            // To find out which change fails, each answer has to count.
-            light: self.elsewhere && only.is_empty(),
             ..Default::default()
         };
         let jobs = crate::cores::jobs();
@@ -346,8 +390,11 @@ impl Tree {
     }
 
     /// The checks that fail on one commit and, unless all have to pass, did not
-    /// on the one it builds on.
+    /// on the one it builds on. None where GitHub will tell.
     pub(super) fn broken(&self, commit: &str, before: &str) -> Result<Vec<String>> {
+        if self.elsewhere {
+            return Ok(vec![]);
+        }
         let mut failing = self.failing(commit, &[])?;
         if !self.strict && !failing.is_empty() {
             let known = self.failing(before, &[])?;
@@ -383,15 +430,116 @@ impl Tree {
         }
         Ok(match high.checked_sub(1) {
             Some(first) => Trial::Broke(commits[first].0, failing),
-            // It can be this computer that is to blame. GitHub will tell.
-            None if self.strict && !self.elsewhere => Trial::Unsound(failing),
+            None if self.strict => Trial::Unsound(failing),
             None => Trial::Passed,
         })
     }
 
+    /// Commits on top of `base` for what waits, as `trial` leaves them where
+    /// GitHub checks everything. The project's own tools put them in order
+    /// together, as one more commit after them. Then there is a short look. A
+    /// change that a failure points at is taken out, with the reason. What points
+    /// at nobody is for GitHub to find.
+    pub(super) fn glance(&self, base: &str, changes: &[(Vec<u8>, String)]) -> Result<Glance> {
+        let until = Instant::now() + LOOK;
+        let (mut changes, mut named) = (changes.to_vec(), BTreeMap::new());
+        loop {
+            let mut made = self.stack(base, &changes, false)?;
+            let Some(last) = made.iter().flatten().next_back().cloned() else {
+                return Ok((made, named));
+            };
+            self.tidy(base)?;
+            let files = self.text(&["write-tree"])?;
+            if files != self.text(&["rev-parse", &format!("{last}^{{tree}}")])? {
+                made.push(Some(self.text(&[
+                    "commit-tree",
+                    &files,
+                    "-p",
+                    &last,
+                    "-m",
+                    ORDER,
+                ])?));
+            }
+            let mut found = false;
+            for (id, said) in
+                self.look(made.iter().flatten().next_back().unwrap_or(&last), until)?
+            {
+                let own = made[..changes.len()].iter().flatten();
+                let Some(commit) = self.pointed(&said, own)? else {
+                    continue;
+                };
+                let n = made.iter().position(|c| c.as_ref() == Some(commit));
+                let n = n.context("missing change")?;
+                named.insert(n, format!("{id} failed with it. Its log says: {said}"));
+                // Nothing fits an empty patch, so it keeps its place.
+                changes[n].0.clear();
+                found = true;
+            }
+            if !found {
+                return Ok((made, named));
+            }
+        }
+    }
+
+    /// The checks that fail on a commit in the time there is, and why.
+    fn look(&self, commit: &str, until: Instant) -> Result<Vec<(String, String)>> {
+        let choice = checks::Choice {
+            until: Some(until),
+            ..Default::default()
+        };
+        let memory = checks::home(&self.dir)?;
+        let jobs = crate::cores::jobs();
+        let out = checks::run_all(&self.dir, Some(commit), None, &memory, jobs, choice)?;
+        let rows = out["failed"].as_array().context("missing result")?;
+        let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
+        Ok(rows
+            .iter()
+            .map(|r| (text(&r["id"]), text(&r["end"])))
+            .collect())
+    }
+
+    /// Which of these commits a log points at. It names a file of the change and
+    /// shows words that this file did not have before, such as the name of its
+    /// new test.
+    pub(super) fn pointed<'a>(
+        &self,
+        said: &str,
+        made: impl Iterator<Item = &'a String>,
+    ) -> Result<Option<&'a String>> {
+        let show = |commit: &str, file: &str| {
+            let text = self.text(&["show", &format!("{commit}:{file}")]);
+            text.unwrap_or_default()
+        };
+        let shown = words(said);
+        let mut best = (0, None);
+        for change in made {
+            let mut new = 0;
+            for file in self
+                .files(change)?
+                .iter()
+                .filter(|file| mentions(said, file))
+            {
+                let (old, now) = (show(&format!("{change}^"), file), show(change, file));
+                let (old, now) = (words(&old), words(&now));
+                let own = shown.intersection(&now).filter(|w| !old.contains(*w));
+                new += own.count();
+            }
+            if new > best.0 {
+                best = (new, Some(change));
+            }
+        }
+        Ok(best.1)
+    }
+
+    /// The files that a commit changed.
+    pub(super) fn files(&self, change: &str) -> Result<Vec<String>> {
+        let args = ["diff-tree", "-r", "--no-commit-id", "--name-only", change];
+        Ok(self.text(&args)?.lines().map(str::to_owned).collect())
+    }
+
     /// A commit for each change, one on top of the other, with `tidy` in the
     /// project's own format. One that does not fit gets none.
-    fn stack(
+    pub(super) fn stack(
         &self,
         on: &str,
         changes: &[(Vec<u8>, String)],
@@ -417,17 +565,40 @@ impl Tree {
                 last = String::from_utf8(commit.stdout)?.trim().to_owned();
             }
             made.push(fits.then(|| last.clone()));
-            clean(&last)?;
+            // Otherwise all that is there is in the commit.
+            if tidy || !fits {
+                clean(&last)?;
+            }
         }
         Ok(made)
     }
 
-    /// Commit changes aside. The branch and its files stay as they are, so
-    /// other work goes on there while these commits are checked.
-    pub(super) fn aside(&self, changes: &[(Vec<u8>, String)]) -> Result<Vec<Option<String>>> {
-        let made = self.stack(&self.head()?, changes, true);
+    /// Bring these commits together with a branch that moved on meanwhile. Where
+    /// one merge does not do, each is made again, and one that no longer fits
+    /// gets none. Returns what the branch can move to.
+    pub(super) fn meet(&self, made: &mut [Option<String>]) -> Result<Option<String>> {
+        let Some(last) = made.iter().flatten().next_back().cloned() else {
+            return Ok(None);
+        };
+        let head = self.head()?;
+        let both = self.git(&["merge", "--no-commit", "--no-ff", &last], &[])?;
+        if both.success {
+            let files = self.text(&["write-tree"])?;
+            let title = "Bring what landed together";
+            let args = ["commit-tree", &files, "-p", &head, "-p", &last, "-m", title];
+            return self.text(&args).map(Some);
+        }
+        let each = made.iter().flatten().map(|commit| {
+            let said = self.text(&["log", "-1", "--format=%B", commit])?;
+            Ok((self.patch(commit, false)?, said))
+        });
+        let new = self.stack(&head, &each.collect::<Result<Vec<_>>>()?, false)?;
+        // Else Git would still be at the merge.
         self.text(&["reset", "--hard", "HEAD"])?;
-        made
+        for (old, new) in made.iter_mut().filter(|c| c.is_some()).zip(new) {
+            *old = new;
+        }
+        Ok(made.iter().flatten().next_back().cloned())
     }
 
     /// Move the branch to a commit that passed, from where it was then.
@@ -461,6 +632,30 @@ impl Tree {
         self.text(&["reset", "--hard", "HEAD"])?;
         landing
     }
+}
+
+/// The commit of each change that fits, and why some were taken out.
+pub(super) type Glance = (Vec<Option<String>>, BTreeMap<usize, String>);
+
+/// Whether a text names this file, and not one whose path only contains it. A
+/// log on GitHub often gives the whole path, and on Windows with backslashes.
+pub(super) fn mentions(text: &str, file: &str) -> bool {
+    let text = text.replace('\\', "/");
+    let part = |c: char| c.is_alphanumeric() || "/._-".contains(c);
+    text.match_indices(file).any(|(at, _)| {
+        let (before, after) = (&text[..at], &text[at + file.len()..]);
+        let folder = &before[before.trim_end_matches(part).len()..];
+        let whole = folder.starts_with('/') && folder.ends_with('/');
+        // A dot can end a sentence, or go on as in `lead.rs.old`.
+        (folder.is_empty() || folder == "./" || whole)
+            && !after.trim_start_matches('.').starts_with(part)
+    })
+}
+
+/// Words that can tell one change from another.
+fn words(text: &str) -> BTreeSet<&str> {
+    let all = text.split(|c: char| !c.is_alphanumeric() && c != '_');
+    all.filter(|w| w.len() > 5).collect()
 }
 
 /// What the checks say about commits that wait beside the branch.
