@@ -53,6 +53,7 @@ def measure(args):
         raise ValueError("use a local improvement plan without forge or repair actions")
     for area in plan["areas"]:
         area.setdefault("requires", []).append(WRITER)
+    live_judge = False
     if any(area.get("judge", plan.get("judge")) == "before" for area in plan["areas"]):
         solo = {action["writer"] for action in pool["actions"].values() if not action.get("readers")}
         judges = [(name, resource) for name, resource in pool["resources"].items()
@@ -63,6 +64,8 @@ def measure(args):
         if grants and all(missing for _, missing in grants):
             raise ValueError("; ".join(f"judge {name} requires --allow {','.join(missing)}"
                                        for name, missing in grants))
+        live_judge = any(pool["resources"][name].get("probe") and not missing
+                         for name, missing in grants)
     allow = ["--allow", ",".join(args.allow)] if args.allow else []
     branch = "spool/improve"
     plan.update(branch=branch, backlog=1)
@@ -131,7 +134,9 @@ def measure(args):
                     return git("rev-parse", branch)
                 if not report.get("open"):
                     raise ValueError("improve stopped without a proven change")
-                command("queue", "work", "--live", *allow)
+                judging = any(change["state"] == "judging" for change in report["open"])
+                live = live_judge if judging else writer.get("probe")
+                command("queue", "work", *(["--live"] if live else []), *allow)
 
         stage("init", init)
         stage("check --write", discover)

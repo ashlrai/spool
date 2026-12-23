@@ -151,6 +151,24 @@ fn first_change_clock_times_setup_checks_and_a_proven_change() {
 
 #[cfg(unix)]
 #[test]
+fn first_change_clock_can_dispatch_a_writer_without_a_probe() {
+    let f = first_change_fixture();
+    let file = f.root().join("pool.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    pool["resources"]["ann"]["probe"] = json!(false);
+    fs::write(&file, pool.to_string()).unwrap();
+
+    let run = first_change_clock(&f, &[]);
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(f.asked(false)[0]["by"], "ann");
+}
+
+#[cfg(unix)]
+#[test]
 fn first_change_clock_never_grants_paid_billing_without_permission() {
     let f = first_change_fixture();
     let file = f.root().join("pool.json");
