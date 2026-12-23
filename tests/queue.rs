@@ -2256,7 +2256,8 @@ fn checkpoint_stop_persists_verifier_feedback_while_plain_stop_finishes_the_retr
 
 #[test]
 fn an_edit_of_the_pool_throws_no_job_out() {
-    let edits: [(&str, fn(&Path, &mut Value)); 3] = [
+    type Edit = fn(&Path, &mut Value);
+    let edits: [(&str, Edit); 3] = [
         ("the worker moved", |root, pool| {
             fs::rename(root.join("worker.py"), root.join("kit.py")).unwrap();
             for worker in pool["resources"].as_object_mut().unwrap().values_mut() {
