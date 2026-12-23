@@ -603,3 +603,8 @@ class Dashboard(unittest.TestCase):
         for mappings in (123, "This week=main", [None], ["This week=main", 1]):
             with self.subTest(mappings=mappings), self.assertRaises(ValueError):
                 D["destinations"]("claude", mappings)
+
+    def test_destinations_rejects_unknown_sources(self):
+        for source in ("unknown", "", None):
+            with self.subTest(source=source), self.assertRaises(ValueError):
+                D["destinations"](source, ["credit=main"])

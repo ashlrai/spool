@@ -238,6 +238,7 @@ def destinations(source, mappings):
     """Check everything about the mappings that does not need a page."""
     found = {}
     used = set()
+    require(source in ("claude", "grok", "openai", "anthropic"))
     require(isinstance(mappings, (list, tuple)) and mappings)
     for mapping in mappings:
         require(isinstance(mapping, str))
