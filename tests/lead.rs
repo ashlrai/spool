@@ -3214,6 +3214,19 @@ fn resume_explains_what_to_do_when_a_leader_receipt_changed() {
 }
 
 #[test]
+fn resume_explains_what_to_do_when_a_leader_checkpoint_is_corrupt() {
+    let f = Fixture::new();
+    f.cli(LEAD, TURN, 0);
+    let calls = f.calls();
+    f.write(".spool/runs/turn/lead-completion.json", "{");
+    let err = f.cli(RESUME, "", 2);
+    let message = err["error"].as_str().unwrap();
+    assert!(message.contains("invalid leader checkpoint"), "{message}");
+    assert!(message.contains("under a new --id"), "{message}");
+    assert_eq!(f.calls(), calls);
+}
+
+#[test]
 fn resume_explains_which_leader_option_changed_and_how_to_continue() {
     let f = Fixture::new();
     f.cli(
