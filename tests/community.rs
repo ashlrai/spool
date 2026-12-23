@@ -1162,3 +1162,14 @@ fn covered_patch_refuses_before_creating_a_temp_file() {
         "challenge is already covered in this build. Run `spool community list` to find an open one."
     );
 }
+
+#[test]
+fn grant_prompts_state_the_cost_inequalities() {
+    let tmp = tempfile::tempdir().unwrap();
+    let raw = invoke(tmp.path(), &["community", "prompt", "grant-2"], 0);
+    let prompt = String::from_utf8(raw).unwrap();
+    assert!(
+        prompt.contains("A costs more than B (a > b) and B costs at least two units (b >= 2)."),
+        "{prompt}"
+    );
+}
