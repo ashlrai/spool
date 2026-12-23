@@ -89,6 +89,14 @@ fn odd_text_has_up_to_three_changes() {
 }
 
 #[test]
+fn quoted_text_is_one_word() {
+    let text = br#"xx "a b" yy"#;
+    assert_eq!(odd::word(text, 4), 3..8);
+    assert_eq!(odd::word(text, 5), 3..8);
+    assert_eq!(odd::word(br#""a b""#, 2), 0..5);
+}
+
+#[test]
 fn a_huge_odd_text_does_not_flood_the_log() {
     let named = |example: String| {
         let failed = std::panic::catch_unwind(|| odd::each(vec![example], |_| panic!("broke")));

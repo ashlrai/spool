@@ -102,8 +102,14 @@ impl Odd {
 }
 
 /// The name, number or quoted text at a place.
-fn word(text: &[u8], at: usize) -> Range<usize> {
+pub(crate) fn word(text: &[u8], at: usize) -> Range<usize> {
     let apart = |b: &u8| b" ,:;/{}[]\r\n".contains(b);
+    let mut quotes = text.iter().enumerate().filter(|(_, b)| **b == b'"');
+    while let (Some((from, _)), Some((to, _))) = (quotes.next(), quotes.next()) {
+        if at >= from && at <= to {
+            return from..to + 1;
+        }
+    }
     let from = text[..at].iter().rposition(apart).map_or(0, |i| i + 1);
     let to = text[at..].iter().position(apart);
     from..to.map_or(text.len(), |i| at + i)
