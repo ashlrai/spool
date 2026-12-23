@@ -119,6 +119,25 @@ class OfferReaderTests(unittest.TestCase):
         self.assertEqual(zone_calls, 1)
         self.assertEqual(ts_calls, 3)
 
+    def test_repeated_parses_reuse_parsed_claude_meter(self):
+        calls = 0
+        original = D["METER"]["claude_meter"]
+
+        def counted(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            return original(*args, **kwargs)
+
+        D["METER"]["claude_meter"] = counted
+        self.addCleanup(D["METER"].__setitem__, "claude_meter", original)
+        panel = labels()
+        panel["rows"][0][1] = "65% used"
+        first = D["parse"](panel, START)
+        for step in range(1, 20):
+            self.assertEqual(D["parse"](panel, START + step * 60)["remaining_bps"],
+                             first["remaining_bps"])
+        self.assertEqual(calls, 1)
+
     def test_matching_claim_by_reuses_parsed_weekly_reset(self):
         calls = 0
         parse_globals = D["parse"].__globals__

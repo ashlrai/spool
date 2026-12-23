@@ -24,6 +24,11 @@ def plain_spaces(text):
 
 
 @lru_cache(maxsize=64)
+def _claude_meter(text):
+    return METER["claude_meter"](text)
+
+
+@lru_cache(maxsize=64)
 def _resolve_year(year, day, hour, minutes, am_pm, tz, zone, pacific):
     try:
         local = datetime.strptime(
@@ -87,7 +92,7 @@ def parse(panel, now):
     require("This week" in keys)
     weekly = keys["This week"]
     require(weekly[1].endswith("% used"))
-    bps = METER["claude_meter"](weekly[1])
+    bps = _claude_meter(weekly[1])
     reset = METER["next_reset"](weekly[2], zone, now)
     require(all(type(panel[k]) is str for k in ["weekly_reset", "boost_until", "claim_by"]))
     expires = end_time(panel["weekly_reset"], zone, now) if panel["weekly_reset"] else None
@@ -107,7 +112,7 @@ def parse(panel, now):
         _, used, end = day
         # The 24 hours start with the first use. Until then the page shows no end
         # for them, and this reading only stands in until the next one.
-        unused = bool(used) and not end and METER["claude_meter"](used) == 10000
+        unused = bool(used) and not end and _claude_meter(used) == 10000
         if all(day) or unused:
             duet_rows = [credit] if unused else [credit, day]
             windows = ["Claude Duet credit=duet-week", "24-hour limit=duet-day"][:len(duet_rows)]
