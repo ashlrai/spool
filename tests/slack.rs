@@ -969,13 +969,16 @@ sys.exit(code)
         for m in ["unknown", "malformed", "large"] {
             assert_eq!(f.call("check", m, 1), hold("unavailable"));
         }
+        assert_eq!(f.call(&f.post(), "fake_delivered", 1), hold("unavailable"));
+        f.unclaimed();
+
+        let f = Fixture::simulated();
+        assert_eq!(f.call(&f.post(), "ok", 0)["state"], "delivered");
         assert_eq!(f.call("replies", "fabricated", 1), hold("unavailable"));
         assert_eq!(
             f.call("replies --after 1800000000.000003", "stale", 1),
             hold("unavailable")
         );
-        assert_eq!(f.call(&f.post(), "fake_delivered", 1), hold("unavailable"));
-        f.unclaimed();
     }
 
     #[test]
@@ -994,11 +997,23 @@ sys.exit(code)
     #[test]
     fn a_reply_receipt_requires_a_delivered_thread_in_the_local_ledger() {
         let f = Fixture::simulated();
-        assert_eq!(f.call("replies", "fake_checked", 1), hold("unavailable"));
+        for action in ["replies", "replies --replay"] {
+            assert_eq!(f.call(action, "fake_checked", 1), hold("local_hold"));
+        }
+        assert!(!f.root.path().join("runtime/starts").exists());
+        assert_eq!(f.call(&f.post(), "lost", 1), hold("unavailable"));
+        let starts = fs::read_to_string(f.root.path().join("runtime/starts"))
+            .unwrap()
+            .lines()
+            .count();
+        assert_eq!(starts, 1);
+        assert_eq!(f.call("replies", "ok", 1), hold("local_hold"));
         assert_eq!(
-            f.call("replies --replay", "fake_checked", 1),
-            hold("unavailable")
+            fs::read_to_string(f.root.path().join("runtime/starts"))
+                .unwrap()
+                .lines()
+                .count(),
+            starts
         );
-        f.unclaimed();
     }
 }
