@@ -377,6 +377,11 @@ impl Inbox {
                 if path(q, &id)?.symlink_metadata().is_ok() {
                     ready.push(id.clone());
                     self.done.insert(id);
+                } else {
+                    let _edit = q.edit()?;
+                    if path(q, &id)?.symlink_metadata().is_err() {
+                        close_open(q, &id)?;
+                    }
                 }
                 continue;
             };

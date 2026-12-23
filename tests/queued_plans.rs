@@ -895,3 +895,16 @@ fn rebuilding_the_open_index_clears_a_leftover_staging_directory() {
     assert_eq!(open, vec!["new"]);
     verified(&d.run(&["work"]), "new");
 }
+
+#[test]
+fn work_removes_an_orphan_marker_left_by_an_interrupted_registration() {
+    let d = Shift::new(&["fix"]);
+    d.enqueue("fix", false);
+    // Reproduce a crash after writing the open marker, before saving the ticket.
+    let marker = d.root().join(".spool/queue/registered/open-v2/orphan");
+    fs::write(&marker, b"").unwrap();
+    let report = d.run(&["work"]);
+    verified(&report, "fix");
+    assert!(!marker.exists());
+    assert_eq!(d.calls(), 2);
+}
