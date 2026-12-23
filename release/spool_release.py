@@ -372,6 +372,13 @@ def sign(env, desktop, engine, target=None):
     shutil.copy2(app / "Contents/MacOS/spool", engine)
 
 
+def check_icon(package):
+    """Tauri goes on without an icon it can't compile, and macOS 26 then shows an older one."""
+    with zipfile.ZipFile(package) as app:
+        require("Spool.app/Contents/Resources/Assets.car" in app.namelist(),
+                "The Mac app lacks its icon for macOS 26. The build needs Xcode 26 or later.")
+
+
 def stage(tag, target, native, engine, output):
     host = rust_host()
     require(host == target or intel_cross(target, host), f"Expected Rust host {target}.")
@@ -393,6 +400,8 @@ def stage(tag, target, native, engine, output):
         checksum = digest(installer)
         require((package / "SHA256SUMS").read_text(encoding="utf-8") == f"{checksum}  {installer.name}\n",
                 "Package changed after the bundled engine smoke test.")
+        if kind == "app":
+            check_icon(installer)
         shutil.copyfile(installer, output / desktop)
         require(digest(output / desktop) == checksum, "Staged installer digest changed.")
     require(digest(binary) == original, "Standalone CLI changed after architecture verification.")
