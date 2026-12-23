@@ -666,17 +666,24 @@ def ensure_stopped(install, cwd, scan=None):
     elif install.manager.startswith("homebrew-"):
         kind = "Caskroom" if install.manager == "homebrew-cask" else "Cellar"
         roots.append(install.prefix / kind / install.package)
+    sep = os.sep
+    exact = {os.path.normcase(str(path)) for path in (*paths, *roots)}
+    prefixes = tuple(os.path.normcase(str(root).rstrip(sep) + sep) for root in roots)
+    shipit = os.path.normcase(APPS[install.tool][1] + ".ShipIt") if install.app else None
+    if PLATFORM == "windows":
+        aliases = {os.path.normcase(alias) for alias in aliases}
     images = (scan or process_images)(cwd)
     require(images, "process_state_unavailable")
     for image in images:
-        path = Path(image.strip())
+        norm = os.path.normcase(image.strip())
         # When only a process title is available, err on the side of waiting.
         # A complete path outside these roots belongs to a separate install.
-        if path.is_absolute():
-            busy = path in paths or any(path.is_relative_to(root) for root in roots)
+        if os.path.isabs(norm):
+            trimmed = norm.rstrip(sep) or sep
+            busy = trimmed in exact or trimmed.startswith(prefixes)
         else:
-            busy = path.name in aliases
-        if install.app and APPS[install.tool][1] + ".ShipIt" in path.parts:
+            busy = norm.rstrip(sep).rsplit(sep, 1)[-1] in aliases
+        if shipit and shipit in norm and shipit in norm.split(sep):
             busy = True
         require(not busy, "process_running")
 

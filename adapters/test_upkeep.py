@@ -413,6 +413,15 @@ class UpkeepTests(unittest.TestCase):
         self.assertEqual(receipt["state"], "running")
         launch.assert_not_called()
 
+    def test_ensure_stopped_checks_process_images_without_building_paths(self):
+        images = [f"/usr/bin/worker-{i}" for i in range(50)]
+        with (
+            patch.object(u, "process_images", return_value=images),
+            patch.object(u, "Path", wraps=Path) as path,
+        ):
+            u.ensure_stopped(self.claude, self.root)
+        self.assertEqual(path.call_count, 0)
+
     @unittest.skipIf(os.name == "nt", "macOS app and native symlink layouts")
     def test_claude_single_binary_and_new_signed_bundle_layout(self):
         versions = self.home / ".local/share/claude/versions"
