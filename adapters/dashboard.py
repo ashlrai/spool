@@ -162,6 +162,10 @@ class ReaderUnavailable(ValueError):
     """The page reader beside this file is missing or damaged."""
 
 
+class MeterMissing(ValueError):
+    """A mapped meter label does not appear on the focused page."""
+
+
 class NoEligibleGrant(ValueError):
     """A scoped table was read, but it supplies no positive, current grant."""
 
@@ -270,7 +274,9 @@ def normalize(source, rows, zone, now, mappings, grant=None, account=None):
     for key, dest in mapped.items():
         evidence = None
         if source == "claude":
-            row = by_label.get(key)
+            if key not in by_label:
+                raise MeterMissing(key)
+            row = by_label[key]
             require(row is not None)
             _, value, reset = row
             bps, end = claude_meter(value), next_reset(reset, zone, now)
@@ -386,6 +392,12 @@ if __name__ == "__main__":
         sys.exit(
             "No observation. The page was not read because visible.py could not be loaded. "
             "Restore it beside dashboard.py."
+        )
+    except MeterMissing as error:
+        sys.exit(
+            f"No observation. The page was read, but no meter labeled "
+            f"{str(error)!r} is visible. Focus the provider's usage page or correct "
+            "the LABEL in --map."
         )
     except NoEligibleGrant:
         sys.exit(
