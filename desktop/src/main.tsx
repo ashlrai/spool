@@ -14,7 +14,8 @@ import { Improve } from './Improve'
 import { Sheets } from './Sheets'
 import { BarredPage, Notices } from './Factories'
 import { Customize } from './Customize'
-import { numbered, placeOf, places, tabsOf, useLayout, type LayoutState, type Place } from './layout'
+import { numbered, placeOf, places, railRange, tabsOf, useLayout, type LayoutState, type Place } from './layout'
+import { Resize } from './Resize'
 import { Mode } from './Mode'
 import { asks, want } from './Inbox'
 import { useLasting, stood } from './lasting'
@@ -40,7 +41,7 @@ function Navigation({app,state,customize}:{app:App;state:LayoutState;customize:(
   const {nav}=state.layout,here=placeOf(app.page),s=app.snapshot,q=s?.queue,updates=s?.updates??0
   // A hidden place opened from search still shows where you are.
   const shown=nav.order.filter(id=>!nav.hidden.includes(id)||id===here)
-  const counts:Partial<Record<Place,[number,string]>>={home:[asks(app).length,' for you to answer'],live:[q?.counts.running??0,' at work'],work:[q?.counts.queued??0,' queued']}
+  const counts:Partial<Record<Place,[number,string]>>={home:[asks(app).length,'for you'],live:[q?.counts.running??0,'at work'],work:[q?.counts.queued??0,'waiting']}
   const tools:[string,LucideIcon,()=>void][]=[
     ['Switch theme',app.theme==='light'?Moon:Sun,()=>app.setTheme(app.theme==='light'?state.layout.night:'light')],
     ['Phone',Smartphone,()=>{if(app.requireTrust())app.open({type:'phone'})}],
@@ -54,8 +55,8 @@ function Navigation({app,state,customize}:{app:App;state:LayoutState;customize:(
     <button className="railLink command" aria-label="Search and commands" title="Search and commands" onClick={()=>app.open({type:'command'})}><Search size={17}/><span>Search</span><Kbd command>K</Kbd></button>
     <div className="navList" style={{'--at':shown.indexOf(here!)} as CSSProperties}>
       {shown.map(id=>{const Icon=placeIcons[id],[n,what]=counts[id]??[0,''];return <button className="railLink" key={id} onClick={()=>app.navigate(tabsOf(state.layout,id)[0])}
-        aria-label={places[id]} aria-current={here===id?'page':undefined} title={n?places[id]+', '+n+what:places[id]}>
-        <Icon size={17}/><span>{places[id]}</span>{n>0&&<span className="badge">{n}</span>}
+        aria-label={places[id]} aria-current={here===id?'page':undefined} title={n?places[id]+'\n'+n+' '+what:places[id]}>
+        <Icon size={17}/><span>{places[id]}</span>{n>0&&<span className={'badge'+(id==='home'?' asks':'')}><b>{n}</b><span> {what}</span></span>}
       </button>})}
     </div>
     <Pool app={app} state={state}/>
@@ -194,8 +195,10 @@ function Desktop(){
     {app.loading?<Spin text="Opening Spool…"/>:!app.session&&app.barred?<BarredPage app={app}/>:!app.session?
       app.page==='community'?<main className="publicView"><button className="link" onClick={()=>app.navigate('overview')}>← Back to Spool</button><Community app={app}/></main>:<Welcome app={app}/>:
       <div className={'shell'+(app.panel?' showLeader':'')+(state.mini?' mini':'')+(state.layout.side==='left'?' leaderLeft':'')}
-        style={state.layout.leader?{'--leader':state.layout.leader+'px'} as CSSProperties:undefined}>
+        style={{...state.layout.leader&&{'--leader':state.layout.leader+'px'},...state.layout.wide&&{'--wide':state.layout.wide+'px'}} as CSSProperties}>
         <Navigation app={app} state={state} customize={customize}/>
+        <Resize name="Resize sidebar" of=".rail" variable="--wide" range={railRange} most={.3} usual={210} width={state.layout.wide} grows={1}
+          save={wide=>state.change({wide})} folded={state.mini} fold={away=>state.change({rail:away?'mini':'open'})}/>
         <div className="workbench"><Topbar app={app} state={state} leader={app.panel?hideLeader:showLeader}/>
           <Notices app={app}/>
           <Tabs app={app} state={state}/>
