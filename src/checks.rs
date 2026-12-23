@@ -487,7 +487,9 @@ fn stays_inside(root: &Path, link: &Path, target: &Path) -> bool {
 
 /// The files each file names. A name counts where it is written in full, or on
 /// a line that imports it. Missing one is safe: the check fails in its small
-/// folder and gets the whole set instead.
+/// folder and gets the whole set instead. A pattern such as `*.py` is different: a
+/// test that looks at all it finds passes without the file that is missing. So it
+/// names every file with that ending.
 type Links<'a> = HashMap<&'a str, BTreeSet<&'a str>>;
 
 pub(crate) fn links<'a>(among: &'a Files, text: &BTreeMap<String, Vec<u8>>) -> Links<'a> {
@@ -527,6 +529,13 @@ pub(crate) fn links<'a>(among: &'a Files, text: &BTreeMap<String, Vec<u8>>) -> L
             }
         }
         for line in String::from_utf8_lossy(body).lines() {
+            for end in line.split('*').skip(1) {
+                let end = end.split(|c| !part(c)).next().unwrap_or_default();
+                if end.starts_with('.') && end.ends_with(char::is_alphanumeric) {
+                    let found = among.keys().filter(|path| path.ends_with(end));
+                    near.extend(found.map(String::as_str));
+                }
+            }
             let start = line.trim_start();
             let import = ["import ", "from ", "mod ", "use ", "export ", "require"]
                 .iter()
@@ -1962,6 +1971,8 @@ mod tests {
             ("kit/__init__.py", ""),
             ("kit/part.py", ""),
             ("kit/other.py", ""),
+            ("test_e.py", "ALL = HERE.glob('*.sh')\nTEXT = r'(.*?)*.'\n"),
+            ("new.sh", ""),
         ];
         let files: Files = body
             .map(|(p, _)| (p.into(), (p.into(), String::new())))
@@ -1983,6 +1994,9 @@ mod tests {
         // A package goes by its folder.
         let own = ["conftest.py", "kit/__init__.py", "kit/part.py", "test_d.py"];
         assert_eq!(found("test_d.py"), own);
+        // Nobody names `new.sh`, and without it that test would pass.
+        let own = ["conftest.py", "deep.py", "new.sh", "test_e.py", "tool.sh"];
+        assert_eq!(found("test_e.py"), own);
     }
 
     #[test]
