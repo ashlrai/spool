@@ -157,6 +157,11 @@ pub struct Pool {
     #[serde(default, skip_serializing, deserialize_with = "unique_map")]
     #[schemars(extend("propertyNames" = {"pattern":"^[A-Za-z0-9._][A-Za-z0-9._-]*$"}))]
     pub storage: Map<crate::storage::Cleaning>,
+    /// Agents with a computer of their own, by their name in one word.
+    // Spool starts none of them, so the fingerprint leaves them out too.
+    #[serde(default, skip_serializing, deserialize_with = "unique_map")]
+    #[schemars(extend("propertyNames" = {"pattern":"^[A-Za-z0-9_-]{1,96}$"}))]
+    pub teammates: Map<crate::teammates::Teammate>,
 }
 
 #[derive(schemars::JsonSchema, Clone, Deserialize, Serialize, Debug)]
@@ -475,6 +480,9 @@ impl Pool {
                 cleaning.valid(),
                 "a cache folder for {host} has to start with / or ~/ and name a folder below it"
             );
+        }
+        for (name, teammate) in &self.teammates {
+            teammate.validate(name)?;
         }
         for (name, g) in &self.groups {
             identifier(name)?;

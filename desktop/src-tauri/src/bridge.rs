@@ -380,7 +380,7 @@ impl Bridge {
             }
             // Polling a cached snapshot never launches a worker. Keep it
             // available while a native folder choice is open.
-            Request::Snapshot { refresh: false }
+            Request::Snapshot { refresh: false, .. }
             | Request::Catalog {}
             | Request::Demo { .. }
             | Request::CheckCase {}
@@ -1163,8 +1163,9 @@ impl Bridge {
                 self.select(ws)
             }
             Request::Allow {} => self.allow(ws),
-            Request::Snapshot { refresh } => {
-                let mut args = vec!["status", "--jobs"];
+            Request::Snapshot { refresh, since } => {
+                let since = since.to_string();
+                let mut args = vec!["status", "--jobs", "--since", &since];
                 ws.flags(&mut args);
                 let _lock;
                 if refresh {
