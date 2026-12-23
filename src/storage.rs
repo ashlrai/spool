@@ -236,6 +236,8 @@ fn pass(pool: &Pool, state: &Path, host: &str, free: Option<&str>, seconds: u64)
     let mut look: Look = fleet::invoke_script(pool, host, script.as_bytes(), &args, limit)?;
     look.validate()?;
     look.roots = allowed.caches;
+    // Only a look that was saved here tells what grew, never the computer itself.
+    look.before = None;
     if look.complete && !look.busy {
         // What lies in a folder that was not searched before did not grow.
         if let Ok(Some(old)) = Look::cached(state, pool, host)
