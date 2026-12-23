@@ -283,6 +283,15 @@ class Readiness(unittest.TestCase):
                     access.run(self.root, tool, args, folder, time.monotonic()+2)
             start.assert_not_called()
 
+    def test_executable_rejects_paths_outside_search_directories(self):
+        outside = self.root.parent / "outside-probe"
+        with patch.object(os.path, "isfile", return_value=True) as is_file:
+            for bad in (str(outside), "../codex", "sub/codex", ""):
+                with self.assertRaises(access.Unavailable):
+                    access.executable(bad)
+            self.assertEqual(access.observe([str(outside)])["providers"], {str(outside): UNKNOWN})
+            is_file.assert_not_called()
+
     def test_unreadable_path_entry_does_not_hide_later_executables(self):
         blocked = self.root / "blocked"
         exe = self.stub("codex")

@@ -21,6 +21,7 @@ MAC = sys.platform == "darwin"
 SSH = "SSH_CONNECTION" in os.environ
 PLATFORM = "windows" if WINDOWS else "macos" if MAC else "linux"
 DEADLINE = 12
+NAME = r"[a-z][a-z0-9-]{0,31}"
 VERSION = r"[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}"
 # Those that have a command which tells it and asks no model.
 COMMANDS = {
@@ -51,6 +52,7 @@ def result(state="unknown", evidence="unavailable"):
 
 def executable(name):
     # No relative paths, command interpreters or Windows script shims.
+    require(isinstance(name, str) and re.fullmatch(NAME, name))
     for parent in SEARCH:
         candidate = parent / (name + ".exe" if WINDOWS else name)
         # Path.is_file can raise on an unreadable PATH entry and end the search.
@@ -293,7 +295,7 @@ def observe(names=COMMANDS):
 
 
 if __name__ == "__main__":
-    if not all(re.fullmatch(r"[a-z][a-z0-9-]{0,31}", name) for name in sys.argv[1:]):
+    if not all(re.fullmatch(NAME, name) for name in sys.argv[1:]):
         print("access.py takes names of programs, such as codex. It prints the sign-in status of each as JSON.",
               file=sys.stderr)
         raise SystemExit(2)
