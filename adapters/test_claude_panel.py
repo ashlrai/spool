@@ -694,6 +694,15 @@ precondition(!confirms([],"Buy extra usage"))
 for kind in ["AXImage","AXGroup"] {
     precondition(!confirms([node(kind,["AXDescription":"You will be charged $5"])]))
 }
+// Children inside headings, images, buttons and static text must be read too.
+for kind in ["AXHeading","AXImage","AXStaticText"] {
+    precondition(!confirms([node(kind,[:],[node("AXStaticText",["AXValue":"Pay $5"])])]))
+}
+precondition(!confirms([node("AXButton",["AXTitle":"Cancel"],[node("AXStaticText",["AXValue":"Pay $5"])])]))
+precondition(!confirms([node("AXHeading",[:],[node("AXRadioGroup",[:],[node("AXRadioButton",["AXTitle":"Pay $5"])])])]))
+precondition(!confirms([node("AXHeading",[:],[node("AXGroup",["AXSubrole":"AXSheet"])])]))
+precondition(confirms([node("AXHeading",[:],[node("AXStaticText",["AXValue":"Confirm reset"])]),
+                       node("AXButton",["AXTitle":"Cancel"],[node("AXStaticText",["AXValue":"Cancel"])])]))
 _ = rows([week,credit,unused])
 FileHandle.standardOutput.write(try panelData(View().payload()))
 """

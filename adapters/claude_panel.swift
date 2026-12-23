@@ -876,14 +876,26 @@ func redeem(_ view: View, deadline: Int, remaining: Int) throws {
         try check(permitted(view.area))
         let next=try descendants(view.area,findDialogs:true).filter{!CFEqual($0,view.panel)}
         if next.isEmpty {continue}
-        let modal=try only(next)
-        let items=try descendants(modal)
-        let prose=items.filter{["AXStaticText","AXHeading"].contains(role($0))}
-            .flatMap{[text($0,"AXValue"),text($0,"AXTitle"),text($0,"AXDescription")]}
+        let modal = try only(next)
+        // Walk every allowed role inside the confirmation so nothing hides inside a heading, image or button.
+        let allowed = ["AXGroup","AXList","AXListMarker","AXScrollArea","AXStaticText","AXHeading","AXImage","AXButton"]
+        var todo = try children(modal).map { ($0, false) }, items = [AXUIElement](), proseNodes = [AXUIElement]()
+        for _ in 0..<1800 {
+            guard let (n, inButton) = todo.popLast() else { break }
+            let r = role(n)
+            let kind = r == "AXGroup" ? text(n, "AXSubrole") : r
+            try check(!["AXApplicationDialog","AXApplicationAlertDialog","AXDialog","AXSheet"].contains(kind))
+            try check(allowed.contains(r))
+            items.append(n)
+            if !inButton && ["AXStaticText","AXHeading"].contains(r) { proseNodes.append(n) }
+            let kids = try children(n)
+            try check(kids.count + todo.count <= 1800)
+            todo.append(contentsOf: kids.map { ($0, inButton || r == "AXButton") })
+        }
+        try check(todo.isEmpty)
+        let prose = proseNodes.flatMap { [text($0,"AXValue"), text($0,"AXTitle"), text($0,"AXDescription")] }
             .joined(separator:" ").lowercased()
-        try check(prose.contains("weekly") && prose.contains("reset") && prose.count<1500)
-        // Descendants skips the inside of other roles, such as a radio group or table.
-        try check(items.allSatisfy{["AXGroup","AXList","AXListMarker","AXScrollArea","AXStaticText","AXHeading","AXImage","AXButton"].contains(role($0))})
+        try check(prose.contains("weekly") && prose.contains("reset") && prose.count < 1500)
         // A charge can be named by the dialog, a picture or a group, not only in prose.
         let labels=([modal]+items).flatMap{[text($0,"AXValue"),text($0,"AXTitle"),text($0,"AXDescription")]}
             .joined(separator:" ").lowercased()
