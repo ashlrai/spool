@@ -77,7 +77,7 @@ function AgentDetail({app,id,report}:{app:App;id:string;report?:TopologyReport|n
   return <Modal app={app} own title={workerName(id)}>
     <div className="body">
       <div className="between"><span className="inlineName"><WorkerMark id={id} of="account" size={20}/>{kinds[row.kind]} on {hostIn(row.host!)}</span><span className="inlineName"><State id={id} s={s}/><Switch name={workerName(id)} on={!w.off} run={on=>void app.turn(id,on)}/></span></div>
-      {w.off?<p className="hint">Turned off on this computer. It finishes what it is doing and gets no new work.</p>:
+      {w.off?<p className="hint">Turned off on this computer. It finishes what it is doing and gets no new jobs. The leader may still ask it.</p>:
         row.mode==='signin'?<SignIn app={app} provider={w.provider} host={w.peer}/>:reason&&<p className="hint">{reason}. {help}</p>}
       {now.length>0&&<Detail label="Works on"><span className="resourceNames">{now.map(j=><button className="link" key={j.id} title={j.id} onClick={()=>{if(app.requireTrust())app.open({type:'job',id:j.id})}}><JobName id={j.id}/></button>)}</span></Detail>}
       {w.target&&<><Detail label="Launch host"><Host name={w.peer}/></Detail><Detail label="Execution target">{targetLabel(w.target)}</Detail></>}

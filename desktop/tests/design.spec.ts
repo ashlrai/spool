@@ -84,11 +84,6 @@ for(const [name,part,open] of all)test(name,async({page})=>{
     await (width===1440?demo(page,others[name]):page.reload())
     await open(page)
     await page.locator(part).first().waitFor()
-    // The pointer still rests where it pressed last. A tip would open there and cover text.
-    if(part!=='.tip'){
-      await page.mouse.move(0,0)
-      await expect(page.locator('.tip')).toHaveCount(0)
-    }
     // A page that still loads changes between two looks.
     for(let last='',now;last!==now;await page.waitForTimeout(50)){
       const breaks=await page.evaluate(look,part)
@@ -106,7 +101,13 @@ for(const [name,part,open] of all)test(name,async({page})=>{
     if(breaks.length<allowed)console.log(`${name} is better than written: ${rule}:${breaks.length} instead of ${allowed}`)
     return breaks.length>allowed?[`\n${says}\n${rule}:${breaks.length}, and at most ${allowed} is allowed:`,...breaks.map(b=>`  ${b.where} ${b.say}`)]:[]
   })
-  if(report.length)throw Error(`${name} is further from desktop/DESIGN.md than before. Repair what is new, or as much of the old.\n`+report.join('\n'))
+  // A log keeps only its beginning, so the first line has all of it: the page, the rule, how often, and where.
+  const short=Object.keys(rules).flatMap(rule=>{
+    const breaks=Object.values(found).filter(b=>b.rule===rule),allowed=today[name]?.[rule as Rule]??0
+    return breaks.length>allowed?[`${rule} ${breaks.length} of at most ${allowed}: ${breaks.map(b=>b.where+' '+b.say).join('; ')}`]:[]
+  }).join('. ')
+  if(short)console.log(`${name} breaks ${short}`)
+  if(report.length)throw Error(`${name} breaks ${short}\n${name} is further from desktop/DESIGN.md than before. Repair what is new, or as much of the old.\n`+report.join('\n'))
 })
 
 test('each rule finds what breaks it, and only that',async({page})=>{

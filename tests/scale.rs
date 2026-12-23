@@ -105,6 +105,10 @@ impl Factory {
         self.queue().join("active").join(id)
     }
 
+    fn counts(&self) -> PathBuf {
+        self.queue().join("counts.json")
+    }
+
     fn seed(&self, total: usize) {
         self.add("past-0000");
         self.run(&["cancel", "past-0000"]);
@@ -152,9 +156,13 @@ impl Factory {
     }
 
     fn measured_work(&self) -> (Value, Value) {
+        self.measured(&["work", "--live", "--jobs", "1"])
+    }
+
+    fn measured(&self, args: &[&str]) -> (Value, Value) {
         let file = self.root().join("io.json");
         let report = Self::report(
-            self.command(&["work", "--live", "--jobs", "1"])
+            self.command(args)
                 .env("SPOOL_IO_COUNTS_FILE", &file)
                 .output()
                 .unwrap(),
@@ -224,11 +232,19 @@ fn replacing_the_pool_between_claims_stops_the_worker() {
 #[test]
 fn dispatch_with_finished_history() {
     let mut previous = None;
+    let mut full_preview = None;
     for total in [10, 100, 1_000] {
         let factory = Factory::new();
         factory.seed(total);
         factory.add("fresh-a");
         factory.add("fresh-b");
+        let (status, status_counts) = factory.measured(&["status"]);
+        assert_eq!(status["counts"]["cancelled"], total);
+        assert_eq!(status["counts"]["queued"], 2);
+        if total > 20 {
+            assert_eq!(status["older"], total - 20);
+        }
+        println!("{total} historical jobs (status): {status_counts}");
         let (report, counts) = factory.measured_work();
         assert_eq!(report["finished"], 2);
         assert_eq!(report["counts"]["verified"], 2, "{report}");
@@ -237,7 +253,54 @@ fn dispatch_with_finished_history() {
         let visited = counts["queue_dir_entries_read"].as_u64().unwrap();
         assert!(visited > 0);
         assert_eq!(*previous.get_or_insert(visited), visited, "{counts}");
+        assert_eq!(status_counts["dir_entries_read"], 2);
+        assert!(
+            counts["dir_entries_read"].as_u64().unwrap() < 20,
+            "{counts}"
+        );
+        assert!(
+            status_counts["files_read"].as_u64().unwrap() < 30,
+            "{status_counts}"
+        );
+        assert!(counts["files_read"].as_u64().unwrap() < 90, "{counts}");
+        if total >= 100 {
+            let (status_before, work_before) =
+                full_preview.get_or_insert_with(|| (status_counts.clone(), counts.clone()));
+            for (before, after) in [(status_before, &status_counts), (work_before, &counts)] {
+                for key in ["dir_entries_read", "files_read"] {
+                    assert_eq!(before[key], after[key], "{after}");
+                }
+                let bytes = |counts: &Value| counts["bytes_read"].as_u64().unwrap();
+                assert!(bytes(before).abs_diff(bytes(after)) < 256, "{after}");
+            }
+        }
     }
+}
+
+#[test]
+fn compact_status_rebuilds_missing_and_damaged_counts() {
+    let factory = Factory::new();
+    factory.add("first");
+    factory.run(&["cancel", "first"]);
+    assert!(!factory.counts().exists());
+
+    let (legacy, io) = factory.measured(&["status"]);
+    assert_eq!(legacy["counts"], json!({"cancelled": 1}));
+    assert!(factory.counts().is_file());
+    assert_eq!(io["dir_entries_read"], 1);
+    assert_eq!(factory.measured(&["status"]).1["dir_entries_read"], 0);
+
+    fs::write(factory.counts(), "damaged").unwrap();
+    assert_eq!(factory.run(&["status"]), legacy);
+    assert_eq!(factory.measured(&["status"]).1["dir_entries_read"], 0);
+    assert_eq!(
+        factory.run(&["status", "--all"])["counts"],
+        legacy["counts"]
+    );
+
+    factory.run(&["retry", "first"]);
+    assert_eq!(factory.run(&["status"])["counts"], json!({"queued": 1}));
+    assert_eq!(factory.measured_work().0["counts"], json!({"verified": 1}));
 }
 
 #[test]
