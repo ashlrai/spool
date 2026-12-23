@@ -62,7 +62,7 @@ function factory(){
   const compute={...header,machines:{local:machine,studio:{...machine,sample:sample(130),trend:[sample(130)],workers:[],fresh:false}} as Record<string,object>,
     spool:{cores_in_use:5,cores_allowed:6,cores_left:2,work_waits:true}}
   const calls:Operation[]=[]
-  const state={workspace,snapshot,models,spool,compute,calls,policy:policy as Maintenance|null,changed:false,maintenanceBusy:false,lost:false,last:null as unknown,
+  const state={workspace,snapshot,models,spool,compute,calls,tools,machines,policy:policy as Maintenance|null,changed:false,maintenanceBusy:false,lost:false,last:null as unknown,
     halfDone:false,gone:false,foreign:'',answer:Promise.resolve() as Promise<unknown>,
     news:{checked_at:0,unread:0,findings:[],sources:[]} as News}
   function invoke(req:Operation){
@@ -301,6 +301,22 @@ test('saved policy needs local approval before idle maintenance, and approval ca
   await button(page,'Confirm removal').click()
   await expect(button(page,'Set up maintenance')).toBeVisible()
   expect(fixture.calls.filter(c=>c.op==='maintenance').at(-1)).toEqual({op:'maintenance',policy:null})
+})
+
+test('an app that has its update says that it waits for a restart, and since when',async({page,fixture})=>{
+  const now=fixture.snapshot.as_of
+  const row={manager:'app',current:'1.14.0',available:'1.15.0',observed_at:now},day=86400
+  const tools=fixture.machines.local.tools as Record<string,object>
+  tools['grok-bot']={...row,state:'available',detail:'restart_to_update',since:now-2*3600-60}
+  tools['claude-desktop']={...row,state:'running',detail:'process_running',since:now-3*day-60}
+  tools.chatgpt={...row,state:'running',detail:'process_running',since:now-600}
+  fixture.tools.push('grok-bot','claude-desktop','chatgpt')
+  await page.goto('/')
+  await visit(page,'Updates')
+  const line=(name:string)=>page.getByRole('table').getByRole('row',{name})
+  await expect(line('Grokbot')).toContainText(/1\.15\.0.*Waits for a restart.*For 2h 1m/)
+  await expect(line('Claude Desktop')).toContainText('Not downloaded for 3d 0h')
+  await expect(line('ChatGPT')).toContainText('Quit and check again')
 })
 
 test('changelogs are collected without a model, read by one worker and shown as short advice',async({page,fixture})=>{
