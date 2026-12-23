@@ -554,6 +554,12 @@ for bad in [[headers], [headers,active,active], [headers,active,row(Array(prior.
 }
 table.items = complete
 precondition(capture() == expected)
+let sameEnd = row(openAI ? ["Jan 2, 2030","Active","$1.00 / $2.00","Feb 1, 2030"] :
+                           ["Extra","$1.00 of $2.00","API","Feb 1, 2030","Jan 2, 2030"])
+table.items.append(sameEnd)
+precondition(capture() == nil)
+table.items.removeLast()
+precondition(capture() == expected)
 let result = try panelData(try capture().unwrap())
 precondition((try? panelData([[String(repeating:"a",count:8192)]])) == nil)
 FileHandle.standardOutput.write(result)

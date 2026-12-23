@@ -493,7 +493,7 @@ func grantRows<Element: Equatable>(
         if openAI && data[1] != "Active" {
             try check(data[3] == "-" || matches(data[3],date))
         } else {
-            try check(matches(data[3],date) && deadlines.insert([openAI ? "credit" : data[0],data[3]]).inserted)
+            try check(matches(data[3],date) && deadlines.insert([data[3]]).inserted)
         }
         result.append(data)
     }
