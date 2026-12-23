@@ -148,6 +148,7 @@ struct Report {
     verified: usize,
     restored: usize,
     held: usize,
+    historical_held: usize,
     omitted: usize,
     units: u64,
     results: Vec<Value>,
@@ -164,9 +165,12 @@ impl Report {
             _ => {
                 self.held += 1;
                 // Bound historical hold details independently of new work.
-                if !new && self.held > 32 {
-                    self.omitted += 1;
-                    return;
+                if !new {
+                    self.historical_held += 1;
+                    if self.historical_held > 32 {
+                        self.omitted += 1;
+                        return;
+                    }
                 }
             }
         }

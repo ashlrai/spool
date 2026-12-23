@@ -377,6 +377,17 @@ fn a_link_to_a_missing_folder_is_reported_as_already_there() {
 }
 
 #[test]
+fn a_file_with_a_trailing_slash_is_reported_as_already_there() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::write(root.join("kit"), "taken").unwrap();
+    let err = invoke(root, &["init", "kit/"], 2);
+    let text = err.as_str().unwrap();
+    assert!(text.contains("is already there. Delete it"), "{text}");
+    assert_eq!(fs::read_to_string(root.join("kit")).unwrap(), "taken");
+}
+
+#[test]
 fn a_port_does_not_make_a_cloud_model_local() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
@@ -420,6 +431,31 @@ fn a_pinned_model_cannot_be_a_name_that_moves() {
         ("glm", "GLM-latest"),
     ] {
         let err = connect(id, model, 2);
+        let text = err.as_str().unwrap();
+        assert!(text.contains("pin an exact model"), "{model}: {text}");
+        assert!(!root.join("kit").exists());
+    }
+    let empty = root.join("trusted");
+    fs::create_dir(&empty).unwrap();
+    let workspace = empty.to_str().unwrap();
+    for model in ["latest", "glm-latest", "swe-auto", "swe-default"] {
+        let err = invoke(
+            root,
+            &[
+                "init",
+                "kit",
+                "--track",
+                "devin-pro",
+                "--all-in",
+                "--connect",
+                "devin",
+                "--devin-workspace",
+                workspace,
+                "--devin-model",
+                model,
+            ],
+            2,
+        );
         let text = err.as_str().unwrap();
         assert!(text.contains("pin an exact model"), "{model}: {text}");
         assert!(!root.join("kit").exists());
@@ -576,4 +612,39 @@ fn a_preview_is_exact_and_declined_once_it_costs_something() {
     assert!(events.as_array().unwrap().iter().any(declined));
     let calls = fs::read_to_string(home.join("calls")).unwrap();
     assert_eq!(calls, "glm-5.3\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_removed_subdirectory_does_not_block_script_renewal() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    starter(home, "devin-max", &[]);
+    install_devin_double(home);
+    let kit = home.join("kit");
+    let reader = kit.join("claude-usage/read.mjs");
+    fs::create_dir(reader.parent().unwrap()).unwrap();
+    fs::write(&reader, include_bytes!("../adapters/claude-usage/read.mjs")).unwrap();
+    invoke(
+        &kit,
+        &["run", "mission.json", "--live", "--all-in", "--id", "first"],
+        0,
+    );
+    fs::remove_dir_all(reader.parent().unwrap()).unwrap();
+    invoke(
+        &kit,
+        &[
+            "run",
+            "mission.json",
+            "--live",
+            "--all-in",
+            "--id",
+            "second",
+        ],
+        0,
+    );
+    assert_eq!(
+        fs::read(&reader).unwrap(),
+        include_bytes!("../adapters/claude-usage/read.mjs")
+    );
 }

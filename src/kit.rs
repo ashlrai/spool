@@ -75,7 +75,9 @@ pub(crate) fn put(dir: &Path, scripts: &[(&str, &str)], mut notes: Notes) -> Res
     save(&path, &notes)?;
     for (name, text) in scripts {
         let to = dir.join(name);
-        let mut new = tempfile::NamedTempFile::new_in(to.parent().unwrap())?;
+        let parent = to.parent().unwrap();
+        fs::create_dir_all(parent)?;
+        let mut new = tempfile::NamedTempFile::new_in(parent)?;
         new.write_all(text.as_bytes())?;
         replace(new, &to)?;
         notes.insert((*name).into(), [digest(text.as_bytes())].into());

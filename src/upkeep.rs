@@ -783,7 +783,7 @@ pub fn run(pool: &Pool, state: &Path, cmd: Action) -> Result<Value> {
             let machines = fleet::parallel(&hosts, |host| {
                 match tools::check(state, pool, host, &tool) {
                     Ok(v) => json!(v),
-                    Err(_) => json!({"scan_failed":true}),
+                    Err(e) => json!({"scan_failed":true,"detail":e.to_string()}),
                 }
             });
             let releases = if spool {

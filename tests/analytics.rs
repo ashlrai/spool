@@ -364,7 +364,7 @@ fn ignores_aliased_or_inconsistent_receipts_without_leaking_their_contents() {
     let p = Fleet::new();
     let malformed = p.save("PRIVATE_malformed", &json!({"private":"PRIVATE_contents"}));
     fs::write(malformed.join("record.json"), b"{PRIVATE").unwrap();
-    for i in 0..8 {
+    for i in 0..9 {
         let id = format!("bad_{i}");
         let mut rec = one(&id, &p.current, p.now);
         match i {
@@ -375,6 +375,7 @@ fn ignores_aliased_or_inconsistent_receipts_without_leaking_their_contents() {
             4 => rec["candidate_sha256"] = json!("a".repeat(64)),
             5 => rec["events"][2]["detail"]["billing"] = json!({"PRIVATE":"api"}),
             6 => rec["events"][2]["detail"]["family"] = json!("PRIVATE kind"),
+            7 => rec["events"][2]["detail"]["billing"] = json!({"a":"api"}),
             _ => rec["events"][4]["event"] = json!("unknown_thing"),
         }
         p.save(&id, &rec);
@@ -384,7 +385,7 @@ fn ignores_aliased_or_inconsistent_receipts_without_leaking_their_contents() {
     p.save("good", &one("good", &p.current, p.now));
     let r = p.analytics(&[]);
     assert_eq!(r["coverage"]["records"], 1);
-    assert_eq!(r["coverage"]["unreadable"], 10);
+    assert_eq!(r["coverage"]["unreadable"], 11);
     assert_eq!(r["workload"]["calls"], 1);
     assert_eq!(r["workload"]["verified"], 1);
 }
@@ -471,6 +472,29 @@ fn a_blocked_runs_directory_is_named_with_the_next_step() {
     assert!(text.contains("runs is not a directory. Move it"), "{text}");
     assert!(!text.contains("PRIVATE"));
     fs::rename(&runs, p.root.path().join("moved")).unwrap();
+    assert_eq!(p.analytics(&[])["workload"]["calls"], 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlinked_runs_directory_is_named_as_a_link_with_the_next_step() {
+    let p = Fleet::new();
+    let target = p.root.path().join("target_runs");
+    let runs = p.root.path().join(".spool/runs");
+    fs::create_dir(&target).unwrap();
+    fs::create_dir(p.root.path().join(".spool")).unwrap();
+    std::os::unix::fs::symlink(&target, &runs).unwrap();
+    let out = p.cli(&["analytics"]);
+    assert!(!out.status.success());
+    let text = format!("{out:?}");
+    assert!(
+        text.contains(
+            "runs is a symbolic link, not a directory. Replace it with its target, then retry"
+        ),
+        "{text}"
+    );
+    fs::remove_file(&runs).unwrap();
+    fs::rename(&target, &runs).unwrap();
     assert_eq!(p.analytics(&[])["workload"]["calls"], 0);
 }
 

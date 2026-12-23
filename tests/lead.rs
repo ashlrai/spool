@@ -647,6 +647,46 @@ fn history_lists_a_finished_turn_whose_completion_proof_was_never_saved() {
 }
 
 #[test]
+#[cfg(unix)]
+fn dangling_completion_proof_symlink_is_rejected_by_history_and_resume() {
+    let f = Fixture::new();
+    let result = f.cli(LEAD, TURN, 0);
+    let calls = f.calls();
+    let proof = f.dir.path().join(".spool/runs/turn/lead-completion.json");
+    let saved = fs::read(&proof).unwrap();
+    fs::remove_file(&proof).unwrap();
+    std::os::unix::fs::symlink(f.dir.path().join("missing.json"), &proof).unwrap();
+    assert_eq!(
+        f.cli(TEXT, "", 0),
+        json!({"version":1,"turns":[],"unreadable":1})
+    );
+    f.cli(RESUME, "", 2);
+    assert!(proof.symlink_metadata().unwrap().file_type().is_symlink());
+    fs::remove_file(&proof).unwrap();
+    fs::write(&proof, saved).unwrap();
+    assert_eq!(f.cli(RESUME, "", 0), result);
+    assert_eq!(f.calls(), calls);
+}
+
+#[test]
+#[cfg(unix)]
+fn history_rejects_a_dangling_runs_symlink() {
+    let f = Fixture::new();
+    fs::create_dir_all(f.dir.path().join(".spool")).unwrap();
+    let runs = f.dir.path().join(".spool/runs");
+    std::os::unix::fs::symlink(f.dir.path().join("missing-runs"), &runs).unwrap();
+    let err = f.cli(HISTORY, "", 2);
+    assert!(
+        err["error"]
+            .as_str()
+            .unwrap()
+            .contains("invalid run directory"),
+        "{err}"
+    );
+    assert!(f.calls().is_empty());
+}
+
+#[test]
 fn history_builds_no_receipt_for_turns_older_than_the_limit() {
     let f = Fixture::new();
     for id in ["first", "second", "third"] {
@@ -2366,6 +2406,32 @@ fn focus_names_a_missing_team_lock_before_any_call() {
 }
 
 #[test]
+fn focus_reports_an_uninitialized_team_when_no_team_folder_exists() {
+    let f = Fixture::new();
+    let init = f.cli(&["team", "init", "--share-all"], "", 0);
+    let request = json!({
+        "version": 1,
+        "message": "Review this result.",
+        "focus": {
+            "id": "review",
+            "revision": 1,
+            "pool_sha256": init["pool_sha256"],
+            "sha256": "0".repeat(64)
+        }
+    });
+    fs::remove_dir_all(f.dir.path().join(".spool/team")).unwrap();
+    let err = f.cli(LEAD, &request.to_string(), 2);
+    let message = err["error"].as_str().unwrap();
+    assert!(
+        message.contains("team is not initialized for this pool"),
+        "{message}"
+    );
+    assert!(!message.contains("team.lock"), "{message}");
+    assert!(f.calls().is_empty());
+    assert!(!f.dir.path().join(".spool/runs/turn").exists());
+}
+
+#[test]
 fn focus_explains_an_acknowledged_message_before_any_call() {
     let f = Fixture::new();
     f.cli(&["team", "init", "--share-all"], "", 0);
@@ -2461,6 +2527,46 @@ fn resume_explains_what_to_do_when_a_leader_receipt_changed() {
     let message = err["error"].as_str().unwrap();
     assert!(message.contains("leader receipt changed"), "{message}");
     assert!(message.contains("under a new --id"), "{message}");
+    assert_eq!(f.calls(), calls);
+}
+
+#[test]
+fn resume_explains_which_leader_option_changed_and_how_to_continue() {
+    let f = Fixture::new();
+    f.cli(
+        &[
+            "lead",
+            "--id",
+            "turn",
+            "--resource",
+            "api",
+            "--allow",
+            "api",
+            "--all-in",
+            "--live",
+        ],
+        TURN,
+        0,
+    );
+    let calls = f.calls();
+    let err = f.cli(RESUME, "", 2);
+    let message = err["error"].as_str().unwrap();
+    assert!(message.contains("--allow api"), "{message}");
+    assert!(message.contains("under a new --id"), "{message}");
+    let err = f.cli(
+        &[RESUME, &["--allow", "api", "--resource", "primary"]].concat(),
+        "",
+        2,
+    );
+    let message = err["error"].as_str().unwrap();
+    assert!(message.contains("omit --resource"), "{message}");
+    let err = f.cli(
+        &[RESUME, &["--allow", "api", "--budget", "9"]].concat(),
+        "",
+        2,
+    );
+    let message = err["error"].as_str().unwrap();
+    assert!(message.contains("omit --budget"), "{message}");
     assert_eq!(f.calls(), calls);
 }
 

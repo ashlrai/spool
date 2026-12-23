@@ -268,6 +268,15 @@ impl News {
         }
     }
 
+    fn finding(&mut self, id: &str) -> Result<&mut Finding> {
+        self.findings
+            .iter_mut()
+            .find(|f| f.id == id)
+            .with_context(|| {
+                format!("finding not found: {id}; run `spool news status` to see findings")
+            })
+    }
+
     fn merge(&mut self, fetched: Fetched) {
         let at = now();
         for (id, page) in fetched.sources {
@@ -279,7 +288,7 @@ impl News {
             if !page.ok {
                 continue;
             }
-            feed.url = page.url;
+            feed.url = safe_url(page.url);
             // Many pages name only the day, so the last reading's own day counts too.
             let since = match feed.read_at {
                 0 => at,
@@ -318,7 +327,7 @@ impl News {
                         // Copied into goals later, where no reader's check applies.
                         title: row.title.chars().filter(|c| !hidden(*c)).collect(),
                         at: row.at,
-                        url: row.url,
+                        url: safe_url(row.url),
                         text: wanted.then_some(row.text),
                         found_at: at,
                         rank: n,
@@ -478,6 +487,14 @@ fn hidden(c: char) -> bool {
         || matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{feff}'
             | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
             | '\u{2060}'..='\u{206f}' | '\u{e0000}'..='\u{e0fff}')
+}
+
+fn safe_url(url: String) -> String {
+    if url.starts_with("https://") && !url.chars().any(|c| hidden(c) || c.is_whitespace()) {
+        url
+    } else {
+        String::new()
+    }
 }
 
 /// The whole of what a reader can say. A link or a hidden character has no
@@ -723,13 +740,7 @@ fn improve(pool: &Pool, state: &Path, id: &str, with: &Template) -> Result<Value
     fs::create_dir_all(state)?;
     let _guard = lock(&state.join("news.lock")).context("changelogs are being updated")?;
     let mut news = News::load(state)?;
-    let f = news
-        .findings
-        .iter_mut()
-        .find(|f| f.id == id)
-        .with_context(|| {
-            format!("finding not found: {id}; run `spool news status` to see findings")
-        })?;
+    let f = news.finding(id)?;
     let name = known(&f.source).map_or(f.source.as_str(), |s| s.name);
     // JSON strings mark exactly where the outside text starts and ends.
     let note = format!(
@@ -831,11 +842,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
             fs::create_dir_all(state)?;
             let _guard = lock(&state.join("news.lock")).context("changelogs are being updated")?;
             let mut news = News::load(state)?;
-            let f = news.findings.iter_mut().find(|f| f.id == id);
-            f.with_context(|| {
-                format!("finding not found: {id}; run `spool news status` to see findings")
-            })?
-            .dismissed = true;
+            news.finding(&id)?.dismissed = true;
             save(&state.join("news.json"), &news)?;
             Ok(news.view(pool))
         }

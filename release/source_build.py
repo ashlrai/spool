@@ -95,11 +95,7 @@ class SourceBuild:
 
     @classmethod
     def pack(cls, files, tag, sha):
-        payload = cls.tar(files, tag, sha)
-        result = io.BytesIO()
-        with gzip.GzipFile(fileobj=result, mode="wb", filename="", mtime=0) as archive:
-            archive.write(payload)
-        return result.getvalue()
+        return gzip.compress(cls.tar(files, tag, sha), mtime=0)
 
     @classmethod
     def unpack(cls, path, tag, sha, output=None):
@@ -147,7 +143,9 @@ class SourceBuild:
             with dest.open("rb") as stream:
                 for chunk in iter(lambda: stream.read(128 * 1024), b""):
                     digest.update(chunk)
-            cls.check(digest.hexdigest() == checksum, "dependency_digest_mismatch")
+            if digest.hexdigest() != checksum:
+                dest.unlink(missing_ok=True)
+                raise SourceError("dependency_digest_mismatch")
 
     @classmethod
     def npm_cache(cls, lock, home, fresh):

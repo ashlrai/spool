@@ -640,13 +640,33 @@ fn execute(pool: &Pool, state: &Path, opts: Options, assignment: Option<&str>) -
         ensure!(
             assignment.is_none_or(|msg| msg == s.request.message
                 && s.request.history.is_empty()
-                && s.request.focus.is_none())
-                && (opts.resource.is_empty() || s.resources == opts.resource)
-                && opts.budget.is_none_or(|b| b == s.budget)
-                && asked.is_none_or(|asked| s.pick.as_ref().is_some_and(|p| p.uses == asked))
-                && s.grants == opts.permissions.allow.iter().cloned().collect(),
-            "leader options changed"
+                && s.request.focus.is_none()),
+            "leader request changed; start again under a new --id"
         );
+        ensure!(
+            opts.resource.is_empty() || s.resources == opts.resource,
+            "leader --resource changed; omit --resource to resume or start again under a new --id"
+        );
+        ensure!(
+            opts.budget.is_none_or(|b| b == s.budget),
+            "leader --budget changed; omit --budget to resume or start again under a new --id"
+        );
+        ensure!(
+            asked.is_none_or(|asked| s.pick.as_ref().is_some_and(|p| p.uses == asked)),
+            "leader --model changed; omit --model to resume or start again under a new --id"
+        );
+        let grants: BTreeSet<String> = opts.permissions.allow.iter().cloned().collect();
+        if s.grants != grants {
+            if s.grants.is_empty() {
+                anyhow::bail!(
+                    "leader --allow changed; omit --allow to resume or start again under a new --id"
+                );
+            }
+            let needed = s.grants.iter().cloned().collect::<Vec<_>>().join(",");
+            anyhow::bail!(
+                "leader --allow changed; pass --allow {needed} to resume or start again under a new --id"
+            );
+        }
         picked(&mut pool, &s.resources, s.pick.clone());
         s
     } else {

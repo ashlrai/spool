@@ -246,10 +246,13 @@ def inventory(args):
     require(not args.model or valid_model(args.model), "invalid_model")
     require(not args.environment or ENVIRONMENT.fullmatch(args.environment), "invalid_environment")
     report = {}
+    codex_path = None
     with tempfile.TemporaryDirectory(prefix="spool-hosted-inventory-") as cwd:
         for name in ("codex", "claude", "devin"):
             try:
                 binary = codex_binary() if name == "codex" else executable(name)
+                if name == "codex":
+                    codex_path = binary
                 report[name] = describe(name, binary, cwd, time.monotonic() + 5)
             except Exception:
                 report[name] = {"supported": False, "reason": "cli_unavailable"}
@@ -260,7 +263,7 @@ def inventory(args):
             codex["model_listed"] = None
             if codex["supported"]:
                 with suppress(Exception):
-                    codex["model_listed"], _ = picker(codex_binary(), cwd, time.monotonic() + 15, args.model)
+                    codex["model_listed"], _ = picker(codex_path, cwd, time.monotonic() + 15, args.model)
     return dict(version=1, observed_at=int(time.time()), providers=report, billing="unknown")
 
 
@@ -338,6 +341,10 @@ def plan(args, cwd, deadline):
         # binaries to say so. The receipt itself is checked in authorize.
         receipt = location(args.pool) / (args.expect_plan + ".review.json")
         require(os.path.lexists(receipt), "review_required")
+    elif args.operation == "review":
+        require(SHA.fullmatch(args.expect_plan), "invalid_plan")
+        receipt = location(args.pool) / (args.expect_plan + ".review.json")
+        require(not os.path.lexists(receipt), "already_reviewed")
     spool = executable(args.spool)
     binary = codex_binary()
     require(describe("codex", binary, cwd, deadline)["supported"], "unsupported_codex")

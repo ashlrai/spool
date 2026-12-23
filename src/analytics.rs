@@ -158,6 +158,10 @@ impl Detail {
                 ensure!(current.is_none_or(|r| r.group == *group));
             }
             let paid = pool.and_then(|p| Some(&p.groups.get(group?)?.billing));
+            let billing = self.billing.get(worker).or(paid);
+            if let Some(billing) = billing {
+                ensure!(paid.is_none_or(|p| p == billing));
+            }
             let units = if !self.worker_units.is_empty() {
                 let units = *self.worker_units.get(worker).context("units")?;
                 ensure!(units > 0 && current.is_none_or(|r| r.units == units));
@@ -174,7 +178,7 @@ impl Detail {
                 Route {
                     worker: worker.clone(),
                     group: group.cloned(),
-                    billing: self.billing.get(worker).or(paid).cloned(),
+                    billing: billing.cloned(),
                     model: None,
                 },
                 units,
@@ -570,15 +574,24 @@ fn scan(report: &mut Report, pool: &Pool, state: &Path) -> Result<()> {
     for dir in [state, &runs] {
         match dir.symlink_metadata() {
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            meta => ensure!(
-                meta.with_context(|| format!(
-                    "could not read {}. Check its permissions, then retry",
-                    state.display()
-                ))?
-                .is_dir(),
-                "{} is not a directory. Move it, or replace a link with its target, then retry",
-                dir.display()
-            ),
+            meta => {
+                let meta = meta.with_context(|| {
+                    format!(
+                        "could not read {}. Check its permissions, then retry",
+                        state.display()
+                    )
+                })?;
+                ensure!(
+                    !meta.is_symlink(),
+                    "{} is a symbolic link, not a directory. Replace it with its target, then retry",
+                    dir.display()
+                );
+                ensure!(
+                    meta.is_dir(),
+                    "{} is not a directory. Move it, then retry",
+                    dir.display()
+                );
+            }
         }
     }
     // A run is saved after each of its calls, so one last saved before the window

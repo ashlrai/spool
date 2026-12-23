@@ -43,14 +43,18 @@ def unique(pairs):
 
 def parse_plan(text):
     plain = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", text)
+    lines = plain.splitlines()
     # A cached plan name can remain in an expired or signed-out status.
     # Count malformed and duplicate Plan lines as conflicting evidence too.
     plans = [
         line.strip()[5:].strip().lower()
-        for line in plain.splitlines()
+        for line in lines
         if re.match(r"\s*plan\s*:", line, re.I)
     ]
-    positive = re.search(r"^[ \t✓✔]*(?:status:[ \t]*)?(?:signed|logged) in\b", plain, re.I | re.M)
+    positive = any(
+        re.match(r"[ \t✓✔]*(?:status:[ \t]*)?(?:signed|logged) in\b", line, re.I)
+        for line in lines
+    )
     negative = re.search(
         r"\b(?:not (?:currently )?(?:authenticated|(?:signed|logged) in)|unauthenticated|"
         r"(?:signed|logged) out|(?:authentication|login) failed|expired)\b",
@@ -69,10 +73,13 @@ def included(plan, uid, tier):
 
 
 def project(raw, plan):
-    families = json.loads(raw, object_pairs_hook=unique)["families"]
+    data = json.loads(raw, object_pairs_hook=unique)
+    require(isinstance(data, dict) and "families" in data)
+    families = data["families"]
     require(isinstance(families, list) and 0 < len(families) <= 256)
     rows, seen, ids, hidden = [], set(), set(), 0
     for f in families:
+        require(isinstance(f, dict) and "slug" in f and "variants" in f)
         name, models = f["slug"], f["variants"]
         require(isinstance(models, list) and len(models) <= 8192)
         require(isinstance(name, str))
@@ -81,6 +88,7 @@ def project(raw, plan):
         seen.add(name)
         tiers = {}
         for item in models:
+            require(isinstance(item, dict) and "model_uid" in item)
             uid = item["model_uid"]
             require(isinstance(uid, str))
             if not NAME.fullmatch(uid):
