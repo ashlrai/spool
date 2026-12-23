@@ -1,4 +1,4 @@
-# Several computers
+# Use your coding agents on several computers
 
 One computer gives out the work. It can use models and agents on any other Mac
 or Linux computer that you reach over SSH. Those need Python 3.9 and two files.
@@ -89,8 +89,13 @@ as above. `spool access --fleet --refresh` shows who is signed in. The worker
 gets jobs with `--all-in`, or with `--allow subscription,ssh`. If Spool does not read
 the limits of its account, it stops after five calls.
 
-Workers that use the same account belong in the same `group`, wherever they run.
-Its limits then count once. Give a different account a group of its own.
+### One plan on several computers
+
+Sign in to the same account on each of your computers, and keep one pool on the one that gives
+out the work. Workers that use the same account belong in the same `group`, wherever they
+run. `codex` and `mini-codex` already do, so the plan counts once. `slots` of the group says how
+many calls the plan may have at once, on all computers together. Give a different account a
+group of its own.
 
 A worker that needs a key reads it from the environment of its own computer, as a
 command over SSH finds it there. Spool sends no key with a job.
