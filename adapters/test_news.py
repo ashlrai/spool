@@ -296,6 +296,12 @@ class NewsTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.read("gemini-cli", json.dumps({"message": "rate limit"}))
 
+    def test_an_empty_feed_tag_falls_back_to_the_next_one(self):
+        page = ("<rss><channel><item><title>v1</title><published></published><pubDate>Mon, 21 Dec 2026 00:00:00 GMT</pubDate>"
+                "<content:encoded><![CDATA[]]></content:encoded><description>Real notes</description></item></channel></rss>")
+        row = self.read("slack", page)["entries"][0]
+        self.assertEqual((row["title"], time.gmtime(row["at"])[:3], row["text"]), ("v1", (2026, 12, 21), "Real notes"))
+
 
 if __name__ == "__main__":
     unittest.main()

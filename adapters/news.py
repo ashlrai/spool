@@ -183,7 +183,9 @@ def feed(url, text):
             if found:
                 value = found[1].strip()
                 quoted = re.fullmatch(r"(?s)<!\[CDATA\[(.*?)\]\]>", value)
-                return quoted[1] if quoted else html.unescape(value)
+                value = quoted[1].strip() if quoted else html.unescape(value)
+                if value:
+                    return value
         return ""
 
     # LM Studio has no feed. Its page has an <article> for each release, with the date last.
