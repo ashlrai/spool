@@ -91,10 +91,13 @@ fn known(mut book: Book, state: &Path) -> Book {
     let lexicon = home().map(|spool| spool.with_file_name("lexicon").join("lexicon.yaml"));
     let lexicon = lexicon.and_then(|path| Ok(fs::read_to_string(path)?));
     let (mut aliases, mut listing) = (None, false);
-    for line in lexicon.iter().flat_map(|text| text.lines()) {
-        let line = line.trim().trim_start_matches("- ").trim();
+    for raw in lexicon.iter().flat_map(|text| text.lines()) {
+        let line = raw.trim().trim_start_matches("- ").trim();
         if line.is_empty() || line == "-" || line.starts_with('#') {
             continue;
+        }
+        if raw.starts_with('-') {
+            aliases = None;
         }
         let value = |s: &str| s.trim().trim_matches(['"', '\'']).to_owned();
         if let Some(canonical) = line.strip_prefix("canonical:") {

@@ -1201,3 +1201,22 @@ fn bare_list_markers_in_lexicon_are_not_aliases() {
     let list: Value = serde_json::from_str(&shown).unwrap();
     assert_eq!(list["names"]["Ashlr.AI"], json!(["ashler ai"]));
 }
+
+#[test]
+fn lexicon_entry_without_canonical_does_not_add_aliases_to_previous_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let (code, shown) = run(dir.path(), false, &["up", "demo"]);
+    assert_eq!(code, 0, "{shown}");
+    let lexicon = dir.path().join("config/lexicon/lexicon.yaml");
+    fs::create_dir_all(lexicon.parent().unwrap()).unwrap();
+    fs::write(
+        &lexicon,
+        "- canonical: Ashlr.AI\n  aliases:\n    - ashler ai\n- note: draft\n  aliases:\n    - draft alias\n",
+    )
+    .unwrap();
+    let args = ["--pool", "demo/pool.json", "words"];
+    let (code, shown) = run(dir.path(), false, &args);
+    assert_eq!(code, 0, "{shown}");
+    let list: Value = serde_json::from_str(&shown).unwrap();
+    assert_eq!(list["names"]["Ashlr.AI"], json!(["ashler ai"]));
+}
