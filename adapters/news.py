@@ -1157,7 +1157,8 @@ def committed_imports(root, ecosystem):
     return found, complete
 
 
-def pinned_import_evidence(root, names, ecosystem, top_levels=None, modules=None):
+def pinned_import_evidence(root, names, ecosystem, top_levels=None, modules=None, own_module=None,
+                           cargo_renames=None):
     names = set(names)
     if not names:
         return {}
@@ -1165,18 +1166,37 @@ def pinned_import_evidence(root, names, ecosystem, top_levels=None, modules=None
     method = IMPORT_SCANS[ecosystem][1]
     if ecosystem == "Go":
         by_module = {}
-        modules = set(modules) if modules is not None else names
+        modules = set(modules if modules is not None else names)
         for target, location in found.items():
-            while target and target not in modules:
+            import_path = target
+            while target:
+                if target == own_module:
+                    suffix = import_path[len(target):].removeprefix("/")
+                    if not suffix:
+                        break
+                    parts = suffix.split("/")
+                    if all(re.fullmatch(r"[\w.~+-]+", part) and part not in (".", "..") for part in parts):
+                        package = root.joinpath(*parts)
+                        try:
+                            if package.resolve() == package and package.is_dir():
+                                break
+                        except (OSError, RuntimeError):
+                            complete = False
+                            break
+                elif target in modules:
+                    by_module.setdefault(target, location)
+                    break
                 target = target.rpartition("/")[0]
-            if target:
-                by_module.setdefault(target, location)
         found = by_module
     evidence = {}
     for name in names:
         label = method
         aliases = (name.replace("-", "_") if ecosystem == "crates.io" else name,)
-        if ecosystem == "PyPI":
+        renamed = cargo_renames.get(name) if cargo_renames else None
+        if ecosystem == "crates.io" and renamed:
+            aliases = (renamed.replace("-", "_"),)
+            label += " using the Cargo.toml dependency key"
+        elif ecosystem == "PyPI":
             if top_levels and (locked := top_levels.get(name)):
                 aliases = locked
                 label += " using top_level.txt from Pipfile.lock"
@@ -1184,6 +1204,8 @@ def pinned_import_evidence(root, names, ecosystem, top_levels=None, modules=None
                 aliases = (name.replace("-", "_"),)
                 label += " using the normalized distribution name as a guess (no top_level.txt in Pipfile.lock)"
         location = next((found[alias] for alias in aliases if alias in found), None)
+        if ecosystem == "crates.io" and not renamed and not location:
+            label += " using the normalized crate name as a guess (the library name may differ)"
         evidence[name] = {"reached": "imported" if location else "not imported" if complete else "unknown",
                           "reachability_method": label,
                           **({"reachability_location": location} if location else {})}
@@ -1278,7 +1300,7 @@ def go_direct(clone, relative):
     if go_repair_files(root) != [manifest, sums]:
         raise ValueError("Go repair needs a baseline that does not change module files on listing")
     return ({name: version[1:] for name, version in direct.items() if selected.get(name) == version},
-            len(required), selected)
+            len(required), selected, (mod.get("Module") or {}).get("Path"))
 
 
 def go_sum_rows(raw):
@@ -1338,14 +1360,15 @@ def go_repair(project, name, advisory, fixed):
         raise ValueError("expected a Go module, advisory ID and exact fixed version")
     fixed = fixed.removeprefix("v")
     with repair_checkout(project) as (clone, relative):
-        versions, _, selected = go_direct(clone, relative)
+        versions, _, selected, own_module = go_direct(clone, relative)
         version = versions.get(name)
         if version is None:
             raise ValueError("Go repair needs a selected direct module in go.mod")
         if advisory not in osv_matches([(name, version)], "Go")[0]:
             raise ValueError("OSV does not match the advisory to the current version")
         fixes = osv_fixes(advisory, {name}, "Go").get(name)
-        evidence = pinned_import_evidence(clone / relative, [name], "Go", modules=selected)[name]
+        evidence = pinned_import_evidence(clone / relative, [name], "Go",
+                                          modules=selected, own_module=own_module)[name]
         report = {"version": 1, "package": name, "advisory": advisory, "from": version, **evidence}
         if fixes == []:
             return {**report, "status": "no_fixed_version_listed", "tested_repairs": 0,
@@ -1362,9 +1385,9 @@ def go_repair_all(project):
     with repair_checkout(project) as (clone, relative):
         base = repair_command(clone, ["git", "rev-parse", "HEAD"], capture=True).stdout.decode("ascii").strip()
         root = clone / relative
-        versions, total, selected = go_direct(clone, relative)
+        versions, total, selected, own_module = go_direct(clone, relative)
         findings = advisory_findings(sorted(versions.items()), "Go")
-        add_import_evidence(root, findings, "Go", modules=selected)
+        add_import_evidence(root, findings, "Go", modules=selected, own_module=own_module)
         add_fix_evidence(findings, "Go", GO_REPAIR_MITIGATION)
         repairs = [repair_cause(root, finding, "Go", go_test_pin) for finding in findings]
         return {"version": 1, "source": "osv", "base": base, "checked": len(versions),
@@ -1417,19 +1440,34 @@ def cargo_lock_sections(raw):
     return header.strip(), packages
 
 
-def cargo_manifest_pin(manifest, name, version, fixed):
-    key = re.escape(name.encode())
+def cargo_manifest_pin(manifest, name, version, fixed, rename=None):
+    key = re.escape((rename or name).encode())
     key = rb"(?:" + b"|".join((key, b'"' + key + b'"', b"'" + key + b"'")) + rb")"
-    pin = re.compile(rb'(?m)^([ \t]*' + key + rb'''[ \t]*=[ \t]*(["'])=)''' +
-                     re.escape(version.encode()) + rb"""\2(?=[ \t]*(?:#|\r?$))""")
+    prefix = rb"(?m)^[ \t]*" + key + rb"[ \t]*=[ \t]*"
+    value = rb"""(?P<quote>["'])=(?P<version>""" + re.escape(version.encode()) + rb""")(?P=quote)"""
+    tail = rb"[ \t]*(?:#|\r?$)"
+    if rename:
+        package = re.escape(name.encode())
+        package = rb"package[ \t]*=[ \t]*(?:\"" + package + rb"\"|'" + package + rb"')"
+        field = rb"version[ \t]*=[ \t]*" + value
+        comma = rb"[ \t]*,[ \t]*"
+        pins = [re.compile(prefix + rb"\{[ \t]*" + fields + rb"[ \t]*\}" + tail)
+                for fields in (package + comma + field, field + comma + package)]
+    else:
+        pins = [re.compile(prefix + value + tail)]
     sections = re.split(rb"(?m)^(?=[ \t]*\[)", manifest)
     found = 0
     for i, section in enumerate(sections):
         if not re.match(rb"^[ \t]*\[(?:dependencies|dev-dependencies|build-dependencies)\][ \t]*(?:#[^\n]*)?\r?\n",
                         section):
             continue
-        sections[i], count = pin.subn(lambda match: match[1] + fixed.encode() + match[2], section)
-        found += count
+        for pin in pins:
+            sections[i], count = pin.subn(
+                lambda match: (match[0][:match.start("version") - match.start()]
+                               + fixed.encode() + match[0][match.end("version") - match.start():]),
+                sections[i],
+            )
+            found += count
     return b"".join(sections) if found == 1 else None
 
 
@@ -1445,28 +1483,32 @@ def cargo_direct(clone, relative):
         raise ValueError("Cargo repair needs a baseline that does not change on metadata inspection")
     dependencies = meta["packages"][0]["dependencies"]
     _, packages = cargo_lock_sections(lock)
-    direct = {}
+    direct, renames = {}, {}
     for dep in dependencies:
         name, req = dep["name"], dep["req"]
+        rename = dep.get("rename")
         if (dep.get("source") not in {source.split('"')[1] for source in CARGO_SOURCES}
-                or any(dep.get(field) for field in ("path", "rename", "target", "registry"))
+                or any(dep.get(field) for field in ("path", "target", "registry"))
                 or not re.fullmatch(r"[A-Za-z0-9_-]+", name)
+                or rename and not re.fullmatch(r"[A-Za-z0-9_-]+", rename)
                 or not req.startswith("=") or not SEMVER_VERSION.fullmatch(req[1:])):
             continue
         version = req[1:]
         locked = [(v, public) for package, v, public, _ in packages if package == name]
         if (locked == [(version, True)] and sum(item["name"] == name for item in dependencies) == 1
-                and cargo_manifest_pin(manifest, name, version, version) == manifest):
+                and cargo_manifest_pin(manifest, name, version, version, rename) == manifest):
             direct[name] = version
-    return direct, len({dep["name"] for dep in dependencies})
+            if rename:
+                renames[name] = rename
+    return direct, len({dep["name"] for dep in dependencies}), renames
 
 
-def cargo_test_pin(clone, relative, name, fixed):
+def cargo_test_pin(clone, relative, name, fixed, rename=None):
     root = clone / relative
     manifest, lock = cargo_repair_files(clone, relative)
     header, packages = cargo_lock_sections(lock)
     old, = [version for package, version, public, _ in packages if package == name and public]
-    expected = cargo_manifest_pin(manifest, name, old, fixed)
+    expected = cargo_manifest_pin(manifest, name, old, fixed, rename)
     if expected is None or expected == manifest:
         raise ValueError("Cargo repair needs one editable exact direct dependency")
     (root / "Cargo.toml").write_bytes(expected)
@@ -1507,14 +1549,14 @@ def cargo_repair(project, name, advisory, fixed):
             or not SEMVER_VERSION.fullmatch(fixed)):
         raise ValueError("expected a Cargo crate, advisory ID and exact fixed version")
     with repair_checkout(project) as (clone, relative):
-        versions, _ = cargo_direct(clone, relative)
+        versions, _, renames = cargo_direct(clone, relative)
         version = versions.get(name)
         if version is None:
             raise ValueError("Cargo repair needs an exact direct crates.io pin")
         if advisory not in osv_matches([(name, version)], "crates.io")[0]:
             raise ValueError("OSV does not match the advisory to the current version")
         fixes = osv_fixes(advisory, {name}, "crates.io").get(name)
-        evidence = pinned_import_evidence(clone / relative, [name], "crates.io")[name]
+        evidence = pinned_import_evidence(clone / relative, [name], "crates.io", cargo_renames=renames)[name]
         report = {"version": 1, "package": name, "advisory": advisory, "from": version, **evidence}
         if fixes == []:
             return {**report, "status": "no_fixed_version_listed", "tested_repairs": 0,
@@ -1523,18 +1565,21 @@ def cargo_repair(project, name, advisory, fixed):
             raise ValueError("OSV does not list this fixed version for the crate")
         if osv_matches([(name, fixed)], "crates.io")[0]:
             raise ValueError("OSV matches an advisory to the proposed version")
-        result = cargo_test_pin(clone, relative, name, fixed)
+        result = cargo_test_pin(clone, relative, name, fixed, renames.get(name))
         return {**report, "fixed": fixed, "tested_repairs": int(result["status"] == "tested"), **result}
 
 
 def cargo_repair_all(project):
     with repair_checkout(project) as (clone, relative):
         base = repair_command(clone, ["git", "rev-parse", "HEAD"], capture=True).stdout.decode("ascii").strip()
-        versions, total = cargo_direct(clone, relative)
+        versions, total, renames = cargo_direct(clone, relative)
         findings = advisory_findings(sorted(versions.items()), "crates.io")
-        add_import_evidence(clone / relative, findings, "crates.io")
+        add_import_evidence(clone / relative, findings, "crates.io", cargo_renames=renames)
         add_fix_evidence(findings, "crates.io")
-        repairs = [repair_cause(clone / relative, finding, "crates.io", cargo_test_pin) for finding in findings]
+        def test(candidate, path, name, fixed):
+            return cargo_test_pin(candidate, path, name, fixed, renames.get(name))
+
+        repairs = [repair_cause(clone / relative, finding, "crates.io", test) for finding in findings]
         return {"version": 1, "source": "osv", "base": base, "checked": len(versions),
                 "skipped": total - len(versions),
                 "tested_repairs": sum(repair["status"] == "tested" for repair in repairs), "repairs": repairs}
@@ -1665,8 +1710,30 @@ def pipenv_test_pin(clone, relative, name, fixed):
         raise ValueError("expected a locked PyPI repair for the selected pin")
     lock[group][key] = {**lock[group][key], "version": f"=={fixed}", "hashes": hashes}
     lock["_meta"]["hash"] = lock_hash
+    restored = []
+    for category, entries in lock.items():
+        if category == "_meta" or not isinstance(updated.get(category), dict):
+            continue
+        for package, before in entries.items():
+            after_entry = updated[category].get(package)
+            if (not isinstance(before, dict) or "top_level.txt" not in before
+                    or not isinstance(after_entry, dict) or "top_level.txt" in after_entry):
+                continue
+            if (category, package) == (group, key):
+                before.pop("top_level.txt")
+            else:
+                after_entry["top_level.txt"] = before["top_level.txt"]
+                restored.append((category, package))
     if updated != lock:
         raise ValueError("Pipenv changed more than the selected locked package")
+    if restored:
+        for category, package in restored:
+            updated[category][package] = lock[category][package]
+        indent = re.match(rb"\{\r?\n([ \t]*)\"", new_raw)
+        content = json.dumps(updated, indent=indent[1].decode() if indent else None)
+        ending = "\r\n" if b"\r\n" in new_raw else "\n"
+        content = content.replace("\n", ending)
+        (root / "Pipfile.lock").write_bytes((content + (ending if new_raw.endswith(b"\n") else "")).encode())
     diff = REPAIR_DIFF
     changed = repair_command(clone, ["git", "diff", "--name-only", "-z", "HEAD", "--"], capture=True).stdout
     allowed = {os.fsencode((relative / file).as_posix()) for file in ("Pipfile", "Pipfile.lock")}

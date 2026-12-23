@@ -188,6 +188,9 @@ class PypiRepairTests(unittest.TestCase):
         if command == ["lock"]:
             lock = json.loads((root / "Pipfile.lock").read_bytes())
             lock["_meta"]["hash"]["sha256"] = "1" * 64
+            for category in ("default", "develop"):
+                for entry in lock[category].values():
+                    entry.pop("top_level.txt", None)
             lock["default"][name].update(version="==1.1", hashes=["sha256:" + "b" * 64])
             if self.drift == "lock":
                 lock["default"]["transitive"]["version"] = "==2.1"
@@ -262,12 +265,20 @@ class PypiRepairTests(unittest.TestCase):
 
     def test_pypi_uses_top_level_names_only_from_the_lock(self):
         self.lock["default"]["good-pkg"]["top_level.txt"] = "different_module\n"
+        self.lock["default"]["broken"]["top_level.txt"] = "other_module\n"
         self.write_lock(self.root, self.lock)
         (self.root / "app.py").write_text("import good_pkg\nimport different_module\n", encoding="utf-8")
         self.commit()
         result = self.single()
         self.assertEqual(result["reachability_location"], {"file": "app.py", "line": 2})
         self.assertIn("top_level.txt from Pipfile.lock", result["reachability_method"])
+        self.assertEqual(result["status"], "tested")
+        self.assertNotIn('+      "top_level.txt"', result["patch"])
+        self.assertNotIn('-      "top_level.txt": "other_module', result["patch"])
+        subprocess.run(["git", "apply", "-"], cwd=self.repo, input=result["patch"].encode(), check=True)
+        fixed_lock = json.loads((self.root / "Pipfile.lock").read_bytes())
+        self.assertEqual(fixed_lock["default"]["broken"], self.lock["default"]["broken"])
+        self.assertNotIn("top_level.txt", fixed_lock["default"]["good-pkg"])
 
     def test_pypi_rejects_other_lock_changes_and_requires_a_passing_test(self):
         for self.drift, message in (("lock", "selected locked package"), ("sync", "installation changed"),
@@ -618,6 +629,8 @@ class CargoRepairTests(unittest.TestCase):
         command = args[1:]
         if command == ["metadata", "--locked", "--offline", "--no-deps", "--format-version", "1"]:
             deps = [dict(name=name, req="=1.0.0", source=self.registry) for name in ("good", "broken", "unfixed")]
+            if 'good-alias = {' in manifest:
+                deps[0]["rename"] = "good-alias"
             deps += [dict(name="local", req="=1.0.0", path="local", source=None),
                      dict(name="gitdep", req="=1.0.0", source="git+https://example.invalid/repo")]
             out = json.dumps({"workspace_root": str(root), "packages": [{
@@ -626,7 +639,10 @@ class CargoRepairTests(unittest.TestCase):
         elif command[:2] == ["update", "--package"]:
             name, flag, version = command[2:]
             self.assertEqual(flag, "--precise")
-            self.assertIn(f'{name} = "={version}"', manifest)
+            if name == "good" and 'good-alias = {' in manifest:
+                self.assertIn(f'good-alias = {{ package = "good", version = "={version}" }}', manifest)
+            else:
+                self.assertIn(f'{name} = "={version}"', manifest)
             lock = (root / "Cargo.lock").read_text(encoding="utf-8")
             lock = lock.replace(self.section(name, "1.0.0", self.registry), self.section(name, version, self.registry))
             if self.drift == "lock":
@@ -678,6 +694,7 @@ class CargoRepairTests(unittest.TestCase):
         rows = {row["package"]: row for row in batch["repairs"]}
         self.assertEqual({name: row["reached"] for name, row in rows.items()},
                          {"good": "imported", "broken": "not imported", "unfixed": "not imported"})
+        self.assertIn("normalized crate name as a guess", rows["broken"]["reachability_method"])
         self.assertEqual(rows["good"]["patch"], single["patch"])
         self.assertEqual(rows["broken"]["attempts"], [
             {"fixed": "1.0.1", "status": "tests_failed", "test_exit": 101},
@@ -687,6 +704,22 @@ class CargoRepairTests(unittest.TestCase):
         self.assertIn("Remove or replace", rows["unfixed"]["fixes"][0]["mitigation"])
         subprocess.run(["git", "apply", "--check", "-"], cwd=self.root.parent, input=single["patch"].encode(), check=True)
         self.assertEqual(self.command(self.root, ["git", "status", "--porcelain"], capture=True).stdout, b"")
+
+    def test_cargo_reports_imports_of_renamed_exact_direct_dependencies(self):
+        manifest = self.manifest.replace('good = "=1.0.0"',
+                                         'good-alias = { package = "good", version = "=1.0.0" }')
+        (self.root / "Cargo.toml").write_text(manifest, encoding="utf-8")
+        (self.root / "project.rs").write_text("use good_alias::item;\n", encoding="utf-8")
+        self.commit(self.root.parent, ["Cargo.toml", "project.rs"])
+        single = self.single()
+        batch = news.cargo_repair_all(self.root)
+        row = next(row for row in batch["repairs"] if row["package"] == "good")
+        for result in (single, row):
+            self.assertEqual(result["status"], "tested")
+            self.assertEqual(result["reached"], "imported")
+            self.assertEqual(result["reachability_location"], {"file": "project.rs", "line": 1})
+            self.assertIn("Cargo.toml dependency key", result["reachability_method"])
+            self.assertIn('+good-alias = { package = "good", version = "=1.0.1" }', result["patch"])
 
     def test_cargo_refuses_unrelated_changes_empty_test_runs_and_vendoring(self):
         for self.drift, message in (("lock", "selected locked crate"), ("source", "changed the repair diff"),
@@ -785,11 +818,13 @@ class GoRepairTests(unittest.TestCase):
                    if "example.org/" in line and " v1." in line
                    for name, version, *_ in [line.removeprefix("require ").split()]]
         command = args[1:]
+        module = manifest.splitlines()[0].split()[1]
         if command == ["mod", "edit", "-json"]:
-            out = json.dumps({"Require": [{"Path": name, "Version": version, "Indirect": indirect}
+            out = json.dumps({"Module": {"Path": module},
+                              "Require": [{"Path": name, "Version": version, "Indirect": indirect}
                                           for name, version, indirect in entries]}).encode()
         elif command == ["list", "-mod=readonly", "-m", "all"]:
-            out = ("example.org/project\n" + "".join(f"{name} {version}\n"
+            out = (module + "\n" + "".join(f"{name} {version}\n"
                    for name, version, _ in entries)).encode()
             if self.drift == "graph" and "v1.0.1" in manifest:
                 out = out.replace(b"leaf v1.0.0", b"leaf v1.0.2")
@@ -856,6 +891,33 @@ class GoRepairTests(unittest.TestCase):
         self.assertIn("Remove or replace", rows["unfixed"]["fixes"][0]["mitigation"])
         subprocess.run(["git", "apply", "--check", "-"], cwd=self.repo, input=single["patch"].encode(), check=True)
         self.assertEqual(self.command(self.repo, ["git", "status", "--porcelain"], capture=True).stdout, b"")
+
+    def test_go_does_not_credit_self_imports_or_imports_of_nested_selected_modules(self):
+        (self.root / "go.mod").write_text(
+            self.manifest.replace("module example.org/project", "module example.org/good/project")
+            .replace("example.org/leaf", "example.org/good/leaf"), encoding="utf-8")
+        (self.root / "app.go").write_text(
+            'package project\nimport "example.org/good/project/local"\nimport "example.org/good/leaf/sub"\n',
+            encoding="utf-8")
+        local = self.root / "local"
+        local.mkdir()
+        (local / "local.go").write_text("package local\n", encoding="utf-8")
+        self.command(self.root, ["git", "add", "--", "local/local.go"])
+        self.command(self.root, ["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                                 "commit", "-qam", "Use packages from nested modules"])
+        self.assertEqual(self.single()["reached"], "not imported")
+        rows = {row["package"]: row for row in news.go_repair_all(self.root)["repairs"]}
+        self.assertEqual(rows["example.org/good"]["reached"], "not imported")
+
+    def test_go_falls_back_to_selected_parent_for_missing_local_package(self):
+        (self.root / "go.mod").write_text(
+            self.manifest.replace("module example.org/project", "module example.org/good/project"), encoding="utf-8")
+        (self.root / "app.go").write_text(
+            'package project\nimport "example.org/good/project/remote"\n', encoding="utf-8")
+        self.command(self.root, ["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                                 "commit", "-qam", "Import a missing local package"])
+        self.assertFalse((self.root / "remote").exists())
+        self.assertEqual(self.single()["reachability_location"], {"file": "app.go", "line": 2})
 
     def test_go_refuses_graph_checksum_or_test_edits_and_empty_test_runs(self):
         for self.drift, message in (("graph", "selected module version"), ("sums", "and its checksums"),
