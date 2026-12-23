@@ -219,6 +219,34 @@ OpenAI needs `OPENAI_API_KEY` and `OPENAI_ORGANIZATION_ID`, and may need
 `XAI_API_KEY` works with the worker `xai`, and `META_API_KEY` for Meta's Muse models with
 the worker `meta`. You add these two [by hand](protocol.md#the-pool).
 
+OpenAI refuses Codex for an organization with promotional credit. The worker `openai`
+asks the API itself, and that works.
+
+Claude Code can work for an organization at Anthropic without a key that you copy. Sign it
+in once more, with a folder of its own, so that your plan stays as it is:
+
+```sh
+CLAUDE_CONFIG_DIR=~/.claude-organization ANTHROPIC_CONFIG_DIR=~/.claude-organization claude auth login --console
+```
+
+[It opens the browser](https://code.claude.com/docs/en/authentication), where you choose
+the organization. The worker belongs into a group with the billing `credit`:
+
+```json
+{"group": "anthropic", "units": 1, "context_bytes": 65536, "env": ["HOME"],
+ "command": ["python3", "-I", "worker.py", "claude", "--console", "~/.claude-organization",
+             "--model", "claude-sonnet-5-6", "--allow-remote", "--replace"]}
+```
+
+It gets no tools and answers at once, so there is a most that a call can cost. Claude Code
+asks up to three more times when an answer is longer than `--max-tokens`, which is 32768
+unless you set it. So much has to be left of the credit, and what a call did not need comes
+back.
+
+An organization can also reach a spending limit that it set itself. Anthropic then says
+until when it refuses every call, and Spool waits until that day. If it says that the
+balance is too low, Spool pauses the account and tries it again later.
+
 A provider may go on charging after credits run out. Set a hard limit there.
 
 ### Local models

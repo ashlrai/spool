@@ -606,7 +606,10 @@ exit 1
     assert_eq!(report["work"][0]["status"], "verified");
     let ledger: Value =
         serde_json::from_slice(&fs::read(root.join(".spool/capacity.json")).unwrap()).unwrap();
-    assert_eq!(ledger, json!({"spent":{"cpu":8},"pending":{}}));
+    assert_eq!(
+        (&ledger["spent"], &ledger["pending"]),
+        (&json!({"cpu":8}), &json!({}))
+    );
     let rows = fs::read_to_string(root.join("rounds/round-1/train.jsonl")).unwrap();
     assert!(!rows.contains("Handle the empty case."));
 }
