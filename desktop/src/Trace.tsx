@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useId, useState, type KeyboardEvent } from 'react'
 import { AppWindow, Brain, ChevronRight, FileText, FlaskConical, Hourglass, MessageSquareText, Pencil, Search, SquareTerminal, Undo2, X, type LucideIcon } from 'lucide-react'
-import { absolute, duration, formatNum, ms, pretty, time as clock } from './model'
+import { absolute, duration, formatNum, ms, pretty, time as clock, usd } from './model'
+import { spent } from './Spend'
 import { Spin, Validator, WorkerLabel, WorkerNames } from './ui'
 import './trace.css'
 import { useSeconds, type App } from './useSpool'
@@ -146,8 +147,9 @@ function Call({c,steps,total,first,alone}:{c:TraceCall;steps:Shown[];total:numbe
   return <details className="traceCall" id={callKey(c)} open={open} onToggle={e=>setOpen(e.currentTarget.open)}>
     <summary><ChevronRight size={16}/><WorkerLabel id={c.worker}/><span>{c.role==='reader'?'Reviewing':'Writing'}{c.notes>0&&(c.notes===1?' with your note':' with '+c.notes+' notes')}</span>
       {how&&<span className={c.outcome==='working'?'blue':'warn'} title={now||undefined}>{how}</span>}
-      <span className="push"/>{!alone&&<Split time={split(steps,total)} total={total}/>}<time>{ms(total)}</time></summary>
+      <span className="push"/>{!!c.micro_usd&&<span className="number" title={spent([c])}>{usd(c.micro_usd)}</span>}{!alone&&<Split time={split(steps,total)} total={total}/>}<time>{ms(total)}</time></summary>
     {open&&(steps.length?<Steps steps={steps} total={total}/>:<p className="caption">{c.outcome==='working'?'No steps yet.':'This worker did not tell its steps, so only the whole call was timed.'}</p>)}
+    {open&&!alone&&spent([c])&&<p className="caption">{spent([c])}.</p>}
     {open&&c.truncated&&<p className="caption">This call had more steps than Spool keeps.</p>}
   </details>
 }
@@ -207,13 +209,13 @@ export function TraceView({app,run,live=false,focus}:{app:App;run:string;live?:b
   useEffect(()=>{if(ready&&focus)document.getElementById(focus)?.scrollIntoView({block:'nearest'})},[ready,focus])
   if(!events)return failure?<div className="errorBox" role="alert">{failure}</div>:<Spin text="Reading the steps…"/>
   const rows=attempts(events,now), calls=rows.flatMap(r=>r.calls)
-  const total=calls.reduce((n,r)=>n+r.total,0), tokens=calls.reduce((n,r)=>n+(r.c.tokens??0),0)
+  const total=calls.reduce((n,r)=>n+r.total,0), all=spent(calls.map(r=>r.c))
   const time:TimeSplit={}
   for(const r of calls)for(const [kind,took] of Object.entries(split(r.steps,r.total)) as [StepKind,number][])time[kind]=(time[kind]??0)+took
   const chosen=calls.some(r=>callKey(r.c)===focus)?focus:calls.length?callKey(calls.at(-1)!.c):''
   return <div className="trace">
     {failure&&<div className="errorBox" role="alert">{failure}</div>}
-    {calls.length>0&&<div className="traceTotal"><p><b>{ms(total)}</b> of agent time in {calls.length===1?'1 call':calls.length+' calls'}{tokens>0&&', '+formatNum(tokens)+' tokens'}</p>
+    {calls.length>0&&<div className="traceTotal"><p><b>{ms(total)}</b> of agent time in {calls.length===1?'1 call':calls.length+' calls'}{all&&', '+all}</p>
       <Split time={time} total={total}/><SplitList time={time} total={total}/></div>}
     {rows.map((r,i)=><section key={i}>
       <h3>Attempt {r.step}{r.check&&<><Validator passed={r.check.passed}/>{r.check.took>0&&<span>checks took {duration(r.check.took)}</span>}</>}</h3>
