@@ -500,6 +500,35 @@ pathlib.Path('new.py').write_text('x')
                                   input="{}", env=dict(HOME=str(self.home), PATH=str(self.bin)), capture_output=True, text=True)
             self.assertEqual((done.returncode, done.stderr), (1, "--shell needs --project with Claude Code or Codex\n"))
 
+    def test_project_subagents_are_disabled_only_when_requested(self):
+        flags = {
+            "claude": ["--disallowedTools", "Agent", "Task"],
+            "codex": ["--disable", "multi_agent", "--disable", "multi_agent_v2"],
+            "grok": ["--no-subagents"],
+        }
+        for agent, disabled in flags.items():
+            for options in ((), ("--no-subagents",)):
+                with self.subTest(agent=agent, options=options):
+                    code, reply = self.work("pathlib.Path('new.py').write_text('x')", agent, options=options)
+                    self.assertEqual((code, reply["edits"]), (0, {"new.py": "x"}))
+                    argv = self.seen["argv"]
+                    if options:
+                        at = argv.index(disabled[0])
+                        self.assertEqual(argv[at:at + len(disabled)], disabled)
+                    else:
+                        self.assertNotIn(disabled[0], argv)
+
+    def test_no_subagents_rejects_missing_project_and_unsupported_project_workers(self):
+        why = "--no-subagents needs --project with Claude Code, Codex or Grok\n"
+        done = subprocess.run([sys.executable, "-I", WORKER, "claude", "--allow-remote", "--no-subagents"],
+                              input="", env=dict(HOME=str(self.home), PATH=str(self.bin)), capture_output=True, text=True)
+        self.assertEqual((done.returncode, done.stderr), (1, why))
+        for agent in ("acp", "command"):
+            with self.subTest(agent):
+                done = self.start("pass", agent, options=("--no-subagents", "--", "not-an-agent"))
+                self.assertEqual((done.returncode, done.stderr), (1, why))
+                self.assertIsNone(self.seen)
+
 
 def load_tests(loader, tests, pattern):
     return together.suite(tests)
