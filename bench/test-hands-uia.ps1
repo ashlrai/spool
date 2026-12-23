@@ -20,13 +20,18 @@ do {
 } while ($clock.Elapsed.TotalSeconds -lt 10)
 if ($null -eq $shop) { throw 'Shop did not publish a UI Automation window.' }
 
-function Assert-Control([string]$name, [Windows.Automation.ControlType]$type) {
+function Find-Control([string]$name, [Windows.Automation.ControlType]$type,
+                      [Windows.Automation.AutomationElement]$window = $shop) {
     $byName = [Windows.Automation.PropertyCondition]::new(
         [Windows.Automation.AutomationElement]::NameProperty, $name)
     $byType = [Windows.Automation.PropertyCondition]::new(
         [Windows.Automation.AutomationElement]::ControlTypeProperty, $type)
     $condition = [Windows.Automation.AndCondition]::new($byName, $byType)
-    $control = $shop.FindFirst([Windows.Automation.TreeScope]::Descendants, $condition)
+    $window.FindFirst([Windows.Automation.TreeScope]::Descendants, $condition)
+}
+
+function Assert-Control([string]$name, [Windows.Automation.ControlType]$type) {
+    $control = Find-Control $name $type
     if ($null -eq $control) { throw "Shop does not expose '$name' as $($type.ProgrammaticName)." }
 }
 
@@ -35,4 +40,51 @@ Assert-Control 'Size' ([Windows.Automation.ControlType]::ComboBox)
 Assert-Control 'Items' ([Windows.Automation.ControlType]::List)
 Assert-Control 'Add order' ([Windows.Automation.ControlType]::Button)
 Assert-Control 'Show details' ([Windows.Automation.ControlType]::Button)
+
+$element = [Windows.Automation.AutomationElement]
+$byTitle = [Windows.Automation.PropertyCondition]::new($element::NameProperty, 'Order details')
+$byProcess = [Windows.Automation.PropertyCondition]::new($element::ProcessIdProperty, $ShopProcessId)
+$byWindow = [Windows.Automation.PropertyCondition]::new(
+    $element::ControlTypeProperty, [Windows.Automation.ControlType]::Window)
+$detailsCondition = [Windows.Automation.AndCondition]::new($byTitle, $byProcess, $byWindow)
+
+function Find-Details {
+    $window = $element::RootElement.FindFirst([Windows.Automation.TreeScope]::Children, $detailsCondition)
+    if ($null -eq $window) {
+        $window = $shop.FindFirst([Windows.Automation.TreeScope]::Descendants, $detailsCondition)
+    }
+    $window
+}
+
+function Invoke-ShopButton([string]$name) {
+    $button = Find-Control $name ([Windows.Automation.ControlType]::Button)
+    if ($null -eq $button) { throw "Shop does not expose the '$name' button." }
+    $pattern = $button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern)
+    $pattern.Invoke()
+}
+
+if ($null -ne (Find-Details)) { throw 'Order details was open before it was requested.' }
+Invoke-ShopButton 'Show details'
+$clock.Restart()
+do {
+    $details = Find-Details
+    if ($null -ne $details) { break }
+    Start-Sleep -Milliseconds 50
+} while ($clock.Elapsed.TotalSeconds -lt 5)
+if ($null -eq $details) { throw 'Shop did not publish its Order details window.' }
+
+$text = [Windows.Automation.ControlType]::Text
+if ($null -eq (Find-Control 'No order' $text $details)) { throw 'Order details did not start empty.' }
+$byId = [Windows.Automation.PropertyCondition]::new($element::AutomationIdProperty, 'Status')
+$status = $shop.FindFirst([Windows.Automation.TreeScope]::Descendants, $byId)
+if ($null -eq $status -or $status.Current.Name -ne 'No order') { throw 'Shop did not start empty.' }
+Invoke-ShopButton 'Add order'
+$clock.Restart()
+do {
+    $updated = $status.Current.Name -eq 'Enter a name' -and
+        $null -ne (Find-Control 'Enter a name' $text $details)
+    if ($updated) { break }
+    Start-Sleep -Milliseconds 50
+} while ($clock.Elapsed.TotalSeconds -lt 5)
+if (-not $updated) { throw 'Shop and Order details did not both show the missing-name status.' }
 'Windows Shop UI Automation: OK'
