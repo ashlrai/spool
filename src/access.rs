@@ -253,6 +253,7 @@ pub(crate) fn learn<'a>(
     if news.is_empty() {
         return Ok(());
     }
+    fs::create_dir_all(state)?;
     let path = state.join(CHECKED);
     let _change = lock(&path.with_extension("lock"))?;
     let mut known = checked(state);

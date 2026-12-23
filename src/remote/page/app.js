@@ -343,7 +343,7 @@ function question(e, same, own) {
   // A second tap was meant for the question before. What comes next is the answer to a tap, so nothing covers it.
   const give = (ids, answer, done = 'Answered') => tap => Date.now() - turned > 500 && act(tap, 'inbox', { id: ids, answer }, done, null, 'heard')
   const here = a => a.away || a.open === 'job' || e.kind === 'start' && data.can.start
-  const press = (a, kind) => a.open?.startsWith('https://') ? h('a.button', { key: e.id + a.id, class: kind, href: a.open, target: '_blank', rel: 'noopener noreferrer' }, a.label) :
+  const press = (a, kind) => a.open?.startsWith('https:') ? h('a.button', { key: e.id + a.id, class: kind, href: a.open, target: '_blank', rel: 'noopener noreferrer' }, a.label) :
     a.id === 'cancel' ? twice(e.id + a.id, a.label, 'Tap again to cancel this job', kind, give(e.id, a.id, 'Job canceled')) :
     h('button', { key: e.id + a.id, class: kind, onclick: a.open === 'job' ? tap => job(tap, e.job) : a.open ? shift : give(e.id, a.id, a.doing) }, a.label)
   const can = e.answers.filter(a => here(a) && a.id !== 'cancel'), first = can.find(a => !a.open), cancel = e.answers.find(a => a.id === 'cancel' && a.away)

@@ -7,9 +7,13 @@ import { ask, hopeless, hour, kinds, minute, now, older, several } from './waiti
 import type { Entry, Inbox, Job, Snapshot } from '../src/types'
 
 type Native=ReturnType<typeof nativeBridge>
-async function shot(page:Page,name:string){
+async function shots(page:Page,name:string){
   const root=process.env.SPOOL_TEST_SHOTS
-  if(root){mkdirSync(root,{recursive:true});await page.screenshot({path:join(root,name+'.png'),animations:'disabled'})}
+  if(root)mkdirSync(root,{recursive:true});else return
+  for(const theme of ['dark','light']){
+    await page.evaluate(theme=>{document.documentElement.dataset.theme=theme},theme)
+    await page.screenshot({path:join(root,name+'-'+theme+'.png'),animations:'disabled'})
+  }
 }
 /** A factory at work in the middle of a day, with this in its inbox. */
 function busy(said:Snapshot,entries:Entry[],more:Partial<Inbox>={}){
@@ -226,13 +230,13 @@ test('the question is the largest thing on the page, and only its answers look l
       expect(loud,name).toEqual([])
     }
     expect(wide,name).toBeLessThanOrEqual(0)
-    for(const theme of ['light','dark']){
-      await page.evaluate(theme=>{document.documentElement.dataset.theme=theme},theme)
-      await shot(page,name+'-'+theme)
-    }
-    await page.evaluate(()=>{document.documentElement.dataset.theme='light'})
+    await shots(page,name)
   }
   await look('full')
+  await place(page,'Work').click()
+  await expect(page.getByRole('complementary',{name:'Leader'}).getByRole('heading',{name:'Sign in to Codex on this computer.'})).toBeVisible()
+  await shots(page,'beside')
+  await place(page,'Home').click()
   for(const [width,height] of [[1920,1000],[1180,800],[900,800],[620,900]]){
     await page.setViewportSize({width,height})
     // Where there is no room for it, the leader lies over the page.
