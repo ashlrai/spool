@@ -2171,8 +2171,9 @@ fn shop(p: &Pool) {
         let dir = p.root().join(id);
         fs::create_dir(&dir).unwrap();
         fs::write(dir.join("code"), "open\n").unwrap();
+        // More than the 20 seconds for which a pass that died still holds jobs.
         let mission = json!({"version":1,"family":"repair","goal":id,"root":".",
-            "files":["code"],"writable":["code"],"budget":2,"timeout_ms":20000,
+            "files":["code"],"writable":["code"],"budget":2,"timeout_ms":40000,
             "verify":["sh","-c","grep -qx fixed code"]});
         fs::write(dir.join("m.json"), mission.to_string()).unwrap();
         p.ok(&[
@@ -2251,9 +2252,21 @@ fn a_busy_shift_holds_new_jobs_until_an_update_is_in_place() {
 #[cfg(unix)]
 #[test]
 fn a_pass_that_dies_lets_the_queue_go_on_after_the_end_time() {
-    let p = Pool::new();
+    let mut p = Pool::new();
+    // Models of one's own work one at a time here, whatever their places.
+    p.config["groups"]["cpu"]["billing"] = json!("subscription");
+    p.save();
     shop(&p);
-    let mut shift = p.spawn(&["queue", "work", "--jobs", "2", "--for-seconds", "50"]);
+    let mut shift = p.spawn(&[
+        "queue",
+        "work",
+        "--jobs",
+        "2",
+        "--for-seconds",
+        "50",
+        "--allow",
+        "subscription",
+    ]);
     wait_until(Duration::from_secs(10), || {
         p.root().join("first.started").exists()
     });
@@ -2263,6 +2276,9 @@ fn a_pass_that_dies_lets_the_queue_go_on_after_the_end_time() {
             .as_u64()
             .is_some()
     });
+    // From here on the second job waits for the hold alone, and not for the first one.
+    p.config["groups"]["cpu"]["slots"] = json!(2);
+    p.save();
     assert!(!order(&p).contains("job2"));
     pass.kill().unwrap();
     let _ = pass.wait();

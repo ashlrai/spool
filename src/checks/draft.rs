@@ -330,8 +330,7 @@ fn manifest(program: &str) -> &'static str {
     match program {
         "cargo" => "Cargo.toml",
         "go" | "staticcheck" | "golangci-lint" => "go.mod",
-        "npm" | "npx" | "pnpm" | "yarn" | "bun" | "bunx" | "node" | "eslint" | "tsc"
-        | "prettier" | "vitest" | "jest" | "mocha" => "package.json",
+        "npm" | "npx" | "pnpm" | "yarn" | "bun" | "bunx" | "node" => "package.json",
         "make" => "Makefile",
         _ => "pyproject.toml",
     }
@@ -551,15 +550,13 @@ impl<'a> Project<'a> {
                         };
                         self.take(found, &line, from);
                     }
-                    if let Some(run) = words(&line).filter(|run| !apart && run[0] == self.manager())
-                        && let [_, verb, flags @ ..] = run.as_slice()
+                    let run = words(&line).filter(|run| !apart && run[0] == self.manager());
+                    if let Some([_, verb, flags @ ..]) = run.as_deref()
                         && self.install.is_empty()
                         && one_of(verb, "ci install")
-                        && flags
-                            .iter()
-                            .all(|f| f.starts_with("--") && f != "--global" && !f.contains('='))
+                        && flags.iter().all(|f| f.starts_with("--") && f != "--global")
                     {
-                        self.install = run;
+                        self.install = argv(&line);
                     }
                 }
             }

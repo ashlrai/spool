@@ -290,7 +290,7 @@ pub(crate) struct Proof {
     pub(crate) with: Files,
     /// Nothing, where only less code was asked for.
     pub(crate) without: Option<Files>,
-    command: Vec<String>,
+    pub(crate) command: Vec<String>,
     /// For the new tests alone.
     alone: Option<Vec<String>>,
     keep: Vec<String>,

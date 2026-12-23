@@ -398,7 +398,17 @@ fn if_nobody_can_take_a_job_those_who_are_on_say_why() {
     });
     assert_eq!(
         refused(&allowed),
-        "Nobody can take this job now.\n  a: missing observation for week\n\
+        "Nobody can take this job now.\n  a: nobody has read yet how much is left of week\n\
+         spool usage --refresh says why a reading is missing."
+    );
+    f.change("pool.json", |pool| {
+        pool["collectors"] = json!({"claude":{"command":["false"],"windows":["week"]}});
+    });
+    let read = f.command(&["usage", "--refresh"]).status().unwrap();
+    assert!(!read.success());
+    assert_eq!(
+        refused(&allowed),
+        "Nobody can take this job now.\n  a: how much is left of week could not be read\n\
          spool usage --refresh says why a reading is missing."
     );
     // A job that asks for somebody by name learns that this one is off.

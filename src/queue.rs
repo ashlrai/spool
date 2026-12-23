@@ -731,6 +731,10 @@ impl Queue<'_> {
         let mut view = serde_json::to_value(e)?;
         // The map answers for it. In a list of thousands it would only take time.
         view.as_object_mut().map(|row| row.remove("spent"));
+        // The last shift left it, and without one nobody is busy.
+        if !active && e.why.as_deref() == Some(work::BUSY) {
+            view.as_object_mut().map(|row| row.remove("why"));
+        }
         // Only a call whose agent may still work is in there.
         let call = ledger.pending.get(&e.run);
         view["pending"] = json!(call.is_some());
@@ -949,6 +953,31 @@ impl Queue<'_> {
         let mut snapshot = Snapshot::frozen(mission, parent, pool)?;
         snapshot.identity.trial = project.and_then(|(_, lot)| lot);
         self.publish(id.into(), 0, snapshot)
+    }
+
+    /// Add a job that Spool wrote itself. Its files are in a folder of its own, and what it
+    /// changes belongs into `root`.
+    pub(crate) fn hand_in(
+        &self,
+        id: &str,
+        pool: &Pool,
+        mission: Mission,
+        parent: &Path,
+        root: PathBuf,
+    ) -> Result<Value> {
+        fs::create_dir_all(&self.dir)?;
+        let mut snapshot = Snapshot::frozen(mission, parent, pool)?;
+        snapshot.root = root;
+        self.publish(id.into(), 0, snapshot)
+    }
+
+    /// Whether a job of this family has not ended.
+    pub(crate) fn unfinished_of(&self, family: &str) -> Result<bool> {
+        let mut open = self.entries()?.0.into_iter();
+        Ok(open.any(|entry| {
+            let job = || self.stored_snapshot(&entry);
+            !entry.status.finished() && job().is_ok_and(|job| job.mission.family == family)
+        }))
     }
 
     pub(crate) fn unfinished(&self, id: &str) -> bool {
@@ -1195,6 +1224,8 @@ impl Queue<'_> {
         let _ = self.wish(&e.run).map(fs::remove_file);
         let old = e.clone();
         e.set(Status::Queued, None);
+        // What stopped it is repaired, as far as anybody knows.
+        e.why = None;
         self.save_receipt(&old, &e)?;
         Ok(serde_json::to_value(e)?)
     }
@@ -1295,7 +1326,8 @@ fn brief(report: &mut Value, omitted: usize) {
         report["more"] = json!("spool queue status --all");
     }
     // That can be a line for each agent, so a list only says where it is.
-    if older == 0 && jobs.iter().any(|job| job["status"] == "blocked") {
+    let told = |job: &Value| job["status"] == "blocked" || job["reason"] == "execution_error";
+    if older == 0 && jobs.iter().any(told) {
         report["more"] = json!("spool queue status ID");
     }
     // A terminal cuts a long table, so what still needs somebody comes first.
@@ -1584,7 +1616,21 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
                     discover::repair::run(&queue, &pool, pool_path, options)
                 }
                 Command::Advance(options) => advance::run(&queue, &pool, pool_path, options),
-                Command::Add(s) => queue.add(s, &pool),
+                Command::Add(s) => {
+                    let mut job = queue.add(s, &pool)?;
+                    if job["duplicate"] != true {
+                        let next = if queue.paused()? {
+                            "The queue is paused. `spool queue resume` allows new jobs again."
+                        } else if queue.consumer_active()? {
+                            "The shift that runs takes it."
+                        } else {
+                            "`spool queue work --all-in --live` starts a shift."
+                        };
+                        let id = job["id"].as_str().context("missing ID")?;
+                        job["summary"] = json!(format!("{id} is in the queue. {next}"));
+                    }
+                    Ok(job)
+                }
                 Command::Revise { job, id, text } => {
                     queue.revise(&job, id, &text.map_or_else(notes::stdin, Ok)?, &pool)
                 }

@@ -202,6 +202,14 @@ fn a_worker_elsewhere_hears_what_its_command_may_not_have() {
 }
 
 #[test]
+fn a_mission_without_a_time_has_ten_minutes() {
+    let short = json!({"version":1,"family":"math","goal":"g","root":".","files":["a"],
+        "writable":["a"],"verify":["true"],"budget":1});
+    let mission: Mission = serde_json::from_value(short).unwrap();
+    assert_eq!((mission.timeout_ms, mission.attempts), (600_000, 1));
+}
+
+#[test]
 fn odd_missions_are_refused_or_name_files_that_are_there() {
     let dir = tempfile::tempdir().unwrap();
     fs::create_dir_all(dir.path().join("src/a b")).unwrap();

@@ -24,7 +24,7 @@ use std::{
 
 mod away;
 mod draft;
-pub(crate) use away::{elsewhere, serve};
+pub(crate) use away::{Said, elsewhere, serve};
 
 pub(crate) const FILE: &str = "checks.json";
 const DAY: u64 = 86_400;
@@ -1966,11 +1966,33 @@ pub(crate) fn home(repo: &Path) -> Result<PathBuf> {
     Ok(cache)
 }
 
-pub fn run(opts: Options, pool: &Path) -> Result<Value> {
+/// What failed comes last, because a person sees the end of a long report first.
+pub(crate) fn text(out: &Value) -> String {
+    let mut rest = out.clone();
+    let failed = rest["failed"].take();
+    let mut text = crate::show::text(&rest);
+    for row in failed.as_array().into_iter().flatten() {
+        let said = |key: &str| row[key].as_str().unwrap_or_default();
+        text += &format!("\n\n{} failed:\n\n", said("id"));
+        for line in said("end").lines() {
+            text += &format!("  {line}\n");
+        }
+        text += &format!("\nAll that it said is in {}", said("log"));
+    }
+    text
+}
+
+pub fn run(opts: Options, pool: &Path, person: bool) -> Result<Value> {
     let _watch = transport::Watch::begin();
     let out = run_now(opts, pool);
     transport::leave_if_interrupted();
-    out
+    let out = out?;
+    // In a terminal it goes to `text`.
+    if out["status"] == "failed" && !person {
+        println!("{}", serde_json::to_string_pretty(&out)?);
+        std::process::exit(1);
+    }
+    Ok(out)
 }
 
 fn run_now(opts: Options, pool: &Path) -> Result<Value> {
@@ -2031,13 +2053,7 @@ fn run_now(opts: Options, pool: &Path) -> Result<Value> {
             .collect();
         repair(&repo, &memory, |g| ids.contains(g.id.as_str()))?;
     }
-    let out = run_all(&repo, opts.commit.as_deref(), None, &memory, jobs, choice)?;
-    transport::leave_if_interrupted();
-    if out["status"] == "failed" {
-        println!("{}", serde_json::to_string_pretty(&out)?);
-        std::process::exit(1);
-    }
-    Ok(out)
+    run_all(&repo, opts.commit.as_deref(), None, &memory, jobs, choice)
 }
 
 #[cfg(test)]

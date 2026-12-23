@@ -826,6 +826,11 @@ pub(crate) fn maintain(
 ) -> Result<Value> {
     let looked = check(pool, state, vec![], with.is_some())?;
     let mut out = json!({"status":"checked","unread":looked["unread"]});
+    if let Some(with) = with.filter(|_| permissions.live) {
+        // The changelogs were read, whatever happens to the list of offers.
+        out["offer"] = offers::order(pool, state, &with.mission)
+            .map_or_else(|error| json!({"error":error.to_string()}), |job| json!(job));
+    }
     if by.is_empty() || !permissions.live || !Ledger::load(state)?.pending.is_empty() {
         return Ok(out);
     }

@@ -12,7 +12,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{fs, io::Read, path::Path};
 
+mod repair;
 mod table;
+pub(crate) use repair::{check, order};
 pub(crate) use table::look;
 
 const VALID: u64 = 900;

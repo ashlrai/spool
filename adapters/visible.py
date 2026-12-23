@@ -138,13 +138,14 @@ _DASHBOARD = _PREAMBLE.replace("EXTRA_HIDDEN", "style.display === 'none'") + r""
 """
 
 _TABLE = r"""
-    const expected = HEADERS, plain = c => c.colSpan === 1 && c.rowSpan === 1 && visible(c);
+    const expected = HEADERS, plain = c => visible(c) && c.colSpan === 1 && c.rowSpan === 1;
     const tables = Array.from(document.querySelectorAll('table')).filter(table => {
-        if (!table.tHead || table.tHead.rows.length !== 1) return false;
+        if (!visible(table) || !table.tHead || table.tHead.rows.length !== 1) return false;
         const headers = Array.from(table.tHead.rows[0].cells);
         return headers.length === expected.length && headers.every((cell, i) =>
+            plain(cell) &&
             (expected[i] === null ? /^Applies to(?:$|\s|…|\.\.\.)/.test(text(cell))
-                                  : text(cell) === expected[i]) && plain(cell)) && visible(table);
+                                  : text(cell) === expected[i]));
     });
     if (tables.length !== 1) return '';
     const table = tables[0];
@@ -220,18 +221,14 @@ function run(argv) {
     const chrome = argv[0] === 'chrome', urls = argv[1].split(' '), label = argv[2];
     const bundle = chrome ? 'com.google.Chrome' : 'com.apple.Safari';
     function foreground() {
-        const front = $.NSWorkspace.sharedWorkspace.frontmostApplication;
-        return !!front && ObjC.unwrap(front.bundleIdentifier) === bundle;
+        return ObjC.unwrap($.NSWorkspace.sharedWorkspace.frontmostApplication.bundleIdentifier) === bundle;
     }
     if (!foreground()) return '';
     const app = Application(bundle);
     if (!app.running()) return '';
     function current() {
-        if (!app.windows.length) return null;
         const win = app.windows[0];
-        const tab = chrome ? win.activeTab : win.currentTab;
-        if (!tab) return null;
-        const url = tab.url();
+        const tab = chrome ? win.activeTab : win.currentTab, url = tab.url();
         if (!foreground() || !urls.includes(url)) return null;
         return {tab:tab, url:url, window:win.id(), index:chrome ? tab.id() : tab.index()};
     }
