@@ -798,9 +798,7 @@ fn duplicate_or_overlapping_repair_files_are_named_before_checking() {
     let overlap = r.repair(&["--context", "./src/quota.py"], 2);
     let error = overlap["error"].as_str().unwrap();
     assert!(
-        error.contains("--write")
-            && error.contains("--context")
-            && error.contains("src/quota.py"),
+        error.contains("--write") && error.contains("--context") && error.contains("src/quota.py"),
         "{error}"
     );
     assert!(!r.root().join("count").exists());
