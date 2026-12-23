@@ -264,6 +264,28 @@ class CodexTests(unittest.TestCase):
             self.assertEqual(hosted.codex_look(None, self.job), dict(state="ended"))
         self.assertEqual(loads.call_count, 1)
 
+    def test_codex_start_reads_the_log_after_the_final_wait(self):
+        path = hosted.codex_log(self.job)
+        args = hosted.argparse.Namespace(environment=ENVIRONMENT, model=None, seconds=1)
+        now = [0.0]
+
+        class FakeRun:
+            stdin = io.BytesIO()
+            poll = staticmethod(lambda: None)
+
+        def start(argv, stdout, **options):
+            return FakeRun()
+
+        def wait(_):
+            now[0] = 1.0
+            with path.open("ab") as log:
+                log.write(b'{"type": "thread.started", "thread_id": "0199-synthetic"}\n')
+
+        with patch.object(hosted.subprocess, "Popen", start), patch.object(hosted.time, "sleep", wait), \
+                patch.object(hosted.time, "monotonic", side_effect=lambda: now[0]):
+            said = hosted.codex_start(args, self.job)
+        self.assertEqual(said["id"], "0199-synthetic")
+
 
 class ServiceTests(unittest.TestCase):
     """All others are asked over HTTPS, here through a connection that only notes."""

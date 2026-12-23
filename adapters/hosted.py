@@ -98,7 +98,7 @@ def codex_start(args, job):
     end = time.monotonic() + args.seconds
     over, pending, signed_out, last = False, b"", False, "nothing"
     with path.open("rb") as log:
-        while time.monotonic() < end:
+        while True:
             over = run.poll() is not None
             while True:
                 chunk = log.read(1 << 16)
@@ -118,9 +118,9 @@ def codex_start(args, job):
                         return started("codex", event["thread_id"])
                 if not chunk:
                     break
-            if over:
+            if over or time.monotonic() >= end:
                 break
-            time.sleep(0.2)
+            time.sleep(min(0.2, max(0, end - time.monotonic())))
     if over:
         path.unlink()
         raise Refused("Codex is not signed in. Run `codex login`." if signed_out else
