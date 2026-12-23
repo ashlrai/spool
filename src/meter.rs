@@ -685,7 +685,7 @@ pub fn usage(
     let collectors = collect_usage(pool, state, collect, recovery, rolling, selected)?;
     let ledger = Ledger::load(state)?;
     let mut usage = snapshot(pool, &ledger, now(), collectors)?;
-    let signed_out = crate::access::signed_out(pool, state);
+    let signed_out = crate::sign_ins::needed(pool, &ledger);
     usage["accounts"] = crate::holdings::list(
         pool,
         &ledger,

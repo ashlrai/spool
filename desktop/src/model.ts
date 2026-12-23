@@ -141,6 +141,7 @@ export function jobSays(s:Snapshot,j:Job){
     case 'queued':return j.why?named(j.why,s):paused?'It starts when you allow new work.':on?'It waits for its turn.':'It starts when you run the queue.'
     case 'paused':return (j.reason==='checkpoint_requested'?'You stopped the queue. ':'No account has room for it now. ')+again
     case 'blocked':return j.reason==='disk_full'?'The computers that could take it have no space left. It goes on once there is room.'
+      :j.reason==='signed_out'?'An agent that could take it is signed out. Sign in to it again under Connections.'
       :'No agent may or can take it now. Resources says what each one waits for.'
     case 'held':return j.reason==='input_changed'?'A file it names changed after it was added. Put it back and try again, or cancel this job and add it anew.'
       :'The check itself broke. Repair it, then try again.'

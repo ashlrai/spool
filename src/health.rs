@@ -1,7 +1,7 @@
 //! Short-lived observations are advisory until rechecked at reservation.
 //! Never carry readiness across runs or expose a worker's raw diagnostics.
 use crate::{
-    Permissions,
+    Permissions, sign_ins,
     spec::*,
     store::{Ledger, now},
     transport,
@@ -156,6 +156,7 @@ impl Observation {
 /// Only probe eligible resources, once per snapshot, with bounded parallelism.
 pub fn inspect<'a>(
     pool: &Pool,
+    state: &Path,
     permissions: &Permissions,
     ids: impl Iterator<Item = &'a String>,
 ) -> Map<Observation> {
@@ -183,6 +184,10 @@ pub fn inspect<'a>(
             }
         });
     }
+    let out = reports
+        .iter()
+        .filter(|(_, seen)| seen.evidence == "signed_out");
+    sign_ins::none_for(pool, state, out.map(|(id, _)| id));
     reports
 }
 
@@ -227,7 +232,7 @@ pub fn doctor(pool: &Pool, state: &Path, permissions: &Permissions) -> Result<Va
                 !windows[w]["error"].is_null() || left.is_none_or(|n| n as u128 >= r.units as u128)
             })
     });
-    let reports = inspect(pool, permissions, ids);
+    let reports = inspect(pool, state, permissions, ids);
     let ledger = Ledger::load(state)?;
     let mut report = diagnose(pool, permissions, &reports, &ledger, now())?;
     report["checks"] = json!({

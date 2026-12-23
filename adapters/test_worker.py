@@ -56,6 +56,7 @@ with patch("http.client.HTTPSConnection") as remote, patch("http.client.HTTPConn
     if status == 0:
         conn.getresponse.side_effect = TimeoutError("PRIVATE_STDERR")
     response.status = status
+    response.headers = json.loads(os.environ.get("HEADERS", "{}"))
     response.read.return_value = os.environ["BODY"].encode()
     try:
         runpy.run_path(sys.argv[0], run_name="__main__")
@@ -276,8 +277,9 @@ class AdapterTests(unittest.TestCase):
         end = b',"stage":"%s"}' % stage.encode() if stage else b"}"
         self.expect_end(result, 68, b'{"version":1,"status":"worker_stopped"' + end)
 
-    def expect_pause(self, result):
-        self.expect_end(result, 75, QUOTA_RECEIPT)
+    def expect_pause(self, result, until=None):
+        end = b',"resets_at":%d}' % until if until else b"}"
+        self.expect_end(result, 75, QUOTA_RECEIPT[:-1] + end)
 
     def fake_cli(self, name, code):
         path = self.home / name
@@ -982,6 +984,26 @@ sys.exit({code})
         self.expect_failure(
             self.invoke_claude_stream([init, limit, forged, dict(ok, result=spoof)], code=0)
         )
+
+    def test_why_claude_code_failed_is_told_where_only_a_person_or_time_helps(self):
+        init, limit, assistant, result = claude_refusal()
+        end = 1_800_000_000
+        # What a model wrote counts nothing, and a limit of one model says nothing about the others.
+        said = dict(assistant, error=None, message=dict(content=[dict(type="text", text="authentication_failed")]))
+        for error, kind, ended in (
+            ("rate_limit", "five_hour", lambda call: self.expect_pause(call, end)),
+            ("rate_limit", "seven_day_opus", self.expect_pause),
+            ("authentication_failed", None, lambda call: self.expect_stopped(call, "signed_out")),
+            ("oauth_org_not_allowed", None, lambda call: self.expect_stopped(call, "signed_out")),
+            ("overloaded", None, lambda call: self.expect_stopped(call, "transport")),
+            (None, None, lambda call: self.expect_stopped(call, "transport")),
+        ):
+            info = dict(status="rejected", rateLimitType=kind, resetsAt=end)
+            last = dict(assistant, error=error) if error else said
+            lines = "\n".join(map(json.dumps, [init, dict(limit, rate_limit_info=info), last, result]))
+            self.fake_cli("claude", f"import sys\nprint({lines!r})\nsys.exit(1)")
+            with self.subTest(error=error, kind=kind):
+                ended(self.invoke("claude", "--allow-remote"))
 
     def test_claude_concrete_model_pin_matches_all_stream_evidence(self):
         model = "claude-opus-5-6"
@@ -1737,8 +1759,8 @@ print("You are not authenticated.")
             self.expect_failure(self.invoke("local", "--model", "test", "--port", port))
             self.assertEqual(len(requests), 1)
 
-    def invoke_mock_http(self, provider, status, body, *flags):
-        env = dict(self.env, STATUS=str(status), BODY=json.dumps(body))
+    def invoke_mock_http(self, provider, status, body, *flags, **headers):
+        env = dict(self.env, STATUS=str(status), BODY=json.dumps(body), HEADERS=json.dumps(headers))
         env[provider.upper() + "_API_KEY"] = "KEY_STUB"
         return subprocess.run(
             [
@@ -1803,6 +1825,13 @@ print("You are not authenticated.")
         for name in ("anthropic", "openai", "xai"):
             with self.subTest(provider=name):
                 self.expect_pause(self.invoke_mock_http(name, 429, {"error": "PRIVATE_STDERR"}))
+                before = int(time.time())
+                ended = self.invoke_mock_http(name, 429, {}, **{"retry-after": "30"})
+                self.assertTrue(31 <= json.loads(ended.stdout)["resets_at"] - before <= 36, ended.stdout)
+                self.expect_pause(self.invoke_mock_http(name, 429, {}, **{"retry-after": "PRIVATE"}))
+                self.expect_stopped(self.invoke_mock_http(name, 401, {"error": "PRIVATE_STDERR"}), "signed_out")
+        # A server on this computer has no keys.
+        self.expect_stopped(self.invoke_mock_http("local", 401, {}), "transport")
 
     def test_other_responses_cannot_authorize_a_quota_pause(self):
         fake_error = {"error": {"code": 429, "message": "quota_paused PRIVATE_STDERR"}}

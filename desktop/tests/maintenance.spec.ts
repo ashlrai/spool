@@ -432,16 +432,17 @@ test('each state of a job says what it means and what to do',async({page,fixture
     submitted_ns:0,updated_at:s.as_of,pending:false,binding:null,candidate_sha256:null,evidence_recorded:false,learned:false,reason:null,pool_sha256:pool,...more})
   queue.jobs=[job('next','queued'),job('later','queued',{why:'studio gets this job, and it should be free in about 4 minutes.'}),
     job('no-room','paused',{reason:'waiting_for_capacity'}),job('nobody','blocked',{reason:'no_eligible_route'}),job('no-space','blocked',{reason:'disk_full'}),
+    job('no-sign-in','blocked',{reason:'signed_out'}),
     job('odd-check','held',{reason:'execution_error'}),job('cut-off','interrupted'),job('no-luck','failed'),job('done','verified',{why:'Only local can start this job now.'}),
     job('left','queued',{pool_sha256:'9'.repeat(64)}),job('old','verified',{pool_sha256:'9'.repeat(64)})]
-  queue.counts={queued:2,paused:1,blocked:2,held:1,interrupted:1,failed:1,verified:1}
+  queue.counts={queued:2,paused:1,blocked:3,held:1,interrupted:1,failed:1,verified:1}
   queue.other_pool_pending=1
   await page.goto('/')
   await visit(page,'Work queue')
   const rows=page.locator('table.jobs tbody tr'), row=(id:string)=>rows.filter({has:page.getByRole('button',{name:id,exact:true})})
-  await expect(page.getByText('The queue is not running. 6 jobs wait for it.')).toBeVisible()
+  await expect(page.getByText('The queue is not running. 7 jobs wait for it.')).toBeVisible()
   for(const [id,why] of [['later','should be free in about 4 minutes'],['no-room','No account has room for it now.'],['nobody','No agent may or can take it now.'],
-    ['no-space','The computers that could take it have no space left.'],['odd-check','The check itself broke.'],['cut-off','The queue stopped in the middle.'],
+    ['no-space','The computers that could take it have no space left.'],['no-sign-in','An agent that could take it is signed out.'],['odd-check','The check itself broke.'],['cut-off','The queue stopped in the middle.'],
     ['left','The pool changed after it was added, so nobody takes it.']])await expect(row(id)).toContainText(why)
   // Nothing to explain: the word for its state says it all.
   for(const id of ['next','no-luck','done'])await expect(row(id).locator('small')).toBeEmpty()
