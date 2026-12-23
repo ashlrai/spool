@@ -560,13 +560,22 @@ fn prepare(
             |ledger: &Ledger| engine.choose_on(None, None, false, ledger, &mut cache.live, at);
         let Ok(mut choice) = choose(ledger) else {
             let mut roomy = ledger.clone();
-            roomy.full.clear();
-            let why = if !ledger.full.is_empty() && choose(&roomy).is_ok() {
-                "disk_full"
+            roomy.pending.clear();
+            if choose(&roomy).is_ok() {
+                // Nothing is wrong. It takes the next place that gets free.
+                let mut next = e.clone();
+                next.set(Status::Queued, None);
+                next.why = Some("Everyone who may do it is busy.".into());
+                queue.replace(e, &next, None, None)?;
             } else {
-                "no_eligible_route"
-            };
-            queue.defer(e, Status::Blocked, why)?;
+                roomy.full.clear();
+                let why = if !ledger.full.is_empty() && choose(&roomy).is_ok() {
+                    "disk_full"
+                } else {
+                    "no_eligible_route"
+                };
+                queue.defer(e, Status::Blocked, why)?;
+            }
             cache
                 .blocked
                 .insert(e.id.clone(), Blocked::new(&engine, ledger, at, at + 30));

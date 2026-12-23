@@ -265,6 +265,27 @@ fn a_replay_lets_stand_ins_do_what_the_agents_did() {
 }
 
 #[test]
+fn a_job_that_only_lacks_a_free_agent_is_not_blocked() {
+    let f = Fleet::new(&["only"]);
+    for id in ["one", "two"] {
+        f.add(id);
+    }
+    fs::write(f.root().join("hold"), "").unwrap();
+    let mut work = f.command(&WORK).stdout(Stdio::null()).spawn().unwrap();
+    let two = ["queue", "status", "two"];
+    let job = f.until(&two, |job| {
+        job["why"].is_string() || job["status"] == "blocked"
+    });
+    assert_eq!(
+        (&job["status"], &job["why"]),
+        (&json!("queued"), &json!("Everyone who may do it is busy."))
+    );
+    fs::remove_file(f.root().join("hold")).unwrap();
+    assert!(work.wait().unwrap().success());
+    assert_eq!(f.json(&two)["status"], "verified");
+}
+
+#[test]
 fn a_job_that_cannot_start_any_more_says_no_longer_what_it_waited_for() {
     let f = Fleet::new(&["slow", "quick"]);
     f.remember(&[("quick", 10, true), ("slow", 600, true)].repeat(2));
