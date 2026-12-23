@@ -106,7 +106,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .passed
-          key: windows-${{ matrix.part }}-${{ hashFiles('.github/**', 'Cargo.*', 'LICENSE', 'adapters/**', 'bench/**', 'brand/**', 'examples/**', 'release/**', 'site/install.*', 'skills/**', 'src/**', 'tests/**') }}
+          key: windows-${{ matrix.part }}-${{ hashFiles('.github/**', 'CHANGELOG.md', 'Cargo.*', 'LICENSE', 'adapters/**', 'bench/**', 'brand/**', 'docs/*.md', 'examples/**', 'release/**', 'site/install.*', 'skills/**', 'src/**', 'tests/**') }}
       - if: steps.seen.outputs.cache-hit != 'true'
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
