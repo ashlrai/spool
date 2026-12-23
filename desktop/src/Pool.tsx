@@ -166,6 +166,6 @@ function AccountTip({s,a,now,used}:{s:Snapshot;a:Account;now:number;used:boolean
       {[...idle].map(([state,names])=><li key={state}><b>{names.join(', ')}</b> {state}</li>)}
       {others.map(o=><li key={o.id}><b>{o.name}</b> draws from it too</li>)}</ul>}
     {uses&&<p>Uses the {uses.name.replace(/ subscription$/,'')} subscription.</p>}
-    {[a.note,a.about].map(text=>text&&<p key={text}>{tidy(text)}</p>)}
+    {[a.note,a.cost?.jobs&&a.cost.says,a.about].map(text=>text&&<p key={text}>{tidy(text)}</p>)}
   </div>
 }

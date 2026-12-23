@@ -51,6 +51,8 @@ export type Account = {id:string; name:string; kind:string; maker?:string; mark?
   needs_key?:string; fix?:'key'|'turn_on'|'sign_in'|'refresh'|'offers'|'page'|'program'|'agent'
   /** How a persistent agent is, and the account it draws from. */
   teammate?:Teammate; uses?:string
+  /** What a job takes of it, in a sentence, and from how many jobs somebody knows that. */
+  cost?:{says:string;jobs?:number}
   free_reset?:{use_by:number;read_at:number}; groups:string[]; workers:string[]; limits:Limit[]; models?:Model[]}
 /** Whom a message is for: a worker, and what it is told where another model is asked for than its own. */
 export type Asked = {worker:string; pick?:{model:string;effort?:string;fast?:boolean}}

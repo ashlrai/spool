@@ -274,15 +274,20 @@ test('the keyboard and a finger open the same tooltip',async({page})=>{
 test('a dot has no limit to show, and says what counts against a limit and what does not',async({page})=>{
   await page.setViewportSize({width:1280,height:860})
   const dot:Account={id:'chatgpt-dot',name:'OpenAI Dot',kind:'Persistent agent',maker:'OpenAI',mark:'chatgpt-dot',state:'no_limit',groups:['dot'],workers:[],limits:[],
-    about:'Talking to it takes nothing from the limits of ChatGPT.'}
-  const {pool,account,tip}=await open(page,{accounts:[claude,duet,dot,...never]})
+    about:'Talking to it takes nothing from the limits of ChatGPT.',cost:{says:'How much a task takes is not known.'}}
+  const cost={says:'A job takes at most about 0.12% of Claude\'s week, from 40 jobs.',jobs:40}
+  const {pool,account,tip}=await open(page,{accounts:[{...claude,cost},duet,dot,...never]})
   await expect(headings(pool)).toHaveText(['Subscriptionsleftresets','Persistent agents','Organizations'])
   await expect(account('OpenAI Dot')).toHaveText('Dot')
   await expect(account('OpenAI Dot')).toHaveAccessibleName('OpenAI Dot, no limit for conversations')
   await account('OpenAI Dot').hover()
   await expect(tip).toContainText('Persistent agent from OpenAI')
   await expect(tip).toContainText('takes nothing from the limits of ChatGPT')
+  await expect(tip).not.toContainText('not known')
   await shot(page,'tooltip-dot')
+  await account('Claude subscription').hover()
+  await expect(tip).toContainText('A job takes at most about 0.12% of Claude’s week, from 40 jobs.')
+  await shot(page,'tooltip-cost')
 })
 
 test('what has no number says why, and one click does what helps',async({page})=>{
