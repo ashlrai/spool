@@ -141,7 +141,7 @@ pub(crate) fn verified(
     ensure!(rec.id == id, "expected a run record with matching ID");
     ensure!(
         rec.status == "verified",
-        "expected a verified run, but its status is {}",
+        "expected a verified run, but its status is {}; run again with a new --id",
         rec.status
     );
 
