@@ -274,6 +274,25 @@ test("2.1.354 adds two built-ins, both still require an exact builtin source", a
   await assert.rejects(collect(mock([builtin], data, {}), { fable: true }, {}));
 });
 
+test("lines for a display never hide a report, not even before the first event", async () => {
+  const [init, usage, result] = events();
+  // Claude Code 2.1.355 writes the first one before "init".
+  const redraw = { type: "system", subtype: "ui_invalidate", event: "ui.render", session_id: "s" };
+  const other = { type: "another", session_id: "s" };
+  const data = [redraw, other, init, redraw, other, usage, redraw, result];
+  const sample = await collect(mock([builtin], data, {}), {}, {});
+  assert.ok(sample.windows["claude-week"]);
+  const retry = { type: "system", subtype: "api_retry", session_id: "s" };
+  for (const bad of [
+    [redraw, usage, result],
+    [redraw, init, usage],
+    [redraw, init, retry, usage, result],
+    [redraw, init, { ...init }, usage, result],
+  ]) {
+    await assert.rejects(collect(mock([builtin], bad, {}), {}, {}));
+  }
+});
+
 test("unsupported, custom and shadowed names close input without submitting a prompt", async () => {
   for (const commands of [
     [],
