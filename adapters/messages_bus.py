@@ -88,12 +88,9 @@ def available(name):
         listed = run([SHORTCUTS, "list"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
     except (OSError, subprocess.TimeoutExpired):
         return False
-    if listed.returncode != 0:
-        return False
-    needle = re.escape(name.encode("utf-8"))
-    exact = re.compile(rb"(?:\A|(?<=[\n\r]))" + needle + rb"(?=[\n\r]|\Z)")
-    first = re.search(exact, listed.stdout)
-    return first is not None and exact.search(listed.stdout, first.end()) is None
+    exact = re.compile(rb"(?:\A|(?<=[\n\r]))" + re.escape(name.encode("utf-8")) + rb"(?=[\n\r]|\Z)")
+    first = listed.returncode == 0 and re.search(exact, listed.stdout)
+    return bool(first) and exact.search(listed.stdout, first.end()) is None
 
 
 def bridge(args):
