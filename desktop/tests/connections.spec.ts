@@ -108,7 +108,7 @@ test('every agent of the table can be found and joined from here',async({page})=
   for(const [name,some] of [['Coding agents','Cursor'],['Persistent agents','Instinct'],['Apps for many agents','Conductor']] as const)
     await expect(view.getByRole('region',{name}).locator('.cnTitle').filter({hasText:some})).toBeVisible()
   await view.getByLabel('Filter agents').fill('openclaw')
-  await expect(names(page)).toHaveText(['OpenClaw','OpenClaw'])
+  await expect(names(page)).toHaveText(['OpenClaw'])
   await page.evaluate(()=>Object.defineProperty(navigator,'clipboard',{value:{writeText:async(text:string)=>{document.title=text}}}))
   await view.getByRole('button',{name:'Copy the command for OpenClaw'}).click()
   await expect(page).toHaveTitle('spool pool --connect openclaw --project FOLDER')
