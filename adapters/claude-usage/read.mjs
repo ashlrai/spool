@@ -130,12 +130,19 @@ function inventory(rows, now) {
   return { version: 1, observed_at: now, models };
 }
 
-// What opus, sonnet and the others stand for today. The limits count without it.
+// What opus, sonnet and the others stand for today, and how hard each can think.
+// The limits count without it.
 async function aliases(stream) {
   try {
-    const { models } = inventory(await stream.supportedModels(), 0);
+    const rows = await stream.supportedModels();
+    const efforts = (name) => rows.find((row) => row.value === name)?.supportedEffortLevels;
     return Object.fromEntries(
-      models.flatMap(({ id, channels }) => channels.map((name) => [name, { model: id }])),
+      inventory(rows, 0).models.flatMap(({ id, channels }, place) =>
+        (channels.length ? channels : [id]).map((name) => [
+          name,
+          { model: id, place, efforts: efforts(name) },
+        ]),
+      ),
     );
   } catch {
     return undefined;

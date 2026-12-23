@@ -516,7 +516,7 @@ impl Ledger {
                 "quota exhausted in {}",
                 r.group
             );
-            for id in g.windows.iter().chain(&r.windows) {
+            for id in pool.limits(r) {
                 ensure!(
                     !self.unavailable.contains(id) || !observed(pool, id),
                     "collector unavailable for {id}"
