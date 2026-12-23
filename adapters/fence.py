@@ -184,7 +184,7 @@ def on_linux(folders, program, local=False):
         hidden += ["--ro-bind", "/dev/null", "/run/docker.sock"]
     return [
         shutil.which("bwrap"), "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", *hidden,
-        *binds, "--unshare-pid", "--die-with-parent", "--new-session", "--json-status-fd", str(ours), "--", *program,
+        *binds, "--unshare-ipc", "--unshare-pid", "--die-with-parent", "--new-session", "--json-status-fd", str(ours), "--", *program,
     ]
 
 

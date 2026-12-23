@@ -162,7 +162,7 @@ class CommandTests(unittest.TestCase):
                 self.assertEqual(" ".join(argv), (
                     f"/usr/bin/bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp --tmpfs {hidden}"
                     f" {binds}"
-                    f" --unshare-pid --die-with-parent --new-session --json-status-fd {ours} -- tool --flag"))
+                    f" --unshare-ipc --unshare-pid --die-with-parent --new-session --json-status-fd {ours} -- tool --flag"))
                 self.assertEqual([os.get_inheritable(one) for one in held], [local, local])
 
     def test_a_command_that_cannot_start_does_not_end_the_server(self):
