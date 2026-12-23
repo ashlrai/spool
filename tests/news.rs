@@ -1065,3 +1065,25 @@ fn a_fetched_link_that_is_not_https_is_dropped() {
         assert_eq!(news["entries"]["a"]["url"], "", "{bad}");
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn a_failed_software_check_reports_why_it_failed() {
+    let f = Factory::new();
+    serve_changelog(f.root(), "not json");
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(f.root())
+        .env("PATH", f.root())
+        .args(["upkeep", "check", "--tool", "claude"])
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{err}");
+    let checked: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let local = &checked["machines"]["local"];
+    assert_eq!(local["scan_failed"], true, "{checked}");
+    assert!(
+        local["detail"].as_str().is_some_and(|d| !d.is_empty()),
+        "{checked}"
+    );
+}
