@@ -346,20 +346,30 @@ def alive(pid):
 def quiet(install, cwd, now):
     """Refuse while something works in an app. Whatever works there starts a program now
     and then. In an app that rests, the same ones run for hours."""
+    root = os.path.normpath(str(install.path))
+    prefix = root.rstrip(os.sep) + os.sep
     rows = {}
+    children = {}
     for line in command(["/bin/ps", "-ww", "-axo", "pid=,ppid=,etime=,comm="], cwd).splitlines():
         pid, parent, age, image = line.decode("utf-8", "replace").split(None, 3)
         # Days are before a dash.
         hours, minutes, _ = [0, 0, *map(int, age.rpartition("-")[2].split(":"))][-3:]
         young = "-" not in age and not hours and minutes < 15
-        rows[int(pid)] = int(parent), young, Path(image).is_relative_to(install.path)
-    inside = [pid for pid, (parent, _, own) in rows.items() if own and parent == 1]
-    for pid in inside:
-        inside.extend(child for child, row in rows.items() if row[0] == pid)
+        norm = os.path.normpath(image)
+        pid_num, parent_num = int(pid), int(parent)
+        rows[pid_num] = young, norm == root or norm.startswith(prefix)
+        children.setdefault(parent_num, []).append(pid_num)
+    inside = {pid for pid in children.get(1, ()) if rows[pid][1]}
+    queue = list(inside)
+    for pid in queue:
+        for child in children.get(pid, ()):
+            if child not in inside:
+                inside.add(child)
+                queue.append(child)
     require(os.getpid() not in inside, "asked_from_inside")
     if not now:
-        require(not any(own and pid not in inside for pid, (_, _, own) in rows.items()), "used_elsewhere")
-        require(not any(rows[pid][1] for pid in inside), "busy_inside")
+        require(not any(own and pid not in inside for pid, (_, own) in rows.items()), "used_elsewhere")
+        require(not any(rows[pid][0] for pid in inside), "busy_inside")
 
 
 def restart(install, target, now):

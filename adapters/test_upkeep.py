@@ -627,6 +627,21 @@ class UpkeepTests(unittest.TestCase):
             with patch.dict(os.environ, DISABLE_UPDATES="1"):
                 self.assertEqual(go("--now"), ("available", "updates_disabled"))
 
+    def test_quiet_checks_process_table_without_building_paths(self):
+        bot = u.Install("grok-bot", "1.14.0", "app", u.MAC_APPS / "Grok Bot.app")
+        main = str(bot.path / "Contents/MacOS/Grok Bot")
+        lines = [
+            f"10 1 02-01:00:00 {main}",
+            *(f"{100 + i} 1 01:00:00 /usr/bin/worker-{i}" for i in range(50)),
+        ]
+        raw = "\n".join(lines).encode()
+        with (
+            patch.object(u, "command", return_value=raw),
+            patch.object(u, "Path", wraps=Path) as path,
+        ):
+            u.quiet(bot, self.root, False)
+        self.assertEqual(path.call_count, 0)
+
     @unittest.skipIf(os.name == "nt", "only a Mac asks this")
     def test_a_program_that_ended_is_not_alive(self):
         child = subprocess.Popen([sys.executable, "-c", "input()"], stdin=subprocess.PIPE)
