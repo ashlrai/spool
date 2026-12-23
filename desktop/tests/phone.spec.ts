@@ -889,7 +889,7 @@ test('a session in the cloud is at work like an agent on a computer',async({brow
   const {page,close}=await phone(browser)
   await paired(page,server.address,native)
   await expect(page.getByRole('heading',{name:'1 agent working'})).toBeVisible()
-  await expect(page.getByLabel('Working now')).toContainText('ClaudeWriting Improve mean')
+  await expect(page.getByLabel('Working now')).toContainText('ClaudeWriting improve-main-mean-1')
   await close();await server.stop()
 })
 

@@ -31,7 +31,7 @@ const waiting=Array.from({length:9},(_,i)=>job(7+i,'queued',20+i*8,{why:i%3?'Wai
 const over=Array.from({length:70},(_,i)=>job(20+i,i%11===4?'failed':'verified',90+i*i*22,{writer:pick(writers,i*5+2),units:1+i%3,candidate_sha256:i%11===4?null:sha(i),evidence_recorded:true}))
 const jobs=[...running,...waiting,job(16,'held',400,{writer:'agy',units:2,reason:'execution_error'}),{...job(17,'verified',700,{writer:'opus',units:2,notes:2}),id:'fix-the-rounding-of-totals'},...over]
 const pull='https://github.com/example/workshop/pull/', session='https://claude.ai/code/session_'
-const issues:Issue[]=[{id:52,title:'search: Find one promise the code does not keep, and make it keep it',status:'A session works on it.',by:'claude-cloud',session:session+1},
+const issues:Issue[]=[{id:52,title:'search: Compare the code with its own comments, help text and documentation',status:'A session works on it.',by:'claude-cloud',session:session+1},
   {id:49,title:'invoices: Find one failure this code handles badly',status:'The checks on GitHub have not finished.',by:'claude-cloud',session:session+2,pull:pull+53},
   {id:31,title:'printer: Say what a page costs',status:'It comes from a copy of the project. A worker would merge it: It says what each page costs, and its test fails without the change.',by:'@newcomer',pull:pull+50},{id:12,title:'The export forgets the last row',status:'Open for others.'}]
 /** What two sessions of the same agent do on its maker's computers. */

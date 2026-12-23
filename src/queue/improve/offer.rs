@@ -2,7 +2,7 @@
 //! written as a complete task, and the loop leaves their files alone. Whoever
 //! takes one answers with a pull request, and `pulls` looks after that.
 use super::{
-    ANGLES, Area, Idea, Next, Program, Round, SIMPLIFY, Track, cloud, issues, line, pulls,
+    ANGLES, Area, Idea, Next, Program, Round, SIMPLIFY, TENFOLD, Track, cloud, issues, line, pulls,
     ship::Hub, title, unlinked,
 };
 use crate::{
@@ -231,9 +231,15 @@ impl Offer {
                 angle.map_or("", |(_, text)| text).into()
             }
         };
+        let size = match self.angle == TENFOLD {
+            true => "The change may be as large as that takes. Say the number before and after.",
+            false => {
+                "Make one change, the smallest that fully solves it. Prefer a real problem you can name over a likely one."
+            }
+        };
         format!(
             "**What to do**\n\n{what}\n\n\
-             Make one change, the smallest that fully solves it. Prefer a real problem you can name over a likely one. Write in the style of the file and with the helpers it already has. No new dependencies, options, renames or reformatting.\n\n\
+             {size} Write in the style of the file and with the helpers it already has. No new dependencies, options, renames or reformatting.\n\n\
              **Where**\n\nOnly these files may change:\n\n{}\n\
              **How to prove it**\n\nAdd a test in {} that fails without your change and passes with it. This runs it:\n\n```sh\n{}\n```\n\n",
             list.collect::<String>(),
@@ -281,6 +287,13 @@ fn words(command: &[String]) -> String {
         false => format!("'{}'", w.replace('\'', r"'\''")),
     };
     command.iter().map(word).collect::<Vec<_>>().join(" ")
+}
+
+/// What a question says first. The rest is no title.
+fn first(question: &str) -> &str {
+    let ends = [".", ":", ", such as"].iter();
+    let end = ends.filter_map(|end| question.find(end)).min();
+    &question[..end.unwrap_or(question.len())]
 }
 
 /// Open the next job if there are too few.
@@ -348,7 +361,8 @@ fn choose(p: &mut Round, hub: &Hub) -> Result<Option<Offer>> {
     let before = &mut p.progress.tracker.offers.before;
     before.push(key(&area, idea.as_deref(), angle, &source));
     before.drain(..before.len().saturating_sub(BEFORE));
-    let what = title(&unlinked(idea.as_deref().unwrap_or(text)));
+    let what = idea.as_ref().map(|idea| title(&unlinked(idea)));
+    let what = what.unwrap_or_else(|| first(text).into());
     Ok(Some(Offer {
         job: p.id("improve", &area),
         title: format!("{area}: {what}"),
@@ -515,6 +529,31 @@ mod tests {
             said(&["sh", "-c", "a && b's", ""]),
             r"sh -c 'a && b'\''s' ''"
         );
+    }
+
+    #[test]
+    fn a_question_gives_a_title_that_is_not_cut() {
+        let titles: Vec<_> = ANGLES.iter().map(|(_, text)| first(text)).collect();
+        assert_eq!(titles[0], "Find one real defect");
+        assert_eq!(titles[1], "Find one failure this code handles badly");
+        assert!(titles.iter().all(|title| title.len() < 80), "{titles:?}");
+    }
+
+    #[test]
+    fn a_leap_may_be_large_and_everything_else_stays_small() {
+        let area = serde_json::from_value(json!({"id":"mean", "files":["code_.py"],
+            "tests":["check.py"], "test":["python3", "check.py"]}));
+        let area = area.unwrap();
+        for (id, _) in ANGLES {
+            let angle = (*id).to_owned();
+            let task = Offer {
+                angle,
+                ..Offer::default()
+            }
+            .task(&area);
+            assert_eq!(task.contains("as large as that takes"), *id == TENFOLD);
+            assert_eq!(task.contains("the smallest"), *id != TENFOLD);
+        }
     }
 
     #[test]

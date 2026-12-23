@@ -356,6 +356,7 @@ fn a_job_for_others_says_all_it_takes_and_the_loop_leaves_its_files_alone() {
     let done = f.pass();
     let issues = f.read("issues");
     assert_eq!(issues.as_array().unwrap().len(), 1);
+    assert_eq!(issues[0]["title"], "mean: Find one real defect");
     let text = issues[0]["bodyText"].as_str().unwrap();
     for part in [
         "Find one real defect",
