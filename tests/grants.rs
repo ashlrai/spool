@@ -610,3 +610,21 @@ print(json.dumps([sample(0,"$12.35"),sample(1,"$0",org="PRIVATE_OTHER"),
         }
     }
 }
+
+#[test]
+#[cfg(unix)]
+fn a_linked_capacity_lock_is_refused_without_creating_its_target() {
+    let f = Fixture::new("credit");
+    let spool = f.temp.path().join(".spool");
+    fs::create_dir_all(&spool).unwrap();
+    let elsewhere = f.temp.path().join("elsewhere");
+    std::os::unix::fs::symlink(&elsewhere, spool.join("capacity.lock")).unwrap();
+    f.observe(
+        f.at,
+        f.first,
+        4100,
+        Some(evidence("a", "b", &[])),
+        false,
+    );
+    assert!(!elsewhere.exists());
+}
