@@ -224,21 +224,40 @@ pub(in crate::queue) fn run(
         report["granted_units"] = json!(if owned { grant.units } else { 0 });
         return Ok(report);
     }
-    let scan = super::run(
-        q,
-        pool,
-        pool_path,
-        super::Options {
-            id,
-            profile: Source::Repair {
-                mission: Box::new(mission),
-                expected: job,
-            },
-            plan: submit.is_none(),
-            for_seconds: 0,
-            interval_seconds: 30,
+    let opts = super::Options {
+        id,
+        profile: Source::Repair {
+            mission: Box::new(mission),
+            expected: job,
         },
-    )?;
+        plan: submit.is_none(),
+        for_seconds: 0,
+        interval_seconds: 30,
+    };
+    let scan = if opts.plan {
+        // This campaign can only fund its own job, which is not queued yet.
+        // A preview has nothing to account for in the rest of the queue.
+        let cancelled = AtomicBool::new(false);
+        let mut scanner = Scanner {
+            q,
+            pool,
+            pool_path,
+            opts,
+            cancelled: &cancelled,
+            pin: campaign.pin.clone(),
+            end: None,
+            generation: 0,
+            clean: Default::default(),
+            check_errors: Default::default(),
+            added: vec![],
+        };
+        let item = scanner.inspect(&campaign, 0, &mut Capacity::default())?;
+        // Refuse inputs that changed while the checks ran.
+        scanner.reload()?;
+        json!({"items":[item],"granted_units":0})
+    } else {
+        super::run(q, pool, pool_path, opts)?
+    };
     let item = &scan["items"][0];
     report["state"] = if item.is_null() {
         scan["status"].clone()

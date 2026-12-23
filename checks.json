@@ -113,7 +113,7 @@
     {
       "id": "page",
       "run": ["node", "--test", "site/page.test.mjs"],
-      "needs": ["site/**", "docs/**", "desktop/src/markdown.mjs", "desktop/package.json", "skills/spool/**", "README.md"],
+      "needs": ["site/**", "docs/**", "desktop/src/markdown.mjs", "desktop/public/fonts/*.woff2", "desktop/package.json", "skills/spool/**", "README.md"],
       "from": "ui",
       "env": ["SPOOL_TEST_CHROME"],
       "cores": 2

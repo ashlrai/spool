@@ -417,35 +417,25 @@ def main(args):
         )
         try:
             print(output, flush=True)
+            return 0
         except (OSError, ValueError):
-            print("Could not write the model inventory to standard output.", file=sys.stderr)
-            return 1
-        return 0
+            message = "Could not write the model inventory to standard output."
     except FileNotFoundError:
-        print(
-            f"{args[0]} is not installed or not on PATH. Install it or fix PATH, then retry.",
-            file=sys.stderr,
-        )
-        return 1
+        message = f"{args[0]} is not installed or not on PATH. Install it or fix PATH, then retry."
     except NotImplementedError as exc:
-        print(
+        message = (
             f"The installed {args[0]} does not list the {exc} command in --help. "
-            f"Update {args[0]}, then retry.",
-            file=sys.stderr,
+            f"Update {args[0]}, then retry."
         )
-        return 1
     except ConnectionRefusedError:
-        print(
+        message = (
             f"Nothing is listening on 127.0.0.1:{port}. "
-            f"Start the {args[0]} server or correct --port, then retry.",
-            file=sys.stderr,
+            f"Start the {args[0]} server or correct --port, then retry."
         )
-        return 1
     except Exception:
-        print(
-            "No reliable model inventory. Check --help and the selected provider.", file=sys.stderr
-        )
-        return 1
+        message = "No reliable model inventory. Check --help and the selected provider."
+    print(message, file=sys.stderr)
+    return 1
 
 
 if __name__ == "__main__":

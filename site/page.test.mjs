@@ -2,7 +2,7 @@
 // It needs desktop/node_modules. Run node --test site/page.test.mjs
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { copyFileSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -13,6 +13,13 @@ const { expect, ...engines } = createRequire(new URL('../desktop/', import.meta.
 const at = name => fileURLToPath(new URL(name, import.meta.url))
 const out = mkdtempSync(join(tmpdir(), 'spool-site-'))
 execFileSync('node', [at('build.mjs'), out])
+// Every system has a text face of its own, and a wide one leaves less room. The
+// tests bring one along, so that they find the same everywhere.
+copyFileSync(at('../desktop/public/fonts/hanken-grotesk.woff2'), join(out, 'text.woff2'))
+for (const name of ['site.css', 'docs.css']) {
+  const css = readFileSync(join(out, name), 'utf8').replaceAll('system-ui', 'Text')
+  writeFileSync(join(out, name), `@font-face {font-family: Text; font-weight: 100 900; src: url(/text.woff2)}\n${css}`)
+}
 const { apps } = JSON.parse(readFileSync(at('release.json')))
 const policy = JSON.parse(readFileSync(at('vercel.json'))).headers[0].headers[0]
 // Safari's engine on a Mac and Chrome's elsewhere, as in the tests of the app.
@@ -51,30 +58,125 @@ for (const [who, userAgent, architecture, system, target] of [
   ['Ubuntu', 'X11; Ubuntu; Linux x86_64; rv:140.0) Firefox/140.0', undefined, 'Linux', 'x86_64-unknown-linux-gnu'],
 ]) test(`${who} gets its file with one click`, async () => {
   const page = await visit({ userAgent: `Mozilla/5.0 (${userAgent}` }, says(architecture))
-  const mine = page.locator('.systems section').first()
-  await expect(mine.locator('h3')).toHaveText(system)
+  await expect(page.getByLabel(system)).toBeChecked()
   await expect(page.locator('#download')).toHaveText(`Download for ${system}`)
-  await expect(page.locator('#download img')).toHaveAttribute('src', `/systems/${system.toLowerCase()}.svg`)
+  await expect(page.locator('#download .mark')).toHaveCSS('mask-image', new RegExp(`/systems/${system.toLowerCase()}.svg`))
   // One button here too. The file for the other processor stays beside it.
-  for (const button of ['#download', '.systems .button']) await expect(page.locator(button)).toHaveAttribute('href', apps[target].url)
-  for (const link of await mine.locator('.files a').all()) await expect(link).toBeVisible()
+  for (const button of ['#download', '.files .button:visible']) await expect(page.locator(button)).toHaveAttribute('href', apps[target].url)
+  await expect(page.locator('.files a:visible')).toHaveCount(2)
 })
 
-test('A phone and a browser without scripts get a link to every file', async () => {
+test('A phone and a browser without scripts can choose every file', async () => {
   for (const options of [{ userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Safari/604.1' }, { javaScriptEnabled: false }]) {
-    const page = await visit(options)
+    const page = await visit(options), found = []
     await expect(page.locator('#download')).toHaveAttribute('href', '#get')
-    const links = await page.locator('.files a').all()
-    for (const link of links) await expect(link).toBeVisible()
-    assert.deepEqual((await Promise.all(links.map(link => link.getAttribute('href')))).sort(), Object.values(apps).map(app => app.url).sort())
+    for (const [system, line] of [['Windows', /ps1 \| iex/], ['macOS', /sh \| sh/], ['Linux', /sh \| sh/]]) {
+      await page.locator('.systems label', { hasText: system }).click()
+      const links = page.locator('.files a:visible')
+      await expect(links).toHaveText([new RegExp(`Download for ${system}`), new RegExp(`Download for ${system}`)])
+      await expect(page.locator('.get [data-system].copy:visible code')).toHaveText(line)
+      for (const link of await links.all()) found.push(await link.getAttribute('href'))
+    }
+    assert.deepEqual(found.sort(), Object.values(apps).map(app => app.url).sort())
   }
+})
+
+/** The way through the story, step by step, each time after the words have changed: which are there, where, and
+    whether the picture keeps clear of them. */
+const walk = page => page.evaluate(async () => {
+  const [story, stage, canvas, first] = ['.story', '.stage', '.stage canvas', '.story > .step'].map(name => document.querySelector(name))
+  const parts = [...document.querySelectorAll('.words .step')], end = story.offsetHeight - stage.offsetHeight, places = []
+  for (let i = 1; i < 32; i++) {
+    scrollTo({ top: first.offsetHeight + (end - first.offsetHeight) * i / 32, behavior: 'instant' })
+    await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))
+    await Promise.all(story.getAnimations({ subtree: true }).map(change => change.finished.catch(() => {})))
+    const shown = parts.filter(part => getComputedStyle(part).opacity > 0), words = shown[0]?.getBoundingClientRect()
+    const scale = canvas.width / innerWidth, beside = words?.right < innerWidth * .7
+    const painted = (x, y, w, h) => canvas.getContext('2d').getImageData(x * scale, y * scale, w * scale, h * scale).data.some(Boolean)
+    places.push({
+      still: Math.abs(stage.getBoundingClientRect().top) < 1, part: shown.map(part => parts.indexOf(part)).join(), top: Math.round(words?.top),
+      whole: words?.top >= 0 && Math.max(...[...shown[0].children].map(el => el.getBoundingClientRect().bottom)) <= innerHeight,
+      clear: beside ? !painted(0, 0, words.right, innerHeight) : !painted(0, words?.top, innerWidth, innerHeight - words?.top),
+      drawn: beside ? painted(words.right, 0, innerWidth - words.right, innerHeight) : painted(0, 0, innerWidth, words?.top),
+    })
+  }
+  return places
+})
+
+for (const [width, height] of [[320, 568], [360, 640], [390, 780], [430, 932], [844, 390], [820, 1180]]) {
+  test(`On a screen of ${width} by ${height} the words stay with their picture`, async () => {
+    const page = await visit({ viewport: { width, height } })
+    await expect(page.locator('.pinned')).toBeAttached()
+    const places = await walk(page), [{ top }] = places
+    for (const place of places) assert.ok(place.still && place.whole && Math.abs(place.top - top) < 2, JSON.stringify(place))
+    // One text at a time, one after the other. Each has a moment when its picture is done and clear of it.
+    assert.deepEqual([...new Set(places.map(place => place.part))], ['0', '1', '2'])
+    for (const part of '012') assert.ok(places.some(place => place.part === part && place.clear && place.drawn), `the picture runs into part ${part}`)
+  })
+}
+
+test('Without room, motion or a script each part follows the last', async () => {
+  for (const [options, pictures] of [
+    [{ viewport: { width: 240, height: 420 } }, 4], // as with very large letters
+    [{ viewport: { width: 390, height: 780 }, reducedMotion: 'reduce' }, 4],
+    [{ viewport: { width: 390, height: 780 }, javaScriptEnabled: false }, 0],
+  ]) {
+    const page = await visit(options)
+    await expect(page.locator('.story canvas:visible')).toHaveCount(pictures)
+    const parts = await page.locator('.step').all(), boxes = []
+    for (const part of parts) {
+      await expect(part).toHaveCSS('opacity', '1')
+      boxes.push(await part.boundingBox())
+    }
+    boxes.slice(1).forEach((box, i) => assert.ok(box.y >= boxes[i].y + boxes[i].height, `part ${i + 1} lies on the one before`))
+    if (!pictures) assert.ok(boxes[1].y - boxes[0].y - boxes[0].height < 100, 'an empty place where the picture would be')
+    else assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('.story canvas')].map(el => (
+      el.getContext('2d').getImageData(0, 0, el.width, el.height).data.some(Boolean)))), Array(4).fill(true))
+  }
+})
+
+test('The night opens as a table over the page', async () => {
+  const page = await visit({ viewport: { width: 390, height: 780 } }), night = page.locator('details', { hasText: 'The night as a table' })
+  await expect(page.locator('.pinned')).toBeAttached()
+  await night.locator('summary').focus() // The keyboard brings the words along.
+  await expect(night.locator('xpath=..')).toHaveCSS('opacity', '1')
+  const before = await page.evaluate(() => scrollY)
+  for (const close of [() => night.getByText('The night as a table').click(), () => page.mouse.click(195, 60)]) {
+    await night.locator('summary').click()
+    const { y, height } = await night.boundingBox()
+    assert.ok(Math.abs(y - 156) < 2 && Math.abs(y + height - 780) < 2, `the table is at ${y} and ${height} high`)
+    await expect(night.locator('tbody tr').first()).toBeInViewport()
+    await page.mouse.move(195, 60)
+    await page.mouse.wheel(0, 600)
+    await page.waitForTimeout(200)
+    assert.equal(await page.evaluate(() => scrollY), before)
+    await close()
+    await expect(night).not.toHaveAttribute('open')
+  }
+})
+
+test('On a phone there is room for a finger', async () => {
+  const page = await visit({ viewport: { width: 390, height: 780 } })
+  for (const thing of await page.locator('nav a, .actions a, summary, .views label, .systems label, .files a, .copy .button').all()) {
+    if (await thing.isVisible()) assert.ok((await thing.boundingBox()).height >= 44, `${await thing.textContent()} is too low`)
+  }
+})
+
+test('A phone hands the sentence for an agent to another app', async () => {
+  const page = await visit({ hasTouch: true }, `Object.defineProperties(navigator, {
+    share: {value: async ({ text }) => { window.shared = text }}, maxTouchPoints: {value: 5}})`)
+  for (const box of await page.locator('.copy').filter({ has: page.getByRole('button', { name: 'Send' }) }).all()) {
+    await box.getByRole('button', { name: 'Send' }).click()
+    assert.equal(await page.evaluate(() => window.shared), await box.locator('code').textContent())
+  }
+  await expect(page.getByRole('button', { name: 'Send' })).toHaveCount(2)
 })
 
 test('One click copies a line, and the button says so', async () => {
   const page = await visit({}, `Object.defineProperty(navigator, 'clipboard', {value: {writeText: async text => { window.copied = text }}})`)
   for (const path of ['/', '/docs/start']) {
     await page.goto(path)
-    for (const box of await page.locator('.copy').all()) {
+    for (const box of await page.locator('.copy:visible').all()) {
       await box.getByRole('button', { name: 'Copy' }).click()
       await expect(box.getByRole('button')).toHaveText('Copied')
       assert.equal(await page.evaluate(() => window.copied), await box.locator('code').textContent())

@@ -2318,6 +2318,38 @@ fn the_notes_of_a_finished_job_are_read_once() {
     assert_eq!(count, 1);
 }
 
+#[test]
+#[cfg(unix)]
+fn the_list_does_not_read_the_notes_of_jobs_it_leaves_out() {
+    let q = Queue::new();
+    q.add("memo", &["a"], 0);
+    q.note("memo", "PRIVATE_NOTE", 0);
+    q.json(&["work"]);
+    q.status("memo", "verified", 1);
+    assert_eq!(q.json(&["status"])["jobs"][0]["notes"], 1);
+    let jobs = q.root().join(".spool/queue/jobs");
+    let mut row: Value =
+        serde_json::from_slice(&fs::read(jobs.join("memo/receipt.json")).unwrap()).unwrap();
+    row["updated_at"] = json!(row["updated_at"].as_u64().unwrap() + 60);
+    for n in 0..20 {
+        let id = format!("newer-{n:02}");
+        row["id"] = json!(id);
+        row["run"] = json!(format!("q-{id}"));
+        fs::create_dir(jobs.join(&id)).unwrap();
+        fs::write(jobs.join(&id).join("receipt.json"), row.to_string()).unwrap();
+    }
+    let all = q.all();
+    let memo = all.as_array().unwrap().iter().find(|j| j["id"] == "memo");
+    assert_eq!(memo.unwrap()["notes"], 1);
+    let path = jobs.join("memo/notes.json");
+    let (out, count) = count_reads(&path, &mut q.command(&["status"]));
+    assert!(out.status.success(), "{out:?}");
+    let list: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(list["older"], 1);
+    assert_eq!(list["jobs"].as_array().unwrap().len(), 20);
+    assert_eq!(count, 0);
+}
+
 /// Run a command and count how often it opens a file. Each reader gets a pipe
 /// of its own. The next one is in place before the reader sees the end.
 #[cfg(unix)]
