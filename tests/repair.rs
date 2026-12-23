@@ -804,3 +804,40 @@ fn duplicate_or_overlapping_repair_files_are_named_before_checking() {
     assert!(!r.root().join("count").exists());
     assert!(!r.root().join(".spool").exists());
 }
+
+#[test]
+fn repair_files_and_pins_inside_queue_directory_are_refused_before_checking() {
+    let r = Repo::new();
+    let plan = r.repair(&[], 0);
+    let job = plan["job"].as_str().unwrap();
+    assert_eq!(r.repair(&["--submit", job], 0)["state"], "queued");
+    let mut grant = None;
+    let mut dirs = vec![r.root().join(".spool")];
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path.ends_with("grant.json") {
+                grant = Some(
+                    path.strip_prefix(r.root())
+                        .unwrap()
+                        .to_str()
+                        .unwrap()
+                        .replace('\\', "/"),
+                );
+            }
+        }
+    }
+    let grant = grant.unwrap();
+    let checks = r.read("count").lines().count();
+    for flag in ["--write", "--context", "--pin"] {
+        let refused = r.repair(&[flag, &grant], 2);
+        let error = refused["error"].as_str().unwrap();
+        assert!(
+            error.contains("outside the queue directory") && error.contains(&grant),
+            "{flag}: {error}"
+        );
+    }
+    assert_eq!(r.read("count").lines().count(), checks);
+}

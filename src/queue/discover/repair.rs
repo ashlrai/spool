@@ -49,8 +49,8 @@ pub struct Options {
 }
 
 impl Options {
-    fn mission(mut self, pool: &Pool) -> Result<Mission> {
-        fn resolve(root: &PathBuf, name: &str) -> Result<String> {
+    fn mission(mut self, pool: &Pool, state: Option<&Path>) -> Result<Mission> {
+        fn resolve(root: &PathBuf, state: Option<&Path>, name: &str) -> Result<String> {
             let path = root
                 .join(name)
                 .canonicalize()
@@ -58,6 +58,10 @@ impl Options {
             ensure!(
                 path.starts_with(root),
                 "keep repair files inside the repair root: {name:?}"
+            );
+            ensure!(
+                !state.is_some_and(|dir| path.starts_with(dir)),
+                "keep repair files outside the queue directory: {name:?}"
             );
             let rel = path
                 .strip_prefix(root)
@@ -74,7 +78,7 @@ impl Options {
         // Spellings that resolve to one source must share one repair.
         for names in [&mut self.write, &mut self.context] {
             for name in names {
-                let resolved = resolve(&root, name)?;
+                let resolved = resolve(&root, state, name)?;
                 *name = resolved;
             }
         }
@@ -157,6 +161,10 @@ impl Options {
                 "keep checker pins inside the repair root: {name:?}"
             );
             ensure!(
+                !state.is_some_and(|dir| file.starts_with(dir)),
+                "keep checker pins outside the queue directory: {name:?}"
+            );
+            ensure!(
                 !files
                     .iter()
                     .any(|p| root.join(p).canonicalize().is_ok_and(|p| p == file)),
@@ -236,7 +244,8 @@ pub(in crate::queue) fn run(
     mut opts: Options,
 ) -> Result<Value> {
     let submit = opts.submit.take();
-    let mission = opts.mission(pool)?;
+    let state = q.dir.canonicalize().ok();
+    let mission = opts.mission(pool, state.as_deref())?;
     let campaign = Campaign::repair(&mission, pool)?;
     let job = campaign.repair_job()?;
     ensure!(
