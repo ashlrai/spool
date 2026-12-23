@@ -3,7 +3,7 @@ import { Plus } from 'lucide-react'
 import { Brand } from './brands'
 import type { AtWork, Row } from './inventory'
 import { jobName } from './model'
-import { openTrace } from './Trace'
+import { openTrace, traceSays } from './Trace'
 import { useWidth } from './ui'
 import type { App } from './useSpool'
 import './loop.css'
@@ -48,7 +48,7 @@ export function Loop({app,agents,all}:{app:App;agents:Row[];all:AtWork}){
   const beads=all.length>17?all.slice(0,16):all, more=all.length-beads.length
   const {of,by}=useSeats([...beads.map(b=>b.key),...more?['more']:[]])
   const size=(of>11?13:19)*scale, seats=[...by].join()
-  const moving=all.length>0&&(s.queue.consumer_active||app.working)
+  const moving=all.some(b=>b.job.away)||all.length>0&&(s.queue.consumer_active||app.working)
   const gone=useRef(0)
   useLayoutEffect(()=>{
     const loop=ref.current!, still=matchMedia('(prefers-reduced-motion:reduce)'), moved=[...loop.querySelectorAll<HTMLElement>('.bead')]
@@ -84,7 +84,7 @@ export function Loop({app,agents,all}:{app:App;agents:Row[];all:AtWork}){
         <path className="loopBack" mask={`url(#${mask})`} d={BEHIND}/><path className="loopFront" d={FRONT}/></svg>
       {beads.map(({key,row,job})=>{
         const what=row.name+', '+jobName(job.id)+(job.calling?job.calling.role==='reader'?', reviewing':'':', running checks')
-        return <button key={key} className="bead" data-seat={by.get(key)} style={place} title={what+'\n'+job.id} aria-label={what+'. Show its steps'}
+        return <button key={key} className="bead" data-seat={by.get(key)} style={place} title={what+'\n'+job.id} aria-label={what+'. '+traceSays(app,job.run)}
           onClick={()=>openTrace(app,job.run,job.calling&&{worker:row.worker!,step:job.calling.step,start:job.calling.at})}><Brand id={row.mark} size={mark}/></button>})}
       {more>0&&<button className="bead" data-seat={by.get('more')} style={place} title={more+' more in Live'} onClick={()=>app.navigate('live')}>+{more}</button>}
       {/* The button beside it says the same, so this one is for the pointer alone. */}

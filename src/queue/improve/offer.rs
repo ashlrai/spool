@@ -192,9 +192,9 @@ impl Offer {
     }
 
     fn status(&self) -> String {
-        if let Some((number, pull)) = self.pulls.first_key_value() {
+        if let Some(pull) = self.pulls.values().next() {
             let judged = pull.verdict.as_deref().unwrap_or_default();
-            return format!("#{number}: {} {judged}", pull.status).trim().into();
+            return format!("{} {judged}", pull.status).trim().into();
         }
         if let Some(number) = self.done {
             return format!("#{number} was merged for it.");

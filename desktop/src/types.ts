@@ -35,6 +35,8 @@ export type Worker = WorkerInfo & {
   state: 'eligible'|'ready'|'blocked'; peer: string|null; blocked:string|null; probe:boolean; off?:boolean; signed_out?:boolean; model:string|null; channel:string|null; capabilities:string[]; context_bytes:number; slot_limit:number; units:number;
   observation: null | {state:string; evidence:string; checked_at:number}; funding:Grant
 }
+/** A job that is open for others on GitHub, and who is at it: an agent, or a name there after an @. */
+export type Issue = {id:number;title:string;status:string;by?:string|null;session?:string|null;pull?:string|null}
 export type Job = {
   id:string; run:string; priority:number; status:string; action:string|null; writer:string|null; handoffs:number; units:number; submitted_ns:number; updated_at:number; pending:boolean;
   binding:string|null; candidate_sha256:string|null; evidence_recorded:boolean; learned:boolean; recovery_recorded?:boolean; reason:string|null; why?:string|null; pool_sha256:string; notes?:number; revises?:string
@@ -42,6 +44,8 @@ export type Job = {
   until?:number|null
   // Agents on a call this moment. Only a live consumer reports it.
   calling?:{workers:string[];role:string;step:number;at:number}
+  /** Only what a session does on its maker's computers has this, and then few of the fields above. */
+  away?:Issue
 }
 export type Counts = Record<string,number|undefined>
 export type Snapshot = {
@@ -50,7 +54,7 @@ export type Snapshot = {
   workers:Record<string,Worker>; disabled_workers:Record<string,WorkerInfo>;
   actions:Record<string,{readers:string[];writer:string}>; eligible_actions:Record<string,Grant>;
   mix:{calls:Record<string,number>};
-  queue:{counts:Counts; all_counts:Counts; units:number; consumer_active:boolean; stopping:boolean; paused:boolean; other_pool_pending:number; unreadable:number; ready_plans:number; last_verified_at:number|null; jobs:Job[]; awake?:Awake
+  queue:{counts:Counts; all_counts:Counts; units:number; consumer_active:boolean; stopping:boolean; paused:boolean; other_pool_pending:number; unreadable:number; ready_plans:number; last_verified_at:number|null; jobs:Job[]; away?:Job[]; awake?:Awake
     // Starts again after each shift, until somebody stops it. The last one can have failed.
     kept?:{error:string|null}|null
     // Computers whose disk holds new jobs back.

@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useMemo, useState } from 'react'
 import { ArrowUpRight, BookOpen, Check, ChevronRight, ClipboardCheck, FileCode2, FileDiff, Gauge, ListTodo, MessageSquareText, Plus, RefreshCw } from 'lucide-react'
-import { absolute, count, currentJobs, elapsed, ended, failing, formatNum, headline, jobName, jobSays, jobWaits, needsYou, recent, running, time, toReview, views, waitingJobs, waits, workerName } from './model'
+import { absolute, allWork, count, countAtWork, currentJobs, elapsed, ended, failing, formatNum, headline, jobName, jobSays, jobWaits, needsYou, recent, running, time, toReview, views, waitingJobs, waits, workerName } from './model'
 import type { Job, Page, Snapshot } from './types'
 import type { App } from './useSpool'
 import { Bars } from './Bars'
@@ -21,7 +21,7 @@ function matches(query:string,...items:(string|null|undefined)[]){
 function rangeCount(n:number,single:string){return n+' '+single+(n===1?'':'s')}
 /** What came out while nobody looked. `left` is 0 for a person who took no break. */
 function Summary({app,left}:{app:App;left:number}){
-  const {jobs}=app.snapshot!.queue,since=left||app.now-86400
+  const jobs=allWork(app.snapshot!),since=left||app.now-86400
   const count=(status:string)=>formatNum(jobs.filter(j=>j.status===status&&j.updated_at>=since).length)
   if(!jobs.length)return null
   return <div className="summary">
@@ -37,7 +37,7 @@ function working(agents:Row[],jobs:number){
 }
 /** What came of the work, the latest first. What waits or runs stands under Work. */
 function Results({app}:{app:App}){
-  const {jobs}=app.snapshot!.queue,rows=useMemo(()=>recent(jobs.filter(j=>ended.includes(j.status))).slice(0,6),[jobs])
+  const s=app.snapshot!,rows=useMemo(()=>recent(allWork(s).filter(j=>ended.includes(j.status))).slice(0,6),[s])
   if(!rows.length)return <Empty icon={ListTodo} title="No results yet" body="What an agent did, and whether it passed its check, stands here once it is done.">
     <button className="btn" onClick={()=>app.open({type:'add'})}><Plus size={15}/>New job</button></Empty>
   return <div className="tableWrap"><table className="results" aria-label="Recent work"><tbody>{rows.map(j=><tr key={j.id} onClick={()=>{if(app.requireTrust())app.open({type:'job',id:j.id})}}>
@@ -50,7 +50,9 @@ export function Home({app,left,panels,customize}:{app:App;left:number;panels:Pan
   const agents=useMemo(()=>inventory(s,null).filter(r=>r.worker&&!r.disabled),[s]),all=useMemo(()=>atWork(s,agents),[s,agents])
   const pick=useCallback((query:string)=>navigate('agents',query),[navigate]),queue=useCallback(()=>navigate('queue'),[navigate])
   const {jobs,signIn}=needsYou(s),title=headline(agents.length,jobs+signIn.length,all.length)
-  const needs:[string,()=>void][]=[],busy=running(s)||app.working
+  const needs:[string,()=>void][]=[],busy=running(s)||app.working||all.length>0
+  const here=agents.filter(r=>s.workers[r.worker!].target?.kind!=='hosted_session'),out=agents.length-here.length
+  const where=[here.length&&rangeCount(here.length,'agent')+' on '+rangeCount(new Set(here.map(r=>r.host)).size,'computer'),out&&rangeCount(out,'agent')+' in the cloud']
   if(jobs)needs.push([jobs+(jobs===1?' job needs':' jobs need')+' your review.',()=>navigate('queue',s.queue.jobs.some(j=>toReview(s,j))?'review':'')])
   if(signIn.length===1)needs.push([workerName(signIn[0])+' needs you to sign in again.',()=>app.open({type:'agent',id:signIn[0]})])
   else if(signIn.length)needs.push([signIn.length+' agents need you to sign in again.',()=>pick('"needs sign-in"')])
@@ -66,7 +68,7 @@ export function Home({app,left,panels,customize}:{app:App;left:number;panels:Pan
     <div className="intro hero">
       {/* What is counted there stands first among the needs. */}
       <div><h1>{agents.length&&jobs+signIn.length?<button onClick={needs[0][1]}>{title}</button>:title}</h1>
-        {agents.length?<p>{rangeCount(agents.length,'agent')} on {rangeCount(new Set(agents.map(r=>r.host)).size,'computer')}. <span>{working(agents,all.length)}.</span></p>:
+        {agents.length?<p>{where.filter(Boolean).join(' and ')}. <span>{working(agents,all.length)}.</span></p>:
           <><p>Connect an account, or turn one on in Resources.</p>
             <button className="btn primary" onClick={()=>app.open({type:'factory'})}>Connect an account</button></>}
         <Summary app={app} left={left}/></div>
@@ -102,7 +104,7 @@ function Timeline({s,now}:{s:Snapshot;now:number}){
   const end=Math.floor(now/1800)
   const bins=useMemo(()=>{
     const bins=Array.from({length:48},(_,i)=>({at:(end-47+i)*1800,verified:0,failed:0}))
-    for(const {status,updated_at} of s.queue.jobs){
+    for(const {status,updated_at} of allWork(s)){
       const bin=bins[Math.floor(updated_at/1800)-(end-47)]
       if(bin&&(status==='verified'||status==='failed'))bin[status]++
     }
@@ -118,7 +120,7 @@ function Timeline({s,now}:{s:Snapshot;now:number}){
 
 /** What the queue does now, in one sentence. */
 function queueSays(s:Snapshot){
-  const q=s.queue, at=q.counts.running??0, left=waitingJobs(s), wait=left===1?' waits':' wait'
+  const q=s.queue, at=countAtWork(s), left=waitingJobs(s), wait=left===1?' waits':' wait'
   const kept=q.kept?'The queue runs until you stop it. ':''
   if(q.paused)return 'New work is paused. Jobs at work go on, and no other starts.'
   if(failing(s))return 'The queue failed, and Spool keeps trying until you stop it: '+failing(s)
@@ -133,7 +135,7 @@ export function Work({app,changes=false}:{app:App;changes?:boolean}){
   const [earlier,setEarlier]=useState(false)
   const old=q.jobs.length-currentJobs(s).length
   // What needs a person is always here, also when it is of an earlier pool.
-  const list=useMemo(()=>recent(s.queue.jobs.filter(j=>(earlier||j.pool_sha256===s.pool_sha256||toReview(s,j))&&(!changes||j.status==='verified'))),[s,earlier,changes])
+  const list=useMemo(()=>recent(allWork(s).filter(j=>(earlier||j.away||j.pool_sha256===s.pool_sha256||toReview(s,j))&&(!changes||j.status==='verified'))),[s,earlier,changes])
   const parts:Record<string,Job[]>=useMemo(()=>{
     const All=list.filter(j=>matches(app.query,j.id,jobName(j.id),j.writer,...j.calling?.workers??[],j.action,j.status,j.reason,toReview(s,j)?'review':''))
     const is=(...states:string[])=>All.filter(j=>states.includes(j.status)&&!toReview(s,j))
@@ -142,10 +144,10 @@ export function Work({app,changes=false}:{app:App;changes?:boolean}){
   const plans=q.other_pool_pending-q.jobs.filter(j=>j.pool_sha256!==s.pool_sha256&&(j.status==='running'||toReview(s,j))).length
   return <div className="view">
     <div className="intro"><div><h1>{changes?'Changes':'Queue'}</h1>
-      <p>{changes?'Each of these passed its check. Open one to read it and save it as a patch.':queueSays(s)}</p></div>
+      <p>{changes?'Each of these passed its check. Open one to read it.':queueSays(s)}</p></div>
       {!changes&&<button className="btn" onClick={()=>app.control(q.paused?'resume':'pause')}>{q.paused?'Allow new work':'Pause new work'}</button>}
     </div>
-    {!changes&&q.jobs.length>0&&<Timeline s={s} now={app.now}/>}
+    {!changes&&allWork(s).length>0&&<Timeline s={s} now={app.now}/>}
     {!changes&&q.unreadable>0&&<p className="errorBox">{count(q.unreadable,'job')} cannot be read. <code>spool queue status</code> says which.</p>}
     {!changes&&plans>0&&<p className="hint warn">{count(plans,'plan')} of an earlier pool will not start. <code>spool queue status</code> says which.</p>}
     <div className="filterRow">

@@ -190,7 +190,12 @@ pub fn view(report: &Value, checked: &Value, trusted: bool) -> View {
         jobs.sort_by_key(|job| number(&job["updated_at"]));
         jobs
     };
-    let running = jobs(&["running"]);
+    // The queue holds no session that works on its maker's computers.
+    let away = queue["away"].as_array().into_iter().flatten();
+    let away: Vec<_> = away.filter(|job| job["status"] == "running").collect();
+    let at_work = count("running") + away.len() as u64;
+    let mut running = [jobs(&["running"]), away].concat();
+    running.sort_by_key(|job| number(&job["updated_at"]));
     let work = running.iter().map(|job| {
         let (id, names) = (text(&job["id"]), agents(report, job));
         let names: Vec<_> = names.into_iter().map(worker_name).collect();
@@ -258,7 +263,7 @@ pub fn view(report: &Value, checked: &Value, trusted: bool) -> View {
         .iter()
         .sum();
     let paused = queue["paused"] == true;
-    let mut line = match count("running") {
+    let mut line = match at_work {
         0 => "Nothing is running".into(),
         n => format!("{n} running"),
     };
@@ -300,7 +305,7 @@ pub fn view(report: &Value, checked: &Value, trusted: bool) -> View {
         ]);
     }
     View {
-        running: count("running"),
+        running: at_work,
         waits: needed,
         tip,
         rows: menu(page("queue", line), rows),

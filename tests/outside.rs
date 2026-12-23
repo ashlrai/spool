@@ -431,7 +431,7 @@ fn what_answers_a_job_is_proven_and_merged_without_a_person() {
     f.pass();
     assert_eq!(f.state(50), "OPEN");
     let row = f.row(41);
-    assert_eq!(row["status"], "#50: Its new test still has to be tried.");
+    assert_eq!(row["status"], "Its new test still has to be tried.");
     assert_eq!(
         (&row["by"], &row["pull"]),
         (
@@ -562,10 +562,7 @@ fn a_change_from_a_fork_is_judged_and_shown_and_neither_runs_nor_goes_in() {
     f.pass();
     let status = f.status(41);
     let judged = "A worker would merge it: With an empty list it divided by zero";
-    assert!(
-        status.starts_with("#50: ") && status.contains(judged),
-        "{status}"
-    );
+    assert!(status.contains(judged), "{status}");
     assert_eq!(f.row(41)["by"], "@stranger");
     assert_eq!((f.state(50).as_str(), ran.exists()), ("OPEN", false));
     let said = f.said(50);
@@ -693,7 +690,7 @@ fn a_pull_request_that_answers_no_job_is_left_alone() {
     f.pass();
     f.pass();
     assert_eq!((f.state(50).as_str(), f.said(50).len()), ("OPEN", 0));
-    assert_eq!(f.status(41), "#51: It is a draft.");
+    assert_eq!(f.status(41), "It is a draft.");
 }
 
 const STARTED: &str =
