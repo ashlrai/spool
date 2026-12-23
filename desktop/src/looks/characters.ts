@@ -77,20 +77,24 @@ export function characters(scene:Scene,now:number,wide:number,high:number):(Cell
   return rows
 }
 
-// Whole numbers, so that the ground below the signs has no seams.
 const WIDE=7,HIGH=12
+const shadowed=(color:string)=>{
+  const rgb=color.slice(1).match(/../g)!
+  return 'rgb('+rgb.map(c=>Math.round(parseInt(c,16)*.45)).join(',')+')'
+}
 /** The spool of the terminal, small: `spool activity` draws the large one. */
-export const draw:Look=(to,scene,now,w,h,still)=>{
+export const draw:Look=(to,scene,now,w,h,still,dark)=>{
   const wide=Math.floor(w/WIDE),high=Math.floor(h/HIGH),x0=Math.floor((w-wide*WIDE)/2),y0=Math.floor((h-high*HIGH)/2)
   to.clearRect(0,0,w,h)
   to.font='600 11px ui-monospace,Menlo,Consolas,monospace';to.textAlign='center';to.textBaseline='middle'
   const rows=characters(scene,still?Math.max(0,...scene.threads.map(t=>t.at))+ARRIVES:now,wide,high)
-  // A dark ground below each sign, as a wallpaper can have any color.
-  to.globalAlpha=1;to.fillStyle='rgba(18,20,34,.86)'
-  rows.forEach((row,y)=>row.forEach((cell,x)=>{if(cell)to.fillRect(x0+x*WIDE,y0+y*HIGH,WIDE,HIGH)}))
+  // Follow the shape of each sign so it also reads across a change in the wallpaper.
+  to.lineJoin='round';to.lineWidth=2;to.strokeStyle=dark?'#141522':'#f2f4fa'
   rows.forEach((row,y)=>row.forEach((cell,x)=>{
     if(!cell)return
-    to.globalAlpha=cell.light;to.fillStyle=cell.color;to.fillText(cell.sign,x0+(x+.5)*WIDE,y0+(y+.5)*HIGH)
+    const left=x0+(x+.5)*WIDE,top=y0+(y+.5)*HIGH
+    to.globalAlpha=.72;to.strokeText(cell.sign,left,top)
+    to.globalAlpha=cell.light;to.fillStyle=dark?cell.color:shadowed(cell.color);to.fillText(cell.sign,left,top)
   }))
   to.globalAlpha=1
 }

@@ -265,8 +265,19 @@ fn npm_batch_repair_needs_no_pool_or_network_when_there_are_no_pins() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
+    let mut report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let head = Command::new("git")
+        .current_dir(root.path())
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .unwrap();
+    assert!(head.status.success());
     assert_eq!(
-        serde_json::from_slice::<Value>(&out.stdout).unwrap(),
+        report.as_object_mut().unwrap().remove("base").unwrap(),
+        String::from_utf8_lossy(&head.stdout).trim()
+    );
+    assert_eq!(
+        report,
         json!({"version":1,"source":"osv","checked":0,"skipped":0,"tested_repairs":0,"repairs":[]})
     );
     assert!(!root.path().join(".spool").exists());
@@ -325,6 +336,15 @@ fn a_worker_reads_once_and_only_its_small_form_is_kept() {
     f.answer(json!([{"change":0,"kind":"fix","summary":"See https://evil.example","advice":"Go.","spool":false}]));
     let out = f.run(&["news", "read", "--resource", "solo", "--live"]);
     assert!(!out.status.success());
+    let home = f.json(&["status", "--jobs"]);
+    assert_eq!(home["queue"]["jobs"], json!([]));
+    assert!(
+        home["inbox"]["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|entry| entry["kind"] != "failed")
+    );
     let status = f.json(&["news", "status"]);
     assert_eq!(
         (&status["unread"], &status["findings"]),

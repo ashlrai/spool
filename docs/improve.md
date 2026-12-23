@@ -114,6 +114,39 @@ spool improve continue
 
 `continue` does not start the loop.
 
+## Propose tested npm repairs
+
+For a standalone npm project at the root of the repository, name the area
+allowed to change both `package.json` and `package-lock.json`:
+
+```json
+"npm_repairs": "dependencies"
+```
+
+Run `spool improve repairs improve.json` to use
+[`spool news repair --all`](news.md#test-npm-repairs). The command does nothing
+without `npm_repairs`. Run it only if you trust the project's `npm test` script.
+It creates one local `spool/npm-repairs/…` branch per tested vulnerable pin.
+Every branch starts from the same tested commit and contains only its own
+repair. A repeat does not overwrite an existing proposal. Pins without a
+tested repair still appear in the report, including mitigation when available.
+
+The command does not need workers or run the improvement loop. By default it
+only creates local branches, even when the program sets `ship`. To also push
+each proposal to GitHub and open a separate pull request, add:
+
+```json
+"npm_repair_prs": "main"
+```
+
+Name the target branch on `origin` and run from its exact committed tip. Sign in
+to GitHub with `gh` before running the command. Each pull request lists the
+advisories, the fixed version, and the test result, and says reachability is
+unknown. Each affected pin has a stable branch on GitHub, so testing against a
+newer commit does not reopen or replace its pull request.
+This command never queues or merges repair pull requests, even with `ship`.
+The patches were tested separately, not together.
+
 ## Judge after or before
 
 A change lands on its own proof, and is judged after that. One call reads up to 20
@@ -294,21 +327,35 @@ With `"offer": 6` it goes the other way too: Spool opens issues of its own, for 
 elsewhere](hosted.md), and merges what they prove. They may take the other issues as well, so
 Spool then writes `Taking this. Spool` where it begins. Whoever wrote that first has a day.
 
-## Find out what helps a second try
+## Find out what helps a request
 
-A change whose test failed gets a second try. That goes to the agent that does best at
-this kind of work, and it sees what the first one changed. Whether this helps in your
-project, a trial can tell:
+Beside the task, a request tells what happened here before. Each part costs words, and
+perhaps it helps nobody. A trial of one part finds out:
 
 ```json
-"trial": true
+"trial": "refused"
 ```
 
-By lot, half of the jobs then have a second try as it was before: with the names of the
-changed files only, and mostly by the same agent. Under **Trial**, `spool improve status`
-says how many passed in each half. The trial ends by itself once the difference is clear,
-or after 150 second tries in each half, and all go on with what was better. If you take the
-setting out, there is no second half anymore.
+| Part | What it tells |
+| --- | --- |
+| `measured` | Where agents lost time and tokens on these files in the last month |
+| `refused` | The last six changes that a judge refused, and why |
+| `landed` | The last six improvements of this area |
+| `last_time` | The last six jobs that came to nothing and the last six changes that broke other parts of the project, and why |
+
+By lot, half of the jobs do without that part. A job for which it has nothing to say is in
+neither half. A change counts a day after it ended, and as good if it landed and was neither
+taken back nor repaired by then. What was overtaken does not count.
+
+Under `trial`, `spool improve status` says how both halves do, each with its 95% range.
+The trial ends by itself: once the ranges are clearly apart and each half has 150 changes,
+or at 1,300 in each half. That is enough to show a difference of five points in about two of
+three trials. A part that made changes better stays. Any other part is left out from then on.
+
+One part is on trial at a time. If you name another one, it begins when the first is
+decided. Take the setting out to give up a trial. Then every request has all parts again.
+
+`spool queue status` with the ID of a job says in which half it is.
 
 ## Shorten what takes the longest
 

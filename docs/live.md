@@ -70,6 +70,9 @@ app under Settings, This app, or in Spool's menu in the menu bar. It is off unti
 - `(!)` says that something waits for you.
 - When no agent works, nothing moves. If your computer reduces motion, nothing ever does.
 
+The signs are dark in light mode and bright in dark mode. They have a thin outline
+to stay readable on a photo. Spool does not read your wallpaper or screen.
+
 Point at it to read the same in words. Drag it where you like, and pull its edge for
 another size. A click opens Spool, on what waits for you if there is something.
 

@@ -131,7 +131,7 @@ export function Resources({app,state}:{app:App;state:LayoutState}){
       'Spool only shows what is left of your plans. For agents that work, create a factory and choose “Let these agents work”.':
       'Sign in to a tool such as Claude Code or Codex, or start a local model. Then create a factory that uses it.'}>
       <button className="btn primary" onClick={()=>app.open({type:'factory'})}>{watched?'Create a factory':'Connect an account'}</button></Empty>}
-    {look.map&&agents.length>0&&<FleetMap app={app} s={s} query={query} shown={shown} onPick={setQuery} onQueue={queue}/>}
+    {look.map&&agents.length>0&&<FleetMap app={app} s={s} outside={app.outside} query={query} shown={shown} onPick={setQuery} onQueue={queue}/>}
     {filtered&&<p className="caption" role="status">{found.length} of {rows.length} shown. <button className="link" onClick={clear}>Clear filters</button></p>}
     {visible.length>0&&<div className={look.grid?'rsGrid':'rsList'} onKeyDown={arrows}>{visible.map(({id,rows:list},i)=>{
       const whole=full.includes(id)||list.length<=few,over=drag?.over===id&&drag.from!==id

@@ -191,7 +191,7 @@ fn goal<'a>(mission: &'a Mission, last_time: &str, extra: Extra) -> Cow<'a, str>
     Cow::Owned(goal)
 }
 
-const UNCHANGED: &str = "it changes nothing, or a file it may not change";
+const NO_PROPOSAL: &str = "The worker did not return a usable proposal.";
 
 enum Outcome {
     /// What it did, and maybe a question with what it wrote before that.
@@ -366,8 +366,6 @@ pub struct Choice {
     pub best: Option<String>,
     /// Nobody did this kind of job well yet, so such a try goes to who had none.
     pub unproven: bool,
-    /// In a trial of second tries, whether this one has them as they were before.
-    pub as_before: Option<bool>,
     pub next_reset: Option<u64>,
     pub pace: Option<pace::Pace>,
     pub action: String,
@@ -1055,6 +1053,47 @@ impl Engine<'_> {
         cache: &mut Map<health::Observation>,
         at: u64,
     ) -> Result<Choice> {
+        self.route(forced, policy, planner, ledger, (cache, true), at)
+    }
+
+    pub(crate) fn preview(
+        &self,
+        forced: Option<&str>,
+        policy: Option<&Policy>,
+        planner: bool,
+        snapshot: Option<(&Ledger, u64)>,
+    ) -> Result<Choice> {
+        let (ledger, at) = if let Some(snapshot) = snapshot {
+            snapshot
+        } else {
+            let at = now();
+            let ledger = self.ledger(at)?;
+            return self.preview_on(forced, policy, planner, &ledger, &mut Map::new(), at);
+        };
+        self.preview_on(forced, policy, planner, ledger, &mut Map::new(), at)
+    }
+
+    pub(crate) fn preview_on(
+        &self,
+        forced: Option<&str>,
+        policy: Option<&Policy>,
+        planner: bool,
+        ledger: &Ledger,
+        cache: &mut Map<health::Observation>,
+        at: u64,
+    ) -> Result<Choice> {
+        self.route(forced, policy, planner, ledger, (cache, false), at)
+    }
+
+    fn route(
+        &self,
+        forced: Option<&str>,
+        policy: Option<&Policy>,
+        planner: bool,
+        ledger: &Ledger,
+        (cache, recover): (&mut Map<health::Observation>, bool),
+        at: u64,
+    ) -> Result<Choice> {
         let pool = self.pool;
         ensure!(
             !self.permissions.all_in || (forced.is_none() && policy.is_none() && !planner),
@@ -1071,6 +1110,11 @@ impl Engine<'_> {
         for name in pool.actions.keys() {
             if let Err(err) = self.eligible(name, ledger, &active, at, sizes) {
                 excluded.insert(name.clone(), err.to_string());
+            } else if !recover
+                && let Some(key) =
+                    workers(&pool.actions[name]).find(|id| rests::needs_probe(ledger, id))
+            {
+                excluded.insert(name.clone(), format!("{key} needs a recovery probe"));
             }
         }
         let pinned = if let Some(id) = forced {
@@ -1117,19 +1161,32 @@ impl Engine<'_> {
             .collect();
         let keys: std::collections::BTreeSet<_> =
             candidates.iter().flat_map(|(_, a)| workers(a)).collect();
-        let fresh = health::inspect(
-            pool,
-            self.state,
-            self.permissions,
-            keys.iter().copied().filter(|id| !cache.contains_key(*id)),
-        );
+        let fresh = if recover {
+            health::inspect_dispatch(
+                pool,
+                self.state,
+                self.permissions,
+                keys.iter().copied(),
+                ledger,
+                cache,
+            )
+        } else {
+            health::inspect(
+                pool,
+                self.state,
+                self.permissions,
+                keys.iter().copied().filter(|id| !cache.contains_key(*id)),
+            )
+        };
         cache.extend(fresh);
         let observations = keys
             .into_iter()
             .filter_map(|id| cache.get(id).map(|value| (id.clone(), value.clone())))
             .collect();
         for (id, a) in candidates {
-            if let Err(err) = health::require(&observations, self.permissions, workers(a)) {
+            let ready = health::require_recovery(&observations, ledger, workers(a))
+                .and_then(|_| health::require(&observations, self.permissions, workers(a)));
+            if let Err(err) = ready {
                 excluded.insert(id.clone(), err.to_string());
             }
         }
@@ -1167,7 +1224,6 @@ impl Engine<'_> {
             learning: None,
             best: None,
             unproven: false,
-            as_before: None,
             next_reset: self.deadline(&pool.actions[&name], ledger, at),
             pace: self
                 .permissions
@@ -1271,7 +1327,7 @@ impl Engine<'_> {
             Ok(Outcome::Rejected("proposal_rejected", why))
         };
         let Some(mut reply) = crate::transport::object::<Reply>(&out.stdout) else {
-            return unusable("it is not in the format of a reply");
+            return unusable("The answer is not in the format of a reply.");
         };
         let found = Question::find(id, &reply.brief);
         let question = found.map(|(question, before)| (question, compact(before.into())));
@@ -1279,13 +1335,15 @@ impl Engine<'_> {
         let allowed = |path: &String| self.mission.writable.contains(path);
         if role == "reader" {
             if reply.brief.is_empty() || !reply.edits.is_empty() {
-                return unusable("a reader sends a brief and no change");
+                return unusable("A reader must send a brief and no edits.");
             }
-        } else if reply.edits.is_empty() || !reply.edits.keys().all(allowed) {
+        } else if reply.edits.is_empty() {
             return match question {
-                Some((question, _)) if reply.edits.is_empty() => Ok(Outcome::Asked(question)),
-                _ => unusable(UNCHANGED),
+                Some((question, _)) => Ok(Outcome::Asked(question)),
+                None => unusable("The proposal did not include any edits."),
             };
+        } else if !reply.edits.keys().all(allowed) {
+            return unusable("The proposal edits a file that is not writable.");
         }
         Ok(Outcome::Reply(reply, question))
     }
@@ -1366,20 +1424,23 @@ impl Engine<'_> {
         let required = || keys.iter().chain(projected_writer);
         // In a queue, somebody else can take the place right before this.
         let waits = self.permissions.all_in || queue.is_some();
-        if self.permissions.live {
+        let ledger = self.books()?;
+        if self.permissions.live || required().any(|key| rests::needs_probe(&ledger, key)) {
             attempt.recheck()?;
             // A probe starts a program, maybe on another computer. Do not ask
             // a worker whose account cannot take the call anyway.
             if !waits {
-                let mut ledger = self.books()?;
+                let mut ledger = ledger.clone();
                 stage_dispatch(&mut ledger, self.pool, keys, projected_writer, now())?;
             }
         }
-        let observations = health::inspect(
+        let observations = health::inspect_dispatch(
             self.pool,
             self.state,
             self.permissions,
-            required().filter(|id| !checked.contains_key(*id)),
+            required(),
+            &ledger,
+            checked,
         );
         if self.permissions.live {
             rec.event(
@@ -1406,6 +1467,12 @@ impl Engine<'_> {
             let mut trial = l.clone();
             trial.first = self.leads();
             let admission = health::require(checked, self.permissions, required())
+                .and_then(|_| {
+                    for key in required() {
+                        ensure!(!rests::needs_probe(l, key), "{key} needs a recovery probe");
+                    }
+                    Ok(())
+                })
                 .and_then(|_| stage_dispatch(&mut trial, self.pool, keys, projected_writer, now()));
             let groups = match admission {
                 Ok(groups) => groups,
@@ -1417,7 +1484,7 @@ impl Engine<'_> {
             };
             *l = trial;
             let until = now() + self.longest(keys) + 60;
-            rests::sent(l, &rec.pool_sha256, keys, until);
+            rests::sent(l, &rec.pool_sha256);
             l.pending.insert(
                 rec.id.clone(),
                 Reservation {
@@ -1547,13 +1614,18 @@ impl Engine<'_> {
                 Outcome::Asked(question) => {
                     // Waiting makes no sense if nothing is left for the next call.
                     let left = rec.units + units <= u64::from(self.mission.budget);
-                    let put = job.as_deref().map(|job| question.of(self.state, job, left));
+                    let put = job
+                        .as_deref()
+                        .filter(|_| !self.mission.background_answer())
+                        .map(|job| question.of(self.state, job, left));
                     asked = matches!(put, Some(Ok(true)));
                     let mut detail = json!({"worker":key,"step":step,"role":role});
                     let kind = if asked {
                         "asked"
                     } else {
-                        detail["why"] = json!(UNCHANGED);
+                        detail["why"] = json!(
+                            "The worker asked a question instead of proposing edits, and this job cannot wait for an answer."
+                        );
                         "proposal_rejected"
                     };
                     rec.event(dir, kind, used(detail))?;
@@ -1567,6 +1639,9 @@ impl Engine<'_> {
                     let mut detail = json!({"worker":key,"step":step,"role":role});
                     if let Some((name, text)) = how {
                         detail[name] = json!(text);
+                    }
+                    if kind == "proposal_rejected" && detail["why"].is_null() {
+                        detail["why"] = json!(NO_PROPOSAL);
                     }
                     rec.event(dir, kind, used(detail))?;
                 }
@@ -1586,7 +1661,9 @@ impl Engine<'_> {
                 Outcome::Reply(mut reply, question) => {
                     if let (Some((question, before)), Some(job)) = (question, job.as_deref()) {
                         // The work goes on without the answer, and without the question.
-                        let _ = question.of(self.state, job, false);
+                        if !self.mission.background_answer() {
+                            let _ = question.of(self.state, job, false);
+                        }
                         if !before.is_empty() {
                             reply.brief = before;
                         }
@@ -1899,9 +1976,6 @@ impl Engine<'_> {
         }
         if c.unproven {
             plan["unproven"] = json!(true);
-        }
-        if let Some(as_before) = c.as_before {
-            plan["as_before"] = json!(as_before);
         }
         let workers = self.pool.resources.iter();
         let picks: Map<_> = workers

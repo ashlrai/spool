@@ -72,8 +72,8 @@ first and one at a time, while [the queue works](queue.md):
   every check and somebody else has to merge it.
 - It never gets an issue that somebody took in the last day, or one that was edited after
   the label was set.
-- If [the loop](improve.md) takes jobs from issues too, give this agent a label of its own.
-  Otherwise both can begin the same one.
+- [The loop](improve.md) sees a handed-over issue as taken by that agent in the same
+  project until Spool hands it back or the agent finishes it.
 
 This does the same once, without a queue. **It can send a message to each agent with a label:**
 

@@ -247,7 +247,8 @@ fn check_panel(
         live: false,
         allow: permissions.allow.clone(),
     };
-    let choice = engine(pool, state, &offline, task).choose(Some(&pool.default), None, false)?;
+    let choice =
+        engine(pool, state, &offline, task).preview(Some(&pool.default), None, false, None)?;
     ensure!(
         choice.excluded.is_empty(),
         "incomplete panel for {}: {:?}",
@@ -274,7 +275,7 @@ fn check_work(
     ensure!(
         pool.actions
             .keys()
-            .any(|name| e.choose(Some(name), None, false).is_ok()),
+            .any(|name| e.preview(Some(name), None, false, None).is_ok()),
         "no action can take work {}",
         task.path.display()
     );
@@ -641,6 +642,10 @@ pub fn up(dir: &Path, model: Option<&str>, port: Option<u16>, probe: bool) -> Re
         "{} is already there. Delete it or name another folder.",
         dir.display()
     );
+    let python =
+        crate::transport::isolated_python("import sys; sys.exit(sys.version_info < (3, 9))")
+            .is_some_and(|mut command| command.status().is_ok_and(|status| status.success()));
+    ensure!(python, "install Python 3.9 or newer to run the Spool demo");
     fs::create_dir(dir).context("choose a new demo directory")?;
     let root = dir.canonicalize()?;
     let state = root.join(".spool");

@@ -45,7 +45,7 @@ def single(paths, name):
 
 
 def native_target(kind, target=None):
-    actual = install.host()
+    actual = install.host("desktop")
     require(actual in TARGETS and TARGETS[actual] == kind, "run on a supported native package host")
     wanted = actual if target is None else target
     require(wanted in TARGETS and TARGETS[wanted] == kind, f"expected {wanted}, native host is {actual}")

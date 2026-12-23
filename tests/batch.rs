@@ -14,6 +14,10 @@ from pathlib import Path
 import json, sys, time
 root = Path(__file__).parent
 name, group = sys.argv[1:3]
+if "--probe" in sys.argv:
+    (root / "probed").touch()
+    print(json.dumps(dict(version=1, state="available", evidence="worker_ready")))
+    sys.exit(0)
 req = json.load(sys.stdin)
 with (root / "calls").open("a") as out:
     print(name, req["role"], file=out)
@@ -276,6 +280,27 @@ fn plan_projects_parallel_waves_without_writing_state_or_starting_workers() {
     }
     assert!(!batch.root().join(".spool").exists());
     assert!(!batch.root().join("calls").exists());
+}
+
+#[test]
+fn planning_a_batch_does_not_probe_a_worker_whose_rest_expired() {
+    let batch = Batch::new(&[("first", "a")]);
+    let path = batch.root().join("pool.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    pool["resources"]["a"]["probe"] = json!(true);
+    fs::write(path, pool.to_string()).unwrap();
+    let state = batch.root().join(".spool");
+    fs::create_dir(&state).unwrap();
+    let capacity = state.join("capacity.json");
+    let ledger = json!({"spent":{},"pending":{},"rests":{
+        "a":{"calls":3,"since":1,"family":"repair","others":false,"until":1,"seconds":600}
+    }});
+    fs::write(&capacity, ledger.to_string()).unwrap();
+
+    let preview = batch.run(&["--plan"], 1);
+    assert_eq!(preview["status"], "blocked");
+    assert!(!batch.root().join("probed").exists());
+    assert_eq!(fs::read_to_string(&capacity).unwrap(), ledger.to_string());
 }
 
 #[test]

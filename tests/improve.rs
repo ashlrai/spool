@@ -27,6 +27,10 @@ print(json.dumps(dict(n=1, kind="testing", at=0, end=65000, target="cargo test")
 kind = next((k for k in ("verdict", "area", "faults", "answer") if k + ".json" in request["files"]), "change")
 with (root / "asked").open("a") as log:
     print(json.dumps(dict(request, by=name, kind=kind)), file=log)
+if kind == "verdict" and (root / "reject-verdict").exists():
+    (root / "reject-verdict").unlink()
+    print(json.dumps(dict(version=1, status="proposal_rejected")))
+    sys.exit(66)
 answer = json.loads((root / kind).read_text())
 away = root / "away"
 if kind in ("faults", "verdict") and away.exists():
@@ -506,6 +510,22 @@ fn a_review_that_ends_without_a_verdict_is_asked_for_once_more() {
         (&waits["landed"], &waits["refused"]),
         (&json!(0), &json!(0))
     );
+    let home = f.json(&["status", "--jobs"]);
+    let jobs = home["queue"]["jobs"].as_array().unwrap();
+    let judge = jobs
+        .iter()
+        .find(|job| {
+            job["id"].as_str().unwrap().starts_with("judge-") && job["status"] == "unanswered"
+        })
+        .unwrap();
+    assert!(jobs.iter().all(|job| job["status"] != "failed"));
+    assert!(
+        home["inbox"]["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|entry| entry["job"] != judge["id"])
+    );
     f.verdict("land", REASON);
     f.json(&["queue", "work", "--live"]);
     let done = f.pass();
@@ -527,6 +547,32 @@ fn a_review_that_ends_without_a_verdict_is_asked_for_once_more() {
     f.program(json!({"budget":4}));
     f.verdict("land", "Fine.");
     assert_eq!(f.round()["refused"], 1);
+}
+
+#[test]
+fn a_rejected_review_says_why_to_the_next_reviewer() {
+    let f = Factory::new();
+    fs::write(f.root().join("reject-verdict"), "").unwrap();
+    let done = f.round();
+    assert_eq!(done["landed"], 1);
+    let job = done["recent"][0]["judge"].as_str().unwrap();
+    let trace = f
+        .spool(&["trace", &format!("q-{job}"), "--json"])
+        .output()
+        .unwrap();
+    assert!(trace.status.success(), "{trace:?}");
+    let trace = String::from_utf8(trace.stdout).unwrap();
+    let rejection = trace
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|event| event["event"] == "proposal_rejected")
+        .unwrap();
+    let why = rejection["detail"]["why"].as_str().unwrap();
+    assert_eq!(why, "The worker did not return a usable proposal.");
+    let asked = f.asked(true);
+    assert_eq!(asked.len(), 2);
+    let feedback: Value = serde_json::from_str(asked[1]["feedback"].as_str().unwrap()).unwrap();
+    assert_eq!(feedback["proposal_rejections"], json!([why]));
 }
 
 /// The changes in a call that reads what landed.
@@ -4267,39 +4313,76 @@ fn in_flight_writing_reserves_its_judging_budget() {
     assert!(done["granted_units"].as_u64().unwrap() <= 6);
 }
 
-/// Every proposal fails, so each job has a second try.
 #[test]
-fn a_trial_gives_half_of_the_second_tries_as_before_and_counts_both() {
+fn half_of_the_jobs_do_without_a_part_on_trial_and_each_counts_after_a_day() {
     let f = Factory::new();
-    let long: String = (0..400).map(|n| format!("# line {n}\n")).collect();
-    fs::write(f.root().join("app/code_.py"), format!("{long}{CODE}")).unwrap();
-    f.commit("Say more");
-    f.program(json!({"trial":true}));
-    f.change(&format!("{long}{CODE}# no repair\n"), "It is no repair.");
-    f.turns(6);
-    let status = f.pass();
-    let asked = f.asked(false);
-    let mut tries = [0, 0];
-    for (n, pair) in asked.chunks(2).enumerate() {
-        let job = format!("improve-main-mean-{}", n + 1);
-        let as_before = f.json(&["queue", "status", &job])["as_before"] == true;
-        tries[usize::from(as_before)] += 1;
-        let told = pair[1]["feedback"].as_str().unwrap();
-        assert_eq!(told.contains("+# no repair"), !as_before, "{told}");
-        assert_eq!(told.contains("previous_edits_omitted"), as_before, "{told}");
+    f.program(json!({"trial":"refused", "budget":400}));
+    f.verdict(
+        "refuse",
+        "Nobody ever calls this with an empty list, so it only adds a line.",
+    );
+    let told = "Refused here. Do not propose these again:";
+    let asked = |n: usize| {
+        let goal = f.asked(false)[n - 1]["goal"].to_string();
+        let jobs = f.json(&["improve", "status", "--all"])["refusals"].take();
+        let mut jobs: Vec<_> = jobs.as_array().unwrap().iter().collect();
+        jobs.sort_by_key(|c| c["asked_at"].as_u64());
+        let job = jobs[n - 1]["job"].as_str().unwrap();
+        (
+            goal.contains(told),
+            f.json(&["queue", "status", job])["trial"].take(),
+        )
+    };
+    let half = |out: bool| json!({"part":"refused","left_out":out});
+    let mut halves = [0, 0];
+    for n in 1..=8 {
+        f.round();
+        let (has, lot) = asked(n);
+        if n == 1 {
+            // Nothing was refused yet, so there was nothing to leave out.
+            assert_eq!((has, &lot), (false, &Value::Null));
+            continue;
+        }
+        assert_eq!(lot, half(!has), "{n}");
+        halves[usize::from(!has)] += 1;
     }
-    let [now, before] = tries;
-    assert!(now > 0 && before > 0, "{tries:?}");
-    let trial = status["trial"].as_str().unwrap();
-    let both = [format!("Now 0 of {now} "), format!("before 0 of {before} ")];
-    assert!(both.iter().all(|half| trial.contains(half)), "{trial}");
-    // Without the setting there is none. The next job was already waiting.
-    f.program(json!({}));
-    f.turns(1);
-    f.pass();
-    let job = format!("improve-main-mean-{}", now + before + 2);
-    let job = f.json(&["queue", "status", &job]);
-    assert!(job["as_before"].is_null(), "{job}");
+    let [with, without] = halves;
+    assert!(with > 0 && without > 0, "{halves:?}");
+    // A judge can still find something wrong with what landed, so nothing counts at once.
+    let trial = || f.pass()["trial"].as_str().unwrap().to_owned();
+    assert!(trial().contains("With it 0 of 0 "), "{}", trial());
+    f.remember(|old| {
+        for change in old["log"].as_array_mut().unwrap() {
+            change["at"] = json!(change["at"].as_u64().unwrap() - 86_400);
+        }
+    });
+    for _ in 0..2 {
+        let (said, one) = (trial(), format!("With it 0 of {with} "));
+        let other = format!("without it 0 of {without} ");
+        assert!(said.contains(&one) && said.contains(&other), "{said}");
+    }
+    // A part that does no good is left out of every request, until nobody asks anymore.
+    f.remember(|old| {
+        let count = json!({"stayed":700,"all":1300});
+        old["trials"] = json!({"refused":{"with":count,"without":count,"stays":false}});
+    });
+    let said = trial();
+    assert!(
+        said.contains("no clear difference") && said.contains("No request has it"),
+        "{said}"
+    );
+    let plan = |trial: Value| {
+        f.program(trial);
+        f.remember(|old| {
+            old["log"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|c| c["state"] == "refused")
+        });
+        f.json(&["improve", "run", "improve.json", "--plan"])["next"][0]["goal"].to_string()
+    };
+    assert!(!plan(json!({"trial":"landed", "budget":400})).contains(told));
+    assert!(plan(json!({"budget":400})).contains(told));
 }
 
 #[test]

@@ -88,7 +88,7 @@
     {
       "id": "archive",
       "run": ["python3", "-B", "tests/archive.py"],
-      "needs": ["tests/archive.py", "release/source_build.py", "desktop/src/**", "desktop/public/**"]
+      "needs": ["tests/archive.py", "release/source_build.py", "desktop/*.html", "desktop/src/**", "desktop/public/**"]
     },
     {
       "id": "installer",

@@ -174,6 +174,15 @@ pub(super) const WORDS: &[Words] = &[
         ],
         best: "",
         nothing: "If you do nothing, what the job brought stays." },
+    Words { of: "decision", several: "",
+        ask: "", why: "",
+        answers: &[
+            way("*", "", "It goes on with this.", ANSWERED),
+            YOURSELF,
+            way("text", "", "It goes on with your words.", ANSWERED),
+        ],
+        best: "",
+        nothing: "If you do nothing, this job waits. All others go on." },
     Words { of: "question.elsewhere", several: "",
         ask: "", why: "",
         answers: &[

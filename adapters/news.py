@@ -21,6 +21,7 @@ import http.client
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -511,10 +512,23 @@ def advisories(path, fixes=False):
             "findings": findings}
 
 
-def repair_command(root, args, *, capture=False, check=True):
+def repair_command(root, args, *, capture=False, check=True, timeout=240):
     try:
-        result = subprocess.run(args, cwd=root, stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
-                                stderr=subprocess.DEVNULL, timeout=240, check=False)
+        with subprocess.Popen(args, cwd=root, stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, start_new_session=os.name == "posix") as child:
+            try:
+                stdout, _ = child.communicate(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                if os.name != "posix":
+                    child.kill()
+                raise
+            finally:
+                if os.name == "posix":
+                    try:
+                        os.killpg(child.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+            result = subprocess.CompletedProcess(args, child.returncode, stdout)
     except (OSError, subprocess.TimeoutExpired):
         raise ValueError(f"could not finish {' '.join(args[:2])}") from None
     if check and result.returncode:
@@ -625,7 +639,7 @@ def npm_test_pin(clone, relative, before, name, fixed):
     if (npm_pin(after, name) != (group, fixed)
             or npm_without_pin(before, name, group) != npm_without_pin(after, name, group)):
         raise ValueError("npm changed more than the selected dependency pin")
-    diff = ["git", "diff", "--no-ext-diff", "HEAD", "--"]
+    diff = ["git", "diff", "--binary", "--no-ext-diff", "HEAD", "--"]
     changed = repair_command(clone, ["git", "diff", "--name-only", "-z", "HEAD", "--"], capture=True).stdout
     expected = {os.fsencode((relative / file).as_posix()) for file in ("package.json", "package-lock.json")}
     if set(changed.split(b"\0")) != expected | {b""}:
@@ -633,7 +647,7 @@ def npm_test_pin(clone, relative, before, name, fixed):
     patch = repair_command(clone, diff, capture=True).stdout
     if not patch or len(patch) > 1024 * 1024:
         raise ValueError("expected a small repair diff")
-    repair_command(root, ["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"])
+    repair_command(root, ["npm", "ci", "--include=dev", "--ignore-scripts", "--no-audit", "--no-fund"])
     result = repair_command(root, ["npm", "test", "--if-present=false"], check=False)
     if result.returncode:
         return {"status": "tests_failed", "test_exit": result.returncode}
@@ -644,6 +658,7 @@ def npm_test_pin(clone, relative, before, name, fixed):
 
 def npm_repair_all(project):
     with npm_checkout(project) as (clone, relative):
+        base = repair_command(clone, ["git", "rev-parse", "HEAD"], capture=True).stdout.decode("ascii").strip()
         root = clone / relative
         before = npm_repair_files(root)
         manifest, lock = before
@@ -663,7 +678,8 @@ def npm_repair_all(project):
         findings = advisory_findings(versions, "npm")
         add_fix_evidence(findings, "npm")
         repairs = [npm_repair_cause(root, finding) for finding in findings]
-        return {"version": 1, "source": "osv", "checked": len(versions), "skipped": len(names) - len(versions),
+        return {"version": 1, "source": "osv", "base": base, "checked": len(versions),
+                "skipped": len(names) - len(versions),
                 "tested_repairs": sum(repair["status"] == "tested" for repair in repairs), "repairs": repairs}
 
 
