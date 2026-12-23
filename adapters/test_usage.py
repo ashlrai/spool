@@ -300,6 +300,16 @@ print(json.dumps(%r))
         self.assertEqual(said["models"], {"agy": {
             name: {"model": name, "place": place} for place, name in enumerate(["gemini-4-neon-low", "gemini-helium-high"])
         }})
+        # A failed model list is ignored without losing the limits.
+        self.fake_cli("agy", """
+if sys.argv[1:] == ["models"]:
+    print(%r)
+    sys.exit(1)
+assert sys.argv[1:] == ["usage", "--json"]
+print(json.dumps(%r))
+""" % ("\n".join(rows), agy()))
+        self.env["SPOOL_MODELS"] = "1"
+        self.check(*args, short=9876)
 
     def test_invalid_arguments_never_launch_a_command(self):
         home = self.fake_cli("codex", "raise SystemExit(2)")
