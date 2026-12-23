@@ -171,7 +171,7 @@ enum Command {
     },
     /// See what is new in Spool since the version you had before.
     Changelog(docs::Changes),
-    /// Follow the changelogs of your tools and act on what matters.
+    /// Follow the changelogs of your tools, and find npm packages with known vulnerabilities.
     News {
         #[command(subcommand)]
         action: news::Action,
@@ -417,6 +417,9 @@ fn app(cli: Cli) -> Result<Value> {
         Command::Factories(options) => return factories::run(options, &cli.pool),
         Command::Docs(options) => return docs::run(&options, cli.json),
         Command::Changelog(options) => return docs::changes(&options, cli.json),
+        Command::News {
+            action: news::Action::Advisories { lockfile },
+        } => return news::advisories(&lockfile),
         other => other,
     };
     if matches!(cmd, Command::CheckVerdict) {

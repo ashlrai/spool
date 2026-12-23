@@ -525,6 +525,7 @@ spool check --only unit,lint
 spool check --list
 spool prove --original ../before --test-file test_app.py -- python3 -m unittest
 spool news check
+spool news advisories package-lock.json
 spool news status
 spool news read --resource claude --all-in --live
 spool news improve FINDING --mission mission.json --test-file test_app.py
