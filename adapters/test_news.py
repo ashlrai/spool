@@ -955,7 +955,8 @@ class NpmRepairTests(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        self.root = Path(folder.name)
+        # A Mac keeps temporary folders behind a link.
+        self.root = Path(folder.name).resolve()
         self.manifest = self.root / "package.json"
         self.lock = self.root / "package-lock.json"
         self.manifest.write_text(json.dumps({
