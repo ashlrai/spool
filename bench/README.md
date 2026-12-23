@@ -138,7 +138,8 @@ HOME="$scratch" XDG_CONFIG_HOME="$scratch" XDG_CACHE_HOME="$scratch" \
 This starts Shop in a separate process and reads only its accessibility tree.
 It checks the roles and names of the input, popup, buttons and scrolling list.
 It also activates **Show details** and **Add order** through AT-SPI to check
-that both windows show **Enter a name** when the form is empty. It does not
+that both windows show **Enter a name** when the form is empty, then uses
+the confirmation dialog to cancel and confirm a sample order. It does not
 send mouse or keyboard input.
 
 ## Time steps in a Hands fixture
