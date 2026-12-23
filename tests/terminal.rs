@@ -1148,6 +1148,9 @@ fn a_plain_name_written_as_one_word_is_heard_in_several_words() {
     assert_eq!(fixed["text"], "please fixauth now");
     let fixed = words(&["fix", "Fixauth is a word"]);
     assert_eq!(fixed["text"], "Fixauth is a word");
+    words(&["add", "fix2", "--heard", "fix two"]);
+    let fixed = words(&["fix", "Fix2 is a word and fix two"]);
+    assert_eq!(fixed["text"], "Fix2 is a word and fix2");
 }
 
 #[test]
