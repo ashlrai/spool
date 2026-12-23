@@ -562,6 +562,16 @@ class ChatTests(unittest.TestCase):
             self.trouble("offline", chat.Email(EMAIL).inbox)
         self.assertEqual(mail.left, 1)
 
+    def test_a_rejected_mail_search_is_offline_and_closes_the_connection(self):
+        box = chat.Email(dict(EMAIL, cursor="8:4"))
+        mail = self.mailbox(8, 20, {})
+        mail.left = 0
+        mail.logout = lambda: setattr(mail, "left", mail.left + 1)
+        mail.uid = lambda *_args: ("NO", [b"search unavailable"])
+        with patch.object(box, "inbox", return_value=mail):
+            self.trouble("offline", lambda: list(box.read()))
+        self.assertEqual(mail.left, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

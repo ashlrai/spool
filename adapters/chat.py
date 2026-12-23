@@ -487,9 +487,11 @@ class Email:
             # rebuild looks like a cursor that never had one.
             if self.sync(box):
                 yield dict(event="cursor", cursor=self.position())
-            _, found = box.uid(
+            status, found = box.uid(
                 "SEARCH", None, "UID", f"{self.after + 1}:*", "TO", f'"{self.tagged}"'
             )
+            if status != "OK":
+                raise Trouble("offline")
             for uid in sorted(int(n) for n in (found[0] or b"").split()):
                 if uid <= self.after:
                     continue
