@@ -498,7 +498,10 @@ fn what_most_jobs_wait_for_comes_first_and_an_answer_lets_them_go_on() {
     let allow = f.entry("allow");
     assert_eq!(allow["answers"][0]["open"], "work");
     let only = f.refused(&["inbox", "answer", allow["id"].as_str().unwrap(), "1"]);
-    assert_eq!(only, "only you can do this. `spool inbox` says where");
+    assert_eq!(
+        only,
+        "only you can do this, with `spool queue work --all-in --live`"
+    );
 
     let off = f.entry("off");
     assert_eq!(labels(&off), ["Turn on b", "Not now"]);

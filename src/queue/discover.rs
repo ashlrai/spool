@@ -128,7 +128,7 @@ impl Template {
         let files = mission.snapshot(base)?;
         ensure!(
             !mission.verify_hints.is_empty(),
-            "discovery mission {} requires approved verifier hints",
+            "discovery mission {} needs verify_hints, the words that agents get when its check fails",
             source.display()
         );
         ensure!(

@@ -349,6 +349,7 @@ pub struct Mission {
     pub verify_failure_line: Option<String>,
     #[schemars(range(min = 1))]
     pub budget: u32,
+    #[serde(default = "ten_minutes")]
     #[schemars(range(min = 1, max = 3600000))]
     pub timeout_ms: u64,
     #[serde(default = "once")]
@@ -405,6 +406,10 @@ impl Mission {
                 .iter()
                 .all(|need| r.capabilities.contains(need))
     }
+}
+
+fn ten_minutes() -> u64 {
+    600_000
 }
 
 fn once() -> u8 {

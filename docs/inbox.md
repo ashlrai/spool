@@ -109,7 +109,7 @@ spool inbox always held
 
 **Spool does 7 things by itself** below the list shows them, each with its switch. Turn
 one off there to be asked about it, with all-in too. In a terminal `spool inbox always`
-lists them, and `--off` turns one off.
+lists them and those that you turned off, and `--off` turns one off.
 
 | Kind | What Spool does |
 | --- | --- |

@@ -768,6 +768,46 @@ fn activity_says_why_the_last_failed_call_ended_and_where_to_look() {
 }
 
 #[test]
+fn an_answer_that_is_missing_or_unknown_shows_which_there_are() {
+    let dir = tempfile::tempdir().unwrap();
+    let (code, shown) = run(dir.path(), false, &["up", "demo"]);
+    assert_eq!(code, 0, "{shown}");
+    let inbox = |args: &[&str]| {
+        let args = [&["--pool", "demo/pool.json"], args].concat();
+        run(dir.path(), true, &args)
+    };
+    let ask = [
+        "ask",
+        "Which name?",
+        "--choice",
+        "quiet",
+        "--from",
+        "builder",
+    ];
+    assert_eq!(inbox(&ask).0, 0);
+    let list = run(dir.path(), false, &["--pool", "demo/pool.json", "inbox"]);
+    let list: Value = serde_json::from_str(&list.1).unwrap();
+    let id = list["entries"][0]["id"].as_str().unwrap();
+    // Without an answer it used to wait for JSON and say nothing.
+    let (code, shown) = inbox(&["inbox", "answer", id]);
+    assert_eq!(code, 2, "{shown}");
+    let ways = "choose an answer: 1 (quiet), 2 (You decide), your own words in quotes";
+    assert!(shown.contains(ways), "{shown}");
+    let (code, shown) = inbox(&["inbox", "answer", "question-0", "1"]);
+    assert_eq!(code, 2, "{shown}");
+    let none = "nothing waits as question-0. `spool inbox` shows what does";
+    assert!(shown.contains(none), "{shown}");
+
+    // What was turned off is still there to be turned on.
+    assert_eq!(inbox(&["inbox", "always", "held"]).0, 0);
+    let (_, shown) = inbox(&["inbox", "always"]);
+    assert!(shown.contains("inbox always held --off  "), "{shown}");
+    assert_eq!(inbox(&["inbox", "always", "held", "--off"]).0, 0);
+    let (_, shown) = inbox(&["inbox", "always"]);
+    assert!(shown.contains("inbox always held      "), "{shown}");
+}
+
+#[test]
 fn removing_a_name_that_was_not_added_shows_which_can_be_removed() {
     let dir = tempfile::tempdir().unwrap();
     let (code, shown) = run(dir.path(), false, &["up", "demo"]);

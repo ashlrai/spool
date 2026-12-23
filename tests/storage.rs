@@ -47,7 +47,7 @@ free += disk.get("free_frees", disk["frees"])
 file.write_text(json.dumps(dict(left=disk["left"] + disk["frees"], free=free, frees=0)))
 kind = lambda size, freed: dict(items=3, bytes=size, removable=freed, freed=freed)
 print(json.dumps(dict(version=1, observed_at=disk.get("observed_at", now), complete=True, busy=disk.get("busy", False), refused=disk.get("refused", {}), models=disk.get("models", []), before=disk.get("before"), kinds=dict(
-    checks=kind(disk.get("checks", 62 << 30), disk["frees"]), caches=kind(0, 0), work=kind(0, 0), leftovers=dict(items=3, bytes=disk.get("leftovers", 210 << 30), removable=disk.get("old", 0), freed=0)))))
+    checks=kind(disk.get("checks", 62 << 30), disk["frees"]), caches=kind(disk.get("caches", 0), disk.get("idle", 0)), work=kind(0, 0), leftovers=dict(items=3, bytes=disk.get("leftovers", 210 << 30), removable=disk.get("old", 0), freed=0)))))
 "#;
 
 const SSH: &str = r#"#!/bin/sh
@@ -335,6 +335,21 @@ fn what_others_left_names_the_command_that_frees_it_once_the_pool_allows_it() {
         let text = told["summary"].as_str().unwrap();
         let named = text.contains("Free it now: spool storage --free");
         assert_eq!(named, allowed, "{text}");
+    }
+}
+
+#[test]
+fn a_cache_that_stays_says_what_it_waits_for() {
+    let place = Place::new();
+    place.stand_ins();
+    place.pool(json!({}));
+    for idle in [0, GIB] {
+        let disk = json!({"left":500 * GIB,"frees":0,"caches":3 * GIB,"idle":idle});
+        place.write("disk-local.json", disk.to_string());
+        let told = place.json("pool", &["storage"]);
+        let text = told["summary"].as_str().unwrap();
+        let waits = text.contains("A tagged cache can go once nobody used it for 3 hours");
+        assert_eq!(waits, idle == 0, "{text}");
     }
 }
 
