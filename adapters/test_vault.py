@@ -180,6 +180,10 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(reply.headers["X-Echo"], "Basic [KEY]")
         self.assertNotIn(pair(SECRET), reply.read().decode())
 
+    def test_a_lowercase_percent_encoded_key_in_an_answer_is_scrubbed(self):
+        scrub = vault.Scrub([{"name": "KEY", "secret": "sk+real/0123"}])
+        self.assertEqual(scrub.feed(b"url=sk%2breal%2f0123", True), b"url=[KEY]")
+
     def test_other_headers_and_name_and_password_pairs_work_too(self):
         self.ask(x_api_key=TICKET).read()
         self.assertEqual(self.service.seen["x-api-key"], SECRET)
