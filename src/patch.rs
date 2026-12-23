@@ -106,7 +106,7 @@ fn inputs(mission_path: &Path, expected: &str) -> Result<(Mission, Map<String>)>
             .symlink_metadata()
             .context(changed)?
             .is_dir(),
-        "invalid mission root"
+        changed
     );
     for file in &mission.verify_files {
         regular(&base.join(file)).context(changed)?;

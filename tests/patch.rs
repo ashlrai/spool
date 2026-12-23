@@ -368,14 +368,20 @@ fn missing_mission_root_says_how_to_continue() {
     );
     let moved = root.join("moved");
     fs::rename(&work, &moved).unwrap();
-    let out = spool(root, "patch");
-    assert_eq!(out.status.code(), Some(2));
-    assert!(out.stdout.is_empty(), "partial patch emitted");
-    let error = String::from_utf8(out.stderr).unwrap();
-    assert!(
-        error.contains("restore them or run again with a new --id"),
-        "{error}"
-    );
+    let explained = || {
+        let out = spool(root, "patch");
+        assert_eq!(out.status.code(), Some(2));
+        assert!(out.stdout.is_empty(), "partial patch emitted");
+        let error = String::from_utf8(out.stderr).unwrap();
+        assert!(
+            error.contains("restore them or run again with a new --id"),
+            "{error}"
+        );
+    };
+    explained();
+    symlink(&moved, &work).unwrap();
+    explained();
+    fs::remove_file(&work).unwrap();
     fs::rename(&moved, &work).unwrap();
     assert!(spool(root, "patch").status.success());
 }
