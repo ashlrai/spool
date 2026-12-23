@@ -356,6 +356,22 @@ class NpmRepairTests(unittest.TestCase):
         self.assertEqual(news.js_imports(source[:source.index("const ui")] + "import 'actual';"),
                          ({"actual": 3}, True))
 
+    def test_typescript_type_references_do_not_count_as_package_imports(self):
+        source = ("import type T from 'type-only';\n"
+                  "import { type T1, type T2 as Alias } from 'named-type';\n"
+                  "export type { T } from 'type-export';\n"
+                  "export { type T } from 'named-type-export';\n"
+                  "type Alias = import('type-query').T;\n"
+                  "type Module = typeof import('type-module');\n"
+                  "import X = require('import-alias');\n"
+                  "import type Y = require('type-alias');\n"
+                  "import type from 'value-called-type';\n"
+                  "import { type T, val } from 'mixed';\n"
+                  "const lazy = import('runtime');\n"
+                  "const loaded = require('commonjs');\n")
+        self.assertEqual(news.js_imports(source, typescript=True),
+                         ({"value-called-type": 9, "mixed": 10, "runtime": 11, "commonjs": 12}, True))
+
     def test_repairs_a_nested_project_and_reports_repository_relative_paths(self):
         project = self.root / "desktop"
         project.mkdir()

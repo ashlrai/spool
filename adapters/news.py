@@ -42,6 +42,7 @@ TIMEOUT = 25
 ENTRIES, TEXT, TITLE = 8, 6000, 160
 NPM_NAME = re.compile(r"(?:@[a-zA-Z0-9_.-]+/)?[a-zA-Z0-9_.-]+")
 NPM_SOURCE = {".js", ".mjs", ".cjs", ".ts", ".mts", ".cts", ".jsx", ".tsx"}
+TS_SOURCE = {".ts", ".mts", ".cts", ".tsx"}
 NPM_IMPORT_METHOD = "Static scan of committed JS/TS source for literal imports and require calls"
 JS_WORD = re.compile(r"(?:[^\W\d]|\$)[\w$]*")
 JS_TOKEN = re.compile(
@@ -615,10 +616,14 @@ def npm_checkout(project):
         yield clone, relative
 
 
-def js_import_target(tokens, index, keyword):
+def js_import_target(tokens, index, keyword, typescript):
+    if typescript and tokens[index] == "type" and tokens[index + 1] not in ("from", ","):
+        return None
     if keyword == "import" and tokens[index].startswith(("'", '"')):
         return tokens[index]
+    default = False
     if JS_WORD.fullmatch(tokens[index]):
+        default = True
         index += 1
         if tokens[index] == ",":
             index += 1
@@ -628,10 +633,16 @@ def js_import_target(tokens, index, keyword):
         index += 1
     elif tokens[index] == "{":
         index += 1
+        specifiers = index
         while tokens[index] and tokens[index] not in ("}", "{", ";"):
             index += 1
         if tokens[index] != "}":
             return ""
+        if typescript and not default and specifiers < index:
+            starts = [specifiers] + [i + 1 for i in range(specifiers, index - 1) if tokens[i] == ","]
+            if all(tokens[i] == "type" and JS_WORD.fullmatch(tokens[i + 1])
+                   and tokens[i + 1] != "as" for i in starts):
+                return None
         index += 1
     return tokens[index + 1] if tokens[index] == "from" else ""
 
@@ -654,7 +665,16 @@ def jsx_end(source, start):
     return begin
 
 
-def js_imports(source):
+def ts_type_reference(tokens, index):
+    keyword = tokens[index]
+    if keyword == "require":
+        return (index >= 3 and tokens[index - 1] == "=" and
+                (tokens[index - 3] == "import" or tokens[max(0, index - 4):index - 2] == ["import", "type"]))
+    return ((index > 0 and tokens[index - 1] == "typeof") or tokens[index + 4] == "." or
+            (index >= 3 and tokens[index - 3] == "type" and tokens[index - 1] == "="))
+
+
+def js_imports(source, typescript=False):
     tokens, lines = [], []
     line, end, complete = 1, 0, True
     while end < len(source):
@@ -689,18 +709,20 @@ def js_imports(source):
         keyword, next_ = tokens[index:index + 2]
         if keyword not in ("import", "require", "export") or (index and tokens[index - 1] == "."):
             continue
-        if keyword == "export" and next_ not in ("{", "*"):
+        if keyword == "export" and next_ not in ("{", "*", "type"):
             continue
         if next_ == "(":
+            if typescript and ts_type_reference(tokens, index):
+                continue
             target, close = tokens[index + 2:index + 4]
             if close != ")" and not (keyword == "import" and close == ","):
                 complete = False
                 continue
         elif keyword in ("import", "export") and next_ != ".":
-            if next_ == "type" and tokens[index + 2] not in ("from", ","):
+            if typescript and keyword == "import" and tokens[index + 2] == "=":
                 continue
-            target = js_import_target(tokens, index + 1, keyword)
-            if keyword == "export" and not target:
+            target = js_import_target(tokens, index + 1, keyword, typescript)
+            if target is None or (keyword == "export" and not target):
                 continue
         else:
             continue
@@ -746,7 +768,7 @@ def npm_import_evidence(root, names):
                 continue
             remaining -= len(raw_source)
             source = raw_source.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
-            imports, covered = js_imports(source)
+            imports, covered = js_imports(source, rel.suffix in TS_SOURCE)
             complete &= covered
         except (OSError, UnicodeError, RuntimeError):
             complete = False

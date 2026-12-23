@@ -108,10 +108,11 @@ it works in combination with the other patches.
 
 Each repair report says `reached: imported` with a file and line, `not imported`
 if the scan found no match, or `unknown` if it could not rule out an import.
-The method scans committed JS and TS source for literal imports and
-`require` calls, including package subpaths. It does not scan dependency
-trees or run code to find imports. Computed module names, unsupported syntax
-such as JSX, or files the scan cannot read or cover can leave a result unknown.
+The method scans committed JS and TS source for literal imports, re-exports and
+`require` calls, including package subpaths. It skips recognized TypeScript
+type references and import aliases. It does not scan dependency trees or run
+code to find imports. Computed module names, JSX markup, or files the scan
+cannot read or cover can leave a result unknown.
 This is evidence about a package import, not whether vulnerable functions run.
 
 Nothing is applied, committed, queued, opened as a pull request or merged.
