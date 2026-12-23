@@ -110,8 +110,9 @@ BUNDLED WITH
         ]
         detail = {"id": "OSV-example", "affected": [
             {"package": {"ecosystem": ecosystem, "name": "example"},
-             "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": version}]}]}
-            for ecosystem, version in [("npm", "9.9.9"), ("RubyGems", "2.1.0.1")]
+             "ranges": [{"type": "ECOSYSTEM",
+                         "events": [{"introduced": "0"}, *({"fixed": version} for version in versions)]}]}
+            for ecosystem, versions in [("npm", ["9.9.9"]), ("RubyGems", ["2.1.0.1", "2.2.0-rc1"])]
         ]}
         with tempfile.TemporaryDirectory() as folder, patch.object(news, "osv_batch") as batch, \
                 patch.object(news, "osv_json", return_value=detail) as details:
@@ -124,7 +125,8 @@ BUNDLED WITH
         self.assertEqual((report["checked"], report["skipped"]), (3, 4))
         self.assertEqual(report["findings"], [{
             "package": "example", "version": "2.1.0", "advisories": ["OSV-example"], "reachability": "unknown",
-            "fixes": [{"advisory": "OSV-example", "status": "reported", "versions": ["2.1.0.1"]}],
+            "fixes": [{"advisory": "OSV-example", "status": "reported",
+                       "versions": ["2.1.0.1", "2.2.0-rc1"]}],
         }])
 
     def scan(self, packages, reply, version=3, *, fixes=False):
