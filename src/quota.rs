@@ -123,7 +123,7 @@ impl Window {
     }
 }
 
-fn month(at: u64) -> Result<(u64, u64)> {
+pub(crate) fn month(at: u64) -> Result<(u64, u64)> {
     // Gregorian month lengths repeat every 400 years (97 leap years).
     // Bound the walk independently of timestamp, time zone and libc time_t.
     const DAY: u64 = 86_400;

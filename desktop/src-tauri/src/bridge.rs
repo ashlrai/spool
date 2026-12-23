@@ -697,6 +697,7 @@ impl Bridge {
                 of,
                 ends,
                 monthly,
+                next,
                 blocked_until,
                 because,
             } => {
@@ -710,6 +711,7 @@ impl Bridge {
                 ];
                 args.extend(ends.map(|day| format!("--ends={day}")));
                 args.extend(monthly.then(|| "--monthly".into()));
+                args.extend(next.map(|dollars| format!("--next={dollars}")));
                 args.extend(blocked_until.map(|day| format!("--blocked-until={day}")));
                 args.extend(because.map(|why| format!("--because={why}")));
                 call(&args.iter().map(String::as_str).collect::<Vec<_>>())

@@ -67,6 +67,7 @@ export function CreditSheet({app,account:a}:Props){
     const form=new FormData(e.currentTarget),text=(name:string)=>String(form.get(name)??'').trim()
     void app.perform(async()=>{
       await app.call({op:'credit',window:l.id,left:Number(text('left')),of:Number(text('of')),...text('ends')&&{ends:text('ends')},monthly,
+        ...monthly&&text('next')&&{next:Number(text('next'))},
         ...blocked&&{blockedUntil:text('until'),because:text('because')}})
       app.close();app.tell('Spool counts on from there.')
       await app.pull()
@@ -80,10 +81,12 @@ export function CreditSheet({app,account:a}:Props){
         <div className="choiceGrid">
           <label className="field">Dollars left<input name="left" type="number" step="0.01" required data-focus
             onChange={e=>setNone(e.target.value!==''&&Number(e.target.value)<=0)}/></label>
-          <label className="field">Dollars at first<input name="of" type="number" step="0.01" min="0.01" required defaultValue={l.dollars??''}/></label>
+          <label className="field">Dollars at first<input name="of" type="number" step="0.01" min="0.01" required defaultValue={(open?null:l.next_dollars)??l.dollars??''}/></label>
         </div>
         <label className="field">{none?'Ends on, if the page says it':'Ends on'}<input name="ends" type="date" required={!none} defaultValue={open?day(l.ends_at):''}/></label>
         <CheckRow title="A new one comes when it ends" detail="Then the pool asks you for the next one." checked={monthly} onChange={setMonthly}/>
+        {monthly&&<label className="field">Dollars of the next one, if they differ<input name="next" type="number" step="0.01" min="0.01"
+          defaultValue={open&&l.next_dollars!==l.dollars?l.next_dollars??'':''}/></label>}
         <CheckRow title="The page says that calls are blocked" detail="An organization can reach its own limit while credit is left." checked={blocked} onChange={setBlocked}/>
         {blocked&&<div className="choiceGrid">
           <label className="field">Opens again on<input name="until" type="date" required defaultValue={day(l.state==='blocked'?l.resets_at:null)}/></label>

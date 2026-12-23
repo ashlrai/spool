@@ -197,6 +197,30 @@ fn what_cannot_be_a_credit_is_refused() {
         assert!(!fine);
         assert!(said["error"].as_str().unwrap().contains(why), "{said}");
     }
+    // The next one comes with the next month, if nothing else is known.
+    let empty = [
+        "credit",
+        "anthropic",
+        "--left",
+        "0",
+        "--of",
+        "2",
+        "--monthly",
+        "--next",
+        "4",
+    ];
+    let (fine, said) = f.cli(&empty);
+    let (comes, at) = (said["ends_at"].as_u64().unwrap(), now());
+    assert!(
+        fine && comes > at && comes <= at + 31 * DAY && comes % DAY == 0,
+        "{said}"
+    );
+    assert_eq!(said["credit"]["next_micro_usd"], 4_000_000);
+    let text = said["summary"].as_str().unwrap();
+    assert!(
+        text.contains("$0 of $2.00 left. The next one is $4.00 and comes in "),
+        "{text}"
+    );
     let (fine, said) = f.cli(&["credit", "anthropic", "--left", "1", "--of", "2"]);
     assert!(!fine);
     assert!(said["error"].as_str().unwrap().contains("--ends"), "{said}");

@@ -208,6 +208,7 @@ pub enum Request {
         of: f64,
         ends: Option<String>,
         monthly: bool,
+        next: Option<f64>,
         blocked_until: Option<String>,
         because: Option<String>,
     },

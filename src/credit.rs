@@ -4,6 +4,7 @@
 use crate::{
     holdings, integrations, meter,
     prices::{Used, cost, day},
+    quota::month,
     report::countdown,
     show::{plain, usd},
     spec::{Pool, Resource},
@@ -32,6 +33,9 @@ pub(crate) struct Credit {
     /// Whether the next one comes when this one ends.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     monthly: bool,
+    /// How much that one is, if it is not as much as this one was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    next: Option<u64>,
     /// Until when its provider refuses every call, and why.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     blocked: Option<(u64, String)>,
@@ -108,6 +112,7 @@ impl Credit {
         json!({
             "left_micro_usd":self.left,"of_micro_usd":self.of,"said_at":self.said_at,
             "counted":self.counted,"monthly":self.monthly,
+            "next_micro_usd":self.monthly.then(|| self.next.unwrap_or(self.of)),
             "blocked_until":blocked.map(|(until, _)| until),"blocked_by":blocked.map(|(_, why)| why),
         })
     }
@@ -161,6 +166,9 @@ pub struct Options {
     /// The next one comes when this one ends.
     #[arg(long)]
     monthly: bool,
+    /// How much the next one is, if it is not as much as this one was.
+    #[arg(long, value_name = "DOLLARS", value_parser = dollars, requires = "monthly")]
+    next: Option<u64>,
     /// The provider refuses every call until then.
     #[arg(long, value_name = "DAY", value_parser = moment)]
     blocked_until: Option<u64>,
@@ -176,6 +184,7 @@ pub fn run(options: Options, pool: &Pool, state: &Path) -> Result<Value> {
         of,
         ends,
         monthly,
+        next,
         blocked_until,
         because,
     } = options;
@@ -196,6 +205,11 @@ pub fn run(options: Options, pool: &Pool, state: &Path) -> Result<Value> {
     let (at, of) = (now(), of.unwrap_or(left));
     ensure!(of > 0 && left <= of, "--left cannot be more than --of");
     ensure!(ends.is_some() || left == 0, "--ends is missing");
+    // Its page may say no end of what is used up. The next one then comes with the next month.
+    let ends = match ends {
+        None if monthly => Some(month(at)?.1),
+        ends => ends,
+    };
     ensure!(ends.is_none_or(|end| end > at), "it has ended");
     let because = because.map(|text| plain(&text)).unwrap_or_default();
     ensure!(
@@ -208,6 +222,7 @@ pub fn run(options: Options, pool: &Pool, state: &Path) -> Result<Value> {
         ends_at: ends,
         said_at: at,
         monthly,
+        next,
         blocked: blocked_until.map(|until| (until, because)),
         held: 0,
         counted: false,
@@ -218,9 +233,15 @@ pub fn run(options: Options, pool: &Pool, state: &Path) -> Result<Value> {
         usd(left),
         usd(of),
     );
-    text += &ends.map_or(".".into(), |end| {
-        format!(", ends in {}.", countdown(end - at))
-    });
+    let end = ends.map(|end| countdown(end - at));
+    text += &match end {
+        Some(end) if left > 0 => format!(", ends in {end}."),
+        Some(end) if monthly => format!(
+            ". The next one is {} and comes in {end}.",
+            usd(next.unwrap_or(of))
+        ),
+        _ => ".".into(),
+    };
     if let Some(until) = credit.blocked_until(at) {
         text += &format!(" Blocked for another {}.", countdown(until - at));
     }
@@ -249,6 +270,7 @@ mod tests {
             ends_at: Some(1_800_000_000),
             said_at,
             monthly: false,
+            next: None,
             blocked: None,
             held: 0,
             counted: false,
