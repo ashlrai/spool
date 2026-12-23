@@ -284,9 +284,14 @@ impl Hub<'_> {
         })
     }
 
-    // Refuse a wrong status before the capture and the diff, not after them.
+    // Refuse a wrong status or recorded pin before the capture and the diff.
     // Callers rely on a ready status and on a recorded pin matching the review.
-    fn inspect(&self, id: &str, ready: &[Status]) -> Result<(Record, review::Review)> {
+    fn inspect(
+        &self,
+        id: &str,
+        ready: &[Status],
+        expected: Option<&str>,
+    ) -> Result<(Record, review::Review)> {
         let original = get(self.pool, self.state)?;
         let p = original.proposals.get(id).context("unknown proposal")?;
         let offer = assigned(&original, id, &p.agent)?;
@@ -297,6 +302,10 @@ impl Hub<'_> {
         ensure!(
             ready.contains(&p.status),
             "no submission ready for this step"
+        );
+        ensure!(
+            expected.is_none() || p.review_sha256.as_deref() == expected,
+            "a verified, current proposal is required"
         );
         let sub = p.submission.as_ref().context("missing edits")?;
         let review = review::inspect(self.pool, self.state, &offer.mission_path, offer, sub)?;
@@ -318,7 +327,7 @@ impl Hub<'_> {
 
     pub(super) fn review(&self, id: &str) -> Result<Value> {
         let ready = [Status::Submitted, Status::Failed, Status::Verified];
-        let (p, review) = self.inspect(id, &ready)?;
+        let (p, review) = self.inspect(id, &ready, None)?;
         let mut view = review.preview();
         view["pool_sha256"] = json!(hash(self.pool)?);
         view["id"] = json!(id);
@@ -345,7 +354,7 @@ impl Hub<'_> {
     pub(super) fn verify(&self, id: &str, expected: &str) -> Result<Value> {
         let _tools = crate::upkeep::using_tools(self.state)?;
         let _lease = self.lease(id)?;
-        let (before, review) = self.inspect(id, &[Status::Submitted])?;
+        let (before, review) = self.inspect(id, &[Status::Submitted], None)?;
         ensure!(
             review.digest() == expected,
             "review required or already attempted"
@@ -395,11 +404,7 @@ impl Hub<'_> {
     }
 
     pub(super) fn patch(&self, id: &str, expected: &str) -> Result<Value> {
-        let (p, review) = self.inspect(id, &[Status::Verified])?;
-        ensure!(
-            p.review_sha256.as_deref() == Some(expected),
-            "a verified, current proposal is required"
-        );
+        let (_, review) = self.inspect(id, &[Status::Verified], Some(expected))?;
         let patch = review.patch()?;
         Ok(json!({"id":id,"patch":patch,"patch_sha256":digest(patch.as_bytes())}))
     }
