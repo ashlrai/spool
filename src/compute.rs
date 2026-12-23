@@ -444,6 +444,32 @@ pub(crate) fn reading(pool: &Pool, state: &Path, host: &str) -> Option<Sample> {
     let _ = History::path(state, pool).map(|file| keep(&file, readings));
     sample.filter(|s| s.current(at))
 }
+
+pub(crate) fn local_disk(pool: &Pool) -> Option<Disk> {
+    #[derive(Deserialize)]
+    struct Reading {
+        disk_total_bytes: u64,
+        disk_free_bytes: u64,
+        disk_available_bytes: u64,
+        disk_pressure: Pressure,
+    }
+    let reading: Reading =
+        fleet::invoke_script(pool, fleet::LOCAL, SAMPLE, &["--disk-only".into()], 12_000).ok()?;
+    let Reading {
+        disk_total_bytes: total,
+        disk_free_bytes: free,
+        disk_available_bytes: available,
+        disk_pressure: pressure,
+    } = reading;
+    (total > 0 && free <= available && available <= total && pressure != Pressure::Unknown)
+        .then_some(Disk {
+            total,
+            free,
+            available,
+            pressure,
+        })
+}
+
 pub fn report(pool: &Pool, state: &Path, hosts: Vec<String>, refresh: bool) -> Result<Value> {
     let file = History::path(state, pool)?;
     let (mut history, unsaved) = if refresh {

@@ -108,6 +108,12 @@ struct Watch {
 impl Watch {
     fn run(&self, stopped: &Receiver<()>, mut known: Option<Sender<()>>) {
         let read = || Disk::read(&self.pool, &self.state, &self.host);
+        if known.is_some()
+            && let Some(disk) = crate::compute::local_disk(&self.pool)
+        {
+            self.judge(Some(&disk), None);
+            known.take();
+        }
         let mut next = Instant::now();
         // What a sweep saw that did not help enough, or that it failed.
         let mut found = None;
