@@ -411,7 +411,7 @@ def scan(cli, binary, keys, deadline):
         path = os.environ.get("PATH")
         if path is not None:
             path = os.pathsep.join(p for p in path.split(os.pathsep) if os.path.isabs(p))
-        env = {"HOME": home, "PATH": os.defpath if path is None else path}
+        env = {"HOME": home, "PATH": path or os.defpath}
         if WINDOWS:
             env.update(USERPROFILE=home, SYSTEMROOT=os.environ["SYSTEMROOT"])
         with tempfile.TemporaryDirectory(prefix="spool-integrations-") as cwd:

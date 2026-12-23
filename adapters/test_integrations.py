@@ -495,6 +495,17 @@ class Integrations(unittest.TestCase):
         self.assertEqual(result["codex_plugins"], scan.source("unsupported"))
         self.assertEqual(cli.call_args[0][2]["PATH"], fixed)
 
+    def test_cli_falls_back_to_default_path_when_no_absolute_entries_remain(self):
+        fixed = os.path.abspath(os.sep)
+        for path in ("", os.pathsep.join([".", "bin", ""])):
+            with (
+                patch.dict(os.environ, {"HOME": fixed, "PATH": path}),
+                patch("integrations.run_cli", return_value=b"not a supported command") as cli,
+            ):
+                result = scan.scan("codex", "/binary", ["codex_plugins"], 1)
+            self.assertEqual(result["codex_plugins"], scan.source("unsupported"))
+            self.assertEqual(cli.call_args[0][2]["PATH"], os.defpath)
+
     def test_cli_scratch_files_stay_in_the_private_directory(self):
         captured = {}
 
