@@ -87,7 +87,9 @@ impl Report {
 fn advice(state: &str) -> Option<&'static str> {
     match state {
         "refused" | "unsupported" => Some("Turn off automatic sleep on each such computer."),
-        "killed" => Some("Check what ended the sleep lock, or turn off automatic sleep on each such computer."),
+        "killed" => Some(
+            "Check what ended the sleep lock, or turn off automatic sleep on each such computer.",
+        ),
         "unreachable" => Some("Spool keeps trying. Check its power and ssh login."),
         _ => None,
     }

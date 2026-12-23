@@ -318,7 +318,8 @@ fn a_check_locks_only_the_cores_it_keeps() {
     assert_eq!(said["ran"], 1);
     let cores = fs::read_dir(&dir).unwrap().filter(|entry| {
         let name = entry.as_ref().unwrap().file_name();
-        name.to_str().is_some_and(|name| name.parse::<usize>().is_ok())
+        name.to_str()
+            .is_some_and(|name| name.parse::<usize>().is_ok())
     });
     assert_eq!(cores.count(), 1, "opened every allowed core");
     let start = format!("check 1 {}", nice().max(5));

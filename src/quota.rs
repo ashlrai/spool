@@ -263,9 +263,10 @@ impl Counter {
             return false;
         };
         !self.events.is_empty()
-            && self.events.iter().all(|&(time, _)| {
-                time.checked_add(seconds).is_some_and(|end| end <= at)
-            })
+            && self
+                .events
+                .iter()
+                .all(|&(time, _)| time.checked_add(seconds).is_some_and(|end| end <= at))
     }
 
     /// Brings `used` in line with a credit that has changed.
