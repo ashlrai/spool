@@ -268,7 +268,7 @@ impl Challenge {
                  give A one more call and cost B exactly {n} calls. Both still run at least once."
             ),
             Tie => format!(
-                "A costs less than B. Both must be able to afford the same whole number of calls \
+                "A costs less than B (a < b). Both must be able to afford the same whole number of calls \
                  individually (floor(c/a) = floor(s/b)). B has an extra credit expiring at the \
                  common deadline so B goes first. If this credit expires one second later, A \
                  goes first. B must lose exactly {n} {calls} in the second scenario."
