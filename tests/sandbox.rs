@@ -408,7 +408,13 @@ fn a_sandbox_that_hides_the_folder_uses_no_units() {
     assert!(err.contains("read a file in the check's folder"), "{err}");
     // Whoever repairs it can try the same command by hand.
     assert!(err.contains("test -r probe && exit 7"), "{err}");
+    lab.spool(&["queue", "add", "m.json", "--id", "job"]);
+    assert_eq!(lab.job()["status"], "held");
     assert_eq!((lab.asked(), lab.left()), (0, json!(9)));
+    // The repair is an edit of the pool, and the job is still the same.
+    lab.pool.as_object_mut().unwrap().remove("check_inside");
+    lab.spool(&["queue", "retry", "job"]);
+    assert_eq!(lab.job()["status"], "verified");
 }
 
 #[test]

@@ -109,6 +109,9 @@ pub struct Serve {
     /// and stop when stdin closes.
     #[arg(long, hide = true)]
     attached: bool,
+    /// For the app. A shift from away uses only the pool that a person allowed in there.
+    #[arg(long, hide = true, value_name = "FILE")]
+    allowed_pool: Option<PathBuf>,
     /// Stand-in for the chat adapter, for tests.
     #[arg(long, hide = true)]
     chat_adapter: Option<PathBuf>,
@@ -1241,6 +1244,9 @@ impl Server {
         ])?;
         if let Some(jobs) = self.options.jobs {
             command.args(["--jobs", &jobs.to_string()]);
+        }
+        if let Some(file) = &self.options.allowed_pool {
+            command.arg("--allowed-pool").arg(file);
         }
         self.permit(&mut command);
         let log = self.state.join("remote-shift.log");

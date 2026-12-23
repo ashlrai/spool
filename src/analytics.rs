@@ -242,8 +242,11 @@ impl Receipt {
                 | "already_passing"
         ));
         let first = self.events.first().context("plan")?;
+        let mut pools = self.events.iter().rev();
+        let pool_was = pools.find(|e| e.event == "pool_changed").unwrap_or(first);
         ensure!(
-            first.event == "plan" && first.detail.pool_sha256.as_ref() == Some(&self.pool_sha256)
+            first.event == "plan"
+                && pool_was.detail.pool_sha256.as_ref() == Some(&self.pool_sha256)
         );
         let mut calls: Vec<Call> = Vec::new();
         let mut batch: Option<(usize, &Detail)> = None;

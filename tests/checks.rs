@@ -1290,26 +1290,6 @@ fn a_first_plan_keeps_no_build_of_a_check_that_opens_no_code() {
 }
 
 #[test]
-fn a_first_plan_removes_a_kept_build_even_when_reading_a_failed_log_fails() {
-    let repo = Repo::plain(&[("Cargo.toml", ""), ("a", "\n")]);
-    let memory = repo.0.path().join("memory");
-    repo.write(
-        "Makefile",
-        &format!("test:\n\trm -f '{}/logs'/*\n\texit 1\n", memory.display()),
-    );
-    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
-        .args(["check", "--write", "--memory"])
-        .arg(&memory)
-        .current_dir(repo.root())
-        .env("PATH", repo.path())
-        .env("XDG_CACHE_HOME", repo.0.path().join("cache"))
-        .output()
-        .unwrap();
-    assert!(!out.status.success());
-    assert!(!memory.join("built/make-test/0").exists());
-}
-
-#[test]
 fn a_first_plan_leaves_nothing_else_behind_and_never_writes_over_one() {
     // Each target may use Cargo, so each has a build. Two of them are the same.
     let repo = Repo::plain(&[

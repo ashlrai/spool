@@ -161,6 +161,28 @@ fn all_authority_is_checked_before_any_checker_or_existing_work() {
     assert_eq!(eight["counts"], json!({"verified":2}));
 }
 
+/// A campaign has its budget for one pool.
+#[test]
+fn a_shift_that_looks_for_work_ends_when_its_pool_changes() {
+    let d = Fixture::new();
+    d.profile("one", &["a"], 2);
+    d.write("a", "good");
+    let shift = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(d.0.path())
+        .args(["queue", "work", "--feed", "a=one", "--for-seconds", "600"])
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    d.wait(|_| d.exists("checks"));
+    let pool = fs::read_to_string(d.0.path().join("pool.json")).unwrap();
+    d.write("pool.json", &pool.replace("\"limit\":12", "\"limit\":13"));
+    let out = shift.wait_with_output().unwrap();
+    assert!(!out.status.success(), "{out:?}");
+    let said = String::from_utf8(out.stderr).unwrap();
+    // Either the search or the shift sees it first.
+    assert!(said.contains("pool") && said.contains("changed"), "{said}");
+}
+
 #[test]
 fn a_changed_profile_names_its_campaign_and_the_way_forward() {
     let d = Fixture::new();

@@ -31,7 +31,9 @@ API = {"openai": "api.openai.com", "anthropic": "api.anthropic.com", "xai": "api
 ANY = ("acp", "command")
 CLI = ("agy", "codex", "claude", "glm", "grok", "devin", *ANY)
 WINDOWS = os.name == "nt"
-KEYS = re.compile(r"(KEY|TOKEN|SECRET|PASSWORD)$", re.IGNORECASE)
+KEYS = re.compile(r"(KEY|TOKEN|SECRET|PASSWORD)$")
+# A pool can name a link to the newest folder. A call that runs keeps the files it began with.
+HERE = Path(__file__).resolve()
 
 
 def instructions(role, replace=False):
@@ -800,7 +802,7 @@ def wake(args):
     # In a session of its own it outlives this call, unless that is stopped. On Windows
     # it always ends with it.
     subprocess.Popen(
-        [sys.executable, "-I", os.path.abspath(__file__), *sys.argv[1:], "--serve"], cwd=key("HOME"),
+        [sys.executable, "-I", str(HERE), *sys.argv[1:], "--serve"], cwd=key("HOME"),
         start_new_session=not WINDOWS, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
     end = time.monotonic() + 30
@@ -1002,7 +1004,7 @@ def empty_workspace(path):
 
 
 def devin_companion():
-    script = Path(__file__).resolve().with_name("devin_inventory.py")
+    script = HERE.with_name("devin_inventory.py")
     return script if script.is_file() and not script.is_symlink() else None
 
 
@@ -2064,7 +2066,7 @@ def fenced(args, *folders):
     home = Path(key("HOME")).resolve()
     kept = [(home / Path(name).expanduser()).resolve() for name in args.keep]
     require(not {home, *home.parents} & {*kept}, "--keep takes a settings folder, not the home folder or one above it")
-    fence = [sys.executable, "-I", str(Path(__file__).resolve().with_name("fence.py"))]
+    fence = [sys.executable, "-I", str(HERE.with_name("fence.py"))]
     fence += [word for folder in (*folders, *kept) for word in ("--write", str(folder))]
     fence += ["--local"] if args.shell else []
     # Only a program that ran gives this code.

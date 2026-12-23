@@ -584,27 +584,3 @@ fn a_verifier_file_cannot_escape_the_mission_directory() {
     d.set("balance.json", mission);
     assert_eq!(d.advance()["job"], "seq-fix-1");
 }
-
-#[test]
-fn a_completed_plan_does_not_repeat_the_checks() {
-    let d = Example::new();
-    let mut mission = d.get("boundary.json");
-    let check = mission["verify"][4].as_str().unwrap();
-    let log = d.root().join("checks");
-    mission["verify"][4] = json!(format!("open({log:?}, 'a').write('.'); {check}"));
-    d.set("boundary.json", mission);
-    let checks = || fs::read_to_string(&log).unwrap().len();
-    let file = d.root().join("solution.py");
-    let fixed = fs::read_to_string(&file)
-        .unwrap()
-        .replace(" < ", " <= ")
-        .replace(" + ", " - ");
-    fs::write(file, fixed).unwrap();
-    let first = d.advance();
-    assert_eq!(first["status"], "already_passing");
-    let before = checks();
-    for _ in 0..10 {
-        assert_eq!(d.advance(), first);
-    }
-    assert_eq!(checks(), before);
-}

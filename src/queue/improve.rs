@@ -1005,12 +1005,10 @@ impl Round<'_> {
                 Some(None)
             }
             Status::Running => None,
-            // Something stopped it, and nobody may ever try it again. The queue never
-            // goes on with a job from before the pool changed, and this shift not with
-            // one that began with other options. One whose agent asked something waits
-            // for the answer.
+            // Something stopped it, and nobody may ever try it again. This shift does not
+            // go on with one that began with other options. One whose agent asked something
+            // waits for the answer.
             _ if (entry.status == Status::Held && entry.reason.as_deref() != Some("asked"))
-                || entry.identity.pool_sha256 != hash(self.pool)?
                 || entry.reason.as_deref() == Some("requires_original_mode") =>
             {
                 self.q.control(job, false).is_ok().then_some(None)
@@ -1244,7 +1242,7 @@ impl Round<'_> {
                     let job = self.q.get(&change.job);
                     let change = &mut self.progress.log[index];
                     if job.is_ok_and(|j| j.status == Status::Cancelled && j.units == 0) {
-                        // Nobody had begun it when the pool changed, so nobody failed.
+                        // Somebody took it back before an agent had it, so nobody failed.
                         change.repairs = None;
                         change.turn(State::Overtaken);
                     } else if state == State::Writing {
@@ -1595,6 +1593,40 @@ pub(crate) fn origin(loops: &[Value], job: &str) -> Option<(String, String)> {
         .iter()
         .filter_map(part)
         .max_by_key(|(name, _)| name.len())
+}
+
+pub(crate) fn map_changes(
+    state: &Path,
+) -> impl Iterator<Item = (String, Value, Option<String>, bool)> {
+    let dirs = fs::read_dir(state.join("improve")).into_iter().flatten();
+    let rows = dirs.filter_map(|dir| {
+        let dir = dir.ok()?;
+        Some((
+            dir.file_name().into_string().ok()?,
+            load(&dir.path()).ok()?.log,
+        ))
+    });
+    rows.flat_map(|(id, log)| {
+        log.into_iter().filter_map(move |c| {
+            let undo = c.angle == look::UNDO;
+            let job = c
+                .job
+                .strip_prefix(if undo { "undo-" } else { "improve-" })?;
+            let (area, serial) = job.strip_prefix(&id)?.strip_prefix('-')?.rsplit_once('-')?;
+            serial.parse::<u64>().ok()?;
+            validate_id(&c.job).ok()?;
+            let angle = ANGLES.iter().find(|(a, _)| *a == c.angle).map(|(a, _)| *a);
+            let commit = c
+                .commit
+                .filter(|s| matches!(s.len(), 40 | 64) && s.bytes().all(|b| b.is_ascii_hexdigit()));
+            let facts = json!({
+                "state":c.state,"at":c.at,"area":area,"angle":angle,"commit":commit,
+                "title":c.title,"why":c.why,"fault":c.fault,"approved_at":c.approved_at,
+                "issue":c.issue,"pull":c.pull,"writer":c.by,"reviewer":c.judged_by,
+            });
+            Some((c.job, facts, c.repairs, undo))
+        })
+    })
 }
 
 /// The sessions on a maker's own computers that the loops here started. The
