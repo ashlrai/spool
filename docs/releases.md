@@ -246,8 +246,9 @@ a Git sign-in that may push and a `gh` sign-in that may start workflows and publ
   proof. If a draft has fewer, the script stops. Delete the draft and run it again.
 - A public release is never changed and a tag never moves.
 
-All packages come from one archive of the tagged commit. Each is built and opened on its own
-system by a job that cannot publish. The last job compares everything with the commit
+All packages come from one archive of the tagged commit. Each is built and opened by a job
+that cannot publish. The Intel Mac package is built on an Apple chip and opened there
+through Rosetta. The last job compares everything with the commit
 and the proof before it uploads a draft. After renaming a check in CI, change
 `REQUIRED_CI` in `release/spool_release.py` too. [Sign the Mac app](signing.md) says what
 Apple needs.
