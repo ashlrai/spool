@@ -62,7 +62,7 @@ def refuse(status):
         raise QuotaError("Quota checks are rate limited. Wait before checking again.")
 
 
-def fetch():
+def fetch(connections=None):
     key = os.environ.get("ZAI_CODING_PLAN_KEY", "")
     if not (0 < len(key) <= 1024 and key.isascii() and key.isprintable() and " " not in key):
         raise QuotaError(
@@ -71,6 +71,8 @@ def fetch():
     # A dedicated TLS context verifies the hostname and certificate without
     # enabling SSLKEYLOGFILE. http.client has no proxy or redirect handler.
     connection = http.client.HTTPSConnection("api.z.ai", timeout=6, context=trust())
+    if connections is not None:
+        connections.append(connection)
     try:
         # The monitor endpoint takes the raw plan key, without a Bearer prefix.
         connection.request("GET", "/api/monitor/usage/quota/limit", headers={"Authorization": key})
@@ -257,7 +259,14 @@ def observe(argv):
     if args.fetch and WINDOWS:
         # Windows has no SIGALRM. Keep the one-shot process bounded even if the
         # server keeps sending just enough bytes to reset the socket timeout.
-        raw = background(fetch).result(timeout=10)
+        connections = []
+        pending = background(lambda: fetch(connections))
+        try:
+            raw = pending.result(timeout=10)
+        except FutureTimeout:
+            for connection in connections:
+                connection.close()
+            raise
     elif args.fetch:
         # A socket timeout alone would restart on every incoming byte.
         previous = signal.signal(signal.SIGALRM, deadline)
