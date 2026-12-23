@@ -53,8 +53,9 @@ reads what it needs before it starts an agent.
 | Codex | The app server of the installed CLI |
 | Antigravity | `agy usage`, for the Gemini models |
 | Z.ai coding plan | Its quota page, with your key |
-| Grok, Claude Duet, OpenAI and Anthropic credits | Their usage pages, by a [reader in Chrome](browser.md) |
-| Devin | Numbers you [supply](#devin) |
+| Grok, Devin Max | [Their own screens](#grok-and-devin-max) |
+| Claude Duet, OpenAI and Anthropic credits | Their usage pages, by a [reader in Chrome](browser.md) |
+| Devin Pro | Numbers you [supply](#devin-from-another-source) |
 | Anything else | A [program of yours](#your-own-source) |
 
 [Connect your coding agents](providers.md) says how to switch each one on. Several workers on
@@ -201,12 +202,30 @@ Check that your key belongs to the organization on the page, because Spool canno
 that. When the credits are gone, the provider may charge your card. Set a hard limit
 there.
 
-## Devin
+## Grok and Devin Max
 
-Models that are free on your plan need no reading. For the others, Devin has no exact
-source that Spool could ask. If you have one, pass it on, in the folder of a pool made
-with `--track devin-pro` or `devin-max`. This shows the form, with an old example that
-gives no capacity:
+Both show their week only on their own screen. `screen_usage.py`, beside your pool, starts
+the tool in a terminal of its own, reads that screen and ends the tool. In Grok it types
+`/usage`. It types nothing else, answers no question and starts no job. This needs macOS
+or Linux:
+
+```sh
+python3 -I screen_usage.py grok --map weekly=grok-week
+python3 -I screen_usage.py devin --map weekly=devin-max-week --host studio
+```
+
+`--host` reads it on another computer, by the name that `ssh` has for it. Devin starts in
+the empty folder that it trusts there, `~/spool-home/devin` or the one after `--folder`.
+To let Spool do this, put the command under `collectors`, as in
+[your own source](#your-own-source), and add `HOME` to its `env`, for another computer also
+`SSH_AUTH_SOCK`. If a new version of a tool shows it in another way, the last reading counts
+until it is too old, and `spool usage --refresh` says why.
+
+## Devin from another source
+
+Models that are free on your plan need no reading. If you have an exact source of your own
+for the others, pass it on, in the folder of a pool made with `--track devin-pro` or
+`devin-max`. This shows the form, with an old example that gives no capacity:
 
 ```sh
 python3 -I desktop.py devin --plan pro --demo

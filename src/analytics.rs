@@ -316,7 +316,7 @@ impl Receipt {
                     }
                 }
                 "reply" | "quota_paused" | "unknown" | "edit_rejected" | "proposal_rejected"
-                | "worker_stopped" | "dispatch_declined" => {
+                | "worker_stopped" | "dispatch_declined" | "asked" => {
                     let (start, dispatch) = batch.context("missing dispatch")?;
                     ensure!(
                         d.step == dispatch.step
@@ -701,6 +701,15 @@ fn scan(report: &mut Report, pool: &Pool, state: &Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// What the last 24 hours cost, in words. A day of the report begins at midnight
+/// UTC, which can be the middle of a person's day.
+pub(crate) fn last_day(pool: &Pool, state: &Path) -> Result<String> {
+    let mut report = Report::new(pool, 1)?;
+    report.since = report.as_of + 1 - DAY;
+    scan(&mut report, pool, state)?;
+    Ok(report.spend.summary())
 }
 
 pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {

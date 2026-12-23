@@ -620,6 +620,17 @@ print(json.dumps(dict(event="result", result=dict(
         self.assertEqual(len(result["brief"].encode()), 4095)
         self.assertNotIn("tokens", result)
 
+    def test_a_question_to_the_operator_needs_no_change_and_is_never_cut_off(self):
+        ask = "Ask the operator: Which name? I would take quiet."
+        for role in ("reader", "writer"):
+            self.assertIn('"Ask the operator:"', worker.instructions(role))
+        for replace in (False, True):
+            reply = dict(brief="☃" * 2000 + "\n" + ask, **({"replacements": []} if replace else {"edits": {}}))
+            result = worker.proposal(REQUEST, json.dumps(reply), None, replace=replace)
+            self.assertEqual(result["edits"], {})
+            self.assertTrue(result["brief"].endswith("☃\n\n" + ask), result["brief"][-60:])
+            self.assertLessEqual(len(result["brief"].encode()), 4096)
+
     def test_replacements_are_simultaneous_literal_splices_of_original_files(self):
         files = {"x.py": "🧰 αβ+\r\nEND", "a b.py": 'cost = "$1.00"\n', "guide": "read-only"}
         request = dict(REQUEST, files=files.copy(), writable=["x.py", "a b.py"])
@@ -1559,7 +1570,7 @@ print("You are not authenticated.")
             patch("http.client.HTTPConnection") as http,
             patch("signal.signal"),
         ):
-            for name in ("openai", "anthropic", "xai"):
+            for name in ("openai", "anthropic", "xai", "meta"):
                 for present, evidence in ((False, "settings_missing"), (True, "settings_present")):
                     if present:
                         os.environ[name.upper() + "_API_KEY"] = "KEY_STUB"
@@ -1913,7 +1924,7 @@ print("You are not authenticated.")
         self.expect_pause(self.invoke_mock_http("openai", 429, response, "--replace"))
 
     def test_provider_429_pauses_once_without_output_leaks(self):
-        for name in ("anthropic", "openai", "xai"):
+        for name in ("anthropic", "openai", "xai", "meta"):
             with self.subTest(provider=name):
                 self.expect_pause(self.invoke_mock_http(name, 429, {"error": "PRIVATE_STDERR"}))
                 before = int(time.time())
@@ -1941,6 +1952,7 @@ print("You are not authenticated.")
             "OPENAI_API_KEY": "k1",
             "ANTHROPIC_API_KEY": "k2",
             "XAI_API_KEY": "k3",
+            "META_API_KEY": "k4",
             "OPENAI_ORGANIZATION_ID": "org",
             "OPENAI_PROJECT_ID": "proj",
             "ANTHROPIC_WORKSPACE_ID": "ws",
@@ -1977,6 +1989,7 @@ print("You are not authenticated.")
                 CHAT,
             ),
             ("xai", "api.grok.com", "/v1/chat/completions", {"Authorization": "Bearer k3"}, CHAT),
+            ("meta", "api.meta.ai", "/v1/chat/completions", {"Authorization": "Bearer k4"}, CHAT),
         ]:
             with patch("http.client.HTTPSConnection") as factory:
                 http = factory.return_value
@@ -1995,7 +2008,7 @@ print("You are not authenticated.")
                 method, url, raw, headers = http.request.call_args.args
                 self.assertEqual((method, url), ("POST", path))
                 self.assertEqual(headers, {"Content-Type": "application/json", **auth_headers})
-                token_key = "max_completion_tokens" if name in ("openai", "xai") else "max_tokens"
+                token_key = "max_completion_tokens" if name in ("openai", "xai", "meta") else "max_tokens"
                 self.assertEqual(json.loads(raw)[token_key], 123)
                 self.assertNotIn("tools", json.loads(raw))
                 http.close.assert_called_once()

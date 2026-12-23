@@ -62,6 +62,7 @@ function refocus(old) {
 }
 
 const paths = {
+  inbox: 'M22 12h-6l-2 3h-4l-2-3H2M5.5 5L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.5-7a2 2 0 0 0-1.8-1H7.3a2 2 0 0 0-1.8 1z',
   now: 'M22 12h-4l-3 9L9 3l-3 9H2',
   jobs: 'M3 6l1.5 1.5L7 5M3 13l1.5 1.5L7 12M11 6h10M11 13h10M11 20h10M4 20h1',
   usage: 'M12 14l4-4M3.3 19a10 10 0 1 1 17.4 0',
@@ -154,12 +155,12 @@ function tell(text, kind) {
   setTimeout(() => line.remove(), 4200)
 }
 /** Run an action once, whatever the tapping, and report how it went. */
-async function act({ currentTarget: button }, path, body, done, after) {
+async function act({ currentTarget: button }, path, body, done, after, kind) {
   if (button.ariaDisabled) return
   button.ariaDisabled = 'true'
   try { await api(path, body) } catch (err) { return tell(trouble(err), 'bad') } finally { button.ariaDisabled = null }
   after?.()
-  tell(done)
+  tell(done, kind)
   poll()
 }
 
@@ -187,7 +188,7 @@ function pairing(code = '', message = '') {
 }
 
 // ---- Shell ----
-const tabs = { now: 'Now', jobs: 'Jobs', usage: 'Usage', leader: 'Leader' }
+const tabs = { inbox: 'Inbox', now: 'Now', jobs: 'Jobs', usage: 'Usage', leader: 'Leader' }
 const head = h('header'), view = h('main', { tabindex: -1 }), dock = h('div.dock'), bar = h('nav', { 'aria-label': 'Views' })
 // What an open job or the leader reads with every look, and what draws the job.
 let read, paint
@@ -203,11 +204,12 @@ function show(next) {
   view.ariaLabel = tabs[tab]
   scrollTo(0, 0)
   if (tab === 'leader') leaderView()
+  if (tab === 'usage') costView()
   draw()
 }
 
 // Every look plans the next one, so a shift started here is followed at once.
-let timer, latest
+let timer, latest, seen = 0
 async function poll() {
   try { if (device && !document.hidden && await look()) await read?.() } finally {
     clearTimeout(timer)
@@ -226,7 +228,11 @@ async function look() {
     // Elapsed times follow the computer's clock, which may differ from this one.
     skew = next.as_of - Date.now() / 1000
     if (before) news(before)
+    // Whoever opens the page, or comes back to it, begins with what waits, unless they tapped a tab already.
+    const back = Date.now() - seen > 3e5
+    seen = Date.now()
     if (tab === 'leader' && !data.can.leader) show('now')
+    else if (back && tab === 'now' && data.inbox.entries.length) show('inbox')
     else draw()
     return true
   } catch (err) {
@@ -237,18 +243,21 @@ async function look() {
 }
 /** Say once what agents finished and what needs the person. */
 function news(before) {
-  const told = {}
-  for (const { id, status, updated_at } of data.jobs) {
-    const was = before.jobs.find(j => j.id === id), at = group(status)
-    const word = at === 'Needs you' ? at : at === 'Finished' && status !== 'cancelled' && pretty(status)
+  const told = {}, ended = data.jobs.filter(({ id, status, updated_at }) => {
+    const was = before.jobs.find(j => j.id === id)
     // A job that was not listed is news only if it changed since.
-    if (word && (was ? group(was.status) !== at : updated_at >= before.as_of)) (told[word] ??= []).push(jobName(id))
-  }
-  const words = Object.entries(told).map(([word, jobs]) => word + ': ' + (jobs.length > 3 ? count(jobs.length, 'job') : jobs.join(', '))).join('. ')
-  if (words) tell(words)
+    return group(status) === 'Finished' && status !== 'cancelled' && (was ? group(was.status) !== 'Finished' : updated_at >= before.as_of)
+  })
+  for (const { id, status } of ended) (told[pretty(status)] ??= []).push(jobName(id))
+  // One that failed asks what to do with it as well. That is the same news.
+  const asks = data.inbox.entries.filter(e => !before.inbox.entries.some(b => b.id === e.id) && !ended.some(j => j.id === e.job))
+  if (asks.length) told['Needs you'] = asks.map(e => e.job ? jobName(e.job) : e.ask)
+  const words = Object.entries(told).map(([word, all]) => word + ': ' + (all.length > 3 ? count(all.length, word === 'Needs you' ? 'thing' : 'job') : all.join(', '))).join('. ')
+  // Nothing lies over the question that somebody reads.
+  if (words) tell(words, tab === 'inbox' && 'heard')
   // A turn of the leader has no job, and can begin and end between two looks.
-  const ended = runs => runs.filter(r => r.run.startsWith('lead-') && r.status !== 'running')
-  const end = ended(data.runs).find(r => !ended(before.runs).some(b => b.run === r.run))
+  const turns = runs => runs.filter(r => r.run.startsWith('lead-') && r.status !== 'running')
+  const end = turns(data.runs).find(r => !turns(before.runs).some(b => b.run === r.run))
   if (end) tell(end.status === 'verified' ? 'The leader answered' : 'The leader gave no answer', tab === 'leader' && 'heard')
 }
 
@@ -279,9 +288,10 @@ function drawHead() {
 function draw() {
   drawHead()
   put(bar, Object.entries(tabs).filter(([id]) => id !== 'leader' || data?.can.leader).map(([id, label]) =>
-    h('button', { 'aria-current': id === tab && 'page', onclick() { if (tab !== id) show(id) } }, icon(id, 22), label)))
+    h('button', { 'aria-current': id === tab && 'page', onclick() { seen = Date.now(); if (tab !== id) show(id) } }, icon(id, 22), h('span', label),
+      id === 'inbox' && data?.inbox.entries.length > 0 && h('b', data.inbox.entries.length))))
   if (!data) put(view, h('p.empty', problem ? problem + '. Trying again.' : 'Reading your fleet…'))
-  else if (tab !== 'leader') put(view, { now: drawNow, jobs: drawJobs, usage: drawUsage }[tab]())
+  else if (tab !== 'leader') put(view, { inbox: drawInbox, now: drawNow, jobs: drawJobs, usage: drawUsage }[tab]())
   paint?.()
 }
 
@@ -293,14 +303,91 @@ const twice = (name, label, words, kind, go) => h('button', { key: name, class: 
   draw()
 } }, sure === name ? words : label)
 
+// ---- Inbox ----
+// What is asked stays until it is answered, whatever comes in. Then the one after it follows.
+let asked, order = [], turned = 0
+const alike = (a, b) => a.kind === b.kind && a.ask === b.ask && a.answers.map(x => x.label).join() === b.answers.map(x => x.label).join()
+/** The question, and what else an agent said with it. Everybody else's words are Spool's own. */
+function parts({ kind, ask }) {
+  const own = { question: /^[^?]{1,200}\?/, message: /^.{1,200}?[.!?](?=\s|$)/ }[kind]
+  if (!own) return [ask]
+  const [first] = own.exec(ask) ?? [ask]
+  return [first, ask.slice(first.length).trim()]
+}
+/** Who asks, the tool that it needs, or whose job it is. */
+function about({ from, provider, job }) {
+  const id = from ?? provider ?? data.jobs.find(j => j.id === job)?.writer
+  return id && id !== 'leader' ? [mark(id, 24), id === 'agent' ? 'An agent' : workerName(id)] : [h('img', { src: '/spool.svg', width: 24, height: 24, alt: '' }), id && 'Leader']
+}
+function drawInbox() {
+  const groups = [], { entries, done, always } = data.inbox
+  for (const e of entries) {
+    const like = groups.find(([x]) => alike(x, e))
+    if (like) like.push(e)
+    else groups.push([e])
+  }
+  const all = groups.flat(), find = id => all.find(e => e.id === id), on = always.filter(k => k.on).length
+  const e = [asked, ...order.slice(order.indexOf(asked) + 1)].map(find).find(Boolean) ?? all[0]
+  if (e?.id !== asked) { asked = e?.id; turned = Date.now() }
+  order = all.map(e => e.id)
+  const news = done.map(n => h('p.told.good', { key: n.id }, icon('check', 18), n.says))
+  const own = (all.length > 1 || on > 0) && h('button.quiet', { key: 'own', onclick: byItself }, on ? 'Spool does ' + count(on, 'thing') + ' by itself' : 'What Spool can do by itself')
+  if (!e) return [news, h('p.empty', { key: 'none' }, 'Nothing needs you.'), own]
+  const pick = id => () => { asked = id; turned = Date.now(); draw(); scrollTo(0, 0); view.focus() }
+  return [news, question(e, groups.find(g => g.includes(e)), always.find(k => k.kind === e.kind && !k.on)),
+    all.length > 1 && h('section', { key: 'more' }, h('h2', all.length - 1 + ' more'), h('ol.panel', groups.filter(g => !g.includes(e)).map(([x, ...more]) =>
+      h('li', { key: x.id }, h('button.line', { key: x.id, onclick: pick(x.id) }, about(x)[0],
+        h('span.flow', h('b', parts(x)[0]), h('small', more.length ? more.length + 1 + ' of them' : x.job ? jobName(x.job) : x.since && ago(x.since)))))))), own]
+}
+function question(e, same, own) {
+  const [ask, rest] = parts(e), [picture, name] = about(e), all = same.map(x => x.id).join()
+  // A second tap was meant for the question before. What comes next is the answer to a tap, so nothing covers it.
+  const give = (ids, answer, done = 'Answered') => tap => Date.now() - turned > 500 && act(tap, 'inbox', { id: ids, answer }, done, null, 'heard')
+  const here = a => a.away || a.open === 'job' || e.kind === 'start' && data.can.start
+  const press = (a, kind) => a.open?.startsWith('https:') ? h('a.button', { key: e.id + a.id, class: kind, href: a.open, target: '_blank', rel: 'noopener noreferrer' }, a.label) :
+    a.id === 'cancel' ? twice(e.id + a.id, a.label, 'Tap again to cancel this job', kind, give(e.id, a.id, 'Job canceled')) :
+    h('button', { key: e.id + a.id, class: kind, onclick: a.open === 'job' ? tap => job(tap, e.job) : a.open ? shift : give(e.id, a.id, a.doing) }, a.label)
+  const can = e.answers.filter(a => here(a) && a.id !== 'cancel'), first = can.find(a => !a.open), cancel = e.answers.find(a => a.id === 'cancel' && a.away)
+  const far = e.answers.filter(a => !here(a)).map(a => '“' + a.label + '”').join(' or ')
+  // Where words are the real answer, they come first.
+  const words = e.text && can.length < 2 && e.kind === 'question'
+  const facts = [picture, name, e.job && h('b', jobName(e.job)), e.waiting > (e.job ? 1 : 0) && count(e.waiting, 'job') + (e.waiting === 1 ? ' waits' : ' wait'),
+    e.since && now() - e.since > 59 && 'for ' + duration(now() - e.since).split(' ')[0], e.due && h('b.warn', e.due > now() ? 'due in ' + duration(e.due - now()).split(' ')[0] : 'due now')]
+  const write = e.text && h('button', { key: e.id + 'text', class: words && 'primary', onclick: tap => reply(tap, e) }, e.text.label)
+  return h('section.ask', { key: e.id, 'aria-label': 'Needs you' }, h('h1', { class: rest != null && 'theirs' }, ask), rest && h('p.rest', rest), h('p.soft', e.why),
+    h('p.facts', facts.map(x => x && (typeof x === 'string' ? h('span', x) : x))),
+    e.failed && h('p.bad', { role: 'alert' }, 'That did not work: ' + e.failed),
+    e.doing ? h('p.told', { role: 'status' }, h('i.thinking'), e.doing.says) : [
+      h('div.row', words && write, can.map((a, n) => [press(a, !n && !words && 'primary'),
+        a === first && same.length > 1 && h('button', { key: 'all', onclick: give(all, a.id) }, '“' + a.label + '” for all ' + same.length)]), !words && write),
+      far && h('p.soft', 'Only at your computer: ' + far + '.'),
+      own && box(own, 'From now on, ' + own.says[0].toLowerCase() + own.says.slice(1)),
+      cancel && press(cancel, 'quiet bad')])
+}
+/** A kind that Spool may answer by itself. */
+const box = (kind, words) => h('button.quiet', { key: 'own-' + kind.kind, role: 'checkbox', 'aria-checked': kind.on + '', onclick: e => act(e, 'always', { kind: kind.kind, on: !kind.on }, kind.on ? 'You are asked again' : 'Spool does this from now on') }, h('i.box', kind.on && icon('check', 14)), words)
+function byItself(e) {
+  const list = h('div.job')
+  sheet(e, 'What Spool does by itself', list, h('p.soft', 'What does not work after three tries comes to you. Sign-ins, keys, spending, messages to others and what may run are always yours.'))
+  paint = () => put(list, data.inbox.always.map(kind => box(kind, kind.says)))
+  paint()
+}
+function reply(e, { id, ask, text }) {
+  const note = composer(id, 'Send', text.label, 'Your answer…'), dialog = sheet(e, text.label, h('p.goal', ask), note.node)
+  note.button.onclick = e => note.box.value.trim() && act(e, 'inbox', { id, text: note.box.value }, 'Answered', () => { note.write(''); dialog.close() })
+  note.write(note.box.value)
+  note.box.focus()
+}
+
 // ---- Now ----
 function drawNow() {
   const q = data.queue, live = open(), sum = name => groups[name].reduce((n, state) => n + (q.counts[state] ?? 0), 0)
-  const needy = sum('Needs you'), waiting = sum('Waiting'), done = q.counts.verified
+  const waiting = sum('Waiting'), done = q.counts.verified
   const title = live.length ? count(live.length, 'agent') + ' working' : q.consumer_active ? 'Listening for work' : q.paused ? 'Paused' : 'Nothing running'
-  const facts = [needy && needy + (needy === 1 ? ' needs you' : ' need you'), done && count(done, 'verified change'), waiting && waiting + ' waiting'].filter(Boolean).join(', ') ||
+  const facts = [done && count(done, 'verified change'), waiting && waiting + ' waiting'].filter(Boolean).join(', ') ||
     (live.length || data.jobs.length ? 'No verified changes yet' : 'Add a job from your computer to begin')
-  const disks = Object.values(q.storage ?? {}).map(hold => hold.words).join(' ')
+  // Once Spool cannot help itself, it is in the inbox.
+  const disks = !data.inbox.entries.some(e => e.kind === 'disk') && Object.values(q.storage ?? {}).map(hold => hold.words).join(' ')
   return [
     h('section.hero', h('h1', title), h('p', facts), controls()),
     data.elsewhere && h('p.soft', { key: 'elsewhere' }, data.elsewhere + ' Open it in Spool on your computer.'),
@@ -384,7 +471,7 @@ function story() {
 }
 
 // ---- Jobs ----
-const groups = { 'Needs you': ['held'], Working: ['running'], Waiting: ['queued', 'blocked', 'paused', 'uncertain', 'interrupted'], Finished: [] }
+const groups = { Working: ['running'], Waiting: ['held', 'queued', 'blocked', 'paused', 'uncertain', 'interrupted'], Finished: [] }
 const group = status => Object.keys(groups).find(name => groups[name].includes(status)) ?? 'Finished'
 const tone = status => ({ verified: 'good', failed: 'bad', abandoned: 'bad', running: 'live', queued: 'live' })[status] ?? (group(status) === 'Finished' ? '' : 'warn')
 function drawJobs() {
@@ -447,7 +534,7 @@ function job(e, id) {
     put(more,
       open && h('p.soft', 'Agents see a note at their next call, not in the middle of one.'),
       row?.status === 'held' && !row.pending && h('button.wide', { key: 'retry', onclick: e => act(e, 'queue', { action: 'retry', id }, 'Back in the queue', () => dialog.close()) }, 'Try again'),
-      row && !row.pending && [...groups.Waiting, 'held'].includes(row.status) && twice('cancel', 'Cancel job', 'Tap again to cancel this job', 'wide bad',
+      row && !row.pending && groups.Waiting.includes(row.status) && twice('cancel', 'Cancel job', 'Tap again to cancel this job', 'wide bad',
         e => act(e, 'queue', { action: 'cancel', id }, 'Job canceled', () => dialog.close())))
   }
   note.button.onclick = e => {
@@ -521,6 +608,18 @@ function computer([id, c]) {
     why: [c.failed && 'The last check failed.', c.observed_at ? 'Read ' + ago(c.observed_at) + '.' : !c.failed && 'Not checked yet. Open Compute on your computer to look.'].filter(Boolean).join(' '),
   }
 }
+// The computer adds it up from the runs of a day, so it is read once each time the page opens.
+let cost
+function costView() {
+  cost = null
+  read = async () => {
+    if (cost != null) return
+    cost = ''
+    try { cost = (await api('cost')).words } catch { cost = null }
+    draw()
+  }
+  read()
+}
 function drawUsage() {
   const agents = Object.entries(data.workers).map(([id, w]) => ({ id, ...w })), found = new Map(makers.map(m => [m, []]))
   // Every limit an agent here draws from, and every other one that was read.
@@ -544,7 +643,8 @@ function drawUsage() {
       h('strong.' + (r.share == null ? 'words' : r.old ? 'soft' : r.share <= 10 ? 'warn' : ''), r.value, h('small', r.rest)), r.when && h('small', r.when), r.why && h('small', r.why))))))
   return [h('h1', 'What’s left'),
     [...found].map(([maker, rows]) => list(maker[0], mark(maker[1] ?? '', 20), rows.sort((a, b) => (a.share == null) - (b.share == null) || !!a.old - !!b.old))),
-    list('Your computers', icon('laptop', 20), Object.entries(data.computers).sort(([a], [b]) => (b === 'local') - (a === 'local')).map(computer))]
+    list('Your computers', icon('laptop', 20), Object.entries(data.computers).sort(([a], [b]) => (b === 'local') - (a === 'local')).map(computer)),
+    cost && h('section', { key: 'cost' }, h('h2', 'Last 24 hours'), h('p.soft', cost))]
 }
 
 // ---- Leader ----

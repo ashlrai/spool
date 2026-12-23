@@ -310,7 +310,7 @@ impl Hub<'_> {
     pub fn call(dir: &Path, argv: &[&str], input: &[u8]) -> Result<transport::Output> {
         let mut full: Vec<String> = vec![];
         if accounts::covers(dir) {
-            let me = std::env::current_exe()?;
+            let me = crate::upkeep::program()?;
             full.push(me.to_str().context("expected a UTF-8 path")?.into());
             full.extend(["as".into(), "--".into()]);
         }
@@ -1144,7 +1144,8 @@ fn ended(d: &mut Delivery, dir: &Path, watch: &mut Watch) {
         return;
     };
     if matches!(run.join(), Ok(Ok(true))) {
-        d.then = None;
+        // A merge that came in the meantime still needs its own.
+        d.then = d.then.take().filter(|next| *next != commit);
         d.released = Some(commit.clone());
         d.last = Some((commit, store::now()));
         d.why = None;
@@ -1327,7 +1328,7 @@ pub fn step(
             }
         }
     }
-    if watch.then.is_none() && !d.due.is_empty() {
+    if !d.due.is_empty() {
         // The newest one has all that the others have.
         let sound = |commit: &String| hub.sound(commit).unwrap_or(false);
         if let Some(last) = d.due.iter().rposition(sound) {

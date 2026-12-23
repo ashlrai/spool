@@ -1,7 +1,7 @@
-import { memo, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
+import { memo, useEffect, useLayoutEffect, useRef, type CSSProperties } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Activity, ArrowRight, Boxes, ChartNoAxesCombined, ChevronDown, ChevronsUpDown, CircleCheck, CircleHelp, FolderOpen, GitFork, House, Layers3, ListTodo, Moon, PanelLeft, PanelRight, Play, Plus, RefreshCw, Search, Settings2, SlidersHorizontal, Smartphone, Square, Sun, X, type LucideIcon } from 'lucide-react'
-import { displayName, elapsed, failing, needsYou, nextStatus, running, views } from './model'
+import { displayName, elapsed, failing, nextStatus, running, views } from './model'
 import type { Page, Sheet } from './types'
 import { useSpool, type App } from './useSpool'
 import { Wordmark } from './Spools'
@@ -16,7 +16,10 @@ import { Notices } from './Factories'
 import { Customize } from './Customize'
 import { numbered, placeOf, places, tabsOf, useLayout, type LayoutState, type Place } from './layout'
 import { Mode } from './Mode'
+import { asks } from './Inbox'
+import { useLasting, stood } from './lasting'
 import { Pool } from './Pool'
+import { RenewalLine } from './Renewal'
 import { Dot, IconButton, Kbd, Mark, Spin, Workers } from './ui'
 import './style.css'
 // These views change the base, so they come after it.
@@ -37,8 +40,7 @@ function Navigation({app,state,customize}:{app:App;state:LayoutState;customize:(
   const {nav}=state.layout,here=placeOf(app.page),s=app.snapshot,q=s?.queue,updates=s?.updates??0
   // A hidden place opened from search still shows where you are.
   const shown=nav.order.filter(id=>!nav.hidden.includes(id)||id===here)
-  const waiting=s?needsYou(s):{jobs:0,signIn:[]}
-  const counts:Partial<Record<Place,[number,string]>>={home:[waiting.jobs+waiting.signIn.length,' for you to settle'],live:[q?.counts.running??0,' at work'],work:[q?.counts.queued??0,' queued']}
+  const counts:Partial<Record<Place,[number,string]>>={home:[asks(app).length,' for you to answer'],live:[q?.counts.running??0,' at work'],work:[q?.counts.queued??0,' queued']}
   const tools:[string,LucideIcon,()=>void][]=[
     ['Switch theme',app.theme==='light'?Moon:Sun,()=>app.setTheme(app.theme==='light'?state.layout.night:'light')],
     ['Phone',Smartphone,()=>{if(app.requireTrust())app.open({type:'phone'})}],
@@ -53,7 +55,7 @@ function Navigation({app,state,customize}:{app:App;state:LayoutState;customize:(
     <div className="navList" style={{'--at':shown.indexOf(here!)} as CSSProperties}>
       {shown.map(id=>{const Icon=placeIcons[id],[n,what]=counts[id]??[0,''];return <button className="railLink" key={id} onClick={()=>app.navigate(tabsOf(state.layout,id)[0])}
         aria-label={places[id]} aria-current={here===id?'page':undefined} title={n?places[id]+', '+n+what:places[id]}>
-        <Icon size={17}/><span>{places[id]}</span>{n>0&&<span className={'badge'+(id==='home'?' warn':'')}>{n}</span>}
+        <Icon size={17}/><span>{places[id]}</span>{n>0&&<span className="badge">{n}</span>}
       </button>})}
     </div>
     <Pool app={app} state={state}/>
@@ -115,7 +117,7 @@ function Content({app,state,left,customize}:{app:App;state:LayoutState;left:numb
     case 'memory':case 'network':return <Together app={app}/>
     case 'queue':return <Work key="queue" app={app}/>
     case 'usage':return <UsageView key={app.session?.token} app={app}/>
-    case 'analytics':case 'compute':case 'integrations':case 'models':case 'updates':
+    case 'analytics':case 'spend':case 'compute':case 'integrations':case 'models':case 'updates':
       return <FleetView key={app.session!.token+app.page} app={app}/>
     case 'changes':return <Work key="changes" app={app} changes/>
     case 'improve':return <Improve key={app.session!.token} app={app}/>
@@ -152,7 +154,7 @@ function useLeft(now:number){
 function Desktop(){
   const app=useSpool()
   const state=useLayout(),left=useLeft(app.now)
-  const [editing,setEditing]=useState(false)
+  const [editing,setEditing]=useLasting('customize',false)
   const customize=()=>setEditing(true)
   const stopEditing=()=>{setEditing(false);document.getElementById('customize')?.focus()}
   // In a small window it lies over the page, so the focus goes into it and back to its button.
@@ -197,7 +199,7 @@ function Desktop(){
         <div className="workbench"><Topbar app={app} state={state} leader={app.panel?hideLeader:showLeader}/>
           <Notices app={app}/>
           <Tabs app={app} state={state}/>
-          <main ref={main}><View app={app} state={state} left={left} customize={customize}/></main>
+          <main ref={main}><RenewalLine app={app}/><View app={app} state={state} left={left} customize={customize}/></main>
         </div>
         {app.panel&&<><button className="panelBackdrop" aria-label="Dismiss leader" onClick={hideLeader}/><Leader key={app.session.token} app={app} state={state} close={hideLeader}/></>}
         {editing&&<Customize app={app} state={state} close={stopEditing}/>}
@@ -209,4 +211,8 @@ function Desktop(){
   </Workers.Provider>
 }
 
-createRoot(document.getElementById('root')!).render(<Desktop/>)
+createRoot(document.getElementById('root')!,{onUncaughtError:error=>{
+  console.error(error)
+  // What an older version kept may not fit this one. A reload starts without it.
+  if(stood)location.reload()
+}}).render(<Desktop/>)

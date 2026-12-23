@@ -30,7 +30,6 @@ if not globals().get("READY"):
     _runtime = runpy.run_path(str(Path(__file__).resolve().with_name("runtime.py")))
     globals().update((key, _runtime[key]) for key in _runtime if not key.startswith("_"))
 
-WINDOWS = os.name == "nt"
 LIMIT = 16 * 1024 * 1024
 MAX_ITEMS = 128
 MAX_ROWS = 1024
@@ -342,10 +341,6 @@ def server(child, found):
     raise ValueError()
 
 
-def task(fn, *args):
-    return background(fn, *args)
-
-
 def run_cli(command, cwd, env, deadline, found=None):
     require(time.monotonic() < deadline)
     child = subprocess.Popen(
@@ -369,7 +364,7 @@ def run_cli(command, cwd, env, deadline, found=None):
             require(len(raw) <= LIMIT and child.wait(timeout=1) == 0)
             return raw
 
-    job, exited = task(read), task(child.wait)
+    job, exited = background(read), background(child.wait)
     try:
         # A helper can hold the output open after its CLI has answered and exited.
         timeout = max(0, deadline - time.monotonic())
@@ -434,8 +429,8 @@ def inventory(refresh):
     deadline = time.monotonic() + (LIVE_TIMEOUT if refresh else LOCAL_TIMEOUT)
     sources = {}
     jobs = {
-        ("python_sdks",): task(lambda: {"python_sdks": python_sdks()}),
-        ("node_sdks",): task(lambda: {"node_sdks": node_sdks()}),
+        ("python_sdks",): background(lambda: {"python_sdks": python_sdks()}),
+        ("node_sdks",): background(lambda: {"node_sdks": node_sdks()}),
     }
     for cli, keys in (
         ("codex", ("codex_apps", "codex_plugins", "codex_mcp")),
@@ -443,7 +438,7 @@ def inventory(refresh):
     ):
         binary = executable(cli)
         if refresh and binary:
-            jobs[keys] = task(scan, cli, binary, keys, deadline)
+            jobs[keys] = background(scan, cli, binary, keys, deadline)
         else:
             for key in keys:
                 sources[key] = source("offline" if binary else "missing")

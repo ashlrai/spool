@@ -225,6 +225,7 @@ test('whatever keeps an agent from work is said beside it in plain words, and on
     ['j',probe('cli_missing'),'OfflineIt is not installed'],
     ['k',probe('probe_failed','unknown'),'UnknownThe last check failed'],
     ['l',make('the disk is full where l works'),'BlockedIts disk is full'],
+    ['s',make('Codex 9.9.9 answers in a way that this Spool does not understand'),'BlockedCodex 9.9.9 answers in a way that this Spool does not understand'],
     ['m',make('probe unavailable: m (signed_out)',{provider:'codex',peer:'studio'}),'Needs sign-inRun codex login --device-auth'],
     ['n',make(null),'Ready'],
     // Between two calls, while its checks run, a job still belongs to its agent.
@@ -261,7 +262,7 @@ test('whatever keeps an agent from work is said beside it in plain words, and on
   await expect(row(page,'Codex').locator('.rsState')).toHaveText('Not in useSigned in')
   await expect(row(page,'agent-m').locator('.rsWhat')).toHaveText('On studio')
   await expect(row(page,'studio').locator('.rsState')).toHaveText('Not seen latelyLast seen 2h 1m ago')
-  await expect(page.getByRole('group',{name:'State'})).toHaveText('1 working1 ready1 busy1 not checked5 limited1 needs sign-in6 need a look1 not in use2 off')
+  await expect(page.getByRole('group',{name:'State'})).toHaveText('1 working1 ready1 busy1 not checked5 limited1 needs sign-in7 need a look1 not in use2 off')
   await row(page,'agent-i').locator('.rsName').click()
   await expect(page.getByRole('dialog').locator('.hint')).toHaveText('Its server does not answer. Start it, then choose Check now.')
   await page.keyboard.press('Escape')

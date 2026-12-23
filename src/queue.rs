@@ -1097,14 +1097,44 @@ fn brief(report: &mut Value) {
     report["jobs"] = Value::Array(jobs);
 }
 
+/// A name for the job that does another one again. The app makes the same.
+pub(crate) fn next_name(state: &Path, id: &str) -> String {
+    let first = match id.rsplit_once("-r") {
+        Some((first, n)) if n.parse::<u32>().is_ok() => first,
+        _ => id,
+    };
+    let first = match first.strip_prefix("find-") {
+        Some(hash) if discover::reserved(first) => format!("repair-{}", &hash[..8]),
+        _ => first[..first.len().min(88)].into(),
+    };
+    let jobs = state.join("queue/jobs");
+    let mut names = (2..).map(|n| format!("{first}-r{n}"));
+    names
+        .find(|name| !jobs.join(name).exists())
+        .expect("a name")
+}
+
+/// So many jobs that are over a report lists at most. The app takes no answer
+/// above 32 MiB, and a factory that never rests gets there in weeks.
+const LISTED: usize = 10_000;
+
+/// From when on jobs that ended are among the last so many, and how many ended before.
+fn latest(mut ended: Vec<u64>, most: usize) -> (u64, usize) {
+    ended.sort_unstable();
+    let from = ended.len().checked_sub(most).map_or(0, |n| ended[n]);
+    (from, ended.partition_point(|at| *at < from))
+}
+
 /// Keep historical receipts from an older pool revision out of the current
-/// backlog. Include metadata receipts only when explicitly requested.
+/// backlog. List jobs only when explicitly requested, and of those that are over
+/// only what changed since then. Beside the report are the others that somebody
+/// may have to look at.
 pub(crate) fn activity(
     state: &Path,
     ledger: &Ledger,
     pool_hash: &str,
-    include_jobs: bool,
-) -> Result<Value> {
+    since: Option<u64>,
+) -> Result<(Value, Vec<Value>)> {
     let q = Queue::new(state);
     let (entries, unreadable) = q.entries_at(&Default::default(), Some(ledger))?;
     let active = q.consumer_active()?;
@@ -1115,8 +1145,18 @@ pub(crate) fn activity(
     let mut last_finished = None;
     let mut all_counts = Map::<usize>::new();
     let mut jobs = Vec::new();
+    let over = |e: &Entry| e.closed() && !e.in_hand(ledger);
+    let ended = entries.iter().filter(|e| over(e)).map(|e| e.updated_at);
+    let (from, older) = latest(ended.collect(), LISTED);
+    let listed = |e: &Entry| since.is_some_and(|at| !over(e) || e.updated_at >= at.max(from));
+    let lately = now().saturating_sub(crate::inbox::WEEK);
+    let asks = |e: &Entry| {
+        let ended = e.status == Status::Failed || e.identity.revises.is_some();
+        e.open() || ended && e.updated_at > lately
+    };
+    let mut asking = vec![];
     let rows = spread(&entries, |e| {
-        if include_jobs || e.in_hand(ledger) {
+        if listed(e) || asks(e) || e.in_hand(ledger) {
             q.view(e, ledger, active)
         } else {
             Ok(json!({"status":e.status,"units":e.units}))
@@ -1141,8 +1181,10 @@ pub(crate) fn activity(
         } else if e.open() {
             other_pending += 1;
         }
-        if include_jobs {
+        if listed(e) {
             jobs.push(row);
+        } else if asks(e) {
+            asking.push(row);
         }
     }
     let mut skipped = Map::new();
@@ -1155,10 +1197,12 @@ pub(crate) fn activity(
         "other_pool_pending":other_pending + skipped.len(), "unreadable":unreadable.len()
     });
     q.computers(active, &mut report);
-    if include_jobs {
-        report["jobs"] = Value::Array(jobs);
+    report["jobs"] = Value::Array(jobs);
+    if since.is_some() && older > 0 {
+        report["older"] = json!(older);
+        report["more"] = json!("spool queue status --all");
     }
-    Ok(report)
+    Ok((report, asking))
 }
 
 pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
@@ -1268,5 +1312,19 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
                 _ => unreachable!(),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::latest;
+
+    #[test]
+    fn a_report_lists_the_latest_of_what_ended_and_counts_the_rest() {
+        assert_eq!(latest(vec![], 2), (0, 0));
+        assert_eq!(latest(vec![5, 3], 2), (3, 0));
+        assert_eq!(latest(vec![5, 9, 3, 7], 2), (7, 2));
+        // Those that ended in the same second belong together.
+        assert_eq!(latest(vec![5, 7, 7, 7], 2), (7, 1));
     }
 }

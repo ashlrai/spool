@@ -223,6 +223,8 @@ pub fn worker(
     }
     // Its own folder also holds its temporary files, so it needs no second one.
     work.lend(&mut command)?;
+    // All it starts can tell that no person sits there.
+    command.env(crate::inbox::WORKER, "1");
     if let Some(hands) = hands {
         command.env("SPOOL_APPS", hands);
     }
@@ -287,7 +289,7 @@ pub(crate) fn swift(
         invoke(&argv, cwd, input, timeout_ms, limit, &env)
     };
     ensure!(
-        run(&[TOOLS, "--print-path"], &[], 2_000, 4096)?.success,
+        developer_tools(),
         "Apple's developer tools are missing. Run xcode-select --install"
     );
     run(
@@ -296,6 +298,13 @@ pub(crate) fn swift(
         timeout_ms,
         limit,
     )
+}
+
+/// Whether the programs in /usr/bin that belong to them do more than ask.
+pub(crate) fn developer_tools() -> bool {
+    let ask = [TOOLS.to_owned(), "--print-path".into()];
+    let env = ["HOME".into(), "DEVELOPER_DIR".into()];
+    invoke(&ask, &std::env::temp_dir(), &[], 2_000, 4096, &env).is_ok_and(|out| out.success)
 }
 
 // Unit tests are a Mac without the tools.

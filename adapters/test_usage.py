@@ -222,6 +222,32 @@ if asked:
         self.env["SPOOL_MODELS"] = "1"
         self.check(*args, short=4500)
 
+    def test_what_is_left_of_metas_plan_is_asked_for_without_a_prompt(self):
+        # The frames follow the protocol that Meta publishes. Nobody here has an account.
+        used = {"observedAtMs": int(time.time()) * 1000 + 900, "tier": PRIVATE,
+                "window": {"usedPercent": 37, "resetsAtMs": RESET * 1000 + 5, "windowDurationMins": 300},
+                "weekly": {"usedPercent": 104, "resetsAtMs": RESET * 1000}}
+        answer = """
+assert sys.argv[1:] == ["serve"]
+hello = json.loads(input())
+assert hello == {"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+    "clientInfo":{"name":"spool","version":"1"},"capabilities":{"experimentalApi":True}}}
+print(json.dumps({"jsonrpc":"2.0","id":1,"result":{"museHome":"PRIVATE_PROVIDER_VALUE"}}), flush=True)
+assert json.loads(input()) == {"jsonrpc":"2.0","method":"initialized"}
+assert json.loads(input()) == {"jsonrpc":"2.0","id":2,"method":"usage/refresh","params":{}}
+print(json.dumps({"jsonrpc":"2.0","method":"usage/changed","params":{}}))
+print(json.dumps({"jsonrpc":"2.0","id":2,**%r}), flush=True)
+"""
+        args = (PRIVATE, "muse", "--map", "window=short", "--map", "weekly=week", "--fetch")
+        self.fake_cli("muse", answer % {"result": {"usage": used, "tierName": PRIVATE}})
+        self.check(*args, short=6300, week=0)
+        for silent in ({"result": {}}, {"error": {"code": -32081, "message": PRIVATE}}):
+            self.fake_cli("muse", answer % silent)
+            self.reject(*args, why=NO_READING if "error" in silent else None)
+        # An old count says so itself, and Spool then waits for a newer one.
+        self.fake_cli("muse", answer % {"result": {"usage": {**used, "observedAtMs": 1_700_000_000_000}}})
+        self.assertEqual(json.loads(self.invoke(*args).stdout)["observed_at"], 1_700_000_000)
+
     def test_fetch_agy_fixed_argv_and_empty_stdin(self):
         home = self.fake_cli(
             "agy",

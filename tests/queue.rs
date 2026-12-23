@@ -1648,8 +1648,8 @@ fn uncertain_handoff_preserves_the_last_reply_and_charge_through_settlement() {
     q.define("study-loss", &["a", "b"]);
     let path = q.root().join("study-loss/m.json");
     let mut mission: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    mission["budget"] = json!(3);
-    mission["attempts"] = json!(3);
+    mission["budget"] = json!(2);
+    mission["attempts"] = json!(2);
     fs::write(path, mission.to_string()).unwrap();
     q.json(&["add", "study-loss/m.json", "--id", "study-loss"]);
     let work = ["work", "--all-in", "--learn"];
@@ -1684,7 +1684,7 @@ fn uncertain_handoff_preserves_the_last_reply_and_charge_through_settlement() {
     assert_eq!(held["pending"], true);
     q.invoke(&["retry", "study-loss"], 2);
     assert_eq!(q.json(&work)["finished"], 0);
-    // The synthetic backup has exited. Settlement retains all three debits.
+    // The synthetic backup has exited. Settlement retains both debits.
     raw(&["settle", "q-study-loss", "--workers-stopped"], 0);
     let settled = q.json(&["status", "study-loss"]);
     let final_run = raw(&["status", "q-study-loss"], 1);
@@ -1700,14 +1700,14 @@ fn uncertain_handoff_preserves_the_last_reply_and_charge_through_settlement() {
         assert_eq!(row["pending"], false);
     }
     assert_eq!(q.json(&work)["finished"], 0);
-    assert_eq!(q.calls(), "study-loss a\nstudy-loss a\nstudy-loss b\n");
-    assert_eq!(raw(&["usage"], 0)["spent"], json!({"a":2,"b":1}));
+    assert_eq!(q.calls(), "study-loss a\nstudy-loss b\n");
+    assert_eq!(raw(&["usage"], 0)["spent"], json!({"a":1,"b":1}));
     assert_eq!(running["status"], "running");
     assert_eq!(running["pending"], true);
     for row in [
         &run, &held, &stored, &listed, &final_run, &settled, &recovered, &running,
     ] {
-        assert_eq!(row["units"], 3, "{row}");
+        assert_eq!(row["units"], 2, "{row}");
         assert_eq!(row["handoffs"], 1, "{row}");
         assert_eq!(row["writer"], "a", "{row}");
     }
@@ -2886,7 +2886,7 @@ fn a_comment_is_never_left_out_so_a_job_waits_for_an_agent_with_room() {
 }
 
 #[test]
-fn only_a_verified_job_can_be_sent_back_and_only_under_a_free_id() {
+fn only_a_job_that_ended_can_be_sent_back_and_only_under_a_free_id() {
     let q = Queue::new();
     q.add("good", &["a"], 0);
     q.json(&["work"]);
@@ -2896,11 +2896,10 @@ fn only_a_verified_job_can_be_sent_back_and_only_under_a_free_id() {
         let said = sent["error"].as_str().unwrap();
         assert!(said.contains(why), "{said}");
     };
-    let verified = "only a verified job";
-    refused("bad", "bad-b", "PRIVATE_COMMENT", verified);
+    let ended = "only a verified or failed job";
+    refused("bad", "bad-b", "PRIVATE_COMMENT", ended);
     q.json(&["work"]);
     q.status("bad", "failed", 1);
-    refused("bad", "bad-b", "PRIVATE_COMMENT", verified);
     refused(
         "missing",
         "next",
@@ -2958,9 +2957,26 @@ fn a_job_that_cannot_be_sent_back_says_its_status_and_what_to_do() {
         }
     };
     refused(["bad is queued", "`spool queue note bad`"]);
+    q.json(&["cancel", "bad"]);
+    refused(["bad is cancelled", "again under a new ID"]);
+}
+
+#[test]
+fn a_job_that_failed_is_tried_again_with_what_the_operator_says() {
+    let q = Queue::new();
+    q.add("bad", &["a"], 0);
     q.json(&["work"]);
     q.status("bad", "failed", 1);
-    refused(["bad is failed", "again under a new ID"]);
+    // It left no change to start from, and nobody is told of one.
+    let sent = q.revise("bad", "bad-b", "PRIVATE_COMMENT", 0);
+    assert_eq!(sent["revises"], "bad");
+    q.json(&["work"]);
+    q.status("bad-b", "failed", 1);
+    let run = fs::read_to_string(q.root().join(".spool/runs/q-bad-b/record.json")).unwrap();
+    assert!(!run.contains("earlier_patch"), "{run}");
+    let again = q.revise("bad-b", "bad-c", "PRIVATE_COMMENT", 2);
+    let said = again["error"].as_str().unwrap();
+    assert!(said.contains("`spool queue revise bad --id NEW`"), "{said}");
 }
 
 #[test]
