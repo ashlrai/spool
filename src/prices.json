@@ -1,0 +1,164 @@
+[
+  {
+    "page": "https://platform.claude.com/docs/en/about-claude/pricing",
+    "read": "2026-12-22",
+    "models": {
+      "claude-fable-5-2": [{"input": 8, "cached": 0.2, "written": 10, "written_long": 16, "output": 40}],
+      "claude-fable-5-2-fast": [{"input": 16, "cached": 0.4, "written": 20, "written_long": 32, "output": 80}],
+      "claude-fable-5-1": [{"input": 10, "cached": 0.25, "written": 12.5, "written_long": 20, "output": 50}],
+      "claude-fable-5": [{"input": 10, "cached": 1, "written": 12.5, "written_long": 20, "output": 50}],
+      "claude-mythos-5-2": [{"input": 8, "cached": 0.2, "written": 10, "written_long": 16, "output": 40}],
+      "claude-mythos-5-2-fast": [{"input": 16, "cached": 0.4, "written": 20, "written_long": 32, "output": 80}],
+      "claude-mythos-5-1": [{"input": 10, "cached": 0.25, "written": 12.5, "written_long": 20, "output": 50}],
+      "claude-mythos-5": [{"input": 10, "cached": 1, "written": 12.5, "written_long": 20, "output": 50}],
+      "claude-opus-5-6": [{"input": 4, "cached": 0.2, "written": 5, "written_long": 8, "output": 20}],
+      "claude-opus-5-6-fast": [{"input": 8, "cached": 0.4, "written": 10, "written_long": 16, "output": 40}],
+      "claude-opus-5-5": [{"input": 4, "cached": 0.2, "written": 5, "written_long": 8, "output": 20}],
+      "claude-opus-5-5-fast": [{"input": 8, "cached": 0.4, "written": 10, "written_long": 16, "output": 40}],
+      "claude-opus-5": [{"input": 5, "cached": 0.5, "written": 6.25, "written_long": 10, "output": 25}],
+      "claude-opus-5-fast": [{"input": 10, "cached": 1, "written": 12.5, "written_long": 20, "output": 50}],
+      "claude-opus-4-8": [{"input": 5, "cached": 0.5, "written": 6.25, "written_long": 10, "output": 25}],
+      "claude-opus-4-7": [{"input": 5, "cached": 0.5, "written": 6.25, "written_long": 10, "output": 25}],
+      "claude-opus-4-6": [{"input": 5, "cached": 0.5, "written": 6.25, "written_long": 10, "output": 25}],
+      "claude-opus-4-5": [{"input": 5, "cached": 0.5, "written": 6.25, "written_long": 10, "output": 25}],
+      "claude-sonnet-5-6": [{"input": 2, "cached": 0.1, "written": 2.5, "written_long": 4, "output": 10}],
+      "claude-sonnet-5-5": [{"input": 2, "cached": 0.1, "written": 2.5, "written_long": 4, "output": 10}],
+      "claude-sonnet-5": [{"input": 2, "cached": 0.2, "written": 2.5, "written_long": 4, "output": 10}],
+      "claude-sonnet-4-6": [{"input": 3, "cached": 0.3, "written": 3.75, "written_long": 6, "output": 15}],
+      "claude-haiku-5-5": [{"input": 0.1, "cached": 0.01, "written": 0.125, "written_long": 0.2, "output": 0.5, "long": {"over": 100000, "input": 5, "output": 5}}],
+      "claude-haiku-4-5": [{"input": 1, "cached": 0.1, "written": 1.25, "written_long": 2, "output": 5}]
+    }
+  },
+  {
+    "page": "https://developers.openai.com/api/docs/pricing",
+    "read": "2026-12-22",
+    "models": {
+      "gpt-6.3-astra": [{"input": 8, "cached": 0.4, "written": 10, "written_long": 20, "output": 40, "long": {"over": 272000, "input": 2, "output": 1.5}}],
+      "gpt-6.3-astra-fast": [{"input": 16, "cached": 0.8, "written": 20, "written_long": 40, "output": 80, "long": {"over": 272000, "input": 2, "output": 1.5}}],
+      "gpt-6.2-astra": [{"input": 8, "cached": 0.4, "written": 10, "written_long": 20, "output": 40, "long": {"over": 272000, "input": 2, "output": 1.5}}],
+      "gpt-6.2-astra-fast": [{"input": 16, "cached": 0.8, "written": 20, "written_long": 40, "output": 80, "long": {"over": 272000, "input": 2, "output": 1.5}}],
+      "gpt-6-astra": [{"input": 10, "cached": 1, "written": 12.5, "written_long": 25, "output": 50, "long": {"over": 272000, "input": 2, "output": 1.5}}],
+      "gpt-6-astra-fast": [{"input": 20, "cached": 2, "written": 25, "written_long": 50, "output": 100, "long": {"over": 272000, "input": 2, "output": 1.5}}],
+      "gpt-6.2-sol": [{"input": 2, "cached": 0.1, "written": 2.5, "written_long": 5, "output": 10, "long": {"over": 272000, "input": 2, "output": 1.5}}],
+      "gpt-6.2-sol-fast": [{"input": 4, "cached": 0.2, "written": 5, "written_long": 10, "output": 20, "long": {"over": 272000, "input": 2, "output": 1.5}}],
+      "gpt-6.1-sol": [{"input": 2, "cached": 0.1, "written": 2.5, "written_long": 5, "output": 10, "long": {"over": 272000, "input": 2, "output": 1.5}}],
+      "gpt-6.1-sol-fast": [{"input": 4, "cached": 0.2, "written": 5, "written_long": 10, "output": 20, "long": {"over": 272000, "input": 2, "output": 1.5}}],
+      "gpt-6-sol": [{"input": 2, "cached": 0.2, "written": 2.5, "written_long": 5, "output": 10, "long": {"over": 272000, "input": 2, "output": 1.5}}],
+      "gpt-6-sol-fast": [{"input": 4, "cached": 0.4, "written": 5, "written_long": 10, "output": 20, "long": {"over": 272000, "input": 2, "output": 1.5}}],
+      "gpt-6.1-terra": [{"input": 1, "cached": 0.05, "written": 1.25, "written_long": 2.5, "output": 5, "long": {"over": 272000, "input": 2, "output": 1.5}}],
+      "gpt-6.1-terra-fast": [{"input": 2, "cached": 0.1, "written": 2.5, "written_long": 5, "output": 10, "long": {"over": 272000, "input": 2, "output": 1.5}}],
+      "gpt-6-luna": [{"input": 0.1, "cached": 0.01, "written": 0.125, "written_long": 0.25, "output": 0.5, "long": {"over": 272000, "input": 2, "output": 1.5}}],
+      "gpt-6-luna-fast": [{"input": 0.2, "cached": 0.02, "written": 0.25, "written_long": 0.5, "output": 1, "long": {"over": 272000, "input": 2, "output": 1.5}}],
+      "gpt-5.6-sol": [{"input": 5, "cached": 0.5, "written": 6.25, "written_long": 12.5, "output": 30, "long": {"over": 272000, "input": 2, "output": 1.5}}],
+      "gpt-5.6-sol-fast": [{"input": 10, "cached": 1, "written": 12.5, "written_long": 25, "output": 60, "long": {"over": 272000, "input": 2, "output": 1.5}}],
+      "gpt-5.6-terra": [{"input": 2, "cached": 0.2, "written": 2.5, "written_long": 5, "output": 12, "long": {"over": 272000, "input": 2, "output": 1.5}}],
+      "gpt-5.6-terra-fast": [{"input": 4, "cached": 0.4, "written": 5, "written_long": 10, "output": 24, "long": {"over": 272000, "input": 2, "output": 1.5}}],
+      "gpt-5.6-luna": [{"input": 0.2, "cached": 0.02, "written": 0.25, "written_long": 0.5, "output": 1.2, "long": {"over": 272000, "input": 2, "output": 1.5}}],
+      "gpt-5.6-luna-fast": [{"input": 0.4, "cached": 0.04, "written": 0.5, "written_long": 1, "output": 2.4, "long": {"over": 272000, "input": 2, "output": 1.5}}],
+      "gpt-5.5": [{"input": 5, "cached": 0.5, "output": 30, "long": {"over": 272000, "input": 2, "output": 1.5}}],
+      "gpt-5.5-fast": [{"input": 12.5, "cached": 1.25, "output": 75}],
+      "gpt-5.5-pro": [{"input": 30, "output": 180, "long": {"over": 272000, "input": 2, "output": 1.5}}],
+      "gpt-5.4": [{"input": 2.5, "cached": 0.25, "output": 15, "long": {"over": 272000, "input": 2, "output": 1.5}}],
+      "gpt-5.4-fast": [{"input": 5, "cached": 0.5, "output": 30}],
+      "gpt-5.4-pro": [{"input": 30, "output": 180, "long": {"over": 272000, "input": 2, "output": 1.5}}],
+      "gpt-5.4-mini": [{"input": 0.75, "cached": 0.075, "output": 4.5}],
+      "gpt-5.4-mini-fast": [{"input": 1.5, "cached": 0.15, "output": 9}],
+      "gpt-5.4-nano": [{"input": 0.2, "cached": 0.02, "output": 1.25}],
+      "gpt-5.3-codex": [{"input": 1.75, "cached": 0.175, "output": 14}],
+      "gpt-5.3-codex-fast": [{"input": 3.5, "cached": 0.35, "output": 28}],
+      "gpt-5.2": [{"input": 1.75, "cached": 0.175, "output": 14}],
+      "gpt-5.2-fast": [{"input": 3.5, "cached": 0.35, "output": 28}],
+      "gpt-5.2-pro": [{"input": 21, "output": 168}],
+      "gpt-5.1": [{"input": 1.25, "cached": 0.125, "output": 10}],
+      "gpt-5.1-fast": [{"input": 2.5, "cached": 0.25, "output": 20}],
+      "gpt-4.1": [{"input": 2, "cached": 0.5, "output": 8}],
+      "gpt-4.1-mini": [{"input": 0.4, "cached": 0.1, "output": 1.6}],
+      "gpt-4o": [{"input": 2.5, "cached": 1.25, "output": 10}],
+      "gpt-4o-mini": [{"input": 0.15, "cached": 0.075, "output": 0.6}]
+    }
+  },
+  {
+    "page": "https://aistudio.google.com/docs/pricing",
+    "read": "2026-12-22",
+    "models": {
+      "gemini-4-carbon": [{"input": 4, "cached": 0.2, "output": 20}, {"from": "2027-01-12", "input": 4, "cached": 0.2, "written": 5, "output": 20}],
+      "gemini-4-neon": [{"input": 3, "cached": 0.15, "output": 15}, {"from": "2027-01-12", "input": 3, "cached": 0.15, "written": 3.75, "output": 15}],
+      "gemini-4-hydrogen": [{"input": 1.5, "cached": 0.075, "output": 7.5}, {"from": "2027-01-12", "input": 1.5, "cached": 0.075, "written": 1.875, "output": 7.5}],
+      "gemini-helium": [{"input": 1.5, "cached": 0.075, "output": 7.5}, {"from": "2027-01-12", "input": 1.5, "cached": 0.075, "written": 1.875, "output": 7.5}],
+      "gemini-3.8-flash": [{"input": 0.75, "cached": 0.075, "output": 3.75}, {"from": "2027-01-01", "input": 1.5, "cached": 0.15, "output": 7.5}],
+      "gemini-3.7-flash": "Google's page of prices does not list it.",
+      "gemini-3.6-flash": [{"input": 0.75, "cached": 0.075, "output": 3.75}, {"from": "2027-01-01", "input": 1.5, "cached": 0.15, "output": 7.5}],
+      "gemini-3.5-flash-lite": [{"input": 0.3, "cached": 0.03, "output": 2.5}],
+      "gemini-3.1-pro": [{"input": 2, "cached": 0.2, "output": 12, "long": {"over": 200000, "input": 2, "output": 1.5}}],
+      "gemini-3.1-flash-lite": [{"input": 0.25, "cached": 0.025, "output": 1.5}],
+      "gemini-3-flash": [{"input": 0.5, "cached": 0.05, "output": 3}],
+      "gemini-2.5-flash-lite": [{"input": 0.1, "cached": 0.01, "output": 0.4}]
+    }
+  },
+  {
+    "page": "https://aistudio.google.com/docs/models",
+    "read": "2026-12-22",
+    "models": {
+      "gemini-4-argon": [{"from": "2026-12-15", "input": 4, "cached": 0.2, "output": 20}]
+    }
+  },
+  {
+    "page": "https://docs.grok.com/developers/pricing",
+    "read": "2026-12-22",
+    "models": {
+      "grok-4.7": [{"input": 2, "cached": 0.5, "output": 6, "long": {"over": 199999, "input": 2, "output": 2}}],
+      "grok-4.7-fast": [{"input": 4, "cached": 1, "output": 12, "long": {"over": 199999, "input": 1.5, "output": 1.5}}],
+      "grok-4.6": [{"input": 2, "cached": 0.5, "output": 6, "long": {"over": 199999, "input": 2, "output": 2}}],
+      "grok-4.5": [{"input": 2, "cached": 0.3, "output": 6, "long": {"over": 199999, "input": 2, "output": 2}}],
+      "grok-4.3": [{"input": 1.25, "cached": 0.2, "output": 2.5, "long": {"over": 199999, "input": 2, "output": 2}}],
+      "grok-4.20-multi-agent-0309": [{"input": 1.25, "cached": 0.2, "output": 2.5, "long": {"over": 199999, "input": 2, "output": 2}}],
+      "grok-4.20-0309-reasoning": [{"input": 1.25, "cached": 0.2, "output": 2.5, "long": {"over": 199999, "input": 2, "output": 2}}],
+      "grok-4.20-0309-non-reasoning": [{"input": 1.25, "cached": 0.2, "output": 2.5, "long": {"over": 199999, "input": 2, "output": 2}}]
+    }
+  },
+  {
+    "page": "https://docs.grok.com/build/agents-window/models-and-pricing",
+    "read": "2026-12-22",
+    "models": {
+      "composer-2.5": [{"input": 0.5, "cached": 0.2, "output": 2.5}],
+      "composer-2.5-fast": [{"input": 3, "cached": 0.5, "output": 15}],
+      "grok-4.6-fast": [{"input": 4, "cached": 1, "output": 12}],
+      "grok-4.5-fast": [{"input": 4, "cached": 1, "output": 18}]
+    }
+  },
+  {
+    "page": "https://docs.z.ai/guides/overview/pricing",
+    "read": "2026-12-22",
+    "models": {
+      "glm-5.4": [{"input": 1.4, "cached": 0.26, "output": 4.4}],
+      "glm-5.3": [{"input": 1.4, "cached": 0.26, "output": 4.4}],
+      "glm-5.3-flash": [{"input": 0.15, "cached": 0.03, "output": 0.5}],
+      "glm-5.3-flashx": [{"input": 0.37, "cached": 0.075, "output": 1.25}],
+      "glm-5.3-flashx-legal": [{"input": 0.37, "cached": 0.075, "output": 1.25}],
+      "glm-5.2": [{"input": 1.4, "cached": 0.26, "output": 4.4}],
+      "glm-5.1": [{"input": 1.4, "cached": 0.26, "output": 4.4}],
+      "glm-5": [{"input": 1, "cached": 0.2, "output": 3.2}],
+      "glm-4.7": [{"input": 0.6, "cached": 0.11, "output": 2.2}],
+      "glm-4.7-flashx": [{"input": 0.07, "cached": 0.01, "output": 0.4}],
+      "glm-4.7-flash": [{"input": 0, "output": 0}],
+      "glm-4.6": [{"input": 0.6, "cached": 0.11, "output": 2.2}],
+      "glm-4.5": [{"input": 0.6, "cached": 0.11, "output": 2.2}],
+      "glm-4.5-x": [{"input": 2.2, "cached": 0.45, "output": 8.9}],
+      "glm-4.5-air": [{"input": 0.2, "cached": 0.03, "output": 1.1}],
+      "glm-4.5-airx": [{"input": 1.1, "cached": 0.22, "output": 4.5}],
+      "glm-4.5-flash": [{"input": 0, "output": 0}]
+    }
+  },
+  {
+    "page": "https://docs.devin.ai/desktop/models",
+    "read": "2026-12-22",
+    "models": {
+      "swe-2-1": [{"input": 2, "cached": 0.2, "output": 10}],
+      "swe-2-1-ultrafast": [{"input": 5, "cached": 0.5, "output": 25}],
+      "swe-2": [{"input": 3, "cached": 0.3, "output": 15}],
+      "swe-2-flash": [{"input": 0.1, "cached": 0.01, "written": 0.125, "output": 0.5}],
+      "swe-1-7": "Devin's page names it without a price.",
+      "swe-1-6": "Devin's page names it without a price."
+    }
+  }
+]
