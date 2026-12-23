@@ -501,9 +501,14 @@ class Storage:
     def caches(self, models):
         """The outermost tagged folders below the roots. In one that is in use, look on."""
         found = {}
+        seen = set()
         # The last is what an interrupted build of Spool itself leaves.
         for given in [*(GIVEN["CACHES"] or []), *["~/Library/Application Support/Spool/build-cache"] * MAC]:
             root = os.path.normpath(self.home + given[1:] if given.startswith("~/") else given)
+            marker = os.path.normcase(root)
+            if marker in seen:
+                continue
+            seen.add(marker)
             why = None
             if not os.path.isdir(root):
                 why = "is not there"

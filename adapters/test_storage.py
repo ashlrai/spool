@@ -368,6 +368,22 @@ class StorageTests(unittest.TestCase):
             os.link(folder / "debug/deps/libapp.rlib", folder / "debug/libapp.rlib")
         self.assertEqual(self.sweep()["kinds"], once)
 
+    def test_a_cache_root_listed_twice_is_not_scanned_twice(self):
+        folder = self.target()
+        self.given["CACHES"] = [str(self.work), str(self.work)]
+        scanned = []
+        scandir = os.scandir
+
+        def counting(path):
+            scanned.append(path)
+            return scandir(path)
+
+        models = storage.argparse.Namespace(found={})
+        with self.later(24), patch.object(storage.os, "scandir", counting):
+            rows = list(storage.Storage(60).caches(models))
+        self.assertEqual([row.path for row in rows], [str(folder)])
+        self.assertEqual(scanned.count(str(self.work)), 1)
+
     def test_another_disk_is_left_alone(self):
         folder = self.target()
         look, lstat = storage.Storage.look, os.lstat
