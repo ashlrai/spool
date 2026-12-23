@@ -3,8 +3,9 @@
 `spool improve` keeps a project getting better without being asked. Each round
 takes one part of it and one question, such as "find an input this handles
 wrong". A worker proposes a single change with a test that fails before it and
-passes after it. A worker **on another account** reads the change and says land
-or refuse, and why.
+passes after it. A test that takes four times as long as the last time, and five
+minutes more, counts as one that fails. A worker **on another account** reads the
+change and says land or refuse, and why.
 
 What is accepted runs through every check of the project, together with everything
 accepted so far, and becomes one commit. Several that wait share one run, while the

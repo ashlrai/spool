@@ -2677,7 +2677,7 @@ time.sleep(10)
         .unwrap();
     assert!(!out.status.success());
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains("tests-fail"), "{stdout}");
+    assert!(stdout.contains("tests-hang"), "{stdout}");
     std::thread::sleep(std::time::Duration::from_secs(1));
     assert!(!work.join("escaped").exists());
 }
