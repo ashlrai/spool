@@ -1424,3 +1424,35 @@ fn register_does_not_quote_a_corrupted_binding() {
     f.link("register", "chrome", ID, 2);
     assert!(!f.registry("chrome").exists());
 }
+
+#[test]
+fn prepare_refuses_an_unusable_output_parent_without_starting_python() {
+    let f = Reader::new();
+    let system = "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin";
+    let bin = f.root.join("bin");
+    let log = f.root.join("python-starts");
+    let shim = bin.join("python3");
+    fs::create_dir(&bin).unwrap();
+    fs::write(
+        &shim,
+        format!(
+            "#!/bin/sh\necho start >> '{}'\nPATH={system}\nexport PATH\nexec python3 \"$@\"\n",
+            log.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&shim, fs::Permissions::from_mode(0o700)).unwrap();
+    let mut bad_outs: Vec<String> = (0..10).map(|i| format!("missing-{i}/reader")).collect();
+    bad_outs.push("profile.json/reader".into());
+    for target in bad_outs {
+        let out = f
+            .command(Path::new(env!("CARGO_BIN_EXE_spool")))
+            .env("PATH", format!("{}:{system}", bin.display()))
+            .args(["browser", "prepare", "profile.json", "--out", &target])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{target} {out:?}");
+        let seen = fs::read_to_string(&log).unwrap_or_default();
+        assert_eq!(seen.lines().count(), 0, "{target}");
+    }
+}

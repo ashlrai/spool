@@ -250,11 +250,18 @@ impl Binding {
 }
 
 fn prepare(profile: &Path, out: &Path, pool: &Path) -> Result<Value> {
-    // Refuse a repeated prepare before reading the pool or starting Python.
+    // Refuse a repeated prepare or unusable output parent before starting Python.
     ensure!(
         out.symlink_metadata().is_err(),
         "choose a new, private output directory"
     );
+    let parent = out
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let parent = parent.canonicalize()?;
+    ensure!(parent.is_dir(), "choose a new, private output directory");
+    let out = parent.join(out.file_name().context("expected output directory")?);
     // Only a regular file can be staged. A symlink would copy another file
     // into the reader, and parser errors must not quote its contents.
     let meta = match profile.symlink_metadata() {
@@ -278,13 +285,6 @@ fn prepare(profile: &Path, out: &Path, pool: &Path) -> Result<Value> {
         profile,
     };
     let files = binding.files(&selected)?;
-    let parent = out
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let out = parent
-        .canonicalize()?
-        .join(out.file_name().context("expected output directory")?);
     fs::create_dir(&out).context("choose a new, private output directory")?;
     fs::create_dir(out.join("extension"))?;
     for (name, data) in files {
