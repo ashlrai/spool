@@ -34,10 +34,11 @@ export function Pool({app,state}:{app:App;state:LayoutState}){
     return()=>{window.removeEventListener('pointerdown',outside);window.removeEventListener('keydown',escape,true)}
   },[open])
   const {accounts}=app.snapshot??{},rowIds=shown.join()
-  // How many rows are out of sight. Half of one is not in sight.
+  // How many rows are not wholly in sight. The line that says so takes room itself, and goes where they would fit without it.
   const count=()=>{
-    const box=list.current!.getBoundingClientRect(),rows=[...list.current!.querySelectorAll('.account')].map(e=>e.getBoundingClientRect())
-    const [below,above]=[rows.filter(r=>r.bottom>box.bottom+r.height/2).length,rows.filter(r=>r.top<box.top-r.height/2).length]
+    const el=list.current!,box=el.getBoundingClientRect(),line=root.current!.querySelector('.poolMore')?.clientHeight??0
+    const rows=el.scrollHeight>el.clientHeight+line?[...el.querySelectorAll('.account')].map(e=>e.getBoundingClientRect()):[]
+    const [below,above]=[rows.filter(r=>r.bottom>box.bottom+2).length,rows.filter(r=>r.top<box.top-2).length]
     setMore(was=>was.below===below&&was.above===above?was:{below,above})
   }
   useLayoutEffect(()=>{
@@ -68,7 +69,7 @@ export function Pool({app,state}:{app:App;state:LayoutState}){
         onClick={()=>setOpen(!open)}><Ellipsis size={17}/></button></header>
     {open&&<div className="poolMenu customizeBody" role="group" aria-label="Arrange the resource pool" ref={menu}><PoolSettings app={app} state={state}/></div>}
     <div className="poolList" onKeyDown={keys} onScroll={count} ref={list}>{visible.map(g=>{
-      const {name,rows}=g,ends=numbers(rows).some(l=>l!.ends_at)
+      const {name,rows}=g,known=numbers(rows),ends=known.length>0&&known.every(l=>l!.ends_at)
       return <section key={name} aria-label={name}>
         {!mini&&<h3>{name}{(g===top||ends)&&<><span>{pool.used?'used':'left'}</span><span>{ends?'ends':'resets'}</span></>}</h3>}
         {rows.map(a=><div key={a.id} className={drag===a.id?'moving':undefined} {...row(a.id)}>

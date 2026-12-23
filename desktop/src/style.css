@@ -178,6 +178,10 @@ textarea{resize:vertical}
   .navList{--row:32px;--gap:0px}
   .workspace,.railLink.command{min-height:32px}
   .railLink.command{margin-bottom:8px}
+  .rail .push{flex-basis:4px}
+  .rail .modeButton{min-height:32px}
+  .rail .connection{padding:4px 0 8px}
+  .railTools .iconButton{height:32px}
 }
 .railTools{display:flex;justify-content:space-between;padding:0 4px}
 .railTools button{position:relative}

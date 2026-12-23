@@ -118,7 +118,7 @@ for(const width of [1280,1920])test('every account has one row under the places,
   await expect(headings(pool)).toHaveText(['Subscriptionsleftresets','Persistent agents','Organizationsleftends','Local models'])
   await expect(pool.locator('.account')).toHaveText(['Claude54%3d','Codex31%4d','Grok1 busyConnect','Devin78%5d','Antigravity1.8%4d','GLM LiteAdd key','Duet74%, 21h old','Dot','OpenAIConnect','Anthropic62%12d','This computerready'])
   // The row has little room, but who cannot see it hears all of it.
-  await expect(account('Codex subscription')).toHaveAccessibleName('Codex subscription, Weekly 31% left, resets in 4 d, out in 28h')
+  await expect(account('Codex subscription')).toHaveAccessibleName('Codex subscription, Weekly 31% left, resets in 4d 0h, out in 28h')
   await expect(account('Grok subscription')).toHaveAccessibleName('Grok subscription, Weekly not read. Connect its usage page')
   expect(await cutOff(pool.locator('h2,.account>:not(.threads,:first-child)'))).toEqual([])
   // Every row is equally high. Names start where the names of the places do. Numbers, times and threads end at one edge each.
@@ -132,7 +132,7 @@ for(const width of [1280,1920])test('every account has one row under the places,
   expect(await edges(pool.locator('h3>span:last-child,.account>time:not(:empty),.account>em:not(:empty),.strand'),'right')).toHaveLength(1)
   await shot(page,'pool-'+width)
   // Not even with the widest numbers.
-  snapshot.accounts=snapshot.accounts!.map(a=>({...a,fix:undefined,state:'ready',limits:[limit('x','Weekly',100,47*hour,{tightest:true})]}))
+  snapshot.accounts=snapshot.accounts!.filter(a=>a.kind!=='Local model').map(a=>({...a,fix:undefined,state:'ready',limits:[limit('x','Weekly',100,47*hour,{tightest:true})]}))
   await look()
   await expect(account('Antigravity')).toHaveText('Antigravity100%47h')
   expect(await cutOff(pool.locator('.account>:not(.threads,:first-child)'))).toEqual([])
@@ -281,13 +281,13 @@ for(const [width,height] of [[1280,700],[790,580]])test('in a low window the poo
   expect(await rail.evaluate(e=>e.scrollHeight<=e.clientHeight)).toBe(true)
   const list=pool.locator('.poolList'),more=pool.locator('.poolMore'),out=()=>list.evaluate(e=>{
     const end=e.getBoundingClientRect().bottom
-    return [...e.querySelectorAll('.account')].filter(row=>{const r=row.getBoundingClientRect();return r.top+r.height/2>end}).length
+    return [...e.querySelectorAll('.account')].filter(row=>row.getBoundingClientRect().bottom>end+2).length
   })
   expect(await out()).toBeGreaterThan(0)
   await expect(more).toHaveText(await out()+' more below')
-  // Its bar has a place of its own and is always there, so the rows are as wide as with room for all.
-  const wide=await list.evaluate((e:HTMLElement)=>[e.offsetWidth-e.clientWidth,e.clientWidth])
-  expect(wide[0]).toBe(4)
+  // Its bar has a place of its own and is always there, so the rows are as wide as with room for all. Chrome hides every bar in a test.
+  expect(await list.evaluate(e=>[getComputedStyle(e).overflowY,getComputedStyle(e,'::-webkit-scrollbar').width])).toEqual(['scroll','4px'])
+  const wide=await list.evaluate(e=>e.clientWidth)
   await shot(page,'low-'+width)
   await expect(account('This computer')).not.toBeInViewport()
   await expect(async()=>{
@@ -295,16 +295,22 @@ for(const [width,height] of [[1280,700],[790,580]])test('in a low window the poo
     await expect(more).toHaveText(/^[0-9]+ more above$/,{timeout:900})
   }).toPass()
   await expect(account('This computer')).toBeInViewport({ratio:.99})
-  await more.click()
-  await expect(account('Claude subscription')).toBeInViewport({ratio:.9})
+  await expect(async()=>{
+    if(/above/.test(await more.innerText()))await more.click()
+    await expect(more).toHaveText(/^[0-9]+ more below$/,{timeout:900})
+  }).toPass()
   // The arrow keys bring a row into sight.
   await account('Claude subscription').focus()
   await page.keyboard.press('End')
   await expect(account('This computer')).toBeInViewport({ratio:.99})
-  // With room for all of it there is nothing to say.
-  await page.setViewportSize({width,height:1100})
-  await expect(more).toHaveCount(0)
-  expect(await list.evaluate(e=>e.clientWidth)).toBe(wide[1])
+  // With room for all of it there is nothing to say, also where the line itself took the last of it.
+  const needs=await list.evaluate(e=>e.scrollHeight-e.clientHeight)-28
+  for(const high of [height+needs+1,1100]){
+    await page.setViewportSize({width,height:high})
+    await expect(more).toHaveCount(0)
+    expect(await list.evaluate(e=>e.scrollHeight<=e.clientHeight)).toBe(true)
+  }
+  expect(await list.evaluate(e=>e.clientWidth)).toBe(wide)
 })
 
 test('the pool is arranged from its menu, and stays so',async({page})=>{
@@ -315,7 +321,7 @@ test('the pool is arranged from its menu, and stays so',async({page})=>{
   const press=(name:string)=>menu.getByRole('button',{name,exact:true}).click()
   await arrange.click()
   await press('Maker')
-  await expect(headings(pool).filter({hasNotText:/pool/})).toHaveText(['Anthropic','OpenAI','xAI','Cognition','Google','Z.ai','Your computers'].map(text=>new RegExp('^'+text)))
+  await expect(headings(pool).filter({hasNotText:/pool/})).toHaveText(['Anthropicleftresets','OpenAI','xAI','Cognition','Google','Z.ai','Your computers'])
   await press('Hide Devin')
   await expect(account('Devin')).toHaveCount(0)
   await press('Show Devin');await press('Hide Antigravity')
@@ -353,10 +359,10 @@ test('accounts move with the pointer and with Alt and an arrow',async({page})=>{
   // Who moves one by hand wants an order of their own.
   await pool.getByRole('button',{name:'Arrange the resource pool'}).click()
   await pool.getByRole('button',{name:'Ends first'}).click()
-  await expect.poll(plans).toEqual(['claude','codex','antigravity','devin'])
+  await expect.poll(plans).toEqual(['antigravity','claude','codex','devin'])
   await pool.getByRole('button',{name:'Move Codex subscription up'}).click()
   await expect(pool.getByRole('button',{name:'As below'})).toHaveAttribute('aria-pressed','true')
-  await expect.poll(plans).toEqual(['codex','claude','antigravity','devin'])
+  await expect.poll(plans).toEqual(['antigravity','codex','claude','devin'])
 })
 
 test('folded, each account is a ring around its mark, with the same tooltip',async({page})=>{

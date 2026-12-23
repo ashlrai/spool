@@ -11,21 +11,19 @@
 .poolList{flex:0 1 auto;min-height:0;overflow:hidden scroll;overscroll-behavior:contain;scroll-padding-top:16px;scrollbar-width:auto;scrollbar-color:auto}
 .poolList::-webkit-scrollbar{width:4px}
 .poolList::-webkit-scrollbar-thumb{border-radius:2px;background:var(--edge)}
-.poolList section+section{margin-top:6px}
-.poolList h3{position:sticky;top:0;z-index:1;display:grid;grid-template-columns:minmax(0,1fr) auto minmax(29px,auto);column-gap:12px;padding:0 4px;background:var(--bg);
+.poolList section+section{margin-top:8px}
+.poolList h3{position:sticky;top:0;z-index:1;display:grid;grid-template-columns:minmax(0,1fr) auto minmax(34px,auto);column-gap:8px;padding:0 4px;background:var(--bg);
   font-size:12px;line-height:16px;font-weight:550;letter-spacing:0;color:var(--soft);white-space:nowrap}
 .poolList h3 span{text-align:right;font-weight:430;color:var(--quiet)}
-.account{display:grid;grid-template:18px 6px/28px auto minmax(0,1fr) auto minmax(29px,auto);align-content:center;align-items:center;gap:0 4px;width:100%;height:28px;padding:0 4px;
+.account{display:grid;grid-template:18px 6px/28px auto minmax(0,1fr) auto minmax(37px,auto);align-content:center;align-items:center;gap:0 4px;width:100%;height:28px;padding:0 4px;
   border-radius:9px;text-align:left;font-size:12px;font-weight:430;color:var(--soft);white-space:nowrap;font-variant-numeric:tabular-nums}
 .account.plain{grid-template-rows:18px}
-/* In a usual window all of them are in sight. */
-@media(max-height:920px){.shell:not(.mini) .account{height:26px}}
 .poolList .moving{border-radius:9px}
 .account>:first-child:not(.ring){grid-area:1/1/-1;place-self:center}
 /* The name is the one strong part. */
 .account b{margin-left:4px;overflow:hidden;text-overflow:ellipsis;font-size:13px;font-weight:550;letter-spacing:-.1px;color:var(--ink)}
 .account>:is(small,span:not(.threads,.ring),time,em){text-align:right;font-style:normal}
-.account>small{grid-column:3;overflow:hidden}
+.account>small{grid-column:3;overflow:hidden;margin-right:2px}
 .account>span:not(.threads,.ring){grid-column:4}
 .account>time{grid-column:5}
 .account>em{grid-column:4/-1}
@@ -34,8 +32,14 @@
 /* What is left of the limit to watch, and thinner below it that of the other one. */
 .threads{grid-area:2/2/3/-1;align-self:start;display:grid;gap:1px;margin-left:4px;--thread-width:3px}
 .threads .strand+.strand{--thread-width:2px}
-.poolMore{flex:none;display:flex;align-items:center;gap:8px;height:28px;padding:0 4px 0 11px;border-radius:9px;font-size:12px;font-weight:550;color:var(--link)}
+.poolMore{flex:none;display:flex;align-items:center;justify-content:flex-start;gap:12px;height:28px;padding:0 4px 0 11px;border-radius:9px;font-size:12px;font-weight:550;color:var(--soft)}
 .poolMore:hover{background:var(--hover)}
+/* In a usual window all of them are in sight. */
+@media(max-height:920px){
+  .rail .pool{margin-top:8px}
+  .poolList section+section{margin-top:4px}
+  .account{height:26px}
+}
 
 /* What is left is as long as its share. What is used shows through behind it. */
 .strand{position:relative;height:var(--thread-width,4px)}
@@ -44,8 +48,6 @@
 .strand i{width:calc(var(--left)*1%);min-width:var(--thread-width,4px);transition:width .4s cubic-bezier(.2,.7,.2,1)}
 /* Nobody knows how much there is: only the stitches. */
 .strand.none::before{top:calc(50% - 1px);bottom:calc(50% - 1px);background:repeating-linear-gradient(90deg,var(--faint) 0 4px,var(--clear) 4px 8px);opacity:.75}
-/* Its two limits have its two colors. */
-[data-thread=claude-duet] :is(.strand+.strand,section+section>.strand) i{background:var(--second)}
 
 .poolList>p{padding:4px;font-size:12px}
 .poolList>p .link{font-size:inherit}
@@ -58,14 +60,12 @@
 .mini .poolHead{justify-content:center;padding:0}
 .mini .poolList{scrollbar-width:none}
 .mini .poolList::-webkit-scrollbar{display:none}
-.mini .poolList section+section{margin-top:4px}
 .mini .account{display:block;width:max-content;height:auto;margin:0 auto;padding:4px;border-radius:50%}
 .mini .poolMore{gap:0;justify-content:center;padding:0}
 .mini .account:focus-visible{outline-offset:-1px}
 .pool .ring{display:grid;place-items:center}
 .pool .ring .left{transition:stroke-dasharray .4s cubic-bezier(.2,.7,.2,1)}
 .pool .ring g:not(:only-child) circle{stroke-width:2}
-.pool .ring g+g .left{stroke:var(--second,var(--thread-left))}
 .pool .ring em{position:absolute;right:-2px;top:-2px;width:16px;height:16px;border-radius:50%;background:var(--warn);color:var(--bg);font-size:12px;font-style:normal;font-weight:630;line-height:16px;text-align:center}
 
 /* What the tooltip of an account says. */
