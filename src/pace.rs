@@ -189,6 +189,10 @@ fn project(pool: &Pool, source: Source<'_>, at: u64, readers: &[String], writer:
             notes.push(format!(
                 "group {id} expired at {end}; renew its access and set a later expires_at in the pool, or use another worker"
             ));
+        } else if left < demand.units {
+            notes.push(format!(
+                "group {id} cannot fund one whole attempt; raise its limit in the pool, or use another worker"
+            ));
         }
         accounts.insert(id, left / demand.units);
     }
