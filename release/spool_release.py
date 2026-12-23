@@ -406,8 +406,9 @@ def stage(tag, target, native, engine, output):
             with gzip.GzipFile(fileobj=stream, mode="wb", filename="", mtime=0, compresslevel=1) as archive:
                 with binary.open("rb") as source:
                     shutil.copyfileobj(source, archive)
-        require(hashlib.sha256(gzip.decompress(packed.read_bytes())).hexdigest() == original,
-                "Compressed standalone CLI changed while staging.")
+        with gzip.open(packed, "rb") as stream:
+            require(hashlib.file_digest(stream, "sha256").hexdigest() == original,
+                    "Compressed standalone CLI changed while staging.")
     print(f"Checked {cli} and {desktop}")
 
 
