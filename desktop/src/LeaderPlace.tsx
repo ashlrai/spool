@@ -1,4 +1,4 @@
-import { useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react'
+import { useState, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import { Move, PanelBottom, PanelLeft, PanelRight, PictureInPicture2 } from 'lucide-react'
 import { leaderRange, lowRange, sides, tallRange, type Layout, type LayoutState, type Side } from './layout'
@@ -17,7 +17,6 @@ const shell=()=>box().closest<HTMLElement>('.shell')!
 function follow(e:PointerEvent<HTMLElement>,slide:(m:globalThis.PointerEvent)=>void,stop:()=>void){
   const on=e.currentTarget
   on.setPointerCapture(e.pointerId)
-  // From the first moment, or the drag marks the text beside it.
   document.body.classList.add('resizing')
   const end=()=>{on.removeEventListener('pointermove',slide);on.removeEventListener('lostpointercapture',end);document.body.classList.remove('resizing');stop()}
   on.addEventListener('pointermove',slide);on.addEventListener('lostpointercapture',end)
@@ -75,8 +74,10 @@ export function Head({state,children}:{state:LayoutState;children:ReactNode}){
       flushSync(()=>state.change(at==='float'?{spot}:{side:at,spot:before.spot}))
     })
   }
+  // Or the browser marks the text that the pointer passes.
+  const still=(e:MouseEvent)=>{if(!(e.target as Element).closest('button'))e.preventDefault()}
   const keys=(e:KeyboardEvent)=>{if(e.key==='Escape'&&choosing){e.stopPropagation();setChoosing(false)}}
-  return <div onKeyDown={keys}><div className="leaderTitle" onPointerDown={drag}><h2>Leader</h2><span className="push"/>
+  return <div onKeyDown={keys}><div className="leaderTitle" onPointerDown={drag} onMouseDown={still}><h2>Leader</h2><span className="push"/>
       <button className="iconButton" aria-label="Move leader" title="Move leader, or drag its head" aria-expanded={choosing} onClick={()=>setChoosing(!choosing)}><Move size={16}/></button>
       {children}
     </div>{choosing&&<div className="leaderSides"><Sides state={state} done={()=>setChoosing(false)}/></div>}</div>

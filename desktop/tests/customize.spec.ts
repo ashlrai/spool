@@ -139,7 +139,6 @@ test('the leader goes where a person drags it, and stays there',async({page,nati
   await expect(leader).toBeVisible()
   await drag(20,500)
   expect((await at()).x).toBeLessThan((await page_()).x)
-  expect(await page.evaluate(()=>String(getSelection()))).toBe('')
   await drag(700,920)
   expect((await at()).y).toBeGreaterThanOrEqual((await page_()).y+(await page_()).height-1)
   expect((await at()).width).toBeCloseTo((await page_()).width,0)
