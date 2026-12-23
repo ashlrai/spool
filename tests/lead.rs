@@ -1206,10 +1206,12 @@ fn a_claimed_response_says_how_to_continue_without_a_new_call() {
     // A claim outlives its turn, so --resume cannot help here.
     let run = format!(".spool/runs/{}", first["id"].as_str().unwrap());
     fs::remove_dir_all(f.dir.path().join(run)).unwrap();
-    let err = f.cli(&args, "", 2);
-    let message = err["error"].as_str().unwrap();
-    assert!(message.contains("under a new --id"), "{message}");
-    assert!(!message.contains("--resume"), "{message}");
+    for cmd in [args.to_vec(), [&args[..], &["--resume"]].concat()] {
+        let err = f.cli(&cmd, "", 2);
+        let message = err["error"].as_str().unwrap();
+        assert!(message.contains("under a new --id"), "{message}");
+        assert!(!message.contains("--resume"), "{message}");
+    }
     assert_eq!(f.calls(), calls);
 }
 
