@@ -499,6 +499,15 @@ fn app(cli: Cli) -> Result<Value> {
         Command::News {
             action: news::Action::Advisories { lockfile, fixes },
         } => return news::advisories(&lockfile, fixes),
+        Command::News {
+            action:
+                news::Action::Repair {
+                    project,
+                    package,
+                    advisory,
+                    fixed,
+                },
+        } => return news::repair(&project, &package, &advisory, &fixed),
         other => other,
     };
     if matches!(cmd, Command::CheckVerdict) {
