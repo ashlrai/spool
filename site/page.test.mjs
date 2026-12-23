@@ -183,7 +183,6 @@ describe('site pages', { concurrency: 6 }, () => {
   test('Less motion means none, until somebody asks for it', () => withPage({ viewport: { width: 390, height: 844 }, reducedMotion: 'reduce' }, async page => {
     await expect(page.locator('.story canvas.seen').first()).toHaveCSS('opacity', '1')
     assert.deepEqual(await moving(page), [false, false, false, false])
-    await expect(page.locator('.reels .full')).toHaveCount(0)
     await page.getByRole('button', { name: 'Show it moving' }).click()
     assert.deepEqual(await moving(page), [true, true, true, true])
   }))
@@ -206,21 +205,18 @@ describe('site pages', { concurrency: 6 }, () => {
     for (const img of await page.locator('.hole img').all()) await expect.poll(() => img.evaluate(el => el.naturalWidth)).toBeGreaterThan(700)
   }))
 
-  test('Further down the page winds the thread, and each spool unwinds once it is seen', () => withPage(phone, async page => {
+  test('Further down the page winds the thread', () => withPage(phone, async page => {
     const wound = () => page.locator('.turns').evaluate(el => Number(el.style.getPropertyValue('--wound')))
     const to = (name, edge) => page.evaluate(([name, edge]) => {
       const { top, bottom } = document.querySelector(name).getBoundingClientRect()
       scrollBy({ top: { top, bottom }[edge] - innerHeight / 2, behavior: 'instant' })
     }, [name, edge])
     assert.equal(await wound(), 0)
-    await expect(page.locator('.reels .full')).toHaveCount(await page.locator('.reels li').count())
     await to('.turns', 'top')
     await expect.poll(wound).toBeGreaterThan(.05)
     assert.ok(await wound() < .6)
     await to('.turns', 'bottom')
     await expect.poll(wound).toBe(1)
-    await to('.reels li', 'top')
-    await expect(page.locator('.reels li').first()).not.toHaveClass(/full/)
   }))
 
   test('A phone loads little before anybody scrolls', async () => {

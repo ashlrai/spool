@@ -522,13 +522,6 @@ function story(canvas) {
   }
   const wind = () => turns.style.setProperty('--wound', calm ? 1 : clamp((scrollY + innerHeight * .7 - length[0]) / length[1]))
   new ResizeObserver(lay).observe(turns)
-  // The spools are full until somebody sees them. Then each unwinds to what is left of its plan.
-  const reels = all('.reels li')
-  if (!calm) for (const el of reels) el.classList.add('full')
-  const unwind = new IntersectionObserver(list => {
-    for (const {target, isIntersecting} of list) if (isIntersecting) target.classList.remove('full')
-  }, {threshold: .6})
-  for (const el of reels) unwind.observe(el)
 
   const load = (image, src) => new Promise(done => { image.onload = image.onerror = done; image.src = src })
   async function begin() {
