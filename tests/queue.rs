@@ -14,9 +14,9 @@ import json, sys, time
 from pathlib import Path
 root = Path(__file__).parent
 name = sys.argv[1]
-def wait_for_release():
+def wait_for_release(*markers):
     deadline = time.monotonic() + 15
-    while not (root / "release").exists():
+    while not any((root / name).exists() for name in ("release", *markers)):
         if time.monotonic() > deadline:
             sys.exit(3)
         time.sleep(0.02)
@@ -53,7 +53,7 @@ lost_backup = job == "study-loss" and name == "b"
 if lost_backup:
     (root / "backup.started").touch()
 if job in ("hold", "interrupted") or lost_backup or (root / "gate-worker").exists():
-    wait_for_release()
+    wait_for_release("release-" + job)
 if lost_backup:
     print('{"version":1,"status":"uncertain","stage":"terminal"}')
     sys.exit(70)
@@ -2303,12 +2303,14 @@ fn the_standby_waits_for_the_lease_and_hands_back_at_a_checkpoint() {
     assert!(returned.try_wait().unwrap().is_none());
     assert_eq!(q.calls(), "interrupted a\nhold b\n");
 
-    fs::write(q.root().join("release"), "").unwrap();
+    fs::write(q.root().join("release-hold"), "").unwrap();
     assert!(standby.wait().unwrap().success());
     assert!(returned.wait().unwrap().success());
     assert_eq!(q.json(&["status"])["consumer_active"], false);
     assert_eq!(q.calls(), "interrupted a\nhold b\nreturned a\n");
     assert!(q.root().join("hold.finished").exists());
+    assert_eq!(q.json(&["status", "interrupted"])["pending"], true);
+    fs::write(q.root().join("release"), "").unwrap();
     for (job, worker) in [("interrupted", "a"), ("hold", "b"), ("returned", "a")] {
         let events = q.events(job);
         let dispatches: Vec<_> = events.iter().filter(|e| e["event"] == "dispatch").collect();
