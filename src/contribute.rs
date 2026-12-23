@@ -459,6 +459,7 @@ fn ask(
                 role: "writer".into(),
                 total_units: u64::from(resource.units),
                 until: Some(at + CALL_MS / 1000 + 60),
+                first: false,
             };
             booked = ledger.pending.insert(run.clone(), call).is_none();
         }
