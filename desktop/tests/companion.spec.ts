@@ -55,6 +55,7 @@ test('it says in words what it shows, a click opens Spool and a drag moves it',a
 })
 
 test('it draws while agents work, and nothing while they rest or motion is reduced',async({page})=>{
+  await page.emulateMedia({reducedMotion:'no-preference'})
   await open(page,work)
   await expect.poll(()=>drawn(page)).toBeGreaterThan(5)
   await page.emulateMedia({reducedMotion:'reduce'})
