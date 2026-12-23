@@ -46,15 +46,15 @@ dialog[open]:focus-visible,.leaderSize:focus-visible,.customize:focus-visible{ou
 .modelEvidence[open],.chats>.chatList,.chats>form,.chats>.phonePair,.chats>.phoneStep{width:100%}
 .modelEvidence>div time{font-size:11.5px;color:var(--soft)}
 .rsState>span:not(.status){grid-column:1/-1}
-.bsNone,.modelRoute+.modelRoute,.modelSources details+details,.modelEntry+.modelEntry,.proposalRow+.proposalRow,.proposalFiles details+details,.tmRow+.tmRow,.tmRequest+.tmRequest,.arrange li+li,.story li+li,.chatList li+li,.rsList .rsRow+.rsRow,.traceCall,.record,.spentPanel details+details{border-top:1px solid var(--rule)}
+.bsNone,.modelRoute+.modelRoute,.modelSources details+details,.modelEntry+.modelEntry,.proposalRow+.proposalRow,.proposalFiles details+details,.tmRow+.tmRow,.tmRequest+.tmRequest,.arrange li+li,.chatList li+li,.rsList .rsRow+.rsRow,.traceCall,.record{border-top:1px solid var(--rule)}
 .factoryRow,.factoryRow .iconButton,.shell .leader,.rsGroup{position:relative}
-.modelChoice .status,.modelChoice .secondary,.stepName code{font-size:11.5px}
+.modelChoice .status,.modelChoice .secondary{font-size:11.5px}
 .modelChoice .status,.routes td *{white-space:normal}
 .modelSources summary:focus-visible,.md pre:focus-visible,.chatRow:focus-visible{outline-offset:-3px}
 .modelEntry code,.chats>*{max-width:100%}
 .tmRelay>.btn{justify-self:start}
 .proposalIdentity,.proposalTransfer h3,.proposalWarning,.proposalFiles summary>span,.tmOrigin,.tmOrigin h3,.dyes,p.noteTo{display:flex;align-items:center;gap:8px}
-.proposalPins .proposalProof,.lanePanel+.caption,.story+.btn,.steps .btn,.timeSpent>.caption{margin-top:10px}
+.proposalPins .proposalProof{margin-top:10px}
 .pvSeen,.pvWorkers .inlineName span{white-space: nowrap}
 .pvSearch input::-webkit-search-cancel-button,.pvFeedback:empty{display: none}
 .pvRows button:not(:first-child),.pvLine + .pvLine,.pvLines > .caption{border-top: 1px solid var(--rule)}

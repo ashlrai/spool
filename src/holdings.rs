@@ -282,7 +282,7 @@ pub(crate) fn list(
     let mut mates = BTreeMap::<&str, &Value>::new();
     for (name, mate) in &team {
         let own = kind(mate)
-            .map(|n| id(n))
+            .map(id)
             .filter(|id| !mates.contains_key(id));
         mates.insert(own.unwrap_or(name), mate);
     }

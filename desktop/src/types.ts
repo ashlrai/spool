@@ -83,6 +83,8 @@ export type Snapshot = {
   actions:Record<string,{readers:string[];writer:string}>; eligible_actions:Record<string,Grant>;
   mix:{calls:Record<string,number>};
   queue:{counts:Counts; all_counts:Counts; units:number; consumer_active:boolean; stopping:boolean; paused:boolean; other_pool_pending:number; unreadable:number; ready_plans:number; last_verified_at:number|null; jobs:Job[]; awake?:Awake
+    // New jobs wait while a program is updated. until is when that wait ends.
+    hold?:{reason:'update'; until:number}
     /** Jobs that ended longer ago than the ten thousand that are listed. */
     older?:number
     // Starts again after each shift, until somebody stops it. The last one can have failed.
@@ -176,7 +178,7 @@ export type Operation =
   | {op:'menuBar';on?:boolean}
   | {op:'restart';page:{kept:Record<string,unknown>;scroll?:number};seen:boolean}
   | {op:'resumed'}
-  | {op:'updateItself';on:boolean}
+  | {op:'updateItself';on?:boolean}
   | {op:'switch';worker:string;on:boolean}
   | {op:'analytics';days:number}
   | {op:'activity';minutes:number}

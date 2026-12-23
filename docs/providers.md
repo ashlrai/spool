@@ -15,7 +15,8 @@ cd my-pool
 ```
 
 The first command writes the files and contacts nobody. Enter the new folder before
-running commands that use `pool.json`. Then follow the steps printed by `spool init`.
+running commands that use `pool.json`. Skip the printed `cd` step if you are already
+inside that folder; follow the remaining steps.
 [Start](start.md) shows the whole way with real output.
 
 ## Choose the accounts
