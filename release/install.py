@@ -273,7 +273,7 @@ def digest(path):
     regular(path)
     result = hashlib.sha256()
     with path.open("rb") as file:
-        for chunk in iter(lambda: file.read(128 * 1024), b""):
+        for chunk in iter(lambda: file.read(4 * MIB), b""):
             result.update(chunk)
     return result.hexdigest()
 

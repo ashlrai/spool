@@ -381,6 +381,38 @@ class UpdateTests(unittest.TestCase):
             with self.assertRaisesRegex(OSError, "flush failed"):
                 updater.sync_file(asset)
 
+    def test_digest_reads_large_files_in_multi_mebibyte_chunks(self):
+        asset = self.home / "large-file"
+        asset.write_bytes(b"x" * (4 * updater.MIB) + b"y")
+        expected = sha(asset.read_bytes())
+        sizes = []
+        original = Path.open
+
+        class Reader:
+            def __init__(self, stream):
+                self.stream = stream
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                self.stream.close()
+                return False
+
+            def read(self, size=-1):
+                sizes.append(size)
+                return self.stream.read(size)
+
+        def observe(path, mode):
+            stream = original(path, mode)
+            if path == asset and mode == "rb":
+                return Reader(stream)
+            return stream
+
+        with patch.object(Path, "open", observe):
+            self.assertEqual(updater.digest(asset), expected)
+        self.assertEqual(len(sizes), 3)
+
     def test_adopt_standalone_then_upgrade_and_restore_local_identity(self):
         running = self.home / "local-engine"
         running.write_bytes(native_binary(self.target, b"spool 0.9.0\n"))
