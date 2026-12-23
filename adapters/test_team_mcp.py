@@ -246,6 +246,9 @@ print(json.dumps(packet))
         # of Python, Spool and the pool, and for the options.
         script = Path(m.__file__).read_text(encoding="utf-8")
         self.assertLess(len(subprocess.list2cmdline([script]).encode("utf-16-le")) // 2, 29500)
+        argv = ["python.exe", "-B", "-I", "-S", "-c", script, "--spool", "spool.exe", "--pool", "pool.json",
+                "--expect-pool", SCOPE, "--actor", "alice", "--proposal", "repair", "--contribute", "--structured"]
+        self.assertLess(len(subprocess.list2cmdline(argv).encode("utf-16-le")) // 2, 32767)
 
     def test_legacy_requires_completed_initialization(self):
         for version in m.LEGACY:

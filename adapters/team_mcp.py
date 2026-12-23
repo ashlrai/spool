@@ -234,8 +234,7 @@ def message(row, actor):
     if row.get("reply_to") is not None:
         require(matches(row["reply_to"], KEY) and row["reply_to"] != row["id"])
         value["reply_to"] = row["reply_to"]
-    # A relay may be read, but its body is external content. Keep the warning
-    # on a malformed or partially upgraded response.
+    # Relay bodies are external content; keep the warning on partial responses.
     reserved = matches(row["id"], RELAY)
     if reserved or "relay" in row:
         relay = row.get("relay")
@@ -249,8 +248,7 @@ def message(row, actor):
 
 
 def project(result, op, actor, scope, offset):
-    # An upgraded CLI must not show an agent more. Select known fields only
-    # and fail the entire page on a binding mismatch.
+    # Project known fields only and fail the whole page on a binding mismatch.
     require(number(result["version"], 1, 1) and result["pool_sha256"] == scope)
     revision = result["revision"]
     require(number(revision, 1))
@@ -287,8 +285,7 @@ def project(result, op, actor, scope, offset):
 
 
 def proposal_view(row, actor, proposal, fields):
-    # The CLI revalidates the offer and writable set on every call. Never
-    # forward a larger envelope, another task or a private path.
+    # Never forward a larger envelope, another task or a private path.
     common = {"version", "agent", "id", "request_sha256"}
     require(isinstance(row, dict) and number(row.get("version"), 1, 1)
             and row.get("agent") == actor and row.get("id") == proposal
@@ -310,8 +307,7 @@ def proposal_view(row, actor, proposal, fields):
 
 
 def program(path):
-    """Whether this can be started. A client stays connected for days, and
-    meanwhile an update can put a newer one there."""
+    """Whether this can be started; an update may replace it mid-session."""
     return (stat.S_ISREG(path.lstat().st_mode) and os.access(path, os.X_OK)
             and (os.name != "nt" or path.suffix.lower() == ".exe"))
 
@@ -339,8 +335,7 @@ class Native:
         env = {"SYSTEMROOT": os.environ["SYSTEMROOT"]} if os.name == "nt" else {}
         child = subprocess.Popen(argv, cwd=self.spool.parent, env=env, shell=False, stdin=subprocess.PIPE,
                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-        # Drain with a hard byte cap. The reader owns both pipe objects so a
-        # stalled CLI cannot block the stdio loop from accepting cancellation.
+        # Drain with a byte cap so a stalled CLI cannot block cancellation.
         output = []
 
         def exchange():
@@ -437,8 +432,7 @@ class Server:
                     if self.structured and text is not view:
                         value["structuredContent"] = view
             except Exception as problem:
-                # A killed process could have committed its local edit. Never
-                # auto-retry it or project a private panic/CLI diagnostic.
+                # Never auto-retry a killed write or leak CLI diagnostics.
                 message = ("Proposal unconfirmed. Check the assigned request and its local receipt."
                            if self.proposal is not None else
                            "Team operation unconfirmed. Check access, pool revision and the local record.")
