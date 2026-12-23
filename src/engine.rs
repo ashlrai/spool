@@ -20,6 +20,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde_json::json;
 use std::{
     borrow::Cow,
+    collections::HashMap,
     fs,
     path::Path,
     sync::{Arc, Mutex, PoisonError},
@@ -338,6 +339,21 @@ pub(crate) fn planned<'a>(
 /// How the account of this worker is paid.
 fn billing<'a>(pool: &'a Pool, key: &str) -> &'a str {
     &pool.groups[&pool.resources[key].group].billing
+}
+
+/// How many lines a change adds and how many it takes away. One that only moves
+/// within its file counts as neither.
+fn lines(before: &Map<String>, after: &Map<String>) -> (u64, u64) {
+    let mut more = HashMap::<_, i64>::new();
+    for (files, n) in [(before, -1), (after, 1)] {
+        for (name, text) in files {
+            for line in text.lines() {
+                *more.entry((name, line)).or_default() += n;
+            }
+        }
+    }
+    let sum = |sign: i64| more.values().map(|n| (n * sign).max(0) as u64).sum();
+    (sum(1), sum(-1))
 }
 
 // Called inside change(). Project the handoff at the reader reservation's
@@ -1132,6 +1148,11 @@ impl Engine<'_> {
                 .map(|key| (key.clone(), &self.pool.resources[key].group))
                 .collect::<Map<_>>()
         );
+        detail["billing"] = json!(
+            keys.iter()
+                .map(|key| (key.clone(), billing(self.pool, key)))
+                .collect::<Map<_>>()
+        );
         detail["worker_units"] = json!(
             keys.iter()
                 .map(|key| (key.clone(), self.pool.resources[key].units))
@@ -1177,8 +1198,10 @@ impl Engine<'_> {
         let mut lost = None;
         let ledger = Ledger::load(self.state)?;
         for ((id, key), (result, elapsed_ms, said)) in ids.iter().zip(keys).zip(results) {
+            // However it ended, it cost something, and the price needs the model.
             let used = |mut detail: serde_json::Value| {
                 name::note(&mut detail, &self.pool.resources[key], &said, &ledger);
+                crate::trace::note_used(&mut detail, dir, event, key);
                 detail
             };
             match result {
@@ -1693,6 +1716,9 @@ impl Engine<'_> {
             // Unchanged files are not checked again.
             if changed {
                 detail["sandboxed"] = json!(sandboxed);
+                let (added, removed) = lines(&self.files, &files);
+                detail["added"] = json!(added);
+                detail["removed"] = json!(removed);
             }
             if let Some(how) = crash {
                 detail["crashed"] = json!(how);
@@ -1712,6 +1738,21 @@ impl Engine<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_that_only_moved_is_no_new_line() {
+        let files = |files: &[(&str, &str)]| -> Map<String> {
+            let own = |(name, text): &(&str, &str)| (name.to_string(), text.to_string());
+            files.iter().map(own).collect()
+        };
+        let before = files(&[("a", "one\ntwo\ntwo\nthree\n"), ("b", "same\n")]);
+        let after = files(&[("a", "three\none\ntwo\nfour\nfive\n"), ("b", "same\n")]);
+        assert_eq!(lines(&before, &after), (2, 1));
+        // In another file it is new.
+        let moved = files(&[("a", "same\n"), ("b", "")]);
+        let from = files(&[("a", ""), ("b", "same\n")]);
+        assert_eq!(lines(&from, &moved), (1, 1));
+    }
 
     #[test]
     fn quota_receipts_require_a_bounded_unambiguous_object_and_terminal_code() {
