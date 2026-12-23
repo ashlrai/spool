@@ -163,6 +163,7 @@
     "tests/bus.rs",
     "tests/chromium_bridge.py",
     "tests/community.rs",
+    "tests/cores.rs",
     "tests/corpus.rs",
     "tests/declined.rs",
     "tests/desktop_bundle.py",

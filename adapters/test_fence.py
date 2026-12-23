@@ -445,7 +445,8 @@ class ServerTests(unittest.TestCase):
         self.assertFalse(failed)
 
     def test_calls_run_side_by_side(self):
-        self.call(1, command="until [ -e go ]; do sleep 0.1; done; echo first")
+        # It gives up by itself. A test that is stopped cannot always take it along.
+        self.call(1, command="until [ -e go ] || [ $((n += 1)) -gt 300 ]; do sleep 0.1; done; [ -e go ] && echo first")
         self.call(2, command="touch go")
         said = {one["id"]: one["result"]["content"][0]["text"] for one in (self.hear(), self.hear())}
         self.assertEqual(said, {1: "Exit code 0.\nfirst\n", 2: "Exit code 0.\n"})
