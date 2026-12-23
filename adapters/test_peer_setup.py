@@ -590,3 +590,9 @@ class PeerSetupTests(unittest.TestCase):
         stage.write_bytes(b"half a worker")
         self.call("upgraded", BEFORE, PAYLOAD, current=AFTER, backup=BEFORE)
         self.assertEqual(set(self.folder.iterdir()), {self.worker, self.backup})
+
+    def test_works_uses_fixed_ps_path_not_env_path(self):
+        with patch.object(peer.sys, "platform", "darwin"), \
+                patch.object(peer.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, b"")) as run:
+            self.assertFalse(self.works())
+        self.assertEqual(run.call_args.args[0][0], "/bin/ps")

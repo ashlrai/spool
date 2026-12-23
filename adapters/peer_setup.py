@@ -155,7 +155,7 @@ def works():
     """Whether an agent is at work here. It reads its files as it goes."""
     name = os.fsencode(f"{FOLDER}/{WORKER}")
     if sys.platform != "linux":
-        return name in subprocess.run(["ps", "-ax", "-o", "args="], stdin=subprocess.DEVNULL,
+        return name in subprocess.run(["/bin/ps", "-ax", "-o", "args="], stdin=subprocess.DEVNULL,
                                       capture_output=True, timeout=20, check=True).stdout
     # A small Linux has no ps.
     for number in filter(str.isdecimal, os.listdir("/proc")):
