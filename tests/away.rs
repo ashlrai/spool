@@ -379,18 +379,14 @@ fn a_change_is_proven_there_while_this_computer_is_full() {
         "{told}{}",
         String::from_utf8_lossy(&said.stderr)
     );
-    // With the change, and twice without it at most.
-    let log = place.read("log");
-    assert!(
-        log.starts_with("there\nthere\n") && !log.contains("here\nhere"),
-        "{log}"
-    );
+    // With the change and without it.
+    assert_eq!(place.read("log"), "there\nthere\n");
 }
 
 #[test]
 fn a_change_that_is_not_proven_there_is_proven_here() {
-    let hangs = "! there || { echo $$ > \"$top/pid\"; sleep 60; }";
-    for test in ["! there", hangs] {
+    let hangs = "there && { echo $$ > \"$top/pid\"; sleep 60; }";
+    for test in ["there && exit 1", hangs] {
         let place = Place::new(&[("code", "broken"), ("test", PROOF)]);
         let args = change(&place, &format!("{test}\ngrep -q fixed code.sh"));
         let args: Vec<_> = args.iter().map(String::as_str).collect();
@@ -410,7 +406,8 @@ fn a_change_that_is_not_proven_there_is_proven_here() {
             "{}",
             String::from_utf8_lossy(&said.stderr)
         );
-        assert!(place.read("log").lines().any(|line| line == "here"));
+        // Once there, and here with the change and without it.
+        assert_eq!(place.read("log"), "there\nhere\nhere\n");
         if test == hangs {
             until(|| !alive(&place));
         }
