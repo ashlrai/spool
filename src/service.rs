@@ -882,14 +882,10 @@ impl Keeper<'_> {
     fn finish(&self, name: &str, mut run: Run, status: ExitStatus) -> Result<()> {
         let line = run.last_line();
         let told: Value = serde_json::from_str(&line).unwrap_or_default();
-        let error = (!status.success()).then(|| {
-            let error = match told["error"].as_str() {
-                Some(error) => error,
-                // Nothing that it said can be about the signal that ended it.
-                None if line.is_empty() || status.code().is_none() => &status.to_string(),
-                None => &line,
-            };
-            error.chars().take(500).collect()
+        let error = (!status.success()).then(|| match told["error"].as_str() {
+            Some(error) => error.chars().take(500).collect(),
+            // Nothing that it said can be about the signal that ended it.
+            None => cause(&status, &line),
         });
         // One that was asked to end, or had less time than that, was not quick.
         let quick =
@@ -964,13 +960,7 @@ impl Keeper<'_> {
                 let mut error = told(&out.stderr)["error"].take();
                 if error.is_null() && !out.status.success() {
                     let said = String::from_utf8_lossy(&out.stderr);
-                    let said = said.trim();
-                    let why = if said.is_empty() || out.status.code().is_none() {
-                        out.status.to_string()
-                    } else {
-                        said.chars().take(500).collect()
-                    };
-                    error = json!(why);
+                    error = json!(cause(&out.status, said.trim()));
                 }
                 (told(&out.stdout), error)
             }
@@ -978,6 +968,15 @@ impl Keeper<'_> {
         };
         self.log(json!({"event":"upkeep", "status":done["status"], "error":error}));
         Ok(())
+    }
+}
+
+/// Why a command that failed ended, in at most 500 letters.
+fn cause(status: &ExitStatus, said: &str) -> String {
+    if said.is_empty() || status.code().is_none() {
+        status.to_string()
+    } else {
+        said.chars().take(500).collect()
     }
 }
 
