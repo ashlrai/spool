@@ -250,7 +250,7 @@ jobs:
             ${{ runner.temp }}/checks/habits.json
           key: passed-${{ matrix.name }}-${{ github.sha }}-${{ github.run_attempt }}
 
-  # The organization gets five Macs and twenty other computers at once, for everybody's
+  # The organization gets sixty computers at once, five of them Macs, for everybody's
   # requests. So Macs and Windows check what is on `main`: a release needs them green,
   # and a red one becomes a job. In 250 runs, Windows alone found seven faults.
   mac:
