@@ -284,8 +284,9 @@ impl Factory {
     fn row(&self, all: &[Self]) -> Value {
         let state = self.state();
         let jobs = || -> Result<Value> {
+            let ledger = Ledger::load(&state)?;
             let pool: Pool = read(&self.pool)?;
-            queue::activity(&state, &Ledger::load(&state)?, &hash(&pool)?, None)
+            queue::activity(&state, &ledger, &hash(&pool)?, None)
                 .map(|(jobs, _)| jobs)
         };
         // A newer Spool can work with a pool that this one cannot read. Then

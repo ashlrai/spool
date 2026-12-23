@@ -516,3 +516,26 @@ fn a_record_with_a_relative_pool_is_not_listed() {
     assert_eq!(here.list()[0]["name"], "steady");
     assert_eq!(here.records(), 1);
 }
+
+#[cfg(unix)]
+#[test]
+fn ten_factories_without_readable_state_are_listed_without_opening_their_pools() {
+    let here = Computer::new();
+    let dirs: Vec<_> = (0..10)
+        .map(|n| here.factory(&format!("quiet{n}")))
+        .collect();
+    for dir in &dirs {
+        fs::write(dir.join(".spool"), "{").unwrap();
+        here.run(dir, &["factories"]);
+    }
+    for dir in &dirs {
+        let pool = dir.join("pool.json");
+        fs::remove_file(&pool).unwrap();
+        let made = Command::new("mkfifo").arg(&pool).status().unwrap();
+        assert!(made.success());
+    }
+
+    let rows = here.list();
+    assert_eq!(rows.len(), 10);
+    assert!(rows.iter().all(|row| row["state"] == "unreadable"));
+}
