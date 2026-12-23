@@ -132,6 +132,27 @@ class VerifiedCommentTests(unittest.TestCase):
         ok = ci_verified.upsert_pr_comment("ashlrai/spool", "123", "body", "tok", opener=opener)
         self.assertFalse(ok)
 
+    def test_one_issue_is_open_while_main_is_red(self):
+        def run(results, known):
+            calls = []
+
+            def opener(req, timeout=20):
+                calls.append((req.get_method(), req.full_url.rpartition("/")[2], json.loads(req.data or b"{}")))
+                return FakeResponse(known)
+
+            body = f"{ci_verified.MARKER}\nengine/sandbox failed"
+            ci_verified.tell_main("ashlrai/spool", body, set(results), "tok", opener=opener)
+            return [(method, where, sent.get("state"), sent.get("labels")) for method, where, sent in calls[1:]]
+
+        mine = {"number": 7, "body": ci_verified.MARKER}
+        other = {"number": 6, "body": None}
+        self.assertEqual(run(["success", "failure"], [other]), [("POST", "issues", None, ["agent ready"])])
+        self.assertEqual(run(["success", "failure"], [other, mine]), [("PATCH", "7", None, ["agent ready"])])
+        self.assertEqual(run(["success"], [other, mine]), [("PATCH", "7", "closed", None)])
+        self.assertEqual(run(["success"], [other]), [])
+        # A run that somebody stopped says nothing about `main`.
+        self.assertEqual(run(["success", "cancelled"], [mine]), [])
+
     def test_windows_helpers_extract_failure_and_exact_command(self):
         excerpt = windows.failure_excerpt("compiling...\nrunning 2 tests\nFAIL: test_alpha\ndetails")
         self.assertTrue(excerpt.startswith("FAIL: test_alpha"))
