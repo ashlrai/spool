@@ -229,7 +229,13 @@ impl Part {
             return None;
         }
         let holds = self.role == "StaticText" || self.takes_text();
-        let own = self.value.as_deref().filter(|v| holds && !v.is_empty());
+        let own = self
+            .value
+            .as_deref()
+            .filter(|v| holds && !v.is_empty())
+            .or_else(|| {
+                (self.role == "StaticText" && !self.name.is_empty()).then_some(self.name.as_str())
+            });
         own.or_else(|| self.kids.iter().find_map(Part::first))
     }
 

@@ -771,6 +771,43 @@ fn a_named_part_with_no_role_word_has_no_leading_space() {
     assert!(shown.contains("\n  \"Send\" @"), "{shown}");
 }
 
+#[test]
+fn static_text_without_value_sets_numbered_rows_apart() {
+    let row = |name: &str| view::Part {
+        role: "Row".into(),
+        kids: vec![view::Part {
+            role: "StaticText".into(),
+            name: name.into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let table = view::Part {
+        role: "Table".into(),
+        kids: vec![row("Order 1"), row("Order 2")],
+        ..Default::default()
+    };
+    let window = view::Part {
+        role: "Window".into(),
+        name: "Shop".into(),
+        kids: vec![table],
+        ..Default::default()
+    };
+    let look = view::Look {
+        windows: vec![window],
+        ..Default::default()
+    };
+    let view = view::View::new(look, 200);
+    let places: Vec<_> = view
+        .lines
+        .iter()
+        .filter(|l| l.part.role == "Row")
+        .map(|l| l.place.as_str())
+        .collect();
+    assert_eq!(places.len(), 2);
+    assert_ne!(places[0], places[1]);
+}
+
 /// A window with a field, a password, a popup, a button, a text, a page and a list
 /// that is longer than what one look reads.
 #[cfg(target_os = "macos")]
