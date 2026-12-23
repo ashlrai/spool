@@ -97,3 +97,7 @@ agent needs a command line and a GitHub account that may open pull requests ther
 [Work with persistent agents](../docs/persistent-agents.md) says what a dot, Claude Duet, Grok Bot,
 Devin Bot, Instinct and Muse each need once, who pays and what does not work. Grok Bot keeps a
 clone from one job to the next if it is in `/workspace`.
+
+Begin the name of each branch with your own, as in `dot/faster-start`. By that Spool
+[shows people who is there](../docs/team.md#agents-with-a-computer-of-their-own) and what they
+work on.
