@@ -766,6 +766,27 @@ fn cancelling_a_plan_with_a_dangling_symlink_registration_retracts_its_child() {
 }
 
 #[test]
+fn registration_explains_how_to_recover_from_an_unrecorded_job() {
+    let d = Shift::new(&["fix"]);
+    fs::create_dir_all(d.root().join(".spool/queue/jobs/seq-fix-1")).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(d.root())
+        .args(["queue", "advance", "fix/plan.json", "--id", "fix", "--enqueue"])
+        .output()
+        .unwrap();
+    let error = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(out.status.code(), Some(2), "{error}");
+    assert!(
+        error.contains("unrecorded job seq-fix-1 blocks registration"),
+        "{error}"
+    );
+    assert!(
+        error.contains("register again with a different --id"),
+        "{error}"
+    );
+}
+
+#[test]
 fn drifted_plan_leaves_the_open_index_when_claim_invalidates_it() {
     let d = Shift::blocked();
     let path = d.root().join("fix/solution.py");

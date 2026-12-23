@@ -157,9 +157,11 @@ pub(super) fn register(p: &Producer) -> Result<Value> {
     // A manual producer may have crashed after publishing its next job
     // but before recording it. Never adopt a job without a plan binding.
     for index in promoted..item.checks {
+        let job = key(id, index);
         ensure!(
-            !q.path(&key(id, index)).try_exists()?,
-            "plan job ID already used"
+            !q.path(&job).try_exists()?,
+            "unrecorded job {} blocks registration; register again with a different --id",
+            job
         );
     }
     let open = open_dir(q);
