@@ -293,10 +293,7 @@ fn non_unicode_ci_env_keeps_priority_and_does_not_wait() {
     let _core = place.hold("0");
     let mut ci = Command::new(env!("CARGO_BIN_EXE_spool"));
     place.set(&mut ci, "app", &["check", "--all"]);
-    let mut child = ci
-        .env("CI", OsStr::from_bytes(b"\xff"))
-        .spawn()
-        .unwrap();
+    let mut child = ci.env("CI", OsStr::from_bytes(b"\xff")).spawn().unwrap();
     let start = Instant::now();
     let done = loop {
         if child.try_wait().unwrap().is_some() {
