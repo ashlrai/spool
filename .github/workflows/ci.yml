@@ -140,11 +140,25 @@ jobs:
             built-Windows-v2-${{ matrix.part }}-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}-
             built-Windows-v2-${{ matrix.part }}-
       - if: steps.seen.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/windows-passed
+          key: passed-Windows-${{ matrix.part }}-${{ github.sha }}-${{ github.run_attempt }}
+          restore-keys: |
+            passed-Windows-${{ matrix.part }}-${{ github.sha }}-
+            passed-Windows-${{ matrix.part }}-
+      - if: steps.seen.outputs.cache-hit != 'true'
         run: python -B tests/windows.py ${{ matrix.part }}/4
         # The disk with the checkout is the faster one.
         env:
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
+          SPOOL_WINDOWS_MEMORY: ${{ runner.temp }}/windows-passed
+      - if: always() && steps.seen.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/windows-passed
+          key: passed-Windows-${{ matrix.part }}-${{ github.sha }}-${{ github.run_attempt }}
       - if: steps.seen.outputs.cache-hit != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
