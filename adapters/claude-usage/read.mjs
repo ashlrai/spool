@@ -89,11 +89,6 @@ export function observation(report, options, now) {
     if (row.kind === "weekly_all" && scope == null) {
       id = "claude-week";
     } else if (row.kind === "session" && scope == null) {
-      if (!options.dual) {
-        throw told(
-          `Your plan also has a limit for a few hours. ${AGAIN} with claude-cli-dual in place of claude-cli.`,
-        );
-      }
       id = "claude-short";
     } else if (
       row.kind === "weekly_scoped" &&
@@ -112,6 +107,11 @@ export function observation(report, options, now) {
     windows[id] = reading(row, now);
   }
   check(windows["claude-week"]);
+  if (!options.dual && windows["claude-short"]) {
+    throw told(
+      `Your plan also has a limit for a few hours. ${AGAIN} with claude-cli-dual in place of claude-cli.`,
+    );
+  }
   if (options.dual && !windows["claude-short"]) {
     throw told(
       `Your plan has only a limit for the week. ${AGAIN} with claude-cli in place of claude-cli-dual.`,

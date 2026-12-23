@@ -695,6 +695,25 @@ test("an unexpected session window blocks the weekly profile, dual requires both
   assert.equal(observation(two, { dual: true }, 1).windows["claude-short"].remaining_bps, 0);
 });
 
+test("validate all limits before advising a switch to claude-cli-dual", () => {
+  assert.throws(
+    () => observation(report([short, week]), {}, 1),
+    (err) => err.constructor.name === "Told" && /claude-cli-dual/.test(err.message),
+  );
+  for (const limits of [
+    [short],
+    [short, { ...week, kind: "other" }],
+    [short, { ...week, percent: 101 }],
+    [week, { ...short, resets_at: "1970-01-01T00:00:00Z" }],
+    [week, short, short],
+  ]) {
+    assert.throws(
+      () => observation(report(limits), {}, 1),
+      (err) => err.constructor === Error,
+    );
+  }
+});
+
 function weeklyReading(fields, now = 1) {
   return observation(report([{ ...week, ...fields }]), {}, now).windows["claude-week"];
 }
