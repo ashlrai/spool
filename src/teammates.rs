@@ -2,7 +2,7 @@
 //! starts none of them, and nobody can ask them how they are. So it says only what
 //! they left themselves: a branch, a pull request, a signed comment or a file.
 use crate::{
-    queue::improve::{Hub, line},
+    queue::improve::{gh, line},
     show,
     spec::{Map, Pool, identifier, read},
     store::{now, save, saved},
@@ -193,7 +193,7 @@ fn ask(dir: &Path, project: &str, branches: &[&String]) -> Result<Value> {
     ];
     let mut argv = vec!["gh", "api", "graphql"];
     argv.extend(fields.iter().flat_map(|field| ["-f", field]));
-    let out = Hub::call(dir, &argv, &[]).ok().filter(|out| out.success);
+    let out = gh(dir, &argv).ok().filter(|out| out.success);
     let said: Value = serde_json::from_slice(&out.context(FAILED)?.stdout).context(FAILED)?;
     let found = &said["data"]["repository"];
     ensure!(found.is_object(), FAILED);

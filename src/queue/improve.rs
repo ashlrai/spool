@@ -21,7 +21,6 @@ use super::{
 };
 use crate::{checks, transport};
 pub(super) use issues::unlinked;
-pub(crate) use ship::Hub;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::mpsc::{Receiver, channel},
@@ -518,6 +517,11 @@ pub fn check_verdict() -> Result<Value> {
         std::process::exit(1);
     }
     Ok(json!({"version":1,"status":"judged"}))
+}
+
+/// Ask GitHub something as the operator.
+pub(crate) fn gh(dir: &Path, argv: &[&str]) -> Result<transport::Output> {
+    ship::Hub::call(dir, argv, &[])
 }
 
 /// One plain line. A worker's words become a commit title or part of a request.
