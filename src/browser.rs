@@ -261,9 +261,13 @@ fn prepare(profile: &Path, out: &Path, pool: &Path) -> Result<Value> {
     );
     // Only a regular file can be staged. A symlink would copy another file
     // into the reader, and parser errors must not quote its contents.
-    let meta = profile
-        .symlink_metadata()
-        .map_err(|_| anyhow::anyhow!("invalid browser profile"))?;
+    let meta = match profile.symlink_metadata() {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            anyhow::bail!("No browser profile at {}", profile.display());
+        }
+        Err(_) => anyhow::bail!("invalid browser profile"),
+    };
     ensure!(meta.is_file(), "invalid browser profile");
     let profile: Profile = read(profile).map_err(|_| anyhow::anyhow!("invalid browser profile"))?;
     let pool = pool.canonicalize()?;
