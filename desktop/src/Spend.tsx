@@ -58,7 +58,7 @@ function Days({report,spend}:{report:AnalyticsReport;spend:Spending}){
 const tables = {models:'Models',accounts:'Accounts',jobs:'Jobs'}
 function Where({spend,snapshot}:{spend:Spending}&Pick<ReportProps,'snapshot'>){
   const [by,setBy]=useState<keyof typeof tables>('models'), [shown,more]=useMore(12,50,by)
-  const all:[string,ReactNode,Row][]=by==='models'?spend.models.map(m=>[[m.model,m.effort,m.fast].join(),<span className="inlineName" title={(m.name??'')+' ('+m.model+')'}><Brand id={m.mark??m.model} size={19}/><span>{m.name??m.model}</span></span>,m])
+  const all:[string,ReactNode,Row][]=by==='models'?spend.models.map(m=>[[m.model,m.effort,m.fast].join(),<span className="inlineName" title={m.name?m.name+' ('+m.model+')':m.model}><Brand id={m.mark??m.model} size={19}/><span>{m.name??m.model}</span></span>,m])
     :Object.entries(spend[by]).map(([id,r])=>{
       const account=by==='accounts'?snapshot.accounts?.find(a=>a.groups.includes(id)):undefined
       return [id,by==='jobs'?pretty(id):<span className="inlineName" title={account?.name??id}><Brand id={account?.mark??id} size={19}/><span>{account?.name??id}</span></span>,r]

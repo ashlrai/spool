@@ -59,6 +59,7 @@ test('what plans include and what was paid are never one number, and what brough
   await expect(chart).toHaveAttribute('aria-valuetext',/, \$32\.00 brought something, \$8\.00 for nothing$/)
   // The dearest first. Nothing is not the same as unknown.
   await expect(rows(page,'Models')).toHaveText(['Opus 5.6 high$88.404$22.10$10.00+24 −3','Haiku 5.5<$0.010—$0—','Qwen$04—$0—','new-1—4———'])
+  await expect(page.getByTitle('Opus 5.6 high (claude-opus-5-6)')).toBeVisible()
   await page.getByRole('button',{name:'Jobs',exact:true}).click()
   await expect(rows(page,'Jobs')).toHaveText(/^Model qualification/)
   await page.getByRole('button',{name:'Accounts',exact:true}).click()
@@ -72,14 +73,20 @@ test('what plans include and what was paid are never one number, and what brough
 })
 
 test('money that was only paid is no estimate, and without a price the tokens speak',async({page,native})=>{
-  let paid=true
+  let more:object={paid_micro_usd:3_100_000}
   const some={calls:2,finished:1,tokens:86_900_000}
-  await open(page,native,(_,days)=>paid?{total:{...some,paid_micro_usd:3_100_000}}:{total:{...some,unpriced_calls:2},
-    days:[{...some,day_start:days[5]},{...some,day_start:days[6]}],models:[{calls:1,model:'silent',unpriced_calls:1},{...some,model:'claude-opus-5-6',unpriced_calls:1}]})
+  await open(page,native,(_,days)=>({total:{...some,...more},
+    days:[{...some,day_start:days[5]},{...some,day_start:days[6]}],models:[{calls:1,model:'silent',unpriced_calls:1},{...some,model:'claude-opus-5-6',unpriced_calls:1}]}))
   await expect(page.locator('.lead')).toHaveText('$3.10 paid with keys')
   expect((await said(page))[1]).toMatch(/^For the work of [^,]+\.$/)
-  paid=false
-  await page.getByRole('button',{name:'Refresh spend'}).click()
+  // The largest sum is the answer.
+  const refresh=page.getByRole('button',{name:'Refresh spend'})
+  more={paid_micro_usd:3_100_000,included_micro_usd:1_200_000}
+  await refresh.click()
+  await expect(page.locator('.intro p').nth(1)).toHaveText(/, at API prices\. Also about \$1\.20, included in your plans\.$/)
+  await expect(page.locator('.lead')).toHaveText('$3.10 paid with keys')
+  more={unpriced_calls:2}
+  await refresh.click()
   await expect(page.locator('.lead')).toHaveText('86.9M tokens, without a price')
   await expect(page.getByRole('slider',{name:'Tokens over time'})).toHaveAttribute('aria-valuetext',/, 86\.9M tokens$/)
   await expect(page.getByRole('columnheader')).toHaveText(['Model','Tokens','Passed','Lines of each'])
