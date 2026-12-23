@@ -2,11 +2,14 @@ import { useLasting } from './lasting'
 import { Brand, brandKey, workerMarks } from './brands'
 import { createContext, useContext, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
-import { Check, ChevronRight, CircleDot, Command, LoaderCircle, Monitor, Network, Search, X, type LucideIcon } from 'lucide-react'
+import { Check, ChevronRight, CircleDot, Command, LoaderCircle, Monitor, Network, Search, X, type LucideIcon, Activity, Boxes, ChartNoAxesCombined, House, ListTodo } from 'lucide-react'
 import { toolOf, why } from './inventory'
+import type { Place } from './layout'
 import { agentColor, jobName, jobNumber, jobState, pretty, usesOf, workerName, workerState, worksWith } from './model'
 import type { Snapshot } from './types'
 import type { App } from './useSpool'
+
+export const placeIcons:Record<Place,LucideIcon>={home:House,live:Activity,work:ListTodo,resources:Boxes,insights:ChartNoAxesCombined}
 
 export function IconButton({text,icon:Icon,run,active=false,busy=false,disabled=false}:{text:string;icon:LucideIcon;run:()=>void;active?:boolean;busy?:boolean;disabled?:boolean}){
   return <button type="button" className={'iconButton'+(active?' active':'')} aria-label={text} title={text} onClick={run} disabled={disabled||busy}>
@@ -14,13 +17,12 @@ export function IconButton({text,icon:Icon,run,active=false,busy=false,disabled=
   </button>
 }
 export function SearchBox({app,what}:{app:App;what:string}){
-  return <label className="search"><Search size={15}/><input placeholder={'Filter '+what} type="search" aria-label={'Filter '+what}
+  return <label className="search"><Search size={15}/><input placeholder="Filter" type="search" aria-label={'Filter '+what}
     value={app.query} onChange={e=>app.setQuery(e.target.value)}/></label>
 }
 export function Switch({name,on,run,disabled=false,title}:{name:string;on:boolean;run:(on:boolean)=>void;disabled?:boolean;title?:string}){
   return <button type="button" role="switch" className="switch" aria-checked={on} aria-label={name} title={title} disabled={disabled} onClick={()=>run(!on)}/>
 }
-/** How wide an element is now, for what a style sheet cannot decide. */
 /** How wide an element is. A step spares a view that only needs a rough idea. */
 export function useWidth<T extends HTMLElement>(start:number,step=1){
   const ref=useRef<T>(null),[width,setWidth]=useState(start)
