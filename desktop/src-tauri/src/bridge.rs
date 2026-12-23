@@ -850,9 +850,13 @@ impl Bridge {
                 ws.trusted()?;
                 self.keys(&ws, keys)
             }
-            Request::Compute { refresh } => {
+            Request::Compute { refresh, cores } => {
                 ws.trusted()?;
                 let mut args = vec!["compute", "--all"];
+                let cores = cores.map(|n| n.to_string());
+                if let Some(cores) = &cores {
+                    args.extend(["--cores", if cores == "0" { "auto" } else { cores }]);
+                }
                 if ws.access.all_in {
                     args.push("--fleet")
                 }

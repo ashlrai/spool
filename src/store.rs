@@ -562,6 +562,7 @@ impl Ledger {
         for key in self.pending.values().flat_map(|p| &p.groups) {
             *active.entry(key.clone()).or_default() += 1;
         }
+        let others = active.clone();
         let mut groups = vec![];
         for key in keys {
             let r = &pool.resources[key];
@@ -583,6 +584,10 @@ impl Ledger {
             if let Some(until) = self.paused_until(&r.group, at) {
                 anyhow::bail!("group {} paused until {}", r.group, clock(until, at));
             }
+            ensure!(
+                !pool.waits(key, &others),
+                "another model works on the computer of {key}"
+            );
             let count = active.entry(r.group.clone()).or_default();
             ensure!(*count < g.slots, "no free slots in {}", r.group);
             *count += 1;
