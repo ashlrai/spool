@@ -14,7 +14,10 @@ without it. A check that fails without any of them is nobody's fault: `trouble` 
 `spool improve status` names it, and Spool tries again every five minutes. With
 [`ship`](#give-it-full-authority) most checks run on GitHub instead.
 
-One question is different: say the same in less code. It needs no new test and
+One question asks for a leap: ten times fewer steps, calls or kept bytes, not ten
+percent, with a test that counts them. That change may be as large as it has to be.
+
+Another one is different: say the same in less code. It needs no new test and
 may not touch the ones there are. The change has to leave fewer lines and fewer
 characters of code, not counting comments, and the second worker looks for any
 input that would now end differently. `lines` in `spool improve status` is what
