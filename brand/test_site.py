@@ -509,7 +509,8 @@ class Site(unittest.TestCase):
         read = lambda name: json.loads((REPO / f"adapters/{name}.json").read_text())
         table, others = read("agents"), read("works")
         programs = {row["program"]: row["name"] for row in reversed(table) if row.get("program")}
-        alone = [row for row in table if row.get("kind") == "persistent"]
+        # A persistent agent that is a coding agent, too, is shown once, there.
+        alone = [row for row in table if row.get("kind") == "persistent" and row["name"] not in programs.values()]
         wanted = [list(programs.values()), alone, read("workbenches"), others["models"], others["chat"], others["places"]]
         parts = re.findall("<section><div><h3>([^<]+)</h3><p>([^<]+)</p></div><ul>(.*?)</ul></section>", page)
         self.assertEqual(len(parts), len(wanted))
