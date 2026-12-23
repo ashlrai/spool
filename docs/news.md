@@ -139,6 +139,27 @@ module when OSV lists no fix. A failed test produces no patch. Go repair
 reports say reachability is unknown. To propose or publish passing patches,
 see [Improve](improve.md#propose-tested-npm-repairs).
 
+## Test Cargo repairs
+
+```sh
+spool news repair path/to/crate --ecosystem cargo example-crate RUSTSEC-2026-0001 1.2.3
+spool news repair path/to/crate --ecosystem cargo --all
+```
+
+Use Git and Cargo on Linux or macOS. Start with a standalone package with
+committed `Cargo.toml` and version 3 or 4 `Cargo.lock`. Spool repairs exact
+direct crates.io requirements written as strings, such as
+`example-crate = "=1.2.2"`. It skips path and Git pins and does not repair
+vendored projects or projects with Cargo source configuration.
+
+Each candidate gets its own checkout of the scanned commit, Cargo home,
+and build directory. Spool reports a lockfile format upgrade from 3 to 4 if
+Cargo makes one. It rejects patches if another locked package changes or if
+`cargo test --locked` fails or runs no passing tests. Run this only if
+you trust the project's tests. The report suggests removing or replacing the
+crate when OSV lists no fix and says reachability is unknown. Cargo repair
+proposals and PR delivery are not supported yet.
+
 ## Have it read for you
 
 ```sh

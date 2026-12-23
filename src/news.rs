@@ -182,6 +182,7 @@ pub struct Repair {
 pub(crate) enum RepairEcosystem {
     Npm,
     Go,
+    Cargo,
 }
 
 /// The operator's mission decides everything a job may touch or run.
@@ -879,9 +880,11 @@ pub fn repair(options: &Repair) -> Result<Value> {
     };
     run_repair(
         &options.project,
+        options.ecosystem,
         match options.ecosystem {
             RepairEcosystem::Npm => "--npm-repair",
             RepairEcosystem::Go => "--go-repair",
+            RepairEcosystem::Cargo => "--cargo-repair",
         },
         &[package, advisory, fixed],
         20 * 60_000,
@@ -892,9 +895,11 @@ pub fn repair(options: &Repair) -> Result<Value> {
 pub(crate) fn repair_batch(project: &Path, ecosystem: RepairEcosystem) -> Result<Value> {
     run_repair(
         project,
+        ecosystem,
         match ecosystem {
             RepairEcosystem::Npm => "--npm-repair-all",
             RepairEcosystem::Go => "--go-repair-all",
+            RepairEcosystem::Cargo => "--cargo-repair-all",
         },
         &[],
         60 * 60_000,
@@ -904,6 +909,7 @@ pub(crate) fn repair_batch(project: &Path, ecosystem: RepairEcosystem) -> Result
 
 fn run_repair(
     project: &Path,
+    ecosystem: RepairEcosystem,
     flag: &str,
     pins: &[&str],
     timeout: u64,
@@ -911,14 +917,31 @@ fn run_repair(
 ) -> Result<Value> {
     ensure!(
         cfg!(unix),
-        "repair needs Git and npm or Go on macOS or Linux"
+        "repair needs Git and the ecosystem toolchain on macOS or Linux"
     );
-    let path = std::env::var_os("PATH").context("repair needs Git and npm or Go on PATH")?;
+    let path =
+        std::env::var_os("PATH").context("repair needs Git and the ecosystem toolchain on PATH")?;
     let path = std::env::join_paths(std::env::split_paths(&path).filter(|dir| dir.is_absolute()))?;
-    ensure!(!path.is_empty(), "repair needs Git and npm or Go on PATH");
+    ensure!(
+        !path.is_empty(),
+        "repair needs Git and the ecosystem toolchain on PATH"
+    );
     security_report(
         |child| {
             child.env("PATH", path).arg(flag).arg(project).args(pins);
+            if matches!(ecosystem, RepairEcosystem::Cargo) {
+                let rustup = std::env::var_os("RUSTUP_HOME")
+                    .map(PathBuf::from)
+                    .or_else(|| {
+                        std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".rustup"))
+                    });
+                if let Some(rustup) = rustup.and_then(|path| std::path::absolute(path).ok()) {
+                    child.env("RUSTUP_HOME", rustup);
+                }
+                if let Some(toolchain) = std::env::var_os("RUSTUP_TOOLCHAIN") {
+                    child.env("RUSTUP_TOOLCHAIN", toolchain);
+                }
+            }
         },
         timeout,
         limit,

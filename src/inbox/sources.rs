@@ -2,8 +2,8 @@
 //! contacts nobody.
 use super::*;
 use crate::{
-    access, fleet::LOCAL, hands, holdings, kit, lead, offers, queue, report::countdown, service,
-    show::usd, sign_ins, store::Ledger, team, topology, trace::long, upkeep,
+    access, fleet::LOCAL, hands, holdings, kit, lead, offers, queue, rehearsal, report::countdown,
+    service, show::usd, sign_ins, store::Ledger, team, topology, trace::long, upkeep,
 };
 use std::{cell::OnceCell, collections::BTreeMap, time::UNIX_EPOCH};
 
@@ -44,6 +44,7 @@ pub(super) fn all(pool: &Pool, state: &Path, book: &Book, data: &Value) -> Vec<E
         See::queue,
         See::computers,
         See::sign_ins,
+        See::outgrown_tools,
         See::credits,
         See::page,
         See::endings,
@@ -583,6 +584,55 @@ impl<'a> See<'a> {
         };
         let soon = self.sign_ins_that_end(&out);
         out.into_iter().map(entry).chain(soon).collect()
+    }
+
+    fn outgrown_tools(&self) -> Vec<Entry> {
+        let ledger = Ledger::load(self.state).unwrap_or_default();
+        let mut tools = BTreeMap::<_, (_, Vec<_>)>::new();
+        for (id, worker) in &self.pool.resources {
+            if !worker.disabled
+                && !ledger.off.contains(id)
+                && let Some((host, tool)) = sign_ins::place(self.pool, id)
+                && let Some(why) = rehearsal::outgrown(&ledger, self.pool, id)
+            {
+                tools
+                    .entry((host, tool))
+                    .or_insert((why, vec![]))
+                    .1
+                    .push(id);
+            }
+        }
+        tools
+            .into_iter()
+            .map(|((host, tool), (why, ids))| {
+                let waiting = self
+                    .stuck()
+                    .iter()
+                    .filter(|(row, mission)| {
+                        row["reason"] == "no_eligible_route"
+                            && ids
+                                .iter()
+                                .any(|id| mission.permits(id, &self.pool.resources[*id]))
+                    })
+                    .count();
+                Entry {
+                    provider: Some(tool.into()),
+                    host: Some(host.into()),
+                    waiting,
+                    answers: vec![Answer::open(
+                        "See updates",
+                        "updates",
+                        &["upkeep", "status"],
+                    )],
+                    ..Entry::new(
+                        "outgrown",
+                        &format!("{tool}-{host}"),
+                        format!("{} is too new on {}.", topology::title(tool), on(host)),
+                        format!("{why}. Update Spool or use a version of the tool it understands."),
+                    )
+                }
+            })
+            .collect()
     }
 
     /// Those that nobody has to renew yet, once, and early enough that no job waits.
