@@ -5,8 +5,9 @@
 //! and can be remembered for as long as they stay the same. Every agent,
 //! worktree and branch shares that memory.
 use crate::{
+    cores,
     spec::{Map, command_ok, hash, read, source_path},
-    store::{lock, now, save},
+    store::{cache, lock, now, save, wait},
     transport,
 };
 use anyhow::{Context, Result, ensure};
@@ -62,7 +63,8 @@ pub struct Options {
     /// One share of the checks, such as `2/3`, for computers that split them.
     #[arg(long, value_name = "K/N", value_parser = share)]
     part: Option<(usize, usize)>,
-    /// Processor cores to use. The default is whatever other work leaves free.
+    /// Processor cores to use, whatever else runs here. Without this, checks that nobody
+    /// watches in a terminal take turns with the other Spool programs here.
     #[arg(long, value_parser = clap::value_parser!(u16).range(1..=256))]
     jobs: Option<u16>,
     /// Where passes, logs and build output are kept.
@@ -302,7 +304,8 @@ impl Source<'_> {
         // The files as they are, ignored ones aside, without touching the
         // operator's own index. Kept between runs, so only changes are read.
         fs::create_dir_all(self.memory.join("objects"))?;
-        let _guard = lock(&self.memory.join("index-user"))?;
+        // Agents in other worktrees of this project can begin at the same moment.
+        let _guard = wait(&self.memory.join("index-user"))?;
         self.git(&["add", "--all", "--", ":/"], &[], 1 << 20)?;
         let id = String::from_utf8(self.git(&["write-tree"], &[], 1 << 10)?)?;
         Ok(id.trim().to_owned())
@@ -1173,8 +1176,9 @@ pub(crate) fn run_all(
                     b.running += 1;
                     b.busy += cores;
                     // So many are no coincidence.
-                    let many = b.failed > 8;
+                    let many = b.failed > 8 && matches!(&task, Task::Again(_, _, o) if !o.late);
                     drop(b);
+                    let _turn = (!many).then(|| cores::take(Some(cores)));
                     let done: Result<(Vec<Outcome>, Vec<Task>)> = match task {
                         Task::Check(check, kept) => one(check, kept.as_deref()).map(|o| {
                             if o.passed {
@@ -1185,9 +1189,7 @@ pub(crate) fn run_all(
                                 (vec![], vec![Task::Again(check, kept, o)])
                             }
                         }),
-                        Task::Again(_, _, outcome) if many && !outcome.late => {
-                            Ok((vec![outcome], vec![]))
-                        }
+                        Task::Again(_, _, outcome) if many => Ok((vec![outcome], vec![])),
                         Task::Again(check, kept, mut outcome) => (|| {
                             outcome.first = Some(tail(&outcome.log));
                             let all = check.all.as_ref().unwrap_or(&check.files);
@@ -1347,25 +1349,6 @@ pub(crate) fn tidy(repo: &Path, changed: &Files) -> Result<()> {
     })
 }
 
-/// Cores this computer has been using over the last minute.
-fn load() -> usize {
-    #[cfg(unix)]
-    {
-        let mut average = [0f64; 1];
-        // SAFETY: writes at most the one value there is room for.
-        if unsafe { libc::getloadavg(average.as_mut_ptr(), 1) } == 1 {
-            return average[0].max(0.0) as usize;
-        }
-    }
-    0
-}
-
-/// Cores left over by whatever else runs here.
-pub(crate) fn jobs() -> usize {
-    let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
-    (cores - load().min(cores / 2)).max(2)
-}
-
 /// A source for one commit of a repository, for callers with a memory of
 /// their own to lay files from.
 pub(crate) fn source<'a>(repo: &Path, memory: &'a Path) -> Result<Source<'a>> {
@@ -1393,19 +1376,8 @@ pub(crate) fn kept(source: &Source, files: &Files) -> Result<Vec<String>> {
 pub(crate) fn home(repo: &Path) -> Result<PathBuf> {
     let objects = objects(&repo.canonicalize()?)?;
     let name = hash(&objects.to_string_lossy())?;
-    let base = if let Some(dir) = std::env::var_os("XDG_CACHE_HOME") {
-        PathBuf::from(dir)
-    } else if cfg!(windows) {
-        PathBuf::from(std::env::var_os("LOCALAPPDATA").context("use --memory")?)
-    } else {
-        let home = PathBuf::from(std::env::var_os("HOME").context("use --memory")?);
-        home.join(if cfg!(target_os = "macos") {
-            "Library/Caches"
-        } else {
-            ".cache"
-        })
-    };
-    let cache = base.join("spool").join("checks").join(&name[..16]);
+    let cache = cache().context("use --memory")?;
+    let cache = cache.join("checks").join(&name[..16]);
     crate::storage::belongs(&cache, &objects)?;
     Ok(cache)
 }
@@ -1419,7 +1391,10 @@ pub fn run(opts: Options) -> Result<Value> {
         Some(dir) => dir,
         None => home(&repo)?,
     };
-    let jobs = opts.jobs.map_or_else(jobs, usize::from);
+    if let Some(jobs) = opts.jobs {
+        cores::own(jobs.into());
+    }
+    let jobs = cores::jobs();
     if opts.write {
         return draft::write(&repo, &memory, jobs, opts.list);
     }

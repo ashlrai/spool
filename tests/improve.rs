@@ -2431,6 +2431,7 @@ time.sleep(10)
     .unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_spool"))
         .current_dir(&work)
+        .env("XDG_CACHE_HOME", dir.path().join("cache"))
         .args([
             "prove",
             "--original",
@@ -2473,6 +2474,7 @@ import feature
     .unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_spool"))
         .current_dir(&work)
+        .env("XDG_CACHE_HOME", dir.path().join("cache"))
         .args(["prove", "--original", original.to_str().unwrap()])
         .args(["--test-file", "check.py", "--seconds", "60"])
         .args(["--", PYTHON, "-B", "check.py"])
@@ -2566,6 +2568,7 @@ fn without_a_change_only_its_own_tests_are_built_and_run() {
         let [original, app, memory] = ["original", "app", "memory"].map(|n| f.root().join(n));
         let out = Command::new(env!("CARGO_BIN_EXE_spool"))
             .current_dir(f.root().join("work"))
+            .env("XDG_CACHE_HOME", f.root().join("cache"))
             .args(["prove", "--test-file", test, "--at", "main"])
             .args(["--original".as_ref(), original.as_os_str()])
             .args(["--project".as_ref(), app.as_os_str()])

@@ -84,7 +84,7 @@ One check for each of four languages:
 | `first` | A build that the whole group shares. It runs once, before the checks. |
 | `keep` | Folders to hold on to between runs, such as `target`. |
 | `from` | Another group whose build these checks use, such as the program in it. `needs` then lists only what they read themselves. |
-| `env` | Variables to pass on. Only `PATH` and a temp folder are there by themselves. |
+| `env` | Variables to pass on. Only `PATH`, `SPOOL_CORES` and a temp folder are there by themselves. |
 | `on` | The systems it is for: `linux`, `macos` or `windows`. |
 | `cores`, `seconds` | How many cores one of them keeps busy, and how long it may take. |
 | `tools` | Commands that tell which version is installed. A new one means that every pass is earned again. |
@@ -143,7 +143,8 @@ for by themselves, so splitting them is up to you.
 - **By what it reads.** Two commands with their own `needs` are better than one
   that needs both.
 - **`cores`** says how many of them a check keeps busy, so that heavy ones wait for
-  each other.
+  each other. The check finds the number in `SPOOL_CORES`. If you do not watch in a
+  terminal, it also waits for the checks of [other Spool programs](queue.md#keep-room-for-yourself).
 
 A build over 3 GB that has grown to three times its first size starts again from
 nothing, and one that nobody used for two days is removed. A check that takes a

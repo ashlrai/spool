@@ -310,7 +310,7 @@ impl Tree {
             light: self.elsewhere,
             ..Default::default()
         };
-        let jobs = checks::jobs();
+        let jobs = crate::cores::jobs();
         let out = checks::run_all(&self.dir, Some(commit), None, &memory, jobs, choice)?;
         let rows = out["failed"].as_array().context("missing result")?;
         Ok(rows

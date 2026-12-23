@@ -153,3 +153,14 @@ fn a_filling_disk_says_how_fast_and_when_it_is_full() {
     wrong.disk_available_bytes = Some(1 << 28);
     assert!(!wrong.valid());
 }
+
+#[test]
+fn a_person_says_how_many_cores_checks_may_use() {
+    assert_eq!(number("auto"), Ok(0));
+    assert_eq!(number("1"), Ok(1));
+    assert_eq!(number(&cores::all().to_string()), Ok(cores::all()));
+    let most = format!("use auto or a number up to {}", cores::all());
+    for wrong in ["0", "-1", "all", "", &(cores::all() + 1).to_string()] {
+        assert_eq!(number(wrong), Err(most.clone()));
+    }
+}
