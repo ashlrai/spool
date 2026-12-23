@@ -98,7 +98,10 @@ fn refresh_host(
         Err(_) => u64::MAX,
     };
     save(&failed, &previous)?;
-    let programs: Vec<_> = programs.iter().map(|(_, name)| (*name).to_owned()).collect();
+    let programs: Vec<_> = programs
+        .iter()
+        .map(|(_, name)| (*name).to_owned())
+        .collect();
     let row = fleet::invoke_script::<Access>(pool, host, SCRIPT, &programs, 25_000)?;
     let cache_error = match row.store(state, pool, host) {
         Ok(()) => None,
