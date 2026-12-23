@@ -148,7 +148,9 @@ runs out of time, is left to GitHub.
    what each says about itself. More can land meanwhile. The next request begins
    after the merge, and at the earliest `every_minutes` after this one.
 2. Once all its checks there have passed, also those that wait for others, that exact
-   commit is merged. The branch has to allow merge commits and ask for no review. Name
+   commit is merged. A merge queue is fine: if it gives the request back, Spool takes in
+   what landed before it, and the checks run once more on both together. The branch has
+   to allow merge commits and ask for no review. Name
    what tests nothing under `ignore`, such as a preview or a service that only comments.
    Nothing waits for it, and it does not count as a check. `spool improve status` says
    so when a check has not ended after six hours.

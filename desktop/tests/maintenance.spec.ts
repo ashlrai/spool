@@ -315,7 +315,7 @@ test('an app that has its update says that it waits for a restart, and since whe
   await expect(line('ChatGPT')).toContainText('Quit and check again')
 })
 
-test('changelogs are collected free, read by one worker and shown as short advice',async({page,fixture})=>{
+test('changelogs are collected without a model, read by one worker and shown as short advice',async({page,fixture})=>{
   await page.goto('/')
   await visit(page,'Updates')
   const news=page.getByRole('region',{name:'What’s new'})
@@ -699,7 +699,7 @@ test('each state of a job says what it means and what to do',async({page,fixture
   const {snapshot:s,snapshot:{queue}}=fixture
   const job=(id:string,status:string,more:Partial<Job>={}):Job=>({id,run:'q-'+id,priority:0,status,action:null,writer:null,handoffs:0,units:0,
     submitted_ns:0,updated_at:s.as_of,pending:false,binding:null,candidate_sha256:null,evidence_recorded:false,learned:false,reason:null,pool_sha256:pool,...more})
-  queue.jobs=[job('next','queued'),job('later','queued',{why:'studio gets this job, and it should be free in about 4 minutes.'}),
+  queue.jobs=[job('next','queued'),job('later','queued',{why:'studio gets this job, and it should have room in about 4 minutes.'}),
     job('no-room','paused',{reason:'waiting_for_capacity'}),job('nobody','blocked',{reason:'no_eligible_route',why:'Nobody can take this job now.\n  local: no free slots'}),job('no-space','blocked',{reason:'disk_full'}),
     job('no-sign-in','blocked',{reason:'signed_out'}),
     job('odd-check','held',{reason:'execution_error'}),job('cut-off','interrupted'),job('no-luck','failed'),job('done','verified',{why:'Only local can start this job now.'}),

@@ -1,3 +1,5 @@
+.spendRows .barCell{display:flex;align-items:center;gap:12px}
+.spendRows .barCell b{min-width:7ch;text-align:right}
 .spendRows :is(th,td):nth-child(n+3){text-align:right}
 .spendRows td:nth-child(2){width:28%;min-width:135px}
 @container(max-width:600px){
