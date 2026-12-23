@@ -385,10 +385,7 @@ impl Queue<'_> {
             || admission.is_some()
             || current.units != new.units
         {
-            save(&self.receipt(&old.id), new)?;
-            if new.status.finished() {
-                self.forget_active(&old.id)?;
-            }
+            self.save_receipt(&current, new)?;
         }
         Ok(true)
     }
