@@ -16,7 +16,7 @@ import { BarredPage, Notices } from './Factories'
 import { Customize } from './Customize'
 import { numbered, placeOf, places, tabsOf, useLayout, type LayoutState, type Place } from './layout'
 import { Mode } from './Mode'
-import { asks } from './Inbox'
+import { asks, want } from './Inbox'
 import { useLasting, stood } from './lasting'
 import { Pool } from './Pool'
 import { RenewalLine } from './Renewal'
@@ -182,9 +182,9 @@ function Desktop(){
   // A row of the item in the menu bar opens its place here.
   useEffect(()=>{
     function go(e:Event){
-      const {page,sheet,factory}=(e as CustomEvent<{page?:Page;sheet?:Sheet;factory?:string}>).detail
+      const {page,sheet,factory,ask}=(e as CustomEvent<{page?:Page;sheet?:Sheet;factory?:string;ask?:string}>).detail
       if(factory)void app.openFactory(factory)
-      else if(page)app.navigate(page)
+      else if(page){app.navigate(page);if(ask)want(ask)}
       else if(sheet&&(sheet.type!=='job'||app.requireTrust()))app.open(sheet)
     }
     window.addEventListener('spool-open',go);return()=>window.removeEventListener('spool-open',go)
