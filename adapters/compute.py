@@ -92,6 +92,8 @@ def mac_available(path):
     lib.CFRelease.argtypes, lib.CFRelease.restype = [ref], None
     raw = os.fsencode(path)
     url = lib.CFURLCreateFromFileSystemRepresentation(None, raw, len(raw), True)
+    if not url:
+        return None
     key = ref.in_dll(lib, "kCFURLVolumeAvailableCapacityForImportantUsageKey")
     number, value = ref(), c.c_int64()
     if lib.CFURLCopyResourcePropertyForKey(url, key, c.byref(number), None) and number:
@@ -428,12 +430,13 @@ class Windows:
             path, length, memory = c.create_unicode_buffer(1024), UINT(1024), ProcessMemory()
             memory.cb = c.sizeof(memory)
             made, ended, kernel, user = U64(), U64(), U64(), U64()
-            if self.kernel.QueryFullProcessImageNameW(program, UINT(0), path, c.byref(length)) \
-                    and self.kernel.K32GetProcessMemoryInfo(program, c.byref(memory), memory.cb) \
-                    and self.kernel.GetProcessTimes(program, *map(c.byref, (made, ended, kernel, user))):
+            if self.kernel.QueryFullProcessImageNameW(program, UINT(0), path, c.byref(length)):
                 folder, _, name = path.value.rpartition("\\")
-                yield (memory.used, (kernel.value + user.value) / 1e7,
-                       "/.lmstudio/" if "\\.lmstudio" in folder.lower() else name)
+                command = "/.lmstudio/" if "\\.lmstudio" in folder.lower() else name
+                if SERVER.match(command) \
+                        and self.kernel.K32GetProcessMemoryInfo(program, c.byref(memory), memory.cb) \
+                        and self.kernel.GetProcessTimes(program, *map(c.byref, (made, ended, kernel, user))):
+                    yield memory.used, (kernel.value + user.value) / 1e7, command
             self.kernel.CloseHandle(program)
 
     def disk(self, path):

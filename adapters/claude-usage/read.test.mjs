@@ -357,6 +357,12 @@ test("reject mixed sessions, tools, credit fallback and any model execution", as
       e[2].usage.input_tokens = 1;
     },
     (e) => {
+      e[2].usage.cache_creation_input_tokens = 1;
+    },
+    (e) => {
+      e[2].usage.cache_read_input_tokens = 1;
+    },
+    (e) => {
       e[2].duration_api_ms = 1;
     },
     (e) => e.pop(),
@@ -375,6 +381,22 @@ test("a client that never answers is late, which is no bad report", async (t) =>
   t.mock.timers.tick(30000);
   await assert.rejects(reading, { exitCode: 75 });
   assert.deepEqual(state, { closed: true });
+});
+
+test("a client that fails as it closes still returns the reading", async () => {
+  const state = {};
+  const query = mock([builtin], events(), state);
+  const sample = await collect((spec) => {
+    const stream = query(spec);
+    stream.close = () => {
+      state.closed = true;
+      throw new Error("PRIVATE");
+    };
+    return stream;
+  }, {}, {});
+  assert.equal(sample.windows["claude-week"].remaining_bps, 3998);
+  assert.equal(state.closed, true);
+  assert.ok(!JSON.stringify(sample).includes("PRIVATE"));
 });
 
 test("limits that could not be fetched are late too, a paid or missing plan is not", async () => {
