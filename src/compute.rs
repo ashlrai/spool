@@ -210,6 +210,7 @@ impl Machine {
             let how = match &*s.name {
                 "Ollama" => "Run ollama ps to see its models and ollama stop to unload one",
                 "LM Studio" => "Run lms unload --all to unload its models",
+                "oMLX" => "With an Idle Timeout in its settings it gives that back by itself",
                 _ => "Quit it to get that back",
             };
             (past >= 2 * 3600 && s.memory_bytes >= 2 << 30).then(|| {

@@ -126,8 +126,8 @@ Who gets a job? `--action ID` names it. `--policy FILE` picks by family,
 until `pool.json` changes. `--planner` asks the program under `planner` in the pool,
 which reads `family` and `goal` and answers `{"action": "ID"}`. None of these goes
 with `--all-in`. Otherwise Spool takes the plan whose limit starts over first,
-then the default, then the cheapest, and a local model only when no plan can. A choice
-you made is never replaced.
+then the default, then the cheapest. A [local model](all-in.md#models-of-your-own) only
+gets small jobs and what no plan can take. A choice you made is never replaced.
 
 ## Settle an uncertain call
 
