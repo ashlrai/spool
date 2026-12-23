@@ -219,6 +219,19 @@ OpenAI needs `OPENAI_API_KEY` and `OPENAI_ORGANIZATION_ID`, and may need
 `XAI_API_KEY` works with the worker `xai`, and `META_API_KEY` for Meta's Muse models with
 the worker `meta`. You add these two [by hand](protocol.md#the-pool).
 
+Anthropic also has a tool of its own, which works without a key. On a Mac or Linux:
+
+```sh
+brew install anthropics/tap/ant   # or see Anthropic's page
+ant auth login --profile spool
+```
+
+[It opens the browser](https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart),
+where you choose the organization and the workspace. Then put `"--sign-in", "spool"` into
+the `command` of the worker, right after `"anthropic"`, and `["HOME", "PATH"]` into its
+`env` in place of the key. `ant` sends each call and renews the sign-in by itself. Spool
+never reads it, and asks you to sign in again when Anthropic refuses it.
+
 A provider may go on charging after credits run out. Set a hard limit there.
 
 ### Local models

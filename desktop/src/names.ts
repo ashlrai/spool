@@ -36,8 +36,10 @@ export const services:Service[]=[
   {id:'agy',label:'Antigravity',mark:'antigravity',source:'agy login --status',login:'agy login',remote:'agy login --no-browser'},
   {id:'gemini',label:'Gemini CLI',mark:'gemini-cli',login:'gemini'},
 ]
+/** It signs in to an organization, for a worker with --sign-in spool. Nothing says for free whether it did, so no table has it. */
+const ant={id:'ant',login:'ant auth login --profile spool',remote:'ant auth login --profile spool --no-browser'}
 /** What to run on a computer to sign a tool in there. */
 export function loginOf(provider?:string|null,host?:string|null){
-  const tool=services.find(x=>x.id===(provider==='claude-code'?'claude':provider))
+  const tool=[...services,ant].find(x=>x.id===(provider==='claude-code'?'claude':provider))
   return tool&&(hostName(host)!=='This computer'&&tool.remote||tool.login)
 }

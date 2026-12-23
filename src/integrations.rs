@@ -153,6 +153,8 @@ pub(crate) fn adapter<'a>(r: &'a Resource, billing: &str) -> (&'static str, Opti
     let args = script.map_or(&[][..], |at| &r.command[at + 1..]);
     match args.first().map(String::as_str) {
         Some("openai") => ("api", Some("openai")),
+        // Its own tool sends the call then, with a sign-in in place of a key.
+        Some("anthropic") if args.iter().any(|a| a == "--sign-in") => ("cli", Some("ant")),
         Some("anthropic") => ("api", Some("anthropic")),
         Some("xai") => ("api", Some("xai")),
         Some("meta") => ("api", Some("meta")),

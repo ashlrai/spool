@@ -46,7 +46,7 @@ pub(crate) struct Credit {
 fn most(r: &Resource, at: u64) -> Result<u64> {
     let bound = matches!(
         integrations::adapter(r, ""),
-        ("api", Some("openai" | "anthropic"))
+        ("api", Some("openai" | "anthropic")) | ("cli", Some("ant"))
     );
     ensure!(bound, "nothing bounds what a call of this worker costs");
     let answer = r.argument(|a| a == "--max-tokens");

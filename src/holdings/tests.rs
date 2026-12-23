@@ -760,3 +760,27 @@ fn what_was_never_read_comes_last_and_says_what_helps() {
     assert_eq!(last("Grok subscription"), true);
     assert!(last("Codex subscription").is_null());
 }
+
+#[test]
+fn an_organization_that_signs_in_needs_no_key() {
+    let mut anthropic = worker("anthropic", "anthropic");
+    let command = anthropic["command"].as_array_mut().unwrap();
+    command.extend(["--sign-in", "spool"].map(|word| json!(word)));
+    anthropic["env"] = json!(["HOME", "PATH"]);
+    let p = pool(json!({
+        "windows":observed(&["anthropic-grant"]),
+        "groups":{"anthropic":{"billing":"credit","windows":["anthropic-grant"]}},
+        "resources":{"anthropic":anthropic}
+    }));
+    let mut l = Ledger::default();
+    read(&mut l, &p, "anthropic-grant", 60, NOW + DAY, NOW);
+    let usage = meter::snapshot(&p, &l, NOW, Default::default()).unwrap();
+    let row = |evidence: &str| {
+        let seen = json!({"anthropic":{"observation":{"state":"unavailable","evidence":evidence}}});
+        let list = list(&p, &l, &usage, &Default::default(), &seen, &|_| false);
+        let row = one(&list, "Anthropic organization");
+        ["state", "fix", "needs_key"].map(|key| row[key].as_str().unwrap_or("-").to_owned())
+    };
+    assert_eq!(row("none"), ["ready", "-", "-"]);
+    assert_eq!(row("signed_out"), ["signed_out", "sign_in", "-"]);
+}

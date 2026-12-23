@@ -316,6 +316,14 @@ test('what is left of a credit is entered once, and a new key leads there',async
     {op:'credit',window:'openai-grant',left:-.54,of:300,ends:'2027-01-20',monthly:true,blockedUntil:'2027-01-01',because:'its own spending limit'}])
 })
 
+test('an organization that signs in with the tool of Anthropic says how',async({page})=>{
+  const anthropic={...never.find(a=>a.id==='openai')!,id:'anthropic',name:'Anthropic organization',maker:'Anthropic',mark:'anthropic',state:'signed_out',fix:'sign_in',never_read:false,workers:['codex']} as Account
+  const {account,tip,errors}=await open(page,{accounts:[claude,anthropic],workers:{codex:{signed_out:true,provider:'ant'}}})
+  await account('Anthropic organization').hover()
+  await expect(tip).toContainText('It needs a sign-in. Run ant auth login --profile spool on this computer.')
+  expect(errors).toEqual([])
+})
+
 test('nothing was read yet, and the pool says it once for each',async({page})=>{
   await page.setViewportSize({width:1280,height:860})
   const blank=[claude,codex,...more].map(a=>({...a,state:'unread',never_read:true,fix:'refresh',limits:[unread('x','Weekly')]}) as Account)

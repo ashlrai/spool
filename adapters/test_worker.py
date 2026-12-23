@@ -69,7 +69,7 @@ with patch("http.client.HTTPSConnection") as remote, patch("http.client.HTTPConn
             assert '"replacements":' in prompt and '"edits":' not in prompt
         conn.getresponse.assert_called_once()
         conn.close.assert_called_once()
-        if status != 200:
+        if status != 200 and (status, sys.argv[1]) != (400, "anthropic"):
             response.read.assert_not_called()
 """
 FAKE_CLI = """
@@ -1885,6 +1885,67 @@ print("You are not authenticated.")
             timeout=5,
         )
 
+    LIMITED = dict(type="error", error=dict(type="invalid_request_error", message="You have reached your specified "
+                   "API usage limits. You will regain access on 2030-01-01 at 00:00 UTC."))
+
+    def test_an_organization_that_reached_its_own_limit_says_until_when(self):
+        until = b',"resets_at":1893456000}'
+        self.expect_end(self.invoke_mock_http("anthropic", 400, self.LIMITED), 75, QUOTA_RECEIPT[:-1] + until)
+        for text in ("PRIVATE", self.LIMITED["error"]["message"].replace("2030-01-01", "2030-13-41")):
+            self.expect_failure(self.invoke_mock_http("anthropic", 400, dict(error=dict(message=text))))
+        # Nobody else says it, and their answer is not even read.
+        self.expect_failure(self.invoke_mock_http("openai", 400, self.LIMITED))
+
+    @unittest.skipIf(worker.WINDOWS, "fake CLIs are scripts")
+    def test_the_tool_of_anthropic_sends_a_call_with_its_own_sign_in(self):
+        """The stand-in does what its documentation says. No key and no token comes along."""
+        args = ("anthropic", "--sign-in", "spool", "--model", "claude-test", "--allow-remote", "--timeout", "3")
+        self.env["ANTHROPIC_API_KEY"] = "KEY_STUB"
+        probe = lambda: json.loads(self.invoke(*args, "--probe").stdout)["evidence"]
+        self.assertEqual(probe(), "cli_missing")
+        self.fake_cli("ant", """
+import json, os, pathlib, stat, sys
+home = pathlib.Path(os.environ["HOME"])
+assert sorted(os.environ) in (["HOME", "PATH"], ["HOME", "LC_CTYPE", "PATH"], ["HOME", "PATH", "__CF_USER_TEXT_ENCODING"],
+                              ["HOME", "LC_CTYPE", "PATH", "__CF_USER_TEXT_ENCODING"]), sorted(os.environ)
+assert stat.S_ISREG(os.fstat(0).st_mode)
+(home / "sent").write_text(json.dumps([sys.argv[1:], json.load(sys.stdin)]))
+code, out, err = json.loads((home / "says").read_text())
+print(out, end="")
+print(err, end="", file=sys.stderr)
+sys.exit(code)
+""")
+        self.assertEqual(probe(), "signed_out")
+        kept = self.home / ".config" / "anthropic" / "credentials"
+        kept.mkdir(parents=True)
+        (kept / "spool.json").write_text("PRIVATE")
+        self.assertEqual(probe(), "cli_present")
+
+        def says(code, out="", err=""):
+            (self.home / "says").write_text(json.dumps([code, out, err]))
+            return self.invoke(*args)
+
+        answer = dict(content=[dict(type="text", text=json.dumps(ANSWER))], stop_reason="end_turn",
+                      usage=dict(input_tokens=9, output_tokens=2))
+        self.expect_ok(says(0, json.dumps(answer)), tokens=11)
+        argv, body = json.loads((self.home / "sent").read_text())
+        self.assertEqual(argv, "--profile spool messages create --format raw --format-error raw".split())
+        self.assertEqual((sorted(body), body["model"], body["max_tokens"]),
+                         (["max_tokens", "messages", "model", "stream", "system"], "claude-test", 4096))
+        failed = lambda status, body: says(1, err=f'POST "https://api.anthropic.com/v1/messages": {status}\n{json.dumps(body)}\n')
+        self.expect_end(failed("400 Bad Request", self.LIMITED), 75, QUOTA_RECEIPT[:-1] + b',"resets_at":1893456000}')
+        self.expect_end(failed("429 Too Many Requests", {}), 75, QUOTA_RECEIPT)
+        for gone in (failed("401 Unauthorized", {}), says(1, err="PRIVATE. Run `ant auth login` to sign in again.")):
+            self.assertIn(b'"signed_out"', gone.stdout + gone.stderr)
+        self.expect_failure(failed("500 Internal Server Error", dict(PRIVATE=1)))
+        self.expect_failure(says(1, err="PRIVATE"))
+        for wrong in (("openai", *args[1:]), ("anthropic", "--sign-in", "--debug", *args[3:]), ("anthropic", "--sign-in=../x", *args[3:])):
+            self.assertNotEqual(self.invoke(*wrong).returncode, 0)
+        # It would send the file of that name.
+        with self.assertRaises(worker.Refusal), patch("subprocess.run") as run:
+            worker.ant_request(Mock(sign_in="spool"), dict(system="", messages=[dict(content="@/etc/hosts")]))
+        run.assert_not_called()
+
     def test_replacement_http_transports(self):
         text = json.dumps(REPLACEMENT)
         fixtures = {
@@ -1997,7 +2058,7 @@ print("You are not authenticated.")
                 result.status = 200
                 result.read.return_value = json.dumps({**response, "model": "exact"}).encode()
                 args = worker.argparse.Namespace(
-                    provider=name, model="test", timeout=3, max_tokens=123, replace=False, steps=Mock(spent={})
+                    provider=name, model="test", timeout=3, max_tokens=123, replace=False, sign_in=None, steps=Mock(spent={})
                 )
                 content, usage = worker.api_request(args, "data", "writer")
                 args.steps.tell.assert_called_once_with(model="exact")

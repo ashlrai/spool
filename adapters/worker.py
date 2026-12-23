@@ -2,6 +2,7 @@
 """One Spool v1 request in, one proposed change out. Uses Python 3.9+."""
 
 import argparse
+import calendar
 from contextlib import contextmanager, suppress
 import errno
 import hashlib
@@ -733,6 +734,43 @@ def trust():
     return context
 
 
+def spending_limit(raw):
+    """Until when an organization at Anthropic refuses every call, because it reached
+    the limit that it set itself. None if the answer says something else."""
+    with suppress(ValueError, KeyError, TypeError, RecursionError):
+        said = json.loads(raw)["error"]["message"]
+        until = re.match(r"You have reached your specified API usage limits\. You will regain access on "
+                         r"(\d{4}-\d\d-\d\d) at (\d\d:\d\d) UTC", said)
+        return until and calendar.timegm(time.strptime(" ".join(until.groups()), "%Y-%m-%d %H:%M"))
+
+
+def ant_request(args, payload):
+    """Anthropic's own tool sends it with the sign-in that it keeps, so nobody else sees
+    that. It answers like the API: a status and what came with it."""
+    # It takes a text that starts with @ for the name of a file and would send that file.
+    texts = [payload["system"], *(m["content"] for m in payload["messages"])]
+    require(not any(text.startswith("@") for text in texts), "unexpected text")
+    env = {"HOME": key("HOME"), "PATH": key("PATH")}
+    argv = ["ant", "--profile", args.sign_in, "messages", "create", "--format", "raw", "--format-error", "raw"]
+    with tempfile.TemporaryFile() as body, tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        # From a pipe that is late it would send the request without its text.
+        body.write(json.dumps(payload).encode())
+        body.seek(0)
+        # The alarm comes first, and that ends it too.
+        done = subprocess.run(argv, stdin=body, stdout=out, stderr=err, env=env, check=False, timeout=2 * args.timeout)
+        file = err if done.returncode else out
+        file.seek(0)
+        raw = file.read(LIMIT + 1)
+    if not done.returncode:
+        return 200, raw
+    # One line names the request and the status, and the answer follows.
+    said = re.search(rb'(?m)^POST "https://[^"\s]+": (\d{3})\b.*$', raw)
+    if not said and b"ant auth login" in raw:
+        return 401, b""
+    require(said, "ant did not send the request")
+    return int(said[1]), raw[said.end():]
+
+
 def api_request(args, task, role):
     """Use fixed origins and direct connections. Never follow a redirect."""
     global ssl  # For trust(), whose text is the same in every adapter.
@@ -753,12 +791,13 @@ def api_request(args, task, role):
     }
     if provider == "anthropic":
         path = "/v1/messages"
-        headers["x-api-key"] = key("ANTHROPIC_API_KEY")
-        headers["anthropic-version"] = "2023-06-01"
-        if os.environ.get("ANTHROPIC_WORKSPACE_ID"):
-            headers["anthropic-workspace-id"] = key("ANTHROPIC_WORKSPACE_ID")
         payload["system"] = payload["messages"].pop(0)["content"]
         payload["max_tokens"] = args.max_tokens
+        if not args.sign_in:
+            headers["x-api-key"] = key("ANTHROPIC_API_KEY")
+            headers["anthropic-version"] = "2023-06-01"
+            if os.environ.get("ANTHROPIC_WORKSPACE_ID"):
+                headers["anthropic-workspace-id"] = key("ANTHROPIC_WORKSPACE_ID")
     elif provider == "ollama":
         path = "/api/chat"
         payload.update(format="json", options={"num_predict": args.max_tokens})
@@ -779,6 +818,8 @@ def api_request(args, task, role):
     else:
         payload["max_tokens"] = args.max_tokens
 
+    if args.sign_in:
+        return api_answer(args, *ant_request(args, payload), role)
     if provider in LOCAL:
         conn = http.client.HTTPConnection(
             "127.0.0.1", args.port or LOCAL[provider], timeout=args.timeout
@@ -788,24 +829,34 @@ def api_request(args, task, role):
     try:
         conn.request("POST", path, json.dumps(payload).encode(), headers)
         response = conn.getresponse()
-        # For HTTP workers, require a status from a fixed HTTPS provider.
-        # A CLI exit, a loopback server or model text cannot attest to this.
-        if provider in API and response.status == 429:
-            wait = response.headers.get("retry-after", "")
-            raise QuotaPaused(int(time.time()) + int(wait) + 1 if wait.isdecimal() else None)
-        if provider in API and response.status == 401:
-            raise SignedOut("the provider does not take this key")
-        require(response.status == 200, f"provider HTTP {response.status}")
-        raw = response.read(LIMIT + 1)
-        require(len(raw) <= LIMIT, "provider output too large")
-        data = decode(raw)
-        args.steps.tell(model=data.get("model"))
-        # Before the answer is checked. A useless one costs as much.
-        usage, tier = data if provider == "ollama" else data.get("usage"), data.get("service_tier")
-        args.steps.spent[0] = counts(usage, model=data.get("model"), fast=tier in ("priority", "fast"), requests=1)
-        return api_result(provider, data, strict=args.replace and role == "writer")
+        wait = response.headers.get("retry-after", "") if response.status == 429 else ""
+        # Only Anthropic says in words that an organization stopped itself.
+        read = response.status == 200 or response.status == 400 and provider == "anthropic"
+        raw = response.read(LIMIT + 1) if read else b""
+        return api_answer(args, response.status, raw, role, wait)
     finally:
         conn.close()
+
+
+def api_answer(args, status, raw, role, wait=""):
+    provider = args.provider
+    # Require a status from a fixed HTTPS provider. A loopback server or model text
+    # cannot attest to this.
+    if provider in API and status == 429:
+        raise QuotaPaused(int(time.time()) + int(wait) + 1 if wait.isdecimal() else None)
+    if provider in API and status == 401:
+        raise SignedOut("the provider does not take this " + ("sign-in" if args.sign_in else "key"))
+    until = provider == "anthropic" and status == 400 and spending_limit(raw)
+    if until:
+        raise QuotaPaused(until)
+    require(status == 200, f"provider HTTP {status}")
+    require(len(raw) <= LIMIT, "provider output too large")
+    data = decode(raw)
+    args.steps.tell(model=data.get("model"))
+    # Before the answer is checked. A useless one costs as much.
+    usage, tier = data if provider == "ollama" else data.get("usage"), data.get("service_tier")
+    args.steps.spent[0] = counts(usage, model=data.get("model"), fast=tier in ("priority", "fast"), requests=1)
+    return api_result(provider, data, strict=args.replace and role == "writer")
 
 
 def usage_total(usage, a, b):
@@ -2096,6 +2147,7 @@ def options():
     parser.add_argument("--effort", help="how hard the agent should think, in its own word, such as high")
     parser.add_argument("--fast", action="store_true", help="the fast mode of Codex, which uses more of the plan")
     parser.add_argument("--require-account", action="store_true", help="require a scoped API grant")
+    parser.add_argument("--sign-in", metavar="PROFILE", help="use the sign-in of Anthropic's own tool, `ant`")
     parser.add_argument("--port", type=int, help="loopback port only")
     parser.add_argument("--no-think", action="store_true", help="ask Ollama for think=false")
     parser.add_argument(
@@ -2184,6 +2236,11 @@ def options():
     )
     require(not args.fast or args.provider == "codex", "--fast needs Codex")
     require(not args.require_account or args.provider in ("openai", "anthropic"), "invalid grant scope")
+    require(
+        args.sign_in is None or args.provider == "anthropic" and not WINDOWS
+        and re.fullmatch("[a-z0-9][a-z0-9_-]{0,63}", args.sign_in),
+        "--sign-in names a profile of Anthropic's own tool, on a Mac or Linux",
+    )
     require(not args.quota_events or args.provider in ("claude", "glm"), "invalid quota mode")
     require(not args.decline_events or args.devin_included, "--decline-events needs --devin-included")
     require(args.provider in LOCAL or args.allow_remote, "remote inference needs --allow-remote")
@@ -2350,6 +2407,15 @@ def prerequisites(args):
 
     # No off-host API requests, and no CLI startup except Grok's own free check.
     try:
+        if args.sign_in:
+            key("HOME")
+            key("PATH")
+            if not cli_binary("ant"):
+                return "unavailable", "cli_missing"
+            # Whether it is there. Nobody looks into it.
+            if not Path(key("HOME"), ".config/anthropic/credentials", args.sign_in + ".json").is_file():
+                return "unavailable", "signed_out"
+            return "available", "cli_present"
         if args.provider in API:
             key(args.provider.upper() + "_API_KEY")
             require_scope(args)

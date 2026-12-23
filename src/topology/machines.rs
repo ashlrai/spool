@@ -60,6 +60,7 @@ pub(crate) fn title(id: &str) -> &str {
         "cursor-cli" => "Cursor CLI",
         "gemini" => "Gemini CLI",
         "agy" => "Antigravity",
+        "ant" => "Anthropic",
         "lm-studio" => "LM Studio",
         _ => id,
     }
