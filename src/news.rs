@@ -801,8 +801,9 @@ pub(crate) fn maintain(
 }
 
 pub fn advisories(lockfile: &Path) -> Result<Value> {
+    let script = transport::with_runtime(SCRIPT);
     let mut child =
-        transport::isolated_python(SCRIPT).context("Python 3.9 or later is required")?;
+        transport::isolated_python(&script).context("Python 3.9 or later is required")?;
     child.arg("--advisories").arg(lockfile);
     let unfinished = "the advisory check did not finish";
     let out = transport::run(child, b"", 60_000, 4 * 1024 * 1024).context(unfinished)?;
