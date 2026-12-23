@@ -178,6 +178,19 @@ class DesktopTests(unittest.TestCase):
         self.display([DAY], argv=pro)
         self.display([DAY, WEEK], argv=max_plan)
 
+    def test_plan_mismatch_in_display_is_named(self):
+        expected = (
+            "No display reading. The visible quota rows do not match the selected --plan. "
+            "Check --plan or run without it.\n"
+        )
+        for rows, plan in (([WEEK], "pro"), ([DAY, WEEK], "max")):
+            self.read.return_value = json.dumps(rows).encode()
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                self.assertEqual(desktop.main(["devin", "--plan", plan]), 1)
+            self.assertEqual(out.getvalue(), "")
+            self.assertEqual(err.getvalue(), expected)
+
     def test_reject_partial_ambiguous_or_unrelated_data(self):
         for rows in (
             [],

@@ -57,6 +57,10 @@ class HelperOutput(ValueError):
     pass
 
 
+class PlanMismatch(ValueError):
+    pass
+
+
 TOOLS_ERROR = (
     "No display reading. Apple developer tools are not ready. Run xcode-select --install."
 )
@@ -76,6 +80,11 @@ ERRORS = {
     subprocess.TimeoutExpired: "No display reading. The macOS reader timed out. Try again.",
     # Oversized helper output is a desktop.swift problem, not a panel problem.
     HelperOutput: "No display reading. desktop.swift printed more than 512 bytes.",
+    # Valid panel rows that do not match --plan point to the wrong plan, not a broken panel.
+    PlanMismatch: (
+        "No display reading. The visible quota rows do not match the selected --plan. "
+        "Check --plan or run without it."
+    ),
 }
 
 
@@ -144,7 +153,8 @@ def report(rows, now, plan=None):
         require(timing and bool(timing[3]) == (timing[1] != "1"))
         require(int(timing[1]) * UNITS[timing[2]] <= MAX_PERIOD[key])
         windows[key] = {"remaining_bps": (100_000_000 - used) // 10_000, "reset_hint": hint}
-    require(plan is None or windows.keys() == PLANS[plan].keys())
+    if plan is not None and windows.keys() != PLANS[plan].keys():
+        raise PlanMismatch()
     return {"version": 1, "source": "devin-desktop", "observed_at": now, "windows": windows}
 
 
