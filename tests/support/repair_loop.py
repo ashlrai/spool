@@ -83,6 +83,8 @@ def adapter(root, args):
         code = news.main(names)
         if key == "rubygems" and stamp is None:
             assert all((root / f"{name}.queries").read_text() == "0\n" for name in CASES)
+            subprocess.run(["git", "-C", root / "upstream", "push", "-q", root / "remote.git", "HEAD:main"],
+                           check=True)
             publication.write_text(str(time.time_ns()))
         return code
     finally:

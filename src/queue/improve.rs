@@ -2057,7 +2057,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
             && (repair_report.is_none() || start < end)
         {
             next_repair = Some(start + interval);
-            let report = repairs::pass(&p.program, &repo, crate::news::repair_batch)
+            let report = repairs::pass(&p.program, &repo, Some(&p.tree), crate::news::repair_batch)
                 .unwrap_or_else(|error| json!({"status":"error","reason":format!("{error:#}")}));
             if report["status"] == "error" {
                 eprintln!("dependency repair pass: {report}");

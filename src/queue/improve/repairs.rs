@@ -144,7 +144,7 @@ pub(crate) fn run(path: &Path) -> Result<Value> {
 
 fn prepare(path: &Path, scan: impl Fn(&Path, Ecosystem) -> Result<Value>) -> Result<Value> {
     let (program, repo) = Program::project(path)?;
-    pass(&program, &repo, scan)
+    pass(&program, &repo, None, scan)
 }
 
 pub(super) fn enabled(program: &Program) -> bool {
@@ -156,14 +156,18 @@ pub(super) fn enabled(program: &Program) -> bool {
 pub(super) fn pass(
     program: &Program,
     repo: &Path,
+    checkout: Option<&Tree>,
     scan: impl Fn(&Path, Ecosystem) -> Result<Value>,
 ) -> Result<Value> {
     let mut reports = Vec::new();
     for ecosystem in ECOSYSTEMS {
         let (area, into) = ecosystem.settings(program);
         if let Some(area) = area {
-            let report = scan(repo, ecosystem)
-                .and_then(|report| finish(repo, ecosystem, area, into, report));
+            let report = match checkout.zip(into) {
+                Some((tree, target)) => scan_target(tree, repo, target, |dir| scan(dir, ecosystem)),
+                None => scan(repo, ecosystem),
+            }
+            .and_then(|report| finish(repo, ecosystem, area, into, report));
             reports.push((ecosystem.name(), report));
         }
     }
@@ -172,6 +176,19 @@ pub(super) fn pass(
         1 => reports.pop().unwrap().1,
         _ => Ok(combine(reports)),
     }
+}
+
+fn scan_target(
+    tree: &Tree,
+    repo: &Path,
+    target: &str,
+    scan: impl FnOnce(&Path) -> Result<Value>,
+) -> Result<Value> {
+    let ship = ship::Ship::repair_prs(target);
+    let hub = ship::Hub::new(&ship, tree, repo);
+    hub.fetch_target()?;
+    let tip = tree.text(&["rev-parse", "--verify", &hub.there()])?;
+    Tree::detached(repo, &tip, |scan_tree| scan(&scan_tree.dir))
 }
 
 fn combine(reports: Vec<(&str, Result<Value>)>) -> Value {
