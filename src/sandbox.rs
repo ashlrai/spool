@@ -100,7 +100,7 @@ const HARMLESS: &[&[&str]] = &[
     &[
         "sh",
         "-c",
-        r#"set -C && echo <probe >made && p="${TMPDIR:-/tmp}/spool-probe-$$" && echo <probe >"$p" && rm -f -- "$p" && test -r probe && exit 7"#,
+        r#"set -C || exit 71; test -r probe || exit 72; echo <probe >made || exit 73; p="${TMPDIR:-/tmp}/spool-probe-$$"; echo <probe >"$p" || exit 74; rm -f -- "$p" || exit 74; exit 7"#,
     ],
 ];
 
@@ -170,9 +170,16 @@ pub(crate) fn prove(pool: &Pool) -> Result<()> {
                 *proved = Some((inside.clone(), Instant::now(), None));
                 return Ok(());
             }
-            Ok(out) if out.code == Some(7) => "code 7 without writing in the folder".into(),
-            Ok(out) => out.code.map_or("a signal".into(), |n| format!("code {n}")),
-            Err(err) => format!("{err:#}"),
+            Ok(out) if out.code == Some(7) => "it ended with code 7 without writing in the folder".into(),
+            Ok(out) => match out.code {
+                Some(71) => "it could not prepare a safe temp-file probe".into(),
+                Some(72) => "it could not read the file in the check's folder".into(),
+                Some(73) => "it could not write in the check's folder".into(),
+                Some(74) => "it could not write in its temp folder".into(),
+                Some(n) => format!("it ended with code {n}"),
+                None => "it ended with a signal".into(),
+            },
+            Err(err) => format!("it could not start: {err:#}"),
         };
         ended += &format!(" from {program:?}");
     }
@@ -181,7 +188,9 @@ pub(crate) fn prove(pool: &Pool) -> Result<()> {
          a test program should read a file in the check's folder, \
          write in that folder, \
          have a temp folder it can write in and \
-         end with code 7, but got: {ended}"
+         end with code 7, but {ended}. \
+         Repair check_inside, then retry the operation; use spool resume for a run \
+         or spool queue retry for a held job."
     );
     *proved = Some((inside.clone(), Instant::now(), Some(msg.clone())));
     bail!("{msg}")

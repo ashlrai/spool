@@ -346,7 +346,11 @@ fn a_sandbox_that_does_not_start_uses_no_units() {
     for code in ["1", "125", "0"] {
         fs::write(&broken, code).unwrap();
         let err = lab.text(&["run", "m.json", "--id", &format!("run-{code}")], 2);
-        assert!(err.contains(&format!("got: code {code}")), "{err}");
+        assert!(
+            err.contains(&format!("it ended with code {code}")),
+            "{err}"
+        );
+        assert!(err.contains("spool queue retry"), "{err}");
         let report = lab.spool(&["doctor"])["checks"].clone();
         assert_eq!(report["sandboxed"], true);
         assert!(report["blocked"].as_str().unwrap().contains("check_inside"));
@@ -432,7 +436,7 @@ fn a_sandbox_that_hides_the_folder_uses_no_units() {
     let err = lab.text(&["run", "m.json", "--id", "run"], 2);
     assert!(err.contains("read a file in the check's folder"), "{err}");
     // Whoever repairs it can try the same command by hand.
-    assert!(err.contains("test -r probe && exit 7"), "{err}");
+    assert!(err.contains("test -r probe || exit 72"), "{err}");
     lab.spool(&["queue", "add", "m.json", "--id", "job"]);
     assert_eq!(lab.job()["status"], "held");
     assert_eq!((lab.asked(), lab.left()), (0, json!(9)));
@@ -451,6 +455,10 @@ fn a_sandbox_that_hides_the_temp_folder_uses_no_units() {
     lab.pool["check_inside"] = json!(["env", missing]);
     let err = lab.text(&["run", "m.json", "--id", "run"], 2);
     assert!(err.contains("have a temp folder it can write in"), "{err}");
+    assert!(
+        err.contains("it could not write in its temp folder"),
+        "{err}"
+    );
     assert_eq!((lab.asked(), lab.left()), (0, json!(9)));
 }
 
