@@ -128,9 +128,11 @@ function blocks(lines,depth){
     }else{
       const from=i++
       while(i<lines.length&&lines[i].trim()&&!interrupts(lines,i))i++
-      // A short line was ended on purpose. A long one was only wrapped.
-      out.push({type:'paragraph',text:inline(lines.slice(from,i).map(l=>
-        l.trim().replace(/\\$/,'')+(l.length<60||/( {2}|\\)$/.test(l)?'\n':' ')).join('').trim())})
+      // A short line was ended on purpose. A long one was only wrapped, but nobody
+      // wraps at more than 120 letters, so there every end is on purpose.
+      const own=lines.slice(from,i), wrapped=own.every(l=>l.length<=120)
+      out.push({type:'paragraph',text:inline(own.map(l=>
+        l.trim().replace(/\\$/,'')+(!wrapped||l.length<60||/( {2}|\\)$/.test(l)?'\n':' ')).join('').trim())})
     }
   }
   return out

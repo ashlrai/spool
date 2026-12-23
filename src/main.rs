@@ -26,6 +26,7 @@ mod holdings;
 mod inbox;
 mod init;
 mod integrations;
+mod io_counts;
 mod kit;
 mod lab;
 mod lead;
@@ -598,7 +599,7 @@ fn app(cli: Cli) -> Result<Value> {
         Command::Topology(opts) => opts.refresh,
         Command::Offers(opts) => opts.refresh,
         Command::Status(opts) => opts.online(),
-        Command::Lead(opts) => !opts.history,
+        Command::Lead(opts) => opts.asks(),
         Command::Plan { .. }
         | Command::Doctor { .. }
         | Command::Run { .. }
@@ -728,7 +729,7 @@ fn app(cli: Cli) -> Result<Value> {
         Command::Credit(options) => return credit::run(options, &pool, state),
         Command::Status(options) => return overview::run(&pool, state, options),
         Command::Map(options) => return map::run(&pool, state, &options),
-        Command::Lead(options) => return lead::run(&pool, state, options),
+        Command::Lead(options) => return lead::run(&pool, state, &path, options),
         Command::Doctor { permissions } => {
             return health::doctor(&pool, state, &permissions);
         }
@@ -1015,17 +1016,23 @@ fn own_umask(mut command: std::process::Command) -> std::process::Command {
 }
 
 fn main() -> std::process::ExitCode {
+    io_counts::start();
     // State includes private inputs and handoffs. New files belong to this user.
     // SAFETY: called once at startup before any worker threads.
     #[cfg(unix)]
     let _ = UMASK.set(unsafe { libc::umask(0o077) });
     // Windows gives a main thread 1 MB, less than describing every command
     // takes. A thread of our own has the same room on every system.
-    std::thread::Builder::new()
+    let code = std::thread::Builder::new()
         .stack_size(8 << 20)
         .spawn(serve)
         .map(|work| work.join().unwrap_or(101.into()))
-        .unwrap_or(1.into())
+        .unwrap_or(1.into());
+    if let Err(error) = io_counts::finish() {
+        eprintln!("cannot write I/O counts: {error}");
+        return 1.into();
+    }
+    code
 }
 
 fn serve() -> std::process::ExitCode {

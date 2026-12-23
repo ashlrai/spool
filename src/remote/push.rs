@@ -1,9 +1,8 @@
-//! Phones that hear of what waits while nobody looks at their page. The push that
-//! wakes one is empty: its page then asks this computer what to show. So the
-//! company behind the browser learns that something waits, and not what.
+//! Phones and chats that hear of what waits while nobody looks. The push that wakes a
+//! phone is empty: its page then asks this computer what to show. So the company
+//! behind the browser learns that something waits, and not what.
 use super::*;
 use crate::inbox::tell;
-use std::collections::BTreeMap;
 
 const ADAPTER: &str = include_str!("../../adapters/push.py");
 /// How often it looks for something new. A test does not wait for that.
@@ -55,8 +54,13 @@ pub(super) fn watch(server: &Arc<Server>) {
     thread::spawn(move || {
         while let Some(server) = server.upgrade() {
             // The next look tries again.
-            let _ = server.tell_phones();
-            let look = LOOK[usize::from(server.options.push_adapter.is_some())];
+            let _ = server.tell_away();
+            let Serve {
+                push_adapter,
+                chat_adapter,
+                ..
+            } = &server.options;
+            let look = LOOK[usize::from(push_adapter.is_some() || chat_adapter.is_some())];
             drop(server);
             thread::sleep(look);
         }
@@ -64,24 +68,34 @@ pub(super) fn watch(server: &Arc<Server>) {
 }
 
 impl Server {
-    fn inbox(&self) -> Result<Value> {
+    pub(super) fn inbox(&self) -> Result<Value> {
         let state: Value = serde_json::from_slice(&self.snapshot()?)?;
         Ok(state["inbox"].clone())
     }
 
-    fn tell_phones(&self) -> Result<()> {
-        let devices = load(&self.state)?.devices;
-        let phones = devices.into_iter().filter_map(|d| Some((d.id, d.push?)));
-        let mut phones: BTreeMap<_, _> = phones.collect();
-        if phones.is_empty() {
+    /// All of them in one look, because each place that it does not name is forgotten.
+    fn tell_away(&self) -> Result<()> {
+        let mut devices = load(&self.state)?.devices;
+        devices.retain(|d| d.push.is_some() || d.chat.is_some() && !d.muted);
+        if devices.is_empty() {
             return Ok(());
         }
-        let names: Vec<_> = phones.keys().map(String::as_str).collect();
-        let Some((due, _)) = tell::next(&self.state, &self.inbox()?, &names)? else {
+        let names: Vec<_> = devices.iter().map(|d| d.id.as_str()).collect();
+        let Some((due, notice)) = tell::next(&self.state, &self.inbox()?, &names)? else {
             return Ok(());
         };
-        phones.retain(|id, _| due.contains(id));
-        self.wake(&phones).map(|_| ())
+        devices.retain(|d| due.contains(&d.id));
+        for chat in devices.iter().filter(|d| d.chat.is_some()) {
+            if !self.write_to(chat, &self.asks(chat, &notice)) {
+                tell::again(&self.state, &chat.id)?;
+            }
+        }
+        let phones = devices.into_iter().filter_map(|d| Some((d.id, d.push?)));
+        let phones: BTreeMap<_, _> = phones.collect();
+        if !phones.is_empty() {
+            self.wake(&phones)?;
+        }
+        Ok(())
     }
 
     /// Wake these phones. It says what became of each, and the key by which their

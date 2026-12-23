@@ -386,6 +386,9 @@ impl Queue<'_> {
             || current.units != new.units
         {
             save(&self.receipt(&old.id), new)?;
+            if new.status.finished() {
+                self.forget_active(&old.id)?;
+            }
         }
         Ok(true)
     }
@@ -846,6 +849,7 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
         // concurrent with startup is ordered by the same admission lock.
         let _edit = queue.edit()?;
         let guard = lock(&queue.dir.join("worker.lock"))?;
+        queue.init_active()?;
         if queue.stopping()? {
             fs::remove_file(queue.dir.join("stop"))?;
         }
@@ -1008,14 +1012,13 @@ fn look(
     (active, full): (&[Slot], bool),
     cache: &Checks,
     signals: &Signals,
-    terminal: &BTreeSet<String>,
 ) -> Result<Vec<(String, &'static str, u64)>> {
     let mut ledger = Ledger::load(queue.state)?;
     for slot in active {
         reserve_projection(queue, &mut ledger, pool, &slot.entry, now());
     }
     ledger.full = signals.disks.full();
-    let mut waiting = queue.entries(terminal)?.0;
+    let mut waiting = queue.active_entries()?;
     waiting.retain(|e| {
         matches!(e.status, Status::Queued | Status::Blocked | Status::Paused)
             && !active.iter().any(|slot| slot.entry.id == e.id)
@@ -1084,9 +1087,6 @@ fn consume(
     let (mut stopping, mut pause) = (false, false);
     // Held together with other shifts, and let go while new jobs wait for an update.
     let mut tools = take_tools(queue.state)?;
-    // Terminal IDs are immutable. Avoid reopening and decoding their
-    // receipts twice a second throughout a long-running shift.
-    let mut terminal = BTreeSet::new();
     let digest = hash(pool)?;
     let timed = opts.for_seconds != 0;
     let watching = timed && (opts.discover.is_some() || !opts.feed.is_empty());
@@ -1102,7 +1102,7 @@ fn consume(
     let mut skipped = Map::<String>::new();
     let mut next_scan = Instant::now();
     let watched = [
-        "queue/jobs",
+        "queue/active",
         "queue/registered",
         "queue/storage.json",
         "capacity.json",
@@ -1274,15 +1274,16 @@ fn consume(
                 // Skip incompatible work before any provider account is polled.
                 let mut jobs = Vec::new();
                 let calls = Ledger::load(queue.state)?;
-                for mut e in queue.entries(&terminal)?.0 {
+                let entries = queue.active_entries()?;
+                let ids: BTreeSet<_> = entries.iter().map(|e| e.id.as_str()).collect();
+                meter_keys.retain(|id, _| ids.contains(id.as_str()));
+                cache.blocked.retain(|id, _| ids.contains(id.as_str()));
+                checked.retain(|id, _| ids.contains(id.as_str()));
+                paused.retain(|id| ids.contains(id.as_str()));
+                for mut e in entries {
                     if !e.resumable() {
                         meter_keys.remove(&e.id);
                         cache.blocked.remove(&e.id);
-                        if e.status != Status::Held {
-                            terminal.insert(e.id.clone());
-                            checked.remove(&e.id);
-                            paused.remove(&e.id);
-                        }
                         continue;
                     }
                     if (!timed && paused.contains(&e.id))
@@ -1539,7 +1540,7 @@ fn consume(
             if record.due() || started {
                 // A look that fails now must not end the shift.
                 let jobs = (&active[..], room(&active) == 0);
-                let seen = look(queue, pool, opts, jobs, &cache, signals, &terminal);
+                let seen = look(queue, pool, opts, jobs, &cache, signals);
                 record.turn(seen.unwrap_or_default());
             }
             // A drain without an end waits only for room that is being made.

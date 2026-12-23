@@ -350,8 +350,8 @@ export function useSpool(){
     const id=resume??review?.id??'lead-'+crypto.randomUUID()
     // A focused answer may quote an inbox message. Its audience was
     // authorized only for that question, even if routing stays the same.
-    const prior=context&&!focus?history.turns.filter(t=>!t.focus&&t.status==='verified'&&t.answer&&t.message).slice(0,4).reverse()
-      .flatMap(t=>[{role:'user',text:t.message},{role:'assistant',text:t.answer!}]):[]
+    const prior:Extract<Operation,{op:'lead'}>['history']=context&&!focus?history.turns.filter(t=>!t.focus&&t.status==='verified'&&t.answer&&t.message).slice(0,4).reverse()
+      .flatMap(t=>[{role:'user',text:t.message},{role:'assistant',text:t.answer!,...(t.quoted?{quoted:true as const}:{})}]):[]
     while(new TextEncoder().encode(JSON.stringify(prior)).byteLength>42000)prior.splice(0,2)
     setError('');setPending({id,message,at:Date.now(),of});setSending(true);asking.current=true
     try{
@@ -363,6 +363,11 @@ export function useSpool(){
     }catch(e){report(e);await pullHistory().catch(()=>undefined);return false}
     finally{setSending(false);setPending(null);asking.current=false;void pull()}
   }
+  /** Do what the leader offered, or take back what it did. */
+  const leadStep=(id:string,n:number,undo:boolean)=>perform(async()=>{
+    if(!requireTrust())return
+    try{await call({op:'leadStep',id,n,undo})}finally{await Promise.all([pullHistory(),pull()])}
+  })
   async function copy(text:string){
     try{await navigator.clipboard.writeText(text);tell('Copied to clipboard.');return true}
     catch{report('Clipboard access unavailable. Select the text and copy it manually.');return false}
@@ -370,6 +375,6 @@ export function useSpool(){
   return {session,loading,barred:barred?.of,forgetBarred:()=>setBarred(null),catalog,snapshot,history,page,panel,setPanel,theme,setTheme,notice,error,readError,now,
     sheet,open,close,refreshing,working,pendingOp,leaders,pending,sending,query,setQuery,navigate,
     /** When the last live check began. */
-    checked:()=>lastLive.current,call,report,tell,pull,pullHistory,perform,requireTrust,choose,openFactory,nameFactory,dismissFactory,allow,practice,create,settings,configureMaintenance,monitorUsage,preview,submit,control,turn,mayUse,work,saveRouting,leadFirst,ask,copy,...renewal}
+    checked:()=>lastLive.current,call,report,tell,pull,pullHistory,perform,requireTrust,choose,openFactory,nameFactory,dismissFactory,allow,practice,create,settings,configureMaintenance,monitorUsage,preview,submit,control,turn,mayUse,work,saveRouting,leadFirst,ask,leadStep,copy,...renewal}
 }
 export type App=ReturnType<typeof useSpool>
