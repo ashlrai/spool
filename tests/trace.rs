@@ -774,3 +774,35 @@ fn a_zero_length_step_does_not_appear_in_the_time_breakdown() {
         json!({"reading":100})
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn a_note_reads_only_the_latest_matching_run() {
+    use std::io::Write;
+    let f = Factory::new();
+    f.steps(&[step(1, "testing", 0, 0, json!({}))]);
+    for n in 0..11 {
+        f.work("app", &format!("j{n}"));
+    }
+    let (read, reads) = std::sync::mpsc::channel();
+    for n in 0..11 {
+        let kept = f
+            .root()
+            .join(format!(".spool/runs/q-j{n}/steps/2-ann.jsonl"));
+        fs::remove_file(&kept).unwrap();
+        let made = Command::new("mkfifo").arg(&kept).status().unwrap();
+        assert!(made.success());
+        let read = read.clone();
+        std::thread::spawn(move || {
+            if let Ok(mut to) = fs::OpenOptions::new().write(true).open(&kept) {
+                let _ = read.send(());
+                let line = step(1, "testing", 0, 20_000, json!({"target":"cargo test"}));
+                let _ = writeln!(to, "{line}");
+            }
+        });
+    }
+    f.work("app", "next");
+    let note = f.goals().pop().unwrap();
+    assert!(note.contains("Recorded by Spool"), "{note}");
+    assert_eq!(reads.try_iter().count(), 1);
+}

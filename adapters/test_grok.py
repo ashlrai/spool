@@ -363,6 +363,25 @@ print(commands[tuple(sys.argv[2:])])
             self.assertTrue(self.invoke(check + ["--out", path])["exported"])
             self.assertEqual(json.loads(path.read_bytes()), CASE)
 
+    def test_empty_result_path_is_refused_before_any_request(self):
+        _, launch, check = self.params()
+        with patch("grok.exchange", side_effect=self.provider):
+            self.invoke(launch)
+            before = len(self.calls)
+            report = self.invoke(check + ["--out", ""], 1)
+            self.assertEqual(report["state"], "arguments")
+            self.assertEqual(len(self.calls), before)
+
+    def test_missing_or_file_state_directory_is_reported_as_invalid_state(self):
+        _, launch, check = self.params()
+        self.assertEqual(self.invoke(check, 1)["state"], "invalid_state")
+        self.state.write_text("not a directory")
+        self.assertEqual(self.invoke(launch, 1)["state"], "invalid_state")
+        self.assertEqual(self.state.read_text(), "not a directory")
+        nested = [*launch[:-3], self.root / "missing" / "state", *launch[-2:]]
+        self.assertEqual(self.invoke(nested, 1)["state"], "invalid_state")
+        self.network.assert_not_called()
+
     def test_result_never_becomes_the_receipt_of_another_job(self):
         _, launch, check = self.params()
         other, launch_other, _ = self.params([*MISSION[:-1], "alias-4"])

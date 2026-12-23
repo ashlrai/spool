@@ -202,6 +202,17 @@ class IssueTests(unittest.TestCase):
         self.assertEqual(read, ["issues/5/comments?per_page=100"])
         self.assertEqual(sent, ["issues/5/comments"])
 
+    def test_pull_requests_are_not_read_as_issues(self):
+        seen = []
+
+        def github(route, *options, **more):
+            seen.append(options[-1])
+            return ""
+
+        with patch.object(newcomer, "github", github):
+            self.assertEqual(newcomer.written("issues?state=open&direction=asc&"), [])
+        self.assertIn(".pull_request == null", seen[0])
+
 
 @unittest.skipIf(os.name == "nt", "stands in for the tools of a Unix shell")
 class PersonTests(unittest.TestCase):

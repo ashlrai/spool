@@ -390,6 +390,34 @@ fn a_receipt_survives_a_clock_that_steps_back_after_the_claim() {
 }
 
 #[test]
+fn a_claim_survives_a_clock_that_steps_back_after_sending() {
+    let s = Workspace::new();
+    s.input(
+        "team send --from operator --to room --id work",
+        json!({"text":"PRIVATE_HANDOFF"}),
+        true,
+    );
+    let status = s.ok("bus status");
+    let state =
+        s.0.path()
+            .join(".spool/team")
+            .join(status["pool_sha256"].as_str().unwrap())
+            .join("state.json");
+    let mut saved: Value = serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
+    let sent = now() + 20;
+    saved["messages"]["work"]["at"] = json!(sent);
+    fs::write(&state, saved.to_string()).unwrap();
+    let preview = s.ok("bus preview --id work");
+    let args = format!("--id work --expect {}", preview["expect"].as_str().unwrap());
+    assert_eq!(s.ok(&format!("bus claim {args}")), preview);
+    let pending = s.ok("bus pending --id work");
+    assert!(pending["submitted"].as_u64().unwrap() >= sent);
+    let row = s.ok("bus status")["deliveries"][0].clone();
+    assert_eq!(row["state"], "submitted");
+    assert!(row["at"].as_u64().unwrap() >= sent);
+}
+
+#[test]
 fn relay_says_when_an_outdated_approval_was_already_relayed() {
     let s = Workspace::new();
     let (scope, source) = s.relay_source();
