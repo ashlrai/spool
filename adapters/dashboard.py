@@ -24,6 +24,11 @@ def require(ok):
         raise ValueError()
 
 
+def require_text(value, limit=128, compact=False):
+    require(isinstance(value, str) and 0 < len(value) <= limit and value.isprintable())
+    require(not compact or value == " ".join(value.split()))
+
+
 def dollars(value):
     require(
         re.fullmatch(
@@ -132,14 +137,15 @@ def grants(source, rows, zone, now, grant, *, evidence=None):
     require(source in ("anthropic", "openai"))
     require(isinstance(rows, list) and 1 <= len(rows) <= 32)
     if source == "anthropic":
-        require(isinstance(grant, str) and 0 < len(grant) <= 128 and grant.isprintable())
+        require_text(grant)
     seen = set()
     matched = False
     active = {}
     issued = {}
     for row in rows:
         require(isinstance(row, list) and len(row) == (5 if source == "anthropic" else 4))
-        require(all(isinstance(s, str) and 0 < len(s) <= 256 and s.isprintable() for s in row))
+        for cell in row:
+            require_text(cell, 256)
         require(tuple(row) not in seen)
         seen.add(tuple(row))
         if source == "anthropic":
@@ -233,8 +239,7 @@ def normalize(source, rows, zone, now, mappings, grant=None, account=None):
         else:
             require(source in ("openai", "anthropic"))
             if account is not None:
-                require(isinstance(account, str) and 0 < len(account) <= 128 and account.isprintable()
-                        and account == " ".join(account.split()))
+                require_text(account, compact=True)
                 evidence = {"scope_sha256": fingerprint(["grant-v1", source, account, grant, zone.key, dest])}
             bps, end = grants(source, rows, zone, now, grant, evidence=evidence)
         windows[dest] = {"remaining_bps": bps, "reset_at": end}
@@ -267,13 +272,9 @@ def main():
         require(bool(args.account) == (args.source != "claude"))
         require(bool(args.grant) == (args.source == "anthropic"))
         if args.account is not None:
-            require(
-                0 < len(args.account) <= 128
-                and args.account.isprintable()
-                and args.account == " ".join(args.account.split())
-            )
+            require_text(args.account, compact=True)
         if args.grant is not None:
-            require(0 < len(args.grant) <= 128 and args.grant.isprintable())
+            require_text(args.grant)
         zone = ZoneInfo(args.timezone)
         # A mapping that can never be accepted must not cost a capture on every run.
         destinations(args.source, args.map)
