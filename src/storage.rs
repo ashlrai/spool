@@ -154,6 +154,7 @@ impl Snapshot for Look {
         // A terminal shows what a peer refused, so no control codes may be in it.
         ensure!(
             self.version == 1
+                && self.observed_at < 1 << 60
                 && self.kinds.iter().all(|(kind, row)| {
                     KINDS.iter().any(|(id, _)| id == kind)
                         && row.freed <= row.bytes
@@ -182,9 +183,13 @@ impl Look {
     /// A shift looks every few minutes, and what grew in so short a time tells
     /// nothing. So an earlier look stays the one to compare with, for a day.
     fn compare(&mut self, old: Self) {
-        let close = self.observed_at < old.observed_at + 3600;
+        let observed = self.observed_at;
+        let Some(since) = observed.checked_sub(old.observed_at) else {
+            return;
+        };
+        let keep = |at| observed.checked_sub(at).is_some_and(|span| span < 86_400);
         self.before = match old.before {
-            Some(before) if close && self.observed_at < before.0 + 86_400 => Some(before),
+            Some(before) if since < 3600 && keep(before.0) => Some(before),
             _ => Some((old.observed_at, old.left())),
         };
     }
@@ -511,5 +516,19 @@ mod tests {
             assert!(next.before.as_ref().unwrap().0 + 86_400 + 1800 > minute * 60);
             last = next;
         }
+        // A clock that stepped back does not compare with a later look.
+        let mut earlier = look(100, 100);
+        earlier.compare(last);
+        assert!(earlier.before.is_none());
+        let mut high = look(0, 100);
+        high.observed_at = u64::MAX;
+        assert!(high.validate().is_err());
+        let mut same = look(0, 100);
+        same.observed_at = u64::MAX;
+        high.compare(same);
+        let mut again = look(0, 100);
+        again.observed_at = u64::MAX;
+        again.compare(high);
+        assert_eq!(again.before.as_ref().unwrap().0, u64::MAX);
     }
 }

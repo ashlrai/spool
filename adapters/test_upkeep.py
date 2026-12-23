@@ -51,7 +51,7 @@ class UpkeepTests(unittest.TestCase):
         self.assertEqual(set(data), {"version", "platform", "observed_at", "tools"})
         self.assertEqual(data["version"], 1)
         for row in data["tools"].values():
-            self.assertEqual(set(row), {"manager", "current", "available", "state", "detail"})
+            self.assertEqual(set(row) - {"since"}, {"manager", "current", "available", "state", "detail"})
         return data["tools"]
 
     def test_invalid_apply_requests_do_nothing_and_never_echo_input(self):
@@ -426,6 +426,48 @@ class UpkeepTests(unittest.TestCase):
         self.assertEqual(receipt.manager, "homebrew-cask")
         with self.assertRaises(u.Refusal):
             u.validate_pair(receipt, "1.261220")
+
+    def bundle(self, app, tool, version):
+        (app / "Contents").mkdir(parents=True)
+        info = {"CFBundleIdentifier": u.APPS[tool][1], "CFBundleShortVersionString": version}
+        (app / "Contents/Info.plist").write_bytes(plistlib.dumps(info))
+        return app
+
+    def test_an_app_that_already_fetched_its_update_waits_for_a_restart(self):
+        caches = self.home / "Library/Caches"
+        bot = self.bundle(u.MAC_APPS / "Grok Bot.app", "grok-bot", "1.14.0")
+        duet = self.bundle(u.MAC_APPS / "Claude Duet.app", "claude-duet", "1.261214")
+        order = caches / "com.anysphere.sand.ShipIt/ShipItState.plist"
+        new = self.bundle(order.parent / "update.x1/Grok Bot.app", "grok-bot", "1.15.0")
+        said = {"targetBundleURL": bot.as_uri() + "/", "updateBundleURL": new.as_uri() + "/"}
+        order.write_text(json.dumps(said))
+        os.utime(order, (1000, 1000))
+        sparkle = caches / "com.anthropic.aibo.macOS/org.sparkle-project.Sparkle/Installation"
+        self.bundle(sparkle / "a/b/Aibo.app", "claude-duet", "1.261213")
+        ready = self.bundle(sparkle / "c/d/Aibo.app", "claude-duet", "1.261220")
+        # One that only just comes in.
+        (sparkle / "e/f/Aibo.app/Contents").mkdir(parents=True)
+        (sparkle / "e/f/Aibo.app/Contents/Info.plist").write_text("<plist")
+        os.utime(ready.parent, (2000, 2000))
+        images = [str(app / "Contents/MacOS/main") for app in (bot, duet)]
+        look = ("--tool", "grok-bot", "--tool", "claude-duet")
+        with patch.object(u, "process_images", side_effect=lambda cwd: images), \
+                patch.object(u, "release", side_effect=AssertionError("the network was used")):
+            for mode in ((), ("--check",)):
+                rows = self.cli(*look, *mode)
+                self.assertEqual(rows["grok-bot"], {
+                    "manager": "app", "current": "1.14.0", "available": "1.15.0",
+                    "state": "available", "detail": "restart_to_update", "since": 1000})
+                self.assertEqual((rows["claude-duet"]["available"], rows["claude-duet"]["since"]), ("1.261220", 2000))
+            # Once they have ended, their own updaters go to work.
+            images = ["/usr/bin/true"]
+            self.assertEqual({row["state"] for row in self.cli(*look).values()}, {"installed"})
+            images = [str(bot / "Contents/MacOS/main")]
+            for other in ({**said, "targetBundleURL": "file:///elsewhere/Grok%20Bot.app/"},
+                          {**said, "updateBundleURL": (order.parent / "gone.app").as_uri()},
+                          {**said, "updateBundleURL": bot.as_uri()}, {}):
+                order.write_text(json.dumps(other))
+                self.assertEqual(self.cli("--tool", "grok-bot")["grok-bot"]["state"], "installed", other)
 
     def test_only_stopped_app_and_exact_cask_can_pass_preflight(self):
         app = u.Install(
