@@ -361,6 +361,21 @@ class Fixture(unittest.TestCase):
             self.assertNotIn("PRIVATE", str(status))
             self.assertFalse(Path(self.args.out).exists())
 
+    def test_export_never_enters_the_state_of_any_project(self):
+        other = self.root / "other" / ".spool"
+        (other / "hosted").mkdir(mode=0o700, parents=True)
+        for path in (other / "capacity.json", other / "hosted" / (self.key + ".intent.json"),
+                     other.parent / ".SPOOL" / "capacity.json", self.root / ".SPOOL" / "capacity.json"):
+            self.args.out = str(path)
+            with self.subTest(path=path), self.assertRaisesRegex(hosted.Stop, "unsafe_output"):
+                hosted.export(self.args, PACKET)
+            self.assertFalse(path.exists())
+        # A file beside the selected pool is not part of its state.
+        self.args.pool = str(other / "pool.json")
+        self.args.out = str(other / "packet.json")
+        hosted.export(self.args, PACKET)
+        self.assertEqual(json.loads(Path(self.args.out).read_bytes()), PACKET)
+
     def test_repeated_review_says_it_is_already_reviewed(self):
         args = SimpleNamespace(**dict(vars(self.args), operation="review", authorized_target=True,
                                       isolated_environment=True, subscription_approved=True))

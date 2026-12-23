@@ -23,11 +23,26 @@ const DISABLED: &str = "disabled.invalid";
 #[path = "../src/integrations.rs"]
 mod catalog;
 
-mod access {
-    pub const PROVIDERS: [&str; 1] = ["goose"];
-}
+use catalog as integrations;
 
+// The sign-in report, with the same stand-ins.
+#[allow(dead_code)]
+#[path = "../src/access.rs"]
+mod access;
+
+#[allow(dead_code)]
 mod store {
+    use anyhow::{Result, bail};
+    use std::{fs::File, path::Path};
+
+    pub fn lock(_: &Path) -> Result<File> {
+        bail!("offline")
+    }
+
+    pub fn save<T>(_: &Path, _: &T) -> Result<()> {
+        bail!("offline")
+    }
+
     pub fn now() -> u64 {
         0
     }
@@ -106,7 +121,7 @@ mod fleet {
     use crate::spec::{Map, Pool};
     use anyhow::{Result, bail};
     use std::{
-        path::Path,
+        path::{Path, PathBuf},
         sync::atomic::{AtomicUsize, Ordering},
     };
 
@@ -126,6 +141,9 @@ mod fleet {
         const NAME: &'static str;
         fn observed_at(&self) -> u64;
         fn validate(&self) -> Result<()>;
+        fn path(state: &Path, _: &Pool, host: &str) -> Result<PathBuf> {
+            Ok(state.join(host))
+        }
         fn cached(_: &Path, _: &Pool, _: &str) -> Result<Option<Self>> {
             READS.fetch_add(1, Ordering::SeqCst);
             bail!("unreadable")
@@ -137,6 +155,10 @@ mod fleet {
 
     pub fn invoke_script<T>(_: &Pool, _: &str, _: &[u8], _: &[String], _: u64) -> Result<T> {
         bail!("offline")
+    }
+
+    pub fn machines(_: &Pool) -> Vec<String> {
+        vec![]
     }
 
     pub fn parallel<T>(hosts: &[String], read: impl Fn(&str) -> T) -> Map<T> {
@@ -701,6 +723,13 @@ fn an_unreadable_connector_inventory_is_read_once_for_each_machine() {
     assert_eq!(reads(false), 2);
     // A failed scan still looks for the saved reading.
     assert_eq!(reads(true), 2);
+    // The sign-in report explains the failure from that one reading too.
+    for row in access::scan(&pool, Path::new(""), &hosts, false).values() {
+        let error = row["scan_error"].as_str().unwrap();
+        assert!(error.contains("could not be read"), "{error}");
+    }
+    let count = fleet::READS.swap(0, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(count, 2);
 }
 
 #[test]

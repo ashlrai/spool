@@ -245,8 +245,12 @@ class SourceBuild:
         cls.run(root, env, ["node", "-e", node_check], "node_required")
         cls.run(root, env, ["npm", "--version"], "npm_required")
         cls.run(root, env, ["cargo", "--version"], "rust_required")
-        cls.npm_cache(desktop / "package-lock.json", home, fresh)
-        cls.rust_cache(root, home, fresh)
+        try:
+            cls.npm_cache(desktop / "package-lock.json", home, fresh)
+            cls.rust_cache(root, home, fresh)
+        except (AttributeError, KeyError, TypeError, ValueError) as error:
+            # Old formats lack whole tables. Damaged files may not parse.
+            raise SourceError("unsupported_lockfile") from error
         cls.run(desktop, env, ["npm", "ci", "--offline", "--ignore-scripts", "--no-fund", "--no-audit"],
                 "offline_npm_cache_required")
         for tree in (root, desktop / "src-tauri"):

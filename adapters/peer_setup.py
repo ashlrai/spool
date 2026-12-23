@@ -115,8 +115,9 @@ def publish(folder, name, payload, previous, guard):
         swap = previous is not None
         if swap:
             unchanged(read(folder, name) == previous)
-        move(folder, stage, name, swap)
         try:
+            # Ctrl-C can arrive as the rename returns, so it must be undone too.
+            move(folder, stage, name, swap)
             # An edit in the last instant before a swap must be given back.
             if swap:
                 unchanged(read(folder, stage) == previous)

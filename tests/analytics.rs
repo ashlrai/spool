@@ -497,15 +497,24 @@ fn an_unreadable_runs_directory_is_named_with_the_next_step() {
     let p = Fleet::new();
     let runs = p.root.path().join(".spool/runs");
     fs::create_dir_all(&runs).unwrap();
-    fs::set_permissions(&runs, fs::Permissions::from_mode(0o000)).unwrap();
-    let out = p.cli(&["analytics"]);
-    fs::set_permissions(&runs, fs::Permissions::from_mode(0o700)).unwrap();
-    assert!(!out.status.success());
-    let text = format!("{out:?}");
-    assert!(
-        text.contains("could not read") && text.contains("runs. Check its permissions, then retry"),
-        "{text}"
-    );
+    for dir in [".spool/runs", ".spool"] {
+        let path = p.root.path().join(dir);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+        let readable = fs::read_dir(&path).is_ok();
+        let out = p.cli(&["analytics"]);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        // Root can read a directory whatever its mode.
+        if readable {
+            return;
+        }
+        assert!(!out.status.success());
+        let text = format!("{out:?}");
+        assert!(
+            text.contains("could not read")
+                && text.contains(&format!("{dir}. Check its permissions, then retry")),
+            "{text}"
+        );
+    }
     assert_eq!(p.analytics(&[])["workload"]["calls"], 0);
 }
 

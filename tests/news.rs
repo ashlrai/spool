@@ -318,6 +318,9 @@ mod transport {
     }
     thread_local! {
         pub static BROKEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        /// The tag and commit a release check finds, and how often one was staged.
+        pub static FOUND: std::cell::Cell<Option<(&'static str, &'static str)>> = const { std::cell::Cell::new(None) };
+        pub static STAGED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     }
     /// A newer release is staged, and an install always succeeds.
     pub fn invoke(
@@ -334,9 +337,16 @@ mod transport {
             _ => "ready",
         };
         let sha = "a".repeat(40);
-        let reply = json!({"version":1,"kind":argv[6],"status":status,"managed":true,
+        STAGED.set(STAGED.get() + u32::from(argv[4] == "stage"));
+        let mut reply = json!({"version":1,"kind":argv[6],"status":status,"managed":true,
             "pending":false,"staged":"9.9.9","source":false,"tag":"v9.9.9",
             "staged_sha":sha,"sha":sha,"verified":true});
+        if let Some((tag, sha)) = FOUND.get().filter(|_| argv[4] == "check") {
+            reply["status"] = json!("available");
+            reply["latest"] = json!("9.9.10");
+            reply["tag"] = json!(tag);
+            reply["sha"] = json!(sha);
+        }
         Ok(Output {
             stdout: reply.to_string().into_bytes(),
             success: true,
@@ -430,6 +440,29 @@ fn an_updater_that_cannot_run_says_why_and_what_to_do_next() {
             let command = format!("spool upkeep self status --kind {kind}");
             assert!(next.contains(&command), "{report}");
         }
+    }
+}
+
+#[test]
+fn a_malformed_release_never_reaches_the_installer() {
+    const SHA: &str = "1234567890123456789012345678901234567890";
+    for (tag, sha, kept) in [
+        ("v9.9.10", SHA, true),
+        ("9.9.10", SHA, false),
+        ("v9.9", SHA, false),
+        ("v9.9.", SHA, false),
+        ("v9.9.10/../other", SHA, false),
+        ("--source", SHA, false),
+        ("v9.9.10", "main", false),
+        ("v9.9.10", "--source", false),
+    ] {
+        transport::FOUND.set(Some((tag, sha)));
+        transport::STAGED.set(0);
+        let report = self_update::maintain(false, false, false, || anyhow::bail!("busy"));
+        transport::FOUND.set(None);
+        let staged = transport::STAGED.get();
+        assert_eq!(staged, u32::from(kept), "{tag} {sha}: {report}");
+        assert_eq!(report["cli"]["status"] == "error", !kept, "{report}");
     }
 }
 

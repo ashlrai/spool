@@ -186,6 +186,9 @@ def fetch(url, limit, file=None):
                     body.extend(chunk)
                 else:
                     file.write(chunk)
+            # read1() reports a connection closed too early as an ordinary end.
+            require(file is not None or response.headers.get("Content-Length") in (None, str(total)),
+                    "network_error")
     except HTTPError as error:
         if error.code == 404 and url.endswith("/releases/latest"):
             return None

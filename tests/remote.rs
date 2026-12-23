@@ -641,6 +641,27 @@ fn an_unknown_leader_is_refused_with_the_workers_there_are() {
 }
 
 #[test]
+fn a_port_in_use_is_refused_with_the_way_around_it() {
+    let first = Factory::new(&[]);
+    let mut second = Factory::new(&[]);
+    let mut server = second.server.take().unwrap();
+    drop(server.stdin.take());
+    server.wait().unwrap();
+    let port = first.port.to_string();
+    let out = second
+        .command(&["remote", "serve", "--port", &port])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let said = String::from_utf8_lossy(&out.stderr);
+    let why = format!("port {port} is in use. Pass another --port");
+    assert!(
+        said.contains(&why) && said.contains("pair and connect"),
+        "{said}"
+    );
+}
+
+#[test]
 fn the_server_ends_with_its_parent_and_there_is_only_one() {
     let mut factory = Factory::new(&[]);
     let second = factory

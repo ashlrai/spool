@@ -383,6 +383,18 @@ fn a_sandbox_that_hides_the_folder_uses_no_units() {
 }
 
 #[test]
+#[cfg(unix)]
+fn a_sandbox_that_hides_the_temp_folder_uses_no_units() {
+    let mut lab = Lab::new();
+    // It starts in the right folder, but a check could not make a temporary file.
+    let missing = format!("TMPDIR={}", lab.root().join("missing").display());
+    lab.pool["check_inside"] = json!(["env", missing]);
+    let err = lab.text(&["run", "m.json", "--id", "run"], 2);
+    assert!(err.contains("have a temp folder it can write in"), "{err}");
+    assert_eq!((lab.asked(), lab.left()), (0, json!(9)));
+}
+
+#[test]
 fn a_pool_without_a_sandbox_is_what_it_was() {
     let mut lab = Lab::new();
     lab.pool.as_object_mut().unwrap().remove("check_inside");
