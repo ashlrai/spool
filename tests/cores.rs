@@ -131,9 +131,8 @@ fn until(what: &str, done: impl Fn() -> bool) {
 
 /// The priority of this very test, which everything it starts inherits.
 fn nice() -> i32 {
-    let pid = std::process::id().to_string();
-    let out = Command::new("ps")
-        .args(["-o", "nice=", "-p", &pid])
+    let out = Command::new("python3")
+        .args(["-I", "-S", "-c", "import os; print(os.nice(0))"])
         .output();
     let out = String::from_utf8(out.unwrap().stdout).unwrap();
     out.trim().parse().unwrap()

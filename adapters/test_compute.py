@@ -14,6 +14,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import compute as m
+import together
 
 
 FIELDS = {
@@ -117,6 +118,7 @@ class ComputeTests(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform == "darwin", "CoreFoundation")
     def test_the_real_reading_of_a_mac_is_at_least_what_is_free(self):
+        together.outside(self, "The Mac's own answer")
         usage = self.usage(Path.home())
         room = m.mac_available(Path.home())
         self.assertTrue(usage.free - m.GIB <= room <= usage.total, (usage, room))
