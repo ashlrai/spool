@@ -477,15 +477,11 @@ class Email:
     def fetch(self, box, uid):
         try:
             _, parts = box.uid("FETCH", str(uid), "(BODY.PEEK[]<0.262144>)")
-        except imaplib.IMAP4.abort:
-            raise Trouble("offline") from None
-        except OSError:
+        except (imaplib.IMAP4.abort, OSError):
             raise Trouble("offline") from None
         except imaplib.IMAP4.error:
             return None
-        if not parts:
-            return None
-        return next((part[1] for part in parts if isinstance(part, tuple) and len(part) > 1), None)
+        return next((part[1] for part in parts or () if isinstance(part, tuple) and len(part) > 1), None)
 
     def read(self):
         box = self.inbox()

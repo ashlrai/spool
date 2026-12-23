@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
-    io::{BufRead, BufReader, IsTerminal, Read, Write},
+    io::{BufRead, BufReader, ErrorKind, IsTerminal, Read, Write},
     net::{Ipv4Addr, TcpListener},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
@@ -579,11 +579,15 @@ fn serve(options: Serve, state: &Path, pool: &Path) -> Result<Value> {
     let _one = lock(&state.join("remote-serve.lock")).context("already serving this factory")?;
     // Loopback only. Reaching it from anywhere else takes a private network
     // that the operator set up themself.
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, options.port)).with_context(|| {
-        format!(
-            "port {} is in use. Pass another --port, and the same one to pair and connect",
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, options.port)).map_err(|err| {
+        let why = match err.kind() {
+            ErrorKind::AddrInUse => "is in use",
+            _ => "could not be opened",
+        };
+        anyhow::Error::new(err).context(format!(
+            "port {} {why}. Pass another --port, and the same one to pair and connect",
             options.port
-        )
+        ))
     })?;
     let port = listener.local_addr()?.port();
     let attached = options.attached;

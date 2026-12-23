@@ -3,6 +3,7 @@
 use crate::{
     fleet::{self, Snapshot},
     spec::{Map, Pool, unique_map},
+    store::now,
     upkeep::tools,
 };
 use anyhow::{Result, ensure};
@@ -140,7 +141,8 @@ pub(super) fn scan(pool: &Pool, state: &Path, hosts: &[String], online: bool) ->
         let cached = || Catalog::cached(state, pool, host);
         if online {
             match fleet::invoke_script::<Catalog>(pool, host, SCRIPT, &[], 25_000) {
-                Ok(row) => {
+                // A reading dated ahead would count as fresh on a later day.
+                Ok(row) if row.observed_at <= now() + 300 => {
                     let cache_failed = row.store(state, pool, host).is_err();
                     Scan {
                         catalog: Some(row),
@@ -148,7 +150,7 @@ pub(super) fn scan(pool: &Pool, state: &Path, hosts: &[String], online: bool) ->
                         cache_failed,
                     }
                 }
-                Err(_) => Scan {
+                _ => Scan {
                     catalog: cached().ok().flatten(),
                     failed: true,
                     cache_failed: false,

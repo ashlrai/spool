@@ -334,6 +334,28 @@ class IncludedTests(unittest.TestCase):
             self.read(payload, error=message)
         self.read([], error="No reading. Check the plan and fresh included limits against --demo.")
 
+    def test_offline_modes_never_load_panel_arithmetic(self):
+        script = (
+            "import sys; sys.path.insert(0, sys.argv[1]); import desktop; "
+            "code = desktop.main(sys.argv[2:]); "
+            "print(*({'fractions', 'decimal'} & set(sys.modules)), file=sys.stderr); "
+            "sys.exit(code)"
+        )
+        now = int(time.time())
+        week = dict(remaining_bps=6300, reset_at=now + 86400)
+        obj = dict(version=1, plan="max", observed_at=now, included=dict(weekly=week))
+        for mode in ("--stdin", "--unavailable", "--demo"):
+            with self.subTest(mode=mode):
+                result = subprocess.run(
+                    [sys.executable, "-I", "-B", "-c", script, str(desktop.HELPER.parent)]
+                    + ["devin", "--plan", "max", mode],
+                    input=json.dumps(obj).encode(),
+                    capture_output=True,
+                    timeout=10,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stderr.split(), [])
+
     def test_exact_window_shape_and_freshness(self):
         day = dict(remaining_bps=0, reset_at=NOW + 3600)
         week = dict(remaining_bps=10000, reset_at=NOW + 7 * 86400)
