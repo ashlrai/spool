@@ -1451,7 +1451,13 @@ fn a_refused_import_names_the_bad_memory_and_reason() {
     let good = json!({"id":"good","author":"operator","source":"ops","text":"Hi."});
     for (id, author, text, exp, reason) in [
         ("good", "operator", "Hi.", None, "duplicate memory"),
-        ("orphan", "ghost", "Hi.", None, "unknown memory author ghost"),
+        (
+            "orphan",
+            "ghost",
+            "Hi.",
+            None,
+            "unknown memory author ghost",
+        ),
         ("blank", "operator", "   ", None, "invalid memory text"),
         ("stale", "operator", "Hi.", Some(1), "expired memory"),
     ] {

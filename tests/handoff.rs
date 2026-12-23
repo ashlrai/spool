@@ -1187,7 +1187,10 @@ fn a_paused_handoff_says_who_can_still_complete_it() {
     fs::write(&offline, "").unwrap();
     let paused = f.run(1);
     assert_eq!(paused["status"], "paused");
-    assert_eq!(event(&f, "live", "paused")["waiting_for"], json!([["backup"]]));
+    assert_eq!(
+        event(&f, "live", "paused")["waiting_for"],
+        json!([["backup"]])
+    );
     fs::remove_file(offline).unwrap();
     assert_eq!(f.resume(0)["writer"], "backup");
 }

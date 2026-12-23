@@ -115,9 +115,7 @@ impl Feedback {
                 } else {
                     "Previous proposal failed."
                 };
-                let say = |what: &str| {
-                    format!("{lead} Try a different edit. Previous edits{what}")
-                };
+                let say = |what: &str| format!("{lead} Try a different edit. Previous edits{what}");
                 // Never cut. A part would look like the whole edit or all the files.
                 let fits = |what: String| Some(say(&what)).filter(|text| text.len() <= LIMIT);
                 let long = " were too long to include.";

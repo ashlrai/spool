@@ -136,9 +136,8 @@ fn project(
         "invalid leader plan"
     );
     // A coordinator can stop after the final record but before its proof.
-    let unsealed = terminal(&r)
-        && s.pool_sha256.is_some()
-        && !has_proof(&dir.join("lead-completion.json"))?;
+    let unsealed =
+        terminal(&r) && s.pool_sha256.is_some() && !has_proof(&dir.join("lead-completion.json"))?;
     verify_completion(&r, dir, &s)?;
     let (mut state, units) = status(dir, &r, ledger)?;
     let (writer, handoffs) = r.route();

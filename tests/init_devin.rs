@@ -678,7 +678,14 @@ fn a_removed_subdirectory_does_not_block_script_renewal() {
     fs::remove_dir_all(reader.parent().unwrap()).unwrap();
     invoke(
         &kit,
-        &["run", "mission.json", "--live", "--all-in", "--id", "second"],
+        &[
+            "run",
+            "mission.json",
+            "--live",
+            "--all-in",
+            "--id",
+            "second",
+        ],
         0,
     );
     assert_eq!(

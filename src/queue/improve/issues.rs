@@ -321,7 +321,11 @@ pub fn line_up(p: &mut Round, watch: &Watch) -> Option<u64> {
         }
         let label = |id: &&String| found.labels.iter().any(|l| l.eq_ignore_ascii_case(id));
         let area = p.program.areas.iter().map(|a| &a.id).find(label);
-        let status = match (found.doubt, issue.state, area.or(issue.sorted.get(&issue.text))) {
+        let status = match (
+            found.doubt,
+            issue.state,
+            area.or(issue.sorted.get(&issue.text)),
+        ) {
             (Some(doubt), ..) => doubt.into(),
             (_, Some(State::Landed), _) => "Landed on the branch.".into(),
             (_, Some(state), _) if state.open() => "It is being worked on.".into(),
@@ -407,7 +411,9 @@ fn hear(p: &mut Round) -> Result<bool> {
     };
     let issue = p.progress.tracker.issues.entry(number).or_default();
     issue.sorting = None;
-    issue.sorted.insert(issue.text.clone(), area.unwrap_or_else(|| NONE.into()));
+    issue
+        .sorted
+        .insert(issue.text.clone(), area.unwrap_or_else(|| NONE.into()));
     Ok(true)
 }
 

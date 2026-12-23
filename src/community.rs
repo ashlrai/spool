@@ -389,7 +389,11 @@ struct Prepared {
 
 /// Whether nobody but the stand-in below works here.
 pub(crate) fn practice(pool: &Pool) -> bool {
-    pool.resources.values().all(|r| r.command.get(1..3).is_some_and(|c| c == ["community", "search"]))
+    pool.resources.values().all(|r| {
+        r.command
+            .get(1..3)
+            .is_some_and(|c| c == ["community", "search"])
+    })
 }
 
 fn prepare(
