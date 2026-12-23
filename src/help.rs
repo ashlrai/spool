@@ -439,6 +439,7 @@ spool inbox answer held-first 1
 spool inbox answer question-0a1b2c3d4e5f "Keep the old name"
 spool inbox always held
 spool inbox always held --off
+spool inbox tell --about stops --quiet 22:00-07:00
 spool activity
 spool activity --minutes 60
 spool factories
