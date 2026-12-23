@@ -195,11 +195,11 @@ So turn that off at the provider first.
 
 ## When a limit comes back early
 
-Some plans start over before their time, or give a part back. Spool notices by itself. One
-reading can be wrong, so the first that does not fit changes nothing: `spool usage` says
-`reading it once more`. If another one, at least 30 seconds later, says the same, Spool
-goes on with what that one says is left, until the new end. One that fits the old end again
-takes the doubt back.
+Some plans start over before their time, or give a part back. Spool notices by itself.
+One reading can be wrong, so the first that does not fit changes nothing: `spool usage`
+says `reading it once more`. Only if it leaves less does that count at once. If another
+one, at least 30 seconds later, says the same, Spool goes on with what that one says is
+left, until the new end. One that fits the old end again takes the doubt back.
 
 While an account rests because its plan is used up and jobs wait for it, a queue reads it
 every ten minutes, or a minute after a reading that did not fit.

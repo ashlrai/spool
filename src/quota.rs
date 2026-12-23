@@ -435,6 +435,8 @@ impl Usage {
                 "stale observation for {id}"
             );
             reset_at = Some(o.reset_at);
+            // Of two readings that differ, the one that leaves less counts.
+            used = o.doubt.map_or(used, |doubt| used.max(doubt.used));
         } else if let Window::Rolling { seconds, .. } = window {
             ensure!(
                 seconds > 0 && at.checked_add(seconds).is_some(),

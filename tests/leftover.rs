@@ -126,23 +126,23 @@ fn every_reading_is_kept_and_only_a_new_one_writes() {
 }
 
 #[test]
-fn an_early_reset_is_known_even_while_the_ledger_refuses_it() {
+fn an_early_reset_is_known_before_a_second_reading_agrees() {
     let plan = Plan::new();
     plan.read(4500, now() + 2 * DAY, true);
-    plan.read(10_000, now() + 7 * DAY, false);
+    plan.read(10_000, now() + 7 * DAY, true);
     let week = &plan.cli(&["usage"])["windows"]["claude-week"];
-    assert_eq!(week["error"], "collector unavailable");
+    assert_eq!(
+        (&week["doubt"], &week["remaining"]),
+        (&json!(true), &json!(4500))
+    );
     assert_eq!(week["past"][0]["left_bps"], 4500);
     assert_eq!(week["past"][0]["early"], true);
     let text = week["summary"].as_str().unwrap();
     // The five days before it tell the pace.
     let start = "At this pace 23% of Claude's week is left in 7 days. It started over early, ";
     assert!(text.starts_with(start), "{text}");
-    assert!(
-        text.contains(" with 45% left. Until its old end, on "),
-        "{text}"
-    );
-    assert!(text.ends_with(", it gives no work."), "{text}");
+    let end = " with 45% left. Spool goes on with the new time once another reading says the same.";
+    assert!(text.ends_with(end), "{text}");
 }
 
 #[test]

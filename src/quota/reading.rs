@@ -58,6 +58,8 @@ pub(crate) const CLOSE: u64 = 300;
 pub(super) struct Doubt {
     at: u64,
     reset_at: u64,
+    /// What it says is used up. If that is more than before, it counts at once.
+    pub(super) used: u64,
 }
 
 impl Doubt {
@@ -303,9 +305,10 @@ impl Usage {
                 let new = Doubt {
                     at: observed_at,
                     reset_at,
+                    used,
                 };
                 let first = old.doubt.filter(|first| first.same(&new)).unwrap_or(new);
-                let doubt = (plan && (moved || more)).then_some(first);
+                let doubt = (plan && (moved || more)).then_some(Doubt { used, ..first });
                 if doubt.is_some_and(|first| observed_at >= first.at + APART) {
                     early = Some(old.reset_at);
                 } else {

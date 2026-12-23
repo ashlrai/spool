@@ -752,8 +752,13 @@ fn report(pool: &Pool, all: History, data: &mut Value, wall: fn(u64) -> u64) {
                 let mut told = format!("It started over early, {when}, with {} left.", left[0]);
                 // The ledger takes no other end while the one it knows is ahead.
                 if row["reset_at"] == last.ends_at && last.ends_at > at && last.ends_at != end {
-                    let until = say(last.ends_at, false);
-                    told += &format!(" Until its old end, {until}, it gives no work.");
+                    told += &if row["doubt"] == true {
+                        " Spool goes on with the new time once another reading says the same."
+                            .into()
+                    } else {
+                        let until = say(last.ends_at, false);
+                        format!(" Until its old end, {until}, it gives no work.")
+                    };
                 }
                 Some(told)
             }
