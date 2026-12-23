@@ -252,7 +252,7 @@ fn away(text: &str, page: &str) -> String {
 }
 
 /// Writes the end of each link anew. What stands in backquotes has none.
-fn relink(text: &str, end: impl Fn(&mut String, &str)) -> String {
+pub(crate) fn relink(text: &str, end: impl Fn(&mut String, &str)) -> String {
     let mut out = String::new();
     // Every second part is code. A fence is, too: it has three of them.
     for (at, mut part) in text.split('`').enumerate() {
