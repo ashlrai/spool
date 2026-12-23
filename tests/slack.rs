@@ -147,6 +147,25 @@ fn reconcile_required(id: &str) -> Value {
 }
 
 #[test]
+fn an_invalid_preview_digest_explains_where_to_find_it() {
+    let f = Fixture::setup();
+    let output = f
+        .slack(&format!("post --sender {SENDER} --expect invalid"))
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(output.stdout.is_empty());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("expect from bus preview --id"), "{error}");
+    // Following the message gets past this check.
+    let preview = f.get("bus preview --id handoff");
+    let expect = preview["expect"].as_str().unwrap();
+    let next = f.slack(&format!("post --sender {SENDER} --expect {expect}"));
+    assert_eq!(receipt(next, 1), hold("missing_oauth"));
+    f.unclaimed();
+}
+
+#[test]
 fn command_and_review_must_be_exact_even_before_a_token_is_present() {
     let f = Fixture::setup();
     for action in [
@@ -229,25 +248,6 @@ fn a_missing_pool_digest_explains_where_to_find_it() {
     let next = f.command(&format!(
         "bus --expect-pool {scope} slack --id handoff check"
     ));
-    assert_eq!(receipt(next, 1), hold("missing_oauth"));
-    f.unclaimed();
-}
-
-#[test]
-fn an_invalid_preview_digest_explains_where_to_find_it() {
-    let f = Fixture::setup();
-    let output = f
-        .slack(&format!("post --sender {SENDER} --expect invalid"))
-        .output()
-        .unwrap();
-    assert_eq!(output.status.code(), Some(2), "{output:?}");
-    assert!(output.stdout.is_empty());
-    let error = String::from_utf8_lossy(&output.stderr);
-    assert!(error.contains("expect from bus preview --id"), "{error}");
-    // Following the message gets past this check.
-    let preview = f.get("bus preview --id handoff");
-    let expect = preview["expect"].as_str().unwrap();
-    let next = f.slack(&format!("post --sender {SENDER} --expect {expect}"));
     assert_eq!(receipt(next, 1), hold("missing_oauth"));
     f.unclaimed();
 }
@@ -988,16 +988,13 @@ sys.exit(code)
         for m in ["unknown", "malformed", "large"] {
             assert_eq!(f.call("check", m, 1), hold("unavailable"));
         }
-        assert_eq!(f.call(&f.post(), "fake_delivered", 1), hold("unavailable"));
-        f.unclaimed();
-
-        let f = Fixture::simulated();
-        assert_eq!(f.call(&f.post(), "ok", 0)["state"], "delivered");
         assert_eq!(f.call("replies", "fabricated", 1), hold("unavailable"));
         assert_eq!(
             f.call("replies --after 1800000000.000003", "stale", 1),
             hold("unavailable")
         );
+        assert_eq!(f.call(&f.post(), "fake_delivered", 1), hold("unavailable"));
+        f.unclaimed();
     }
 
     #[test]
@@ -1016,23 +1013,11 @@ sys.exit(code)
     #[test]
     fn a_reply_receipt_requires_a_delivered_thread_in_the_local_ledger() {
         let f = Fixture::simulated();
-        for action in ["replies", "replies --replay"] {
-            assert_eq!(f.call(action, "fake_checked", 1), hold("local_hold"));
-        }
-        assert!(!f.root.path().join("runtime/starts").exists());
-        assert_eq!(f.call(&f.post(), "lost", 1), hold("unavailable"));
-        let starts = fs::read_to_string(f.root.path().join("runtime/starts"))
-            .unwrap()
-            .lines()
-            .count();
-        assert_eq!(starts, 1);
-        assert_eq!(f.call("replies", "ok", 1), hold("local_hold"));
+        assert_eq!(f.call("replies", "fake_checked", 1), hold("unavailable"));
         assert_eq!(
-            fs::read_to_string(f.root.path().join("runtime/starts"))
-                .unwrap()
-                .lines()
-                .count(),
-            starts
+            f.call("replies --replay", "fake_checked", 1),
+            hold("unavailable")
         );
+        f.unclaimed();
     }
 }

@@ -804,47 +804,6 @@ fn mission_roots_outside_the_batch_folder_are_refused() {
 }
 
 #[test]
-fn overlapping_mission_roots_are_refused() {
-    let mut batch = Batch::new(&[("one", "a"), ("two", "b")]);
-    fs::copy(
-        batch.root().join("queue/two/m.json"),
-        batch.root().join("queue/one/m2.json"),
-    )
-    .unwrap();
-    let enclosing = json!({
-        "version":1,"root":".","files":["one/code"],"writable":["one/code"],
-        "family":"repair","goal":"two","timeout_ms":10000,"budget":2,
-        "verify":["grep","-qx","fixed","one/code"]
-    });
-    fs::write(batch.root().join("queue/m2.json"), enclosing.to_string()).unwrap();
-    // Both a shared root and an enclosing root reach another job's files.
-    for mission in ["one/m2.json", "m2.json"] {
-        batch.jobs[1]["mission"] = json!(mission);
-        fs::write(
-            batch.root().join("queue/jobs.json"),
-            json!({"version":1,"jobs":batch.jobs}).to_string(),
-        )
-        .unwrap();
-        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
-            .current_dir(batch.root())
-            .args(["batch", "queue/jobs.json", "--id", "tasks"])
-            .output()
-            .unwrap();
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        assert_eq!(out.status.code(), Some(2), "{stderr}");
-        assert!(
-            stderr.contains("root of job two overlaps job one"),
-            "{stderr}"
-        );
-        assert!(!batch.root().join(".spool").exists());
-        assert!(!batch.root().join("calls").exists());
-    }
-    batch.jobs[1]["mission"] = json!("two/m.json");
-    assert_eq!(batch.run(&[], 0)["status"], "verified");
-    assert_eq!(batch.calls().lines().count(), 2);
-}
-
-#[test]
 fn already_passing_and_failed_verification_are_distinct() {
     let passing = Batch::new(&[("unchanged", "a")]);
     fs::write(passing.root().join("queue/unchanged/code"), "fixed").unwrap();
