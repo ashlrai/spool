@@ -250,6 +250,15 @@ class Readiness(unittest.TestCase):
             self.assertEqual(access.classify("codex", 0, "\n".join(lines)), IN)
         self.assertEqual(len(fullmatches), 1)
 
+    def test_codex_status_accepts_crlf_and_trailing_newlines(self):
+        warning = "WARNING: proceeding, could not create PATH PRIVATE"
+        for code, text, expected in [
+            (0, "Logged in using ChatGPT\n", IN),
+            (0, f"{warning}\r\nLogged in using ChatGPT\r\n", IN),
+            (1, f"{warning}\r\nNot logged in\r\n", OUT),
+        ]:
+            self.assertEqual(access.classify("codex", code, text), expected)
+
     def test_each_probe_starts_in_an_empty_folder(self):
         self.stub("codex")
         steps = iter([VERSIONS["codex"], "Usage: codex\nCommands:\n  login  Sign in",
