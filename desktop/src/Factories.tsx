@@ -8,7 +8,7 @@ import type { App } from './useSpool'
 import type { Barred, Changed, FactoryRow, Page } from './types'
 
 const called=(id:string)=>meterName(id)===id?workerName(id):meterName(id)
-const parts:Record<string,string>={windows:'plans',collectors:'how usage is read',model_sources:'where new models come from',
+const parts:Record<string,string>={windows:'plans',collectors:'how usage is read',
   groups:'accounts',resources:'settings of agents',actions:'routes',default:'the usual route',planner:'who may plan',
   check_inside:'where checks run',storage:'what Spool may clean up'}
 const kinds:[keyof Changed,string,(id:string)=>string][]=[['added','New agents',called],['removed','No longer there',called],

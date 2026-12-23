@@ -407,9 +407,9 @@ pub(super) const WORDS: &[Words] = &[
     Words { of: "policy", several: "",
         ask: "", why: "",
         answers: &[
-            way("approve", "", "Spool keeps these programs up to date again.", "Spool does this again."),
-            way("open", "", "What it does, and how often.", ""),
-            way("go", "", "Spool updates nothing by itself.", "You left it off."),
+            way("approve", "", "Spool does this by itself again.", "Spool does this again."),
+            way("open", "", "What it does, and when.", ""),
+            way("go", "", "Spool does none of it by itself.", "You left it off."),
         ],
         best: "",
         nothing: "If you do nothing, it stays off." },

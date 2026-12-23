@@ -101,20 +101,18 @@ mod spec {
         pub probe: bool,
         pub capabilities: Vec<String>,
         pub windows: Vec<String>,
-        pub follow: Option<Follow>,
+    }
+
+    impl Resource {
+        pub fn argument(&self, after: impl Fn(&str) -> bool) -> Option<&str> {
+            let at = self.command.iter().position(|a| after(a))?;
+            self.command.get(at + 1).map(String::as_str)
+        }
     }
 
     #[derive(Serialize)]
     pub struct Target {
         pub provider: String,
-    }
-
-    pub struct Follow {
-        pub active: Option<Active>,
-    }
-
-    pub struct Active {
-        pub model: String,
     }
 
     pub fn hash(_: &Pool) -> anyhow::Result<String> {
@@ -951,7 +949,6 @@ fn upkeep_is_disabled_until_an_exact_valid_policy_is_saved_and_can_be_revoked() 
         &["upkeep", "configure", "--spool-cli", "--host", PEER],
         "invalid or empty",
     );
-    p.reject(&["upkeep", "configure", "--qualify"], "--models");
     p.reject(&["upkeep", "configure", "--spool-desktop"], "--spool-cli");
     p.reject(&["upkeep", "configure", "--source"], "--spool-desktop");
     p.reject(

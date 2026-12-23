@@ -1290,6 +1290,21 @@ fn what_a_person_approved_for_an_earlier_pool_is_approved_again() {
 }
 
 #[test]
+fn what_spool_does_not_do_any_more_is_not_asked_for_again() {
+    let f = Factory::new(&["a"]);
+    let args = ["upkeep", "configure", "--host", "local", "--cleanup"];
+    let mut policy = f.json(&args)["policy"].clone();
+    // An earlier version could be told to look for new models only.
+    policy["cleanup"] = json!(false);
+    policy["models"] = json!(true);
+    let sha = policy["pool_sha256"].as_str().unwrap();
+    f.write(&format!(".spool/upkeep-policy-{sha}.json"), &policy);
+    assert_eq!(f.kinds(), [""; 0]);
+    f.change("pool.json", |pool| pool["groups"]["a"]["limit"] = json!(29));
+    assert_eq!(f.kinds(), [""; 0]);
+}
+
+#[test]
 fn what_ends_for_good_soon_is_asked_once_where_only_a_person_can_use_it() {
     const DAY: u64 = 86_400;
     let f = Factory::new(&["claude", "meta"]);

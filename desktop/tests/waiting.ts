@@ -28,8 +28,8 @@ export const several:Entry[]=[
     best:'It comes first because the work is still missing.',nothing:'If you do nothing, this question goes away after a week and the work stays undone.'},
   {id:'closed-main-41',kind:'closed',ask:'Leave pull request 41 closed?',why:'Somebody closed it without a merge, and only they know why.',waiting:0,since:now-8*hour,nothing:'If you do nothing, it stays closed.',best:'It comes first because somebody closed it on purpose.',
     answers:[{id:'go',label:'Leave it closed',then:'What is in it goes out again with the next change that lands.',away:true},{id:'open',label:'Open it',then:'You can open it again on GitHub.',open:'https://example.test/pull/41',away:true}]},
-  {id:'policy-1',kind:'policy',ask:'Approve the maintenance again?',why:'You approved it for an earlier version of the pool: look for new models, every 24 hours.',waiting:0,nothing:'If you do nothing, it stays off.',
-    answers:[{id:'approve',label:'Approve it again',then:'Spool keeps these programs up to date again.',away:false},{id:'open',label:'Look at it',then:'What it does, and how often.',open:'updates',away:false},{id:'go',label:'Leave it off',then:'Spool updates nothing by itself.',away:true}]},
+  {id:'policy-1',kind:'policy',ask:'Approve the maintenance again?',why:'You approved it for an earlier version of the pool: tool updates, news.',waiting:0,nothing:'If you do nothing, it stays off.',
+    answers:[{id:'approve',label:'Approve it again',then:'Spool does this by itself again.',away:false},{id:'open',label:'Look at it',then:'What it does, and when.',open:'updates',away:false},{id:'go',label:'Leave it off',then:'Spool does none of it by itself.',away:true}]},
 ]
 /** Asks as an agent does. The same command brings the answer later. */
 export const ask=(native:Native,text:string,...choices:string[]):string|null=>native.cli('ask',text,...choices.flatMap(c=>['--choice',c])).answer
