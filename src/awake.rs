@@ -314,15 +314,11 @@ fn start(host: Option<&str>, stop: &AtomicBool, slot: &Slot) -> Option<Receiver<
         let own = format!("spool{tag} ");
         let mut said = BufReader::new(stdout.take(64 * 1024 + tag.len() as u64));
         let mut lines = said.by_ref().split(b'\n').map_while(Result::ok);
-        let word = lines.find_map(
-            |line| match line.trim_ascii().strip_prefix(own.as_bytes())? {
-                b"held" => Some("held"),
-                b"killed" => Some("killed"),
-                b"refused" => Some("refused"),
-                b"unsupported" => Some("unsupported"),
-                _ => None,
-            },
-        );
+        let word = lines.find_map(|line| {
+            let answer = line.trim_ascii().strip_prefix(own.as_bytes())?;
+            let words = ["held", "killed", "refused", "unsupported"];
+            words.into_iter().find(|word| word.as_bytes() == answer)
+        });
         if word.is_some_and(|word| send.send(word).is_ok()) {
             // From here on only its end matters, and that has no limit.
             let mut rest = said.into_inner().into_inner();
