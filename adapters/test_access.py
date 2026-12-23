@@ -201,6 +201,11 @@ class Readiness(unittest.TestCase):
             self.assertTrue(access.advertised("\n".join(lines), "codex", "login"))
         self.assertEqual(len(matches), 0)
 
+    def test_advertised_matches_command_names_literally(self):
+        text = "Usage: codex [OPTIONS]\nCommands:\n  login  Sign in"
+        self.assertFalse(access.advertised(text, "codex", "log.n"))
+        self.assertFalse(access.advertised(text, "codex", ".*"))
+
     def test_devin_status_scans_extra_lines_together(self):
         lines = ["Logged in (via Devin).", "  Failed to fetch from server: Connection failed",
                  *[f"  Detail {i}: ok" for i in range(40)]]
