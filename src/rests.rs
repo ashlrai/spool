@@ -52,6 +52,9 @@ pub struct Calls {
     pub changed_at: u64,
     /// When each worker last answered, and whether that was with the newest pool.
     pub answered: Map<(u64, bool)>,
+    /// A recovery checkpoint must distinguish answers in the same second.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub(crate) answers: u64,
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     first_steps: Map<(String, VecDeque<u64>)>,
 }
@@ -133,6 +136,7 @@ pub(crate) fn heard(
         return;
     };
     if answered {
+        ledger.calls.answers += 1;
         let newest = ledger.calls.pool == pool;
         let last = ledger.calls.answered.entry(id.into()).or_default();
         *last = (at, last.1 || newest);

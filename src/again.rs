@@ -80,6 +80,12 @@ fn runs(state: &Path, name: &str) -> bool {
     }
 }
 
+/// The program of the shift that works now, unless somebody watches it in a terminal.
+pub(crate) fn at_work(state: &Path) -> Option<PathBuf> {
+    let run = || read::<Run>(&note(state, SHIFT)).ok();
+    Some(runs(state, SHIFT).then(run)??.program)
+}
+
 /// Say that this process has to go on for so many seconds. It has its lock by now.
 /// The work matters more than this note, so a failure stops nothing.
 pub(crate) fn begin(state: &Path, name: &str, seconds: u64, most: Option<u64>, stops: u64) {

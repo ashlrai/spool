@@ -1140,6 +1140,11 @@ impl Server {
         let mut numbers = self.numbers.lock().expect("chat numbers");
         numbers.remove(&device.id);
         drop(numbers);
+        if turn["status"] == "map" {
+            return Ok(format!(
+                "Spool, from the map (no model called):\n\n{answer}"
+            ));
+        }
         // The leader only suggests. The person's own word starts anything.
         let next = match turn["action"].as_str() {
             Some("queue") if self.options.start => "run",
