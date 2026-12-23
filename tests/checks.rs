@@ -643,6 +643,137 @@ fn a_group_uses_what_another_one_built_and_sees_only_its_own_files() {
     assert_eq!(run(&[]), (false, 3, 1));
 }
 
+/// How often packages were installed since this was last asked.
+fn installs(repo: &Repo) -> usize {
+    let at = repo.0.path().join("installs");
+    let lines = fs::read_to_string(&at).unwrap_or_default().lines().count();
+    fs::write(at, "").unwrap();
+    lines
+}
+
+/// A copy of what is installed takes one step on a Mac. Elsewhere each group
+/// installs it for itself, once.
+fn folders(groups: usize) -> usize {
+    if cfg!(target_os = "macos") { 1 } else { groups }
+}
+
+#[test]
+fn packages_are_installed_once_and_again_when_their_files_change() {
+    let group = |id: &str| {
+        json!({"id":id,"run":["sh",format!("{id}.sh")],"needs":["lock",format!("{id}.sh")],
+            "first":["fetch"],"first_needs":["lock"],"keep":["node_modules"]})
+    };
+    let test = "cmp lock node_modules/lock && echo more >> node_modules/cache\n";
+    let repo = Repo::new(
+        json!([group("a"), group("b"), group("c")]),
+        &[
+            ("lock", "1\n"),
+            ("a.sh", test),
+            ("b.sh", test),
+            ("c.sh", test),
+        ],
+    );
+    let count = repo.0.path().join("installs");
+    let fetch = format!(
+        "#!/bin/sh\necho x >> '{}'\nrm -r node_modules 2> /dev/null\n\
+         mkdir node_modules && cp lock node_modules/lock\n",
+        count.display()
+    );
+    repo.program("fetch", &fetch);
+    let run = |args: &[&str]| {
+        let (ok, said) = repo.check(args);
+        (ok, said["ran"].as_u64().unwrap(), installs(&repo))
+    };
+    assert_eq!(run(&[]), (true, 3, folders(3)));
+    // Neither an edit nor another look at everything needs new packages.
+    assert_eq!(repo.after("a.sh", "true\n"), ["a"]);
+    assert_eq!(run(&[]), (true, 1, 0));
+    assert_eq!(run(&["--all"]), (true, 3, 0));
+    repo.write("lock", "2\n");
+    assert_eq!(run(&[]), (true, 3, folders(3)));
+    // An older list of packages is no other one.
+    repo.write("lock", "1\n");
+    assert_eq!(
+        run(&["--all"]),
+        (true, 3, if cfg!(target_os = "macos") { 0 } else { 3 })
+    );
+
+    // What fails can fail because of its packages, so they come anew.
+    repo.write("a.sh", "exit 1\n");
+    assert_eq!(run(&[]), (false, 1, 0));
+    repo.write("a.sh", test);
+    assert_eq!(run(&["--all"]), (true, 3, 1));
+}
+
+#[test]
+fn files_of_an_install_need_an_install_that_keeps_something() {
+    for (field, value) in [("first", json!(["true"])), ("keep", json!(["out"]))] {
+        let mut group = json!({"id":"a","run":["true"],"needs":["*"],"first_needs":["lock"]});
+        group[field] = value;
+        let repo = Repo::new(json!([group]), &[("lock", "")]);
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .arg("check")
+            .current_dir(repo.root())
+            .env("XDG_CACHE_HOME", repo.0.path().join("cache"))
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("first_needs"));
+    }
+}
+
+#[test]
+fn a_first_plan_installs_packages_once_for_all_that_it_tries() {
+    let package = json!({"scripts":{"test":"cat a.js && test -e made/by-npm",
+        "lint":"cat a.js b.js && test -e node_modules/tool", "typecheck":"cat b.js; exit 1"},
+        "devDependencies":{"tool":"1"}});
+    let repo = Repo::plain(&[
+        ("package.json", &package.to_string()),
+        ("package-lock.json", "{}\n"),
+        ("web/package.json", "{}\n"),
+        ("a.js", "\n"),
+        ("b.js", "\n"),
+    ]);
+    let count = repo.0.path().join("installs");
+    repo.program(
+        "npm",
+        &format!(
+            "#!/bin/sh\ncase $* in --version) exit ;; ci) echo x >> '{}'\n\
+             cat package.json package-lock.json web/package.json; mkdir -p node_modules made\n\
+             touch node_modules/tool made/by-npm; exit ;; esac\n\
+             exec sh -c \"$(python3 -c 'import json, sys\n\
+             print(json.load(open(\"package.json\"))[\"scripts\"][sys.argv[1]])' $2)\"\n",
+            count.display()
+        ),
+    );
+    let Some(said) = drafted(&repo) else { return };
+    assert_eq!(ids(&said), ["npm-lint", "npm-test"]);
+    // More than packages came with it, so no other folder can use them.
+    assert_eq!(installs(&repo), 3);
+    let plan = fs::read_to_string(repo.root().join("checks.json")).unwrap();
+    let keep = "\"first_needs\": [\"package-lock.json\", \"**/package.json\", \".npmrc\"],\n      \
+        \"keep\": [\"node_modules\", \"made\"],";
+    assert_eq!(plan.matches(keep).count(), 2, "{plan}");
+
+    fs::remove_file(repo.root().join("checks.json")).unwrap();
+    let package = package
+        .to_string()
+        .replace("made/by-npm", "node_modules/tool");
+    repo.write("package.json", &package);
+    let npm = fs::read_to_string(repo.0.path().join("bin/npm")).unwrap();
+    let npm = npm.replace(" made\n", "\n").replace(" made/by-npm", "");
+    repo.program("npm", &npm);
+    assert_eq!(ids(&drafted(&repo).unwrap()), ["npm-lint", "npm-test"]);
+    assert_eq!(installs(&repo), folders(3));
+    // A change to the code installs nothing, a new setting does.
+    repo.write("b.js", "1\n");
+    assert_eq!(repo.check(&[]).1["ran"], 2);
+    assert_eq!(installs(&repo), 0);
+    repo.write(".npmrc", "\n");
+    assert!(repo.check(&[]).0);
+    assert_eq!(installs(&repo), folders(2));
+}
+
 #[test]
 fn only_a_build_can_be_used_by_another_group() {
     let group = |id| json!({"id":id,"run":["true"],"needs":["*"]});
@@ -1054,8 +1185,9 @@ fn a_first_plan_for_node_starts_only_scripts_that_check() {
     }
     // Packages come the way the project's own workflow gets them.
     let plan = fs::read_to_string(repo.root().join("checks.json")).unwrap();
-    let first =
-        "\"first\": [\"npm\", \"ci\", \"--ignore-scripts\"],\n      \"keep\": [\"node_modules\"],";
+    let first = "\"first\": [\"npm\", \"ci\", \"--ignore-scripts\"],\n      \
+        \"first_needs\": [\".npmrc\", \"package-lock.json\", \"package.json\", \"vendor/tool\"],\n      \
+        \"keep\": [\"node_modules\"],";
     assert_eq!(plan.matches(first).count(), 2, "{plan}");
     // One of them only looks whether a file is there. No disk notes that, so it
     // fails with too few and gets all.
