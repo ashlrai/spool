@@ -225,7 +225,8 @@ def proof(packet, row, reply=False):
     expected = None if reply else html.escape(packet["text"], quote=False)
     if not reply and raw == expected:
         message = packet["text"]
-    check(isinstance(message, str) and message.strip() and len(message.encode("utf8")) <= 4096)
+    check(isinstance(message, str) and message.strip() and len(message.encode("utf8")) <= 4096
+          and all(sign.isprintable() or sign in "\n\t" for sign in message))
     stamp = row.get("ts")
     check(isinstance(stamp, str) and re.fullmatch(STAMP, stamp))
     thread = packet.get("thread")

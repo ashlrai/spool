@@ -233,6 +233,15 @@ class SlackTests(unittest.TestCase):
             with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
                 bus.receive(local, TOKEN, "issue")
 
+    def test_replies_never_carry_terminal_or_format_controls_into_local_mail(self):
+        packet = dict(ROUTE, external_id="1700000000.000001", thread=None, text=BODY)
+        base = dict(ts="1700000000.000002", thread_ts=packet["external_id"])
+        for text in ("answer\x1b[2J", "answer\u202eops", "answer\ufeff"):
+            with self.subTest(text=text), self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
+                bus.proof(packet, dict(base, text=text), True)
+        for text in ("line one\nline two", "\tindented"):
+            self.assertEqual(bus.proof(packet, dict(base, text=text), True)["text"], text)
+
     def test_posts_escape_control_characters_and_receipts_keep_the_original_text(self):
         text = "a < b && c > d <!channel>"
         escaped = "a &lt; b &amp;&amp; c &gt; d &lt;!channel&gt;"
