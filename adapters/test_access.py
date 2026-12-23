@@ -493,6 +493,16 @@ class Readiness(unittest.TestCase):
         self.assertIn(b"none to check all", proc.stderr)
         self.assertNotIn(b"PRIVATE", proc.stderr)
 
+    def test_help_flag_prints_usage_and_exits_cleanly(self):
+        for flag in ("-h", "--help"):
+            proc = subprocess.run([sys.executable, "-I", "-S", access.__file__, flag],
+                                  stdin=subprocess.DEVNULL, capture_output=True, timeout=16)
+            self.assertEqual(proc.returncode, 0)
+            self.assertEqual(proc.stderr, b"")
+            self.assertIn(b"takes names of programs", proc.stdout)
+            for name in access.COMMANDS:
+                self.assertIn(name.encode("ascii"), proc.stdout)
+
     @unittest.skipIf(access.WINDOWS, "POSIX fake executable")
     def test_stdin_reader_runs_synthetic_commands_and_never_forwards_identity_or_rows(self):
         together.outside(self, "Another one")

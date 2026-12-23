@@ -289,9 +289,11 @@ def observe(names=COMMANDS):
 
 
 if __name__ == "__main__":
-    if not all(re.fullmatch(NAME, name) for name in sys.argv[1:]):
+    helping = sys.argv[1:] in (["-h"], ["--help"])
+    if helping or not all(re.fullmatch(NAME, name) for name in sys.argv[1:]):
         names = ", ".join(COMMANDS)
         print(f"access.py takes names of programs ({names}), or none to check all. "
-              "It prints the sign-in status of each as JSON.", file=sys.stderr)
-        raise SystemExit(2)
+              "It prints the sign-in status of each as JSON.",
+              file=sys.stdout if helping else sys.stderr)
+        raise SystemExit(0 if helping else 2)
     print(json.dumps(observe(sys.argv[1:] or COMMANDS), separators=(",", ":")))
