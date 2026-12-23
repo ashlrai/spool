@@ -189,6 +189,16 @@ class CodexTests(unittest.TestCase):
         self.assertEqual(said["id"], "0199-synthetic")
         self.assertEqual(sum(read), path.stat().st_size)
 
+    def test_codex_rejects_a_job_id_that_escapes_its_folder(self):
+        (self.root / "cloud").mkdir()
+        (self.root / "outside.jsonl").write_text('{"type": "turn.completed"}\n')
+        self.job["job"] = "../outside"
+        self.assertEqual(self.say("starts", "codex", "--environment", ENVIRONMENT, "look"), dict(state="unknown"))
+        self.job["job"] = "../new"
+        self.assertEqual(self.say("starts", "codex", "--environment", ENVIRONMENT, "start")["state"], "unclear")
+        self.assertFalse((self.root / "new.jsonl").exists())
+        self.assertEqual(self.called(), [])
+
 
 class ServiceTests(unittest.TestCase):
     """All others are asked over HTTPS, here through a connection that only notes."""

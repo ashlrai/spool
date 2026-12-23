@@ -47,7 +47,7 @@ def repository(remote):
 
 
 def codex_log(job):
-    return Path(job["folder"], job["job"] + ".jsonl")
+    return Path(job["folder"], identity(job["job"]) + ".jsonl")
 
 
 def codex_events(path, most=None):
