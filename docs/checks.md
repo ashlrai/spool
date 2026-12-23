@@ -196,6 +196,10 @@ computer is full, or has nothing free for it, and they are likely to be done soo
 learns how long each check takes on each computer. `--away` leaves everything they can do to
 them, also when there is room here.
 
+A factory with this pool also lets them [prove its changes](improve.md#checks) while this
+computer is full, unless its checks run [in a sandbox](sandbox.md). A change that is not
+proven there is proven here before anything is said about it.
+
 - **What it needs there.** The same system and kind of processor, Python, Git and an SSH
   connection that asks for nothing. Spool sends itself and the files that the checks use,
   each only once. A check that fails there runs here before it counts, because a program can

@@ -120,18 +120,22 @@ impl Place {
             .status();
         assert!(git.unwrap().success(), "{args:?}");
     }
-    fn check(&self, args: &[&str]) -> Value {
+    fn spool(&self, args: &[&str]) -> Command {
         let path = std::env::var("PATH").unwrap();
-        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        let mut spool = Command::new(env!("CARGO_BIN_EXE_spool"));
+        spool
             .args(args)
             .current_dir(self.at("app"))
             .env("PATH", format!("{}:{path}", self.at("bin").display()))
             .env("XDG_CACHE_HOME", self.at("cache"))
-            // With a core of its own, the load of this computer decides nothing.
-            .env("SPOOL_CORES", "1")
+            .env("XDG_CONFIG_HOME", self.at("config"))
             .env("HOME", self.at("here"))
-            .output()
-            .unwrap();
+            .env_remove("SPOOL_CORES");
+        spool
+    }
+    fn check(&self, args: &[&str]) -> Value {
+        // With a core of its own, the load of this computer decides nothing.
+        let out = self.spool(args).env("SPOOL_CORES", "1").output().unwrap();
         let err = String::from_utf8_lossy(&out.stderr);
         let mut said: Value =
             serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{err}"));
@@ -246,10 +250,15 @@ fn a_broken_connection_leaves_nothing_there_and_the_check_runs_here() {
     });
     let folder = place.read("folder");
     until(|| !Path::new(folder.trim()).exists());
-    let alive = Command::new("kill")
+    assert!(!alive(&place));
+}
+
+/// Whether the program that wrote its number into `pid` still runs.
+fn alive(place: &Place) -> bool {
+    let ask = Command::new("kill")
         .args(["-0", place.read("pid").trim()])
         .output();
-    assert!(!alive.unwrap().status.success());
+    ask.unwrap().status.success()
 }
 
 #[test]
@@ -297,6 +306,112 @@ fn a_computer_with_room_gives_away_only_what_is_sooner_elsewhere() {
         "{said}"
     );
     assert_eq!(said["elsewhere"][0]["passed"], 1, "{said}");
+}
+
+/// A change to `code.sh` with a new test, whose proof says in `log` where it ran.
+/// Returns the arguments that let a worker make it.
+fn change(place: &Place, test: &str) -> Vec<String> {
+    let text = |name: &str| fs::read_to_string(place.at(name)).unwrap();
+    let test = format!("{}{test}\n", text("app/test.sh"));
+    let answer = json!({"brief":"Fix it.","edits":{"code.sh":"fixed\n","test.sh":test}});
+    place.write("answer", &answer.to_string());
+    let mut pool: Value = serde_json::from_str(&text("mine.json")).unwrap();
+    let say = "cat > /dev/null; cat \"$1\"";
+    pool["resources"]["here"]["command"] = json!(["sh", "-c", say, "sh", place.at("answer")]);
+    place.write("mine.json", &pool.to_string());
+    let [at, original, memory] = ["app", "original", "memory"].map(|name| place.at(name));
+    for name in ["code.sh", "test.sh"] {
+        place.write(&format!("original/{name}"), &text(&format!("app/{name}")));
+    }
+    let verify = json!([
+        env!("CARGO_BIN_EXE_spool"),
+        "prove",
+        "--original",
+        original,
+        "--project",
+        at,
+        "--at",
+        "main",
+        "--memory",
+        memory,
+        "--test-file",
+        "test.sh",
+        "--",
+        "sh",
+        "test.sh"
+    ]);
+    let mission = json!({"version":1,"root":"original","family":"fix","goal":"Fix it.","budget":2,"files":["code.sh","test.sh"],
+        "writable":["code.sh","test.sh"],"verify":verify,"timeout_ms":60000,"attempts":1});
+    let mission = place.write("mission.json", &mission.to_string());
+    let pool = place.at("mine.json");
+    let args = [
+        "--pool",
+        pool.to_str().unwrap(),
+        "run",
+        mission.to_str().unwrap(),
+        "--id",
+        "one",
+    ];
+    args.map(str::to_owned).into()
+}
+
+/// As if other work waited for all the cores of this computer.
+fn full(place: &Place) -> fs::File {
+    let door = place.write("cache/spool/cores/door", "");
+    let door = fs::File::options().write(true).open(door).unwrap();
+    door.lock().unwrap();
+    door
+}
+
+const PROOF: &str = "there && echo there >> \"$top/log\" || echo here >> \"$top/log\"";
+
+#[test]
+fn a_change_is_proven_there_while_this_computer_is_full() {
+    let place = Place::new(&[("code", "broken"), ("test", PROOF)]);
+    let args = change(&place, "grep -q fixed code.sh");
+    let door = full(&place);
+    let args: Vec<_> = args.iter().map(String::as_str).collect();
+    let said = place.spool(&args).output().unwrap();
+    drop(door);
+    let told = String::from_utf8_lossy(&said.stdout);
+    assert!(
+        said.status.success(),
+        "{told}{}",
+        String::from_utf8_lossy(&said.stderr)
+    );
+    // With the change and without it.
+    assert_eq!(place.read("log"), "there\nthere\n");
+}
+
+#[test]
+fn a_change_that_is_not_proven_there_is_proven_here() {
+    let hangs = "there && { echo $$ > \"$top/pid\"; sleep 60; }";
+    for test in ["there && exit 1", hangs] {
+        let place = Place::new(&[("code", "broken"), ("test", PROOF)]);
+        let args = change(&place, &format!("{test}\ngrep -q fixed code.sh"));
+        let args: Vec<_> = args.iter().map(String::as_str).collect();
+        let said = thread::scope(|scope| {
+            let door = full(&place);
+            let run = scope.spawn(|| place.spool(&args).output().unwrap());
+            if test == hangs {
+                until(|| place.read("pid").ends_with('\n'));
+                place.write("cut", "");
+            }
+            until(|| place.read("log").contains("there"));
+            drop(door);
+            run.join().unwrap()
+        });
+        assert!(
+            said.status.success(),
+            "{}",
+            String::from_utf8_lossy(&said.stderr)
+        );
+        // Once there, and here with the change and without it.
+        assert_eq!(place.read("log"), "there\nhere\nhere\n");
+        if test == hangs {
+            until(|| !alive(&place));
+        }
+    }
 }
 
 #[test]
