@@ -230,6 +230,22 @@ In a worker's own words `#12` becomes `# 12`, so that it closes no issue.
 
 `spool improve status` shows each issue and what it waits for.
 
+## Find out what helps a second try
+
+A change whose test failed gets a second try. That goes to the agent that does best at
+this kind of work, and it sees what the first one changed. Whether this helps in your
+project, a trial can tell:
+
+```json
+"trial": true
+```
+
+By lot, half of the jobs then have a second try as it was before: with the names of the
+changed files only, and mostly by the same agent. Under **Trial**, `spool improve status`
+says how many passed in each half. The trial ends by itself once the difference is clear,
+or after 150 second tries in each half, and all go on with what was better. If you take the
+setting out, there is no second half anymore.
+
 ## Checks
 
 What a change has to pass stands in `checks.json`. [`spool check --write`](checks.md)
