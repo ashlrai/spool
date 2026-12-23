@@ -217,12 +217,36 @@ class AccessibilityBusTests(unittest.TestCase):
                 self.check_confirmation(shop, Atspi)
                 self.check_reset_menu(shop, self.find_window(desktop, process, "Order details"), Atspi)
                 self.check_list_selection(shop, Atspi)
+                self.check_size_popup(shop, Atspi)
             finally:
                 process.terminate()
                 try:
                     process.wait(timeout=5)
                 except subprocess.TimeoutExpired:
                     process.kill()
+
+    def check_size_popup(self, shop, atspi):
+        size, = (node for node in self.tree(shop)
+                 if node.get_name() == "Size" and node.get_role() == atspi.Role.COMBO_BOX)
+        self.assertEqual(size.get_selected_child(0).get_name(), "Small")
+        large, = (node for node in self.tree(size)
+                  if node.get_name() == "Large" and node.get_role() == atspi.Role.MENU_ITEM)
+        self.assertTrue(size.do_action(0))
+        deadline = time.monotonic() + 5
+        while not large.get_state_set().contains(atspi.StateType.SHOWING):
+            if time.monotonic() >= deadline:
+                self.fail("the Size popup did not show Large")
+            time.sleep(0.05)
+
+        self.assertTrue(large.do_action(0))
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            selected = size.get_selected_child(0)
+            if (selected is not None and selected.get_name() == "Large"
+                    and not large.get_state_set().contains(atspi.StateType.SHOWING)):
+                return
+            time.sleep(0.05)
+        self.fail("the Size popup did not close with Large selected")
 
     def find_window(self, desktop, process, title):
         deadline = time.monotonic() + 10
