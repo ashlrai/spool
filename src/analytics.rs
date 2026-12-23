@@ -526,12 +526,7 @@ impl Report {
         }
     }
 
-    fn include(&mut self, calls: Vec<Call>, lead: bool) -> bool {
-        let total = self.workload.calls + self.lead.calls;
-        if total + calls.len() as u64 > MAX_CALLS {
-            self.coverage.truncated = true;
-            return false;
-        }
+    fn include(&mut self, calls: Vec<Call>, lead: bool) {
         self.coverage.records += 1;
         let serial = self.coverage.records;
         self.spend.add(&calls, &mut self.coverage.truncated);
@@ -557,7 +552,6 @@ impl Report {
                 self.rows(source, |s| s.handoffs_out += 1);
             }
         }
-        true
     }
 
     fn finalize(mut self) -> Result<Value> {
@@ -677,11 +671,7 @@ fn scan(report: &mut Report, pool: &Pool, state: &Path) -> Result<()> {
             Ok(Some((calls, lead)))
         })();
         match row {
-            Ok(Some((calls, lead))) => {
-                if !report.include(calls, lead) {
-                    break;
-                }
-            }
+            Ok(Some((calls, lead))) => report.include(calls, lead),
             Ok(None) => {
                 report.coverage.truncated = true;
                 break;
