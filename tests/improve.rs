@@ -1966,6 +1966,16 @@ fn what_the_logs_on_github_point_at_is_left_out_at_once() {
     assert_eq!(f.called("\"create\""), 3);
 }
 
+#[cfg(unix)]
+#[test]
+fn whoever_wrote_the_line_that_a_log_names_is_left_out_at_once() {
+    // As a compiler says it. No word of it is new in that file.
+    let f = four_go_out("c", "error: no plain number here\n  --> .\\c.py:2:12");
+    let done = f.until("merged", json!(1));
+    assert_eq!((f.tried(), f.called("rerun")), (2, 0));
+    assert_eq!(count(&done), [3, 1, 0]);
+}
+
 /// The log on GitHub points at a change that has nothing to do with it.
 #[cfg(unix)]
 #[test]
@@ -2637,6 +2647,19 @@ fn a_shipped_change_is_merged_and_released_without_anyone() {
         let row = &f.json(args)["delivery"];
         assert_eq!((&row["last"]["titles"], &row["waits"]), (&last, &waits));
     }
+    // Git takes longer to start than to answer, so it starts once for each. Before
+    // that it says each time which filters of the project have to stay off.
+    let git = Command::new("sh").args(["-c", "command -v git"]).output();
+    let git = String::from_utf8(git.unwrap().stdout).unwrap();
+    let (own, starts) = (root.join("bin/git"), root.join("starts"));
+    let log = starts.display();
+    let text = format!("#!/bin/sh\necho >> '{log}'\nexec {} \"$@\"\n", git.trim());
+    fs::write(&own, text).unwrap();
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    fs::set_permissions(&own, mode).unwrap();
+    f.json(&["improve", "status"]);
+    fs::remove_file(own).unwrap();
+    assert_eq!(fs::read_to_string(starts).unwrap().lines().count(), 4);
     let released = fs::read_to_string(root.join("released")).unwrap();
     assert!(
         released.lines().all(|l| l == format!("{merged} {merged}")),
@@ -2651,6 +2674,48 @@ fn a_shipped_change_is_merged_and_released_without_anyone() {
     assert_eq!(status["delivery"]["waits"], Value::Null);
     // Nobody asked for issues, so GitHub was not asked for them either.
     assert_eq!(calls("graphql"), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_release_has_only_what_a_judge_has_read_and_what_is_repaired() {
+    let f = on_github();
+    let then = "echo $SPOOL_COMMIT >> ../../../../released";
+    f.program(json!({"ship":{"every_minutes":0,"then":["sh","-c",then]}}));
+    f.lands_first();
+    f.ci("SUCCESS");
+    let wrong = "It has no length, so this fails. It should count the rows.";
+    f.reads("", json!([["if rows else 0", "A generator.", wrong]]));
+    f.turns(1);
+    let waits = |merged: u64| {
+        let done = f.until("merged", json!(merged));
+        let due = done["delivery"]["due"].as_array().unwrap();
+        assert_eq!(due.len() as u64, merged, "{done}");
+        assert!(!f.root().join("released").exists());
+        done
+    };
+    // Nobody has read it, so it is merged and goes no further.
+    let done = waits(1);
+    assert_eq!(done["delivery"]["waits"].as_array().unwrap().len(), 1);
+    assert_eq!(done["unread"]["changes"], 1);
+
+    // Now somebody has, and it needs a repair first.
+    f.json(&["queue", "work", "--live"]);
+    let test = "assert mean([]) == 0\nassert mean(iter([1, 3])) == 2\n";
+    f.changes(LISTED, test, "Take the mean of a generator.");
+    f.reads("", json!([]));
+    assert_eq!(waits(1)["faults"]["open"], 1);
+
+    // The repair is merged. It is read too, and then both go out at once.
+    f.json(&["queue", "work", "--live"]);
+    assert_eq!(waits(2)["faults"]["open"], 0);
+    f.json(&["queue", "work", "--live"]);
+    let merged = f.git(&["rev-parse", "origin/main"]);
+    let done = f.until("released", json!(merged));
+    assert_eq!(done["delivery"]["due"], Value::Null);
+    assert_eq!(done["delivery"]["waits"], json!([]));
+    let released = fs::read_to_string(f.root().join("released")).unwrap();
+    assert_eq!(released.trim(), merged);
 }
 
 #[cfg(unix)]
@@ -3604,4 +3669,15 @@ fn in_flight_writing_reserves_its_judging_budget() {
     let done = f.round();
     assert_eq!(done["landed"], 1);
     assert!(done["granted_units"].as_u64().unwrap() <= 6);
+}
+
+#[test]
+fn one_call_is_set_aside_for_all_that_is_judged_after_it_landed() {
+    for (when, open) in [("before", 2), ("after", 3)] {
+        let f = four_parts("import a, b, c, d");
+        let program = fs::read(f.root().join("improve.json")).unwrap();
+        let areas = serde_json::from_slice::<Value>(&program).unwrap()["areas"].take();
+        f.program(json!({"areas":areas,"backlog":4,"budget":10,"judge":when}));
+        assert_eq!(f.pass()["open"].as_array().unwrap().len(), open, "{when}");
+    }
 }

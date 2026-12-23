@@ -41,6 +41,8 @@ mod peer;
 mod phone;
 #[path = "bridge/proposal.rs"]
 mod proposal;
+#[path = "bridge/reach.rs"]
+mod reach;
 #[path = "bridge/relay.rs"]
 mod relay;
 #[path = "bridge/restart.rs"]
@@ -74,6 +76,7 @@ pub struct Bridge {
     slack: slack::Gate,
     phone: phone::Gate,
     known: factories::Known,
+    asked: reach::Asked,
     look: Mutex<glance::Look>,
     /// The thread that draws the item in the menu bar.
     pub item: OnceLock<thread::Thread>,
@@ -114,6 +117,7 @@ impl Bridge {
             slack: Mutex::default(),
             phone: Mutex::default(),
             known: factories::Known::default(),
+            asked: Mutex::default(),
             look: Mutex::default(),
             item: OnceLock::new(),
             leaving: AtomicBool::new(false),
@@ -393,6 +397,7 @@ impl Bridge {
             | Request::NameFactory { .. }
             | Request::DismissFactory { .. }
             | Request::MenuBar { .. }
+            | Request::PrivacySettings {}
             | Request::Restart { .. }
             | Request::Resumed {}
             | Request::UpdateItself { .. }
@@ -409,7 +414,11 @@ impl Bridge {
     fn dispatch(&self, token: &str, request: Request) -> Result<Value> {
         // These operations are available before a workspace has been opened.
         let op = match request {
-            Request::Bootstrap {} => return self.restore(),
+            Request::Bootstrap {} => return self.or_barred(self.restore()),
+            Request::PrivacySettings {} => {
+                ensure!(dialog::privacy(), "Open System Settings yourself");
+                return Ok(Value::Null);
+            }
             Request::MenuBar { on } => return self.switch_menu_bar(on),
             Request::Factories {}
             | Request::OpenFactory { .. }
@@ -454,7 +463,7 @@ impl Bridge {
                 let Some(path) = dialog::file("Choose a trusted Spool pool", "Pool") else {
                     return Ok(Value::Null);
                 };
-                return self.select(self.open(&path)?);
+                return self.or_barred(self.open(&path).and_then(|ws| self.select(ws)));
             }
             Request::Create { factory } => {
                 factory.validate_connections()?;

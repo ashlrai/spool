@@ -1,7 +1,7 @@
 # See what is installed and keep it up to date
 
 Spool can show which tools, connectors and computers your agents have, and update the
-agents' own programs while nothing runs.
+agents' own programs while nothing new starts.
 
 ```sh
 spool topology --refresh
@@ -95,12 +95,16 @@ spool upkeep maintain --if-due --all-in --live
 
 The first command saves what you allow every six hours (`--interval-hours`), or sooner
 after a pass that failed in part. It covers this computer unless you add `--host` or
-`--fleet`. The second does one pass if it is time and no agent works, so put it in a timer.
+`--fleet`. The second does one pass if it is time, so put it in a timer.
 What you [keep running](queue.md#keep-it-running) needs none, because it runs this between two
 rounds, with `--all-in` and `--live` if a kept command has them.
-Work may begin again while a pass looks around. Only while it puts an update in place does
-other work wait. The app does the same while it is open, once you allow it there. A change
-of `pool.json` ends the permission, and so does `spool upkeep disable`.
+Work may begin again while a pass looks around. If it finds an update while the queue is at
+work, it asks the queue to hold new jobs. What is running goes on to its end. The pass waits
+at most 15 minutes. If a call is still going then, it puts the update off and the queue goes
+on. A pass that dies lets go within 20 seconds, because the request has an end time that the
+queue reads. `spool queue status` says why the queue waits and until when. The app does the
+same while it is open, once you allow it there. A change of `pool.json` ends the permission,
+and so does `spool upkeep disable`.
 
 A pass can do more. Each `configure` replaces the one before, so name everything you want
 in one command:

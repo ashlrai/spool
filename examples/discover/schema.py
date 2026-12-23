@@ -9,11 +9,10 @@ import sys
 
 
 # Keep an explicit list. New files in a checkout are never enrolled by discovery.
+# Those with room to grow before they no longer fit in one request.
 SOURCES = (
-    "src/spec.rs",
-    "src/lab.rs",
-    "src/meter.rs",
-    "src/quota.rs",
+    "src/models.rs",
+    "src/storage.rs",
     "src/batch.rs",
     "src/browser.rs",
     "src/queue/advance.rs",
