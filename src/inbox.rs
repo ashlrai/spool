@@ -52,7 +52,7 @@ mod sources;
 pub(crate) mod tell;
 use crate::{
     overview,
-    queue::{improve, notes},
+    queue::{self, improve, notes},
     report, show,
     spec::{Map, Mission, Pool, digest, read},
     store::{now, save},
@@ -404,7 +404,36 @@ struct Book {
     tries: Map<(usize, u64)>,
     /// How the last answer goes or went, what to say about it, and since when.
     runs: Map<(State, String, u64)>,
+    /// How one press can be taken back. Older versions never wrote this.
+    #[serde(skip_serializing_if = "Map::is_empty")]
+    undo: Map<Taken>,
     tell: tell::Tell,
+}
+
+/// What one press did, so that Undo can take all of it back.
+#[derive(Clone, Serialize, Deserialize)]
+struct Taken {
+    /// Every ID that the press answered.
+    ids: Vec<String>,
+    how: Back,
+    at: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    undone: bool,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Back {
+    /// Take these IDs out of `gone`.
+    Gone,
+    /// Pause the queue again.
+    Pause,
+    /// Turn these agents on again.
+    On(Vec<String>),
+    /// Put a cancelled job back, while it can return.
+    Retry(String),
+    /// Cancel a new job, while nobody works on it.
+    Cancel(String),
 }
 
 impl Book {
@@ -435,6 +464,7 @@ impl Book {
         book.gone.retain(|_, went| at < *went + 52 * WEEK);
         book.tries.retain(|_, (_, last)| at < *last + WEEK);
         book.runs.retain(|_, (_, _, last)| at < *last + WEEK);
+        book.undo.retain(|_, taken| at < taken.at + WEEK);
         save(&state.join("inbox.json"), &book)?;
         Ok(done)
     }
@@ -486,7 +516,13 @@ pub(crate) fn list(pool: &Pool, state: &Path, data: &Value) -> Value {
     entries.sort_by_key(|e| e.order(at));
     let fresh = |(state, _, last): &(State, String, u64)| *state == State::Done && at < last + NEWS;
     let done = book.runs.iter().filter(|(_, run)| fresh(run));
-    let done = done.map(|(id, (_, says, at))| json!({"id":id,"says":says,"at":at}));
+    let done = done.map(|(id, (_, says, at))| {
+        let mut row = json!({"id":id,"says":says,"at":at});
+        if can_undo(state, &book, id) {
+            row["undo"] = json!(true);
+        }
+        row
+    });
     let done: Vec<_> = done.collect();
     let entries: Vec<_> = entries.iter().map(|entry| json!(entry)).collect();
     let tell = book.tell.report(&entries);
@@ -514,6 +550,9 @@ pub(crate) fn answer(
     said: &Said,
     away: bool,
 ) -> Result<Value> {
+    if matches!(said, Said::Answer(name) if name.eq_ignore_ascii_case("undo")) {
+        return undo((pool, state, path), ids);
+    }
     let (book, mut wanted) = everything(pool, state)?;
     let ids: Vec<_> = ids.split(',').map(str::trim).collect();
     wanted.retain(|e| ids.contains(&e.id.as_str()) && !book.gone.contains_key(&e.id));
@@ -525,6 +564,18 @@ pub(crate) fn answer(
             Ok(()) => done.push(&entry.id),
             Err(why) => failed.push(why),
         }
+    }
+    // One press is one Undo, even when it answered several.
+    if done.len() > 1 {
+        let ids: Vec<_> = done.iter().map(|id| (*id).clone()).collect();
+        Book::edit(state, |book| {
+            for id in &ids {
+                if let Some(taken) = book.undo.get_mut(id) {
+                    taken.ids = ids.clone();
+                }
+            }
+            Ok(())
+        })?;
     }
     let all = wanted.len();
     match (failed.len(), failed.pop()) {
@@ -570,6 +621,7 @@ fn give(
         Ok(())
     })?;
     let done = picked.and_then(|a| a.done.as_ref());
+    let back = back_of(picked, run);
     let result = act(state, path, entry, run, text).and_then(|()| {
         let left = |entries: &[Entry]| entries.iter().any(|e| e.id == *id);
         let helped = done.is_none() || !left(&everything(pool, state)?.1);
@@ -578,17 +630,137 @@ fn give(
     });
     Book::edit(state, |book| {
         let said = match &result {
-            Ok(()) => done.map(|done| (State::Done, done.clone(), now())),
+            Ok(()) => done
+                .cloned()
+                .or_else(|| {
+                    // Undo stands beside the line that says what was done.
+                    back.as_ref()?;
+                    let label = picked
+                        .map(|a| a.label.as_str())
+                        .or(entry.text.as_ref().map(|field| field.label))?;
+                    Some(format!("{label}."))
+                })
+                .map(|done| (State::Done, done, now())),
             Err(why) => Some((State::Failed, why.to_string(), now())),
         };
         book.runs.remove(id);
         book.runs.extend(said.map(|said| (id.clone(), said)));
         if result.is_ok() {
             book.tries.remove(id);
+            if let Some(how) = back {
+                book.undo.insert(
+                    id.clone(),
+                    Taken {
+                        ids: vec![id.clone()],
+                        how,
+                        at: now(),
+                        undone: false,
+                    },
+                );
+            } else {
+                book.undo.remove(id);
+            }
         }
         Ok(())
     })?;
     result
+}
+
+/// How this command can be taken back, if it can.
+fn back_of(picked: Option<&Answer>, run: &[String]) -> Option<Back> {
+    match run {
+        // A choice or words of a person can also have no command. Only letting go does.
+        [] if picked.is_some_and(Answer::goes) => Some(Back::Gone),
+        [queue, resume] if queue == "queue" && resume == "resume" => Some(Back::Pause),
+        [pool, off, ids] if pool == "pool" && off == "--off" => {
+            Some(Back::On(ids.split(',').map(str::to_owned).collect()))
+        }
+        [queue, cancel, id] if queue == "queue" && cancel == "cancel" => {
+            Some(Back::Retry(id.clone()))
+        }
+        [queue, revise, _, flag, id]
+            if queue == "queue" && revise == "revise" && flag == "--id" =>
+        {
+            Some(Back::Cancel(id.clone()))
+        }
+        _ => None,
+    }
+}
+
+fn can_undo(state: &Path, book: &Book, id: &str) -> bool {
+    let Some(taken) = book.undo.get(id) else {
+        return false;
+    };
+    still(state, taken).is_ok()
+}
+
+fn still(state: &Path, taken: &Taken) -> Result<()> {
+    ensure!(!taken.undone, "this is undone already");
+    ensure!(now() < taken.at + NEWS, "this can no longer be undone");
+    match &taken.how {
+        Back::Gone => {
+            let book = Book::load(state)?;
+            ensure!(
+                taken.ids.iter().any(|id| book.gone.contains_key(id)),
+                "this is settled already"
+            );
+        }
+        Back::Pause | Back::On(_) => {}
+        Back::Retry(id) => ensure!(
+            queue::can_return(state, id),
+            "this job cannot go back in line"
+        ),
+        Back::Cancel(id) => ensure!(nobody_works(state, id), "somebody works on it"),
+    }
+    Ok(())
+}
+
+fn nobody_works(state: &Path, id: &str) -> bool {
+    let path = state.join("queue/jobs").join(id).join("receipt.json");
+    let Ok(row) = read::<Value>(&path) else {
+        return false;
+    };
+    !matches!(row["status"].as_str(), Some("running" | "uncertain"))
+}
+
+/// Take back all that one press answered.
+fn undo((_, state, path): (&Pool, &Path, &Path), ids: &str) -> Result<Value> {
+    let id = ids.split(',').map(str::trim).find(|id| !id.is_empty());
+    let id = id.context("this cannot be undone")?;
+    let taken = Book::load(state)?
+        .undo
+        .get(id)
+        .cloned()
+        .with_context(|| format!("{id} cannot be undone"))?;
+    still(state, &taken)?;
+    match &taken.how {
+        Back::Gone => Book::edit(state, |book| {
+            for id in &taken.ids {
+                book.gone.remove(id);
+            }
+            Ok(())
+        })?,
+        Back::Pause => spool(path, &words(&["queue", "pause"]), None)?,
+        Back::On(agents) => {
+            let run = ["pool".into(), "--on".into(), agents.join(",")];
+            spool(path, &run, None)?;
+        }
+        Back::Retry(job) => spool(path, &words(&["queue", "retry", job]), None)?,
+        Back::Cancel(job) => spool(path, &words(&["queue", "cancel", job]), None)?,
+    }
+    Book::edit(state, |book| {
+        for id in &taken.ids {
+            book.runs.remove(id);
+            if let Some(row) = book.undo.get_mut(id) {
+                row.undone = true;
+            }
+        }
+        if let Some(row) = book.undo.get_mut(id) {
+            row.undone = true;
+        }
+        Ok(())
+    })?;
+    Ok(json!({"version":1,"undone":taken.ids}))
 }
 
 /// Say more about what goes on for this, for example what a person has to do now.
@@ -1084,7 +1256,15 @@ pub fn text(data: &Value) -> String {
     }
     let entries = rows(data, "entries");
     for done in rows(data, "done") {
-        let _ = writeln!(out, "{}\n", said(&done, "says"));
+        let _ = writeln!(out, "{}", said(&done, "says"));
+        if done["undo"] == true {
+            let _ = writeln!(
+                out,
+                "    Undo  spool inbox answer {} undo",
+                said(&done, "id")
+            );
+        }
+        out.push('\n');
     }
     if data["entries"].is_array() && entries.is_empty() {
         out += "Nothing needs you.\n\n";
@@ -1345,5 +1525,22 @@ Spool does this by itself. Add --off to take one back:
         let none = json!({"entries":[],"always":[]});
         assert_eq!(text(&none), "Nothing needs you.\n\n");
         assert_eq!(text(&json!({"answered":["a","b"]})), "Answered: 2.\n");
+    }
+
+    #[test]
+    fn an_older_book_without_undo_still_loads() {
+        let book: Book = serde_json::from_value(json!({
+            "questions":{},
+            "always":[],
+            "gone":{},
+            "tries":{},
+            "runs":{"signin-c":["done","C works again.",1]}
+        }))
+        .unwrap();
+        assert!(book.undo.is_empty());
+        assert_eq!(book.runs["signin-c"].1, "C works again.");
+        let saved = serde_json::to_value(&book).unwrap();
+        assert!(saved.get("undo").is_none(), "{saved}");
+        assert_eq!(saved["runs"]["signin-c"][0], "done");
     }
 }

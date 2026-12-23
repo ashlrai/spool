@@ -372,7 +372,8 @@ test('the page begins with what waits, and a tap or words answer it',async({brow
   await soon(page,expect=>expect(title).toHaveText('Let this failed job go?'))
   await page.clock.runFor(600)
   await button('“Let it go” for all 2').click()
-  await expect(inbox).toHaveText('Nothing needs you.')
+  await expect(inbox.getByText('Nothing needs you.')).toBeVisible()
+  await expect(inbox.getByRole('button',{name:'Undo'})).toHaveCount(2)
   fail('third')
   await soon(page,expect=>expect(title).toHaveText('Let this failed job go?'))
   await inbox.getByRole('checkbox',{name:'From now on, let failed jobs go.'}).click()
@@ -382,7 +383,7 @@ test('the page begins with what waits, and a tap or words answer it',async({brow
   await kind.click()
   await expect(kind).not.toBeChecked()
   await shut(page)
-  await expect(inbox).toHaveText('Nothing needs you.')
+  await expect(inbox.getByText('Nothing needs you.')).toBeVisible()
 
   // Whoever looks elsewhere hears of a new one once. Whoever was away for long begins with it.
   await tab(page,'Now')

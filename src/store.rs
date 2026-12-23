@@ -245,6 +245,9 @@ pub fn past_run(state: &Path, id: &str) -> Result<PathBuf> {
 /// refuse a field that it does not know. `keep` saves those for the other one.
 #[derive(Default, Serialize, Deserialize, Clone)]
 pub struct Ledger {
+    #[cfg(test)]
+    #[serde(skip)]
+    pub(crate) _clone_counter: CloneCounter,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claude_offer: Option<crate::offers::Evidence>,
     /// Why the last try did not read the credit of Claude Duet. Only for people to read.
@@ -360,6 +363,24 @@ pub struct Reservation {
     /// Whether the leader asks. It takes no place away from the jobs.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub first: bool,
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static LEDGER_CLONES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static RESERVATION_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct CloneCounter;
+
+#[cfg(test)]
+impl Clone for CloneCounter {
+    fn clone(&self) -> Self {
+        LEDGER_CLONES.set(LEDGER_CLONES.get() + 1);
+        Self
+    }
 }
 
 /// A month and some days. A provider that names a later time is not believed.
@@ -610,9 +631,16 @@ impl Ledger {
         save(&path, self)
     }
 
+    fn reservations(&self) -> impl Iterator<Item = &Reservation> {
+        self.pending.values().inspect(|_| {
+            #[cfg(test)]
+            RESERVATION_VISITS.set(RESERVATION_VISITS.get() + 1);
+        })
+    }
+
     /// The account of each place that is taken.
     pub fn taken(&self) -> impl Iterator<Item = &String> {
-        let calls = self.pending.values().flat_map(|call| &call.groups);
+        let calls = self.reservations().flat_map(|call| &call.groups);
         calls.chain(self.sessions.values().map(|(group, _)| group))
     }
 
@@ -659,76 +687,162 @@ impl Ledger {
         self.taken().filter(|g| *g == group).count() - beside
     }
 
-    pub fn stage_at(&mut self, pool: &Pool, keys: &[String], at: u64) -> Result<Vec<String>> {
-        let mut others = Map::<u32>::new();
-        for key in self.taken() {
-            *others.entry(key.clone()).or_default() += 1;
+    pub(crate) fn occupancy(&self, reservations: bool) -> Occupancy {
+        let mut active = Occupancy::default();
+        for (group, _) in self.sessions.values() {
+            *active.all.entry(group.clone()).or_default() += 1;
         }
+        if reservations {
+            for call in self.reservations() {
+                for group in &call.groups {
+                    *active.all.entry(group.clone()).or_default() += 1;
+                }
+                if call.first && !self.first {
+                    for group in call
+                        .groups
+                        .iter()
+                        .collect::<std::collections::BTreeSet<_>>()
+                    {
+                        *active.beside.entry(group.clone()).or_default() += 1;
+                    }
+                }
+            }
+        }
+        active
+    }
+
+    pub fn stage_at(&mut self, pool: &Pool, keys: &[String], at: u64) -> Result<Vec<String>> {
+        let others = self.occupancy(true);
+        let mut staged = std::collections::BTreeMap::new();
         let mut groups = vec![];
         for key in keys {
             let r = &pool.resources[key];
-            let g = &pool.groups[&r.group];
-            ensure!(self.first || !self.off.contains(key), "{key} is turned off");
-            self.may_use(pool, key, at)?;
-            if let Some(why) = crate::rehearsal::outgrown(self, pool, key) {
-                anyhow::bail!(why);
-            }
-            ensure!(
-                crate::sign_ins::may(self, pool, key, at),
-                "nobody is signed in for {key}"
-            );
-            if let Some(rest) = crate::rests::until(self, key, at) {
-                let (calls, until) = (rest.calls, clock(rest.until, at));
-                anyhow::bail!("{key} rests until {until}, its last {calls} calls broke off");
-            }
-            ensure!(
-                r.computer().is_none_or(|host| !self.full.contains(host)),
-                "the disk is full where {key} works"
-            );
-            ensure!(
-                g.expires_at.is_none_or(|expiry| expiry > at),
-                "expired group {}",
-                r.group
-            );
-            if let Some(until) = self.paused_until(&r.group, at) {
-                anyhow::bail!("group {} paused until {}", r.group, clock(until, at));
-            }
-            ensure!(
-                !self.given.contains(&r.group),
-                "the credit of {} gave its share for today",
-                r.group
-            );
-            ensure!(
-                !pool.waits(key, &others),
-                "another model works on the computer of {key}"
-            );
-            let here = groups.iter().filter(|g| **g == r.group).count();
-            let places = g.slots + u32::from(self.first && g.billing != "local");
-            ensure!(
-                self.busy(pool, &r.group) + here < places as usize,
-                "no free slots in {}",
-                r.group
-            );
+            let count = staged.entry(&r.group).or_insert(0u32);
+            let active = others.busy(&r.group, &pool.groups[&r.group]) + *count;
             let used = self.spent.get(&r.group).copied().unwrap_or(0);
-            ensure!(
-                g.limit.saturating_sub(used) >= u64::from(r.units),
-                "quota exhausted in {}",
-                r.group
-            );
-            for id in pool.limits(r) {
-                ensure!(
-                    !self.unavailable.contains(id)
-                        || !observed(pool, id)
-                        || crate::quota::estimates(pool, id)
-                            && self.failures.get(id).is_none_or(|f| !f.disabled),
-                    "collector unavailable for {id}"
-                );
-            }
+            self.check_stage(pool, key, at, &others, active, used)?;
             self.charge(pool, key, at)?;
-            *self.spent.entry(r.group.clone()).or_default() += u64::from(r.units);
+            *count += 1;
+            self.spent
+                .insert(r.group.clone(), used + u64::from(r.units));
             groups.push(r.group.clone());
         }
         Ok(groups)
+    }
+
+    fn check_stage(
+        &self,
+        pool: &Pool,
+        key: &str,
+        at: u64,
+        others: &Occupancy,
+        active: u32,
+        used: u64,
+    ) -> Result<()> {
+        let r = &pool.resources[key];
+        let g = &pool.groups[&r.group];
+        ensure!(self.first || !self.off.contains(key), "{key} is turned off");
+        self.may_use(pool, key, at)?;
+        if let Some(why) = crate::rehearsal::outgrown(self, pool, key) {
+            anyhow::bail!(why);
+        }
+        ensure!(
+            crate::sign_ins::may(self, pool, key, at),
+            "nobody is signed in for {key}"
+        );
+        if let Some(rest) = crate::rests::until(self, key, at) {
+            let (calls, until) = (rest.calls, clock(rest.until, at));
+            anyhow::bail!("{key} rests until {until}, its last {calls} calls broke off");
+        }
+        ensure!(
+            r.computer().is_none_or(|host| !self.full.contains(host)),
+            "the disk is full where {key} works"
+        );
+        ensure!(
+            g.expires_at.is_none_or(|expiry| expiry > at),
+            "expired group {}",
+            r.group
+        );
+        if let Some(until) = self.paused_until(&r.group, at) {
+            anyhow::bail!("group {} paused until {}", r.group, clock(until, at));
+        }
+        ensure!(
+            !self.given.contains(&r.group),
+            "the credit of {} gave its share for today",
+            r.group
+        );
+        ensure!(
+            !pool.waits(key, &others.all),
+            "another model works on the computer of {key}"
+        );
+        let places = g.slots + u32::from(self.first && g.billing != "local");
+        ensure!(active < places, "no free slots in {}", r.group);
+        ensure!(
+            g.limit.saturating_sub(used) >= u64::from(r.units),
+            "quota exhausted in {}",
+            r.group
+        );
+        for id in pool.limits(r) {
+            ensure!(
+                !self.unavailable.contains(id)
+                    || !observed(pool, id)
+                    || crate::quota::estimates(pool, id)
+                        && self.failures.get(id).is_none_or(|f| !f.disabled),
+                "collector unavailable for {id}"
+            );
+        }
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Occupancy {
+    all: Map<u32>,
+    beside: Map<u32>,
+}
+
+impl Occupancy {
+    pub(crate) fn busy(&self, id: &str, group: &Group) -> u32 {
+        let total = self.all.get(id).copied().unwrap_or(0);
+        match group.billing.as_str() {
+            "local" => total,
+            _ => total - self.beside.get(id).copied().unwrap_or(0),
+        }
+    }
+}
+
+/// A candidate pays for readers and writer, but their slots are never held together.
+#[derive(Default)]
+pub(crate) struct Staging {
+    spent: Map<u64>,
+    usage: crate::quota::Usage,
+}
+
+impl Staging {
+    pub(crate) fn stage(
+        &mut self,
+        ledger: &Ledger,
+        pool: &Pool,
+        keys: &[String],
+        at: u64,
+        others: &Occupancy,
+    ) -> Result<()> {
+        let mut staged = std::collections::BTreeMap::new();
+        for key in keys {
+            let r = &pool.resources[key];
+            let count = staged.entry(&r.group).or_insert(0u32);
+            let active = others.busy(&r.group, &pool.groups[&r.group]) + *count;
+            let used = self
+                .spent
+                .entry(r.group.clone())
+                .or_insert_with(|| ledger.spent.get(&r.group).copied().unwrap_or(0));
+            ledger.check_stage(pool, key, at, others, active, *used)?;
+            self.usage.charge_from(&ledger.usage, pool, key, at)?;
+            ledger.check_kept(&self.usage, pool, key, at)?;
+            *count += 1;
+            *used += u64::from(r.units);
+        }
+        Ok(())
     }
 }
 
@@ -1389,6 +1503,35 @@ mod tests {
         })).unwrap();
         pool.validate().unwrap();
         pool
+    }
+
+    #[test]
+    fn occupancy_matches_busy_for_leader_reservations() {
+        let pool = pool();
+        for first in [false, true] {
+            let mut ledger = Ledger {
+                first,
+                ..Ledger::default()
+            };
+            ledger.pending.insert(
+                "leader".into(),
+                Reservation {
+                    groups: vec!["account".into(), "account".into(), "other".into()],
+                    step: 1,
+                    role: "readers".into(),
+                    total_units: 3,
+                    until: None,
+                    first: true,
+                },
+            );
+            ledger
+                .sessions
+                .insert("session".into(), ("account".into(), 10));
+            let occupancy = ledger.occupancy(true);
+            for (id, group) in &pool.groups {
+                assert_eq!(occupancy.busy(id, group) as usize, ledger.busy(&pool, id));
+            }
+        }
     }
 
     #[test]

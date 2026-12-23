@@ -453,6 +453,25 @@ enum Command {
     },
 }
 
+/// End with this report. Or it is only a pause: this process goes on as the version of
+/// Spool that is there after it.
+fn go_on<T>(
+    report: Value,
+    pool: &std::path::Path,
+    state: &std::path::Path,
+    shift: bool,
+    lease: T,
+) -> Result<Value> {
+    let Some(rest) = report.get("goes_on") else {
+        return Ok(report);
+    };
+    drop(lease);
+    let rest: Vec<String> = serde_json::from_value(rest.clone())?;
+    let next = queue::improve::newest::change_over(state, shift);
+    again::pause(next.as_deref());
+    upkeep::go_on(pool, next, &rest)
+}
+
 fn app(cli: Cli) -> Result<Value> {
     awake::allow_sleep(cli.allow_sleep);
     let Some(cmd) = cli.command else {
@@ -670,12 +689,7 @@ fn app(cli: Cli) -> Result<Value> {
     .then(awake::Awake::here);
     if let Command::Queue { command } = cmd {
         let report = queue::run(command, state, &path)?;
-        if let Some(rest) = report.get("goes_on") {
-            drop(lease);
-            again::pause();
-            return upkeep::go_on(&path, &serde_json::from_value::<Vec<_>>(rest.clone())?);
-        }
-        return Ok(report);
+        return go_on(report, &path, state, true, lease);
     }
     if let Command::Remote { action } = cmd {
         return remote::run(action, state, &path);
@@ -749,7 +763,8 @@ fn app(cli: Cli) -> Result<Value> {
         return news::run(&pool, state, action);
     }
     if let Command::Improve { action } = cmd {
-        return queue::improve::run(&pool, state, action);
+        let report = queue::improve::run(&pool, state, action)?;
+        return go_on(report, &path, state, false, lease);
     }
     if let Command::Contribute(options) = cmd {
         if pool.check_inside.as_ref().is_none_or(Vec::is_empty) {
@@ -1138,6 +1153,9 @@ fn serve() -> std::process::ExitCode {
             options.table.then_some(overview::table)
         }
         Some(Command::Activity(_)) if person => Some(activity::table),
+        Some(Command::Improve {
+            action: queue::improve::Action::Status { .. },
+        }) if person => Some(queue::improve::newest::text),
         Some(Command::Map(_)) if person => Some(map::text),
         Some(Command::Upkeep { command }) if person && command.tells() => Some(upkeep::text),
         Some(Command::Inbox(_)) if person => Some(inbox::text),

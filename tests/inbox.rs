@@ -1373,3 +1373,243 @@ fn the_status_has_the_list_and_a_person_can_read_it() {
         "{table}"
     );
 }
+
+fn news(f: &Factory) -> Vec<Value> {
+    f.json(&["inbox"])["done"].as_array().unwrap().clone()
+}
+
+fn undo(f: &Factory, id: &str) -> Value {
+    f.json(&["inbox", "answer", id, "undo"])
+}
+
+fn again(f: &Factory, id: &str) {
+    let done = news(f);
+    let row = done.iter().find(|row| row["id"] == id);
+    assert_eq!(row.map(|row| &row["undo"]), Some(&json!(true)), "{done:?}");
+    undo(f, id);
+    let why = f.refused(&["inbox", "answer", id, "undo"]);
+    assert_eq!(why, "this is undone already");
+}
+
+#[test]
+fn undo_puts_back_what_a_person_let_go() {
+    let f = Factory::new(&["a"]);
+    let wrong = json!({"brief":"edit","edits":{"code":"wrong"}});
+    f.add("one", json!({"budget":1}));
+    f.says(std::slice::from_ref(&wrong));
+    f.work();
+    let entry = f.entry("failed");
+    f.answer(&entry, "go");
+    assert_eq!(f.kinds(), [""; 0]);
+    again(&f, entry["id"].as_str().unwrap());
+    assert_eq!(f.entry("failed")["id"], entry["id"]);
+
+    let f = Factory::new(&["a"]);
+    f.add("one", json!({"budget":1}));
+    f.says(std::slice::from_ref(&wrong));
+    f.work();
+    let failed = f.entry("failed");
+    f.say(
+        &["inbox", "answer", failed["id"].as_str().unwrap()],
+        "Write fixed.",
+    );
+    f.work();
+    let review = f.entry("review");
+    f.answer(&review, "go");
+    again(&f, review["id"].as_str().unwrap());
+    assert_eq!(f.entry("review")["id"], review["id"]);
+
+    let f = Factory::new(&["a"]);
+    f.write(
+        ".spool/improve/main/progress.json",
+        &json!({"serial":1,"granted":1,"areas":{},"log":[],"trouble":null,
+            "delivery":{"stage":"closed","number":7,"url":"https://example.invalid/pull/7",
+                "why":"Closed on GitHub without merging.","at":now(),"commit":"c0ffee","merged":0}}),
+    );
+    let closed = f.entry("closed");
+    f.answer(&closed, "go");
+    again(&f, closed["id"].as_str().unwrap());
+    assert_eq!(f.entry("closed")["id"], closed["id"]);
+
+    let f = Factory::new(&["a"]);
+    f.add("old", json!({}));
+    f.change("pool.json", |pool| pool["groups"]["a"]["limit"] = json!(29));
+    f.change(".spool/queue/jobs/old/receipt.json", |receipt| {
+        receipt["plan"] = json!("steps");
+    });
+    let stale = f.entry("stale");
+    f.answer(&stale, "go");
+    again(&f, stale["id"].as_str().unwrap());
+    assert_eq!(f.entry("stale")["id"], stale["id"]);
+}
+
+#[test]
+fn undo_pauses_again_and_turns_the_same_agents_on() {
+    let f = Factory::new(&["a"]);
+    f.add("one", json!({}));
+    f.json(&["queue", "pause"]);
+    let paused = f.entry("paused");
+    f.answer(&paused, "resume");
+    assert_eq!(f.json(&["status"])["queue"]["paused"], false);
+    again(&f, paused["id"].as_str().unwrap());
+    assert_eq!(f.json(&["status"])["queue"]["paused"], true);
+    assert_eq!(f.kinds(), ["paused"]);
+
+    let f = Factory::new(&["a", "b", "c"]);
+    f.change("pool.json", |pool| {
+        for name in ["b", "c"] {
+            pool["resources"][name]["command"] = json!(["python3", "worker.py", "claude"]);
+        }
+    });
+    f.add("one", json!({"allow_resources":["b"]}));
+    f.became("one", "blocked", "no_eligible_route");
+    signed_out(&f, "claude", true);
+    let signin = f.entry("signin");
+    f.answer(&signin, "off");
+    let workers = f.json(&["status"])["workers"].clone();
+    assert_eq!(workers["b"]["off"], true);
+    again(&f, signin["id"].as_str().unwrap());
+    let workers = f.json(&["status"])["workers"].clone();
+    assert_eq!(
+        (&workers["b"]["off"], &workers["c"]["off"]),
+        (&json!(false), &json!(false))
+    );
+}
+
+#[test]
+fn undo_retries_a_cancelled_job_only_while_it_can_return() {
+    let f = Factory::new(&["a"]);
+    f.add("one", json!({}));
+    f.became("one", "held", "execution_error");
+    let held = f.entry("held");
+    f.answer(&held, "cancel");
+    assert_eq!(f.job("one")["status"], "cancelled");
+    again(&f, held["id"].as_str().unwrap());
+    assert_eq!(f.job("one")["status"], "queued");
+    f.json(&["queue", "cancel", "one"]);
+
+    f.add("two", json!({"timeout_ms":600_000}));
+    fs::write(f.root().join("hold"), "").unwrap();
+    let shift = f.shift();
+    f.until("work", || f.job("two")["status"] == "running");
+    drop(shift);
+    f.became("two", "held", "execution_error");
+    let held = f.entry("held");
+    f.answer(&held, "cancel");
+    let done = news(&f);
+    assert_eq!(done[0]["undo"], Value::Null, "{done:?}");
+    let why = f.refused(&["inbox", "answer", held["id"].as_str().unwrap(), "undo"]);
+    assert_eq!(why, "this job cannot go back in line");
+}
+
+#[test]
+fn undo_cancels_the_new_job_only_while_nobody_works_on_it() {
+    let f = Factory::new(&["a"]);
+    let wrong = json!({"brief":"edit","edits":{"code":"wrong"}});
+    f.add("one", json!({"budget":1}));
+    f.says(std::slice::from_ref(&wrong));
+    f.work();
+    let failed = f.entry("failed");
+    f.say(
+        &["inbox", "answer", failed["id"].as_str().unwrap()],
+        "Write fixed.",
+    );
+    let new = "one-r2";
+    assert_eq!(f.job(new)["status"], "queued");
+    again(&f, failed["id"].as_str().unwrap());
+    assert_eq!(f.job(new)["status"], "cancelled");
+    assert_eq!(f.entry("failed")["id"], failed["id"]);
+
+    f.say(
+        &["inbox", "answer", failed["id"].as_str().unwrap()],
+        "Write fixed.",
+    );
+    let new = "one-r3";
+    fs::write(f.root().join("hold"), "").unwrap();
+    let shift = f.shift();
+    f.until("work", || f.job(new)["status"] == "running");
+    let done = news(&f);
+    assert_eq!(done[0]["undo"], Value::Null, "{done:?}");
+    let why = f.refused(&["inbox", "answer", failed["id"].as_str().unwrap(), "undo"]);
+    assert_eq!(why, "somebody works on it");
+    drop(shift);
+}
+
+#[test]
+fn one_undo_takes_back_all_that_one_press_answered() {
+    let f = Factory::new(&["a"]);
+    let wrong = json!({"brief":"edit","edits":{"code":"wrong"}});
+    for id in ["one", "two"] {
+        f.add(id, json!({"budget":1}));
+        f.says(std::slice::from_ref(&wrong));
+        f.work();
+    }
+    assert_eq!(f.kinds(), ["failed"; 2]);
+    f.json(&["inbox", "answer", "failed-one,failed-two", "go"]);
+    assert_eq!(f.kinds(), [""; 0]);
+    let done = news(&f);
+    assert_eq!(done.len(), 2, "{done:?}");
+    undo(&f, "failed-one");
+    assert_eq!(f.kinds(), ["failed"; 2]);
+    let why = f.refused(&["inbox", "answer", "failed-two", "undo"]);
+    assert_eq!(why, "this is undone already");
+}
+
+#[test]
+fn what_cannot_be_taken_back_has_no_undo() {
+    let f = Factory::new(&["a"]);
+    f.add("name", json!({}));
+    f.says(&[json!({"brief":QUESTION,"edits":{}})]);
+    f.work();
+    let question = f.entry("question");
+    f.answer(&question, "quiet");
+    let done = news(&f);
+    assert!(done.iter().all(|row| row["undo"] != true), "{done:?}");
+    let why = f.refused(&["inbox", "answer", question["id"].as_str().unwrap(), "undo"]);
+    assert!(why.contains("cannot be undone"), "{why}");
+
+    let f = Factory::new(&["a"]);
+    team(&f);
+    f.say(
+        &[
+            "team", "send", "--from", "builder", "--to", "operator", "--id", "note",
+        ],
+        "I moved the tests.",
+    );
+    let message = f.entry("message");
+    f.answer(&message, "done");
+    let done = news(&f);
+    assert!(done.iter().all(|row| row["undo"] != true), "{done:?}");
+    let why = f.refused(&["inbox", "answer", message["id"].as_str().unwrap(), "undo"]);
+    assert!(why.contains("cannot be undone"), "{why}");
+}
+
+#[test]
+fn a_worker_cannot_undo_an_answer() {
+    let f = Factory::new(&["a"]);
+    f.add("one", json!({}));
+    f.became("one", "held", "execution_error");
+    let held = f.entry("held");
+    f.answer(&held, "cancel");
+    let mut command = f.command(&["inbox", "answer", held["id"].as_str().unwrap(), "undo"]);
+    assert_eq!(
+        why(&command.env("SPOOL_WORKER", "1").output().unwrap()),
+        "an agent cannot answer for a person"
+    );
+    assert_eq!(f.job("one")["status"], "cancelled");
+}
+
+#[test]
+fn an_older_inbox_without_undo_still_loads() {
+    let f = Factory::new(&["a"]);
+    f.json(&["ask", "Which name?"]);
+    let path = f.root().join(".spool/inbox.json");
+    let mut book: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert!(book.get("undo").is_none(), "{book}");
+    book["runs"] = json!({"signin-c":["done","C works again.", now()]});
+    fs::write(&path, book.to_string()).unwrap();
+    let inbox = f.json(&["inbox"]);
+    assert_eq!(inbox["done"][0]["says"], "C works again.");
+    assert_eq!(inbox["done"][0]["undo"], Value::Null);
+    assert_eq!(inbox["entries"].as_array().unwrap().len(), 1);
+}

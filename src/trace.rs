@@ -22,7 +22,8 @@ use std::{
     io::{BufRead, BufReader, PipeReader, Read, Write},
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, Ordering},
+        Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc,
     },
     time::{Instant, SystemTime},
@@ -151,6 +152,20 @@ pub(crate) fn shown(text: &str, secrets: &[(String, String)]) -> Option<String> 
 /// Told of all that a worker has said about its model so far.
 pub(crate) type Hear = Box<dyn FnMut(&[Said]) + Send>;
 
+#[derive(Clone, Default)]
+pub(crate) struct FirstStep(Arc<AtomicU64>);
+
+impl FirstStep {
+    pub(crate) fn ms(&self) -> Option<u64> {
+        let ms = self.0.load(Ordering::Relaxed);
+        (ms != 0).then_some(ms)
+    }
+
+    fn heard(&self, ms: u64) {
+        self.0.store(ms.max(1), Ordering::Relaxed);
+    }
+}
+
 /// What is kept of a call while it runs, and where.
 pub(crate) struct Ear {
     pub(crate) path: PathBuf,
@@ -159,6 +174,8 @@ pub(crate) struct Ear {
     pub(crate) words: bool,
     /// The file that ends this call before its time, once it is there.
     pub(crate) wish: Option<PathBuf>,
+    pub(crate) first: FirstStep,
+    pub(crate) silence_ms: Option<u64>,
 }
 
 impl Ear {
@@ -239,6 +256,8 @@ pub(crate) fn record(
         mut hear,
         words,
         wish: _,
+        first,
+        silence_ms: _,
     } = ear;
     std::thread::spawn(move || {
         let _done = done;
@@ -261,13 +280,15 @@ pub(crate) fn record(
             let (row, over) = if let Some(step) = crate::transport::object::<Step>(&line) {
                 // Its first line is sent at once, so that is when its clock started
                 // on ours. Another computer's own time would not help.
-                let offset = shift.unwrap_or_else(|| {
-                    let now = u64::try_from(started.elapsed().as_millis()).unwrap_or(0);
-                    now.saturating_sub(step.end.unwrap_or(step.at))
-                });
+                let ms = started.elapsed().as_millis() as u64;
+                let offset =
+                    shift.unwrap_or_else(|| ms.saturating_sub(step.end.unwrap_or(step.at)));
                 let over = step.n > MAX_STEPS;
                 let row = step.clean(offset, &secrets);
                 if row.is_some() {
+                    if first.ms().is_none() && !over {
+                        first.heard(ms);
+                    }
                     shift = Some(offset);
                 }
                 (row.map(|row| json!(row)), over)
@@ -910,6 +931,8 @@ mod tests {
             hear,
             words: false,
             wish: None,
+            first: FirstStep::default(),
+            silence_ms: None,
         };
         let all_read = super::record(from, ear, secrets);
         writeln!(to, r#"{{"from":"settings","effort":"high"}}"#).unwrap();
@@ -966,6 +989,8 @@ mod tests {
                     hear: Box::new(|_| ()),
                     words: false,
                     wish: None,
+                    first: FirstStep::default(),
+                    silence_ms: None,
                 };
                 let all_read = super::record(from, ear, secrets);
                 let sent = lines.join(&b'\n');
