@@ -287,6 +287,14 @@ def setup(worker_sha256, expected, payload_hex):
             # A crash must not lose a new folder, even one left by an earlier attempt.
             os.fsync(root)
         publish(folder, WORKER, payload, previous, guard)
+        if previous:
+            for entry in os.listdir(folder):
+                if (entry != backup_name and entry.startswith(".worker-")
+                        and entry.endswith(".bak") and DIGEST.fullmatch(entry[8:-4])):
+                    info = lookup(folder, entry)
+                    if info is not None and stat.S_ISREG(info.st_mode):
+                        with suppress(FileNotFoundError):
+                            os.unlink(entry, dir_fd=folder)
         return "upgraded" if old else "installed", worker_sha256, old
 
 

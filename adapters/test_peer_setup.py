@@ -520,3 +520,14 @@ class PeerSetupTests(unittest.TestCase):
         self.assertEqual(self.worker.read_bytes(), NEW)
         self.assertEqual(self.backup.read_bytes(), OLD)
         self.assertEqual(set(self.folder.iterdir()), {self.worker, self.backup})
+
+    def test_repeated_upgrades_keep_only_the_latest_backup(self):
+        self.prior()
+        current = BEFORE
+        for step in range(12):
+            data = f"raise RuntimeError('worker {step}')\n".encode()
+            sha = hashlib.sha256(data).hexdigest()
+            self.call("upgraded", current, data.hex(), current=sha, backup=current, sha=sha)
+            previous, current = current, sha
+        backups = [path.name for path in self.folder.iterdir() if path.name.endswith(".bak")]
+        self.assertEqual(backups, [f".worker-{previous}.bak"])
