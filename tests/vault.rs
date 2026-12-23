@@ -172,7 +172,9 @@ raise SystemExit(7)
     let gone = spool(home, &["vault", "run", "--with", "MY_KEY", "--", "true"])
         .output()
         .unwrap();
-    assert!(text(gone).contains("there is no key called MY_KEY"));
+    let gone = text(gone);
+    assert!(gone.contains("there is no key called MY_KEY"));
+    assert!(gone.contains("spool vault set MY_KEY --for HOST"));
     // A new key under the old name was not used yet.
     keep(home, &["MY_KEY", "--for", "a.dev"], KEY);
     assert_eq!(list()["used_at"], Value::Null);

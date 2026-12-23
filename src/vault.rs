@@ -378,7 +378,10 @@ impl Vault {
 }
 
 fn missing(name: &str) -> String {
-    format!("there is no key called {name}. Add it with: spool vault set {name}")
+    let bare = split(name).map(|(_, bare)| bare).unwrap_or(name);
+    let known = KNOWN.iter().any(|k| k.0 == bare);
+    let host = if known { "" } else { " --for HOST" };
+    format!("there is no key called {name}. Add it with: spool vault set {name}{host}")
 }
 
 /// A pool names the variables its workers need. One that is not set may be a
