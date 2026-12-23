@@ -505,7 +505,7 @@ impl Scanner<'_> {
                 || (self.q.stopping()? && self.q.consumer_active()?)
             {
                 Some("stopped")
-            } else if self.q.paused()? {
+            } else if self.q.paused()? || self.q.holding()? {
                 Some("paused")
             } else {
                 None

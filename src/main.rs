@@ -157,7 +157,7 @@ enum Command {
     Providers(providers::Options),
     /// See offers, and watch for a free Claude reset.
     Offers(offers::Options),
-    /// Update Spool and your agents while nothing runs.
+    /// Update Spool and your agents while nothing new starts.
     Upkeep {
         #[command(subcommand)]
         command: upkeep::Action,
@@ -547,9 +547,21 @@ fn app(cli: Cli) -> Result<Value> {
     };
     // Previews and rejected admissions must leave a fresh checkout untouched.
     // Execution also takes a lease at the dispatch boundary on a new pool.
+    // A shift takes this lock itself, so it can let go while it holds new jobs
+    // back for an update.
+    let shift = matches!(
+        &cmd,
+        Command::Queue {
+            command: queue::Command::Work(_)
+        }
+    );
     let _lease = if uses_tools {
         kit::renew(path.parent().unwrap(), state);
-        upkeep::existing_lease(state)?
+        if shift {
+            None
+        } else {
+            upkeep::existing_lease(state)?
+        }
     } else {
         None
     };

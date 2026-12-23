@@ -73,6 +73,11 @@ fn guidance(
             "paused",
             "Admissions are paused. Use spool queue resume when ready.",
         )
+    } else if q["hold"]["until"].as_u64().is_some() {
+        (
+            "holding",
+            "New jobs wait while a program is updated. spool queue status says until when.",
+        )
     } else if q["other_pool_pending"] != 0 {
         (
             "pool_changed",

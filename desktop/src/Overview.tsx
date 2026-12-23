@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useMemo, useState } from 'react'
 import { ArrowUpRight, BookOpen, Check, ChevronRight, ClipboardCheck, FileCode2, FileDiff, Gauge, ListTodo, MessageSquareText, Plus, RefreshCw } from 'lucide-react'
-import { absolute, count, currentJobs, elapsed, ended, failing, formatNum, headline, jobName, jobSays, jobWaits, needsYou, recent, running, time, toReview, views, waitingJobs, waits, workerName } from './model'
+import { absolute, count, currentJobs, elapsed, ended, failing, formatNum, headline, jobName, jobSays, jobWaits, needsYou, recent, running, time, toReview, until, views, waitingJobs, waits, workerName } from './model'
 import type { Job, Page, Snapshot } from './types'
 import type { App } from './useSpool'
 import { Bars } from './Bars'
@@ -121,6 +121,7 @@ function queueSays(s:Snapshot){
   const q=s.queue, at=q.counts.running??0, left=waitingJobs(s), wait=left===1?' waits':' wait'
   const kept=q.kept?'The queue runs until you stop it. ':''
   if(q.paused)return 'New work is paused. Jobs at work go on, and no other starts.'
+  if(q.hold&&q.hold.until>s.as_of)return 'New jobs wait while a program is updated, for '+until(q.hold.until,s.as_of)+' at the latest. Jobs at work go on.'
   if(failing(s))return 'The queue failed, and Spool keeps trying until you stop it: '+failing(s)
   if(!running(s))return 'The queue is not running. '+(left?count(left,'job')+wait+' for it.':'No job waits.')
   if(q.stopping)return 'The queue stops once the agents at work are done.'

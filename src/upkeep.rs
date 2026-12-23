@@ -37,7 +37,7 @@ pub enum Action {
         #[arg(long)]
         spool: bool,
     },
-    /// Apply a single checked provider update, only while idle.
+    /// Apply a single checked provider update, only while nothing runs.
     Apply {
         #[arg(long, default_value = "local")]
         host: String,
@@ -335,11 +335,96 @@ pub fn using_tools(state: &Path) -> Result<File> {
 pub(crate) fn idle(state: &Path) -> Result<File> {
     if let Ok(guard) = lock(&state.join("software.lock"))
         && Ledger::load(state)?.pending.is_empty()
-        && !Queue::new(state).consumer_active()?
+        && at_rest(state)?
     {
         return Ok(guard);
     }
     bail!("updates wait until the queue has stopped and every agent call has ended")
+}
+
+fn at_rest(state: &Path) -> Result<bool> {
+    let queue = Queue::new(state);
+    // A shift may still be there, as long as it holds new jobs back.
+    Ok(!queue.consumer_active()? || queue.holding()?)
+}
+
+/// A pass waits this long at most for running calls to end.
+pub(crate) const UPDATE_WAIT: u64 = 15 * 60;
+/// Each request ends this soon, unless the pass is still there to renew it.
+const HOLD_AHEAD: u64 = 20;
+
+fn hold_path(state: &Path) -> PathBuf {
+    state.join("queue").join("hold.json")
+}
+
+fn ask_hold(state: &Path, until: u64) -> Result<()> {
+    fs::create_dir_all(state.join("queue"))?;
+    save(&hold_path(state), &json!({"reason":"update","until":until}))
+}
+
+fn clear_hold(state: &Path) -> Result<()> {
+    let path = hold_path(state);
+    if path.try_exists()? {
+        fs::remove_file(&path)?;
+        crate::store::sync_directory(path.parent().unwrap())?;
+    }
+    Ok(())
+}
+
+/// The exclusive software lock, and a hold that ends even if this pass dies.
+struct Rest {
+    lock: Option<File>,
+    state: PathBuf,
+    asked: bool,
+}
+
+impl Rest {
+    fn held(lock: File, state: &Path, asked: bool) -> Self {
+        Self {
+            lock: Some(lock),
+            state: state.to_owned(),
+            asked,
+        }
+    }
+    fn into_lock(mut self) -> File {
+        self.lock.take().expect("software lock")
+    }
+}
+
+impl Drop for Rest {
+    fn drop(&mut self) {
+        self.lock.take();
+        if self.asked {
+            let _ = clear_hold(&self.state);
+        }
+    }
+}
+
+fn rest_for_update(state: &Path) -> Result<Rest> {
+    rest_until(state, now().saturating_add(UPDATE_WAIT))
+}
+
+fn rest_until(state: &Path, deadline: u64) -> Result<Rest> {
+    if let Ok(lock) = idle(state) {
+        return Ok(Rest::held(lock, state, false));
+    }
+    if !Queue::new(state).consumer_active()? {
+        bail!("updates wait until the queue has stopped and every agent call has ended");
+    }
+    loop {
+        let until = now().saturating_add(HOLD_AHEAD).min(deadline);
+        ask_hold(state, until)?;
+        if let Ok(lock) = idle(state) {
+            // The update itself can take minutes. Keep the hold until it ends.
+            ask_hold(state, deadline)?;
+            return Ok(Rest::held(lock, state, true));
+        }
+        if now() >= deadline {
+            clear_hold(state)?;
+            bail!("a call was still going after 15 minutes");
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 fn maintain(
@@ -369,7 +454,8 @@ fn maintain(
     );
     // Work may begin again while this looks around. Only what replaces a
     // program needs everybody at rest, and asks for it again.
-    if idle(state).is_err() {
+    let replace = !policy.tools.is_empty() || policy.spool_cli;
+    if !replace && idle(state).is_err() {
         return Ok(json!({"version":1,"status":"deferred","reason":"busy"}));
     }
     let mut updates = json!({});
@@ -403,8 +489,12 @@ fn maintain(
             .values()
             .flatten()
             .any(|rows| !rows.is_empty())
-            .then(|| idle(state));
+            .then(|| rest_for_update(state));
         let busy = matches!(rest, Some(Err(_)));
+        let _lock = rest
+            .as_ref()
+            .and_then(|held| held.as_ref().ok())
+            .and_then(|held| held.lock.as_ref());
         let machines = fleet::parallel(&policy.hosts, |host| {
             let Some(rows) = &found[host] else {
                 return json!({"status":"unavailable"});
@@ -478,7 +568,9 @@ fn maintain(
         integrations = json!({"machines":policy.hosts.len(),"failed":failed,"catalog_errors":missing,"topology_errors":cloud,"access_errors":access});
     }
     let releases = if policy.spool_cli {
-        self_update::maintain(policy.spool_desktop, policy.source, false, || idle(state))
+        self_update::maintain(policy.spool_desktop, policy.source, false, || {
+            rest_for_update(state).map(Rest::into_lock)
+        })
     } else {
         Value::Null
     };
@@ -616,5 +708,73 @@ pub fn run(pool: &Pool, state: &Path, cmd: Action) -> Result<Value> {
             expect_policy,
         } => maintain(pool, state, if_due, permissions, expect_policy),
         Action::FinishDesktop => finish(pool, state),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::now;
+    use std::thread;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_slow_call_does_not_keep_the_factory_waiting_past_the_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path();
+        fs::create_dir_all(state.join("queue")).unwrap();
+        File::create(state.join("queue/worker.lock")).unwrap();
+        File::create(state.join("software.lock")).unwrap();
+        let hold = |path: &Path, shared: bool| {
+            let path = path.display().to_string();
+            let kind = if shared { "LOCK_SH" } else { "LOCK_EX" };
+            std::process::Command::new("python3")
+                .args([
+                    "-c",
+                    &format!(
+                        "import fcntl,time; f=open({path:?},'r+'); fcntl.flock(f, fcntl.{kind}); time.sleep(8)"
+                    ),
+                ])
+                .spawn()
+                .unwrap()
+        };
+        let mut worker = hold(&state.join("queue/worker.lock"), false);
+        let mut tools = hold(&state.join("software.lock"), true);
+        thread::sleep(Duration::from_millis(200));
+        let began = now();
+        let err = match rest_until(state, began + 1) {
+            Ok(_) => panic!("the wait ended while a call was still going"),
+            Err(err) => err,
+        };
+        assert!(err.to_string().contains("still going"), "{err}");
+        assert!(now() > began);
+        assert!(now() < began + 8);
+        assert!(Queue::new(state).hold().unwrap().is_none());
+        let _ = worker.kill();
+        let _ = tools.kill();
+        let _ = worker.wait();
+        let _ = tools.wait();
+    }
+
+    #[test]
+    fn a_hold_that_has_ended_is_not_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path();
+        fs::create_dir_all(state.join("queue")).unwrap();
+        save(
+            &state.join("queue/hold.json"),
+            &json!({"reason":"update","until":1}),
+        )
+        .unwrap();
+        assert!(Queue::new(state).hold().unwrap().is_none());
+        save(
+            &state.join("queue/hold.json"),
+            &json!({"reason":"update","until":now() + 30}),
+        )
+        .unwrap();
+        assert_eq!(
+            Queue::new(state).hold().unwrap().unwrap()["reason"],
+            "update"
+        );
     }
 }
