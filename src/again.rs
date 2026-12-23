@@ -88,13 +88,18 @@ pub(crate) fn begin(state: &Path, name: &str, seconds: u64, most: Option<u64>, s
     }
     let path = note(state, name);
     let last = read::<Run>(&path).unwrap_or_default();
-    let run = Run::typed().map(|run| Run {
-        ends: now() + seconds,
-        most: most.map(|most| now() + most),
-        stops,
-        tries: last.tries,
-        tried: last.tried,
-        ..run
+    let run = Run::typed().map(|run| {
+        if last.kept && run.kept && last.stops == stops && last.program != run.program {
+            let _ = improve::newest::fell(state, name == SHIFT, &last.program);
+        }
+        Run {
+            ends: now() + seconds,
+            most: most.map(|most| now() + most),
+            stops,
+            tries: last.tries,
+            tried: last.tried,
+            ..run
+        }
     });
     let left = run.and_then(|run| {
         fs::create_dir_all(folder(state))?;
@@ -114,9 +119,14 @@ fn change(change: impl FnOnce(&mut Run)) {
 }
 
 /// It lets go of its lock, and the new version takes it.
-pub(crate) fn pause(ready: bool) {
-    let pause = if ready { MOMENT } else { PAUSE };
-    change(|run| run.back = now() + pause);
+pub(crate) fn pause(next: Option<&Path>) {
+    let pause = if next.is_some() { MOMENT } else { PAUSE };
+    change(|run| {
+        if let Some(next) = next {
+            run.program = next.to_owned();
+        }
+        run.back = now() + pause;
+    });
 }
 
 /// This process ends now, as it should or with an error.

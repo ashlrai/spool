@@ -451,7 +451,7 @@ fn go_on<T>(
     drop(lease);
     let rest: Vec<String> = serde_json::from_value(rest.clone())?;
     let next = queue::improve::newest::change_over(state, shift);
-    again::pause(next.is_some());
+    again::pause(next.as_deref());
     upkeep::go_on(pool, next, &rest)
 }
 

@@ -356,6 +356,29 @@ fn a_program_that_ends_at_once_is_left_out() {
 }
 
 #[test]
+fn a_supervised_shift_does_not_restart_the_trial_that_crashed() {
+    let f = Factory::new();
+    f.ready();
+    fs::write(f.root().join("ends"), "").unwrap();
+    let supervised = || {
+        let mut child = f
+            .tool(SPOOL)
+            .args(["--kept", "queue", "work", "--for-seconds", "2"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let _parent = child.stdin.take().unwrap();
+        child.wait_with_output().unwrap()
+    };
+    assert_eq!(supervised().status.code(), Some(7));
+    success(supervised());
+    assert_eq!(f.newest()["stage"], "back");
+    assert_eq!(f.changed(), "queue work\n");
+}
+
+#[test]
 fn a_program_that_cannot_read_the_state_never_gets_work() {
     let f = Factory::new();
     fs::write(f.root().join("unreadable"), "").unwrap();
