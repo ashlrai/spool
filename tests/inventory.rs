@@ -810,6 +810,30 @@ fn an_unreadable_connector_inventory_is_read_once_for_each_machine() {
     assert_eq!(count, 2);
 }
 
+fn connector_labels() -> Vec<&'static str> {
+    let script = include_str!("../adapters/integrations.py");
+    let (_, rest) = script.split_once("LABELS = \"\"\"").unwrap();
+    let (ids, _) = rest.split_once("\"\"\"").unwrap();
+    let mut names = ids.split_ascii_whitespace().collect::<Vec<_>>();
+    names.sort_unstable();
+    names.dedup();
+    names
+}
+
+#[test]
+fn one_allowlist_reading_checks_every_connector_name() {
+    let names = connector_labels();
+    assert!(!names.is_empty(), "the adapter published no names");
+    let goal = names.len().max(10);
+    for step in 0..goal {
+        let name = names[step % names.len()];
+        assert!(catalog::known_connector(name), "{name}");
+    }
+    assert!(goal >= 10, "{goal}");
+    assert!(!catalog::known_connector("my-private-project"));
+    assert_eq!(catalog::LABEL_PARSES.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
 #[test]
 fn disk_forecast_never_compares_free_with_available_bytes() {
     let p = Pool::new();
