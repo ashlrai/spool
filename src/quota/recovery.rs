@@ -343,6 +343,7 @@ impl Policy {
         let Window::Observed {
             limit,
             max_age_seconds,
+            ..
         } = counter.window
         else {
             return;
@@ -504,6 +505,7 @@ mod tests {
             Window::Observed {
                 limit: 100,
                 max_age_seconds: CONFIRM_SECONDS,
+                estimate: false,
             },
         );
         assert!(error(&p).ends_with("not wek; this pool has none that can recover"));
@@ -537,6 +539,7 @@ mod tests {
             Window::Observed {
                 limit: 100,
                 max_age_seconds: 45,
+                estimate: false,
             },
         );
         let policy = Policy::new(&p, &["week".into()])?;

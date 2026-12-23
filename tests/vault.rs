@@ -1051,27 +1051,3 @@ fn a_folder_is_not_accepted_as_an_ssh_key() {
     assert!(!out.status.success());
     assert!(text(out).contains("expected an SSH key file"));
 }
-
-#[test]
-fn an_ambient_git_config_global_does_not_reach_an_account() {
-    let dir = tempfile::tempdir().unwrap();
-    let home = dir.path();
-    good(
-        spool(home, &["account", "add", "work", "--owner", "acme"])
-            .output()
-            .unwrap(),
-    );
-    let mut command = spool(
-        home,
-        &[
-            "as",
-            "work",
-            "--",
-            "sh",
-            "-c",
-            "echo \"[$GIT_CONFIG_GLOBAL]\"",
-        ],
-    );
-    command.env("GIT_CONFIG_GLOBAL", "/tmp/other-gitconfig");
-    assert_eq!(text(command.output().unwrap()), "[]\n");
-}

@@ -46,6 +46,7 @@ mod quota;
 mod rehearsal;
 mod remote;
 mod report;
+mod rests;
 mod sandbox;
 mod service;
 mod show;
@@ -177,7 +178,7 @@ enum Command {
     },
     /// See what is new in Spool since the version you had before.
     Changelog(docs::Changes),
-    /// Follow the changelogs of your tools and act on what matters.
+    /// Read your tools' changelogs and find vulnerable npm packages.
     News {
         #[command(subcommand)]
         action: news::Action,
@@ -263,6 +264,9 @@ enum Command {
         /// Git repository it works in, in a copy of it.
         #[arg(long, requires = "connect", value_name = "PATH")]
         project: Option<PathBuf>,
+        /// Read what is left of its plan, and give it work only then. Repeat for more.
+        #[arg(long, requires = "connect", value_delimiter = ',', value_parser = ["muse"])]
+        track: Vec<String>,
     },
     /// See which workers can take work now, and why others cannot.
     Doctor {
@@ -433,6 +437,9 @@ fn app(cli: Cli) -> Result<Value> {
         Command::Factories(options) => return factories::run(options, &cli.pool),
         Command::Docs(options) => return docs::run(&options, cli.json),
         Command::Changelog(options) => return docs::changes(&options, cli.json),
+        Command::News {
+            action: news::Action::Advisories { lockfile },
+        } => return news::advisories(&lockfile),
         other => other,
     };
     if matches!(cmd, Command::CheckVerdict) {
@@ -562,8 +569,8 @@ fn app(cli: Cli) -> Result<Value> {
         Command::Topology(opts) => opts.refresh,
         Command::Offers(opts) => opts.refresh,
         Command::Status(opts) => opts.online(),
-        Command::Lead(_)
-        | Command::Plan { .. }
+        Command::Lead(opts) => !opts.history,
+        Command::Plan { .. }
         | Command::Doctor { .. }
         | Command::Run { .. }
         | Command::Batch(_)
@@ -574,9 +581,21 @@ fn app(cli: Cli) -> Result<Value> {
     };
     // Previews and rejected admissions must leave a fresh checkout untouched.
     // Execution also takes a lease at the dispatch boundary on a new pool.
+    // A shift takes this lock itself, so it can let go while it holds new jobs
+    // back for an update.
+    let shift = matches!(
+        &cmd,
+        Command::Queue {
+            command: queue::Command::Work(_)
+        }
+    );
     let lease = if uses_tools {
         kit::renew(path.parent().unwrap(), state);
-        upkeep::existing_lease(state)?
+        if shift {
+            None
+        } else {
+            upkeep::existing_lease(state)?
+        }
     } else {
         None
     };
@@ -587,7 +606,7 @@ fn app(cli: Cli) -> Result<Value> {
             command: queue::Command::Advance(_)
                 | queue::Command::Discover(_)
                 | queue::Command::Repair(_)
-        } | Command::Lead(_)
+        } | Command::Lead(lead::Options { history: false, .. })
             | Command::Run { .. }
             | Command::Batch(_)
             | Command::Experiment { .. }
@@ -737,9 +756,10 @@ fn app(cli: Cli) -> Result<Value> {
             on,
             connect,
             project,
+            track,
         } => {
             if let Some(project) = project {
-                return agents::add(&path, &connect, &project);
+                return agents::add(&path, &connect, &project, &track);
             }
             if !off.is_empty() || !on.is_empty() {
                 for id in off.iter().chain(&on) {
@@ -758,6 +778,8 @@ fn app(cli: Cli) -> Result<Value> {
                     l.off
                         .retain(|id| pool.resources.contains_key(id) && !on.contains(id));
                     l.off.extend(off);
+                    // Whoever switches one on wants it to work now.
+                    l.rests.retain(|id, _| !on.contains(id));
                     Ok(())
                 })?;
             }

@@ -355,7 +355,6 @@ pub fn act(options: As) -> Result<Value> {
     // An editor's terminal answers here with the editor's own GitHub sign-in.
     command.env("GIT_ASKPASS", "");
     command.env_remove("GIT_CONFIG_PARAMETERS");
-    command.env_remove("GIT_CONFIG_GLOBAL");
     command.env("GIT_CONFIG_COUNT", git.len().to_string());
     for (i, (key, value)) in git.iter().enumerate() {
         command.env(format!("GIT_CONFIG_KEY_{i}"), key);

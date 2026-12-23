@@ -228,7 +228,8 @@ impl Engine<'_> {
                 .min()
                 .unwrap_or(0);
             let (input, delivery) = with_extra(self.mission, &attempt.notes(rec)?, |extra| {
-                let request = self.request("reader", &[], &feedback.reader, extra)?;
+                let most = self.most(&missing);
+                let request = self.request("reader", &[], &feedback.reader, most, extra)?;
                 ensure!(
                     extra.notes.is_empty() && !extra.patch || request.len() <= limit,
                     "extras exceed reader context"
@@ -336,8 +337,8 @@ impl Engine<'_> {
                 })
             })
             .collect();
-        let ledger = Ledger::load(self.state)?;
         let at = now();
+        let ledger = self.ledger(at)?;
         let mut routes: Vec<_> = pool
             .actions
             .iter()
@@ -398,6 +399,7 @@ impl Engine<'_> {
                 !(best == Some(id.as_str()) && cost(key) <= cost(&initial.writer)
                     || unproven && a.readers.is_empty() && !self.paid(a) && !tried(key)),
                 *id != &rec.action,
+                self.early(a, &ledger),
                 pace.spend_by.is_none(),
                 pace.spend_by.unwrap_or(u64::MAX),
                 !included,

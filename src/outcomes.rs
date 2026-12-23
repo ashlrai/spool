@@ -147,6 +147,11 @@ const ENOUGH: u64 = 5;
 const LOT: u64 = 20;
 /// What had this many jobs is known, and no job is for trying it any more.
 const TRIED: u64 = 20;
+/// A call ends that takes so many times as long as a good job of its worker usually
+/// does, but never before so many milliseconds. A worker stops itself after nine
+/// tenths of that, so that it can still say how it went.
+const FAR: u64 = 5;
+const SHORTEST: u64 = 10 * 60 * 1000;
 
 #[derive(Serialize, Deserialize)]
 #[serde(untagged)]
@@ -260,6 +265,32 @@ pub(crate) fn keep(engine: &Engine<'_>, job: &str, rec: &Record) -> Result<()> {
 /// The change of this job passed its check and was still no good.
 pub(crate) fn lost(state: &Path, job: &str) -> Result<()> {
     add(state, &[Line::Lost { lost: job.into() }])
+}
+
+/// How many milliseconds a call of each worker may take for such a job. One that did
+/// too few of them is known by its other jobs whose kind has the same first word. For
+/// a worker that is not known at all, only the mission has a limit.
+pub(crate) fn limits(state: &Path, pool: &Pool, family: &str) -> Map<u64> {
+    let mut history = History::default();
+    // Without readable results, the limit of the mission is enough.
+    let _ = history.refresh(state);
+    let first = |family: &str| family.split('-').next().map(str::to_owned);
+    let usual = |id: &str, same: &dyn Fn(&str) -> bool| {
+        let all = history.tries.iter().filter(|((kind, way), _)| {
+            // The time of a team is that of all its workers.
+            same(kind) && way.split(' ').next() == Some(id) && !way.contains(", ")
+        });
+        let good = all.flat_map(|(_, tries)| tries).filter(|t| t.passed);
+        let recent = good.filter(|t| t.at.saturating_add(WEEKS) > now());
+        let (jobs, ms) = recent.fold((0, 0), |(jobs, ms), t| (jobs + 1, ms + t.ms));
+        (jobs >= ENOUGH).then(|| ms / jobs)
+    };
+    let limit = |id: &String| {
+        let own = usual(id, &|kind| kind == family);
+        let ms = own.or_else(|| usual(id, &|kind| first(kind) == first(family)))?;
+        Some((id.clone(), (FAR * ms).max(SHORTEST)))
+    };
+    pool.resources.keys().filter_map(limit).collect()
 }
 
 /// The latest results of each kind of job and way. Only new lines are read again.

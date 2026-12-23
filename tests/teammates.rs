@@ -101,7 +101,7 @@ fn each_is_what_it_left_on_github() {
     let before = place.run(&["teammates"]).unwrap();
     assert_eq!(
         before["teammates"]["dot"],
-        json!({"kind":"chatgpt-dot","state":"unseen","open":[]})
+        json!({"kind":"chatgpt-dot","name":"OpenAI Dot","mark":"chatgpt-dot","state":"unseen","open":[]})
     );
 
     let mut copy = pull(9, "duet/more", "OPEN", MINUTE);
@@ -189,6 +189,28 @@ fn a_file_of_its_own_is_a_sign_too_and_the_app_gets_it() {
 }
 
 #[test]
+fn one_of_the_table_has_its_name_and_mark_and_any_other_brings_its_own() {
+    let project = "acme/app";
+    let place = Place::new(json!({
+        "dot":{"kind":"chatgpt-dot","project":project},
+        "helper":{"kind":"grok-bot","name":"Night shift","project":project},
+        "scout":{"kind":"my-own","name":"Scout","mark":"github","project":project},
+        "plain":{"kind":"my-own","project":project}
+    }));
+    let now = place.run(&["teammates"]).unwrap();
+    let of = |id: &str| {
+        (
+            now["teammates"][id]["name"].clone(),
+            now["teammates"][id]["mark"].clone(),
+        )
+    };
+    assert_eq!(of("dot"), (json!("OpenAI Dot"), json!("chatgpt-dot")));
+    assert_eq!(of("helper"), (json!("Night shift"), json!("grokbot")));
+    assert_eq!(of("scout"), (json!("Scout"), json!("github")));
+    assert_eq!(of("plain"), (Value::Null, Value::Null));
+}
+
+#[test]
 fn a_pool_says_where_each_can_be_seen() {
     for (of, why) in [
         (json!({"kind":"instinct"}), "needs a project or a file"),
@@ -202,6 +224,14 @@ fn a_pool_says_where_each_can_be_seen() {
             "before the slash",
         ),
         (json!({"kind":"instinct","file":"outbox.md"}), "full path"),
+        (
+            json!({"kind":"mine","project":"acme/app","name":"Two\nlines"}),
+            "one line",
+        ),
+        (
+            json!({"kind":"mine","project":"acme/app","mark":"../logo"}),
+            "identifier",
+        ),
         (
             json!({"kind":"instinct","project":"acme/app","connected":true}),
             "connected",

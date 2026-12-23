@@ -201,8 +201,10 @@ pub(super) fn list(pool: &Pool, state: &Path, limit: usize, include_text: bool) 
         ensure!(runs.symlink_metadata()?.is_dir(), "invalid run directory");
         let ledger = Ledger::load(state)?;
         let revision = hash(pool)?;
-        // Newest first, so older turns can skip their receipts.
+        // Newest first, so older turns can skip their receipts. The runs of jobs
+        // are no turns, and there can be thousands of them.
         let mut files = fs::read_dir(runs)?.collect::<std::io::Result<Vec<_>>>()?;
+        files.retain(|f| !f.file_name().to_string_lossy().starts_with("q-"));
         files.sort_by_cached_key(|f| {
             let meta = f.path().join("record.json").metadata();
             std::cmp::Reverse(meta.and_then(|m| m.modified()).ok())

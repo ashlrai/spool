@@ -11,7 +11,7 @@ use crate::{
     outcomes::Costs,
     pace,
     queue::{Queue, notes::Note},
-    sandbox, sign_ins,
+    rests, sandbox, sign_ins,
     spec::*,
     store::*,
     trace::{long, many},
@@ -209,6 +209,17 @@ impl Outcome {
             | Self::QuotaPaused(_)
             | Self::Rejected("edit_rejected", _) => Some(true),
             Self::Rejected(_, Some(("stage", stage))) if stage == "signed_out" => Some(false),
+            _ => None,
+        }
+    }
+
+    /// Whether its worker gave an answer. None if this says nothing about it.
+    fn answered(&self) -> Option<bool> {
+        match self {
+            Self::Reply(..) | Self::Asked(_) | Self::Rejected("edit_rejected", _) => Some(true),
+            // Somebody has to sign in, see `sign_ins`.
+            Self::Rejected(..) if self.signed_in() == Some(false) => None,
+            Self::Rejected("worker_stopped", _) | Self::Unknown(..) => Some(false),
             _ => None,
         }
     }
@@ -475,12 +486,16 @@ impl Engine<'_> {
         role: &str,
         briefs: &[String],
         feedback: &str,
+        timeout_ms: u64,
         extra: Extra,
     ) -> Result<Vec<u8>> {
         let request = |last_time: &str| {
             let goal = goal(self.mission, last_time, extra);
             let (mission, files) = (self.mission, &self.files);
-            serde_json::to_vec(&Request::new(mission, &goal, files, role, briefs, feedback))
+            serde_json::to_vec(&Request {
+                timeout_ms,
+                ..Request::new(mission, &goal, files, role, briefs, feedback)
+            })
         };
         let plain = request("")?;
         if self.mission.last_time.is_empty() {
@@ -504,11 +519,12 @@ impl Engine<'_> {
         extra: Extra,
     ) -> Result<Vec<u8>> {
         let limit = self.pool.resources[writer].input_limit();
-        let mut request = self.request("writer", briefs, &feedback.writer, extra)?;
+        let most = self.most(&[writer]);
+        let mut request = self.request("writer", briefs, &feedback.writer, most, extra)?;
         // A retry can drop previous edits while retaining every approved hint.
         // Never cut a JSON string to meet a byte ceiling.
         if request.len() > limit && feedback.writer != feedback.reader {
-            request = self.request("writer", briefs, &feedback.reader, extra)?;
+            request = self.request("writer", briefs, &feedback.reader, most, extra)?;
         }
         ensure!(request.len() <= limit, "handoff exceeds {writer} context");
         Ok(request)
@@ -577,8 +593,16 @@ impl Engine<'_> {
         (rank, deadline.unwrap_or(u64::MAX), all_in && !included)
     }
 
-    /// Whether it needs a plan that is used up before its reset anyway. Only known when
-    /// all plans are to be used up.
+    /// The ledger and, when all plans are to be used up, which of them end too early.
+    fn ledger(&self, at: u64) -> Result<Ledger> {
+        let mut ledger = Ledger::load(self.state)?;
+        if self.permissions.all_in {
+            ledger.early = crate::leftover::early(self.pool, self.state, &ledger, at);
+        }
+        Ok(ledger)
+    }
+
+    /// Whether it needs a plan that is used up before its reset anyway.
     fn early(&self, action: &Action, ledger: &Ledger) -> bool {
         workers(action).any(|key| ledger.early.contains(&self.pool.resources[key].group))
     }
@@ -950,10 +974,8 @@ impl Engine<'_> {
         policy: Option<&Policy>,
         planner: bool,
     ) -> Result<Choice> {
-        let (mut ledger, at) = (Ledger::load(self.state)?, now());
-        if self.permissions.all_in {
-            ledger.early = crate::leftover::early(self.pool, self.state, &ledger, at);
-        }
+        let at = now();
+        let ledger = self.ledger(at)?;
         self.choose_on(forced, policy, planner, &ledger, &mut Map::new(), at)
     }
 
@@ -1124,15 +1146,14 @@ impl Engine<'_> {
         &self,
         run: &str,
         id: &str,
-        input: &[u8],
+        request: (&[u8], u64),
         role: &str,
         steps: crate::PathBuf,
         hear: crate::trace::Hear,
     ) -> Outcome {
         let r = &self.pool.resources[id];
-        let request = Some((input, self.mission.timeout_ms));
         let out = hands::offer(self.pool, id, run)
-            .and_then(|hands| worker(r, request, Some((steps, hear)), hands));
+            .and_then(|hands| worker(r, Some(request), Some((steps, hear)), hands));
         // A worker here has ended by now, and all it started with it. One
         // elsewhere has if its own exit code arrived. ssh says 255 when the
         // connection broke, a shell more than 128 when somebody killed the worker,
@@ -1226,6 +1247,18 @@ impl Engine<'_> {
         Ok(Outcome::Reply(reply, question))
     }
 
+    /// How many milliseconds a call of these workers may take. One that takes far
+    /// longer than usual ends before the limit of the mission.
+    fn most(&self, keys: &[impl AsRef<str>]) -> u64 {
+        let (all, limits) = (self.mission.timeout_ms, &self.mission.limits);
+        let own = |key: &_| {
+            limits
+                .get(AsRef::as_ref(key))
+                .map_or(all, |&ms| ms.min(all))
+        };
+        keys.iter().map(own).max().unwrap_or(all)
+    }
+
     /// How many seconds these workers may take. One elsewhere can still be of
     /// version 0.1.8 or older. That knows only the limit in its own command, and
     /// goes on when the connection breaks.
@@ -1236,7 +1269,7 @@ impl Engine<'_> {
             let elsewhere = r.computer() != Some(crate::fleet::LOCAL);
             elsewhere.then(|| limit.and_then(Result::ok).unwrap_or(90).min(3600))
         };
-        let asked = self.mission.timeout_ms.div_ceil(1000);
+        let asked = self.most(keys).div_ceil(1000);
         keys.iter().filter_map(own).fold(asked, u64::max)
     }
 
@@ -1340,6 +1373,8 @@ impl Engine<'_> {
                 Err(e) => return Err(e),
             };
             *l = trial;
+            let until = now() + self.longest(keys) + 60;
+            rests::sent(l, keys, until);
             l.pending.insert(
                 rec.id.clone(),
                 Reservation {
@@ -1347,7 +1382,7 @@ impl Engine<'_> {
                     step,
                     role: role.to_string(),
                     total_units: rec.units + units,
-                    until: Some(now() + self.longest(keys) + 60),
+                    until: Some(until),
                 },
             );
             Ok(())
@@ -1405,6 +1440,7 @@ impl Engine<'_> {
         let event = rec.events.len() - 1;
         let start = Instant::now();
         let run = &rec.id;
+        let request = (input, self.most(keys));
         let results = thread::scope(|scope| {
             let jobs: Vec<_> = keys
                 .iter()
@@ -1415,7 +1451,7 @@ impl Engine<'_> {
                         let steps = crate::trace::path(dir, event, key);
                         let said = Arc::default();
                         let hear = self.hear(key, &said);
-                        let result = self.call(run, key, input, role, steps, hear);
+                        let result = self.call(run, key, request, role, steps, hear);
                         let said = said.lock().unwrap_or_else(PoisonError::into_inner).clone();
                         (result, started.elapsed().as_millis(), said)
                     })
@@ -1427,11 +1463,12 @@ impl Engine<'_> {
         });
         let (mut lost, mut asked) = (None, false);
         let job = queue.and(run.strip_prefix("q-")).map(str::to_owned);
-        let (mut told, mut unexplained) = (vec![], vec![]);
+        let (mut told, mut unexplained, mut heard) = (vec![], vec![], vec![]);
         let ledger = Ledger::load(self.state)?;
         for ((id, key), (result, elapsed_ms, said)) in ids.iter().zip(keys).zip(results) {
             told.extend(result.signed_in().map(|works| (key, works)));
             unexplained.extend(result.unexplained().then_some(key));
+            heard.push((key, result.answered()));
             // However it ended, it cost something, and the price needs the model.
             let used = |mut detail: serde_json::Value| {
                 name::note(&mut detail, &self.pool.resources[key], &said, &ledger);
@@ -1499,9 +1536,18 @@ impl Engine<'_> {
                 }
             }
         }
+        let hear = |l: &mut Ledger| {
+            for (key, answered) in heard {
+                rests::heard(l, key, &self.mission.family, answered);
+            }
+        };
         if let Some(why) = lost {
             rec.status = "uncertain".into();
             rec.event(dir, "held", json!({"step":step}))?;
+            change(self.state, |l| {
+                hear(l);
+                Ok(())
+            })?;
             let call = Ledger::load(self.state)?.pending.remove(&rec.id);
             return Err(why.context(call.context("lost reservation")?.wait(rec)));
         }
@@ -1515,6 +1561,7 @@ impl Engine<'_> {
             for (key, works) in told {
                 sign_ins::heard(l, self.pool, key, works);
             }
+            hear(l);
             Ok(())
         })?;
         sign_ins::look(self.pool, self.state, unexplained.into_iter());

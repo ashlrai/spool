@@ -695,6 +695,19 @@ impl<'a> See<'a> {
 
     fn software(&self) -> Vec<Entry> {
         let mut out = vec![];
+        if let Some(to) = upkeep::asks() {
+            let install = Answer::new("install", "Install it", &["upkeep", "self", "update"]);
+            let done = "The new version starts once nobody needs the old one.";
+            out.push(Entry {
+                answers: vec![install.here().slow("Installing…", done)],
+                ..Entry::new(
+                    "install",
+                    &to,
+                    format!("Install Spool {to} while you are at this computer."),
+                    "macOS asks once more what Spool may read, and the new version waits for your answer.",
+                )
+            });
+        }
         if let Ok(Some(lapsed)) = upkeep::lapsed(self.state, self.pool) {
             let mut answers = vec![
                 Answer::open("Look at it", "updates", &["upkeep", "status"]),

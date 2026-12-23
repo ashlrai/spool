@@ -288,6 +288,7 @@ impl Producer<'_> {
     fn admission(&self, deadline: Option<Instant>) -> Result<bool> {
         Ok(!self.interrupted()?
             && !self.queue.paused()?
+            && !self.queue.holding()?
             && deadline.is_none_or(|t| Instant::now() < t)
             && inbox::authorized(self)?)
     }
@@ -588,7 +589,7 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: Options) -
         }
         let id = result["job"].as_str().context("missing waiting job")?;
         while Instant::now() < end {
-            if producer.interrupted()? || queue.paused()? {
+            if producer.interrupted()? || queue.paused()? || queue.holding()? {
                 return Ok(result);
             }
             let e = queue.get(id)?;

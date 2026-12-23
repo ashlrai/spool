@@ -96,6 +96,38 @@ impl Factory {
 }
 
 #[test]
+fn advisory_check_needs_no_pool_or_worker() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(
+        root.path().join("package-lock.json"),
+        r#"{"lockfileVersion":3,"packages":{"":{"name":"project"},"node_modules/local":{"link":true}}}"#,
+    )
+    .unwrap();
+    let run = || {
+        Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(root.path())
+            .args(["news", "advisories", "package-lock.json"])
+            .output()
+            .unwrap()
+    };
+    let out = run();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&out.stdout).unwrap(),
+        json!({"version":1,"source":"osv","checked":0,"skipped":1,"findings":[]})
+    );
+    assert!(!root.path().join(".spool").exists());
+    fs::write(root.path().join("package-lock.json"), "{}").unwrap();
+    let out = run();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("version 2 or 3"));
+}
+
+#[test]
 fn a_worker_reads_once_and_only_its_small_form_is_kept() {
     let f = Factory::new();
     f.arrive(&[

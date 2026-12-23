@@ -87,7 +87,7 @@ def main(name):
         reply = json.loads(answer.buffer.getvalue())
         if "OK" not in reply["edits"].get("answer.txt", "") or not version:
             sys.exit(f"{row['name']} ended, but did not do the job")
-        kept = dict(agent=name, version=version[0], argv=[row["program"], *row["args"]], stdout=clean(printed[0], room, Path.home()))
+        kept = dict(agent=name, version=version[0], argv=worker.filled([row["program"], *row["args"]]), stdout=clean(printed[0], room, Path.home()))
         kept["expect"] = replay(row, kept)
     (HERE / f"{name}.json").write_text(json.dumps(kept, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     lines = [re.sub(r'(, "tried": "[^"]*")?\}(,?)$', rf', "tried": "{version[0]}"}}\2', line) if f'"id": "{name}"' in line else line

@@ -698,10 +698,8 @@ fn live_progress_tracks_refills_and_clears_after_authority_failure() {
 fn reviewed_repository_suite_finds_missing_bounds_and_fits_default_worker_input() {
     let d = Example::new();
     let sources = [
-        "src/spec.rs",
-        "src/lab.rs",
-        "src/meter.rs",
-        "src/quota.rs",
+        "src/models.rs",
+        "src/storage.rs",
         "src/batch.rs",
         "src/browser.rs",
         "src/queue/advance.rs",
@@ -750,8 +748,8 @@ fn reviewed_repository_suite_finds_missing_bounds_and_fits_default_worker_input(
         );
     }
     d.write(
-        "src/spec.rs",
-        &format!("{}// unrelated edit\n", d.read("src/spec.rs")),
+        "src/models.rs",
+        &format!("{}// unrelated edit\n", d.read("src/models.rs")),
     );
     assert_eq!(
         d.run(&args)["counts"],

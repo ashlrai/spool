@@ -32,7 +32,7 @@ pub struct Options {
     )]
     peers: Vec<String>,
     /// Configure collectors or dashboard windows without contacting providers.
-    #[arg(long,value_delimiter=',',value_parser=["codex","codex-dual","agy","claude","claude-web","claude-cli","claude-cli-dual","duet","fable","grok","glm","devin-pro","devin-max","openai","anthropic"])]
+    #[arg(long,value_delimiter=',',value_parser=["codex","codex-dual","agy","claude","claude-web","claude-cli","claude-cli-dual","duet","fable","grok","grok-cli","glm","muse","devin-pro","devin-max","devin-max-cli","openai","anthropic"])]
     track: Vec<String>,
     /// Budget monitored accounts to one basis point per dispatch, with no percentage reserve.
     #[arg(long, requires = "track")]
@@ -835,7 +835,8 @@ pub fn init(options: Options) -> Result<Value> {
         let need = match id.as_str() {
             "opus" => "claude-cli or claude-cli-dual",
             "fable" => "claude-cli or claude-cli-dual with fable",
-            "devin" => "devin-pro or devin-max",
+            "devin" => "devin-pro, devin-max or devin-max-cli",
+            "grok" => "grok or grok-cli",
             _ => id.as_str(),
         };
         let r = pool

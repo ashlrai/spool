@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""Read the public changelogs of the tools Spool works with.
+"""Read the public changelogs of the tools Spool works with, and look up which
+npm packages of a project have a known vulnerability.
 
   python3 -I -S news.py codex claude-code
+  python3 -I -S news.py --advisories package-lock.json
 
 Fixed official pages over HTTPS. No redirects, cookies, proxy settings or
 accounts. Every title and text returned is data written by somebody else. It
@@ -33,6 +35,9 @@ if not globals().get("READY"):
 LIMIT = 2 * 1024 * 1024
 TIMEOUT = 25
 ENTRIES, TEXT, TITLE = 8, 6000, 160
+NPM_NAME = re.compile(r"(?:@[a-zA-Z0-9_.-]+/)?[a-zA-Z0-9_.-]+")
+NPM_VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9.-]+)?(?:\+[a-zA-Z0-9.-]+)?")
+ADVISORY_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}")
 SOURCES = {
     "claude-code": "https://code.claude.com/docs/en/changelog.md",
     "claude-api": "https://platform.claude.com/docs/en/release-notes/overview.md",
@@ -104,6 +109,104 @@ def fetch(url):
         return response.read(LIMIT).decode("utf-8", "replace")
     finally:
         connection.close()
+
+
+def osv_batch(queries):
+    connection = http.client.HTTPSConnection("api.osv.dev", timeout=10, context=trust())
+    try:
+        connection.request("POST", "/v1/querybatch", json.dumps({"queries": queries}),
+                           headers={"Content-Type": "application/json", "User-Agent": "spool"})
+        response = connection.getresponse()
+        if response.status != 200:
+            raise ValueError(f"OSV answered HTTP {response.status}")
+        raw = response.read(LIMIT + 1)
+        if len(raw) > LIMIT:
+            raise ValueError("OSV reply is too large")
+        try:
+            return json.loads(raw)
+        except (ValueError, RecursionError):
+            raise ValueError("invalid reply from OSV") from None
+    finally:
+        connection.close()
+
+
+def osv_matches(versions):
+    pending = [(i, {"package": {"ecosystem": "npm", "name": name}, "version": version})
+               for i, (name, version) in enumerate(versions)]
+    matches = [set() for _ in versions]
+    tokens = set()
+    while pending:
+        reply = osv_batch([query for _, query in pending])
+        rows = reply.get("results") if isinstance(reply, dict) else None
+        if not isinstance(rows, list) or len(rows) != len(pending):
+            raise ValueError("invalid reply from OSV")
+        next_page = []
+        for (i, query), row in zip(pending, rows):
+            vulns = row.get("vulns", []) if isinstance(row, dict) else None
+            if not isinstance(vulns, list):
+                raise ValueError("invalid reply from OSV")
+            for vuln in vulns:
+                id_ = vuln.get("id") if isinstance(vuln, dict) else None
+                if not isinstance(id_, str) or not ADVISORY_ID.fullmatch(id_):
+                    raise ValueError("invalid advisory ID from OSV")
+                matches[i].add(id_)
+            token = row.get("next_page_token", "")
+            if not isinstance(token, str) or len(token) > 4096 or (i, token) in tokens:
+                raise ValueError("invalid page token from OSV")
+            if token:
+                next_page.append((i, {**query, "page_token": token}))
+                tokens.add((i, token))
+        pending = next_page
+    return matches
+
+
+def advisories(path):
+    limit = 32 * 1024 * 1024
+    try:
+        with open(path, "rb") as lockfile:
+            raw = lockfile.read(limit + 1)
+    except OSError:
+        raise ValueError("cannot read the npm lockfile") from None
+    if len(raw) > limit:
+        raise ValueError("npm lockfile is too large")
+    try:
+        lock = json.loads(raw)
+    except (ValueError, RecursionError):
+        raise ValueError("invalid npm lockfile JSON") from None
+    if not isinstance(lock, dict) or lock.get("lockfileVersion") not in (2, 3):
+        raise ValueError("expected an npm lockfile, version 2 or 3")
+    packages = lock.get("packages")
+    if not isinstance(packages, dict):
+        raise ValueError("expected packages in the npm lockfile")
+    versions = set()
+    skipped = 0
+    for location, entry in packages.items():
+        if not location:
+            continue
+        _, separator, name = f"/{location}".rpartition("/node_modules/")
+        if not isinstance(entry, dict):
+            raise ValueError("invalid package in the npm lockfile")
+        name = entry.get("name", name)
+        version = entry.get("version")
+        resolved = entry.get("resolved")
+        if (not separator
+                or entry.get("link") or not isinstance(name, str) or not NPM_NAME.fullmatch(name)
+                or not isinstance(version, str) or not NPM_VERSION.fullmatch(version)
+                or not isinstance(resolved, str)
+                or not resolved.startswith(f"https://registry.npmjs.org/{name}/-/")):
+            skipped += 1
+            continue
+        versions.add((name, version))
+    versions = sorted(versions)
+    findings = []
+    for offset in range(0, len(versions), 100):
+        batch = versions[offset:offset + 100]
+        for (name, version), ids in zip(batch, osv_matches(batch)):
+            if ids:
+                findings.append({"package": name, "version": version, "advisories": sorted(ids),
+                                 "reachability": "unknown"})
+    return {"version": 1, "source": "osv", "checked": len(versions), "skipped": skipped,
+            "findings": findings}
 
 
 def plain(text, limit):
@@ -281,6 +384,15 @@ def start(source):
 
 
 def main(names):
+    if len(names) == 2 and names[0] == "--advisories":
+        try:
+            report = advisories(names[1])
+        except ValueError as error:
+            report = {"error": str(error)}
+        except (OSError, http.client.HTTPException):
+            report = {"error": "cannot connect to OSV"}
+        print(json.dumps(report))
+        return 0
     unknown = [repr(n) for n in names if n not in SOURCES]
     if not names or unknown or len(set(names)) != len(names):
         problem = ("Unknown source: " + ", ".join(unknown) if unknown

@@ -266,9 +266,15 @@ pub struct Ledger {
     /// Tools and keys that nobody can work with until somebody signs in again.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub signed_out: crate::sign_ins::AllEnded,
+    /// When a slow source was read last, and why that failed.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub asked: Map<(u64, Option<String>)>,
     /// Which version of a tool did a made-up job last, and who did not understand it.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub rehearsed: crate::rehearsal::AllRehearsed,
+    /// Workers whose last calls broke off. See `rests`.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub rests: Map<crate::rests::Rest>,
     /// Computers without room on their disk. Only a running shift knows them.
     #[serde(skip)]
     pub full: std::collections::BTreeSet<String>,
@@ -574,6 +580,10 @@ impl Ledger {
                 crate::sign_ins::may(self, pool, key, at),
                 "nobody is signed in for {key}"
             );
+            if let Some(rest) = crate::rests::until(self, key, at) {
+                let (calls, until) = (rest.calls, clock(rest.until, at));
+                anyhow::bail!("{key} rests until {until}, its last {calls} calls broke off");
+            }
             ensure!(
                 r.computer().is_none_or(|host| !self.full.contains(host)),
                 "the disk is full where {key} works"
@@ -601,7 +611,10 @@ impl Ledger {
             );
             for id in pool.limits(r) {
                 ensure!(
-                    !self.unavailable.contains(id) || !observed(pool, id),
+                    !self.unavailable.contains(id)
+                        || !observed(pool, id)
+                        || crate::quota::estimates(pool, id)
+                            && self.failures.get(id).is_none_or(|f| !f.disabled),
                     "collector unavailable for {id}"
                 );
             }
@@ -1273,6 +1286,7 @@ mod tests {
             Window::Observed {
                 limit: 5,
                 max_age_seconds: 600,
+                estimate: false,
             },
         );
         p.groups.get_mut("account").unwrap().windows = vec!["week".into()];
