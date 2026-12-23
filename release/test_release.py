@@ -239,7 +239,9 @@ exit "$RESULT"
         self.assertEqual({os: tuple(row[:-1]) for os, *row in rows}, runners)
         for _, target, _, kind, engine in rows:
             exe = ".exe" if kind == "nsis" else ""
-            self.assertEqual(engine, "../target/desktop-engine/release/spool" + exe)
+            expected = (f"../target/linux-cli/{target.replace('-gnu', '-musl')}/release/spool"
+                        if kind == "deb" else "../target/desktop-engine/release/spool" + exe)
+            self.assertEqual(engine, expected)
             self.assertEqual(release.PLATFORMS[target], (kind, updater.DESKTOP[target]))
             self.assertEqual(release.names(TAG, target), tuple(
                 updater.names(role, target, TAG)[0] for role in ("cli", "desktop")))
@@ -285,9 +287,10 @@ exit "$RESULT"
                 with patch.object(sys, "argv", ["spool_release.py", "stage", triple]):
                     release.main()
                 exe = "spool.exe" if kind == "nsis" else "spool"
+                engine = (checkout / "target/linux-cli" / triple.replace("-gnu", "-musl") / "release/spool"
+                          if kind == "deb" else checkout / "target/desktop-engine/release" / exe)
                 stage.assert_called_with(TAG, triple, checkout / "desktop/src-tauri/target/release",
-                                         checkout / "target/desktop-engine/release" / exe,
-                                         target / "release-assets")
+                                         engine, target / "release-assets")
 
     def test_stage_checks_the_uploaded_cli_and_native_package_for_every_host(self):
         for target, (kind, suffix) in release.PLATFORMS.items():

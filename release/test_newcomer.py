@@ -229,6 +229,15 @@ class PersonTests(unittest.TestCase):
         self.tried("Ubuntu 24.04 on x64")
         self.assertEqual((self.root / "packages").read_text(), "-y install git python3\napt-get update\n")
 
+    def test_alpine_gets_its_own_prerequisites_and_no_desktop(self):
+        apk = self.tools / "apk"
+        apk.write_text('#!/bin/sh\necho "$@" >> ~/packages\n')
+        apk.chmod(0o755)
+        self.app = "exit 1"
+        self.assertEqual(self.tried("Alpine on x64"), {})
+        self.assertEqual((self.root / "packages").read_text(),
+                         "add --no-cache ca-certificates curl git python3\n")
+
     def test_a_computer_that_cannot_get_ready_says_why(self):
         # The stand-in for dnf cannot write its list here, so it fails.
         (self.root / "packages").mkdir()

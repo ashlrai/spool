@@ -69,6 +69,7 @@ main() {
       # A shell made for Intel says this on Apple silicon, too.
       if [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ]; then system=aarch64-apple-darwin; fi
       ;;
+    # Linux CLI files are static; keep the filenames older installers know.
     "Linux x86_64") system=x86_64-unknown-linux-gnu ;;
     "Linux aarch64" | "Linux arm64") system=aarch64-unknown-linux-gnu ;;
     *) stop "There is no download for $(uname -s) on $(uname -m). $build" ;;
@@ -144,7 +145,11 @@ main() {
       echo "Another one is at $other. This line does not update it, so delete it."
     fi
   fi
-  echo "See it work, without an account: spool up spool-demo"
+  if command -v python3 >/dev/null && python3 -I -S -c 'import sys; sys.exit(sys.version_info < (3, 9))'; then
+    echo "See it work, without an account: spool up spool-demo"
+  else
+    echo "Spool is installed. Install Python 3.9 or newer before running the demo or the adapters."
+  fi
 }
 
 # Last, so that half a download of this script does nothing.

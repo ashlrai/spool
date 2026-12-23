@@ -50,8 +50,10 @@ version `vX.Y.Z`.
 **About This Mac** names the chip. On Windows, look under **Settings → System → About**, on
 Linux run `uname -m`. The app has the command line inside. On a Mac it needs macOS 12.3. On
 Linux it is a package for Ubuntu 22.04, Debian 12 and newer, built on Ubuntu 24.04. It needs
-WebKitGTK 4.1 and GTK 3, which apt brings. The command line needs glibc 2.34, which came
-with Ubuntu 22.04, Debian 12 and Fedora 35.
+WebKitGTK 4.1 and GTK 3, which apt brings. The standalone Linux command line is
+built with musl and does not need a system libc. The download names keep the
+`-gnu` suffix so older installations can update to the new files. The `.deb`
+is still built for glibc. The adapters and the demo need Python 3.9 or newer.
 
 ### Open the app for the first time
 
@@ -233,7 +235,7 @@ gh workflow run release.yml --ref YOUR_BRANCH
 ```
 
 After a release, and once a day, [another workflow](../.github/workflows/install.yml) does
-what the README tells a new person to do, on 16 systems. It installs the newest release with
+what the README tells a new person to do, on 20 systems. It installs the newest release with
 the line from the website, checks who built it, runs the line again and tries the demo. Then it
 installs the app, where there is one. One issue says what fails, and it is closed when everything works. `gh workflow run install.yml`
 starts it by hand. From another branch it only tries and reports nothing.

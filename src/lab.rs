@@ -598,6 +598,10 @@ pub fn up(dir: &Path, model: Option<&str>, port: Option<u16>, probe: bool) -> Re
         "{} is already there. Delete it or name another folder.",
         dir.display()
     );
+    let python =
+        crate::transport::isolated_python("import sys; sys.exit(sys.version_info < (3, 9))")
+            .is_some_and(|mut command| command.status().is_ok_and(|status| status.success()));
+    ensure!(python, "install Python 3.9 or newer to run the Spool demo");
     fs::create_dir(dir).context("choose a new demo directory")?;
     let root = dir.canonicalize()?;
     let state = root.join(".spool");

@@ -259,6 +259,15 @@ def sign(env, desktop, engine):
     shutil.copy2(desktop / "src-tauri/target/release/bundle/macos/Spool.app/Contents/MacOS/spool", engine)
 
 
+def standalone(checkout, target):
+    # The desktop package stays GNU (GTK/WebKit); its standalone sibling does not.
+    # Keep release filenames stable, including the GNU suffix, for older updaters.
+    if PLATFORMS[target][0] == "deb":
+        return checkout / "target/linux-cli" / target.replace("-gnu", "-musl") / "release/spool"
+    exe = "spool.exe" if PLATFORMS[target][0] == "nsis" else "spool"
+    return checkout / "target/desktop-engine/release" / exe
+
+
 def stage(tag, target, native, engine, output):
     require(f"host: {target}" in run("rustc", "-vV").splitlines(), f"Expected Rust host {target}.")
     cli, desktop = names(tag, target)
@@ -419,9 +428,8 @@ def main():
     elif args.op == "sign":
         sign(os.environ, checkout / "desktop", checkout / "target/desktop-engine/release/spool")
     elif args.op == "stage":
-        exe = "spool.exe" if PLATFORMS[args.target][0] == "nsis" else "spool"
         stage(tag, args.target, checkout / "desktop/src-tauri/target/release",
-              checkout / "target/desktop-engine/release" / exe, TARGET / "release-assets")
+              standalone(checkout, args.target), TARGET / "release-assets")
     elif args.op == "assemble":
         assemble(tag, sha, TARGET / "platforms", TARGET / "release-assets")
     elif args.op == "draft":

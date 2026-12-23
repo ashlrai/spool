@@ -59,12 +59,12 @@ jobs:
             target: x86_64-unknown-linux-gnu
             arch: x64
             bundle: deb
-            standalone: ../target/desktop-engine/release/spool
+            standalone: ../target/linux-cli/x86_64-unknown-linux-musl/release/spool
           - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
             arch: arm64
             bundle: deb
-            standalone: ../target/desktop-engine/release/spool
+            standalone: ../target/linux-cli/aarch64-unknown-linux-musl/release/spool
           - os: macos-latest
             target: aarch64-apple-darwin
             arch: arm64
@@ -129,6 +129,23 @@ jobs:
             test -x "$linker/ld.lld"
             echo "RUSTFLAGS=-C link-arg=-B$linker -C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
           fi
+      - name: Build the standalone Linux CLI without a system libc
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          cli_target="${TARGET%-gnu}-musl"
+          rustup target add "$cli_target"
+          RUSTFLAGS="-C linker=rust-lld" cargo build --release --locked --target "$cli_target" --target-dir target/linux-cli
+          cli="target/linux-cli/$cli_target/release/spool"
+          headers=$(readelf -lW "$cli")
+          dynamic=$(readelf -dW "$cli")
+          if grep -q INTERP <<< "$headers" || grep -q NEEDED <<< "$dynamic"; then
+            echo 'The standalone Linux CLI still needs a system library.' >&2
+            exit 1
+          fi
+        working-directory: target/release-checkout
       - run: npm ci --ignore-scripts --no-audit --no-fund
         working-directory: target/release-checkout/desktop
       - name: Package the desktop and release engine
@@ -137,11 +154,14 @@ jobs:
           APPLE_SIGNING_IDENTITY: ${{ runner.os == 'macOS' && '-' || '' }}
         run: npm run package -- --ci --bundles ${{ matrix.bundle }} -- --locked
         working-directory: target/release-checkout/desktop
-      - name: Start the command line on the oldest Linux it is for
+      - name: Start the command line without glibc and on older glibc
         if: runner.os == 'Linux'
         env:
           CLI: ${{ matrix.standalone }}
-        run: docker run --rm --network none -v "$(realpath "$CLI"):/spool:ro" almalinux:9-minimal /spool --version
+        run: |
+          docker run --rm --network none -v "$(realpath "$CLI"):/spool:ro" alpine:3.22 /spool --version
+          docker run --rm --network none -v "$(realpath "$CLI"):/spool:ro" debian:11-slim /spool --version
+          docker run --rm --network none -v "$(realpath "$CLI"):/spool:ro" almalinux:9-minimal /spool --version
         working-directory: target/release-checkout/desktop
       - name: Verify local signatures on the new Mac build
         if: runner.os == 'macOS'

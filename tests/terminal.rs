@@ -31,6 +31,27 @@ fn run(dir: &Path, terminal: bool, args: &[&str]) -> (i32, String) {
 }
 
 #[test]
+fn the_demo_checks_python_before_creating_a_folder() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let python = dir.path().join("python3");
+    fs::write(&python, "#!/bin/sh\nexit 1\n").unwrap();
+    fs::set_permissions(&python, fs::Permissions::from_mode(0o755)).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .args(["up", "demo"])
+        .env("PATH", dir.path())
+        .env("XDG_CONFIG_HOME", dir.path().join("config"))
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&[out.stdout, out.stderr].concat()).contains("Python 3.9 or newer")
+    );
+    assert!(!dir.path().join("demo").exists());
+}
+
+#[test]
 fn a_terminal_gets_words_and_a_pipe_gets_json() {
     let dir = tempfile::tempdir().unwrap();
     let demo = dir.path().join("demo");

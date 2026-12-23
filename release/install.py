@@ -104,7 +104,7 @@ def windows_host():
     return None
 
 
-def host():
+def host(kind="cli"):
     system = platform.system()
     if system == "Windows":
         try:
@@ -117,7 +117,11 @@ def host():
         return None
     if system == "Darwin":
         return MAC if arm else mac_x64_host()
-    if system == "Linux" and platform.libc_ver()[0] == "glibc":
+    if system == "Linux":
+        # Keep the release target names for older installers and managed state.
+        # The standalone CLI is static; the desktop package still needs glibc.
+        if kind == "desktop" and platform.libc_ver()[0] != "glibc":
+            return None
         return LINUX_ARM if arm else LINUX
     return None
 
@@ -1208,7 +1212,7 @@ def main():
         args = parser.parse_args()
         require(args.action != "replace-local" or EMBEDDED, "use_running_spool")
         version(args.current)
-        app = Installer(Path.home().resolve(), args.kind, host(), args.current)
+        app = Installer(Path.home().resolve(), args.kind, host(args.kind), args.current)
         return app.run(args.action, args.tag, source=args.source, running=args.running_cli,
                        checksum=args.running_sha256, desktop_checksum=args.desktop_sha256,
                        expected_sha=args.expected_sha, expect_installed=args.expect_installed)
