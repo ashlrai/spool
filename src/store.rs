@@ -248,8 +248,8 @@ impl Reservation {
         };
         let works = crate::activity::alive(&dir);
         let late = self.until.is_some_and(|end| end <= now());
-        if works && !late {
-            return true;
+        if works != late {
+            return works;
         }
         match own_record(&dir, run) {
             // While a computer sleeps its calls stand still, so the Spool that
