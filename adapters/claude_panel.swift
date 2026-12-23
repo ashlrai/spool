@@ -137,30 +137,26 @@ func parent(_ n: AXUIElement) throws -> AXUIElement {
     return value as! AXUIElement
 }
 
-func meter(_ bar: AXUIElement, _ panel: AXUIElement, _ nodes: [AXUIElement]) throws -> [String]? {
+func inside(_ root: AXUIElement, _ grouped: [AXUIElement:[AXUIElement]]) throws -> [AXUIElement] {
+    var todo=grouped[root] ?? [], out=[AXUIElement]()
+    for _ in 0..<1800 {
+        guard let n=todo.popLast() else {return out}
+        out.append(n)
+        todo.append(contentsOf:grouped[n] ?? [])
+    }
+    throw PanelError.unavailable
+}
+
+func meter(_ bar: AXUIElement, _ panel: AXUIElement, _ grouped: [AXUIElement:[AXUIElement]]) throws -> [String]? {
     let keys = ["This week","Claude Duet credit","24-hour limit","Fable","Claude Fable"]
     guard let label = keys.first(where:{named(bar,$0)}) else {return nil}
     let value = text(bar,"AXValueDescription")
     let readable = value.count <= 80 && value.range(of:#"^([0-9.]+%|\$[0-9.,]+ / \$[0-9.,]+ USD) used$"#, options:.regularExpression) != nil
-    var grouped=[AXUIElement:[AXUIElement]]()
-    for node in nodes {
-        let parent=try knownParents[node].unwrap()
-        grouped[parent,default:[]].append(node)
-    }
-    func inside(_ root: AXUIElement) throws -> [AXUIElement] {
-        var todo=grouped[root] ?? [], out=[AXUIElement]()
-        for _ in 0..<1800 {
-            guard let n=todo.popLast() else {return out}
-            out.append(n)
-            todo.append(contentsOf:grouped[n] ?? [])
-        }
-        throw PanelError.unavailable
-    }
     var reset = "", p = bar
     for _ in 0..<6 where reset.isEmpty {
         p = try knownParents[p].unwrap()
         if CFEqual(p,panel) {break}
-        let scope=try inside(p)
+        let scope=try inside(p,grouped)
         // Past its own card, a reset can belong to another meter.
         if scope.filter({role($0)=="AXLevelIndicator"}).count != 1 {break}
         let resets=scope.filter{role($0)=="AXStaticText"}.map{text($0,"AXValue")}.filter{
@@ -193,19 +189,24 @@ struct View {
         try check(!(around+nodes).contains{attr($0,kAXElementBusyAttribute) as? Bool==true})
         // Each role is a call to Chrome. Ask once for all the searches below.
         let roles=Dictionary(grouping:nodes,by:role)
+        var grouped=[AXUIElement:[AXUIElement]]()
+        for node in nodes {
+            let parent=try knownParents[node].unwrap()
+            grouped[parent,default:[]].append(node)
+        }
         let bars=roles["AXLevelIndicator",default:[]].filter{text($0,"AXSubrole")=="AXMeter"}
         let sections=roles["AXGroup",default:[]].filter{text($0,"AXSubrole")=="AXApplicationGroup"}
         try check(bars.count <= 32)
         var rows=[[String]]()
         for b in bars {
-            if let row=try meter(b,panel,nodes) {rows.append(row)}
+            if let row=try meter(b,panel,grouped) {rows.append(row)}
         }
         try check(rows.filter{$0[0]=="This week"}.count==1)
         self.rows=rows
         let groups=sections.filter{named($0,"Weekly reset")}
         var until="", controls=[AXUIElement]()
         if !groups.isEmpty {
-            let items=try descendants(try only(groups))
+            let items=try inside(try only(groups),grouped)
             let labels=items.filter{role($0)=="AXStaticText"}.map{text($0,"AXValue")}
             let expires=labels.filter{
                 $0.range(of:#"^Expires [A-Za-z]{3} [0-9]{1,2}, [0-9]{1,2}:[0-9]{2} [AP]M [A-Z]{2,6}(?:[+-][0-9:]{1,5})?$"#, options:.regularExpression) != nil
@@ -222,7 +223,7 @@ struct View {
         let promo = sections.filter{named($0,"2x usage and a free reset")}
         var bonus="", claimBy=""
         if promo.count==1 {
-            let texts=try descendants(promo[0]).filter{role($0)=="AXStaticText"}.map{text($0,"AXValue")}
+            let texts=try inside(promo[0],grouped).filter{role($0)=="AXStaticText"}.map{text($0,"AXValue")}
             let re = try NSRegularExpression(pattern:#"^As a holiday gift, you get up to 2x usage until ([A-Z][a-z]{2} [0-9]{1,2}, [0-9]{1,2}(?::[0-9]{2})? [AP]M PT), plus a limit reset to use by ([A-Z][a-z]{2} [0-9]{1,2}, [0-9]{1,2}:[0-9]{2} [AP]M [A-Z]{2,6}(?:[+-][0-9:]{1,5})?)\."#)
             for t in texts {
                 if let m=re.firstMatch(in:t,range:NSRange(t.startIndex...,in:t)), let a=Range(m.range(at:1),in:t),let b=Range(m.range(at:2),in:t) {

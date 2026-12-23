@@ -601,12 +601,14 @@ for (zone,label) in [("America/New_York","Dec 25, 2:59 AM EST"),("Europe/Berlin"
     precondition(shows(label,end,in:place) && !shows(label,end+60,in:place))
     let reset = node("AXButton",["AXDescription":"Reset for free Weekly reset","AXEnabled":true])
     let offer = node("AXGroup",["AXSubrole":"AXApplicationGroup","AXDescription":"Weekly reset"],
-                     [reset] + ["Weekly reset","Expires "+label].map { node("AXStaticText",["AXValue":$0]) })
+                     [node("AXGroup",[:],[reset])] + ["Weekly reset","Expires "+label].map { node("AXStaticText",["AXValue":$0]) })
     let banner = node("AXGroup",["AXSubrole":"AXApplicationGroup","AXDescription":"2x usage and a free reset"],[
-        node("AXStaticText",["AXValue":"As a holiday gift, you get up to 2x usage until Jan 3, 4 PM PT, plus a limit reset to use by "+label+"."])])
+        node("AXGroup",[:],[node("AXStaticText",["AXValue":"As a holiday gift, you get up to 2x usage until Jan 3, 4 PM PT, plus a limit reset to use by "+label+"."])])])
     precondition(rows([week],[offer,banner]) == [week])
+    childReads = [:]
     let view = try View()
-    precondition(view.expiration == label && view.deadline == label && view.buttons == [reset])
+    precondition(view.expiration == label && view.boost == "Jan 3, 4 PM PT" && view.deadline == label && view.buttons == [reset])
+    precondition(childReads.values.reduce(0){ $0+max(0,$1-2) } == 0)
 }
 // Confirm a free reset only if everything in its confirmation was read.
 let deadline = Int(Date().timeIntervalSince1970) + 86400
