@@ -26,6 +26,7 @@ cp src/program made
 "#;
 const PROGRAM: &str = r#"#!/bin/sh
 set -eu
+if [ "$1" = --kept ]; then shift; fi
 case "$1 ${2-}" in
     'queue work'|'improve run')
         printf '%s\n' "$1 $2" >> "$TEST_ROOT/changed"
@@ -35,6 +36,12 @@ case "$1 ${2-}" in
     'queue status')
         if [ -f "$TEST_ROOT/unreadable" ]; then
             echo "Cannot read the queue"
+            exit 2
+        fi ;;
+    'activity ')
+        test ! -e .spool/runs/working/record.json
+        if [ -f .spool/runs/legacy/record.json ]; then
+            echo "Cannot read the old run"
             exit 2
         fi ;;
     'up example')
@@ -229,7 +236,7 @@ impl Factory {
                 .ok()
                 .and_then(|bytes| serde_json::from_slice(&bytes).ok())
                 .unwrap_or_default();
-            if result["stage"] == "ready" || result["refused"].is_string() {
+            if result["stage"] == "ready" || result["why"].is_string() {
                 self.json(&["queue", "stop"]);
                 break;
             }
@@ -333,9 +340,15 @@ fn the_shift_changes_first_then_the_loop_and_both_can_go_back() {
     assert_eq!(f.changed(), "queue work\n");
     assert_eq!(f.newest()["stage"], "shift");
     f.age();
+    success(f.spool(&["queue", "work"]));
+    assert_eq!(f.newest()["stage"], "loop_ready");
+    f.age();
+    success(f.spool(&["queue", "work"]));
+    assert_eq!(f.newest()["stage"], "loop_ready");
     success(f.run("4"));
     assert_eq!(f.changed(), "queue work\nimprove run\n");
     assert_eq!(f.newest()["stage"], "loop");
+    assert!(f.newest()["loop_since"].as_u64().unwrap() >= now() - 5);
 
     // The loop ended after the change, before it proved itself. Its old program
     // starts again with the same arguments and leaves a normal report.
@@ -368,6 +381,29 @@ fn a_program_that_ends_at_once_is_left_out() {
 }
 
 #[test]
+fn a_supervised_shift_does_not_restart_the_trial_that_crashed() {
+    let f = Factory::new();
+    f.ready();
+    fs::write(f.root().join("ends"), "").unwrap();
+    let supervised = || {
+        let mut child = f
+            .tool(SPOOL)
+            .args(["--kept", "queue", "work", "--for-seconds", "2"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let _parent = child.stdin.take().unwrap();
+        child.wait_with_output().unwrap()
+    };
+    assert_eq!(supervised().status.code(), Some(7));
+    success(supervised());
+    assert_eq!(f.newest()["stage"], "back");
+    assert_eq!(f.changed(), "queue work\n");
+}
+
+#[test]
 fn a_program_that_cannot_read_the_state_never_gets_work() {
     let f = Factory::new();
     fs::write(f.root().join("unreadable"), "").unwrap();
@@ -375,11 +411,28 @@ fn a_program_that_cannot_read_the_state_never_gets_work() {
     let record = f.newest();
     assert_eq!(record["stage"], "rest");
     assert_eq!(
-        record["refused"],
+        record["why"],
         "`spool queue status` failed: Cannot read the queue"
     );
     success(f.shift());
     assert!(f.changed().is_empty());
+}
+
+#[test]
+fn a_trial_reads_old_runs_without_taking_live_ones() {
+    let f = Factory::new();
+    for id in ["legacy", "working"] {
+        f.save(&format!(".spool/runs/{id}/record.json"), json!({}));
+    }
+    let lock = File::create(f.root().join(".spool/runs/working/lock")).unwrap();
+    lock.lock().unwrap();
+    f.build();
+    let record = f.newest();
+    assert_eq!(record["stage"], "rest");
+    assert_eq!(
+        record["why"],
+        "`spool activity` failed: Cannot read the old run"
+    );
 }
 
 #[test]
@@ -414,6 +467,23 @@ fn a_bad_hour_brings_the_former_program_back_and_gives_the_loop_an_idea() {
 }
 
 #[test]
+fn a_new_shift_that_compares_nothing_is_judged_by_the_loop() {
+    let f = Factory::new();
+    f.ready();
+    success(f.shift());
+    fs::remove_file(f.root().join(".spool/again/queue.json")).unwrap();
+    f.landings(1);
+    f.age();
+    // It is at work and says nothing.
+    let shift = File::open(f.root().join(".spool/queue/worker.lock")).unwrap();
+    shift.lock().unwrap();
+    success(f.run("4"));
+    let record = f.newest();
+    assert_eq!(record["stage"], "back");
+    assert_eq!(record["why"], "1 changes landed in an hour, and 4 before");
+}
+
+#[test]
 fn a_paused_queue_explains_a_bad_hour() {
     let f = Factory::new();
     f.ready();
@@ -443,6 +513,33 @@ fn without_the_switch_the_loop_says_nothing_about_new_programs() {
     assert!(!f.root().join("built").exists());
     assert!(f.newest().is_null());
     assert!(!f.words(&["improve", "status"]).contains("Hour before"));
+}
+
+#[test]
+fn turning_updates_off_prevents_a_staged_switch() {
+    let f = Factory::new();
+    f.ready();
+    success(
+        f.tool(SPOOL)
+            .env("DISABLE_UPDATES", "1")
+            .args(["queue", "work", "--for-seconds", "1"])
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(f.newest()["stage"], "ready");
+    assert!(f.changed().is_empty());
+}
+
+#[test]
+fn a_loop_with_nothing_left_to_improve_finishes_its_build() {
+    let f = Factory::new();
+    f.config(true);
+    let mut config = f.read("improve.json");
+    config["budget"] = json!(0);
+    f.save("improve.json", config);
+    f.json(&["improve", "continue"]);
+    success(f.run("20"));
+    assert_eq!(f.newest()["stage"], "ready");
 }
 
 #[test]

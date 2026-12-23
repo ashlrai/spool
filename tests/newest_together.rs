@@ -117,14 +117,14 @@ impl Factory {
         fs::rename(path.with_extension("test"), path).unwrap();
     }
 
-    /// What the shift and the loop run now.
+    /// What the shift and the loop run now, and nothing for one that is just changing.
     fn run(&self) -> [PathBuf; 2] {
         ["again/queue.json", "again/improve-main.json"].map(|name| {
-            let program = self.file(name)["program"].as_str().map(PathBuf::from);
-            program
-                .unwrap_or_default()
-                .canonicalize()
-                .unwrap_or_default()
+            let note = self.file(name);
+            let works = note["back"] == 0;
+            let program = note["program"].as_str().filter(|_| works);
+            let program = PathBuf::from(program.unwrap_or_default());
+            program.canonicalize().unwrap_or_default()
         })
     }
 
@@ -247,7 +247,7 @@ fn a_new_version_that_ends_gives_its_place_back_and_one_that_cannot_read_gets_no
         f.record()["bad"].as_array().unwrap().len() == 2
     });
     let record = f.record();
-    let why = record["refused"].as_str().unwrap();
+    let why = record["why"].as_str().unwrap();
     assert!(why.contains("failed: this state is too old"), "{why}");
     assert_eq!(
         (record["stage"].as_str(), f.run()),

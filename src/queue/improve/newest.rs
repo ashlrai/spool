@@ -83,6 +83,8 @@ enum Stage {
     Ready,
     /// The shift proves it.
     Shift,
+    /// The shift proved it. The loop changes when it can.
+    LoopReady,
     /// The loop runs it as well, and proves itself.
     Loop,
     Kept,
@@ -108,15 +110,18 @@ impl Hour {
         let (runs, ..) = activity::scan(state, since, usize::MAX, read)?;
         let ended = |call: &activity::Call| call.end.is_some_and(|end| end >= since);
         let calls: Vec<_> = runs.into_iter().flatten().filter(ended).collect();
-        let failed = |call: &&activity::Call| ["lost", "stopped"].contains(&call.outcome);
         let ledger = Ledger::load(state)?;
         let open = |group: &&String| ledger.paused_until(group, now()).is_none();
         Ok(Self {
             landed: still::landed(state, since),
             calls: calls.len(),
-            failed: calls.iter().filter(failed).count(),
+            failed: calls.iter().filter(|call| Self::failed(call)).count(),
             accounts: pool.groups.keys().filter(open).count(),
         })
+    }
+
+    fn failed(call: &activity::Call) -> bool {
+        !call.cancelled && matches!(call.outcome, "lost" | "stopped")
     }
 
     /// Why this one was so much worse that chance is no reason.
@@ -158,12 +163,8 @@ struct Record {
     former_commit: String,
     before: Hour,
     after: Hour,
-    /// Whether an hour after it was looked at already.
     measured: bool,
-    /// Why it went back.
     why: Option<String>,
-    /// Why the last new one was not even taken.
-    refused: Option<String>,
     /// The loop that builds it.
     id: String,
     /// Commits that were not good enough.
@@ -219,6 +220,7 @@ impl Record {
             Stage::Rest => return None,
             Stage::Ready | Stage::Shift if !shift => return None,
             Stage::Back => &self.former.last()?.0,
+            _ if cfg!(windows) || upkeep::off() => return None,
             _ => &self.to,
         };
         let same = |(path, time): &(PathBuf, u64)| path == own && stamp(path) == *time;
@@ -236,10 +238,10 @@ pub(crate) fn aim(state: &Path, shift: bool) -> Option<PathBuf> {
 /// The same for one that has let go of everything and changes now.
 pub(crate) fn change_over(state: &Path, shift: bool) -> Option<PathBuf> {
     let to = aim(state, shift)?;
-    let turn = |record: &mut Record| {
-        if record.stage == Stage::Ready {
-            record.turn(Stage::Shift);
-        }
+    let turn = |record: &mut Record| match (record.stage, shift) {
+        (Stage::Ready, true) => record.turn(Stage::Shift),
+        (Stage::LoopReady, false) => record.turn(Stage::Loop),
+        _ => {}
     };
     change(state, turn).ok().map(|()| to)
 }
@@ -248,8 +250,8 @@ pub(crate) fn change_over(state: &Path, shift: bool) -> Option<PathBuf> {
 /// pool are those of that one, and this one leaves them alone.
 pub(crate) fn leads(state: &Path) -> bool {
     let record = load(state);
-    let at_work = matches!(record.stage, Stage::Shift | Stage::Loop | Stage::Kept);
-    at_work && own().is_ok_and(|own| own != record.to)
+    let not_yet = matches!(record.stage, Stage::Rest | Stage::Ready | Stage::Back);
+    !not_yet && own().is_ok_and(|own| own != record.to)
 }
 
 /// The shift or the loop ended without being told to. If its program is not proven yet,
@@ -294,7 +296,7 @@ fn excused(state: &Path, before: &Hour, after: &Hour) -> bool {
 pub(crate) fn look(pool: &Pool, state: &Path) -> Result<()> {
     let record = load(state);
     let next = match record.stage {
-        Stage::Shift => Stage::Loop,
+        Stage::Shift => Stage::LoopReady,
         Stage::Loop => Stage::Kept,
         _ => return Ok(()),
     };
@@ -349,13 +351,11 @@ pub(super) fn view(state: &Path) -> Option<Value> {
     (record.looked > 0).then(|| {
         json!({"stage":record.stage, "since":record.since, "looked":record.looked,
             "commit":record.commit, "before":record.before, "after":record.after,
-            "why":record.why, "refused":record.refused, "measured":record.measured,
-            "former_commit":record.former_commit, "shift_since":record.shift_since,
-            "loop_since":record.loop_since})
+            "why":record.why, "measured":record.measured, "former_commit":record.former_commit,
+            "shift_since":record.shift_since, "loop_since":record.loop_since})
     })
 }
 
-/// The same in words, above all that the loop itself has to say.
 pub(crate) fn text(report: &Value) -> String {
     let mut rest = report.clone();
     let Some(record) = rest.as_object_mut().and_then(|row| row.remove("newest")) else {
@@ -380,7 +380,7 @@ pub(crate) fn text(report: &Value) -> String {
         Some("ready") => {
             format!("Commit {commit} is ready. The shift and loop still run {former}.")
         }
-        Some("shift") => format!(
+        Some("shift" | "loop_ready") => format!(
             "The shift began running commit {commit} {}. The loop still runs {former}.",
             since("shift_since")
         ),
@@ -399,9 +399,6 @@ pub(crate) fn text(report: &Value) -> String {
     if let Some(why) = record["why"].as_str() {
         out += &format!("\nReason: {why}.");
     }
-    if let Some(why) = record["refused"].as_str() {
-        out += &format!("\nThe last new version was not taken: {why}.");
-    }
     let hour = |key: &str| {
         let count = |name| record[key][name].as_u64().unwrap_or_default();
         let (landed, calls, failed) = (count("landed"), count("calls"), count("failed"));
@@ -412,9 +409,12 @@ pub(crate) fn text(report: &Value) -> String {
             crate::trace::many(failed, "call")
         )
     };
-    if matches!(stage, Some("ready" | "shift" | "loop" | "kept" | "back")) {
+    if matches!(
+        stage,
+        Some("ready" | "shift" | "loop_ready" | "loop" | "kept" | "back")
+    ) {
         out += &format!("\nHour before: {}", hour("before"));
-        if record["measured"] == true || matches!(stage, Some("loop" | "kept")) {
+        if record["measured"] == true || matches!(stage, Some("loop_ready" | "loop" | "kept")) {
             out += &format!("\nHour after: {}", hour("after"));
         } else {
             out += "\nHour after: Not measured yet.";
@@ -431,6 +431,12 @@ pub(crate) fn text(report: &Value) -> String {
 #[derive(Default)]
 pub(super) struct Watch(Option<(String, JoinHandle<Result<Option<PathBuf>>>)>);
 
+impl Watch {
+    pub(super) fn busy(&self) -> bool {
+        self.0.is_some()
+    }
+}
+
 pub(super) fn step(p: &Round, watch: &mut Watch) -> Result<()> {
     let state = p.q.state;
     let name = p.dir.file_name().unwrap_or_default().to_string_lossy();
@@ -438,7 +444,10 @@ pub(super) fn step(p: &Round, watch: &mut Watch) -> Result<()> {
         let record = load(state);
         // Somebody took it out of the program of this loop.
         if record.id == name && !matches!(record.stage, Stage::Rest | Stage::Back) {
-            change(state, |record| record.turn(Stage::Back))?;
+            change(state, |record| {
+                record.why = None;
+                record.turn(Stage::Back);
+            })?;
         }
         return Ok(());
     };
@@ -448,7 +457,8 @@ pub(super) fn step(p: &Round, watch: &mut Watch) -> Result<()> {
         let (own, before) = (own()?, Hour::now(p.pool, state)?);
         return change(state, |record| {
             record.id = name.into();
-            record.built(built, commit, own, before)
+            record.looked = now();
+            record.built(built, commit, own, before);
         });
     }
     let record = load(state);
@@ -492,6 +502,7 @@ pub(super) fn step(p: &Round, watch: &mut Watch) -> Result<()> {
         state: state.to_owned(),
         id: name.into(),
     };
+    change(state, |current| current.looked = record.looked)?;
     watch.0 = Some((commit, thread::spawn(move || work.run())));
     Ok(())
 }
@@ -518,14 +529,14 @@ impl Record {
                 (self.commit, self.to, self.before) = (commit, to, before);
                 (self.after, self.measured) = (Hour::default(), false);
                 (self.shift_since, self.loop_since) = (0, 0);
-                (self.why, self.refused) = (None, None);
+                self.why = None;
                 self.turn(Stage::Ready);
             }
             // It is the program that runs already.
             Ok(None) => (self.commit, self.to) = (commit, own),
             Err(why) => {
                 self.bad.insert(commit);
-                self.refused = Some(format!("{why:#}"));
+                self.why = Some(format!("{why:#}"));
             }
         }
     }
@@ -649,15 +660,35 @@ fn copy(state: &Path, to: &Path) -> Result<()> {
     for from in all(state).filter(|from| !from.path().extension().is_some_and(|e| e == "lock")) {
         file(&from.path(), &to.join(from.file_name()))?;
     }
+    let mut open_runs = BTreeSet::new();
     for (folder, name) in [("queue/jobs", "receipt.json"), ("improve", "progress.json")] {
         for from in all(&state.join(folder)) {
             let path = from.path().join(name);
-            let open = |entry: Entry| entry.open();
-            if name == "receipt.json" && read(&path).is_ok_and(open) {
+            if name == "receipt.json"
+                && let Ok(entry) = read::<Entry>(&path)
+                && entry.open()
+            {
+                open_runs.insert(entry.run);
                 continue;
             }
             file(&path, &to.join(folder).join(from.file_name()).join(name))?;
         }
+    }
+    for run in activity::run_dirs(state)? {
+        let Some(id) = run.file_name() else { continue };
+        if open_runs.contains(id.to_string_lossy().as_ref()) {
+            continue;
+        }
+        let _finished = match File::open(run.join("lock")) {
+            Ok(lock) if lock.try_lock_shared().is_ok() => Some(lock),
+            Ok(_) => continue,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+            Err(err) => return Err(err.into()),
+        };
+        file(
+            &run.join("record.json"),
+            &to.join("runs").join(id).join("record.json"),
+        )?;
     }
     Ok(())
 }
@@ -665,6 +696,25 @@ fn copy(state: &Path, to: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cancelled_calls_do_not_count_as_failures() {
+        let record = serde_json::from_value(json!({
+            "id":"job","input_sha256":"","pool_sha256":"","policy_sha256":"","action":"",
+            "status":"ended","units":1,"replies":{},"events":[
+                {"at":10,"event":"dispatch","detail":{"workers":["a","b","c"]}},
+                {"at":11,"event":"worker_stopped","detail":{"worker":"a","stage":"dropped"}},
+                {"at":12,"event":"worker_stopped","detail":{"worker":"b"}}
+            ]
+        }))
+        .unwrap();
+        let room = tempfile::tempdir().unwrap();
+        let (calls, _) = activity::calls(&record, room.path(), false);
+        assert_eq!(
+            calls.iter().map(Hour::failed).collect::<Vec<_>>(),
+            [false, true, true]
+        );
+    }
 
     #[test]
     fn an_hour_is_worse_only_if_chance_is_no_reason() {

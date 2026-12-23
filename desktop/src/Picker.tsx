@@ -139,11 +139,11 @@ export function Picker({app,state,asked,near,close}:{app:App;state:LayoutState;a
     <label className="pickFind"><Search size={15}/><input type="search" data-focus placeholder="Find a model or an account" aria-label="Find a model or an account" value={query}
       role="combobox" aria-expanded aria-controls="picks" aria-activedescendant={here&&'pick-'+here.id} onKeyDown={keys} onChange={e=>{setQuery(e.target.value);setAt('');setTurned(undefined)}}/></label>
     <div className="picks" id="picks" role="listbox" aria-label="Who can answer">{groups.map(g=><div role="group" aria-label={g.a?g.name+', '+standing(g.a,now,used):g.name||'Spool'} key={g.a?.id??g.name}>
-      {g.name&&<header>{g.a?<><Brand id={g.a.mark??'local'} size={18}/><b>{g.name}</b><small>{standing(g.a,now,used)}</small></>:<span>{g.name}</span>}</header>}
+      {g.name&&<header>{g.a?<><Brand id={g.a.mark??'local'} size={20}/><b>{g.name}</b><small>{standing(g.a,now,used)}</small></>:<span>{g.name}</span>}</header>}
       {g.rows.map(r=>{
         const way=wayOf(r),many=!r.dim&&(r.ways?.length??0)>1,own=!r.dim&&r.a?.limits.find(l=>l.id===r.m!.window)
         return <div role="option" id={'pick-'+r.id} key={r.id} aria-selected={r===here} aria-label={label(r)} className={'pick'+(r===here?' on':'')+(r.dim?' dim':'')} onClick={()=>take(r)}>
-          {r.id==='auto'?<Mark size={20}/>:r.mark&&<Brand id={r.mark} size={18}/>}
+          {r.id==='auto'?<Mark size={20}/>:r.mark&&<Brand id={r.mark} size={20}/>}
           <span>{r.name}{r.id==='auto'?<small>{r.note}</small>:own&&<small>{said(own,used)}</small>}</span>
           {r.dim?<small>{r.note}</small>:way&&(many?r!==here&&<button type="button" tabIndex={-1} onClick={e=>{e.stopPropagation();go(r)}}>{manner(way)}</button>:<small>{manner(way)}</small>)}
           <i>{r.mine?<Check size={15}/>:many&&r!==here&&<ChevronDown size={13}/>}</i>

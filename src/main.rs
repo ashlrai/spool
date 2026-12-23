@@ -468,7 +468,7 @@ fn go_on<T>(
     drop(lease);
     let rest: Vec<String> = serde_json::from_value(rest.clone())?;
     let next = queue::improve::newest::change_over(state, shift);
-    again::pause(next.is_some());
+    again::pause(next.as_deref());
     upkeep::go_on(pool, next, &rest)
 }
 
@@ -770,7 +770,8 @@ fn app(cli: Cli) -> Result<Value> {
         if pool.check_inside.as_ref().is_none_or(Vec::is_empty) {
             pool.check_inside = sandbox::default_fence();
         }
-        return contribute::run(&options, &pool, state);
+        let keep = |action| service::run(action, state, &path, cli.allow_sleep);
+        return contribute::run(&options, &pool, state, keep);
     }
     let forecast = matches!(cmd, Command::Plan { forecast: true, .. });
     let refresh = matches!(cmd, Command::Run { refresh: true, .. });

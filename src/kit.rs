@@ -277,7 +277,7 @@ mod tests {
             save(&old.dir().join(".spool/newest/record.json"), &record).unwrap();
         };
         fs::create_dir_all(old.dir().join(".spool/newest")).unwrap();
-        for stage in ["shift", "loop", "kept"] {
+        for stage in ["shift", "loop_ready", "loop", "kept"] {
             at(stage);
             assert_eq!(old.renew(), [""; 0], "{stage}");
         }

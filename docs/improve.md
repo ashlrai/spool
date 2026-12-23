@@ -275,17 +275,18 @@ Both go back to the former version when the new one ends without being told to i
 or when an hour is much worse. That is when it lands less than half of at least four changes,
 or when half of at least eight calls break off and less than a quarter did before. An hour
 does not count when the queue was paused, when most accounts were used up, or when something
-outside stood still, such as the checks on GitHub. Then the next one is compared. A version that was not good enough is left out from then on,
-and its cause becomes the next idea of the loop.
+outside stood still, such as the checks on GitHub. Then the next one is compared. A call that
+somebody cancelled did not break off. A version that was not good enough is left out from then
+on, and its cause becomes the next idea of the loop.
 
 `spool improve status` begins with it: which commit runs, when the shift and the loop changed,
-what both hours gave, why it went back and why the last one was not taken. The programs are
+what both hours gave, and why it went back or did not take the last one. The programs are
 in `.spool/newest`, the one of now and the one before. The scripts beside the pool are those
 of the version that works. Nothing else changes: not the installed Spool and not the app, and
 workers on other computers get new scripts only with a release.
 
 To turn it off, take `newest` out and start the loop again. Both then go back to the former
-version. With `spool upkeep self off` nothing new is built either. On Windows it does nothing.
+version. With `spool upkeep self off` nothing new is built or started either. On Windows it does nothing.
 
 ## Find out what helps a second try
 
@@ -302,6 +303,29 @@ changed files only, and mostly by the same agent. Under **Trial**, `spool improv
 says how many passed in each half. The trial ends by itself once the difference is clear,
 or after 150 second tries in each half, and all go on with what was better. If you take the
 setting out, there is no second half anymore.
+
+## Shorten what takes the longest
+
+The loop measures [what a change waits for](analytics.md#see-what-a-change-waits-for)
+from the idea to its branch. Say which area has the code for a part, and once a day the
+longest part becomes the next job of that area:
+
+```json
+"owns": ["sending", "repair"]
+```
+
+The request has the numbers and the three jobs that waited longest. A part that takes
+twice as long as the day before, and a tenth of the way or more, does not wait for the
+next day. With fewer than ten changes in a day the loop chooses nothing.
+
+A day after the change landed its number stands beside the old one, and only then the
+same part can get another. If several areas own a part, they take turns. Once three
+changes in a row did not make it a tenth shorter, the loop goes on with the next part
+and your [inbox](inbox.md) has an entry: it may need another computer, a bigger plan or
+a bigger goal. After a month the part gets another chance.
+
+`spool analytics` says after its first sentence what is done about the longest part.
+If no area owns it, it says that.
 
 ## Checks
 

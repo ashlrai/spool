@@ -5,40 +5,40 @@
 .proposalRow .tmIdentity{font-size:12px;color:var(--soft);font-weight:430}
 .proposalRow .tmControls{justify-content:flex-end}
 .proposalDialog .btn.bad{color:var(--bad)}
-.proposalSave{flex-shrink:0;padding:10px 22px;border-top:1px solid var(--rule);color:var(--soft);font-size:12.5px;
+.proposalSave{flex-shrink:0;padding:12px 24px;border-top:1px solid var(--rule);color:var(--soft);font-size:12px;
   font-variant-numeric:tabular-nums;line-height:1.5}
-.proposalIdentity{flex-wrap:wrap;gap:6px 12px;font-size:13px;overflow-wrap:anywhere}
-.proposalFiles,.proposalTransfer{border:1px solid var(--rule);border-radius:10px}
-.proposalFiles details{padding:10px 12px}
+.proposalIdentity{flex-wrap:wrap;gap:8px 12px;font-size:13px;overflow-wrap:anywhere}
+.proposalFiles,.proposalTransfer{border:1px solid var(--rule);border-radius:8px}
+.proposalFiles details{padding:12px}
 .proposalFiles summary,.proposalTransfer summary{cursor:pointer;font-size:12px}
 .proposalFiles summary>span{display:inline-flex;width:calc(100% - 20px);vertical-align:middle;flex-wrap:wrap}
 .proposalFiles code{flex:1 1 145px}
-.proposalFiles pre,.proposalTransfer pre,.proposalCommand pre,.proposalDialog .errorBox pre{margin-top:7px;line-height:1.6;
-  overflow:auto;max-height:32vh;border-radius:7px;padding:10px 12px;background:var(--float);user-select:text;-webkit-user-select:text}
+.proposalFiles pre,.proposalTransfer pre,.proposalCommand pre,.proposalDialog .errorBox pre{margin-top:8px;line-height:1.6;
+  overflow:auto;max-height:32vh;border-radius:8px;padding:12px;background:var(--float);user-select:text;-webkit-user-select:text}
 .proposalFiles pre{tab-size:4}
-.proposalTransfer,.proposalProof{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;font-size:12.5px}
+.proposalTransfer,.proposalProof{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;font-size:12px}
 .proposalTransfer{padding:12px 16px}
-.proposalTransfer h3:not(:first-child),.proposalProof h3:not(:first-child){margin-top:7px}
-.proposalTransfer summary{color:var(--brand);font-weight:530}
+.proposalTransfer h3:not(:first-child),.proposalProof h3:not(:first-child){margin-top:8px}
+.proposalTransfer summary{color:var(--brand);font-weight:550}
 .proposalTransfer pre,.proposalCommand pre,.proposalDialog .errorBox pre{white-space:pre-wrap;overflow-wrap:anywhere}
 .proposalTransfer>pre{margin-top:0}
-.proposalWarning{align-items:flex-start;background:var(--warn-bg);border-radius:9px;color:var(--warn);
-  padding:12px 15px;font-size:12.5px;line-height:1.5}
+.proposalWarning{align-items:flex-start;background:var(--warn-bg);border-radius:8px;color:var(--warn);
+  padding:12px 16px;font-size:12px;line-height:1.5}
 .proposalDialog .diff{max-height:41vh;user-select:text;-webkit-user-select:text}
-.proposalDialog .diff pre{padding:10px 14px;tab-size:4;white-space:pre}
-.proposalDialog .diff pre>span{display:block;margin-inline:-14px;padding-inline:14px}
-.proposalPins summary{color:var(--brand);font-weight:520;font-size:12px;cursor:pointer}
+.proposalDialog .diff pre{padding:12px 16px;tab-size:4;white-space:pre}
+.proposalDialog .diff pre>span{display:block;margin-inline:-16px;padding-inline:16px}
+.proposalPins summary{color:var(--brand);font-weight:550;font-size:12px;cursor:pointer}
 .proposalProof>div{display:grid;grid-template-columns:minmax(104px,1fr) minmax(0,3fr);gap:8px}
 .proposalProof code{color:var(--soft);user-select:text;-webkit-user-select:text}
-.proposalDialog .checkRow{border-top:1px solid var(--rule);padding-top:15px}
+.proposalDialog .checkRow{border-top:1px solid var(--rule);padding-top:16px}
 @container team (max-width:560px){
-  .proposalRow{grid-template-columns:minmax(0,1fr) auto;gap:10px}
+  .proposalRow{grid-template-columns:minmax(0,1fr) auto;gap:12px}
   .proposalRow .tmControls{grid-column:1/-1;justify-content:flex-start}
   .proposals>.tmControls>div:first-child{width:100%}
   .tmTabs{flex-wrap:wrap;row-gap:0}
 }
 @media(max-width:500px){
   .proposalProof>div{grid-template-columns:minmax(0,1fr);gap:4px}
-  .proposalDialog .modalActions{padding:10px 15px}
-  .proposalDialog .body{padding:14px 16px}
+  .proposalDialog .modalActions{padding:12px 16px}
+  .proposalDialog .body{padding:16px}
 }

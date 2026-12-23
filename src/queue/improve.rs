@@ -11,6 +11,7 @@
 //! looks up on GitHub what people ask for.
 mod cloud;
 mod issues;
+mod longest;
 mod look;
 pub(crate) mod newest;
 mod offer;
@@ -249,6 +250,10 @@ struct Area {
     /// these files. For code that itself runs agents.
     #[serde(default)]
     all_runs: bool,
+    /// The parts of the way, named as in `way` of `spool analytics`, that its code
+    /// can make shorter. Once a day the longest becomes its next job.
+    #[serde(default)]
+    owns: Vec<String>,
     /// When its changes are judged, if not like all others.
     #[serde(default)]
     judge: Option<Judge>,
@@ -313,6 +318,9 @@ impl Program {
                 "area {} must name each file once, relative to the project",
                 a.id
             );
+            if let Some(part) = a.owns.iter().find(|part| !crate::flow::known(part)) {
+                bail!("area {} owns `{part}`, which is no part of the way", a.id);
+            }
             let able = |r: &crate::spec::Resource| {
                 a.requires.iter().all(|need| r.capabilities.contains(need))
             };
@@ -385,6 +393,8 @@ struct Progress {
     tracker: issues::Tracker,
     #[serde(default)]
     trial: trial::SecondTries,
+    #[serde(default)]
+    longest: longest::Longest,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -420,6 +430,9 @@ struct Idea {
     /// The job of the change whose fault it is about.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     repairs: Option<String>,
+    /// The part of the way that it is to make shorter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    part: Option<String>,
 }
 
 /// One request about to be made: an idea, or an angle on an area.
@@ -980,6 +993,9 @@ impl Round<'_> {
         let idea = next.idea.unwrap_or_default();
         let issue = idea.issue;
         self.progress.tracker.asked(issue, &job);
+        if let Some(part) = &idea.part {
+            self.progress.longest.asked(part, &job);
+        }
         self.progress.log.push(Change {
             job: job.clone(),
             area,
@@ -1566,6 +1582,10 @@ fn view(
         report["more"] = json!(format!("spool improve status --id {name} --all"));
         show::trim(&mut report);
     }
+    let longest = progress.longest.told();
+    if !longest.is_empty() {
+        report["longest"] = longest.into();
+    }
     Ok(report)
 }
 
@@ -1583,10 +1603,19 @@ pub(crate) fn loops(state: &Path) -> Vec<Value> {
     let folders = fs::read_dir(state.join("improve"));
     let row = |folder: fs::DirEntry| {
         let (name, p) = (folder.file_name(), load(&folder.path()).ok()?);
-        Some(json!({"id":name.to_str()?, "trouble":p.trouble, "delivery":p.delivery}))
+        Some(
+            json!({"id":name.to_str()?, "trouble":p.trouble, "delivery":p.delivery, "longest":p.longest.needs()}),
+        )
     };
     let folders = folders.into_iter().flatten().flatten();
     folders.filter_map(row).collect()
+}
+
+/// What a loop does about a part of the way, in a sentence.
+pub(crate) fn does(state: &Path, part: &str) -> Option<String> {
+    let folders = fs::read_dir(state.join("improve")).into_iter().flatten();
+    let mut loops = folders.filter_map(|dir| load(&dir.ok()?.path()).ok());
+    loops.find_map(|p| p.longest.does(part))
 }
 
 /// The loop that made this job and the area it is about, as its name has them.
@@ -1844,6 +1873,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
             let looked = flow::requests::look(&p.tree.dir, queue.state, &mut requests);
             looked.unwrap_or_else(|error| eprintln!("{error:#}"));
         }
+        moved |= !held && longest::step(&mut p)?;
         while !queue.paused()? && !held && p.ask()?.is_some() {
             moved = true;
         }
@@ -1896,7 +1926,8 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         if rests && Instant::now() < end && newest::aim(state, false).is_some() {
             break "changes";
         }
-        let busy = p.progress.delivery.open()
+        let busy = build.busy()
+            || p.progress.delivery.open()
             || p.progress.tracker.sorting()
             || p.progress.log.iter().any(|c| c.state.open())
             || look::waits(&p);

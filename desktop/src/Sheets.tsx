@@ -19,6 +19,7 @@ import { NoteBar, NoteList, ReviseBar, takesNotes, useNotes } from './Notes'
 import { TraceView } from './Trace'
 import { Markdown } from './Reading'
 import type { App } from './useSpool'
+import { LeftoversForm } from './Leftovers'
 import type { Case, Challenge, Details, Issue, Job, Page, Sheet, TopologyReport } from './types'
 
 function Ties({app,id,report}:{app:App;id:string;report?:TopologyReport|null}){
@@ -316,6 +317,7 @@ export function Sheets({app,sheet}:{app:App;sheet:Sheet}){
     case 'switch':return <SwitchFactory app={app}/>
     case 'access':return <Settings app={app}/>
     case 'route':return <LeaderOrder app={app}/>
+    case 'leftovers':return <LeftoversForm app={app}/>
     case 'phone':return <PhoneAccess app={app}/>
     case 'add':return <AddJob app={app}/>
     case 'setup':return <SetupGuide app={app} setup={sheet.setup}/>
