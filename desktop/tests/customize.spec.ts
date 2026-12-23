@@ -26,7 +26,7 @@ test('the sidebar collapses, stays collapsed and never traps a small window',asy
   await button(page,'Collapse sidebar').click()
   expect(await width()).toBeLessThan(80)
   // An icon alone does not say what it is for. The accounts have a tooltip of their own.
-  expect(await page.locator('.rail button:not(.account), .topbar .iconButton').evaluateAll(all=>all.filter(b=>!(b as HTMLElement).title).map(b=>b.ariaLabel))).toEqual([])
+  expect(await page.locator('.rail button:not(.account), .topbar .iconButton').evaluateAll(all=>all.filter(b=>!(b as HTMLElement).title&&!(b as HTMLElement).dataset.title).map(b=>b.ariaLabel))).toEqual([])
   await page.reload()
   await expect(button(page,'Expand sidebar')).toBeVisible()
   await page.keyboard.press('Control+b')

@@ -52,7 +52,6 @@ def git(folder, day, *words):
 # The files of the website in a repository of three changes and a merge. An agent wrote
 # the last one. So a test knows what the page has to say about its history.
 ROOM = tempfile.TemporaryDirectory()
-unittest.addModuleCleanup(ROOM.cleanup)
 REPO = Path(ROOM.name).resolve() / "repo"
 for part in ("site", "docs", "skills/spool", "desktop/public/brands"):
     shutil.copytree(ROOT / part, REPO / part, ignore=shutil.ignore_patterns("out"))
@@ -96,6 +95,11 @@ git(REPO, 3, "merge", "--quiet", "--no-ff", "--no-edit", "other")
 change(4, "docs/live.md", "\n## Again\n\nFirst.\n\n## Again\n\n[Second](#again-1).\n", "Say it twice\n\nWritten-By: codex")
 DAYS = {"/docs/phone": "2026-01-02", "/docs/live": "2026-01-04"}
 OUT = build(REPO)
+
+
+def setUpModule():
+    # Not while this file is read: another file of tests can run before it, and would end it.
+    unittest.addModuleCleanup(ROOM.cleanup)
 
 
 class Page(HTMLParser):
@@ -175,7 +179,7 @@ class Site(unittest.TestCase):
             self.assertEqual(len(page.all("h1")), 1, address)
             self.assertEqual(len(page.ids), len(set(page.ids)), address)
             self.assertTrue(all("alt" in image for image in page.all("img")), address)
-            self.assertNotIn("{{", page.source)
+            self.assertNotRegex(page.source, r"(?<!\$)\{\{")  # GitHub's own begin with $.
         for address, page in LISTED.items():
             self.assertEqual(page.link("canonical"), OURS + address)
 
@@ -220,9 +224,10 @@ class Site(unittest.TestCase):
             self.assertEqual(text.split("\n\n", 1)[1] in full, address != "/changelog", twin)
             if address not in ("/", "/docs"):
                 self.assertIn(f"]({OURS}{twin})", lists)
-            self.assertNotIn("<picture>", text)
+            words = re.sub(r"(?s)```.*?```|`[^`]*`", "", text)
+            self.assertNotIn("<picture>", words)
             # Nobody can follow a short link in a text that is read somewhere else.
-            for link in re.findall(r"\]\(([^)\s]+)\)", re.sub(r"(?s)```.*?```|`[^`]*`", "", text)):
+            for link in re.findall(r"\]\(([^)\s]+)\)", words):
                 self.assertRegex(link, "^https://", twin)
                 if link.startswith(OURS):
                     path, _, part = link[len(OURS):].partition("#")
@@ -329,6 +334,21 @@ class Site(unittest.TestCase):
             file.write_text(json.dumps(RELEASE))
         self.assertNotIn("Open Anyway", text)
         self.assertIn("macOS asks once", text)
+
+    def test_a_mac_is_told_what_to_do_with_the_file_it_gets(self):
+        file = REPO / "site/release.json"
+        for ending, first in ((".app.zip", "Unzip it and move Spool to Applications."),
+                              (".dmg", "Open it and drag Spool into Applications.")):
+            apps = {target: app | {"url": app["url"].replace(".app.zip", ending).replace(".dmg", ending)}
+                    for target, app in RELEASE["apps"].items()}
+            try:
+                file.write_text(json.dumps(RELEASE | {"apps": apps}))
+                text = (build(REPO, "mac") / "index.html").read_text()
+            finally:
+                file.write_text(json.dumps(RELEASE))
+            self.assertIn(apps["aarch64-apple-darwin"]["url"], text)
+            self.assertEqual([words in text for words in ("Unzip it", "drag Spool")], [ending == ".app.zip", ending == ".dmg"])
+            self.assertIn(f'<p class="small">{first}', text)
 
     def test_only_a_computer_that_runs_the_app_is_offered_it(self):
         code = re.search(r"^function system.*?^}$", (SITE / "site.js").read_text(), re.S | re.M)[0]

@@ -44,6 +44,7 @@ class SourceBuild:
         "desktop/src-tauri/src/main.rs", "desktop/src-tauri/icons/32x32.png",
         "desktop/src-tauri/icons/128x128.png", "desktop/src-tauri/icons/128x128@2x.png",
         "desktop/src-tauri/icons/icon.icns", "desktop/src-tauri/icons/icon.ico",
+        "desktop/src-tauri/tauri.macos.conf.json", "desktop/src-tauri/icons/Spool.icon/icon.json",
         "release/install.py", "release/source_build.py",
         "tests/platform_smoke.py", "tests/desktop_bundle.py", "tests/desktop_launch.py",
     })
@@ -56,7 +57,7 @@ class SourceBuild:
         r"adapters/claude-usage/package(?:-lock)?\.json|bench/[^/]+\.py|bench/tasks/[^/]+\.json|"
         r"examples/(?:community/cases|discover/returns)\.json|docs/[^/]+\.md|CHANGELOG\.md|"
         r"desktop/src/.*\.(?:ts|tsx|css|mjs|json)|desktop/public/.*\.(?:svg|txt)|"
-        r"desktop/src-tauri/icons/[^/]+\.png|"
+        r"desktop/src-tauri/icons/(?:[^/]+\.png|Spool\.icon/Assets/[^/]+\.svg)|"
         r"desktop/src-tauri/(?:src|examples)/.*\.rs)"
     )
     MAX = 32 * 1024 * 1024
