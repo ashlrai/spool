@@ -635,3 +635,23 @@ fn a_source_removed_during_a_check_defers_only_its_own_feed() {
         assert_eq!(result["counts"], json!({"verified": 1}));
     });
 }
+
+#[test]
+fn shared_clean_verdicts_persist_and_keep_prior_clean_cache() {
+    let d = Fixture::new();
+    d.profile("one", &["a"], 2);
+    d.profile("two", &["b", "a"], 2);
+    d.profile("three", &["a"], 2);
+    d.write("a", "good");
+    d.write("b", "good");
+    d.queue(&["work", "--feed", "two=two"]);
+    assert_eq!(d.checks("a"), 1);
+    assert_eq!(d.checks("b"), 1);
+    d.queue(&["work", "--feed", "one=one", "--feed", "two=two"]);
+    assert_eq!(d.checks("a"), 2);
+    assert_eq!(d.checks("b"), 1);
+    d.queue(&["work", "--feed", "one=one", "--feed", "three=three"]);
+    assert_eq!(d.checks("a"), 2);
+    d.queue(&["work", "--feed", "three=three"]);
+    assert_eq!(d.checks("a"), 2);
+}

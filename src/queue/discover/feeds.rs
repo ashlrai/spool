@@ -146,12 +146,14 @@ fn share_verdict(
             if peer.template.targets[i].paths() == paths.as_slice()
                 && format!("find-{}", hash(&peer.template.snapshot(i)?.identity)?) == job
             {
-                let verdicts = if failed {
-                    &mut peer.scanner.check_errors
+                if failed {
+                    peer.scanner.check_errors.insert(i, job.to_owned());
                 } else {
-                    &mut peer.scanner.clean
-                };
-                verdicts.insert(i, job.to_owned());
+                    peer.scanner.load_clean()?;
+                    if peer.scanner.clean.insert(i, job.to_owned()).as_deref() != Some(job) {
+                        peer.scanner.save_clean()?;
+                    }
+                }
             }
         }
     }
@@ -393,12 +395,20 @@ pub(in crate::queue) fn follow(
                 };
                 feed.cap = Capacity::load(feed.scanner.q, &feed.template, &feed.scanner.opts.id)?;
                 if !clean.is_empty() {
+                    feed.scanner.load_clean()?;
+                    let mut changed = false;
                     for target in 0..feed.template.targets.len() {
                         let job =
                             format!("find-{}", hash(&feed.template.snapshot(target)?.identity)?);
-                        if clean.contains(&job) {
+                        if clean.contains(&job)
+                            && feed.scanner.clean.get(&target) != Some(&job)
+                        {
                             feed.scanner.clean.insert(target, job);
+                            changed = true;
                         }
+                    }
+                    if changed {
+                        feed.scanner.save_clean()?;
                     }
                 }
             }
