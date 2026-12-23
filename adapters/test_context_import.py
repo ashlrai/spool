@@ -181,6 +181,18 @@ class Import(unittest.TestCase):
             self.convert(*args)
         self.assertEqual(self.run_adapter(args, ok=False)["reason"], "unsupported_format")
 
+    def test_archive_with_undecodable_member_name_reports_unsupported_format(self):
+        bundle = self.root / "export.zip"
+        raw = archive([("summary.md", ANS)])
+        entry = raw.rfind(b"PK\x01\x02")
+        # The directory entry flags its name as UTF-8, but the name is not UTF-8.
+        damaged = raw[:entry + 8] + b"\x00\x08" + raw[entry + 10:entry + 46] + b"\xff" + raw[entry + 47:]
+        bundle.write_bytes(damaged)
+        args = self.args("claude-memory", bundle, "--member", "summary.md")
+        with self.assertRaisesRegex(converter.Refused, "unsupported_format"):
+            self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "unsupported_format")
+
     def test_claude_memory_markdown_selector_ignores_fenced_headings(self):
         bundle = self.root / "export.zip"
         content = "~~~\n# Summary\nPRIVATE_CODE\n~~~\n# Summary\n" + ANS + "\n# Other\nPRIVATE_OTHER"
