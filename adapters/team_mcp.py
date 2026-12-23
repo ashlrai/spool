@@ -67,7 +67,8 @@ TOOLS = {
     "spool_team_ack": ("ack", "Acknowledge a handoff addressed to this agent. It leaves the pending inbox.",
                        ("id",), ()),
     "spool_docs": ("docs", "Read how to use Spool. `find` returns the places that answer best and the commands for it, "
-                   "`page` a page or a part of one, like queue#your-first-job, and neither the list of pages.",
+                   "`page` a page or a part of one, like queue#your-first-job, and neither the list of pages. "
+                   "Pass `find`, `page`, or neither, not both.",
                    (), ("find", "page")),
     "spool_changelog": ("changelog", "Read what is new in Spool, or in one version of it.", (), ("version",)),
 }
@@ -543,7 +544,10 @@ class Server:
         try:
             checked = arguments(name, fields, self.native.actor, self.proposal)
         except (ValueError, UnicodeError):
-            return self.result(idx, tool_error("Invalid arguments. Follow the tool schema and its descriptions."), modern)
+            message = ("Invalid arguments. Pass `find`, `page`, or neither, not both."
+                       if name == "spool_docs" and fields.keys() == {"find", "page"} else
+                       "Invalid arguments. Follow the tool schema and its descriptions.")
+            return self.result(idx, tool_error(message), modern)
         flag = threading.Event()
         try:
             self.jobs.put_nowait((idx, modern, name, fields, flag, checked))

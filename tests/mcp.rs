@@ -1051,6 +1051,28 @@ fn unknown_changelog_version_tells_client_to_omit_version() {
     s.finish();
 }
 
+#[test]
+fn docs_with_both_find_and_page_tells_client_not_to_combine_them() {
+    let mut f = Fixture::new();
+    f.init(true);
+    let mut s = f.server(&[]);
+    let both = s.modern(
+        1,
+        "tools/call",
+        json!({"name":"spool_docs","arguments":{"find":"queue","page":"queue"}}),
+    );
+    assert_eq!(both["result"]["isError"], true, "{both}");
+    let advice = both["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(advice.contains("not both"), "{advice}");
+    let list = s.modern(
+        2,
+        "tools/call",
+        json!({"name":"spool_docs","arguments":{}}),
+    );
+    assert_eq!(list["result"]["isError"], false, "{list}");
+    s.finish();
+}
+
 #[cfg(unix)]
 #[test]
 fn repeated_public_mcp_calls_reuse_cached_output_until_the_binary_changes() {
