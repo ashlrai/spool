@@ -184,7 +184,7 @@ fn project(
     // Resuming saves the proof without a new call. Until then, hide the result.
     let value = if unsealed { Value::Null } else { value };
     let mut row = json!({"id":id,"at":at,"status":state,"units":units,"writer":writer,
-        "uses":value["uses"],"elapsed_ms":value["elapsed_ms"],"bills":value["bills"],"handoffs":handoffs,"action":value["action"],"resume":resume});
+        "uses":value["uses"],"elapsed_ms":value["elapsed_ms"],"bills":value["bills"],"looked":value["looked"],"handoffs":handoffs,"action":value["action"],"resume":resume});
     s.add_focus_metadata(&mut row);
     if include_text {
         row["message"] = json!(s.request.message);
