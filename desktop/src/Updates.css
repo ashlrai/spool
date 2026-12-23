@@ -68,7 +68,7 @@
 .upTable table{table-layout:fixed;white-space:normal}
 .upTable td{max-width:none;overflow-wrap:anywhere}
 .upTable td:first-child{color:var(--ink);font-weight:530}
-.upTable td:first-child small{font-weight:430;margin-left:27px}
+.upTable td:first-child small{font-weight:430;margin-left:28px}
 .upTable th:first-child{width:25%}
 .upTable th:nth-child(2),.upTable th:nth-child(3){width:16%}
 .upTable th:last-child{width:17%}
