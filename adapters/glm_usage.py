@@ -123,7 +123,7 @@ def number(text):
 def limits(raw):
     require(0 < len(raw) <= MAX_BYTES)
     data = json.loads(
-        raw,
+        raw.decode("utf-8"),
         object_pairs_hook=unique,
         parse_int=integer,
         parse_float=number,

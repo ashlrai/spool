@@ -398,16 +398,22 @@ class GlmTests(unittest.TestCase):
         self.assertEqual(rows[0], row)
         self.assertEqual(scan.call_count, 0)
 
-    def test_quota_bytes_are_parsed_without_a_unicode_copy(self):
-        details = [{"modelCode": "search", "usage": count} for count in range(100)]
-        row = dict(MCP, usageDetails=details)
-        raw = json.dumps(envelope(row, SHORT)).encode()
-        loads = glm_usage.json.loads
-        with patch.object(glm_usage.json, "loads", wraps=loads) as parse:
-            rows = glm_usage.limits(raw)
-        self.assertEqual(rows[0], row)
-        self.assertEqual(parse.call_count, 1)
-        self.assertIs(parse.call_args[0][0], raw)
+    def test_limits_rejects_non_utf8_bom_and_lone_surrogates(self):
+        text = json.dumps(envelope(SHORT))
+        for bad in (
+            text.encode("utf-8-sig"),
+            text.encode("utf-16"),
+            text.encode("utf-16-le"),
+            text.encode("utf-16-be"),
+            text.encode("utf-32"),
+            text.encode("utf-32-le"),
+            text.encode("utf-32-be"),
+            text.encode("utf-8").replace(PRIVATE.encode(), b"\xed\xa0\x80"),
+        ):
+            with self.subTest(prefix=bad[:8]):
+                with self.assertRaises((UnicodeDecodeError, json.JSONDecodeError)):
+                    glm_usage.limits(bad)
+                self.invoke(bad)
 
     def test_isolated_cli_stdin_display(self):
         snapshot = envelope(dict(SHORT, nextResetTime=None))
