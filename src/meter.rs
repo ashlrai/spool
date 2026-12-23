@@ -805,7 +805,7 @@ pub fn configure(pool: &mut Pool, script: &Path, names: &[String]) -> Result<()>
                     limit: 100,
                     max_age_seconds: if screen { 3 * SCREEN } else { 300 },
                     // Devin can charge for what goes beyond the week.
-                    estimate: source == "grok-cli",
+                    estimate: screen && provider == "grok",
                 },
             );
             command.extend(["--map".into(), format!("{source}={id}")]);

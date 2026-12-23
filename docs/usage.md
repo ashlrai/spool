@@ -53,7 +53,8 @@ reads what it needs before it starts an agent.
 | Codex | The app server of the installed CLI |
 | Antigravity | `agy usage`, for the Gemini models |
 | Z.ai coding plan | Its quota page, with your key |
-| Grok, Claude Duet, OpenAI and Anthropic credits | Their usage pages, by a [reader in Chrome](browser.md) |
+| Grok, Devin Max | [Their own screens](#grok-and-devin-max) |
+| Claude Duet, OpenAI and Anthropic credits | Their usage pages, by a [reader in Chrome](browser.md) |
 | Devin | Numbers you [supply](#devin) |
 | Anything else | A [program of yours](#your-own-source) |
 
@@ -145,6 +146,14 @@ env -i HOME="$HOME" PATH="$PATH" USER="$USER" claude auth status
 
 An API key has [workers of its own](providers.md#api-credits).
 
+### Work without a reading
+
+`"estimate": true` in an `observed` window lets work go on while nobody can read it. Until
+the known reset, Spool counts on from the last reading. After that it takes the limit for
+full, until the provider says that it is used up. Spool allows this only for a group with
+`"billing": "subscription"`, and it cannot see whether such a plan charges for extra usage.
+So turn that off at the provider first.
+
 ## When a limit comes back early
 
 Some plans give capacity back before the time is up. Without your permission Spool
@@ -215,10 +224,11 @@ python3 -I screen_usage.py devin --map weekly=devin-max-week --host studio
 
 `--host` reads it on another computer, by the name that `ssh` has for it. Devin starts in
 the empty folder that it trusts there, `~/spool-home/devin` or the one after `--folder`.
-To let Spool do this, put the command under `collectors`, as in
-[your own source](#your-own-source), and add `HOME` to its `env`, for another computer also
-`SSH_AUTH_SOCK`. If a new version of a tool shows it in another way, the last reading counts
-until it is too old, and `spool usage --refresh` says why.
+A new pool has these commands with `--track grok-cli` and `devin-max-cli`. In another one,
+put them under `collectors`, as in [your own source](#your-own-source), with
+`"every_seconds": 600`. Add `HOME` to `env`, and `SSH_AUTH_SOCK` for another computer. If a
+new version of a tool shows it in another way, the last reading counts until it is too old,
+and `spool usage --refresh` says why.
 
 ## Devin from another source
 
@@ -263,6 +273,9 @@ and all windows of a source come from the same one. If it fails, its windows giv
 until the next good reading. If it only takes too long or ends with exit code 75, the
 last reading counts until it is `max_age_seconds` old. Numbers from elsewhere go in the
 same form to `spool observe`.
+
+With `every_seconds`, Spool asks a slow source only once in that time and repeats its last
+answer until then. `max_age_seconds` of its windows has to be longer.
 
 A source that has no reading ends with an error and can say why. `spool usage --refresh`
 shows that sentence, and nothing else that a source writes:
