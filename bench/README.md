@@ -125,6 +125,8 @@ HOME="$scratch" XDG_CONFIG_HOME="$scratch" XDG_CACHE_HOME="$scratch" \
 To check what an AT-SPI client actually sees, also install `at-spi2-core`
 and `gir1.2-atspi-2.0`. The client activates **Load preview** and checks
 that **Preview ready** appears without changing the order status.
+It also checks that an empty order is rejected, then uses the confirmation
+dialog to cancel and confirm a sample order.
 With the same temporary home, run the bus test
 with a fresh display and D-Bus session:
 
