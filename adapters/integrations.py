@@ -394,7 +394,7 @@ def run_cli(command, cwd, env, deadline, found=None):
 
 def scan(cli, binary, keys, deadline):
     rpc = cli == "codex"
-    found = {}
+    found, fallback = {}, "failed"
     try:
         # Background services may start without HOME; use the account's own.
         home = (
@@ -431,12 +431,11 @@ def scan(cli, binary, keys, deadline):
                     raise Unsupported()
                 found[keys[0]] = claude_plugins(run_cli([*cmd, "--json"], cwd, env, deadline))
     except Unsupported:
-        for key in keys:
-            found.setdefault(key, source("unsupported"))
+        fallback = "unsupported"
     except Exception:
         # Never send a provider's error, stderr or paths across this boundary.
         pass
-    return {key: found.get(key, source("failed")) for key in keys}
+    return {key: found.get(key, source(fallback)) for key in keys}
 
 
 def inventory(refresh):
