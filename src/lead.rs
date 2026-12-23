@@ -5,7 +5,7 @@ mod history;
 
 use crate::{
     Permissions,
-    engine::{self, Attempt, Choice, Engine},
+    engine::{self, Attempt, Choice, Engine, NoEligibleAction},
     health,
     inbox::{self, Question},
     map, meter,
@@ -15,7 +15,7 @@ use crate::{
     },
     overview, report, show,
     spec::{Action, InputSizes, Map, Mission, Pool, Reply, hash, identifier},
-    store::{Ledger, Record, lock, now, run_dir, save},
+    store::{Ledger, Record, lock, lock_run, now, run_dir, save},
     team::{Focus, Focused},
     transport::object,
 };
@@ -770,10 +770,10 @@ pub(crate) fn choose(e: &Engine<'_>) -> Result<Choice> {
         let why = ids
             .iter()
             .filter_map(|key| Some(format!("{key}: {}", solo(key).err()??)));
-        anyhow::bail!(
+        anyhow::bail!(NoEligibleAction(format!(
             "no eligible solo leader ({})",
             why.collect::<Vec<_>>().join("; ")
-        );
+        )));
     };
     e.update_choice(&mut c, selected, &ledger, at);
     c.policy = hash(&("lead-v1", &c.policy, &e.mission.allow_resources))?;
@@ -865,6 +865,45 @@ pub(crate) struct Assignment {
     pub message: String,
     pub permissions: Permissions,
     pub rolling_return: Vec<String>,
+}
+
+const MAP_REPLY: &str = "lead-map.json";
+
+#[derive(Serialize, Deserialize)]
+struct MapReply {
+    pool_sha256: String,
+    at: u64,
+    message: String,
+    answer: String,
+}
+
+impl MapReply {
+    fn row(&self, id: &str, include_text: bool) -> Value {
+        let mut row = json!({"version":1,"id":id,"status":"map","at":self.at,
+            "writer":null,"units":0,"handoffs":0,"action":null,"resume":null});
+        if include_text {
+            row["message"] = json!(self.message);
+            row["answer"] = json!(self.answer);
+        }
+        row
+    }
+
+    fn save(pool: &Pool, state: &Path, dir: &Path, id: &str, message: String) -> Result<Value> {
+        let reply = Self {
+            pool_sha256: hash(pool)?,
+            at: now(),
+            answer: map::local_reply(pool, state, &message),
+            message,
+        };
+        fs::create_dir_all(dir.parent().context("missing runs directory")?)?;
+        fs::create_dir(dir).context("run exists, use a new leader turn ID")?;
+        let _guard = lock_run(dir)?;
+        ensure!(!dir.join("record.json").try_exists()?, "run exists");
+        save(&dir.join(MAP_REPLY), &reply)?;
+        let mut row = reply.row(id, false);
+        row["answer"] = json!(reply.answer);
+        Ok(row)
+    }
 }
 
 pub(crate) fn respond(pool: &Pool, state: &Path, job: Assignment) -> Result<Value> {
@@ -1160,9 +1199,20 @@ fn execute(place: Place<'_>, opts: Options, assignment: Option<&str>) -> Result<
     {
         check()?;
     }
-    let choice = (!opts.resume).then(|| choose(&e)).transpose()?;
+    let choice = match (!opts.resume).then(|| choose(&e)).transpose() {
+        Err(err)
+            if err.is::<NoEligibleAction>()
+                && assignment.is_none()
+                && snapshot.pick.is_none()
+                && snapshot.focused.is_none() =>
+        {
+            return MapReply::save(pool, state, &dir, id, snapshot.request.message);
+        }
+        result => result?,
+    };
     let record = e.execute_turn(id, choice, &binding, check, || {
         if !opts.resume {
+            ensure!(!dir.join(MAP_REPLY).try_exists()?, "run exists");
             if let Some(check) = check {
                 check()?;
             }
@@ -1177,7 +1227,7 @@ fn execute(place: Place<'_>, opts: Options, assignment: Option<&str>) -> Result<
                 && saved.input_sha256 == e.input_hash()?,
             "leader snapshot, pool or permissions changed"
         );
-        let open = matches!(saved.status.as_str(), "running" | "paused" | "uncertain");
+        let open = saved.open();
         if open
             && let Some(check) = check
             && (snapshot.focused.is_none() || saved.replies.is_empty())

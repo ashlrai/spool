@@ -456,7 +456,8 @@ def stage(tag, target, native, engine, output):
         with packed.open("wb") as stream:
             with gzip.GzipFile(fileobj=stream, mode="wb", filename="", mtime=0, compresslevel=1) as archive:
                 with binary.open("rb") as source:
-                    shutil.copyfileobj(source, archive)
+                    # Windows' default copy buffer is 1 MiB; keep this bounded everywhere.
+                    shutil.copyfileobj(source, archive, 64 * 1024)
         with gzip.open(packed, "rb") as stream:
             require(hashlib.file_digest(stream, "sha256").hexdigest() == original,
                     "Compressed standalone CLI changed while staging.")

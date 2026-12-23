@@ -246,6 +246,13 @@ pub(crate) fn change_over(state: &Path, shift: bool) -> Option<PathBuf> {
     change(state, turn).ok().map(|()| to)
 }
 
+/// Whether the shift works with a version that the loop built, and this is another one.
+/// Then the scripts beside the pool are those of that version.
+pub(crate) fn leads(state: &Path) -> bool {
+    let works = crate::again::at_work(state).and_then(|works| works.canonicalize().ok());
+    works.is_some_and(|works| works == load(state).to && own().is_ok_and(|own| own != works))
+}
+
 /// The shift or the loop ended without being told to. If its program is not proven yet,
 /// it goes on as the former one.
 pub(crate) fn fell(state: &Path, shift: bool, program: &Path) -> Option<PathBuf> {

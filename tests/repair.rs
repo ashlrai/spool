@@ -642,7 +642,7 @@ fn repair_pin_outside_root_is_refused_before_checking() {
         let refused = r.repair(&["--pin", pin], 2);
         let error = refused["error"].as_str().unwrap();
         assert!(
-            error.contains("inside the repair root") && error.contains(pin),
+            error.contains("inside the repair root") && error.contains(&format!("{pin:?}")),
             "{error}"
         );
     }

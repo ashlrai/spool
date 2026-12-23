@@ -500,14 +500,8 @@ fn app(cli: Cli) -> Result<Value> {
             action: news::Action::Advisories { lockfile, fixes },
         } => return news::advisories(&lockfile, fixes),
         Command::News {
-            action:
-                news::Action::Repair {
-                    project,
-                    package,
-                    advisory,
-                    fixed,
-                },
-        } => return news::repair(&project, &package, &advisory, &fixed),
+            action: news::Action::Repair(options),
+        } => return news::repair(&options),
         other => other,
     };
     if matches!(cmd, Command::CheckVerdict) {
@@ -1142,6 +1136,16 @@ fn serve() -> std::process::ExitCode {
     }
     let bus = matches!(cli.command, Some(Command::Bus(_)));
     let queue = matches!(cli.command, Some(Command::Queue { .. }));
+    let run = matches!(
+        cli.command,
+        Some(
+            Command::Run { .. }
+                | Command::Resume { .. }
+                | Command::Status(_)
+                | Command::Lead(_)
+                | Command::Batch(_)
+        )
+    );
     // A paused improvement pass finished on purpose. It is not a failed job.
     let improve = matches!(cli.command, Some(Command::Improve { .. }));
     // What an agent reads there has many lines, also when something went wrong.
@@ -1202,6 +1206,7 @@ fn serve() -> std::process::ExitCode {
             if result["status"] == "error" {
                 2.into()
             } else if (bus && result["check_local_receipt"] == true)
+                || (run && result["status"] == "held")
                 || !(queue || improve)
                     && matches!(
                         result["status"].as_str(),

@@ -217,11 +217,7 @@ impl Profile {
 }
 
 impl Binding {
-    fn files(&self) -> Result<Map<Vec<u8>>> {
-        self.files_for(&read(&self.pool)?)
-    }
-
-    fn files_for(&self, pool: &Pool) -> Result<Map<Vec<u8>>> {
+    fn files(&self, pool: &Pool) -> Result<Map<Vec<u8>>> {
         ensure!(
             hash(pool)? == self.pool_sha256,
             "pool changed, prepare a fresh reader"
@@ -281,7 +277,7 @@ fn prepare(profile: &Path, out: &Path, pool: &Path) -> Result<Value> {
         pool,
         profile,
     };
-    let files = binding.files_for(&selected)?;
+    let files = binding.files(&selected)?;
     let parent = out
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -399,7 +395,7 @@ fn link(opts: Link, register: bool) -> Result<Value> {
         }
         let binding = load_binding(&dir)?;
         // A changed pool is refused before starting Python.
-        let files = binding.files()?;
+        let files = binding.files(&read(&binding.pool)?)?;
         ensure!(
             binding.binary == std::env::current_exe()?
                 && binding.python == python(&binding.profile.timezone)?,
@@ -599,7 +595,7 @@ fn inspect(browser: &str, pool: &Path, report: &mut Value) -> Result<()> {
     }
     report["pool_matches"] = json!(true);
     report["state"] = json!("invalid_reader");
-    verify_reader_files(dir, binding.files_for(&selected_pool)?)?;
+    verify_reader_files(dir, binding.files(&selected_pool)?)?;
     report["state"] = json!("registered");
     report["sources"] = json!(binding.profile.sources.keys().collect::<Vec<_>>());
     report["activity"] = activity(&binding, &selected_pool).unwrap_or(Value::Null);

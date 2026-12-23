@@ -1305,6 +1305,75 @@ fn who_cannot_answer_is_passed_over_without_a_call() {
 }
 
 #[test]
+fn spool_answers_from_the_map_when_the_leaders_have_no_quota() {
+    let mut f = Fixture::new();
+    f.pool["groups"]["paid"]["windows"] = json!(["week"]);
+    f.write("remaining", "0");
+    f.write("code", "broken");
+    let job = json!({"version":1,"family":"repair","goal":"fix","root":".","files":["code"],
+        "writable":["code"],"verify":["never"],"budget":2,"timeout_ms":30000});
+    f.write("job.json", &job.to_string());
+    f.cli(&["queue", "add", "job.json", "--id", "work"], "", 0);
+
+    let ask = |id, message| {
+        f.cli(
+            &[
+                "lead",
+                "--id",
+                id,
+                "--resource",
+                "primary,next",
+                "--all-in",
+                "--live",
+            ],
+            &json!({"version":1,"message":message}).to_string(),
+            0,
+        )
+    };
+    let reply = ask("general", "What waits?");
+    assert_eq!(reply["status"], "map");
+    assert!(reply["writer"].is_null());
+    assert!(reply["message"].is_null());
+    assert_eq!(reply["units"], 0);
+    let text = reply["answer"].as_str().unwrap();
+    assert!(text.contains("job:work — queued"), "{text}");
+    assert!(text.contains("running"), "{text}");
+
+    let reply = ask("specific", "ACCOUNTS?");
+    let text = reply["answer"].as_str().unwrap();
+    assert!(text.contains("account:grant"), "{text}");
+    assert!(!text.contains("job:work"), "{text}");
+    let empty = ask("empty", "What changes?");
+    assert_eq!(empty["answer"], "Changes: none.");
+    assert!(
+        f.calls().lines().all(|line| line == "meter"),
+        "{}",
+        f.calls()
+    );
+
+    let history = |text| {
+        let mut args = vec!["lead", "--history"];
+        if text {
+            args.push("--include-text");
+        }
+        f.cli(&args, "", 0)
+    };
+    let turns = history(true);
+    assert_eq!(turns["turns"].as_array().unwrap().len(), 3);
+    let saved = turns["turns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == reply["id"])
+        .unwrap();
+    assert_eq!(saved["answer"], reply["answer"]);
+    assert_eq!(saved["message"], "ACCOUNTS?");
+    assert!(history(false)["turns"][0]["answer"].is_null());
+    f.write(".spool/runs/empty/lead-map.json", "not a checkpoint");
+    assert_eq!(history(true)["unreadable"], 1);
+}
+
+#[test]
 fn recovery_options_reject_unknown_or_unapproved_windows_before_collecting() {
     let mut f = Fixture::new();
     // Credits and subscriptions have different return rules.

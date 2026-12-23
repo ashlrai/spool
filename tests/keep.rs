@@ -280,7 +280,16 @@ impl Computer {
     fn tool(&self, home: &str) -> PathBuf {
         let path = self.path(home).join(".local/bin/spool");
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::copy(release_engine(), &path).unwrap();
+        // Another test that starts a program meanwhile would inherit a copy that this
+        // process still writes, and Linux starts no program that is open for writing.
+        let mut copy = Command::new("cp");
+        assert!(
+            copy.arg(release_engine())
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success()
+        );
         path
     }
 
