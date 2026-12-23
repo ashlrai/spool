@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Give an agent of adapters/agents.json one small job and keep what it printed.
 
-    python3 tests/agents/record.py muse
+    python3 adapters/agents/record.py muse
 
 It works in a new folder, inside Spool's fence, on the account it is signed in to.
-When it did the job, tests/agents/muse.json holds the run and its line in the table
+When it did the job, adapters/agents/muse.json holds the run and its line in the table
 says which version did it. Read the file before you hand it in: your name and your
 folders are taken out, but only you know what else is private."""
 from contextlib import contextmanager
@@ -20,7 +20,7 @@ import tempfile
 from types import SimpleNamespace
 
 HERE = Path(__file__).resolve().parent
-TABLE = HERE.parent.parent / "adapters" / "agents.json"
+TABLE = HERE.parent / "agents.json"
 sys.path.insert(0, str(TABLE.parent))
 import worker  # noqa: E402
 
@@ -93,7 +93,7 @@ def main(name):
     lines = [re.sub(r'(, "tried": "[^"]*")?\}(,?)$', rf', "tried": "{version[0]}"}}\2', line) if f'"id": "{name}"' in line else line
              for line in TABLE.read_text(encoding="utf-8").splitlines()]
     TABLE.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    print(f"{row['name']} {version[0]} did it. Read tests/agents/{name}.json, then hand it in with adapters/agents.json.")
+    print(f"{row['name']} {version[0]} did it. Read adapters/agents/{name}.json, then hand it in with adapters/agents.json.")
 
 
 if __name__ == "__main__":

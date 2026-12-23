@@ -9,13 +9,13 @@ import sys
 import unittest
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.append(str(ROOT / "tests" / "agents"))
+sys.path.append(str(ROOT / "adapters" / "agents"))
 import record  # noqa: E402
 from test_acp import Desk, FIX  # noqa: E402
 import worker  # noqa: E402
 
 TABLE = {row["id"]: row for row in json.loads(Path(__file__).with_name("agents.json").read_text(encoding="utf-8"))}
-RECORDINGS = sorted((ROOT / "tests" / "agents").glob("*.json"))
+RECORDINGS = sorted((ROOT / "adapters" / "agents").glob("*.json"))
 
 # Prints what the Muse Session Protocol 1.5 says that `muse exec --json` prints.
 # https://github.com/meta-models/muse-code-sdk/tree/main/schema/msp
@@ -119,14 +119,14 @@ echo OK > answer.txt
 echo '{"method":"item/completed","params":{"item":{"kind":"agentMessage","text":"Done in '$HOME'/x for me@example.com."}}}'
 echo '{"method":"turn/completed","params":{"terminal":"completed","usage":{"inputTokens":7,"outputTokens":2}}}'
 """)
-        for name in ("tests/agents/record.py", "adapters/worker.py", "adapters/fence.py", "adapters/agents.json"):
+        for name in ("adapters/agents/record.py", "adapters/worker.py", "adapters/fence.py", "adapters/agents.json"):
             (self.home / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(ROOT / name, self.home / name)
         (self.home / ".config" / "muse").mkdir(parents=True)
         env = dict(HOME=str(self.home), PATH=f"{self.kept}:{os.environ['PATH']}")
-        done = subprocess.run([sys.executable, self.home / "tests/agents/record.py", "muse"], env=env, capture_output=True, text=True)
+        done = subprocess.run([sys.executable, self.home / "adapters/agents/record.py", "muse"], env=env, capture_output=True, text=True)
         self.assertIn("Muse Code 1.5.2 did it", done.stdout, done.stderr)
-        kept = json.loads((self.home / "tests/agents/muse.json").read_text())
+        kept = json.loads((self.home / "adapters/agents/muse.json").read_text())
         self.assertEqual(kept["expect"], {"model": None, "said": "Done in ~/x for someone.", "tokens": 9})
         table = (self.home / "adapters/agents.json").read_text()
         self.assertEqual({row["id"]: row for row in json.loads(table)}["muse"], {**TABLE["muse"], "tried": "1.5.2"})

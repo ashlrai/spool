@@ -388,11 +388,11 @@ it was signed in to.
 In a clone of Spool, with the agent installed and signed in as yourself:
 
 ```sh
-python3 tests/agents/record.py muse
+python3 adapters/agents/record.py muse
 ```
 
 It gives the agent one small job in a new folder and costs one call. When the job is done, it
-writes what the agent printed to `tests/agents/`, and the version to
+writes what the agent printed to `adapters/agents/`, and the version to
 [`adapters/agents.json`](../adapters/agents.json). Read the file, because only you know what is
 private in it. Then open a pull request with both. From then on a test reads that run without
 an account.

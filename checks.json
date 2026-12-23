@@ -40,7 +40,7 @@
     {
       "id": "docs",
       "run": ["python3", "-B", "tests/docs.py", "target/debug/spool"],
-      "needs": ["tests/*.py", "tests/agents/record.py", "desktop/public/brands/NOTICE.txt", "**/*.md", "*.json", "LICENSE", ".github/workflows/*", "docs/images/*", "site/images/*", "site/llms.txt", "site/install.*", "desktop/tests/design.spec.ts", "desktop/src-tauri/*.plist", "src/**", "adapters/**", "!adapters/test_*", "release/**", "!release/test_*", "examples/**", "bench/**"],
+      "needs": ["tests/*.py", "desktop/public/brands/NOTICE.txt", "**/*.md", "*.json", "LICENSE", ".github/workflows/*", "docs/images/*", "site/images/*", "site/llms.txt", "site/install.*", "desktop/tests/design.spec.ts", "desktop/src-tauri/*.plist", "src/**", "adapters/**", "!adapters/test_*", "release/**", "!release/test_*", "examples/**", "bench/**"],
       "from": "engine"
     },
     {
@@ -72,7 +72,7 @@
       "id": "adapters",
       "each": "adapters/test_{name}.py",
       "run": ["python3", "-B", "-m", "unittest", "discover", "-s", "adapters", "-p", "test_{name}.py"],
-      "needs": ["adapters/**", "examples/**", "brand/**", "release/**", "!release/test_*", "tests/agents/**"]
+      "needs": ["adapters/**", "examples/**", "brand/**", "release/**", "!release/test_*"]
     },
     {
       "id": "installer",
