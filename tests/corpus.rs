@@ -381,7 +381,10 @@ fn an_interrupted_results_line_does_not_corrupt_the_next_outcome() {
     fs::write(&results, "{\"job\":\"cut\"").unwrap();
     let mut cmd = Command::new(BIN);
     cmd.args(["queue", "work", "--all-in", "--learn"]);
-    assert_eq!(read(cmd, root, 0)["counts"], json!({"verified":1,"failed":1}));
+    assert_eq!(
+        read(cmd, root, 0)["counts"],
+        json!({"verified":1,"failed":1})
+    );
     let text = fs::read_to_string(&results).unwrap();
     let valid = text
         .lines()
