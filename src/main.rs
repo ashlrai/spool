@@ -245,11 +245,11 @@ enum Command {
         /// Give this worker calls again. Repeat for more.
         #[arg(long, value_name = "WORKER", value_delimiter = ',')]
         on: Vec<String>,
-        /// Add a catalog agent that was tried. Repeat for more.
-        #[arg(long, value_name = "AGENT", value_delimiter = ',', conflicts_with_all = ["off", "on"])]
-        add: Vec<String>,
-        /// Git repository the added agent works in. Required with --add.
-        #[arg(long, requires = "add", value_name = "PATH")]
+        /// Connect one more agent. Repeat for more.
+        #[arg(long, requires = "project", value_delimiter = ',', value_parser = agents::names(), conflicts_with_all = ["off", "on"])]
+        connect: Vec<String>,
+        /// Git repository it works in, in a copy of it.
+        #[arg(long, requires = "connect", value_name = "PATH")]
         project: Option<PathBuf>,
     },
     /// See which workers can take work now, and why others cannot.
@@ -709,12 +709,11 @@ fn app(cli: Cli) -> Result<Value> {
         Command::Pool {
             off,
             on,
-            add,
+            connect,
             project,
         } => {
-            if !add.is_empty() {
-                let project = project.context("use --add AGENT and --project PATH together")?;
-                return agents::add_to_pool(&path, &add, &project);
+            if let Some(project) = project {
+                return agents::add(&path, &connect, &project);
             }
             if !off.is_empty() || !on.is_empty() {
                 for id in off.iter().chain(&on) {

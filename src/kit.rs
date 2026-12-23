@@ -14,9 +14,8 @@ use std::{
     path::Path,
 };
 
-pub(crate) const SCRIPTS: [(&str, &str); 14] = [
+pub(crate) const SCRIPTS: [(&str, &str); 13] = [
     ("worker.py", include_str!("../adapters/worker.py")),
-    ("agents.json", include_str!("../adapters/agents.json")),
     ("fence.py", include_str!("../adapters/fence.py")),
     ("usage.py", include_str!("../adapters/usage.py")),
     ("visible.py", include_str!("../adapters/visible.py")),
@@ -353,7 +352,7 @@ mod tests {
         old.write("worker.py", ours("worker.py"));
         assert_eq!(
             old.renew(),
-            ["Brought up to date beside your pool: agents.json, fence.py, devin_inventory.py."]
+            ["Brought up to date beside your pool: fence.py, devin_inventory.py."]
         );
         assert!(!old.dir().join("usage.py").exists());
     }

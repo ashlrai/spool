@@ -309,7 +309,7 @@ class Steps:
             self.begin("model", "waiting")
 
     def feed(self, event):
-        """One event from Claude Code, Codex, Grok, Antigravity or `acp`."""
+        """One event from Claude Code, Codex, Grok, Antigravity or `acp`, or from common()."""
         kind, part = event.get("type"), event.get("subtype")
         if part == "init":
             self.model, fast = event.get("model"), event.get("fast_mode_state")
@@ -386,7 +386,10 @@ class Steps:
                     *lines, rest = (rest + data).split(b"\n")
                     for line in lines:
                         with suppress(Exception):
-                            self.feed(json.loads(line))
+                            named = re.match(r"Model: (\S+) with ", line.decode())  # Aider prints no events.
+                            self.tell(model=named and named[1])
+                            for event in common(json.loads(line)):
+                                self.feed(event)
                 self.flush()
                 if last:
                     return
@@ -1295,102 +1298,88 @@ def devin_answer(args, argv, path, cwd, env, tmp):
     return text, tokens
 
 
-def catalog():
-    """The table of agents beside this file. A missing table means no extra names."""
-    path = Path(__file__).with_name("agents.json")
-    if not path.is_file():
-        return {"agents": []}
-    return json.loads(path.read_text(encoding="utf-8"))
+def common(event):
+    """What OpenCode, Pi and Muse Code print, in the events of Claude Code and
+    Codex. Those of others stay as they are."""
+    kind, part = event.get("type"), event.get("part")
 
+    def said(role="assistant", model=None, **block):
+        return {"type": role, "message": {"model": model, "content": [block] if block else []}}
 
-def agent_row(program):
-    name = Path(program).name
-    for end in (".exe", ".cmd"):
-        if name.endswith(end):
-            name = name[: -len(end)]
-    return next((row for row in catalog().get("agents", []) if row.get("program") == name), None)
+    def called(key, name, given):
+        return said(type="tool_use", id=key, name=name, input=given if isinstance(given, dict) else {})
 
+    def back(key, failed):
+        return said("user", type="tool_result", tool_use_id=key, is_error=failed)
 
-def walk(value, path):
-    for key in path:
-        if not isinstance(value, dict) or key not in value:
-            return None
-        value = value[key]
-    return value.strip() if isinstance(value, str) and value.strip() else None
+    def ended(well, tokens, error=None):
+        return {"type": "turn.completed" if well else "turn.failed", "usage": {"input_tokens": tokens}, "error": error}
 
-
-def answered_model(row, *blobs):
-    """The model that answered, from the places the catalog names, then a few common ones."""
-    path = list((row or {}).get("model") or [])
-    keys = path[1:] if path[:1] and path[0] in ("session", "event", "initialize") else path
-    if path[:1] and path[0] in ("text", "argv", "env"):
-        keys = []
-    for blob in blobs:
-        found = walk(blob, keys) if keys else None
-        if found:
-            return found
-        if not isinstance(blob, dict):
-            continue
-        for key in ("currentModelId", "modelId", "model"):
-            value = blob.get(key)
-            if isinstance(value, str) and value.strip():
-                return value.strip()
-        models = blob.get("models")
-        if isinstance(models, dict):
-            value = models.get("currentModelId") or models.get("model")
-            if isinstance(value, str) and value.strip():
-                return value.strip()
-        message = blob.get("message")
-        if isinstance(message, dict) and isinstance(message.get("model"), str) and message["model"].strip():
-            return message["model"].strip()
-    return None
-
-
-def plan_left(row, reading):
-    """What is left of the plan, when the maker offers a reading and the catalog says where."""
-    plan = (row or {}).get("plan")
-    if not isinstance(plan, dict) or reading is None:
-        return None
-    path = plan.get("path") or []
-    if path:
-        found = walk(reading, path) if isinstance(reading, dict) else None
-        if found:
-            return found
-        value = reading
-        for key in path:
-            if not isinstance(value, dict) or key not in value:
-                return None
-            value = value[key]
-        return value
-    return None
+    if "method" in event and "jsonrpc" not in event:
+        method, told = event["method"], event.get("params") or {}
+        item, done = told.get("item") or {}, method == "item/completed"
+        if item.get("kind") == "toolCall" and method == "item/started":
+            given = None
+            with suppress(ValueError, KeyError):  # The model wrote it, so it can be broken.
+                given = json.loads(item["args"])
+            yield called(item["itemId"], item["tool"], given)
+        elif item.get("kind") == "toolCall" and done:
+            yield back(item["itemId"], item["status"] != "completed")
+        elif item.get("kind") in ("agentMessage", "reasoning") and done:
+            yield said(type="text" if item["kind"] == "agentMessage" else "thinking", text=item.get("text", ""))
+        elif method == "session/tokenUsage":
+            yield said(model=told["modelId"])
+        elif method == "turn/completed":
+            usage = told.get("usage") or {}
+            yield ended(told["terminal"] == "completed", usage.get("inputTokens", 0) + usage.get("outputTokens", 0), told.get("error"))
+    elif kind == "message_end" and event["message"]["role"] == "assistant":
+        message = event["message"]
+        yield said(model=message.get("model"), type="text", text="".join(b["text"] for b in message["content"] if b["type"] == "text"))
+        yield ended(message["stopReason"] == "stop", message["usage"]["totalTokens"])
+    elif kind == "tool_execution_start":
+        yield called(event["toolCallId"], event["toolName"], event["args"])
+    elif kind == "tool_execution_end":
+        yield back(event["toolCallId"], event["isError"])
+    elif kind == "text" and part:
+        yield said(type="text", text=part["text"])
+    elif kind == "tool_use" and part:
+        yield called(part["id"], part["tool"], part["state"].get("input"))
+        yield back(part["id"], part["state"]["status"] == "error")
+    elif kind == "step_finish" and part:
+        yield ended(part["reason"] == "stop", part["tokens"].get("total", 0))
+    else:
+        yield event
 
 
 def stream_reply(provider, output):
     """The last thing the agent said and the tokens it used, from an event
     stream. None when the CLI printed only text."""
-    said = tokens = first = None
+    said = tokens = first = wrong = None
     finished = False
     for line in output:
         if first is None:
             with suppress(ValueError):
                 first = json.loads(line)
-            if not isinstance(first, dict) or "type" not in first:
+            if not isinstance(first, dict) or not first.keys() & {"type", "method"}:
                 return None
-        event = decode(line.decode())
-        kind, usage = event["type"], event.get("usage") or {}
-        if kind == "assistant" and event.get("parent_tool_use_id") is None:
-            said = "".join(b["text"] for b in event["message"]["content"] if b["type"] == "text") or said
-        elif kind == "item.completed" and event["item"]["type"] == "agent_message":
-            said = event["item"]["text"]
-        elif kind in ("result", "turn.completed"):
-            finished = kind == "turn.completed" or event["subtype"] == "success" and event["is_error"] is False
-            # Grok repeats everything it said on the way here.
-            said = event["result"] if provider == "claude" else said or event.get("result")
-            tokens = claude_tokens(usage)
-        elif kind == "turn.failed":
-            finished = False
+        for event in common(decode(line.decode())):
+            kind, usage = event.get("type"), event.get("usage") or {}
+            if kind == "assistant" and event.get("parent_tool_use_id") is None:
+                said = "".join(b["text"] for b in event["message"]["content"] if b["type"] == "text") or said
+            elif kind == "item.completed" and event["item"]["type"] == "agent_message":
+                said = event["item"]["text"]
+            elif kind == "result":
+                finished = event["subtype"] == "success" and event["is_error"] is False
+                # Grok repeats everything it said on the way here.
+                said = event["result"] if provider == "claude" else said or event.get("result")
+                tokens = claude_tokens(usage)
+            elif kind in ("turn.completed", "turn.failed"):
+                finished, wrong = kind == "turn.completed", event.get("error") or {}
+                tokens = (tokens or 0) + (claude_tokens(usage) or 0) or None
     if first is None:
         return None
+    require(finished or not wrong or wrong.get("kind") != "authRequired", "the agent is not signed in")
+    require(finished or not wrong or not wrong.get("quota"), "the plan of the agent is used up")
     require(finished and isinstance(said, str) and len(said.encode()) <= LIMIT, "the agent did not finish")
     return said, tokens
 
@@ -1398,6 +1387,9 @@ def stream_reply(provider, output):
 def own_settings(args, room, env):
     """What the agent's settings say about its model, where this call loads them.
     Nothing else is taken from these files."""
+    if args.provider in ANY:
+        named = dict(zip(args.program, args.program[1:]))
+        return {"model": named.get("--model") or named.get("-m") or env.get("GOOSE_MODEL")}
     if args.provider == "grok" and not args.model:
         text = (Path(env.get("GROK_HOME") or Path(env["HOME"], ".grok")) / "config.toml").read_text(encoding="utf-8")
         (part,) = re.findall(r"(?ms)^\[models\][ \t]*$(.*?)(?=^\[|\Z)", text)
@@ -1414,10 +1406,10 @@ def own_settings(args, room, env):
 
 
 def run_cli(args, argv, prompt, cwd, env, tmp, errors=subprocess.DEVNULL):
-    if args.provider in ANY:
-        return run_any(args, prompt.decode(), cwd, env, tmp)
     with suppress(Exception):  # Only people read it. The call goes on without.
         args.steps.tell("settings", **own_settings(args, Path(cwd), env))
+    if args.provider in ANY:
+        return run_any(args, prompt.decode(), cwd, env, tmp)
     if args.provider == "grok":
         # Its windows can share a background service, which goes on without this call.
         env = {**env, "GROK_SHARED_DAEMON": "0"}
@@ -1733,16 +1725,13 @@ def run_any(args, task, room, env, tmp):
         done = False
         try:
             if speaks:
-                text, tokens = acp_reply(agent.stdin, lines(), task, room, scratch, args), None
+                text, tokens = acp_reply(agent.stdin, lines(), task, room, scratch), None
             else:
                 for _ in lines():
                     pass
-                require(agent.wait() == 0, "the agent failed")
-                output.seek(0)
-                raw = output.read()
                 output.seek(0)
                 text, tokens = stream_reply(args.provider, output) or (None, None)
-                args.answered = command_model(args, raw)
+                require(agent.wait() == 0, "the agent failed")
                 if text is None:  # Not events but text. Its answer comes last.
                     output.seek(max(0, output.seek(0, os.SEEK_END) - 3000))
                     text = output.read().decode(errors="ignore")
@@ -1761,10 +1750,6 @@ def run_any(args, task, room, env, tmp):
                 pass  # The fence keeps this open until all is gone.
             agent.wait()
             signal.setitimer(signal.ITIMER_REAL, left if done else 0)
-    if getattr(args, "answered", None):
-        step = args.steps.open.get("model")
-        if step:
-            step["target"] = args.answered[:160]
     return text, 0, tokens
 
 
@@ -1783,6 +1768,7 @@ def acp_step(steps, message):
         part = {"model": "model", "thought_level": "effort"}.get(option.get("category"))
         if part:
             steps.tell(**{part: option.get("currentValue")})
+    steps.tell(model=(given.get("models") or {}).get("currentModelId"))
     if message.get("method") != "session/update":
         return
     change = message["params"]["update"]
@@ -1821,62 +1807,7 @@ def acp_allows(call, *folders):
     return all({*folders} & {path, *path.parents} for path in paths) and (paths or call.get("kind", "other") != "other")
 
 
-def text_model(row, raw):
-    path = list((row or {}).get("model") or [])
-    if path[:1] != ["text"] or len(path) < 2:
-        return None
-    prefix = path[1]
-    text = raw.decode(errors="ignore") if isinstance(raw, (bytes, bytearray)) else str(raw)
-    for line in text.splitlines():
-        if line.startswith(prefix):
-            rest = line[len(prefix):].strip()
-            return rest.split(" with ")[0].strip() or None
-    return None
-
-
-def argv_model(row, argv):
-    path = list((row or {}).get("model") or [])
-    if path[:1] != ["argv"] or len(path) < 2:
-        return None
-    flag = path[1]
-    words = list(argv or [])
-    if flag in words and words.index(flag) + 1 < len(words):
-        value = words[words.index(flag) + 1]
-        return value if value and not value.startswith("-") else None
-    long = "--model" if flag == "-m" else None
-    if long and long in words and words.index(long) + 1 < len(words):
-        return words[words.index(long) + 1]
-    return None
-
-
-def env_model(row, env):
-    path = list((row or {}).get("model") or [])
-    if path[:1] != ["env"] or len(path) < 2:
-        return None
-    value = (env or {}).get(path[1])
-    return value.strip() if isinstance(value, str) and value.strip() else None
-
-
-def recorded_model(row, stdout="", stderr="", argv=None, env=None):
-    """The model from a recording: events, then text, then the command or the environment."""
-    raw = (stdout or "") + ("\n" + stderr if stderr else "")
-    blobs = []
-    for line in raw.splitlines():
-        with suppress(ValueError, json.JSONDecodeError):
-            event = json.loads(line)
-            if isinstance(event, dict):
-                blobs.append(event)
-    return (answered_model(row, *blobs) or text_model(row, raw)
-            or argv_model(row, argv) or env_model(row, env))
-
-
-def command_model(args, raw):
-    row = agent_row(args.program[0]) if args.program else None
-    text = raw.decode(errors="ignore") if isinstance(raw, (bytes, bytearray)) else str(raw)
-    return recorded_model(row, text, "", args.program, os.environ)
-
-
-def acp_reply(stdin, lines, task, room, scratch, args=None):
+def acp_reply(stdin, lines, task, room, scratch):
     """One turn. The agent gets no servers, and no methods for files or
     terminals: it has tools of its own, and those run inside the fence."""
     said, before, calls = "", "", {}
@@ -1925,12 +1856,6 @@ def acp_reply(stdin, lines, task, room, scratch, args=None):
     about = ask(0, "initialize", protocolVersion=1, clientCapabilities=offers, clientInfo={"name": "spool", "version": "1"})
     require(about["protocolVersion"] == 1, "the agent speaks another version of the protocol")
     session = ask(1, "session/new", cwd=str(room), mcpServers=[])
-    if args is not None:
-        args.answered = answered_model(agent_row(args.program[0]), about, session)
-        if args.answered:
-            step = args.steps.open.get("model")
-            if step:
-                step["target"] = args.answered[:160]
     end = ask(2, "session/prompt", sessionId=session["sessionId"], prompt=[{"type": "text", "text": task}])
     require(end["stopReason"] == "end_turn", "the agent did not finish")
     return said if said.strip() else before
@@ -2009,7 +1934,6 @@ def options():
     words, program = split_program(sys.argv[1:])
     args = parser.parse_args(words)
     args.program = program
-    args.answered = None
     if args.devin_home_workspace:
         require(args.provider == "devin" and args.devin_workspace is None, "choose one Devin workspace")
         args.devin_workspace = Path(key("HOME")) / "spool-home" / "devin"

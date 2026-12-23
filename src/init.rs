@@ -1,9 +1,9 @@
 //! Generate an offline starter kit. Enable only explicitly selected workers.
-use crate::factories;
 use crate::kit;
 use crate::spec::{Action, Group, Map, Mission, Pool, Resource, digest, find, hash};
 use crate::store::save;
 use crate::transport::PYTHON;
+use crate::{agents, factories};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::{
@@ -12,19 +12,6 @@ use std::{
     fs,
     path::{Path, PathBuf},
 };
-
-const CONNECTABLE: [&str; 10] = [
-    "codex",
-    "claude",
-    "opus",
-    "fable",
-    "grok",
-    "agy",
-    "glm",
-    "devin",
-    "openai",
-    "anthropic",
-];
 
 #[derive(clap::Args, Default)]
 pub struct Options {
@@ -50,9 +37,12 @@ pub struct Options {
     /// Budget monitored accounts to one basis point per dispatch, with no percentage reserve.
     #[arg(long, requires = "track")]
     all_in: bool,
-    /// Enable tracked workers. Verify the account, credit scope and spending controls first.
-    #[arg(long,requires="all_in",value_delimiter=',',value_parser=CONNECTABLE)]
+    /// Enable agents by name. Some need --track and --all-in, all others --project. Verify the account, credit scope and spending controls first.
+    #[arg(long, value_delimiter = ',', value_parser = agents::names())]
     connect: Vec<String>,
+    /// Git repository that connected agents without --track work in, in a copy of it.
+    #[arg(long, requires = "connect", value_name = "PATH")]
+    project: Option<PathBuf>,
     /// Follow signed-in Claude, Codex, Antigravity and included Devin channels after qualification.
     #[arg(long, requires = "connect")]
     follow_models: bool,
@@ -77,12 +67,6 @@ pub struct Options {
     /// Ask bundled writers for exact text replacements. Readers are unchanged.
     #[arg(long)]
     replace: bool,
-    /// Add a catalog agent that speaks the Agent Client Protocol or runs as a command.
-    #[arg(long = "agent", value_name = "AGENT", value_delimiter = ',')]
-    agents: Vec<String>,
-    /// Git repository those agents work in. Required with --agent.
-    #[arg(long, requires = "agents", value_name = "PATH")]
-    project: Option<PathBuf>,
 }
 
 const CLAUDE_INSTALL: [&str; 8] = [
@@ -655,6 +639,7 @@ pub fn init(options: Options) -> Result<Value> {
         track,
         all_in,
         connect,
+        project,
         follow_models,
         glm_model,
         openai_model,
@@ -663,13 +648,15 @@ pub fn init(options: Options) -> Result<Value> {
         devin_model,
         devin_preview,
         replace,
-        agents,
-        project,
     } = options;
-    ensure!(
-        agents.is_empty() == project.is_none(),
-        "use --agent AGENT and --project PATH together"
-    );
+    let described = agents::described(&connect);
+    if let Some(agent) = described.first() {
+        ensure!(
+            project.is_some(),
+            "--connect {} needs --project REPOSITORY",
+            agent.id
+        );
+    }
     ensure!(
         connect.iter().any(|id| id == "devin") == devin_workspace.is_some()
             && (devin_model.is_none() || devin_workspace.is_some()),
@@ -826,17 +813,20 @@ pub fn init(options: Options) -> Result<Value> {
             worker.command.push("--replace".into());
         }
     }
+    let mut told = String::new();
     if let Some(project) = &project {
-        let project = crate::agents::project_dir(project)?;
-        crate::agents::attach(
-            &mut pool,
-            script.to_str().context("expected a UTF-8 path")?,
-            PYTHON,
-            &project,
-            &agents,
-        )?;
+        ensure!(
+            !described.is_empty(),
+            "--project is for agents without --track"
+        );
+        let script = script.to_str().context("expected a UTF-8 path")?;
+        told = agents::connect(&mut pool, [PYTHON, script], project, &described)?;
     }
-    for id in &connect {
+    let own: Vec<_> = connect
+        .iter()
+        .filter(|id| !described.iter().any(|agent| agent.id == **id))
+        .collect();
+    for &id in &own {
         let need = match id.as_str() {
             "opus" => "claude-cli or claude-cli-dual",
             "fable" => "claude-cli or claude-cli-dual with fable",
@@ -848,10 +838,8 @@ pub fn init(options: Options) -> Result<Value> {
             .get_mut(id)
             .with_context(|| format!("--connect {id} requires --track {need}"))?;
         ensure!(
-            all_in
-                && CONNECTABLE.contains(&id.as_str())
-                && !pool.groups[&r.group].windows.is_empty(),
-            "--connect {id} requires --track {need}"
+            all_in && !pool.groups[&r.group].windows.is_empty(),
+            "--connect {id} requires --track {need} and --all-in"
         );
         ensure!(r.disabled, "duplicate connected account: {id}");
         r.disabled = false;
@@ -952,7 +940,7 @@ pub fn init(options: Options) -> Result<Value> {
             })
         })
         .collect();
-    let steps = setup_steps(&root, &pool, !connect.is_empty());
+    let steps = setup_steps(&root, &pool, !own.is_empty());
     let enabled: Vec<_> = pool
         .resources
         .iter()
@@ -966,6 +954,9 @@ pub fn init(options: Options) -> Result<Value> {
             ids.join(", ")
         ),
     };
+    if !told.is_empty() {
+        write!(summary, "\n{told}")?;
+    }
     write!(summary, "\n\n  {}\n", cd(&root))?;
     for step in &steps {
         write!(summary, "\n{}:\n  {}\n", step.why, step.argv.join(" "))?;

@@ -4,6 +4,7 @@ exist, each command is one that the program accepts, and the index of `docs/`
 lists every page.
 """
 from functools import lru_cache
+import json
 from pathlib import Path
 import re
 import shlex
@@ -110,6 +111,9 @@ def main(room):
     index = prose((ROOT / "docs/README.md").read_text(encoding="utf-8"))
     wrong += [f"docs/README.md: does not list {page.name}" for page in sorted((ROOT / "docs").glob("*.md"))
               if page.name != "README.md" and f"({page.name}" not in index]
+    told = (ROOT / "docs/providers.md").read_text(encoding="utf-8")
+    wrong += [f"docs/providers.md: does not list {row['name']}" for row in json.loads((ROOT / "adapters/agents.json").read_text(encoding="utf-8"))
+              if "docs" in row and f"| [{row['name']}]({row['docs']}) | `{row['id']}` | {'Yes, ' + row['tried'] if 'tried' in row else ''} |" not in told]
     print(*wrong, f"{len(pages)} pages, {count} commands, {len(wrong)} wrong", sep="\n")
     return bool(wrong) or not count
 

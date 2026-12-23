@@ -1,4 +1,4 @@
-import { pretty } from './model'
+import { connectable, pretty } from './model'
 import type { StarterProvider } from './types'
 
 // How products are written. An unknown name is shown as it came.
@@ -9,7 +9,7 @@ const names = new Map(Object.entries({
   'google-workspace':'Google Workspace', 'microsoft-teams':'Microsoft Teams', posthog:'PostHog',
   'cloudflare-docs':'Cloudflare Docs', 'openai-docs':'OpenAI Docs', 'chrome-devtools':'Chrome DevTools',
   'claude-agent':'Claude Agent', 'openai-agents':'OpenAI Agents', 'vercel-ai':'Vercel AI',
-  mcp:'MCP', xai:'xAI', 'gemini':'Gemini', 'gemini-cli':'Gemini CLI', lms:'LM Studio CLI', 'lm-studio':'LM Studio',
+  mcp:'MCP', xai:'xAI', 'gemini-cli':'Gemini CLI', lms:'LM Studio CLI', 'lm-studio':'LM Studio',
   'claude-duet':'Claude Duet', 'claude-desktop':'Claude', chatgpt:'ChatGPT', 'codex-app':'Codex',
   'grok-bot':'Grok Bot', 'devin-desktop':'Devin', 'cursor-cli':'Cursor', 'claude':'Claude',
   'grok':'Grok', 'agy':'Antigravity', 'codex':'Codex', 'ollama':'Ollama', 'devin':'Devin',
@@ -17,10 +17,7 @@ const names = new Map(Object.entries({
   'typescript-lsp':'TypeScript LSP', 'coderabbit':'CodeRabbit', 'postgres':'PostgreSQL',
   openrouter:'OpenRouter', deepseek:'DeepSeek', groq:'Groq', imessage:'iMessage', nvidia:'NVIDIA',
   'phantom-secrets':'Phantom Secrets', 'phantom-review':'Phantom Review', 'linkedin':'LinkedIn',
-  opencode:'OpenCode', copilot:'GitHub Copilot', qwen:'Qwen Code', 'kiro-cli':'Kiro',
-  cursor:'Cursor', goose:'Goose', cline:'Cline', droid:'Droid', kilo:'Kilo Code',
-  aider:'Aider', kimi:'Kimi', auggie:'Auggie', vibe:'Mistral Vibe',
-  openhands:'OpenHands', hermes:'Hermes', junie:'Junie', pi:'Pi', amp:'Amp',
+  'kiro-cli':'Kiro', ...connectable,
   'ashlr-ao':'Ashlr AO', 'ashlr-stack':'Ashlr Stack', 'mongodb':'MongoDB', 'vscode':'VS Code',
 }))
 export const nameOf = (id:string) => names.get(id) ?? pretty(id)

@@ -1,8 +1,12 @@
+import agents from '../../adapters/agents.json' with { type:'json' }
 import names from './labels.json' with { type:'json' }
 import type { ExecutionTarget, Job, Page, Reading, Snapshot, Uses, Worker } from './types'
 
-// The item in the menu bar reads the same file, so both use the same names.
-const {workers:providers,meters:labels}: Record<string,Record<string,string>> = names
+// The item in the menu bar reads the same files, so both use the same names.
+/** What the agents are called that `--connect` takes with nothing but a project. */
+export const connectable=Object.fromEntries(agents.flatMap(a=>'kind' in a?[[a.id,a.name]]:[])) as Record<string,string>
+const {meters:labels,...own}: Record<string,Record<string,string>> = names
+const providers={...own.workers,...connectable}
 // Characters that turn the text direction can make a line read as something else.
 export function plain(text:string){return text.replace(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g,'\ufffd')}
 /** The exact arguments, with quotes where the parts would not be clear. */

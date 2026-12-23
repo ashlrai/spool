@@ -1,99 +1,136 @@
-"""Replay a recorded session and read the catalog. No network and no account."""
+"""The table of agents, what those that were tried printed, and Muse Code from its
+documentation. No network and no account."""
 import json
+import os
 from pathlib import Path
+import shutil
+import subprocess
+import sys
 import unittest
 
-import worker
-
 ROOT = Path(__file__).resolve().parent.parent
-TABLE = json.loads((Path(__file__).with_name("agents.json")).read_text(encoding="utf-8"))
-FIXTURES = ROOT / "tests" / "agents"
+sys.path.append(str(ROOT / "tests" / "agents"))
+import record  # noqa: E402
+from test_acp import Desk, FIX  # noqa: E402
+import worker  # noqa: E402
+
+TABLE = {row["id"]: row for row in json.loads(Path(__file__).with_name("agents.json").read_text(encoding="utf-8"))}
+RECORDINGS = sorted((ROOT / "tests" / "agents").glob("*.json"))
+
+# Prints what the Muse Session Protocol 1.5 says that `muse exec --json` prints.
+# https://github.com/meta-models/muse-code-sdk/tree/main/schema/msp
+MUSE = """#!PYTHON
+import json, os, pathlib, sys
+
+def say(method, **params):
+    print(json.dumps(dict(method=method, params=dict(params, sessionId="s", sourceRange={}, viewCursor="c"))), flush=True)
+
+def item(when, kind, **more):
+    say("item/" + when, item=dict(itemId=more.pop("id", "i"), kind=kind, turnId="t", revision=1, **more))
+
+def tool(name, args, status="completed", id="call"):
+    item("started", "toolCall", id=id, status="inProgress", tool=name, callId="c", args=args)
+    item("completed", "toolCall", id=id, status=status, tool=name, callId="c", args=args, visibleOutput="PRIVATE")
+
+def end(terminal, **more):
+    say("turn/completed", turnId="t", terminal=terminal, **more)
+    print(json.dumps(dict(type="run.usage", models=[])), flush=True)
+    sys.exit(terminal != "completed")
+
+task = sys.argv[-1]
+pathlib.Path(os.environ["HOME"], ".agent/seen.json").write_text(json.dumps(sys.argv[1:]))
+say("turn/started", turnId="t", commandId="c")
+item("completed", "userMessage", status="completed", text="PRIVATE")
+exec(task.split("DO:", 1)[1].split("END", 1)[0])
+item("completed", "agentMessage", status="completed", text="Fixed the sum.", messagePhase="finalAnswer")
+end("completed", usage=dict(inputTokens=9000, outputTokens=400, cachedTokens=7000, reasoningTokens=0))
+"""
 
 
-def fixture_paths():
-    if not FIXTURES.is_dir():
-        return []
-    return sorted(FIXTURES.glob("*.json"))
+class TableTests(unittest.TestCase):
+    def test_one_line_says_all_about_an_agent(self):
+        for name, row in TABLE.items():
+            with self.subTest(name):
+                self.assertTrue(row["name"] and row["mark"])
+                if "kind" not in row:
+                    continue
+                self.assertIn(row["kind"], worker.ANY)
+                self.assertTrue(row["program"] and row["docs"].startswith("https://") and row["keep"])
+                self.assertTrue(all(folder.startswith("~/") for folder in row["keep"]))
+                # A command gets its task as one word, and the protocol carries it by itself.
+                self.assertEqual(row["args"].count("{prompt}"), row["kind"] == "command")
+                self.assertFalse(any(worker.KEYS.search(key) for key in row.get("env", [])))
+
+    def test_what_an_agent_printed_is_read_the_same_way_today(self):
+        self.assertGreater(len(RECORDINGS), 3)
+        for path in RECORDINGS:
+            with self.subTest(path.name):
+                text = path.read_text(encoding="utf-8")
+                self.assertNotRegex(text, r"/Users/|/home/|/tmp/|sk-|Bearer |@\w+\.\w")
+                kept, row = json.loads(text), TABLE[path.stem]
+                self.assertEqual((kept["agent"], kept["version"]), (row["id"], row["tried"]))
+                self.assertEqual(record.replay(row, kept), kept["expect"])
+        # Cursor worked here before the first recording was kept.
+        self.assertEqual({row["id"] for row in TABLE.values() if "tried" in row} - {path.stem for path in RECORDINGS}, {"cursor"})
 
 
-class CatalogTests(unittest.TestCase):
-    def test_one_row_is_enough_to_describe_an_agent(self):
-        ids = [row["id"] for row in TABLE["agents"]]
-        self.assertEqual(len(ids), len(set(ids)))
-        for row in TABLE["agents"]:
-            self.assertIn(row["kind"], ("builtin", "acp", "command"))
-            if row["kind"] != "builtin":
-                self.assertEqual(row["add"], "agent")
-                self.assertTrue(row["program"])
-                self.assertIn("tried", row)
+class MuseTests(Desk):
+    def muse(self, do):
+        self.program("muse", MUSE)
+        row = TABLE["muse"]
+        return self.work(do, provider=row["kind"], program=(row["program"], *row["args"]))
 
-    def test_a_tried_agent_has_a_sanitized_recording(self):
-        for row in TABLE["agents"]:
-            if row["kind"] == "builtin" or not row["tried"]:
-                continue
-            path = FIXTURES / f"{row['id']}.json"
-            self.assertTrue(path.is_file(), path)
-            recorded = json.loads(path.read_text(encoding="utf-8"))
-            self.assertEqual(recorded["agent"], row["id"])
-            blob = path.read_text(encoding="utf-8")
-            for private in ("/Users/", "/home/", "/tmp/", "sk-", "Bearer ", "OPENAI_API_KEY"):
-                self.assertNotIn(private, blob, path)
-            self.assertNotIn("\u2014", blob)
+    def test_a_job_from_its_events(self):
+        code, reply = self.muse(FIX + """
+item("started", "reasoning", id="r", status="inProgress", text="")
+item("completed", "reasoning", id="r", status="completed", text="PRIVATE")
+tool("read_file", json.dumps(dict(path="sum.py")))
+tool("shell", json.dumps(dict(command="cargo test --token PRIVATE")), "failed")
+tool("edit_file", "{broken", id="other")
+say("session/tokenUsage", turnId="t", modelId="muse-spark-1.3", usage={}, cumulative={}, promptTokens=1, totalTokens=2)
+item("completed", "agentMessage", status="completed", text="I look once more.", messagePhase="commentary")
+say("something/new", more=1)
+""")
+        self.assertEqual((code, reply), (0, {"brief": "Fixed the sum.", "edits": {"sum.py": "a + b\n"}, "tokens": 9400}))
+        self.assertEqual(self.seen[:-1], TABLE["muse"]["args"][:-1])
+        self.assertNotIn("PRIVATE", json.dumps(self.steps))
+        self.assertIn("muse-spark-1.3", [step.get("model") for step in self.steps])
+        found = {(step["kind"], step.get("target"), step.get("failed", False)) for step in self.steps if "n" in step}
+        self.assertLessEqual({("reading", "sum.py", False), ("testing", "cargo test", True), ("editing", "edit_file", False)}, found)
 
-    def test_the_model_comes_from_the_session_the_catalog_names(self):
-        row = next(item for item in TABLE["agents"] if item["id"] == "cursor")
-        session = {"models": {"currentModelId": "composer-2"}}
-        self.assertEqual(worker.answered_model(row, session), "composer-2")
-        self.assertIsNone(worker.answered_model(row, {"models": {}}))
+    def test_why_it_did_not_finish(self):
+        for error, why in (
+            (dict(kind="authRequired", message="PRIVATE"), "the agent is not signed in"),
+            (dict(kind="modelError", message="PRIVATE", quota=dict(limitKind="tierLimit", resetsAtMs=1)), "the plan of the agent is used up"),
+            (dict(kind="stepLimit", message="PRIVATE"), "the agent did not finish"),
+        ):
+            with self.subTest(why):
+                do = f'end("failed", error=dict({error!r}, retryable=False))'
+                self.program("muse", MUSE)
+                done = self.worker(do=do, provider="command", program=("muse", "exec", "{prompt}"))
+                self.assertEqual(done.returncode, 68)
+                self.assertIn(why, done.stderr)
+                self.assertNotIn("PRIVATE", done.stdout + done.stderr)
 
-    def test_plan_left_is_read_only_when_the_catalog_names_a_path(self):
-        self.assertIsNone(worker.plan_left({"plan": None}, {"left": 3}))
-        self.assertEqual(worker.plan_left({"plan": {"path": ["left"]}}, {"left": 3}), 3)
-
-    def test_recordings_replay_without_a_network(self):
-        rows = {row["id"]: row for row in TABLE["agents"]}
-        found = []
-        for path in fixture_paths():
-            recorded = json.loads(path.read_text(encoding="utf-8"))
-            row = rows[recorded["agent"]]
-            self.assertTrue(row["tried"], path)
-            self.assertEqual(recorded["kind"], row["kind"])
-            self.assertEqual(recorded["program"], row["program"])
-            model = worker.recorded_model(
-                row,
-                recorded.get("stdout") or "",
-                recorded.get("stderr") or "",
-                recorded.get("argv") or [],
-                recorded.get("env") or {},
-            )
-            self.assertEqual(model, recorded["expect"]["model"], path)
-            self.assertEqual(row.get("mark"), recorded["expect"]["mark"], path)
-            command = [
-                "python3", "-I", "worker.py", row["kind"], "--allow-remote",
-                "--project", "/tmp/project",
-            ]
-            for folder in row.get("keep") or []:
-                command += ["--keep", folder]
-            command += ["--", row["program"], *(row.get("args") or [])]
-            self.assertEqual(command[3], row["kind"])
-            self.assertIn(row["program"], command)
-            found.append(row["id"])
-        self.assertEqual(found, ["aider", "goose", "opencode", "pi"])
-
-    def test_opencode_and_goose_take_the_model_from_argv_or_env(self):
-        rows = {row["id"]: row for row in TABLE["agents"]}
-        opencode = json.loads((FIXTURES / "opencode.json").read_text(encoding="utf-8"))
-        goose = json.loads((FIXTURES / "goose.json").read_text(encoding="utf-8"))
-        self.assertIsNone(worker.recorded_model(rows["opencode"], opencode["stdout"], "", ["opencode", "run"], {}))
-        self.assertEqual(
-            worker.recorded_model(rows["opencode"], opencode["stdout"], "", opencode["argv"], {}),
-            "local/qwen2.5-coder-1.5b-instruct",
-        )
-        self.assertIsNone(worker.recorded_model(rows["goose"], goose["stdout"], goose["stderr"], goose["argv"], {}))
-        self.assertEqual(
-            worker.recorded_model(rows["goose"], goose["stdout"], goose["stderr"], goose["argv"], goose["env"]),
-            "qwen2.5-coder-1.5b-instruct",
-        )
+    def test_a_first_run_is_kept_to_hand_in(self):
+        self.program("muse", """#!/bin/sh
+[ "$1" = --version ] && echo "Muse Code 1.5.2 (abc)" && exit
+echo OK > answer.txt
+echo '{"method":"item/completed","params":{"item":{"kind":"agentMessage","text":"Done in '$HOME'/x for me@example.com."}}}'
+echo '{"method":"turn/completed","params":{"terminal":"completed","usage":{"inputTokens":7,"outputTokens":2}}}'
+""")
+        for name in ("tests/agents/record.py", "adapters/worker.py", "adapters/fence.py", "adapters/agents.json"):
+            (self.home / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(ROOT / name, self.home / name)
+        (self.home / ".config" / "muse").mkdir(parents=True)
+        env = dict(HOME=str(self.home), PATH=f"{self.kept}:{os.environ['PATH']}")
+        done = subprocess.run([sys.executable, self.home / "tests/agents/record.py", "muse"], env=env, capture_output=True, text=True)
+        self.assertIn("Muse Code 1.5.2 did it", done.stdout, done.stderr)
+        kept = json.loads((self.home / "tests/agents/muse.json").read_text())
+        self.assertEqual(kept["expect"], {"model": None, "said": "Done in ~/x for someone.", "tokens": 9})
+        table = (self.home / "adapters/agents.json").read_text()
+        self.assertEqual({row["id"]: row for row in json.loads(table)}["muse"], {**TABLE["muse"], "tried": "1.5.2"})
+        self.assertEqual(len(table.splitlines()), len((ROOT / "adapters/agents.json").read_text().splitlines()))
 
 
 if __name__ == "__main__":
