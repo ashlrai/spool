@@ -32,6 +32,7 @@ class StorageTests(unittest.TestCase):
         for folder in (self.home, self.temp, self.work):
             folder.mkdir()
         self.checks = self.root / "cache/spool/checks"
+        self.peer_checks = self.home / "spool-home/checks"
         self.precious = self.file(self.root / "precious/thesis.txt")
         env = {k: v for k, v in os.environ.items() if k in ("PATH", "SystemRoot")}
         env.update(HOME=str(self.home), USERPROFILE=str(self.home), XDG_CACHE_HOME=str(self.root / "cache"),
@@ -193,6 +194,68 @@ class StorageTests(unittest.TestCase):
         os.close(handle)
         self.assertEqual(self.freed("--free", 0, hours=3), {"checks"})
         self.assertEqual({p.name for p in built.iterdir()}, {"0", "0.lock", "0.json", "1.lock"})
+
+    def test_peer_builds_go_only_when_older_than_two_weeks(self):
+        group = self.peer_checks / "0123456789abcdef/built/unit"
+        old, recent = [self.file(group / f"{n}/target/spool") for n in range(2)]
+        for n in range(2):
+            self.file(group / f"{n}.lock", b"")
+            self.file(group / f"{n}.json", b"{}")
+        # The list can be new even if the build's files did not change.
+        recent_use = time.time() + 2 * 3600
+        os.utime(group / "1.json", (recent_use, recent_use))
+        kept = [self.file(self.peer_checks / path) for path in (
+            "bin/0123456789abcdef/built/unit/0/file",
+            "home/0123456789abcdef/built/unit/0/file",
+            "not-a-check/built/unit/0/file",
+            "0123456789abcdeg/built/unit/0/file",
+            "0123456789abcdef/built/unit/notes/file",
+            "0123456789abcdef/objects/ab/cdef",
+        )]
+        hours = 14 * 24
+        self.assertEqual(self.freed("--free", "all", hours=hours - 1), set())
+        report = self.sweep(hours=hours + 1)["kinds"]["checks"]
+        self.assertEqual(report["items"], 2)
+        self.assertTrue(0 < report["removable"] < report["bytes"])
+        self.assertTrue(old.exists())
+        self.assertEqual(self.freed("--free", 0, hours=hours + 1), {"checks"})
+        self.assertFalse(old.exists())
+        self.assertFalse((group / "0.json").exists())
+        self.assertTrue((group / "0.lock").exists())
+        self.assertTrue(recent.exists() and all(path.exists() for path in kept))
+
+    def test_old_peer_builds_stay_when_the_lock_is_held_or_missing(self):
+        group = self.peer_checks / "0123456789abcdef/built/unit"
+        held, missing = [self.file(group / f"{n}/target/spool") for n in range(2)]
+        handle = storage.hold(str(self.file(group / "0.lock", b"")))
+        try:
+            self.assertEqual(self.freed("--free", "all", hours=15 * 24), set())
+            self.assertTrue(held.exists() and missing.exists())
+        finally:
+            os.close(handle)
+        self.assertEqual(self.freed("--free", "all", hours=15 * 24), {"checks"})
+        self.assertTrue(missing.exists())
+
+    @unittest.skipUnless(POSIX, "links")
+    def test_peer_builds_are_not_followed_through_links(self):
+        build = self.peer_checks / "0123456789abcdef/built/unit/0"
+        self.file(build / "target/spool")
+        self.file(build.with_suffix(".lock"), b"")
+        self.file(build.with_suffix(".json"), b"{}")
+        (build / "outside").symlink_to(self.precious.parent, target_is_directory=True)
+        elsewhere = self.root / "elsewhere"
+        for path in (self.peer_checks.parent, self.peer_checks, *reversed(build.parents[:3]), build):
+            with self.subTest(path=path):
+                path.rename(elsewhere)
+                path.symlink_to(elsewhere, target_is_directory=True)
+                try:
+                    self.assertNotIn("checks", self.sweep("--free", "all", hours=15 * 24)["kinds"])
+                    self.assertTrue((build / "target/spool").exists())
+                finally:
+                    path.unlink()
+                    elsewhere.rename(path)
+        self.assertEqual(self.freed("--free", "all", hours=15 * 24), {"checks"})
+        self.assertFalse(build.exists())
 
     def test_a_folder_for_one_program_goes_once_nobody_holds_its_lock(self):
         folder = self.made()
