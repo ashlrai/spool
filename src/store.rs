@@ -122,18 +122,34 @@ pub(crate) fn sync_directory(_dir: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Part of what every command says that finds another one at its work.
+pub(crate) const BUSY: &str = "busy, another coordinator holds the lock";
+
+fn lock_file(path: &Path) -> std::io::Result<File> {
+    let mut file = File::options();
+    file.read(true).write(true).create(true).truncate(false);
+    file.open(path)
+}
+
 pub fn lock(path: &Path) -> Result<File> {
-    let f = File::options()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(path)?;
+    let f = lock_file(path)?;
     match patiently(|| f.try_lock()) {
         Ok(()) => Ok(f),
-        Err(fs::TryLockError::WouldBlock) => bail!("busy, another coordinator holds the lock"),
+        Err(fs::TryLockError::WouldBlock) => bail!(BUSY),
         Err(e) => Err(e.into()),
     }
+}
+
+/// Waits until nobody else has this lock.
+pub(crate) fn wait(path: &Path) -> Result<File> {
+    let f = lock_file(path)?;
+    f.lock()?;
+    Ok(f)
+}
+
+/// Whether somebody has this lock. That the file is there says nothing.
+pub(crate) fn held(path: &Path) -> bool {
+    File::open(path).is_ok_and(|f| matches!(f.try_lock_shared(), Err(fs::TryLockError::WouldBlock)))
 }
 
 /// Hold a lock file together with other readers.
@@ -248,8 +264,8 @@ impl Reservation {
         };
         let works = crate::activity::alive(&dir);
         let late = self.until.is_some_and(|end| end <= now());
-        if works && !late {
-            return true;
+        if works != late {
+            return works;
         }
         match own_record(&dir, run) {
             // While a computer sleeps its calls stand still, so the Spool that

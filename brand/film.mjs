@@ -2,7 +2,7 @@
 // for its four shapes and writes them down as an SVG, so it stays sharp at any
 // size, and a still for people who asked for less motion. The still is also what
 // shows where somebody shares a link to the site.
-// Serve site/ first, then: node brand/film.mjs http://127.0.0.1:4173/
+// First run node site/build.mjs and serve site/out/, then: node brand/film.mjs http://127.0.0.1:4173/
 import { createRequire } from 'node:module'
 import { readFileSync, writeFileSync } from 'node:fs'
 const { chromium } = createRequire(new URL('../desktop/', import.meta.url))('@playwright/test')

@@ -258,23 +258,25 @@ impl Hub<'_> {
             let Assignment { agent, id } = target;
             sub.check(assigned(team, id, agent)?)?;
             let p = team.proposals.get_mut(id).context("proposal not found")?;
-            let sha = hash(&sub)?;
+            // The same answer may come back another way. Keep the first receipt.
             let replayed = p.submission_sha256.is_some();
             if replayed {
                 ensure!(
-                    p.submission_sha256.as_ref() == Some(&sha),
+                    p.submission
+                        .as_ref()
+                        .is_some_and(|first| first.edits == sub.edits),
                     "a different proposal already exists"
                 );
             } else {
                 ensure!(p.status == Status::Offered, "proposal already claimed");
                 p.status = Status::Submitted;
                 p.source = Some(sub.source.clone());
-                p.submission_sha256 = Some(sha.clone());
+                p.submission_sha256 = Some(hash(&sub)?);
                 p.submission = Some(sub);
             }
             let row = if mcp {
                 json!({"version":1,"agent":agent,"id":id,"request_sha256":p.request_sha256,
-                       "submission_sha256":sha,"status":"submitted","replayed":replayed})
+                       "submission_sha256":p.submission_sha256,"status":"submitted","replayed":replayed})
             } else {
                 p.row(id)?
             };
@@ -282,9 +284,14 @@ impl Hub<'_> {
         })
     }
 
-    // Refuse a wrong status before the capture and the diff, not after them.
+    // Refuse a wrong status or recorded pin before the capture and the diff.
     // Callers rely on a ready status and on a recorded pin matching the review.
-    fn inspect(&self, id: &str, ready: &[Status]) -> Result<(Record, review::Review)> {
+    fn inspect(
+        &self,
+        id: &str,
+        ready: &[Status],
+        expected: Option<&str>,
+    ) -> Result<(Record, review::Review)> {
         let original = get(self.pool, self.state)?;
         let p = original.proposals.get(id).context("unknown proposal")?;
         let offer = assigned(&original, id, &p.agent)?;
@@ -295,6 +302,10 @@ impl Hub<'_> {
         ensure!(
             ready.contains(&p.status),
             "no submission ready for this step"
+        );
+        ensure!(
+            expected.is_none() || p.review_sha256.as_deref() == expected,
+            "a verified, current proposal is required"
         );
         let sub = p.submission.as_ref().context("missing edits")?;
         let review = review::inspect(self.pool, self.state, &offer.mission_path, offer, sub)?;
@@ -316,7 +327,7 @@ impl Hub<'_> {
 
     pub(super) fn review(&self, id: &str) -> Result<Value> {
         let ready = [Status::Submitted, Status::Failed, Status::Verified];
-        let (p, review) = self.inspect(id, &ready)?;
+        let (p, review) = self.inspect(id, &ready, None)?;
         let mut view = review.preview();
         view["pool_sha256"] = json!(hash(self.pool)?);
         view["id"] = json!(id);
@@ -343,7 +354,7 @@ impl Hub<'_> {
     pub(super) fn verify(&self, id: &str, expected: &str) -> Result<Value> {
         let _tools = crate::upkeep::using_tools(self.state)?;
         let _lease = self.lease(id)?;
-        let (before, review) = self.inspect(id, &[Status::Submitted])?;
+        let (before, review) = self.inspect(id, &[Status::Submitted], None)?;
         ensure!(
             review.digest() == expected,
             "review required or already attempted"
@@ -393,11 +404,7 @@ impl Hub<'_> {
     }
 
     pub(super) fn patch(&self, id: &str, expected: &str) -> Result<Value> {
-        let (p, review) = self.inspect(id, &[Status::Verified])?;
-        ensure!(
-            p.review_sha256.as_deref() == Some(expected),
-            "a verified, current proposal is required"
-        );
+        let (_, review) = self.inspect(id, &[Status::Verified], Some(expected))?;
         let patch = review.patch()?;
         Ok(json!({"id":id,"patch":patch,"patch_sha256":digest(patch.as_bytes())}))
     }

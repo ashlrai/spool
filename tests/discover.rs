@@ -846,6 +846,60 @@ fn too_small_a_profile_budget_names_the_amount_that_works() {
 }
 
 #[test]
+fn out_of_range_profile_values_are_named_and_correcting_them_recovers() {
+    let d = suite(&[(&["a"], 1), (&["b"], 1)], 2, 2);
+    let original = d.read("suite.json");
+    for (key, bad, fix) in [
+        ("version", 2, "set version to 1"),
+        ("max_jobs", 5000, "max_jobs to 1–4096"),
+        ("backlog", 0, "backlog to 1–64"),
+    ] {
+        d.edit("suite.json", |p| p[key] = json!(bad));
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(d.root())
+            .arg("queue")
+            .args(SUITE)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(out.status.code(), Some(2), "{stderr}");
+        for expected in ["suite.json", &format!("{key} {bad}"), fix] {
+            assert!(stderr.contains(expected), "{stderr}");
+        }
+        d.write("suite.json", &original);
+    }
+    assert!(!d.root().join("checks").exists());
+    assert_eq!(d.run(SUITE)["counts"], json!({"queued":2}));
+}
+
+#[test]
+fn an_invalid_mission_selection_names_the_profile_and_correcting_it_recovers() {
+    let d = suite(&[(&["a"], 1)], 2, 2);
+    let original = d.read("suite.json");
+    for (key, value) in [
+        ("mission", json!("job-0.json")),
+        ("missions", json!([])),
+        ("missions", json!(vec!["job-0.json"; 33])),
+    ] {
+        d.edit("suite.json", |p| p[key] = value);
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(d.root())
+            .arg("queue")
+            .args(SUITE)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(out.status.code(), Some(2), "{stderr}");
+        for expected in ["suite.json", "must choose one mission or 1–32"] {
+            assert!(stderr.contains(expected), "{stderr}");
+        }
+        d.write("suite.json", &original);
+    }
+    assert!(!d.root().join("checks").exists());
+    assert_eq!(d.run(SUITE)["counts"], json!({"queued":1}));
+}
+
+#[test]
 fn discovery_refusals_name_the_mission_and_missing_requirement() {
     for (bad, expected, other) in [
         (

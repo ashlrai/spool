@@ -178,6 +178,27 @@ class SourceTests(unittest.TestCase):
         with self.assertRaisesRegex(Stop, "unsupported_lockfile"):
             Builder.npm_cache(lock, home, self.output)
 
+    def test_npm_content_that_several_folders_share_is_copied_once(self):
+        home, packages, paths = self.root / "operator", {}, {}
+        for name in ("x", "y"):
+            data = name.encode("ascii")
+            checksum = hashlib.sha512(data).digest()
+            key = checksum.hex()
+            path = Path(".npm/_cacache/content-v2/sha512") / key[:2] / key[2:4] / key[4:]
+            (home / path).parent.mkdir(parents=True)
+            (home / path).write_bytes(data)
+            paths[path] = data
+            spec = {"resolved": f"https://registry.npmjs.org/{name}/-/{name}.tgz",
+                    "integrity": "sha512-" + base64.b64encode(checksum).decode()}
+            packages[f"node_modules/{name}"] = packages[f"node_modules/z/node_modules/{name}"] = spec
+        lock = self.root / "package-lock.json"
+        lock.write_text(json.dumps({"packages": packages}))
+        with patch.object(Builder, "copy_cache", wraps=Builder.copy_cache) as copy:
+            Builder.npm_cache(lock, home, self.output)
+        self.assertEqual(copy.call_count, 2)
+        for path, data in paths.items():
+            self.assertEqual((self.output / path).read_bytes(), data)
+
     def test_npm_packages_cannot_be_placed_outside_node_modules(self):
         spec = {"resolved": "https://registry.npmjs.org/x/-/x.tgz",
                 "integrity": "sha512-" + base64.b64encode(hashlib.sha512(b"pinned").digest()).decode()}
@@ -188,6 +209,20 @@ class SourceTests(unittest.TestCase):
             lock.write_text(json.dumps({"packages": {key: spec}}))
             with self.subTest(key=key), self.assertRaisesRegex(Stop, "unsupported_lockfile"):
                 Builder.npm_cache(lock, self.root, self.output)
+
+    def test_a_damaged_or_outdated_lockfile_is_reported_as_unsupported(self):
+        lock, cargo = self.root / "desktop/package-lock.json", self.root / "Cargo.lock"
+        lock.parent.mkdir()
+        cases = [(lock, body) for body in ('{"packages"', '{"lockfileVersion":1}', "[]",
+                                           '{"packages":{"node_modules/x":null}}')]
+        if sys.version_info >= (3, 11):
+            cases += [(cargo, body) for body in ("[[package", '[[package]]\nname = "x"\n', "version = 4\n")]
+        for file, body in cases:
+            lock.write_text('{"packages":{}}')
+            file.write_text(body)
+            with self.subTest(file=file.name, body=body), patch.object(Builder, "run"), \
+                    self.assertRaisesRegex(Stop, "unsupported_lockfile"):
+                Builder.preflight(self.root, self.root / "operator", self.output, {})
 
     def test_offline_preflight_uses_no_operator_config_or_unverified_scripts(self):
         home, fresh = self.root / "operator", self.root / "fresh"

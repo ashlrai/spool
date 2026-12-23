@@ -80,6 +80,11 @@ fn guidance(
         )
     } else if count(q, "running") > 0 {
         ("working", "Follow active jobs with spool queue status.")
+    } else if q["kept"].is_object() && q["consumer_active"] == false {
+        (
+            "between_shifts",
+            "The next shift starts by itself. See when with spool service status.",
+        )
     } else if count(q, "queued") + waits + q["ready_plans"].as_u64().unwrap_or(0) > 0
         && q["consumer_active"] == false
     {
@@ -193,7 +198,8 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     for (key, r) in &pool.resources {
         let g = &pool.groups[&r.group];
         let (kind, provider) = integrations::adapter(r, &g.billing);
-        let tool = r.argument(|a| a.ends_with("worker.py"));
+        // Another program's arguments are private, even if its name ends alike.
+        let tool = r.argument(|a| a.rsplit(['/', '\\']).next() == Some("worker.py"));
         let model = r
             .follow
             .as_ref()

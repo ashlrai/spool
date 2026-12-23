@@ -47,8 +47,11 @@ def packet(args, action, reviewed=None):
            args.expect_pool, action, "--id", args.id]
     if action == "claim":
         cmd.extend(["--expect", args.expect])
-    completed = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                               stderr=subprocess.DEVNULL, cwd="/", env={}, timeout=10, check=False)
+    try:
+        completed = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                   stderr=subprocess.DEVNULL, cwd="/", env={}, timeout=10, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        raise Hold("engine_unavailable") from None
     check(completed.returncode == 0, "local_hold")
     check(len(completed.stdout) <= 32 * 1024)
     try:

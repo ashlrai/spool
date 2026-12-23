@@ -9,11 +9,11 @@ mod chat;
 mod http;
 
 use crate::{
-    Permissions, activity, compute, fleet, overview,
+    Permissions, activity, compute, factories, fleet, overview,
     queue::{self, improve},
     show::pick,
     spec::{self, Pool, identifier},
-    store::{lock, now, save},
+    store::{held, lock, now, save},
     transport,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
-    io::{BufRead, BufReader, IsTerminal, Read, Write},
+    io::{BufRead, BufReader, ErrorKind, IsTerminal, Read, Write},
     net::{Ipv4Addr, TcpListener},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
@@ -484,8 +484,7 @@ fn blocks(rows: &[String]) -> String {
 }
 
 fn serving(state: &Path) -> bool {
-    fs::File::open(state.join("remote-serve.lock"))
-        .is_ok_and(|f| matches!(f.try_lock_shared(), Err(fs::TryLockError::WouldBlock)))
+    held(&state.join("remote-serve.lock"))
 }
 
 fn devices(state: &Path) -> Result<Value> {
@@ -580,8 +579,16 @@ fn serve(options: Serve, state: &Path, pool: &Path) -> Result<Value> {
     let _one = lock(&state.join("remote-serve.lock")).context("already serving this factory")?;
     // Loopback only. Reaching it from anywhere else takes a private network
     // that the operator set up themself.
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, options.port))
-        .with_context(|| format!("port {} is in use", options.port))?;
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, options.port)).map_err(|err| {
+        let why = match err.kind() {
+            ErrorKind::AddrInUse => "is in use",
+            _ => "could not be opened",
+        };
+        anyhow::Error::new(err).context(format!(
+            "port {} {why}. Pass another --port, and the same one to pair and connect",
+            options.port
+        ))
+    })?;
     let port = listener.local_addr()?.port();
     let attached = options.attached;
     let server = Arc::new(Server {
@@ -986,13 +993,9 @@ impl Server {
             row["trouble"] = json!(ship["why"].is_string());
             row
         });
-        let name = self
-            .pool
-            .parent()
-            .and_then(Path::file_name)
-            .map(|n| n.to_string_lossy());
+        let (name, elsewhere) = factories::beside(&self.pool);
         Ok(json!({
-            "version":1, "as_of":report["as_of"], "name":name,
+            "version":1, "as_of":report["as_of"], "name":name, "elsewhere":elsewhere,
             "queue":pick(queue, &["counts","units","paused","stopping","consumer_active","awake","storage"]),
             "jobs":jobs, "allowances":allowances, "runs":live["runs"],
             "workers":rows("workers", &["group","billing","kind","provider","windows","peer","signed_out"]),

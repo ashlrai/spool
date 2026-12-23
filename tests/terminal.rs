@@ -226,6 +226,16 @@ fn help_and_mistakes_lead_to_the_next_command() {
 }
 
 #[test]
+fn a_mistyped_command_cannot_steer_the_terminal() {
+    let dir = tempfile::tempdir().unwrap();
+    let (code, shown) = run(dir.path(), true, &["\u{1b}[2J\u{202e}zzz"]);
+    assert_eq!(code, 2, "{shown:?}");
+    let said = "there is no command \u{fffd}[2J\u{fffd}zzz";
+    assert!(shown.contains(said), "{shown:?}");
+    assert!(!shown.contains(['\u{1b}', '\u{202e}']), "{shown:?}");
+}
+
+#[test]
 fn two_wrong_letters_in_a_command_still_lead_to_the_closest_one() {
     let dir = tempfile::tempdir().unwrap();
     let (code, shown) = run(dir.path(), false, &["statid"]);

@@ -625,6 +625,24 @@ fn covered_challenges_allow_offline_practice_but_never_generate_a_duplicate_patc
 }
 
 #[test]
+fn covered_challenge_points_to_the_list_of_open_ones() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let seeds: Value = serde_json::from_str(SEEDS).unwrap();
+    let case = json!({"version":1,"challenge":"alias-2","values":seeds["alias-2"]});
+    fs::write(root.join("case.json"), case.to_string()).unwrap();
+    let prepare = ["community", "prepare", "alias-2", "work"];
+    let check = ["community", "check", "case.json", "--patch"];
+    for args in [&prepare[..], &check[..]] {
+        assert_eq!(
+            refusal(root, args),
+            "challenge is already covered in this build. Run `spool community list` to find an open one."
+        );
+    }
+    assert!(!root.join("work").exists());
+}
+
+#[test]
 fn a_size_that_is_not_open_yet_can_be_checked_but_not_published() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();

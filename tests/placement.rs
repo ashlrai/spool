@@ -401,6 +401,42 @@ fn forecast_does_not_read_older_repeats_of_a_timed_repair() {
 }
 
 #[test]
+fn forecast_reads_a_repeated_input_of_another_family_once() {
+    let mut f = Fleet::new();
+    f.pool["groups"]["a"]["limit"] = json!(20);
+    f.submit("mine", json!({"goal":"one","allow_resources":["a"]}));
+    f.drain();
+    let jobs = ["first", "second", "newest"];
+    for job in jobs {
+        f.submit(
+            job,
+            json!({"goal":"one","family":"other","allow_resources":["a"]}),
+        );
+        f.drain();
+        assert_eq!(f.cli(&["queue", "status", job])["status"], "verified");
+    }
+    // Plan for the first family again. This job stays queued.
+    f.submit("later", json!({"goal":"one","allow_resources":["a"]}));
+    // Every missing mission that is read adds one to the unreadable count.
+    let damage = |job: &str| {
+        let path = format!(".spool/queue/jobs/{job}/mission.json");
+        fs::remove_file(f.dir.path().join(path)).unwrap();
+    };
+    for job in &jobs[..2] {
+        damage(job);
+    }
+    let args = ["plan", "m.json", "--forecast", "--all-in", "--live"];
+    let plan = f.cli(&args);
+    assert_eq!(plan["forecast"]["unreadable"], 0);
+    // The same goal in this family is another input and still counts.
+    assert_eq!(plan["forecast"]["actions"]["a"]["tasks"], 1);
+    assert_eq!(plan["forecast"]["actions"]["a"]["verified"], 1);
+    // Without a readable newest mission, the older ones are still needed.
+    damage(jobs[2]);
+    assert_eq!(f.cli(&args)["forecast"]["unreadable"], 3);
+}
+
+#[test]
 fn forecast_reports_a_failed_check_with_contradictory_times() {
     let mut f = Fleet::new();
     f.pool["groups"]["a"]["limit"] = json!(20);
@@ -702,6 +738,27 @@ fn jobs_for_a_used_up_plan_do_not_hide_the_peer_behind_them() {
         assert_eq!(job["writer"], writer, "{id}");
     }
     assert_eq!(f.cli(&["queue", "status", "spent0"])["status"], "blocked");
+    assert_eq!(f.cli(&["usage"])["spent"], json!({"a":1,"b":1,"c":1}));
+}
+
+#[test]
+fn a_job_for_a_used_up_plan_does_not_hide_who_covers_an_earlier_deadline() {
+    let mut f = wave();
+    f.pool["groups"]["a"]["expires_at"] = json!(4_102_444_800_u64);
+    f.pool["groups"]["b"]["expires_at"] = json!(4_102_445_100_u64);
+    let args = ["--jobs", "2", "--all-in", "--live"];
+    f.add("use", &["c"]);
+    assert_eq!(f.work(&args)["counts"], json!({"verified":1}));
+    f.add("flex", &["a", "b"]);
+    f.add("spent", &["c"]);
+    f.add("narrow", &["a"]);
+    f.work(&args);
+    for (id, writer) in [("flex", "b"), ("narrow", "a")] {
+        let job = f.cli(&["queue", "status", id]);
+        assert_eq!(job["status"], "verified", "{id}");
+        assert_eq!(job["writer"], writer, "{id}");
+    }
+    assert_eq!(f.cli(&["queue", "status", "spent"])["status"], "blocked");
     assert_eq!(f.cli(&["usage"])["spent"], json!({"a":1,"b":1,"c":1}));
 }
 

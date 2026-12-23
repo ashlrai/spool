@@ -5,7 +5,7 @@ use crate::{checks, spec::Map, storage::Folder};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Component, Path, PathBuf},
     process::{Child, Command, Stdio},
@@ -199,6 +199,58 @@ fn descend(top: &Path, at: &Path, into: &mut BTreeMap<String, Vec<u8>>) -> Resul
     Ok(())
 }
 
+/// The same command for the new and changed tests alone, where Cargo runs them.
+/// Nothing else has to be built and run to see that they fail without the
+/// change. None where the text of a test file does not name them.
+fn alone(
+    command: &[String],
+    was: &BTreeMap<String, Vec<u8>>,
+    is: &BTreeMap<String, Vec<u8>>,
+    tests: &[String],
+) -> Option<Vec<String>> {
+    let cargo = Path::new(command.first()?).file_stem()? == "cargo" && command.get(1)? == "test";
+    if !cargo || command.iter().any(|arg| arg == "--") {
+        return None;
+    }
+    let (mut names, mut programs) = (vec![], BTreeSet::new());
+    for file in tests {
+        let [old, new] = [was, is].map(|files| {
+            let text = String::from_utf8_lossy(files.get(file).map_or(&[], Vec::as_slice));
+            let each = text.split("#[test]").skip(1);
+            each.map(|t| t.trim().to_owned()).collect::<BTreeSet<_>>()
+        });
+        for test in new.difference(&old) {
+            let name = test.split_once("fn ")?.1;
+            names.push(name[..name.find(['(', '<'])?].trim().to_owned());
+            programs.insert(Path::new(file).file_stem()?.to_str()?);
+        }
+    }
+    if names.is_empty() {
+        return None;
+    }
+    let named = |program: &&str| {
+        command
+            .windows(2)
+            .any(|w| w[0] == "--test" && w[1] == **program)
+    };
+    let mut short = vec![];
+    if programs.iter().all(named) {
+        let mut args = command.iter().map(String::as_str);
+        while let Some(arg) = args.next() {
+            match arg {
+                "--bin" | "--test" => _ = args.next(),
+                "--bins" | "--lib" => {}
+                _ => short.push(arg),
+            }
+        }
+        short.extend(programs.into_iter().flat_map(|program| ["--test", program]));
+    } else {
+        short.extend(command.iter().map(String::as_str));
+    }
+    short.push("--");
+    Some(short.into_iter().map(str::to_owned).chain(names).collect())
+}
+
 /// The change, then the same without it, inside one commit of the project. The
 /// second build starts from the first, so only what differs is built again.
 fn within(opts: &Options, here: &Path) -> Result<Option<&'static str>> {
@@ -218,11 +270,18 @@ fn within(opts: &Options, here: &Path) -> Result<Option<&'static str>> {
         return Ok(None);
     }
     let mut without = gather(&opts.original)?;
+    let alone = alone(&opts.command, &without, &own, &opts.test_file);
     for name in &opts.test_file {
         without.insert(name.clone(), own[name].clone());
     }
     kept.lay(&source, &files, &without)?;
-    Ok(passes(&opts.command, &kept.dir, opts.seconds)?.then_some("test-proves-nothing"))
+    // They can pass where an older test fails that uses a changed helper.
+    for command in alone.iter().chain([&opts.command]) {
+        if !passes(command, &kept.dir, opts.seconds)? {
+            return Ok(None);
+        }
+    }
+    Ok(Some("test-proves-nothing"))
 }
 
 fn refusal(opts: &Options) -> Result<Option<&'static str>> {

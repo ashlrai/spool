@@ -461,6 +461,24 @@ fn an_unusable_expected_model_is_refused_before_any_inventory() {
 }
 
 #[test]
+fn a_wrong_worker_is_named_with_the_workers_to_select() {
+    let mut f = Setup::new();
+    let mut spare = f.1["resources"]["worker"].clone();
+    spare["disabled"] = json!(true);
+    f.1["resources"]["spare"] = spare;
+    f.1["actions"]["spare"] = json!({"writer":"spare"});
+    let words = "models --refresh --qualify --live --resource";
+    for id in ["wroker", "spare"] {
+        let error = f.command(&format!("{words} {id}"), 2).to_string();
+        let next = format!("Cannot check {id}, select an enabled, tracked worker: worker");
+        assert!(error.contains(&next), "{error}");
+        assert!(f.events().is_empty(), "{id}");
+    }
+    let r = f.run(&format!("{words} worker"));
+    assert_eq!(r["checks"]["worker"]["status"], "verified", "{r}");
+}
+
+#[test]
 fn a_paused_check_with_a_future_timestamp_is_due_again() {
     let f = Setup::new();
     let first = f.run("models --refresh --qualify --live");
@@ -527,6 +545,29 @@ fn a_damaged_model_cache_names_the_file_and_the_next_step() {
     fs::remove_file(&cache_path).unwrap();
     let again = f.run("models --refresh");
     assert_eq!(again["tracks"]["worker"]["candidate"], "example-1");
+}
+
+#[test]
+fn a_refresh_with_nothing_due_does_not_save_the_cache_again() {
+    let f = Setup::new();
+    let first = f.run("models --refresh");
+    let key = first["pool_sha256"].as_str().unwrap();
+    let cache_path = f.path().join(".spool").join(format!("models-{key}.json"));
+    // Any save drops the leading blank line, so it marks an untouched file.
+    let marked = format!("\n{}", fs::read_to_string(&cache_path).unwrap());
+    let mut saves = 0;
+    for _ in 0..3 {
+        fs::write(&cache_path, &marked).unwrap();
+        f.run("models --refresh --if-due");
+        saves += usize::from(fs::read_to_string(&cache_path).unwrap() != marked);
+    }
+    assert_eq!(saves, 0);
+    assert_eq!(f.events(), "inventory\n");
+    f.inventory("example-2", true);
+    f.run("models --refresh");
+    assert_ne!(fs::read_to_string(&cache_path).unwrap(), marked);
+    let saved = f.run("models");
+    assert_eq!(saved["tracks"]["worker"]["candidate"], "example-2");
 }
 
 #[test]

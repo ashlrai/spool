@@ -98,6 +98,24 @@ const FILES: &[(&str, &str)] = &[
 ];
 
 #[test]
+fn without_a_plan_it_says_how_to_get_one() {
+    let repo = Repo::plain(FILES);
+    for (args, how) in [
+        (&["check"][..], "Write one with `spool check --write`"),
+        (&["check", "--commit", "HEAD"][..], "`, then commit it"),
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .args(args)
+            .current_dir(repo.root())
+            .env("XDG_CACHE_HOME", repo.0.path().join("cache"))
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && said.contains(how), "{said}");
+    }
+}
+
+#[test]
 fn only_what_a_change_touches_runs_again() {
     let repo = Repo::new(each(), FILES);
     let (ok, first) = repo.check(&[]);
@@ -241,6 +259,20 @@ fn a_flaky_pass_is_reported_and_has_to_be_earned_again() {
     assert_eq!(said["unsteady"], json!([{"id":"flaky","end":"too soon"}]));
     let (_, again) = repo.check(&[]);
     assert_eq!((&again["known"], &again["ran"]), (&json!(0), &json!(1)));
+}
+
+#[test]
+fn a_check_whose_time_was_up_gets_twice_as_long_alone() {
+    let check = |id: &str, takes: &str, seconds: u64| json!({"id":id,"run":["sleep",takes],"needs":["*"],"seconds":seconds});
+    let repo = Repo::new(
+        json!([check("busy", "2.5", 2), check("stuck", "60", 1)]),
+        &[],
+    );
+    let (ok, said) = repo.check(&[]);
+    assert!(!ok);
+    assert_eq!(said["unsteady"][0]["id"], "busy", "{said}");
+    assert_eq!(said["failed"][0]["id"], "stuck");
+    assert_eq!(said["failed"].as_array().unwrap().len(), 1);
 }
 
 #[test]

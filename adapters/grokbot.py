@@ -16,6 +16,7 @@ import time
 SWIFT = Path(__file__).resolve().with_suffix(".swift")
 ID = re.compile("gb-[0-9a-f]{32}")
 STATES = {"ok", "partial", "not_running", "permission_unavailable", "not_visible", "unsupported", "failed"}
+FIELDS = {"version", "observed_at", "source", "state", "hierarchy", "members", "links", "truncated"}
 MAX_PACKET = 65536
 
 
@@ -42,7 +43,7 @@ def unique(pairs):
 def validate(raw, now):
     require(len(raw) <= MAX_PACKET)
     data = json.loads(raw.decode("utf8"), object_pairs_hook=unique, parse_constant=lambda _: require(False))
-    require(isinstance(data, dict) and data.keys() == empty("failed").keys())
+    require(isinstance(data, dict) and data.keys() == FIELDS)
     require(type(data["version"]) is int and data["version"] == 1
             and type(data["observed_at"]) is int and abs(now - data["observed_at"]) <= 30
             and data["source"] == "accessibility" and isinstance(data["state"], str) and data["state"] in STATES
@@ -69,7 +70,10 @@ def observe():
     options = dict(env={"PATH": "/usr/bin:/bin"}, cwd="/", stderr=subprocess.DEVNULL)
     try:
         # A broken install is not an unsupported host.
-        require(SWIFT.is_file() and not SWIFT.is_symlink())
+        if SWIFT.is_symlink() or not SWIFT.is_file():
+            print("grokbot.swift is missing or is a link; restore the file beside grokbot.py, then retry",
+                  file=sys.stderr)
+            raise Invalid()
         tools = subprocess.run(["/usr/bin/xcode-select", "--print-path"], **options,
                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, timeout=2, check=False)
         # A check killed by a signal says nothing about the host.

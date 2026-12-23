@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useMemo, useState } from 'react'
 import { ArrowUpRight, BookOpen, Check, ChevronRight, ClipboardCheck, FileCode2, FileDiff, Gauge, ListTodo, MessageSquareText, Plus, RefreshCw } from 'lucide-react'
-import { absolute, count, currentJobs, elapsed, formatNum, jobName, jobWaits, needsYou, recent, time, toReview, views, waitingJobs, waits, workerName } from './model'
+import { absolute, count, currentJobs, elapsed, failing, formatNum, jobName, jobWaits, needsYou, recent, running, time, toReview, views, waitingJobs, waits, workerName } from './model'
 import type { Job, Page, Snapshot } from './types'
 import type { App } from './useSpool'
 import { Bars } from './Bars'
@@ -47,8 +47,9 @@ export function Home({app,left,panels,customize}:{app:App;left:number;panels:Pan
     allowances:<section><div className="sectionHead"><h2>Resource pool</h2><More page="usage" app={app}/></div>
       <SpoolRack s={s} now={app.now}/></section>,
     work:<section><div className="sectionHead"><h2>Recent work</h2><More page="queue" app={app}/></div>
-      {/* What an agent has right now stands above, under Working now. */}
-      <JobList app={app} jobs={recent(currentJobs(s)).filter(j=>!busy||!j.calling).slice(0,5)}/></section>,
+      {/* What an agent has right now stands above, under Working now.
+          What was done stays here when the pool file changes, as the counts above do. */}
+      <JobList app={app} jobs={recent(s.queue.jobs).filter(j=>!busy||!j.calling).slice(0,5)}/></section>,
   }
   return <div className="view">
     <div className="intro hero">
@@ -58,7 +59,7 @@ export function Home({app,left,panels,customize}:{app:App;left:number;panels:Pan
         <Summary app={app} left={left}/></div>
       <Loop app={app} agents={agents}/>
     </div>
-    {!app.session?.access.trusted&&<button className="noticeRow" onClick={()=>app.open({type:'access'})}>These are saved results. Review access to run agents or check usage.</button>}
+    {!app.session?.access.trusted&&!app.session?.changed&&<button className="noticeRow" onClick={()=>app.open({type:'access'})}>You can only look at this factory until you trust its pool file. Review access to run agents or check usage.</button>}
     {needs.length>0&&<div className="needs">{needs.map(([text,go])=><button key={text} className="noticeRow warn" onClick={go}>{text}</button>)}</div>}
     {busy&&<WorkingNow app={app}/>}
     {panels.map(id=><Fragment key={id}>{sections[id]}</Fragment>)}
@@ -105,11 +106,13 @@ function Timeline({s,now}:{s:Snapshot;now:number}){
 /** What the queue does now, in one sentence. */
 function queueSays(s:Snapshot){
   const q=s.queue, at=q.counts.running??0, left=waitingJobs(s), wait=left===1?' waits':' wait'
+  const kept=q.kept?'The queue runs until you stop it. ':''
   if(q.paused)return 'New work is paused. Jobs at work go on, and no other starts.'
-  if(!q.consumer_active)return 'The queue is not running. '+(left?count(left,'job')+wait+' for it.':'No job waits.')
+  if(failing(s))return 'The queue failed, and Spool keeps trying until you stop it: '+failing(s)
+  if(!running(s))return 'The queue is not running. '+(left?count(left,'job')+wait+' for it.':'No job waits.')
   if(q.stopping)return 'The queue stops once the agents at work are done.'
-  if(!at)return 'The queue is running. '+(left?count(left,'job')+wait+' for an agent.':'It waits for a job.')
-  return count(at,'job')+(at===1?' is':' are')+' at work. '+(left?formatNum(left)+wait+' for an agent.':'No other waits.')
+  if(!at)return (kept||'The queue is running. ')+(left?count(left,'job')+wait+' for an agent.':'It waits for a job.')
+  return kept+count(at,'job')+(at===1?' is':' are')+' at work. '+(left?formatNum(left)+wait+' for an agent.':'No other waits.')
 }
 export function Work({app,changes=false}:{app:App;changes?:boolean}){
   const s=app.snapshot!, q=s.queue

@@ -123,14 +123,25 @@ pub(in crate::queue) fn prepare<'a>(
 
 // Identical inputs need one verdict. The job ID binds the mission, sources,
 // verifier and pool, so a differing sibling still runs its own check.
-fn share_clean(feeds: &mut [Prepared<'_>], from: usize, index: usize, job: &str) -> Result<()> {
+fn share_verdict(
+    feeds: &mut [Prepared<'_>],
+    from: usize,
+    index: usize,
+    job: &str,
+    failed: bool,
+) -> Result<()> {
     let paths = feeds[from].template.targets[index].paths().to_owned();
     for peer in feeds.iter_mut() {
         for i in 0..peer.template.targets.len() {
             if peer.template.targets[i].paths() == paths.as_slice()
                 && format!("find-{}", hash(&peer.template.snapshot(i)?.identity)?) == job
             {
-                peer.scanner.clean.insert(i, job.to_owned());
+                let verdicts = if failed {
+                    &mut peer.scanner.check_errors
+                } else {
+                    &mut peer.scanner.clean
+                };
+                verdicts.insert(i, job.to_owned());
             }
         }
     }
@@ -153,16 +164,22 @@ fn rotate(feeds: &mut [Prepared<'_>]) -> Result<()> {
                     break;
                 }
                 let index = feed.items.len();
-                let known = feed.scanner.clean.get(&index).cloned();
+                let known_clean = feed.scanner.clean.get(&index).cloned();
+                let known_error = feed.scanner.check_errors.get(&index).cloned();
                 let mut item = feed.scanner.inspect(&feed.template, index, &mut feed.cap)?;
                 item["target"] = json!(index + 1);
                 let queued = item["state"] == "queued";
+                let failed = item["state"] == "check_error";
                 feed.items.push(item);
-                let clean = feed.scanner.clean.get(&index).cloned();
-                if clean != known
-                    && let Some(job) = clean
+                let (known, found) = if failed {
+                    (known_error, feed.scanner.check_errors.get(&index).cloned())
+                } else {
+                    (known_clean, feed.scanner.clean.get(&index).cloned())
+                };
+                if found != known
+                    && let Some(job) = found
                 {
-                    share_clean(feeds, i, index, &job)?;
+                    share_verdict(feeds, i, index, &job, failed)?;
                     feed = &mut feeds[i];
                 }
                 if queued {
@@ -229,8 +246,12 @@ pub(in crate::queue) fn follow(
     }
     let mut wake = Instant::now();
     let mut refill = false;
+    let mut clean = BTreeSet::new();
     loop {
         rotate(&mut feeds)?;
+        for feed in &feeds {
+            clean.extend(feed.scanner.clean.values().cloned());
+        }
         for feed in feeds.iter_mut().filter(|feed| feed.ready) {
             let scanner = &feed.scanner;
             let mut result = scanner.finish(&feed.template, std::mem::take(&mut feed.items))?;
@@ -314,6 +335,15 @@ pub(in crate::queue) fn follow(
                     Err(error) => return Err(error),
                 };
                 feed.cap = Capacity::load(feed.scanner.q, &feed.template, &feed.scanner.opts.id)?;
+                if !clean.is_empty() {
+                    for target in 0..feed.template.targets.len() {
+                        let job =
+                            format!("find-{}", hash(&feed.template.snapshot(target)?.identity)?);
+                        if clean.contains(&job) {
+                            feed.scanner.clean.insert(target, job);
+                        }
+                    }
+                }
             }
         }
     }

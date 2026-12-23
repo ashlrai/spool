@@ -529,6 +529,30 @@ fn history_skips_unrelated_runs_and_omits_corrupt_leader_data() {
 }
 
 #[test]
+#[cfg(unix)]
+fn history_never_follows_a_turn_lock_to_another_file() {
+    let f = Fixture::new();
+    f.write("primary", "stop");
+    f.write("next.offline", "");
+    assert_eq!(f.cli(LEAD, TURN, 1)["status"], "paused");
+    let calls = f.calls();
+    let lock = f.dir.path().join(".spool/runs/turn/lock");
+    let outside = f.dir.path().join("outside.lock");
+    fs::rename(&lock, &outside).unwrap();
+    std::os::unix::fs::symlink(&outside, &lock).unwrap();
+    assert_eq!(
+        f.cli(TEXT, "", 0),
+        json!({"version":1,"turns":[],"unreadable":1})
+    );
+    fs::remove_file(&lock).unwrap();
+    fs::rename(&outside, &lock).unwrap();
+    let restored = f.cli(HISTORY, "", 0);
+    assert_eq!(restored["unreadable"], 0);
+    assert_eq!(restored["turns"][0]["status"], "paused");
+    assert_eq!(f.calls(), calls);
+}
+
+#[test]
 fn history_lists_a_finished_turn_whose_completion_proof_was_never_saved() {
     let f = Fixture::new();
     let result = f.cli(LEAD, TURN, 0);

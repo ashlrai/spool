@@ -1,7 +1,7 @@
 //! How people and agents find the right command: help in groups, an example
 //! for every command, and answers to mistakes that say what to type instead.
 use crate::spec::{Pool, read};
-use crate::{Cli, Permissions, models, overview, show};
+use crate::{Cli, Permissions, factories, models, overview, service, show};
 use anyhow::Result;
 use clap::error::{ContextKind, ErrorKind};
 use clap::{Command, CommandFactory, FromArgMatches};
@@ -18,8 +18,8 @@ use std::{
 /// first. Clap has one heading for all commands.
 const GROUPS: [(&str, &str); 9] = [
     ("Start", "up init access doctor"),
-    ("Work", "queue run plan patch batch resume settle"),
-    ("Watch", "status activity trace analytics remote"),
+    ("Work", "queue service run plan patch batch resume settle"),
+    ("Watch", "status activity factories trace analytics remote"),
     ("Talk", "lead team words"),
     (
         "Resources",
@@ -187,10 +187,22 @@ fn mistake(err: &clap::Error, args: &[OsString]) -> Value {
 /// The command line. Help and mistakes are answered right here and leave only
 /// an exit code.
 pub fn parse() -> Result<Cli, ExitCode> {
-    use ErrorKind::{DisplayHelp, DisplayHelpOnMissingArgumentOrSubcommand, DisplayVersion};
     let args: Vec<_> = env::args_os().collect();
     let person = std::io::stdout().is_terminal() && !args.iter().any(|arg| arg == "--json");
-    let read = |cmd: Command| Cli::from_arg_matches(&cmd.try_get_matches_from(&args)?);
+    let cli = understand(&args, person)?;
+    // This one is run later, when nobody is there to read what is wrong with it.
+    if let Some(crate::Command::Service {
+        action: service::Action::Start { command, .. },
+    }) = &cli.command
+    {
+        understand(&service::typed(command), person)?;
+    }
+    Ok(cli)
+}
+
+fn understand(args: &[OsString], person: bool) -> Result<Cli, ExitCode> {
+    use ErrorKind::{DisplayHelp, DisplayHelpOnMissingArgumentOrSubcommand, DisplayVersion};
+    let read = |cmd: Command| Cli::from_arg_matches(&cmd.try_get_matches_from(args)?);
     let err = match read(Cli::command()).or_else(|_| read(helpful(person))) {
         Ok(cli) => return Ok(cli),
         Err(err) => err,
@@ -201,7 +213,7 @@ pub fn parse() -> Result<Cli, ExitCode> {
         // This leaves the colors out where nobody would see them.
         let _ = Command::new("spool").override_help(text).print_help();
     } else {
-        let wrong = mistake(&err, &args);
+        let wrong = mistake(&err, args);
         let text = if person {
             show::wrap(&answer(&wrong))
         } else {
@@ -214,7 +226,13 @@ pub fn parse() -> Result<Cli, ExitCode> {
 }
 
 fn answer(wrong: &Value) -> String {
-    let said = |key: &str| wrong[key].as_str();
+    // A pasted word can hold codes that steer the terminal.
+    let safe = |c: char| match c {
+        '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => '\u{fffd}',
+        _ if c.is_control() => '\u{fffd}',
+        _ => c,
+    };
+    let said = |key: &str| Some(wrong[key].as_str()?.chars().map(safe).collect::<String>());
     let mut text = format!("spool: {}", said("error").unwrap_or_default());
     if let Some(near) = said("closest") {
         text += &format!(". The closest is {near}.");
@@ -229,20 +247,16 @@ fn answer(wrong: &Value) -> String {
 pub fn hello(path: &Path) -> Result<Value> {
     let about = "Spool turns the coding agents, models and computers you have into one team.";
     if path == Path::new("pool.json") && !path.exists() {
-        // Each agent and what tracking its plan is called.
-        let mut agents = vec![
-            ("claude", "claude-cli"),
-            ("codex", "codex"),
-            ("agy", "agy"),
-            ("grok", "grok"),
-        ];
+        let mut agents = vec!["claude", "codex", "agy", "grok"];
         let dirs = env::var_os("PATH").unwrap_or_default();
-        let here = |(name, _): &(&str, &str)| {
+        let here = |name: &&str| {
             let file = format!("{name}{}", env::consts::EXE_SUFFIX);
             env::split_paths(&dirs).any(|dir| dir.join(&file).is_file())
         };
         agents.retain(here);
-        let (connect, track): (Vec<_>, Vec<_>) = agents.into_iter().unzip();
+        let connect = agents.join(",");
+        // Only tracking the plan of claude is called something else.
+        let track = connect.replace("claude", "claude-cli");
         let (make, init) = if connect.is_empty() {
             (
                 "Spool found no claude, codex, agy or grok on your PATH.\n\
@@ -250,19 +264,24 @@ pub fn hello(path: &Path) -> Result<Value> {
                 "spool init factory --model qwen3:4b".to_owned(),
             )
         } else {
-            let (track, connect) = (track.join(","), connect.join(","));
             (
                 "Make your own with the agents you have",
                 format!("spool init factory --all-in --track {track} --connect {connect}"),
             )
         };
+        let (known, next) = if factories::known(None).is_empty() {
+            ("", "spool up")
+        } else {
+            let known = "See the factories of this computer:\n  spool factories\n\n";
+            (known, "spool factories")
+        };
         let summary = format!(
             "{about}\nThere is no factory in this folder yet.\n\n\
-             See how one works, offline:\n  spool up\n\n\
+             {known}See how one works, offline:\n  spool up\n\n\
              {make}:\n  {init}\n\n\
              See every command:\n  spool --help"
         );
-        return Ok(json!({"summary": summary, "next": "spool up"}));
+        return Ok(json!({"summary": summary, "next": next}));
     }
     let mut pool: Pool = read(path)?;
     pool.validate()?;
@@ -326,6 +345,11 @@ spool queue retry first
 spool queue note first "Keep the old name working"
 spool queue notes first
 spool queue revise first --id first-again "Keep the old name as an alias"
+spool service start queue work --all-in --live --learn --jobs 6
+spool service start improve run improve.json
+spool service status
+spool service stop improve
+spool service stop
 spool run mission.json --id first
 spool run mission.json --id first --all-in --live
 spool plan mission.json --all-in
@@ -340,6 +364,8 @@ spool status --all-in --refresh
 spool status first
 spool activity
 spool activity --minutes 60
+spool factories
+spool factories --name "Night shift"
 spool trace first
 spool trace --summary --days 7
 spool analytics

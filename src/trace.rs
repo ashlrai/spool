@@ -433,7 +433,15 @@ fn repeated(steps: &[Step], waste: &mut impl FnMut(Waste, Option<&String>, u64, 
         }
     };
     for s in steps {
-        let Some(target) = &s.target else { continue };
+        let Some(target) = &s.target else {
+            // An edit without a name can be to any of these files.
+            if s.kind == Kind::Editing {
+                for (target, seen) in reads.drain() {
+                    settle(target, seen);
+                }
+            }
+            continue;
+        };
         match s.kind {
             Kind::Reading => {
                 let seen = reads.entry(target);

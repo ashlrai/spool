@@ -9,6 +9,7 @@ import re
 import secrets
 import stat
 import sys
+import time
 
 FOLDER = "spool-home"
 WORKER = "worker.py"
@@ -115,8 +116,9 @@ def publish(folder, name, payload, previous, guard):
         swap = previous is not None
         if swap:
             unchanged(read(folder, name) == previous)
-        move(folder, stage, name, swap)
         try:
+            # Ctrl-C can arrive as the rename returns, so it must be undone too.
+            move(folder, stage, name, swap)
             # An edit in the last instant before a swap must be given back.
             if swap:
                 unchanged(read(folder, stage) == previous)
@@ -176,7 +178,15 @@ def setup(worker_sha256, expected, payload_hex):
         if initial is not None:
             unchanged(identity(initial) == identity(os.fstat(folder)))
         lock = fcntl.LOCK_EX if install else fcntl.LOCK_SH
-        fcntl.flock(folder, lock | fcntl.LOCK_NB)
+        # Another check or install holds this only briefly. Nothing has changed yet.
+        for retries in range(10, -1, -1):
+            try:
+                fcntl.flock(folder, lock | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if not retries:
+                    raise
+                time.sleep(0.1)
 
         backup = None
 

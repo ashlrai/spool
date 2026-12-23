@@ -1,6 +1,6 @@
 """A program in the fence writes only where it may. This computer's own fence
 runs here, around harmless programs in a temporary folder."""
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 import ctypes
 import io
 import json
@@ -134,6 +134,33 @@ class CommandTests(unittest.TestCase):
                     f" --ro-bind /dev/null /run/docker.sock {binds}"
                     f" --unshare-pid --die-with-parent --new-session --json-status-fd {ours} -- tool --flag"))
                 self.assertEqual([os.get_inheritable(one) for one in held], [local, local])
+
+    def test_a_command_that_cannot_start_does_not_end_the_server(self):
+        call = dict(id=1, method="tools/call", params=dict(name="run", arguments=dict(command="true")))
+        lines = b"".join(json.dumps(frame).encode() + b"\n" for frame in (call, dict(id=2, method="ping")))
+        said, pipe = io.StringIO(), os.pipe()
+        with patch("select.select", return_value=([0], [], [])), patch("os.read", side_effect=[lines, b""]), \
+                patch("os.pipe", return_value=pipe), patch("os.fork", side_effect=BlockingIOError(11, "no process left")), \
+                redirect_stdout(said):
+            fence.serve({}, 0)
+        failed, pong = map(json.loads, said.getvalue().splitlines())
+        self.assertEqual((failed["id"], failed["result"]["isError"]), (1, True))
+        self.assertIn("no process left", failed["result"]["content"][0]["text"])
+        self.assertEqual((pong["id"], pong["result"]), (2, {}))
+        for end in pipe:
+            with self.assertRaises(OSError):
+                os.fstat(end)
+
+    def test_a_call_without_an_object_for_its_arguments_is_answered(self):
+        for given in "true", ["true"], 7:
+            line = json.dumps(dict(id=1, method="tools/call", params=dict(name="run", arguments=given))).encode() + b"\n"
+            said = io.StringIO()
+            with self.subTest(given), patch("select.select", return_value=([0], [], [])), \
+                    patch("os.read", side_effect=[line, b""]), redirect_stdout(said):
+                fence.serve({}, 0)
+            with self.subTest(given):
+                self.assertEqual(json.loads(said.getvalue()), {"jsonrpc": "2.0", "id": 1, "result": {
+                    "content": [{"type": "text", "text": "Follow the schema of the tool."}], "isError": True}})
 
     def test_macos_has_to_list_the_servers_that_are_there(self):
         nothing = subprocess.CompletedProcess([], 0, b",state,\nlaunchd.1,,\nudp4 *:5353<->*:*,,\n")

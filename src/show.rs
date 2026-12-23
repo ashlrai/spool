@@ -248,6 +248,8 @@ fn label(key: &str) -> (String, Option<Unit>) {
 fn hidden(map: &Map<String, Value>, key: &str) -> bool {
     match key {
         "version" | "binding" | "funding" | "ledger" => true,
+        // A sentence for the app. The other fields of its row say the same.
+        "says" => true,
         // The last line says it.
         "older" | "more" => map.get("more").is_some_and(Value::is_string),
         // The next command asks for these, so a person has to see them.

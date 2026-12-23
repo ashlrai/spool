@@ -137,8 +137,20 @@ impl Feedback {
             "version":1, "stage":if prior == 0 {"baseline"} else {"retry"},
             "hints": hints,
         });
+        // The engine does not check files again that it already turned down.
+        let repeated = prior > 0
+            && rec.events.iter().any(|e| {
+                e["event"] == "check"
+                    && e["detail"]["step"] == prior
+                    && e["detail"]["changed"] == false
+            });
         // An empty list alone does not say that anything failed.
-        if ids.is_empty() {
+        if repeated {
+            message["message"] = json!(
+                "The previous proposal was not checked because it repeats a version \
+                 that was already turned down. Try a different approach."
+            );
+        } else if ids.is_empty() {
             message["message"] = json!(
                 "The checks rejected the previous proposal without naming a cause. \
                  Try a different approach."

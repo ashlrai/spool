@@ -21,7 +21,6 @@ refreshed. It performs no navigation or sign-in. Rounded reset text is
 display-only and cannot authorize work through spool observe.
 """
 
-from fractions import Fraction
 import json
 import os
 from pathlib import Path
@@ -78,6 +77,9 @@ def read_rows():
 
 
 def report(rows, now, plan=None):
+    # Only panel readings need this. Offline modes run often and never use it.
+    from fractions import Fraction
+
     require(isinstance(rows, list) and 1 <= len(rows) <= 2)
     windows = {}
     for row in rows:
@@ -142,7 +144,7 @@ def main(argv):
     if argv in (["--help"], ["-h"], ["devin", "--help"]):
         print(__doc__)
         return 0
-    message = "No display reading. Check Devin's focused Usage & limits panel and --help."
+    message = "No display reading. The command is not one listed in --help."
     try:
         plan = None
         if argv != ["devin"]:
@@ -168,11 +170,13 @@ def main(argv):
                     "windows": list(PLANS[plan].values()),
                 }
             else:
+                message = "No reading. The mode is not one listed in --help."
                 raise ValueError()
         else:
             if sys.platform != "darwin" or not HELPER.is_file():
                 message = "No display reading. It needs macOS and desktop.swift beside this adapter. See --help."
                 raise ValueError()
+            message = "No display reading. Check Devin's focused Usage & limits panel and --help."
             result = report(read_rows(), int(time.time()), plan)
         print(json.dumps(result, separators=(",", ":")))
         return 0

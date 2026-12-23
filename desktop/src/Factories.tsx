@@ -1,0 +1,85 @@
+import { useEffect, useState } from 'react'
+import { ArrowRight, Boxes, Check, ChevronRight, FolderOpen, Layers3, Pencil, X } from 'lucide-react'
+import { count, displayName, elapsed, meterName, workerName } from './model'
+import { Dot, IconButton, Modal, RadioItem, Spin } from './ui'
+import type { App } from './useSpool'
+import type { Changed, FactoryRow } from './types'
+
+const called=(id:string)=>meterName(id)===id?workerName(id):meterName(id)
+const parts:Record<string,string>={windows:'plans',collectors:'how usage is read',model_sources:'where new models come from',
+  groups:'accounts',resources:'settings of agents',actions:'routes',default:'the usual route',planner:'who may plan',
+  check_inside:'where checks run',storage:'what Spool may clean up'}
+const kinds:[keyof Changed,string,(id:string)=>string][]=[['added','New agents',called],['removed','No longer there',called],
+  ['commands','Runs differently',called],['higher','Higher limits',called],['other','Also different',id=>parts[id]??id]]
+/** What a person has to know before they allow the new version of a pool file. */
+function differences(changed:Changed){
+  const most=8
+  return kinds.flatMap(([kind,title,name])=>{
+    const all=changed[kind]
+    return all?[title+': '+all.slice(0,most).map(name).join(', ')+(all.length>most?' and '+(all.length-most)+' more':'')+'.']:[]
+  }).join(' ')||'Spool does not know what is different, so look at the file first.'
+}
+
+/** Lines above every page: what is wrong with this factory, and which other one works while it rests. */
+export function Notices({app}:{app:App}){
+  const {session,snapshot,readError}=app
+  const changed=session?.changed,other=snapshot?.elsewhere
+  if(!readError&&!changed&&!other)return null
+  return <div className="notices">
+    {readError&&<button className="noticeRow warn" onClick={app.choose}>{readError} Choose pool <ArrowRight size={15}/></button>}
+    {changed&&<div className="notice warn" role="status">
+      <p title={session.file}><b>The pool file changed since you allowed it, so you can only look for now.</b> {differences(changed)}</p>
+      <button className="btn" disabled={app.pendingOp} onClick={app.allow}>Allow this version</button></div>}
+    {other&&<div className="notice" role="status"><p>{other.says}</p>
+      <button className="link" disabled={app.pendingOp} onClick={()=>app.openFactory(other.id)}>Open it</button>
+      <IconButton icon={X} text="Dismiss" run={()=>app.dismissFactory(other.id)}/></div>}
+  </div>
+}
+
+/** The folder in short. The file is part of it only if it has a name of its own. */
+function place(pool:string){
+  const all=pool.replace(/[\\/]pool\.json$/,'').split(/[\\/]/)
+  return (all.length>4?['…',...all.slice(-3)]:all).join('/')
+}
+function doing({state,running,waiting,finished_at}:FactoryRow,now:number){
+  if(running===null)return (state==='working'?'Working, but its':'Its')+' pool file cannot be read'
+  const queue=waiting?', '+count(waiting,'job')+' waiting':''
+  return state==='working'?'Working, '+count(running,'job')+' running'+queue:
+    'Resting, '+(finished_at?'last job '+elapsed(finished_at,now).toLowerCase():'no job finished yet')+queue
+}
+function Row({app,row,rename}:{app:App;row:FactoryRow;rename:()=>void}){
+  const name=displayName(row),Icon=row.open?Check:ChevronRight
+  return <div className="radioItem factoryRow">
+    <Layers3 size={21}/>
+    <button title={row.pool} aria-current={row.open||undefined} disabled={app.pendingOp} onClick={()=>row.open?app.close():app.openFactory(row.id)}>
+      <strong>{name}</strong><small><Dot tone={row.state==='working'?'good':row.state==='resting'?'dim':'warn'}/>{doing(row,app.now)}</small><small>{place(row.pool)}</small></button>
+    <span><Icon size={16}/><IconButton icon={Pencil} text={'Rename '+name} run={rename}/></span>
+  </div>
+}
+export function SwitchFactory({app}:{app:App}){
+  const {call,report}=app
+  const [list,setList]=useState<FactoryRow[]|null>(null)
+  const [naming,setNaming]=useState('')
+  useEffect(()=>{
+    let done=false
+    call<FactoryRow[]>({op:'factories'}).catch(e=>{report(e);return []}).then(list=>{if(!done)setList(list)})
+    return()=>{done=true}
+  },[call,report])
+  const save=(row:FactoryRow,name:string)=>{
+    if(name.trim()===row.name)setNaming('')
+    else void app.nameFactory(row.id,name,list=>{setList(list);setNaming('')})
+  }
+  return <Modal app={app} title="Switch factory">
+    <div className="body">
+      {!list?<Spin text="Looking for factories…"/>:list.map(row=>row.id!==naming?
+        <Row key={row.id} app={app} row={row} rename={()=>setNaming(row.id)}/>:
+        <form key={row.id} className="radioItem factoryName" onSubmit={e=>{e.preventDefault();save(row,String(new FormData(e.currentTarget).get('name')))}}>
+          <label className="field">Name<input name="name" autoFocus autoComplete="off" maxLength={60} defaultValue={row.name} placeholder="The name of its folder"/></label>
+          <button className="btn primary" disabled={app.pendingOp}>Save</button>
+          <button type="button" className="btn" onClick={()=>setNaming('')}>Cancel</button>
+        </form>)}
+      <RadioItem icon={FolderOpen} title="Open an existing pool" description="Choose its pool.json file." disabled={app.pendingOp} onClick={app.choose}/>
+      <RadioItem icon={Boxes} title="Create a factory" description="Start with your accounts or a local model." onClick={()=>app.open({type:'factory'})}/>
+    </div>
+  </Modal>
+}

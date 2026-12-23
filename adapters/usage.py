@@ -141,7 +141,8 @@ def codex_limits(data, limit_id):
 def codex_window(window, now):
     require_codex_access(window)
     duration = window.get("windowDurationMins")
-    require(duration is None or (type(duration) is int and duration > 0))
+    # The report repeats this number, so bound it like a reset time.
+    require(duration is None or (type(duration) is int and 0 < duration <= 253402300799))
     reset = window["resetsAt"]
     require(type(reset) is int and now < reset <= 253402300799)
     remaining = remaining_bps(window["usedPercent"])
@@ -456,6 +457,12 @@ def fetch(provider, timeout):
             result = decode(child.stdout.read(MAX_BYTES + 1))
             require(child.wait() == 0)
             return result
+        except TimeoutError:
+            raise
+        except Exception:
+            # Never echo the reply, which may contain private data.
+            sys.exit("No observation. The CLI stopped or sent no usable reading. Check that it "
+                     "is signed in and up to date.")
         finally:
             if WINDOWS:
                 timer.cancel()

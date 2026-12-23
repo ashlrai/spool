@@ -133,6 +133,13 @@ class RosterTests(unittest.TestCase):
             with self.assertRaises(grokbot.Invalid):
                 grokbot.validate(raw, NOW)
 
+    def test_validation_never_builds_a_spare_packet_or_reads_the_clock(self):
+        raw = json.dumps(PACKET).encode()
+        with patch.object(grokbot.time, "time", return_value=NOW) as clock:
+            for _ in range(3):
+                self.assertEqual(grokbot.validate(raw, NOW), PACKET)
+        self.assertEqual(clock.call_count, 0)
+
     def test_unsupported_hosts_and_missing_tools_never_prompt_or_open_an_app(self):
         with patch.object(grokbot.sys, "platform", "linux"), patch.object(grokbot.subprocess, "run") as launch:
             self.assertEqual(grokbot.observe()["state"], "unsupported")
@@ -148,8 +155,10 @@ class RosterTests(unittest.TestCase):
     def test_missing_helper_is_a_failure_not_an_unsupported_host(self):
         missing = Path(grokbot.__file__).resolve().with_name("missing-grokbot.swift")
         with patch.object(grokbot.sys, "platform", "darwin"), patch.object(grokbot, "SWIFT", missing), \
+                patch.object(grokbot.sys, "stderr", new_callable=io.StringIO) as hint, \
                 patch.object(grokbot.subprocess, "run") as launch:
             self.assertEqual(grokbot.observe()["state"], "failed")
+            self.assertIn("restore the file beside grokbot.py, then retry", hint.getvalue())
             launch.assert_not_called()
 
     def test_killed_tools_check_is_a_failure_not_an_unsupported_host(self):

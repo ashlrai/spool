@@ -1,0 +1,940 @@
+//! Keeps commands going until somebody stops them: after their time is up,
+//! after a crash, after a restart of the computer, and with the new program
+//! after an update.
+//!
+//! One supervisor looks after all commands of a pool, because an update needs
+//! a moment in which none of them runs. The system starts it when the person
+//! signs in. A command finishes what it began once its standard input closes,
+//! so none outlives the supervisor for long, whatever happened to that.
+mod entry;
+
+use crate::{
+    Cli, Command as Typed,
+    queue::{self, Queue},
+    remote,
+    report::countdown,
+    spec::{Map, identifier, read},
+    store::{BUSY, held, now, save, wait},
+};
+use anyhow::{Context, Result, bail, ensure};
+use clap::{CommandFactory, parser::ValueSource};
+use entry::Entry;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    env,
+    ffi::OsString,
+    fs::{self, File},
+    io::{self, Read, Seek, SeekFrom, Write},
+    path::{Path, PathBuf, absolute},
+    process::{Child, Command, ExitStatus, Stdio},
+    sync::atomic::Ordering,
+    thread,
+    time::{Duration, Instant, SystemTime},
+};
+
+const RECORD: &str = "service.json";
+/// The supervisor has this lock for as long as it lives.
+const LIFE: &str = "service.lock";
+const LOG: &str = "service.log";
+/// Once the log is longer than this, its older half goes.
+const LOG_BYTES: u64 = 1 << 20;
+/// How long a round takes when no command says.
+const ROUND: u64 = 4 * 3600;
+/// Who ends sooner than this did little, so the next try can wait.
+const SOON: u64 = 60;
+const LONGEST_PAUSE: u64 = 600;
+
+#[derive(clap::Subcommand)]
+pub enum Action {
+    /// Keep a command going. The same name again replaces it.
+    Start {
+        /// What to call it. Otherwise it goes by its first word.
+        #[arg(long)]
+        name: Option<String>,
+        /// What you would type after `spool`. It has to be able to run for long.
+        #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
+        command: Vec<String>,
+    },
+    /// See what is kept going and how each last run ended.
+    Status,
+    /// Finish what runs and start nothing again. Without a name, all of it.
+    Stop { name: Option<String> },
+    /// What the system starts when you sign in.
+    #[command(hide = true)]
+    Run {
+        /// This is the copy that works for the original on Windows.
+        #[arg(long)]
+        copied: bool,
+    },
+}
+
+/// A command as somebody wants it. What is missing in this record, or new in
+/// it, comes from another version of Spool.
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+struct Order {
+    /// What follows `spool`, without its time.
+    args: Vec<String>,
+    /// How long it may run at a time. Zero for one that has no end of its own.
+    seconds: u64,
+    /// File names in the command start here.
+    folder: PathBuf,
+    /// Two pools can share one folder, and so its supervisor.
+    pool: PathBuf,
+    /// Agents are often found only through this. It is here and not in what
+    /// the system knows, because Windows has no place for it there.
+    path: Option<String>,
+    /// How often the queue had been stopped. One more stop is for good.
+    stops: Option<u64>,
+    /// Tells it from the one before, which can have been the same.
+    turn: u64,
+}
+
+/// The words for the parser.
+pub fn typed(command: &[String]) -> Vec<OsString> {
+    let words = command.iter().map(String::as_str);
+    ["spool"].into_iter().chain(words).map(Into::into).collect()
+}
+
+impl Order {
+    /// What to keep going, and what it is called if nobody says.
+    fn new(command: Vec<String>, state: &Path, pool: &Path) -> Result<(String, Self)> {
+        let found = Cli::command().try_get_matches_from(typed(&command))?;
+        let (mut leaf, mut words) = (&found, vec![]);
+        while let Some((word, below)) = leaf.subcommand() {
+            words.push(word);
+            leaf = below;
+        }
+        let line = words.join(" ");
+        ensure!(
+            leaf.value_source("pool") != Some(ValueSource::CommandLine),
+            "name the pool before that: spool --pool POOL service start {line}"
+        );
+        ensure!(
+            !matches!(leaf.try_get_one("plan"), Ok(Some(true))),
+            "--plan only shows what would happen, so there is nothing to keep going"
+        );
+        let number = |id| leaf.try_get_one::<u64>(id).ok().flatten().copied();
+        let seconds = match number("for_seconds") {
+            Some(0) => ROUND,
+            Some(seconds) => seconds,
+            None if line == "remote serve" || number("watch").is_some() => 0,
+            None => bail!(
+                "spool {line} ends by itself, so there is nothing to keep going. Name a command that can run for long, such as queue work, improve run or remote serve"
+            ),
+        };
+        let mut args = vec![];
+        let mut rest = command.into_iter();
+        while let Some(arg) = rest.next() {
+            if arg == "--for-seconds" {
+                rest.next();
+            } else if !arg.starts_with("--for-seconds=") {
+                args.push(arg);
+            }
+        }
+        // These end when somebody stops the queue.
+        let stops = matches!(words[0], "queue" | "improve");
+        let stops = stops.then(|| Queue::new(state).stop_generation());
+        let order = Self {
+            args,
+            seconds,
+            folder: env::current_dir()?,
+            pool: pool.to_owned(),
+            path: env::var_os("PATH").map(|path| path.to_string_lossy().into()),
+            stops: stops.transpose()?,
+            turn: 0,
+        };
+        Ok((words[0].to_owned(), order))
+    }
+}
+
+/// An order and what came of it so far.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Kept {
+    #[serde(flatten)]
+    order: Order,
+    /// Nobody wants it any more. It is here until it has finished.
+    stopped: bool,
+    /// It waits until the one that had its name before has finished.
+    after: bool,
+    starts: u64,
+    /// When the run began that goes on now.
+    since: Option<u64>,
+    ended_at: Option<u64>,
+    ended: Option<String>,
+    error: Option<String>,
+    next_at: Option<u64>,
+    /// How long it waited before the last start, or waits now.
+    pause: u64,
+}
+
+impl Kept {
+    fn due(&self) -> bool {
+        // A clock that was set back must not keep it waiting.
+        let left = self.next_at.unwrap_or(0).saturating_sub(now());
+        left == 0 || left > LONGEST_PAUSE
+    }
+
+    /// Whoever stops the queue, from a phone for example, means it.
+    fn halted(&self, stops: u64) -> bool {
+        self.order.stops.is_some_and(|before| before < stops)
+    }
+
+    /// Another one at work is no failure. It ends at some point.
+    fn failure(&self) -> Option<&String> {
+        self.error.as_ref().filter(|error| !error.contains(BUSY))
+    }
+
+    fn status(&self, alive: bool) -> &'static str {
+        match self.failure() {
+            _ if !alive => "off",
+            _ if self.stopped => "stopping",
+            _ if self.after => "waiting",
+            _ if self.since.is_some() => "running",
+            Some(_) => "failed",
+            None if self.next_at.is_some() => "waiting",
+            None => "starting",
+        }
+    }
+
+    fn command(&self) -> String {
+        format!("spool {}", self.order.args.join(" "))
+    }
+
+    fn row(&self, alive: bool) -> Value {
+        json!({
+            "status":self.status(alive), "command":self.command(), "starts":self.starts,
+            "since":self.since.filter(|_| alive), "ended_at":self.ended_at, "ended":self.ended,
+            "error":self.error, "next_at":self.next_at.filter(|_| alive),
+        })
+    }
+
+    /// The same for a person, beside its name.
+    fn text(&self, name: &str, wide: usize, alive: bool) -> String {
+        let ago = |at: Option<u64>| countdown(now().saturating_sub(at.unwrap_or(0)).max(1));
+        let next = match self.next_at.filter(|at| *at > now()) {
+            Some(at) => format!("starts again in {}", countdown(at - now())),
+            None => "starts again with the next round".into(),
+        };
+        let mut lines = vec![match self.status(alive) {
+            "off" => "does not run".into(),
+            "stopping" => "finishes what it began, then stays off".into(),
+            "running" => format!("running for {}", ago(self.since)),
+            "failed" => format!("failed {} ago, {next}", ago(self.ended_at)),
+            _ if self.after => "starts once the one before it has finished".into(),
+            _ if self.error.is_some() => format!("waits, because one runs here already, {next}"),
+            _ if self.ended_at.is_some() => format!("ended {} ago, {next}", ago(self.ended_at)),
+            _ => "waits for its start".into(),
+        }];
+        match self.starts {
+            0 => {}
+            1 => lines[0] += ", started once",
+            many => lines[0] += &format!(", started {many} times"),
+        }
+        lines.push(self.command());
+        if let Some(error) = self.failure() {
+            let before = self.since.map_or("", |_| "Before that it failed: ");
+            lines.push(format!("{before}{error}"));
+        }
+        let gap = format!("\n{:wide$}  ", "");
+        format!("{name:wide$}  {}\n", lines.join(&gap))
+    }
+}
+
+/// All that is kept going for one pool.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Book {
+    version: u8,
+    /// Runs the commands. An update puts a newer one at the same place.
+    program: PathBuf,
+    commands: Map<Kept>,
+}
+
+impl Book {
+    fn wanted(&self) -> impl Iterator<Item = (&String, &Kept)> {
+        self.commands.iter().filter(|(_, kept)| !kept.stopped)
+    }
+}
+
+/// An empty one if there is none.
+fn load(state: &Path) -> Result<Book> {
+    let path = state.join(RECORD);
+    if !path.try_exists()? {
+        return Ok(Book::default());
+    }
+    let book: Book = read(&path)?;
+    ensure!(book.version == 1, "{} has an unknown form", path.display());
+    Ok(book)
+}
+
+fn store(state: &Path, book: &mut Book) -> Result<()> {
+    book.version = 1;
+    save(&state.join(RECORD), book)
+}
+
+/// The right to change the record. A terminal can do so while the supervisor
+/// does, and neither may miss what the other wrote.
+fn hold(state: &Path) -> Result<File> {
+    wait(&state.join("service-edit.lock"))
+}
+
+fn edit(state: &Path, change: impl FnOnce(&mut Book)) -> Result<Book> {
+    let _hold = hold(state)?;
+    let mut book = load(state)?;
+    change(&mut book);
+    store(state, &mut book)?;
+    Ok(book)
+}
+
+/// For a queue that starts again after each shift, and with the reason if its
+/// last one failed. `stops` says how often somebody has stopped the queue.
+pub(crate) fn kept_queue(state: &Path, stops: u64) -> Option<Value> {
+    let queue = |kept: &Kept| {
+        let first = kept.order.args.iter().find(|arg| !arg.starts_with('-'));
+        first.is_some_and(|word| word == "queue") && !kept.halted(stops)
+    };
+    let book = held(&state.join(LIFE)).then(|| load(state).ok())??;
+    let (_, kept) = book.wanted().find(|(_, kept)| queue(kept))?;
+    Some(json!({"error":kept.failure()}))
+}
+
+/// One line for everything that happens.
+fn log(state: &Path, mut row: Value) {
+    row["at"] = json!(now());
+    let path = state.join(LOG);
+    if fs::metadata(&path).is_ok_and(|file| file.len() > LOG_BYTES)
+        && let Ok(text) = fs::read(&path)
+    {
+        let newer = &text[text.len() / 2..];
+        let line = newer.iter().position(|byte| *byte == b'\n');
+        let _ = fs::write(&path, &newer[line.map_or(0, |at| at + 1)..]);
+    }
+    if let Ok(mut file) = File::options().create(true).append(true).open(path) {
+        let _ = writeln!(file, "{row}");
+    }
+}
+
+pub fn run(action: Action, state: &Path, pool: &Path, allow_sleep: bool) -> Result<Value> {
+    let entry = Entry::new(state)?;
+    if !matches!(action, Action::Status) {
+        fs::create_dir_all(state)?;
+    }
+    match action {
+        Action::Start { name, mut command } => {
+            // Tests work among these too. So no mistake in one of them can add
+            // something to the sign-in of this computer.
+            let passing = env::temp_dir().canonicalize();
+            ensure!(
+                !passing.is_ok_and(|dir| pool.starts_with(dir)),
+                "temporary files do not last, so nothing is kept going for {}. Move its folder first",
+                pool.display()
+            );
+            if allow_sleep {
+                command.insert(0, "--allow-sleep".into());
+            }
+            let (first, order) = Order::new(command, state, pool)?;
+            start(&name.unwrap_or(first), order, &entry, state, pool)
+        }
+        Action::Status => Ok(status(&entry, state)),
+        Action::Stop { name } => stop(name.as_deref(), &entry, state),
+        Action::Run { copied } => Keeper { state, pool }.run(&entry, copied),
+    }
+}
+
+fn start(name: &str, mut order: Order, entry: &Entry, state: &Path, pool: &Path) -> Result<Value> {
+    identifier(name)?;
+    let life = state.join(LIFE);
+    let hold = hold(state)?;
+    let alive = held(&life);
+    // One that cannot be read has nothing left to keep.
+    let mut book = load(state).unwrap_or_default();
+    book.program = absolute(env::current_exe()?)?;
+    let old = book.commands.remove(name);
+    order.turn = old.as_ref().map_or(0, |old| old.order.turn);
+    let runs = alive && old.as_ref().is_some_and(|old| old.since.is_some());
+    let kept = match old {
+        Some(same) if runs && !same.stopped && same.order == order => same,
+        // Whoever asks again does not want to wait either.
+        _ => {
+            order.turn += 1;
+            Kept {
+                order,
+                after: runs,
+                ..Kept::default()
+            }
+        }
+    };
+    book.commands.insert(name.into(), kept);
+    // A supervisor that comes now waits for the record.
+    entry.add(&book.program, pool, alive)?;
+    store(state, &mut book)?;
+    // The next `start` has to find this one alive.
+    let end = Instant::now() + Duration::from_secs(10);
+    while !held(&life) && Instant::now() < end {
+        thread::sleep(Duration::from_millis(50));
+    }
+    drop(hold);
+    // Say right away if a file is missing or a port is in use.
+    let kept = loop {
+        let kept = load(state)?.commands.remove(name);
+        let kept = kept.with_context(|| format!("somebody stopped {name} again"))?;
+        let settled = kept
+            .since
+            .map_or(kept.ended_at.is_some(), |at| now() > at + 1);
+        if settled || kept.after || Instant::now() > end {
+            break kept;
+        }
+        thread::sleep(Duration::from_millis(100));
+    };
+    let alive = held(&life);
+    let mut row = kept.row(alive);
+    let again = match kept.status(alive) {
+        "off" => "The system has not started it yet.",
+        "failed" => "Spool keeps trying.",
+        _ => "It starts again after each shift, after a crash and when you sign in.",
+    };
+    let linger = if cfg!(target_os = "linux") {
+        "\nIt begins when you sign in. To let it run without that: loginctl enable-linger"
+    } else {
+        ""
+    };
+    row["version"] = json!(1);
+    row["name"] = json!(name);
+    row["summary"] = json!(format!(
+        "{}\n{again}{linger}\nTo end it: spool service stop {name}",
+        kept.text(name, name.len(), alive)
+    ));
+    Ok(row)
+}
+
+fn status(entry: &Entry, state: &Path) -> Value {
+    let (alive, known) = (held(&state.join(LIFE)), entry.known());
+    let (book, error) = match load(state) {
+        Ok(book) => (book, None),
+        Err(err) => (Book::default(), Some(format!("{err:#}"))),
+    };
+    let wide = book.commands.keys().map(String::len).max().unwrap_or(0);
+    let (mut commands, mut lines) = (Map::new(), String::new());
+    for (name, kept) in &book.commands {
+        commands.insert(name.clone(), kept.row(alive));
+        lines += &kept.text(name, wide, alive);
+    }
+    let more = match book.wanted().next() {
+        _ if error.is_some() => {
+            "The record cannot be read. Give each command to spool service start again."
+        }
+        None if lines.is_empty() => {
+            "Nothing is kept going. To begin: spool service start queue work --all-in --live --learn"
+        }
+        None => "Nothing starts again.",
+        Some(_) if !known => {
+            "The system does not know about this. Give a line from above to spool service start."
+        }
+        Some(_) if !alive => {
+            "It starts when you sign in. To start now, give a line from above to spool service start."
+        }
+        Some(_) => "It also starts when you sign in.",
+    };
+    let gap = if lines.is_empty() { "" } else { "\n" };
+    json!({
+        "version":1, "running":alive, "starts_at_sign_in":known, "commands":commands,
+        "error":error, "summary":format!("{lines}{gap}{more}"),
+    })
+}
+
+fn stop(name: Option<&str>, entry: &Entry, state: &Path) -> Result<Value> {
+    let _hold = hold(state)?;
+    let alive = held(&state.join(LIFE));
+    let mut book = load(state).unwrap_or_default();
+    if let Some(name) = name
+        && !book.commands.contains_key(name)
+    {
+        let names: Vec<_> = book.commands.into_keys().collect();
+        let names = match names.join(", ") {
+            none if none.is_empty() => "Nothing is".into(),
+            names => format!("This is: {names}"),
+        };
+        bail!("{name} is not kept going. {names}");
+    }
+    let (mut stopped, mut finishing) = (vec![], vec![]);
+    for (id, kept) in &mut book.commands {
+        if !kept.stopped && name.is_none_or(|name| name == id) {
+            kept.stopped = true;
+            stopped.push(id.clone());
+        }
+        if kept.stopped && alive && (kept.since.is_some() || kept.after) {
+            finishing.push(id.clone());
+        }
+    }
+    if !alive {
+        book.commands.retain(|_, kept| !kept.stopped);
+    }
+    let left = book.wanted().next().is_some();
+    if left || alive {
+        // The supervisor drops what has finished, and the record at the end.
+        store(state, &mut book)?;
+    } else {
+        let _ = fs::remove_file(state.join(RECORD));
+    }
+    if !left {
+        entry.remove()?;
+        if !alive {
+            entry.unload();
+        }
+    }
+    let said = |what, names: &[String]| {
+        let names = (!names.is_empty()).then(|| names.join(", "));
+        names.map(|names| format!("{what}: {names}"))
+    };
+    let lines = [
+        said("Stopped for good", &stopped),
+        said("Still finishing what it began", &finishing),
+    ];
+    let mut text = lines.into_iter().flatten().collect::<Vec<_>>().join("\n");
+    if text.is_empty() {
+        text = "Nothing is kept going.".into();
+    }
+    Ok(json!({"version":1, "stopped":stopped, "finishing":finishing, "summary":text}))
+}
+
+/// Whether the pool is there. A disk can come later than the sign-in, but what
+/// is missing in the home folder was deleted.
+pub fn await_pool(pool: &Path) -> bool {
+    let home = env::home_dir().and_then(|home| home.canonicalize().ok());
+    while let Ok(false) = pool.try_exists() {
+        if home.as_ref().is_some_and(|home| pool.starts_with(home)) {
+            return false;
+        }
+        thread::sleep(Duration::from_secs(5));
+    }
+    true
+}
+
+/// Ends this command, and no other, once the supervisor closes its input or is
+/// gone.
+pub fn follow(command: &Typed) {
+    // These have nothing to finish. Every write of theirs is atomic.
+    let endless = matches!(
+        command,
+        Typed::Usage { .. }
+            | Typed::Remote {
+                action: remote::Action::Serve(_)
+            }
+    );
+    thread::spawn(move || {
+        let _ = io::copy(&mut io::stdin().lock(), &mut io::sink());
+        if endless {
+            std::process::exit(0);
+        }
+        queue::ENDED.fetch_add(1, Ordering::AcqRel);
+    });
+}
+
+/// A program that is not hit by what happens to this one.
+fn apart(program: impl AsRef<Path>) -> Command {
+    let mut command = Command::new(program.as_ref());
+    #[cfg(unix)]
+    {
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        command = crate::own_umask(command);
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+        std::os::windows::process::CommandExt::creation_flags(&mut command, CREATE_NO_WINDOW);
+    }
+    command
+}
+
+/// Starts a supervisor that nobody waits for. Only Windows needs this.
+fn release(program: &Path, pool: &Path, more: &[&str]) -> Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
+        let (input, output, errors) = (io::stdin(), io::stdout(), io::stderr());
+        let mine = [
+            input.as_raw_handle(),
+            output.as_raw_handle(),
+            errors.as_raw_handle(),
+        ];
+        for handle in mine {
+            // It would have these too, and whoever reads what this one prints
+            // would wait until the supervisor ends.
+            // SAFETY: a plain call, which fails without a handle.
+            unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) };
+        }
+    }
+    let mut command = apart(program);
+    command.arg("--pool").arg(pool).args(["service", "run"]);
+    command
+        .args(more)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null());
+    command.stderr(Stdio::null()).spawn()?;
+    Ok(())
+}
+
+/// Tells a file from another one that took its place.
+fn stamp(program: &Path) -> Option<(u64, SystemTime, u64)> {
+    let file = fs::metadata(program).ok()?;
+    #[cfg(unix)]
+    let id = std::os::unix::fs::MetadataExt::ino(&file);
+    #[cfg(not(unix))]
+    let id = 0;
+    Some((id, file.modified().ok()?, file.len()))
+}
+
+/// A command while it runs.
+struct Run {
+    child: Child,
+    order: Order,
+    began: Instant,
+    seconds: u64,
+    /// All that it prints. The file has no name, so nobody has to remove it.
+    said: File,
+}
+
+impl Run {
+    fn last_line(&mut self) -> String {
+        let mut tail = vec![];
+        let long = self.said.metadata().map_or(0, |file| file.len());
+        let from = SeekFrom::Start(long.saturating_sub(64 << 10));
+        let _ = self
+            .said
+            .seek(from)
+            .and_then(|_| self.said.read_to_end(&mut tail));
+        let text = String::from_utf8_lossy(&tail);
+        text.trim_end().lines().next_back().unwrap_or("").to_owned()
+    }
+}
+
+struct Keeper<'a> {
+    state: &'a Path,
+    pool: &'a Path,
+}
+
+impl Keeper<'_> {
+    fn log(&self, row: Value) {
+        log(self.state, row);
+    }
+
+    fn run(&self, entry: &Entry, copied: bool) -> Result<Value> {
+        let state = self.state;
+        // Two would do everything twice. Another one waits here, and goes on
+        // once this one is gone.
+        let life = wait(&state.join(LIFE))?;
+        let book = {
+            let _hold = hold(state)?;
+            load(state)
+        };
+        let book = match book {
+            Ok(book) => book,
+            // Such as a folder that macOS keeps closed until the person agrees.
+            // The system tries again.
+            Err(err) if err.root_cause().is::<io::Error>() => return Err(err),
+            Err(err) => {
+                // Trying again would not help, so end as if all was well.
+                self.log(json!({"event":"unreadable", "error":format!("{err:#}")}));
+                return Ok(Value::Null);
+            }
+        };
+        let this = absolute(env::current_exe()?)?;
+        if cfg!(windows) && !copied {
+            // A program that runs cannot be replaced there. So a copy does this
+            // work, and an update finds the original at rest between two rounds.
+            let copy = state.join("service.exe");
+            let mut tries = 100;
+            while let Err(err) = fs::copy(&this, &copy) {
+                // The copy before this one can take a moment to leave.
+                tries -= 1;
+                ensure!(tries > 0, "cannot write {}: {err}", copy.display());
+                thread::sleep(Duration::from_millis(50));
+            }
+            drop(life);
+            release(&copy, self.pool, &["--copied"])?;
+            return Ok(Value::Null);
+        }
+        let own = stamp(if copied { &book.program } else { &this });
+        self.log(json!({"event":"began", "version":env!("CARGO_PKG_VERSION")}));
+        edit(state, |book| {
+            // Nobody saw how these ended.
+            for kept in book
+                .commands
+                .values_mut()
+                .filter(|kept| kept.since.is_some())
+            {
+                kept.ended = Some("cut off".into());
+                (kept.since, kept.ended_at, kept.error) = (None, None, None);
+            }
+        })?;
+        loop {
+            self.round()?;
+            {
+                // A `start` that comes now waits, and then begins anew.
+                let _hold = hold(state)?;
+                if load(state)?.wanted().next().is_none() {
+                    let _ = fs::remove_file(state.join(RECORD));
+                    let error = entry.remove().err().map(|err| format!("{err:#}"));
+                    self.log(json!({"event":"finished", "error":error}));
+                    drop(life);
+                    entry.unload();
+                    return Ok(Value::Null);
+                }
+            }
+            self.upkeep()?;
+            let program = load(state)?.program;
+            let new = stamp(&program);
+            if new.is_none() || new == own {
+                continue;
+            }
+            self.log(json!({"event":"renewed"}));
+            #[cfg(unix)]
+            {
+                // The process stays the same, so the system does not notice.
+                let mut next = crate::own_umask(Command::new(&program));
+                next.arg("--pool").arg(self.pool).args(["service", "run"]);
+                let err = std::os::unix::process::CommandExt::exec(&mut next);
+                self.log(json!({"event":"renewed", "error":err.to_string()}));
+            }
+            #[cfg(windows)]
+            {
+                release(&program, self.pool, &[])?;
+                return Ok(Value::Null);
+            }
+        }
+    }
+
+    /// Starts all of them and comes back once all have ended.
+    fn round(&self) -> Result<()> {
+        let began = Instant::now();
+        let queue = Queue::new(self.state);
+        let mut runs: Map<Run> = Map::new();
+        loop {
+            let over = |(name, run): (&String, &mut Run)| {
+                let status = run.child.try_wait().ok()??;
+                Some((name.clone(), status))
+            };
+            for (name, status) in runs.iter_mut().filter_map(over).collect::<Vec<_>>() {
+                if let Some(run) = runs.remove(&name) {
+                    self.finish(&name, run, status)?;
+                }
+            }
+            let mut book = load(self.state)?;
+            let stops = queue.stop_generation()?;
+            let gone = |name: &String, kept: &Kept| kept.stopped && !runs.contains_key(name);
+            if book.wanted().any(|(_, kept)| kept.halted(stops))
+                || book.commands.iter().any(|(name, kept)| gone(name, kept))
+            {
+                book = edit(self.state, |book| {
+                    for kept in book.commands.values_mut() {
+                        kept.stopped |= kept.halted(stops);
+                    }
+                    book.commands.retain(|name, kept| !gone(name, kept));
+                })?;
+            }
+            let longest = book.wanted().map(|(_, kept)| kept.order.seconds).max();
+            let length = longest.filter(|own| *own > 0).unwrap_or(ROUND);
+            let left = length.saturating_sub(began.elapsed().as_secs());
+            // One without an end of its own goes on until the others are done.
+            let last = left == 0 && runs.values().all(|run| run.order.seconds == 0);
+            for (name, run) in &mut runs {
+                let same = |(id, kept): (&String, &Kept)| id == name && kept.order == run.order;
+                if last || !book.wanted().any(same) {
+                    run.child.stdin = None;
+                }
+            }
+            for (name, kept) in book.wanted().filter(|_| left > 0) {
+                if !runs.contains_key(name)
+                    && kept.due()
+                    && let Some(run) = self.begin(name, &kept.order, left, &book.program)?
+                {
+                    runs.insert(name.clone(), run);
+                }
+            }
+            if runs.is_empty() && (left == 0 || longest.is_none()) {
+                return Ok(());
+            }
+            thread::sleep(Duration::from_millis(500));
+        }
+    }
+
+    fn begin(&self, name: &str, order: &Order, left: u64, program: &Path) -> Result<Option<Run>> {
+        let mut command = apart(program);
+        command.arg("--pool").arg(&order.pool).arg("--kept");
+        command.args(&order.args);
+        let mut seconds = left;
+        if order.seconds > 0 {
+            seconds = left.min(order.seconds);
+            command.args(["--for-seconds", &seconds.to_string()]);
+        }
+        let said = tempfile::tempfile()?;
+        // To write down that it runs can take longer than a short run.
+        let began = Instant::now();
+        let child = command
+            .current_dir(&order.folder)
+            .envs(order.path.as_ref().map(|path| ("PATH", path)))
+            .stdin(Stdio::piped())
+            .stdout(said.try_clone()?)
+            .stderr(said.try_clone()?)
+            .spawn();
+        let child = match child {
+            Ok(child) => child,
+            Err(err) => {
+                let (program, folder) = (program.display(), order.folder.display());
+                let error = format!("cannot start {program} in {folder}: {err}");
+                self.ended(name, order, None, Some(error), true)?;
+                return Ok(None);
+            }
+        };
+        self.log(json!({"event":"started", "name":name, "seconds":seconds, "pid":child.id()}));
+        self.note(name, order, |kept| {
+            kept.starts += 1;
+            (kept.since, kept.next_at, kept.after) = (Some(now()), None, false);
+        })?;
+        Ok(Some(Run {
+            child,
+            order: order.clone(),
+            began,
+            seconds,
+            said,
+        }))
+    }
+
+    fn finish(&self, name: &str, mut run: Run, status: ExitStatus) -> Result<()> {
+        let line = run.last_line();
+        let told: Value = serde_json::from_str(&line).unwrap_or_default();
+        let error = (!status.success()).then(|| {
+            let error = match told["error"].as_str() {
+                Some(error) => error,
+                // Nothing that it said can be about the signal that ended it.
+                None if line.is_empty() || status.code().is_none() => &status.to_string(),
+                None => &line,
+            };
+            error.chars().take(500).collect()
+        });
+        // One that was asked to end, or had less time than that, was not quick.
+        let quick =
+            run.child.stdin.is_some() && run.began.elapsed().as_secs() < run.seconds.min(SOON);
+        self.ended(name, &run.order, told["status"].as_str(), error, quick)
+    }
+
+    /// Writes down how a run ended and when the next one may start.
+    fn ended(
+        &self,
+        name: &str,
+        order: &Order,
+        status: Option<&str>,
+        error: Option<String>,
+        quick: bool,
+    ) -> Result<()> {
+        self.log(json!({"event":"ended", "name":name, "status":status, "error":error}));
+        self.note(name, order, |kept| {
+            (kept.since, kept.ended_at, kept.after) = (None, Some(now()), false);
+            (kept.ended, kept.error) = (status.map(Into::into), error);
+            let busy = kept.error.is_some() && kept.failure().is_none();
+            if !busy {
+                kept.pause = if quick { pause(kept.pause) } else { 0 };
+            }
+            let wait = if busy { SOON } else { kept.pause };
+            kept.next_at = (wait > 0).then(|| now() + wait);
+        })
+    }
+
+    /// Changes what is known about a command, unless it has a new order.
+    fn note(&self, name: &str, order: &Order, change: impl FnOnce(&mut Kept)) -> Result<()> {
+        edit(self.state, |book| {
+            let kept = book.commands.get_mut(name);
+            if let Some(kept) = kept.filter(|kept| kept.order == *order) {
+                change(kept);
+            }
+        })?;
+        Ok(())
+    }
+
+    /// Nothing runs now, so agents' programs and Spool itself can be replaced.
+    /// Without your permission, or before it is time, this does nothing.
+    fn upkeep(&self) -> Result<()> {
+        let book = load(self.state)?;
+        let orders = || book.commands.values().map(|kept| &kept.order);
+        let mut command = apart(if cfg!(windows) {
+            env::current_exe()?
+        } else {
+            book.program.clone()
+        });
+        command.arg("--pool").arg(self.pool);
+        command.args(["upkeep", "maintain", "--if-due"]);
+        // It may use what the commands may use.
+        for flag in ["--all-in", "--live"] {
+            if orders().any(|order| order.args.iter().any(|arg| arg == flag)) {
+                command.arg(flag);
+            }
+        }
+        let path = orders().find_map(|order| order.path.as_ref());
+        command.envs(path.map(|path| ("PATH", path)));
+        let (done, error) = match command.stdin(Stdio::null()).output() {
+            Ok(out) => {
+                let told = |raw: &[u8]| serde_json::from_slice(raw).unwrap_or(Value::Null);
+                (told(&out.stdout), told(&out.stderr)["error"].take())
+            }
+            Err(err) => (Value::Null, json!(err.to_string())),
+        };
+        self.log(json!({"event":"upkeep", "status":done["status"], "error":error}));
+        Ok(())
+    }
+}
+
+/// 10 seconds at first, then twice as long each time.
+fn pause(last: u64) -> u64 {
+    (last * 2).clamp(10, LONGEST_PAUSE)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_wait_is_twice_as_long_up_to_ten_minutes() {
+        let waits = std::iter::successors(Some(pause(0)), |last| Some(pause(*last)));
+        let waits: Vec<_> = waits.take(8).collect();
+        assert_eq!(waits, [10, 20, 40, 80, 160, 320, 600, 600]);
+    }
+
+    #[test]
+    fn a_clock_that_was_set_back_keeps_nothing_waiting() {
+        let due = |next_at| {
+            let kept = Kept {
+                next_at,
+                ..Kept::default()
+            };
+            kept.due()
+        };
+        assert!(due(None) && due(Some(now())) && !due(Some(now() + 60)));
+        assert!(due(Some(now() + 86400)));
+    }
+
+    #[test]
+    fn a_record_of_another_version_can_be_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = r#"{"version":1,"new":1,"commands":{"queue":{"args":["queue","work"],"new":1}}}"#;
+        fs::write(dir.path().join(RECORD), old).unwrap();
+        let book = load(dir.path()).unwrap();
+        assert_eq!(book.commands["queue"].command(), "spool queue work");
+    }
+
+    #[test]
+    fn the_log_keeps_its_newer_half() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(LOG);
+        let row = format!("{}\n", json!({"old":" ".repeat(90)}));
+        fs::write(&path, row.repeat(LOG_BYTES as usize / row.len() + 1)).unwrap();
+        log(dir.path(), json!({"event":"new"}));
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.len() < LOG_BYTES as usize * 6 / 10);
+        let all = |line| serde_json::from_str::<Value>(line).is_ok();
+        assert!(text.lines().all(all) && text.lines().last().unwrap().contains("new"));
+    }
+}

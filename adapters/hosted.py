@@ -418,7 +418,11 @@ def once(path, obj):
 
 def export(args, obj):
     path = Path(args.out).absolute()
-    require(path.parent.resolve() == path.parent and location(args.pool).parent not in path.parents, "unsafe_output")
+    # Another project's ledger or receipts are as private as our own. Some
+    # filesystems ignore case. A pool may itself live in such a directory.
+    require(path.parent.resolve() == path.parent
+            and (path.parent == Path(args.pool).parent or ".spool" not in map(str.lower, path.parts)),
+            "unsafe_output")
     once(path, obj)
 
 
@@ -643,6 +647,9 @@ def worker(args, cwd):
     if not args.probe:
         data = sys.stdin.buffer.read(8193)
         name = request(data, case)
+        # The caller stops this process after its own limit. A turn it would
+        # cut short must not spend the plan.
+        deadline -= max(0, 130 - decode(data).get("timeout_ms", 130000) / 1000)
         # Rust canonicalizes typed pools and includes selected models in the
         # hash. Ask that exact binary for its offline view, without refreshing
         # a collector or probing a second time.

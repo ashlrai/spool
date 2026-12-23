@@ -290,6 +290,48 @@ else:
                 self.assertEqual((res.returncode, res.stdout), (1, b""))
                 self.assertNotIn(PRIVATE.encode(), res.stderr)
 
+    def test_relative_path_entries_are_stripped_before_cli_lookup_and_launch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = str(Path(tmp, "codex.exe" if models.WINDOWS else "codex"))
+            env = dict(
+                HOME=tmp,
+                PATH=os.pathsep.join(["", ".", "relative", tmp]),
+                SYSTEMROOT=tmp,
+            )
+            with (
+                patch.dict(os.environ, env, clear=True),
+                patch("models.shutil.which", return_value=binary) as which,
+                patch("models.run_cli", side_effect=[b"  app-server  Start\n", []]) as launch,
+            ):
+                self.assertEqual(models.cli("codex"), [])
+            which.assert_called_once_with(binary)
+            for call in launch.call_args_list:
+                self.assertEqual(call.args[2]["PATH"], tmp)
+
+    def test_windows_current_directory_does_not_hide_an_installed_cli(self):
+        def which(cmd, path=None):
+            # Windows tries the current directory first unless cmd names a folder.
+            if not os.path.dirname(cmd):
+                return os.path.join(os.curdir, cmd)
+            return cmd if os.path.isfile(cmd) else None
+
+        with tempfile.TemporaryDirectory() as tmp:
+            empty, installed = Path(tmp, "empty"), Path(tmp, "installed")
+            empty.mkdir()
+            installed.mkdir()
+            binary = installed / "codex.exe"
+            binary.touch()
+            path = os.pathsep.join([str(empty), str(installed)])
+            with (
+                patch.dict(os.environ, dict(HOME=tmp, PATH=path, SYSTEMROOT=tmp), clear=True),
+                patch("models.WINDOWS", True),
+                patch("models.shutil.which", side_effect=which),
+                patch("models.run_cli", side_effect=[b"  app-server  Start\n", []]) as launch,
+            ):
+                self.assertEqual(models.cli("codex"), [])
+            for call in launch.call_args_list:
+                self.assertEqual(call.args[0][0], os.path.realpath(binary))
+
     def test_unsupported_commands_are_never_sent_as_prompts(self):
         with tempfile.TemporaryDirectory() as tmp:
             binary = str(Path(tmp, "fake.exe"))

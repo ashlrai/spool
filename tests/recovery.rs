@@ -418,6 +418,32 @@ fn a_checked_loss_by_the_successor_prevents_a_preference() {
 }
 
 #[test]
+fn a_loss_by_another_backup_does_not_block_a_proven_successor() {
+    let mut f = Fixture::new();
+    let script = f.root.path().join("worker.py");
+    let mut backup = f.pool["resources"]["b"].clone();
+    backup["command"] = json!(worker::command(&script, &["c"]));
+    backup["group"] = json!("c");
+    f.pool["resources"]["c"] = backup;
+    f.pool["groups"]["c"] = f.pool["groups"]["b"].clone();
+    f.pool["actions"]["c"] = json!({"writer":"c"});
+
+    f.mission["allow_resources"] = json!(["a", "c"]);
+    f.prepare("counter", 3);
+    f.cli(&["queue", "add", "mission.json", "--id", "counter"], 0);
+    f.cli(&["queue", "work", "--all-in", "--learn", "--live"], 0);
+    let row = f.cli(&["queue", "status", "counter"], 0);
+    assert_eq!(f.calls(), "aac");
+    assert_eq!(row["status"], "failed");
+    assert_eq!(row["recovery_recorded"], true);
+
+    f.mission["allow_resources"] = json!(["a", "b"]);
+    f.train();
+    f.job("three", "three", 2, LEARN, "ab");
+    assert_eq!(f.first_check("three")["retry"]["action"], "b");
+}
+
+#[test]
 fn a_failed_backup_counts_even_when_the_first_writer_failed_differently() {
     let mut f = Fixture::new();
     f.mission["verify_hints"]["third"] = json!("PRIVATE_third");
@@ -477,6 +503,23 @@ fn corrupt_recovery_history_cannot_authorize_an_accelerated_retry() {
     f.job("later", "later", 2, LEARN, "aa");
     assert!(f.first_check("later").get("retry").is_none());
     assert_eq!(fs::read_to_string(path).unwrap(), damaged);
+}
+
+#[test]
+fn damaged_history_is_set_aside_so_new_recoveries_can_be_learned() {
+    let f = Fixture::new();
+    f.train();
+    let dir = f.root.path().join(".spool/recovery");
+    let path = dir.join("outcomes.json");
+    let mut damaged = fs::read(&path).unwrap();
+    damaged.truncate(damaged.len() / 2);
+    fs::write(&path, &damaged).unwrap();
+    f.job("three", "three", 3, LEARN, "aab");
+    assert_eq!(fs::read(dir.join("damaged.json")).unwrap(), damaged);
+    // The damaged rows no longer count, so a second new recovery is needed.
+    f.job("four", "four", 3, LEARN, "aab");
+    f.job("five", "five", 2, LEARN, "ab");
+    assert_eq!(f.first_check("five")["retry"]["recoveries"], 2);
 }
 
 #[test]

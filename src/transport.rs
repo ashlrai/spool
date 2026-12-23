@@ -86,7 +86,40 @@ pub(crate) fn object<T: serde::de::DeserializeOwned>(raw: &[u8]) -> Option<T> {
 pub struct Output {
     pub success: bool,
     pub code: Option<i32>,
+    /// What ended it on Unix, if it did not end by itself.
+    pub signal: Option<i32>,
     pub stdout: Vec<u8>,
+}
+
+/// How a program ends that crashes. Whoever stops one uses other signals.
+#[cfg(unix)]
+const CRASHES: [(i32, &str); 6] = [
+    (libc::SIGILL, "illegal instruction"),
+    (libc::SIGTRAP, "trap"),
+    (libc::SIGABRT, "abort"),
+    (libc::SIGBUS, "bus error"),
+    (libc::SIGFPE, "arithmetic error"),
+    (libc::SIGSEGV, "segmentation fault"),
+];
+#[cfg(windows)]
+const CRASHES: [(i32, &str); 3] = [
+    (0xC000_0005_u32 as i32, "access violation"),
+    (0xC000_00FD_u32 as i32, "stack overflow"),
+    (0xC000_0409_u32 as i32, "abort"),
+];
+
+impl Output {
+    /// How the program crashed, if it did.
+    pub(crate) fn crash(&self) -> Option<&'static str> {
+        let by = if cfg!(windows) {
+            self.code
+        } else {
+            // A shell or a container around it says 128 more than the signal.
+            self.signal.or(self.code.map(|code| code - 128))
+        };
+        let (_, what) = CRASHES.iter().find(|(end, _)| Some(*end) == by)?;
+        Some(what)
+    }
 }
 
 pub(crate) const SSH_ENV: [&str; 2] = ["HOME", "SSH_AUTH_SOCK"];
@@ -315,6 +348,10 @@ pub(crate) fn command(argv: &[String], cwd: &Path, pass_env: &[String]) -> Resul
         }
     }
     for key in pass_env {
+        // Already set above, without the entries that mean the current folder.
+        if key == "PATH" {
+            continue;
+        }
         // Reserved for the dedicated, pinned Slack bridge. A pool or a
         // worker cannot opt into receiving it, even on case-insensitive hosts.
         if key.eq_ignore_ascii_case("SPOOL_SLACK_TOKEN") {
@@ -583,6 +620,25 @@ mod tests {
         assert_eq!(result.code, Some(0));
         assert_eq!(result.stdout.len(), 1152 * 1024);
         assert!(result.stdout[128 * 1024..] == input);
+    }
+
+    #[test]
+    fn a_program_that_crashed_is_told_from_one_that_somebody_stopped() {
+        let ended = run("kill -KILL $$", &[], 3000, 2).unwrap();
+        assert_eq!((ended.code, ended.signal), (None, Some(libc::SIGKILL)));
+        assert_eq!(ended.crash(), None);
+        let ended = |code, signal| Output {
+            success: false,
+            code,
+            signal,
+            stdout: vec![],
+        };
+        let by = ended(None, Some(libc::SIGSEGV));
+        assert_eq!(by.crash(), Some("segmentation fault"));
+        let around = ended(Some(128 + libc::SIGABRT), None);
+        assert_eq!(around.crash(), Some("abort"));
+        // Its own code, not a signal.
+        assert_eq!(ended(Some(libc::SIGABRT), None).crash(), None);
     }
 
     #[test]
