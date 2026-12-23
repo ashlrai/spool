@@ -22,12 +22,14 @@ import json
 import os
 import re
 import signal
+import site
 import subprocess
 import sys
 import tempfile
 import time
 import unicodedata
 from urllib.parse import unquote, urljoin, urlsplit
+from xml.etree import ElementTree
 
 if not globals().get("READY"):
     import runpy
@@ -38,6 +40,7 @@ if not globals().get("READY"):
 # Codex once wrote more than a megabyte of notes in two weeks.
 
 LIMIT = 2 * 1024 * 1024
+PYTEST_REPORT_LIMIT = 32 * 1024 * 1024
 TIMEOUT = 25
 ENTRIES, TEXT, TITLE = 8, 6000, 160
 NPM_NAME = re.compile(r"(?:@[a-zA-Z0-9_.-]+/)?[a-zA-Z0-9_.-]+")
@@ -381,7 +384,7 @@ def cargo_versions(raw):
     return versions, skipped
 
 
-def pipenv_versions(raw):
+def pipenv_lock(raw):
     try:
         lock = json.loads(raw)
     except (ValueError, RecursionError):
@@ -403,6 +406,20 @@ def pipenv_versions(raw):
                 "https://pypi.python.org/simple", "https://pypi.python.org/simple/"):
             public.add(name)
     default = sources[0]["name"] if len(sources) == 1 else None
+    return lock, public, default
+
+
+def pipenv_public_version(entry, public, default):
+    index = entry.get("index", default) if isinstance(entry, dict) else None
+    version = entry.get("version") if isinstance(entry, dict) else None
+    if (isinstance(index, str) and index in public and PIPENV_PIN_FIELDS.issuperset(entry)
+            and isinstance(version, str) and version.startswith("==") and PYPI_VERSION.fullmatch(version[2:])):
+        return version[2:]
+    return None
+
+
+def pipenv_versions(raw):
+    lock, public, default = pipenv_lock(raw)
     versions, skipped = set(), 0
     for category, entries in lock.items():
         if category == "_meta":
@@ -411,15 +428,11 @@ def pipenv_versions(raw):
             raise ValueError("invalid category in the Pipenv lockfile")
         for name, entry in entries.items():
             name = pypi_name(name)
-            index = entry.get("index", default) if isinstance(entry, dict) else None
-            version = entry.get("version") if isinstance(entry, dict) else None
-            if (not name or not isinstance(index, str) or index not in public
-                    or not PIPENV_PIN_FIELDS.issuperset(entry)
-                    or not isinstance(version, str) or not version.startswith("==")
-                    or not PYPI_VERSION.fullmatch(version[2:])):
+            version = pipenv_public_version(entry, public, default)
+            if not name or version is None:
                 skipped += 1
                 continue
-            versions.add((name, version[2:]))
+            versions.add((name, version))
     return versions, skipped
 
 
@@ -1235,6 +1248,180 @@ def cargo_repair_all(project):
                 "tested_repairs": sum(repair["status"] == "tested" for repair in repairs), "repairs": repairs}
 
 
+def pipenv_repair_files(root):
+    files = []
+    for name in ("Pipfile", "Pipfile.lock"):
+        path = root / name
+        if path.is_symlink() or not path.is_file():
+            raise ValueError("PyPI repair needs committed Pipfile and Pipfile.lock files")
+        with path.open("rb") as file:
+            raw = file.read(LIMIT + 1)
+        if len(raw) > LIMIT:
+            raise ValueError("PyPI repair files are too large")
+        files.append(raw)
+    return files
+
+
+def pipenv_pins(manifest, raw):
+    lock, public, default = pipenv_lock(raw)
+    if b'"""' in manifest or b"'''" in manifest:
+        raise ValueError("PyPI repair does not support Pipfile multiline strings")
+    declared, editable = {}, {}
+    offset = 0
+    for section in re.split(rb"(?m)^(?=[ \t]*\[)", manifest):
+        header = re.match(
+            rb"""^[ \t]*\[[ \t]*(["']?)(packages|dev-packages)\1[ \t]*\][ \t]*(?:#[^\n]*)?\r?\n""",
+            section,
+        )
+        if header:
+            category = "default" if header[2] == b"packages" else "develop"
+            body = section[header.end():]
+            for pin in re.finditer(rb"""(?m)^[ \t]*(["']?)([A-Za-z0-9_.-]+)\1[ \t]*=[ \t]*([^\r\n]*)""", body):
+                name = pypi_name(pin[2].decode("ascii"))
+                declared[name] = declared.get(name, 0) + 1
+                literal = re.fullmatch(rb"""(["'])==([^"']+)\1[ \t]*(?:#.*)?""", pin[3])
+                if not name or not literal:
+                    continue
+                start = offset + header.end() + pin.start(3) + literal.start(2)
+                end = start + len(literal[2])
+                editable[name] = category, literal[2], start, end
+        offset += len(section)
+    locked = {}
+    for category, entries in lock.items():
+        if category == "_meta":
+            continue
+        if not isinstance(entries, dict):
+            raise ValueError("invalid category in the Pipenv lockfile")
+        for key, entry in entries.items():
+            name = pypi_name(key)
+            version = pipenv_public_version(entry, public, default)
+            locked.setdefault(name, []).append((category, key, version))
+    pins = {}
+    first_index = lock["_meta"]["sources"][0]["name"]
+    for name, (category, literal, start, end) in editable.items():
+        matches = locked.get(name, [])
+        if declared[name] != 1 or len(matches) != 1 or first_index not in public:
+            continue
+        group, key, version = matches[0]
+        if (group == category and version is not None and literal == version.encode()
+                and lock[group][key].get("index", first_index) == first_index):
+            pins[name] = version, group, key, start, end
+    return lock, pins, len(declared)
+
+
+def pipenv_repair_command(root, workspace, args, **options):
+    env = dict(os.environ, HOME=str(workspace), PIPENV_PIPFILE=str(root / "Pipfile"),
+               PIPENV_DONT_LOAD_ENV="1", PIPENV_IGNORE_VIRTUALENVS="1", PIPENV_VENV_IN_PROJECT="0",
+               WORKON_HOME=str(workspace / "virtualenvs"), PIPENV_CACHE_DIR=str(workspace / "pipenv-cache"),
+               PIP_CACHE_DIR=str(workspace / "pip-cache"), PIP_CONFIG_FILE=os.devnull)
+    if userbase := site.getuserbase():
+        env["PYTHONUSERBASE"] = str(Path(userbase).resolve())
+    return repair_command(root, ["pipenv", *args], env=env, **options)
+
+
+def pipenv_passing_tests(path):
+    try:
+        with path.open("rb") as report:
+            raw = report.read(PYTEST_REPORT_LIMIT + 1)
+        if len(raw) > PYTEST_REPORT_LIMIT:
+            raise ValueError("pytest report exceeds the repair size limit")
+        xml = ElementTree.fromstring(raw)
+    except (OSError, ElementTree.ParseError):
+        return False
+    return any(not any(case.find(tag) is not None for tag in ("failure", "error", "skipped"))
+               for case in xml.iter("testcase"))
+
+
+def pipenv_test_pin(clone, relative, name, fixed):
+    root = clone / relative
+    workspace = clone.parent
+    manifest, raw = pipenv_repair_files(root)
+    lock, pins, _ = pipenv_pins(manifest, raw)
+    if name not in pins or not PYPI_VERSION.fullmatch(fixed):
+        raise ValueError("PyPI repair needs an exact direct public PyPI pin")
+    old, group, key, start, end = pins[name]
+    if fixed == old:
+        raise ValueError("expected a different fixed version")
+    pipenv_repair_command(root, workspace, ["verify"])
+    expected = manifest[:start] + fixed.encode() + manifest[end:]
+    (root / "Pipfile").write_bytes(expected)
+    pipenv_repair_command(root, workspace, ["lock"])
+    after, new_raw = pipenv_repair_files(root)
+    updated, _, _ = pipenv_lock(new_raw)
+    new_group = updated.get(group)
+    entry = new_group.get(key) if isinstance(new_group, dict) else None
+    hashes = entry.get("hashes") if isinstance(entry, dict) else None
+    lock_hash = updated["_meta"].get("hash")
+    if (after != expected or not isinstance(hashes, list) or not hashes
+            or not all(isinstance(item, str) and re.fullmatch(r"sha256:[0-9a-f]{64}", item) for item in hashes)
+            or not isinstance(lock_hash, dict) or set(lock_hash) != {"sha256"}
+            or not isinstance(lock_hash["sha256"], str)
+            or not re.fullmatch(r"[0-9a-f]{64}", lock_hash["sha256"])):
+        raise ValueError("expected a locked PyPI repair for the selected pin")
+    lock[group][key] = {**lock[group][key], "version": f"=={fixed}", "hashes": hashes}
+    lock["_meta"]["hash"] = lock_hash
+    if updated != lock:
+        raise ValueError("Pipenv changed more than the selected locked package")
+    diff = ["git", "diff", "--binary", "--no-ext-diff", "HEAD", "--"]
+    changed = repair_command(clone, ["git", "diff", "--name-only", "-z", "HEAD", "--"], capture=True).stdout
+    allowed = {os.fsencode((relative / file).as_posix()) for file in ("Pipfile", "Pipfile.lock")}
+    if set(changed.split(b"\0")) != allowed | {b""}:
+        raise ValueError("Pipenv changed files outside Pipfile and Pipfile.lock")
+    patch = repair_command(clone, diff, capture=True).stdout
+    if not patch or len(patch) > 1024 * 1024:
+        raise ValueError("expected a small repair diff")
+    pipenv_repair_command(root, workspace, ["sync", "--dev"])
+    if repair_command(clone, diff, capture=True).stdout != patch:
+        raise ValueError("Pipenv installation changed the repair diff")
+    report = workspace / "pytest.xml"
+    result = pipenv_repair_command(root, workspace, ["run", "python", "-m", "pytest", f"--junitxml={report}"],
+                                   check=False)
+    if result.returncode:
+        return {"status": "tests_failed", "test_exit": result.returncode}
+    if not pipenv_passing_tests(report):
+        raise ValueError("PyPI repair needs at least one passing pytest test")
+    if repair_command(clone, diff, capture=True).stdout != patch:
+        raise ValueError("the project tests changed the repair diff")
+    return {"status": "tested", "test_exit": result.returncode, "patch": patch.decode("utf-8")}
+
+
+def pypi_repair(project, name, advisory, fixed):
+    name = pypi_name(name)
+    if not name or not ADVISORY_ID.fullmatch(advisory) or not PYPI_VERSION.fullmatch(fixed):
+        raise ValueError("expected a PyPI package, advisory ID and exact fixed version")
+    with repair_checkout(project) as (clone, relative):
+        _, pins, _ = pipenv_pins(*pipenv_repair_files(clone / relative))
+        if name not in pins:
+            raise ValueError("PyPI repair needs an exact direct public PyPI pin")
+        version = pins[name][0]
+        if advisory not in osv_matches([(name, version)], "PyPI")[0]:
+            raise ValueError("OSV does not match the advisory to the current version")
+        fixes = osv_fixes(advisory, {name}, "PyPI").get(name)
+        report = {"version": 1, "package": name, "advisory": advisory, "from": version, "reachability": "unknown"}
+        if fixes == []:
+            return {**report, "status": "no_fixed_version_listed", "tested_repairs": 0,
+                    "mitigation": "Remove or replace the dependency and verify it is absent from the lockfile."}
+        if fixed not in (fixes or []):
+            raise ValueError("OSV does not list this fixed version for the package")
+        if osv_matches([(name, fixed)], "PyPI")[0]:
+            raise ValueError("OSV matches an advisory to the proposed version")
+        result = pipenv_test_pin(clone, relative, name, fixed)
+        return {**report, "fixed": fixed, "tested_repairs": int(result["status"] == "tested"), **result}
+
+
+def pypi_repair_all(project):
+    with repair_checkout(project) as (clone, relative):
+        base = repair_command(clone, ["git", "rev-parse", "HEAD"], capture=True).stdout.decode("ascii").strip()
+        root = clone / relative
+        _, pins, total = pipenv_pins(*pipenv_repair_files(root))
+        findings = advisory_findings(sorted((name, pin[0]) for name, pin in pins.items()), "PyPI")
+        add_fix_evidence(findings, "PyPI")
+        repairs = [repair_cause(root, finding, "PyPI", pipenv_test_pin) for finding in findings]
+        return {"version": 1, "source": "osv", "base": base, "checked": len(pins),
+                "skipped": total - len(pins),
+                "tested_repairs": sum(repair["status"] == "tested" for repair in repairs), "repairs": repairs}
+
+
 def plain(text, limit):
     """Visible text only. Instructions can hide in markup or odd characters."""
     # Decode before stripping, twice, so an encoded tag cannot come back.
@@ -1429,7 +1616,8 @@ def start(source):
 def main(names):
     repairs = {"--npm-repair": (5, npm_repair), "--npm-repair-all": (2, npm_repair_all),
                "--go-repair": (5, go_repair), "--go-repair-all": (2, go_repair_all),
-               "--cargo-repair": (5, cargo_repair), "--cargo-repair-all": (2, cargo_repair_all)}
+               "--cargo-repair": (5, cargo_repair), "--cargo-repair-all": (2, cargo_repair_all),
+               "--pypi-repair": (5, pypi_repair), "--pypi-repair-all": (2, pypi_repair_all)}
     if names and names[0] in repairs and len(names) == repairs[names[0]][0]:
         _, repair = repairs[names[0]]
         try:
