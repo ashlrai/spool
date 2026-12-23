@@ -982,7 +982,10 @@ impl Round<'_> {
                 (State::Judging, Some(entry)) => self.hear(index, &entry)?,
                 // A review changes nothing, so it does no harm to ask once more.
                 (State::Judging, None)
-                    if !change.again && self.affords(2) && self.has(&change.by) =>
+                    if !change.again
+                        && self.affords(2)
+                        && self.has(&change.by)
+                        && self.q.has_job(&change.job)? =>
                 {
                     self.progress.log[index].again = true;
                     let entry = self.q.get(&change.job)?;
@@ -1009,8 +1012,19 @@ impl Round<'_> {
             return Ok(());
         }
         let (mut changes, mut patches) = (vec![], vec![]);
-        let waiting = self.progress.log.iter();
-        for change in waiting.filter(|c| c.state == State::Landing) {
+        let mut lost = false;
+        for change in self
+            .progress
+            .log
+            .iter_mut()
+            .filter(|c| c.state == State::Landing)
+        {
+            if !self.q.has_job(&change.job)? {
+                change.why = Some("Its job is no longer in the queue.".into());
+                change.turn(State::Nothing);
+                lost = true;
+                continue;
+            }
             let entry = self.q.get(&change.job)?;
             let (before, after, brief) = self.q.verified(&entry)?;
             let message = format!(
@@ -1031,6 +1045,9 @@ impl Round<'_> {
             patches.push((patch::diff(&before, &after)?, message));
             let size = |files| crate::prove::size(files).0 as i64;
             changes.push((change.job.clone(), size(&after) - size(&before)));
+        }
+        if lost {
+            self.save()?;
         }
         if changes.is_empty() {
             return Ok(());

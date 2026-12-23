@@ -2815,6 +2815,20 @@ fn without_a_change_only_its_own_tests_are_built_and_run() {
 }
 
 #[test]
+fn a_landing_change_whose_job_is_gone_does_not_stop_the_loop() {
+    let f = Factory::new();
+    f.turns(2);
+    fs::remove_dir_all(f.root().join(".spool/queue/jobs/improve-main-mean-1")).unwrap();
+    let done = f.pass();
+    assert_eq!((&done["landed"], &done["nothing"]), (&json!(0), &json!(1)));
+    assert_eq!(
+        done["recent"][0]["why"],
+        "Its job is no longer in the queue."
+    );
+    assert_eq!(f.round()["landed"], 1);
+}
+
+#[test]
 fn a_loop_that_rests_for_lack_of_budget_says_so() {
     let f = Factory::new();
     let run = |budget: u64| {
