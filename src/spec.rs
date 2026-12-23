@@ -399,6 +399,16 @@ impl Pool {
         self.groups.get(group).is_some_and(own) && self.groups.values().any(plan)
     }
 
+    /// Whether this worker waits for another spare model on its computer. One that
+    /// has other things to do runs one model at a time.
+    pub fn waits(&self, key: &str, busy: &Map<u32>) -> bool {
+        let own = &self.resources[key];
+        let beside = |r: &Resource| {
+            busy.contains_key(&r.group) && r.computer() == own.computer() && self.spare(&r.group)
+        };
+        own.computer().is_some() && self.spare(&own.group) && self.resources.values().any(beside)
+    }
+
     pub fn validate(&self) -> Result<()> {
         ensure!(
             self.version == 1 && self.actions.contains_key(&self.default),

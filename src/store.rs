@@ -508,15 +508,8 @@ impl Ledger {
             if let Some(until) = self.paused_until(&r.group, at) {
                 anyhow::bail!("group {} paused until {until}", r.group);
             }
-            // A computer that has other things to do runs one model at a time.
-            let host = r.computer().filter(|_| pool.spare(&r.group));
-            let beside = |other: &Resource| {
-                other.computer() == host
-                    && others.contains_key(&other.group)
-                    && pool.spare(&other.group)
-            };
             ensure!(
-                host.is_none() || !pool.resources.values().any(beside),
+                !pool.waits(key, &others),
                 "another model works on the computer of {key}"
             );
             let count = active.entry(r.group.clone()).or_default();

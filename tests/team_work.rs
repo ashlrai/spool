@@ -79,8 +79,8 @@ impl Fixture {
         let command = |name: &str| json!([py, "-B", "-I", "-S", path, name]);
         let worker = |name: &str, group: &str| json!({"group":group,"units":1,"context_bytes":65536,"probe":true,"command":command(name)});
         let pool = json!({"version":1,"default":"a",
-            "groups":{"l":{"billing":"local","limit":20,"slots":1},
-                      "r":{"billing":"local","limit":20,"slots":1},
+            "groups":{"l":{"billing":"local","spare":false,"limit":20,"slots":1},
+                      "r":{"billing":"local","spare":false,"limit":20,"slots":1},
                       "plan":{"billing":"subscription","limit":10,"slots":1,"windows":["week"]},
                       "cash":{"billing":"api","limit":10,"slots":1}},
             "windows":{"week":{"kind":"observed","limit":10,"max_age_seconds":120}},
@@ -423,6 +423,26 @@ fn bounded_passes_use_an_open_group_while_respecting_a_shared_account_slot() {
     assert_eq!(out["verified"], 2);
     assert_eq!(f.ok(&args)["verified"], 1);
     assert_eq!(f.events("calls"), ["a", "b", "c"]);
+}
+
+#[test]
+fn spare_models_of_one_computer_answer_one_after_the_other() {
+    let mut f = Fixture::new();
+    for group in ["l", "r"] {
+        f.pool["groups"][group]
+            .as_object_mut()
+            .unwrap()
+            .remove("spare");
+    }
+    f.init();
+    f.send("one", "operator", "a", None);
+    f.send("two", "operator", "b", None);
+    f.write("barrier", "");
+    let pass = f.child(WORK, None);
+    f.wait_for("a.started");
+    f.write("release", "");
+    let out = Fixture::result(pass.wait_with_output().unwrap(), true);
+    assert_eq!((&out["verified"], &out["held"]), (&json!(2), &json!(0)));
 }
 
 #[test]
