@@ -283,9 +283,12 @@ fn a_phone_sees_what_waits_and_answers_it() {
     );
     assert_eq!(
         entry["answers"],
-        json!([{"id":"retry","label":"I put it back","away":true},
-            {"id":"cancel","label":"Cancel it","away":true}])
+        json!([{"id":"retry","label":"I put it back","away":true,
+                "then":"The next agent with room goes on with it."},
+            {"id":"cancel","label":"Cancel it","away":true,
+                "then":"Nobody does this work, and nothing of it is used."}])
     );
+    assert_eq!(entry["nothing"], "If you do nothing, the work waits.");
     let retry = json!({"id":"changed-job","answer":"retry"});
     assert_eq!(post("/api/inbox", retry.clone()).0, 200);
     let started = &inbox()["entries"][0];

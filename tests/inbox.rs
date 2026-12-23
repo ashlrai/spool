@@ -575,6 +575,87 @@ fn a_kind_can_be_left_to_spool_and_taken_back() {
 }
 
 #[test]
+fn with_all_in_a_factory_asks_nobody_about_its_own_jobs() {
+    let f = Factory::new(&["a"]);
+    let work = || f.json(&["queue", "work", "--all-in"]);
+    let fail = |id: &str| {
+        f.add(id, json!({"budget":1}));
+        f.says(&[json!({"brief":"edit","edits":{"code":"wrong"}})]);
+        work();
+        assert_eq!(f.job(id)["status"], "failed");
+    };
+    // It is so from the first shift, and nobody has to find a switch.
+    fail("one");
+    assert_eq!(f.kinds(), [""; 0]);
+    let list = f.json(&["inbox", "always"]);
+    let list = list["always"].as_array().unwrap();
+    assert!(list.iter().all(|row| row["on"] == true), "{list:?}");
+
+    // The pool changed before anybody took these. What was asked for is not lost.
+    for id in ["two", "three"] {
+        f.add(id, json!({}));
+    }
+    f.change("pool.json", |pool| pool["groups"]["a"]["limit"] = json!(29));
+    assert_eq!(f.kinds(), ["start"], "only that nobody works");
+    f.says(&[]);
+    work();
+    for id in ["two", "three"] {
+        assert_eq!(f.job(id)["status"], "verified");
+    }
+    assert_eq!(f.kinds(), [""; 0]);
+
+    // An agent decides its own question. Once its job has ended, no choice starts another.
+    f.add("ask", json!({}));
+    f.says(&[json!({"brief":QUESTION,"edits":{}})]);
+    work();
+    work();
+    assert_eq!(f.job("ask")["status"], "verified");
+    f.add("late", json!({}));
+    f.says(&[json!({"brief":QUESTION,"edits":{"code":"fixed"}})]);
+    work();
+    work();
+    assert_eq!(f.job("late")["status"], "verified");
+    assert!(!f.root().join(".spool/queue/jobs/late-r2").exists());
+    assert_eq!(f.kinds(), [""; 0]);
+
+    // Who wants to be asked about one kind says so, and that stays.
+    f.json(&["inbox", "always", "failed", "--off"]);
+    fail("four");
+    assert_eq!(f.entry("failed")["job"], "four");
+    f.json(&["inbox", "always", "failed"]);
+    assert_eq!(f.kinds(), [""; 0]);
+
+    // A shift with less than all-in asks again.
+    f.add("five", json!({}));
+    f.became("five", "held", "execution_error");
+    assert_eq!(f.kinds(), [""; 0]);
+    f.add("six", json!({}));
+    f.work();
+    assert_eq!(f.entry("held")["job"], "five");
+}
+
+#[test]
+fn the_loop_never_asks_about_a_job_of_its_own() {
+    let f = Factory::new(&["a"]);
+    f.write(
+        ".spool/improve/main/progress.json",
+        &json!({"serial":1,"granted":1,"areas":{},"log":[]}),
+    );
+    for id in ["improve-main-names-1", "judge-main-landed-2", "own"] {
+        f.add(id, json!({}));
+    }
+    for (id, status) in [
+        ("improve-main-names-1", "failed"),
+        ("judge-main-landed-2", "held"),
+        ("own", "held"),
+    ] {
+        f.became(id, status, "execution_error");
+    }
+    assert_eq!(f.entry("held")["job"], "own");
+    assert_eq!(f.kinds(), ["held"]);
+}
+
+#[test]
 fn agents_decide_their_own_questions_once_a_person_says_so() {
     let f = Factory::new(&["a"]);
     f.json(&["inbox", "always", "question"]);
@@ -605,15 +686,33 @@ fn a_job_that_failed_is_let_go_or_done_again_with_new_words() {
         assert_eq!(f.job(id)["status"], "failed");
     }
     assert_eq!(f.kinds(), ["failed"; 2]);
+    // It is about the work, and each answer says what follows. One can be for both.
+    let one = &f.inbox()[0];
+    assert_eq!(one["ask"], "No agent could finish “One”. Try again?");
+    assert_eq!(
+        one["all"]["ask"],
+        "No agent could finish 2 jobs. Try again?"
+    );
+    assert_eq!(one["all"]["answers"][1]["label"], "Drop them");
+    let then = one["answers"][1]["then"].as_str().unwrap();
+    assert!(then.starts_with("Nothing is lost"), "{then}");
+    let nothing = one["nothing"].as_str().unwrap();
+    assert!(nothing.contains("goes away after a week"), "{nothing}");
     // The app gets no job again that is over. It still hears what waits.
     let few = f.json(&["status", "--jobs", "--since", &u64::MAX.to_string()]);
     assert_eq!(few["queue"]["jobs"], json!([]));
     assert_eq!(few["inbox"], f.json(&["status", "--jobs"])["inbox"]);
     assert_eq!(few["inbox"]["entries"].as_array().unwrap().len(), 2);
     f.json(&["inbox", "answer", "failed-one", "go"]);
+    let done = f.json(&["inbox"])["done"][0]["says"].take();
+    assert_eq!(done, "You dropped “One”.");
     let entry = f.entry("failed");
+    assert_eq!(entry["all"], json!(null));
     assert_eq!(entry["job"], "two");
-    assert_eq!(labels(&entry), ["Let it go", "See what happened"]);
+    assert_eq!(
+        labels(&entry),
+        ["Try it again", "Drop it", "See what happened"]
+    );
     // Nothing has to be read before it, so the words can come from anywhere.
     let id = entry["id"].as_str().unwrap();
     f.say(&["inbox", "answer", id], "Write fixed.");
@@ -640,8 +739,20 @@ fn a_job_that_failed_is_let_go_or_done_again_with_new_words() {
         entry["text"]["run"],
         json!(["queue", "revise", "two-r2", "--id", "two-r4"])
     );
-    f.answer(&entry, "1");
+    f.answer(&entry, "go");
     assert_eq!(f.kinds(), [""; 0]);
+    // Another try needs no words. Whoever makes it hears that the others failed.
+    f.add("again", json!({"budget":1}));
+    f.says(&[json!({"brief":"edit","edits":{"code":"wrong"}})]);
+    f.work();
+    f.answer(&f.entry("failed"), "again");
+    f.says(&[]);
+    f.work();
+    assert_eq!(f.job("again-r2")["status"], "verified");
+    let calls = f.calls();
+    let goal = calls.last().unwrap()["goal"].as_str().unwrap();
+    assert!(goal.contains("Nobody could finish this so far."), "{goal}");
+    f.answer(&f.entry("review"), "go");
     // After a week nobody comes back to it.
     f.add("three", json!({"budget":1}));
     f.says(&[json!({"brief":"edit","edits":{"code":"wrong"}})]);
@@ -692,6 +803,7 @@ fn what_stopped_the_queue_itself_is_there_too() {
         });
     }
     assert_eq!(f.kinds(), ["stale"; 2]);
+    assert_eq!(f.inbox()[0]["all"]["ask"], "Cancel 2 jobs?");
     f.json(&["inbox", "answer", "stale-one,stale-two", "cancel"]);
     assert_eq!(f.job("two")["status"], "cancelled");
 
@@ -1546,7 +1658,7 @@ fn undo_cancels_the_new_job_only_while_nobody_works_on_it() {
     let done = news(&f);
     assert_eq!(done[0]["undo"], Value::Null, "{done:?}");
     let why = f.refused(&["inbox", "answer", failed["id"].as_str().unwrap(), "undo"]);
-    assert_eq!(why, "somebody works on it");
+    assert_eq!(why, "an agent has this job already");
     drop(shift);
 }
 
@@ -1563,11 +1675,37 @@ fn one_undo_takes_back_all_that_one_press_answered() {
     f.json(&["inbox", "answer", "failed-one,failed-two", "go"]);
     assert_eq!(f.kinds(), [""; 0]);
     let done = news(&f);
-    assert_eq!(done.len(), 2, "{done:?}");
+    assert_eq!(done.len(), 1, "{done:?}");
+    assert_eq!(done[0]["says"], "You dropped 2 jobs.");
     undo(&f, "failed-one");
     assert_eq!(f.kinds(), ["failed"; 2]);
     let why = f.refused(&["inbox", "answer", "failed-two", "undo"]);
     assert_eq!(why, "this is undone already");
+
+    // The same where each of them had a command of its own.
+    let failed = || f.kinds().iter().filter(|kind| *kind == "failed").count();
+    f.json(&["inbox", "answer", "failed-one,failed-two", "again"]);
+    assert_eq!(failed(), 0);
+    undo(&f, "failed-one");
+    for id in ["one-r2", "two-r2"] {
+        assert_eq!(f.job(id)["status"], "cancelled");
+    }
+    assert_eq!(failed(), 2);
+    // Once an agent had one of them, not all of it can come back.
+    f.json(&["inbox", "answer", "failed-one,failed-two", "again"]);
+    assert_eq!(news(&f)[0]["undo"], true);
+    f.became("two-r3", "held", "execution_error");
+    f.says(&[]);
+    f.work();
+    let jobs = ["one-r3", "two-r3"].map(|id| f.job(id)["status"].clone());
+    assert_eq!(jobs, ["verified", "held"]);
+    assert_eq!(news(&f)[0]["undo"], Value::Null);
+    let why = f.refused(&["inbox", "answer", "failed-one", "undo"]);
+    assert_eq!(why, "an agent has this job already");
+    assert_eq!(
+        jobs,
+        ["one-r3", "two-r3"].map(|id| f.job(id)["status"].clone())
+    );
 }
 
 #[test]
