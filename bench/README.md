@@ -117,6 +117,14 @@ than 500 ms. Step times include starting the Spool command but exclude the
 separate app launch and close. A failed command or missing observation fails
 the job, even if it was fast. The report does not include window text.
 
+The opt-in native test also checks that cancelling an order in the Shop's
+app-owned sheet leaves the summary unchanged and confirming updates it.
+On a Mac with Hands allowed, run:
+
+```sh
+cargo test --locked --test hands -- --ignored a_real_app_is_read_and_used_out_of_sight
+```
+
 ## A Windows window fixture for Hands
 
 The WPF Shop has a size popup, a scrolling list of sixty items, a modal

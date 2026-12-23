@@ -870,17 +870,28 @@ final class Shop: NSObject, NSApplicationDelegate, NSTableViewDataSource, NSTabl
         size.addItems(withTitles: ["Small", "Large"])
         size.setAccessibilityLabel("Size")
         let add = NSButton(title: "Add", target: self, action: #selector(sum))
+        let review = NSButton(title: "Review order", target: self, action: #selector(reviewOrder))
         page.loadHTMLString("<button>Order</button>", baseURL: nil)
         page.heightAnchor.constraint(equalToConstant: 99).isActive = true
         menu.addItem(withTitle: "Drop", action: #selector(drop), keyEquivalent: "").target = self
         items.addTableColumn(NSTableColumn())
         (items.dataSource, items.delegate, items.menu) = (self, self, menu)
         window.styleMask = [.titled, .closable]
-        window.contentView = NSStackView(views: [name, secret, size, add, count, page, items])
+        window.contentView = NSStackView(views: [name, secret, size, add, count, review, page, items])
         window.title = "Shop"
         window.orderBack(nil)
     }
     @objc func sum() { count.stringValue = "\(size.titleOfSelectedItem!) for \(name.stringValue)" }
+    @objc func reviewOrder() {
+        guard window.attachedSheet == nil else { return }
+        let alert = NSAlert()
+        alert.messageText = "Review this order"
+        alert.addButton(withTitle: "Confirm order")
+        alert.addButton(withTitle: "Cancel order")
+        alert.beginSheetModal(for: window) { response in
+            if response == .alertFirstButtonReturn { self.sum() }
+        }
+    }
     func numberOfRows(in _: NSTableView) -> Int { 60 }
     func tableView(_: NSTableView, viewFor _: NSTableColumn?, row: Int) -> NSView? {
         NSTextField(labelWithString: "Item \(row)")
@@ -984,6 +995,21 @@ fn a_real_app_is_read_and_used_out_of_sight() {
             .contains("Only a person")
     );
     assert!(hands(&["picture", "Demo"]).2.contains("out of sight"));
+
+    assert!(!done(&["see", "Demo"]).contains("button \"Confirm order\""));
+    done(&["press", "Demo", "Review order"]);
+    let sheet = done(&["wait", "Demo", "Confirm order"]);
+    assert!(sheet.contains("button \"Confirm order\" @"), "{sheet}");
+    done(&["press", "Demo", "Cancel order"]);
+    done(&["wait", "Demo", "Confirm order", "--gone"]);
+    assert!(done(&["see", "Demo", "Dropped 7"]).contains("text \"Dropped 7\""));
+
+    done(&["press", "Demo", "Review order"]);
+    done(&["wait", "Demo", "Confirm order"]);
+    done(&["press", "Demo", "Confirm order"]);
+    done(&["wait", "Demo", "Confirm order", "--gone"]);
+    assert!(done(&["wait", "Demo", "Small for Lee"]).contains("text \"Small for Lee\""));
+
     assert_eq!(done(&["close", "Demo"]), "The app has quit.\n");
     assert!(hands(&["see", "Demo"]).2.contains("Open it first"));
 }
