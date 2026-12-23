@@ -288,8 +288,8 @@ fn fields(map: &Map<String, Value>) -> Vec<(&String, &Value)> {
 
 fn rank(key: &str) -> usize {
     let first = "id name label title run status state blocked verified writer_runs units \
-        runs action why model effort fast tokens included_micro_usd credit_micro_usd \
-        paid_micro_usd finished calls from_cache_bps";
+        runs action why tokens included_micro_usd credit_micro_usd \
+        paid_micro_usd per_finished_micro_usd lost_micro_usd finished calls from_cache_bps";
     let mut first = first.split(' ');
     first.position(|k| k == key).unwrap_or(usize::MAX)
 }
@@ -558,21 +558,21 @@ Jobs
         ] {
             let row = json!({"added_lines":n,"from_cache_bps":9000,"calls":n,"finished":n,
                 "paid_micro_usd":n,"input_tokens":n,"credit_micro_usd":n,"tokens":n,
-                "included_micro_usd":n,"fast":true,"effort":"max","model":"m"});
+                "included_micro_usd":n,"lost_micro_usd":n,"per_finished_micro_usd":n,"name":"m"});
             let shown = format!(
                 "\
-Model        m
-Effort       max
-Fast         yes
-Tokens       {tokens}
-Included     {money}
-Credit       {money}
-Paid         {money}
-Finished     {n}
-Calls        {n}
-From cache   90.00%
-Added lines  {n}
-Input        {tokens}"
+Name          m
+Tokens        {tokens}
+Included      {money}
+Credit        {money}
+Paid          {money}
+Per finished  {money}
+Lost          {money}
+Finished      {n}
+Calls         {n}
+From cache    90.00%
+Added lines   {n}
+Input         {tokens}"
             );
             assert_eq!(page(&row, 80), shown);
         }

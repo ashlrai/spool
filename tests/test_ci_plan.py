@@ -39,6 +39,16 @@ class CiPlanTests(unittest.TestCase):
         self.assertEqual(ci_plan.needed_windows_parts({1: True, 2: False, 3: True, 4: False}), [2, 4])
         self.assertEqual(ci_plan.needed_windows_parts({}), [1, 2, 3, 4])
 
+    def test_main_does_not_repeat_what_passed_in_the_merge_queue(self):
+        def seen(conclusion, app="github-actions"):
+            check = {"conclusion": conclusion, "app": {"slug": app}}
+            return ci_plan.queue_verified("ashlrai/spool", "mainsha", "tok", fetch=lambda _path, _token: {"check_runs": [check]})
+
+        self.assertTrue(seen("success"))
+        self.assertFalse(seen("failure"))
+        self.assertFalse(seen(None))
+        self.assertFalse(seen("success", app="somebody-else"))
+
     def test_same_tree_verified_accepts_green_same_repo_pr_with_exact_tree(self):
         def fake_fetch(path, _token):
             if path.endswith("/commits/mainsha/pulls"):

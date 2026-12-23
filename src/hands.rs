@@ -900,6 +900,12 @@ pub fn offer(pool: &Pool, worker: &str, run: &str) -> Result<Option<String>> {
     Ok(Some(json!(words).to_string()))
 }
 
+/// What this Mac does not let agents do yet. Only a person can change that.
+pub fn refused() -> Option<String> {
+    let desk = cfg!(target_os = "macos").then(desk)?;
+    desk.err().map(|why| why.to_string())
+}
+
 /// Whether the operator stopped the hands of every agent, in every project.
 pub fn stopped(shared: &Path) -> Result<bool> {
     Ok(shared.join(STOP).try_exists()?)

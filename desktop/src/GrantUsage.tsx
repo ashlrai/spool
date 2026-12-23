@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react'
-import { Clock3, ExternalLink, Gauge, RefreshCw, Timer } from 'lucide-react'
+import { Clock3, Gauge, Timer } from 'lucide-react'
+import { BenefitStat, every, MeterChecks, MonitorAsk, SetupChanged } from './Benefit'
 import { absolute, duration, elapsed, meterName, ownName, percent, readingValid } from './model'
 import type { GrantSource, NativeUsage, Reading } from './types'
 import { ResourceName } from './ui'
@@ -83,7 +84,7 @@ function GrantCard({app,source}:{app:App;source:GrantSource}){
     overdue?'Check due':record||mapping?.observed_at?'Last reading is too old':
     mapping?'No reading yet':saved?'Regular checks are on':'Not checked'
   const seconds=record?.interval??mapping?.interval_seconds
-  const interval=seconds===60?'every minute':'every '+(seconds??0)/60+' minutes'
+  const interval=every(seconds??0)
   const stop=saved&&<button className="link" disabled={blocked} onClick={()=>monitor(null)}>Stop regular checks</button>
   const reload=<button className={mapping?'link':'btn'} disabled={blocked} onClick={()=>check()}>{mapping||missing?'Read the setup again':'Show credit'}</button>
   return <section className="benefit grantCard" aria-label={label+' API grants'}>
@@ -94,20 +95,19 @@ function GrantCard({app,source}:{app:App;source:GrantSource}){
     <p>{source==='anthropic'?'Claude Console · Billing':'OpenAI Platform · Credit grants'}</p>
     {mapping||record?<>
       <div className="benefitStats">
-        <div><span><Gauge size={14}/>Left</span><strong>{fresh?percent(fresh.bps/100):'—'}</strong>
-          <small>{fresh?'Read '+elapsed(fresh.at,now).toLowerCase():'No current reading'}</small></div>
-        <div><span><Clock3 size={14}/>Ends in</span><strong>{fresh?duration(fresh.end-now):'—'}</strong>
-          <small>{fresh?absolute(fresh.end):'Not known'}</small></div>
+        <BenefitStat icon={<Gauge size={14}/>} label="Left" value={fresh?percent(fresh.bps/100):'—'}
+          note={fresh?'Read '+elapsed(fresh.at,now).toLowerCase():'No current reading'}/>
+        <BenefitStat icon={<Clock3 size={14}/>} label="Ends in" value={fresh?duration(fresh.end-now):'—'}
+          note={fresh?absolute(fresh.end):'Not known'}/>
       </div>
-      {!busy&&(changed?<p role="alert">This is not the setup you allowed. Stop the regular checks, then start them again if it is right.</p>:
+      {!busy&&(changed?<SetupChanged/>:
         inactive?<p>The page shows no credit of this organization that can be used. Check again once you have one.</p>:
         failed?<p role="alert">Look at the page in Chrome. Is it signed in to the right organization, and does it show the credits? Then check again.</p>:
         expired?<p>Check again to see if there is a new one.</p>:
         !fresh?<p>Check again for a current reading.</p>:null)}
       <p className="wrap">Under Allowances this is <b>{meterName(mapping?.window??record!.window)}</b>.</p>
       {mapping&&!changed&&<div className="benefitTop">
-        <button className="btn" disabled={blocked} onClick={()=>check(false)}><RefreshCw size={14}/>Check now</button>
-        <button className="btn" disabled={blocked} onClick={()=>check(true)}><ExternalLink size={14}/>Open and check</button>
+        <MeterChecks blocked={blocked} onCheck={open=>check(open)}/>
       </div>}
       <div className="grantMonitor">
         {saved&&!changed&&<p className="benefitTop"><Timer size={14}/>
@@ -119,10 +119,9 @@ function GrantCard({app,source}:{app:App;source:GrantSource}){
           <span className="push"/>{reload}
         </div>
         {!saved&&mapping&&review===mapping.binding_sha256&&<>
-          <p>Check {label} {interval} while Spool is open? This only reloads the page you left open.</p>
-          <div className="benefitTop"><button className="btn primary" disabled={blocked}
-            onClick={()=>monitor(review)}>Turn on</button>
-            <button className="link" disabled={blocked} onClick={()=>{setReview('');toggle.current?.focus()}}>Cancel</button></div>
+          <p>This only reloads the page you left open.</p>
+          <MonitorAsk text={'Check '+label+' '+interval+' while Spool is open?'} blocked={blocked}
+            onTurnOn={()=>monitor(review)} onCancel={()=>{setReview('');toggle.current?.focus()}}/>
         </>}
       </div>
     </>:missing&&<p role="alert">The file browser.json beside the pool has to name the {label} organization{source==='anthropic'?', the credit':''} and the limit it fills.</p>}

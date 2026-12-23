@@ -162,11 +162,13 @@ impl Engine {
     fn prepare(&self, pool: Option<&Path>, args: &[&str], bare: bool) -> Result<Command> {
         let mut cmd = command(&self.0, args, pool.is_some_and(Path::is_absolute) && bare);
         // A test may not find the keys of the person who runs it. A factory in
-        // the folder of another one belongs to the same made-up person.
+        // the folder of another one belongs to the same made-up person, whom an
+        // agent that runs the test stands for.
         #[cfg(test)]
         if let Some(dir) = pool.and_then(Path::parent) {
             let above = dir.parent().filter(|up| up.join("pool.json").is_file());
             cmd.env("XDG_CONFIG_HOME", above.unwrap_or(dir).join("config"));
+            cmd.env_remove("SPOOL_WORKER");
         }
         #[cfg(windows)]
         {
