@@ -1,10 +1,14 @@
 //! The last stretch, with nobody in between: accepted changes go to GitHub as
 //! one pull request, are merged once its checks pass, and are released. A change
 //! that fails there is looked for, and left out.
+mod repair;
+
 use super::{Change, Idea, Program, State, Tree, line, look, unlinked};
 use crate::queue::tree::{Landing, ORDER, mentions};
 use crate::{accounts, checks, flow::Sent, store, transport};
 use anyhow::{Context, Result, bail, ensure};
+pub(super) use repair::advance_repair;
+pub(crate) use repair::verify;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -18,8 +22,7 @@ use std::{
 
 const LOOK: Duration = Duration::from_secs(20);
 const RETRY: Duration = Duration::from_secs(300);
-/// How long a request to fix a failed check may take before it is made again.
-const ASK_AGAIN: u64 = 3600;
+const STUCK_AFTER: u64 = 3600;
 /// A project without checks on GitHub is merged on the strength of its own.
 const NO_CHECKS_AFTER: u64 = 120;
 /// A project with GitHub workflows waits longer before no checks count as none.
@@ -146,6 +149,27 @@ struct Out {
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
+struct Red {
+    names: Vec<String>,
+    since: u64,
+    /// Where the latest full results came from, not a step of a search.
+    head: String,
+    ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    repair: Option<repair::Request>,
+}
+
+impl Red {
+    fn stuck(&self, at: u64) -> bool {
+        self.repair.is_none() && at.saturating_sub(self.since) > STUCK_AFTER
+    }
+
+    fn repairing(&self) -> bool {
+        self.repair.as_ref().is_some_and(|repair| !repair.done)
+    }
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Delivery {
     stage: Stage,
     /// When the last delivery started.
@@ -179,6 +203,8 @@ pub struct Delivery {
     /// rest is merged.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     out: Vec<Out>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    red: Option<Red>,
     /// The last request got no checks there. So all of them run here, before
     /// anything lands or goes out.
     #[serde(default, skip_serializing_if = "crate::spec::is_false")]
@@ -208,6 +234,12 @@ pub struct Delivery {
 }
 
 impl Delivery {
+    fn exclude(&mut self, one: Out) {
+        if !self.out.iter().any(|out| out.change == one.change) {
+            self.out.push(one);
+        }
+    }
+
     /// Count the time in which GitHub had no computer for its checks.
     fn wait(&mut self, queued: bool) {
         let now = store::now();
@@ -229,6 +261,7 @@ impl Delivery {
             search: None,
             out: vec![],
             sent: vec![],
+            red: None,
             ..self.clone()
         };
         let mut all = json!(own);
@@ -341,6 +374,32 @@ fn reason(lines: &[impl AsRef<str>]) -> String {
     text
 }
 
+fn check_lines(log: &str) -> Vec<String> {
+    // Each line begins with its job, its step and the time.
+    let mut lines: Vec<_> = log
+        .lines()
+        .map(|line| {
+            let text = line.splitn(3, '\t').last().unwrap_or(line);
+            let (time, rest) = text.split_once(' ').unwrap_or(("", text));
+            let timed = time.ends_with('Z') && time.starts_with(|c: char| c.is_ascii_digit());
+            if timed { rest } else { text }.trim_end().to_owned()
+        })
+        .collect();
+    if let Some(last) = lines.iter().rposition(|l| l.starts_with("##[error]")) {
+        lines.truncate(last + 1);
+    }
+    lines
+}
+
+fn report(lines: &[String]) -> Option<Value> {
+    let start = lines.iter().rposition(|l| l == "{")?;
+    let text = lines[start..].join("\n");
+    serde_json::Deserializer::from_str(&text)
+        .into_iter()
+        .next()?
+        .ok()
+}
+
 /// The last letters of a text. A log says at its end what went wrong.
 fn end(text: &str, most: usize) -> String {
     let skip = text.chars().count().saturating_sub(most);
@@ -397,7 +456,10 @@ pub struct Seen<'a> {
 impl Watch {
     /// Whether nothing of it runs now.
     pub fn quiet(&self) -> bool {
-        self.then.is_none() && self.here.is_none() && self.all.is_none() && self.mend.is_none()
+        self.then.is_none()
+            && self.here.is_none()
+            && self.all.is_none()
+            && !self.mend.as_ref().is_some_and(|(_, run)| run.is_some())
     }
 }
 
@@ -727,8 +789,8 @@ impl<'a> Hub<'a> {
         Ok(now["isInMergeQueue"] == true || !now["autoMergeRequest"].is_null())
     }
 
-    /// Send the branch and open its pull request, or bring the open one up to date.
-    fn send(&self, d: &mut Delivery) -> Result<()> {
+    /// Take in what has changed on GitHub before preparing the next delivery.
+    fn prepare(&self, d: &Delivery) -> Result<(Option<String>, Vec<String>)> {
         let branch = &self.tree.branch;
         let seen = self.fetch(branch)?;
         // What someone else added to either branch is kept, and checked too.
@@ -738,12 +800,111 @@ impl<'a> Hub<'a> {
         if let Some(theirs) = seen.as_ref().filter(|c| !own(c)) {
             self.tree.take(theirs)?;
         }
-        self.tree.take(&self.there())?;
+        let left = self.tree.take(&self.there())?;
         // It may have landed with only the quick ones, and now all of them count.
         if !self.tree.elsewhere && !self.tree.failing(&self.tree.head()?, &[])?.is_empty() {
             self.tree.sift(&self.there())?;
         }
-        let head = self.rest(d)?;
+        Ok((seen, left))
+    }
+
+    fn send(&self, d: &mut Delivery) -> Result<()> {
+        let (seen, left) = self.prepare(d)?;
+        let mut head = self.rest(d)?;
+        if let Some(red) = &d.red {
+            let already = !d.commit.is_empty()
+                && !self
+                    .tree
+                    .left_out(&format!("{}..{head}", d.commit))?
+                    .is_empty();
+            if !d.out.is_empty() || !left.is_empty() || already {
+                let ids = red.ids.clone();
+                let Some(checked) = self.check_rest(d, head, &ids)? else {
+                    return Ok(());
+                };
+                head = checked;
+            }
+        }
+        self.send_head(d, &head, seen.as_deref())
+    }
+
+    /// Prove the remainder before asking GitHub to check it again.
+    fn check_rest(
+        &self,
+        d: &mut Delivery,
+        mut head: String,
+        ids: &[String],
+    ) -> Result<Option<String>> {
+        let base = self.there();
+        loop {
+            let failing = self.tree.delivery_checks(&head, ids)?;
+            if failing.is_empty() {
+                return Ok(Some(head));
+            }
+            let fixes = failing.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>();
+            let fixes = checks::mends(&self.tree.dir, &fixes)?;
+            if !fixes.is_empty() {
+                let patch = self.tree.mended(&head, &fixes)?;
+                if !patch.is_empty() {
+                    let tree = self.tree.beside("delivery", &head)?;
+                    if let Some(fixed) = tree
+                        .stack(&head, &[(patch, ORDER.into())], false)?
+                        .pop()
+                        .flatten()
+                    {
+                        let remaining = tree.delivery_checks(&fixed, ids)?;
+                        if remaining.is_empty() {
+                            self.tree.advance(&self.tree.head()?, &fixed)?;
+                            return Ok(Some(fixed));
+                        }
+                    }
+                }
+            }
+            let range = format!("{base}..{head}");
+            let made = self.tree.made(&range)?;
+            let own = || {
+                made.iter()
+                    .filter(|(_, text)| text.contains("\nSpool-Job: "))
+                    .map(|(change, _)| change)
+            };
+            let n = d.out.len();
+            for (id, said) in &failing {
+                let found = self.tree.test_change(said, &range, own())?;
+                let found = match found {
+                    Some(found) => Some(found),
+                    None => self.tree.pointed(said, &head, own())?,
+                };
+                if let Some(change) = found {
+                    d.exclude(Out {
+                        change: change.clone(),
+                        why: format!("{id} still fails here after leaving changes out: {said}"),
+                        guess: true,
+                    });
+                }
+            }
+            if d.out.len() == n {
+                let last = d.red.as_ref().and_then(|red| red.repair.as_ref());
+                d.why = last.and_then(|repair| repair.why.clone()).or_else(|| {
+                    Some(format!(
+                        "{} still fails here after leaving changes out. Nothing was sent",
+                        failing
+                            .iter()
+                            .map(|(id, _)| id.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ))
+                });
+                d.stage = Stage::Failing;
+                d.search = None;
+                d.again = true;
+                return Ok(None);
+            }
+            head = self.rest(d)?;
+        }
+    }
+
+    fn send_head(&self, d: &mut Delivery, head: &str, seen: Option<&str>) -> Result<()> {
+        let branch = &self.tree.branch;
         let made = self.tree.made(&format!("{}..{head}", self.there()))?;
         if made.is_empty() && !d.out.is_empty() {
             let number = d.number.context("missing number")?.to_string();
@@ -751,7 +912,7 @@ impl<'a> Hub<'a> {
             self.text(&["gh", "pr", "close", &number, "--comment", &said], &[])?;
             return self.closed(d, "Every change in it failed a check.");
         }
-        self.push(branch, &head, seen.as_deref(), &[])?;
+        self.push(branch, head, seen, &[])?;
         let first = made.first().and_then(|(_, text)| text.lines().next());
         let title = match (first, made.len()) {
             (None, _) => "Bring the branches together".into(),
@@ -794,13 +955,16 @@ impl<'a> Hub<'a> {
             )?;
         } else {
             let (number, url) = self.open(&[], branch, &title, &body)?;
+            if d.number != Some(number) {
+                d.red = None;
+                d.asked = 0;
+            }
             d.number = Some(number);
             d.url = Some(url);
         }
         d.stage = Stage::Checking;
         d.at = store::now();
-        d.commit = head;
-        d.asked = 0;
+        d.commit = head.into();
         d.why = None;
         d.again = false;
         d.search = None;
@@ -854,6 +1018,7 @@ impl<'a> Hub<'a> {
         d.commit = rest;
         d.stage = Stage::Closed;
         d.search = None;
+        d.red = None;
         d.why = Some(why.into());
         Ok(())
     }
@@ -979,8 +1144,8 @@ impl<'a> Hub<'a> {
             .as_ref()
             .is_none_or(|(sent, _)| *sent != d.commit)
         {
-            let logs: String = bad.iter().map(|c| self.log(c)).collect();
-            let ids = checks::mends(&self.tree.dir, &checks::failed(&logs))?;
+            let ids = d.red.as_ref().map(|r| r.ids.as_slice()).unwrap_or_default();
+            let ids = checks::mends(&self.tree.dir, ids)?;
             let (tree, commit) = (self.tree.clone(), d.commit.clone());
             let run =
                 (!ids.is_empty()).then(|| std::thread::spawn(move || tree.mended(&commit, &ids)));
@@ -1001,7 +1166,12 @@ impl<'a> Hub<'a> {
         let Ok(Ok(patch)) = run.join() else {
             return Ok(false);
         };
-        let landing = self.tree.land((patch, ORDER.into()), |_| Ok(vec![]))?;
+        let ids = d.red.as_ref().map(|r| r.ids.as_slice()).unwrap_or_default();
+        let fix = checks::mends(&self.tree.dir, ids)?;
+        let landing = self.tree.land((patch, ORDER.into()), |commit| {
+            let failing = self.tree.delivery_checks(commit, &fix)?;
+            Ok(failing.into_iter().map(|(id, _)| id).collect())
+        })?;
         if !matches!(landing, Landing::Landed(_)) {
             return Ok(false);
         }
@@ -1012,11 +1182,7 @@ impl<'a> Hub<'a> {
     /// Send the rest without these.
     fn leave(&self, d: &mut Delivery, out: Vec<Out>) -> Result<()> {
         for one in out {
-            // Two checks can point at the same. And it is there already when
-            // the last try to send this failed.
-            if !d.out.iter().any(|out| out.change == one.change) {
-                d.out.push(one);
-            }
+            d.exclude(one);
         }
         self.send(d)
     }
@@ -1131,6 +1297,76 @@ impl<'a> Hub<'a> {
         .unwrap_or_default()
     }
 
+    fn check_ids(&self, bad: &[&Value]) -> Vec<String> {
+        let mut ids = BTreeSet::new();
+        for check in bad {
+            let log = self.log(check);
+            let progress = checks::failed(&log);
+            if progress.is_empty() {
+                ids.insert(named(check).to_owned());
+            }
+            ids.extend(progress);
+            if let Some(report) = report(&check_lines(&log)) {
+                ids.extend(
+                    report["failed"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|row| row["id"].as_str().map(str::to_owned)),
+                );
+            }
+        }
+        ids.into_iter().collect()
+    }
+
+    fn observe_red(&self, d: &mut Delivery, head: &str, bad: &[&Value]) {
+        let names: BTreeSet<_> = bad.iter().map(|c| named(c).to_owned()).collect();
+        let names: Vec<_> = names.into_iter().collect();
+        if let Some(red) = &mut d.red
+            && red.names == names
+        {
+            if red.head != head {
+                red.head = head.into();
+                red.ids = self.check_ids(bad);
+            }
+        } else {
+            d.asked = 0;
+            d.red = Some(Red {
+                names,
+                since: store::now(),
+                head: head.into(),
+                ids: self.check_ids(bad),
+                repair: None,
+            });
+        }
+    }
+
+    fn repair_stuck(&self, d: &mut Delivery, head: &str, bad: &[&Value]) -> Result<bool> {
+        let Some(red) = &d.red else {
+            return Ok(false);
+        };
+        if red.stuck(store::now()) {
+            self.fetch_target()?;
+            let candidate = if self.within(&self.there(), head)? {
+                head.to_owned()
+            } else {
+                self.rest(d)?
+            };
+            let red = d.red.as_mut().expect("recorded failed checks");
+            red.repair = Some(repair::Request::new(self, head, &candidate, bad)?);
+        }
+        let red = d.red.as_ref().expect("recorded failed checks");
+        if red.repairing() {
+            d.stage = Stage::Failing;
+            d.why = Some(format!(
+                "Still failing on GitHub: {}. A repair job has the whole request",
+                red.names.join(", ")
+            ));
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
     /// What the log of a failed check says about it, as one line of text.
     fn said(&self, check: &Value) -> String {
         let mut text = self.faults(check).join(" | ");
@@ -1141,23 +1377,8 @@ impl<'a> Hub<'a> {
     /// The same, one for each of ours that failed in it. A job runs many of them,
     /// and each can be the fault of another change.
     fn faults(&self, check: &Value) -> Vec<String> {
-        // Each line begins with its job, its step and the time.
-        let plain = |l: &'_ str| {
-            let text = l.splitn(3, '\t').last().unwrap_or(l);
-            let (time, rest) = text.split_once(' ').unwrap_or(("", text));
-            let timed = time.ends_with('Z') && time.starts_with(|c: char| c.is_ascii_digit());
-            if timed { rest } else { text }.trim_end().to_owned()
-        };
-        let mut lines: Vec<_> = self.log(check).lines().map(plain).collect();
-        // After its last error it only cleans up.
-        if let Some(last) = lines.iter().rposition(|l| l.starts_with("##[error]")) {
-            lines.truncate(last + 1);
-        }
-        // `spool check` ends with a report, which has the reasons.
-        if let Some(report) = lines.iter().rposition(|l| l == "{") {
-            let report = lines[report..].join("\n");
-            let mut report = serde_json::Deserializer::from_str(&report).into_iter::<Value>();
-            let report = report.next().and_then(Result::ok).unwrap_or_default();
+        let lines = check_lines(&self.log(check));
+        if let Some(report) = report(&lines) {
             let failed = report["failed"].as_array().into_iter().flatten();
             let ends = failed.filter_map(|f| f["end"].as_str());
             let ends: Vec<_> = ends
@@ -1208,6 +1429,7 @@ impl<'a> Hub<'a> {
         d.queued = false;
         d.why = None;
         d.search = None;
+        d.red = None;
         self.landed(d, commit);
         Ok(true)
     }
@@ -1233,16 +1455,39 @@ impl<'a> Hub<'a> {
             _ => bail!("GitHub gave no state for the pull request"),
         }
         let head = now["headRefOid"].as_str().context("missing commit")?;
+        let seen = self.seen(&now)?;
         if self.clashes(&now["mergeable"], head)? {
             // Someone else's merge came in between. Checks do not even start.
+            let bad = seen.bad();
+            if d.search.is_none() && head == d.commit && !bad.is_empty() {
+                self.observe_red(d, head, &bad);
+                if self.repair_stuck(d, head, &bad)? {
+                    return Ok(None);
+                }
+            }
             self.fetch_target()?;
             self.send(d)?;
             return Ok(None);
         }
-        let seen = self.seen(&now)?;
         let all = now["statusCheckRollup"].as_array();
         d.wait(all.is_some_and(|all| queued(all)));
         if d.search.is_some() {
+            if d.red.as_ref().is_some_and(|r| r.stuck(store::now())) {
+                // A search checks subsets. Put it back together so the repair
+                // sees the checks and the exact changes that went out together.
+                let there = self.fetch(&self.tree.branch)?;
+                if there.as_ref().is_some_and(|c| {
+                    *c == d.commit || d.search.as_ref().is_some_and(|s| s.steps.contains(c))
+                }) {
+                    self.push(&self.tree.branch, &d.commit, there.as_deref(), &[])?;
+                    d.search = None;
+                    d.at = store::now();
+                } else {
+                    self.send(d)?;
+                }
+                d.again = true;
+                return Ok(None);
+            }
             self.narrow(d, Some(&seen))?;
             return Ok(None);
         }
@@ -1278,6 +1523,12 @@ impl<'a> Hub<'a> {
             return Ok(None);
         }
         if let Some(first) = first {
+            if head == d.commit {
+                self.observe_red(d, head, &bad);
+                if self.repair_stuck(d, head, &bad)? {
+                    return Ok(None);
+                }
+            }
             // Not each time it is looked at again, and only for what was sent.
             let ours = !failing && head == d.commit;
             if ours && self.mend(d, &bad, watch)? {
@@ -1326,6 +1577,7 @@ impl<'a> Hub<'a> {
             return Ok(Some((*first).clone()));
         }
         d.why = None;
+        d.red = None;
         if checks.is_empty() && !d.unchecked {
             // Nobody has looked at all of it yet, so that happens here first.
             let tree = Tree {
@@ -1576,6 +1828,13 @@ pub fn step(
             let new = !made.is_empty() && !hub.within(&head, &d.commit)?;
             let behind = !hub.within(&hub.there(), &head)?;
             let failing = d.stage == Stage::Failing;
+            if failing
+                && d.red
+                    .as_ref()
+                    .is_some_and(|r| r.repairing() || r.stuck(store::now()))
+            {
+                return hub.look(&mut d, watch);
+            }
             // What came in there since can be the cause, or the cure.
             if failing && (new || behind) || new && store::now() >= d.at + ship.every_minutes * 60 {
                 hub.send(&mut d)?;
@@ -1590,7 +1849,7 @@ pub fn step(
         })();
         match failed {
             Ok(None) => {}
-            Ok(Some(_)) if store::now() < d.asked + ASK_AGAIN => {}
+            Ok(Some(_)) if d.asked != 0 => {}
             Ok(Some(bad)) => {
                 d.asked = store::now();
                 let log = hub.said(&bad);

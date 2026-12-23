@@ -192,7 +192,16 @@ impl Tree {
         if changes.is_empty() {
             return self.head();
         }
-        let made = self.join(base, changes);
+        let left = self.left_out(&format!("{base}..HEAD"))?;
+        let changes = changes
+            .iter()
+            .filter(|change| !left.lines().any(|line| line == *change))
+            .cloned()
+            .collect::<Vec<_>>();
+        if changes.is_empty() {
+            return self.head();
+        }
+        let made = self.join(base, &changes);
         self.text(&["reset", "--hard", "HEAD"])?;
         Ok(made?.0)
     }
@@ -531,6 +540,31 @@ impl Tree {
             hosts: &self.hosts,
             ..Default::default()
         };
+        self.check_results(commit, choice)
+    }
+
+    /// Repeat the checks reported by GitHub without stopping at the first failure.
+    pub(super) fn delivery_checks(
+        &self,
+        commit: &str,
+        only: &[String],
+    ) -> Result<Vec<(String, String)>> {
+        if only.is_empty() || !self.planned(commit)? {
+            return Ok(vec![]);
+        }
+        let choice = checks::Choice {
+            only,
+            allow_missing: true,
+            ..Default::default()
+        };
+        self.check_results(commit, choice)
+    }
+
+    fn check_results(
+        &self,
+        commit: &str,
+        choice: checks::Choice<'_>,
+    ) -> Result<Vec<(String, String)>> {
         let memory = checks::home(&self.dir)?;
         let jobs = crate::cores::jobs();
         let out = checks::run_all(&self.dir, Some(commit), None, &memory, jobs, choice)?;
@@ -540,6 +574,47 @@ impl Tree {
             .iter()
             .map(|r| (text(&r["id"]), text(&r["end"])))
             .collect())
+    }
+
+    /// Find who added a failing test even when the runner didn't name its file.
+    pub(super) fn test_change<'a>(
+        &self,
+        said: &str,
+        range: &str,
+        made: impl Iterator<Item = &'a String>,
+    ) -> Result<Option<&'a String>> {
+        let made: Vec<_> = made.collect();
+        for line in said.lines().map(str::trim) {
+            let test = line
+                .strip_prefix("test ")
+                .and_then(|line| line.strip_suffix(" ... FAILED"))
+                .or_else(|| {
+                    ["FAIL: ", "ERROR: ", "--- FAIL: ", "---- ", "FAILED "]
+                        .iter()
+                        .find_map(|prefix| line.strip_prefix(prefix))
+                });
+            let Some(test) = test.and_then(|t| t.split_whitespace().next()) else {
+                continue;
+            };
+            let name = test.rsplit("::").next().unwrap_or(test);
+            if !name.starts_with(|c: char| c.is_alphabetic() || c == '_')
+                || !name.chars().all(|c| c.is_alphanumeric() || c == '_')
+            {
+                continue;
+            }
+            let find = format!("-S{name}");
+            let found = self.text(&["log", "--no-merges", "--format=%H", &find, range, "--"])?;
+            let mut found = made
+                .iter()
+                .copied()
+                .filter(|change| found.lines().any(|hit| hit == *change));
+            if let Some(change) = found.next()
+                && found.next().is_none()
+            {
+                return Ok(Some(change));
+            }
+        }
+        Ok(None)
     }
 
     /// What the project's own tools change on a commit to repair these checks.

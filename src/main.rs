@@ -418,6 +418,8 @@ enum Command {
     CheckOffer { original: PathBuf },
     #[command(hide = true)]
     CheckVerdict,
+    #[command(hide = true)]
+    CheckDelivery,
     /// Runs checks for the Spool on another computer, which starts it over SSH.
     #[command(hide = true)]
     Away,
@@ -516,6 +518,9 @@ fn app(cli: Cli) -> Result<Value> {
     };
     if matches!(cmd, Command::CheckVerdict) {
         return queue::improve::check_verdict();
+    }
+    if matches!(cmd, Command::CheckDelivery) {
+        return queue::improve::check_delivery();
     }
     if let Command::Prove(options) = &cmd {
         return prove::run(options);
@@ -1067,6 +1072,7 @@ impl Command {
                     | Self::CheckReading
                     | Self::CheckOffer { .. }
                     | Self::CheckVerdict
+                    | Self::CheckDelivery
                     | Self::Hands(_)
             ),
         }
