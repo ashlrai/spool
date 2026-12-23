@@ -434,6 +434,37 @@ if (turns) {
   new ResizeObserver(draw).observe(turns)
 }
 
+/* A phone and a tablet have no app. Android says that it is Linux, and an iPad
+   that it is a Mac. */
+function system({userAgent, maxTouchPoints}) {
+  const [name] = userAgent.match(/iPhone|Mac|Windows|Linux(?!; Android)/) ?? []
+  return name === 'iPhone' || name === 'Mac' && maxTouchPoints > 1 ? undefined : name
+}
+
+/* The visitor's own system comes first, with one button. Some browsers also tell
+   the processor. The others get the common one, and the other stays beside it. */
+async function get(systems) {
+  const name = system(navigator)
+  if (!name) return
+  const mine = one(`[data-system="${name}"]`, systems)
+  const hero = one('#download'), files = one('.files', mine), show = chip => {
+    const link = one(`[data-chip="${chip}"]`, files)
+    if (!link) return
+    for (const el of all('a', files)) el.classList.toggle('button', el === link)
+    files.prepend(link)
+    hero.href = link.href
+  }
+  mine.classList.add('mine')
+  systems.classList.add('known')
+  systems.prepend(mine)
+  hero.replaceChildren(one('.bead', mine).cloneNode(true), `Download for ${one('h3', mine).textContent}`)
+  hero.onclick = () => one('#get').scrollIntoView() // What happens at the first start is told there.
+  show(name === 'Mac' ? 'arm' : 'x86')
+  const {architecture} = await navigator.userAgentData?.getHighEntropyValues(['architecture']) ?? {}
+  show(architecture)
+}
+if (one('.systems')) get(one('.systems'))
+
 for (const box of all('.copy')) {
   const button = document.createElement('button')
   button.className = 'button'

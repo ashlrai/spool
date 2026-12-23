@@ -1,10 +1,29 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": null,
+  "installCommand": "",
+  "buildCommand": "node build.mjs",
+  "outputDirectory": "out",
   "git": { "deploymentEnabled": { "main": true, "**": false } },
-  "ignoreCommand": "git diff --quiet HEAD^ HEAD .",
+  "ignoreCommand": "git diff --quiet \"$VERCEL_GIT_PREVIOUS_SHA\" HEAD -- . ../docs ../README.md ../skills ../desktop/src/markdown.mjs || exit 1",
   "cleanUrls": true,
   "trailingSlash": false,
+  "routes": [
+    { "src": "/(?:about|contact|privacy)", "status": 307, "headers": { "Location": "/docs/about" } },
+    {
+      "src": "/",
+      "has": [{ "type": "header", "key": "accept", "value": "(.*)text/markdown(.*)" }],
+      "dest": "/index.md",
+      "continue": true
+    },
+    {
+      "src": "/([^.]+)",
+      "has": [{ "type": "header", "key": "accept", "value": "(.*)text/markdown(.*)" }],
+      "dest": "/$1.md",
+      "continue": true
+    }
+  ],
+  "rewrites": [{ "source": "/(.*)\\.md", "destination": "/404.md", "statusCode": 404 }],
   "headers": [
     {
       "source": "/(.*)",
@@ -28,15 +47,9 @@
       ]
     },
     {
-      "source": "/",
+      "source": "/([^.]*|.*\\.md)",
       "headers": [
-        { "key": "Cache-Control", "value": "public, max-age=0, must-revalidate" }
-      ]
-    },
-    {
-      "source": "/(.*).html",
-      "headers": [
-        { "key": "Cache-Control", "value": "public, max-age=0, must-revalidate" }
+        { "key": "Vary", "value": "Accept" }
       ]
     },
     {
@@ -47,7 +60,7 @@
       ]
     },
     {
-      "source": "/(.*)\\.(css|js|svg|png|webp|woff2|txt)",
+      "source": "/(.*)\\.(svg|png|webp|woff2|txt)",
       "headers": [
         { "key": "Cache-Control", "value": "public, max-age=86400, must-revalidate" }
       ]
