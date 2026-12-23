@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import tracemalloc
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -188,6 +189,26 @@ class PacketTests(unittest.TestCase):
                     self.assertEqual(result["reason"], "shortcuts_unavailable")
                     self.assertIn("preview", calls[0])
                     self.assertEqual(calls[1:], [[bus.SHORTCUTS, "list"]])
+
+    def test_available_scans_large_shortcut_list_without_splitting_every_line(self):
+        name = "Spool iMessage - instinct"
+        needle = name.encode("utf-8")
+        names = (b"Other shortcut entry 0000\n" * 20000
+                 + b"Prefix " + needle + b"\r\n"
+                 + needle + b"2\r"
+                 + needle + b"\r\n")
+        listed = SimpleNamespace(returncode=0, stdout=names)
+        with patch.object(bus.sys, "platform", "darwin"), \
+                patch.object(bus.os, "access", return_value=True), \
+                patch.object(bus.subprocess, "run", return_value=listed):
+            if not tracemalloc.is_tracing():
+                tracemalloc.start()
+                self.addCleanup(tracemalloc.stop)
+            before, _ = tracemalloc.get_traced_memory()
+            tracemalloc.reset_peak()
+            self.assertTrue(bus.available(name))
+            _, peak = tracemalloc.get_traced_memory()
+        self.assertLess(peak - before, 16 * 1024)
 
     def test_shortcut_list_timeout_or_os_error_is_held_as_shortcuts_unavailable(self):
         with tempfile.TemporaryDirectory() as root:
