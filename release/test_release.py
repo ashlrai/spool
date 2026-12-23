@@ -804,7 +804,8 @@ exit "$RESULT"
             _, peak = tracemalloc.get_traced_memory()
         finally:
             tracemalloc.stop()
-        self.assertLess(peak, 1024 * 1024)
+        # Python copies 1 MB at a time on Windows. The whole file would be 16.
+        self.assertLess(peak, size // 4)
 
 
 if __name__ == "__main__":
