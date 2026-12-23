@@ -357,6 +357,10 @@ agent changed other files too, its summary names them.
 - Give its jobs at least ten minutes in [`timeout_ms`](protocol.md#the-mission).
 - `--replace` and `--quota-events` do not go with it.
 
+Add `--no-subagents` to the worker command to turn off built-in sub-agents in Claude
+Code, Codex or Grok while keeping its own project tools. Without that option, the
+worker leaves the agent's sub-agent settings alone. Other workers refuse the option.
+
 ### Prepare its copy
 
 The copy holds only what is in Git. Installed packages and ignored files such as `.env`
