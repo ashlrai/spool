@@ -15,8 +15,12 @@ use std::{
 const WORKER: &str = r#"
 import json, sys, time
 from pathlib import Path
-json.load(sys.stdin)
 here = Path(__file__).parent
+if '--probe' in sys.argv:
+    assert not sys.stdin.read()
+    print(json.dumps(dict(version=1, state='available', evidence='worker_ready')))
+    sys.exit(0)
+json.load(sys.stdin)
 (here/'asked').touch()
 end = time.monotonic() + 15
 while (here/'hold').exists() and time.monotonic() < end:
@@ -211,6 +215,7 @@ fn agents_that_break_together_say_what_changed_and_what_only_they_share() {
     let mut f = Factory::new();
     let mut pool: Value =
         serde_json::from_slice(&fs::read(f.root().join("pool.json")).unwrap()).unwrap();
+    pool["resources"]["poor"]["probe"] = json!(true);
     let mut late = pool["resources"]["poor"].clone();
     let args = late["command"].as_array_mut().unwrap();
     *args.last_mut().unwrap() = json!("medium");
@@ -249,7 +254,7 @@ fn agents_that_break_together_say_what_changed_and_what_only_they_share() {
     // It is the first thing in short, and what a model gets to know too.
     assert_eq!(f.map(&[])["things"][0]["id"], fault["id"]);
     assert_eq!(f.told(&["faults"])["answers"][0]["things"][0]["why"], why);
-    // Whoever answers again is no fault any more. Both rest, so wake them first.
+    // A worker that passes its probe is no fault any more. Both rest, so wake them first.
     fs::remove_file(f.root().join("broken")).unwrap();
     let file = f.root().join(".spool/capacity.json");
     let mut ledger: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();

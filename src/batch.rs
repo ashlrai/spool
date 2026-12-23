@@ -502,14 +502,14 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
         let mut chosen = vec![];
         for &i in &remaining {
             let t = &tasks[i];
-            let route = t.engine.choose_on(
-                batch.jobs[i].action.as_deref(),
-                policy.as_ref(),
-                false,
-                &projection,
-                &mut cache,
-                at,
-            );
+            let action = batch.jobs[i].action.as_deref();
+            let route = if options.plan {
+                t.engine
+                    .preview_on(action, policy.as_ref(), false, &projection, &mut cache, at)
+            } else {
+                t.engine
+                    .choose_on(action, policy.as_ref(), false, &projection, &mut cache, at)
+            };
             let choice = match route {
                 Ok(choice) => choice,
                 Err(e) => {

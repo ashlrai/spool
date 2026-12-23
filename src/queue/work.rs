@@ -766,9 +766,15 @@ impl Blocked {
         let pool = engine.pool;
         let mut groups = Map::new();
         let mut windows = Map::new();
+        let mut latest = latest;
         for (key, resource) in &pool.resources {
             if engine.allowed(key).is_err() {
                 continue;
+            }
+            if resource.probe
+                && let Some(rest) = crate::rests::until(ledger, key, at)
+            {
+                latest = latest.min(rest.until);
             }
             let id = &resource.group;
             groups
@@ -956,6 +962,11 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
         }
         let cancel = Cancel(&signals.cancelled);
         let report = consume(queue, source, opts, end, &signals, meters, beside);
+        if opts.for_seconds == 0 {
+            // Questions asked in this pass are answered before the command returns.
+            // Held jobs stay as consume left them; the next pass retries those.
+            let _ = inbox::answer_asks_now(pool, queue.state, pool_path);
+        }
         drop(cancel);
         if let Some(handle) = background {
             scanned = handle

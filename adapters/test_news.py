@@ -1,7 +1,9 @@
 """Offline tests of the changelog reader against the shapes real pages use."""
 import io
 import json
+import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tempfile
@@ -153,6 +155,83 @@ class NpmRepairTests(unittest.TestCase):
         result = self.repair()
         self.assertEqual((result["status"], result["tested_repairs"]), ("tests_failed", 0))
         self.assertNotIn("patch", result)
+
+    def test_patch_applies_when_git_marks_the_lockfile_binary(self):
+        (self.root / ".gitattributes").write_text("package-lock.json -diff\n", encoding="utf-8")
+        self.command(self.root, ["git", "add", "--", ".gitattributes"])
+        self.command(self.root, ["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                                 "commit", "-qm", "Mark lockfile binary"])
+        result = self.repair()
+        applied = subprocess.run(["git", "apply", "--check"], cwd=self.root, input=result["patch"].encode(),
+                                 capture_output=True)
+        self.assertEqual(applied.returncode, 0, applied.stderr.decode())
+
+    @unittest.skipUnless(os.name == "posix", "needs Unix process groups")
+    def test_timeout_stops_test_descendants(self):
+        self.assert_repair_stops_test_descendants(times_out=True)
+
+    @unittest.skipUnless(os.name == "posix", "needs Unix process groups")
+    def test_success_stops_test_descendants(self):
+        self.assert_repair_stops_test_descendants(times_out=False)
+
+    def assert_repair_stops_test_descendants(self, *, times_out):
+        import fcntl
+
+        script = ("import os, subprocess, sys, time\n"
+                  "from pathlib import Path\n"
+                  "if sys.argv[1] != 'child':\n"
+                  "    child = subprocess.Popen([sys.executable, __file__, 'child'])\n"
+                  "    if sys.argv[1] == 'timeout':\n"
+                  "        child.wait()\n"
+                  "    while not Path('ready').exists():\n"
+                  "        time.sleep(0.01)\n"
+                  "else:\n"
+                  "    import fcntl\n"
+                  "    with open('held', 'w') as held:\n"
+                  "        fcntl.flock(held, fcntl.LOCK_EX)\n"
+                  "        Path('ready').write_text(str(os.getpid()))\n"
+                  "        time.sleep(10)\n")
+        (self.root / "parent.py").write_text(script, encoding="utf-8")
+        if times_out:
+            with self.assertRaisesRegex(ValueError, "could not finish"):
+                self.command(self.root, [sys.executable, "parent.py", "timeout"], timeout=1)
+        else:
+            result = self.command(self.root, [sys.executable, "parent.py", "success"], timeout=3)
+            self.assertEqual(result.returncode, 0)
+        pid = int((self.root / "ready").read_text())
+        with (self.root / "held").open() as held:
+            deadline = time.monotonic() + 1
+            while True:
+                try:
+                    fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    if time.monotonic() < deadline:
+                        time.sleep(0.01)
+                        continue
+                    try:
+                        os.kill(pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    self.fail("the command left its child holding the lock")
+                break
+
+    def test_includes_dev_dependencies_when_the_project_omits_them(self):
+        (self.root / ".npmrc").write_text("omit=dev\n", encoding="utf-8")
+        self.command(self.root, ["git", "add", "--", ".npmrc"])
+        self.command(self.root, ["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                                 "commit", "-qm", "Omit development dependencies by default"])
+
+        original_commands = self.commands
+
+        def commands(root, args, **options):
+            if args[:2] == ["npm", "ci"]:
+                self.assertEqual((root / ".npmrc").read_text(), "omit=dev\n")
+                if "--include=dev" not in args:
+                    (root / "fail-test").touch()
+            return original_commands(root, args, **options)
+
+        with patch.object(self, "commands", wraps=commands):
+            self.assertEqual(self.repair()["tested_repairs"], 1)
 
     def test_batch_repairs_pins_independently_and_reports_no_fix(self):
         manifest, lock = news.npm_repair_files(self.root)

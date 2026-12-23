@@ -133,7 +133,7 @@ mod tests {
 
     fn calls(ledger: &mut Ledger, pool: &str, id: &str, n: u32, answered: bool) {
         for _ in 0..n {
-            rests::sent(ledger, pool, &[id.into()], now() + 9);
+            rests::sent(ledger, pool);
             rests::heard(ledger, pool, id, "fix", Some(answered), 900);
         }
     }
@@ -177,13 +177,18 @@ mod tests {
     }
 
     #[test]
-    fn two_bad_calls_are_no_fault_and_an_answer_ends_one() {
+    fn two_bad_calls_are_no_fault_and_a_successful_probe_ends_one() {
         let (pool, mut ledger) = (pool(), Ledger::default());
         calls(&mut ledger, "old", "one", CALLS - 1, false);
         assert!(broken(&pool, &ledger).is_empty());
         calls(&mut ledger, "old", "one", 1, false);
         assert_eq!(broken(&pool, &ledger).len(), 1);
         calls(&mut ledger, "old", "one", 1, true);
+        assert_eq!(broken(&pool, &ledger).len(), 1);
+        let at = ledger.rests["one"].until;
+        let end = at.max(now()) + 60;
+        assert!(rests::claim_probe(&mut ledger, "one", at, end));
+        rests::finish_probe(&mut ledger, "one", end, true, at);
         assert!(broken(&pool, &ledger).is_empty());
     }
 }
