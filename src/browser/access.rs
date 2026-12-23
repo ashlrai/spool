@@ -148,6 +148,11 @@ fn check(
         path.display()
     );
     fs::File::open(path).with_context(cannot_open)?;
+    ensure!(
+        meta.len() > 0,
+        "{} is empty. Write a pool file or pass one with --pool",
+        path.display()
+    );
     // Parser errors can quote private pool values. Name only the file.
     let pool = read::<Pool>(path).ok().with_context(|| {
         format!(

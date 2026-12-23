@@ -1096,6 +1096,25 @@ fn access_rejects_non_regular_pool_files() {
     assert!(error.contains("--pool"), "{error}");
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn access_says_when_the_pool_file_is_empty() {
+    let f = Reader::new();
+    fs::write(f.root.join("pool.json"), "").unwrap();
+    let out = f
+        .command(Path::new(env!("CARGO_BIN_EXE_spool")))
+        .args(["browser", "access"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(out.stdout.is_empty());
+    let body: Value = serde_json::from_slice(&out.stderr).unwrap();
+    let error = body["error"].as_str().unwrap();
+    assert!(error.contains("is empty"), "{error}");
+    assert!(error.contains("pool.json"), "{error}");
+    assert!(error.contains("--pool"), "{error}");
+}
+
 #[test]
 fn grok_review_is_offline_and_pins_a_private_mapping_and_the_pool() {
     let r = Reader::new();
