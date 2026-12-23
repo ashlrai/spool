@@ -468,6 +468,9 @@ class Server:
                 or not isinstance(frame.get("method"), str)
                 or frame.keys() - {"jsonrpc", "id", "method", "params"}):
             # Let the client settle its call, but never answer for one still running.
+            if (isinstance(frame, dict) and frame.get("jsonrpc") == "2.0"
+                    and isinstance(frame.get("method"), str) and "id" not in frame):
+                return None
             idx = frame.get("id") if isinstance(frame, dict) and "method" in frame else None
             known = valid_id(idx) and idx not in self.pending
             return error(idx if known else None, -32600, "Invalid request")

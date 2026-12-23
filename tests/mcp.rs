@@ -712,6 +712,9 @@ fn malformed_frames_are_bounded_and_the_next_ping_is_still_delivered() {
         assert_eq!(response["id"], id);
         assert_eq!(response["error"]["code"], -32600);
     }
+    s.write(
+        json!({"jsonrpc":"2.0","method":"notifications/initialized","params":{},"trace":true}),
+    );
     assert_eq!(s.request(44, "ping", json!({}))["result"], json!({}));
     s.finish();
 }
