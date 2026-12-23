@@ -1386,7 +1386,11 @@ def apply(install, target):
 
 class Parser(argparse.ArgumentParser):
     def error(self, message):
-        self.exit(2, "Invalid upkeep request. See --help.\n")
+        self.exit(
+            2,
+            "Nothing was updated. Invalid upkeep request. "
+            "Run with --help for valid options and tool names.\n",
+        )
 
 
 def parse(argv):

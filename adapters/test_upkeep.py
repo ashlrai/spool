@@ -99,6 +99,20 @@ class UpkeepTests(unittest.TestCase):
             self.assertIn("Nothing was updated.", err.getvalue())
             self.assertIn(advice, err.getvalue())
 
+    def test_invalid_cli_arguments_confirm_no_update_and_point_to_help(self):
+        for args in (["--tool", "PRIVATE"], ["--app", "--tool", "claude"]):
+            err = io.StringIO()
+            with (
+                self.subTest(args=args),
+                contextlib.redirect_stderr(err),
+                self.assertRaises(SystemExit) as exc,
+            ):
+                u.parse(args)
+            self.assertEqual(exc.exception.code, 2)
+            self.assertNotIn("PRIVATE", err.getvalue())
+            self.assertIn("Nothing was updated.", err.getvalue())
+            self.assertIn("--help for valid options and tool names", err.getvalue())
+
     def test_help_explains_apply_expectations_and_claude_channel(self):
         out = io.StringIO()
         with contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as exc:
