@@ -566,6 +566,18 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(app.record.read_bytes(), before)
         self.assertTrue(self.app().run("status", None)["installed_adopted"])
 
+    def test_replace_local_is_not_blocked_by_an_older_staged_release(self):
+        identity = self.developer_pair("cli")
+        staged = self.app().run("stage", self.tag)
+        newer = dict(expect_installed=identity["expect_installed"], **self.developer_build("1.1.0"))
+        with self.assertRaisesRegex(updater.Stop, "version_not_newer"):
+            self.app("1.1.0").run("install", self.tag)
+        result = self.app("1.1.0").run("replace-local", None, **newer)
+        self.assertEqual(result["status"], "adopted")
+        self.assertEqual((result["installed"], result["previous"]), ("1.1.0", "0.9.0"))
+        self.assertEqual(self.install("v1.2.0")["previous"], "1.1.0")
+        self.assertFalse(Path(staged["path"]).exists())
+
     def test_replace_local_refuses_a_changed_destination_or_broken_rollback_cache(self):
         for kind in ("cli", "desktop"):
             with self.subTest(kind=kind):
