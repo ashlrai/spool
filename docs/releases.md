@@ -42,6 +42,10 @@ as soon as nothing uses them. A script that you changed stays as it is, and in a
 Spool names it once. Delete it, and the new one takes its place. `pool.json`, limits and
 jobs stay as they are. Your [other computers](three-macs.md#keep-them-up-to-date) follow.
 
+A newer Spool can write something into your pool that an older one does not know. The older
+one then says what it is and does nothing with that pool. `spool upkeep self update` brings
+the newer one, and so does the button **Update Spool** in the app.
+
 ## Choose a download
 
 The [website](https://spool.ashlr.ai/#get) has the newest app for each system. The
@@ -323,8 +327,8 @@ All packages come from one archive of the tagged commit. Each is built and opene
 that cannot publish. The Intel Mac package is built on an Apple chip and opened there
 through Rosetta. The last job compares everything with the commit
 and the proof before it uploads a draft. After renaming a check in CI, change
-`REQUIRED_CI` in `release/spool_release.py` too. [Sign the Mac app](signing.md) says what
-Apple needs.
+`REQUIRED_CI` in `release/spool_release.py` too. [Sign the Mac app](signing.md) says how
+macOS keeps what people allowed when they update.
 
 ### Say what is new
 
@@ -344,7 +348,8 @@ the form and not that a point is true.
 
 ### Try a change of the build
 
-This builds and opens every package of a branch you pushed. It signs and releases nothing:
+This builds and opens every package of a branch you pushed. It signs the Mac app with a key
+made for this run alone and releases nothing:
 
 ```sh
 gh workflow run release.yml --ref YOUR_BRANCH

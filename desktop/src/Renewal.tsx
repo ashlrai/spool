@@ -55,6 +55,7 @@ export function useRenewal(loading:boolean,settled:boolean,tell:(text:string)=>v
       const next=await dispatch<Renewal>('',{op:'updateItself'})
       hear(next)
       if(next.ready&&!next.works)void restart()
+      else tell(next.answer)
     }catch(e){report(e)}
   },[tell,hear,restart,report])
   useEffect(()=>{
@@ -91,6 +92,10 @@ export function useRenewal(loading:boolean,settled:boolean,tell:(text:string)=>v
 const RestartNow=({app,spool,kind}:{app:App;spool:Renewal;kind:string})=>spool.asks?
   <button className={kind} onClick={()=>void app.install()}>Install now</button>:spool.ready&&!spool.works?
   <button className={kind} onClick={()=>void app.restart()}>Restart now</button>:null
+
+/** Beside an error that a newer Spool would not have, such as a pool that one wrote. */
+export const UpdateFor=({app,why}:{app:App;why:string})=>why.includes('spool upkeep self update')&&app.spool?.on!=null?
+  <button className="btn" onClick={()=>void app.install()}>Update Spool</button>:null
 
 /** Above every page but Updates, which says more. */
 export function RenewalLine({app}:{app:App}){
