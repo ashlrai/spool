@@ -159,11 +159,12 @@ pub(crate) fn check(original: &Path) -> Result<Value> {
 
 fn refusal(old: &str, new: &str, asked: &Asked) -> Option<&'static str> {
     let lines = |text: &str| text.split('\n').count();
-    let other = |(a, b): (&str, &str)| a != b && a != asked.row;
-    if lines(old) != lines(new) || old.split('\n').zip(new.split('\n')).any(other) {
+    // The first one, should the same row stand there twice.
+    let place = old.split('\n').position(|line| line == asked.row);
+    let mut both = old.split('\n').zip(new.split('\n')).enumerate();
+    if lines(old) != lines(new) || both.any(|(at, (a, b))| a != b && Some(at) != place) {
         return Some("other-lines");
     }
-    let place = old.split('\n').position(|line| line == asked.row);
     let line = place.and_then(|at| new.split('\n').nth(at)).unwrap_or("");
     let (Some(was), Some(is)) = (table(&asked.row).next(), table(line).next()) else {
         return Some("other-cells");
@@ -304,6 +305,11 @@ mod tests {
         assert_eq!(tried(""), Some("other-cells"));
         let more = list(&good).replace("The end.", "The end!");
         assert_eq!(refusal(&list(ROW), &more, &asked()), Some("other-lines"));
+        let twice = |row: &str| list(&format!("{row}\n{row}"));
+        assert_eq!(
+            refusal(&twice(ROW), &twice(&good), &asked()),
+            Some("other-lines")
+        );
         let more = list(&good) + "One more.\n";
         assert_eq!(refusal(&list(ROW), &more, &asked()), Some("other-lines"));
     }
