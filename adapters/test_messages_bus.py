@@ -157,6 +157,7 @@ class PacketTests(unittest.TestCase):
                    "--id", "task", "--target", "instinct", "submit", "--expect", "b" * 64,
                    "--confirm", "instinct"]
             for code, names, found in [(0, b"Other\n", False), (0, name + b"2\n", False),
+                                       (0, name + b"\n" + name + b"\n", False),
                                        (1, name + b"\n", False), (0, b"Other\n" + name + b"\n", True)]:
                 calls = []
 
