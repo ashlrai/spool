@@ -580,6 +580,24 @@ class ChatTests(unittest.TestCase):
                 self.assertEqual(list(box.read()), [])
         self.assertEqual(len(mail.searches), 0)
 
+    def test_closing_stdin_stops_retrying_a_failed_open(self):
+        class Fake:
+            opens = 0
+
+            def open(self):
+                self.opens += 1
+                raise chat.Trouble("offline", 30)
+
+        link, left = Fake(), chat.threading.Event()
+        lines = b'{"service": "fake"}\n'
+        with patch.dict(chat.SERVICES, fake=lambda _setup: link), \
+             patch.object(chat.sys, "stdin", io.TextIOWrapper(io.BytesIO(lines), "utf-8")), \
+             patch.object(chat.os, "_exit", lambda _code: left.set()), \
+             patch.object(chat, "say"):
+            chat.main()
+            self.assertTrue(left.wait(5))
+        self.assertLessEqual(link.opens, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

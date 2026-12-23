@@ -674,6 +674,10 @@ def serve(setup):
         while (row := outbox.get()) is not None:
             deliver(link, row, ended)
 
+    if not setup.get("check"):
+        poster = threading.Thread(target=post, daemon=True)
+        poster.start()
+        threading.Thread(target=listen, daemon=True).start()
     ready = False
     while not ended.is_set():
         try:
@@ -682,9 +686,6 @@ def serve(setup):
                 say(event="ready", **about)
                 if setup.get("check"):
                     return
-                poster = threading.Thread(target=post, daemon=True)
-                poster.start()
-                threading.Thread(target=listen, daemon=True).start()
                 ready = True
             for row in link.read():
                 if row.get("event") == "cursor":
