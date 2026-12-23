@@ -321,7 +321,13 @@ def inventory(usage):
                 env["USERPROFILE"] = home
             # This installed CLI advertises JSON but no stable weekly field
             # schema is documented. Only a confirmed plan shape may fund work.
-            decode(run("usage", "--json"))
+            raw = run("usage", "--json")
+            try:
+                decode(raw)
+            except Exception:
+                # The CLI answered, but not with JSON Spool can read.
+                info["usage"] = "invalid_response"
+                return info
             info["usage"] = "unrecognized"
     except Exception:
         pass
