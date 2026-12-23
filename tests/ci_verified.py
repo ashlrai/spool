@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import sys
 import urllib.error
@@ -195,7 +196,7 @@ def tell_main(repo: str, body: str, results: set[str], token: str, opener=urllib
     """One open issue while `main` is red, for the next agent that looks for a job."""
     issues = f"https://api.github.com/repos/{repo}/issues"
     red = "failure" in results
-    if not red and results != {"success"}:
+    if not red and results - {"skipped"} != {"success"}:
         return  # Somebody stopped this run, so it says nothing.
     known = _request(f"{issues}?state=open&labels=agent%20ready&per_page=100", token, opener=opener)
     number = next((i["number"] for i in known if MARKER in (i.get("body") or "")), None)
@@ -208,13 +209,19 @@ def tell_main(repo: str, body: str, results: set[str], token: str, opener=urllib
         _request(f"{issues}/{number}", token, method="PATCH", payload={"state": "closed"}, opener=opener)
 
 
+def queued(ref: str) -> str:
+    """The pull request that a branch of GitHub's merge queue is for."""
+    found = re.match(r"refs/heads/gh-readonly-queue/main/pr-(\d+)-", ref)
+    return found[1] if found else ""
+
+
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
     reports_dir = Path(args[0]) if args else None
     repo = os.environ.get("GITHUB_REPOSITORY", "")
     run_id = os.environ.get("GITHUB_RUN_ID", "")
     sha = os.environ.get("PR_HEAD_SHA") or os.environ.get("GITHUB_SHA", "")
-    pr_number = os.environ.get("PR_NUMBER", "")
+    pr_number = os.environ.get("PR_NUMBER") or queued(os.environ.get("GITHUB_REF", ""))
     token = os.environ.get("GITHUB_TOKEN", "")
     server = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
     run_url = f"{server}/{repo}/actions/runs/{run_id}" if (repo and run_id) else server

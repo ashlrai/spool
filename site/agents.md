@@ -103,5 +103,8 @@ agent needs a command line and a GitHub account that may open pull requests ther
   line, and keeps a clone from one job to the next if it is in `/workspace`.
 - A [Devin Bot](https://docs.devin.ai/work-with-devin/bots) starts a Devin session with a
   machine of its own for each job, and reports when there is a pull request.
+- [Muse](https://muse.ai/blog/security-and-safety-for-ai-agents-our-approach-with-muse) has its
+  own Linux computer in the cloud and can compile code there. Its maker does not say whether
+  it works with GitHub, so ask it first.
 - [Instinct](https://instinct.com/) can use a computer, but its maker does not say whether it
   runs commands or works with GitHub, so ask it first.

@@ -1,21 +1,13 @@
 .proposals{display:grid;grid-template-columns:minmax(0,1fr);gap:14px}
 .proposals>.tmControls .caption{margin-top:5px}
 .proposals>.tmControls .iconButton{height:32px;width:32px}
-.proposals>.link{justify-self:start}
 .proposalRow{display:grid;grid-template-columns:minmax(0,1fr) minmax(128px,auto) minmax(153px,auto);
   gap:14px;align-items:center;padding:14px 16px;font-size:13px}
-.proposalRow+.proposalRow{border-top:1px solid var(--rule)}
-.proposalRow .tmIdentity{font-size:12px;color:var(--soft)}
-.proposalRow .tmControls{justify-content:flex-end}
 .proposalRow .tmControls .iconButton{width:30px;height:30px}
-.proposalDialog .btn.bad{color:var(--bad)}
 .proposalSave{flex-shrink:0;padding:10px 22px;border-top:1px solid var(--rule);color:var(--soft);font-size:12.5px;
   font-variant-numeric:tabular-nums;line-height:1.5}
-.proposalIdentity,.proposalTransfer h3,.proposalWarning,.proposalFiles summary>span{display:flex;align-items:center;gap:8px}
 .proposalIdentity{flex-wrap:wrap;gap:6px 12px;font-size:13px;overflow-wrap:anywhere}
-.proposalIdentity>span{font-size:12px;color:var(--soft)}
 .proposalFiles,.proposalTransfer{border:1px solid var(--rule);border-radius:10px}
-.proposalFiles details+details{border-top:1px solid var(--rule)}
 .proposalFiles details{padding:10px 12px}
 .proposalFiles summary,.proposalTransfer summary{cursor:pointer;font-size:12px}
 .proposalFiles summary>span{display:inline-flex;width:calc(100% - 20px);vertical-align:middle;flex-wrap:wrap}
@@ -34,9 +26,7 @@
 .proposalDialog .diff{max-height:41vh;user-select:text;-webkit-user-select:text}
 .proposalDialog .diff pre{padding:10px 14px;tab-size:4;white-space:pre}
 .proposalDialog .diff pre>span{display:block;margin-inline:-14px;padding-inline:14px}
-.proposalCommand .between{flex-wrap:wrap}
 .proposalPins summary{color:var(--brand);font-weight:520;font-size:12px;cursor:pointer}
-.proposalPins .proposalProof{margin-top:10px}
 .proposalProof>div{display:grid;grid-template-columns:minmax(104px,1fr) minmax(0,3fr);gap:8px}
 .proposalProof code{color:var(--soft);user-select:text;-webkit-user-select:text}
 .proposalDialog .checkRow{border-top:1px solid var(--rule);padding-top:15px}

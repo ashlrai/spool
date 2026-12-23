@@ -9,7 +9,7 @@ mod chat;
 mod http;
 
 use crate::{
-    Permissions, activity, compute, factories, fleet, overview,
+    Permissions, activity, compute, factories, fleet, inbox, overview,
     queue::{self, improve},
     show::pick,
     spec::{self, Pool, identifier},
@@ -699,6 +699,20 @@ struct QueueBody {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct InboxBody {
+    id: String,
+    /// The name of an answer, or words instead of one.
+    answer: Option<String>,
+    text: Option<String>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AlwaysBody {
+    kind: String,
+    on: bool,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ImproveBody {
     paused: bool,
 }
@@ -762,6 +776,14 @@ impl Server {
             }
             (true, "/api/queue") => body(request)
                 .and_then(|QueueBody { action, id }| self.control(&action, id, &device)),
+            (true, "/api/inbox") => body(request).and_then(|InboxBody { id, answer, text }| {
+                let said = answer.map(inbox::Said::Answer);
+                let said = said.or(text.map(inbox::Said::Words));
+                self.settle(&id, said.context("Choose an answer")?, &device)
+            }),
+            (true, "/api/always") => {
+                body(request).and_then(|AlwaysBody { kind, on }| self.always(&kind, on, &device))
+            }
             (true, "/api/improve") => {
                 body(request).and_then(|ImproveBody { paused }| self.improve(paused, &device))
             }
@@ -929,6 +951,8 @@ impl Server {
         };
         let live = activity::run(&self.state, &hour)?;
         let queue = &report["queue"];
+        let known = self.reviewed.as_deref();
+        let reviewed = known.is_none_or(|known| report["pool_sha256"] == known);
         let rows = |key: &str, keys: &[&str]| -> serde_json::Map<_, _> {
             let all = report[key].as_object().into_iter().flatten();
             all.map(|(id, row)| (id.clone(), pick(row, keys))).collect()
@@ -1022,6 +1046,7 @@ impl Server {
         Ok(json!({
             "version":1, "as_of":report["as_of"], "name":name, "elsewhere":elsewhere,
             "queue":pick(queue, &["counts","units","paused","stopping","consumer_active","awake","storage","hold"]),
+            "inbox":inbox::away(&self.state, &report["inbox"], reviewed),
             "jobs":jobs, "allowances":allowances, "runs":live["runs"],
             "workers":rows("workers", &["group","billing","kind","provider","windows","peer","signed_out"]),
             "groups":rows("groups", &["limit","remaining","expires_at","paused_until"]),
@@ -1036,7 +1061,14 @@ impl Server {
     fn job(&self, id: &str) -> Result<Value> {
         identifier(id)?;
         let about = self.queue(queue::Command::Describe { id: id.into() })?;
-        let notes = self.queue(queue::Command::Notes { id: id.into() })?;
+        let mut notes = self.queue(queue::Command::Notes { id: id.into() })?;
+        for note in notes["notes"].as_array_mut().into_iter().flatten() {
+            // With an answer comes what the agent asked.
+            let text = note["text"].as_str().unwrap_or_default();
+            if text.starts_with(inbox::ASKED) {
+                note["text"] = json!(inbox::unnamed(&self.state, Some(id), text));
+            }
+        }
         let files = about["files"].as_array().map_or(0, Vec::len);
         Ok(json!({"id":id, "goal":about["goal"], "files":files, "notes":notes}))
     }
@@ -1088,14 +1120,42 @@ impl Server {
         Ok(json!({"paused":paused}))
     }
 
-    /// This program again, for work that outlives a request.
-    fn spool(&self, args: &[&str]) -> Result<Command> {
+    /// The pool, unless it is another one than somebody reviewed.
+    fn reviewed(&self) -> Result<Pool> {
+        let pool: Pool = spec::read(&self.pool)?;
         if let Some(reviewed) = &self.reviewed {
             ensure!(
-                spec::hash(&spec::read::<Pool>(&self.pool)?)? == *reviewed,
+                spec::hash(&pool)? == *reviewed,
                 "The pool changed. Review it in Spool on your computer"
             );
         }
+        Ok(pool)
+    }
+
+    /// Only what needs nobody at the computer. What takes longer than a phone
+    /// waits goes on without it, and the list says how.
+    fn settle(&self, id: &str, said: inbox::Said, device: &Device) -> Result<Value> {
+        let pool = self.reviewed()?;
+        self.log(&device.id, "answer", Some(id));
+        let (state, path, id) = (self.state.clone(), self.pool.clone(), id.to_owned());
+        let (done, answered) = mpsc::channel();
+        thread::spawn(move || {
+            let _ = done.send(inbox::answer((&pool, &state, &path), &id, &said, true));
+        });
+        let answered = answered.recv_timeout(Duration::from_secs(5));
+        answered.unwrap_or_else(|_| Ok(json!({"version":1,"answered":[]})))
+    }
+
+    /// Leave one kind of what waits to Spool, or ask the person again.
+    fn always(&self, kind: &str, on: bool, device: &Device) -> Result<Value> {
+        let pool = self.reviewed()?;
+        self.log(&device.id, if on { "always" } else { "ask" }, Some(kind));
+        inbox::always((&pool, &self.state, &self.pool), kind, on)
+    }
+
+    /// This program again, for work that outlives a request.
+    fn spool(&self, args: &[&str]) -> Result<Command> {
+        self.reviewed()?;
         let mut command = Command::new(std::env::current_exe()?);
         command
             .current_dir(self.pool.parent().context("pool folder")?)

@@ -181,8 +181,7 @@ textarea{resize:vertical}
 .railTools button:first-child::after{left:0;transform:none}
 .railTools button:last-child::after{left:auto;right:0;transform:none}
 .railTools button:hover::after,.railTools button:focus-visible::after{opacity:1;transition:opacity .12s .2s}
-.badge{font-size:12px;color:var(--soft);font-weight:550}
-.badge.warn{color:var(--warn);background:var(--warn-bg);border-radius:10px;padding:0 8px}
+.badge{font-size:12px;color:var(--soft);font-weight:550;margin-left:auto}
 .connection{padding:8px 0 12px}
 .workbench{min-width:0;display:flex;flex-direction:column;overflow:hidden;background:var(--paper)}
 /* The line under the bar shows only once something has gone beneath it: a strip of
@@ -274,16 +273,11 @@ tr:has(.rowButton):hover td{background-color:var(--float)}
 .waits+.waits{margin-top:16px}
 .waits .tableWrap{margin-left:16px}
 .waits .more{margin:4px 0 0 28px}
-.barCell{display:flex;align-items:center;gap:12px}
-.barCell b{min-width:53px;text-align:right;color:var(--text);font-weight:430}
 /* How much is left: the thread as long as that, over the lighter one behind it. */
 .meterBar{height:var(--thread-width);width:100%;min-width:36px;overflow:hidden;background:var(--thread-used);border-radius:2px}
 .meterBar span{display:block;height:100%;background:var(--thread-left);border-radius:inherit;transition:width .3s}
 .meterBar:is(.tight,.urgent) span{background:var(--thread-low)}
 .meterBar.unknown{background:repeating-linear-gradient(90deg,var(--thread-used),var(--thread-used) 5px,var(--clear) 5px,var(--clear) 9px)}
-.meters td:nth-child(2){width:35%;min-width:135px}
-.meters td:last-child{font-size:12px;max-width:162px}
-.meters td:last-child::first-letter{text-transform:uppercase}
 .empty,.loading{min-height:157px;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;gap:8px;color:var(--soft);padding:24px}
 /* An empty place says what to do, where a page would begin. */
 .empty{align-items:flex-start;text-align:left;padding:24px 0}
@@ -301,7 +295,6 @@ tr:has(.rowButton):hover td{background-color:var(--float)}
 .mini .rail .brand strong,.mini .railLink span,.mini .railLink kbd,.mini .workspace b,.mini .workspace svg:last-child,.mini .modeButton span,.mini .modeButton svg{display:none}
 .mini .modeButton .dot{width:8px;height:8px}
 .mini .railLink{position:relative}.mini .railLink .badge{display:block;position:absolute;top:0;right:-3px;min-width:16px;padding:0 4px;border-radius:8px;text-align:center;font-size:12px;line-height:16px;color:var(--brand);background:var(--tint)}
-.mini .railLink .badge.warn{color:var(--warn);background:var(--warn-bg)}
 .mini .railTools{flex-direction:column;align-items:center}
 .mini .railTools button::after{position:fixed;left:calc(var(--rail) + 2px);right:auto;bottom:auto;transform:none}
 @media(max-width:1139px){.shell.showLeader{grid-template-columns:var(--rail) minmax(0,1fr)}}
