@@ -135,6 +135,7 @@ function factory(){
       case 'storage':
         if(state.lost&&req.free)throw Error('Connection lost')
         return {...header,machines:req.free?{[req.host!]:kept(20*gb)}:stores}
+      case 'trace':return []
       default:throw Error('Unexpected operation '+req.op)
     }
   }

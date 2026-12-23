@@ -101,7 +101,7 @@ export function useSpool(){
   const [working,setWorking]=useState(false)
   const [refreshing,setRefreshing]=useState(false)
   const [chosen,setChosen]=useState(()=>last&&routeOf(last.session.token))
-  const [pending,setPending]=useState<{id:string;message:string}|null>(null)
+  const [pending,setPending]=useState<{id:string;message:string;at:number;of?:Asked}|null>(null)
   const [sending,setSending]=useState(false)
   const [query,setQuery]=useLasting('query','')
   const [pendingOp,setPendingOp]=useState(false)
@@ -348,7 +348,7 @@ export function useSpool(){
     const prior=context&&!focus?history.turns.filter(t=>!t.focus&&t.status==='verified'&&t.answer&&t.message).slice(0,4).reverse()
       .flatMap(t=>[{role:'user',text:t.message},{role:'assistant',text:t.answer!}]):[]
     while(new TextEncoder().encode(JSON.stringify(prior)).byteLength>42000)prior.splice(0,2)
-    setError('');setPending({id,message});setSending(true);asking.current=true
+    setError('');setPending({id,message,at:Date.now(),of});setSending(true);asking.current=true
     try{
       const turn=await call<Turn>(resume?{op:'resumeLead',id}:{op:'lead',id,message,resources,pick:of?.pick,history:prior,...(focus?{focus}:{})})
       if(focus&&(turn.id!==id||turn.focus?.id!==focus.id||!turn.status))throw Error('Leader receipt could not be matched.')
