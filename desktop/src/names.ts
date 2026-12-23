@@ -35,7 +35,7 @@ export const services:Service[]=[
   {id:'codex',label:'Codex',mark:'codex',source:'codex login status',login:'codex login',remote:'codex login --device-auth'},
   {id:'claude',label:'Claude Code',mark:'claude-code',source:'claude auth status',login:'claude auth login'},
   {id:'devin',label:'Devin',mark:'devin',source:'devin auth status',login:'devin auth login'},
-  {id:'grok',label:'Grok Build',mark:'grok',login:'grok login',remote:'grok login --device-auth'},
+  {id:'grok',label:'Grok Build',mark:'grok',source:'grok models',login:'grok login',remote:'grok login --device-auth'},
   {id:'agy',label:'Antigravity',mark:'antigravity',source:'agy login --status',login:'agy login',remote:'agy login --no-browser'},
   {id:'gemini',label:'Gemini CLI',mark:'gemini-cli',login:'gemini'},
 ]
