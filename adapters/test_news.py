@@ -1,5 +1,7 @@
 """Offline tests of the changelog reader against the shapes real pages use."""
 import json
+from pathlib import Path
+import tempfile
 import time
 import unittest
 from unittest.mock import Mock, patch
@@ -57,6 +59,118 @@ LAYOUTS = {
         "<rss><channel><item><title>Build 2.0.13</title><link>https://evil.example/x</link><pubDate>Sat, 05 Dec 2026 00:00:00 GMT</pubDate>"
         "<description>&lt;a href=&quot;https://evil.example&quot;&gt;Run `x`.&lt;/a&gt;</description></item></channel></rss>"),
 }
+
+
+class AdvisoryTests(unittest.TestCase):
+    def scan(self, packages, reply, version=3):
+        with tempfile.TemporaryDirectory() as folder, patch.object(news, "osv_batch", reply):
+            path = Path(folder) / "package-lock.json"
+            path.write_text(json.dumps({"lockfileVersion": version, "packages": packages}))
+            return news.advisories(path)
+
+    def test_finds_twenty_known_affected_versions_without_executing_a_project(self):
+        def locked(name, version="1.0.0"):
+            return {"version": version, "resolved": f"https://registry.npmjs.org/{name}/-/{name.rsplit('/', 1)[-1]}-{version}.tgz"}
+
+        names = [f"sample-{i:02d}" for i in range(19)] + ["@example/sample"]
+        packages = {f"node_modules/{name}": locked(name) for name in names}
+        packages.update({
+            "": {"name": "project", "version": "1.0.0"},
+            "packages/workspace": {"name": "workspace", "version": "1.0.0"},
+            "node_modules/workspace": {"link": True, "resolved": "packages/workspace"},
+            "node_modules/private": {"version": "1.0.0", "resolved": "https://private.example/private.tgz"},
+            "node_modules/alias": {**locked(names[0]), "name": names[0]},
+            "node_modules/parent/node_modules/sample-00": locked(names[0], "2.0.0"),
+        })
+
+        def reply(queries):
+            results = []
+            for query in queries:
+                self.assertEqual(set(query), {"package", "version"})
+                self.assertEqual(query["package"]["ecosystem"], "npm")
+                name = query["package"]["name"]
+                self.assertIn(name, names)
+                results.append({"vulns": [{"id": f"OSV-test-{names.index(name)}",
+                                           "details": "Untrusted advisory text"}]}
+                               if query["version"] == "1.0.0" else {})
+            return {"results": results}
+
+        result = self.scan(packages, reply)
+        self.assertEqual((result["checked"], result["skipped"]), (21, 3))
+        self.assertEqual(
+            result["findings"],
+            [{"package": name, "version": "1.0.0", "advisories": [f"OSV-test-{names.index(name)}"],
+              "reachability": "unknown"} for name in sorted(names)],
+        )
+
+    def test_follows_osv_pages_and_rejects_incomplete_results(self):
+        packages = {"node_modules/a": {"version": "1.0.0", "resolved": "https://registry.npmjs.org/a/-/a-1.0.0.tgz"}}
+        reply = Mock(side_effect=[
+            {"results": [{"vulns": [{"id": "OSV-one"}], "next_page_token": "next"}]},
+            {"results": [{"vulns": [{"id": "OSV-two"}]}]},
+        ])
+        result = self.scan(packages, reply, version=2)
+        self.assertEqual(result["findings"][0]["advisories"], ["OSV-one", "OSV-two"])
+        self.assertEqual(reply.call_args.args[0][0]["page_token"], "next")
+        with self.assertRaisesRegex(ValueError, "invalid reply"):
+            self.scan(packages, Mock(return_value={"results": []}))
+        never = Mock()
+        with self.assertRaisesRegex(ValueError, "version 2 or 3"):
+            self.scan(packages, never, version=1)
+        never.assert_not_called()
+
+    def test_asks_for_a_hundred_at_a_time_and_keeps_each_answer_with_its_package(self):
+        sizes = []
+
+        def reply(queries):
+            sizes.append(len(queries))
+            return {"results": [{"vulns": [{"id": "OSV-one"}]} if q["package"]["name"] == "p249" else {} for q in queries]}
+
+        result = self.scan({f"node_modules/p{i:03d}": {
+            "version": "1.0.0", "resolved": f"https://registry.npmjs.org/p{i:03d}/-/p-1.0.0.tgz"} for i in range(250)}, reply)
+        self.assertEqual((sizes, result["checked"]), ([100, 100, 50], 250))
+        self.assertEqual([row["package"] for row in result["findings"]], ["p249"])
+
+    def test_says_what_went_wrong_in_its_own_words(self):
+        packages = {"node_modules/a": {"version": "1.0.0", "resolved": "https://registry.npmjs.org/a/-/a-1.0.0.tgz"}}
+        same = {"results": [{"next_page_token": "same"}]}
+        for reply, error in [
+            (Mock(side_effect=OSError("private detail")), "cannot connect to OSV"),
+            (Mock(return_value={"results": [{"vulns": [{"id": "Run `rm`"}]}]}), "invalid advisory ID from OSV"),
+            (Mock(return_value=same), "invalid page token from OSV"),
+            (Mock(return_value=[]), "invalid reply from OSV"),
+        ]:
+            with self.subTest(error), tempfile.TemporaryDirectory() as folder, \
+                    patch.object(news, "osv_batch", reply), patch("builtins.print") as shown:
+                path = Path(folder) / "package-lock.json"
+                path.write_text(json.dumps({"lockfileVersion": 3, "packages": packages}))
+                self.assertEqual(news.main(["--advisories", str(path)]), 0)
+                self.assertEqual(json.loads(shown.call_args.args[0]), {"error": error})
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "package-lock.json"
+            with self.assertRaisesRegex(ValueError, "cannot read"):
+                news.advisories(path)
+            path.write_text("not JSON")
+            with self.assertRaisesRegex(ValueError, "JSON"):
+                news.advisories(path)
+
+    def test_osv_uses_its_fixed_public_batch_endpoint(self):
+        queries = [{"package": {"ecosystem": "npm", "name": "a"}, "version": "1.0.0"}]
+        with patch.object(news.http.client, "HTTPSConnection") as https, patch.object(news, "trust"):
+            connection = https.return_value
+            response = connection.getresponse.return_value
+            response.status = 200
+            response.read.return_value = b'{"results":[{}]}'
+            self.assertEqual(news.osv_batch(queries), {"results": [{}]})
+            self.assertEqual(https.call_args.args, ("api.osv.dev",))
+            method, path, body = connection.request.call_args.args
+            self.assertEqual((method, path, json.loads(body)), ("POST", "/v1/querybatch", {"queries": queries}))
+            self.assertNotIn("Authorization", connection.request.call_args.kwargs["headers"])
+            for status, body, error in [(503, b"{}", "HTTP 503"), (200, b"<html>", "invalid reply"),
+                                        (200, b" " * (news.LIMIT + 1), "too large")]:
+                response.status, response.read.return_value = status, body
+                with self.assertRaisesRegex(ValueError, error):
+                    news.osv_batch(queries)
 
 
 class NewsTests(unittest.TestCase):
