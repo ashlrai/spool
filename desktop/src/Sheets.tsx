@@ -243,7 +243,7 @@ function CaseDetail({app,item,job}:{app:App;item:Case;job?:string}){
 
 type Command={name:string;note?:string;also?:string;key:string;worker?:string;job?:boolean;run:()=>void}
 // What these pages were called before, or hold, so older words still find them.
-const before:Partial<Record<Page,string>>={overview:'overview fleet topology map',queue:'work queue jobs',changes:'patches',agents:'agents workers accounts keys',integrations:'integrations sign-ins',memory:'agents team',network:'agents',community:'challenges'}
+const before:Partial<Record<Page,string>>={overview:'overview fleet topology map',queue:'work queue jobs',changes:'patches',agents:'agents workers accounts keys',integrations:'integrations sign-ins',memory:'agents team',network:'agents',spend:'costs money tokens prices',community:'challenges'}
 function CommandMenu({app}:{app:App}){
   const [value,setValue]=useState('')
   const [index,setIndex]=useState(0)
