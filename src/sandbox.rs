@@ -18,8 +18,8 @@ const START_MS: u64 = 30_000;
 /// tries again, because the sandbox can break in the meantime.
 const PROVED_FOR: Duration = Duration::from_secs(60);
 
-/// The last sandbox trial, when it ran, and any error it gave.
-static PROVED: Mutex<Option<(Vec<String>, Instant, Option<String>)>> = Mutex::new(None);
+/// The last sandbox that worked, and when.
+static PROVED: Mutex<Option<(Vec<String>, Instant)>> = Mutex::new(None);
 
 const WITH_CACHES: &[&str] = &[
     "sh",
@@ -144,14 +144,11 @@ pub(crate) fn prove(pool: &Pool) -> Result<()> {
     };
     // Held during the trial, so that jobs which start together share it.
     let mut proved = PROVED.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some((last, at, err)) = proved.as_ref()
-        && last == inside
-        && at.elapsed() < PROVED_FOR
+    if proved
+        .as_ref()
+        .is_some_and(|(last, at)| last == inside && at.elapsed() < PROVED_FOR)
     {
-        return match err {
-            Some(msg) => bail!("{msg}"),
-            None => Ok(()),
-        };
+        return Ok(());
     }
     let mut ended = String::new();
     for program in HARMLESS {
@@ -160,7 +157,7 @@ pub(crate) fn prove(pool: &Pool) -> Result<()> {
         std::fs::write(dir.path().join("probe"), "")?;
         ended = match run(pool, &program, dir.path(), START_MS) {
             Ok(out) if out.code == Some(7) => {
-                *proved = Some((inside.clone(), Instant::now(), None));
+                *proved = Some((inside.clone(), Instant::now()));
                 return Ok(());
             }
             Ok(out) => out.code.map_or("a signal".into(), |n| format!("code {n}")),
@@ -168,13 +165,11 @@ pub(crate) fn prove(pool: &Pool) -> Result<()> {
         };
         ended += &format!(" from {program:?}");
     }
-    let msg = format!(
+    bail!(
         "the sandbox in check_inside does not work, so nothing was checked: \
          a test program should read a file in the check's folder, \
          write in that folder, \
          have a temp folder it can write in and \
          end with code 7, but got: {ended}"
-    );
-    *proved = Some((inside.clone(), Instant::now(), Some(msg.clone())));
-    bail!("{msg}")
+    )
 }
