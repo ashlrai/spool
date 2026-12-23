@@ -410,6 +410,8 @@ else:
                         {"id": "Huge-Cloud:Latest"},
                         {"id": "remote:cloud"},
                         {"id": "/Users/" + PRIVATE},
+                        {"id": "~/" + PRIVATE},
+                        {"id": "\\\\server\\" + PRIVATE},
                         {"id": "C:\\" + PRIVATE},
                     ]
                 },
