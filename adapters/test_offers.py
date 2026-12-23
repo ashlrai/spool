@@ -159,6 +159,12 @@ class OfferReaderTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             D["parse"](sample, START)
 
+    def test_missing_weekly_row_raises_value_error(self):
+        sample = labels()
+        sample["rows"] = sample["rows"][1:]
+        with self.assertRaises(ValueError):
+            D["parse"](sample, START)
+
     def test_no_content_on_error_in_isolated_interpreter(self):
         for payload in (json.dumps(dict(labels(), extra="PRIVATE")).encode(), b"PRIVATE"*1300):
             bad = subprocess.run([sys.executable, "-I", "-S", "-O", SCRIPT],

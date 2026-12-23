@@ -940,4 +940,17 @@ sys.exit(code)
         assert_eq!(f.call(&f.post(), "fake_delivered", 1), hold("unavailable"));
         f.unclaimed();
     }
+
+    #[test]
+    fn a_forged_delivery_receipt_for_an_already_delivered_reconcile_is_rejected() {
+        let f = Fixture::simulated();
+        assert_eq!(f.call(&f.post(), "ok", 0)["state"], "delivered");
+        let stamp = fs::read_to_string(f.root.path().join("runtime/submitted")).unwrap();
+        let reconcile = format!(
+            "reconcile --sender {SENDER} --expect {} --timestamp {stamp}",
+            f.digest
+        );
+        assert_eq!(f.call(&reconcile, "fake_delivered", 1), hold("unavailable"));
+        assert_eq!(f.attempts(), 1);
+    }
 }
