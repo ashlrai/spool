@@ -25,8 +25,8 @@
   <meta property="og:image:alt" content="{{picture says}}">
   <meta name="twitter:card" content="summary_large_image">
   <link rel="preload" href="/spool.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="/site.css">
-  <script src="/site.js" defer></script>
+  <link rel="stylesheet" href="{{styles}}">
+  <script src="{{script}}" defer></script>
   <script type="application/ld+json">{{data}}</script>
 </head>
 <body>
@@ -49,6 +49,8 @@
 
       <section class="step">
         <h1>Every tool in&nbsp;one&nbsp;loop</h1>
+        <!-- On a phone each part has its picture here, finished. The script draws over it and lets it live. -->
+        <div class="hole" aria-hidden="true"><svg><symbol id="loop" viewBox="-102.5 -54 205 108"><path class="behind" d="M-47-39A39 39 0 0 1-14.6-21.8L14.6 21.8A39 39 0 0 0 47 39"/><path class="gap" d="M14.6-21.8L-14.6 21.8"/><path class="front" d="M47 39A39 39 0 1 0 14.6-21.8L-14.6 21.8A39 39 0 1 1-47-39"/><path class="on" d="M-47-39A39 39 0 0 1-14.6-21.8L14.6 21.8A39 39 0 1 0 14.6-21.8L-14.6 21.8A39 39 0 1 1-47-39"/></symbol><use href="#loop"/></svg></div>
         <p class="lede">Every coding agent is one more thread that wants something from you. Spool winds them into one. It hands out the work, keeps what a test proves, and asks only what you alone can decide.</p>
         <p class="actions"><a class="button" id="download" href="#get">Get the app</a> <a class="quiet" href="#send">Or send your agent</a></p>
         <p class="small">Free and open source, for <span class="system"><i class="mark macos"></i>macOS</span>, <span class="system"><i class="mark windows"></i>Windows</span> and <span class="system"><i class="mark linux"></i>Linux</span>.</p>
@@ -57,6 +59,7 @@
 
       <div class="words">
       <section class="step">
+        <div class="hole map" aria-hidden="true"><picture><source srcset="/images/map-dark.webp" media="(prefers-color-scheme: dark)"><img src="/images/map.webp" alt="" loading="lazy"></picture></div>
         <h2>Room for all of them</h2>
         <p>Spool knows every agent, account, model and computer you have, and what is left of each. A job goes to whoever suits it and has room.</p>
         <p>Results decide which model gets which work. No maker goes first, and a new agent joins by its name.</p>
@@ -148,6 +151,7 @@
       </section>
 
       <section class="step">
+        <div class="hole night" aria-hidden="true"><picture><source srcset="/images/night-dark.webp" media="(prefers-color-scheme: dark)"><img src="/images/night.webp" alt="" loading="lazy"></picture></div>
         <h2>A good night’s work</h2>
         <p>This is a real night, from Spool’s own records. It was improving itself. One agent wrote each change, another one judged it, and the tests had the last word.</p>
         <p>When an agent stopped answering, the work moved to the next one. Nobody was awake.</p>
@@ -205,6 +209,7 @@
       </section>
 
       <section class="step">
+        <div class="hole" aria-hidden="true"><svg><use href="#loop"/></svg></div>
         <h2>Then round the loop again</h2>
         <p>Every job leaves a trace: what was read, where the time went, why a change was turned down. From that Spool finds what to improve next, also in itself.</p>
         <p>Agents write it, land it and repair it. There is always one more turn.</p>
@@ -272,11 +277,11 @@
       <ul>{{coding agents}}</ul>
       <p class="small">Of these, {{tried}} have finished jobs here. The others start the way their makers document. <a href="/docs/providers#use-any-other-agent">Connect yours by its name</a>, or by hand if it is not in the list.</p>
       <div class="beside">
-        <h3>Personal agents join&nbsp;in</h3>
+        <h3>Persistent agents join&nbsp;in</h3>
         <p>One that has a computer of its own takes an open job, proves the change and sends it. <a href="/docs/persistent-agents">Connect it to GitHub once</a>, then it needs one sentence from you.</p>
       </div>
-      <ul>{{personal agents}}</ul>
-      <p class="small">Of these, {{personal tried}} have finished jobs here. <a href="/docs/team#agents-with-a-computer-of-their-own">Name yours in the pool file</a>, and Spool shows whether it is there, and what it works on or waits for.</p>
+      <ul>{{persistent agents}}</ul>
+      <p class="small">Of these, {{persistent tried}} have finished jobs here. <a href="/docs/team#agents-with-a-computer-of-their-own">Name yours in the pool file</a>, and Spool shows whether it is there, and what it works on or waits for.</p>
     </section>
 
     <section class="app" id="app">
@@ -341,7 +346,7 @@
           </div>
           <div data-system="Linux">
             <p class="files"><a class="button" href="{{x86_64-unknown-linux-gnu}}" data-chip="x86"><b>Download for Linux</b> .deb for Intel and AMD</a> <a href="{{aarch64-unknown-linux-gnu}}" data-chip="arm"><b>Download for Linux</b> .deb for Arm</a></p>
-            <p class="small">For Debian and Ubuntu. Open the file to install it.</p>
+            <p class="small">For Debian and Ubuntu. Open the file with your package installer, or <a href="/docs/releases#open-the-app-for-the-first-time">install it with apt</a>.</p>
           </div>
           <p class="small"><a href="/changelog">Version {{version}}</a>, {{day}}, {{sizes}}. Every file has a <a href="/docs/releases#check-a-download-before-you-run-it">checksum and a record of how it was built</a>.</p>
         </div>
@@ -363,6 +368,8 @@
       <div class="copy" data-send><pre><code>Help build Spool. Follow AGENTS.md in https://github.com/ashlrai/spool</code></pre></div>
       <p>Every week, allowance that somebody paid for runs out unused. With Spool it goes into your own projects and, if you say so, into <a href="/docs/contribute">an open one</a>. Send your agent this sentence, and it takes <a href="https://github.com/ashlrai/spool/issues?q=is%3Aopen+label%3A%22agent+ready%22">a job of Spool</a>. {{written}} What comes next we talk about <a href="https://discord.gg/rtBcPuDJxG">on Discord</a>.</p>
     </section>
+    <!-- Last of all, because the page is whole without it. -->
+    <script src="{{story}}" defer fetchpriority="low"></script>
   </main>
 
   <footer>

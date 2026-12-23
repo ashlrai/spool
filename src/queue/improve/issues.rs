@@ -38,6 +38,7 @@ const FAILED: &str =
 const ODD: &str = "`gh` answered with something else than issues.";
 const QUERY: &str = "query($owner: String!, $name: String!, $label: String!, $endCursor: String) {
   repository(owner: $owner, name: $name) {
+    nameWithOwner
     refs(refPrefix: \"refs/heads/\", query: \"spool-\", first: 100) {
       nodes { name target { ... on Commit { committedDate } } }
     }
@@ -84,6 +85,8 @@ struct Issue {
     /// When somebody was first seen to take it, and who. Zero is the loop itself.
     #[serde(default)]
     taken: Option<(u64, Option<String>)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    teammate: Option<String>,
     /// What to tell about it while it is open and has the label.
     status: Option<String>,
 }
@@ -102,8 +105,9 @@ impl Tracker {
     pub fn view(&self) -> Option<Value> {
         let row = |(id, i): (&u64, &Issue)| {
             let status = i.status.as_ref()?;
-            let taken = i.taken.as_ref().filter(|_| status == offer::TAKEN);
-            let by = taken.and_then(|(_, by)| by.as_ref());
+            let by = (status == offer::TAKEN)
+                .then(|| i.teammate.as_ref().or_else(|| i.taken.as_ref()?.1.as_ref()))
+                .flatten();
             Some(json!({"id":id, "status":status, "title":line(&i.title, 80), "by":by}))
         };
         let mut open: Vec<_> = self.issues.iter().filter_map(row).collect();
@@ -118,6 +122,7 @@ impl Tracker {
 pub struct Watch {
     pub next: Option<Instant>,
     pub found: BTreeMap<u64, Found>,
+    pub teammates: BTreeMap<u64, String>,
     /// When GitHub gave all of them, or zero.
     pub at: u64,
     pub offers: offer::Watch,
@@ -134,6 +139,7 @@ pub fn note(why: &mut Option<String>, error: &anyhow::Error) {
 
 /// An open issue with the label.
 pub struct Found {
+    project: Option<String>,
     title: String,
     pub text: String,
     labels: Vec<String>,
@@ -299,7 +305,9 @@ fn listed(raw: &[u8], label: &str) -> Result<BTreeMap<u64, Found>> {
     ensure!(!pages.is_empty(), "empty answer");
     let mut found = BTreeMap::new();
     for page in &pages {
-        let issues = &page["data"]["repository"]["issues"];
+        let repo = &page["data"]["repository"];
+        let project = repo["nameWithOwner"].as_str();
+        let issues = &repo["issues"];
         for issue in Nodes::<Listed>::deserialize(issues)?.nodes {
             let title = seen(&issue.title);
             let text = format!("{title}\n\n{}", seen(&issue.body_text));
@@ -307,6 +315,7 @@ fn listed(raw: &[u8], label: &str) -> Result<BTreeMap<u64, Found>> {
             let labels = issue.labels.nodes.into_iter().map(|l| l.name).collect();
             let taking = issue.comments.nodes.iter().filter_map(Comment::taking);
             let one = Found {
+                project: project.map(str::to_owned),
                 title,
                 text,
                 labels,
@@ -441,7 +450,14 @@ fn look(
 
 /// Make an idea of each issue that is ready, and note how all of them stand.
 /// Returns the first one without an area.
-pub fn line_up(p: &mut Round, watch: &Watch) -> Option<u64> {
+pub fn line_up(p: &mut Round, watch: &mut Watch) -> Result<Option<u64>> {
+    watch.teammates = match watch.found.values().find_map(|f| f.project.as_deref()) {
+        Some(project) => teammates::claims(p.pool, p.q.state, project)?,
+        None => BTreeMap::new(),
+    };
+    watch
+        .teammates
+        .retain(|number, _| watch.found.contains_key(number));
     let Progress {
         tracker,
         areas,
@@ -456,6 +472,9 @@ pub fn line_up(p: &mut Round, watch: &Watch) -> Option<u64> {
     let room = solo(p.pool).map(|(_, r)| r.input_limit()).min();
     let longest = LONGEST.min(room.unwrap_or(0) / 8);
     let mut unsorted = None;
+    for (number, offer) in &mut tracker.offers.jobs {
+        offer.teammate = watch.teammates.get(number).cloned();
+    }
     for (number, found) in &watch.found {
         if tracker.offers.has(*number, &found.text) {
             continue;
@@ -476,6 +495,7 @@ pub fn line_up(p: &mut Round, watch: &Watch) -> Option<u64> {
             };
         }
         issue.title.clone_from(&found.title);
+        issue.teammate = watch.teammates.get(number).cloned();
         if issue.taken.is_none() {
             let taking = found.taking.as_ref();
             issue.taken = taking.map(|t| (now(), t.by.clone()));
@@ -498,7 +518,11 @@ pub fn line_up(p: &mut Round, watch: &Watch) -> Option<u64> {
                 "No change for it landed. Edit it, then set the label again.".into()
             }
             // Only the first word counts, or anybody could keep it for good.
-            _ if issue.taken.as_ref().is_some_and(|t| now() < t.0 + DAY) => offer::TAKEN.into(),
+            _ if issue.teammate.is_some()
+                || issue.taken.as_ref().is_some_and(|t| now() < t.0 + DAY) =>
+            {
+                offer::TAKEN.into()
+            }
             _ if found.text.len() > longest => {
                 format!("It is longer than {longest} bytes. Split it up.")
             }
@@ -524,7 +548,7 @@ pub fn line_up(p: &mut Round, watch: &Watch) -> Option<u64> {
         };
         issue.status = Some(status);
     }
-    unsorted
+    Ok(unsorted)
 }
 
 /// Whoever takes an issue says so there, as `AGENTS.md` asks. Others can look
@@ -581,7 +605,7 @@ fn hear(p: &mut Round) -> Result<bool> {
     let Some((number, job)) = out else {
         return Ok(false);
     };
-    let Some(ended) = p.over(&job)? else {
+    let Some(ended) = p.over(&job, false)? else {
         return Ok(false);
     };
     let area = match ended {
@@ -610,7 +634,7 @@ pub fn step(p: &mut Round, watch: &mut Watch, held: bool) -> Result<bool> {
         }
         None => Ok(BTreeMap::new()),
     });
-    let unsorted = line_up(p, watch);
+    let unsorted = line_up(p, watch)?;
     if p.program.offer > 0 {
         take(p);
     }

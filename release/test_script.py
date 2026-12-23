@@ -150,6 +150,16 @@ class ScriptTests(unittest.TestCase):
         self.assertTrue(os.access(self.program, os.X_OK))
         self.assertEqual({p.name for p in self.to.iterdir()} - {"spool.old.exe"}, {self.program.name})
 
+    @unittest.skipIf(WINDOWS, "the Unix installer names Python explicitly")
+    def test_older_python_leaves_the_standalone_cli_and_explains_the_demo_requirement(self):
+        self.release("v9.8.7")
+        self.tool("python3", "exit 1")
+        done = self.install()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.installed("v9.8.7")
+        self.assertIn("Install Python 3.9 or newer", done.stdout)
+        self.assertNotIn("spool up spool-demo", done.stdout)
+
     def test_the_same_line_again_changes_nothing(self):
         self.release("v9.8.7")
         self.install()

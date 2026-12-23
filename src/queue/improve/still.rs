@@ -17,6 +17,17 @@ pub(crate) fn any(state: &Path) -> bool {
     folders.flatten().any(|folder| running(&folder.path()))
 }
 
+/// How many changes landed since then, of all loops here.
+pub(super) fn landed(state: &Path, since: u64) -> usize {
+    let folders = fs::read_dir(state.join("improve")).into_iter().flatten();
+    let all = folders
+        .flatten()
+        .filter_map(|folder| load(&folder.path()).ok());
+    let landed = |c: &Change| c.state == State::Landed && c.at >= since;
+    all.map(|progress| progress.log.iter().filter(|c| landed(c)).count())
+        .sum()
+}
+
 /// What each loop saved last. It is read again only when that is new.
 #[derive(Default)]
 pub(crate) struct Loops(BTreeMap<PathBuf, (SystemTime, Progress)>);

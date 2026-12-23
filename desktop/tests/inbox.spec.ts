@@ -2,6 +2,7 @@ import type { Page } from '@playwright/test'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, home, soon } from './app'
+import { calm, demo } from './demo'
 import { answer, createFleet, nativeBridge, test } from './native'
 import { ask, hopeless, hour, kinds, minute, now, older, several } from './waiting'
 import type { Account, Entry, Inbox, Job, Snapshot } from '../src/types'
@@ -102,26 +103,36 @@ test('one answer settles all of a kind, and what is left to Spool can be taken b
   test.slow()
   createFleet(native.root)
   hopeless(native.root)
-  const {token}=await native.trust(true),kinds=()=>native.cli('inbox').entries.map((e:Entry)=>e.kind)
-  const fail=async(...ids:string[])=>{
-    for(const id of ids)native.cli('queue','add','never.json','--id',id)
-    await native.invoke({token,request:{op:'work',jobs:ids.length,seconds:0}})
-  }
-  await fail('first','second')
+  await native.trust(true)
+  const kinds=()=>native.cli('inbox').entries.map((e:Entry)=>e.kind)
+  // The app works all-in, and then nobody is asked.
+  const fail=(...ids:string[])=>{for(const id of ids)native.cli('queue','add','never.json','--id',id);native.cli('queue','work','--live')}
+  fail('first','second')
   ask(native,'Which port is free?')
   await page.clock.install()
   await native.load(page)
-  await expect(title(page)).toHaveText('Let this failed job go?')
-  await button(page,'“Let it go” for all 2').click()
+  // One question about both, and below each answer what follows from it.
+  await expect(title(page)).toHaveText('No agent could finish 2 jobs. Try again?')
+  const asked=page.getByRole('region',{name:'Needs you'})
+  await expect(asked.locator('.ibWay')).toHaveText([/^Try them againY?An agent starts over as soon as one is free\./,/^Drop themNothing is lost, since no change was made\./])
+  await expect(asked).toContainText('If you do nothing, this question goes away after a week')
+  await button(page,'One by one').click()
+  await expect(title(page)).toHaveText('No agent could finish “First”. Try again?')
+  await expect(rows(page)).toHaveText([/^No agent could finish “Second”/,/^Which port/])
+  await page.clock.runFor(500)
+  await button(page,'Drop it').click()
+  await expect(title(page)).toHaveText('No agent could finish “Second”. Try again?')
+  await page.clock.runFor(500)
+  await button(page,'Drop it').click()
   await expect(title(page)).toHaveText('Which port is free?')
   expect(kinds()).toEqual(['question'])
 
   // What comes later does not take the place of the one that somebody reads.
-  await fail('third')
-  await soon(page,expect=>expect(rows(page)).toHaveText([/^Let this failed job go\?third/]))
+  fail('third')
+  await soon(page,expect=>expect(rows(page)).toHaveText([/^No agent could finish “Third”\. Try again\?/]))
   await expect(title(page)).toHaveText('Which port is free?')
   await rows(page).getByRole('button').click()
-  await expect(title(page)).toHaveText('Let this failed job go?')
+  await expect(title(page)).toHaveText('No agent could finish “Third”. Try again?')
   await page.clock.runFor(500)
   await page.getByLabel('From now on, let failed jobs go.').click()
   await expect(title(page)).toHaveText('Which port is free?')
@@ -132,8 +143,8 @@ test('one answer settles all of a kind, and what is left to Spool can be taken b
   await list.click()
   await expect(list).not.toBeChecked()
   await page.keyboard.press('Escape')
-  await fail('fourth')
-  await soon(page,expect=>expect(rows(page)).toHaveText([/^Let this failed job go\?fourth/]))
+  fail('fourth')
+  await soon(page,expect=>expect(rows(page)).toHaveText([/^No agent could finish “Fourth”\. Try again\?/]))
 })
 
 test('an answer that takes a while says so, and then whether it helped',async({page,native})=>{
@@ -197,7 +208,7 @@ test('what only a person can do is one press away and waits until it is done',as
   await button(page,'See what it needs').click()
   await expect(title(page)).toHaveText('Usage')
   await place(page,'Home').click()
-  await pick('Let this failed job go?')
+  await pick('No agent could finish “Dark colors”. Try again?')
   await expect(button(page,'See what happened')).toBeVisible()
   await pick('Approve the maintenance again?')
   await button(page,'Look at it').click()
@@ -367,4 +378,32 @@ test('a person who looks elsewhere is told once, for all of it, and only after t
   says('allowed')
   await shown();later(700)
   expect(await shown()).toMatchObject({title:'An agent asks something'})
+})
+
+test('when nothing waits, Home says so, shows what came out, and Undo asks the question again',async({page})=>{
+  await demo(page,calm)
+  await expect(home(page)).toBeVisible()
+  await expect(main(page).getByText('Nothing needs you.')).toBeVisible()
+  await expect(page.locator('.summary')).toBeVisible()
+  const decided=page.getByLabel('What the leader decided')
+  await expect(decided).toContainText('Answered quiet-option')
+  await expect(decided).toContainText('quiet')
+  await expect(decided.getByRole('button',{name:'Undo'})).toBeVisible()
+  expect(await page.locator('.ibCalm,.summary,.ibDecided').evaluateAll(all=>all.map(e=>e.className.split(' ')[0]))).toEqual(['ibCalm','summary','ibDecided'])
+  await page.evaluate(()=>{
+    const shell=(window as unknown as {__TAURI_INTERNALS__:{invoke:(command:string,frame:{request:{op:string}})=>unknown}}).__TAURI_INTERNALS__,real=shell.invoke
+    const seen:{op:string;id?:string;n?:number;undo?:boolean}[]=[]
+    ;(window as unknown as {leadUndo:typeof seen}).leadUndo=seen
+    shell.invoke=(command,frame)=>{
+      if(frame.request.op==='leadStep'){seen.push(frame.request as typeof seen[number]);return Promise.resolve({version:1})}
+      if(frame.request.op==='snapshot')return Promise.resolve(real(command,frame)).then(said=>{
+        const s=said as Snapshot
+        return seen.length?{...s,inbox:{...s.inbox!,decided:[]}}:s
+      })
+      return real(command,frame)
+    }
+  })
+  await decided.getByRole('button',{name:'Undo'}).click()
+  await expect(decided).toHaveCount(0)
+  expect(await page.evaluate(()=>(window as unknown as {leadUndo:unknown}).leadUndo)).toEqual([{op:'leadStep',id:'asks-quiet',n:1,undo:true}])
 })

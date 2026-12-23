@@ -60,8 +60,8 @@ struct Session {
     /// Where the person types: desktop, terminal or editor.
     #[serde(skip_serializing_if = "Option::is_none")]
     app: Option<&'static str>,
-    /// The name of the project folder, without the way to it.
-    folder: String,
+    #[serde(flatten)]
+    place: Place,
     #[serde(skip_serializing_if = "Option::is_none")]
     title: Option<String>,
     since: u64,
@@ -111,7 +111,11 @@ fn look(at: u64) -> Vec<Session> {
             ".config",
         )
     };
-    let look = Look { at, home: &home };
+    let look = Look {
+        at,
+        home: &home,
+        workbenches: serde_json::from_str(WORKBENCHES).unwrap_or_default(),
+    };
     let mut all = look.claude(
         &place("CLAUDE_CONFIG_DIR", ".claude"),
         &app.join("Claude/claude-code-sessions"),
@@ -129,9 +133,22 @@ fn look(at: u64) -> Vec<Session> {
     all
 }
 
+#[derive(Serialize, Default, Debug)]
+struct Place {
+    /// The name of the project folder, without the way to it.
+    folder: String,
+    /// The app that gave the agent a copy of the project, such as Conductor.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    workbench: Option<String>,
+}
+
+/// Apps that run the agents of others, each in a copy of the project below one folder.
+const WORKBENCHES: &str = include_str!("../adapters/workbenches.json");
+
 struct Look<'a> {
     at: u64,
     home: &'a Path,
+    workbenches: Value,
 }
 
 impl Look<'_> {
@@ -139,13 +156,30 @@ impl Look<'_> {
         time.saturating_add(within) >= self.at
     }
 
-    fn folder(&self, cwd: &str) -> String {
+    fn place(&self, cwd: &str) -> Place {
         let path = Path::new(cwd);
+        // Such an app names the copy itself, often after a city. The project is the folder above.
+        for row in self.workbenches.as_array().into_iter().flatten() {
+            let below = row["folder"]
+                .as_str()
+                .and_then(|dir| dir.strip_prefix("~/"));
+            let inside = below.and_then(|dir| path.strip_prefix(self.home.join(dir)).ok());
+            if let Some(project) = inside.and_then(|rest| rest.components().next()) {
+                return Place {
+                    folder: words(&project.as_os_str().to_string_lossy()),
+                    workbench: row["name"].as_str().map(str::to_owned),
+                };
+            }
+        }
         let name = path.file_name().filter(|_| path != self.home);
-        name.map_or_else(
+        let folder = name.map_or_else(
             || "Home folder".into(),
             |name| words(&name.to_string_lossy()),
-        )
+        );
+        Place {
+            folder,
+            workbench: None,
+        }
     }
 
     /// Claude Code notes each session that runs under the number of its process. One
@@ -186,7 +220,7 @@ impl Look<'_> {
                         }
                         _ => None,
                     },
-                    folder: self.folder(cwd),
+                    place: self.place(cwd),
                     title: title(&n["name"]),
                     since: since / 1000,
                     seen: last.into_iter().flatten().max().unwrap_or(since) / 1000,
@@ -218,7 +252,7 @@ impl Look<'_> {
                 Session {
                     id: Some(id.into()),
                     app: Some("desktop"),
-                    folder: self.folder(cwd),
+                    place: self.place(cwd),
                     title: title(&n["title"]),
                     since: n["createdAt"].as_u64().unwrap_or_default() / 1000,
                     ..Session::default()
@@ -248,7 +282,7 @@ impl Look<'_> {
                 Session {
                     id: Some(id.into()),
                     app: Some("terminal"),
-                    folder: self.folder(cwd),
+                    place: self.place(cwd),
                     since: since.unwrap_or(asked),
                     seen: asked,
                     asked: Some(asked),
@@ -365,7 +399,7 @@ impl Look<'_> {
                     Some("cli") => "terminal",
                     _ => "editor",
                 }),
-                folder: self.folder(cwd),
+                place: self.place(cwd),
                 since: seconds(&about["timestamp"]).unwrap_or(seen),
                 seen,
                 // Only a person starts a turn of such a session.
@@ -439,7 +473,7 @@ impl Look<'_> {
                     tool: "Grok Build",
                     mark: "grok",
                     app: Some("terminal"),
-                    folder: self.folder(cwd),
+                    place: self.place(cwd),
                     title: title(&about["generated_title"]),
                     since: seconds(&about["created_at"]).unwrap_or(seen),
                     seen,
@@ -475,7 +509,7 @@ impl Look<'_> {
                         tool: "Antigravity",
                         mark: "antigravity",
                         app: Some("terminal"),
-                        folder: self.folder(cwd),
+                        place: self.place(cwd),
                         since: asked,
                         seen: asked,
                         asked: Some(asked),

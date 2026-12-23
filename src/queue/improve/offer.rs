@@ -58,6 +58,8 @@ pub struct Offer {
     pub title: String,
     /// The last word on who takes it, and when that was first seen.
     pub comment: Option<issues::Taking>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub teammate: Option<String>,
     heard: u64,
     pub session: Option<cloud::Session>,
     /// The open pull requests that answer it.
@@ -180,7 +182,8 @@ impl Offer {
             None => self.comment.is_some() && now() < (self.heard + DAY).min(self.at + WEEK),
         };
         let recent = |p: &pulls::Pull| now() < p.since + if p.fork { DAY } else { WEEK };
-        said || self.pulls.values().any(recent) && now() < self.at + 2 * WEEK
+        said || self.teammate.is_some()
+            || self.pulls.values().any(recent) && now() < self.at + 2 * WEEK
     }
 
     fn mark(&self) -> String {
@@ -213,7 +216,9 @@ impl Offer {
         let (pull, session) = (self.pulls.values().next(), self.session.as_ref());
         let said = self.comment.as_ref().filter(|_| self.taken());
         let by = pull.map(|p| &p.by).or(session.map(|s| &s.worker));
-        let by = by.or(said.and_then(|c| c.by.as_ref()));
+        let by = by
+            .or(self.teammate.as_ref())
+            .or(said.and_then(|c| c.by.as_ref()));
         let link = pull.map(|p| &p.url);
         json!({"id":number, "status":self.status(), "title":self.title, "by":by,
             "session":session.and_then(|s| s.url.as_ref()),
@@ -337,7 +342,10 @@ fn open(p: &mut Round, watch: &issues::Watch, hub: &Hub) -> Result<()> {
     };
     let offers = &mut p.progress.tracker.offers;
     offers.opening = None;
-    offers.jobs.extend(number.map(|n| (n, offer)));
+    if let Some(number) = number {
+        offer.teammate = watch.teammates.get(&number).cloned();
+        offers.jobs.insert(number, offer);
+    }
     p.save()
 }
 

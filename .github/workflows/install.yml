@@ -43,6 +43,10 @@ jobs:
           - {system: Ubuntu 22.04 on Arm, os: ubuntu-24.04-arm}
           - {system: Debian 12 on x64, os: ubuntu-24.04}
           - {system: Debian 12 on Arm, os: ubuntu-24.04-arm}
+          - {system: Debian 11 on x64, os: ubuntu-24.04}
+          - {system: Debian 11 on Arm, os: ubuntu-24.04-arm}
+          - {system: Alpine on x64, os: ubuntu-24.04}
+          - {system: Alpine on Arm, os: ubuntu-24.04-arm}
           - {system: Fedora on x64, os: ubuntu-24.04}
           - {system: Fedora on Arm, os: ubuntu-24.04-arm}
           - {system: AlmaLinux 9 on x64, os: ubuntu-24.04}

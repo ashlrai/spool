@@ -35,6 +35,10 @@ SYSTEMS = {
     "Ubuntu 22.04 on Arm": ("sh", "ubuntu:22.04", DEBIAN),
     "Debian 12 on x64": ("sh", "debian:12", DEBIAN),
     "Debian 12 on Arm": ("sh", "debian:12", DEBIAN),
+    "Debian 11 on x64": ("sh", "debian:11", None),
+    "Debian 11 on Arm": ("sh", "debian:11", None),
+    "Alpine on x64": ("sh", "alpine:3.22", None),
+    "Alpine on Arm": ("sh", "alpine:3.22", None),
     "Fedora on x64": ("sh", "fedora:latest", None),
     "Fedora on Arm": ("sh", "fedora:latest", None),
     "AlmaLinux 9 on x64": ("sh", "almalinux:9", None),
@@ -56,7 +60,8 @@ WINDOWS = ("irm https://spool.ashlr.ai/install.ps1 | iex",
 
 # A bare image lacks what the README asks for, Git and Python, and some lack what
 # the line itself needs, curl and certificates. The images with dnf have those two.
-PREPARE = ("if command -v dnf; then dnf -y install git python3; else apt-get update && "
+PREPARE = ("if command -v apk; then apk add --no-cache ca-certificates curl git python3; "
+           "elif command -v dnf; then dnf -y install git python3; else apt-get update && "
            "apt-get install -y --no-install-recommends ca-certificates curl git python3; fi")
 
 LOOK = """
@@ -81,6 +86,11 @@ TITLE = "What people install does not work on every system"
 # in a log can look like it, because every line of a log is indented.
 STATE = re.compile(r"^<!-- newcomer (.*) -->\r?$", re.M)
 ESCAPES = re.compile(r"(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|\x1b[\]PX^_][^\x07\x1b\n]*(?:\x07|\x1b\\)?|\x1b.")
+
+# What is needed of what this workflow wrote, and how many comments an issue has.
+AUTHORED = (f'.[] | select(.user.login == "{BOT}" and .pull_request == null) | '
+            '{number, body: (.body // ""), comments} | '
+            'if .comments == null then del(.comments) else . end')
 
 
 def start(*argv, **options):
@@ -120,7 +130,7 @@ class Person:
         self.at = {"cwd": tempfile.mkdtemp(), "env": env}
         if image:
             # Nothing stops it. GitHub throws the whole computer away.
-            need("docker", "run", "--detach", "--name", "fresh", "--workdir", "/root", image, "sleep", "infinity")
+            need("docker", "run", "--detach", "--name", "fresh", "--workdir", "/root", image, "sleep", "2147483647")
             self.inside, self.python = ["docker", "exec", "fresh"], "python3"
             need(*self.inside, *self.shell, PREPARE)
         elif app == DEBIAN:
@@ -245,12 +255,32 @@ def github(route, *options, **more):
     return done.stdout
 
 
+def rows(text):
+    """Each row that came back."""
+    # Not splitlines, because JSON may hold other line breaks, like U+2028, as they are.
+    return [json.loads(row) for row in text.split("\n") if row]
+
+
 def written(route):
     """What this workflow wrote there, oldest first. Anyone can copy its words, nobody its name."""
-    rows = github(f"{route}per_page=100", "--paginate", "--jq",
-                  f'.[] | select(.user.login == "{BOT}" and .pull_request == null) | {{number, body: (.body // "")}}')
-    # Not splitlines, because JSON may hold other line breaks, like U+2028, as they are.
-    return [json.loads(row) for row in rows.split("\n") if row]
+    return rows(github(f"{route}per_page=100", "--paginate", "--jq", AUTHORED))
+
+
+def one_page(route):
+    """What this workflow wrote on one page."""
+    return rows(github(f"{route}per_page=100", "--jq", AUTHORED))
+
+
+def thread(row):
+    """The body of an issue and the newest state in its comments."""
+    number, total = row["number"], row.get("comments")
+    if total is None:
+        return [row["body"], *(c["body"] for c in written(f"issues/{number}/comments?"))]
+    for page in range((total + 99) // 100, 0, -1):
+        for comment in reversed(one_page(f"issues/{number}/comments?page={page}&")):
+            if STATE.search(comment["body"]):
+                return [row["body"], comment["body"]]
+    return [row["body"]]
 
 
 def received(folder):
@@ -264,7 +294,7 @@ def received(folder):
 
 def report(folder):
     failing = trouble(received(folder))
-    issues = ((row["number"], [row["body"], *(c["body"] for c in written(f"issues/{row['number']}/comments?"))])
+    issues = ((row["number"], thread(row))
               for row in written("issues?state=open&direction=asc&") if STATE.search(row["body"]))
     link = f"https://github.com/{REPO}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
     for method, route, fields in decide(failing, issues, link):

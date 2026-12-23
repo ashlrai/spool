@@ -54,11 +54,11 @@ dialog[open]:focus-visible,.resize:focus-visible,.customize:focus-visible{outlin
 .modelEntry code,.chats>*{max-width:100%}
 .tmRelay>.btn{justify-self:start}
 .proposalIdentity,.proposalTransfer h3,.proposalWarning,.proposalFiles summary>span,.tmOrigin,.tmOrigin h3,.dyes,p.noteTo{display:flex;align-items:center;gap:8px}
-.proposalPins .proposalProof{margin-top:10px}
+.proposalPins .proposalProof{margin-top:8px}
 .pvSeen,.pvWorkers .inlineName span{white-space: nowrap}
 .pvSearch input::-webkit-search-cancel-button,.pvFeedback:empty{display: none}
 .pvRows button:not(:first-child),.pvLine + .pvLine,.pvLines > .caption{border-top: 1px solid var(--rule)}
-.tmTabs{display:flex;align-items:center;gap:9px}
+.tmTabs{display:flex;align-items:center;gap:8px}
 .md li+li,.md li>:is(ul,ol),.md :is(h3,h4,h5,h6)+*,.phoneStep p,.mini .poolList section+section{margin-top:4px}
 .tmRow>svg:last-child{justify-self:center}
 .barsSay span,.phoneTabs button{display:inline-flex;align-items:center;gap:8px}

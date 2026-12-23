@@ -353,10 +353,17 @@ fn decide(pool: &Pool, l: &mut Ledger, p: &Panel, at: u64, native: bool) -> Resu
 // Some offers also cover the short and model-specific allowances. Record
 // each one's own baseline and reset time from the same collector sample.
 // Never infer a refill of one allowance from a change to a different one.
+#[cfg(test)]
+thread_local! {
+    static BALANCE_SCANS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
 fn companions(pool: &Pool, l: &Ledger, p: &Panel, at: u64) -> Map<Reading> {
     if !p.holiday_weekly {
         return Map::new();
     }
+    #[cfg(test)]
+    BALANCE_SCANS.with(|n| n.set(n.get() + 1));
     let rows = l.balances(pool, at);
     ["claude-short", "fable"]
         .into_iter()
@@ -473,7 +480,7 @@ fn reserve(
         expires_at: end,
         reset_at: p.reset_at,
         prior_bps: p.remaining_bps,
-        companions: companions(pool, ledger, p, at),
+        companions: Map::new(),
         status: "unconfirmed".into(),
     };
     let dir = path.parent().unwrap();
@@ -490,6 +497,9 @@ fn reserve(
     if old {
         claim.status = "review".into();
     } else {
+        // One balance pass grows with every sample. A receipt already on
+        // disk keeps the first baselines, so a repeat reserve must not scan.
+        claim.companions = companions(pool, ledger, p, at);
         save(&path, &claim)?;
     }
     e.claim = Some(claim);

@@ -301,7 +301,7 @@ impl Graph {
             if let Some(model) = route["model"].as_str() {
                 let key = format!("model:{}:{model}", provider.unwrap_or("worker"));
                 self.add(&key, model, "observed", provider);
-                self.link(&worker, &key, "qualified_for");
+                self.link(&worker, &key, "uses");
             }
             if r.host.is_none() {
                 for name in &r.env {

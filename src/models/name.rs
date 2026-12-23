@@ -33,6 +33,8 @@ pub enum From {
     Settings,
     /// The tool's list of models, as last read with its usage.
     List,
+    /// The default that the maker documents, when nobody named a level.
+    Default,
 }
 
 /// One line of a worker about its model.
@@ -106,10 +108,8 @@ pub fn asked(r: &Resource) -> Use {
         return pick.uses.clone();
     }
     let own = |flag: &str| r.argument(|a| a == flag).map(str::to_owned);
-    // A followed model takes the place of the one in the command.
-    let active = r.follow.as_ref().and_then(|t| t.active.as_ref());
     Use {
-        model: active.map(|a| a.model.clone()).or_else(|| own("--model")),
+        model: own("--model"),
         effort: own("--effort"),
         fast: r.own().iter().any(|a| a == "--fast").then_some(true),
     }
@@ -191,6 +191,16 @@ pub fn way(worker: &str, used: &Value) -> String {
     parts.into_iter().flatten().collect::<Vec<_>>().join(" ")
 }
 
+/// What `way` wrote, for a person: the worker, and what it worked with in words.
+pub fn told(way: &str) -> (&str, Option<String>) {
+    let mut parts = way.split(' ');
+    let (worker, model) = (parts.next().unwrap_or_default(), parts.next());
+    let (fast, effort): (Vec<_>, Vec<_>) = parts.partition(|part| *part == "fast");
+    let used = json!({"model":model, "effort":effort.first(), "fast":fast.first().map(|_| true)});
+    let words = noted(&used).and_then(|row| row["words"].as_str().map(str::to_owned));
+    (worker, words)
+}
+
 /// What `note` wrote down, in words. Who said it is not in the record.
 pub fn noted(detail: &Value) -> Option<Value> {
     let text = |part: &str| detail[part].as_str().map(str::to_owned);
@@ -231,7 +241,8 @@ fn describe(asked: &Use, said: &[Said], list: Option<&Listed>) -> Value {
     let effort = all
         .iter()
         .find_map(|(from, u)| Some((*from, u.effort.as_deref()?)))
-        .or_else(|| Some((model?.0, name.effort.as_deref()?)));
+        .or_else(|| Some((model?.0, name.effort.as_deref()?)))
+        .or_else(|| Some((From::Default, documented(model?.1)?)));
     let fast = all
         .iter()
         .find_map(|(from, u)| Some((*from, u.fast?)))
@@ -260,6 +271,49 @@ fn describe(asked: &Use, said: &[Said], list: Option<&Listed>) -> Value {
         "exact":name.exact,"mark":name.mark,
         "model":model.map(|m| m.1),"effort":effort.map(|e| e.1),"fast":fast.is_some_and(|f| f.1),
         "from":{"model":model.map(|m| m.0),"effort":effort.map(|e| e.0),"fast":fast.map(|f| f.0)},
+    })
+}
+
+/// The effort a maker documents when nobody names one. Only what an official
+/// page says: a model that no page names has none.
+///
+/// Claude Code: https://code.claude.com/docs/en/model-config
+/// (`medium` for Fable 5.2, Opus 5.5 and later, Sonnet 5.5 and later, and
+/// Haiku 5.5; `xhigh` for Opus 4.7; `high` for the other models in that table).
+/// Z.ai, GLM-5.4 in Claude Code: https://docs.z.ai/devpack/latest-model (`max`).
+/// Grok: https://docs.grok.com/developers/model-capabilities/text/reasoning
+/// (`high` on grok-4.7, grok-4.6 and grok-4.5; `low` on grok-4.3).
+/// OpenAI: https://developers.openai.com/api/docs/guides/reasoning
+/// (`medium` for gpt-6.3-astra, GPT-6.1 Sol, GPT-6 Sol, GPT-6 Luna, GPT-5.6
+/// and gpt-5.5). gpt-6.2-sol is not named there, so it has none.
+/// Antigravity: https://antigravity.google/docs/models/
+/// (Gemini Neon and Gemini Helium default to High; most others to Medium).
+/// Devin: https://docs.devin.ai/desktop/models (SWE-2.1, Medium).
+pub(super) fn documented(id: &str) -> Option<&'static str> {
+    let name = read(id);
+    if !name.exact || name.effort.is_some() {
+        return None;
+    }
+    Some(match name.text.as_str() {
+        "Opus 5.6" | "Opus 5.5" | "Sonnet 5.6" | "Sonnet 5.5" | "Haiku 5.5" | "Fable 5.2" => {
+            "medium"
+        }
+        "Opus 4.7" => "xhigh",
+        "Opus 4.6" | "Opus 4.8" | "Opus 5" | "Sonnet 4.6" | "Sonnet 5" | "Fable 5"
+        | "Fable 5.1" => "high",
+        "GLM 5.4" => "max",
+        "Grok 4.7" | "Grok 4.6" | "Grok 4.5" => "high",
+        "Grok 4.3" => "low",
+        "GPT-6.3-Astra" | "GPT-6.1-Sol" | "GPT-6-Sol" | "GPT-6-Luna" | "GPT-5.6" | "GPT-5.5" => {
+            "medium"
+        }
+        // The models page says Neon and Helium default to High, and most others to Medium.
+        // Gemini 3.1 Pro is not named in that sentence, so it has none.
+        "Gemini 4 Neon" | "Gemini Helium" => "high",
+        "Gemini 4 Carbon" | "Gemini 4 Hydrogen" | "Gemini 4 Argon" | "Gemini 3.8 Flash"
+        | "Gemini 3.7 Flash" | "Gemini 3.6 Flash" => "medium",
+        "SWE 2.1" => "medium",
+        _ => return None,
     })
 }
 
@@ -296,6 +350,8 @@ pub(super) struct Name {
     pub fast: bool,
     /// Not just an alias, which stands for another model tomorrow.
     pub exact: bool,
+    /// How its file was made smaller and the like. Nobody calls a model by that.
+    pub packed: String,
 }
 
 /// An ID without its folder, the size of its context and the day it was made.
@@ -318,11 +374,32 @@ pub fn bare(id: &str) -> &str {
 /// model's fast mode.
 pub fn key(id: &str) -> (String, bool) {
     let name = read(id);
-    (name.text.replace(" Preview", ""), name.fast)
+    let text = name.text.replace(" Preview", "");
+    ((text + " " + &name.packed).trim_end().to_owned(), name.fast)
 }
 
 fn is_day(part: &str) -> bool {
     part.len() == 8 && part.starts_with("20") && part.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Whether a part of an ID tells how the file was packed, how many experts of the model work at
+/// once, or that it takes instructions. In `q4_k_m` the first part says so for those behind it.
+fn is_packing(part: &str) -> bool {
+    let between = |start: &str, end: &str| {
+        let n = part.strip_prefix(start).and_then(|p| p.strip_suffix(end));
+        n.is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    };
+    matches!(part, "it" | "instruct" | "gguf" | "mlx" | "awq" | "gptq")
+        || [
+            ("a", "b"),
+            ("", "bit"),
+            ("q", ""),
+            ("iq", ""),
+            ("fp", ""),
+            ("bf", ""),
+        ]
+        .iter()
+        .any(|(start, end)| between(start, end))
 }
 
 const CLAUDE: &[&str] = &["opus", "sonnet", "haiku", "fable"];
@@ -386,6 +463,18 @@ pub(super) fn read(id: &str) -> Name {
     if mark == "grok" && parts.len() > 1 && parts.last() == Some(&"build") {
         parts.pop();
     }
+
+    let (mut packed, mut deeper): (Vec<&str>, bool) = (Vec::new(), false);
+    parts.retain(|part| {
+        let more = deeper && matches!(*part, "k" | "xs" | "s" | "m" | "l" | "xl" | "0" | "1");
+        let gone = more || is_packing(part);
+        deeper = more || gone && part.trim_start_matches('i').starts_with('q');
+        if gone {
+            packed.push(part);
+        }
+        !gone
+    });
+    name.packed = packed.join(" ");
 
     // `5-6` is version 5.6. The day an ID was made says nothing to people.
     if let [.., year, month, day] = parts[..]
@@ -462,37 +551,42 @@ mod tests {
     #[test]
     fn a_model_has_its_full_name_with_version_effort_and_speed() {
         for (id, text) in [
-            ("claude-opus-5-6", "Opus 5.6"),
-            ("claude-opus-5-6[1m]", "Opus 5.6"),
-            ("claude-sonnet-5", "Sonnet 5"),
-            ("claude-fable-5-2", "Fable 5.2"),
+            ("claude-opus-5-6", "Opus 5.6 medium"),
+            ("claude-opus-5-6[1m]", "Opus 5.6 medium"),
+            ("claude-sonnet-5", "Sonnet 5 high"),
+            ("claude-fable-5-2", "Fable 5.2 medium"),
             ("claude-haiku-4-5-20251001", "Haiku 4.5"),
             ("claude-3-5-sonnet-20241022", "Sonnet 3.5"),
-            ("anthropic/claude-opus-5.6", "Opus 5.6"),
+            ("anthropic/claude-opus-5.6", "Opus 5.6 medium"),
             ("claude-opus-5-6-high", "Opus 5.6 high"),
-            ("gpt-6.3-astra", "GPT-6.3-Astra"),
+            ("gpt-6.3-astra", "GPT-6.3-Astra medium"),
             ("gpt-6-3-astra-xhigh-fast", "GPT-6.3-Astra extra high, fast"),
-            ("gpt-5.5-2026-04-23", "GPT-5.5"),
+            ("gpt-5.5-2026-04-23", "GPT-5.5 medium"),
             ("gpt-6.1-terra", "GPT-6.1 Terra"),
+            ("gpt-6.2-sol", "GPT-6.2-Sol"),
             ("gemini-4-neon-low", "Gemini 4 Neon low"),
+            ("gemini-4-neon", "Gemini 4 Neon high"),
             ("gemini-3.1-pro", "Gemini 3.1 Pro"),
-            ("grok-4.7", "Grok 4.7"),
+            ("grok-4.7", "Grok 4.7 high"),
             ("muse-spark-1.3", "Muse Spark 1.3"),
-            ("grok-4.7-fast", "Grok 4.7 fast"),
-            ("Grok 4.7 Fast", "Grok 4.7 fast"),
-            ("grok-4.7-build-fast", "Grok 4.7 fast"),
+            ("grok-4.7-fast", "Grok 4.7 high, fast"),
+            ("Grok 4.7 Fast", "Grok 4.7 high, fast"),
+            ("grok-4.7-build-fast", "Grok 4.7 high, fast"),
             ("grok-build", "Grok Build, version not known yet"),
             ("swe-2-1-max", "SWE 2.1 max"),
+            ("swe-2-1", "SWE 2.1 medium"),
             ("swe-2-1-flash-high", "SWE 2.1 Flash high"),
-            ("glm-5.4", "GLM 5.4"),
+            ("glm-5.4", "GLM 5.4 max"),
             ("glm-5.4-air", "GLM 5.4 Air"),
             ("qwen3.8:27b", "Qwen 3.8 27B"),
-            ("mlx-community/Qwen3.8-27B-4bit", "Qwen 3.8 27B 4bit"),
+            ("mlx-community/Qwen3.8-27B-4bit", "Qwen 3.8 27B"),
             ("/models/models--Qwen--Qwen3-8B/snapshots/0a1b", "Qwen 3 8B"),
             ("qwen3-max", "Qwen 3 Max"),
+            ("qwen4:35b-a3b-q4_K_M", "Qwen 4 35B"),
+            ("Qwen4-35B-A3B-Instruct-GGUF:Q8_0", "Qwen 4 35B"),
             // These end in three words like the day above.
-            ("qwen3-20b-a3b-it", "Qwen 3 20B A3b It"),
-            ("qwen2.5-math-7b-it", "Qwen 2.5 Math 7B It"),
+            ("qwen3-20b-a3b-it", "Qwen 3 20B"),
+            ("qwen2.5-math-7b-it", "Qwen 2.5 Math 7B"),
             // Nobody here knows these, so they stay as they are.
             ("o4-mini", "o4-mini"),
             ("deepseek-v3.2", "deepseek-v3.2"),
@@ -513,6 +607,8 @@ mod tests {
         }
         assert_ne!(key("gpt-6.3-astra-fast"), key("gpt-6.3-astra"));
         assert_ne!(key("gpt-5.4-mini"), key("gpt-5.4"));
+        // Two files of one model share its name, and are still two.
+        assert_ne!(key("qwen4:35b-a3b-q4_K_M"), key("qwen4:35b-a3b-q8_0"));
     }
 
     #[test]
@@ -589,7 +685,7 @@ mod tests {
             )
         };
         let (opus, none) = (used("opus", "", None), Use::default());
-        assert_eq!(show(&opus, &[]), ("Opus 5.5".into(), json!("list")));
+        assert_eq!(show(&opus, &[]), ("Opus 5.5 medium".into(), json!("list")));
         assert_eq!(
             show(&none, &[]),
             ("GPT-6.3-Astra medium".into(), json!("list"))
@@ -638,12 +734,12 @@ mod tests {
         let mut ledger = Ledger::default();
         let title = |ledger: &Ledger, id: &str| fleet(&pool, ledger)[id]["title"].clone();
         for (id, name) in [
-            ("opus", json!("Opus 5.6")),
+            ("opus", json!("Opus 5.6 medium")),
             ("deep", json!("Opus 5.6 max")),
             ("rest", json!("Opus 5.6 max (rest)")),
-            ("far", json!("Opus 5.6 on studio")),
-            ("one", json!("Sonnet 5.6 (one)")),
-            ("two", json!("Sonnet 5.6 (two)")),
+            ("far", json!("Opus 5.6 medium on studio")),
+            ("one", json!("Sonnet 5.6 medium (one)")),
+            ("two", json!("Sonnet 5.6 medium (two)")),
             ("old", Value::Null),
         ] {
             assert_eq!(title(&ledger, id), name, "{id}");
@@ -667,6 +763,75 @@ mod tests {
         ledger.models.insert("opus".into(), last("claude-opus-5-6"));
         assert_eq!(title(&ledger, "opus"), "Opus 5.7 high");
         ledger.models.insert("opus".into(), last("claude-opus-5-5"));
-        assert_eq!(title(&ledger, "opus"), "Opus 5.6");
+        assert_eq!(title(&ledger, "opus"), "Opus 5.6 medium");
+    }
+
+    #[test]
+    fn a_model_always_has_the_thinking_level_that_applies() {
+        let row = |model: &str, effort: &str, said: &[Said]| {
+            let asked = Use {
+                model: Some(model.into()),
+                effort: (!effort.is_empty()).then(|| effort.into()),
+                fast: None,
+            };
+            describe(&asked, said, None)
+        };
+        let settings = [Said {
+            from: From::Settings,
+            what: Use {
+                effort: Some("low".into()),
+                ..Use::default()
+            },
+        }];
+        // A given level, one from the settings, and none: the documented default.
+        for (model, given, words, from) in [
+            ("claude-opus-5-6", "max", "Opus 5.6 max", "command"),
+            ("claude-opus-5-6", "", "Opus 5.6 low", "settings"),
+            ("claude-sonnet-5-6", "", "Sonnet 5.6 low", "settings"),
+            ("glm-5.4", "high", "GLM 5.4 high", "command"),
+            ("glm-5.4", "", "GLM 5.4 low", "settings"),
+            ("grok-4.7", "low", "Grok 4.7 low", "command"),
+            ("grok-4.7", "", "Grok 4.7 low", "settings"),
+            (
+                "gpt-6.3-astra",
+                "xhigh",
+                "GPT-6.3-Astra extra high",
+                "command",
+            ),
+            ("gpt-6.3-astra", "", "GPT-6.3-Astra low", "settings"),
+            ("gemini-4-neon", "low", "Gemini 4 Neon low", "command"),
+            ("gemini-4-neon", "", "Gemini 4 Neon low", "settings"),
+            ("swe-2-1", "high", "SWE 2.1 high", "command"),
+            ("swe-2-1", "", "SWE 2.1 low", "settings"),
+        ] {
+            let got = row(model, given, if given.is_empty() { &settings } else { &[] });
+            assert_eq!(got["words"], words, "{model} {given}");
+            assert_eq!(got["from"]["effort"], from, "{model} {given}");
+        }
+        for (model, words, effort) in [
+            ("claude-opus-5-6", "Opus 5.6 medium", Some("medium")),
+            ("claude-sonnet-5-6", "Sonnet 5.6 medium", Some("medium")),
+            ("claude-fable-5-2", "Fable 5.2 medium", Some("medium")),
+            ("glm-5.4", "GLM 5.4 max", Some("max")),
+            ("grok-4.7", "Grok 4.7 high", Some("high")),
+            ("gpt-6.3-astra", "GPT-6.3-Astra medium", Some("medium")),
+            ("gemini-4-neon", "Gemini 4 Neon high", Some("high")),
+            ("swe-2-1", "SWE 2.1 medium", Some("medium")),
+            // No official page names these, so they stay without a level.
+            ("gpt-6.2-sol", "GPT-6.2-Sol", None),
+            ("gpt-6.1-terra", "GPT-6.1 Terra", None),
+            ("gemini-3.1-pro", "Gemini 3.1 Pro", None),
+            ("glm-5.4-air", "GLM 5.4 Air", None),
+            ("opus", "Opus, version not known yet", None),
+        ] {
+            let got = row(model, "", &[]);
+            assert_eq!(got["words"], words, "{model}");
+            assert_eq!(got["effort"].as_str(), effort, "{model}");
+            assert_eq!(
+                got["from"]["effort"].as_str(),
+                effort.map(|_| "default"),
+                "{model}"
+            );
+        }
     }
 }

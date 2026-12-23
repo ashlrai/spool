@@ -32,8 +32,7 @@ async function resources(page:Page,allIn=true,tools=['devin','grok']){
     if(frame.token!==token)errors.push('Wrong factory')
     if(r.op==='history')return {turns:[],unreadable:0}
     if(r.op==='snapshot')return snapshot
-    if(r.op==='models')return {version:1,as_of:now,pool_sha256:hash,sources:{},tracks:{},releases:null,release_failed:false,release_checked_at:0,release_fresh:false,checks:{}}
-    if(r.op==='grokUsage')return null
+    if(r.op==='grokUsage'||r.op==='integrations')return null
     if(r.op!=='providers'){errors.push(r.op);return null}
     calls.push(r)
     const stamp=r.refresh?now-8:now-80
@@ -59,7 +58,7 @@ async function resources(page:Page,allIn=true,tools=['devin','grok']){
     }}})
   })
   await page.goto('/')
-  await visit(page,'Models')
+  await visit(page,'Connections')
   await page.getByRole('button',{name:tools.length>1?'Devin and Grok':'Devin',exact:true}).click()
   const machine=page.getByLabel('Computer',{exact:true})
   await expect(machine).toBeVisible()
@@ -77,7 +76,7 @@ test('provider catalogs expose only fresh, exact preview setup and keep cloud di
   await expect(page.getByText(/Its price was low/)).toBeVisible()
   await button('Copy preview command').click()
   await expect.poll(()=>copies.length).toBe(1)
-  expect(copies[0]).toBe('spool init devin-preview --track devin-max --all-in --connect devin --devin-workspace "TRUSTED_EMPTY_FOLDER" --follow-models --devin-preview glm-5.3')
+  expect(copies[0]).toBe('spool init devin-preview --track devin-max --all-in --connect devin --devin-workspace "TRUSTED_EMPTY_FOLDER" --devin-preview glm-5.3')
   await button('glm-5.4 Free').click()
   await expect(page.getByText(/New since/)).toBeVisible()
   await machine.selectOption('peer')

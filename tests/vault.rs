@@ -1051,3 +1051,14 @@ fn a_folder_is_not_accepted_as_an_ssh_key() {
     assert!(!out.status.success());
     assert!(text(out).contains("expected an SSH key file"));
 }
+
+#[test]
+fn a_repeated_unknown_key_is_listed_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let file = home.join(".env");
+    let lines: String = (0..20).map(|i| format!("ACME_TOKEN=val-{i}\n")).collect();
+    fs::write(&file, lines).unwrap();
+    let out = good(spool(home, &["vault", "import", ".env"]).output().unwrap());
+    assert_eq!(out["needs_a_host"], json!(["ACME_TOKEN"]));
+}

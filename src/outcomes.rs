@@ -4,7 +4,10 @@
 use crate::{
     activity::calls,
     engine::{Engine, SLOW, called, workers},
-    models::{name, pick::Way},
+    models::{
+        name,
+        pick::{self, Way},
+    },
     spec::{Map, Pool, digest, hash},
     store::{Ledger, Record, now},
     trace::long,
@@ -14,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     borrow::Cow,
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::File,
     io::{Read, Seek, SeekFrom, Write},
     path::Path,
@@ -205,6 +208,8 @@ fn needed(rec: &Record) -> Vec<(&str, u64, bool)> {
         match e["event"].as_str().unwrap_or("") {
             "handoff" => (step, action) = (d["step"].as_u64(), d["action"].as_str().unwrap_or("")),
             "dispatch" if helped(d) => return vec![],
+            // Its first agent left the pool, so the record names another one.
+            "pool_changed" if !d["original_action"].is_null() => return vec![],
             "dispatch" => {
                 if d["step"].as_u64() != step {
                     (step, action) = (d["step"].as_u64(), &rec.action);
@@ -663,6 +668,37 @@ impl History {
             called(&tried, action, ledger)
         );
         Some((action.clone(), tried, why))
+    }
+
+    /// How the agents lately did each kind of job alone, a row for each model and effort
+    /// they did it with: the one they go on with, those they try and those they left.
+    pub(crate) fn work(&self, pool: &Pool, ledger: &Ledger, at: u64) -> Vec<Value> {
+        let open = pick::open(pool, ledger, at);
+        let kinds: BTreeSet<_> = self.tries.keys().map(|(kind, _)| kind).collect();
+        let mut rows = vec![];
+        for kind in kinds {
+            let fleet = name::fleet(&self.picked(pool, &open, ledger, kind, at), ledger);
+            // Two that did a job together say nothing about one of them.
+            let alone = |(of, way): &&(String, String)| of == kind && !way.contains(", ");
+            for (_, way) in self.tries.keys().filter(alone) {
+                let sum = self.recent(kind, way, at);
+                let (worker, with) = name::told(way);
+                let (Some(now), Some(usual_ms)) = (fleet.get(worker), sum.ms.checked_div(sum.jobs))
+                else {
+                    continue;
+                };
+                let state = match name::way(worker, now) == *way {
+                    true => "used",
+                    false if sum.jobs < TRIED && open.iter().any(|new| new.id() == *way) => "tried",
+                    false => "left",
+                };
+                rows.push(json!({
+                    "kind":kind, "worker":worker, "model":with, "state":state,
+                    "jobs":sum.jobs, "succeeded":sum.passed, "usual_ms":usual_ms,
+                }));
+            }
+        }
+        rows
     }
 
     /// Why somebody does not work as the pool has it, for a person.
@@ -1209,10 +1245,51 @@ mod tests {
             let history = results(rows);
             let picked = history.picked(&pool, &open, &ledger, FAMILY, AT);
             assert_eq!(ways(&picked, &ledger)["fast"], works, "{rows:?}");
-            assert_eq!(ways(&picked, &ledger)["slow"], "slow claude-opus-5-6");
+            assert_eq!(
+                ways(&picked, &ledger)["slow"],
+                "slow claude-opus-5-6 medium"
+            );
             let told = history.took_over((&pool, &picked), "fast", &ledger, FAMILY, AT);
             assert_eq!(told.as_deref(), why, "{rows:?}");
         }
+    }
+
+    #[test]
+    fn a_person_sees_what_each_agent_uses_tries_and_left() {
+        let (pool, ledger) = tools();
+        let rows = results(&[
+            ("fast gpt-6.2-sol low", 9, 8, 30),
+            ("fast gpt-6.3-astra high", 3, 2, 40),
+            ("fast gpt-6.1 low", 9, 9, 10),
+            ("fast gpt-6.2-sol low, slow claude-opus-5-6", 4, 4, 10),
+            ("gone gpt-6.2-sol", 4, 4, 10),
+        ])
+        .work(&pool, &ledger, AT);
+        let row = |model: &str, state: &str, (jobs, succeeded, usual_ms): (u64, u64, u64)| {
+            json!({"kind":FAMILY, "worker":"fast", "model":model, "state":state,
+                "jobs":jobs, "succeeded":succeeded, "usual_ms":usual_ms})
+        };
+        assert_eq!(
+            rows,
+            [
+                row("GPT-6.1 low", "left", (9, 9, 10_000)),
+                row("GPT-6.2-Sol low", "used", (9, 8, 30_000)),
+                row("GPT-6.3-Astra high", "tried", (3, 2, 40_000)),
+            ]
+        );
+        let offered = pick::offered(&pool, &ledger);
+        let models: Vec<_> = offered
+            .iter()
+            .filter(|row| row["account"] == json!(pool.resources["fast"].group))
+            .map(|row| (&row["model"], &row["efforts"]))
+            .collect();
+        assert_eq!(
+            models,
+            [
+                (&json!("GPT-6.2-Sol"), &json!(["low", "high"])),
+                (&json!("GPT-6.3-Astra"), &json!(["high"])),
+            ]
+        );
     }
 
     #[test]

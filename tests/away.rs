@@ -233,6 +233,51 @@ fn a_pool_in_the_folder_sends_nothing() {
 }
 
 #[test]
+fn a_project_that_a_factory_here_improves_needs_no_pool() {
+    let place = Place::new(&[("one", "there")]);
+    let pool = place.write("factory/pool.json", &place.read("mine.json"));
+    let factory = json!({"pool":pool,"name":null}).to_string();
+    let refused = || {
+        let out = place.spool(&["check", "--away"]).output().unwrap();
+        let told = String::from_utf8_lossy(&out.stderr);
+        told.contains("no other computer may check this")
+    };
+    let ours = "https://example.com/ours.git";
+    let tree = place.at("factory/.spool/improve/main/tree");
+    let tree = tree.to_str().unwrap();
+    place.git(&["init", "-q", tree]);
+    place.git(&["-C", tree, "remote", "add", "origin", ours]);
+    place.git(&["remote", "add", "origin", ours]);
+    assert!(refused(), "nobody knows this factory");
+    place.write("config/spool/factories/one.json", &factory);
+    // A copy of somebody else, and what came with a request.
+    for (key, theirs, before) in [
+        ("remote.origin.url", "https://example.com/theirs.git", ours),
+        (
+            "branch.main.remote",
+            "https://example.com/theirs.git",
+            "origin",
+        ),
+        ("branch.main.merge", "refs/pull/7/head", "refs/heads/main"),
+    ] {
+        place.git(&["config", key, theirs]);
+        assert!(refused(), "{key}");
+        place.git(&["config", key, before]);
+    }
+    place.git(&["checkout", "-q", "--detach"]);
+    assert!(refused(), "without a branch");
+    place.git(&["checkout", "-q", "main"]);
+    // With cores of its own it needs no other computer.
+    let door = full(&place);
+    let own = place.spool(&["check", "--jobs", "1"]).output().unwrap();
+    drop(door);
+    assert!(!own.status.success() && !place.at("calls").exists());
+    let said = place.check(&["check", "--away"]);
+    assert_eq!(said["status"], "passed", "{said}");
+    assert_eq!(said["elsewhere"][0]["computer"], "other", "{said}");
+}
+
+#[test]
 fn a_broken_connection_leaves_nothing_there_and_the_check_runs_here() {
     let work = "there || exit 0\necho $$ > \"$top/pid\"\npwd > \"$top/folder\"\nsleep 60";
     let place = Place::new(&[("one", work)]);
@@ -406,8 +451,13 @@ fn a_change_that_is_not_proven_there_is_proven_here() {
             "{}",
             String::from_utf8_lossy(&said.stderr)
         );
-        // Once there, and here with the change and without it.
-        assert_eq!(place.read("log"), "there\nhere\nhere\n");
+        // A failure retries there, but a hang does not. Here runs with and without the change.
+        let expected = if test == hangs {
+            "there\nhere\nhere\n"
+        } else {
+            "there\nthere\nhere\nhere\n"
+        };
+        assert_eq!(place.read("log"), expected);
         if test == hangs {
             until(|| !alive(&place));
         }

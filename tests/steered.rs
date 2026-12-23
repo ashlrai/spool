@@ -39,6 +39,19 @@ impl Home {
         Self(tempfile::tempdir().unwrap())
     }
 
+    /// A home whose path Spool will not take for a folder of its own. The cwd of
+    /// a workbench is under HOME, and a temp folder named spool-… is left out.
+    fn outside_temp() -> Self {
+        #[cfg(unix)]
+        let dir = tempfile::Builder::new()
+            .prefix("outside-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        #[cfg(not(unix))]
+        let dir = tempfile::tempdir().unwrap();
+        Self(dir)
+    }
+
     fn path(&self, name: &str) -> PathBuf {
         self.0.path().join(name)
     }
@@ -248,6 +261,32 @@ fn a_session_that_the_claude_app_only_opened_again_is_not_at_work() {
     );
     near(&s["asked"], now() - 10 * MINUTE);
     near(&s["seen"], now() - 10 * MINUTE);
+}
+
+#[test]
+fn an_agent_in_an_app_for_agents_is_named_by_its_project_and_that_app() {
+    let home = Home::outside_temp();
+    let list = include_str!("../adapters/workbenches.json");
+    let list: Vec<Value> = serde_json::from_str(list).unwrap();
+    assert!(!list.is_empty());
+    for row in list {
+        let folder = row["folder"].as_str().unwrap().replacen('~', "", 1);
+        let cwd = format!("{}{folder}/shop/lisbon", home.0.path().display());
+        home.claude(ID, json!({"cwd":cwd}));
+        let s = home.only();
+        assert_eq!(
+            (&s["folder"], &s["workbench"]),
+            (&json!("shop"), &row["name"])
+        );
+        // A folder that only begins alike is not one of them.
+        let cwd = format!("{}{folder}-old/shop/lisbon", home.0.path().display());
+        home.claude(ID, json!({"cwd":cwd}));
+        let s = home.only();
+        assert_eq!(
+            (&s["folder"], &s["workbench"]),
+            (&json!("lisbon"), &Value::Null)
+        );
+    }
 }
 
 #[test]

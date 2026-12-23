@@ -300,6 +300,7 @@ impl Room {
             run: None,
             copy: Some(root.join("copy")),
             shared: Some(root.join("shared")),
+            through: None,
             command: Command::Serve,
         };
         let mut hands = Hands::new(&options, &root.join("pool.json"), &root.join(state)).unwrap();
@@ -1458,6 +1459,84 @@ fn nothing_is_done_for_a_call_that_was_cancelled_or_an_agent_that_left() {
     assert_eq!(room.log(), ["Press Add"; 2]);
     let never = json!({"app":"Notes","text":"never","seconds":45});
     assert!(room.fails("wait", never).contains("Nobody waits"));
+}
+
+/// What a command inside a sandbox gets for its request while Spool answers outside.
+fn through(room: &mut Room, folder: &Path, verb: &str, arguments: Value) -> Result<String> {
+    let verb: Verb = serde_json::from_value(json!({"name":verb,"arguments":arguments}))?;
+    std::thread::scope(|all| {
+        let asks = all.spawn(|| folder::ask(folder, &verb));
+        while !asks.is_finished() {
+            folder::answer_all(&mut room.hands, folder)?;
+            sleep(Duration::from_millis(5));
+        }
+        let (text, picture) = asks.join().unwrap()?;
+        Ok(text + &picture.map_or(String::new(), |p| fs::read_to_string(p).unwrap()))
+    })
+}
+
+#[test]
+fn an_agent_can_ask_through_a_folder_of_its_own() {
+    let mut room = Room::new(vec![part("Button", "Add", &["Press"]), list(&[])]);
+    let folder = tempfile::tempdir().unwrap();
+    let at = folder.path();
+    let add = json!({"app":"Notes","target":"Add"});
+    let answer = through(&mut room, at, "press", add.clone()).unwrap();
+    assert!(answer.contains("Item 1"), "{answer}");
+    let picture = through(&mut room, at, "picture", json!({"app":"Notes"})).unwrap();
+    assert!(picture.ends_with("window \"Main\"\nimage"), "{picture}");
+    let other = through(&mut room, at, "see", json!({"app":"Mail"})).unwrap_err();
+    assert_eq!(
+        other.to_string(),
+        "\"Mail\" is not one of your apps: Notes, Demo"
+    );
+    fs::write(room.stop(), "").unwrap();
+    let stopped = through(&mut room, at, "press", add).unwrap_err();
+    assert!(stopped.to_string().contains("stopped all hands"));
+    assert_eq!(room.log(), ["Press Add", "picture 7"]);
+    // Only the picture stays, for as long as the agent works.
+    let left = fs::read_dir(at).unwrap().map(|e| e.unwrap().path());
+    let ends: Vec<_> = left.map(|p| p.extension().unwrap().to_owned()).collect();
+    assert_eq!(ends, ["png"]);
+}
+
+#[test]
+fn a_folder_of_an_agent_leads_nowhere_else() {
+    let mut room = Room::new(vec![part("Button", "Add", &["Press"])]);
+    let (folder, outside) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (at, secret) = (folder.path(), outside.path().join("file"));
+    let press = json!({"name":"press","arguments":{"app":"Notes","target":"Add"}});
+    let ask = |name: &str| {
+        let mut file = File::create(at.join(name)).unwrap();
+        file.lock().unwrap();
+        let text = json!({"verb":press,"locked":true}).to_string();
+        file.write_all(text.as_bytes()).unwrap();
+        file
+    };
+    let link = |from: &Path, to: &str| std::os::unix::fs::symlink(from, at.join(to)).unwrap();
+    // An answer goes neither through a link nor onto what a link names.
+    let _waits = [ask("a.ask"), ask("b.ask")];
+    link(&secret, "a.new");
+    link(&secret, "b.answer");
+    // What is no file is not read, and what is no request does nothing.
+    let other = outside.path().join("c");
+    fs::write(&other, json!({"verb":press,"locked":false}).to_string()).unwrap();
+    link(&other, "c.ask");
+    let pipe = std::process::Command::new("mkfifo")
+        .arg(at.join("d.ask"))
+        .status();
+    assert!(pipe.unwrap().success());
+    fs::write(at.join("e.ask"), "{}").unwrap();
+    // Whoever asked this one is gone, so nobody would read what it did.
+    drop(ask("f.ask"));
+    folder::answer_all(&mut room.hands, at).unwrap();
+    assert_eq!(room.log(), ["Press Add"; 2]);
+    assert!(!secret.exists());
+    let read = |name: &str| fs::read_to_string(at.join(name)).unwrap();
+    assert!(read("b.answer").contains("\"done\":true"));
+    assert!(read("e.answer").contains("This is not a request"));
+    assert!(read("f.answer").contains("Nobody waits"));
+    assert!(!at.join("c.answer").exists() && !at.join("d.answer").exists());
 }
 
 #[test]

@@ -1,7 +1,7 @@
 //! How people and agents find the right command: help in groups, an example
 //! for every command, and answers to mistakes that say what to type instead.
 use crate::spec::{Pool, read};
-use crate::{Cli, Permissions, docs, factories, models, overview, service, show};
+use crate::{Cli, Permissions, docs, factories, overview, service, show};
 use anyhow::Result;
 use clap::builder::styling::{Style, Styles};
 use clap::error::{ContextKind, ErrorKind};
@@ -351,10 +351,9 @@ pub fn hello(path: &Path) -> Result<Value> {
         );
         return Ok(json!({"summary": summary, "next": next}));
     }
-    let mut pool: Pool = read(path)?;
+    let pool: Pool = read(path)?;
     pool.validate()?;
     let state = path.canonicalize()?.with_file_name(".spool");
-    models::attach(&mut pool, &state)?;
     let allowed = Permissions {
         all_in: true,
         ..Permissions::default()
@@ -411,6 +410,7 @@ spool queue reconcile google-week
 spool queue pause
 spool queue stop
 spool queue resume
+spool queue again
 spool queue cancel first
 spool queue cancel-plan bounds
 spool queue retry first
@@ -447,6 +447,7 @@ spool inbox always held --off
 spool inbox tell --about stops --quiet 22:00-07:00
 spool activity
 spool activity --minutes 60
+spool activity --still
 spool factories
 spool factories --name "Night shift"
 spool trace first
@@ -508,11 +509,12 @@ spool credit anthropic --left 180 --of 200 --ends 2030-01-20 --monthly
 spool pool
 spool pool --off codex
 spool pool --on codex
+spool pool --use 80%
+spool pool --use claude=leftover
 spool pool --connect opencode --project /absolute/path/to/repository
 spool providers
 spool providers --refresh --fleet
 spool models
-spool models --refresh
 spool integrations
 spool integrations --refresh --fleet
 spool offers
@@ -540,6 +542,7 @@ spool hands stop
 spool hands resume
 spool hands serve --worker maker --in .
 spool improve run improve.json --plan
+spool improve repairs improve.json
 spool improve status
 spool improve idea parser "Read each file once"
 spool improve run improve.json --for-seconds 21600
@@ -553,6 +556,8 @@ spool check --list
 spool prove --original ../before --test-file test_app.py -- python3 -m unittest
 spool news check
 spool news advisories package-lock.json
+spool news repair . example-package GHSA-xxxx-yyyy-zzzz 1.2.3
+spool news repair . --all
 spool news status
 spool news read --resource claude --all-in --live
 spool news improve FINDING --mission mission.json --test-file test_app.py

@@ -1,0 +1,225 @@
+//! What Spool changes about a person's terminal, and that it is always as before
+//! afterwards, also after Ctrl-C: keys that are not shown, and a picture that fills it.
+use std::{
+    io::{Write, stdout},
+    sync::atomic::{AtomicBool, Ordering::Relaxed},
+};
+
+/// The screen for programs that fill it, without a cursor and without long lines that
+/// go on in the next row. Then what the background looks like, for whoever asks.
+const FILL: &str = "\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[2J\x1b]11;?\x07";
+const BACK: &str = "\x1b[?2026l\x1b[0m\x1b[?7h\x1b[?25h\x1b[?1049l";
+static FILLED: AtomicBool = AtomicBool::new(false);
+
+/// The terminal shows a picture as long as this is there.
+pub struct Filled(());
+
+impl Filled {
+    /// None where the terminal cannot do it.
+    pub fn new() -> Option<Self> {
+        if !system::alone() {
+            return None;
+        }
+        FILLED.store(true, Relaxed);
+        let mut out = stdout().lock();
+        let _ = out.write_all(FILL.as_bytes()).and_then(|()| out.flush());
+        Some(Self(()))
+    }
+}
+
+impl Drop for Filled {
+    fn drop(&mut self) {
+        system::show();
+    }
+}
+
+pub use system::{hide, more, show, size};
+
+#[cfg(unix)]
+mod system {
+    use super::{BACK, FILLED, Relaxed};
+    use std::sync::OnceLock;
+    static BEFORE: OnceLock<libc::termios> = OnceLock::new();
+
+    extern "C" fn leave(signal: libc::c_int) {
+        show();
+        // SAFETY: both calls are async-signal-safe. The signal arrives again
+        // once this returns, and ends Spool.
+        unsafe {
+            libc::signal(signal, libc::SIG_DFL);
+            libc::raise(signal);
+        }
+    }
+
+    /// The terminal as it was, without some of what it does for a person.
+    fn without(flags: libc::tcflag_t, how: libc::c_int) {
+        if let Some(mut now) = BEFORE.get().copied() {
+            now.c_lflag &= !flags;
+            // SAFETY: async-signal-safe, with a pointer to a live value.
+            unsafe { libc::tcsetattr(0, how, &now) };
+        }
+    }
+
+    fn change(flags: libc::tcflag_t, signals: &[libc::c_int]) -> bool {
+        // SAFETY: termios is plain data, and the pointer is to a live value.
+        unsafe {
+            let mut now: libc::termios = std::mem::zeroed();
+            if libc::tcgetattr(0, &mut now) != 0 {
+                return false;
+            }
+            let _ = BEFORE.set(now);
+            let leave = leave as extern "C" fn(libc::c_int) as libc::sighandler_t;
+            for signal in signals {
+                libc::signal(*signal, leave);
+            }
+        }
+        without(flags, libc::TCSANOW);
+        true
+    }
+
+    /// What a person types or pastes is not shown.
+    pub fn hide() {
+        change(libc::ECHO, &[libc::SIGINT]);
+    }
+
+    /// Each key arrives at once and is not shown.
+    pub fn alone() -> bool {
+        let ends = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP, libc::SIGQUIT];
+        // SAFETY: Ctrl-Z would leave the picture on the screen of the shell.
+        unsafe { libc::signal(libc::SIGTSTP, libc::SIG_IGN) };
+        change(libc::ECHO | libc::ICANON, &ends)
+    }
+
+    pub fn show() {
+        if FILLED.swap(false, Relaxed) {
+            // SAFETY: async-signal-safe, with the length of the text.
+            unsafe { libc::write(1, BACK.as_ptr().cast(), BACK.len()) };
+            // The shell should not get keys that were meant for the picture.
+            return without(0, libc::TCSAFLUSH);
+        }
+        without(0, libc::TCSANOW);
+    }
+
+    /// Columns and rows of the terminal that standard output goes to.
+    pub fn size() -> Option<(usize, usize)> {
+        // SAFETY: the kernel fills a struct that lives here.
+        let mut size: libc::winsize = unsafe { std::mem::zeroed() };
+        let told = unsafe { libc::ioctl(1, libc::TIOCGWINSZ, &raw mut size) };
+        (told == 0 && size.ws_col > 0).then_some((size.ws_col.into(), size.ws_row.into()))
+    }
+
+    /// Throw away what was pasted after the first line. The shell would show
+    /// it, run it and remember it. Over a slow connection a paste comes in
+    /// parts, so once there is more, wait longer for the rest.
+    pub fn more() -> bool {
+        // Otherwise a last line without an end would not count as waiting.
+        without(libc::ECHO | libc::ICANON, libc::TCSANOW);
+        let mut more = false;
+        while waiting(if more { 1000 } else { 300 }) {
+            more = true;
+            // SAFETY: descriptor 0 is this terminal.
+            if unsafe { libc::tcflush(0, libc::TCIFLUSH) } != 0 {
+                break;
+            }
+        }
+        more
+    }
+
+    /// Whether anything arrives in time. `poll` cannot watch /dev/tty on a Mac.
+    fn waiting(milliseconds: libc::suseconds_t) -> bool {
+        // SAFETY: a set of descriptors is plain data, and every pointer is to
+        // a live value.
+        unsafe {
+            let mut input: libc::fd_set = std::mem::zeroed();
+            libc::FD_SET(0, &mut input);
+            let mut time = libc::timeval {
+                tv_sec: 0,
+                tv_usec: milliseconds * 1000 - 1,
+            };
+            let none = std::ptr::null_mut();
+            libc::select(1, &mut input, none, none, &mut time) > 0
+        }
+    }
+}
+
+#[cfg(windows)]
+mod system {
+    use super::{BACK, FILLED, Relaxed};
+    use std::{
+        io::{Write, stdout},
+        process::Command,
+        sync::OnceLock,
+    };
+    use windows_sys::{
+        Win32::System::Console::{
+            CONSOLE_MODE, CONSOLE_SCREEN_BUFFER_INFO, ENABLE_ECHO_INPUT, ENABLE_LINE_INPUT,
+            ENABLE_VIRTUAL_TERMINAL_PROCESSING, GetConsoleMode, GetConsoleScreenBufferInfo,
+            GetStdHandle, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetConsoleCtrlHandler,
+            SetConsoleMode,
+        },
+        core::BOOL,
+    };
+    /// How the console read and wrote before.
+    static BEFORE: OnceLock<(CONSOLE_MODE, CONSOLE_MODE)> = OnceLock::new();
+
+    pub fn hide() {
+        let _ = Command::new("stty").arg("-echo").status();
+    }
+
+    pub fn more() -> bool {
+        false
+    }
+
+    /// Whoever closes the window or presses Ctrl-C ends Spool, right after this.
+    unsafe extern "system" fn leave(_: u32) -> BOOL {
+        show();
+        0
+    }
+
+    pub fn alone() -> bool {
+        let (mut input, mut output) = (0, 0);
+        // SAFETY: every pointer is to a live value, and the handles are this process's own.
+        unsafe {
+            let (from, to) = (
+                GetStdHandle(STD_INPUT_HANDLE),
+                GetStdHandle(STD_OUTPUT_HANDLE),
+            );
+            if GetConsoleMode(from, &mut input) == 0 || GetConsoleMode(to, &mut output) == 0 {
+                return false;
+            }
+            let _ = BEFORE.set((input, output));
+            SetConsoleCtrlHandler(Some(leave), 1);
+            SetConsoleMode(from, input & !(ENABLE_ECHO_INPUT | ENABLE_LINE_INPUT));
+            SetConsoleMode(to, output | ENABLE_VIRTUAL_TERMINAL_PROCESSING) != 0
+        }
+    }
+
+    pub fn show() {
+        if !FILLED.swap(false, Relaxed) {
+            let _ = Command::new("stty").arg("echo").status();
+            return;
+        }
+        let mut out = stdout();
+        let _ = out.write_all(BACK.as_bytes()).and_then(|()| out.flush());
+        if let Some((input, output)) = BEFORE.get() {
+            // SAFETY: the handles are this process's own.
+            unsafe {
+                SetConsoleMode(GetStdHandle(STD_INPUT_HANDLE), *input);
+                SetConsoleMode(GetStdHandle(STD_OUTPUT_HANDLE), *output);
+            }
+        }
+    }
+
+    pub fn size() -> Option<(usize, usize)> {
+        // SAFETY: plain data that the console fills.
+        let mut info: CONSOLE_SCREEN_BUFFER_INFO = unsafe { std::mem::zeroed() };
+        let told =
+            unsafe { GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE), &mut info) };
+        let window = info.srWindow;
+        let long = |from: i16, to: i16| usize::try_from(i32::from(to) - i32::from(from) + 1).ok();
+        (told != 0).then_some((
+            long(window.Left, window.Right)?,
+            long(window.Top, window.Bottom)?,
+        ))
+    }
+}

@@ -1151,6 +1151,50 @@ fn an_answer_older_than_an_unconfirmed_post_does_not_stop_the_reading() {
 }
 
 #[test]
+fn an_unconfirmed_echo_stops_reading_with_reconcile_required() {
+    let s = Workspace::new();
+    let root_args = s.message("root");
+    let root = s.ok("bus pending --id root")["submitted"].clone();
+    let mut msg = route();
+    msg["external_id"] = json!(format!("{root}.000001"));
+    msg["text"] = json!("PRIVATE_HANDOFF");
+    s.input(&format!("bus deliver {root_args}"), msg.clone(), true);
+    msg["thread"] = msg["external_id"].clone();
+    msg["external_id"] = json!(format!("{root}.000002"));
+    msg["text"] = json!("PRIVATE_INBOUND");
+    let inbound = s.input(&format!("bus receive {root_args}"), msg.clone(), true);
+    s.input(
+        &format!(
+            "team send --from operator --to room --id answer --reply-to {}",
+            inbound["id"].as_str().unwrap()
+        ),
+        json!({"text":"PRIVATE_RESPONSE"}),
+        true,
+    );
+    let preview = s.ok("bus preview --id answer");
+    s.ok(&format!(
+        "bus claim --id answer --expect {}",
+        preview["expect"].as_str().unwrap()
+    ));
+    msg["external_id"] = json!(format!("{root}.000003"));
+    msg["text"] = json!("PRIVATE_RESPONSE");
+    let file = s.0.path().join("echo.json");
+    fs::write(&file, msg.to_string()).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(s.0.path())
+        .args(format!("bus receive {root_args}").split_ascii_whitespace())
+        .stdin(fs::File::open(&file).unwrap())
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("reconcile_required"), "{stderr}");
+    assert!(stderr.contains("answer"), "{stderr}");
+    assert_eq!(s.ok("team inbox --agent operator")["total"], 1);
+}
+
+#[test]
 fn answers_from_outside_cannot_fill_the_mailbox_for_everybody() {
     let s = Workspace::new();
     let args = s.message("work");

@@ -326,7 +326,7 @@ fn a_call_elsewhere_is_over_only_when_its_worker_said_so() {
             let out = p.command(&run).env("PATH", path).output().unwrap();
             assert_eq!(out.status.code(), Some(if over { 1 } else { 2 }), "{out:?}");
             let state = parse(&p.out(&["status", "far"], 1).stdout);
-            let expected = if over { "failed" } else { "uncertain" };
+            let expected = if over { "held" } else { "uncertain" };
             assert_eq!(state["status"], expected, "{code} {literal}");
         }
     }
@@ -964,13 +964,18 @@ fn positional_probe_cannot_report_readiness() {
 
 #[test]
 fn a_reply_that_cannot_be_used_stays_charged_and_says_why() {
-    let format = "it is not in the format of a reply";
-    let change = "it changes nothing, or a file it may not change";
+    let format = "The answer is not in the format of a reply.";
     for (reply, why) in [
         (r#" ["candidate",{"code":"new"},null]"#, format),
         (r#"{"brief":"x","edits":{"code":"new"},"more":1}"#, format),
-        (r#"{"brief":"x","edits":{"other":"new"}}"#, change),
-        (r#"{"brief":"x","edits":{}}"#, change),
+        (
+            r#"{"brief":"x","edits":{"other":"new"}}"#,
+            "The proposal edits a file that is not writable.",
+        ),
+        (
+            r#"{"brief":"x","edits":{}}"#,
+            "The proposal did not include any edits.",
+        ),
     ] {
         let mut p = Project::new();
         p.pool["resources"]["a"]["command"] = json!(["printf", "%s", reply]);
@@ -1004,7 +1009,7 @@ fn a_worker_that_runs_out_of_time_or_is_killed_ends_its_call() {
         let mut p = Project::new();
         p.mission["timeout_ms"] = json!(500);
         p.pool["resources"]["a"]["command"] = command;
-        assert_eq!(p.run(1)["status"], "failed");
+        assert_eq!(p.run(1)["status"], "held");
         let trace = String::from_utf8(p.out(&["trace", "test"], 0).stdout).unwrap();
         assert!(trace.contains(&format!(r#""why":"{why}"#)), "{trace}");
         assert_eq!(p.read(".spool/capacity.json")["pending"], json!({}));
@@ -1016,10 +1021,24 @@ fn a_program_that_is_there_but_cannot_start_is_not_called_missing() {
     let mut p = Project::new();
     // It exists, but nobody may execute it.
     p.pool["resources"]["a"]["command"] = json!(["/dev/null"]);
-    assert_eq!(p.run(1)["status"], "failed");
+    assert_eq!(p.run(1)["status"], "held");
     let trace = String::from_utf8(p.out(&["trace", "test"], 0).stdout).unwrap();
     let why = r#""why":"could not start command /dev/null"#;
     assert!(trace.contains(why), "{trace}");
+    assert!(!trace.contains("Check that it is installed"), "{trace}");
+}
+
+#[test]
+fn a_script_with_a_missing_interpreter_is_not_called_missing() {
+    let mut p = Project::new();
+    let script = p.root().join("worker");
+    fs::write(&script, "#!/no/such/interpreter\n").unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+    p.pool["resources"]["a"]["command"] = json!([&script]);
+    assert_eq!(p.run(1)["status"], "held");
+    let trace = String::from_utf8(p.out(&["trace", "test"], 0).stdout).unwrap();
+    let why = format!(r#""why":"could not start command {}"#, script.display());
+    assert!(trace.contains(&why), "{trace}");
     assert!(!trace.contains("Check that it is installed"), "{trace}");
 }
 

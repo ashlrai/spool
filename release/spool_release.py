@@ -456,9 +456,11 @@ def stage(tag, target, native, engine, output):
         with packed.open("wb") as stream:
             with gzip.GzipFile(fileobj=stream, mode="wb", filename="", mtime=0, compresslevel=1) as archive:
                 with binary.open("rb") as source:
-                    shutil.copyfileobj(source, archive)
-        require(hashlib.sha256(gzip.decompress(packed.read_bytes())).hexdigest() == original,
-                "Compressed standalone CLI changed while staging.")
+                    # Windows' default copy buffer is 1 MiB; keep this bounded everywhere.
+                    shutil.copyfileobj(source, archive, 64 * 1024)
+        with gzip.open(packed, "rb") as stream:
+            require(hashlib.file_digest(stream, "sha256").hexdigest() == original,
+                    "Compressed standalone CLI changed while staging.")
     print(f"Checked {cli} and {desktop}")
 
 
@@ -596,6 +598,10 @@ def main():
     elif args.op == "stage":
         exe = "spool.exe" if PLATFORMS[args.target][0] == "nsis" else "spool"
         native, engine = built_paths(checkout, args.target, exe)
+        if PLATFORMS[args.target][0] == "deb":
+            # The desktop package stays GNU; only the standalone CLI is static.
+            # Keep release file names stable for older managed updaters.
+            engine = checkout / "target/linux-cli" / args.target.replace("-gnu", "-musl") / "release/spool"
         stage(tag, args.target, native, engine, TARGET / "release-assets")
     elif args.op == "assemble":
         assemble(tag, sha, TARGET / "platforms", TARGET / "release-assets")

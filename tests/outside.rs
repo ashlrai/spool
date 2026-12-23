@@ -91,7 +91,7 @@ elif what == "api" and any("isInMergeQueue" in a for a in argv):
 elif what == "api":
     label = next(a[6:] for a in argv if a.startswith("label="))
     shown = [i for i in issues if dict(name=label) in i["labels"]["nodes"]]
-    print(json.dumps(dict(data=dict(repository=dict(issues=dict(nodes=shown))))))
+    print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="acme/app", issues=dict(nodes=shown))))))
 elif verb == "list":
     asked = after("--json").split(",")
     print(json.dumps([{key: p[key] for key in asked} for p in pulls.values() if p["state"] == "OPEN"]))
@@ -957,6 +957,83 @@ fn a_job_that_somebody_took_gets_no_session_for_a_day() {
     f.later(DAY);
     f.pass();
     assert_eq!(f.started().len(), 1);
+}
+
+#[test]
+fn a_persistent_teammates_issue_waits_until_spool_hands_it_back() {
+    let f = Outside::new(json!({}));
+    f.pass();
+    let mut pool = f.read("pool.json");
+    pool["teammates"] = json!({"dot":{"kind":"chatgpt-dot","project":"ACME/App",
+        "messages":"+15550100000"}});
+    f.write("pool.json", &pool);
+    let script = f.root().join("bin/osascript");
+    fs::write(&script, "#!/bin/sh\ncat >/dev/null\necho sent\n").unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    f.json(&["teammates", "--hand", "dot", "--issue", "41", "--send"]);
+
+    let path = ".spool/talks.json";
+    let mut talk = f.read(path);
+    earlier(&mut talk, 2 * DAY);
+    f.write(path, &talk);
+    fs::write(f.root().join("sky.start"), STARTED).unwrap();
+    f.program(json!({"cloud":["sky"]}));
+    f.pass();
+    let row = f.row(41);
+    assert_eq!(
+        (&row["status"], &row["by"]),
+        (&json!("It is taken."), &json!("dot"))
+    );
+    assert!(f.started().is_empty());
+    assert_eq!(f.called("issue", "comment"), 0);
+
+    let at = talk["dot"][0]["at"].clone();
+    talk["dot"].as_array_mut().unwrap().push(json!({
+        "at":at,"by":"spool","text":"Others may take the issue now.",
+        "issue":41,"step":"back"
+    }));
+    f.write(path, &talk);
+    f.pass();
+    assert_eq!(f.started().len(), 1);
+}
+
+#[test]
+fn only_active_handoffs_in_the_issues_project_keep_it_out_of_line() {
+    let f = Outside::new(json!({"offer":0}));
+    let mut pool = f.read("pool.json");
+    pool["teammates"] = json!({"dot":{"kind":"chatgpt-dot","project":"acme/app"}});
+    f.write("pool.json", &pool);
+    let issue = json!({"number":12,"title":"An empty list fails","bodyText":"","lastEditedAt":null,
+        "authorAssociation":"OWNER","author":{"login":"keeper"},"comments":{"nodes":[]},
+        "labels":{"nodes":[{"name":"agent ready"},{"name":"mean"}]},
+        "timelineItems":{"nodes":[{"createdAt":"2026-01-01T12:00:00Z",
+            "label":{"name":"agent ready"},"actor":{"login":"keeper"}}]}});
+    f.pass();
+    f.write("issues", &json!([issue]));
+    let path = ".spool/talks.json";
+    let mut hand = json!({"at":1,"by":"spool","text":"https://github.com/acme/app/issues/12",
+        "issue":12,"step":"hand","sent":null});
+    f.write(path, &json!({"dot":[hand]}));
+    f.pass();
+    assert_eq!(f.row(12)["by"], "dot");
+    assert_eq!(f.status(12), "It is taken.");
+
+    hand["text"] = json!("https://github.com/acme/other/issues/12");
+    f.write(path, &json!({"dot":[hand]}));
+    f.pass();
+    assert_ne!(f.status(12), "It is taken.");
+    hand["text"] = json!("https://github.com/acme/app/issues/12");
+    hand["sent"] = json!(false);
+    f.write(path, &json!({"dot":[hand]}));
+    f.pass();
+    assert_ne!(f.status(12), "It is taken.");
+
+    fs::write(f.root().join(path), "{").unwrap();
+    let out = f.run(&["improve", "run", "improve.json"]);
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("cannot read persistent teammate handoffs")
+    );
 }
 
 #[test]

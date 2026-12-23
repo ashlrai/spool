@@ -25,6 +25,9 @@ pub struct Rehearsed {
     /// The workers whose answers cannot be read, and where that got stuck.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     misread: Map<String>,
+    /// The version before, for each of them that understands that one.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    fits: Map<String>,
 }
 
 /// By computer, then by tool.
@@ -44,6 +47,7 @@ enum Seen {
     /// The tool wrote the whole answer, and the worker refused it.
     Misread {
         stage: String,
+        fits: Option<String>,
         kinds: Vec<String>,
         lines: Vec<String>,
     },
@@ -65,12 +69,19 @@ fn says(tool: &str, version: &str) -> String {
     format!("{name} {version} answers in a way that this Spool does not understand")
 }
 
-/// Why this worker rests, if its tool has outgrown Spool.
+/// Why this worker rests, if its tool has outgrown Spool and no earlier version does.
 pub(crate) fn outgrown(ledger: &Ledger, pool: &Pool, id: &str) -> Option<String> {
     let (host, tool) = sign_ins::place(pool, id)?;
     let last = ledger.rehearsed.get(host)?.get(tool)?;
-    let rests = last.misread.contains_key(id);
+    let rests = last.misread.contains_key(id) && !last.fits.contains_key(id);
     rests.then(|| says(tool, &last.version))
+}
+
+/// The earlier version of its tool that this worker has to start until a new one fits.
+/// What the owner starts stays as it is.
+pub(crate) fn fits(ledger: &Ledger, pool: &Pool, id: &str) -> Option<String> {
+    let (host, tool) = sign_ins::place(pool, id)?;
+    ledger.rehearsed.get(host)?.get(tool)?.fits.get(id).cloned()
 }
 
 /// Whether a worker on this computer waits for a Spool or a tool that fits.
@@ -95,12 +106,8 @@ pub(crate) fn run(pool: &Pool, state: &Path, host: &str, row: &Value) -> Result<
             before(tool).is_some_and(|last| last.version == version && last.misread.is_empty())
         };
         if let Some(version) = version.filter(|version| !done(version)) {
-            // One without a model of its own yet does no work either.
-            let Ok(command) = models::command(worker) else {
-                continue;
-            };
             versions.insert(tool.to_owned(), version.to_owned());
-            commands.insert(id.clone(), command);
+            commands.insert(id.clone(), models::command(worker));
         }
     }
     if commands.is_empty() {
@@ -117,10 +124,11 @@ pub(crate) fn run(pool: &Pool, state: &Path, host: &str, row: &Value) -> Result<
     for (tool, version) in versions {
         let of = |id: &String| sign_ins::place(pool, id) == Some((host, &tool));
         let seen: Vec<_> = reply.workers.iter().filter(|(id, _)| of(id)).collect();
-        let mut misread = Map::new();
+        let (mut misread, mut fits) = (Map::new(), Map::new());
         for (id, seen) in &seen {
             if let Seen::Misread {
                 stage,
+                fits: old,
                 kinds,
                 lines,
             } = seen
@@ -129,6 +137,7 @@ pub(crate) fn run(pool: &Pool, state: &Path, host: &str, row: &Value) -> Result<
                     note(state, &tool, &version, &commands[*id], stage, kinds, lines)?;
                 }
                 misread.insert((*id).clone(), stage.clone());
+                fits.extend(old.iter().map(|old| ((*id).clone(), old.clone())));
             }
         }
         if misread.is_empty() && before(&tool).is_some_and(|last| last.version == version) {
@@ -137,7 +146,12 @@ pub(crate) fn run(pool: &Pool, state: &Path, host: &str, row: &Value) -> Result<
         }
         // It is tried again next time where nothing is certain.
         if !misread.is_empty() || !seen.iter().any(|(_, seen)| matches!(seen, Seen::Unknown)) {
-            new.insert(tool, Rehearsed { version, misread });
+            let last = Rehearsed {
+                version,
+                misread,
+                fits,
+            };
+            new.insert(tool, last);
         }
     }
     if new

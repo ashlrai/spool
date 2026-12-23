@@ -67,18 +67,28 @@ impl Entry {
         let text = if MAC {
             plist(&self.name, program_text, pool_text)
         } else {
-            tool("systemctl", &["--user", "show", "--property", "Version"]).context(
-                "nothing was changed, because this needs systemd, and it does not run for you here",
-            )?;
             unit(program_text, pool_text)
         };
         let known = self.known();
-        let folder = self.file.parent().unwrap();
-        fs::create_dir_all(folder)?;
-        let mut new = tempfile::NamedTempFile::new_in(folder)?;
-        new.write_all(text.as_bytes())?;
-        replace(new, &self.file)?;
-        let done = self.load(alive);
+        let same = fs::read(&self.file).is_ok_and(|old| old.as_slice() == text.as_bytes());
+        let current = same && known;
+        if !MAC && !(current && alive) {
+            tool("systemctl", &["--user", "show", "--property", "Version"]).context(
+                "nothing was changed, because this needs systemd, and it does not run for you here",
+            )?;
+        }
+        if !same {
+            let folder = self.file.parent().unwrap();
+            fs::create_dir_all(folder)?;
+            let mut new = tempfile::NamedTempFile::new_in(folder)?;
+            new.write_all(text.as_bytes())?;
+            replace(new, &self.file)?;
+        }
+        let done = if current && alive {
+            Ok(())
+        } else {
+            self.load(alive)
+        };
         if done.is_err() && !known {
             self.remove()?;
         }
