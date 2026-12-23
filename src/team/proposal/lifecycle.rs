@@ -162,6 +162,20 @@ pub(super) fn assigned<'a>(team: &'a Team, id: &str, agent: &str) -> Result<&'a 
     Ok(offer)
 }
 
+fn ensure_ready(status: Status, ready: &[Status]) -> Result<()> {
+    if ready.contains(&status) {
+        return Ok(());
+    }
+    anyhow::bail!(match status {
+        Status::Offered => "no answer submitted yet; submit an answer first",
+        Status::Submitted => "this proposal is not verified yet; review and verify it first",
+        Status::Checking => "a check is in progress; wait, or close this proposal if it stopped",
+        Status::Verified => "this proposal is already verified; take the patch with proposal patch",
+        Status::Failed => "this proposal already failed; close it and use a new ID for another try",
+        Status::Closed => "proposal closed",
+    })
+}
+
 pub(super) struct Hub<'a> {
     pub pool: &'a Pool,
     pub state: &'a Path,
@@ -301,14 +315,7 @@ impl Hub<'_> {
         let original = get(self.pool, self.state)?;
         let p = original.proposals.get(id).context("unknown proposal")?;
         let offer = assigned(&original, id, &p.agent)?;
-        ensure!(
-            p.status != Status::Checking,
-            "a check is in progress; wait, or close this proposal if it stopped"
-        );
-        ensure!(
-            ready.contains(&p.status),
-            "no submission ready for this step"
-        );
+        ensure_ready(p.status, ready)?;
         ensure!(
             expected.is_none() || p.review_sha256.as_deref() == expected,
             "a verified, current proposal is required"
@@ -365,15 +372,7 @@ impl Hub<'_> {
         ensure!(key(id), "invalid proposal ID");
         let team = get(self.pool, self.state)?;
         let p = team.proposals.get(id).context("unknown proposal")?;
-        ensure!(p.status != Status::Closed, "proposal closed");
-        ensure!(
-            p.status != Status::Checking,
-            "a check is in progress; wait, or close this proposal if it stopped"
-        );
-        ensure!(
-            p.status == Status::Submitted,
-            "no submission ready for this step"
-        );
+        ensure_ready(p.status, &[Status::Submitted])?;
         let _tools = crate::upkeep::using_tools(self.state)?;
         let _lease = self.lease(id)?;
         let (before, review) = self.inspect(id, &[Status::Submitted], None)?;

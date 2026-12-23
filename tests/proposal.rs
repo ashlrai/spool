@@ -767,3 +767,57 @@ fn an_unready_verify_creates_no_lock_file() {
     assert_eq!(locks(), 0);
     t.clean();
 }
+
+#[test]
+fn an_unready_proposal_step_says_what_to_do_next() {
+    let pin = "a".repeat(64);
+    let t = Lab::new();
+    t.share();
+    for err in [
+        t.proposal(REVIEW, None, 2),
+        t.with_pin("verify", &pin, 2),
+        t.with_pin("patch", &pin, 2),
+    ] {
+        let text = err.as_str().unwrap();
+        assert!(text.contains("no answer submitted yet"), "{text}");
+    }
+    t.clean();
+
+    let t = Lab::new();
+    let review = t.stage("CASE_CORRECT\n");
+    let review_pin = review["review_sha256"].as_str().unwrap();
+    let patch_early = t.with_pin("patch", review_pin, 2);
+    assert!(
+        patch_early
+            .as_str()
+            .unwrap()
+            .contains("not verified yet; review and verify it first"),
+        "{patch_early}"
+    );
+    assert_eq!(t.with_pin("verify", review_pin, 0)["status"], "verified");
+    let verify_again = t.with_pin("verify", review_pin, 2);
+    assert!(
+        verify_again
+            .as_str()
+            .unwrap()
+            .contains("already verified; take the patch with proposal patch"),
+        "{verify_again}"
+    );
+    t.clean();
+
+    let t = Lab::new();
+    let review = t.stage("CASE_WRONG\n");
+    let review_pin = review["review_sha256"].as_str().unwrap();
+    assert_eq!(t.with_pin("verify", review_pin, 1)["status"], "failed");
+    for err in [
+        t.with_pin("verify", review_pin, 2),
+        t.with_pin("patch", review_pin, 2),
+    ] {
+        let text = err.as_str().unwrap();
+        assert!(
+            text.contains("already failed; close it and use a new ID"),
+            "{text}"
+        );
+    }
+    t.clean();
+}
