@@ -205,12 +205,13 @@ until you update.
 - **Watch.** Open the [app](../desktop/README.md), [Live](live.md) or your
   [phone](phone.md).
 - **Find it again.** `spool factories` lists the factories of this computer, the one
-  at work first, and starts nothing. The app
+  at work first, and starts nothing. With `--names` it looks into none of them. The app
   [switches between them](../desktop/README.md#switch-factory).
 - **Know the limits.** Read [what all-in may spend](all-in.md) before you connect
   an account that costs money.
 
 To undo everything, run `spool service stop` in `spool-home` if you keep something
-running. Then delete the three folders, `~/.local/bin/spool`,
+running. Then delete the three folders, `~/.local/bin/spool`, `~/.local/share/spool`,
 `~/.config/spool/factories` and `~/Library/Caches/spool`, or `~/.cache/spool` on Linux.
-The last two hold the list of your factories and what `spool check` remembers.
+The last three hold what updates need, the list of your factories and what
+`spool check` remembers.

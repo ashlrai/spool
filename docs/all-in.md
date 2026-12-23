@@ -92,9 +92,10 @@ The same goes for a pool without any plan.
 
 A job moves to another writer when its agent has used up its plan, ends without an
 answer or gives one that cannot be used. The call that ended stays paid. In one attempt
-each worker is asked once. When nobody is left, the next attempt begins and may ask all
-of them again. A worker that is busy is waited for. One that rests, is off or cannot be
-reached is waited for only in the last attempt.
+each worker is asked once, and one whose plan is used up before its reset anyway comes
+after the others. When nobody is left, the next attempt begins and may ask all of them
+again. A worker that is busy is waited for. One that rests, is off or cannot be reached
+is waited for only in the last attempt.
 
 - **It keeps** the findings of the readers, the last change that was tried and the
   hints of the failed check, as far as they fit into the next agent's input. A job

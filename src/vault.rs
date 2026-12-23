@@ -104,6 +104,7 @@ const KNOWN: &[(&str, &str, Base)] = &[
     ("GROQ_API_KEY", "api.groq.com", Some(("GROQ_BASE_URL", ""))),
     ("HF_TOKEN", "huggingface.co", Some(("HF_ENDPOINT", ""))),
     ("LINEAR_API_KEY", "api.linear.app", None),
+    ("META_API_KEY", "api.meta.ai", None),
     ("MISTRAL_API_KEY", "api.mistral.ai", None),
     ("NOTION_API_KEY", "api.notion.com", None),
     ("OPENAI_API_KEY", "api.openai.com", Some(("OPENAI_BASE_URL", "/v1"))),

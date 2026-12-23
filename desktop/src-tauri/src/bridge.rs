@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use std::{
     io::Write,
     path::{Path, PathBuf},
-    sync::{Mutex, MutexGuard, OnceLock, RwLock},
+    sync::{Mutex, MutexGuard, OnceLock, RwLock, atomic::AtomicBool},
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -41,8 +41,12 @@ mod peer;
 mod phone;
 #[path = "bridge/proposal.rs"]
 mod proposal;
+#[path = "bridge/reach.rs"]
+mod reach;
 #[path = "bridge/relay.rs"]
 mod relay;
+#[path = "bridge/restart.rs"]
+mod restart;
 #[path = "bridge/slack.rs"]
 mod slack;
 #[path = "bridge/usage_access.rs"]
@@ -72,9 +76,12 @@ pub struct Bridge {
     slack: slack::Gate,
     phone: phone::Gate,
     known: factories::Known,
+    asked: reach::Asked,
     look: Mutex<glance::Look>,
     /// The thread that draws the item in the menu bar.
     pub item: OnceLock<thread::Thread>,
+    /// The app ends only to come back.
+    pub leaving: AtomicBool,
     #[cfg(test)]
     case_save_dir: Option<PathBuf>,
 }
@@ -110,8 +117,10 @@ impl Bridge {
             slack: Mutex::default(),
             phone: Mutex::default(),
             known: factories::Known::default(),
+            asked: Mutex::default(),
             look: Mutex::default(),
             item: OnceLock::new(),
+            leaving: AtomicBool::new(false),
             #[cfg(test)]
             case_save_dir: None,
         }
@@ -388,6 +397,10 @@ impl Bridge {
             | Request::NameFactory { .. }
             | Request::DismissFactory { .. }
             | Request::MenuBar { .. }
+            | Request::PrivacySettings {}
+            | Request::Restart { .. }
+            | Request::Resumed {}
+            | Request::UpdateItself { .. }
             | Request::SaveCheckedCase { .. } => self.dispatch(token, request),
             _ => {
                 let _active = self.session.try_read().map_err(|_| {
@@ -401,12 +414,27 @@ impl Bridge {
     fn dispatch(&self, token: &str, request: Request) -> Result<Value> {
         // These operations are available before a workspace has been opened.
         let op = match request {
-            Request::Bootstrap {} => return self.restore(),
+            Request::Bootstrap {} => return self.or_barred(self.restore()),
+            Request::PrivacySettings {} => {
+                ensure!(dialog::privacy(), "Open System Settings yourself");
+                return Ok(Value::Null);
+            }
             Request::MenuBar { on } => return self.switch_menu_bar(on),
             Request::Factories {}
             | Request::OpenFactory { .. }
             | Request::NameFactory { .. }
             | Request::DismissFactory { .. } => return self.factory(request),
+            // The window adds where it stands, and ends the app.
+            Request::Restart { page, .. } => {
+                return self.leave(&json!({"page":page})).map(|()| Value::Null);
+            }
+            Request::Resumed {} => return self.resumed(),
+            Request::UpdateItself { on } => {
+                let turn = if on { "on" } else { "off" };
+                self.engine.json(None, &["upkeep", "self", turn], None)?;
+                let mut report = self.engine.json(None, &["upkeep", "status"], None)?;
+                return Ok(report["spool"].take());
+            }
             Request::Catalog {} => {
                 return self
                     .engine
@@ -435,7 +463,7 @@ impl Bridge {
                 let Some(path) = dialog::file("Choose a trusted Spool pool", "Pool") else {
                     return Ok(Value::Null);
                 };
-                return self.select(self.open(&path)?);
+                return self.or_barred(self.open(&path).and_then(|ws| self.select(ws)));
             }
             Request::Create { factory } => {
                 factory.validate_connections()?;
@@ -1065,7 +1093,10 @@ impl Bridge {
                     args.push("--fleet")
                 }
                 let checked = if refresh {
-                    let mut check = vec!["upkeep", "check", "--spool"];
+                    // Spool itself is made ready at once. Of the others it only
+                    // reads the versions.
+                    call(&["upkeep", "self", "update"])?;
+                    let mut check = vec!["upkeep", "check"];
                     if ws.access.all_in {
                         check.push("--fleet")
                     }
