@@ -1627,6 +1627,7 @@ mod tests {
         for stage in [
             "deadline",
             "transport",
+            "no_answer",
             "stream_decode",
             "session",
             "init_policy",

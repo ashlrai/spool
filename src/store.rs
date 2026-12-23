@@ -581,6 +581,7 @@ pub fn valid_stage(stage: &str) -> bool {
         "deadline"
             | "setup"
             | "transport"
+            | "no_answer"
             | "stream_decode"
             | "session"
             | "init_policy"
