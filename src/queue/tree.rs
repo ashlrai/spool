@@ -11,6 +11,9 @@ pub(super) struct Tree {
     /// Every check has to pass. Otherwise those that failed before may go on
     /// failing, and a project without a list of checks has none to fail.
     pub(super) strict: bool,
+    /// Everything is checked on GitHub before it is merged. So here only what
+    /// is quick, for a branch that others can go on from.
+    pub(super) elsewhere: bool,
 }
 
 impl Tree {
@@ -45,6 +48,7 @@ impl Tree {
             dir,
             branch: branch.into(),
             strict,
+            elsewhere: false,
         };
         if !tree.dir.join(".git").exists() {
             let full = format!("refs/heads/{branch}");
@@ -124,6 +128,11 @@ impl Tree {
     /// what no longer works without it. `base` is what the branch builds on.
     pub(super) fn drop(&self, base: &str, change: &str) -> Result<Vec<String>> {
         self.go(self.join(base, Some(change)))
+    }
+
+    /// Take back what makes a check fail here that nobody ran before it landed.
+    pub(super) fn sift(&self, base: &str) -> Result<Vec<String>> {
+        self.go(self.join(base, None))
     }
 
     fn go(&self, to: Result<(String, Vec<String>)>) -> Result<Vec<String>> {
@@ -293,6 +302,7 @@ impl Tree {
             only,
             again: !only.is_empty(),
             quick: self.strict || !only.is_empty(),
+            light: self.elsewhere,
             ..Default::default()
         };
         let jobs = checks::jobs();

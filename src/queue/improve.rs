@@ -1169,6 +1169,7 @@ fn view(
         dir: dir.join("tree"),
         branch: String::new(),
         strict: true,
+        elsewhere: false,
     };
     let mut workers: Map<(usize, usize)> = Map::new();
     for change in &progress.log {
@@ -1288,13 +1289,15 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     let dir = dir.canonicalize()?;
     let _guard = lock(&dir.join("lock")).context("this program is already running")?;
     let queue = Queue::new(state);
-    let tree = Tree::open(dir.join("tree"), &repo, &program.branch, "HEAD", true)?;
+    let progress = load(&dir)?;
+    let mut tree = Tree::open(dir.join("tree"), &repo, &program.branch, "HEAD", true)?;
+    tree.elsewhere = ship::checked(&program, &progress);
     tree.follow(&repo)?;
     let mut p = Round {
         q: &queue,
         pool,
         tree,
-        progress: load(&dir)?,
+        progress,
         dir,
         program,
         flight: None,
@@ -1363,6 +1366,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         // A delivery can move the branch, so it goes between two landings.
         if p.flight.is_none() {
             moved |= ship::step(&p.program, &p.tree, &p.dir, &mut p.progress, &mut watch);
+            p.tree.elsewhere = ship::checked(&p.program, &p.progress);
         }
         // What the latest merges left out has not landed after all.
         let left = p.tree.left_out("-9")?;
