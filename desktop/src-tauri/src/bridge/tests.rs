@@ -1110,6 +1110,28 @@ fn a_changed_preview_cannot_publish_and_an_untrusted_pool_cannot_execute() -> Re
     Ok(())
 }
 
+#[test]
+fn a_person_sets_how_many_cores_checks_and_builds_may_use() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let app = setup(root.path())?;
+    let ws = local_workspace(root.path(), &app)?;
+    let allowed = |more: Value| -> Result<Value> {
+        let mut data = json!({"op":"compute","refresh":false});
+        data.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        let report = app.handle(&ws.token, request(data))?;
+        Ok(report["spool"]["cores_allowed"].clone())
+    };
+    let usual = allowed(json!({}))?;
+    for (cores, now) in [(1, json!(1)), (0, usual)] {
+        assert_eq!(allowed(json!({"cores":cores}))?, now);
+        assert_eq!(allowed(json!({}))?, now);
+    }
+    assert!(allowed(json!({"cores":65_535})).is_err());
+    Ok(())
+}
+
 #[cfg(unix)]
 #[test]
 fn a_queue_can_go_on_until_somebody_stops_it() -> Result<()> {
@@ -1199,10 +1221,12 @@ fn the_window_and_the_menu_bar_answer_while_a_job_is_added() -> Result<()> {
     fs::write(root.path().join("mission.json"), mission.to_string())?;
     let draft = app.handle(&ws.token, Request::FirstMission {})?;
     let draft = draft["token"].as_str().unwrap();
+    // It gives up by itself. A test that is stopped cannot always take it along.
     wrap(
         root.path(),
         &mut app,
-        r#"case "$*" in *"queue add"*) touch adding; until [ -e go ]; do sleep 0.02; done;; esac"#,
+        r#"case "$*" in *"queue add"*) touch adding
+            until [ -e go ] || [ $((n += 1)) -gt 1500 ]; do sleep 0.02; done;; esac"#,
     )?;
     let app = &app;
     let add = || app.submit(&ws, draft, "job", 0);

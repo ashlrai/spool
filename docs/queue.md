@@ -253,7 +253,12 @@ spool compute --cores 8
 
 This lets them use eight cores from now on, and `auto` goes back to the usual share.
 **Spool** in the answer says how many are in use, how many always stay free and whether
-work waits. `spool check --jobs 4` uses its own four cores and waits for nobody.
+work waits. In the app this is on the page Compute. `spool check --jobs 4` uses its own
+four cores and waits for nobody.
+
+A model server can hold much memory long after its last answer. If one that Spool knows,
+such as Ollama, did not work for two hours, `spool compute` names it and says how to get
+the memory back. The samples of a shift tell. Spool itself stops no server.
 
 ## Learn from results
 

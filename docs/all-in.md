@@ -44,10 +44,10 @@ the limits they have.
 
 ## Who gets the next job
 
-1. Whoever loses capacity first. A plan with only one call left for the week does
+1. A plan or credit before [a model of your own](#models-of-your-own).
+2. Whoever loses capacity first. A plan with only one call left for the week does
    not hurry because its five hours are nearly over. Spool compares what a wait
    would really lose, and shows it with `spool usage --refresh --pace`.
-2. At the same moment, a plan or credit before a model of your own.
 3. Then the default of the pool, then the cheaper way. Someone who costs the same and
    has more to use up in the next hour goes before them.
 
@@ -60,6 +60,17 @@ a job that could go anywhere goes to C.
 
 You cannot combine `--all-in` with a fixed `--action`, a `--policy` or an
 experiment. Those are for when you decide.
+
+### Models of your own
+
+They are there for what your plans cannot take. A local model gets a job when every plan
+that could do it is used up, resting or off. If a plan is only busy, the job waits for it.
+It also waits while processors are 90 percent busy or memory is short on the computer of
+the model.
+
+On a computer with GPUs to spare the opposite can be right. With `"spare": false` in the
+group of the model, it gets jobs like a plan. Without a plan that may take the job, the
+model gets it as always.
 
 ## What a handoff preserves
 

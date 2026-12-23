@@ -239,22 +239,22 @@ pub struct Engine<'a> {
 const SLOW: u64 = 2;
 
 /// A call of this consumer: the accounts it holds, how long it runs and how
-/// long such a call usually takes, in milliseconds.
+/// long such a call usually takes if that is known, in milliseconds.
 pub(crate) struct Running {
     pub(crate) groups: Vec<String>,
     pub(crate) past: u64,
-    pub(crate) usual: u64,
+    pub(crate) usual: Option<u64>,
 }
 
 impl Running {
     /// A call that already took longer than usual may well take as long
     /// again, so nothing waits forever for one that hangs.
-    fn left(&self) -> u64 {
-        if self.past < self.usual {
-            self.usual - self.past
-        } else {
-            self.past
-        }
+    fn left(&self) -> Option<u64> {
+        self.usual
+            .map(|usual| match usual.saturating_sub(self.past) {
+                0 => self.past,
+                left => left,
+            })
     }
 }
 
@@ -444,6 +444,31 @@ impl Engine<'_> {
         workers(action).any(|key| billing(self.pool, key) == "api")
     }
 
+    /// Whether only models of one's own would work on it, and they are there for
+    /// what the plans of this job cannot take.
+    fn spare(&self, action: &Action) -> bool {
+        let own = |key: &String| {
+            let group = &self.pool.groups[&self.pool.resources[key].group];
+            group.billing == "local" && group.spare != Some(false)
+        };
+        let plan = |key: &String| {
+            matches!(billing(self.pool, key), "subscription" | "credit")
+                && self.allowed(key).is_ok()
+        };
+        workers(action).all(own) && self.pool.resources.keys().any(plan)
+    }
+
+    /// Whether it goes before the models that are spare. A paid API does not.
+    fn plan(&self, action: &Action) -> bool {
+        !self.spare(action) && !self.paid(action)
+    }
+
+    /// Whether what was learned may move a job there. It never costs more for
+    /// that, and never leaves a plan for a model of one's own.
+    fn open(&self, from: &str, action: &Action) -> bool {
+        !self.paid(action) && (!self.spare(action) || self.spare(&self.pool.actions[from]))
+    }
+
     // Among otherwise eligible routes, draw down the earliest expiring
     // allowance first. A pin always outranks this heuristic.
     fn order(&self, id: &String, ledger: &Ledger, at: u64) -> ((bool, u64, bool), bool, u64) {
@@ -453,9 +478,13 @@ impl Engine<'_> {
     }
 
     fn next(&self, excluded: &Map<String>, ledger: &Ledger, at: u64) -> Option<&String> {
-        let free = self.pool.actions.keys();
-        free.filter(|id| !excluded.contains_key(*id))
-            .min_by_key(|id| self.order(id, ledger, at))
+        let free = self.pool.actions.iter();
+        let mut free: Vec<_> = free.filter(|(id, _)| !excluded.contains_key(*id)).collect();
+        if free.iter().any(|(_, a)| self.plan(a)) {
+            free.retain(|(_, a)| !self.spare(a));
+        }
+        let free = free.into_iter().map(|(id, _)| id);
+        free.min_by_key(|id| self.order(id, ledger, at))
     }
 
     fn first(&self, excluded: &Map<String>, ledger: &Ledger, at: u64) -> &String {
@@ -465,6 +494,10 @@ impl Engine<'_> {
 
     // What sets this action apart from the one that would be next.
     fn reason(&self, id: &String, excluded: &Map<String>, ledger: &Ledger, at: u64) -> String {
+        let spare = |id: &String| self.spare(&self.pool.actions[id]);
+        if spare(id) {
+            return format!("{id} steps in because no plan can take this job now.");
+        }
         if let Some(first) = self.next(excluded, ledger, at).filter(|first| *first != id) {
             return format!("{id} has more allowance to use up soon than {first}.");
         }
@@ -475,9 +508,9 @@ impl Engine<'_> {
         };
         let ((late, end, extra), other, units) = self.order(id, ledger, at);
         let ((next_late, next_end, next_extra), _, next_units) = self.order(next, ledger, at);
-        if (late, end) != (next_late, next_end) {
+        if (late, end) != (next_late, next_end) && !spare(next) {
             format!("{id} goes first because its allowance resets soonest.")
-        } else if extra != next_extra {
+        } else if extra != next_extra || spare(next) {
             format!("{id} draws on a plan that is already paid for, {next} does not.")
         } else if !other {
             format!("{id} is the usual first choice.")
@@ -493,7 +526,7 @@ impl Engine<'_> {
 
     /// An action that lately needed more than twice as long as the best for
     /// each checked result of this kind of job goes after the others. Among
-    /// the rest the usual order decides. This never moves work to a paid API.
+    /// the rest the usual order decides.
     pub(crate) fn rank_queue_choice(
         &self,
         choice: &mut Choice,
@@ -503,9 +536,9 @@ impl Engine<'_> {
     ) -> Result<()> {
         let pool = self.pool;
         let mut out = choice.excluded.clone();
-        let actions = pool.actions.iter();
-        let paid = actions.filter(|(id, a)| **id != choice.action && self.paid(a));
-        out.extend(paid.map(|(id, _)| (id.clone(), String::new())));
+        let others = pool.actions.iter().filter(|(id, _)| **id != choice.action);
+        let closed = others.filter(|(_, a)| !self.open(&choice.action, a));
+        out.extend(closed.map(|(id, _)| (id.clone(), String::new())));
         let free = pool.actions.keys().filter(|id| !out.contains_key(*id));
         let free: Vec<_> = free.collect();
         let best = free.iter().map(|id| costs.ms[*id]).min().unwrap_or(0);
@@ -556,22 +589,18 @@ impl Engine<'_> {
             .actions
             .iter()
             .filter(|(id, a)| {
-                choice.excluded.contains_key(*id) && !self.paid(a) && costs.delivers(id)
+                choice.excluded.contains_key(*id) && self.open(free, a) && costs.delivers(id)
             })
             .filter_map(|(id, a)| {
                 let group = &pool.resources[&a.writer].group;
                 let queued = desk.waiting.get(group).copied().unwrap_or(0);
                 let after = queued / u64::from(pool.groups[group].slots) + costs.ms[id];
                 let calls = desk.running.iter().filter(|r| r.groups.contains(group));
-                let call = calls.min_by_key(|r| r.left())?;
+                let known = calls.filter_map(|r| Some((r.left()?, r.usual?, r.past)));
+                let (left, usual, past) = known.min_by_key(|(left, ..)| *left)?;
                 // Until then nothing changes, unless a call ends.
-                let turn = now.saturating_sub(after).max(call.usual);
-                Some((
-                    call.left() + after,
-                    id,
-                    group,
-                    turn.saturating_sub(call.past),
-                ))
+                let turn = now.saturating_sub(after).max(usual);
+                Some((left + after, id, group, turn.saturating_sub(past)))
             })
             .filter(|(done, id, ..)| {
                 // Only a taken slot may stand in the way.
@@ -588,6 +617,67 @@ impl Engine<'_> {
                 costs.told(free)
             ),
         }))
+    }
+
+    /// What a model of one's own lets go first, if it was chosen: a plan that only
+    /// a call of this consumer keeps busy, and whatever else its computer does.
+    pub(crate) fn stands_back(
+        &self,
+        choice: &Choice,
+        costs: Option<&Costs>,
+        ledger: &Ledger,
+        at: u64,
+        desk: &Desk,
+    ) -> Result<Option<Waits>> {
+        let pool = self.pool;
+        let own = &pool.actions[&choice.action];
+        if !self.spare(own) {
+            return Ok(None);
+        }
+        let group = |key: &String| &pool.resources[key].group;
+        let waits = |key: &String, work, why| {
+            Ok(Some(Waits {
+                group: group(key).clone(),
+                work,
+                until: at + 30,
+                why,
+            }))
+        };
+        let sizes = InputSizes::minimum(self.mission, &self.files)?;
+        let mut idle = ledger.clone();
+        idle.pending.clear();
+        let ours = |key| desk.running.iter().any(|r| r.groups.contains(group(key)));
+        let plans = pool.actions.iter().filter(|(id, a)| {
+            self.plan(a)
+                && workers(a).any(ours)
+                && self.eligible(id, idle.clone(), at, sizes).is_ok()
+        });
+        if let Some((plan, a)) = plans.min_by_key(|(id, _)| self.order(id, ledger, at)) {
+            let work = costs.map_or(0, |costs| costs.ms[plan]);
+            let why = format!(
+                "Waits for {plan}, which is only busy. {} steps in when no plan can take the job.",
+                choice.action
+            );
+            return waits(&a.writer, work, why);
+        }
+        if self.crowded(own, at) {
+            let why = format!(
+                "Waits until the computer of {} has room for it.",
+                choice.action
+            );
+            return waits(&own.writer, 0, why);
+        }
+        Ok(None)
+    }
+
+    /// Whether a computer that would run its models is busy with something else.
+    fn crowded(&self, action: &Action, at: u64) -> bool {
+        let history = crate::compute::History::for_route(self.state, self.pool);
+        workers(action).any(|key| {
+            let host = self.pool.resources[key].computer();
+            let seen = host.zip(history.as_ref());
+            seen.is_some_and(|(host, history)| history.crowded(host, at))
+        })
     }
 
     // Within the same billing class, effective deadline and cost, put
@@ -764,6 +854,7 @@ impl Engine<'_> {
                     .filter(|(name, a)| {
                         !excluded.contains_key(*name)
                             && local(a)
+                            && self.spare(a) == self.spare(selected)
                             && a.units(pool) == selected.units(pool)
                             && a.attempts(self.mission) == selected.attempts(self.mission)
                             && self.priority(a, ledger, at) == deadline

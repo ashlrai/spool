@@ -100,8 +100,9 @@ When two local models suit a job equally well, Spool takes the computer with
 less pressure, or with processors 15 points less busy. It uses samples of the last
 45 seconds and takes none itself while planning.
 
-The sampler sends nothing about names, files, programs or accounts. Clocks have
-to agree within 15 seconds.
+The sampler names the model servers it knows, such as Ollama, if they hold at least 1 GiB.
+It sends nothing else about programs, and nothing about files or accounts. Clocks have to
+agree within 15 seconds.
 
 ## When a connection breaks
 

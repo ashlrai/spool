@@ -155,6 +155,58 @@ fn a_filling_disk_says_how_fast_and_when_it_is_full() {
 }
 
 #[test]
+fn a_computer_is_crowded_by_its_processor_or_memory_and_only_a_recent_sample_says_so() {
+    let h = |cpu, memory| {
+        let mut busy = reading(200, cpu);
+        busy.memory_pressure = memory;
+        history(busy, reading(200, 0))
+    };
+    assert!(!h(8999, Pressure::Normal).crowded("local", 200));
+    assert!(!h(0, Pressure::Unknown).crowded("local", 200));
+    assert!(h(9000, Pressure::Normal).crowded("local", 320));
+    assert!(h(0, Pressure::Elevated).crowded("local", 320));
+    assert!(!h(9000, Pressure::Critical).crowded("local", 321));
+    assert!(!h(9000, Pressure::Critical).crowded("other", 200));
+    assert!(!h(9000, Pressure::Critical).crowded("new", 200));
+    // A full disk is no reason. A model needs none.
+    let mut full = reading(200, 0);
+    full.disk_pressure = Some(Pressure::Critical);
+    assert!(!history(full, reading(200, 0)).crowded("local", 200));
+}
+
+#[test]
+fn a_model_server_that_holds_memory_for_nobody_is_named_after_two_hours() {
+    let host = &mut Machine::default();
+    let look = |host: &mut Machine, at, name: &str, gib: u64, cpu_ms: u64| {
+        let mut s = reading(at, 100);
+        let server = json!([{"name":name,"memory_bytes":gib << 30,"cpu_ms":cpu_ms}]);
+        s.model_servers = serde_json::from_value(server).unwrap();
+        host.receive(Some(s), at);
+        host.idle_models()
+    };
+    // What it takes to wait is no work.
+    for n in 0..12 {
+        let said = look(host, 1000 + n * 600, "oMLX", 18, n * 3000);
+        assert!(said.is_empty(), "{said:?}");
+    }
+    let said =
+        "oMLX holds 19.3 GB of memory and has not worked for 2h 0m. Quit it to get that back.";
+    assert_eq!(look(host, 8200, "oMLX", 18, 36_000), [said]);
+    // One that is small bothers nobody.
+    assert!(look(host, 8260, "oMLX", 1, 36_000).is_empty());
+    let idle = |host: &mut Machine, from: u64, name| {
+        let said = (from..=from + 7200).step_by(900);
+        said.map(|at| look(host, at, name, 4, 5000)).last().unwrap()
+    };
+    assert!(idle(host, 10_000, "Ollama")[0].contains("ollama stop"));
+    // An answer, a new start and a gap in the samples begin anew.
+    for (from, later, cpu) in [(20_000, 60, 7000), (40_000, 60, 100), (60_000, 1000, 5000)] {
+        assert_eq!(idle(host, from, "oMLX").len(), 1);
+        assert!(look(host, from + 7200 + later, "oMLX", 4, cpu).is_empty());
+    }
+}
+
+#[test]
 fn a_person_says_how_many_cores_checks_may_use() {
     assert_eq!(number("auto"), Ok(0));
     assert_eq!(number("1"), Ok(1));

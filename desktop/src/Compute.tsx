@@ -1,6 +1,6 @@
 import { useMemo, useState, type KeyboardEvent, type MouseEvent } from 'react'
 import { Activity, AlertCircle, ArrowLeftRight, ArrowRight, Cpu, HardDrive, MemoryStick, RefreshCw } from 'lucide-react'
-import { absolute, duration, elapsed, pretty } from './model'
+import { absolute, count, duration, elapsed, pretty } from './model'
 import { hostName } from './names'
 import { bytes, Storage } from './Storage'
 import { Dot, Empty, Host } from './ui'
@@ -18,12 +18,14 @@ export type ComputeSample = {
   commit_limit_bytes:Value; commit_used_bytes:Value; memory_pressure:Pressure; pressure:Pressure
 }
 type Forecast = {bytes_per_hour:number; full_at:number|null}|null
-type Machine = {sample:ComputeSample|null; scan_failed:boolean; fresh:boolean; workers:string[]; trend:ComputeSample[]; disk_forecast?:Forecast}
-export type ComputeReport = {version:1; as_of:number; pool_sha256:string; machines:Record<string,Machine>}
+type Machine = {sample:ComputeSample|null; scan_failed:boolean; fresh:boolean; workers:string[]; trend:ComputeSample[]; disk_forecast?:Forecast
+  idle_models?:string[]}
+type Share = {cores_in_use:number; cores_allowed:number; cores_left:number; work_waits:boolean}
+export type ComputeReport = {version:1; as_of:number; pool_sha256:string; machines:Record<string,Machine>; spool?:Share}
 type Props = {
   app:App
   data:ComputeReport|null; snapshot:Snapshot; busy:boolean; monitoring:boolean
-  onRefresh:()=>void; onSettings:()=>void
+  onRefresh:()=>void; onSettings:()=>void; onCores:(cores:number)=>void
 }
 
 const systems = {macos:'macOS',windows:'Windows',linux:'Linux'}
@@ -202,7 +204,24 @@ function History({rows,latest,forecast}:{rows:ComputeSample[];latest:boolean;for
   </div>
 }
 
-export function Compute({app,data,snapshot,busy,onRefresh,onSettings,monitoring}:Props){
+/** What Spool itself takes of this computer, and how much of it a person allows. */
+function Work({share,busy,onCores}:{share:Share;busy:boolean;onCores:(cores:number)=>void}){
+  const {cores_in_use:used,cores_allowed:allowed,cores_left:left}=share
+  const all=allowed+left,usual=all-Math.floor(all/4)
+  return <section className="storagePanel" aria-label="Checks and builds">
+    <div className="sectionHead">
+      <h2>Checks and builds</h2>
+      <select aria-label="Cores for checks and builds" disabled={busy} value={allowed===usual?0:allowed} onChange={e=>onCores(Number(e.target.value))}>
+        {Array.from({length:all},(_,i)=>i+1).map(n=>
+          <option key={n} value={n===usual?0:n}>{count(n,'core')}{n===usual&&', as usual'}</option>)}
+      </select>
+    </div>
+    <p className="caption">Those of Spool use {used} of {count(allowed,'core')} now{left>0&&' and leave '+left+' free'}.
+      {share.work_waits&&' Some wait until there is room.'} What you do yourself goes first.</p>
+  </section>
+}
+
+export function Compute({app,data,snapshot,busy,onRefresh,onSettings,onCores,monitoring}:Props){
   const [focus,setFocus]=useState<string>('local')
   const report=data?.pool_sha256===snapshot.pool_sha256?data:null
   const machines=useMemo(()=>Object.entries(report?.machines??{})
@@ -255,8 +274,10 @@ export function Compute({app,data,snapshot,busy,onRefresh,onSettings,monitoring}
         </p>}
         {selected.rows.length?<History rows={selected.rows} latest={fresh(selected.m,now)} forecast={selected.m.disk_forecast}/>:
           !selected.m.scan_failed&&<p className="caption">Not checked yet.</p>}
+        {selected.m.idle_models?.map(words=><p key={words} className="caption">{words}</p>)}
       </section>
     </>}
+    {report?.spool&&<Work share={report.spool} busy={busy} onCores={onCores}/>}
     <Storage key={[app.session?.token,snapshot.pool_sha256,app.session?.access.allIn,app.session?.access.trusted].join('/')}
       app={app} poolHash={snapshot.pool_sha256}/>
   </div>

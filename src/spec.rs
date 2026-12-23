@@ -157,6 +157,12 @@ pub struct Group {
     pub billing: String,
     #[serde(default)]
     pub expires_at: Option<u64>,
+    /// Models of your own take a job when no plan can. With false they get jobs
+    /// like a plan, which suits a computer with GPUs to spare.
+    // It decides only who is next. So the fingerprint of a pool leaves it out, and
+    // the jobs that wait stay valid when it changes.
+    #[serde(default, skip_serializing)]
+    pub spare: Option<bool>,
 }
 
 #[derive(schemars::JsonSchema, Clone, Deserialize, Serialize, Debug)]
@@ -410,6 +416,10 @@ impl Pool {
                         "local" | "subscription" | "credit" | "api"
                     ),
                 "invalid slots or billing for group {name}"
+            );
+            ensure!(
+                g.spare.is_none() || g.billing == "local",
+                "only a local group can say whether it is spare, and {name} is none"
             );
         }
         for (name, r) in &self.resources {

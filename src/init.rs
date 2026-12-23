@@ -203,6 +203,7 @@ fn starter_pool(
                     limit: if billing == "local" { 100 } else { 5 },
                     billing: billing.into(),
                     expires_at: None,
+                    spare: None,
                 },
             );
         }

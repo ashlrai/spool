@@ -51,13 +51,14 @@ function factory(){
     swap_total_bytes:2*gb,swap_used_bytes:0,swap_in_bytes_per_sec:0,swap_out_bytes_per_sec:0,commit_limit_bytes:null,
     commit_used_bytes:null,disk_free_bytes:9*gb,disk_available_bytes:(offset?31:29)*gb,disk_total_bytes:128*gb,disk_pressure:'normal',
     memory_pressure:'normal',pressure:'normal'})
-  const machine={sample:sample(0),workers:['codex'],fresh:true,scan_failed:false,trend:[sample(20),sample(0)],
+  const machine={sample:sample(0),workers:['codex'],fresh:true,scan_failed:false,trend:[sample(20),sample(0)],idle_models:[] as string[],
     disk_forecast:{bytes_per_hour:7*gb,full_at:now+4*3600}}
   const kept=(freed=0)=>({leftovers:false,since:now-7200,grew:{checks:3*gb,work:-gb},look:{version:1,observed_at:now,complete:true,busy:false,
     refused:{'~/old':'is not there'},kinds:{checks:{items:9,bytes:23*gb,removable:20*gb,freed},caches:{items:0,bytes:0,removable:0,freed:0},
       work:{items:2,bytes:gb,removable:gb,freed:0},leftovers:{items:80,bytes:210*gb,removable:36*gb,freed:0}}}})
   const stores={local:kept(),studio:kept(),offline:{leftovers:false,look:null}}
-  const compute={...header,machines:{local:machine,studio:{...machine,sample:sample(130),trend:[sample(130)],workers:[],fresh:false}} as Record<string,object>}
+  const compute={...header,machines:{local:machine,studio:{...machine,sample:sample(130),trend:[sample(130)],workers:[],fresh:false}} as Record<string,object>,
+    spool:{cores_in_use:5,cores_allowed:6,cores_left:2,work_waits:true}}
   const calls:Operation[]=[]
   const state={workspace,snapshot,models,releases,compute,calls,policy:policy as Maintenance|null,changed:false,maintenanceBusy:false,lost:false,last:null as unknown,
     news:{checked_at:0,unread:0,findings:[],sources:[]} as News}
@@ -107,13 +108,17 @@ function factory(){
         workspace.maintenance=req.policy?approval:null
         return workspace
       case 'maintain':return {version:1,status:'deferred',reason:'busy'}
+      case 'compute':{
+        const allowed=req.cores||6
+        if(req.cores!==undefined)compute.spool={cores_in_use:0,cores_allowed:allowed,cores_left:8-allowed,work_waits:false}
+        return compute
+      }
       case 'work':
         Object.assign(snapshot.queue,{consumer_active:true,kept:req.keep?{error:null}:null})
         return {}
       case 'control':
         Object.assign(snapshot.queue,{consumer_active:false,kept:null})
         return {}
-      case 'compute':return compute
       case 'topology':return {...header,nodes:[],edges:[]}
       case 'keys':return {keys:[],accounts:[]}
       case 'storage':
@@ -361,6 +366,28 @@ test('one computer stands without a list, and before the first check the page as
   await expect(page.getByText('Not read yet.')).toBeVisible()
   await expect(page.locator('.computeView .empty')).toHaveCount(1)
   await expect(page.locator('.computeView')).not.toContainText('—')
+})
+
+test('the page says what Spool takes of this computer, and a person sets how much that may be',async({page,fixture})=>{
+  const words='oMLX holds 18.8 GB of memory and has not worked for 3h 12m. Quit it to get that back.'
+  fixture.compute.machines.local={...fixture.compute.machines.local,idle_models:[words]}
+  await page.goto('/')
+  await visit(page,'Compute')
+  await expect(page.getByRole('region',{name:'This computer details'})).toContainText(words)
+  const work=page.getByRole('region',{name:'Checks and builds'}),cores=work.getByRole('combobox',{name:'Cores for checks and builds'})
+  await expect(work).toContainText('Those of Spool use 5 of 6 cores now and leave 2 free. Some wait until there is room.')
+  await expect(cores.locator('option')).toHaveCount(8)
+  await expect(cores.locator('option:checked')).toHaveText('6 cores, as usual')
+  await work.scrollIntoViewIfNeeded()
+  await shot(page,'compute-work')
+  await cores.selectOption('1 core')
+  await expect(work).toContainText('Those of Spool use 0 of 1 core now and leave 7 free. What you do')
+  await cores.selectOption('8 cores')
+  await expect(work).toContainText('Those of Spool use 0 of 8 cores now. What you do')
+  await cores.selectOption('6 cores, as usual')
+  await expect(work).toContainText('0 of 6 cores')
+  expect(fixture.calls.flatMap(c=>c.op==='compute'&&c.cores!==undefined?[c]:[])).toEqual(
+    [1,8,0].map(cores=>({op:'compute',refresh:false,cores})))
 })
 
 test('storage tells what takes the space and frees it on one computer when asked',async({page,fixture})=>{

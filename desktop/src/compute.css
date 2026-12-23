@@ -65,10 +65,12 @@
 .computeAxis {display:flex;justify-content:space-between;margin-left:calc(var(--compute-label) + var(--compute-gap));
   margin-right:calc(var(--compute-detail) + var(--compute-gap));font-size:11px;color:var(--soft)}
 .computeHistory .caption {margin-bottom:4px}
+.computeHistory~.caption {margin-top:12px}
 .computeFacts {border-top:1px solid var(--rule);margin-top:12px;padding:10px 0;flex-wrap:wrap;gap:6px 22px;font-size:11.5px;color:var(--soft)}
 .computeFacts b {padding-left:4px;font-weight:530}
 .computeNarrow {display:none}
 .storagePanel .sectionHead {margin-bottom:6px}
+.storagePanel select {padding:5px 9px;font-size:12.5px}
 .storagePanel .computeWarning {margin-top:10px}
 .storageMachines {border:1px solid var(--rule);border-radius:12px;margin-top:12px;overflow:hidden;font-size:12.5px}
 .storageMachine {padding:12px 15px;overflow-wrap:anywhere}

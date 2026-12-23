@@ -791,7 +791,7 @@ mod tests {
                 let running = past.map(|past| Running {
                     groups: vec!["api".into(), "fast".into()],
                     past,
-                    usual: 10_000,
+                    usual: Some(10_000),
                 });
                 let desk = Desk {
                     running: running.into_iter().collect(),

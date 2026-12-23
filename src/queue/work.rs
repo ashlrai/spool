@@ -406,7 +406,7 @@ fn running(slot: &Slot, history: &outcomes::History, ledger: &Ledger, at: u64) -
     Some(Running {
         groups: ledger.pending.get(&slot.entry.run)?.groups.clone(),
         past: at.saturating_sub(slot.entry.updated_at) * 1000,
-        usual: history.usual(&slot.family, slot.entry.action.as_ref()?, at)?,
+        usual: history.usual(&slot.family, slot.entry.action.as_ref()?, at),
     })
 }
 
@@ -581,20 +581,26 @@ fn prepare(
                 .insert(e.id.clone(), Blocked::new(&engine, ledger, at, at + 30));
             return Ok(None);
         };
-        if let Some(costs) = cache.history.costs(pool, &task.mission.family, at) {
-            engine.rank_queue_choice(&mut choice, &costs, ledger, at)?;
-            let desk = &mut cache.desk;
-            if let Some(waits) = engine.worth_waiting(&choice, &costs, ledger, at, desk)? {
-                let mut next = e.clone();
-                next.set(Status::Queued, None);
-                next.why = Some(waits.why.clone());
-                queue.replace(e, &next, None, None)?;
-                *desk.waiting.entry(waits.group.clone()).or_default() += waits.work;
-                let mut blocked = Blocked::new(&engine, ledger, at, waits.until);
-                blocked.waits = Some(waits);
-                cache.blocked.insert(e.id.clone(), blocked);
-                return Ok(None);
-            }
+        let costs = cache.history.costs(pool, &task.mission.family, at);
+        let (costs, desk) = (costs.as_ref(), &mut cache.desk);
+        let mut waits = None;
+        if let Some(costs) = costs {
+            engine.rank_queue_choice(&mut choice, costs, ledger, at)?;
+            waits = engine.worth_waiting(&choice, costs, ledger, at, desk)?;
+        }
+        if waits.is_none() {
+            waits = engine.stands_back(&choice, costs, ledger, at, desk)?;
+        }
+        if let Some(waits) = waits {
+            let mut next = e.clone();
+            next.set(Status::Queued, None);
+            next.why = Some(waits.why.clone());
+            queue.replace(e, &next, None, None)?;
+            *desk.waiting.entry(waits.group.clone()).or_default() += waits.work;
+            let mut blocked = Blocked::new(&engine, ledger, at, waits.until);
+            blocked.waits = Some(waits);
+            cache.blocked.insert(e.id.clone(), blocked);
+            return Ok(None);
         }
         peers.place(queue, &engine, &mut choice, ledger, at)?;
         choice.learn_retries = opts.learn
@@ -633,7 +639,7 @@ struct Checks {
 // Include projected debits and slots. An already-passing peer releases its
 // slot without changing the durable ledger at all.
 struct Blocked {
-    /// Set when the job could start, but waits for a quicker agent.
+    /// Set when the job could start, but waits for a better agent.
     waits: Option<Waits>,
     until: u64,
     off: BTreeSet<String>,

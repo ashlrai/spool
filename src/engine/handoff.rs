@@ -376,6 +376,7 @@ impl Engine<'_> {
         } else {
             None
         };
+        let missed = |key: &str| misses(rec, key, step, "writer").1 > 0;
         routes.sort_by_cached_key(|(id, a)| {
             let key = &a.writer;
             let resource = &pool.resources[key];
@@ -394,7 +395,7 @@ impl Engine<'_> {
                     )
                 });
             (
-                misses(rec, key, step, "writer").1 > 0,
+                missed(key),
                 !(learned == Some(id.as_str()) && cost(key) <= cost(&initial.writer)),
                 !fresh,
                 !alternative,
@@ -406,9 +407,16 @@ impl Engine<'_> {
                 std::cmp::Reverse(included.then_some((pace.next_hour, pace.expiring_windows))),
             )
         });
+        // A model that is spare comes after the last plan that may still answer.
+        let plans = routes
+            .iter()
+            .rposition(|(_, a)| self.plan(a) && !missed(&a.writer));
+        routes[..plans.map_or(0, |last| last + 1)]
+            .sort_by_key(|(id, a)| *id != &rec.action && self.spare(a));
 
         let mut pending: Vec<Vec<&str>> = Vec::new();
         let mut had_rejection = false;
+        let mut plan_busy = false;
         let mut unaffordable: Option<u64> = None;
         let mut seen = BTreeSet::new();
         let mut cheapest = teams
@@ -476,6 +484,16 @@ impl Engine<'_> {
                 pending.push(vec![key]);
                 continue;
             }
+            // The job comes back once a plan has a place or the computer has room.
+            // Outside of a queue nobody would bring it back.
+            if name != &rec.action
+                && self.spare(action)
+                && attempt.queue.is_some()
+                && (plan_busy || self.crowded(action, now()))
+            {
+                pending.push(vec![key]);
+                continue;
+            }
             let handoff = (name != &rec.action).then(|| {
                 json!({
                     "step":step, "initial_action":rec.action, "action":name, "writer":key,
@@ -513,6 +531,7 @@ impl Engine<'_> {
             if rejected(rec, key) {
                 had_rejection = true;
             } else {
+                plan_busy |= self.plan(action) && self.busy(keys)?;
                 // A preflight decline or quota pause might clear later.
                 pending.push(vec![key]);
             }
