@@ -15,13 +15,17 @@ use std::{
 /// Nobody can read what is left of these plans, so a person raises it.
 const LIMIT: u64 = 20;
 
-/// The app also reads the name of its picture there, the `mark`.
 #[derive(Deserialize)]
 pub struct Agent {
     pub id: String,
     pub name: String,
+    /// Where it is not the name itself.
+    pub maker: Option<String>,
+    /// Its picture in the catalog of the app.
+    pub mark: String,
     /// How the worker asks it: `acp` or `command`. None for the workers of our own.
     pub kind: Option<String>,
+    /// Only one agent has it, so a program in a pool tells which agent it is.
     pub program: Option<String>,
     #[serde(default)]
     pub args: Vec<String>,
@@ -40,6 +44,12 @@ pub static ALL: LazyLock<Vec<Agent>> =
 
 pub fn get(id: &str) -> Option<&'static Agent> {
     ALL.iter().find(|agent| agent.id == id)
+}
+
+/// Every agent with a program of its own, and the name of that.
+pub fn programs() -> impl Iterator<Item = (&'static str, &'static str)> {
+    let each = |agent: &'static Agent| Some((agent.id.as_str(), agent.program.as_deref()?));
+    ALL.iter().filter_map(each)
 }
 
 /// What `--connect` takes.
