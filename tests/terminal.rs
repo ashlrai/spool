@@ -410,6 +410,37 @@ fn a_reader_that_left_ends_a_watch_without_an_error() {
 }
 
 #[test]
+fn a_watch_writes_one_line_per_json_report() {
+    let dir = tempfile::tempdir().unwrap();
+    let (code, shown) = run(dir.path(), false, &["up", "demo"]);
+    assert_eq!(code, 0, "{shown}");
+    let (mut ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+    let mut watch = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .args(["--pool", "demo/pool.json", "usage", "--watch", "60"])
+        .env("XDG_CONFIG_HOME", dir.path().join("config"))
+        .current_dir(dir.path())
+        .stdout(std::os::fd::OwnedFd::from(theirs))
+        .spawn()
+        .unwrap();
+    use std::io::Read;
+    ours.set_read_timeout(Some(std::time::Duration::from_secs(1)))
+        .unwrap();
+    let mut report = Vec::new();
+    let mut byte = [0];
+    while ours.read(&mut byte).unwrap() == 1 {
+        if byte[0] == b'\n' {
+            break;
+        }
+        report.push(byte[0]);
+    }
+    serde_json::from_slice::<Value>(&report).unwrap();
+    let extra = ours.read(&mut byte).unwrap_or(0);
+    watch.kill().unwrap();
+    watch.wait().unwrap();
+    assert_eq!(extra, 0, "the report is followed by more output");
+}
+
+#[test]
 fn a_mistake_with_a_closed_error_stream_still_returns_the_error_code() {
     let (ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
     drop(ours);
