@@ -435,7 +435,10 @@ class Email:
         self.imap, self.smtp = setup.get("imap") or hosts[0], setup.get("smtp") or hosts[1]
         if not self.imap or not self.smtp:
             raise Trouble("unknown_mail_server")
-        self.tagged = f"{name}+spool-{setup['tag'].lower()}@{domain}"
+        tag = setup["tag"].lower()
+        if not re.fullmatch(r"[a-z0-9]+", tag):
+            raise Trouble("bad_person")
+        self.tagged = f"{name}+spool-{tag}@{domain}"
         # A cursor from before generations were stored is just the UID.
         self.validity, self.after, self.misses = None, 0, {}
         raw = setup.get("cursor")

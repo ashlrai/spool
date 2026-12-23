@@ -211,6 +211,10 @@ class ChatTests(unittest.TestCase):
         # With no text, a phone's subject line is the message.
         self.assertEqual(box.parse(self.letter(box, body="", Subject="pause"))["text"], "pause")
 
+    def test_a_mail_tag_cannot_change_the_search_command(self):
+        for tag in ('injected" OR 1:', "injected\r\nNOOP", "injectedtag\\"):
+            self.trouble("bad_person", lambda: chat.Email(dict(EMAIL, tag=tag)))
+
     def test_html_only_mail_keeps_the_words_and_drops_marked_quotes(self):
         box = chat.Email(EMAIL)
         html = """<html><head><title>unlink</title><style>pause { color: red }</style>
