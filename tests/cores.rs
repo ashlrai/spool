@@ -300,3 +300,28 @@ fn a_shared_check_only_gets_the_cores_it_locked() {
     let start = format!("check 1 {}", nice().max(5));
     assert_eq!(place.log(), [&*start, "end", &*start, "end"]);
 }
+
+#[test]
+fn a_check_locks_only_the_cores_it_keeps() {
+    let place = Place::new();
+    fs::remove_file(place.path("app/b.txt")).unwrap();
+    let check = [NOTE, "echo end >> \"$LOG\""].concat();
+    let groups = json!([{"id":"c","each":"{name}.txt","needs":["*.txt"],"env":["LOG"],
+        "cores":1,"run":["sh","-c",check,"check"]}]);
+    let files = json!({"version":1,"groups":groups}).to_string();
+    fs::write(place.path("app/checks.json"), files).unwrap();
+    let set = place.json("pool", &["compute", "--cores", "4"]);
+    assert_eq!(set["spool"]["cores_allowed"], 4);
+    let dir = place.path("cache/spool/cores");
+    let _ = fs::remove_dir_all(&dir);
+    let said = place.json("app", &["check", "--all"]);
+    assert_eq!(said["ran"], 1);
+    let cores = fs::read_dir(&dir).unwrap().filter(|entry| {
+        let name = entry.as_ref().unwrap().file_name();
+        name.to_str()
+            .is_some_and(|name| name.parse::<usize>().is_ok())
+    });
+    assert_eq!(cores.count(), 1, "opened every allowed core");
+    let start = format!("check 1 {}", nice().max(5));
+    assert_eq!(place.log(), [&*start, "end"]);
+}

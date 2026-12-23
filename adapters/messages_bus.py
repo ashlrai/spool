@@ -64,7 +64,7 @@ def packet(args, action, reviewed=None):
         raise Hold("invalid_packet") from None
     if reviewed is not None:
         # The reviewed packet already passed every check below.
-        check(row == reviewed)
+        check(row == reviewed and type(row["version"]) is int)
         return reviewed
     check(isinstance(row, dict) and row.keys() == FIELDS and type(row["version"]) is int
           and row["version"] == 1)

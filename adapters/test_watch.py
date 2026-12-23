@@ -188,6 +188,12 @@ class WatchTests(unittest.TestCase):
         )
         self.assertNotIn("add PRIVATE", self.calls.read_text())
 
+    def test_touch_during_inspection_still_submits(self):
+        self.mock_spool(after="if action == 'inspect': source.touch()")
+        (first,) = self.once()
+        self.assertEqual(first["event"], "queued")
+        self.assertEqual(self.calls.read_text().count("add"), 1)
+
     def test_drift_stops_submission(self):
         for path in (self.guard, self.pool, self.mission, self.controller):
             with self.subTest(path=path.name):

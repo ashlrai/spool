@@ -1123,6 +1123,19 @@ fn history_rejects_a_dangling_runs_symlink() {
 }
 
 #[test]
+fn history_reports_a_locked_uncertain_turn_as_running() {
+    let f = Fixture::new();
+    f.write("primary", "lost");
+    assert_eq!(f.cli(LEAD, TURN, 1)["status"], "uncertain");
+    let lock = f.lock_turn();
+    let active = f.cli(HISTORY, "", 0)["turns"][0].clone();
+    assert_eq!(active["status"], "running");
+    assert!(active["resume"].is_null());
+    drop(lock);
+    assert_eq!(f.cli(HISTORY, "", 0)["turns"][0]["status"], "uncertain");
+}
+
+#[test]
 fn history_builds_no_receipt_for_turns_older_than_the_limit() {
     let f = Fixture::new();
     for id in ["first", "second", "third"] {

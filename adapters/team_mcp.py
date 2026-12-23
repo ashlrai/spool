@@ -557,13 +557,17 @@ class Server:
                         packet = error(None, -32700, "Parse error")
                     if packet is not None:
                         self.write(packet)
+            if not self.disconnected:
+                self.jobs.put(None)
+                worker.join()
         finally:
             with self.lock:
                 self.disconnected = True
                 for event in self.pending.values():
                     event.set()
-            self.jobs.put(None)
-            worker.join()
+            if worker.is_alive():
+                self.jobs.put(None)
+                worker.join()
 
 
 class Options(argparse.ArgumentParser):

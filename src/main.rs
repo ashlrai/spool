@@ -775,7 +775,7 @@ fn app(cli: Cli) -> Result<Value> {
                     } else {
                         format!("{value}\n")
                     };
-                    match writeln!(std::io::stdout().lock(), "{text}") {
+                    match write!(std::io::stdout().lock(), "{text}") {
                         // A reader such as `head` may leave early. The reports so far count.
                         Err(err) if err.kind() == std::io::ErrorKind::BrokenPipe => {
                             return Ok(Value::Null);

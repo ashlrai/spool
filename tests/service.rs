@@ -7,7 +7,7 @@ mod support;
 use serde_json::{Value, json};
 use std::{
     fs::{self, File},
-    os::unix::fs::{PermissionsExt, symlink},
+    os::unix::fs::{MetadataExt, PermissionsExt, symlink},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     thread,
@@ -936,6 +936,23 @@ fn starting_a_waiting_command_again_keeps_it_waiting() {
 
     fs::remove_file(place.at("hold")).unwrap();
     place.until("end of the queue", || place.kept().is_empty());
+    place.end();
+}
+
+#[test]
+fn starting_the_same_command_again_leaves_the_sign_in_entry_in_place() {
+    let place = Place::new();
+    place.start("usage --watch 60");
+    let entry = place.entries()[0].clone();
+    let mut inode = fs::metadata(&entry).unwrap().ino();
+    let mut replacements = 0;
+    for _ in 0..2 {
+        place.start("usage --watch 60");
+        let now = fs::metadata(&entry).unwrap().ino();
+        replacements += usize::from(now != inode);
+        inode = now;
+    }
+    assert_eq!(replacements, 0);
     place.end();
 }
 

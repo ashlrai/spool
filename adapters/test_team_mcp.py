@@ -299,6 +299,17 @@ print(json.dumps(packet))
                                request("alive", "ping"))
         self.assertEqual([r["id"] for r in result], ["alive"])
 
+    def test_eof_drains_queued_calls_before_closing(self):
+        def slow_call(name, fields, cancelled, checked=None):
+            if cancelled.wait(timeout=0.05):
+                raise ValueError()
+            return {"ok": True}
+
+        self.native.call.side_effect = slow_call
+        [reply] = self.exchange(call(1, "inbox"))
+        self.assertEqual(reply["id"], 1)
+        self.assertFalse(reply["result"]["isError"])
+
     def test_a_page_is_named_and_a_question_cannot_become_an_option(self):
         ask = lambda name, **fields: m.arguments("spool_" + name, fields, "alice")[0]
         self.assertEqual(ask("docs"), ["docs"])
