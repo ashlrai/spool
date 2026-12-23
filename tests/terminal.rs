@@ -549,7 +549,8 @@ fn activity_says_why_the_last_failed_call_ended_and_where_to_look() {
         fs::create_dir_all(&slow).unwrap();
         fs::write(slow.join("record.json"), record.to_string()).unwrap();
     }
-    let args = ["--pool", "demo/pool.json", "activity"];
+    // The demo has more calls than a short list, and they can end in the same second.
+    let args = ["--pool", "demo/pool.json", "activity", "--all"];
     let (code, shown) = run(dir.path(), true, &args);
     assert_eq!(code, 0, "{shown}");
     let told = "a: it ran out of time (see spool status q-slow)";
