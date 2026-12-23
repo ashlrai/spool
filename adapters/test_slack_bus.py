@@ -348,6 +348,24 @@ class SlackTests(unittest.TestCase):
         connected.assert_not_called()
         api.assert_not_called()
 
+    def test_blank_or_control_posts_hold_before_claiming_or_calling_slack(self):
+        for bad in ("", "   \n\t", "hello\x1b[2J", "hello\u202eops", None):
+            packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", text=bad, expect="2" * 64)
+            calls = []
+
+            def call(action, msg, digest=None, data=None, **kw):
+                calls.append(action)
+                return packet
+
+            local = SimpleNamespace(call=call)
+            with self.subTest(text=bad), patch.object(bus, "connected") as connected, \
+                    patch.object(bus, "api") as api:
+                with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
+                    bus.publish(local, TOKEN, "issue", packet["expect"], USER)
+                self.assertEqual(calls, ["preview"])
+                connected.assert_not_called()
+                api.assert_not_called()
+
     def test_unescaped_post_receipts_hold_as_changed_body(self):
         for text in ("a < b && c > d <!channel>", "check &lt;!channel&gt;"):
             packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", text=text, expect="2" * 64)

@@ -512,3 +512,31 @@ fn changed_candidate_skips_git() {
         .unwrap_or(0);
     assert_eq!(calls, 0);
 }
+
+#[test]
+fn missing_or_symlink_lock_says_how_to_continue() {
+    let tmp = project();
+    let root = tmp.path();
+    let lock = root.join(RUN).join("lock");
+    let explained = || {
+        let out = spool(root, "patch");
+        assert_eq!(out.status.code(), Some(2));
+        assert!(out.stdout.is_empty(), "partial patch emitted");
+        let error = String::from_utf8(out.stderr).unwrap();
+        assert!(
+            error.contains("run lock is missing or unreadable"),
+            "{error}"
+        );
+        assert!(
+            error.contains("restore lock or run again with a new --id"),
+            "{error}"
+        );
+    };
+    fs::remove_file(&lock).unwrap();
+    explained();
+    symlink(root.join(RECORD), &lock).unwrap();
+    explained();
+    fs::remove_file(&lock).unwrap();
+    fs::write(&lock, "").unwrap();
+    assert!(spool(root, "patch").status.success());
+}

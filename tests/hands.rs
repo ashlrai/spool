@@ -306,6 +306,39 @@ fn computer_only_status_needs_no_pool_and_reports_no_workers() {
 }
 
 #[test]
+fn hands_status_with_host_refuses_worker_run_and_folder_options() {
+    let project = Project::new();
+    for args in [
+        &[
+            "hands",
+            "--worker",
+            "maker",
+            "status",
+            "--host",
+            "desk.invalid",
+        ][..],
+        &["hands", "--run", "r1", "status", "--host", "desk.invalid"][..],
+        &["hands", "--in", ".", "status", "--host", "desk.invalid"][..],
+        &["hands", "--shared", ".", "status", "--host", "desk.invalid"][..],
+        &[
+            "hands",
+            "--through",
+            ".",
+            "status",
+            "--host",
+            "desk.invalid",
+        ][..],
+    ] {
+        let (code, _, why) = project.spool(args);
+        assert_ne!(code, 0, "{args:?}");
+        assert!(
+            why.contains("--host does not take worker, run or folder options"),
+            "{args:?}: {why}"
+        );
+    }
+}
+
+#[test]
 fn the_operator_can_stop_only_the_named_peer_without_a_peer_pool() {
     let project = Project::new();
     let root = project.path();
