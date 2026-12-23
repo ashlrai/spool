@@ -553,17 +553,10 @@ class Email:
                     self.misses[uid] = self.misses.get(uid, 0) + 1
                     if self.misses[uid] < self.fetches:
                         break
-                    self.after = uid
-                    self.misses.pop(uid, None)
-                    yield dict(event="cursor", cursor=self.position())
-                    continue
                 self.misses.pop(uid, None)
                 self.after = uid
-                row = self.parse(raw)
-                if row:
-                    yield dict(row, cursor=self.position())
-                else:
-                    yield dict(event="cursor", cursor=self.position())
+                row = self.parse(raw) if raw is not None else None
+                yield dict(row or dict(event="cursor"), cursor=self.position())
             else:
                 if nxt - 1 > self.after:
                     self.after = nxt - 1
