@@ -1,7 +1,7 @@
 import { type Page } from '@playwright/test'
 import { expect, test, visit } from './app'
 import { join } from 'node:path'
-import type { Operation, Reading, Snapshot } from '../src/types'
+import type { Account, Limit, Operation, Reading, Snapshot } from '../src/types'
 
 // Synthetic allowances only. No engine, account or provider is contacted.
 async function usage(page:Page,theme:'light'|'dark'='light',more:(row:(bps:number|null,hours:number,error?:string|null)=>Reading)=>Partial<Snapshot>=()=>({})){
@@ -69,6 +69,26 @@ test('an exhausted allowance is bare and a missing reading is never shown as zer
   await expect(rack).not.toContainText('GLM')
   // One line for each reason, in the words of Everything.
   await expect(page.locator('.unreadNote')).toHaveText(['GLM 5 hours, GLM weekly: usage was never read','Claude Duet weekly: last reading is too old'])
+})
+
+test('Usage opens with the allowance that is gone first',async({page})=>{
+  const now=Math.floor(Date.now()/1000), limit=(state:Limit['state'],more:Partial<Limit>={}):Limit=>({id:state,name:'Weekly',state,...more})
+  const account=(name:string,...limits:Limit[]):Account=>({id:name,name,kind:'Subscription',state:'ready',groups:[],workers:[],limits})
+  const accounts=[account('One',limit('current')),account('Two',limit('current',{runs_out_at:now+7230})),account('Three',limit('current'),limit('current',{runs_out_at:now+1830})),account('Four',limit('used_up')),account('Five',limit('unread'))]
+  await usage(page,'light',()=>({accounts}))
+  const says=page.locator('.intro p'),again=()=>page.getByRole('button',{name:'Refresh usage and probes'}).click()
+  await expect(says.first()).toHaveText('Three runs out in 30m')
+  await expect(says.last()).toContainText('1 more runs out early. Four is used up. Read')
+  accounts.splice(1,2)
+  await again()
+  await expect(says.first()).toHaveText('Four is used up')
+  accounts.splice(1,1)
+  await again()
+  await expect(says.first()).toHaveText('Nothing runs out early')
+  // Where nothing was read, nothing is claimed.
+  accounts.splice(0,1)
+  await again()
+  await expect(page.locator('.lead')).toHaveCount(0)
 })
 
 test('each allowance says when it starts over and whether it lasts until then',async({page})=>{

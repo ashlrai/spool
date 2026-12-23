@@ -23,6 +23,7 @@ mod integrations;
 mod kit;
 mod lab;
 mod lead;
+mod leftover;
 mod mcp;
 mod meter;
 mod models;
@@ -35,6 +36,7 @@ mod overview;
 mod pace;
 mod patch;
 mod peer;
+mod prices;
 mod prove;
 mod providers;
 mod queue;
@@ -159,7 +161,7 @@ enum Command {
     Topology(topology::Options),
     /// See the plans, meters and models of each provider.
     Providers(providers::Options),
-    /// See the models of each account, and which of them does what best.
+    /// See each account's models, and which of them does what best.
     Models,
     /// See offers, and watch for a free Claude reset.
     Offers(offers::Options),

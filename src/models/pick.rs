@@ -249,7 +249,7 @@ impl Way<'_> {
 }
 
 /// The models that the tool of each account lists now, a row for each.
-pub(super) fn offered(pool: &Pool, ledger: &Ledger) -> Vec<Value> {
+pub(crate) fn offered(pool: &Pool, ledger: &Ledger) -> Vec<Value> {
     let ways = ways(pool, ledger);
     let mut rows: Vec<(&str, &str, Vec<&str>)> = vec![];
     for way in &ways {
@@ -265,7 +265,8 @@ pub(super) fn offered(pool: &Pool, ledger: &Ledger) -> Vec<Value> {
             efforts.push(effort);
         }
     }
-    let row = |(account, name, efforts)| json!({"account":account, "model":name, "efforts":efforts});
+    let row =
+        |(account, name, efforts)| json!({"account":account, "model":name, "efforts":efforts});
     rows.into_iter().map(row).collect()
 }
 

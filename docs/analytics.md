@@ -22,7 +22,8 @@ charts, in **Insights → Analytics**.
 | **Workers**, **Groups**, **Models** | A row for each |
 | **Trend** | A row for each day, in UTC. Only with `--all` |
 | **Current**, **Previous** | The same calls, split into those with the pool as it is now and those with an earlier version of it |
-| **Lead**, **Qualifications** | Questions to the [leader](lead.md) and tests of new models, which are in no other row |
+| **Lead** | Questions to the [leader](lead.md), which are in no other row |
+| **Spend** | [What all of it cost](#see-what-it-costs), in tokens and dollars |
 | **Coverage** | What could not be read or was left out |
 
 In a row:
@@ -44,13 +45,62 @@ Agents get different tasks, so a high share may only mean easy ones. To compare
 two ways of working on the same tasks, run an
 [experiment](protocol.md#compare-ways-of-working).
 
-It covers up to 365 days, starts with the newest runs and stops after 10,000 of them
-or 128 MiB. **Truncated** says when that happened. A run is saved after each of its
-calls, so a run last saved more than a day before the first day is not even read.
+It covers up to 365 days, starts with the newest runs and stops after 10,000 of them.
+**Truncated** says when that happened. A run is saved after each of its calls, so a run
+last saved more than a day before the first day is not even read.
 **Records** counts those that were, also when no call of theirs falls into these days.
 
 The names of your workers, accounts and models are in the report. Goals, code and
 replies are not.
+
+## See what it costs
+
+**Spend** adds up the tokens of all calls, also those of the leader and of tests, and what
+they cost at the public prices of the models' makers. Different kinds of money are never
+one number:
+
+- **Included** is an estimate. Your plans include this work, and with an API key it would
+  have cost about that much. With it you can compare models, and see what a plan is worth.
+- **Paid** went through an API key and **Credit** through API credits. The provider's
+  bill can still differ.
+- A model on your own computer costs nothing here.
+
+| Part | What it holds |
+| --- | --- |
+| **Accounts**, **Models**, **Jobs** | A row for each account, for each model with its effort and fast mode, and for each kind of job, which is the `family` of a mission |
+| **Outcomes** | What went into calls that passed the check, failed it, gave no usable answer or none at all |
+| **Per finished change** | For each kind of job, all it cost divided by the changes that passed, so failed tries count too. With the lines that such a change adds and removes |
+| **Per landed change** | The same for the newest 400 changes of a [project that improves itself](improve.md), with their reviews and all that did not land |
+| **Unpriced** | Calls without a price, and why |
+| **Days** | A row for each day, in UTC. Only with `--all` |
+
+**Input** is new input. **Cached** came from the cache, **Written** went into it, and **From
+cache** is the share of the first in all input. **Thinking** is a part of **Output**.
+
+What is known depends on the tool:
+
+| Tool | What it tells |
+| --- | --- |
+| Claude Code, also with GLM | Everything for each model, while it works |
+| Antigravity | Everything but the model, while it works |
+| Codex, Grok | Everything but the model, at the end. A call that fails tells nothing |
+| APIs and model servers | What their answer says |
+| [Other agents](providers.md#use-any-other-agent) | What they report for each answer of their model, if they do |
+| Devin | Nothing |
+
+- A model that the tool does not tell comes from its command, its settings or its list
+  of models, as [in every view](protocol.md#say-which-model-does-the-work).
+- Of a call that was stopped, only what it had told until then is counted.
+- A price for long contexts goes by the size of one request. Agents make many and tell
+  the sum, so for them the usual price counts, and it can be too low.
+- A call can use several models and then counts in the row of each. Its effort stands
+  only with its own model, not with those of its helpers.
+- An average leaves out jobs with a call that has no price.
+- Calls of older versions have only a total. Without its parts, or without the name of the
+  model, there is no price.
+
+The prices are in [`src/prices.json`](../src/prices.json), with the page of the maker and
+the day it was read. When a price changes, work from before keeps the old one.
 
 ## See where the time goes
 

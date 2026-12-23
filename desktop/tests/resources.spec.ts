@@ -27,7 +27,9 @@ test('each account shows by provider with its kind, computer, model, allowance a
     await desk.load(page)
     await visit(page,'Everything')
     const codex=row(page,'Codex subscription')
-    await expect(codex.locator('.rsWhat')).toHaveText('CodexThis computer')
+    // Where it runs is only said when that is not this computer.
+    await expect(codex.locator('.rsWhat')).toHaveText('Codex')
+    await expect(page.locator('.lead')).toHaveText('1 agent can work')
     await expect(codex.locator('.modelLine')).toHaveText('GPT-5.6')
     await expect(codex.locator('.modelLine [data-brand=openai]')).toBeVisible()
     // With all-in, a shift reads it before it starts the agent.
@@ -105,6 +107,7 @@ test('filters, search and the fleet map narrow the same list',async({page,native
   // The first line counts the agents. A computer only takes the state of its own.
   const state=page.getByRole('group',{name:'State'}).getByRole('button')
   await expect(state).toHaveText(['1 ready','4 not checked'])
+  await expect(page.locator('.lead')).toHaveText('1 agent can work')
   await state.first().click()
   await expect.poll(()=>shown(page)).toEqual(['Local model'])
   await expect(state.first()).toHaveAttribute('aria-pressed','true')
@@ -137,11 +140,11 @@ test('groups are moved by keyboard or mouse, hidden and kept, as a list or a gri
   await page.keyboard.press('ArrowUp')
   const grip=page.getByRole('button',{name:'Move Google, 2 of 5'})
   await expect(grip).toBeFocused()
-  // The card cuts off what stands over its edge, so the ring stays inside.
+  // The page cuts off what stands over its edge, so the ring stays inside.
   await expect(grip).toHaveCSS('outline-style','solid')
   expect(await grip.evaluate(e=>{
     const {outlineWidth,outlineOffset}=getComputedStyle(e)
-    return e.getBoundingClientRect().left-parseFloat(outlineWidth)-parseFloat(outlineOffset)-e.closest('.rsList')!.getBoundingClientRect().left
+    return e.getBoundingClientRect().left-parseFloat(outlineWidth)-parseFloat(outlineOffset)-e.closest('main')!.getBoundingClientRect().left
   })).toBeGreaterThanOrEqual(0)
   await page.keyboard.press('ArrowUp')
   await expect.poll(()=>groups(page)).toEqual(['Google','Anthropic','OpenAI','Local models','Your computers'])
@@ -256,6 +259,7 @@ test('whatever keeps an agent from work is said beside it in plain words, and on
   await expect(row(page,'agent-q').locator('.rsLeft')).toHaveText('0% leftRead 53m ago')
   await expect(row(page,'agent-r').locator('.rsLeft')).toHaveText(/^0% leftResets in 1h \d+m$/)
   await expect(row(page,'Codex').locator('.rsState')).toHaveText('Not in useSigned in')
+  await expect(row(page,'agent-m').locator('.rsWhat')).toHaveText('On studio')
   await expect(row(page,'studio').locator('.rsState')).toHaveText('Not seen latelyLast seen 2h 1m ago')
   await expect(page.getByRole('group',{name:'State'})).toHaveText('1 working1 ready1 busy1 not checked5 limited1 needs sign-in6 need a look1 not in use2 off')
   await row(page,'agent-i').locator('.rsName').click()

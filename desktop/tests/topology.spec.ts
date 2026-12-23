@@ -12,7 +12,7 @@ function graph(now:number,refreshed:boolean){
   add('host:Studio','Studio','stale',{observed_at:now-90000})
   add('worker:devin','devin','available',{provider:'devin'})
   add('worker:reviewer','reviewer','configured')
-  add('model:swe','SWE 2.1 High','observed',{provider:'devin',evidence:['Qualified model']})
+  add('model:swe','SWE 2.1 High','observed',{provider:'devin'})
   add('account:shared','Devin Pro','configured',{provider:'devin',reset_at:now+86500})
   add('window:week','Weekly','observed',{remaining_bps:refreshed?0:7433,observed_at:now-23,reset_at:now+800})
   add('window:past','Old reading','stale',{remaining_bps:9120,observed_at:now-2500})
@@ -86,6 +86,7 @@ async function boot(page:Page,prepare:(s:Snapshot)=>void=fleet,trusted=true){
     if(frame.token!==token)errors.push('Wrong factory')
     if(r.op==='history')return {turns:[],unreadable:0}
     if(r.op==='snapshot')return snapshot
+    if(r.op==='models')return {work:[]}
     if(r.op==='keys'&&trusted)return {keys:[],accounts:[]}
     if(r.op!=='topology'&&r.op!=='integrations'){errors.push(r.op);return null}
     calls.push(r)

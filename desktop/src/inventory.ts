@@ -156,7 +156,7 @@ function found(s:Snapshot,report:TopologyReport):Row[]{
   const home=(n:TopologyNode,deep=true):string|null=>{
     const all=links.get(n.id)!,host=all.find(l=>l.node.kind==='host')
     const parent=deep&&all.find(l=>l.relation==='exposes'&&!l.out)
-    return host?host.node.label:parent?home(parent.node,false):null
+    return host?hostName(host.node.label):parent?home(parent.node,false):null
   }
   return report.nodes.flatMap((node):Row[]=>{
     const {surface,provider=''}=node,tied=links.get(node.id)!,hosted=node.id.startsWith('computer:agent:')
@@ -187,7 +187,7 @@ function computers(s:Snapshot,report:TopologyReport|null):Row[]{
     const [mode,state]:[Mode,string]=here.some(([k,w])=>workerState(s,k,w)==='Working')?['working','Working']:
       id==='local'?['ready','Ready']:nodeStates[node?.state??'']??['idle','Not checked']
     const [load,threads]=node?.evidence.find(line=>line.includes('CPU'))?.split(' · ')??[]
-    return {key:'host:'+id,name:node?.label??hostName(id),kind:'computer',owner:'computers',mark:'',tool:'',host:null,mode,state,why:node&&noteOf(node,null,s.as_of),node,
+    return {key:'host:'+id,name:hostName(node?.label??id),kind:'computer',owner:'computers',mark:'',tool:'',host:null,mode,state,why:node&&noteOf(node,null,s.as_of),node,
       detail:here.length===1?'1 agent':here.length+' agents',left:load?{share:null,text:load,title:threads,at:null}:undefined,words:[]}
   })
 }

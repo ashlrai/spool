@@ -23,43 +23,18 @@ type Breaks=Record<string,{rule:Rule;where:string;say:string}>
 // How often a view breaks a rule today. A number may only go down: whoever repairs something writes the lower one here.
 // A new view begins with what the parts it uses still break.
 const today:Record<string,Partial<Record<Rule,number>>>={
-  Frame:{size:15, weight:9, distance:31, press:2},
-  Home:{size:13, weight:15, distance:30, press:2},
-  Live:{size:9, weight:7, distance:17, rows:1, box:1, press:3},
-  Queue:{size:8, weight:5, contrast:1, distance:19, rows:1, press:1},
-  Changes:{size:4, weight:2, distance:11, press:1},
-  Everything:{size:15, weight:3, contrast:2, distance:18, press:6},
-  Usage:{size:5, weight:7, distance:15, press:2},
-  Compute:{size:22, weight:12, distance:23, press:1},
-  Connections:{size:8, weight:6, contrast:0, distance:16, press:1},
-  Routes:{size:1, weight:4, distance:9, press:1},
-  'Shared memory':{size:8, weight:5, distance:13, filled:1, press:1},
-  Network:{size:14, weight:4, contrast:1, distance:27, press:2},
-  Analytics:{size:11, weight:13, distance:38, line:1, press:8},
-  Improve:{size:19, weight:10, distance:34, line:1, filled:1},
-  Updates:{size:20, weight:9, contrast:1, distance:44, filled:2, press:3},
-  Contribute:{size:6, weight:2, contrast:1, distance:14, line:1},
-  'Sign-ins':{size:9, weight:5, distance:17},
-  Mailbox:{size:7, weight:5, distance:14, filled:1, press:1},
-  Members:{size:9, weight:4, distance:14, filled:1, press:3},
-  'New job':{size:2, weight:2, distance:10, line:1, press:1},
-  Settings:{size:4, weight:3, contrast:1, distance:16, line:2, press:2},
-  'Phone access':{size:2, weight:2, distance:15, press:1},
-  'Switch factory':{weight:2, distance:12},
-  'Leader order':{size:6, weight:1, distance:14, line:1},
-  Agent:{size:12, weight:2, distance:16, press:2},
-  Search:{size:4, distance:15, cut:1},
-  'Queue controls':{size:1, weight:1, distance:8},
-  Job:{size:6, weight:2, distance:14},
-  Notes:{size:4, weight:2, contrast:1, distance:15},
-  Trace:{size:10, weight:6, distance:26},
-  Patch:{size:3, weight:2, distance:22},
-  Tool:{size:7, weight:2, distance:13},
-  'New key':{size:1, weight:4, distance:18, line:1, press:1},
-  'New factory':{size:3, weight:3, distance:18, press:1},
-  Challenge:{size:6, weight:2, distance:18, press:1},
-  Customize:{size:7, weight:2, distance:14, press:2},
-  Welcome:{size:3, weight:1, distance:10},
+  Live:{size:7, weight:6, distance:9, rows:1, box:1, press:3},
+  Compute:{size:17, weight:11, distance:17},
+  Connections:{size:6, weight:1, distance:9},
+  'Shared memory':{size:5, weight:4, distance:7},
+  Network:{size:10, weight:3, distance:22, press:1},
+  Analytics:{size:4, weight:3, distance:24, line:1, press:8},
+  Improve:{size:15, weight:8, distance:21, line:1},
+  Updates:{size:12, weight:1, distance:29},
+  'Sign-ins':{size:6, weight:2, distance:13},
+  Mailbox:{size:5, weight:4, distance:8},
+  Members:{size:5, weight:4, distance:8, press:2},
+  Trace:{size:3, weight:3, distance:9},
 }
 /** What the factory says otherwise in a view. */
 const others:Record<string,Record<string,unknown>>={Welcome:{bootstrap:null},'Choose who answers':{snapshot:offered}}
@@ -90,6 +65,8 @@ const all:[name:string,part:string,open:(page:Page)=>Promise<void>][]=[
   ['New factory',dialog,then('Switch factory',/^Create a factory/)],
   ['Challenge',dialog,then('Contribute',/^An empty list/)],
   ['Customize','[aria-label="Customize Spool"]',page=>press(page,'Customize')],
+  ['Resource pool','.poolMenu',page=>press(page,'Arrange the resource pool')],
+  ['Account','.tip',async page=>{await page.mouse.move(0,0);await page.locator('.pool .account').first().hover()}],
   ['Welcome','main',async()=>{}],
 ]
 
@@ -121,10 +98,19 @@ for(const [name,part,open] of all)test(name,async({page})=>{
   if(report.length)throw Error(`${name} is further from desktop/DESIGN.md than before. Repair what is new, or as much of the old.\n`+report.join('\n'))
 })
 
+test('the details of an agent say with which model it does which work',async({page})=>{
+  await demo(page)
+  await visit(page,'opus')
+  const sheet=page.getByRole('dialog'), rows=sheet.locator('.formSection',{hasText:'Latest work'}).locator('.detail')
+  // What it left and what others do is not there.
+  await expect(rows).toHaveText(['Improve .rs filesOpus 5.6 high: 177 of 200 went well, about 36s eachTries Opus 5.6 extra high: 6 of 7 went well, about 58s each',
+    'ReviewOpus 5.6 high: 199 of 200 went well, about 11s each'])
+})
+
 test('each rule finds what breaks it, and only that',async({page})=>{
   await page.setContent(`<style>:root{--solid:#3f4bd1;font:430 13px/1.5 sans-serif}*{margin:0}ul{padding:0}main{background:linear-gradient(#fff,#fff)}button{height:32px;border:0;padding:0 12px;font:inherit}</style><main class="page">
     <p class="size" style="font-size:14px">Text</p><p class="weight" style="font-weight:700">Text</p><p class="contrast" style="color:#888">Text</p><p class="distance" style="padding:7px 8px">Text</p>
-    <ul class="rows"><li>Row<li>Row<li style="height:40px">Row</ul><p class="cut" style="width:30px;overflow:hidden;white-space:nowrap">A long name</p><p class="line" style="width:900px">${'Some words to read. '.repeat(20)}</p>
+    <ul class="rows"><li>Row<li>Row<li style="height:40px">Row</ul><p class="cut" style="width:30px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${'A long name. '.repeat(8)}</p><p class="line" style="width:900px">${'Some words to read. '.repeat(20)}</p>
     <div class="outer" style="border:1px solid"><p class="box" style="border:1px solid">Text</p></div><button style="background:var(--solid);color:#fff">First</button>
     <button class="filled" style="background:var(--solid);color:#fff">Second</button><button class="press" style="height:20px">Small</button></main>`)
   const found=Object.values(await page.evaluate(look,'main'))
@@ -160,7 +146,8 @@ async function look(part:string):Promise<Breaks>{
     if(px<big&&!(own?[22]:sizes).includes(px))note('size',e,px+' px, use '+(own?22:either(sizes,px)),says)
     if(!own&&!weights.includes(+s.fontWeight))note('weight',e,s.fontWeight+', use '+either(weights,+s.fontWeight),says)
     const wide=lines.map(l=>l.width), letters=Math.round(says.length/wide.reduce((a,b)=>a+b,0)*Math.max(...wide))
-    if(lines.length>1&&says.length>80&&letters>76)note('line',e,letters+' letters in a line',says)
+    // Where … cuts a line, it is still one line.
+    if(new Set(lines.map(l=>Math.round(l.top))).size>1&&says.length>80&&letters>76)note('line',e,letters+' letters in a line',says)
   }
 
   // Text on what is behind it, in each scheme. The lines and shadows that the app draws as pictures do not count.
@@ -215,7 +202,8 @@ async function look(part:string):Promise<Breaks>{
       if(!e.closest('[title]')&&!a.querySelector('[title]'))note('cut',e,'is cut and has no title',says)
       break
     }
-    const x=at.left+Math.min(at.width/2,20), y=at.top+at.height/2, front=document.elementsFromPoint(x,y)
+    // What lets a press through is never found at its own place.
+    const x=at.left+Math.min(at.width/2,20), y=at.top+at.height/2, front=css(e).pointerEvents==='none'?[]:document.elementsFromPoint(x,y)
     const cover=front.slice(0,Math.max(0,front.findIndex(h=>h.contains(e)||e.contains(h)))).find(h=>rgb(css(h).backgroundColor)[3]>.1)
     if(cover)note('cut',e,'is behind '+where(cover),says)
     if(at.right>innerWidth+1)note('cut',e,'leaves the window',says)
@@ -236,6 +224,8 @@ async function look(part:string):Promise<Breaks>{
   for(const e of filled.slice(1))note('filled',e,`is filled as well as “${filled[0].innerText.trim()}”: “${e.innerText.trim()}”`)
 
   for(const e of within('button,a[href],summary,select,input,[role=button],[role=tab],[role=switch]')){
+    // A link within a sentence is as high as its line.
+    if(e.matches('p a,li a'))continue
     const r=e.getBoundingClientRect(), x=r.left+Math.min(r.width/2,20), y=r.top+r.height/2
     const hit=(y:number)=>{const h=document.elementFromPoint(x,y);return !h||e.contains(h)||h.matches('label')&&h.contains(e)}
     if(r.height<27.5&&!(hit(y-13)&&hit(y+13)))note('press',e,`is ${Math.round(r.height)} px high`,(e as HTMLElement).innerText||e.getAttribute('aria-label')||'')

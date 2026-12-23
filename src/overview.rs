@@ -186,7 +186,8 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     )?;
     let ledger = Ledger::load(state)?;
     let at = now();
-    let usage = meter::snapshot(pool, &ledger, at, collectors)?;
+    let mut usage = meter::snapshot(pool, &ledger, at, collectors)?;
+    crate::leftover::add_report(pool, state, &mut usage);
     let doctor = health::diagnose(pool, p, &probes, &ledger, at)?;
     let queue = queue::activity(
         state,
@@ -299,6 +300,7 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
         "collectors":usage["collectors"],"accounts":accounts,
         "windows":usage["windows"],"groups":usage["groups"],
         "recovery_windows":crate::quota::recovery::Policy::supported_windows(pool),
+        "leftover":usage["leftover"],
         "pending_reservations":ledger.pending.len(),"workers":workers,"disabled_workers":disabled,
         "actions":pool.actions,"eligible_actions":actions,"mix":mix,"next":next,"message":message,
         "updates":upkeep::tools::waiting(state, pool),

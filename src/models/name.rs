@@ -307,6 +307,13 @@ pub(super) fn bare(id: &str) -> &str {
     named.or_else(last).unwrap_or(id)
 }
 
+/// What all ways to write the ID of one model have in common, and whether it is the
+/// model's fast mode.
+pub fn key(id: &str) -> (String, bool) {
+    let name = read(id);
+    (name.text.replace(" Preview", ""), name.fast)
+}
+
 fn is_day(part: &str) -> bool {
     part.len() == 8 && part.starts_with("20") && part.bytes().all(|b| b.is_ascii_digit())
 }
@@ -373,6 +380,12 @@ pub(super) fn read(id: &str) -> Name {
     }
 
     // `5-6` is version 5.6. The day an ID was made says nothing to people.
+    if let [.., year, month, day] = parts[..]
+        && year.starts_with("20")
+        && [year, month, day].map(str::len) == [4, 2, 2]
+    {
+        parts.truncate(parts.len() - 3);
+    }
     let number = |part: &&str| part.starts_with(|c: char| c.is_ascii_digit());
     let small = |part: &&str| part.len() < 3 && part.bytes().all(|b| b.is_ascii_digit());
     let mut words: Vec<String> = Vec::new();
@@ -451,6 +464,7 @@ mod tests {
             ("claude-opus-5-6-high", "Opus 5.6 high"),
             ("gpt-6.3-astra", "GPT-6.3-Astra"),
             ("gpt-6-3-astra-xhigh-fast", "GPT-6.3-Astra extra high, fast"),
+            ("gpt-5.5-2026-04-23", "GPT-5.5"),
             ("gpt-6.1-terra", "GPT-6.1 Terra"),
             ("gemini-4-neon-low", "Gemini 4 Neon low"),
             ("gemini-3.1-pro", "Gemini 3.1 Pro"),
@@ -467,6 +481,9 @@ mod tests {
             ("mlx-community/Qwen3.8-27B-4bit", "Qwen 3.8 27B 4bit"),
             ("/models/models--Qwen--Qwen3-8B/snapshots/0a1b", "Qwen 3 8B"),
             ("qwen3-max", "Qwen 3 Max"),
+            // These end in three words like the day above.
+            ("qwen3-20b-a3b-it", "Qwen 3 20B A3b It"),
+            ("qwen2.5-math-7b-it", "Qwen 2.5 Math 7B It"),
             // Nobody here knows these, so they stay as they are.
             ("o4-mini", "o4-mini"),
             ("deepseek-v3.2", "deepseek-v3.2"),
@@ -474,6 +491,19 @@ mod tests {
         ] {
             assert_eq!(words(id), text, "{id}");
         }
+    }
+
+    #[test]
+    fn one_model_has_one_key_however_its_id_is_written() {
+        for (id, other) in [
+            ("claude-opus-5-6[1m]", "anthropic/Claude-Opus-5.6-high"),
+            ("gpt-6-3-astra-xhigh-fast", "gpt-6.3-astra-fast"),
+            ("gemini-3.1-pro-preview", "gemini-3.1-pro"),
+        ] {
+            assert_eq!(key(id), key(other));
+        }
+        assert_ne!(key("gpt-6.3-astra-fast"), key("gpt-6.3-astra"));
+        assert_ne!(key("gpt-5.4-mini"), key("gpt-5.4"));
     }
 
     #[test]

@@ -541,7 +541,9 @@ impl History {
         let mut rows = vec![];
         for kind in kinds {
             let fleet = name::fleet(&self.picked(pool, &open, ledger, kind, at), ledger);
-            for (_, way) in self.tries.keys().filter(|(of, _)| of == kind) {
+            // Two that did a job together say nothing about one of them.
+            let alone = |(of, way): &&(String, String)| of == kind && !way.contains(", ");
+            for (_, way) in self.tries.keys().filter(alone) {
                 let sum = self.recent(kind, way, at);
                 let (worker, with) = name::told(way);
                 let (Some(now), Some(usual_ms)) = (fleet.get(worker), sum.ms.checked_div(sum.jobs))
@@ -967,6 +969,44 @@ mod tests {
             let told = history.took_over((&pool, &picked), "fast", &ledger, FAMILY, AT);
             assert_eq!(told.as_deref(), why, "{rows:?}");
         }
+    }
+
+    #[test]
+    fn a_person_sees_what_each_agent_uses_tries_and_left() {
+        let (pool, ledger) = tools();
+        let rows = results(&[
+            ("fast gpt-6.2-sol low", 9, 8, 30),
+            ("fast gpt-6.3-astra high", 3, 2, 40),
+            ("fast gpt-6.1 low", 9, 9, 10),
+            ("fast gpt-6.2-sol low, slow claude-opus-5-6", 4, 4, 10),
+            ("gone gpt-6.2-sol", 4, 4, 10),
+        ])
+        .work(&pool, &ledger, AT);
+        let row = |model: &str, state: &str, (jobs, succeeded, usual_ms): (u64, u64, u64)| {
+            json!({"kind":FAMILY, "worker":"fast", "model":model, "state":state,
+                "jobs":jobs, "succeeded":succeeded, "usual_ms":usual_ms})
+        };
+        assert_eq!(
+            rows,
+            [
+                row("GPT-6.1 low", "left", (9, 9, 10_000)),
+                row("GPT-6.2-Sol low", "used", (9, 8, 30_000)),
+                row("GPT-6.3-Astra high", "tried", (3, 2, 40_000)),
+            ]
+        );
+        let offered = pick::offered(&pool, &ledger);
+        let models: Vec<_> = offered
+            .iter()
+            .filter(|row| row["account"] == json!(pool.resources["fast"].group))
+            .map(|row| (&row["model"], &row["efforts"]))
+            .collect();
+        assert_eq!(
+            models,
+            [
+                (&json!("GPT-6.2-Sol"), &json!(["low", "high"])),
+                (&json!("GPT-6.3-Astra"), &json!(["high"])),
+            ]
+        );
     }
 
     #[test]

@@ -1,6 +1,6 @@
 import type { Page } from '@playwright/test'
 import type { ComputeSample } from '../src/Compute'
-import type { Account, ActivityCall, Job, Model, Operation, Reading, Snapshot, Trace, TraceCall, Worker } from '../src/types'
+import type { Account, ActivityCall, Did, Job, Limit, Model, Operation, Reading, Snapshot, Trace, TraceCall, Uses, Worker } from '../src/types'
 
 // A made-up factory that has something to show on every page, always at the same moment. No engine, account or provider is contacted.
 const now=1_790_000_000, minute=60, hour=3600, day=86400, gb=2**30
@@ -18,6 +18,22 @@ const workers:Record<string,Worker>={
   glm:agent('zai',['glm-week'],{signed_out:true}),qwen:agent('studio',[],{billing:'local',kind:'local_api',peer:'studio',model:'qwen-coder-30b'}),local:agent('cedar',[],{billing:'local',kind:'local_api',peer:'cedar',model:'gemma-12b'}),
 }
 const writers=['opus','grok','devin','agy','qwen','sonnet']
+const uses:Record<string,[name:string,more:string,mark:string]>={opus:['Opus 5.6','high','claude'],sonnet:['Sonnet 5.6','medium','claude'],codex:['GPT-6.3-Astra','medium','openai'],grok:['Grok 4.7','','grok'],agy:['Gemini 4 Neon','low','gemini'],
+  devin:['SWE 2.1','max','devin'],glm:['GLM 5.4','','zai'],qwen:['Qwen Coder 30B','','qwen'],local:['Gemma 12B','','gemma']}
+for(const [id,[name,more,mark]] of Object.entries(uses))workers[id].uses={name,more:more||null,words:(name+' '+more).trim(),title:(name+' '+more).trim(),exact:true,mark,model:'id-of-'+id,effort:more||null,fast:false,from:{model:'tool'}} satisfies Uses
+
+const windows={'claude-week':reading(5400,7*day,2*day+4000),'claude-short':reading(8100,5*hour,2*hour),'codex-primary':reading(0,7*day,3*day),'grok-week':reading(3100,7*day,4*day),
+  'google-week':reading(7700,7*day,6*day),'google-short':reading(600,5*hour,hour),'devin-pro-week':reading(9200,7*day,5*day),'glm-week':reading(10000,7*day,6*day)}
+const limit=(id:keyof typeof windows,name:string,more:Partial<Limit>={}):Limit=>{const left=windows[id].observed_remaining_bps!;return {id,name,state:left?'current':'used_up',percent_left:left/100,resets_at:windows[id].reset_at!,read_at:now-40,...more}}
+const accounts:Account[]=([['claude','Claude subscription','Anthropic','claude-code',['opus','sonnet'],[limit('claude-short','5 hours',{lasts_until_reset:true}),limit('claude-week','Weekly',{lasts_until_reset:true,tightest:true})]],
+  ['openai','Codex subscription','OpenAI','codex',['codex'],[limit('codex-primary','Weekly',{tightest:true})]],['xai','Grok subscription','xAI','grok',['grok'],[limit('grok-week','Weekly',{tightest:true,runs_out_at:now+32*hour})]],
+  ['google','Antigravity','Google','antigravity',['agy'],[limit('google-short','5 hours',{tightest:true,runs_out_at:now+14*minute}),limit('google-week','Weekly')]],['cognition','Devin','Cognition','devin',['devin'],[limit('devin-pro-week','Weekly',{lasts_until_reset:true,tightest:true})]],
+  ['zai','GLM Lite','Z.ai','zai',['glm'],[limit('glm-week','Weekly',{tightest:true})]],['studio','studio',undefined,'qwen',['qwen'],[]],['cedar','cedar',undefined,'gemma',['local'],[]]] as [string,string,string|undefined,string,string[],Limit[]][])
+  .map(([id,name,maker,mark,workers,limits])=>({id,name,maker,mark,workers,limits,kind:maker?'Subscription':'Local model',state:id==='zai'?'signed_out':id==='openai'?'used_up':'ready',groups:[id]}))
+for(const a of accounts)if(a.maker)for(const id of a.workers)Object.assign(workers[id],{account:a.name,provider:{'claude-code':'claude',antigravity:'agy',zai:'glm'}[a.mark!]??a.mark})
+// Two that no agent works with: an old reading, and one that was never read.
+accounts.push({id:'claude-duet',name:'Claude Duet',kind:'Persistent agent',maker:'Anthropic',mark:'claude-duet',state:'old',groups:[],workers:[],limits:[{id:'duet-week',name:'Weekly credit',state:'old',percent_left:74,resets_at:now+2*day,read_at:now-21*hour,tightest:true}]},
+  {id:'openai',name:'OpenAI organization',kind:'API credit',maker:'OpenAI',mark:'openai',state:'unread',never_read:true,fix:'page',groups:[],workers:[],limits:[{id:'openai-grant',name:'Credit',state:'unread',tightest:true}]})
 
 const areas=['csv-import','date-parser','search','invoices','login','export','tax-rules','printer','undo','shortcuts','backup','calendar','attachments-of-old-messages','themes','units']
 const job=(i:number,status:string,ago:number,more:Partial<Job>={}):Job=>{
@@ -32,8 +48,7 @@ const jobs=[...running,...waiting,job(16,'held',400,{writer:'agy',units:2,reason
 const solo=Object.fromEntries(Object.keys(workers).map(writer=>[writer,{readers:[],writer}]))
 const slots=(billing:string,used:number,limit:number,windows:string[]=[])=>({active:1,slots:4,used,limit,billing,windows,expires_at:null,paused_until:null})
 const snapshot:Snapshot={...head,all_in:true,live:true,status:'ok',message:'',next:'',pending_reservations:0,updates:2,recovery_windows:[],collectors:{},
-  windows:{'claude-week':reading(5400,7*day,2*day+4000),'claude-short':reading(8100,5*hour,2*hour),'codex-primary':reading(0,7*day,3*day),'grok-week':reading(3100,7*day,4*day),
-    'google-week':reading(7700,7*day,6*day),'google-short':reading(600,5*hour,hour),'devin-pro-week':reading(9200,7*day,5*day),'glm-week':reading(10000,7*day,6*day)},
+  accounts,windows,
   groups:{claude:slots('subscription',420,9000,['claude-week','claude-short']),openai:slots('subscription',610,9000,['codex-primary']),xai:slots('subscription',120,9000,['grok-week']),
     google:slots('subscription',75,9000,['google-week','google-short']),cognition:slots('subscription',40,9000,['devin-pro-week']),zai:slots('subscription',0,9000,['glm-week']),studio:slots('local',900,0),cedar:slots('local',300,0)},
   workers,disabled_workers:{haiku:{billing:'subscription',group:'claude',remote:false,windows:['claude-week']}},
@@ -84,12 +99,9 @@ const topology={...head,nodes:[...hosts.map(id=>({id:'host:'+id,kind:'host',labe
   ...['codex','claude','grok','ollama'].map(id=>({id:'tool:local:'+id,kind:'tool',label:id,provider:id,surface:'cli',state:id==='codex'?'signed_out':'signed_in',evidence:['found'],observed_at:now-900}))],
   edges:['codex','claude','grok','ollama'].map(id=>({from:'tool:local:'+id,to:'host:local',relation:'runs_on'}))}
 
-const models={...head,checks:{},release_checked_at:now-7200,release_fresh:true,release_failed:false,
-  releases:{version:1,observed_at:now-7200,providers:Object.fromEntries(['codex','agy','claude','glm','grok'].map(id=>[id,{ids:[id+'-next',id+'-small'],ok:true}]))},
-  sources:{codex:{fresh:true,failed:false,attempted_at:now-60,observed_at:now-3600,models:[{id:'gpt-made-up-1',channels:[]},{id:'gpt-made-up-2',channels:['default']}]},
-    claude:{fresh:true,failed:false,attempted_at:now-60,observed_at:now-3600,models:[{id:'claude-made-up-5',channels:['default']}]}},
-  tracks:Object.fromEntries([['codex','gpt-made-up-1','gpt-made-up-2'],['claude','claude-made-up-5',null]].map(([source,model,candidate])=>[source==='claude'?'opus':source,{source,disabled:false,model,candidate,pending:!!candidate,
-    verified_run:'model-'+sha(3),valid_until:now+20*hour,last_check:{at:now-2000,status:'verified',run:'model-'+sha(3),model}}]))}
+const did=(kind:string,worker:string,model:string,jobs:number,succeeded:number,usual_ms:number,state:Did['state']='used'):Did=>({kind,worker,model,state,jobs,succeeded,usual_ms})
+const models={...head,offered:[],work:[did('improve-rs','opus','Opus 5.6 high',200,177,36_000),did('improve-rs','opus','Opus 5.6 extra high',7,6,58_000,'tried'),did('improve-rs','opus','Opus 5.5 high',90,61,71_000,'left'),
+  did('review','opus','Opus 5.6 high',200,199,11_000),did('improve-py','grok','Grok 4.7',58,41,540_000)]}
 const providers={...head,settings:{grok_build:{configured:true}},machines:each(host=>host?null:{version:1,observed_at:now-600,cloud:null,grok:{version:1,observed_at:now-600,cli:'ok',cli_version:'0.9.1',usage:'missing',used_percent:null,reset_at:null,cloud_key:false,billing:'unknown'},
     devin:{version:1,observed_at:now-600,plan:'Pro',other:0,families:[{id:'made-up',tiers:{low:['made-up-small'],high:['made-up-large','made-up-larger']}}]}}),
   accounts:Object.fromEntries(Object.entries(snapshot.groups).map(([id,g])=>[id,{billing:g.billing,slots:g.slots,active:g.active,spent:g.used,limit:g.limit,windows:Object.fromEntries(g.windows.map(w=>[w,snapshot.windows[w]])),
@@ -97,7 +109,7 @@ const providers={...head,settings:{grok_build:{configured:true}},machines:each(h
 
 const stats=(n:number)=>({runs:n,reader_runs:n>>2,writer_runs:n,calls:n*2,writer_calls:n+(n>>1),reader_calls:n>>1,replies:n*2,checks:n,verified:Math.floor(n*.9),units:n*2,previous_calls:n,handoffs:n>>4,handoffs_in:n>>5,handoffs_out:n>>5,
   quota_pauses:n>>5,rejected:n>>4,uncertain:0,tokens:n*21_000,token_samples:n,latency_samples:n,p50_ms:74_000+n*40,p95_ms:310_000})
-const analytics=(days:number)=>({...head,days,since:now-days*day,workload:stats(900),current:stats(900),previous:stats(640),lead:stats(4),qualifications:stats(2),trend:Array.from({length:days},(_,i)=>({...stats(60+(i*37)%90),day_start:(Math.floor(now/day)-days+1+i)*day})),
+const analytics=(days:number)=>({...head,days,since:now-days*day,workload:stats(900),current:stats(900),previous:stats(640),lead:stats(4),trend:Array.from({length:days},(_,i)=>({...stats(60+(i*37)%90),day_start:(Math.floor(now/day)-days+1+i)*day})),
   workers:Object.fromEntries(writers.map((id,i)=>[id,stats(300>>i)])),groups:Object.fromEntries(['claude','xai','google','cognition','studio'].map((id,i)=>[id,stats(320>>i)])),models:Object.fromEntries(['claude-made-up-5','qwen-coder-30b'].map((id,i)=>[id,stats(300>>i)])),
   coverage:{records:900,unreadable:0,truncated:false,ungrouped_calls:0,unmodeled_calls:0,unattributed_units:0}})
 const traceSummary={...head,since:now-7*day,runs:420,unreadable:0,truncated:false,
@@ -124,7 +136,7 @@ const news={checked_at:now-3*hour,unread:1,read:{entries:3,found:2,by:'codex',un
   findings:[['breaking','The example flag is retired next month.','Use `--new-flag` before then.'],['feature','A call can say when its limit starts again.','Read it, so work ends before the limit does.']].map(([kind,summary,advice],i)=>({id:'finding-'+i,source:'codex',name:'Codex',title:'Release 1.'+i,at:now-4*day,url:'https://example.com/',kind,summary,advice,spool:!i,by:'codex',found_at:now}))}
 const release={status:'ready',managed:true,pending:false,installed:'0.4.0',staged:'0.4.1',staged_sha:'a'.repeat(40),source:false}
 const upkeep={...head,tools:['codex','claude','grok','gemini','ollama'],machines:each(software),current:'0.4.0',source_supported:true,maintaining:false,authorized:true,policy_sha256:sha(2),next_at:now+2*hour,
-  policy:{version:1,pool_sha256:hash,hosts:hosts,tools:['codex','claude'],models:true,qualify:true,integrations:true,cleanup:true,news:true,news_readers:['codex'],spool_cli:true,spool_desktop:true,source:false,interval_hours:6},
+  policy:{version:1,pool_sha256:hash,hosts:hosts,tools:['codex','claude'],integrations:true,cleanup:true,news:true,news_readers:['codex'],spool_cli:true,spool_desktop:true,source:false,interval_hours:6},
   last:{at:now-4*hour,retry:false,releases:null,storage:{local:{freed_bytes:12*gb}},updates:{local:{status:'complete',actions:[{tool:'codex',status:'updated'}]}}},releases:{cli:release,desktop:release}}
 const storage={...head,machines:each(host=>({leftovers:false,since:now-2*hour,grew:{checks:3*gb},look:{version:1,observed_at:now-600,complete:true,busy:false,refused:{},kinds:{checks:{items:9,bytes:(23-host*4)*gb,removable:20*gb,freed:0},caches:{items:2,bytes:4*gb,removable:0,freed:0},work:{items:2,bytes:gb,removable:gb,freed:0},leftovers:{items:80,bytes:21*gb,removable:6*gb,freed:0}}}}))}
 
