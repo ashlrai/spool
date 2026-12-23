@@ -58,14 +58,18 @@ The command after `--` checks the change. Without one, Spool checks itself with
 | `Cargo.toml` | `cargo test --locked` |
 | `go.mod` | `go test ./...` |
 | `package.json` | `npm test` |
-| `pyproject.toml` or `pytest.ini` | `pytest` |
+| `pytest.ini` or `pyproject.toml` with a `[tool.pytest]` table or subtable | `python3 -m pytest` |
 | `Makefile` | `make test` |
+| Other `pyproject.toml` | `python3 -m pytest` |
 
 A check may take 30 minutes.
 
 The check has no network in the sandbox and finds only packages that are on your computer
 already. Tests that need more do not pass there, so step 3 ends it. Name a smaller check then.
 Tests of Spool that start a server are such a case in the [sandbox for a Mac](sandbox.md#on-a-mac).
+
+The default sandbox gives each check a fresh writable cache for Go builds and tools that
+use `XDG_CACHE_HOME`, instead of writing to your home directory.
 
 ## What strangers can do with it
 
