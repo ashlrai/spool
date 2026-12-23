@@ -329,6 +329,21 @@ class Site(unittest.TestCase):
         self.assertNotIn("Open Anyway", text)
         self.assertIn("macOS asks once", text)
 
+    def test_a_mac_is_told_what_to_do_with_the_file_it_gets(self):
+        file = REPO / "site/release.json"
+        for ending, first in ((".app.zip", "Unzip it and move Spool to Applications."),
+                              (".dmg", "Open it and drag Spool into Applications.")):
+            apps = {target: app | {"url": app["url"].replace(".app.zip", ending).replace(".dmg", ending)}
+                    for target, app in RELEASE["apps"].items()}
+            try:
+                file.write_text(json.dumps(RELEASE | {"apps": apps}))
+                text = (build(REPO, "mac") / "index.html").read_text()
+            finally:
+                file.write_text(json.dumps(RELEASE))
+            self.assertIn(apps["aarch64-apple-darwin"]["url"], text)
+            self.assertEqual([words in text for words in ("Unzip it", "drag Spool")], [ending == ".app.zip", ending == ".dmg"])
+            self.assertIn(f'<p class="small">{first}', text)
+
     def test_only_a_computer_that_runs_the_app_is_offered_it(self):
         code = re.search(r"^function system.*?^}$", (SITE / "site.js").read_text(), re.S | re.M)[0]
         apple, touch = "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0", {"maxTouchPoints": 5}
