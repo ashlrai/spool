@@ -85,6 +85,20 @@ def api_get(path: str, token: str):
         return json.loads(resp.read().decode("utf-8"))
 
 
+def queue_verified(repo: str, sha: str, token: str, fetch=api_get) -> bool:
+    """Whether GitHub's merge queue saw this very commit pass before `main` moved to it."""
+    if not repo or not sha or not token:
+        return False
+    try:
+        checks = fetch(f"/repos/{repo}/commits/{sha}/check-runs?check_name=Verified&filter=all", token)
+    except (urllib.error.URLError, TimeoutError, ValueError):
+        return False
+    return any(
+        check.get("conclusion") == "success" and (check.get("app") or {}).get("slug") == "github-actions"
+        for check in checks.get("check_runs", [])
+    )
+
+
 def same_tree_verified(repo: str, sha: str, tree: str, token: str, fetch=api_get) -> bool:
     if not repo or not sha or not tree or not token:
         return False
@@ -135,7 +149,7 @@ def main() -> int:
     same_tree = (
         event == "push"
         and ref == "refs/heads/main"
-        and same_tree_verified(repo, sha, tree, token)
+        and (queue_verified(repo, sha, token) or same_tree_verified(repo, sha, tree, token))
     )
     if same_tree:
         check_matrix: list[dict] = []
