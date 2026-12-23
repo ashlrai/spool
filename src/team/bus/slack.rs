@@ -181,17 +181,13 @@ fn accepted(
         if err.state == "reconcile_required" {
             // Only a real unresolved local reply to this exact root may
             // appear in an error. Never echo arbitrary interpreter strings.
-            let id = err.id?;
-            if !err.check_local_receipt
-                || !matches!(opts.action, Action::Replies { .. })
-                || !key(&id)
-            {
-                return None;
-            }
-            let pending = delivery::pending(pool, state, &id).ok()?;
-            if pending["pool_sha256"] != scope || pending["thread_root"] != opts.id {
-                return None;
-            }
+            let id = err.id.filter(|id| {
+                err.check_local_receipt
+                    && matches!(opts.action, Action::Replies { .. })
+                    && key(id)
+                    && delivery::pending(pool, state, id)
+                        .is_ok_and(|p| p["pool_sha256"] == scope && p["thread_root"] == opts.id)
+            })?;
             return Some(json!({"state":"reconcile_required","check_local_receipt":true,"id":id}));
         }
         return (err.check_local_receipt
