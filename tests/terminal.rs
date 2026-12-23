@@ -441,6 +441,46 @@ fn a_watch_writes_one_line_per_json_report() {
 }
 
 #[test]
+fn a_watch_table_report_ends_with_a_blank_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let (code, shown) = run(dir.path(), false, &["up", "demo"]);
+    assert_eq!(code, 0, "{shown}");
+    let (mut ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+    let mut watch = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .args([
+            "--pool",
+            "demo/pool.json",
+            "usage",
+            "--watch",
+            "60",
+            "--table",
+        ])
+        .env("XDG_CONFIG_HOME", dir.path().join("config"))
+        .current_dir(dir.path())
+        .stdout(std::os::fd::OwnedFd::from(theirs))
+        .spawn()
+        .unwrap();
+    use std::io::Read;
+    ours.set_read_timeout(Some(std::time::Duration::from_secs(1)))
+        .unwrap();
+    let mut report = Vec::new();
+    let mut chunk = [0; 4096];
+    while let Ok(read) = ours.read(&mut chunk) {
+        if read == 0 {
+            break;
+        }
+        report.extend_from_slice(&chunk[..read]);
+        if report.ends_with(b"\n\n") {
+            break;
+        }
+    }
+    watch.kill().unwrap();
+    watch.wait().unwrap();
+    let shown = String::from_utf8(report).unwrap();
+    assert!(shown.ends_with("\n\n"), "{shown:?}");
+}
+
+#[test]
 fn a_mistake_with_a_closed_error_stream_still_returns_the_error_code() {
     let (ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
     drop(ours);

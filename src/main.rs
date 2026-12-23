@@ -771,7 +771,7 @@ fn app(cli: Cli) -> Result<Value> {
                 loop {
                     let value = snapshot()?;
                     let text = if table {
-                        format!("{}\n", report::table(&value))
+                        format!("{}\n\n", report::table(&value))
                     } else {
                         format!("{value}\n")
                     };
