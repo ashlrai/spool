@@ -58,6 +58,13 @@ def write_json(path, value):
     path.write_text(json.dumps(value), encoding="utf-8")
 
 
+def scratch_environment(root):
+    env = {key: os.environ[key] for key in ("PATH", "SystemRoot") if key in os.environ}
+    env.update(dict.fromkeys(("HOME", "TMPDIR", "TMP", "TEMP", "USERPROFILE"), str(root)))
+    env.update(XDG_CACHE_HOME=str(root / "cache"), XDG_CONFIG_HOME=str(root / "config"))
+    return env
+
+
 def measure(spool, control=False):
     executable = shutil.which(spool)
     if executable is None:
@@ -66,9 +73,7 @@ def measure(spool, control=False):
     with tempfile.TemporaryDirectory(prefix="spool-standby-") as scratch, ExitStack() as cleanup:
         root = Path(scratch)
         cleanup.callback((root / "release").touch)
-        env = {key: os.environ[key] for key in ("PATH", "SystemRoot") if key in os.environ}
-        env.update(HOME=scratch, TMPDIR=scratch,
-                   XDG_CACHE_HOME=str(root / "cache"), XDG_CONFIG_HOME=str(root / "config"))
+        env = scratch_environment(root)
         worker = root / "worker.py"
         worker.write_text(WORKER, encoding="utf-8")
         writers = ("primary", "reserve")
