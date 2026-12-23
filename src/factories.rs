@@ -24,6 +24,10 @@ pub struct Options {
     /// Call the factory of this pool so. An empty name takes it back.
     #[arg(long)]
     name: Option<String>,
+    /// Only what they are called and where they are. That looks into none of
+    /// their folders, and macOS can hold up who does until a person answers.
+    #[arg(long, conflicts_with = "name")]
+    names: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -45,13 +49,18 @@ pub fn run(options: Options, pool: &Path) -> Result<Value> {
         );
         let file = record(path, &read(path)?)?;
         write(&file, path, Some(name.to_owned()).filter(|n| !n.is_empty()))?;
-    } else if let Ok(path) = &here
+    } else if !options.names
+        && let Ok(path) = &here
         && let Ok(pool) = read(path)
     {
         remember(path, &pool);
     }
     let all = known(here.ok().as_deref());
-    let mut rows: Vec<_> = all.iter().map(|one| one.row(&all)).collect();
+    let row = |one: &Factory| match options.names {
+        true => one.names(&all),
+        false => one.row(&all),
+    };
+    let mut rows: Vec<_> = all.iter().map(row).collect();
     rows.sort_by_key(|row| {
         let finished = Reverse(row["finished_at"].as_u64());
         (row["state"] != "working", finished)
@@ -63,7 +72,7 @@ pub fn run(options: Options, pool: &Path) -> Result<Value> {
 /// waits for this and never fails with it.
 pub(crate) fn remember(path: &Path, pool: &Pool) {
     if let Ok(file) = record(path, pool) {
-        if !file.exists() {
+        if read::<Factory>(&file).is_err() {
             let _ = write(&file, path, None);
         }
         docs::seen();
@@ -138,7 +147,7 @@ pub(crate) fn beside(pool: &Path) -> (String, Option<String>) {
 }
 
 impl Factory {
-    fn state(&self) -> PathBuf {
+    pub(crate) fn state(&self) -> PathBuf {
         self.pool.with_file_name(".spool")
     }
 
@@ -174,7 +183,7 @@ impl Factory {
             let label = self.tail(*parts);
             let others = all.iter().filter(|one| one.pool != self.pool);
             let mut names = others.map(|one| one.name.clone().unwrap_or_else(|| one.tail(*parts)));
-            names.any(|name| name == label)
+            names.any(|name| name == label || (label == "pool" && name == "My factory"))
         };
         let most = self.place().components().count();
         let label = self.tail((1..most).find(|parts| !taken(parts)).unwrap_or(most));
@@ -185,11 +194,18 @@ impl Factory {
         }
     }
 
+    /// A row of which nothing is read.
+    fn names(&self, all: &[Self]) -> Value {
+        json!({"name":self.label(all).0, "state":"unread", "pool":self.pool.display().to_string(),
+            "running":null, "waiting":null, "finished_at":null})
+    }
+
     fn row(&self, all: &[Self]) -> Value {
         let state = self.state();
         let jobs = || -> Result<Value> {
             let pool: Pool = read(&self.pool)?;
-            queue::activity(&state, &Ledger::load(&state)?, &hash(&pool)?, false)
+            queue::activity(&state, &Ledger::load(&state)?, &hash(&pool)?, None)
+                .map(|(jobs, _)| jobs)
         };
         // A newer Spool can work with a pool that this one cannot read. Then
         // nobody here knows its jobs.

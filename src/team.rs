@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use state::{Agent, Memory, Message, Team, edit, key, load, text_ok};
 use std::{
+    collections::BTreeSet,
     io::{self, Read},
     path::{Path, PathBuf},
 };
@@ -334,7 +335,8 @@ pub fn run(pool: &Pool, state: &Path, opts: Options, path: &Path) -> Result<Valu
             let t = get(pool, state)?;
             ensure!(
                 revision.is_none_or(|n| n == t.revision),
-                "inbox changed, restart from the first page"
+                "inbox changed (now revision {}), restart from the first page",
+                t.revision
             );
             t.inbox(&agent, offset.into())
         }
@@ -361,8 +363,37 @@ pub(crate) fn validate_actor(pool: &Pool, state: &Path, id: &str) -> Result<()> 
     Ok(())
 }
 
+/// What waits here for the operator: messages without an answer, proposed
+/// changes, and drafts that nobody has read again.
+pub(crate) fn mail(pool: &Pool, state: &Path) -> Result<Value> {
+    let Some(team) = load(pool, state)? else {
+        return Ok(Value::Null);
+    };
+    let sent = team.messages.values().filter(|m| m.from == OPERATOR);
+    let answered: BTreeSet<_> = sent.filter_map(|m| m.reply_to.as_ref()).collect();
+    let waits = |(id, m): &(&String, &Message)| {
+        m.to == OPERATOR && m.acknowledged_at.is_none() && !answered.contains(id)
+    };
+    let message = |(id, m): (_, &Message)| json!({"id":id,"from":m.from,"at":m.at,"text":m.text,"reply":m.reply_to.is_some()});
+    let proposed = team.proposals.iter();
+    let proposed = proposed.filter(|(_, p)| p.event() == "proposal_submitted");
+    Ok(json!({
+        "messages":team.messages.iter().filter(waits).map(message).collect::<Vec<_>>(),
+        "proposals":proposed.map(|(id, p)| json!({"id":id,"from":p.agent,"at":p.created_at}))
+            .collect::<Vec<_>>(),
+        "drafts":bus::drafts(&team),
+    }))
+}
+
 pub(crate) fn sharing(pool: &Pool, state: &Path) -> Result<bool> {
     Ok(load(pool, state)?.is_some_and(|t| t.share_all))
+}
+
+/// The computers of the team's members. No SSH leads to a hosted one, so what
+/// is known about it is what it said.
+pub(crate) fn computers(pool: &Pool, state: &Path) -> Vec<Value> {
+    let team = load(pool, state).ok().flatten();
+    team.map_or(vec![], |team| bus::devices::inventory(&team, now()))
 }
 
 pub(crate) fn attach(pool: &Pool, state: &Path, graph: &mut Graph, at: u64) -> Result<()> {

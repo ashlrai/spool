@@ -1,10 +1,9 @@
 import { useId, useLayoutEffect, useRef } from 'react'
 import { Plus } from 'lucide-react'
-import { Brand } from './brands'
 import type { AtWork, Row } from './inventory'
 import { jobName } from './model'
 import { openTrace } from './Trace'
-import { RingThread, useWidth } from './ui'
+import { RingThread, useWidth, WorkerMark } from './ui'
 import type { App } from './useSpool'
 import './loop.css'
 
@@ -95,11 +94,11 @@ export function Loop({app,agents,all}:{app:App;agents:Row[];all:AtWork}){
         if(others.length){
           const what=[...new Set([row,...others.map(o=>o.row)])].map(r=>r.name).join(', ')+': '+(others.length+1)+' jobs'
           return <button key={key} className="bead" data-seat={by.get(key)} style={place} title={what} aria-label={what+'. Show them in Live'} onClick={()=>app.navigate('live')}>
-            <Brand id={row.mark} size={Math.round(size*.46)}/>{others.length+1}</button>
+            <WorkerMark id={row.worker!} of="model" size={Math.round(size*.46)}/>{others.length+1}</button>
         }
         const what=row.name+', '+jobName(job.id)+(job.calling?job.calling.role==='reader'?', reviewing':'':', running checks')
         return <button key={key} className="bead" data-seat={by.get(key)} style={place} title={what+'\n'+job.id} aria-label={what+'. Show its steps'}
-          onClick={()=>openTrace(app,job.run,job.calling&&{worker:row.worker!,step:job.calling.step,start:job.calling.at})}><Brand id={row.mark} size={mark}/></button>})}
+          onClick={()=>openTrace(app,job.run,job.calling&&{worker:row.worker!,step:job.calling.step,start:job.calling.at})}><WorkerMark id={row.worker!} of="model" size={mark}/></button>})}
       {more>0&&<button className="bead" data-seat={by.get('more')} style={place} title={more+' more in Live'} onClick={()=>app.navigate('live')}>+{more}</button>}
       {/* The button beside it says the same, so this one is for the pointer alone. */}
       {!agents.length&&<button className="bead free" data-seat="0" style={place} aria-hidden="true" tabIndex={-1} onClick={()=>app.open({type:'factory'})}><Plus size={mark}/></button>}
@@ -107,6 +106,6 @@ export function Loop({app,agents,all}:{app:App;agents:Row[];all:AtWork}){
     <ul className="standing" aria-label="Agents beside it" style={{maxWidth:Math.ceil(rest.length/rows)*39}}>{rest.map(row=>{
       const left=row.left, share=left?left.share:100, what=row.name+', '+row.state.toLowerCase()+(left?', '+left.text+(left.share===null?'':' left'):'')
       return <li key={row.key}><button className={'ring'+(row.mode==='ready'||row.mode==='busy'?'':' resting')} title={what} aria-label={what} onClick={()=>app.open({type:'agent',id:row.worker!})}>
-        <RingThread left={share}/><Brand id={row.mark} size={17}/></button></li>})}</ul>
+        <RingThread left={share}/><WorkerMark id={row.worker!} of="model" size={16}/></button></li>})}</ul>
   </div>
 }

@@ -1,12 +1,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod activation;
 mod bridge;
 mod dialog;
 mod engine;
 mod factory;
 mod menubar;
+mod notify;
 mod requests;
+mod restart;
 mod session;
 
 use bridge::Bridge;
@@ -26,6 +27,8 @@ enum Monitor {
     BrowserUsage,
     Maintenance,
     Readings,
+    #[cfg(target_os = "macos")]
+    Waiting,
 }
 fn observe(app: &Arc<Bridge>, monitor: Monitor) -> std::io::Result<()> {
     let owner = Arc::downgrade(app);
@@ -36,6 +39,8 @@ fn observe(app: &Arc<Bridge>, monitor: Monitor) -> std::io::Result<()> {
         Monitor::BrowserUsage => ("spool-browser-usage", 60),
         Monitor::Maintenance => ("spool-upkeep", 60),
         Monitor::Readings => ("spool-readings", 60),
+        #[cfg(target_os = "macos")]
+        Monitor::Waiting => ("spool-waiting", 5),
     };
     std::thread::Builder::new()
         .name(name.into())
@@ -50,7 +55,10 @@ fn observe(app: &Arc<Bridge>, monitor: Monitor) -> std::io::Result<()> {
                             Some(Request::Maintain { if_due: true })
                         }
                         Monitor::Readings if ws.access.auto_refresh && app.unattended() => {
-                            Some(Request::Snapshot { refresh: true })
+                            Some(Request::Snapshot {
+                                refresh: true,
+                                since: u64::MAX,
+                            })
                         }
                         Monitor::Compute if ws.access.monitor_compute => Some(Request::Compute {
                             refresh: true,
@@ -60,6 +68,11 @@ fn observe(app: &Arc<Bridge>, monitor: Monitor) -> std::io::Result<()> {
                             refresh: true,
                             open_usage: false,
                         }),
+                        #[cfg(target_os = "macos")]
+                        Monitor::Waiting => {
+                            app.notify(&ws);
+                            None
+                        }
                         #[cfg(target_os = "macos")]
                         Monitor::BrowserUsage => {
                             // Serialize Chrome reads. Each source rechecks its own
@@ -85,20 +98,25 @@ fn observe(app: &Arc<Bridge>, monitor: Monitor) -> std::io::Result<()> {
     Ok(())
 }
 
-fn finish(bridge: &Bridge) {
-    if activation::waiting()
-        && let Ok(Some(ws)) = bridge.selected()
-        && ws.access.trusted
-        && ws.maintenance.is_some()
-        && let Ok(status) = bridge.handle(&ws.token, Request::Upkeep { refresh: false })
-        && status["authorized"] == true
-        && status["maintaining"] == false
-        && status["policy"]["spool_desktop"] == true
-        && let Some(hash) = status["pool_sha256"].as_str()
-        && ws.validate(&ws.token).is_ok()
-    {
-        activation::schedule(&ws.file, hash);
-    }
+/// What a person did with the notification: an answer, or a look at what waits.
+#[cfg(target_os = "macos")]
+fn notified(app: &tauri::AppHandle, ids: String, answer: Option<String>) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let bridge = app.state::<Arc<Bridge>>();
+        let done = answer.is_some_and(|answer| {
+            let ws = bridge.selected().ok().flatten();
+            ws.is_some_and(|ws| {
+                let (answer, text) = (Some(answer), None);
+                let request = Request::Answer { ids, answer, text };
+                bridge.handle(&ws.token, request).is_ok()
+            })
+        });
+        // The list says why an answer did not work.
+        if !done {
+            menubar::open(&app, r#"{"page":"overview"}"#);
+        }
+    });
 }
 
 #[tauri::command]
@@ -121,16 +139,25 @@ async fn dispatch(
         return Err("Only available in the local Spool window".into());
     }
     let bridge = bridge.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || bridge.handle(&token, request))
-        .await
-        .map_err(|_| "The desktop bridge stopped unexpectedly".to_string())?
-        .map_err(|e| e.to_string())
+    tauri::async_runtime::spawn_blocking(move || match request {
+        Request::Restart { page, seen } => {
+            restart::leave(&webview, &bridge, page, seen).map(|()| Value::Null)
+        }
+        request => bridge.handle(&token, request),
+    })
+    .await
+    .map_err(|_| "The desktop bridge stopped unexpectedly".to_string())?
+    .map_err(|e| e.to_string())
 }
 
 fn main() {
     let builder = tauri::Builder::default();
+    // Whoever opens the app has it in front already, and one that an update
+    // opened stays behind. A build from a terminal has to come forward itself.
     #[cfg(target_os = "macos")]
-    let builder = builder.menu(menubar::app_menu);
+    let builder = builder
+        .menu(menubar::app_menu)
+        .activate_ignoring_other_apps(cfg!(debug_assertions));
     builder
         .on_menu_event(|app, event| menubar::chosen(app, event.id().as_ref()))
         .setup(|app| {
@@ -148,7 +175,15 @@ fn main() {
             observe(&bridge, Monitor::Offers)?;
             #[cfg(target_os = "macos")]
             observe(&bridge, Monitor::BrowserUsage)?;
+            #[cfg(target_os = "macos")]
+            {
+                observe(&bridge, Monitor::Waiting)?;
+                let app = app.handle().clone();
+                notify::start(move |ids, answer| notified(&app, ids, answer));
+            }
             app.manage(bridge);
+            restart::open(app)?;
+            restart::watch(app.handle())?;
             menubar::start(app.handle())?;
             Ok(())
         })
@@ -163,7 +198,7 @@ fn main() {
             // Its icon in the Dock was chosen.
             #[cfg(target_os = "macos")]
             RunEvent::Reopen { .. } => menubar::open(app, ""),
-            RunEvent::Exit => finish(&app.state::<Arc<Bridge>>()),
+            RunEvent::Exit => restart::finish(&app.state::<Arc<Bridge>>()),
             _ => {}
         });
 }

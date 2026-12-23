@@ -45,7 +45,6 @@ SOURCES = {
     "grok": "https://docs.grok.com/developers/models.md",
     "glm": "https://docs.z.ai/api-reference/llm/chat-completion.md",
 }
-WINDOWS = os.name == "nt"
 
 
 def require(value):
@@ -260,7 +259,11 @@ def local(source, port):
         # Avoid emitting private filesystem paths or advertising Ollama's
         # cloud-backed models as local. Ollama also serves /v1/models, so check
         # both sources. Keep the exact advertised tag.
-        if model.startswith("/") or re.match(r"^[A-Za-z]:[\\/]", model) or model == "default_model":
+        if (
+            model.startswith(("/", "~", "\\\\"))
+            or re.match(r"^[A-Za-z]:[\\/]", model)
+            or model == "default_model"
+        ):
             continue
         if (
             item.get("remote_host")

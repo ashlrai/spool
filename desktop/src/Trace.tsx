@@ -1,13 +1,15 @@
 import { memo, useCallback, useEffect, useId, useState, type KeyboardEvent } from 'react'
 import { AppWindow, Brain, ChevronRight, FileText, FlaskConical, Hourglass, MessageSquareText, Pencil, Search, SquareTerminal, Undo2, X, type LucideIcon } from 'lucide-react'
-import { absolute, duration, formatNum, ms, pretty, time as clock } from './model'
+import { absolute, duration, formatNum, ms, pretty, time as clock, usd } from './model'
+import { spent } from './Spend'
+import { tell } from './Tip'
 import { Spin, Validator, WorkerLabel, WorkerNames } from './ui'
 import './trace.css'
 import { useSeconds, type App } from './useSpool'
 import type { ActivityCall, Step, StepKind, TimeSplit, Trace, TraceCall } from './types'
 
 // In the order of every bar. Kinds that belong together share a hue.
-const kinds:Record<StepKind,{label:string;icon:LucideIcon}>={
+export const kinds:Record<StepKind,{label:string;icon:LucideIcon}>={
   thinking:{label:'Thinking',icon:Brain},replying:{label:'Replying',icon:MessageSquareText},
   reading:{label:'Reading',icon:FileText},searching:{label:'Searching',icon:Search},editing:{label:'Editing',icon:Pencil},
   command:{label:'Running',icon:SquareTerminal},testing:{label:'Testing',icon:FlaskConical},waiting:{label:'Waiting',icon:Hourglass},
@@ -31,7 +33,7 @@ export function Split({time,total}:{time:TimeSplit;total:number}){
 export function SplitList({time,total}:{time:TimeSplit;total:number}){
   return <ul className="splitList">{parts(time,total).map(r=>{
     const Icon=r.kind&&kinds[r.kind].icon
-    return <li key={r.label}><i style={{background:r.kind?color(r.kind):undefined}}/>{Icon&&<Icon size={13}/>}{r.label}<b>{ms(r.took)}</b>{share(r.took,total)}</li>})}</ul>
+    return <li key={r.label}><i style={{background:r.kind?color(r.kind):undefined}}/>{Icon&&<Icon size={16}/>}{r.label}<b>{ms(r.took)}</b>{share(r.took,total)}</li>})}</ul>
 }
 
 /** Where space is short, folders give way before the file name does. */
@@ -90,16 +92,15 @@ const says=(s:Shown,total:number)=>[
   s.n<0?'After '+ms(s.at):(s.end==null?'Since ':'From ')+ms(s.at)+(s.end==null?', still going':' to '+ms(s.end))+', '+share((s.end??total)-s.at,total)+' of the call',
   ...(s.failed?['Failed'+(s.why?': '+s.why:'')]:[]),...(s.undone?['Put back what was there before']:[]),...(s.tokens?[formatNum(s.tokens)+' tokens']:[]),
 ]
-const Row=memo(function Row({id,s,total,tip,show}:{id:string;s:Shown;total:number;tip:''|'above'|'below';show:(n:number)=>void}){
-  const {label,icon}=kinds[s.kind], Icon=s.app?AppWindow:icon, end=s.end??total, middle=Math.min(100,(s.at+end)/2/total*100)
+const Row=memo(function Row({id,s,total,on,show}:{id:string;s:Shown;total:number;on:boolean;show:(n:number)=>void}){
+  const {label,icon}=kinds[s.kind], Icon=s.app?AppWindow:icon, end=s.end??total
   const [took,what,...rest]=says(s,total)
-  return <li id={id+s.n} role="option" aria-selected={!!tip} aria-label={[what,took,...rest].join('. ')} onPointerEnter={()=>show(s.n)}>
-    <span className="stepName"><Icon size={13} style={{color:color(s.kind)}}/>{s.app?<><span className="stepApp">Using {s.app}</span><span className="target"><span>{s.target}</span></span></>:<>{label}{s.target&&<Target text={s.target}/>}</>}
-      {s.failed&&<em className="bad"><X size={12}/>Failed</em>}{s.undone&&<em className="warn"><Undo2 size={12}/>Taken back</em>}</span>
+  return <li id={id+s.n} role="option" aria-selected={on} aria-label={[what,took,...rest].join('. ')} title={[took+' '+what,...rest].join('\n')} onPointerEnter={()=>show(s.n)}>
+    <span className="stepName"><Icon size={16} style={{color:color(s.kind)}}/>{s.app?<><span className="stepApp">Using {s.app}</span><span className="target"><span>{s.target}</span></span></>:<>{label}{s.target&&<Target text={s.target}/>}</>}
+      {s.failed&&<em className="bad"><X size={16}/>Failed</em>}{s.undone&&<em className="warn"><Undo2 size={16}/>Taken back</em>}</span>
     <span className="stepTrack"><i className={s.failed?'failed':s.end==null?'open':undefined}
       style={{left:'min('+s.at/total*100+'%, 100% - 3px)',width:'max(3px, '+Math.min(end,total)/total*100+'% - '+s.at/total*100+'%)',background:color(s.kind)}}/>
-      {tip&&<span className={'callTip '+tip} role="tooltip" style={{left:middle+'%',['--at' as string]:-middle+'%'}}>
-        <b>{took}</b>{what}{rest.map(line=><span key={line}>{line}</span>)}</span>}</span>
+      </span>
     <time>{took}</time>
   </li>
 })
@@ -107,7 +108,7 @@ const Row=memo(function Row({id,s,total,tip,show}:{id:string;s:Shown;total:numbe
 const ticks=[100,200,500,1000,2000,5000,10_000,15_000,30_000,60_000,120_000,300_000,600_000,1_200_000,3_600_000]
 const FIRST=200
 function Steps({steps,total}:{steps:Shown[];total:number}){
-  const [tip,setTip]=useState<{n:number;side:'above'|'below'}>()
+  const [at,setAt]=useState<number>()
   const [all,setAll]=useState(false)
   const id=useId()
   const rows=all?steps:steps.slice(0,FIRST)
@@ -115,23 +116,22 @@ function Steps({steps,total}:{steps:Shown[];total:number}){
   const show=useCallback((n:number,move=false)=>{
     const row=document.getElementById(id+n)!
     if(move)row.scrollIntoView({block:'nearest'})
-    // The dialog scrolls, and would cut off a tip above its first visible row.
-    const room=row.getBoundingClientRect().top-row.closest('.body')!.getBoundingClientRect().top
-    setTip({n,side:room<100?'below':'above'})
+    setAt(n)
+    return row
   },[id])
   function key(e:KeyboardEvent){
-    const at=rows.findIndex(s=>s.n===tip?.n), last=rows.length-1
-    const next={ArrowDown:at+1,ArrowUp:at-1,PageDown:at+10,PageUp:at-10,Home:0,End:last}[e.key]
+    const now=rows.findIndex(s=>s.n===at), last=rows.length-1
+    const next={ArrowDown:now+1,ArrowUp:now-1,PageDown:now+10,PageUp:now-10,Home:0,End:last}[e.key]
     if(next===undefined)return
     e.preventDefault()
-    show(rows[Math.min(last,Math.max(0,next))].n,true)
+    tell(show(rows[Math.min(last,Math.max(0,next))].n,true))
   }
   return <div className="steps">
     <div className="stepAxis" aria-hidden><span/><span>{Array.from({length:Math.ceil(total/every)},(_,i)=>i*every).filter(t=>t<total*.94).map(t=>
       <time key={t} style={{left:t/total*100+'%'}}>{t?ms(t):'0'}</time>)}</span></div>
-    <ul role="listbox" tabIndex={0} aria-label="Steps" aria-activedescendant={tip&&id+tip.n} style={{['--every' as string]:every/total*100+'%'}}
-      onKeyDown={key} onFocus={e=>{if(e.currentTarget.matches(':focus-visible'))show(tip?.n??rows[0].n)}} onBlur={()=>setTip(undefined)} onPointerLeave={()=>setTip(undefined)}>
-      {rows.map(s=><Row key={s.n} id={id} s={s} total={total} tip={tip?.n===s.n?tip.side:''} show={show}/>)}</ul>
+    <ul role="listbox" tabIndex={0} aria-label="Steps" aria-activedescendant={at===undefined?undefined:id+at} style={{['--every' as string]:every/total*100+'%'}}
+      onKeyDown={key} onFocus={e=>{if(e.currentTarget.matches(':focus-visible'))tell(show(at??rows[0].n))}} onBlur={()=>setAt(undefined)} onPointerLeave={()=>setAt(undefined)}>
+      {rows.map(s=><Row key={s.n} id={id} s={s} total={total} on={at===s.n} show={show}/>)}</ul>
     {rows.length<steps.length&&<button className="btn" onClick={()=>setAll(true)}>Show all {formatNum(steps.length)} steps</button>}
   </div>
 }
@@ -144,18 +144,20 @@ function Call({c,steps,total,first,alone}:{c:TraceCall;steps:Shown[];total:numbe
   const step=steps.filter(s=>s.end==null).at(-1),now=c.outcome==='working'&&step?says(step,total)[1]:''
   const end=outcomes[c.outcome],how=end&&end+(c.why?': '+c.why:now&&': '+now[0].toLowerCase()+now.slice(1))
   return <details className="traceCall" id={callKey(c)} open={open} onToggle={e=>setOpen(e.currentTarget.open)}>
-    <summary><ChevronRight size={13}/><WorkerLabel id={c.worker}/><span>{c.role==='reader'?'Reviewing':'Writing'}{c.notes>0&&(c.notes===1?' with your note':' with '+c.notes+' notes')}</span>
+    <summary><ChevronRight size={16}/><WorkerLabel id={c.worker}/><span>{c.role==='reader'?'Reviewing':'Writing'}{c.notes>0&&(c.notes===1?' with your note':' with '+c.notes+' notes')}</span>
       {how&&<span className={c.outcome==='working'?'blue':'warn'} title={now||undefined}>{how}</span>}
-      <span className="push"/>{!alone&&<Split time={split(steps,total)} total={total}/>}<time>{ms(total)}</time></summary>
+      <span className="push"/>{!!c.micro_usd&&<span className="number" title={spent([c])}>{usd(c.micro_usd)}</span>}{!alone&&<Split time={split(steps,total)} total={total}/>}<time>{ms(total)}</time></summary>
+    {open&&c.thought&&<p className="thought">{c.thought.replace(/\*\*/g,'')}</p>}
     {open&&(steps.length?<Steps steps={steps} total={total}/>:<p className="caption">{c.outcome==='working'?'No steps yet.':'This worker did not tell its steps, so only the whole call was timed.'}</p>)}
+    {open&&!alone&&spent([c])&&<p className="caption">{spent([c])}.</p>}
     {open&&c.truncated&&<p className="caption">This call had more steps than Spool keeps.</p>}
   </details>
 }
 
 function Record({events}:{events:Trace[]}){
-  return <details className="record"><summary><ChevronRight size={13}/>Record<span>{events.length} events</span></summary>
+  return <details className="record"><summary><ChevronRight size={16}/>Record<span>{events.length} events</span></summary>
     <div className="events">{events.map((e,i)=><details key={i}>
-      <summary><ChevronRight size={13}/><time title={absolute(e.at)}>{clock(e.at)}</time>
+      <summary><ChevronRight size={16}/><time title={absolute(e.at)}>{clock(e.at)}</time>
         {e.event==='hands'?<><b>Using {String(e.detail.app)}</b><span>{act(e.detail as Hand)}</span></>:<b>{pretty(e.event)}</b>}
         {Array.isArray(e.detail.workers)&&<WorkerNames ids={e.detail.workers}/>}
         {Array.isArray(e.detail.notes)&&<span className="brandText">With {e.detail.notes.length===1?'your note':e.detail.notes.length+' notes'}</span>}
@@ -207,13 +209,13 @@ export function TraceView({app,run,live=false,focus}:{app:App;run:string;live?:b
   useEffect(()=>{if(ready&&focus)document.getElementById(focus)?.scrollIntoView({block:'nearest'})},[ready,focus])
   if(!events)return failure?<div className="errorBox" role="alert">{failure}</div>:<Spin text="Reading the steps…"/>
   const rows=attempts(events,now), calls=rows.flatMap(r=>r.calls)
-  const total=calls.reduce((n,r)=>n+r.total,0), tokens=calls.reduce((n,r)=>n+(r.c.tokens??0),0)
+  const total=calls.reduce((n,r)=>n+r.total,0), all=spent(calls.map(r=>r.c))
   const time:TimeSplit={}
   for(const r of calls)for(const [kind,took] of Object.entries(split(r.steps,r.total)) as [StepKind,number][])time[kind]=(time[kind]??0)+took
   const chosen=calls.some(r=>callKey(r.c)===focus)?focus:calls.length?callKey(calls.at(-1)!.c):''
   return <div className="trace">
     {failure&&<div className="errorBox" role="alert">{failure}</div>}
-    {calls.length>0&&<div className="traceTotal"><p><b>{ms(total)}</b> of agent time in {calls.length===1?'1 call':calls.length+' calls'}{tokens>0&&', '+formatNum(tokens)+' tokens'}</p>
+    {calls.length>0&&<div className="traceTotal"><p><b>{ms(total)}</b> of agent time in {calls.length===1?'1 call':calls.length+' calls'}{all&&', '+all}</p>
       <Split time={time} total={total}/><SplitList time={time} total={total}/></div>}
     {rows.map((r,i)=><section key={i}>
       <h3>Attempt {r.step}{r.check&&<><Validator passed={r.check.passed}/>{r.check.took>0&&<span>checks took {duration(r.check.took)}</span>}</>}</h3>

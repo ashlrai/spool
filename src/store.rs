@@ -64,36 +64,32 @@ pub(crate) fn spread<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Syn
     done.into_iter().flat_map(|(_, rows)| rows).collect()
 }
 
-/// This person's own Spool folder, shared by every project. Private, like all
-/// that Spool writes.
-pub(crate) fn home() -> Result<PathBuf> {
+fn user_dir(xdg: &str, win: &str, fallback: &str) -> Result<PathBuf> {
     use std::env::var_os;
-    let base = if let Some(dir) = var_os("XDG_CONFIG_HOME") {
+    let base = if let Some(dir) = var_os(xdg) {
         PathBuf::from(dir)
     } else if cfg!(windows) {
-        PathBuf::from(var_os("APPDATA").context("APPDATA is not set")?)
+        PathBuf::from(var_os(win).with_context(|| format!("{win} is not set"))?)
     } else {
-        PathBuf::from(var_os("HOME").context("HOME is not set")?).join(".config")
+        PathBuf::from(var_os("HOME").context("HOME is not set")?).join(fallback)
     };
     Ok(base.join("spool"))
 }
 
+/// This person's own Spool folder, shared by every project. Private, like all
+/// that Spool writes.
+pub(crate) fn home() -> Result<PathBuf> {
+    user_dir("XDG_CONFIG_HOME", "APPDATA", ".config")
+}
+
 /// Where Spool keeps what it can make again, for every project of this person.
 pub(crate) fn cache() -> Result<PathBuf> {
-    use std::env::var_os;
-    let base = if let Some(dir) = var_os("XDG_CACHE_HOME") {
-        PathBuf::from(dir)
-    } else if cfg!(windows) {
-        PathBuf::from(var_os("LOCALAPPDATA").context("LOCALAPPDATA is not set")?)
+    let fallback = if cfg!(target_os = "macos") {
+        "Library/Caches"
     } else {
-        let home = PathBuf::from(var_os("HOME").context("HOME is not set")?);
-        home.join(if cfg!(target_os = "macos") {
-            "Library/Caches"
-        } else {
-            ".cache"
-        })
+        ".cache"
     };
-    Ok(base.join("spool"))
+    user_dir("XDG_CACHE_HOME", "LOCALAPPDATA", fallback)
 }
 
 pub fn save<T: Serialize>(path: &Path, value: &T) -> Result<()> {
@@ -103,6 +99,7 @@ pub fn save<T: Serialize>(path: &Path, value: &T) -> Result<()> {
     let raw = serde_json::to_vec_pretty(value)?;
     let mut temp = tempfile::NamedTempFile::new_in(dir)?;
     std::io::Write::write_all(&mut temp, &raw)?;
+    crate::io_counts::written(raw.len());
     replace(temp, path)?;
     sync_directory(dir)
 }
@@ -188,7 +185,10 @@ pub(crate) fn lock_file(path: &Path) -> std::io::Result<File> {
 pub fn lock(path: &Path) -> Result<File> {
     let f = lock_file(path)?;
     match patiently(|| f.try_lock()) {
-        Ok(()) => Ok(f),
+        Ok(()) => {
+            crate::io_counts::locked();
+            Ok(f)
+        }
         Err(fs::TryLockError::WouldBlock) => bail!(BUSY),
         Err(e) => Err(e.into()),
     }
@@ -198,6 +198,7 @@ pub fn lock(path: &Path) -> Result<File> {
 pub(crate) fn wait(path: &Path) -> Result<File> {
     let f = lock_file(path)?;
     f.lock()?;
+    crate::io_counts::locked();
     Ok(f)
 }
 
@@ -208,7 +209,9 @@ pub(crate) fn held(path: &Path) -> bool {
 
 /// Hold a lock file together with other readers.
 pub fn share(f: &File) -> Result<(), fs::TryLockError> {
-    patiently(|| f.try_lock_shared())
+    patiently(|| f.try_lock_shared())?;
+    crate::io_counts::locked();
+    Ok(())
 }
 
 /// A program being started holds a copy of every descriptor until it runs, so a
@@ -270,6 +273,17 @@ pub struct Ledger {
     /// Tools and keys that nobody can work with until somebody signs in again.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub signed_out: crate::sign_ins::AllEnded,
+    /// When a slow source was read last, and why that failed.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub asked: Map<(u64, Option<String>)>,
+    /// Which version of a tool did a made-up job last, and who did not understand it.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub rehearsed: crate::rehearsal::AllRehearsed,
+    /// Workers whose last calls broke off. See `rests`.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub rests: Map<crate::rests::Rest>,
+    #[serde(default, skip_serializing_if = "crate::rests::Calls::is_empty")]
+    pub calls: crate::rests::Calls,
     /// Computers without room on their disk. Only a running shift knows them.
     #[serde(skip)]
     pub full: std::collections::BTreeSet<String>,
@@ -277,12 +291,25 @@ pub struct Ledger {
     /// what they have left would be lost.
     #[serde(skip)]
     pub early: std::collections::BTreeSet<String>,
+    /// Accounts whose credit gave its share of the last 24 hours. They get nothing new for
+    /// now, or it would be gone long before it ends.
+    #[serde(skip)]
+    pub given: std::collections::BTreeSet<String>,
     /// What providers just said, also what the rest of this does not count. It goes
     /// into the history of each window.
     #[serde(skip)]
     pub heard: Vec<(String, crate::leftover::Level)>,
+    /// The leader asks, and a person waits for it. It never waits for a job, and an
+    /// agent that gets no jobs may still answer.
+    #[serde(skip)]
+    pub first: bool,
     pub spent: Map<u64>,
     pub pending: Map<Reservation>,
+    /// Sessions on a maker's own computers by the job they do, with their
+    /// account and until when they hold its place. They go on for hours, and
+    /// nothing here waits for them as it does for a call.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub sessions: Map<(String, u64)>,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -319,6 +346,9 @@ pub struct Reservation {
     /// Up to version 0.1.8 this was not written down.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub until: Option<u64>,
+    /// Whether the leader asks. It takes no place away from the jobs.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub first: bool,
 }
 
 /// A month and some days. A provider that names a later time is not believed.
@@ -523,7 +553,14 @@ impl Ledger {
         // An agent that nobody hears from again gives its place back once it has
         // ended.
         ledger.pending.retain(|run, call| call.holds(state, run));
+        ledger.sessions.retain(|_, (_, until)| *until > now());
         Ok(ledger)
+    }
+
+    /// The account of each place that is taken.
+    pub fn taken(&self) -> impl Iterator<Item = &String> {
+        let calls = self.pending.values().flat_map(|call| &call.groups);
+        calls.chain(self.sessions.values().map(|(group, _)| group))
     }
 
     /// Check only permanent limits on an unfinished route. Renewable meters,
@@ -557,21 +594,39 @@ impl Ledger {
         Ok(true)
     }
 
+    /// How many places of this account stand in the way of who asks. The leader has one of
+    /// its own, but not on a computer of one's own, which has room for so many models only.
+    pub(crate) fn busy(&self, pool: &Pool, group: &str) -> usize {
+        let leads =
+            |p: &&Reservation| p.first && !self.first && p.groups.iter().any(|g| g == group);
+        let beside = match pool.groups[group].billing.as_str() {
+            "local" => 0,
+            _ => self.pending.values().filter(leads).count(),
+        };
+        self.taken().filter(|g| *g == group).count() - beside
+    }
+
     pub fn stage_at(&mut self, pool: &Pool, keys: &[String], at: u64) -> Result<Vec<String>> {
-        let mut active = Map::<u32>::new();
-        for key in self.pending.values().flat_map(|p| &p.groups) {
-            *active.entry(key.clone()).or_default() += 1;
+        let mut others = Map::<u32>::new();
+        for key in self.taken() {
+            *others.entry(key.clone()).or_default() += 1;
         }
-        let others = active.clone();
         let mut groups = vec![];
         for key in keys {
             let r = &pool.resources[key];
             let g = &pool.groups[&r.group];
-            ensure!(!self.off.contains(key), "{key} is turned off");
+            ensure!(self.first || !self.off.contains(key), "{key} is turned off");
+            if let Some(why) = crate::rehearsal::outgrown(self, pool, key) {
+                anyhow::bail!(why);
+            }
             ensure!(
                 crate::sign_ins::may(self, pool, key, at),
                 "nobody is signed in for {key}"
             );
+            if let Some(rest) = crate::rests::until(self, key, at) {
+                let (calls, until) = (rest.calls, clock(rest.until, at));
+                anyhow::bail!("{key} rests until {until}, its last {calls} calls broke off");
+            }
             ensure!(
                 r.computer().is_none_or(|host| !self.full.contains(host)),
                 "the disk is full where {key} works"
@@ -585,12 +640,21 @@ impl Ledger {
                 anyhow::bail!("group {} paused until {}", r.group, clock(until, at));
             }
             ensure!(
+                !self.given.contains(&r.group),
+                "the credit of {} gave its share for today",
+                r.group
+            );
+            ensure!(
                 !pool.waits(key, &others),
                 "another model works on the computer of {key}"
             );
-            let count = active.entry(r.group.clone()).or_default();
-            ensure!(*count < g.slots, "no free slots in {}", r.group);
-            *count += 1;
+            let here = groups.iter().filter(|g| **g == r.group).count();
+            let places = g.slots + u32::from(self.first && g.billing != "local");
+            ensure!(
+                self.busy(pool, &r.group) + here < places as usize,
+                "no free slots in {}",
+                r.group
+            );
             let used = self.spent.entry(r.group.clone()).or_default();
             ensure!(
                 g.limit.saturating_sub(*used) >= u64::from(r.units),
@@ -599,7 +663,10 @@ impl Ledger {
             );
             for id in pool.limits(r) {
                 ensure!(
-                    !self.unavailable.contains(id) || !observed(pool, id),
+                    !self.unavailable.contains(id)
+                        || !observed(pool, id)
+                        || crate::quota::estimates(pool, id)
+                            && self.failures.get(id).is_none_or(|f| !f.disabled),
                     "collector unavailable for {id}"
                 );
             }
@@ -647,6 +714,7 @@ pub(crate) fn change_authorized(
         guard.lock()?;
         None
     };
+    crate::io_counts::locked();
     let mut ledger = Ledger::load(state)?;
     f(&mut ledger)?;
     save(&state.join("capacity.json"), &ledger)?;
@@ -684,6 +752,9 @@ pub struct Record {
     // checkpoint, separate from metadata-only trace events.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub hint_ids: std::collections::BTreeMap<u8, Vec<String>>,
+    /// What the map told a leader after each round. A resumed one reads the same.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub looked: std::collections::BTreeMap<u8, Value>,
 }
 
 /// A record up to its replies. They are most of it and come after all that a
@@ -704,9 +775,11 @@ pub(crate) fn record_head<T: serde::de::DeserializeOwned>(path: &Path, most: u64
             && let head = [&raw[..from + at], b"\"replies\": {}}"].concat()
             && let Ok(record) = serde_json::from_slice(&head)
         {
+            crate::io_counts::read(end);
             return Ok(record);
         }
         if got == 0 {
+            crate::io_counts::read(end);
             ensure!(end as u64 <= most, "run is too large");
             return Ok(serde_json::from_slice(&raw[..end])?);
         }
@@ -827,7 +900,11 @@ impl Record {
 
     pub fn event(&mut self, dir: &Path, kind: &str, detail: Value) -> Result<()> {
         self.note(kind, detail);
-        save(&dir.join("record.json"), self)
+        save(&dir.join("record.json"), self)?;
+        if !self.open() {
+            crate::trace::remember_finished(dir, self);
+        }
+        Ok(())
     }
 
     /// An event that is saved together with the next one.
@@ -941,7 +1018,12 @@ pub fn tree_hash(dir: &Path) -> Result<String> {
 /// The record in the folder of a run. In a copied folder it names another run,
 /// whose reservation is not covered by the lock of this one.
 fn own_record(dir: &Path, id: &str) -> Result<Record> {
-    let rec: Record = read(&dir.join("record.json"))?;
+    let path = dir.join("record.json");
+    ensure!(
+        path.symlink_metadata()?.is_file(),
+        "the record of {id} is not a regular file"
+    );
+    let rec: Record = read(&path)?;
     ensure!(rec.id == id, "the record of {id} belongs to another run");
     Ok(rec)
 }
@@ -1157,6 +1239,22 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn a_session_elsewhere_has_a_place_until_its_time_is_up() -> Result<()> {
+        let (p, state) = (pool(), tempfile::tempdir()?);
+        let path = state.path().join("capacity.json");
+        for (until, free) in [(now() + 60, false), (now(), true)] {
+            let sessions = json!({"job":["account", until]});
+            save(&path, &json!({"spent":{},"pending":{},"sessions":sessions}))?;
+            let mut ledger = Ledger::load(state.path())?;
+            let report = crate::meter::usage(&p, state.path(), false, &[], &[], &[])?;
+            assert_eq!(report["groups"]["account"]["active"], u8::from(!free));
+            let mut fits = |id: &str| ledger.stage_at(&p, &[id.into()], now()).is_ok();
+            assert_eq!((fits("alias"), fits("backup")), (free, true));
+        }
+        Ok(())
+    }
+
     fn pool() -> Pool {
         let pool: Pool = serde_json::from_value(json!({
             "version":1,"default":"solo",
@@ -1172,6 +1270,45 @@ mod tests {
         })).unwrap();
         pool.validate().unwrap();
         pool
+    }
+
+    #[test]
+    fn a_leader_has_a_place_beside_the_jobs_and_takes_none_from_them() {
+        let (pool, call) = (pool(), |first| Reservation {
+            groups: vec!["account".into(), "other".into()],
+            step: 1,
+            role: "writer".into(),
+            total_units: 1,
+            until: None,
+            first,
+        });
+        let fits = |running: &[bool], first: bool, key: &str| {
+            let mut ledger = Ledger {
+                first,
+                ..Ledger::default()
+            };
+            for (n, first) in running.iter().enumerate() {
+                ledger.pending.insert(n.to_string(), call(*first));
+            }
+            ledger.off.insert("alias".into());
+            ledger.stage_at(&pool, &[key.to_owned()], 1).is_ok()
+        };
+        // It never waits for a job, also where jobs get no work. One question at a time.
+        assert!(fits(&[false], true, "alias"));
+        assert!(!fits(&[], false, "alias"));
+        assert!(!fits(&[false, true], true, "alias"));
+        // A job finds its place free, although the leader works there.
+        let mut roomy = pool.clone();
+        roomy.resources.get_mut("primary").unwrap().windows.clear();
+        let mut ledger = Ledger::default();
+        ledger.pending.insert("lead".into(), call(true));
+        let keys = ["primary".to_owned()];
+        assert!(ledger.clone().stage_at(&roomy, &keys, 1).is_ok());
+        ledger.pending.insert("job".into(), call(false));
+        assert!(ledger.stage_at(&roomy, &keys, 1).is_err());
+        // A computer of one's own only has room for so many models.
+        assert!(!fits(&[false], true, "backup"));
+        assert!(!fits(&[true], false, "backup"));
     }
 
     #[test]
@@ -1266,6 +1403,7 @@ mod tests {
             Window::Observed {
                 limit: 5,
                 max_age_seconds: 600,
+                estimate: false,
             },
         );
         p.groups.get_mut("account").unwrap().windows = vec!["week".into()];

@@ -1,7 +1,7 @@
 import { type Page } from '@playwright/test'
 import { expect, home, test, visit } from './app'
 import { demo } from './demo'
-import { headline, jobName, jobNumber, jobTitle, revisionId } from '../src/model'
+import { headline, jobName, jobNumber, jobSays, jobTitle, nextStatus, revisionId, toReview, waits } from '../src/model'
 import type { Job, Operation, Reading, Snapshot, Worker } from '../src/types'
 
 // A made-up fleet. No engine, account or provider is contacted.
@@ -40,7 +40,7 @@ async function boot(page:Page,change:(s:Snapshot)=>void=()=>{},theme='light'){
     if(r.op==='catalog')return {open:0,covered:0,challenges:[]}
     if(r.op==='history')return {turns:[],unreadable:0}
     if(r.op==='activity')return {as_of:now,since:0,runs:[],unreadable:0,truncated:false,hands_stopped:false}
-    if(r.op==='snapshot')return snapshot
+    if(r.op==='snapshot')return {...snapshot,queue:{...snapshot.queue,jobs:snapshot.queue.jobs.filter(j=>!['verified','failed'].includes(j.status)||j.updated_at>=(r.since??0))}}
     if(r.op==='trace')return []
     return null
   })
@@ -189,20 +189,34 @@ test('jobs that can be told apart are a bead each, and more are one bead for eac
   await expect(page.getByRole('heading',{name:'Live',exact:true,level:1})).toBeVisible()
 })
 
-test('the headline says what goes on, and what needs a person comes first and leads there',async({page})=>{
-  expect([headline(0,3,2),headline(9,1,2),headline(9,3,2),headline(9,0,12),headline(9,0,0)]).toEqual(['No agents yet','1 needs you','3 need you','12 at work','All at rest'])
+test('the headline says what goes on, and gives its place to what needs a person',async({page})=>{
+  expect([headline(0,2),headline(9,12),headline(9,0)]).toEqual(['No agents yet','12 at work','All at rest'])
   const {snapshot:s}=await boot(page), title=page.getByRole('heading',{level:1})
   await expect(title).toHaveText('3 at work')
   // One agent has two of the three jobs.
   await expect(page.getByText('4 agents on 1 computer. 2 working on 3 jobs, 2 ready.')).toBeVisible()
-  await expect(title.getByRole('button')).toHaveCount(0)
-  s.queue.jobs.push({...job('odd-check','claude',false),status:'held'})
-  s.queue.counts.held=1
-  s.workers.codex.signed_out=true
+  await expect(page.getByText('Nothing needs you.')).toBeVisible()
+  s.inbox={done:[],always:[],entries:[{id:'held-odd-check',kind:'held',job:'odd-check',ask:'Try this job again?',why:'The check itself broke.',waiting:1,
+    answers:[{id:'retry',label:'Try again',away:true}]}]}
   await page.getByRole('button',{name:'Refresh usage and probes'}).click()
-  await expect(title).toHaveText('2 need you')
-  await title.getByRole('button').click()
-  await expect(page.locator('table.jobs tbody tr')).toHaveText([/^odd-check/])
+  await expect(title).toHaveText('Try this job again?')
+  await expect(page.getByText('Nothing needs you.')).toHaveCount(0)
+})
+
+test('a wait for an update is waiting, and not something for a person',async({page})=>{
+  const {snapshot:s}=await boot(page)
+  s.queue.hold={reason:'update',until:s.as_of+90}
+  const later={...job('later','claude',false),status:'queued'}
+  delete later.calling
+  s.queue.jobs=[later]
+  s.queue.counts={queued:1,running:0}
+  expect(nextStatus(s)).toBe('Updating')
+  expect(jobSays(s,s.queue.jobs[0])).toContain('after the update')
+  expect(waits.includes(s.queue.jobs[0].status)).toBe(true)
+  expect(toReview(s,s.queue.jobs[0])).toBe(false)
+  await page.getByRole('button',{name:'Refresh usage and probes'}).click()
+  await visit(page,'queue')
+  await expect(page.getByText(/New jobs wait while a program is updated/)).toBeVisible()
 })
 
 test('a job of the loop reads as its kind and its area, and its ID stays in reach',async({page})=>{
@@ -258,12 +272,12 @@ test('recent work is what came out, the latest first and a line each',async({pag
 })
 
 test('jobs that wait for the same are one line, and the next one stands first below it',async({page})=>{
-  const why=(time:string)=>`Waits for claude, which is busy but should deliver in about ${time}, sooner than grok, which is free: 4 of 5 such jobs succeeded at about 9 min each.`
+  const why=(time:string)=>`Waits for claude, which is busy but should deliver in about ${time}, sooner than grok, which has room: 4 of 5 such jobs succeeded at about 9 min each.`
   const row=(id:string,added:number,more:Partial<Job>={}):Job=>({...job(id,'grok',false),status:'queued',writer:null,units:0,submitted_ns:(now-added*60)*1e9,...more})
   const {snapshot:s}=await boot(page,s=>{s.queue.counts={running:1,queued:6,held:1,verified:1};s.queue.jobs=[job('at-work','claude'),row('second',30,{why:why('3 min')}),row('third',5,{why:why('90 s')}),
     row('first',1,{priority:9,why:why('4 min')}),row('any',7,{why:'Everyone who may do it is busy.'}),row('fresh',2),row('no-room',9,{status:'paused',reason:'waiting_for_capacity'}),
     row('stuck',9,{status:'held',writer:'grok',units:2}),row('over',50,{status:'verified',writer:'grok',units:1})]})
-  const lines=page.locator('.markLine'),says=['3 wait for Claude, and the first should be done in about 90 s','1 waits for room on an account','1 waits for a free agent','1 waits in line']
+  const lines=page.locator('.markLine'),says=['3 wait for Claude, and the first should be done in about 90 s','1 waits for room on an account','1 waits for an agent with room','1 waits in line']
   await expect(page.getByRole('region',{name:'Waiting',exact:true}).locator(lines)).toHaveText(says)
   await page.getByRole('navigation',{name:'Factory'}).getByRole('button',{name:/^Work/}).click()
   await expect(page.locator('.lead')).toHaveText('1 at work, 6 wait')
@@ -307,11 +321,14 @@ test('Home asks little while agents work, and draws only what changed',async({pa
   s.queue.jobs[3].status='failed'
   await page.clock.runFor(3600)
   await expect(page.getByRole('table',{name:'Recent work'})).toContainText('Failed')
-  // Each reading opens every job, so thousands of them are read less often.
-  s.queue.jobs.push(...Array.from({length:2000},(_,i)=>({...job('old-'+i,'grok',false),status:'verified',updated_at:1})))
-  await page.clock.runFor(3600)
+  // Thousands of jobs do not make it rarer. Only with very many the engine gets more time between two readings.
+  const next=async()=>{const many=times('snapshot');await page.clock.runFor(3600);await expect.poll(()=>times('snapshot')).toBe(many+1)}
+  s.queue.all_counts={verified:3000}
+  await next();await next()
+  s.queue.all_counts={verified:20_000}
+  await next()
   const many=times('snapshot')
-  await page.clock.runFor(11_000)
+  await page.clock.runFor(4000)
   expect(times('snapshot')).toBe(many)
   await page.clock.runFor(2000)
   await expect.poll(()=>times('snapshot')).toBe(many+1)
@@ -388,15 +405,52 @@ test('the last state is there at once, while the engine still starts',async({pag
   await expect(work).toContainText('another')
 })
 
-test('the letters and the text face come with the app, and figures stand in columns',async({page})=>{
+test('only jobs that changed come again, and all of them when some are missing',async({page})=>{
+  await page.clock.install()
+  const old={...job('old','grok',false),status:'verified',updated_at:now-7200}
+  const {snapshot:s,asked,times}=await boot(page,s=>{s.queue.jobs.push(old);s.queue.all_counts={running:3,verified:1}})
+  const work=page.getByRole('table',{name:'Recent work'}), since=()=>asked.flatMap(r=>r.op==='snapshot'?[r.since]:[]).at(-1)
+  const next=async()=>{const before=times('snapshot');await page.clock.runFor(3600);await expect.poll(()=>times('snapshot')).toBe(before+1)}
+  await expect(work).toContainText('old')
+  expect(since()).toBe(0)
+  Object.assign(s.queue.jobs[1],{status:'failed',updated_at:now})
+  s.queue.all_counts={running:2,failed:1,verified:1}
+  await next()
+  expect(since()).toBe(now-60)
+  await expect(work).toContainText('Failed')
+  // At once, as the next reading would bring back what this one had lost.
+  expect(await work.innerText()).toContain('old')
+  // One more ended long ago, which no answer has brought.
+  s.queue.jobs.push({...old,id:'forgotten'});s.queue.all_counts.verified=2
+  await next()
+  await expect(work).not.toContainText('forgotten')
+  await next()
+  expect(since()).toBe(0)
+  await expect(work).toContainText('forgotten')
+  // Of very many the engine leaves out the oldest and says so.
+  s.queue.older=4000;s.queue.all_counts.verified=4002
+  await page.getByRole('navigation',{name:'Factory'}).getByRole('button',{name:'Work',exact:true}).click()
+  await expect(page.getByText('4,000 older jobs are not in this list.')).toHaveCount(0)
+  await next()
+  await next()
+  await expect(page.getByText('4,000 older jobs are not in this list.')).toBeVisible()
+  await next()
+  expect(since()).toBe(now-60)
+})
+
+test('the app is drawn with the letters it brings, and figures stand in columns',async({page})=>{
   await boot(page)
   const drawn=await page.evaluate(async()=>{
     await document.fonts.ready
     const width=(font:string,text:string)=>{const c=document.createElement('canvas').getContext('2d')!;c.font=font;return c.measureText(text).width}
-    return {loaded:[...document.fonts].map(f=>f.family.replaceAll('"','')+' '+f.status).sort(),
+    const own=[document.querySelector('h1,.lead')!,document.querySelector('.railLink span')!].map(el=>{
+      const {fontFamily:all,fontWeight:weight}=getComputedStyle(el),at=(face:string)=>width(`${weight} 100px ${face}`,'Resources and Insights')
+      return at(all)!==at(all.split(',').slice(1).filter(name=>!name.includes('Hanken')).join())
+    })
+    return {own,loaded:[...document.fonts].map(f=>f.family.replaceAll('"','')+' '+f.status).sort(),
       figures:['100px Spool','430 100px "Hanken Grotesk"','650 100px "Hanken Grotesk"'].map(font=>new Set([...'0123456789'].map(n=>Math.round(width(font,n)))).size)}
   })
-  expect(drawn).toEqual({loaded:['Hanken Grotesk loaded','Spool loaded'],figures:[1,1,1]})
+  expect(drawn).toEqual({own:[true,true],loaded:['Hanken Grotesk loaded','Spool loaded'],figures:[1,1,1]})
   const face=(name:string)=>page.getByRole('heading',{name,exact:true}).last().evaluate(el=>getComputedStyle(el).fontFamily.split(',')[0].replaceAll('"',''))
   expect(await face('3 at work')).toBe('Spool')
   expect(await face('Recent work')).toBe('Hanken Grotesk')

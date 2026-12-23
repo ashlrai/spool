@@ -1,6 +1,7 @@
 """A release states one version everywhere, and never the same one twice."""
 
 from datetime import datetime, timedelta, timezone
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -28,11 +29,16 @@ class PublishTests(unittest.TestCase):
         room = tempfile.TemporaryDirectory()
         self.addCleanup(room.cleanup)
         self.root = Path(room.name)
-        for name in publish.VERSIONED:
+        for name in (*publish.VERSIONED, publish.WORKERS):
             (self.root / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(publish.ROOT / name, self.root / name)
+        # One that is on the list, unless a test says something else.
+        (self.root / "adapters").mkdir()
+        for name in publish.SENT:
+            self.work("print(1)", name)
         (self.root / publish.SITE).parent.mkdir()
         (self.root / publish.SITE).write_text("{}", encoding="utf-8")
+        (self.root / publish.FORMULA).parent.mkdir()
         self.now = publish.version(self.root)
         # The real one can have an entry for the next version already.
         (self.root / publish.CHANGELOG).write_text(
@@ -42,10 +48,33 @@ class PublishTests(unittest.TestCase):
         self.rows, self.merges, self.out, self.building = [], [], [], None
         self.stop = self.refused = None
         self.missed = False
+        self.unread = ""
         self.since = "src/main.rs"
-        # The website knows the last release, unless a test says something else.
-        with patch.multiple(publish, ROOT=self.root, commit=lambda title, files, change: change()):
+        # The website and Homebrew know the last release, unless a test says something else.
+        with patch.multiple(publish, ROOT=self.root, commit=lambda title, files, change: change(),
+                            checksums=self.sums):
             publish.website(self.draft(f"v{self.now}", False))
+            publish.formula(self.draft(f"v{self.now}", False))
+            publish.state(f"v{self.now}", "")
+
+    def sums(self, tag):
+        found = {}
+        for target in publish.PLATFORMS:
+            for name in publish.names(tag, target):
+                found[name] = hashlib.sha256(name.encode()).hexdigest()
+        found["SHA256SUMS"] = hashlib.sha256(tag.encode()).hexdigest()
+        return found
+
+    def brew(self):
+        return (self.root / publish.FORMULA).read_text(encoding="utf-8")
+
+    def work(self, text, name="PREVIOUS"):
+        (self.root / publish.SENT[name]).write_text(f"{text}  # {name}", encoding="utf-8")
+
+    def workers(self, name="PREVIOUS"):
+        """The newest on the list of those that Spool replaces on other computers."""
+        lines = (self.root / publish.WORKERS).read_text(encoding="utf-8").splitlines()
+        return lines[lines.index(f"const {name}: &[&str] = &[") + 1:][:3]
 
     def test_one_version_is_written_everywhere(self):
         kept = {n: (self.root / n).read_text().splitlines() for n in publish.VERSIONED}
@@ -60,7 +89,7 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(set(re.findall(r"\bv\d+\.\d+\.\d+", page)), {"v9.8.7"})
 
     def draft(self, tag, draft=True):
-        packages = [name for target in publish.PLATFORMS for name in publish.names(tag, target)]
+        packages = [name for target in publish.PLATFORMS for name in publish.asset_names(tag, target)]
         return dict(tag_name=tag, draft=draft, prerelease=False, body="Built.", published_at="2026-12-22T10:55:21Z",
                     assets=[dict(name=name, size=len(name), browser_download_url=f"https://example.com/{tag}/{name}")
                             for name in (*packages, "SHA256SUMS", "source", "proof")])
@@ -100,6 +129,8 @@ class PublishTests(unittest.TestCase):
                 self.head = argv[-1]
             if argv[1] == "commit":
                 self.head = "c" * 40
+            if argv[1] == "log":
+                return self.unread
             if argv[1] == "diff":
                 return "" if self.tags.get(argv[3]) == self.head else self.since
             if argv[1] == "ls-remote":
@@ -129,7 +160,8 @@ class PublishTests(unittest.TestCase):
             row = next(r for r in self.rows if r["tag_name"] == argv[3])
             row.update(draft=False, published_at=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
 
-        with patch.multiple(publish, ROOT=self.root, run=run, api=api, say=lambda _: None), \
+        with patch.multiple(publish, ROOT=self.root, run=run, api=api, say=lambda _: None,
+                            checksums=self.sums), \
                 patch.object(publish.subprocess, "run", side_effect=edit) as edited:
             publish.publish(given, every)
         return edited.call_args[0][0] if edited.called else None
@@ -159,6 +191,40 @@ class PublishTests(unittest.TestCase):
         self.merges = [NEW, OLD]
         self.assertEqual(self.run_all()[3], f"v{self.now}")
         self.assertEqual([d for d in self.did if "git tag -m" in d], [f"git tag -m Spool v{self.now} v{self.now} {OLD}"])
+
+    def test_what_no_judge_has_read_yet_is_not_released(self):
+        self.unread = "abc1234"
+        with patch.dict(publish.os.environ, SPOOL_COMMIT=OLD):
+            self.assertIsNone(self.run_all())
+            self.assertFalse(any("git tag -m" in d for d in self.did))
+            # What was begun goes out, whatever came in since.
+            self.tags = {f"v{self.now}": NEW}
+            self.assertEqual(self.run_all()[3], f"v{self.now}")
+        self.did, self.rows, self.tags = [], [], {}
+        # Whoever starts it by hand decides that alone.
+        self.assertEqual(self.run_all()[3], f"v{self.now}")
+
+    def test_a_release_lists_its_worker_and_its_fence_once(self):
+        """Later versions replace them on other computers, and no change in between has to say so."""
+        self.rows, self.tags = [self.draft(f"v{self.now}", False)], {f"v{self.now}": OLD}
+        after, now = f"v{publish.successor(self.now)}", {}
+        for name in publish.SENT:
+            two = hashlib.sha256(f"print(2)  # {name}".encode()).hexdigest()
+            now[name] = [f'    "{two}", // {after}', *self.workers(name)[:2]]
+            self.work("print(2)", name)
+        self.assertEqual(self.run_all()[3], after)
+        self.assertEqual({name: self.workers(name) for name in now}, now)
+        self.assertTrue(any(d.startswith("git commit") and publish.WORKERS in d for d in self.did))
+        with patch.object(publish, "ROOT", self.root):
+            publish.state(after, "")
+        self.assertEqual({name: self.workers(name) for name in now}, now)
+
+    def test_a_worker_that_came_in_before_the_tag_is_listed_too(self):
+        said = self.changelog(f"v{self.now}")
+        self.work("print(2)")
+        self.assertEqual(self.run_all()[3], f"v{self.now}")
+        self.assertIn(hashlib.sha256(b"print(2)  # PREVIOUS").hexdigest(), self.workers()[0])
+        self.assertEqual(self.changelog(f"v{self.now}"), said)
 
     def test_a_version_that_is_taken_moves_on(self):
         self.rows, self.tags = [self.draft(f"v{self.now}", False)], {f"v{self.now}": OLD}
@@ -285,13 +351,21 @@ class PublishTests(unittest.TestCase):
         self.assertEqual((site["version"], site["date"], site["notarized"]),
                          (new, self.rows[0]["published_at"][:10], False))
         self.assertEqual({target: app["url"] for target, app in site["apps"].items()},
-                         {target: f"https://example.com/v{new}/{publish.names(f'v{new}', target)[1]}"
+                         {target: f"https://example.com/v{new}/{publish.app_name(f'v{new}', target)}"
                           for target in publish.PLATFORMS})
         # Last of all, on the newest main, and under a name that the list of changes leaves out.
-        self.assertEqual([d for d in self.did if d.startswith(("git fetch --quiet --tags", "git commit", "git push"))][-3:],
+        self.assertEqual([d for d in self.did if d.startswith(("git fetch --quiet --tags", "git commit", "git push"))][-5:],
                          ["git fetch --quiet --tags origin main",
                           f"git commit --quiet -m Spool v{new} on the website -- {publish.SITE}",
+                          "git push --quiet origin HEAD:main",
+                          f"git commit --quiet -m Spool v{new} in Homebrew -- {publish.FORMULA}",
                           "git push --quiet origin HEAD:main"])
+        text = self.brew()
+        self.assertIn(f"v{new}", text)
+        for target in (t for _, _, t in publish.BREW):
+            name = publish.names(f"v{new}", target)[0]
+            self.assertIn(self.sums(f"v{new}")[name], text)
+            self.assertIn(name, text)
 
     def test_a_website_that_was_cut_off_is_finished_by_the_next_run(self):
         new = publish.successor(self.now)
@@ -307,12 +381,14 @@ class PublishTests(unittest.TestCase):
             self.did.clear()
             self.assertIsNone(self.run_all(every=24))
             self.assertEqual(self.site()["version"], new)
-            self.assertEqual(len([d for d in self.did if "git commit" in d]), commits)
+            self.assertEqual(self.brew(), publish.formula_text(f"v{new}", self.sums(f"v{new}")))
+            self.assertEqual(len([d for d in self.did if "git commit" in d]), commits * 2)
 
     def test_the_new_website_alone_is_not_released(self):
         self.rows, self.tags, self.since = [self.draft(f"v{self.now}", False)], {f"v{self.now}": OLD}, ""
         self.assertIsNone(self.run_all())
         looked = next(d for d in self.did if d.startswith("git diff")).replace(NEW, "HEAD").split()
+        self.assertIn(f":!{publish.FORMULA}", looked)
         repo = self.root / "repo"
         (repo / publish.SITE).parent.mkdir(parents=True)
         git(repo, "init", "--quiet")
@@ -325,10 +401,30 @@ class PublishTests(unittest.TestCase):
             else:
                 self.assertEqual(git(repo, *looked[1:]), found)
 
+    def test_a_mac_gets_the_disk_image_where_both_have_one(self):
+        macs = ("aarch64-apple-darwin", "x86_64-apple-darwin")
+        for with_image in ((), macs[:1], macs):
+            release = self.draft("v9.8.7", False)
+            release["assets"] = [asset for asset in release["assets"] if not asset["name"].endswith(".dmg")]
+            release["assets"] += [dict(name=name, size=7, browser_download_url=f"https://example.com/v9.8.7/{name}")
+                                  for name in (f"Spool-v9.8.7-{target}.dmg" for target in with_image)]
+            with patch.multiple(publish, ROOT=self.root, commit=lambda title, files, change: change()):
+                publish.website(release)
+            endings = {target: ending for target, (_, ending) in publish.PLATFORMS.items()}
+            if with_image == macs:
+                endings |= dict.fromkeys(macs, ".dmg")
+            self.assertEqual({target: app["url"] for target, app in self.site()["apps"].items()},
+                             {target: f"https://example.com/v9.8.7/Spool-v9.8.7-{target}{ending}"
+                              for target, ending in endings.items()})
+            self.assertEqual({self.site()["apps"][mac]["size"] == 7 for mac in macs}, {with_image == macs})
+
     def test_a_release_without_every_package_leaves_the_website_as_it_is(self):
         before = self.site()
         self.rows, self.tags = [self.draft("v9.8.7", False)], {"v9.8.7": NEW}
         self.rows[0]["assets"].pop(1)
+        with patch.multiple(publish, ROOT=self.root, commit=lambda title, files, change: change(),
+                            checksums=self.sums):
+            publish.formula(self.draft("v9.8.7", False))
         self.assertIsNone(self.run_all())
         self.assertEqual(self.site(), before)
 
@@ -382,7 +478,7 @@ class PublishTests(unittest.TestCase):
         self.assertIn(f"\n\n## New\n\n- **More.** [See]({link})\n\n", self.page)
         self.assertTrue(self.page.endswith("\n\n---\n\nBuilt."))
         for target in publish.PLATFORMS:
-            for name in publish.names(new, target):
+            for name in (publish.app_name(new, target), publish.names(new, target)[0]):
                 self.assertIn(f"](https://github.com/ashlrai/spool/releases/download/{new}/{name})", self.page)
 
     def test_an_entry_by_hand_and_own_words_need_no_agent(self):
@@ -545,6 +641,51 @@ class PublishTests(unittest.TestCase):
                 publish.bump(self.root, "9.8.7")
         for name, text in original.items():
             self.assertEqual((self.root / name).read_text(encoding="utf-8"), text, name)
+
+    def test_homebrew_gets_the_version_and_four_checksums_after_the_release(self):
+        before = self.brew()
+        self.assertIn(f"v{self.now}", before)
+        self.rows, self.tags = [self.draft(f"v{self.now}", False)], {f"v{self.now}": OLD}
+        done = self.run_all()
+        tag = done[3]
+        self.assertNotEqual(self.brew(), before)
+        self.assertEqual(self.brew(), publish.formula_text(tag, self.sums(tag)))
+        # The checksums are read only after the packages exist.
+        published = next(i for i, d in enumerate(self.did) if "git commit" in d and "Homebrew" in d)
+        drafted = next(i for i, d in enumerate(self.did) if "gh workflow run" in d)
+        self.assertLess(drafted, published)
+
+    def test_a_formula_that_was_cut_off_is_finished_by_the_next_run(self):
+        new = publish.successor(self.now)
+        self.rows, self.tags = [self.draft(f"v{new}", False)], {f"v{new}": NEW}
+        with patch.multiple(publish, ROOT=self.root, commit=lambda title, files, change: change(),
+                            checksums=self.sums):
+            publish.website(self.rows[0])
+        self.refused = publish.ReleaseError("git push failed")
+        with self.assertRaisesRegex(publish.ReleaseError, "git push failed"):
+            self.run_all(every=24)
+        self.assertEqual(self.head, NEW)
+        (self.root / publish.FORMULA).write_text("class Spool < Formula\nend\n", encoding="utf-8")
+        self.refused, self.since = None, ""
+        for commits in (1, 0):
+            self.did.clear()
+            self.assertIsNone(self.run_all(every=24))
+            self.assertEqual(self.brew(), publish.formula_text(f"v{new}", self.sums(f"v{new}")))
+            self.assertEqual(len([d for d in self.did if "git commit" in d and "Homebrew" in d]), commits)
+
+    def test_raising_the_version_leaves_the_formula_until_the_packages_exist(self):
+        kept = self.brew()
+        publish.bump(self.root, "9.8.7")
+        self.assertEqual(self.brew(), kept)
+
+    def test_an_incomplete_draft_says_to_delete_it_and_run_again(self):
+        tag = f"v{self.now}"
+        draft = self.draft(tag)
+        draft["assets"].pop()
+        self.rows, self.tags = [draft], {tag: NEW}
+        with self.assertRaisesRegex(publish.ReleaseError, "Delete the draft and run this again"):
+            self.run_all()
+        self.assertEqual(self.out, [])
 
 
 if __name__ == "__main__":

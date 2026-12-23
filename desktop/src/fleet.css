@@ -6,20 +6,12 @@
 .summary span{color:var(--soft)}
 .summary button:hover span{color:var(--brand);text-decoration:underline;text-underline-offset:3px}
 .summary b{font-size:22px;color:var(--ink)}
-/* What needs a person is one block, however much it is. */
-.needs .noticeRow{border-radius:0}
-.needs .noticeRow+.noticeRow{border-top:1px solid var(--rule)}
-.needs .noticeRow:first-child{border-top-left-radius:12px;border-top-right-radius:12px}
-.needs .noticeRow:last-child{border-bottom-left-radius:12px;border-bottom-right-radius:12px}
-.needs .noticeRow:focus-visible{outline-offset:-2px}
-.challengeList{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:12px}
-.challengeList>button,.communityIntro{border:1px solid var(--rule);border-radius:12px;padding:16px;align-items:stretch;text-align:left;display:flex;flex-direction:column;background:var(--paper);gap:12px}
-.challengeList>button{justify-content:start}
-.challengeList>button:hover{border-color:var(--tint-edge);background:var(--float)}
-.challengeList code{color:var(--brand);align-self:flex-start;margin-top:auto}
-.challengeList .between{color:var(--brand)}
-.communityIntro{flex-direction:row;gap:16px;color:var(--brand);background:var(--haze);border-color:var(--tint-edge)}
-.communityIntro h3{margin-bottom:4px}
+.challengeList{display:flex;flex-direction:column;border-top:1px solid var(--rule)}
+.challengeList button{min-height:44px;padding:12px 0;gap:12px;align-items:flex-start;justify-content:flex-start;text-align:left;color:var(--soft);border-bottom:1px solid var(--rule);border-radius:0}
+.challengeList b{flex:0 0 30%;color:var(--ink)}
+.challengeList button:hover b{color:var(--brand)}
+.challengeList b+span{flex:1;min-width:0}
+.challengeList svg{margin-top:2px;flex-shrink:0}
 .timeline .sectionHead{margin-bottom:8px}
 .timeline .barsDraw{height:64px}
 .mixList{display:flex;flex-direction:column;gap:12px;margin:24px 0 16px}

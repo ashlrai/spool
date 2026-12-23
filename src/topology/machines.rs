@@ -5,12 +5,13 @@ use super::{
 use crate::{providers, vault};
 
 /// The model service each well-known key belongs to.
-const KEYS: [(&str, &str); 10] = [
+const KEYS: [(&str, &str); 11] = [
     ("ANTHROPIC_API_KEY", "anthropic"),
     ("DEEPSEEK_API_KEY", "deepseek"),
     ("GEMINI_API_KEY", "gemini"),
     ("GROK_BUILD_API_KEY", "grok"),
     ("GROQ_API_KEY", "groq"),
+    ("META_API_KEY", "meta"),
     ("MISTRAL_API_KEY", "mistral"),
     ("OPENAI_API_KEY", "openai"),
     ("OPENROUTER_API_KEY", "openrouter"),
@@ -45,7 +46,7 @@ fn surface(tool: &str) -> &'static str {
         _ => "cli",
     }
 }
-fn title(id: &str) -> &str {
+pub(crate) fn title(id: &str) -> &str {
     match id {
         "codex" => "Codex",
         "claude" => "Claude Code",
@@ -59,6 +60,7 @@ fn title(id: &str) -> &str {
         "cursor-cli" => "Cursor CLI",
         "gemini" => "Gemini CLI",
         "agy" => "Antigravity",
+        "claude-console" => "Anthropic Console",
         "lm-studio" => "LM Studio",
         _ => id,
     }

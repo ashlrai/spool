@@ -53,6 +53,11 @@ fn the_label_for_issues_is_as_long_as_github_allows() {
 }
 
 #[test]
+fn no_more_than_32_jobs_wait_for_others() {
+    check_bounds("improvement", &[("/properties/offer/maximum", 32)]);
+}
+
+#[test]
 fn mission_limits_match_snapshot_validation() {
     check_bounds(
         "mission",
@@ -428,6 +433,35 @@ fn rust_rejects_control_characters_in_mission_file_names() {
 }
 
 #[test]
+fn rust_names_an_input_directory_and_the_next_step() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write(root, "pool.json", &pool());
+    fs::create_dir(root.join("inputdir")).unwrap();
+    let mut m = mission();
+    m["files"] = json!(["inputdir"]);
+    m["writable"] = json!(["inputdir"]);
+    write(root, "mission.json", &m);
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .args(["queue", "inspect", "mission.json"])
+        .current_dir(root)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stderr),
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert!(
+        text.contains(
+            "input file inputdir must be a regular file without symlinks. Replace it or remove it from files"
+        ),
+        "{text}"
+    );
+}
+
+#[test]
 fn rust_names_an_input_file_that_is_not_utf8_text() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
@@ -446,6 +480,32 @@ fn rust_names_an_input_file_that_is_not_utf8_text() {
         String::from_utf8_lossy(&out.stdout)
     );
     assert!(text.contains("cannot read file as UTF-8 text"), "{text}");
+}
+
+#[test]
+fn rust_names_a_missing_input_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write(root, "pool.json", &pool());
+    let mut m = mission();
+    m["files"] = json!(["missing_input"]);
+    m["writable"] = json!(["missing_input"]);
+    write(root, "mission.json", &m);
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .args(["queue", "inspect", "mission.json"])
+        .current_dir(root)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stderr),
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert!(
+        text.contains("cannot find ") && text.contains("missing_input"),
+        "{text}"
+    );
 }
 
 #[test]

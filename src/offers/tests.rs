@@ -160,6 +160,7 @@ fn claim_requires_two_native_samples_idle_ledger_and_no_earlier_intent() {
             groups: vec!["claude".into()],
             total_units: 3,
             until: None,
+            first: false,
             step: 1,
         },
     );
@@ -330,6 +331,7 @@ fn what_keeps_duet_from_being_read_is_remembered() {
             refresh: true,
             redeem_free: false,
             open_usage: false,
+            behind: false,
             capture: false,
             pool_sha256: None,
             all_in: false,
@@ -360,7 +362,15 @@ fn a_free_reset_is_shown_until_it_is_used_or_ends() {
     assert_eq!(e.free_reset("another", 100), None);
     l.claude_offer = Some(e.clone());
     let usage = meter::snapshot(&p, &l, 100, Map::new()).unwrap();
-    let list = crate::holdings::list(&p, &l, &usage, &Default::default(), &Value::Null, &|_| true);
+    let list = crate::holdings::list(
+        &p,
+        &l,
+        &usage,
+        &Default::default(),
+        &Value::Null,
+        &|_| true,
+        &Value::Null,
+    );
     let rows = list.as_array().unwrap();
     let with: Vec<_> = rows.iter().filter(|a| !a["free_reset"].is_null()).collect();
     assert_eq!(with.len(), 1);
@@ -463,4 +473,27 @@ fn a_ready_offer_is_no_longer_ready_in_its_final_25_seconds() {
     let e = decide(&p, &mut l, &view, 131, true).unwrap();
     assert_eq!(e.state(174), "ready");
     assert_eq!(e.state(175), "available");
+}
+
+#[test]
+fn a_ready_offer_is_no_longer_ready_within_5_minutes_of_a_natural_reset() {
+    let (p, _, mut view) = fixture();
+    let mut l = Ledger::default();
+    view.reset_at = 500;
+    l.usage.observe(&p, WEEK, 2000, 500, 100, 100).unwrap();
+    l.claude_offer = Some(decide(&p, &mut l, &view, 100, true).unwrap());
+    view.observed_at = 131;
+    l.usage.observe(&p, WEEK, 2000, 500, 131, 131).unwrap();
+    let e = decide(&p, &mut l, &view, 131, true).unwrap();
+    assert_eq!(e.state(199), "ready");
+    assert_eq!(e.state(200), "available");
+}
+
+#[test]
+fn an_unmatched_reading_does_not_report_a_free_reset() {
+    let (p, mut l, mut view) = fixture();
+    view.remaining_bps = 0;
+    let e = decide(&p, &mut l, &view, 100, true).unwrap();
+    assert_eq!(e.state(100), "unmatched");
+    assert_eq!(e.free_reset(&hash(&p).unwrap(), 100), None);
 }

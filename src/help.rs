@@ -20,15 +20,18 @@ use std::{
 const GROUPS: [(&str, &str); 9] = [
     ("Start", "up init docs access doctor"),
     ("Work", "queue service run plan patch batch resume settle"),
-    ("Watch", "status activity factories trace analytics remote"),
-    ("Talk", "lead team words"),
+    (
+        "Watch",
+        "status map inbox activity factories trace analytics numbers remote",
+    ),
+    ("Talk", "lead team teammates ask words"),
     (
         "Resources",
-        "usage pool providers models integrations offers topology browser hands",
+        "usage credit pool providers models integrations offers topology browser hands",
     ),
     (
         "Improve",
-        "improve check prove news upkeep changelog experiment cycle community",
+        "improve check prove news upkeep changelog experiment cycle community contribute",
     ),
     ("Keys and accounts", "vault account as"),
     ("Computers", "compute storage peer"),
@@ -180,7 +183,7 @@ fn meant(cmd: &Command, path: &str, typed: &str) -> Option<String> {
 
 /// Whether two letters at most are missing, wrong or too many. Clap also
 /// offers names that only sound a little like it.
-fn typo(name: &str, typed: &str) -> bool {
+pub fn typo(name: &str, typed: &str) -> bool {
     let mut left = name.to_owned();
     let extra = typed.chars().filter(|letter| {
         let at = left.find(*letter);
@@ -431,6 +434,17 @@ spool settle first --workers-stopped
 spool status
 spool status --all-in --refresh
 spool status first
+spool map
+spool map account:claude
+spool map jobs --failed --since 1h --by codex
+spool map job:first account:claude
+spool map --ask "jobs --failed --since 1h" --ask accounts
+spool inbox
+spool inbox answer held-first 1
+spool inbox answer question-0a1b2c3d4e5f "Keep the old name"
+spool inbox always held
+spool inbox always held --off
+spool inbox tell --about stops --quiet 22:00-07:00
 spool activity
 spool activity --minutes 60
 spool factories
@@ -468,6 +482,9 @@ spool team sharing local --revision 1
 spool team add-client --id desk --revision 1
 spool team sync --grok-bot
 spool team --expect-pool=DIGEST promote --id ask --mission mission.json --revision 1
+spool teammates
+spool teammates --refresh
+spool teammates --hand dot --issue 12
 spool team proposal offer mission.json --agent desk --id slots
 spool team proposal list
 spool team proposal review --id slots
@@ -476,6 +493,7 @@ spool team proposal submit --agent desk --id slots --file return.json
 spool team proposal verify --id slots --expect DIGEST
 spool team proposal patch --id slots --expect DIGEST
 spool team proposal close --id slots --expect DIGEST
+spool ask "Which name should the option get? I would take quiet." --choice quiet --choice silent
 spool words
 spool words add Ashlr.AI --heard "ashley ai"
 spool words fix "ask ashley ai about it"
@@ -483,6 +501,7 @@ spool words remove Ashlr.AI
 spool usage
 spool usage --table --refresh
 spool usage --refresh --watch 120
+spool credit anthropic --left 180 --of 200 --ends 2030-01-20 --monthly
 spool pool
 spool pool --off codex
 spool pool --on codex
@@ -530,18 +549,21 @@ spool check --only unit,lint
 spool check --list
 spool prove --original ../before --test-file test_app.py -- python3 -m unittest
 spool news check
+spool news advisories package-lock.json
 spool news status
 spool news read --resource claude --all-in --live
 spool news improve FINDING --mission mission.json --test-file test_app.py
 spool news dismiss FINDING
 spool upkeep status
 spool upkeep check
-spool upkeep configure --spool-cli --spool-desktop
+spool upkeep configure --all-tools --integrations
 spool upkeep check --tool codex
 spool upkeep apply --tool codex --expect-current 1.2.0 --expect-available 1.3.0
 spool upkeep maintain --if-due
 spool upkeep disable
-spool upkeep self check --kind cli
+spool upkeep self update
+spool upkeep self off
+spool upkeep self rollback
 spool changelog
 spool changelog 0.1.9
 spool changelog --all
@@ -553,6 +575,10 @@ spool community prompt alias-3
 spool community prepare alias-3 pilot --practice
 spool community check case.json
 spool community export first --out replay.json
+spool contribute OWNER/REPO -- python3 -m unittest
+spool numbers
+spool numbers --publish
+spool numbers --check "build and test"
 spool vault set OPENAI_API_KEY
 spool vault run -- claude
 spool vault list
@@ -654,6 +680,9 @@ mod tests {
 
         // A comma can be part of a sentence or the name of a file.
         let whole = [
+            "ask",
+            "check",
+            "choice",
             "context",
             "feed",
             "find",

@@ -2,6 +2,7 @@
 //! or owns, and what runs out on it. Every view shows this list. So a name stands in
 //! one place, and nobody has to know what a window is called.
 use crate::{
+    agents,
     fleet::LOCAL,
     integrations, meter,
     quota::Window,
@@ -13,6 +14,7 @@ use serde_json::{Value, json};
 use std::{
     cmp::Reverse,
     collections::{BTreeMap, BTreeSet},
+    sync::LazyLock,
 };
 
 const HOUR: u64 = 3600;
@@ -20,9 +22,10 @@ const WEEK: u64 = 168 * HOUR;
 /// The end of January 8, 2027, in California.
 const DUET_OFFER: u64 = 1_799_481_600;
 /// In this order they are listed.
-const KINDS: [&str; 6] = [
+const KINDS: [&str; 7] = [
     "Subscription",
     "Persistent agent",
+    "Organization",
     "API credit",
     "API key",
     "Local model",
@@ -33,7 +36,7 @@ const KINDS: [&str; 6] = [
 struct Known {
     /// What a group, a program or the first part of a window is called in a pool.
     /// The first one is the id of the account.
-    ids: &'static [&'static str],
+    ids: Vec<&'static str>,
     name: &'static str,
     maker: &'static str,
     /// Its mark in the catalog of the app.
@@ -45,24 +48,30 @@ struct Known {
 }
 
 #[rustfmt::skip]
-const KNOWN: [Known; 16] = [
-    Known { ids: &["claude", "fable", "opus", "sonnet", "haiku"], name: "Claude subscription", maker: "Anthropic", mark: "claude-code", tool: Some("Claude Code"), key: None },
-    Known { ids: &["claude-duet", "duet"], name: "Claude Duet", maker: "Anthropic", mark: "claude-duet", tool: None, key: None },
-    Known { ids: &["chatgpt-dot", "openai-dot", "dot"], name: "OpenAI Dot", maker: "OpenAI", mark: "chatgpt-dot", tool: None, key: None },
-    Known { ids: &["codex", "chatgpt"], name: "Codex subscription", maker: "OpenAI", mark: "codex", tool: Some("Codex"), key: None },
-    Known { ids: &["antigravity", "agy", "google", "gemini"], name: "Antigravity", maker: "Google", mark: "antigravity", tool: Some("Antigravity"), key: None },
-    Known { ids: &["grok"], name: "Grok subscription", maker: "xAI", mark: "grok", tool: Some("Grok Build"), key: None },
-    Known { ids: &["devin", "devin-pro", "devin-max", "devin-included"], name: "Devin", maker: "Cognition", mark: "devin", tool: Some("Devin"), key: None },
-    Known { ids: &["glm", "zai"], name: "GLM Lite", maker: "Z.ai", mark: "zai", tool: Some("Claude Code"), key: Some("ZAI_CODING_PLAN_KEY") },
-    Known { ids: &["cursor", "cursor-cli"], name: "Cursor", maker: "Cursor", mark: "cursor", tool: Some("Cursor"), key: None },
-    Known { ids: &["copilot"], name: "GitHub Copilot", maker: "GitHub", mark: "github-copilot", tool: Some("GitHub Copilot"), key: None },
-    Known { ids: &["kimi"], name: "Kimi", maker: "Moonshot AI", mark: "kimi", tool: Some("Kimi"), key: None },
-    Known { ids: &["kiro", "kiro-cli"], name: "Kiro", maker: "AWS", mark: "kiro", tool: Some("Kiro"), key: None },
-    Known { ids: &["anthropic"], name: "Anthropic organization", maker: "Anthropic", mark: "anthropic", tool: None, key: Some("ANTHROPIC_API_KEY") },
-    Known { ids: &["openai"], name: "OpenAI organization", maker: "OpenAI", mark: "openai", tool: None, key: Some("OPENAI_API_KEY") },
-    Known { ids: &["xai"], name: "xAI organization", maker: "xAI", mark: "xai", tool: None, key: Some("XAI_API_KEY") },
-    Known { ids: &["openrouter"], name: "OpenRouter", maker: "OpenRouter", mark: "openrouter", tool: None, key: Some("OPENROUTER_API_KEY") },
-];
+static KNOWN: LazyLock<Vec<Known>> = LazyLock::new(|| {
+    let mut all = vec![
+        Known { ids: vec!["claude", "fable", "opus", "sonnet", "haiku"], name: "Claude subscription", maker: "Anthropic", mark: "claude-code", tool: Some("Claude Code"), key: None },
+        Known { ids: vec!["codex", "chatgpt"], name: "Codex subscription", maker: "OpenAI", mark: "codex", tool: Some("Codex"), key: None },
+        Known { ids: vec!["grok"], name: "Grok subscription", maker: "xAI", mark: "grok", tool: Some("Grok Build"), key: None },
+        Known { ids: vec!["devin", "devin-pro", "devin-max", "devin-included"], name: "Devin", maker: "Cognition", mark: "devin", tool: Some("Devin"), key: None },
+        Known { ids: vec!["antigravity", "agy", "google"], name: "Antigravity", maker: "Google", mark: "antigravity", tool: Some("Antigravity"), key: None },
+        Known { ids: vec!["glm", "zai"], name: "GLM Lite", maker: "Z.ai", mark: "zai", tool: Some("Claude Code"), key: Some("ZAI_CODING_PLAN_KEY") },
+        Known { ids: vec!["openai"], name: "OpenAI organization", maker: "OpenAI", mark: "openai", tool: None, key: Some("OPENAI_API_KEY") },
+        Known { ids: vec!["anthropic", "claude-console"], name: "Anthropic organization", maker: "Anthropic", mark: "anthropic", tool: None, key: Some("ANTHROPIC_API_KEY") },
+        Known { ids: vec!["xai"], name: "xAI organization", maker: "xAI", mark: "xai", tool: None, key: Some("XAI_API_KEY") },
+        Known { ids: vec!["meta"], name: "Meta Model API", maker: "Meta", mark: "meta", tool: None, key: Some("META_API_KEY") },
+        Known { ids: vec!["openrouter"], name: "OpenRouter", maker: "OpenRouter", mark: "openrouter", tool: None, key: Some("OPENROUTER_API_KEY") },
+    ];
+    all.extend(agents::ALL.iter().filter(|agent| agent.kind.is_some()).map(|agent| Known {
+        ids: [Some(&agent.id), agent.program.as_ref()].into_iter().flatten().chain(&agent.also).map(String::as_str).collect(),
+        name: &agent.name,
+        maker: agent.maker.as_deref().unwrap_or(&agent.name),
+        mark: &agent.mark,
+        tool: (!agent.persistent()).then_some(&agent.name),
+        key: None,
+    }));
+    all
+});
 
 /// The row for a name, and what else the name says: `claude-2` is a second Claude
 /// subscription, and `studio-codex` one of Codex.
@@ -79,18 +88,43 @@ fn known(id: &str) -> Option<(usize, &str)> {
         .map(|(_, n, rest)| (n, rest))
 }
 
+/// Who gave the key that this tool works with, if it needs one.
+pub(crate) fn key_from(tool: &str) -> Option<&'static str> {
+    let (n, _) = known(tool)?;
+    KNOWN[n].key.map(|_| KNOWN[n].maker)
+}
+
+/// An agent with a computer of its own. Nobody here starts it.
+fn persistent(n: usize) -> Option<&'static agents::Agent> {
+    agents::get(KNOWN[n].ids[0]).filter(|agent| agent.persistent())
+}
+
 /// The row for a group. A plan that is called after its maker is not the organization
 /// of that name. What runs out on it says which plan it is.
 fn plan<'a>(pool: &'a Pool, id: &'a str) -> Option<(usize, &'a str)> {
     let found = known(id)?;
-    let organization = KNOWN[found.0].tool.is_none() && KNOWN[found.0].key.is_some();
+    let by_key = KNOWN[found.0].tool.is_none() && KNOWN[found.0].key.is_some();
     match pool.groups.get(id) {
-        Some(group) if organization && group.billing == "subscription" => {
+        Some(group) if by_key && group.billing == "subscription" => {
             let mut windows = group.windows.iter();
             windows.find_map(|window| known(parts(window).0))
         }
         _ => Some(found),
     }
+}
+
+/// Who makes the accounts of a pool, and whether each is a plan.
+pub(crate) fn makers(pool: &Pool) -> BTreeSet<(&'static str, bool)> {
+    let groups = pool.groups.iter().filter(|(_, g)| g.billing != "local");
+    let row = |id: &String| {
+        // Its name says nothing, so what its workers run does.
+        let mut own = pool.resources.values().filter(|r| r.group == *id);
+        let by_tool = || known(own.find_map(|r| integrations::adapter(r, "").1)?);
+        Some(&KNOWN[plan(pool, id).or_else(by_tool)?.0])
+    };
+    groups
+        .filter_map(|(id, g)| Some((row(id)?.maker, g.billing == "subscription")))
+        .collect()
 }
 
 /// `claude` and `week` of `claude-week`.
@@ -211,9 +245,15 @@ struct View<'a> {
     has: &'a dyn Fn(&str) -> bool,
 }
 
+/// The row for what a teammate is.
+fn kind(mate: &Value) -> Option<usize> {
+    let (n, rest) = known(mate["kind"].as_str()?)?;
+    (rest.is_empty() && persistent(n).is_some()).then_some(n)
+}
+
 /// Every account of a pool. `signed_out` are the workers whose program asks for a
-/// sign-in, `seen` is what a probe said of each worker, and `has` tells whether a
-/// worker would get a key of that name.
+/// sign-in, `seen` is what a probe said of each worker, `has` tells whether a
+/// worker would get a key of that name, and `team` how each teammate is.
 pub(crate) fn list(
     pool: &Pool,
     ledger: &Ledger,
@@ -221,6 +261,7 @@ pub(crate) fn list(
     signed_out: &BTreeSet<String>,
     seen: &Value,
     has: &dyn Fn(&str) -> bool,
+    team: &Value,
 ) -> Value {
     let id = |n: usize| KNOWN[n].ids[0];
     let mut groups = BTreeMap::<&str, Vec<&String>>::new();
@@ -252,6 +293,17 @@ pub(crate) fn list(
         };
         home.entry(window).or_insert(of);
     }
+    // A teammate is an account too, also where nothing here draws from it. One more of
+    // the same kind has a row of its own.
+    let team = team.as_object().into_iter().flatten();
+    let team: Vec<_> = team
+        .map(|(name, mate)| (format!("@{name}"), mate))
+        .collect();
+    let mut mates = BTreeMap::<&str, &Value>::new();
+    for (name, mate) in &team {
+        let own = kind(mate).map(id).filter(|id| !mates.contains_key(id));
+        mates.insert(own.unwrap_or(name), mate);
+    }
     let view = View {
         pool,
         ledger,
@@ -259,7 +311,8 @@ pub(crate) fn list(
         has,
         at: usage["as_of"].as_u64().unwrap_or(0),
     };
-    let ids: BTreeSet<_> = groups.keys().chain(home.values()).copied().collect();
+    let ids = groups.keys().chain(home.values()).chain(mates.keys());
+    let ids: BTreeSet<_> = ids.copied().collect();
     let mut found: Vec<_> = ids
         .into_iter()
         .filter_map(|id| {
@@ -271,6 +324,7 @@ pub(crate) fn list(
                 id,
                 groups.get(id).map_or(&[], Vec::as_slice),
                 &windows.collect::<Vec<_>>(),
+                mates.get(id).copied(),
             )
         })
         .collect();
@@ -299,9 +353,11 @@ pub(crate) fn list(
         let probe = |id: &str| &seen[id]["observation"];
         let any = |state: &str| workers.iter().any(|id| probe(id)["state"] == state);
         let out = |id: &&str| signed_out.contains(*id) || probe(id)["evidence"] == "signed_out";
+        let new = |id: &&str| crate::rehearsal::outgrown(ledger, pool, id).is_some();
         let state = match row["state"].as_str() {
             Some("needs_key") => None,
             _ if !workers.is_empty() && workers.iter().all(out) => Some("signed_out"),
+            _ if !workers.is_empty() && workers.iter().all(new) => Some("too_new"),
             Some("unchecked") if any("available") => Some("ready"),
             Some("unchecked") if any("unavailable") => Some("offline"),
             _ => None,
@@ -323,9 +379,9 @@ struct Account<'a> {
     name: String,
     /// Whether the pool says what it is, and not only what draws from it.
     named: bool,
-    /// What has a number first. Then by kind, as in the table, and this computer
-    /// before others.
-    order: (bool, usize, usize, bool),
+    /// By what it is, then as in the table, and this computer before others. What
+    /// nobody read keeps its place.
+    order: (usize, usize, bool),
     row: Value,
 }
 
@@ -335,6 +391,7 @@ impl View<'_> {
         id: &'a str,
         groups: &[&String],
         windows: &[&str],
+        mate: Option<&Value>,
     ) -> Option<Account<'a>> {
         let pool = self.pool;
         let draws = |r: &Resource, window: &str| {
@@ -374,15 +431,24 @@ impl View<'_> {
         let mut limits: Vec<_> = limits.into_iter().map(|(.., row)| row).collect();
         let billing = groups.first().map(|id| pool.groups[*id].billing.as_str());
         let local = billing == Some("local");
+        let agent = match mate {
+            Some(mate) => kind(mate),
+            None => known(id).map(|(n, _)| n),
+        };
+        let agent = agent.and_then(|n| Some((n, persistent(n)?)));
         // Nothing says what is left of a dot, so there is nothing to wait for either.
-        let dot = is(id, "chatgpt-dot") && limits.is_empty();
+        let dot = (mate.is_some() || agent.is_some())
+            && agent.is_none_or(|(n, _)| KNOWN[n].mark != "claude-duet")
+            && limits.is_empty();
         let nobody = members.is_empty();
-        if on.is_empty() && limits.is_empty() && (local || nobody && !dot) {
+        if on.is_empty() && limits.is_empty() && (local || nobody && !dot && mate.is_none()) {
             return None;
         }
         let read = limits.iter().any(|row| row["state"] != "unread");
         let never = !local && !read && (on.is_empty() && !(dot && nobody) || !limits.is_empty());
-        // The largest number a pool can hold stands for no limit.
+        // A number that a person set for Spool. It stands beside the limit of the maker only when
+        // it holds all work back, since two limits for one plan read like a mistake. The largest
+        // number a pool can hold stands for none.
         let counts = groups
             .iter()
             .map(|id| &self.usage["groups"][id.as_str()])
@@ -391,7 +457,7 @@ impl View<'_> {
             });
         if let Some(least) = counts.min_by_key(|g| g["remaining"].as_u64())
             && !on.is_empty()
-            && (!local || least["remaining"] == 0)
+            && (!local && !read || least["remaining"] == 0)
         {
             limits.push(own(least));
         }
@@ -401,7 +467,7 @@ impl View<'_> {
             let rank = match row["state"].as_str() {
                 // While it has room, it says nothing about what a plan still holds.
                 Some("current") if row["id"] == OWN => 4,
-                Some("current" | "used_up") => 0,
+                Some("current" | "used_up" | "blocked") => 0,
                 Some("ended") if row["id"] == OWN => 0,
                 Some("old") => 1,
                 Some("unread") => 3,
@@ -422,9 +488,9 @@ impl View<'_> {
         }
         let mut using = if on.is_empty() { &members } else { &on }.iter();
         let provider = using.find_map(|(_, r)| integrations::adapter(r, "").1);
-        let by_name = groups
-            .iter()
-            .find_map(|id| plan(pool, id))
+        let by_name = agent.filter(|_| mate.is_some()).map(|(n, _)| (n, ""));
+        let by_name = by_name
+            .or_else(|| groups.iter().find_map(|id| plan(pool, id)))
             .or_else(|| plan(pool, id));
         let what = by_name.or_else(|| {
             let by_window = || windows.iter().find_map(|window| known(parts(window).0));
@@ -433,18 +499,25 @@ impl View<'_> {
         let what = what.filter(|_| !local);
         let row = what.map(|(n, _)| &KNOWN[n]);
         let mark = row.map(|k| k.mark);
+        // Somebody told of this credit, so it is there to be used.
+        let entered = windows
+            .iter()
+            .any(|id| self.usage["windows"][*id]["credit"].is_object());
         let needs = |key: &str| {
             let mut all = members.iter();
-            !members.is_empty() && all.all(|(_, r)| r.env.iter().any(|name| name == key))
+            (!nobody || entered) && all.all(|(_, r)| r.env.iter().any(|name| name == key))
         };
+        let now = tightest.and_then(|n| limits[n]["state"].as_str());
+        // A key helps nothing while there is nothing to spend.
+        let empty = entered && matches!(now, Some("used_up" | "blocked" | "ended"));
         let key = row
             .and_then(|k| k.key)
-            .filter(|key| needs(key) && !(self.has)(key));
+            .filter(|key| !empty && needs(key) && !(self.has)(key));
         let paused = groups
             .iter()
             .filter_map(|id| self.ledger.paused_until(id, self.at))
             .max();
-        let state = match tightest.and_then(|n| limits[n]["state"].as_str()) {
+        let state = match now {
             _ if key.is_some() => "needs_key",
             _ if never && on.is_empty() && !nobody => "off",
             Some("used_up") => "used_up",
@@ -457,7 +530,8 @@ impl View<'_> {
         };
 
         let given = groups.iter().find_map(|id| pool.groups[*id].name.clone());
-        let named = given.is_some() || what.is_some() && by_name.is_some();
+        let named = given.is_some() || what.is_some() && by_name.is_some() && !id.starts_with('@');
+        let given = given.or_else(|| Some(mate?["name"].as_str()?.to_owned()));
         let mut place = members.iter().filter_map(|(_, r)| r.computer());
         let place = place
             .next()
@@ -471,7 +545,8 @@ impl View<'_> {
         });
         let model = |r: &Resource| r.follow.is_some() || r.argument(|a| a == "--model").is_some();
         let kind = match billing {
-            _ if matches!(mark, Some("claude-duet" | "chatgpt-dot")) => "Persistent agent",
+            _ if mate.is_some() || agent.is_some() => "Persistent agent",
+            _ if row.is_some_and(|k| k.name.ends_with(" organization")) => "Organization",
             Some("credit") => "API credit",
             Some("api") => "API key",
             Some("local") if members.iter().any(|(_, r)| model(r)) => "Local model",
@@ -483,39 +558,56 @@ impl View<'_> {
             (_, Some("chatgpt-dot")) => {
                 "Talking to it takes nothing from the limits of ChatGPT. Tasks it starts in Codex or ChatGPT Work do. OpenAI also limits how much it can do in a day, and Spool has no number for that. It works on a computer of its own in the cloud, and OpenAI chooses its models."
             }
-            ("Persistent agent", _) if self.at < DUET_OFFER => {
+            (_, Some("claude-duet")) if self.at < DUET_OFFER => {
                 "Its promotional credit is spent before the plan. When it or its 24-hour part is used up, Duet draws from the same Claude plan as chat and Claude Code. What is left at the weekly reset is lost. The offer ends on January 8, 2027."
             }
-            ("Persistent agent", _) => {
+            (_, Some("claude-duet")) => {
                 "When its credit is used up, Duet draws from the same Claude plan as chat and Claude Code. The offer was to end on January 8, 2027."
             }
-            ("API credit", _) => {
+            ("Organization", _) if billing == Some("api") => PAID,
+            ("API key", _) => PAID,
+            ("Organization" | "API credit", _) => {
                 "It pays for calls with an API key and is not part of a subscription."
             }
-            ("API key", _) => "Each call costs money. It is not part of a subscription.",
             ("Subscription", Some("claude-code")) => {
                 "Chat and Claude Code share this plan. Claude Duet draws from it too, once its own credit is used up."
             }
             ("Subscription", Some("codex")) => {
                 "It is part of the ChatGPT plan. Tasks that a dot starts in Codex or ChatGPT Work draw from it too."
             }
+            ("Subscription", Some("grok")) => {
+                "Grok, Grok Build and Grok Bot share one week in the X subscription."
+            }
             ("Subscription", Some("zai")) => {
                 "It runs inside Claude Code, pointed at Z.ai. Its terms allow only supported tools such as that."
             }
             _ => "",
         };
+        // Only something it left itself says that an agent is there.
+        let away = match mate {
+            Some(mate) => mate["state"] == "unseen" && mate["checked_at"].is_u64(),
+            None => dot,
+        };
+        let needs = agent.and_then(|(_, agent)| agent.needs.as_deref());
         let note = match state {
-            "needs_key" => format!(
-                "It needs the key {}, and Spool has none.",
-                key.unwrap_or_default()
-            ),
+            _ if mate.is_some() || state == "no_limit" => needs
+                .filter(|_| away)
+                .map_or(String::new(), |needs| format!("{needs}.")),
+            "needs_key" => "It is not connected yet.".into(),
             "off" => "It is turned off in the pool file.".into(),
+            _ if entered && nobody => "No agent of this pool uses it.".into(),
             "no_reading" => "Nothing in this pool reads what is left. When a call is refused for that, Spool pauses the account.".into(),
             _ => String::new(),
         };
         let fix = match state {
+            // How it is stands in its row. What reads a limit of it stands with that.
+            _ if mate.is_some() => mate
+                .filter(|mate| mate["checked_at"].is_null())
+                .map(|_| "refresh"),
             "needs_key" => Some("key"),
             "off" => Some("turn_on"),
+            "no_limit" => away.then_some("agent"),
+            "ended" | "used_up" if entered => Some("credit"),
             _ => windows.first().map(|id| self.source(id)).filter(|_| never),
         };
         let offer = self.ledger.claude_offer.as_ref().filter(|_| id == "claude");
@@ -525,17 +617,17 @@ impl View<'_> {
             name,
             named,
             order: (
-                never,
                 KINDS.iter().position(|k| *k == kind).unwrap_or(KINDS.len()),
                 what.map_or(KNOWN.len(), |(n, _)| n),
                 place != Some(LOCAL),
             ),
             row: json!({
-                "id":id,"kind":kind,"maker":row.map(|k| k.maker),"mark":mark.or(provider),
+                "id":id,"kind":kind,"maker":row.map(|k| k.maker),"mark":mate.and_then(|mate| mate["mark"].as_str()).or(mark).or(provider),
                 "tool":row.and_then(|k| k.tool).filter(|_| kind == "Subscription"),
                 "about":(!about.is_empty()).then_some(about),"state":state,
-                "note":(!note.is_empty()).then_some(note),"never_read":never.then_some(true),
+                "note":(!note.is_empty()).then_some(note),
                 "needs_key":key,"fix":fix,
+                "teammate":mate,"uses":agent.and_then(|(_, agent)| agent.uses.as_ref()),
                 "paused_until":paused.filter(|_| state == "paused"),
                 "free_reset":offer.and_then(|offer| offer.free_reset(sha, self.at)),
                 "groups":groups,"workers":on.iter().map(|(id, _)| id).collect::<Vec<_>>(),
@@ -557,13 +649,20 @@ impl View<'_> {
         let bps = row["observed_remaining_bps"].as_f64();
         let left = units.map(|units| units as f64 * 100.0 / window.limit().max(1) as f64);
         let left = left.or(bps.map(|bps| bps / 100.0));
-        // Until its first use, the day of Duet has no end. Its reading has one soon.
-        let waits = id == "duet-day"
+        // Until its first use it has no end. Its reading has one soon.
+        let waits = matches!(id, "duet-day" | "glm-short" | "glm-week")
             && left == Some(100.0)
-            && end.zip(read).is_some_and(|(end, read)| end - read < HOUR);
+            && end
+                .zip(read)
+                .is_some_and(|(end, read)| end.checked_sub(read).is_some_and(|left| left < HOUR));
         let over = !waits && end.is_some_and(|end| end <= self.at);
+        // What a person read on the page, less what calls cost since.
+        let said = &row["credit"];
+        let blocked = said["blocked_until"].as_u64();
+        let dollars = |key: &str| said[key].as_u64().map(|micro| micro as f64 / 1e6);
         let state = match left {
             _ if over && credit => "ended",
+            _ if blocked.is_some() => "blocked",
             None => "unread",
             // What an old reading said ended with its period.
             Some(_) if over => "started_over",
@@ -572,9 +671,21 @@ impl View<'_> {
             Some(_) if error.is_none() => "current",
             Some(_) => "old",
         };
-        let left = left.filter(|_| matches!(state, "used_up" | "current" | "old"));
+        let left = left.filter(|_| matches!(state, "used_up" | "current" | "old" | "blocked"));
+        let why = said["blocked_by"].as_str().filter(|why| !why.is_empty());
+        let why = why.map(|why| format!("What blocks it: {why}."));
         let note = match error.unwrap_or_default() {
-            _ if waits => "Its 24 hours start with the first use.",
+            _ if state == "blocked" => why.as_deref().unwrap_or("Its provider refuses every call."),
+            _ if state == "ended" && said["monthly"] == true => {
+                "The next one has come. Look on its page and enter it."
+            }
+            _ if state == "used_up" && said["monthly"] == false => {
+                "When the next credit comes, look on its page and enter it."
+            }
+            _ if said["counted"] == true => {
+                "Spool took off what its own calls cost. It cannot see what else used it."
+            }
+            _ if waits => "Its time starts with the first use.",
             _ if matches!(window, Window::Rolling { .. }) => "What is used comes back bit by bit.",
             "collector unavailable" => "The last try to read it failed.",
             "disabled by provider" => "It waits for another limit of this account.",
@@ -590,8 +701,13 @@ impl View<'_> {
         json!({
             "id":id,"name":title(groups, id, length(self.pool, id)),"state":state,"percent_left":left,
             "units_left":units,"units":counted.then(|| window.limit()),
-            "resets_at":end.filter(|_| !credit),"ends_at":end.filter(|_| credit),
-            "read_at":read,"tried_at":row["unavailable_at"],
+            "resets_at":blocked.or(end.filter(|_| !credit)),"ends_at":end.filter(|_| credit && state != "used_up"),
+            "dollars_left":dollars("left_micro_usd"),"dollars":dollars("of_micro_usd"),
+            "estimated":(said["counted"] == true).then_some(true),
+            "monthly":(said["monthly"] == true).then_some(true),
+            "next_dollars":dollars("next_micro_usd"),
+            "next_at":end.filter(|_| said["monthly"] == true),
+            "read_at":said["said_at"].as_u64().or(read),"tried_at":row["unavailable_at"],
             "lasts_until_reset":gone.map(|gone| gone.is_none()),"runs_out_at":gone.flatten(),
             "counted_by_spool":counted.then_some(true),"note":(!note.is_empty()).then_some(note),
             "help":matches!(state, "old" | "started_over" | "unread").then(|| self.help(id)),
@@ -603,7 +719,8 @@ impl View<'_> {
         match known(parts(id).0).map(|(n, _)| KNOWN[n].mark) {
             _ if meter::collected(self.pool, id) => "refresh",
             Some("claude-duet") => "offers",
-            Some("grok" | "openai" | "anthropic") => "page",
+            Some("grok") => "page",
+            Some("openai" | "anthropic") => "credit",
             _ => "program",
         }
     }
@@ -616,6 +733,7 @@ impl View<'_> {
                 "Spool reads it on Claude's usage page in Google Chrome when it checks for offers.",
                 |missed| &missed.why,
             ),
+            "credit" => "Its billing page shows it. Enter it once, and Spool counts on from there.",
             "page" => {
                 "Spool reads it on its usage page in Google Chrome, once you connect that page in Usage."
             }
@@ -624,9 +742,10 @@ impl View<'_> {
     }
 }
 
-const OWN: &str = "own";
+pub(crate) const OWN: &str = "own";
+const PAID: &str = "Each call costs money. It is not part of a subscription.";
 
-/// Spool's own limit for a group.
+/// The limit that a person set for a group.
 fn own(group: &Value) -> Value {
     let left = group["remaining"].as_u64().unwrap_or(0);
     let limit = group["limit"].as_u64().filter(|n| *n < u32::MAX.into());
@@ -638,10 +757,14 @@ fn own(group: &Value) -> Value {
     };
     let percent = limit.map(|n| left as f64 * 100.0 / n.max(1) as f64);
     json!({
-        "id":OWN,"name":"Spool's own limit","state":state,"counted_by_spool":true,
+        "id":OWN,"name":"Your limit for Spool","state":state,"counted_by_spool":true,
         "percent_left":percent.or(ended.then_some(0.0)),
         "units_left":limit.map(|_| left),"units":limit,"ends_at":group["expires_at"],
-        "note":(state == "used_up").then_some("It does not start over. The pool file sets it."),
+        "note":match state {
+            "used_up" => Some("It does not start over. The pool file sets it."),
+            "current" => Some("Spool stops there, since it cannot see what the account itself has left. The pool file sets it."),
+            _ => None,
+        },
     })
 }
 

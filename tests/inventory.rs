@@ -13,6 +13,14 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+#[cfg(unix)]
+use std::{
+    io::Read,
+    process::{Child, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+
 const DAY: u64 = 86_400;
 const PEER: &str = "peer.invalid";
 const DISABLED: &str = "disabled.invalid";
@@ -29,6 +37,12 @@ use catalog as integrations;
 #[allow(dead_code)]
 #[path = "../src/access.rs"]
 mod access;
+
+mod agents {
+    pub fn programs() -> impl Iterator<Item = (&'static str, &'static str)> {
+        [("claude", "claude"), ("devin", "devin")].into_iter()
+    }
+}
 
 #[allow(dead_code)]
 mod store {
@@ -305,6 +319,36 @@ impl Pool {
             "{args:?} {out:?}"
         );
         serde_json::from_slice(&out.stdout).unwrap()
+    }
+
+    #[cfg(unix)]
+    fn spawn(&self, args: &[&str]) -> Child {
+        let root = self.root();
+        #[cfg(unix)]
+        let root = &root.canonicalize().unwrap();
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_spool"));
+        cmd.current_dir(root)
+            .args(args)
+            .env_clear()
+            .env("OPENAI_API_KEY", "PRIVATE_API_KEY")
+            .env("ANTHROPIC_WORKSPACE_ID", "PRIVATE_ORGANIZATION")
+            .env("ZAI_CODING_PLAN_KEY", "PRIVATE_PLAN")
+            .env("PATH", root.join("bin"))
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        for name in [
+            "HOME",
+            "USERPROFILE",
+            "APPDATA",
+            "LOCALAPPDATA",
+            "TMP",
+            "TEMP",
+            "TMPDIR",
+        ] {
+            cmd.env(name, root);
+        }
+        cmd.spawn().unwrap()
     }
 
     fn reject(&self, args: &[&str], expected: &str) {
@@ -1149,6 +1193,131 @@ fn ambiguous_tool_update_holds_until_observed_and_is_never_replayed() {
 
 #[cfg(unix)]
 #[test]
+fn an_update_waits_since_it_was_first_seen() {
+    let p = Pool::new();
+    let row = |current: &str, available: &str, more: Value| {
+        let mut said = software(p.now);
+        let row = &mut said["tools"]["codex"];
+        (row["current"], row["available"]) = (json!(current), json!(available));
+        for (key, value) in more.as_object().unwrap() {
+            row[key] = value.clone();
+        }
+        said
+    };
+    let check = |said: &Value| {
+        p.stub("ssh", said);
+        let args = ["upkeep", "check", "--host", PEER, "--tool", "codex"];
+        p.ok(&args)["machines"][PEER]["tools"]["codex"]["since"].clone()
+    };
+    // Its own updater says since when.
+    let fetched = json!({"detail":"restart_to_update","since":p.now - 500});
+    assert_eq!(check(&row("1.0.0", "1.1.0", fetched)), p.now - 500);
+    // Somebody uses it. It still waits as long.
+    let used = json!({"state":"running","detail":"process_running"});
+    assert_eq!(check(&row("1.0.0", "1.1.0", used.clone())), p.now - 500);
+    // That is another one.
+    assert_eq!(check(&row("1.0.0", "1.2.0", used)), p.now);
+    let done = json!({"state":"current"});
+    assert_eq!(check(&row("1.2.0", "1.2.0", done)), Value::Null);
+}
+
+#[cfg(unix)]
+#[test]
+fn maintenance_leaves_an_app_alone_that_waits_for_its_restart() {
+    let p = Pool::new();
+    let args = ["upkeep", "configure", "--host", PEER, "--tool", "grok-bot"];
+    p.ok(&args);
+    let mut said = software(p.now);
+    let mut row = said["tools"]["codex"].take();
+    row["detail"] = json!("restart_to_update");
+    row["manager"] = json!("app");
+    said["tools"] = json!({"grok-bot":row});
+    p.stub("ssh", &said);
+    let done = p.ok(&["upkeep", "maintain"]);
+    let machine = &done["last"]["updates"][PEER];
+    assert_eq!(machine, &json!({"status":"checked","actions":[]}));
+}
+
+#[cfg(unix)]
+#[test]
+fn an_app_here_restarts_for_its_update_or_a_person_hears_why_not() {
+    let p = Pool::new();
+    p.ok(&["upkeep", "configure", "--tool", "grok-bot"]);
+    let says = |state: &str, detail: &str, current: &str, since: u64| {
+        p.stub(
+            "python3",
+            &json!({"version":1,"platform":"macos","observed_at":p.now,"tools":{
+            "grok-bot":{"state":state,"detail":detail,"manager":"app","current":current,
+                "available":"1.1.0","since":since}}}),
+        );
+    };
+    let calls = || {
+        let path = p.root().join("calls");
+        let text = fs::read_to_string(&path).unwrap_or_default();
+        let _ = fs::remove_file(path);
+        let words = |line: &str| {
+            line.split("--apply")
+                .nth(1)
+                .map(|rest| rest.trim().to_owned())
+        };
+        text.lines().filter_map(words).collect::<Vec<_>>()
+    };
+    let pass = || {
+        let _ = fs::remove_file(p.state().join("software-restarted"));
+        p.ok(&["upkeep", "maintain", "--if-due"]);
+        calls()
+    };
+    let asks = || {
+        let entries = p.ok(&["inbox"])["entries"].take();
+        let mut entries = entries.as_array().unwrap().clone();
+        entries.retain(|entry| entry["kind"] == "restart");
+        entries
+    };
+    let plain = "--expect-current 1.0.0 --expect-available 1.1.0 --tool grok-bot";
+    says("available", "restart_to_update", "1.0.0", p.now - 7200);
+    assert_eq!(pass(), [""; 0], "the first pass only looks");
+    says("available", "busy_inside", "1.0.0", p.now - 7200);
+    assert_eq!(pass(), [plain], "between two passes, too");
+    p.ok(&["upkeep", "maintain", "--if-due"]);
+    assert_eq!(calls(), [""; 0], "each five minutes is enough");
+    assert_eq!(asks(), [json!(null); 0]);
+
+    // It does not end. Nobody asks it again, but a person can.
+    says("failed", "app_stays_open", "1.0.0", p.now - 7200);
+    assert_eq!(pass(), [plain]);
+    says("available", "restart_to_update", "1.0.0", p.now - 7200);
+    p.ok(&["upkeep", "check", "--tool", "grok-bot"]);
+    assert_eq!(pass(), [""; 0]);
+    let [entry] = &asks()[..] else {
+        panic!("no entry")
+    };
+    assert_eq!(
+        entry["ask"],
+        "Restart Grok Bot, so that its update to 1.1.0 goes in."
+    );
+    assert!(entry["why"].as_str().unwrap().contains("without success"));
+    says("updated", "verified", "1.1.0", p.now);
+    p.ok(&["inbox", "answer", "restart-grok-bot-1.1.0", "restart"]);
+    let now = "--expect-current 1.0.0 --expect-available 1.1.0 --now --tool grok-bot";
+    assert_eq!(calls(), [now]);
+    assert_eq!(asks(), [json!(null); 0]);
+
+    // The next one waits for a day.
+    let later = |since| {
+        p.stub(
+            "python3",
+            &json!({"version":1,"platform":"macos","observed_at":p.now,"tools":{
+            "grok-bot":{"state":"available","detail":"restart_to_update","manager":"app",
+                "current":"1.1.0","available":"1.2.0","since":since}}}),
+        );
+        p.ok(&["upkeep", "check", "--tool", "grok-bot"]);
+        asks().len()
+    };
+    assert_eq!((later(p.now - DAY + 600), later(p.now - DAY)), (0, 1));
+}
+
+#[cfg(unix)]
+#[test]
 fn a_failed_provider_scan_keeps_the_last_catalog() {
     let p = Pool::new();
     let known = providers(p.now);
@@ -1417,7 +1586,7 @@ fn a_capability_reading_from_the_future_keeps_the_saved_one() {
 }
 
 fn sign_ins(at: u64) -> Value {
-    let mut report = json!({
+    json!({
         "version":1,"observed_at":at,"platform":"linux",
         "providers":{
             "devin":{"state":"signed_in","evidence":"status"},
@@ -1427,12 +1596,7 @@ fn sign_ins(at: u64) -> Value {
             "gemini":{"state":"unknown","evidence":"unsupported"},
             "agy":{"state":"unknown","evidence":"unsupported"}
         }
-    });
-    let others = "cursor-cli opencode copilot goose qwen kimi kiro-cli cline droid pi aider";
-    for tool in others.split(' ') {
-        report["providers"][tool] = json!({"state":"missing","evidence":"missing"});
-    }
-    report
+    })
 }
 
 #[test]
@@ -1637,7 +1801,7 @@ fn a_windows_program_suffix_does_not_hide_the_provider() {
     for (program, provider) in [
         ("/usr/local/bin/goose", json!("goose")),
         ("C:\\tools\\goose.exe", json!("goose")),
-        ("C:\\tools\\cursor-agent.cmd", json!("cursor-cli")),
+        ("C:\\tools\\cursor-agent.cmd", json!("cursor")),
         ("C:\\tools\\other.exe", Value::Null),
     ] {
         p.config["resources"]["local"]["command"] =
@@ -1783,6 +1947,231 @@ fn new_sign_in_readings_are_reported_when_they_cannot_be_saved() {
     assert_eq!(peer["providers"]["devin"]["state"], "signed_in");
     assert!(peer.get("cache_error").is_none());
     assert!(path.is_file());
+}
+
+#[cfg(unix)]
+fn wait_until(limit: Duration, mut ready: impl FnMut() -> bool) {
+    let end = Instant::now() + limit;
+    while Instant::now() < end {
+        if ready() {
+            return;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    panic!("waited too long");
+}
+
+#[cfg(unix)]
+fn finish(child: &mut Child, limit: Duration) -> Value {
+    wait_until(limit, || child.try_wait().unwrap().is_some());
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    child
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_end(&mut stdout)
+        .unwrap();
+    child
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_end(&mut stderr)
+        .unwrap();
+    let out = child.wait().unwrap();
+    assert!(
+        out.success() && stderr.is_empty(),
+        "{out:?} {stderr:?} {stdout:?}"
+    );
+    serde_json::from_slice(&stdout).unwrap()
+}
+
+#[cfg(unix)]
+fn shop(p: &Pool) {
+    p.ok(&[
+        "upkeep",
+        "configure",
+        "--tool",
+        "codex",
+        "--host",
+        PEER,
+        "--interval-hours",
+        "3",
+    ]);
+    let available = software(p.now).to_string();
+    let mut updated = software(p.now);
+    updated["tools"]["codex"]["state"] = json!("updated");
+    updated["tools"]["codex"]["current"] = json!("1.1.0");
+    updated["tools"]["codex"]["available"] = json!("1.1.0");
+    let updated = updated.to_string();
+    assert!(!available.contains('\'') && !updated.contains('\''));
+    let bin = p.root().join("bin/ssh");
+    write(
+        &bin,
+        format!(
+            "#!/bin/sh\nwhile IFS= read -r line; do :; done\n\
+             printf '%s\\n' \"$*\" >> \"$HOME/calls\"\n\
+             case \" $* \" in *\" --apply \"*) printf 'update\\n' >> \"$HOME/order\"; \
+             printf '%s\\n' '{updated}';; *) printf '%s\\n' '{available}';; esac\n"
+        ),
+    );
+    private(&bin, 0o700);
+    let worker = p.root().join("bin/PRIVATE_worker");
+    let home = p.root().canonicalize().unwrap();
+    write(
+        &worker,
+        format!(
+            "#!/bin/sh\ncat >/dev/null\n\
+             n=$(cat \"{home}/calls-n\" 2>/dev/null || echo 0)\n\
+             n=$((n+1))\n\
+             echo \"$n\" > \"{home}/calls-n\"\n\
+             printf 'job%s\\n' \"$n\" >> \"{home}/order\"\n\
+             if [ \"$n\" = 1 ] && [ -e \"{home}/slow\" ]; then\n\
+               touch \"{home}/first.started\"\n\
+               while [ ! -e \"{home}/go\" ]; do /bin/sleep 0.02; done\n\
+             fi\n\
+             printf 'done%s\\n' \"$n\" >> \"{home}/order\"\n\
+             printf '%s\\n' '{{\"brief\":\"ok\",\"edits\":{{\"code\":\"fixed\\n\"}}}}'\n",
+            home = home.display()
+        ),
+    );
+    private(&worker, 0o700);
+    fs::write(p.root().join("slow"), "").unwrap();
+    #[cfg(unix)]
+    for name in ["sh", "cat", "grep", "touch", "sleep"] {
+        let to = p.root().join("bin").join(name);
+        let _ = fs::remove_file(&to);
+        // A Mac keeps some of them in the second folder.
+        let from = ["/bin", "/usr/bin"].map(|dir| Path::new(dir).join(name));
+        let from = from.iter().find(|path| path.exists()).unwrap();
+        std::os::unix::fs::symlink(from, &to).unwrap();
+    }
+    for (id, priority) in [("first", "2"), ("second", "1")] {
+        let dir = p.root().join(id);
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("code"), "open\n").unwrap();
+        let mission = json!({"version":1,"family":"repair","goal":id,"root":".",
+            "files":["code"],"writable":["code"],"budget":2,"timeout_ms":20000,
+            "verify":["sh","-c","grep -qx fixed code"]});
+        fs::write(dir.join("m.json"), mission.to_string()).unwrap();
+        p.ok(&[
+            "queue",
+            "add",
+            &format!("{id}/m.json"),
+            "--id",
+            id,
+            "--priority",
+            priority,
+        ]);
+    }
+}
+
+#[cfg(unix)]
+fn order(p: &Pool) -> String {
+    fs::read_to_string(p.root().join("order")).unwrap_or_default()
+}
+
+#[cfg(unix)]
+#[test]
+fn a_busy_shift_holds_new_jobs_until_an_update_is_in_place() {
+    let p = Pool::new();
+    shop(&p);
+    let mut shift = p.spawn(&["queue", "work", "--jobs", "1", "--for-seconds", "40"]);
+    wait_until(Duration::from_secs(10), || {
+        p.root().join("first.started").exists()
+    });
+    let mut pass = p.spawn(&["upkeep", "maintain"]);
+    wait_until(Duration::from_secs(10), || {
+        p.ok(&["queue", "status"])["hold"]["reason"] == "update"
+    });
+    let status = p.ok(&["queue", "status"]);
+    let until = status["hold"]["until"].as_u64().unwrap();
+    assert!(until > p.now, "{status}");
+    let job = |id: &str| {
+        status["jobs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|job| job["id"] == id)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(job("first")["status"], "running");
+    assert_eq!(job("second")["status"], "queued");
+    assert_eq!(status["counts"]["held"].as_u64().unwrap_or(0), 0);
+    let report = p.ok(&["status", "--jobs"]);
+    assert_eq!(report["queue"]["hold"], status["hold"]);
+    assert_eq!(report["next"], "holding");
+    // The running call still holds the software lock with the shift.
+    let lock = File::open(p.state().join("software.lock")).unwrap();
+    assert!(lock.try_lock().is_err());
+    fs::write(p.root().join("go"), "").unwrap();
+    wait_until(Duration::from_secs(15), || order(&p).contains("update"));
+    wait_until(Duration::from_secs(10), || order(&p).contains("job2"));
+    let seen = order(&p);
+    let done1 = seen.find("done1").unwrap();
+    let update = seen.find("update").unwrap();
+    let job2 = seen.find("job2").unwrap();
+    assert!(done1 < update && update < job2, "{seen}");
+    wait_until(Duration::from_secs(10), || order(&p).contains("done2"));
+    // The same shift took the lock again before the second job.
+    assert!(lock.try_lock().is_err());
+    let receipt = finish(&mut pass, Duration::from_secs(10));
+    assert_eq!(
+        receipt["last"]["updates"][PEER]["actions"][0]["status"],
+        "updated"
+    );
+    p.ok(&["queue", "stop"]);
+    let done = finish(&mut shift, Duration::from_secs(10));
+    assert_eq!(done["finished"], 2);
+    assert!(p.ok(&["queue", "status"]).get("hold").is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_pass_that_dies_lets_the_queue_go_on_after_the_end_time() {
+    let p = Pool::new();
+    shop(&p);
+    let mut shift = p.spawn(&["queue", "work", "--jobs", "2", "--for-seconds", "50"]);
+    wait_until(Duration::from_secs(10), || {
+        p.root().join("first.started").exists()
+    });
+    let mut pass = p.spawn(&["upkeep", "maintain"]);
+    wait_until(Duration::from_secs(10), || {
+        p.ok(&["queue", "status"])["hold"]["until"]
+            .as_u64()
+            .is_some()
+    });
+    assert!(!order(&p).contains("job2"));
+    pass.kill().unwrap();
+    let _ = pass.wait();
+    wait_until(Duration::from_secs(25), || {
+        p.ok(&["queue", "status"]).get("hold").is_none() && order(&p).contains("job2")
+    });
+    assert!(p.root().join("first.started").exists());
+    assert!(!p.root().join("go").exists());
+    fs::write(p.root().join("go"), "").unwrap();
+    wait_until(Duration::from_secs(10), || order(&p).contains("done2"));
+    p.ok(&["queue", "stop"]);
+    let done = finish(&mut shift, Duration::from_secs(10));
+    assert_eq!(done["finished"], 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_ended_hold_does_not_keep_the_queue_waiting() {
+    let p = Pool::new();
+    shop(&p);
+    fs::create_dir_all(p.state().join("queue")).unwrap();
+    fs::write(
+        p.state().join("queue/hold.json"),
+        json!({"reason":"update","until":1}).to_string(),
+    )
+    .unwrap();
+    fs::write(p.root().join("go"), "").unwrap();
+    let done = p.ok(&["queue", "work", "--jobs", "1"]);
+    assert_eq!(done["finished"], 2);
+    assert!(p.ok(&["queue", "status"]).get("hold").is_none());
 }
 
 #[cfg(unix)]

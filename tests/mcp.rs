@@ -718,7 +718,7 @@ fn malformed_frames_are_bounded_and_the_next_ping_is_still_delivered() {
 
 #[cfg(unix)]
 #[test]
-fn canonical_paths_survive_alias_changes_but_a_replaced_binary_stops_the_session() {
+fn canonical_paths_survive_alias_changes_and_updates_but_not_a_file_that_cannot_start() {
     use std::os::unix::fs::symlink;
     let mut f = Fixture::new();
     f.install();
@@ -733,9 +733,13 @@ fn canonical_paths_survive_alias_changes_but_a_replaced_binary_stops_the_session
     fs::remove_file(&f.pool).unwrap();
     fs::remove_file(&f.exe).unwrap();
     assert_eq!(s.call(1, "brief", json!({}))["result"]["isError"], false);
+    // An update puts the next version there while the client stays connected.
     fs::rename(&exe, exe.with_extension("previous")).unwrap();
     fs::copy(BIN, &exe).unwrap();
-    let refused = s.call(2, "remember", json!({"id":"denied","text":"PRIVATE_INPUT"}));
+    assert_eq!(s.call(2, "brief", json!({}))["result"]["isError"], false);
+    fs::remove_file(&exe).unwrap();
+    fs::write(&exe, "no program").unwrap();
+    let refused = s.call(3, "remember", json!({"id":"denied","text":"PRIVATE_INPUT"}));
     assert_eq!(refused["result"]["isError"], true);
     assert!(!refused.to_string().contains("PRIVATE"));
     s.finish();
@@ -996,4 +1000,31 @@ fn installed_proposal_client_is_bound_to_one_reviewed_writer_request() {
     );
     assert!(!folder.join(".spool/capacity.json").exists());
     assert!(!folder.join(".spool/queue").exists());
+}
+
+#[test]
+fn team_mcp_rejects_bidi_controls_and_bare_carriage_returns_in_text() {
+    let mut f = Fixture::new();
+    f.init(true);
+    let mut s = f.server(&["--contribute", "--structured"]);
+    for (id, text) in [(1, "safe\u{202e}spoof"), (2, "safe\rspoof")] {
+        let note = s.call(
+            id,
+            "remember",
+            json!({"id":format!("bad-{id}"),"text":text}),
+        );
+        assert_eq!(note["result"]["isError"], true, "{note}");
+        let advice = note["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(advice.contains("Invalid arguments"), "{advice}");
+        let sent = s.call(
+            id + 10,
+            "send",
+            json!({"id":format!("msg-{id}"),"to":"bob","text":text}),
+        );
+        assert_eq!(sent["result"]["isError"], true, "{sent}");
+        let advice = sent["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(advice.contains("Invalid arguments"), "{advice}");
+    }
+    s.finish();
+    assert_eq!(f.get(&["team", "status"])["revision"], 1);
 }

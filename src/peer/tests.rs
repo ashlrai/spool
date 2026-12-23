@@ -21,6 +21,12 @@ fn fixture() -> Result<(TempDir, Pool, Options)> {
     Ok((temp, pool, options))
 }
 
+/// One that is not the current one, which a release puts on the list too.
+fn old(n: usize) -> &'static str {
+    let current = digest(WORKER);
+    PREVIOUS.iter().filter(|w| **w != current).nth(n).unwrap()
+}
+
 fn receipt(status: &str, installed: Option<&str>, backup: Option<&str>) -> Receipt {
     Receipt {
         version: 1,
@@ -32,7 +38,7 @@ fn receipt(status: &str, installed: Option<&str>, backup: Option<&str>) -> Recei
 
 fn review(pool: &Pool, opts: &mut Options) -> Result<()> {
     let mut report = Report::plan(pool, opts)?;
-    report.inspect(Ok(receipt("different", Some(PREVIOUS[0]), None)))?;
+    report.inspect(Ok(receipt("different", Some(old(0)), None)))?;
     assert_eq!(report.status, "update");
     opts.expect = report.review_sha256;
     opts.check = false;
@@ -52,10 +58,10 @@ fn only_the_current_payload_and_exact_previous_backup_can_confirm_an_upgrade() -
         let result = process(&pool, &file, &state, &opts, |_, writing| {
             requests.push(writing);
             match (requests.len(), failure) {
-                (1, _) => Ok(receipt("different", Some(PREVIOUS[0]), None)),
-                (2, "bad backup") => Ok(receipt("upgraded", Some(&current), Some(PREVIOUS[1]))),
+                (1, _) => Ok(receipt("different", Some(old(0)), None)),
+                (2, "bad backup") => Ok(receipt("upgraded", Some(&current), Some(old(1)))),
                 (2, "lost") => anyhow::bail!("connection interrupted"),
-                (2, _) => Ok(receipt("upgraded", Some(&current), Some(PREVIOUS[0]))),
+                (2, _) => Ok(receipt("upgraded", Some(&current), Some(old(0)))),
                 (3, "bad readback") => Ok(receipt("missing", None, None)),
                 (3, _) => Ok(receipt("current", Some(&current), None)),
                 _ => panic!("unexpected retry"),
@@ -66,7 +72,7 @@ fn only_the_current_payload_and_exact_previous_backup_can_confirm_an_upgrade() -
         if failure == "none" {
             assert_eq!(requests, [false, true, false]);
             assert_eq!(result["status"], "upgraded");
-            assert_eq!(result["backup_sha256"], PREVIOUS[0]);
+            assert_eq!(result["backup_sha256"], old(0));
         } else {
             assert_eq!(result["status"], "unconfirmed");
             assert!(result["installed_sha256"].is_null() && result["backup_sha256"].is_null());
@@ -81,22 +87,22 @@ fn changed_pool_upkeep_and_stale_reviews_cannot_release_a_payload() -> Result<()
     review(&pool, &mut opts)?;
     let file = tmp.path().join("pool.json");
     let state = tmp.path().join(".spool");
-    let attempt = |old: &str| {
+    let attempt = |there: &str| {
         process(&pool, &file, &state, &opts, |_, writing| {
             assert!(!writing, "a stale review released a worker");
-            Ok(receipt("different", Some(old), None))
+            Ok(receipt("different", Some(there), None))
         })
     };
-    assert_eq!(attempt(PREVIOUS[1])?["status"], "changed");
+    assert_eq!(attempt(old(1))?["status"], "changed");
     assert!(!state.exists());
     fs::create_dir(&state)?;
     let busy = crate::upkeep::using_tools(&state)?;
-    assert!(attempt(PREVIOUS[0]).is_err());
+    assert!(attempt(old(0)).is_err());
     drop(busy);
     let mut changed = pool.clone();
     changed.resources.get_mut("reader").unwrap().disabled = true;
     fs::write(&file, serde_json::to_vec(&changed)?)?;
-    assert_eq!(attempt(PREVIOUS[0])?["status"], "changed");
+    assert_eq!(attempt(old(0))?["status"], "changed");
     Ok(())
 }
 
@@ -105,9 +111,9 @@ fn malformed_inspection_has_no_review_digest_or_private_output() -> Result<()> {
     let (_tmp, pool, opts) = fixture()?;
     for row in [
         receipt("different", Some("private"), None),
-        receipt("missing", Some(PREVIOUS[0]), None),
-        receipt("current", Some(PREVIOUS[0]), None),
-        receipt("missing", None, Some(PREVIOUS[0])),
+        receipt("missing", Some(old(0)), None),
+        receipt("current", Some(old(0)), None),
+        receipt("missing", None, Some(old(0))),
         receipt("installed", None, None),
     ] {
         let mut report = Report::plan(&pool, &opts)?;

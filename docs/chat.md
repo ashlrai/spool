@@ -40,18 +40,39 @@ that you have read](bus.md#send-through-imessage).
 
 | Message | What happens |
 | --- | --- |
-| `status`, `jobs`, `usage`, `news` | Who works on what, the latest jobs, what is left, what is new in your [tools](news.md) |
+| `status`, `jobs`, `usage`, `news` | Who works on what, the latest jobs, what is left and what the last 24 hours [cost](analytics.md#see-what-it-costs), what is new in your [tools](news.md) |
+| `inbox` | How much [waits for you](inbox.md), and of what kind |
+| A number, such as `1` | The answer that has this number in the last message |
 | `run`, `run 4h` | Work until the queue is empty, or for some hours. Needs `--start` |
 | `pause`, `resume`, `stop` | Start nothing new, go on, or stop after the current step |
 | `note JOB your text` | The next agent on that job reads it |
 | `retry JOB`, `cancel JOB` | Queue a held job again, or drop one that waits |
-| `mute`, `unmute` | Get answers only, and no word when a job needs you, or get all news again |
+| `mute`, `unmute` | Get answers only, and no word when something waits for you, or get all news again |
 | `unlink`, `help` | Leave this chat, or list the commands |
 | Anything else | A question to the leader. Needs `--leader` |
 
 A command stands alone in the first line. "Should I cancel fix-auth?" is a question,
-and "Stop." is a command. The leader can suggest something, but only your own
+and "Stop." is a command. The leader only suggests here, and only your own
 message does it. A question uses a call of one of the workers in `--leader`.
+
+## When something waits for you
+
+```text
+2 things need you
+A sign-in and a question. Jobs wait for that.
+
+1: You decide
+
+Send a number, or read and answer it in Spool, on your computer or its phone page
+```
+
+The message never says what is asked, because the chat service keeps what it carries. Only
+an answer that lets work go on has a number: to try again, to resume, or to let the agent
+decide. Everything else you read on your computer or on the [phone page](phone.md).
+
+New things wait a minute for more to come, then nothing follows for ten minutes, and each
+is told once. [Quiet hours](inbox.md#be-told-while-you-look-elsewhere) hold for the chat
+too, also for the word that work has stopped.
 
 ## Names you dictate
 

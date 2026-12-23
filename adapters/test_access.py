@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -13,6 +14,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import access
+import together
 
 
 VERSIONS = {
@@ -29,6 +31,11 @@ OUT = {"state": "signed_out", "evidence": "status"}
 UNKNOWN = {"state": "unknown", "evidence": "unavailable"}
 UNSUPPORTED = {"state": "unknown", "evidence": "unsupported"}
 MISSING = {"state": "missing", "evidence": "missing"}
+
+
+def told(tool, state):
+    """The report of a tool that answered. It names the version, without the rest of that line."""
+    return {**state, "version": re.search(r"[0-9.]+", VERSIONS[tool]).group()}
 
 
 class Readiness(unittest.TestCase):
@@ -140,7 +147,7 @@ class Readiness(unittest.TestCase):
                         with self.assertRaises(access.Unavailable):
                             access.inspect(tool, 100)
                     else:
-                        self.assertEqual(access.inspect(tool, 100), IN if stop == 3 else UNSUPPORTED)
+                        self.assertEqual(access.inspect(tool, 100), told(tool, IN) if stop == 3 else UNSUPPORTED)
                     self.assertEqual([call.args[2] for call in run.call_args_list],
                                      [("--version",), ("--help",), (group, "--help"), last][:stop+1])
                     self.assertTrue(all(call.args[0] == exe for call in run.call_args_list))
@@ -158,7 +165,7 @@ class Readiness(unittest.TestCase):
             self.stub(tool)
             steps = [(0, VERSIONS[tool]), (0, pages[0]), (0, pages[1]), (code, pages[2])]
             with patch.object(access, "run", side_effect=steps):
-                self.assertEqual(access.inspect(tool, 100), OUT)
+                self.assertEqual(access.inspect(tool, 100), told(tool, OUT))
         # Under another heading the same word is no command.
         for wrong in (page.replace("  SETUP\n", "  EXAMPLES\n"), page.replace("USAGE", "ABOUT")):
             with patch.object(access, "run", side_effect=[(0, VERSIONS["devin"]), (0, wrong)]):
@@ -176,20 +183,21 @@ class Readiness(unittest.TestCase):
             return 0, next(steps)
 
         with patch.object(access, "run", side_effect=fake):
-            self.assertEqual(access.inspect("codex", 100), IN)
+            self.assertEqual(access.inspect("codex", 100), told("codex", IN))
         self.assertEqual(seen, [[], [], [], []])
 
     def test_missing_and_unverified_providers_never_start_a_prompt(self):
         with patch.object(access, "run") as run:
-            self.assertEqual(access.observe()["providers"], {tool: MISSING for tool in access.PROVIDERS})
-            for name in ("gemini", "qwen", "cursor-agent"):
+            tools = [*access.COMMANDS, "gemini", "goose", "cursor-agent"]
+            self.assertEqual(access.observe(tools)["providers"], {tool: MISSING for tool in tools})
+            for name in ("gemini", "cursor-agent"):
                 self.stub(name)
-            report = access.observe()
+            report = access.observe(tools)
             self.assertEqual(set(report), {"version", "platform", "observed_at", "providers"})
             self.assertEqual(report["version"], 1)
             self.assertIn(report["platform"], ("windows", "macos", "linux"))
             for name, row in report["providers"].items():
-                self.assertEqual(row, UNSUPPORTED if name in ("gemini", "qwen", "cursor-cli") else MISSING)
+                self.assertEqual(row, UNSUPPORTED if name in ("gemini", "cursor-agent") else MISSING)
             run.assert_not_called()
 
     def test_antigravity_only_uses_an_advertised_status_flag(self):
@@ -217,7 +225,7 @@ class Readiness(unittest.TestCase):
         with patch.object(access, "inspect", side_effect=fake):
             report = access.observe()
         self.assertNotIn("PRIVATE", json.dumps(report))
-        self.assertEqual(set(report["providers"]), set(access.PROVIDERS))
+        self.assertEqual(set(report["providers"]), set(access.COMMANDS))
         for name, row in report["providers"].items():
             self.assertEqual(row, IN if name == "codex" else UNKNOWN)
 
@@ -233,7 +241,7 @@ class Readiness(unittest.TestCase):
 
         with patch.object(access, "Thread", side_effect=limited):
             report = access.observe()
-        self.assertEqual(report["providers"], {**dict.fromkeys(access.PROVIDERS, MISSING), "codex": UNKNOWN})
+        self.assertEqual(report["providers"], {**dict.fromkeys(access.COMMANDS, MISSING), "codex": UNKNOWN})
 
     def test_clean_environment_and_blocked_arbitrary_commands(self):
         sensitive = ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "DEVIN_API_KEY",
@@ -317,7 +325,7 @@ class Readiness(unittest.TestCase):
     def test_windows_help_can_name_the_native_executable(self):
         with patch.object(access, "WINDOWS", True):
             self.stub("devin")
-            for name, expected in (("devin.exe", IN), ("other.exe", UNSUPPORTED)):
+            for name, expected in (("devin.exe", told("devin", IN)), ("other.exe", UNSUPPORTED)):
                 steps = [(0, VERSIONS["devin"]),
                          (0, f"Usage: {name} [OPTIONS]\nCommands:\n  auth  Sign in"),
                          (0, f"Usage: {name} auth <COMMAND>\nCommands:\n  status  Show status"),
@@ -341,11 +349,12 @@ class Readiness(unittest.TestCase):
                               stdin=subprocess.DEVNULL, capture_output=True, timeout=16)
         self.assertEqual(proc.returncode, 2)
         self.assertEqual(proc.stdout, b"")
-        self.assertIn(b"takes no arguments. Run it again without them", proc.stderr)
+        self.assertIn(b"takes names of programs", proc.stderr)
         self.assertNotIn(b"PRIVATE", proc.stderr)
 
     @unittest.skipIf(access.WINDOWS, "POSIX fake executable")
     def test_stdin_reader_runs_synthetic_commands_and_never_forwards_identity_or_rows(self):
+        together.outside(self, "Another one")
         for tool, version in VERSIONS.items():
             group = STATUS[tool][0]
             if tool == "grok":
@@ -386,5 +395,6 @@ elif [ "$1" = {group} ] && [ "$2" = status ] && [ "$#" = 2 ]; then
         self.assertNotIn(b"PRIVATE", proc.stdout)
         self.assertLess(len(proc.stdout), 2048)
         self.assertEqual(json.loads(proc.stdout)["providers"], {
-            **dict.fromkeys(access.PROVIDERS, MISSING), "codex": IN, "claude": IN, "devin": OUT, "agy": IN, "grok": OUT
+            **dict.fromkeys(access.COMMANDS, MISSING),
+            **{tool: told(tool, OUT if tool in ("devin", "grok") else IN) for tool in VERSIONS}
         })

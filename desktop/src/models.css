@@ -1,61 +1,40 @@
-.modelsView .intro,.modelsView .sectionHead,.modelButtons,.modelConfirm,.modelPolicy,.modelError,.modelFooter,.modelEvidence>div,.modelEntry{flex-wrap:wrap}
 .modelsView .sectionHead{row-gap:8px}
-.modelsView .intro>div,.modelsView .sectionHead>*,.modelRow>*,.modelSources summary>*,.modelConfirm>*,.modelEvidence>div>*{min-width:0;overflow-wrap:anywhere}
 .modelButtons,.modelConfirm,.modelPolicy,.modelError,.modelRun,.modelFooter,.modelReceipt,.modelEvidence summary,.modelEvidence>div,.modelEntry{display:flex;align-items:center;gap:10px}
 .modelPolicy,.modelError,.modelWarning{padding:10px 12px;border-radius:9px;font-size:12.5px}
 .modelPolicy{justify-content:space-between;background:var(--haze)}
-.modelError{background:var(--bad-bg);color:var(--bad)}
 .modelError span{flex:1 1 220px;overflow-wrap:anywhere}
 .modelWarning{background:var(--warn-bg);color:var(--warn);margin-top:9px}
 .modelRoutes,.modelSources{border-radius:12px;border:1px solid var(--rule);overflow:hidden}
 .modelWarning+.modelSources{margin-top:11px}
-.modelRoute+.modelRoute,.modelSources details+details{border-top:1px solid var(--rule)}
 .modelRow,.modelSources summary{display:grid;align-items:center;column-gap:15px;padding:14px 16px}
 .modelRow{align-items:start;grid-template-columns:minmax(130px,1fr) repeat(2,minmax(0,1.5fr)) 108px}
 .modelWorker,.modelChoice,.modelName,.modelAge{display:flex;flex-direction:column;gap:3px;align-items:flex-start}
 .modelWorker button,.modelWorker>.inlineName{color:var(--ink);font-size:13px;font-weight:570;min-width:0;max-width:100%;justify-content:flex-start;text-align:left}
-.modelWorker button:hover{color:var(--brand)}
-.modelWorker button>svg{color:var(--quiet)}
 .modelWorker .inlineName{max-width:100%}
-.modelWorker small{padding-left:27px}
+.modelWorker small{padding-left:28px}
 .modelChoice{gap:4px}
 .modelChoice code{font-size:12px;color:var(--ink)}
-.modelChoice .status,.modelChoice .secondary{font-size:11.5px}
-.modelChoice .status{white-space:normal}
 .modelRouteAction{justify-self:end;align-self:center}
 .modelFooter{justify-content:space-between;padding:0 16px 12px;row-gap:5px;overflow-wrap:anywhere}
 .modelReceipt{gap:7px}
 .modelEvidence{max-width:100%;font-size:12px}
-.modelEvidence[open]{width:100%}
-.modelEvidence summary,.modelSources summary{list-style:none;cursor:pointer}
 .modelEvidence summary{gap:6px;color:var(--soft);width:fit-content}
-.modelEvidence summary:hover{color:var(--brand)}
-.modelsView summary::-webkit-details-marker{display:none}
-.modelsView details[open]>summary>svg:last-child{transform:rotate(180deg)}
 .modelEvidence>div{row-gap:4px;padding:5px 10px;background:var(--float)}
-.modelEvidence>div:first-of-type{margin-top:8px}
 .modelEvidence>div>span:first-child{color:var(--soft);min-width:84px}
-.modelEvidence>div time{font-size:11.5px;color:var(--soft)}
 .modelEvidence .caption{margin-top:6px}
 .modelRun{gap:1px;margin-left:auto}
 .modelRun code{font-size:11.5px}
 .modelRun .iconButton{width:27px;height:27px}
-.modelRun .iconButton svg{width:14px}
 .modelConfirm{gap:12px;background:var(--haze);border-top:1px solid var(--tint-edge);padding:13px 16px}
 .modelConfirm>div:first-child{flex:1 1 330px}
 .modelConfirm p{font-size:12px;margin-top:4px}
 .modelNoMatch{background:var(--float);border:1px dashed var(--edge);border-radius:10px;text-align:center;font-size:12.5px;margin-top:10px;padding:18px}
 .modelSources summary{grid-template-columns:1.1fr 1fr 1fr 18px;padding:11px 15px;font-size:12.5px;row-gap:5px}
-.modelSources summary:hover,.modelSources details[open]>summary{background:var(--float)}
-.modelSources summary:focus-visible{outline-offset:-3px}
-.modelSources summary>svg{color:var(--soft)}
 .modelSources .modelName{font-weight:540;color:var(--ink)}
 .modelInventory{border-top:1px solid var(--rule);padding:9px 15px;max-height:266px;overflow:auto;overscroll-behavior:contain}
 .modelInventory .search{position:sticky;top:0;z-index:1;width:min(100%,300px);margin-bottom:6px}
 .modelEntry{justify-content:space-between;padding:5px 0;row-gap:2px}
-.modelEntry+.modelEntry{border-top:1px solid var(--rule)}
 .modelEntry span{font-size:12px;color:var(--brand);overflow-wrap:anywhere}
-.modelEntry code{max-width:100%}
 @container(max-width:830px){
   .modelRow{grid-template-columns:minmax(100px,1fr) repeat(2,minmax(0,1.4fr)) 88px;gap:12px;padding:12px}
   .modelWorker small{padding-left:0}

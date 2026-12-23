@@ -1,6 +1,13 @@
-//! Maintenance is an explicit, pool-bound operator decision. Inspections
-//! never turn into installs. Job text, queue inputs, connector metadata
-//! and model output cannot extend an update policy.
+//! Spool keeps itself up to date, and what it put on the other computers of a
+//! pool, unless somebody turned that off. It replaces nothing but untouched
+//! copies of its own releases, see `keep` and `hosts`.
+//!
+//! Everything else is an explicit, pool-bound decision of the operator: tools of
+//! others, which computers they are on, and all that spends. Inspections never
+//! turn into installs. Job text, queue inputs, connector metadata and model
+//! output cannot extend an update policy.
+mod hosts;
+mod keep;
 mod self_update;
 pub(crate) mod tools;
 
@@ -13,6 +20,9 @@ use crate::{
     store::{Ledger, lock, now, save, share},
 };
 use anyhow::{Context, Result, bail, ensure};
+#[cfg(windows)]
+pub(crate) use keep::ORIGINAL;
+pub(crate) use keep::{asks, begin, go_on, pause, program, text};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -21,10 +31,11 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
+pub(crate) use tools::stuck;
 
 #[derive(clap::Subcommand)]
 pub enum Action {
-    /// Read the last machine observations and the current maintenance policy.
+    /// See whether Spool and its computers are up to date, and what waits.
     Status(Scope),
     /// Inspect installed software and check provider releases without installing.
     Check {
@@ -37,7 +48,7 @@ pub enum Action {
         #[arg(long)]
         spool: bool,
     },
-    /// Apply a single checked provider update, only while idle.
+    /// Apply a single checked provider update, only while nothing runs.
     Apply {
         #[arg(long, default_value = "local")]
         host: String,
@@ -47,6 +58,10 @@ pub enum Action {
         expect_current: String,
         #[arg(long)]
         expect_available: String,
+        /// Restart an app that has its update ready, though it is in use. What works
+        /// in it ends.
+        #[arg(long)]
+        now: bool,
     },
     /// Save an exact allowlist for future idle maintenance passes.
     Configure(Configure),
@@ -62,12 +77,38 @@ pub enum Action {
         #[command(flatten)]
         permissions: Permissions,
     },
-    /// Check, stage, install, recover or roll back Spool itself.
+    /// Turn updates of Spool itself on or off, update now, or go back.
     #[command(name = "self")]
     SelfUpdate(self_update::Options),
-    /// Complete previously staged paired updates after the desktop exits.
+    /// The pass that any command starts when it is due.
     #[command(hide = true)]
-    FinishDesktop,
+    Keep,
+    /// Exchange the app once it has ended.
+    #[command(hide = true)]
+    FinishDesktop(keep::Finish),
+}
+
+impl Action {
+    /// These answer with whether everything is up to date.
+    pub fn tells(&self) -> bool {
+        match self {
+            Self::SelfUpdate(opts) => opts.updates(),
+            other => matches!(other, Self::Status(_)),
+        }
+    }
+    /// These work before the first factory exists.
+    pub fn alone(&self, pool: &Path) -> bool {
+        match self {
+            Self::SelfUpdate(_) | Self::Keep | Self::FinishDesktop(_) => true,
+            Self::Status(_) => none_yet(pool),
+            _ => false,
+        }
+    }
+}
+
+/// Whether nobody named a pool and none is here.
+fn none_yet(pool: &Path) -> bool {
+    pool == Path::new("pool.json") && !pool.exists()
 }
 
 #[derive(clap::Args)]
@@ -108,10 +149,10 @@ pub struct Configure {
     /// Keep the improvement mission from the saved policy.
     #[arg(long, requires = "news_reader", conflicts_with = "improve")]
     keep_improve: bool,
-    /// Allow new stable releases for a managed Spool CLI.
+    /// Let releases replace a command line of your own that you registered.
     #[arg(long)]
     spool_cli: bool,
-    /// Allow new stable releases for a managed desktop.
+    /// The same for an app of your own.
     #[arg(long, requires = "spool_cli")]
     spool_desktop: bool,
     /// Build the macOS desktop locally from attested source.
@@ -169,6 +210,70 @@ impl Improve {
 impl Policy {
     fn path(state: &Path, pool: &Pool) -> Result<PathBuf> {
         Ok(state.join(format!("upkeep-policy-{}.json", hash(pool)?)))
+    }
+    /// The files of every version of the pool, the newest last.
+    fn all(state: &Path) -> Vec<PathBuf> {
+        let files = fs::read_dir(state).into_iter().flatten().flatten();
+        let policy = |file: &fs::DirEntry| {
+            let name = file.file_name();
+            name.to_string_lossy().starts_with("upkeep-policy-")
+        };
+        let written = |file: &fs::DirEntry| file.metadata().and_then(|m| m.modified()).ok();
+        let mut files: Vec<_> = files.filter(policy).collect();
+        files.sort_by_key(written);
+        files.iter().map(fs::DirEntry::path).collect()
+    }
+    /// The command that approves the same again.
+    fn command(&self) -> Vec<String> {
+        let mut out = vec!["upkeep".to_owned(), "configure".into()];
+        match &self.hosts[..] {
+            [host] => out.extend(["--host".into(), host.clone()]),
+            _ => out.push("--fleet".into()),
+        }
+        for (flag, names) in [
+            ("--tool", &self.tools),
+            ("--news-reader", &self.news_readers),
+        ] {
+            if !names.is_empty() {
+                out.extend([flag.into(), names.join(",")]);
+            }
+        }
+        if let Some(improve) = &self.improve {
+            let mission = improve.with.mission.to_string_lossy();
+            out.extend(["--improve".into(), mission.into()]);
+            for file in &improve.with.test_file {
+                out.extend(["--improve-test".into(), file.clone()]);
+            }
+        }
+        for (flag, on) in [
+            ("--models", self.models),
+            ("--qualify", self.qualify),
+            ("--integrations", self.integrations),
+            ("--cleanup", self.cleanup),
+            ("--news", self.news),
+            ("--spool-cli", self.spool_cli),
+            ("--spool-desktop", self.spool_desktop),
+            ("--source", self.source),
+        ] {
+            if on {
+                out.push(flag.into());
+            }
+        }
+        out.extend(["--interval-hours".into(), self.interval_hours.to_string()]);
+        out
+    }
+    /// What it does, in words for people.
+    fn words(&self) -> String {
+        let parts = [
+            (!self.tools.is_empty(), "tool updates"),
+            (self.models, "new models"),
+            (self.integrations, "connections"),
+            (self.cleanup, "cleaning up"),
+            (self.news, "news"),
+            (self.spool_cli, "updates of Spool"),
+        ];
+        let parts = parts.iter().filter(|(on, _)| *on).map(|(_, name)| *name);
+        parts.collect::<Vec<_>>().join(", ")
     }
     fn validate(&self, pool: &Pool) -> Result<()> {
         ensure!(
@@ -252,7 +357,48 @@ struct Last {
     updates: Value,
     #[serde(default, skip_serializing_if = "Value::is_null")]
     storage: Value,
+    /// Older versions had Spool itself in the policy.
+    #[serde(default, skip_serializing_if = "Value::is_null")]
     releases: Value,
+}
+
+/// Something that a person approved and that does not count any more.
+pub(crate) struct Lapsed {
+    /// The same until it is approved again.
+    pub(crate) key: String,
+    pub(crate) ask: &'static str,
+    pub(crate) why: String,
+    /// The command that approves it again. Empty if a person has to look first.
+    pub(crate) again: Vec<String>,
+}
+
+pub(crate) fn lapsed(state: &Path, pool: &Pool) -> Result<Option<Lapsed>> {
+    if let Some(policy) = Policy::load(state, pool)? {
+        let changed = policy.improve.filter(|improve| !improve.unchanged());
+        return Ok(changed.map(|improve| Lapsed {
+            key: digest(&fs::read(improve.with.mission).unwrap_or_default())[..12].into(),
+            ask: "Look at the mission for what is new again.",
+            why: "It changed after you approved it, so Spool adds no jobs from it.".into(),
+            again: vec![],
+        }));
+    }
+    let Some(path) = Policy::all(state).pop() else {
+        return Ok(None);
+    };
+    let mut policy: Policy = read(&path)?;
+    let key = policy.pool_sha256[..12].into();
+    policy.pool_sha256 = hash(pool)?;
+    let same = policy.validate(pool).is_ok() && policy.improve.iter().all(Improve::unchanged);
+    let again = if same { policy.command() } else { vec![] };
+    Ok(Some(Lapsed {
+        key,
+        ask: "Approve the maintenance again?",
+        why: format!(
+            "You approved it for an earlier version of the pool: {}.",
+            policy.words()
+        ),
+        again,
+    }))
 }
 
 fn configure(pool: &Pool, state: &Path, c: Configure) -> Result<Value> {
@@ -332,14 +478,104 @@ pub fn using_tools(state: &Path) -> Result<File> {
     )
 }
 
+/// Whether Spool itself has to wait for those who work here. install.py asks the
+/// same two locks before it replaces anything.
+fn works(state: &Path) -> bool {
+    let leases = state.join("software.lock");
+    let queue = Queue::new(state);
+    leases.exists() && lock(&leases).is_err() || queue.consumer_active().unwrap_or(false)
+}
+
 pub(crate) fn idle(state: &Path) -> Result<File> {
     if let Ok(guard) = lock(&state.join("software.lock"))
         && Ledger::load(state)?.pending.is_empty()
-        && !Queue::new(state).consumer_active()?
+        && at_rest(state)?
     {
         return Ok(guard);
     }
     bail!("updates wait until the queue has stopped and every agent call has ended")
+}
+
+fn at_rest(state: &Path) -> Result<bool> {
+    let queue = Queue::new(state);
+    // A shift may still be there, as long as it holds new jobs back.
+    Ok(!queue.consumer_active()? || queue.holding()?)
+}
+
+/// A pass waits this long at most for running calls to end.
+pub(crate) const UPDATE_WAIT: u64 = 15 * 60;
+/// Each request ends this soon, unless the pass is still there to renew it.
+const HOLD_AHEAD: u64 = 20;
+
+fn hold_path(state: &Path) -> PathBuf {
+    state.join("queue").join("hold.json")
+}
+
+fn ask_hold(state: &Path, until: u64) -> Result<()> {
+    fs::create_dir_all(state.join("queue"))?;
+    save(&hold_path(state), &json!({"reason":"update","until":until}))
+}
+
+fn clear_hold(state: &Path) -> Result<()> {
+    let path = hold_path(state);
+    if path.try_exists()? {
+        fs::remove_file(&path)?;
+        crate::store::sync_directory(path.parent().unwrap())?;
+    }
+    Ok(())
+}
+
+/// The exclusive software lock, and a hold that ends even if this pass dies.
+struct Rest {
+    lock: Option<File>,
+    state: PathBuf,
+    asked: bool,
+}
+
+impl Rest {
+    fn held(lock: File, state: &Path, asked: bool) -> Self {
+        Self {
+            lock: Some(lock),
+            state: state.to_owned(),
+            asked,
+        }
+    }
+}
+
+impl Drop for Rest {
+    fn drop(&mut self) {
+        self.lock.take();
+        if self.asked {
+            let _ = clear_hold(&self.state);
+        }
+    }
+}
+
+fn rest_for_update(state: &Path) -> Result<Rest> {
+    rest_until(state, now().saturating_add(UPDATE_WAIT))
+}
+
+fn rest_until(state: &Path, deadline: u64) -> Result<Rest> {
+    if let Ok(lock) = idle(state) {
+        return Ok(Rest::held(lock, state, false));
+    }
+    if !Queue::new(state).consumer_active()? {
+        bail!("updates wait until the queue has stopped and every agent call has ended");
+    }
+    loop {
+        let until = now().saturating_add(HOLD_AHEAD).min(deadline);
+        ask_hold(state, until)?;
+        if let Ok(lock) = idle(state) {
+            // The update itself can take minutes. Keep the hold until it ends.
+            ask_hold(state, deadline)?;
+            return Ok(Rest::held(lock, state, true));
+        }
+        if now() >= deadline {
+            clear_hold(state)?;
+            bail!("a call was still going after 15 minutes");
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 fn maintain(
@@ -349,9 +585,18 @@ fn maintain(
     permissions: Permissions,
     expect_policy: Option<String>,
 ) -> Result<Value> {
+    let policy = Policy::load(state, pool)?;
+    // In a pause of the service nothing stands in the way of what waited. The app
+    // has none. It looks after Spool each minute, and after other computers only
+    // with all-in access.
+    let spool = std::env::var_os("SPOOL_FROM_APP").is_none().then(|| {
+        let own = keep::pass("pause", Some((pool, state)));
+        json!({"status":own["status"],"reason":own["reason"],
+            "computers":hosts::renew(pool, state, true)["status"]})
+    });
     let _admin = admin(state)?;
-    let Some(policy) = Policy::load(state, pool)? else {
-        return Ok(json!({"version":1,"status":"disabled"}));
+    let Some(policy) = policy else {
+        return Ok(json!({"version":1,"status":"disabled","spool":spool}));
     };
     if let Some(expected) = expect_policy {
         ensure!(
@@ -359,18 +604,22 @@ fn maintain(
             "maintenance permissions changed, review the policy"
         );
     }
+    // A good moment for that comes more often than a pass.
+    if policy.hosts.iter().any(|host| host == "local") {
+        let _ = tools::restart(state, pool, &policy.tools);
+    }
     let next = policy.next(state)?;
     if if_due && now() < next {
-        return Ok(json!({"version":1,"status":"not_due","next_at":next}));
+        return Ok(json!({"version":1,"status":"not_due","next_at":next,"spool":spool}));
     }
     ensure!(
         !policy.qualify || (permissions.live && permissions.all_in),
         "qualification needs --live --all-in"
     );
-    // Work may begin again while this looks around. Only what replaces a
-    // program needs everybody at rest, and asks for it again.
-    if idle(state).is_err() {
-        return Ok(json!({"version":1,"status":"deferred","reason":"busy"}));
+    // Work may begin again while this looks around. A tool update waits for
+    // the queue. Spool itself is updated in a pause.
+    if policy.tools.is_empty() && idle(state).is_err() {
+        return Ok(json!({"version":1,"status":"deferred","reason":"busy","spool":spool}));
     }
     let mut updates = json!({});
     let mut retry = false;
@@ -384,7 +633,7 @@ fn maintain(
         let found = fleet::parallel(&policy.hosts, |host| {
             let report = tools::check(state, pool, host, &policy.tools).ok()?;
             let newer = |(id, row): (String, tools::Tool)| {
-                (row.state == "available").then_some((
+                (row.state == "available" && !row.restarts()).then_some((
                     id,
                     row.current.clone()?,
                     row.available.clone()?,
@@ -403,8 +652,12 @@ fn maintain(
             .values()
             .flatten()
             .any(|rows| !rows.is_empty())
-            .then(|| idle(state));
+            .then(|| rest_for_update(state));
         let busy = matches!(rest, Some(Err(_)));
+        let _lock = rest
+            .as_ref()
+            .and_then(|held| held.as_ref().ok())
+            .and_then(|held| held.lock.as_ref());
         let machines = fleet::parallel(&policy.hosts, |host| {
             let Some(rows) = &found[host] else {
                 return json!({"status":"unavailable"});
@@ -415,7 +668,7 @@ fn maintain(
                 let result = if busy {
                     left("deferred")
                 } else {
-                    tools::apply(state, pool, host, id, from, to, Some(row))
+                    tools::apply(state, pool, host, id, [from, to], Some(row), false)
                         .unwrap_or_else(|_| left("held"))
                 };
                 let stop = matches!(
@@ -477,85 +730,74 @@ fn maintain(
         retry |= failed + missing + cloud + access > 0;
         integrations = json!({"machines":policy.hosts.len(),"failed":failed,"catalog_errors":missing,"topology_errors":cloud,"access_errors":access});
     }
-    let releases = if policy.spool_cli {
-        self_update::maintain(policy.spool_desktop, policy.source, false, || idle(state))
-    } else {
-        Value::Null
-    };
-    retry |= releases["cli"]["status"] == "error"
-        || releases["desktop"]["status"] == "error"
-        || releases["deferred"] == "busy";
     let last = Last {
         at: now(),
         retry,
         updates,
         storage,
-        releases,
+        releases: Value::Null,
     };
     save(&policy.receipt(state)?, &last)?;
     Ok(
-        json!({"version":1,"status":"complete","last":last,"integrations":integrations,"models":models,"news":changelogs,"next_at":policy.next(state)?}),
+        json!({"version":1,"status":"complete","last":last,"integrations":integrations,"models":models,"news":changelogs,"next_at":policy.next(state)?,"spool":spool}),
     )
 }
 
-fn finish(pool: &Pool, state: &Path) -> Result<Value> {
-    let _admin = admin(state)?;
-    let policy = Policy::load(state, pool)?.context("no maintenance policy")?;
-    ensure!(
-        policy.spool_cli && policy.spool_desktop,
-        "desktop updates disabled"
-    );
-    let mut result = Value::Null;
-    for _ in 0..6 {
-        result = self_update::maintain(true, policy.source, true, || idle(state));
-        if result["desktop"]["reason"] != "desktop_running" {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(750));
-    }
-    if let Some(mut last) = policy.last(state)? {
-        last.releases = result.clone();
-        save(&policy.receipt(state)?, &last)?;
-    }
-    Ok(result)
+/// The pool that a path names, and where its state is.
+fn open(path: &Path) -> Result<(Pool, PathBuf)> {
+    let path = path
+        .canonicalize()
+        .context("select a pool for activation")?;
+    ensure!(path.is_file(), "expected a pool file");
+    let pool: Pool = read(&path)?;
+    pool.validate()?;
+    Ok((pool, path.with_file_name(".spool")))
 }
 
-pub fn standalone(opts: self_update::Options, path: &Path) -> Result<Value> {
-    // Read-only checks can run before the first factory exists. Activation
-    // uses the same idle barrier as tools in the selected coordinator.
-    let _lease = if opts.activates() {
-        let path = path
-            .canonicalize()
-            .context("select a pool for activation")?;
-        ensure!(path.is_file(), "expected a pool file");
-        let pool: Pool = read(&path)?;
-        pool.validate()?;
-        let state = path
-            .parent()
-            .context("expected a pool directory")?
-            .join(".spool");
-        Some((admin(&state)?, idle(&state)?))
-    } else {
-        None
+/// What goes without a pool. One that is there adds its policy.
+pub fn standalone(action: Action, path: &Path) -> Result<Value> {
+    let factory = open(path);
+    let known = factory.as_ref().ok().map(|(pool, state)| (pool, &**state));
+    let done = match action {
+        Action::Keep => return Ok(keep::keep(known)),
+        Action::FinishDesktop(app) => return keep::finish(&app, known),
+        Action::Status(_) => Value::Null,
+        Action::SelfUpdate(opts) if opts.updates() => keep::pass(opts.when(), known),
+        Action::SelfUpdate(opts) => {
+            // A step by hand uses the same idle barrier as tools in the selected
+            // coordinator. Whoever has only the command line has nothing to wait for.
+            let _rest = match opts.activates() && !none_yet(path) {
+                true => {
+                    let (_, state) = factory?;
+                    Some((admin(&state)?, idle(&state)?))
+                }
+                false => None,
+            };
+            return self_update::run(opts);
+        }
+        _ => unreachable!(),
     };
-    self_update::run(opts)
+    let mut out = json!({"version":1,"spool":keep::report(known)});
+    if done["status"] == "error" {
+        out["status"] = json!("error");
+        out["reason"] = json!(keep::why(done["reason"].as_str().unwrap_or("nothing said")));
+    }
+    Ok(out)
 }
 
 pub fn run(pool: &Pool, state: &Path, cmd: Action) -> Result<Value> {
     match cmd {
-        Action::SelfUpdate(_) => unreachable!(),
+        Action::SelfUpdate(_) | Action::Keep | Action::FinishDesktop(_) => unreachable!(),
         Action::Status(scope) => {
             let hosts = scope.select(pool)?;
             let policy = Policy::load(state, pool)?;
             let machines =
                 fleet::parallel(&hosts, |host| tools::inventory(state, pool, host, false));
-            let mut out = json!({"version":1,"as_of":now(),"pool_sha256":hash(pool)?,"policy":policy,"machines":machines,
+            let mut out = json!({"version":1,"spool":keep::report(Some((pool, state))),
+                "as_of":now(),"pool_sha256":hash(pool)?,"policy":policy,"machines":machines,
                 "tools":tools::TOOLS,"current":self_update::VERSION,"next_at":null,"last":null,"policy_sha256":null,
                 "source_supported":cfg!(all(target_os="macos",target_arch="aarch64"))});
             if let Some(p) = &policy {
-                if p.spool_cli {
-                    out["releases"] = self_update::inspect(false);
-                }
                 out["policy_sha256"] = json!(hash(p)?);
                 out["last"] = json!(p.last(state)?);
                 out["next_at"] = json!(p.next(state)?);
@@ -570,7 +812,7 @@ pub fn run(pool: &Pool, state: &Path, cmd: Action) -> Result<Value> {
             let machines = fleet::parallel(&hosts, |host| {
                 match tools::check(state, pool, host, &tool) {
                     Ok(v) => json!(v),
-                    Err(_) => json!({"scan_failed":true}),
+                    Err(e) => json!({"scan_failed":true,"detail":e.to_string()}),
                 }
             });
             let releases = if spool {
@@ -587,27 +829,26 @@ pub fn run(pool: &Pool, state: &Path, cmd: Action) -> Result<Value> {
             tool,
             expect_current,
             expect_available,
+            now,
         } => {
             let _admin = admin(state)?;
-            let _guard = idle(state)?;
-            tools::apply(
-                state,
-                pool,
-                &host,
-                &tool,
-                &expect_current,
-                &expect_available,
-                None,
-            )
+            // The queue need not rest while an app restarts.
+            let _guard = if now {
+                using_tools(state)?
+            } else {
+                idle(state)?
+            };
+            let versions = [&*expect_current, &*expect_available];
+            tools::apply(state, pool, &host, &tool, versions, None, now)
         }
         Action::Configure(policy) => configure(pool, state, policy),
         Action::Disable => {
             let _admin = admin(state)?;
-            let path = Policy::path(state, pool)?;
-            if path.try_exists()? {
+            // One of an earlier pool would only ask to be approved again.
+            for path in Policy::all(state) {
                 fs::remove_file(path)?;
-                crate::store::sync_directory(state)?;
             }
+            crate::store::sync_directory(state)?;
             Ok(json!({"version":1,"status":"disabled"}))
         }
         Action::Maintain {
@@ -615,6 +856,74 @@ pub fn run(pool: &Pool, state: &Path, cmd: Action) -> Result<Value> {
             permissions,
             expect_policy,
         } => maintain(pool, state, if_due, permissions, expect_policy),
-        Action::FinishDesktop => finish(pool, state),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::now;
+    #[cfg(unix)]
+    use std::thread;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_slow_call_does_not_keep_the_factory_waiting_past_the_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path();
+        fs::create_dir_all(state.join("queue")).unwrap();
+        File::create(state.join("queue/worker.lock")).unwrap();
+        File::create(state.join("software.lock")).unwrap();
+        let hold = |path: &Path, shared: bool| {
+            let path = path.display().to_string();
+            let kind = if shared { "LOCK_SH" } else { "LOCK_EX" };
+            std::process::Command::new("python3")
+                .args([
+                    "-c",
+                    &format!(
+                        "import fcntl,time; f=open({path:?},'r+'); fcntl.flock(f, fcntl.{kind}); time.sleep(8)"
+                    ),
+                ])
+                .spawn()
+                .unwrap()
+        };
+        let mut worker = hold(&state.join("queue/worker.lock"), false);
+        let mut tools = hold(&state.join("software.lock"), true);
+        thread::sleep(Duration::from_millis(200));
+        let began = now();
+        let err = match rest_until(state, began + 1) {
+            Ok(_) => panic!("the wait ended while a call was still going"),
+            Err(err) => err,
+        };
+        assert!(err.to_string().contains("still going"), "{err}");
+        assert!(now() > began);
+        assert!(now() < began + 8);
+        assert!(Queue::new(state).hold().unwrap().is_none());
+        let _ = worker.kill();
+        let _ = tools.kill();
+        let _ = worker.wait();
+        let _ = tools.wait();
+    }
+
+    #[test]
+    fn a_hold_that_has_ended_is_not_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path();
+        fs::create_dir_all(state.join("queue")).unwrap();
+        save(
+            &state.join("queue/hold.json"),
+            &json!({"reason":"update","until":1}),
+        )
+        .unwrap();
+        assert!(Queue::new(state).hold().unwrap().is_none());
+        save(
+            &state.join("queue/hold.json"),
+            &json!({"reason":"update","until":now() + 30}),
+        )
+        .unwrap();
+        assert_eq!(
+            Queue::new(state).hold().unwrap().unwrap()["reason"],
+            "update"
+        );
     }
 }

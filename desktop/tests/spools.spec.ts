@@ -126,17 +126,15 @@ test('an old reading keeps its place, pale and with its age, and foresees nothin
   expect(errors).toEqual([])
 })
 
-test('limits of the pool file stand below, the tightest first',async({page})=>{
+test('limits that a person set stand below, the tightest first, and not beside one of the plan',async({page})=>{
   const group=(used:number,limit:number)=>({active:0,slots:2,used,limit,billing:'subscription',windows:[],expires_at:null,paused_until:null})
   const agent=(group:string)=>({group,billing:'subscription',windows:[],remote:false,state:'ready',blocked:null,capabilities:[],units:1,slot_limit:2}) as unknown as Snapshot['workers'][string]
-  await usage(page,'light',()=>({windows:{},workers:{'devin-air':agent('devin'),'devin-mini':agent('devin'),grok:agent('grok'),codex:agent('codex')},
-    groups:{codex:group(9,4294967295),devin:group(220,400),grok:group(285,300),spare:group(0,5)}}))
-  await expect(page.getByRole('button',{name:'Check usage'})).toHaveCount(0)
-  await expect(page.getByRole('group',{name:'Usage views'})).toHaveCount(0)
-  const limits=page.locator('section',{has:page.getByRole('heading',{name:'Spool’s own limits'})})
-  await expect(limits.locator('.mixList>div')).toHaveText(['Grok15 of 300 left','Devin · Air, Devin · Mini180 of 400 left'])
-  await limits.getByRole('button',{name:'Devin · Air'}).click()
-  await expect(page.locator('.rsName')).toHaveText(['Devin · Air','Devin · Mini'])
+  await usage(page,'light',row=>({windows:{'plan-weekly':row(7000,36)},workers:{'devin-air':agent('devin'),'devin-mini':agent('devin'),grok:agent('grok'),codex:agent('codex'),plan:{...agent('plan'),windows:['plan-weekly']},held:{...agent('held'),windows:['plan-weekly']}},
+    groups:{codex:group(9,4294967295),devin:group(220,400),grok:group(285,300),spare:group(0,5),plan:group(357,5000),held:group(9,9)}}))
+  const limits=page.locator('section',{has:page.getByRole('heading',{name:'Your limits for Spool'})})
+  await expect(limits.locator('.mixList>div')).toHaveText(['held0 of 9 left','Grok15 of 300 left','Devin Air, Devin Mini180 of 400 left'])
+  await limits.getByRole('button',{name:'Devin Air'}).click()
+  await expect(page.locator('.rsName')).toHaveText(['Devin Air','Devin Mini'])
 })
 
 test('without a plan, a credit or a limit the page says so and nothing else',async({page})=>{

@@ -3,7 +3,7 @@
 mod spend;
 
 use crate::{
-    init,
+    flow, init,
     prices::Used,
     spec::{Map, Pool, hash, identifier, unique_map},
     store::{now, record_head, spread},
@@ -163,6 +163,10 @@ impl Detail {
                 ensure!(current.is_none_or(|r| r.group == *group));
             }
             let paid = pool.and_then(|p| Some(&p.groups.get(group?)?.billing));
+            let billing = self.billing.get(worker).or(paid);
+            if let Some(billing) = billing {
+                ensure!(paid.is_none_or(|p| p == billing));
+            }
             let model = self.models.get(worker);
             ensure!(model.is_none_or(|id| crate::models::clean_id(id)));
             let units = if !self.worker_units.is_empty() {
@@ -181,7 +185,7 @@ impl Detail {
                 Route {
                     worker: worker.clone(),
                     group: group.cloned(),
-                    billing: self.billing.get(worker).or(paid).cloned(),
+                    billing: billing.cloned(),
                     model: model.cloned(),
                 },
                 units,
@@ -316,7 +320,7 @@ impl Receipt {
                     }
                 }
                 "reply" | "quota_paused" | "unknown" | "edit_rejected" | "proposal_rejected"
-                | "worker_stopped" | "dispatch_declined" => {
+                | "worker_stopped" | "dispatch_declined" | "asked" => {
                     let (start, dispatch) = batch.context("missing dispatch")?;
                     ensure!(
                         d.step == dispatch.step
@@ -615,15 +619,24 @@ fn scan(report: &mut Report, pool: &Pool, state: &Path) -> Result<()> {
     for dir in [state, &runs] {
         match dir.symlink_metadata() {
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            meta => ensure!(
-                meta.with_context(|| format!(
-                    "could not read {}. Check its permissions, then retry",
-                    state.display()
-                ))?
-                .is_dir(),
-                "{} is not a directory. Move it, or replace a link with its target, then retry",
-                dir.display()
-            ),
+            meta => {
+                let meta = meta.with_context(|| {
+                    format!(
+                        "could not read {}. Check its permissions, then retry",
+                        state.display()
+                    )
+                })?;
+                ensure!(
+                    !meta.is_symlink(),
+                    "{} is a symbolic link, not a directory. Replace it with its target, then retry",
+                    dir.display()
+                );
+                ensure!(
+                    meta.is_dir(),
+                    "{} is not a directory. Move it, then retry",
+                    dir.display()
+                );
+            }
         }
     }
     // A run is saved after each of its calls, so one last saved before the window
@@ -703,12 +716,33 @@ fn scan(report: &mut Report, pool: &Pool, state: &Path) -> Result<()> {
     Ok(())
 }
 
+/// What the last 24 hours cost, in words. A day of the report begins at midnight
+/// UTC, which can be the middle of a person's day.
+pub(crate) fn last_day(pool: &Pool, state: &Path) -> Result<String> {
+    let mut report = Report::new(pool, 1)?;
+    report.since = report.as_of + 1 - DAY;
+    scan(&mut report, pool, state)?;
+    Ok(report.spend.summary())
+}
+
 pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     let mut report = Report::new(pool, opts.days)?;
     scan(&mut report, pool, state)?;
     let spend = std::mem::take(&mut report.spend).report(state, opts.all);
     let mut report = report.finalize()?;
     report["spend"] = spend;
+    // Always the last day, because they say what is slow now.
+    let (way, places) = (flow::report(state), flow::places::report(state)?);
+    let requests = flow::requests::report(state);
+    let says = [&way, &requests, &places]
+        .into_iter()
+        .filter_map(|part| part["says"].as_str());
+    let says = says.collect::<Vec<_>>().join(" ");
+    if !says.is_empty() {
+        report["says"] = says.into();
+    }
+    (report["way"], report["places"]) = (way, places);
+    report["requests"] = requests;
     if !opts.all {
         report.as_object_mut().map(|row| row.remove("trend"));
         report["more"] = "trend with --all".into();

@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use std::{
     io::Write,
     path::{Path, PathBuf},
-    sync::{Mutex, MutexGuard, OnceLock, RwLock},
+    sync::{Mutex, MutexGuard, OnceLock, RwLock, atomic::AtomicBool},
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -29,6 +29,8 @@ pub mod glance;
 #[path = "bridge/grok.rs"]
 mod grok;
 use grok::Meter;
+#[path = "bridge/inbox.rs"]
+mod inbox;
 #[path = "bridge/keys.rs"]
 mod keys;
 #[path = "bridge/mission.rs"]
@@ -39,8 +41,12 @@ mod peer;
 mod phone;
 #[path = "bridge/proposal.rs"]
 mod proposal;
+#[path = "bridge/reach.rs"]
+mod reach;
 #[path = "bridge/relay.rs"]
 mod relay;
+#[path = "bridge/restart.rs"]
+mod restart;
 #[path = "bridge/slack.rs"]
 mod slack;
 #[path = "bridge/usage_access.rs"]
@@ -70,9 +76,12 @@ pub struct Bridge {
     slack: slack::Gate,
     phone: phone::Gate,
     known: factories::Known,
+    asked: reach::Asked,
     look: Mutex<glance::Look>,
     /// The thread that draws the item in the menu bar.
     pub item: OnceLock<thread::Thread>,
+    /// The app ends only to come back.
+    pub leaving: AtomicBool,
     #[cfg(test)]
     case_save_dir: Option<PathBuf>,
 }
@@ -108,8 +117,10 @@ impl Bridge {
             slack: Mutex::default(),
             phone: Mutex::default(),
             known: factories::Known::default(),
+            asked: Mutex::default(),
             look: Mutex::default(),
             item: OnceLock::new(),
+            leaving: AtomicBool::new(false),
             #[cfg(test)]
             case_save_dir: None,
         }
@@ -160,7 +171,6 @@ impl Bridge {
         state.checked_case = None;
         state.pool = Some(ws.clone());
         drop(state);
-        self.look.lock().unwrap().checked = Value::Null;
         self.look_again();
         // Phone access follows the factory and access it was allowed for.
         self.phone_sync(&ws);
@@ -378,7 +388,7 @@ impl Bridge {
             }
             // Polling a cached snapshot never launches a worker. Keep it
             // available while a native folder choice is open.
-            Request::Snapshot { refresh: false }
+            Request::Snapshot { refresh: false, .. }
             | Request::Catalog {}
             | Request::Demo { .. }
             | Request::CheckCase {}
@@ -386,6 +396,11 @@ impl Bridge {
             | Request::NameFactory { .. }
             | Request::DismissFactory { .. }
             | Request::MenuBar { .. }
+            | Request::PrivacySettings {}
+            | Request::OpenPage { .. }
+            | Request::Restart { .. }
+            | Request::Resumed {}
+            | Request::UpdateItself { .. }
             | Request::SaveCheckedCase { .. } => self.dispatch(token, request),
             _ => {
                 let _active = self.session.try_read().map_err(|_| {
@@ -399,12 +414,32 @@ impl Bridge {
     fn dispatch(&self, token: &str, request: Request) -> Result<Value> {
         // These operations are available before a workspace has been opened.
         let op = match request {
-            Request::Bootstrap {} => return self.restore(),
+            Request::Bootstrap {} => return self.or_barred(self.restore()),
+            Request::PrivacySettings {} => {
+                ensure!(dialog::privacy(), "Open System Settings yourself");
+                return Ok(Value::Null);
+            }
+            Request::OpenPage { page } => {
+                let url = page.url();
+                ensure!(dialog::page(url), "Open {url} yourself");
+                return Ok(Value::Null);
+            }
             Request::MenuBar { on } => return self.switch_menu_bar(on),
             Request::Factories {}
             | Request::OpenFactory { .. }
             | Request::NameFactory { .. }
             | Request::DismissFactory { .. } => return self.factory(request),
+            // The window adds where it stands, and ends the app.
+            Request::Restart { page, .. } => {
+                return self.leave(&json!({"page":page})).map(|()| Value::Null);
+            }
+            Request::Resumed {} => return self.resumed(),
+            Request::UpdateItself { on } => {
+                let turn = on.map_or("update", |on| if on { "on" } else { "off" });
+                self.engine.json(None, &["upkeep", "self", turn], None)?;
+                let mut report = self.engine.json(None, &["upkeep", "status"], None)?;
+                return Ok(report["spool"].take());
+            }
             Request::Catalog {} => {
                 return self
                     .engine
@@ -433,7 +468,7 @@ impl Bridge {
                 let Some(path) = dialog::file("Choose a trusted Spool pool", "Pool") else {
                     return Ok(Value::Null);
                 };
-                return self.select(self.open(&path)?);
+                return self.or_barred(self.open(&path).and_then(|ws| self.select(ws)));
             }
             Request::Create { factory } => {
                 factory.validate_connections()?;
@@ -653,6 +688,40 @@ impl Bridge {
             Request::Notes { id } => {
                 ws.trusted()?;
                 call(&["queue", "notes", identifier(&id)?])
+            }
+            Request::Answer { ids, answer, text } => self.answer(ws, ids, answer, text),
+            Request::Credit {
+                window,
+                left,
+                of,
+                ends,
+                monthly,
+                next,
+                blocked_until,
+                because,
+            } => {
+                ws.trusted()?;
+                // One word each, so that no value can become an option.
+                let mut args = vec![
+                    "credit".into(),
+                    identifier(&window)?.into(),
+                    format!("--left={left}"),
+                    format!("--of={of}"),
+                ];
+                args.extend(ends.map(|day| format!("--ends={day}")));
+                args.extend(monthly.then(|| "--monthly".into()));
+                args.extend(next.map(|dollars| format!("--next={dollars}")));
+                args.extend(blocked_until.map(|day| format!("--blocked-until={day}")));
+                args.extend(because.map(|why| format!("--because={why}")));
+                call(&args.iter().map(String::as_str).collect::<Vec<_>>())
+            }
+            Request::Always { kind, on } => {
+                ws.trusted()?;
+                let args = ["inbox", "always", identifier(&kind)?, "--off"];
+                call(&args[..if on { 3 } else { 4 }])
+            }
+            Request::Tell { about, quiet, app } => {
+                self.tell_me(&ws, about.as_deref(), quiet.as_deref(), app)
             }
             Request::Revise { id, new_id, text } => {
                 ws.trusted()?;
@@ -1057,7 +1126,10 @@ impl Bridge {
                     args.push("--fleet")
                 }
                 let checked = if refresh {
-                    let mut check = vec!["upkeep", "check", "--spool"];
+                    // Spool itself is made ready at once. Of the others it only
+                    // reads the versions.
+                    call(&["upkeep", "self", "update", "--unasked"])?;
+                    let mut check = vec!["upkeep", "check"];
                     if ws.access.all_in {
                         check.push("--fleet")
                     }
@@ -1155,8 +1227,9 @@ impl Bridge {
                 self.select(ws)
             }
             Request::Allow {} => self.allow(ws),
-            Request::Snapshot { refresh } => {
-                let mut args = vec!["status", "--jobs"];
+            Request::Snapshot { refresh, since } => {
+                let since = since.to_string();
+                let mut args = vec!["status", "--jobs", "--since", &since];
                 ws.flags(&mut args);
                 let _lock;
                 if refresh {
@@ -1216,7 +1289,7 @@ impl Bridge {
                     writers.as_str(),
                     "--live",
                 ];
-                ws.flags(&mut args);
+                ws.leads(&mut args);
                 // One word each, so none of them can be read as an option.
                 let model = pick.as_ref().map(|p| format!("--model={}", p.model));
                 let effort = pick.as_ref().and_then(|p| p.effort.as_ref());
@@ -1227,7 +1300,7 @@ impl Bridge {
                 }
                 let history: Vec<_> = history
                     .into_iter()
-                    .map(|h| json!({"role":h.role,"text":h.text}))
+                    .map(|h| json!({"role":h.role,"text":h.text,"quoted":h.quoted}))
                     .collect();
                 ws.rolling(&mut args);
                 let mut body = json!({"version":1,"message":message,"history":history});
@@ -1256,9 +1329,14 @@ impl Bridge {
                 // The CLI checks the original pool, input, leader binding
                 // and grants, including turns created outside the desktop.
                 let mut args = vec!["lead", "--id", identifier(&id)?, "--resume", "--live"];
-                ws.flags(&mut args);
+                ws.leads(&mut args);
                 ws.rolling(&mut args);
                 call(&args)
+            }
+            Request::LeadStep { id, n, undo } => {
+                ws.trusted()?;
+                let how = if undo { "--undo" } else { "--do" };
+                call(&["lead", "--id", identifier(&id)?, how, &n.to_string()])
             }
             Request::Work {
                 jobs,

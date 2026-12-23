@@ -25,6 +25,14 @@ pub fn hosts(pool: &Pool) -> BTreeSet<String> {
         .collect()
 }
 
+/// The enabled peers that may run checks.
+pub(crate) fn checkers(pool: &Pool) -> Vec<String> {
+    let enabled = hosts(pool);
+    let mut named = pool.checks.clone();
+    named.retain(|host| enabled.contains(host));
+    named
+}
+
 /// The coordinator and every enabled peer.
 pub fn machines(pool: &Pool) -> Vec<String> {
     std::iter::once(LOCAL.to_owned())
@@ -86,6 +94,18 @@ pub fn invoke_script<T: DeserializeOwned>(
     args: &[String],
     timeout: u64,
 ) -> Result<T> {
+    deliver(pool, host, body, &[], args, timeout)
+}
+
+/// The same with files, which the script then reads from its input.
+pub fn deliver<T: DeserializeOwned>(
+    pool: &Pool,
+    host: &str,
+    body: &[u8],
+    files: &[u8],
+    args: &[String],
+    timeout: u64,
+) -> Result<T> {
     allowed(pool, host)?;
     ensure!(
         args.iter().all(|s| !s.is_empty()
@@ -94,6 +114,7 @@ pub fn invoke_script<T: DeserializeOwned>(
                 .all(|b| b.is_ascii_alphanumeric() || b"_-.+".contains(&b))),
         "invalid inventory argument"
     );
+    let body = crate::transport::with_runtime_bytes(body);
     let (argv, env) = if host == LOCAL {
         let mut cmd = vec![PYTHON.into(), "-I".into(), "-S".into(), "-".into()];
         cmd.extend_from_slice(args);
@@ -103,6 +124,10 @@ pub fn invoke_script<T: DeserializeOwned>(
                 "HOME".into(),
                 "USERPROFILE".into(),
                 "XDG_CACHE_HOME".into(),
+                // Where somebody keeps local models, for storage.py.
+                "OLLAMA_MODELS".into(),
+                "HF_HOME".into(),
+                "HF_HUB_CACHE".into(),
                 "LOCALAPPDATA".into(),
                 "APPDATA".into(),
                 "TEMP".into(),
@@ -111,8 +136,17 @@ pub fn invoke_script<T: DeserializeOwned>(
             ],
         )
     } else {
+        // Python reads a script from its input to the end. With files behind the
+        // script, it has to be told where that is.
+        let script = match files.len() {
+            0 => "-".into(),
+            _ => format!(
+                "-c 'import sys;exec(sys.stdin.buffer.read({}))'",
+                body.len()
+            ),
+        };
         let cmd = format!(
-            r#"export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$HOME/.lmstudio/bin:/usr/bin:/bin:/usr/sbin:/sbin"; exec python3 -I -S - {}"#,
+            r#"export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$HOME/.lmstudio/bin:/usr/bin:/bin:/usr/sbin:/sbin"; exec python3 -I -S {script} {}"#,
             args.join(" ")
         );
         (
@@ -132,11 +166,10 @@ pub fn invoke_script<T: DeserializeOwned>(
     };
     // Not in a folder made for it. On a full disk there is no room for one, and
     // the script may be the one that makes room.
-    let body = crate::transport::with_runtime_bytes(body);
     let out = invoke(
         &argv,
         &std::env::temp_dir(),
-        &body,
+        &[&body, files].concat(),
         timeout,
         512 * 1024,
         &env,

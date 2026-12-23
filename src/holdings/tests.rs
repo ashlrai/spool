@@ -37,6 +37,14 @@ fn read(ledger: &mut Ledger, pool: &Pool, id: &str, left: u16, resets_at: u64, a
 }
 
 fn accounts(pool: &Pool, ledger: &Ledger, at: u64) -> Value {
+    with(pool, ledger, at, true, &Value::Null)
+}
+
+fn accounts_with(pool: &Pool, ledger: &Ledger, at: u64, keys: bool) -> Value {
+    with(pool, ledger, at, keys, &Value::Null)
+}
+
+fn with(pool: &Pool, ledger: &Ledger, at: u64, keys: bool, team: &Value) -> Value {
     let mut usage = meter::snapshot(pool, ledger, at, Default::default()).unwrap();
     crate::leftover::add_report(pool, "no history".as_ref(), &mut usage);
     list(
@@ -45,7 +53,8 @@ fn accounts(pool: &Pool, ledger: &Ledger, at: u64) -> Value {
         &usage,
         &Default::default(),
         &Value::Null,
-        &|_| true,
+        &|_| keys,
+        team,
     )
 }
 
@@ -118,19 +127,18 @@ fn every_account_and_limit_has_the_name_people_know() {
     assert_eq!(
         labels(&list),
         [
-            "xAI organization | API key | - | xAI | xai | ",
-            "This computer | Local model | - | - | ollama | ",
-            "shed | Computer | - | - | - | ",
-            // These wait for their first reading.
             "Claude subscription | Subscription | Claude Code | Anthropic | claude-code | 5 hours, Weekly, Fable weekly",
             "Codex subscription | Subscription | Codex | OpenAI | codex | 5 hours, Weekly",
-            "Antigravity | Subscription | Antigravity | Google | antigravity | 5 hours, Weekly",
             "Grok subscription | Subscription | Grok Build | xAI | grok | Weekly",
             "Devin | Subscription | Devin | Cognition | devin | Daily, Weekly",
+            "Antigravity | Subscription | Antigravity | Google | antigravity | 5 hours, Weekly",
             "GLM Lite | Subscription | Claude Code | Z.ai | zai | 5 hours, Weekly",
             "Claude Duet | Persistent agent | - | Anthropic | claude-duet | 24-hour credit, Weekly credit",
-            "Anthropic organization | API credit | - | Anthropic | anthropic | Credit",
-            "OpenAI organization | API credit | - | OpenAI | openai | Credit",
+            "OpenAI organization | Organization | - | OpenAI | openai | Credit",
+            "Anthropic organization | Organization | - | Anthropic | anthropic | Credit",
+            "xAI organization | Organization | - | xAI | xai | ",
+            "This computer | Local model | - | - | ollama | ",
+            "shed | Computer | - | - | - | ",
         ]
     );
     // Nobody has to know what `fable` means to see that it holds for one worker only.
@@ -313,6 +321,95 @@ fn a_limit_says_what_is_left_and_whether_it_lasts() {
 }
 
 #[test]
+fn a_credit_that_somebody_entered_shows_its_dollars() {
+    let window = "anthropic-grant";
+    let mut p = pool(json!({"windows":observed(&[window]),
+        "groups":{"mac":{"billing":"local"}},"resources":{"mac":worker("mac","local")}}));
+    let row = |p: &Pool, credit: Value, at: u64, keys: bool| {
+        let mut l = Ledger::default();
+        let credit = serde_json::from_value(credit).unwrap();
+        l.usage.enter(p, window, credit, NOW).unwrap();
+        one(&accounts_with(p, &l, at, keys), "Anthropic organization").clone()
+    };
+    let end = NOW + 28 * DAY;
+    let credit =
+        json!({"left":150_000_000,"of":200_000_000,"ends_at":end,"said_at":NOW,"monthly":true});
+    let mut blocked = credit.clone();
+    blocked["blocked"] = json!([NOW + 9 * DAY, "its own spending limit"]);
+
+    let fine = row(&p, credit.clone(), NOW + 600, false);
+    let limit = &fine["limits"][0];
+    assert_eq!(
+        (&limit["dollars_left"], &limit["dollars"], &limit["ends_at"]),
+        (&json!(150.0), &json!(200.0), &json!(end))
+    );
+    // It does not grow old. Its key is missing, and that is the next step.
+    assert_eq!(
+        (&limit["state"], &limit["read_at"]),
+        (&json!("current"), &json!(NOW))
+    );
+    assert_eq!(
+        (&fine["state"], &fine["fix"]),
+        (&json!("needs_key"), &json!("key"))
+    );
+    assert!(fine["never_read"].is_null() && limit["estimated"].is_null());
+
+    let shut = row(&p, blocked.clone(), NOW + 600, true);
+    let limit = &shut["limits"][0];
+    assert_eq!(
+        (&limit["state"], &limit["resets_at"], &limit["note"]),
+        (
+            &json!("blocked"),
+            &json!(NOW + 9 * DAY),
+            &json!("What blocks it: its own spending limit.")
+        )
+    );
+    let open = row(&p, blocked, NOW + 10 * DAY, true);
+    assert_eq!(open["limits"][0]["state"], "current");
+    assert_eq!(open["note"], "No agent of this pool uses it.");
+    let over = row(&p, credit.clone(), end, true);
+    assert_eq!(over["limits"][0]["state"], "ended");
+    let note = over["limits"][0]["note"].as_str().unwrap();
+    assert!(note.starts_with("The next one has come."), "{note}");
+    assert_eq!(
+        (&over["fix"], &over["limits"][0]["monthly"]),
+        (&json!("credit"), &json!(true))
+    );
+    // Of one with nothing left the page may not say when it ends.
+    let empty = json!({"left":0,"of":200_000_000,"said_at":NOW});
+    for at in [NOW + 600, NOW + 400 * DAY] {
+        // A key would not help now.
+        let gone = row(&p, empty.clone(), at, false);
+        let limit = &gone["limits"][0];
+        assert_eq!(
+            [&gone["state"], &gone["fix"], &limit["ends_at"]],
+            [&json!("used_up"), &json!("credit"), &Value::Null]
+        );
+        let note = limit["note"].as_str().unwrap();
+        assert!(note.starts_with("When the next credit comes"), "{note}");
+    }
+    let mut again = credit.clone();
+    (again["left"], again["next"]) = (json!(0), json!(400_000_000));
+    let gone = row(&p, again.clone(), NOW + 600, false);
+    let limit = &gone["limits"][0];
+    assert_eq!(
+        [&limit["next_dollars"], &limit["next_at"], &limit["ends_at"]],
+        [&json!(400.0), &json!(end), &Value::Null]
+    );
+    let come = row(&p, again, end, false);
+    assert_eq!([&come["state"], &come["fix"]], ["ended", "credit"]);
+
+    let group = json!({"billing":"credit","slots":1,"limit":u32::MAX,"windows":[window]});
+    p.groups
+        .insert("anthropic".into(), serde_json::from_value(group).unwrap());
+    p.resources.insert(
+        "api".into(),
+        serde_json::from_value(worker("anthropic", "anthropic")).unwrap(),
+    );
+    assert_eq!(row(&p, credit, NOW + 600, true)["state"], "ready");
+}
+
+#[test]
 fn what_is_used_up_stays_so_until_it_starts_over() {
     let p = pool(json!({
         "windows":observed(&["claude-week","fable"]),
@@ -375,7 +472,7 @@ fn the_credit_of_duet_is_an_account_of_its_own() {
         (&day["percent_left"], &day["resets_at"]),
         (&json!(100.0), &Value::Null)
     );
-    assert_eq!(day["note"], "Its 24 hours start with the first use.");
+    assert_eq!(day["note"], "Its time starts with the first use.");
     assert!(day["lasts_until_reset"].is_null());
     assert_eq!(one(&list, "Claude Duet")["state"], "ready");
     // They have not started over when that reading gets old.
@@ -419,6 +516,74 @@ fn the_credit_of_duet_is_an_account_of_its_own() {
 }
 
 #[test]
+fn every_persistent_agent_can_be_listed_and_waits_for_nothing() {
+    let plan = json!({"billing":"subscription"});
+    let p = pool(json!({"groups":{
+        "instinct":plan, "grok-bot":plan, "devin-bot":plan, "meta-muse":plan
+    },"resources":{}}));
+    let list = accounts(&p, &Ledger::default(), NOW);
+    assert_eq!(
+        labels(&list),
+        [
+            "Instinct | Persistent agent | - | Instinct | instinct | ",
+            "Grok Bot | Persistent agent | - | xAI | grokbot | ",
+            "Devin Bot | Persistent agent | - | Cognition | devin | ",
+            "Muse | Persistent agent | - | Meta | muse | ",
+        ]
+    );
+    for row in list.as_array().unwrap() {
+        assert_eq!(row["state"], "no_limit", "{row:#}");
+        assert!(row["never_read"].is_null(), "{row:#}");
+    }
+}
+
+#[test]
+fn each_teammate_is_an_account_and_says_what_it_draws_from() {
+    let p = pool(json!({
+        "windows":{"duet-day":{"kind":"observed","limit":100,"max_age_seconds":3600}},
+        "groups":{"devin":{"billing":"subscription"},"dot":{"billing":"subscription"}},
+        "resources":{"devin":worker("devin", "devin")},
+    }));
+    let team = json!({
+        "dot":{"kind":"chatgpt-dot","state":"working","checked_at":NOW},
+        "second":{"kind":"dot","state":"idle","checked_at":NOW},
+        "duet":{"kind":"claude-duet","state":"waits","checked_at":NOW},
+        "dev":{"kind":"devin-bot","state":"unseen","checked_at":NOW},
+        "grok":{"kind":"grok-bot","state":"unseen"},
+        "own":{"kind":"codex","name":"Night shift","mark":"codex","state":"idle","checked_at":NOW},
+    });
+    let list = with(&p, &Ledger::default(), NOW, true, &team);
+    let text = |value: &Value| value.as_str().unwrap_or("-").to_owned();
+    let rows = list.as_array().unwrap().iter().map(|a| {
+        let all = [
+            &a["id"],
+            &a["name"],
+            &a["kind"],
+            &a["teammate"]["state"],
+            &a["uses"],
+            &a["fix"],
+        ];
+        all.map(text).join(" | ")
+    });
+    assert_eq!(
+        rows.collect::<Vec<_>>(),
+        [
+            "devin | Devin | Subscription | - | - | -",
+            "claude-duet | Claude Duet | Persistent agent | waits | - | -",
+            "@second | OpenAI Dot (@second) | Persistent agent | idle | - | -",
+            "chatgpt-dot | OpenAI Dot | Persistent agent | working | - | -",
+            "grok-bot | Grok Bot | Persistent agent | unseen | grok | refresh",
+            "devin-bot | Devin Bot | Persistent agent | unseen | devin | -",
+            "@own | Night shift | Persistent agent | idle | - | -",
+        ]
+    );
+    assert_eq!(one(&list, "Claude Duet")["limits"][0]["id"], "duet-day");
+    // What a person has to do once stands only where nothing was seen of it.
+    let needs = |name: &str| one(&list, name)["note"].is_string();
+    assert!(needs("Devin Bot") && !needs("OpenAI Dot") && !needs("Grok Bot"));
+}
+
+#[test]
 fn a_dot_has_no_limit_to_read_and_says_what_counts_instead() {
     let of = |group: &str, resources: Value| {
         let plan = json!({"billing":"subscription"});
@@ -434,10 +599,9 @@ fn a_dot_has_no_limit_to_read_and_says_what_counts_instead() {
             ["OpenAI Dot | Persistent agent | - | OpenAI | chatgpt-dot | "]
         );
         assert_eq!(dot["state"], "no_limit");
-        // It waits for no reading, so it does not stand among those that do.
-        for nothing in ["never_read", "note", "fix"] {
-            assert!(dot[nothing].is_null(), "{nothing}: {dot:#}");
-        }
+        // Nothing it left itself says that it is there, so this says what it needs.
+        assert_eq!(dot["fix"], "agent");
+        assert!(dot["note"].as_str().unwrap().contains("GitHub"), "{dot:#}");
         let about = dot["about"].as_str().unwrap();
         for part in ["Codex or ChatGPT Work", "in a day", "OpenAI chooses"] {
             assert!(about.contains(part), "{about}");
@@ -481,24 +645,23 @@ fn a_count_of_spool_is_never_taken_for_what_a_plan_holds() {
     let own = &one(&list, "Devin")["limits"][0];
     assert_eq!(
         (&own["name"], &own["counted_by_spool"]),
-        (&json!("Spool's own limit"), &json!(true))
+        (&json!("Your limit for Spool"), &json!(true))
     );
     assert_eq!(
         (&own["units_left"], &own["units"], &own["percent_left"]),
         (&json!(380), &json!(400), &json!(95.0))
     );
-    // A limit of the plan goes first, until the one of Spool is used up.
-    assert_eq!(
-        limit(one(&list, "Grok subscription"), "Daily")["tightest"],
-        true
-    );
+    // Where the limit of the plan is known, nobody asks for a second one, until that is used up.
+    let grok = one(&list, "Grok subscription");
+    assert_eq!(limit(grok, "Daily")["tightest"], true);
+    assert_eq!(grok["limits"].as_array().unwrap().len(), 1);
     l.spent.insert("grok".into(), 5);
     let grok = accounts(&p, &l, NOW);
     let grok = one(&grok, "Grok subscription");
     assert_eq!(
         (
             &grok["state"],
-            &limit(grok, "Spool's own limit")["tightest"]
+            &limit(grok, "Your limit for Spool")["tightest"]
         ),
         (&json!("used_up"), &json!(true))
     );
@@ -560,7 +723,7 @@ fn an_account_nobody_can_use_says_why() {
     });
     let states = |out: &[&str]| -> Vec<_> {
         let out = out.iter().map(|id| (*id).to_owned()).collect();
-        let list = list(&p, &l, &usage, &out, &seen, &|_| true);
+        let list = list(&p, &l, &usage, &out, &seen, &|_| true, &Value::Null);
         let rows = list.as_array().unwrap().iter();
         rows.map(|a| {
             format!(
@@ -573,12 +736,11 @@ fn an_account_nobody_can_use_says_why() {
     };
     let rest = [
         "Codex subscription ready",
+        "Grok subscription off",
         "This computer ready",
         "attic unchecked",
         "shed offline",
-        "Grok subscription off",
     ];
-    // A worker that is off is small and last, unless its account has a number.
     assert_eq!(
         states(&[]),
         [&["Claude subscription ready"][..], &rest].concat()
@@ -598,7 +760,7 @@ fn an_account_nobody_can_use_says_why() {
 }
 
 #[test]
-fn what_was_never_read_comes_last_and_says_what_helps() {
+fn what_was_never_read_keeps_its_place_and_says_what_helps() {
     let mut glm = worker("glm", "glm");
     glm["env"] = json!(["HOME", "ZAI_CODING_PLAN_KEY"]);
     glm["disabled"] = json!(true);
@@ -626,7 +788,15 @@ fn what_was_never_read_comes_last_and_says_what_helps() {
     let usage = meter::snapshot(&p, &l, NOW, Default::default()).unwrap();
     let rows = |has: &[&str]| -> Vec<String> {
         let has = |key: &str| has.contains(&key);
-        let list = list(&p, &l, &usage, &Default::default(), &Value::Null, &has);
+        let list = list(
+            &p,
+            &l,
+            &usage,
+            &Default::default(),
+            &Value::Null,
+            &has,
+            &Value::Null,
+        );
         let text = |value: &Value| value.as_str().unwrap_or("-").to_owned();
         let rows = list.as_array().unwrap().iter();
         rows.map(|a| {
@@ -637,34 +807,45 @@ fn what_was_never_read_comes_last_and_says_what_helps() {
         .collect()
     };
     // A count of Spool is no reading of the plan, and a computer that is off is no account.
-    let unread = [
-        "Antigravity | unread | refresh | -",
-        "Grok subscription | unread | page | -",
-    ];
-    let others = [
-        "Kimi | unread | program | -",
-        "Claude Duet | unread | offers | -",
-        "OpenAI organization | unread | page | -",
-    ];
     assert_eq!(
         rows(&[]),
         [
-            &[
-                "Codex subscription | ready | - | -",
-                "Anthropic organization | needs_key | key | ANTHROPIC_API_KEY",
-                "This computer | unchecked | - | -",
-            ][..],
-            &unread,
-            &["GLM Lite | needs_key | key | ZAI_CODING_PLAN_KEY"],
-            &others,
+            "Codex subscription | ready | - | -",
+            "Grok subscription | unread | page | -",
+            "Antigravity | unread | refresh | -",
+            "GLM Lite | needs_key | key | ZAI_CODING_PLAN_KEY",
+            "Kimi Code | unread | program | -",
+            "Claude Duet | unread | offers | -",
+            "OpenAI organization | unread | credit | -",
+            "Anthropic organization | needs_key | key | ANTHROPIC_API_KEY",
+            "This computer | unchecked | - | -",
         ]
-        .concat()
     );
     let ready = rows(&["ANTHROPIC_API_KEY", "ZAI_CODING_PLAN_KEY"]);
-    assert_eq!(ready[1], "Anthropic organization | ready | - | -");
-    assert_eq!(ready[5], "GLM Lite | off | turn_on | -");
-    let list = accounts(&p, &l, NOW);
-    let last = |name| &one(&list, name)["never_read"];
-    assert_eq!(last("Grok subscription"), true);
-    assert!(last("Codex subscription").is_null());
+    assert_eq!(ready[7], "Anthropic organization | ready | - | -");
+    assert_eq!(ready[3], "GLM Lite | off | turn_on | -");
+}
+
+#[test]
+fn an_organization_that_signs_in_needs_no_key() {
+    let mut anthropic = worker("anthropic", "claude");
+    let command = anthropic["command"].as_array_mut().unwrap();
+    command.extend(["--console", "~/made-up"].map(|word| json!(word)));
+    let p = pool(json!({
+        "windows":observed(&["anthropic-grant"]),
+        "groups":{"anthropic":{"billing":"credit","windows":["anthropic-grant"]}},
+        "resources":{"anthropic":anthropic}
+    }));
+    let mut l = Ledger::default();
+    read(&mut l, &p, "anthropic-grant", 60, NOW + DAY, NOW);
+    let usage = meter::snapshot(&p, &l, NOW, Default::default()).unwrap();
+    let row = |evidence: &str| {
+        let seen = json!({"anthropic":{"observation":{"state":"unavailable","evidence":evidence}}});
+        let out = Default::default();
+        let list = list(&p, &l, &usage, &out, &seen, &|_| false, &Value::Null);
+        let row = one(&list, "Anthropic organization");
+        ["state", "fix", "needs_key"].map(|key| row[key].as_str().unwrap_or("-").to_owned())
+    };
+    assert_eq!(row("none"), ["ready", "-", "-"]);
+    assert_eq!(row("signed_out"), ["signed_out", "sign_in", "-"]);
 }

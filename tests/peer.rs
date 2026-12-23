@@ -1,5 +1,9 @@
 //! Real CLI, with a disposable local interpreter in place of SSH. No agent,
 //! external account, remote host or model is contacted by these tests.
+#[cfg(unix)]
+#[path = "support/fenced.rs"]
+mod fenced;
+
 use serde_json::{Value, json};
 use std::{fs, path::Path, process::Command};
 
@@ -142,6 +146,9 @@ sys.exit(result.returncode)
 #[cfg(unix)]
 #[test]
 fn only_the_reviewed_public_worker_is_sent_and_a_lost_receipt_cannot_repeat_a_write() {
+    if fenced::fenced() {
+        return fenced::skipped("an install asks ps who works there");
+    }
     for interrupt in [false, true] {
         let tmp = fixture();
         let root = tmp.path();
@@ -178,7 +185,12 @@ fn only_the_reviewed_public_worker_is_sent_and_a_lost_receipt_cannot_repeat_a_wr
             fs::read(home.join("spool-home/worker.py")).unwrap(),
             include_bytes!("../adapters/worker.py")
         );
-        assert_eq!(fs::read_dir(home.join("spool-home")).unwrap().count(), 1);
+        // The worker needs it for agents that have no sandbox of their own.
+        assert_eq!(
+            fs::read(home.join("spool-home/fence.py")).unwrap(),
+            include_bytes!("../adapters/fence.py")
+        );
+        assert_eq!(fs::read_dir(home.join("spool-home")).unwrap().count(), 2);
     }
 }
 
@@ -216,6 +228,9 @@ fn a_check_with_an_install_review_is_refused_before_connecting() {
 #[cfg(unix)]
 #[test]
 fn an_outdated_review_is_refused_without_connecting() {
+    if fenced::fenced() {
+        return fenced::skipped("an install asks ps who works there");
+    }
     let tmp = fixture();
     let root = tmp.path();
     fake_ssh(root);
@@ -487,4 +502,27 @@ fn malformed_expect_tells_the_caller_how_to_get_a_review_digest() {
     let stderr = String::from_utf8_lossy(&bad.stderr);
     assert!(stderr.contains("invalid peer review"));
     assert!(stderr.contains("review_sha256 from --check"));
+}
+
+#[cfg(unix)]
+#[test]
+fn an_install_after_switching_to_a_custom_worker_is_reported_as_changed() {
+    let tmp = fixture();
+    let root = tmp.path();
+    fake_ssh(root);
+    let check = peer(root, &["--check"]);
+    assert_eq!(check["status"], "missing");
+    let digest = check["review_sha256"].as_str().unwrap();
+    let path = root.join("kit/pool.json");
+    let mut data: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    data["resources"]["peer-1"]["command"][2] = json!("spool-home/custom/worker.py");
+    fs::write(&path, serde_json::to_vec(&data).unwrap()).unwrap();
+    let refused = peer(root, &["--install", "--expect", digest]);
+    assert_eq!(refused["status"], "changed");
+    assert!(refused["review_sha256"].is_null());
+    assert!(refused["installed_sha256"].is_null());
+    assert_eq!(
+        fs::read_to_string(root.join("remote/events")).unwrap(),
+        "inspect\n"
+    );
 }

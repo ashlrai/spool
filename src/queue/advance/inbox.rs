@@ -61,6 +61,10 @@ fn ticket(q: &Queue, id: &str) -> Result<Ticket> {
 }
 
 impl Ticket {
+    fn closed(&self) -> bool {
+        matches!(self.progress.status, State::Cancelled | State::Invalid)
+    }
+
     fn report(&self) -> Value {
         let p = &self.progress;
         json!({
@@ -158,7 +162,8 @@ pub(super) fn register(p: &Producer) -> Result<Value> {
             "plan job ID already used"
         );
     }
-    fs::create_dir_all(q.dir.join("registered"))?;
+    fs::create_dir_all(open_dir(q))?;
+    fs::write(open_path(q, id)?, b"")?;
     save(&dest, &item)?;
     reply(&item, false)
 }
@@ -169,37 +174,40 @@ pub(in crate::queue) fn cancel(q: &Queue, id: &str) -> Result<Value> {
         Ok(t) => t,
         // A damaged registration publishes nothing, but a begun child could go on.
         Err(_) if path(q, id)?.try_exists()? => {
-            cancel_children(q, id, 32)?;
+            if cancel_children(q, id, 32)? {
+                close_open(q, id)?;
+            }
             return Ok(json!({"version":1,"id":id,"status":State::Invalid}));
         }
         Err(e) => return Err(e),
     };
-    ensure!(
-        matches!(
-            t.progress.status,
-            State::Queued | State::Waiting | State::Stopped | State::Cancelled | State::Invalid
-        ),
-        "plan is already terminal"
+    let cancellable = matches!(
+        t.progress.status,
+        State::Queued | State::Waiting | State::Stopped
     );
-    if !matches!(t.progress.status, State::Cancelled | State::Invalid) {
+    ensure!(cancellable || t.closed(), "plan is already terminal");
+    if cancellable {
         t.progress.status = State::Cancelled;
         save(&path(q, id)?, &t)?;
     }
     // A crash after that save can leave children, so always finish them.
-    cancel_children(q, id, t.checks)?;
+    if cancel_children(q, id, t.checks)? {
+        close_open(q, id)?;
+    }
     Ok(t.report())
 }
 
-fn cancel_children(q: &Queue, id: &str, checks: usize) -> Result<()> {
+fn cancel_children(q: &Queue, id: &str, checks: usize) -> Result<bool> {
+    let mut all_closed = true;
     // Publication can precede a progress update. Bound the search by the plan length.
     for n in 0..checks.min(32) {
         if let Ok(e) = q.get(&key(id, n))
             && e.plan.as_deref() == Some(id)
         {
-            cancel_child(q, &e)?;
+            all_closed &= cancel_child(q, &e)?;
         }
     }
-    Ok(())
+    Ok(all_closed)
 }
 
 fn ids(q: &Queue) -> Result<BTreeSet<String>> {
@@ -219,7 +227,47 @@ fn ids(q: &Queue) -> Result<BTreeSet<String>> {
     Ok(names)
 }
 
-pub(in crate::queue) fn summarize(q: &Queue, summary: &mut Value) -> Result<()> {
+fn open_dir(q: &Queue) -> PathBuf {
+    q.dir.join("registered").join("open")
+}
+
+fn open_path(q: &Queue, id: &str) -> Result<PathBuf> {
+    validate_id(id)?;
+    ensure!(id.len() <= 80, "plan ID exceeds 80 characters");
+    Ok(open_dir(q).join(id))
+}
+
+fn close_open(q: &Queue, id: &str) -> Result<()> {
+    match fs::remove_file(open_path(q, id)?) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn open_ids(q: &Queue) -> Result<BTreeSet<String>> {
+    let dir = open_dir(q);
+    if !dir.try_exists()? {
+        return ids(q);
+    }
+    let mut names = BTreeSet::new();
+    for item in fs::read_dir(dir)? {
+        let name = item?.file_name();
+        if let Some(id) = name.to_str()
+            && validate_id(id).is_ok()
+            && id.len() <= 80
+        {
+            names.insert(id.to_owned());
+        }
+    }
+    Ok(names)
+}
+
+pub(in crate::queue) fn summarize(
+    q: &Queue,
+    summary: &mut Value,
+    omitted: impl Fn(&str) -> Result<Option<Value>>,
+) -> Result<()> {
     let mut plans = Map::new();
     let jobs: Map<_> = summary["jobs"]
         .as_array()
@@ -233,10 +281,22 @@ pub(in crate::queue) fn summarize(q: &Queue, summary: &mut Value) -> Result<()> 
             continue;
         };
         let mut row = t.report();
-        if let Some(job) = t.progress.job.as_ref().and_then(|name| jobs.get(name)) {
-            row["job_status"] = job["status"].clone();
-            if let (Some(spent), Some(units)) = (t.progress.promoted_units, job["units"].as_u64()) {
-                row["units"] = json!(spent.saturating_add(units));
+        if let Some(name) = t.progress.job.as_ref() {
+            let extra;
+            let job = match jobs.get(name) {
+                Some(job) => Some(*job),
+                None => {
+                    extra = omitted(name)?;
+                    extra.as_ref()
+                }
+            };
+            if let Some(job) = job {
+                row["job_status"] = job["status"].clone();
+                if let (Some(spent), Some(units)) =
+                    (t.progress.promoted_units, job["units"].as_u64())
+                {
+                    row["units"] = json!(spent.saturating_add(units));
+                }
             }
         }
         plans.insert(id, row);
@@ -262,7 +322,7 @@ impl Inbox {
         skipped: &mut Map<String>,
     ) -> Result<Vec<String>> {
         let mut ready = vec![];
-        for id in ids(q)? {
+        for id in open_ids(q)? {
             if self.done.contains(&id) {
                 continue;
             }
@@ -272,8 +332,10 @@ impl Inbox {
                 State::Queued | State::Waiting | State::Stopped
             ) {
                 // A crash can close a plan before its children. Finish that once.
-                if matches!(t.progress.status, State::Cancelled | State::Invalid) {
+                if t.closed() {
                     ready.push(id.clone());
+                } else {
+                    close_open(q, &id)?;
                 }
                 self.done.insert(id);
             } else if t.pool_sha256 != pool_hash {
@@ -296,9 +358,12 @@ pub(in crate::queue) fn step(
     cancelled: &AtomicBool,
 ) -> Result<()> {
     let mut t = ticket(q, id)?;
-    if matches!(t.progress.status, State::Cancelled | State::Invalid) {
+    if t.closed() {
         let _edit = q.edit()?;
-        return cancel_children(q, id, t.checks);
+        if cancel_children(q, id, t.checks)? {
+            close_open(q, id)?;
+        }
+        return Ok(());
     }
     if !t.ready(q) {
         return Ok(());
@@ -348,10 +413,20 @@ pub(in crate::queue) fn step(
     );
     if prior.progress.status != State::Cancelled {
         // Retract first, so a crash here leaves the plan open for another step.
-        if t.progress.status == State::Invalid {
-            cancel_children(q, id, t.checks)?;
-        }
+        let all_closed = if t.progress.status == State::Invalid {
+            cancel_children(q, id, t.checks)?
+        } else {
+            true
+        };
         save(&path(q, id)?, &t)?;
+        if all_closed
+            && !matches!(
+                t.progress.status,
+                State::Queued | State::Waiting | State::Stopped
+            )
+        {
+            close_open(q, id)?;
+        }
     }
     Ok(())
 }
@@ -361,9 +436,13 @@ pub(in crate::queue) fn claimable(q: &Queue, e: &Entry, pool: &Pool) -> Result<b
     let Some(id) = &e.plan else { return Ok(true) };
     let begun = e.binding.is_some();
     let Ok(mut t) = ticket(q, id) else {
+        if path(q, id)?.symlink_metadata().is_ok() {
+            cancel_child(q, e)?;
+            return Ok(false);
+        }
         return Ok(begun);
     };
-    if matches!(t.progress.status, State::Cancelled | State::Invalid) {
+    if t.closed() {
         cancel_child(q, e)?;
         return Ok(false);
     }
@@ -387,9 +466,13 @@ pub(in crate::queue) fn claimable(q: &Queue, e: &Entry, pool: &Pool) -> Result<b
 }
 
 /// One that an agent may still work on ends first. No shift goes on with it.
-fn cancel_child(q: &Queue, e: &Entry) -> Result<()> {
-    if e.open() && q.idle(e)? {
-        q.give_up(e, Some("plan_closed"))?;
+fn cancel_child(q: &Queue, e: &Entry) -> Result<bool> {
+    if !e.open() {
+        return Ok(true);
     }
-    Ok(())
+    if q.idle(e)? {
+        q.give_up(e, Some("plan_closed"))?;
+        return Ok(true);
+    }
+    Ok(false)
 }

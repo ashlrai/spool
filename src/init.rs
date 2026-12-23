@@ -32,7 +32,7 @@ pub struct Options {
     )]
     peers: Vec<String>,
     /// Configure collectors or dashboard windows without contacting providers.
-    #[arg(long,value_delimiter=',',value_parser=["codex","codex-dual","agy","claude","claude-web","claude-cli","claude-cli-dual","duet","fable","grok","glm","devin-pro","devin-max","openai","anthropic"])]
+    #[arg(long,value_delimiter=',',value_parser=["codex","codex-dual","agy","claude","claude-web","claude-cli","claude-cli-dual","duet","fable","grok","grok-cli","glm","muse","devin-pro","devin-max","devin-max-cli","openai","anthropic"])]
     track: Vec<String>,
     /// Budget monitored accounts to one basis point per dispatch, with no percentage reserve.
     #[arg(long, requires = "track")]
@@ -195,6 +195,7 @@ fn starter_pool(
                     billing: billing.into(),
                     expires_at: None,
                     spare: None,
+                    shared: false,
                 },
             );
         }
@@ -399,6 +400,8 @@ fn starter_pool(
         planner: vec![],
         check_inside: None,
         storage: Map::new(),
+        checks: vec![],
+        teammates: Map::new(),
     }
 }
 
@@ -720,7 +723,10 @@ pub fn init(options: Options) -> Result<Value> {
     }
     let models = grants.iter().filter_map(|(_, model)| model.as_ref());
     ensure!(
-        models.chain(&glm_model).all(|name| pinned(name)),
+        models
+            .chain(&glm_model)
+            .chain(&devin_model)
+            .all(|name| pinned(name)),
         "pin an exact model, not a name that can move to another one"
     );
     ensure!(
@@ -831,7 +837,8 @@ pub fn init(options: Options) -> Result<Value> {
         let need = match id.as_str() {
             "opus" => "claude-cli or claude-cli-dual",
             "fable" => "claude-cli or claude-cli-dual with fable",
-            "devin" => "devin-pro or devin-max",
+            "devin" => "devin-pro, devin-max or devin-max-cli",
+            "grok" => "grok or grok-cli",
             _ => id.as_str(),
         };
         let r = pool
@@ -894,9 +901,15 @@ pub fn init(options: Options) -> Result<Value> {
         "timeout_ms": 1_200_000, "verify": [PYTHON, "-I", "-S", root.join("check.py")],
         "verify_files": [root.join("check.py")]
     }))?;
+    // Adding one account to an existing pool.json cannot just insert missing
+    // keys: starter_pool already writes disabled templates for every worker
+    // and group, so merging would have to mutate existing resources, groups,
+    // collectors and windows, stage missing helpers, and change init's
+    // contract that an existing directory is rejected.
     ensure!(
-        // A link to a missing folder does not exist, but its name is taken.
-        !dir.exists() && !root.is_symlink(),
+        // A link to a missing folder or a file named with a trailing slash
+        // does not pass dir.exists(), so check the resolved path.
+        !root.exists() && !root.is_symlink(),
         "{} is already there. Delete it or name another folder.",
         dir.display()
     );

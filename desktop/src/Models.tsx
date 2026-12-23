@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { AlertCircle, ArrowUpRight, CheckCheck, ChevronDown, Copy, Download, FlaskConical, GitBranch, LoaderCircle, RefreshCw, Search, ShieldCheck } from 'lucide-react'
-import { absolute, duration, elapsed, ownName, pretty, shortId, until, workerName } from './model'
+import { absolute, count, duration, elapsed, ownName, pretty, shortId, until, workerName } from './model'
+import { useLasting } from './lasting'
 import { readable } from './MacAccess'
 import { Providers, type ProviderReport } from './Providers'
 import { Dot, Empty, IconButton, ResourceName, Spin, WorkerLabel } from './ui'
@@ -23,7 +24,6 @@ type Report={
 type Props={app:App}
 type Target={worker:string;candidate:string}
 type Request='read'|'refresh'|Target
-const count=(n:number,noun:string)=>n+' '+noun+(n===1?'':'s')
 // Keep time labels honest as the page stays open. The engine separately
 // rechecks every candidate, its channel and the allowed resource before use.
 const day=86400, retry=900
@@ -199,7 +199,7 @@ function Inventory({items}:{items:Entry[]}){
     {!rows.length&&<span className="secondary">{items.length?'No model matches.':'It named no models.'}</span>}
     {rows.map((row,i)=><div key={i} className="modelEntry">
       <code>{row.id}</code>
-      {row.channels.length>0&&<span>{row.channels.join(' · ')}</span>}
+      {row.channels.length>0&&<span>{row.channels.join(', ')}</span>}
     </div>)}
   </div>
 }
@@ -246,7 +246,7 @@ function Browser({app}:Props){
   const {call,session,snapshot,pull}=app
   // Devin and Grok tell their own tools what they offer, and what it costs.
   const makers=['devin','grok'].filter(id=>[...Object.values(snapshot!.workers),...Object.values(snapshot!.disabled_workers)].some(w=>w.provider===id))
-  const [chosen,setOwn]=useState(false),own=chosen&&makers.length>0
+  const [chosen,setOwn]=useLasting('models.own',false),own=chosen&&makers.length>0
   const lists=useReport<ProviderReport>(app,own?{op:'providers',refresh:false}:null)
   const [report,update]=useState<Report|null>(null)
   const [request,start]=useState<Request|null>(null)
@@ -274,7 +274,7 @@ function Browser({app}:Props){
       if(live){
         const check=result.checks[next.worker]
         if(!check||check.model&&check.model!==next.candidate)throw Error('The result does not belong to this check. Read it again before you go on.')
-        say(workerName(next.worker)+' · '+(outcomes[check.status]??pretty(check.status))+(check.units==null?'':' · '+count(check.units,'unit')))
+        say(workerName(next.worker)+': '+(outcomes[check.status]??pretty(check.status))+(check.units==null?'':', '+count(check.units,'unit')))
       }
       if(next!=='read')void pull(false)
     }catch(e){

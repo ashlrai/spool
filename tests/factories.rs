@@ -234,6 +234,25 @@ fn a_factory_that_is_gone_or_only_for_practice_is_not_listed() {
 
 #[cfg(unix)]
 #[test]
+fn names_come_without_a_look_into_any_folder() {
+    let here = Computer::new();
+    let dir = here.factory("away");
+    here.run(&dir, &["queue", "work"]);
+    // Whoever opens this waits for ever, as while macOS asks about a folder.
+    let pool = dir.join("pool.json");
+    fs::remove_file(&pool).unwrap();
+    let made = Command::new("mkfifo").arg(&pool).status().unwrap();
+    assert!(made.success());
+    let row = json!({"name":"away","pool":pool,"state":"unread",
+        "running":null,"waiting":null,"finished_at":null});
+    for from in [here.path(""), dir] {
+        let list = here.run(&from, &["factories", "--names"]);
+        assert_eq!(list["factories"], json!([row]));
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn work_goes_on_where_nothing_can_be_written_down() {
     use std::os::unix::fs::PermissionsExt;
     let here = Computer::new();
@@ -250,4 +269,49 @@ fn work_goes_on_where_nothing_can_be_written_down() {
     assert_eq!(run(&["queue", "work"])["counts"]["verified"], 1);
     assert_eq!(run(&["factories"])["factories"][0]["name"], "factory");
     assert_eq!(fs::read_dir(&config).unwrap().count(), 0);
+}
+
+#[test]
+fn a_pool_folder_does_not_share_its_default_name_with_a_named_factory() {
+    let here = Computer::new();
+    let default = here.factory("pool");
+    let other = here.factory("other");
+    here.run(&default, &["factories"]);
+    here.run(&other, &["factories", "--name", "My factory"]);
+    let list = here.list();
+    let names: Vec<_> = list
+        .iter()
+        .map(|row| row["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names.iter().filter(|&&name| name == "My factory").count(),
+        1
+    );
+    let default_row = list
+        .iter()
+        .find(|row| row["pool"] == json!(default.join("pool.json")))
+        .unwrap();
+    assert_ne!(default_row["name"], "My factory");
+    assert!(default_row["name"].as_str().unwrap().ends_with("pool"));
+}
+
+#[test]
+fn a_corrupt_factory_record_is_repaired_when_seen_again() {
+    let here = Computer::new();
+    let dir = here.factory("repair");
+    here.run(&dir, &["factories"]);
+    assert_eq!(here.records(), 1);
+    let record = fs::read_dir(here.path("config/spool/factories"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    fs::write(&record, "{").unwrap();
+    assert!(here.list().is_empty());
+
+    here.run(&dir, &["factories"]);
+    let [row] = here.list().try_into().unwrap();
+    assert_eq!(row["name"], "repair");
+    assert_eq!(row["pool"], json!(dir.join("pool.json")));
 }

@@ -131,7 +131,7 @@ test('a focused agent can use both a reported Mac and an observed hosted session
   await expect(directory).toContainText('Verified')
   await expect(directory).toContainText('Studio')
   await expect(directory).toContainText('Reported')
-  await expect(directory).toContainText('Hosted session · Linux')
+  await expect(directory).toContainText('Hosted session on Linux')
   await expect(directory).toContainText('Observed')
   await expect(directory).toContainText('12 threads')
   await expect(directory).toContainText('32 GiB RAM')
@@ -187,9 +187,9 @@ test('a paused timeline holds its snapshot during reads, warns on missed events 
   await button('Pause view').click()
   report.events.push({kind:'memory_forgotten',from:'operator',seq:++report.head,at:report.as_of+1})
   await button('Refresh network').click()
-  await expect(button('Resume · 1 new')).toBeVisible()
+  await expect(button('Resume, 1 new')).toBeVisible()
   await expect(events).not.toContainText('Memory removed')
-  await button('Resume · 1 new').click()
+  await button('Resume, 1 new').click()
   await expect(events).toContainText('Memory removed')
   await button('Pause view').click()
   report.head+=180
@@ -197,9 +197,9 @@ test('a paused timeline holds its snapshot during reads, warns on missed events 
   await button('Refresh network').click()
   await expect(view).toContainText('More events arrived')
   await expect(events).toContainText('Memory removed')
-  await button('Resume · 180 new').click()
+  await button('Resume, 180 new').click()
   await expect(events.getByText('Received',{exact:true})).toHaveCount(24)
-  await expect(events.getByText('#193',{exact:true})).toBeVisible()
+  await expect(events.getByTitle(/#193$/)).toBeVisible()
   expect(polls.every(o=>o.op==='bus')).toBe(true)
   expect(errors).toEqual([])
 })
@@ -233,7 +233,7 @@ test('a shared computer appears once and every member can find the same measurem
     report.devices[1],
   ]
   await button('Refresh network').click()
-  const linux=directory.getByRole('group',{name:'Hosted session · Grok',exact:true})
+  const linux=directory.getByRole('group',{name:'Hosted session, Grok',exact:true})
   const shared=linux.getByRole('button',{name:/^6 agents/})
   await expect(linux).toHaveCount(1)
   await expect(shared).toHaveAttribute('aria-expanded','false')
@@ -242,7 +242,7 @@ test('a shared computer appears once and every member can find the same measurem
   await expect(linux).toContainText('Memory pressureNormal')
   await expect(linux).toContainText('512 MiB / 4 GiB')
   await expect(directory.getByText('Hosted session',{exact:true})).toHaveCount(1)
-  const mac=directory.getByRole('group',{name:'Cedar · Claude',exact:true})
+  const mac=directory.getByRole('group',{name:'Cedar, Claude',exact:true})
   await expect(mac).toContainText('2 agents')
   await expect(mac).not.toContainText('Owner')
   await shared.press('Enter')
@@ -329,7 +329,7 @@ test('large sharing lists stay bounded and narrow views distinguish unavailable,
     swap_used_bytes:0,swap_total_bytes:0}
   report.devices=[device]
   await button('Refresh network').click()
-  const hosted=directory.getByRole('group',{name:/Hosted session · Devin/})
+  const hosted=directory.getByRole('group',{name:/Hosted session, Devin/})
   await expect(hosted).toContainText('CPU busy0%')
   await expect(hosted).toContainText('RAM available0 B')
   await expect(hosted).toContainText('Critical')
@@ -411,7 +411,7 @@ test('a late poll for a different factory cannot restore paused activity or old 
 test('pausing activity does not extend the lifetime of a device measurement',async({page})=>{
   await page.clock.install()
   const {directory,button,errors}=await mailbox(page)
-  const hosted=directory.getByRole('group',{name:/Hosted session · Devin/})
+  const hosted=directory.getByRole('group',{name:/Hosted session, Devin/})
   await expect(hosted).toContainText('32 GiB RAM')
   await button('Pause view').click()
   await page.clock.fastForward(46000)
@@ -438,7 +438,7 @@ test('a delivered Slack thread imports one explicitly selected page at a time an
   }
   await button('Check replies').click()
   const request={op:'slackReplies',poolSha256:report.pool_sha256,id:'three'}
-  await expect(view).toContainText('11 new · 14 matched')
+  await expect(view).toContainText('11 new, 14 matched')
   await expect(view).toContainText('More replies available')
   await expect(view).toContainText('12 local replies')
   await expect(view).not.toContainText('private-')
@@ -453,7 +453,7 @@ test('a delivered Slack thread imports one explicitly selected page at a time an
     return {state:'checked',matched:3,imported:1,more:false}
   }
   await button('Check next page').click()
-  await expect(view).toContainText('1 new · 3 matched')
+  await expect(view).toContainText('1 new, 3 matched')
   await expect(view).toContainText('13 local replies')
   await expect(view).not.toContainText('More replies available')
   await expect(view.getByRole('alert')).toHaveCount(0)
@@ -527,10 +527,10 @@ test('a Slack follow-up points to its root, and an incomplete check cannot becom
   await expect(button('Check next page')).toHaveCount(0)
   service.check=()=>({state:'checked',matched:15,imported:2,more:true})
   await button('Check replies').click()
-  await expect(view).toContainText('2 new · 15 matched')
+  await expect(view).toContainText('2 new, 15 matched')
   await expect(button('Check next page')).toBeEnabled()
   await page.clock.fastForward(302000)
-  await expect(view).toContainText('Stale · 2 new')
+  await expect(view).toContainText('Stale, 2 new')
   await expect(button('Check next page')).toBeDisabled()
   await expect(view).not.toContainText('private-')
   expect(reads).toEqual(Array(2).fill({op:'slackReplies',poolSha256:report.pool_sha256,id:root.id}))
@@ -571,7 +571,7 @@ test('private page position survives revisiting a thread and a failed page never
     return {state:'checked',matched:1,imported:0,more:false}
   }
   await button('Check next page').click()
-  await expect(view).toContainText('0 new · 1 matched')
+  await expect(view).toContainText('0 new, 1 matched')
   await expect(button('Check replies')).toBeEnabled()
   expect(reads).toEqual(Array(4).fill({op:'slackReplies',poolSha256:report.pool_sha256,id:'three'}))
   expect(errors).toEqual([])
@@ -669,7 +669,7 @@ test('a held Slack page directs the operator to timestamp-only recovery of the s
     expect:packet.expect,sender:packet.sender,timestamp:'1711111111.000234'})
   service.check=()=>({state:'checked',matched:1,imported:0,more:false})
   await button('Check replies').click()
-  await expect(view).toContainText('0 new · 1 matched')
+  await expect(view).toContainText('0 new, 1 matched')
   await expect(view).not.toContainText('Receipt verified. Check replies to continue.')
   expect(reads.map(r=>r.op)).toEqual(['slackReplies','slackReview','slackConfirm','slackReplies'])
   expect(errors).toEqual([])

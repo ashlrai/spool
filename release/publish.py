@@ -6,6 +6,7 @@ nothing when everything on main is already released.
 
 import argparse
 from datetime import datetime, timedelta, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -18,16 +19,28 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "release"))
 import changelog  # noqa: E402
-from spool_release import PLATFORMS, REPO, ReleaseError, api, check_versions, names, require, run  # noqa: E402
+from spool_release import PLATFORMS, REPO, ReleaseError, api, app_name, asset_names, check_versions, names, require, run  # noqa: E402
 
-# Two files per system, the source, the checksums and the provenance.
-ASSETS = 2 * len(PLATFORMS) + 3
+# What the build of each system leaves, the source, the checksums and the provenance.
+ASSETS = sum(len(asset_names("v0.0.0", target)) for target in PLATFORMS) + 3
 VERSIONED = ("Cargo.toml", "Cargo.lock", "desktop/src-tauri/Cargo.toml", "desktop/src-tauri/Cargo.lock",
              "desktop/src-tauri/tauri.conf.json", "desktop/package.json", "desktop/package-lock.json",
              "docs/releases.md")
 CHANGELOG = "CHANGELOG.md"
 # The version, date and downloads that the website shows. `site/build.mjs` reads it.
 SITE = "site/release.json"
+# Homebrew reads this. Checksums exist only after the packages of a release do.
+FORMULA = "Formula/spool.rb"
+# Command-line files Homebrew installs, in the order the formula names them.
+BREW = (
+    ("macos", "arm", "aarch64-apple-darwin"),
+    ("macos", "intel", "x86_64-apple-darwin"),
+    ("linux", "arm", "aarch64-unknown-linux-gnu"),
+    ("linux", "intel", "x86_64-unknown-linux-gnu"),
+)
+# Spool replaces these on another computer only if this file lists them.
+SENT = {"PREVIOUS": "adapters/worker.py", "PREVIOUS_FENCES": "adapters/fence.py"}
+WORKERS = "src/peer.rs"
 # A release waits so many minutes for an agent to write what is new.
 PATIENCE = 8
 SYSTEMS = {
@@ -158,12 +171,86 @@ def commit(message, files, change):
     return run("git", "rev-parse", "HEAD")
 
 
+def checksums(tag):
+    """SHA-256 of every file of a public release, from its SHA256SUMS."""
+    text = run("gh", "release", "download", tag, "--repo", REPO, "--pattern", "SHA256SUMS",
+               "--output", "-", timeout=120)
+    found = {}
+    for line in text.splitlines():
+        digest, _, name = line.partition("  ")
+        require(re.fullmatch(r"[0-9a-f]{64}", digest) and name, f"{tag} has an unreadable SHA256SUMS.")
+        found[name] = digest
+    return found
+
+
+def formula_text(tag, sums):
+    """The Homebrew formula for this release, with a checksum for each system."""
+    def chunk(system):
+        rows = []
+        for os_name, cpu, target in BREW:
+            if os_name != system:
+                continue
+            name = names(tag, target)[0]
+            require(name in sums, f"{tag} has no checksum for {name}.")
+            url = f"https://github.com/{REPO}/releases/download/{tag}/{name}"
+            rows.append(
+                f"    on_{cpu} do\n"
+                f'      url "{url}"\n'
+                f'      sha256 "{sums[name]}"\n'
+                f"    end"
+            )
+        return f"  on_{system} do\n" + "\n".join(rows) + "\n  end"
+
+    return (
+        "class Spool < Formula\n"
+        '  desc "Turns the coding agents, models and computers you have into one team"\n'
+        f'  homepage "https://github.com/{REPO}"\n'
+        '  license "MIT"\n'
+        "\n"
+        f"{chunk('macos')}\n"
+        "\n"
+        f"{chunk('linux')}\n"
+        "\n"
+        "  def install\n"
+        '    bin.install Dir["spool-v*"].fetch(0) => "spool"\n'
+        "  end\n"
+        "\n"
+        "  test do\n"
+        '    assert_match version.to_s, shell_output("#{bin}/spool --version")\n'
+        "  end\n"
+        "end\n"
+    )
+
+
+def formula(release):
+    """Point Homebrew at this release. Until then the old formula still installs."""
+    tag = release["tag_name"]
+    files = {asset["name"] for asset in release["assets"]}
+    needed = {names(tag, target)[0] for _, _, target in BREW} | {"SHA256SUMS"}
+    if not needed <= files:
+        return None  # Somebody made it by hand.
+    text = formula_text(tag, checksums(tag))
+    path = ROOT / FORMULA
+    if path.is_file() and path.read_text(encoding="utf-8") == text:
+        return None
+
+    def write():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    return commit(f"Spool {tag} in Homebrew", [FORMULA], write)
+
+
 def website(release):
     """Lead the downloads of the website to this release. Until then the old ones work."""
     files = {asset["name"]: asset for asset in release["assets"]}
     apps = {target: files.get(names(release["tag_name"], target)[1]) for target in PLATFORMS}
     if None in apps.values():
         return None  # Somebody made it by hand.
+    # People get the disk image of a Mac app. The zip is for updates.
+    images = {target: files.get(app["name"].replace(".app.zip", ".dmg")) for target, app in apps.items()}
+    if None not in images.values():
+        apps = images
     text = json.dumps({
         "version": release["tag_name"][1:],
         "date": release["published_at"][:10],
@@ -263,9 +350,21 @@ def entry(tag, before):
     return text.strip() + (f"\n\nSpool made {len(own)} of the changes since {before} by itself." if own else "")
 
 
+def unlisted():
+    """What goes out now and later versions would not know, for each list."""
+    known = (ROOT / WORKERS).read_text(encoding="utf-8")
+    sent = {name: hashlib.sha256((ROOT / file).read_bytes()).hexdigest() for name, file in SENT.items()}
+    return {name: digest for name, digest in sent.items() if digest not in known}
+
+
 def state(tag, text):
-    """Write a version everywhere, and what is new in it."""
+    """Write a version everywhere, its worker, and what is new in it."""
     bump(ROOT, tag[1:])
+    for name, digest in unlisted().items():
+        path, first = ROOT / WORKERS, f"const {name}: &[&str] = &[\n"
+        old = path.read_text(encoding="utf-8")
+        require(first in old, f"{WORKERS} has no list {name}.")
+        path.write_text(old.replace(first, f'{first}    "{digest}", // {tag}\n'), encoding="utf-8")
     if text:
         path = ROOT / CHANGELOG
         old, date = path.read_text(encoding="utf-8"), datetime.now(timezone.utc).date()
@@ -279,7 +378,7 @@ def notes(tag, before, release):
     # Without an entry somebody tagged it by hand.
     first, _, rest = (text or f"[What changed]({changelog.SOURCE}/compare/{before}...{tag})").partition("\n\n")
     files = f"https://github.com/{REPO}/releases/download/{tag}"
-    rows = "\n".join(f"| {system} | [{app}]({files}/{names(tag, target)[1]}) | [spool]({files}/{names(tag, target)[0]}) |"
+    rows = "\n".join(f"| {system} | [{app}]({files}/{app_name(tag, target)}) | [spool]({files}/{names(tag, target)[0]}) |"
                      for target, (system, app) in SYSTEMS.items())
     docs = f"https://github.com/{REPO}/blob/{tag}/docs"
     return f"""Spool turns the coding agents, models and computers you already have into one team. {first}
@@ -319,7 +418,8 @@ def publish(given, every=0):
     if before:
         # The run that published it may have been cut off before this.
         head = website(known[before]) or head
-    if before and not run("git", "diff", "--name-only", before, head, "--", ".", f":!{SITE}"):
+        head = formula(known[before]) or head
+    if before and not run("git", "diff", "--name-only", before, head, "--", ".", f":!{SITE}", f":!{FORMULA}"):
         return say(f"{before} is already released, and nothing changed since.")
     if before and every:
         out = datetime.strptime(known[before]["published_at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
@@ -347,13 +447,17 @@ def publish(given, every=0):
         # A tag never goes away, so none is made for what cannot be released.
         require(every, f"main is red: {failed}")
         return say(f"main is red, so {tag} waits: {failed}")
+    # Spool's own loop begins this once a judge has read what it made up to here.
+    seen = os.environ.get("SPOOL_COMMIT")
+    if not at and seen and run("git", "log", "--format=%h", "--grep=^Spool-Job: ", f"{seen}..{head}"):
+        return say(f"More came in since {seen[:12]} that no judge has read yet, so {tag} waits.")
     found = changelog.find((ROOT / CHANGELOG).read_text(encoding="utf-8"), tag)
-    if not at and not (found and tag == "v" + version(ROOT)):
+    if not at and not (found and tag == "v" + version(ROOT) and not unlisted()):
         # The program tells what is new in it, so its source has to say it before the tag.
         text = "" if found else given or entry(tag, before)
         newest_main()
         # The message keeps what each point rests on. What came in while an agent wrote is left to the next entry.
-        head = commit(f"Spool {tag}\n\n{text}\n\nChanges-Until: {head}", (*VERSIONED, CHANGELOG), lambda: state(tag, text))
+        head = commit(f"Spool {tag}\n\n{text}\n\nChanges-Until: {head}", (*VERSIONED, WORKERS, CHANGELOG), lambda: state(tag, text))
     say(f"Releasing {tag} from {head[:12]}")
     if not release:
         if not at:
@@ -394,7 +498,8 @@ def publish(given, every=0):
     if release and not release["draft"]:
         return say(f"{tag} was published by another run.")
     require(release, f"Expected a draft of {tag}.")
-    require(len(release["assets"]) == ASSETS, f"{tag} has {len(release['assets'])} files instead of {ASSETS}.")
+    require(len(release["assets"]) == ASSETS,
+            f"{tag} has {len(release['assets'])} files instead of {ASSETS}. Delete the draft and run this again.")
     subprocess.run(["gh", "release", "edit", tag, "--repo", REPO, "--draft=false", "--latest", "--notes-file", "-"],
                    input=notes(tag, before, release).encode(), cwd=ROOT, check=True, stdout=subprocess.DEVNULL, timeout=120)
     say(f"Published https://github.com/{REPO}/releases/tag/{tag}")
@@ -402,7 +507,9 @@ def publish(given, every=0):
         return publish(given, every)
     # Main moved on while the packages were built.
     newest_main()
-    website(drafted(tag))
+    published = drafted(tag)
+    website(published)
+    formula(published)
 
 
 if __name__ == "__main__":

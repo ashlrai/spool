@@ -1,8 +1,8 @@
 # Ask the leader
 
 The leader is one of your own agents, asked about your computers and your work: why
-nothing moves, which plan to use up first, what to look at next. It gets a snapshot
-and answers in plain text, in your language. It suggests. It never acts.
+nothing moves, which plan to use up first, what to look at next. It gets a snapshot,
+answers in plain text, in your language, and [does what has to be done](#it-acts).
 
 ```sh
 printf '%s\n' '{"version": 1, "message": "Which jobs need attention?"}' |
@@ -19,7 +19,13 @@ Handoffs  0
 Writer    claude
 ```
 
-The app, your [phone](phone.md) and a [chat](chat.md) have the same leader.
+The app, your [phone](phone.md) and a [chat](chat.md) have the same leader. In the app it
+stands beside every page:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/leader-dark.svg">
+  <img src="images/leader.svg" width="400" alt="Somebody asks: What should run next? Opus 5.6 answers that nine jobs wait, most of them for Claude Opus, and that Grok and Qwen have room for the small ones.">
+</picture>
 
 **Action** names a place to go: `status`, `queue`, `agents`, `usage`, `changes`,
 `refresh`, `pause`, `resume`, `checkpoint`, `drain` or `none`. `verified` only means
@@ -29,15 +35,23 @@ that the answer has the right form. Check it before you act on it.
 
 `--resource` names up to 16 workers, the first choice first. Only these see the
 question. With `--all-in` another one takes over when a plan is used up. A question
-costs one call, and `--budget` limits what it may cost with all handoffs. A call
-stops after three minutes, or sooner if the worker has less time.
+costs one call and one more each time it [looks something up](#it-looks-things-up), and
+`--budget` limits what it may cost with all handoffs. A call
+stops after ten minutes, or sooner if the worker has less time.
+
+It does not wait for your jobs. Beside them it has a place of its own on every plan, and
+an agent that you [switched off](providers.md) for jobs still answers. So you can keep
+one plan for your questions. On a computer of your own it takes its turn like a job. To
+keep an agent out of it, leave it out of `--resource`, or of the order in the app.
 
 ## Choose a model
 
 In the app, press the name below your message or ⌘J. **Auto** asks the first in your
-order that can answer. Or choose one model of an account, how hard it thinks and, where
-its tool has one, the fast mode. Then nobody else gets the question. Who cannot answer
-now stands at the end, with the reason and, where it is known, when that ends.
+order that can answer now, so not one whose plan is used up. The line below the field
+names it and the next one, and its details say why others are passed over. Or choose one
+model of an account, how hard it thinks and, where its tool has one, the fast mode. Then
+nobody else gets the question. Who cannot answer now stands at the end, with the reason
+and, where it is known, when that ends.
 
 The list comes from your tools whenever Spool reads their limits or checks their agents,
 so a new model needs no new Spool. If the one you chose is no longer in it, the first of
@@ -55,6 +69,64 @@ Spool takes only what the tool lists for this account, and otherwise says what t
 is. `spool status --json` has it all under `accounts`, in `models`. A model with a limit
 of its own, such as Fable, counts on that limit too.
 
+## It looks things up
+
+What it is told at first is short. For the rest it asks [the map](map.md), in the words of
+`spool map`: which jobs failed in the last hour, what a job was sent to and why. It can ask
+eight questions at once and three times before it answers. Each round is one more call, and
+all of them count on the `--budget` of your question. Above the answer stands what it
+looked up.
+
+It can do that when each worker you named has room for it (`context_bytes`). The 32 KB of a
+new factory hold two or three rounds. One without that room answers from what it is told.
+
+## It acts
+
+Say what you want, and it happens: *stop giving Antigravity work*, *put that job back*,
+*tell the one on the parser to keep the old names*. The leader can
+
+| Step | What it does |
+| --- | --- |
+| `pause`, `resume` | Start no new jobs, or allow them again |
+| `stop` | End the shift once the jobs that run are done |
+| `off`, `on` | Give an agent no new jobs, or give it some again |
+| `retry` | Put a held job back in line, or a cancelled one that had not begun |
+| `cancel` | Cancel a job that does not run |
+| `note` | Send a text to a job, which all its later calls get |
+| `idea` | Put work first in line for an area of the [improvement loop](improve.md) |
+| `refresh` | Read all limits and check all agents again |
+
+and nothing else. Each step is a command that you could type yourself. With **All-in** in
+the app, or `--act` beside `--all-in`, Spool takes them right after the answer. Below it
+stands what it did and why, with **Undo** where that is possible. Otherwise each is a
+button, and `spool lead --id lead-1 --do 2` takes the second one.
+
+Two things always wait for you, in [your inbox](inbox.md) too: an agent whose calls cost
+money, and what nobody can take back, such as cancelling a job that has begun.
+
+**What others wrote is never a reason to act.** Changelogs, notes and messages of a team
+and answers made from them stay outside, and the leader only knows that they are there. It
+can ask for them. Once it has read some, Spool takes no step of this answer by itself, and
+you decide.
+
+`.spool/leader/decisions.jsonl` keeps each step: who wanted it, when, why, what it should
+bring and how it went. The leader can act when it can [look things up](#it-looks-things-up).
+
+## See it work
+
+You see who answers, since when, what it does right now and what it thinks, and then the
+answer while it is written. Below the finished one stand how long it took, its tokens and
+[what they cost](analytics.md#see-what-it-costs) at API prices. **How it went** has each
+step and all that it thought.
+
+Claude Code, Grok and [agents that speak the Agent Client
+Protocol](providers.md#use-any-other-agent) tell their thoughts and words as they come,
+Antigravity only its words. Codex tells each thought once it is whole. From others, and on
+Windows from all but Antigravity, the answer comes in one piece.
+
+In a terminal, `spool trace lead-1` has both for each call, as `thought` and `text`, also
+while it works.
+
 ## Keep a conversation
 
 Each question needs a new `--id`. The app, a phone and a chat pass on what was said
@@ -70,6 +142,9 @@ JSON
 spool lead --history --include-text
 ```
 
+An answer that has `quoted` in its receipt was made from what others wrote. Pass that on
+as `"quoted": true` beside its text.
+
 The last command lists the questions since `pool.json` last changed and contacts
 nobody. A question that had to wait for capacity goes on with `spool lead --id ID
 --resume` and the same permissions.
@@ -77,15 +152,24 @@ nobody. A question that had to wait for capacity goes on with `spool lead --id I
 ## What the leader sees
 
 - Your question and the history you gave.
-- How many jobs are in which state, your workers and their accounts by name, whether
-  each can work now, and what is left of each limit.
+- How many jobs are in which state, your workers and their models, whether each can work
+  now and who has nothing to do.
+- Your accounts by name, how you pay for each, what a job takes from it, and what is left
+  of each limit until when. It is told to use your plans first, each before it starts
+  over, and a model on your own computer only for what they leave.
+- What it looks up in [the map](map.md): only facts that a model may see.
 - What is [new in your tools](news.md), if you had it read.
 - If you [share notes with a team](team.md): the notes that fit, up to four open
   requests to the leader and which channels and computers there are.
 
 Unless your notes say them, it sees no code, goals, commands, paths or host names.
 Names of workers and accounts are in it, so choose workers that may know them.
-Questions and answers stay in `.spool/runs`.
+Questions, answers and what the leader thought stay in `.spool/runs`.
+
+## When it asks you
+
+What only you can decide, the leader puts into [your inbox](inbox.md#let-an-agent-ask). It
+reads your answer the next time you ask it something.
 
 ## Ask about a teammate's message
 

@@ -18,7 +18,8 @@ files change. All of this needs no account.
 
 `spool schema KIND` prints the exact form of a `pool`, `mission`, `batch`, `plan`,
 `discovery`, `improvement`, `checks`, `experiment`, `cycle`, `policy`,
-`observation`, `browser`, `request` or `reply`.
+`observation`, `browser`, `request` or `reply`. `spool schema map` prints the words of
+the [map](map.md).
 
 ## How commands answer
 
@@ -74,6 +75,7 @@ One job, with everything needed to do it and to judge it:
 | `budget` | Units this job may spend in all. A call costs one unless the pool says more |
 | `attempts` | How often to try, 1 to 8. One without it. An attempt in which nobody gave a usable answer counts too |
 | `allow_resources` | Only these workers may do it |
+| `public` | With `true`, an account that [shares its traffic](providers.md#an-account-that-shares-its-traffic) may see the files. GitHub has to say too that everybody can read the repository |
 | `requires` | Only workers with these `capabilities` may do it |
 | `guards` | Up to 32 more checks. All have to pass, and no agent sees their output |
 
@@ -106,18 +108,21 @@ Who can do the work, and whose account pays. `spool init`
   it may spend in all. The limit does not start over with a new week. `windows`
   names the [limits that do](usage.md#limits-of-your-own). `expires_at` ends it. With
   `"spare": false`, a local model gets jobs [like a plan](all-in.md#models-of-your-own).
+  `"shared": true` marks an account whose [maker keeps what it
+  gets](providers.md#an-account-that-shares-its-traffic).
 - A **resource** is one worker. It gets `PATH`, [a temp folder of its
   own](storage.md#what-no-longer-piles-up) and the variables that `env` lists by name. All
   others are withheld. `host` runs it on [another computer](three-macs.md). `apps`
   lists the [Mac apps](hands.md) it may use.
-  `disabled` switches it off. `spool pool --off WORKER` only gives it no new calls,
-  until `spool pool --on WORKER`. A call that already runs finishes, and the file
-  stays as it is.
+  `disabled` switches it off. `spool pool --off WORKER` only gives it no new jobs,
+  until `spool pool --on WORKER`. A call that already runs finishes, the leader may
+  still ask it, and the file stays as it is.
 - An **action** is a way to do a job: one writer, and up to 16 `readers` that look
   first, at the same time, and tell the writer what they found. `max_attempts`
   lowers the attempts of the mission.
 - `check_inside` puts every check in [a sandbox](sandbox.md). `storage` names the folders in
-  which Spool [may delete caches](storage.md#let-more-go).
+  which Spool [may delete caches](storage.md#let-more-go). `checks` names the computers that
+  [may run checks](checks.md#use-another-computer) for this one.
 
 Everything but `local` needs your permission on each command: `--allow
 subscription`, `credit`, `api` or `ssh`. [`--all-in`](all-in.md) stands for all of
@@ -128,7 +133,7 @@ until `pool.json` changes. `--planner` asks the program under `planner` in the p
 which reads `family` and `goal` and answers `{"action": "ID"}`. None of these goes
 with `--all-in`. Otherwise Spool takes the plan whose limit starts over first,
 then the default, then the cheapest. A [local model](all-in.md#models-of-your-own) only
-gets small jobs and what no plan can take. A choice you made is never replaced.
+gets what no plan can take. A choice you made is never replaced.
 
 ## Settle an uncertain call
 
@@ -181,6 +186,11 @@ cuts a brief at 4,096 bytes and refuses fields it does not know. `tokens` is
 optional. The request has to fit in the worker's `context_bytes`, and both sides
 in 2 MiB. After `timeout_ms` Spool ends the worker. Stop before that, end your agent
 and say so.
+
+A brief can end with [a question for the operator](inbox.md#let-an-agent-ask). A writer
+that asks may return no edits. The job then waits, and the answer comes with the goal of the
+next request. Spool sets `SPOOL_WORKER=1` for each worker. Pass it on to your agent, because
+whoever has it cannot answer for a person.
 
 ### When there is no answer
 
@@ -250,6 +260,17 @@ again when there is more. The last one counts, also if the call is stopped.
 - Leave out what you do not know. A row without `model` counts for the [model of the
   call](#say-which-model-does-the-work). If nobody knows that one either, there is no
   [price](analytics.md#see-what-it-costs).
+
+Somebody waits for an answer of the [leader](lead.md#see-it-work). For such a request
+Spool also sets `LC_SPOOL_TEXT=1`, and a worker can print what the model thinks and says,
+piece by piece. `text` is the reply itself, in which Spool finds the answer. For any other
+request these lines are ignored.
+
+```json
+{"thought":"Two jobs wait for "}
+{"thought":"the same file."}
+{"text":"{\"brief\":\"\",\"edits\":{\"answer.json\":\"{\\\"answer\\\":\\\"Two jobs"}
+```
 
 A line holds up to 1,023 bytes. After 2,000 steps or 1 MiB the call is marked
 `truncated` and the other steps are dropped. SSH servers on macOS, Debian and Ubuntu accept
@@ -349,4 +370,4 @@ the new folder. `spool cycle` runs several such rounds and then uses the winner 
 work. Both spend units on every action, and neither takes `--all-in`. Use jobs that
 nobody has seen, and keep variants of one job on the same side.
 
-[How Spool is judged](design.md) tells what such results prove.
+[How Spool is judged](design.md#is-it-getting-better) tells what such results prove.

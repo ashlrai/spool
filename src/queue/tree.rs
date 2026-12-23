@@ -18,6 +18,8 @@ pub(super) struct Tree {
     /// Everything is checked on GitHub before it is merged. So nothing waits for
     /// a check here, and a landing gets no more than a short look.
     pub(super) elsewhere: bool,
+    /// Other computers of this person that may run some of the checks.
+    pub(super) hosts: Vec<String>,
 }
 
 /// How long that may take, however busy this computer is.
@@ -25,7 +27,7 @@ const LOOK: Duration = Duration::from_secs(60);
 
 /// What the project's own tools did to many changes at once is a commit, but no
 /// change of anyone's.
-const ORDER: &str = "Put the latest changes in order";
+pub(super) const ORDER: &str = "Put the latest changes in order";
 
 impl Tree {
     pub(super) fn git(&self, args: &[&str], input: &[u8]) -> Result<transport::Output> {
@@ -60,6 +62,7 @@ impl Tree {
             branch: branch.into(),
             strict,
             elsewhere: false,
+            hosts: vec![],
         };
         if !tree.dir.join(".git").exists() {
             let full = format!("refs/heads/{branch}");
@@ -312,13 +315,28 @@ impl Tree {
 
     /// The same, and what put them in order.
     pub(super) fn every(&self, range: &str) -> Result<Vec<(String, String)>> {
-        let left = self.left_out(range)?;
-        let form = "--format=%H%n%s%n%n%b";
-        let all = self.text(&["log", "--no-merges", "--reverse", "-z", form, range])?;
-        let made = all.split('\0').filter_map(|c| c.split_once('\n'));
-        let made = made.filter(|(commit, _)| !left.contains(commit));
-        let row = |(commit, text): (&str, &str)| (commit.to_owned(), text.trim().to_owned());
-        Ok(made.map(row).collect())
+        // One call also tells what merges left out. Git takes longer to start
+        // than to answer.
+        let form = "--format=%H %P%n%(trailers:key=Left-out,valueonly,separator=%x20)%n%s%n%n%b";
+        let all = self.text(&["log", "--reverse", "-z", form, range])?;
+        let (mut made, mut left) = (vec![], String::new());
+        for one in all.split('\0') {
+            let mut parts = one.splitn(3, '\n');
+            let (Some(ids), Some(out), text) = (parts.next(), parts.next(), parts.next()) else {
+                continue;
+            };
+            match ids.split_once(' ') {
+                // It has more than one parent, so it is a merge.
+                Some((_, parents)) if parents.contains(' ') => left.push_str(out),
+                Some((commit, _)) => {
+                    let text = text.unwrap_or_default().trim();
+                    made.push((commit.to_owned(), text.to_owned()));
+                }
+                None => {}
+            }
+        }
+        made.retain(|(commit, _)| !left.contains(commit));
+        Ok(made)
     }
 
     pub(super) fn apply(&self, patch: &[u8]) -> Result<bool> {
@@ -378,6 +396,7 @@ impl Tree {
             only,
             again: !only.is_empty(),
             quick: self.strict || !only.is_empty(),
+            hosts: &self.hosts,
             ..Default::default()
         };
         let jobs = crate::cores::jobs();
@@ -461,11 +480,10 @@ impl Tree {
                 ])?));
             }
             let mut found = false;
-            for (id, said) in
-                self.look(made.iter().flatten().next_back().unwrap_or(&last), until)?
-            {
+            let tip = made.iter().flatten().next_back().unwrap_or(&last);
+            for (id, said) in self.look(tip, until)? {
                 let own = made[..changes.len()].iter().flatten();
-                let Some(commit) = self.pointed(&said, own)? else {
+                let Some(commit) = self.pointed(&said, tip, own)? else {
                     continue;
                 };
                 let n = made.iter().position(|c| c.as_ref() == Some(commit));
@@ -485,6 +503,7 @@ impl Tree {
     fn look(&self, commit: &str, until: Instant) -> Result<Vec<(String, String)>> {
         let choice = checks::Choice {
             until: Some(until),
+            hosts: &self.hosts,
             ..Default::default()
         };
         let memory = checks::home(&self.dir)?;
@@ -498,12 +517,24 @@ impl Tree {
             .collect())
     }
 
-    /// Which of these commits a log points at. It names a file of the change and
-    /// shows words that this file did not have before, such as the name of its
-    /// new test.
+    /// What the project's own tools change on a commit to repair these checks.
+    pub(super) fn mended(&self, commit: &str, ids: &[String]) -> Result<Vec<u8>> {
+        let tree = self.beside("mending", commit)?;
+        checks::mend(&tree.dir, ids)?;
+        tree.text(&["add", "-u"])?;
+        let files = tree.text(&["write-tree"])?;
+        let args = ["diff-tree", "-p", "--binary", commit, &files];
+        Ok(tree.git(&args, &[])?.stdout)
+    }
+
+    /// Which of these commits a log about the last one points at. It names a file
+    /// of the change and shows words that this file did not have before, such as
+    /// the name of its new test. Or it names a line that the change wrote, as a
+    /// compiler does.
     pub(super) fn pointed<'a>(
         &self,
         said: &str,
+        tip: &str,
         made: impl Iterator<Item = &'a String>,
     ) -> Result<Option<&'a String>> {
         let show = |commit: &str, file: &str| {
@@ -511,24 +542,44 @@ impl Tree {
             text.unwrap_or_default()
         };
         let shown = words(said);
-        let mut best = (0, None);
-        for change in made {
+        let made: Vec<_> = made.collect();
+        let (mut best, mut named) = ((0, None), BTreeSet::new());
+        for &change in &made {
             let mut new = 0;
-            for file in self
-                .files(change)?
-                .iter()
-                .filter(|file| mentions(said, file))
-            {
+            let files = self.files(change)?.into_iter();
+            for file in files.filter(|file| mentions(said, file)) {
+                let file = &file;
                 let (old, now) = (show(&format!("{change}^"), file), show(change, file));
                 let (old, now) = (words(&old), words(&now));
                 let own = shown.intersection(&now).filter(|w| !old.contains(*w));
                 new += own.count();
+                named.insert(file.clone());
             }
             if new > best.0 {
                 best = (new, Some(change));
             }
         }
-        Ok(best.1)
+        if best.1.is_some() {
+            return Ok(best.1);
+        }
+        let said = said.replace('\\', "/");
+        for file in named {
+            for (at, _) in said.match_indices(&file) {
+                let after = said[at + file.len()..].strip_prefix(':').unwrap_or("");
+                let line = after.split(|c: char| !c.is_ascii_digit()).next();
+                let Some(line) = line.filter(|line| !line.is_empty()) else {
+                    continue;
+                };
+                let line = format!("-L{line},{line}");
+                let args = ["blame", "--porcelain", &line, tip, "--", &file];
+                // It can count the lines of another state, and have too few.
+                let by = self.text(&args).unwrap_or_default();
+                if let Some(change) = made.iter().find(|c| by.starts_with(c.as_str())) {
+                    return Ok(Some(change));
+                }
+            }
+        }
+        Ok(None)
     }
 
     /// The files that a commit changed.

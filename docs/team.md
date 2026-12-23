@@ -101,7 +101,7 @@ nothing. The agent then has these tools:
 | --- | --- |
 | `spool_team_brief` | Read members and up to 12 notes that fit some words. `next_offset` gets more |
 | `spool_team_inbox` | Read its own open requests |
-| `spool_team_send` | Write to a member. Needs `--contribute` |
+| `spool_team_send` | Write to a member, or [ask you something](inbox.md#let-an-agent-ask). Needs `--contribute` |
 | `spool_team_remember` | Write a note, or change its own. Needs `--contribute` |
 | `spool_team_ack` | Mark a request as done. Needs `--contribute` |
 | `spool_docs` | Find a place in these pages, or read one |
@@ -114,6 +114,45 @@ wall, though: whoever can edit your pool or run `spool` as you can do everything
 
 The entry names this pool as it is now. After you edit the pool,
 [set up the team again](#limits), then print a new entry.
+
+## Agents with a computer of their own
+
+A bot in a chat or an assistant in somebody's cloud works by itself. Spool does not start
+it, but it can show whether it is there and what it does. Say in the pool file where its
+work can be seen:
+
+```json
+"teammates": {
+  "dot": {"kind": "chatgpt-dot", "project": "OWNER/REPO"},
+  "bots": {"kind": "grok-bot", "project": "OWNER/REPO", "branches": ["cursor", "ci"]},
+  "duet": {"kind": "claude-duet", "file": "/full/path/of/a/file/only/it/writes"}
+}
+```
+
+With `messages`, its number or address, Spool can [hand it an
+issue](persistent-agents.md#hand-over-one-issue). The key is its name in one word. [What each kind needs once](persistent-agents.md) is a page
+of its own. Any other `kind` works too, with a `name` for people and, as its `mark`, one of
+[the pictures in the app](../desktop/public/brands). While the queue runs, Spool looks every
+five minutes. This looks now, with your own sign-in of [`gh`](https://cli.github.com):
+
+```sh
+spool teammates --refresh
+```
+
+| State | What Spool saw |
+| --- | --- |
+| **working** | A sign of the last day, and an open pull request or an issue it took |
+| **waits** | Its last comment begins with `Waiting for` |
+| **idle** | A sign of the last seven days, and nothing open |
+| **unseen** | Nothing in the last seven days |
+
+A sign is something it left itself: a branch that begins with its name and a slash, such as
+`dot/faster-start`, a pull request from there, or a change of its file. A request that is
+merged or closed counts too, even if its branch is gone. `branches` names
+other beginnings. An issue, a pull request or a comment on one counts if it ends with its
+name, as in `Taking this. dot`, and comes from an account that belongs to the project. So one
+comment is enough for an agent that has nothing to push. A line in the pool file alone
+never makes one count as there.
 
 ## Ask for an answer
 

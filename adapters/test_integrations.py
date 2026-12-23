@@ -506,6 +506,14 @@ class Integrations(unittest.TestCase):
             with self.assertRaises(ValueError):
                 scan.run_cli(command, cwd, {}, time.monotonic() - 1)
 
+    def test_timed_out_cli_is_killed_without_grace_period(self):
+        with tempfile.TemporaryDirectory() as cwd:
+            command = [sys.executable, "-I", "-S", "-c", "import time; time.sleep(30)"]
+            started = scan.time.monotonic()
+            with self.assertRaises(FutureTimeout):
+                scan.run_cli(command, cwd, {}, started + 0.05)
+            self.assertLess(scan.time.monotonic() - started, 0.4)
+
     @unittest.skipIf(os.name == "nt", "process groups and named pipes are Unix only")
     def test_helpers_left_by_a_finished_cli_are_stopped(self):
         program = (
@@ -524,7 +532,7 @@ class Integrations(unittest.TestCase):
                 self.assertEqual(raw, b"done\n")
                 # The pipe reaches its end only once the helper is gone.
                 os.set_blocking(held, True)
-                self.assertEqual(scan.task(os.read, held, 1).result(timeout=3), b"")
+                self.assertEqual(scan.background(os.read, held, 1).result(timeout=3), b"")
             finally:
                 os.close(held)
 

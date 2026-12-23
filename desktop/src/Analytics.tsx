@@ -1,8 +1,10 @@
-import { Fragment, useId, useMemo, useState, type ReactNode } from 'react'
+import { Fragment, useId, useMemo, type ReactNode } from 'react'
 import { ArrowDown, ArrowUp, ChartNoAxesCombined, ChevronRight, Info, RefreshCw, Search } from 'lucide-react'
+import { useLasting } from './lasting'
 import { Bars, type Bar } from './Bars'
 import { Brand } from './brands'
 import { absolute, count, formatNum, ms, workerName } from './model'
+import type { Spending } from './Spend'
 import type { Snapshot } from './types'
 import { Empty, IconButton, MetricBar, Spin, useMore, WorkerLabel } from './ui'
 import { useKept } from './useReport'
@@ -19,18 +21,20 @@ export type AnalyticsReport = {
   workload:Stats; current:Stats; previous:Stats; lead:Stats; qualifications:Stats; trend:Day[]
   workers:Record<string,Stats>; groups:Record<string,Stats>; models:Record<string,Stats>
   coverage:{records:number; unreadable:number; truncated:boolean; ungrouped_calls:number; unmodeled_calls:number; unattributed_units:number}
+  spend?:Spending
 }
-type Props = {
-  data:AnalyticsReport|null; snapshot:Snapshot; busy:boolean; days:number; children?:ReactNode
-  onDays:(n:number)=>void; onRefresh:()=>void; onWorker:(id:string)=>void
+export type ReportProps = {
+  data:AnalyticsReport|null; snapshot:Snapshot; busy:boolean; days:number
+  onDays:(n:number)=>void; onRefresh:()=>void
 }
+type Props = ReportProps & {children?:ReactNode; onWorker:(id:string)=>void}
 type Dimension = 'workers'|'groups'|'models'
 type Column = 'name'|'verified'|'rate'|'cost'|'p50_ms'
 const dimensions = {workers:'Workers',groups:'Accounts',models:'Models'}
 const shortDate = new Intl.DateTimeFormat(undefined,{month:'short',day:'numeric',timeZone:'UTC'})
 const longDate = new Intl.DateTimeFormat(undefined,{month:'short',day:'numeric',year:'numeric',timeZone:'UTC'})
 const updated = new Intl.DateTimeFormat(undefined,{hour:'numeric',minute:'2-digit',timeZone:'UTC'})
-function range(r:AnalyticsReport){
+export function range(r:AnalyticsReport){
   const first=new Date(r.since*1000),last=new Date(r.as_of*1000)
   if(r.days===1)return shortDate.format(last)
   const dates=first.getUTCFullYear()===last.getUTCFullYear()?shortDate:longDate
@@ -43,34 +47,50 @@ const rate = (s:Sum)=>s.writer_runs?s.verified*100/s.writer_runs:null
 const cost = (s:Sum)=>s.verified?s.units/s.verified:null
 const share = (n:number|null)=>n==null?'—':Math.round(n)+'%'
 const price = (n:number|null)=>n==null?'—':formatNum(Number(n.toFixed(n<10?1:0)))
-function label(id:string,dim:Dimension){
+/** The account that a group of the pool belongs to, by its own name and mark. */
+const accountOf=(id:string,s:Snapshot)=>s.accounts?.find(a=>a.groups.includes(id))
+export function GroupLabel({id,snapshot}:{id:string;snapshot:Snapshot}){
+  const account=accountOf(id,snapshot)
+  return <span className="inlineName" title={account?.name??id}><Brand id={account?.mark??id} size={20}/><span>{account?.name??id}</span></span>
+}
+function label(id:string,dim:Dimension,s:Snapshot){
   // A receipt can contain IDs that happen to name JavaScript built-ins.
-  return dim==='workers'&&!Object.hasOwn(Object.prototype,id)?workerName(id):id
+  return dim==='workers'&&!Object.hasOwn(Object.prototype,id)?workerName(id):dim==='groups'?accountOf(id,s)?.name??id:id
 }
 
-/** What came out and what it took. A chart needs two days, or it repeats the number above it. */
-function Results({report:{trend,workload:w}}:{report:AnalyticsReport}){
-  const step=trend.length>90?7:1, groups:Day[][]=[]
+/** One bar for each day, or for each week of a long period. */
+export function barsOf<D extends {day_start:number}>(trend:D[],of:(days:D[])=>Pick<Bar,'value'|'rest'|'says'>){
+  const step=trend.length>90?7:1, groups:D[][]=[]
   for(let end=trend.length;end>0;end-=step)groups.unshift(trend.slice(Math.max(0,end-step),end))
-  const bars=(of:(s:Sum)=>Pick<Bar,'value'|'rest'|'says'>)=>groups.map(days=>{
+  return groups.map(days=>{
     const from=days[0].day_start*1000
-    return {at:shortDate.formatRange(from,days[days.length-1].day_start*1000),tick:shortDate.format(from),...of(sum(days))}
+    return {at:shortDate.formatRange(from,days[days.length-1].day_start*1000),tick:shortDate.format(from),...of(days)}
   })
-  const chart=groups.filter(days=>sum(days).writer_runs).length>1
-  // Whether it gets better: the later half of the period against the earlier one.
+}
+/** Whether it gets better: the later half of the period against the earlier one. */
+function change({trend}:AnalyticsReport,of:(s:Sum)=>number|null,show:(n:number|null)=>string){
   const half=Math.ceil(trend.length/2), before=sum(trend.slice(0,half)), since=sum(trend.slice(half)), day=trend[half]&&shortDate.format(trend[half].day_start*1000)
-  const alone=!day?'Choose a longer period to see whether it gets better.':!before.writer_runs?'There is nothing before '+day+' in this period to compare it with.':!since.writer_runs?'Nothing was worked on since '+day+'.':''
-  const change=(of:(s:Sum)=>number|null,show:(n:number|null)=>string)=>{
-    const [then,now]=[show(of(before)),show(of(since))]
-    return then===now?'It was the same before '+day+'.':'Since '+day+' it is '+now+', before that it was '+then+'.'
-  }
+  if(!day)return 'Choose a longer period to see whether it gets better.'
+  if(!before.writer_runs)return 'There is nothing before '+day+' in this period to compare it with.'
+  if(!since.writer_runs)return 'Nothing was worked on since '+day+'.'
+  const [then,now]=[show(of(before)),show(of(since))]
+  return then===now?'It was the same before '+day+'.':'Since '+day+' it is '+now+', before that it was '+then+'.'
+}
+function Answer({report:r}:{report:AnalyticsReport}){
+  const w=r.workload
+  return <><p className="lead">{!w.writer_runs?'No job was worked on':w.verified?share(rate(w))+' of the jobs passed':'No job passed yet'}</p>
+    <p title={absolute(r.as_of)}>The work of {range(r)}, updated {updated.format(r.as_of*1000)} UTC. {w.writer_runs>0&&change(r,rate,share)}</p></>
+}
+/** What came out and what it took. A chart needs two days, or it repeats the number above it. */
+function Results({report:r}:{report:AnalyticsReport}){
+  const w=r.workload, bars=(of:(s:Sum)=>Pick<Bar,'value'|'rest'|'says'>)=>barsOf(r.trend,days=>of(sum(days)))
+  const chart=r.trend.filter(day=>day.writer_runs).length>1
   return <div className="anResults">
-    <section><h2>Jobs that passed</h2><b>{share(rate(w))}</b>
-      <p>{w.writer_runs?formatNum(w.verified)+' of '+count(w.writer_runs,'job')+' passed the check. '+(alone||change(rate,share)):'No job was worked on.'}</p>
+    <section><h2>Jobs that passed</h2><p className="figure">{formatNum(w.verified)}<small>of {formatNum(w.writer_runs)}</small></p>
       {chart&&<Bars name="Jobs that passed over time" good bars={bars(d=>({value:d.verified,rest:d.writer_runs-d.verified,
         says:[formatNum(d.verified)+' passed',formatNum(d.writer_runs-d.verified)+' did not']}))}/>}</section>
-    <section><h2>What one of them costs</h2><b>{price(cost(w))}{w.verified>0&&<small> {cost(w)===1?'unit':'units'}</small>}</b>
-      <p>{w.verified?'A unit is one call, unless the pool says more. Failed tries count too. '+(alone?'':change(cost,price)):count(w.units,'unit')+' and nothing passed yet.'}</p>
+    <section><h2>What one of them costs</h2><p className="figure">{price(cost(w))}{w.verified>0&&<small>{cost(w)===1?'unit':'units'}</small>}</p>
+      <p className="caption">{w.verified?'A unit is one call, unless the pool says more. Failed tries count too.'+(chart?' '+change(r,cost,price):''):count(w.units,'unit')+' and nothing passed yet.'}</p>
       {chart&&<Bars name="Units for each job that passed over time" format={price} bars={bars(d=>({value:cost(d)??0,
         says:[d.verified?price(cost(d))+' units for each':'Nothing passed']}))}/>}</section>
   </div>
@@ -107,25 +127,25 @@ function Details({s,id}:{s:Stats;id:string}){
 
 type Loaded = Pick<Props,'snapshot'|'onWorker'> & {report:AnalyticsReport}
 function Compare({report,snapshot,onWorker}:Loaded){
-  const [dim,setDim]=useState<Dimension>('workers')
-  const [query,setQuery]=useState('')
-  const [open,setOpen]=useState<string|null>(null)
-  const [sort,setSort]=useState<{key:Column;ascending:boolean}>({key:'verified',ascending:false})
+  const [dim,setDim]=useLasting<Dimension>('analytics.by','workers')
+  const [query,setQuery]=useLasting('analytics.query','')
+  const [open,setOpen]=useLasting<string|null>('analytics.open',null)
+  const [sort,setSort]=useLasting<{key:Column;ascending:boolean}>('analytics.sort',{key:'verified',ascending:false})
   const base=useId()
   const rows=useMemo(()=>{
     const q=query.trim().toLowerCase()
     const number=(s:Stats)=>sort.key==='name'?null:sort.key==='rate'?rate(s):sort.key==='cost'?cost(s):s[sort.key]
     const direction=sort.ascending?1:-1
     return Object.entries(report[dim])
-      .filter(([id])=>!q||id.toLowerCase().includes(q)||label(id,dim).toLowerCase().includes(q))
+      .filter(([id])=>!q||id.toLowerCase().includes(q)||label(id,dim,snapshot).toLowerCase().includes(q))
       .sort(([a,x],[b,y])=>{
-        const name=label(a,dim).localeCompare(label(b,dim))
+        const name=label(a,dim,snapshot).localeCompare(label(b,dim,snapshot))
         if(sort.key==='name')return name*direction
         const left=number(x),right=number(y)
         if(left==null||right==null)return Number(left==null)-Number(right==null)||name
         return (left-right)*direction||y.writer_runs-x.writer_runs||name
       })
-  },[report,dim,query,sort])
+  },[report,snapshot,dim,query,sort])
   const [shown,more]=useMore(50)
   const most=rows.reduce((m,[,s])=>Math.max(m,s.verified),1)
   const unknown=dim==='models'?report.coverage.unmodeled_calls:dim==='groups'?report.coverage.ungrouped_calls:0
@@ -136,7 +156,7 @@ function Compare({report,snapshot,onWorker}:Loaded){
     const active=sort.key===key
     return <th scope="col" key={key} className={'anCol-'+key} aria-sort={active?(sort.ascending?'ascending':'descending'):undefined}>
       <button type="button" title={says} onClick={()=>setSort({key,ascending:active?!sort.ascending:key==='name'||key==='cost'})}>
-        {title}{active&&(sort.ascending?<ArrowUp size={12}/>:<ArrowDown size={12}/>)}
+        {title}{active&&(sort.ascending?<ArrowUp size={16}/>:<ArrowDown size={16}/>)}
       </button>
     </th>
   }
@@ -147,9 +167,10 @@ function Compare({report,snapshot,onWorker}:Loaded){
         {(Object.keys(dimensions) as Dimension[]).map(k=><button type="button" key={k} aria-pressed={dim===k}
           onClick={()=>{setDim(k);setOpen(null);setQuery('')}}>{dimensions[k]}</button>)}
       </div>
-      <label className="search"><Search size={15}/><input type="search" value={query}
+      <span className="push"/>
+      <label className="search"><Search size={16}/><input type="search" value={query}
         onChange={e=>setQuery(e.target.value)} aria-label={'Filter '+dimensions[dim].toLowerCase()}
-        placeholder={'Filter '+dimensions[dim].toLowerCase()+'…'}/></label>
+        placeholder="Filter"/></label>
     </div>
     {unknown>0&&rows.length>0&&<p className="caption">{formatNum(unknown)} of {count(report.workload.calls,'call')} {dim==='models'?'did not name a model':'have no account'} and are missing here.</p>}
     {rows.length?<div className="tableWrap">
@@ -158,7 +179,7 @@ function Compare({report,snapshot,onWorker}:Loaded){
         <tbody>{rows.slice(0,shown).map(([id,s],i)=>{
           const current=dim==='workers'&&Object.hasOwn(snapshot.workers,id)&&!Object.hasOwn(Object.prototype,id)
           const mark=dim==='workers'&&!Object.hasOwn(Object.prototype,id)?<WorkerLabel id={id}/>:
-            <span className="inlineName"><Brand id={id} size={19}/><span>{id}</span></span>
+            dim==='groups'?<GroupLabel id={id} snapshot={snapshot}/>:<span className="inlineName"><Brand id={id} size={20}/><span>{id}</span></span>
           const expanded=open===id
           const detailId=base+'-'+i
           return <Fragment key={id}>
@@ -166,8 +187,8 @@ function Compare({report,snapshot,onWorker}:Loaded){
               <td className="anCol-name">
                 <div className="anIdentity">
                   <button type="button" className="anExpand" aria-expanded={expanded}
-                    aria-controls={expanded?detailId:undefined} aria-label={'Details for '+label(id,dim)}
-                    onClick={()=>setOpen(expanded?null:id)}><ChevronRight size={14}/></button>
+                    aria-controls={expanded?detailId:undefined} aria-label={'Details for '+label(id,dim,snapshot)}
+                    onClick={()=>setOpen(expanded?null:id)}><ChevronRight size={16}/></button>
                   <button className="anName" type="button" title={current?'Inspect '+id:id}
                     onClick={()=>current?onWorker(id):setOpen(expanded?null:id)}>{mark}</button>
                 </div>
@@ -190,7 +211,7 @@ function Coverage({report:r}:{report:AnalyticsReport}){
   const c=r.coverage
   const rows:[string,Stats][]=[['With the pool as it is now',r.current],['Before the pool changed',r.previous],['Chats with the leader',r.lead],['Tests of models',r.qualifications]]
   return <details className="anCoverage">
-    <summary><Info size={14}/>About these numbers<span>{count(c.records,'record')} read</span><ChevronRight size={14}/></summary>
+    <summary><ChevronRight size={16}/>About these numbers<span>{count(c.records,'record')} read</span></summary>
     <div>
       <p>Days start at midnight UTC, and a call counts on the day it began. A job counts for the worker whose change passed, even if others tried before. {r.workload.latency_samples>0&&'Half of all answers came within '+ms(r.workload.p50_ms)+', and 19 of 20 within '+ms(r.workload.p95_ms)+'.'}</p>
       <div className="anBreakdown">{rows.map(([name,s])=><div key={name}>
@@ -203,37 +224,42 @@ function Coverage({report:r}:{report:AnalyticsReport}){
   </details>
 }
 
-export function Analytics({data,snapshot,busy,days,children,onDays,onRefresh,onWorker}:Props){
+/** What the pages that read this report share: its period, and what they say without one. */
+export function ReportPage({name,head,data,snapshot,busy,days,onDays,onRefresh,children}:ReportProps&{name:string;head:(r:AnalyticsReport|null)=>ReactNode;children:(r:AnalyticsReport)=>ReactNode}){
   const options=[...new Set([1,7,14,30,90,365,days])].sort((a,b)=>a-b)
   const fresh=data?.pool_sha256===snapshot.pool_sha256?data:null, kept=useKept(fresh,snapshot.pool_sha256)
   const r=fresh??(busy?kept:null)
   const partial=r&&(r.coverage.truncated||r.coverage.unreadable>0)
   return <div className="view analytics" aria-busy={busy}>
     <div className="intro">
-      <div><h1>Analytics</h1>
-        {r?<p title={absolute(r.as_of)}>
-          What your agents achieved, {range(r)}. Updated {updated.format(r.as_of*1000)} UTC.
-        </p>:<p>What your agents achieved</p>}
-      </div>
+      <div><h1>{name}</h1>{head(r)}</div>
       <div className="anTools">
         <select aria-label="Period" value={days} onChange={e=>onDays(Number(e.target.value))}>
           {options.map(n=><option key={n} value={n}>{n===1?'Today':count(n,'day')}</option>)}
         </select>
-        <IconButton text="Refresh analytics" icon={RefreshCw} busy={busy} run={onRefresh}/>
+        <IconButton text={'Refresh '+name.toLowerCase()} icon={RefreshCw} busy={busy} run={onRefresh}/>
       </div>
     </div>
     {!r?(busy?<Spin text="Reading what was done"/>:<Empty icon={ChartNoAxesCombined}
       title={data?'The pool has changed':'No report yet'} body="Refresh to read what was done on this computer."/>):<>
-      {partial&&<div className="anPartial" role="status"><Info size={15}/>Not everything is in here.
+      {partial&&<div className="anPartial" role="status"><Info size={16}/>Not everything is in here.
         {r.coverage.truncated&&' There is more than one report can read, so the oldest work is missing.'}
         {r.coverage.unreadable>0&&' '+count(r.coverage.unreadable,'record')+' could not be read.'}</div>}
+      {children(r)}
+    </>}
+  </div>
+}
+
+export function Analytics({children,onWorker,...page}:Props){
+  return <ReportPage {...page} name="Analytics" head={r=>r&&<Answer report={r}/>}>
+    {r=><>
       {r.workload.calls>0?<>
         <Results report={r} key={r.days}/>
-        <Compare report={r} snapshot={snapshot} onWorker={onWorker}/>
+        <Compare report={r} snapshot={page.snapshot} onWorker={onWorker}/>
         {children}
       </>:<Empty icon={ChartNoAxesCombined} title="Nothing was done in this period"
         body="Choose a longer period or add a job. Chats with the leader and tests of models do not count here."/>}
       <Coverage report={r}/>
     </>}
-  </div>
+  </ReportPage>
 }

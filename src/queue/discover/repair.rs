@@ -143,7 +143,9 @@ impl Options {
             attempts: self.attempts,
             requires: vec![],
             allow_resources: self.resource,
+            public: false,
             last_time: String::new(),
+            limits: Map::new(),
             revision: None,
         })
     }
@@ -203,7 +205,9 @@ pub(in crate::queue) fn run(
     });
     let id = format!("repair-{}", &job[5..]);
     // A known job needs only its own receipt, not a scan of the whole queue.
-    if q.path(&job).try_exists()? && (submit.is_none() || !(q.paused()? || q.stopping()?)) {
+    if q.path(&job).try_exists()?
+        && (submit.is_none() || !(q.paused()? || q.holding()? || q.stopping()?))
+    {
         let e = q.get(&job)?;
         ensure!(
             e.identity == campaign.snapshot(0)?.identity,

@@ -1,4 +1,26 @@
-/* Beside what it explains. It takes no click, so it is never in the way. */
-.tip{position:fixed;z-index:20;left:0;top:0;width:max-content;max-width:min(360px,calc(100vw - 16px));padding:12px 16px;pointer-events:none;
-  border:1px solid var(--edge);border-radius:12px;background:var(--float);box-shadow:0 10px 32px #0d1f4429;color:var(--text);font-size:12px;line-height:1.5}
-[data-theme=dark] .tip{box-shadow:0 10px 32px #0006}
+/* A small card that hangs on a thread from what it explains. It goes from one
+   thing to the next instead of starting anew, and its words can be copied. */
+.tip{position:fixed;z-index:20;left:0;top:0;border:1px solid var(--edge);border-radius:12px;background:var(--float);
+  box-shadow:0 1px 2px #0d1f4414,0 12px 32px #0d1f4424;color:var(--text);font-size:12px;line-height:1.5;text-align:left;white-space:normal;
+  animation:tipIn var(--move) var(--ease)}
+[data-theme=dark] .tip{box-shadow:0 1px 2px #0004,0 12px 32px #0007}
+.tip.glide{animation:none;transition:transform var(--move) var(--ease),width var(--move) var(--ease),height var(--move) var(--ease)}
+.tip[data-side=below]{--from:0 -5px}.tip[data-side=above]{--from:0 5px}.tip[data-side=right]{--from:-5px 0}.tip[data-side=left]{--from:5px 0}
+@keyframes tipIn{from{opacity:0;translate:var(--from)}}
+.tip.over{pointer-events:none}
+.tipBody{position:absolute;left:0;top:0;width:max-content;max-width:min(320px,calc(100vw - 24px));padding:8px 12px;display:flex;align-items:flex-start;gap:8px;
+  font-weight:430;overflow-wrap:anywhere;-webkit-user-select:text;user-select:text;cursor:text;animation:tipWords var(--move) var(--ease)}
+@keyframes tipWords{from{opacity:0}}
+.tipThread{position:absolute;border-radius:2px;background:var(--thread-left)}
+:is([data-side=below],[data-side=above])>.tipThread{left:calc(var(--at) - 1.5px);width:3px;height:14px}
+:is([data-side=right],[data-side=left])>.tipThread{top:calc(var(--at) - 1.5px);width:14px;height:3px}
+[data-side=below]>.tipThread{top:-11px}[data-side=above]>.tipThread{bottom:-11px}[data-side=right]>.tipThread{left:-11px}[data-side=left]>.tipThread{right:-11px}
+.glide>.tipThread{transition:left var(--move) var(--ease),top var(--move) var(--ease)}
+.tipName{font-weight:550;color:var(--ink)}
+.tipFact{color:var(--soft)}
+.tip kbd{margin-left:8px}
+.tipBar{display:block;height:4px;margin:4px 0;border-radius:2px;background:var(--thread-used);overflow:hidden}
+.tipBar i{display:block;height:100%;border-radius:2px;background:var(--thread,var(--thread-left));transform-origin:left;animation:tipBar var(--slow) var(--ease)}
+@keyframes tipBar{from{transform:scaleX(0)}}
+/* See find in Tip.tsx. */
+:disabled:is([title],[data-title]){pointer-events:none}

@@ -3,7 +3,7 @@ import names from './labels.json' with { type:'json' }
 import type { ExecutionTarget, Job, Page, Reading, Snapshot, Uses, Worker } from './types'
 
 // The item in the menu bar reads the same files, so both use the same names.
-/** What the agents are called that `--connect` takes with nothing but a project. */
+/** What the agents of the table are called. Those with workers of our own are in labels.json. */
 export const connectable=Object.fromEntries(agents.flatMap(a=>'kind' in a?[[a.id,a.name]]:[])) as Record<string,string>
 const {meters:labels,...own}: Record<string,Record<string,string>> = names
 const providers={...own.workers,...connectable}
@@ -26,10 +26,10 @@ export function worksWith(id:string,account?:string|null){
   const uses=usesOf(id),own=workerName(id)
   return uses?.title??(!uses?own:account?.startsWith(own)?uses.name:own+', model not known yet')
 }
-/** The name of a tool, a maker or a group, and of an agent in its pool. Several of one kind say which they are: "devin-air" is Devin · Air, and "studio-qwen" is Qwen · Studio. */
+/** The name of a tool, a maker or a group, and of an agent in its pool. Several of one kind say which they are: "devin-air" is Devin Air, and "studio-qwen" is Qwen Studio. */
 export function ownName(id:string){
   if(Object.hasOwn(providers,id))return providers[id]
-  const words=id.split('-'),of=(kind:string,own:string[])=>own.join('')&&Object.hasOwn(providers,kind)&&providers[kind]+' · '+pretty(own.join('-'))
+  const words=id.split('-'),of=(kind:string,own:string[])=>own.join('')&&Object.hasOwn(providers,kind)&&providers[kind]+' '+pretty(own.join('-'))
   return of(words[0],words.slice(1))||of(words[words.length-1],words.slice(0,-1))||id
 }
 /** An agent is called by its model, in full, as soon as that is known. */
@@ -38,10 +38,12 @@ export const workerName=(id:string)=>usesOf(id)?.title??ownName(id)
 export function named(text:string,s:Snapshot){
   return text.replace(/[\w-]+/g,id=>Object.hasOwn(s.workers,id)||Object.hasOwn(s.actions,id)?workerName(id):id)
 }
-export function meterName(id:string){return Object.hasOwn(labels,id)?labels[id]:id}
+/** Whose limit it is, and which of its limits. labels.json has a dot between them. */
+export const meterParts=(id:string)=>(Object.hasOwn(labels,id)?labels[id]:id).split(' · ')
+export const meterName=(id:string)=>meterParts(id).join(' ')
 export function displayName({name}:{name:string}){return name==='pool'?'My factory': /-\d{16,}$/.test(name)?'Practice factory':name}
 export function shortId(id:string){return id.replace(/([a-f0-9]{8})[a-f0-9]{25,}/g,'$1…')}
-const plainName=(id:string)=>id.startsWith('find-')?'Repair '+id.slice(5,13):id.startsWith('community-')?'Community · '+id.slice(10):shortId(id)
+const plainName=(id:string)=>id.startsWith('find-')?'Repair '+id.slice(5,13):id.startsWith('community-')?'Community '+id.slice(10):shortId(id)
 /** A job of the improvement loop has an ID of its kind, the loop, the area and a number. The usual loop
  * is called main, which says nothing. A new kind of job goes in front. */
 const ownJob=/^(improve|judge)-(?:main-)?(.+?)-(\d+(?:-r\d+)?)$/
@@ -62,6 +64,11 @@ export const runJob=(run:string)=>run.startsWith('q-')?run.slice(2):run.startsWi
 export const runName=(run:string)=>jobTitle(runJob(run))
 export function formatNum(n:number){return n.toLocaleString('en-US')}
 export function count(n:number,noun:string,many=noun+'s'){return formatNum(n)+' '+(n===1?noun:many)}
+/** Dollars, with cents only where they matter. The engine counts in millionths. */
+export function usd(micro:number){
+  const n=micro/1e6, digits=n>=100||!n?0:2
+  return n>0&&n<.01?'<$0.01':'$'+n.toLocaleString('en-US',{minimumFractionDigits:digits,maximumFractionDigits:digits})
+}
 export function duration(seconds:number):string{
   const n=Math.max(0,Math.floor(seconds))
   if(n>=86400)return Math.floor(n/86400)+'d '+Math.floor(n%86400/3600)+'h'
@@ -142,7 +149,7 @@ export const running=(s:Snapshot)=>s.queue.consumer_active||!!s.queue.kept
 export const failing=({queue:q}:Snapshot)=>q.consumer_active?null:q.kept?.error
 /** Nobody takes a job whose pool changed after it was added. */
 export const outdated=(s:Snapshot,j:Job)=>j.pool_sha256!==s.pool_sha256&&[...waits,'held'].includes(j.status)
-/** Whether a person has to settle this job, as needsYou counts them. */
+/** Whether a person has to settle this job. */
 export const toReview=(s:Snapshot,j:Job)=>j.status==='held'||outdated(s,j)
 const answers:Record<string,string>={
   no_new_change:'The last answer was the earlier change again, or none.',
@@ -151,15 +158,17 @@ const answers:Record<string,string>={
 /** What the state of a job means and what to do about it. */
 export function jobSays(s:Snapshot,j:Job){
   if(outdated(s,j))return 'The pool changed after it was added, so nobody takes it.'+(j.pending?'':' Cancel it, and add it again if you still want it.')
-  const {paused}=s.queue,on=running(s)
+  const {paused,hold}=s.queue,on=running(s)
   const again=paused?'It goes on when you allow new work.':on?'It goes on by itself.':'It goes on when you run the queue.'
   switch(j.status){
-    case 'queued':return paused?'It starts when you allow new work.':!on?'It starts when you run the queue.':j.why?named(j.why,s):'It waits for its turn.'
+    case 'queued':return paused?'It starts when you allow new work.':hold&&hold.until>s.as_of?'It starts after the update, in '+until(hold.until,s.as_of)+' at the latest.':!on?'It starts when you run the queue.':j.why?named(j.why,s):'It waits for its turn.'
     case 'paused':return (j.reason==='checkpoint_requested'?'You stopped the queue. ':'No account has room for it now. ')+again
     case 'blocked':return j.reason==='disk_full'?'The computers that could take it have no space left. It goes on once there is room.'
+      :j.reason==='no_agent_allowed'?'Nobody who is on may do it. Home says what would help.'
       :j.reason==='signed_out'?'An agent that could take it is signed out. Sign in to it again under Connections.'
       :'No agent may or can take it now. Resources says what each one waits for.'
-    case 'held':return j.reason==='input_changed'?'A file it names changed after it was added. Put it back and try again, or cancel this job and add it anew.'
+    case 'held':return j.reason==='asked'?'Its agent asked you something. Answer on Home, and it goes on.'
+      :j.reason==='input_changed'?'A file it names changed after it was added. Put it back and try again, or cancel this job and add it anew.'
       :'The check itself broke. Repair it, then try again.'
     case 'uncertain':return 'An agent call broke off'+(j.pending?', and the agent may still work. ':'. ')+(j.pending&&!j.until?'':
       on&&!paused&&(j.until??0)>s.as_of?'It goes on by itself in '+until(j.until!,s.as_of)+' at the latest.':again)
@@ -183,7 +192,7 @@ function waitsFor(s:Snapshot,j:Job):Omit<Wait,'jobs'>{
   }
   if(s.queue.paused||!running(s))return {says:s.queue.paused?'until you allow new work':'until the queue runs'}
   const [,id,text,n,unit]=/^Waits for ([\w-]+), .*? in about ((\d+) (\w+))/.exec(j.why??'')??[], worker=s.actions[id]?.writer??id
-  return id?{says:'for '+workerName(worker),worker,first:{text,seconds:unit==='min'?+n*60:unit==='s'?+n:0}}:{says:j.why?.startsWith('Everyone')?'for a free agent':'in line'}
+  return id?{says:'for '+workerName(worker),worker,first:{text,seconds:unit==='min'?+n*60:unit==='s'?+n:0}}:{says:j.why?.startsWith('Everyone')?'for an agent with room':'in line'}
 }
 /** The jobs that go on by themselves, by what they wait for: the most first, and among each the next one first. */
 export function waiting(s:Snapshot,jobs:Job[]):Wait[]{
@@ -202,10 +211,10 @@ export function modelName(id:string){
   // Hugging Face keeps each version in a folder that only has the name of a commit.
   return path.find(p=>p.startsWith('models--'))?.replace(/^models--(?:.+?--)?/,'')??path.pop()??id
 }
-const targetKinds={hosted_session:'Hosted session',vm:'VM',serverless:'Serverless',computer:'Computer use'}
+const targetKinds={hosted_session:'hosted session',vm:'VM',serverless:'serverless',computer:'computer use'}
 export function targetLabel(target:ExecutionTarget){
   const provider=Object.hasOwn(providers,target.provider)?providers[target.provider]:pretty(target.provider)
-  return targetKinds[target.kind]+' · '+provider
+  return provider+' '+targetKinds[target.kind]
 }
 export function otherCapabilities(w:Worker){
   return w.capabilities.filter(c=>c!==w.target?.accelerator)
@@ -227,7 +236,10 @@ export function blockedBy(s:Snapshot,w:Worker){
   return spent?'quota exhausted in window '+spent:w.blocked??''
 }
 export function workerState(s:Snapshot,id:string,w:Worker){
-  if(jobsOf(s,id).length)return 'Working'
+  return jobsOf(s,id).length?'Working':stateForMore(s,w)
+}
+/** Whether it can take one more call, whatever it works on now. */
+export function stateForMore(s:Snapshot,w:Worker){
   if(w.off)return 'Off'
   const why=blockedBy(s,w)
   // All-in never covers an API that is paid for each call.
@@ -256,15 +268,8 @@ export const tones:Record<Mode,string>={working:'blue',ready:'good',busy:'dim',u
 const states:Record<string,Mode>={Working:'working',Busy:'busy',Ready:'ready','Not checked':'unread',Limited:'limited','Needs sign-in':'signin',Configured:'idle','Needs all-in':'off','Not allowed':'off',Disabled:'off',Off:'off'}
 export const modeOf=(state:string):Mode=>states[state]??'look'
 export const agentColor=(state:string)=>tones[modeOf(state)]
-/** What only a person can settle: jobs to review and tools to sign in to. A job
- * whose call broke off is not among them, as it goes on by itself. */
-export function needsYou(s:Snapshot){
-  const {counts:c,unreadable,other_pool_pending}=s.queue
-  return {jobs:(c.held??0)+unreadable+other_pool_pending,
-    signIn:Object.keys(s.workers).filter(id=>workerState(s,id,s.workers[id])==='Needs sign-in')}
-}
-/** What is going on, in a few words. What needs a person comes first. */
-export const headline=(agents:number,needs:number,atWork:number)=>!agents?'No agents yet':needs?formatNum(needs)+(needs===1?' needs you':' need you'):atWork?formatNum(atWork)+' at work':'All at rest'
+/** What is going on, in a few words. */
+export const headline=(agents:number,atWork:number)=>!agents?'No agents yet':atWork?formatNum(atWork)+' at work':'All at rest'
 /** Jobs that start or go on once the queue gets to them. */
 export const waitingJobs=(s:Snapshot)=>waits.reduce((n,state)=>n+(s.queue.counts[state]??0),0)
 export function soloWriters(s:Snapshot){
@@ -277,11 +282,11 @@ export function soloWriters(s:Snapshot){
 }
 export function leaderRouting(s:Snapshot,chosen:string[]|null){
   const available=soloWriters(s)
-  return chosen===null?available.slice(0,4):chosen.filter(id=>available.includes(id))
+  return chosen===null?available.slice(0,16):chosen.filter(id=>available.includes(id))
 }
 export function nextStatus(s:Snapshot){
   const q=s.queue
-  return q.stopping?'Draining':q.paused?'Paused':failing(s)?'Failing':running(s)?(q.counts.running?'Working':'Listening'):'Idle'
+  return q.stopping?'Draining':q.paused?'Paused':q.hold&&q.hold.until>s.as_of?'Updating':failing(s)?'Failing':running(s)?(q.counts.running?'Working':'Listening'):'Idle'
 }
 export const views:Record<Page,string> = { overview:'Home', live:'Live', queue:'Queue', changes:'Changes', agents:'Everything', usage:'Usage', models:'Models', compute:'Compute', integrations:'Connections',
-  routes:'Routes', memory:'Shared memory', network:'Network', analytics:'Analytics', improve:'Improve', updates:'Updates', community:'Contribute' }
+  routes:'Routes', memory:'Shared memory', network:'Network', analytics:'Analytics', spend:'Spend', improve:'Improve', updates:'Updates', community:'Contribute' }

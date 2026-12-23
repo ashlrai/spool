@@ -6,6 +6,7 @@ mod worker;
 use serde_json::{Value, json};
 use std::{
     fs,
+    io::Write,
     path::Path,
     process::{Command, Stdio},
     thread,
@@ -22,7 +23,7 @@ with (root/'calls').open('a') as log:
 end = time.monotonic() + 15
 while any((root/h).exists() for h in ('hold', 'hold-'+job, 'hold '+name)) and time.monotonic() < end:
     time.sleep(0.02)
-if (root/'twice').exists() and (root/'calls').read_text().count(job + ' ') == 1:
+if name == 'bad' or (root/'twice').exists() and (root/'calls').read_text().count(job + ' ') == 1:
     print(json.dumps(dict(brief='edit', edits={'code':'wrong'})))
     sys.exit()
 if name == 'flaky':
@@ -163,14 +164,14 @@ fn jobs_wait_for_a_busy_agent_that_would_still_be_first() {
     f.until(&["queue", "status", "one"], |j| {
         j["calling"]["workers"][0] == "quick"
     });
-    // The others leave the free but slow agent alone and say why. Each counts
+    // The others leave the slow agent alone, which has room, and say why. Each counts
     // the work of those before it, also when it comes later.
     let waits = |id, time: &str| {
         let job = f.until(&["queue", "status", id], |j| j["why"].is_string());
         assert_eq!(job["status"], "queued", "{job}");
         let why = job["why"].as_str().unwrap();
         let until = why.strip_prefix("Waits for quick, which is busy but should deliver in about ");
-        let free = ", sooner than slow, which is free: 2 of 2 such jobs succeeded at about \
+        let free = ", sooner than slow, which has room: 2 of 2 such jobs succeeded at about \
             10 min each.";
         let until = until.and_then(|rest| rest.strip_suffix(free));
         assert!(until.is_some_and(|t| t.ends_with(time)), "{why}");
@@ -345,7 +346,7 @@ fn a_job_that_cannot_start_any_more_says_no_longer_what_it_waited_for() {
         "Nobody can take this job now.\n  quick: quick is turned off\n  slow: slow is turned off";
     assert_eq!(
         (&job["reason"], &job["why"]),
-        (&json!("no_eligible_route"), &json!(nobody))
+        (&json!("no_agent_allowed"), &json!(nobody))
     );
     // The list has no room for that, so it says where to read it.
     assert_eq!(
@@ -591,8 +592,7 @@ fn a_model_of_ones_own_takes_only_what_no_plan_can() {
         let why = |id| f.json(&["queue", "status", id])["why"].clone();
         let job = f.until(&["queue", "status", "two"], |job| job["why"].is_string());
         assert_eq!(job["status"], "queued");
-        let waits =
-            "Waits for plan, which is only busy. own steps in when no plan can take the job.";
+        let waits = "Waits for plan, which is only busy. own steps in when no plan can take it.";
         assert_eq!(job["why"], waits);
         fs::remove_file(f.root().join("hold")).unwrap();
         assert!(work.wait().unwrap().success());
@@ -676,46 +676,50 @@ impl Fleet {
 }
 
 #[test]
-fn a_model_of_ones_own_does_small_jobs_on_the_side() {
+fn a_model_of_ones_own_is_no_help_for_a_plan_that_is_only_busy() {
     let f = spare(&["plan", "own"]);
+    // Somebody else keeps the plan busy, not this shift.
+    f.mission("theirs");
+    fs::write(f.root().join("hold-theirs"), "").unwrap();
+    let theirs = ["run", "m.json", "--id", "x", "--allow", "subscription"];
+    let mut theirs = f.command(&theirs).stdout(Stdio::null()).spawn().unwrap();
+    f.wait("calls");
+    f.add("one");
+    f.add_small("small");
+    let all_in = ["queue", "work", "--all-in"];
+    f.json(&all_in);
+    for id in ["one", "small"] {
+        let job = f.json(&["queue", "status", id]);
+        assert_eq!(job["status"], "queued", "{job}");
+        let waits = "Waits for plan, which is only busy. own steps in when no plan can take it.";
+        assert_eq!(job["why"], waits);
+    }
+    fs::remove_file(f.root().join("hold-theirs")).unwrap();
+    assert!(theirs.wait().unwrap().success());
+    f.json(&all_in);
+    assert_eq!(f.calls(), "theirs plan\none plan\nsmall plan\n");
+
+    // A plan that rests is another matter.
+    f.change(".spool/capacity.json", |ledger| {
+        ledger["cooldowns"] = json!({"plan":now() + 3600});
+    });
+    f.add("two");
+    f.json(&all_in);
+    assert!(f.calls().ends_with("two own\n"), "{}", f.calls());
+
+    // So is one that nobody can reach.
     f.change("pool.json", |pool| {
         for name in ["plan", "own"] {
-            pool["resources"][name]["context_bytes"] = json!(100_000);
+            pool["resources"][name]["probe"] = json!(true);
         }
     });
-    f.add_small("one");
-    f.add_small("two");
-    f.add("three");
-    fs::write(f.root().join("hold"), "").unwrap();
-    let all_in = ["queue", "work", "--jobs", "3", "--all-in"];
-    let mut work = f.command(&all_in).stdout(Stdio::null()).spawn().unwrap();
-    let status = |id| f.json(&["queue", "status", id]);
-    f.until(&["queue", "status", "two"], |job| {
-        job["calling"].is_object()
+    f.change(".spool/capacity.json", |ledger| {
+        ledger["cooldowns"] = json!({});
     });
-    let small = "own takes this small job, which only has to leave less code.";
-    assert_eq!(status("one")["why"], small);
-    // It does one at a time, and nobody waits for it.
-    assert_eq!(status("two")["action"], "plan");
-    fs::remove_file(f.root().join("hold")).unwrap();
-    assert!(work.wait().unwrap().success());
-    assert_eq!(status("three")["action"], "plan");
-
-    // Without room for it, a plan does them. The same goes for larger ones.
-    f.mission("plan");
-    let plan = f.json(&["plan", "m.json", "--allow", "subscription"]);
-    let measured = |other| f.measured(&plan["pool_sha256"], &[("local", 100, other)]);
-    for (id, on_battery, code, by) in [
-        ("four", true, "broken", "plan"),
-        ("five", false, "broken", "own"),
-        ("six", false, &*"x".repeat(48 << 10), "plan"),
-    ] {
-        measured(json!({"on_battery":on_battery}));
-        fs::write(f.root().join("code"), code).unwrap();
-        f.add_small(id);
-        f.json(&all_in);
-        assert_eq!(status(id)["action"], by, "{id}");
-    }
+    fs::write(f.root().join("plan.offline"), "").unwrap();
+    f.add("three");
+    f.json(&["queue", "work", "--all-in", "--live"]);
+    assert!(f.calls().ends_with("three own\n"), "{}", f.calls());
 }
 
 #[test]
@@ -748,33 +752,25 @@ fn models_of_ones_own_work_one_at_a_time_on_each_computer() {
 }
 
 #[test]
-fn a_model_of_ones_own_loses_the_small_jobs_only_if_it_does_none_well() {
-    // Being slow is no reason, and neither are a few failures.
-    for (tries, seconds, passed, by) in [
-        (5, 600, true, "own"),
-        (4, 1, false, "own"),
-        (5, 1, false, "plan"),
-    ] {
-        let f = spare(&["plan", "own"]);
-        let mut earlier = vec![("own", seconds, passed); tries];
-        earlier.push(("plan", 1, true));
-        f.remember(&earlier);
-        f.add_small("one");
-        f.json(&["queue", "work", "--all-in", "--learn"]);
-        assert_eq!(f.calls(), format!("one {by}\n"));
-    }
-}
-
-#[test]
-fn a_plan_takes_over_a_small_job_that_a_model_of_ones_own_got_wrong() {
+fn a_plan_that_is_back_takes_over_what_a_model_of_ones_own_got_wrong() {
     // Of several plans it is the usual one, or the best that is known.
     for (learn, plan) in [(None, "other"), (Some("--learn"), "quick")] {
         let f = spare(&["other", "own", "quick"]);
         f.remember(&[("other", 15, true), ("own", 1, true), ("quick", 10, true)].repeat(2));
-        fs::write(f.root().join("twice"), "").unwrap();
-        f.add_small("one");
+        for file in ["twice", "hold own"] {
+            fs::write(f.root().join(file), "").unwrap();
+        }
+        f.json(&["pool", "--off", "other", "--off", "quick"]);
+        f.mission("one");
+        f.change("m.json", |mission| mission["attempts"] = json!(2));
+        f.json(&["queue", "add", "m.json", "--id", "one"]);
         let args = ["queue", "work", "--all-in"].into_iter().chain(learn);
-        f.json(&args.collect::<Vec<_>>());
+        let args = args.collect::<Vec<_>>();
+        let mut work = f.command(&args).stdout(Stdio::null()).spawn().unwrap();
+        f.wait("calls");
+        f.json(&["pool", "--on", "other", "--on", "quick"]);
+        fs::remove_file(f.root().join("hold own")).unwrap();
+        assert!(work.wait().unwrap().success());
         assert_eq!(f.calls(), format!("one own\none {plan}\n"));
         assert_eq!(f.json(&["queue", "status", "one"])["status"], "verified");
     }
@@ -938,6 +934,8 @@ fn only_what_an_agent_works_on_counts_as_a_job() {
     begin(&["--jobs", "2"], 2, "hold-fixed", 5);
     // Unless as many jobs again wait for this computer.
     begin(&["--jobs", "2"], 5, "hold-fixed", 4);
+    // One at a time is over when its check is.
+    begin(&["--jobs", "1"], 5, "hold-fixed", 1);
 }
 
 #[test]
@@ -949,6 +947,8 @@ fn another_try_goes_back_to_its_agent_once_that_has_a_place() {
                 pool["resources"][name]["probe"] = json!(true);
             }
         });
+        // Who is known to be good at it gets the next try too.
+        f.remember(&[("mine", 5, true)]);
         fs::write(f.root().join("twice"), "").unwrap();
         f.add_slow_check("one", 2);
         for hold in ["hold", "hold-wrong"] {
@@ -1046,6 +1046,44 @@ fn what_failed_its_check_goes_to_whoever_does_best() {
 }
 
 #[test]
+fn in_a_trial_a_second_try_can_be_as_it_was_before() {
+    for (as_before, second) in [(true, "usual"), (false, "best")] {
+        let f = Fleet::new(&["usual", "best"]);
+        f.remember(&[("usual", 15, true), ("best", 10, true)].repeat(2));
+        fs::write(f.root().join("twice"), "").unwrap();
+        f.add_slow_check("one", 2);
+        f.change(".spool/queue/jobs/one/receipt.json", |job| {
+            job["as_before"] = json!(as_before);
+        });
+        f.json(&[&WORK[..], &["--all-in"]].concat());
+        assert_eq!(f.calls(), format!("one usual\none {second}\n"));
+    }
+}
+
+#[test]
+fn while_nobody_is_good_at_it_somebody_new_gets_the_next_try() {
+    let f = Fleet::new(&["bad", "good"]);
+    let args = [&WORK[..], &["--all-in"]].concat();
+    for (id, calls) in [("one", "one bad\none good\n"), ("two", "two good\n")] {
+        f.mission(id);
+        f.change("m.json", |mission| mission["attempts"] = json!(2));
+        f.json(&["queue", "add", "m.json", "--id", id]);
+        f.json(&args);
+        assert_eq!(f.calls(), calls);
+        fs::remove_file(f.root().join("calls")).unwrap();
+        assert_eq!(f.json(&["queue", "status", id])["status"], "verified");
+    }
+    let why = f.json(&["queue", "status", "two"])["why"].to_string();
+    let said = "good gets a try first: with bad, 0 of 1 such jobs succeeded";
+    assert!(why.contains(said), "{why}");
+    // When all of them failed, whoever failed less goes first.
+    f.remember(&[("bad", 1, false), ("bad", 1, false), ("good", 9, false)]);
+    f.add("three");
+    f.json(&args);
+    assert_eq!(f.calls(), "three good\n");
+}
+
+#[test]
 fn whoever_does_best_comes_next_when_somebody_gives_no_answer() {
     let f = Fleet::new(&["flaky", "other", "quick"]);
     let tries = [
@@ -1116,6 +1154,32 @@ fn a_worker_without_a_model_works_with_what_did_best() {
 }
 
 #[test]
+fn while_no_model_is_good_at_it_the_one_that_failed_least_works() {
+    let f = codex(&["gpt-6.2-sol", "gpt-6.3-astra"]);
+    let (sol, astra) = ((SOL.0, 60, false), (ASTRA.0, 10, false));
+    let new = " --model gpt-6.3-astra --effort low";
+    let why = "With GPT-6.2-Sol low, 0 of 1 such jobs succeeded.";
+    for (id, tries, model, says) in [
+        ("one", &[sol][..], new, why),
+        ("two", &[sol, astra], "", "Only"),
+        (
+            "three",
+            &[sol, astra, sol],
+            new,
+            "With GPT-6.2-Sol low, 0 of 2",
+        ),
+    ] {
+        f.remember(tries);
+        f.add(id);
+        f.json(&WORK);
+        let calls = f.calls();
+        assert!(calls.ends_with(&format!("{id} codex{model}\n")), "{calls}");
+        let job = f.json(&["queue", "status", id]);
+        assert!(job["why"].as_str().unwrap().contains(says), "{job}");
+    }
+}
+
+#[test]
 fn a_new_model_gets_one_job_in_twenty() {
     let f = codex(&["gpt-6.2-sol", "gpt-6.3-astra"]);
     f.remember(&[SOL].repeat(5));
@@ -1148,4 +1212,119 @@ fn a_new_model_gets_one_job_in_twenty() {
     };
     assert_eq!(ways("new-8"), [ASTRA.0]);
     assert_eq!(ways("new-9"), [SOL.0]);
+}
+
+/// What an account shares with its maker must never be private. So the mission has to say
+/// that it is public, and GitHub has to say the same.
+#[cfg(unix)]
+#[test]
+fn an_account_that_is_shared_gets_only_what_everybody_can_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fleet::new(&["open", "plan"]);
+    let mut pool: Value =
+        serde_json::from_slice(&fs::read(f.root().join("pool.json")).unwrap()).unwrap();
+    pool["groups"]["open"]["shared"] = json!(true);
+    fs::write(f.root().join("pool.json"), pool.to_string()).unwrap();
+    let write = |more: Value| {
+        f.mission("job");
+        let file = f.root().join("m.json");
+        let mut mission: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        for (key, value) in more.as_object().unwrap() {
+            mission[key] = value.clone();
+        }
+        fs::write(&file, mission.to_string()).unwrap();
+    };
+    let gh = f.root().join("bin/gh");
+    fs::create_dir(gh.parent().unwrap()).unwrap();
+    let hub = |visibility: &str| {
+        // It knows this one repository, and nobody asks it for anything else.
+        let script = format!(
+            "#!/bin/sh\n[ \"$*\" = 'repo view --json visibility --jq .visibility -- \
+             https://github.com/acme/app' ] && {visibility}\n"
+        );
+        fs::write(&gh, script).unwrap();
+        fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    let path = std::env::var("PATH").unwrap();
+    let path = format!("{}:{path}", gh.parent().unwrap().display());
+    let ask = |args: &[&str]| {
+        let out = f.command(args).env("PATH", &path).output().unwrap();
+        let text = [&out.stdout[..], &out.stderr].concat();
+        (out.status.success(), String::from_utf8(text).unwrap())
+    };
+    let run = |id: &str, action: &[&str]| {
+        let fixed = ["run", "m.json", "--allow", "subscription", "--id", id];
+        ask(&[&fixed[..], action].concat())
+    };
+    hub("echo PUBLIC");
+    // It is the usual first choice, but nothing says that this job is public.
+    write(json!({}));
+    assert!(run("first", &[]).0);
+    assert_eq!(f.calls(), "job plan\n");
+    for more in [json!({}), json!({"allow_resources":["open"]})] {
+        write(more);
+        let (fine, why) = run("named", &["--action", "open"]);
+        assert!(!fine && why.contains("this job is not public"), "{why}");
+    }
+    // The mission says so, but this folder comes from nowhere.
+    write(json!({"public":true}));
+    let batch = json!({"version":1,"jobs":[{"id":"one","mission":"m.json"}]});
+    fs::write(f.root().join("batch.json"), batch.to_string()).unwrap();
+    let refused = |why: &str| {
+        for args in [
+            &["run", "m.json", "--id", "no", "--allow", "subscription"][..],
+            &["queue", "add", "m.json", "--id", "no"],
+            &[
+                "batch",
+                "batch.json",
+                "--id",
+                "no",
+                "--allow",
+                "subscription",
+            ],
+        ] {
+            let (fine, said) = ask(args);
+            assert!(
+                !fine && said.contains("does not say that this repository is public"),
+                "{why}: {said}"
+            );
+        }
+    };
+    refused("no repository");
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .current_dir(f.root())
+            .args(args)
+            .output();
+        assert!(out.unwrap().status.success());
+    };
+    git(&["init", "-q"]);
+    refused("no origin");
+    git(&["remote", "add", "origin", "https://github.com/acme/app"]);
+    for answer in [
+        "echo PRIVATE",
+        "echo INTERNAL",
+        "exit 1",
+        "{ echo PUBLIC; exit 1; }",
+    ] {
+        hub(answer);
+        refused(answer);
+    }
+    assert_eq!(f.calls(), "job plan\n");
+    hub("echo PUBLIC");
+    let (fine, said) = run("second", &[]);
+    assert!(fine, "{said}");
+    assert_eq!(f.calls(), "job plan\njob open\n");
+    assert!(ask(&["queue", "add", "m.json", "--id", "third"]).0);
+    f.json(&["queue", "work", "--allow", "subscription"]);
+    assert_eq!(f.calls(), "job plan\njob open\njob open\n");
+    // What the person says of a change is not public, even if the change is.
+    let revise = ["queue", "revise", "third", "--id", "fourth"];
+    let mut asked = f.command(&revise).stdin(Stdio::piped()).spawn().unwrap();
+    let mut remark = asked.stdin.take().unwrap();
+    write!(remark, r#"{{"text":"Our customer needs it shorter."}}"#).unwrap();
+    drop(remark);
+    assert!(asked.wait().unwrap().success());
+    f.json(&["queue", "work", "--allow", "subscription"]);
+    assert_eq!(f.calls(), "job plan\njob open\njob open\njob plan\n");
 }

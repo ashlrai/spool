@@ -2,10 +2,10 @@
 """Convert a fresh provider snapshot into JSON for spool observe.
 
 Use Claude Code or Antigravity status-line JSON, a Codex app-server
-account/rateLimits/read result, or agy usage --json output. Feed fresh
-events directly. These formats do not establish when a saved copy was
+account/rateLimits/read result, agy usage --json output, or the usage/refresh
+result of muse serve. Feed fresh events directly. These formats do not establish when a saved copy was
 captured. Every mapping is required. By default read stdin only. With
---fetch use a trusted, already signed-in Codex or Antigravity CLI.
+--fetch use a trusted, already signed-in Codex, Antigravity or Muse Code.
 """
 
 import argparse
@@ -32,7 +32,6 @@ if not globals().get("READY"):
     globals().update((key, _runtime[key]) for key in _runtime if not key.startswith("_"))
 
 MAX_BYTES = 2 * 1024 * 1024
-WINDOWS = os.name == "nt"
 
 
 class Reason(Exception):
@@ -51,9 +50,7 @@ def require(condition):
 
 
 def unique(pairs):
-    obj = dict(pairs)
-    require(len(obj) == len(pairs))
-    return obj
+    return unique_pairs(pairs, lambda: require(False))
 
 
 def integer(text):
@@ -62,18 +59,18 @@ def integer(text):
     return int(text)
 
 
-def invalid_constant(_):
-    raise ValueError()
-
-
 def decode(raw):
-    require(len(raw) <= MAX_BYTES)
-    return json.loads(
-        raw.decode("utf-8"),
-        parse_float=Decimal,
+    def invalid():
+        raise ValueError()
+
+    return decode_object(
+        raw,
+        MAX_BYTES,
+        invalid,
+        empty=True,
         parse_int=integer,
-        parse_constant=invalid_constant,
-        object_pairs_hook=unique,
+        parse_float=Decimal,
+        object_only=False,
     )
 
 
@@ -207,7 +204,7 @@ def codex_inventory(data, now):
     return report
 
 
-def agy_groups(data):
+def agy_groups(data, wanted=None):
     require(data["status"] == "SUCCESS" and "error" not in data)
     require(type(data["num_turns"]) is int and data["num_turns"] == 0)
     command = data["command"]
@@ -216,18 +213,20 @@ def agy_groups(data):
     require(isinstance(groups, list))
     # Select by exact name only after ruling out ambiguous labels.
     names = set()
+    matches = []
     for group in groups:
         name = group["name"]
         require(isinstance(name, str))
         folded = name.casefold()
         require(folded not in names)
         names.add(folded)
-    return groups
+        if name == wanted:
+            matches.append(group)
+    return groups if wanted is None else matches
 
 
 def agy_limits(data, group):
-    groups = agy_groups(data)
-    (selected,) = [item for item in groups if item["name"] == group]
+    (selected,) = agy_groups(data, group)
     require(selected.get("disabled", False) is False)
     buckets = selected["buckets"]
     require(isinstance(buckets, list))
@@ -291,6 +290,8 @@ def mappings_for(provider, mappings):
             require(source in ("five_hour", "seven_day", "spend_limit"))
         elif provider == "codex":
             require(source in ("primary", "secondary"))
+        elif provider == "muse":
+            require(source in ("window", "weekly"))
         result[source] = target
     require(result)
     return result
@@ -309,6 +310,11 @@ def normalize(data, provider, mappings, limit_id, group, now, *, require_complet
                 raise Reason(f"Your plan has only one limit. {again}codex in place of codex-dual.")
     elif provider == "agy":
         limits = agy_limits(data, group)
+    elif provider == "muse":
+        limits = data["usage"]
+        # Meta says when it counted, which is not always now.
+        require(type(limits["observedAtMs"]) is int)
+        now = min(now, limits["observedAtMs"] // 1000)
     else:
         limits = data["rate_limits" if provider == "claude" else "quota"]
     require(isinstance(limits, dict))
@@ -329,6 +335,10 @@ def normalize(data, provider, mappings, limit_id, group, now, *, require_complet
             reset = window["resets_at"]
         elif provider == "codex":
             remaining, reset, _ = codex_reading(limits, alias, source, now)
+        elif provider == "muse":
+            require(type(window["usedPercent"]) is int and type(window["resetsAtMs"]) is int)
+            remaining = remaining_bps(min(window["usedPercent"], 100))  # It counts on beyond the plan.
+            reset = window["resetsAtMs"] // 1000
         else:
             # remaining_amount alone gives no denominator for a percentage.
             require(window.get("disabled", False) is False)
@@ -348,48 +358,45 @@ def normalize(data, provider, mappings, limit_id, group, now, *, require_complet
     return result
 
 
+def reply(raw):
+    frame = decode(raw)
+    require(isinstance(frame, dict))
+    error = frame.get("error")
+    if isinstance(error, dict) and str(error.get("message")).endswith(
+        "authentication required to read rate limits"
+    ):
+        raise Reason("Codex is signed out, or signed in with an API key. Sign in to "
+                     "your plan with codex login.")
+    require("error" not in frame)
+    return frame
+
+
+def read_muse(child):
+    """What is left of Meta's plan, which costs no prompt. Asking for it is an
+    experimental part of Meta's protocol, so the client has to say that it knows."""
+    send, ask = rpc_client(
+        child, MAX_BYTES, reply, require, lambda value: json.dumps({"jsonrpc": "2.0", **value}).encode()
+    )
+    ask("initialize", 1, {"clientInfo": {"name": "spool", "version": "1"}, "capabilities": {"experimentalApi": True}})
+    send("initialized")
+    return ask("usage/refresh", 2, {}), {}
+
+
 def read_codex(child):
-    remaining = MAX_BYTES
-
-    def send(frame):
-        child.stdin.write(json.dumps(frame).encode() + b"\n")
-        child.stdin.flush()
-
-    def receive(expected_id):
-        nonlocal remaining
-        while True:
-            raw = child.stdout.readline(remaining + 1)
-            remaining -= len(raw)
-            require(remaining >= 0 and raw.endswith(b"\n"))
-            frame = decode(raw)
-            require(isinstance(frame, dict))
-            error = frame.get("error")
-            if isinstance(error, dict) and str(error.get("message")).endswith(
-                "authentication required to read rate limits"
-            ):
-                raise Reason("Codex is signed out, or signed in with an API key. Sign in to "
-                             "your plan with codex login.")
-            require("error" not in frame)
-            if "id" not in frame and isinstance(frame.get("method"), str):
-                continue  # Ignore notifications, including their private metadata.
-            require(type(frame.get("id")) is int and frame["id"] == expected_id)
-            require("method" not in frame and isinstance(frame.get("result"), dict))
-            return frame["result"]
-
+    send, ask = rpc_client(
+        child, MAX_BYTES, reply, require, lambda value: json.dumps(value).encode()
+    )
     client = {"name": "spool", "title": "Spool", "version": "1"}
-    send({"method": "initialize", "id": 1, "params": {"clientInfo": client}})
-    receive(1)
-    send({"method": "initialized"})
-    send({"method": "account/rateLimits/read", "id": 2, "params": {}})
-    limits, models = receive(2), {}
+    ask("initialize", 1, {"clientInfo": client})
+    send("initialized")
+    limits, models = ask("account/rateLimits/read", 2, {}), {}
     if os.environ.get("SPOOL_MODELS"):
         # Codex never says in a call which model it uses. Spool starts it without
         # the settings of its user, so it takes the default of this list. The
         # limits count without it.
         with suppress(Exception):
             # Spool's worker always goes to OpenAI, whatever the settings name.
-            send({"method": "model/list", "id": 3, "params": {"modelProvider": "openai"}})
-            for place, row in enumerate(receive(3)["data"]):
+            for place, row in enumerate(ask("model/list", 3, {"modelProvider": "openai"})["data"]):
                 fast = row.get("defaultServiceTier") in ("fast", "priority")
                 uses = {"model": row["model"], "effort": row["defaultReasoningEffort"], "fast": fast, "place": place}
                 levels = [level["reasoningEffort"] for level in row.get("supportedReasoningEfforts") or ()]
@@ -462,7 +469,8 @@ def stop(child):
 
 
 def fetch(provider, timeout):
-    command = {"codex": ["codex", "app-server"], "agy": ["agy", "usage", "--json"]}[provider]
+    command = {"codex": ["codex", "app-server"], "agy": ["agy", "usage", "--json"], "muse": ["muse", "serve"]}[provider]
+    read = {"codex": read_codex, "muse": read_muse}.get(provider)
     env = {"HOME": os.environ.get("HOME"), "PATH": os.environ.get("PATH")}
     if not env["PATH"]:
         not_started(provider)
@@ -472,7 +480,7 @@ def fetch(provider, timeout):
         if binary is None:
             not_started(provider)
         # The lookup tries the current folder first, which may be untrusted.
-        require(binary and os.path.isabs(binary) and binary.lower().endswith(".exe"))
+        require(os.path.isabs(binary) and binary.lower().endswith(".exe"))
         command[0] = binary
         env["HOME"] = env["HOME"] or os.environ["USERPROFILE"]
         env.update(SYSTEMROOT=os.environ["SYSTEMROOT"], USERPROFILE=env["HOME"])
@@ -484,7 +492,7 @@ def fetch(provider, timeout):
                 env=env,
                 cwd=cwd,
                 start_new_session=not WINDOWS,
-                stdin=subprocess.PIPE if provider == "codex" else subprocess.DEVNULL,
+                stdin=subprocess.PIPE if read else subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
             )
@@ -508,8 +516,8 @@ def fetch(provider, timeout):
             signal.signal(signal.SIGALRM, deadline)
             signal.alarm(timeout)
         try:
-            if provider == "codex":
-                return read_codex(child)
+            if read:
+                return read(child)
             result, models = decode(child.stdout.read(MAX_BYTES + 1)), {}
             require(child.wait() == 0)
             if os.environ.get("SPOOL_MODELS"):
@@ -541,7 +549,7 @@ class Parser(argparse.ArgumentParser):
 
 def main():
     parser = Parser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("provider", choices=("claude", "codex", "antigravity", "agy"))
+    parser.add_argument("provider", choices=("claude", "codex", "antigravity", "agy", "muse"))
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--map", metavar="SOURCE=WINDOW", action="append")
     mode.add_argument("--inventory", action="store_true", help="show Codex profile or agy group quotas")
@@ -549,7 +557,7 @@ def main():
     parser.add_argument("--require-complete", action="store_true",
                         help="map all Codex windows and require same-bucket views to agree on them")
     parser.add_argument("--group", action="append", help="exact model group for agy usage")
-    parser.add_argument("--fetch", action="store_true", help="contact Codex or agy for usage")
+    parser.add_argument("--fetch", action="store_true", help="contact Codex, agy or Muse Code for usage")
     parser.add_argument("--timeout", type=int, help="fetch deadline in seconds (1-30, default 30)")
     args = parser.parse_args()
     require(not args.limit_id or (args.provider == "codex" and len(args.limit_id) == 1))

@@ -3,6 +3,7 @@
 mod advance;
 mod attribution;
 mod copies;
+mod counts;
 mod discover;
 mod forecast;
 pub(crate) mod improve;
@@ -16,7 +17,12 @@ pub use advance::Plan;
 pub(crate) use attribution::open_receipt;
 pub use discover::Discovery;
 
-use crate::{patch, show, spec::*, store::*};
+use crate::{
+    activity::{self, Spent},
+    patch, show,
+    spec::*,
+    store::*,
+};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -130,7 +136,7 @@ pub struct Submission {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum Status {
+pub(crate) enum Status {
     Queued,
     Blocked,
     Running,
@@ -145,7 +151,7 @@ enum Status {
 }
 
 impl Status {
-    fn finished(self) -> bool {
+    pub(crate) fn finished(self) -> bool {
         matches!(
             self,
             Self::Cancelled
@@ -157,7 +163,7 @@ impl Status {
     }
 }
 
-#[derive(Clone, Serialize, Deserialize, Eq, PartialEq)]
+#[derive(Clone, Default, Serialize, Deserialize, Eq, PartialEq)]
 pub(crate) struct Identity {
     version: u8,
     pub(crate) input_sha256: String,
@@ -171,31 +177,34 @@ pub(crate) struct Identity {
     team_revision: Option<u64>,
     // The job whose change was sent back, and what the new one starts from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    revises: Option<String>,
+    pub(crate) revises: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     revision_sha256: Option<String>,
+    // In a trial of second tries, whether this job has one as it was before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    as_before: Option<bool>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-struct Entry {
+pub(crate) struct Entry {
     #[serde(flatten)]
-    identity: Identity,
-    id: String,
+    pub(crate) identity: Identity,
+    pub(crate) id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     grant_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     plan: Option<String>,
-    run: String,
+    pub(crate) run: String,
     priority: u8,
-    submitted_ns: u64,
-    updated_at: u64,
-    status: Status,
-    units: u64,
-    action: Option<String>,
-    writer: Option<String>,
-    handoffs: u64,
+    pub(crate) submitted_ns: u64,
+    pub(crate) updated_at: u64,
+    pub(crate) status: Status,
+    pub(crate) units: u64,
+    pub(crate) action: Option<String>,
+    pub(crate) writer: Option<String>,
+    pub(crate) handoffs: u64,
     binding: Option<String>,
-    reason: Option<String>,
+    pub(crate) reason: Option<String>,
     candidate_sha256: Option<String>,
     #[serde(default)]
     learned: bool,
@@ -203,7 +212,10 @@ struct Entry {
     evidence_recorded: bool,
     /// Why its first agent got the job, or what the job waits for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    why: Option<String>,
+    pub(crate) why: Option<String>,
+    /// What its calls took. Its record says the same and is a hundred times as long.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub(crate) spent: Map<Spent>,
 }
 
 impl Entry {
@@ -220,6 +232,8 @@ impl Entry {
         let (writer, handoffs) = rec.route();
         self.writer = writer.map(str::to_owned);
         self.handoffs = handoffs;
+        // The steps beside a record say more only about a call that still runs.
+        self.spent = activity::spent(&activity::calls(rec, Path::new(""), false).0);
     }
 
     /// Whether it goes on by itself.
@@ -318,7 +332,9 @@ impl Snapshot {
     pub(crate) fn capture(path: &Path, pool: &Pool) -> Result<Self> {
         let path = find(path)?;
         let parent = path.parent().context("missing parent")?;
-        Self::frozen(read(&path)?, parent, pool)
+        let mission: Mission = read(&path)?;
+        mission.check_public(parent)?;
+        Self::frozen(mission, parent, pool)
     }
 
     fn frozen(mut mission: Mission, parent: &Path, pool: &Pool) -> Result<Self> {
@@ -336,10 +352,7 @@ impl Snapshot {
             input_sha256: hash(&(&mission, &files, &verifier))?,
             definition_sha256,
             pool_sha256: hash(pool)?,
-            team_sha256: None,
-            team_revision: None,
-            revises: None,
-            revision_sha256: None,
+            ..Identity::default()
         };
         Ok(Self {
             mission,
@@ -443,6 +456,32 @@ impl Queue<'_> {
     fn paused(&self) -> Result<bool> {
         self.dir.join("paused").try_exists().map_err(Into::into)
     }
+    /// Why new jobs wait, and until when. An end time in the past is over, even
+    /// if the file is still there.
+    pub(crate) fn hold(&self) -> Result<Option<Value>> {
+        let path = self.dir.join("hold.json");
+        if !path.try_exists()? {
+            return Ok(None);
+        }
+        // A damaged request must not stop a factory.
+        let Ok(hold) = read::<Value>(&path) else {
+            return Ok(None);
+        };
+        let until = hold["until"].as_u64().unwrap_or(0);
+        if until <= now() || hold["reason"].as_str() != Some("update") {
+            return Ok(None);
+        }
+        Ok(Some(json!({"reason":"update","until":until})))
+    }
+    pub(crate) fn holding(&self) -> Result<bool> {
+        Ok(self.hold()?.is_some())
+    }
+    fn tell_hold(&self, report: &mut Value) -> Result<()> {
+        if let Some(hold) = self.hold()? {
+            report["hold"] = hold;
+        }
+        Ok(())
+    }
     fn stopping(&self) -> Result<bool> {
         self.dir.join("stop").try_exists().map_err(Into::into)
     }
@@ -528,20 +567,13 @@ impl Queue<'_> {
         }
         Ok(e)
     }
-    fn entries(
-        &self,
-        skip: &std::collections::BTreeSet<String>,
-    ) -> Result<(Vec<Entry>, Vec<String>)> {
-        self.entries_at(skip, None)
+    fn entries(&self) -> Result<(Vec<Entry>, Vec<String>)> {
+        self.entries_at(None)
     }
 
     // Share the status ledger across all rows. Live reads and admission
     // continue to check the current ledger when inspecting a settlement.
-    fn entries_at(
-        &self,
-        skip: &std::collections::BTreeSet<String>,
-        snapshot: Option<&Ledger>,
-    ) -> Result<(Vec<Entry>, Vec<String>)> {
+    fn entries_at(&self, snapshot: Option<&Ledger>) -> Result<(Vec<Entry>, Vec<String>)> {
         let dir = self.dir.join("jobs");
         let mut entries = Vec::new();
         let mut unreadable = Vec::new();
@@ -549,10 +581,11 @@ impl Queue<'_> {
         if dir.try_exists()? {
             for item in fs::read_dir(dir)? {
                 let item = item?;
+                crate::io_counts::entry(false, false);
                 let Ok(id) = item.file_name().into_string() else {
                     continue;
                 };
-                if skip.contains(&id) || validate_id(&id).is_err() {
+                if validate_id(&id).is_err() {
                     continue;
                 }
                 // A link is no job, and a copy of its receipt could not tell.
@@ -563,12 +596,7 @@ impl Queue<'_> {
                 }
             }
         }
-        // A shift skips jobs that ended, so it needs no copies of them.
-        let found = if skip.is_empty() {
-            copies::read(self, &ids, snapshot)
-        } else {
-            spread(&ids, |id| self.get_at(id, snapshot))
-        };
+        let found = copies::read(self, &ids, snapshot);
         for (id, entry) in ids.into_iter().zip(found) {
             // Never run a damaged submission or expose raw parser diagnostics.
             match entry {
@@ -576,10 +604,133 @@ impl Queue<'_> {
                 Err(_) => unreadable.push(id),
             }
         }
-        // Entries are large, so sort their keys and move each entry once.
-        entries.sort_by_cached_key(|e| (Reverse(e.priority), e.submitted_ns, e.id.clone()));
+        Self::order(&mut entries);
         unreadable.sort();
         Ok((entries, unreadable))
+    }
+
+    fn order(entries: &mut [Entry]) {
+        // Entries are large, so sort their keys and move each entry once.
+        entries.sort_by_cached_key(|e| (Reverse(e.priority), e.submitted_ns, e.id.clone()));
+    }
+
+    fn active_dir(&self) -> PathBuf {
+        self.dir.join("active")
+    }
+
+    fn has_active_dir(&self) -> Result<bool> {
+        match self.active_dir().symlink_metadata() {
+            Ok(meta) => {
+                ensure!(meta.is_dir(), "invalid active queue directory");
+                Ok(true)
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    fn mark_active(dir: &Path, id: &str) -> Result<()> {
+        let path = dir.join(id);
+        match File::create_new(&path) {
+            Ok(file) => {
+                crate::io_counts::written(0);
+                sync_file(&file)
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                ensure!(
+                    path.symlink_metadata()?.is_file(),
+                    "invalid active job marker"
+                );
+                Ok(())
+            }
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    // The caller holds edit.lock, so a publisher cannot miss the rebuild.
+    fn init_active(&self) -> Result<()> {
+        if self.has_active_dir()? {
+            return Ok(());
+        }
+        let (jobs, unreadable) = self.entries()?;
+        self.publish_active(&jobs, &unreadable)
+    }
+
+    fn publish_active(&self, jobs: &[Entry], unreadable: &[String]) -> Result<()> {
+        let stage = tempfile::tempdir_in(&self.dir)?;
+        for id in jobs
+            .iter()
+            .filter(|e| e.open())
+            .map(|e| &e.id)
+            .chain(unreadable)
+        {
+            Self::mark_active(stage.path(), id)?;
+        }
+        sync_directory(stage.path())?;
+        rename(stage.path(), &self.active_dir())?;
+        sync_directory(&self.dir)
+    }
+
+    fn forget_active(&self, id: &str) -> Result<()> {
+        let dir = self.active_dir();
+        match fs::remove_file(dir.join(id)) {
+            Ok(()) => sync_directory(&dir),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    fn stale_active(&self, id: &str, receipt: &Result<Entry>) -> bool {
+        match receipt {
+            Ok(e) => e.status.finished(),
+            Err(_) => matches!(self.path(id).symlink_metadata(),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound),
+        }
+    }
+
+    fn active_ids(&self, scheduling: bool) -> Result<Vec<String>> {
+        let mut ids = Vec::new();
+        for item in fs::read_dir(self.active_dir())? {
+            let item = item?;
+            crate::io_counts::entry(scheduling, false);
+            if let Ok(id) = item.file_name().into_string()
+                && validate_id(&id).is_ok()
+                && item.file_type()?.is_file()
+            {
+                ids.push(id);
+            }
+        }
+        Ok(ids)
+    }
+
+    fn active_entries(&self) -> Result<Vec<Entry>> {
+        let ids = self.active_ids(true)?;
+        let found = spread(&ids, |id| self.get(id));
+        let mut entries = Vec::new();
+        let mut stale = Vec::new();
+        for (id, receipt) in ids.into_iter().zip(found) {
+            if self.stale_active(&id, &receipt) {
+                stale.push(id);
+            } else if let Ok(entry) = receipt {
+                entries.push(entry);
+            }
+        }
+        if !stale.is_empty() {
+            let _edit = self.edit()?;
+            for id in stale {
+                let receipt = self.get(&id);
+                if self.stale_active(&id, &receipt) {
+                    if receipt.is_ok() {
+                        self.invalidate_counts()?;
+                    }
+                    self.forget_active(&id)?;
+                } else if let Ok(entry) = receipt {
+                    entries.push(entry);
+                }
+            }
+        }
+        Self::order(&mut entries);
+        Ok(entries)
     }
 
     /// The record of the run that a job has begun.
@@ -610,6 +761,8 @@ impl Queue<'_> {
     /// A view that has not read the notes.
     fn bare_view(&self, e: &Entry, ledger: &Ledger, active: bool) -> Result<Value> {
         let mut view = serde_json::to_value(e)?;
+        // The map answers for it. In a list of thousands it would only take time.
+        view.as_object_mut().map(|row| row.remove("spent"));
         // Only a call whose agent may still work is in there.
         let call = ledger.pending.get(&e.run);
         view["pending"] = json!(call.is_some());
@@ -650,10 +803,20 @@ impl Queue<'_> {
     }
     /// Every job with every field, or what somebody needs for the next step.
     fn summary(&self, all: bool) -> Result<Value> {
+        let edit = if !all && self.dir.is_dir() {
+            self.edit().ok()
+        } else {
+            None
+        };
         let ledger = Ledger::load(self.state)?;
-        let (entries, unreadable) = self.entries_at(&Default::default(), Some(&ledger))?;
         let active = self.consumer_active()?;
-        let mut counts = Map::<usize>::new();
+        let (entries, unreadable, index) = if edit.is_some() {
+            self.compact_entries(&ledger)?
+        } else {
+            let (entries, unreadable) = self.entries_at(Some(&ledger))?;
+            (entries, unreadable, None)
+        };
+        let mut counts = Map::new();
         let mut jobs = Vec::new();
         let mut units = 0u64;
         for view in spread(&entries, |e| self.bare_view(e, &ledger, active)) {
@@ -665,12 +828,27 @@ impl Queue<'_> {
                 .context("unit overflow")?;
             jobs.push(view);
         }
+        let mut omitted = 0;
+        if let Some(index) = index {
+            omitted = index.add_omitted(&mut counts, &mut units)?;
+        }
+        drop(edit);
         let mut report = json!({"version":1,"paused":self.paused()?,"consumer_active":active,"stopping":active && self.stopping()?,"counts":counts,
             "units":units,"unreadable":unreadable});
+        self.tell_hold(&mut report)?;
         report["jobs"] = Value::Array(jobs);
-        advance::inbox::summarize(self, &mut report)?;
+        advance::inbox::summarize(self, &mut report, |id| {
+            (!all)
+                .then(|| self.get_at(id, Some(&ledger)).ok())
+                .flatten()
+                .map(|entry| self.bare_view(&entry, &ledger, active))
+                .transpose()
+        })?;
         if !all {
-            brief(&mut report);
+            brief(&mut report, omitted);
+        }
+        if let Some(still) = crate::still::told(self.state) {
+            report["still"] = still;
         }
         // Only now is it clear which jobs are shown.
         for job in report["jobs"].as_array_mut().into_iter().flatten() {
@@ -744,10 +922,14 @@ impl Queue<'_> {
         mission: &Path,
         tests: &[String],
         note: &str,
-        project: Option<[&Path; 3]>,
+        project: Option<([&Path; 3], Option<bool>)>,
     ) -> Result<Value> {
         let path = find(mission)?;
         let mut mission: Mission = read(&path)?;
+        // The loop of improvements has asked GitHub already.
+        if project.is_none() {
+            mission.check_public(path.parent().context("missing parent")?)?;
+        }
         ensure!(
             (project.is_some() || !tests.is_empty())
                 && tests.iter().all(|t| mission.writable.contains(t)),
@@ -770,7 +952,7 @@ impl Queue<'_> {
         ];
         for (flag, value) in ["--project", "--at", "--memory"]
             .iter()
-            .zip(project.iter().flatten())
+            .zip(project.iter().flat_map(|(paths, _)| paths))
         {
             verify.extend([(*flag).into(), text(value)?]);
         }
@@ -789,7 +971,9 @@ impl Queue<'_> {
         mission.timeout_ms = mission.timeout_ms.saturating_mul(2).min(3_600_000);
         mission.goal.push_str(note);
         let parent = path.parent().context("missing parent")?;
-        self.publish(id.into(), 0, Snapshot::frozen(mission, parent, pool)?)
+        let mut snapshot = Snapshot::frozen(mission, parent, pool)?;
+        snapshot.identity.as_before = project.and_then(|(_, as_before)| as_before);
+        self.publish(id.into(), 0, snapshot)
     }
 
     pub(crate) fn unfinished(&self, id: &str) -> bool {
@@ -965,10 +1149,20 @@ impl Queue<'_> {
             learned: false,
             evidence_recorded: false,
             why: None,
+            spent: Map::new(),
         };
         save(&stage.path().join("receipt.json"), &e)?;
+        if self.has_active_dir()? {
+            let active = self.active_dir();
+            Self::mark_active(&active, &id)?;
+            sync_directory(&active)?;
+        }
+        let index = self.read_counts();
         rename(stage.path(), &self.path(&id))?;
         sync_directory(&self.dir.join("jobs"))?;
+        if let Some(index) = index {
+            self.save_counts(index)?;
+        }
         let mut result = serde_json::to_value(e)?;
         result["duplicate"] = json!(false);
         result["accepted"] = json!(true);
@@ -995,10 +1189,11 @@ impl Queue<'_> {
         let _lock = self.edit()?;
         let mut e = self.get(id)?;
         if retry {
+            let back = e.status == Status::Cancelled && can_return(self.state, id);
             ensure!(
-                e.status == Status::Held,
-                "only a held job can be tried again. One that waits goes on with spool queue \
-                 work, one that has ended needs a new ID"
+                e.status == Status::Held || back,
+                "only a held job can be tried again, or a cancelled one that had not begun. One \
+                 that waits goes on with spool queue work, one that has ended needs a new ID"
             );
         } else {
             ensure!(e.open(), "only a job that waits can be cancelled");
@@ -1012,8 +1207,9 @@ impl Queue<'_> {
         if !retry {
             return Ok(serde_json::to_value(self.give_up(&e, None)?)?);
         }
+        let old = e.clone();
         e.set(Status::Queued, None);
-        save(&self.receipt(id), &e)?;
+        self.save_receipt(&old, &e)?;
         Ok(serde_json::to_value(e)?)
     }
 
@@ -1026,6 +1222,7 @@ impl Queue<'_> {
 
     /// Cancel such a job and the run it has begun. The caller holds the edit lock.
     fn give_up(&self, e: &Entry, why: Option<&str>) -> Result<Entry> {
+        let old = e;
         let mut e = e.clone();
         if e.status != Status::Running {
             // What it waited for. Only the reason for an agent that began stays.
@@ -1042,21 +1239,21 @@ impl Queue<'_> {
             }
         }
         e.set(Status::Cancelled, why);
-        save(&self.receipt(&e.id), &e)?;
+        self.save_receipt(old, &e)?;
         Ok(e)
     }
 }
 
 /// Leaves every job that is not finished and the latest that are, each with what
 /// tells what to do about it.
-fn brief(report: &mut Value) {
+fn brief(report: &mut Value, omitted: usize) {
     let Value::Array(mut jobs) = report["jobs"].take() else {
         return;
     };
     let finished =
         |job: &Value| serde_json::from_value(job["status"].clone()).is_ok_and(Status::finished);
     let ended = |job: &Value| finished(job).then(|| job["updated_at"].as_u64().unwrap_or(0));
-    let older = show::latest(&mut jobs, ended);
+    let older = omitted + show::latest(&mut jobs, ended);
     if older > 0 {
         report["older"] = json!(older);
         report["more"] = json!("spool queue status --all");
@@ -1097,16 +1294,70 @@ fn brief(report: &mut Value) {
     report["jobs"] = Value::Array(jobs);
 }
 
+/// Every job, or only one. Beside each is its state as its run and the ledger know it,
+/// which can be more than its receipt says.
+pub(crate) fn jobs(
+    state: &Path,
+    ledger: &Ledger,
+    only: Option<&str>,
+) -> Result<Vec<(Entry, String)>> {
+    let q = Queue::new(state);
+    let entries = match only {
+        Some(id) => vec![q.get_at(id, Some(ledger))?],
+        None => q.entries_at(Some(ledger))?.0,
+    };
+    let active = q.consumer_active()?;
+    let known = spread(&entries, |e| -> Result<_> {
+        let row = match e.in_hand(ledger) {
+            true => q.bare_view(e, ledger, active)?["status"].take(),
+            false => json!(e.status),
+        };
+        Ok(row.as_str().context("invalid receipt status")?.to_owned())
+    });
+    let rows = entries.into_iter().zip(known);
+    rows.map(|(e, state)| Ok((e, state?))).collect()
+}
+
+/// A name for the job that does another one again. The app makes the same.
+pub(crate) fn next_name(state: &Path, id: &str) -> String {
+    let first = match id.rsplit_once("-r") {
+        Some((first, n)) if n.parse::<u32>().is_ok() => first,
+        _ => id,
+    };
+    let first = match first.strip_prefix("find-") {
+        Some(hash) if discover::reserved(first) => format!("repair-{}", &hash[..8]),
+        _ => first[..first.len().min(88)].into(),
+    };
+    let jobs = state.join("queue/jobs");
+    let mut names = (2..).map(|n| format!("{first}-r{n}"));
+    names
+        .find(|name| !jobs.join(name).exists())
+        .expect("a name")
+}
+
+/// So many jobs that are over a report lists at most. The app takes no answer
+/// above 32 MiB, and a factory that never rests gets there in weeks.
+const LISTED: usize = 10_000;
+
+/// From when on jobs that ended are among the last so many, and how many ended before.
+fn latest(mut ended: Vec<u64>, most: usize) -> (u64, usize) {
+    ended.sort_unstable();
+    let from = ended.len().checked_sub(most).map_or(0, |n| ended[n]);
+    (from, ended.partition_point(|at| *at < from))
+}
+
 /// Keep historical receipts from an older pool revision out of the current
-/// backlog. Include metadata receipts only when explicitly requested.
+/// backlog. List jobs only when explicitly requested, and of those that are over
+/// only what changed since then. Beside the report are the others that somebody
+/// may have to look at.
 pub(crate) fn activity(
     state: &Path,
     ledger: &Ledger,
     pool_hash: &str,
-    include_jobs: bool,
-) -> Result<Value> {
+    since: Option<u64>,
+) -> Result<(Value, Vec<Value>)> {
     let q = Queue::new(state);
-    let (entries, unreadable) = q.entries_at(&Default::default(), Some(ledger))?;
+    let (entries, unreadable) = q.entries_at(Some(ledger))?;
     let active = q.consumer_active()?;
     let mut counts = Map::<usize>::new();
     let mut units = 0_u64;
@@ -1115,8 +1366,18 @@ pub(crate) fn activity(
     let mut last_finished = None;
     let mut all_counts = Map::<usize>::new();
     let mut jobs = Vec::new();
+    let over = |e: &Entry| e.closed() && !e.in_hand(ledger);
+    let ended = entries.iter().filter(|e| over(e)).map(|e| e.updated_at);
+    let (from, older) = latest(ended.collect(), LISTED);
+    let listed = |e: &Entry| since.is_some_and(|at| !over(e) || e.updated_at >= at.max(from));
+    let lately = now().saturating_sub(crate::inbox::WEEK);
+    let asks = |e: &Entry| {
+        let ended = e.status == Status::Failed || e.identity.revises.is_some();
+        e.open() || ended && e.updated_at > lately
+    };
+    let mut asking = vec![];
     let rows = spread(&entries, |e| {
-        if include_jobs || e.in_hand(ledger) {
+        if listed(e) || asks(e) || e.in_hand(ledger) {
             q.view(e, ledger, active)
         } else {
             Ok(json!({"status":e.status,"units":e.units}))
@@ -1141,8 +1402,10 @@ pub(crate) fn activity(
         } else if e.open() {
             other_pending += 1;
         }
-        if include_jobs {
+        if listed(e) {
             jobs.push(row);
+        } else if asks(e) {
+            asking.push(row);
         }
     }
     let mut skipped = Map::new();
@@ -1154,11 +1417,25 @@ pub(crate) fn activity(
         "last_finished_at":last_finished,
         "other_pool_pending":other_pending + skipped.len(), "unreadable":unreadable.len()
     });
+    q.tell_hold(&mut report)?;
     q.computers(active, &mut report);
-    if include_jobs {
-        report["jobs"] = Value::Array(jobs);
+    report["jobs"] = Value::Array(jobs);
+    let day = now().saturating_sub(86_400);
+    let away = improve::away(state).into_iter();
+    let away = away.filter(|a| a.status == "running" || a.at() > day);
+    report["away"] = away.map(|a| a.view()).collect();
+    if since.is_some() && older > 0 {
+        report["older"] = json!(older);
+        report["more"] = json!("spool queue status --all");
     }
-    Ok(report)
+    Ok((report, asking))
+}
+
+/// Whether a job can go back in line after somebody cancelled it. One that never
+/// began is as it was. The improvement loop goes on without its own.
+pub(crate) fn can_return(state: &Path, id: &str) -> bool {
+    let began = run_dir(state, &format!("q-{id}")).is_ok_and(|dir| dir.exists());
+    !began && improve::origin(&improve::loops(state), id).is_none()
 }
 
 pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
@@ -1268,5 +1545,19 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
                 _ => unreachable!(),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::latest;
+
+    #[test]
+    fn a_report_lists_the_latest_of_what_ended_and_counts_the_rest() {
+        assert_eq!(latest(vec![], 2), (0, 0));
+        assert_eq!(latest(vec![5, 3], 2), (3, 0));
+        assert_eq!(latest(vec![5, 9, 3, 7], 2), (7, 2));
+        // Those that ended in the same second belong together.
+        assert_eq!(latest(vec![5, 7, 7, 7], 2), (7, 1));
     }
 }

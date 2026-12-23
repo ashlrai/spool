@@ -187,6 +187,11 @@ impl Kept {
         self.error.as_ref().filter(|error| !error.contains(BUSY))
     }
 
+    fn is_queue(&self) -> bool {
+        let first = self.order.args.iter().find(|arg| !arg.starts_with('-'));
+        first.is_some_and(|word| word == "queue")
+    }
+
     fn status(&self, alive: bool) -> &'static str {
         match self.failure() {
             _ if !alive => "off",
@@ -292,13 +297,24 @@ fn edit(state: &Path, change: impl FnOnce(&mut Book)) -> Result<Book> {
 /// For a queue that starts again after each shift, and with the reason if its
 /// last one failed. `stops` says how often somebody has stopped the queue.
 pub(crate) fn kept_queue(state: &Path, stops: u64) -> Option<Value> {
-    let queue = |kept: &Kept| {
-        let first = kept.order.args.iter().find(|arg| !arg.starts_with('-'));
-        first.is_some_and(|word| word == "queue") && !kept.halted(stops)
-    };
     let book = held(&state.join(LIFE)).then(|| load(state).ok())??;
-    let (_, kept) = book.wanted().find(|(_, kept)| queue(kept))?;
+    let mut wanted = book.wanted();
+    let (_, kept) = wanted.find(|(_, kept)| kept.is_queue() && !kept.halted(stops))?;
     Some(json!({"error":kept.failure()}))
+}
+
+/// What is started again and again without success: its name, why it failed,
+/// and whether it is the queue.
+pub(crate) fn failing(state: &Path) -> Vec<(String, String, bool)> {
+    let book = held(&state.join(LIFE)).then(|| load(state).ok());
+    let book = book.flatten().unwrap_or_default();
+    // One that only just started can fail as it did before.
+    let bad = |kept: &Kept| kept.since.is_none_or(|at| now() < at + SOON);
+    let bad = |(name, kept): (&String, &Kept)| {
+        let why = kept.failure().filter(|_| bad(kept))?;
+        Some((name.clone(), why.clone(), kept.is_queue()))
+    };
+    book.wanted().filter_map(bad).collect()
 }
 
 /// One line for everything that happens.
@@ -354,7 +370,10 @@ fn start(name: &str, mut order: Order, entry: &Entry, state: &Path, pool: &Path)
     book.program = absolute(env::current_exe()?)?;
     let old = book.commands.remove(name);
     order.turn = old.as_ref().map_or(0, |old| old.order.turn);
-    let runs = alive && old.as_ref().is_some_and(|old| old.since.is_some());
+    let runs = alive
+        && old
+            .as_ref()
+            .is_some_and(|old| old.since.is_some() || old.after);
     let kept = match old {
         Some(same) if runs && !same.stopped && same.order == order => same,
         // Whoever asks again does not want to wait either.
@@ -569,6 +588,8 @@ fn release(program: &Path, pool: &Path, more: &[&str]) -> Result<()> {
         }
     }
     let mut command = apart(program);
+    // The app can end, and this goes on.
+    command.env_remove("SPOOL_FROM_APP");
     command.arg("--pool").arg(pool).args(["service", "run"]);
     command
         .args(more)
@@ -856,7 +877,7 @@ impl Keeper<'_> {
     }
 
     /// Nothing runs now, so agents' programs and Spool itself can be replaced.
-    /// Without your permission, or before it is time, this does nothing.
+    /// Before it is time this does nothing, and other programs need permission.
     fn upkeep(&self) -> Result<()> {
         let book = load(self.state)?;
         let orders = || book.commands.values().map(|kept| &kept.order);
@@ -865,6 +886,8 @@ impl Keeper<'_> {
         } else {
             book.program.clone()
         });
+        #[cfg(windows)]
+        command.env(crate::upkeep::ORIGINAL, &book.program);
         command.arg("--pool").arg(self.pool);
         command.args(["upkeep", "maintain", "--if-due"]);
         // It may use what the commands may use.

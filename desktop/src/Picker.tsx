@@ -1,11 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { Check, ChevronDown, Search } from 'lucide-react'
-import { arranged, helpFor, resting, said, standing, usedUp } from './accounts'
+import { arranged, helpFor, resting, roughly, said, standing, usedUp } from './accounts'
 import { Brand } from './brands'
 import { why } from './inventory'
 import type { LayoutState } from './layout'
-import { limitedUntil, soloWriters, workerState } from './model'
-import type { Account, Asked, Model, Snapshot, Way } from './types'
+import { limitedUntil, soloWriters, stateForMore, usesOf, workerName } from './model'
+import type { Account, Asked, Model, Snapshot, Way, Worker } from './types'
 import { Mark, openDialog } from './ui'
 import type { App } from './useSpool'
 
@@ -17,7 +17,7 @@ const same=(x:Asked,y:Asked)=>x.worker===y.worker&&JSON.stringify(x.pick)===JSON
 const like=(x:Way,y:Way)=>x.effort===y.effort&&!x.fast===!y.fast
 const family=(name:string)=>name.replace(/[\d.]+/g,'').replace(/\W+/g,' ').trim()
 /** What was chosen earlier. A model that its tool has no more goes to the newest of its family. */
-function find(s:Snapshot|null,old:Kept):Choice[]{
+export function find(s:Snapshot|null,old:Kept):Choice[]{
   const all=(s?.accounts??[]).flatMap(a=>(a.models??[]).map(m=>({a,m})))
   for(const {a,m} of all){const way=m.ways.find(way=>same(way,old));if(way)return [{a,m,way}]}
   return all.filter(({a,m})=>a.workers.includes(old.worker)&&family(m.name)===family(old.name)).slice(0,1).map(({a,m})=>
@@ -30,15 +30,30 @@ export function Who({mark,name,way,size}:{mark?:string|null;name:string;way:{eff
   return <><Brand id={mark??'local'} size={size}/><b>{name}</b>{manner(way)&&<span>{manner(way)}</span>}</>
 }
 
-const works=['Working','Ready','Busy','Not checked','No reading','Unknown','Unverified']
+const works=['Ready','Busy','Not checked','No reading','Unknown','Unverified']
+/** An agent as the leader finds it. It has a place beside the jobs, and one that gets no jobs still answers. */
+const leading=(w:Worker):Worker=>({...w,off:false,blocked:w.leader_blocked??null})
 /** Why a model cannot answer now, and when it can. Nothing, if it can. */
 export function obstacle(s:Snapshot,{a,m,way:{worker}}:Choice,now:number){
-  const w=s.workers[worker],state=w&&workerState(s,worker,w)
-  // One that still works on its last job has no room for a question either. The limit of another model does not count.
+  const w=s.workers[worker]&&leading(s.workers[worker])
+  // The limit of another model does not count.
   const out=a.limits.filter(l=>l.state==='used_up'&&(l.id===m.window||(l.only_for?.includes(worker)??!a.models!.some(x=>x.window===l.id))))
   if(out.length)return usedUp(Math.max(...out.map(l=>l.resets_at??0)),now)
+  return w?hindrance(s,worker,w,works,now):'turned off'
+}
+function hindrance(s:Snapshot,id:string,w:Worker,able:string[],now:number){
+  const state=stateForMore(s,w)
   if(state==='Limited')return usedUp(limitedUntil(s,w),now)
-  return !w||state==='Off'?'turned off':works.includes(state)?'':state==='Needs sign-in'?'signed out':why(s,worker,w)[0]??state.toLowerCase()
+  return able.includes(state)?'':state==='Needs sign-in'?'signed out':why(s,id,w,state)[0]??state.toLowerCase()
+}
+/** Whom Auto would ask now, in this order, why it passes over the others, and who of them is
+ * back first. The engine decides it the same way, once it has read the limits and checked the
+ * sign-ins again. */
+export function order(s:Snapshot,leaders:string[],now:number){
+  const all=leaders.map(id=>{const w=leading(s.workers[id]);return {name:usesOf(id)?.name??workerName(id),
+    why:hindrance(s,id,w,['Ready','Not checked','Unknown','Unverified'],now),until:limitedUntil(s,w)??0}})
+  const passed=all.filter(x=>x.why),[first]=passed.filter(x=>x.until>now).sort((x,y)=>x.until-y.until)
+  return {next:[...new Set(all.filter(x=>!x.why).map(x=>x.name))],passed,back:first?first.name+' is back in '+roughly(first.until-now)+'.':''}
 }
 
 /** Whom this person asks in this factory: Spool picks, or it is the last of their own choices.
@@ -75,7 +90,7 @@ export function Picker({app,state,asked,near,close}:{app:App;state:LayoutState;a
   // The tools say in a live check what models they have, so a new one is here soon after it is out.
   useEffect(()=>{if(app.checked()<Date.now()/1000-600)void app.pull(true,false)},[])
 
-  const words=query.toLowerCase().split(/\s+/).filter(Boolean),leads=new Set(soloWriters(s))
+  const words=query.toLowerCase().split(/\s+/).filter(Boolean),{next}=order(s,app.leaders,now),leads=new Set(soloWriters(s))
   /** A row for a model, or none if it is not what was typed. "opus max" finds the model and the effort. */
   function row(at:string,a:Account,m:Model,first?:Way):Row[]{
     const free=m.ways.filter(way=>leads.has(way.worker)&&!obstacle(s,{a,m,way},now)),ways=free.length?free:m.ways
@@ -91,13 +106,13 @@ export function Picker({app,state,asked,near,close}:{app:App;state:LayoutState;a
     return !way||!free.length&&!note?[]:[{id:(at+'-'+m.name).replace(/\W+/g,'-'),name:m.name,a,m,ways:free,way,note,dim:!free.length,mine:asked.now?.m===m,run:free.length?undefined:()=>app.open({type:'agent',id:way.worker})}]
   }
   const groups:Group[]=[],out:Row[]=[]
-  if(words.every(w=>'auto spool'.includes(w)))groups.push({name:'',rows:[{id:'auto',name:'Auto',note:'The first in your order that can answer',mine:!asked.now}]})
+  if(words.every(w=>'auto spool'.includes(w)))groups.push({name:'',rows:[{id:'auto',name:'Auto',note:next[0]?next[0]+' answers now':'Nobody in your order can answer now',mine:!asked.now}]})
   if(!words.length&&asked.last.length)groups.push({name:'Last used',rows:asked.last.flatMap(({a,m,way})=>row('last',a,m,way)).filter(r=>!r.dim).map(r=>({...r,mark:r.m!.mark??'local'}))})
   for(const a of arranged(app,state).rows){
     const rows=(a.models??[]).flatMap(m=>row(a.id,a,m,asked.last.find(old=>old.m===m)?.way)).sort((x,y)=>Number(!!x.dim)-Number(!!y.dim)),more=rows.length-4
     if(!rows.length)continue
     // One that cannot answer at all is a single line at the end, which leads to what helps.
-    if(rows[0].dim)out.push({...rows[0],id:a.id,name:a.name,mark:a.mark??'local',note:resting(a)?standing(a,now,used):rows[0].note,run:helpFor(a)?()=>helpFor(a)![1](app,a):rows[0].run})
+    if(rows[0].dim)out.push({...rows[0],id:a.id,name:a.name,mark:a.mark??'local',note:resting(a)?standing(a,now,used):rows[0].note,run:helpFor(a)?()=>helpFor(a)![2](app,a):rows[0].run})
     else groups.push({name:a.name,a,rows:words.length||wide===a.id||more<2?rows:[...rows.slice(0,4),{id:a.id+'-more',name:more+' more models',dim:true,run:()=>{setWide(a.id);setAt(rows[4].id)}}]})
   }
   if(out.length)groups.push({name:'Cannot answer now',rows:out})

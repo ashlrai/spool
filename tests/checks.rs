@@ -2,7 +2,14 @@
 //! those very files. It never touches the repository it reads.
 #![cfg(unix)]
 use serde_json::{Value, json};
-use std::{fs, os::unix::fs::PermissionsExt, path::Path, process::Command, thread, time::Duration};
+use std::{
+    fs,
+    os::unix::fs::PermissionsExt,
+    path::Path,
+    process::{Child, Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
 
 struct Repo(tempfile::TempDir);
 
@@ -85,6 +92,82 @@ impl Repo {
         let rows = said["run"].as_array().unwrap().iter();
         rows.map(|r| r["id"].as_str().unwrap().to_owned()).collect()
     }
+    fn start(&self, args: &[&str]) -> Child {
+        Command::new(env!("CARGO_BIN_EXE_spool"))
+            .arg("check")
+            .args(args)
+            .current_dir(self.root())
+            .env("PATH", self.path())
+            .env("XDG_CACHE_HOME", self.0.path().join("cache"))
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap()
+    }
+    fn hold(&self) -> String {
+        format!(
+            "echo $$ > '{0}/leader.pid'\nsleep 60 &\necho $! > '{0}/child.pid'\ntest -e '{0}/go' && exit 0\nwait\n",
+            self.0.path().display()
+        )
+    }
+    fn memory(&self) -> std::path::PathBuf {
+        fs::read_dir(self.0.path().join("cache/spool/checks"))
+            .unwrap()
+            .last()
+            .unwrap()
+            .unwrap()
+            .path()
+    }
+}
+
+fn pid(path: &Path) -> i32 {
+    let began = Instant::now();
+    loop {
+        if let Ok(text) = fs::read_to_string(path)
+            && let Ok(pid) = text.trim().parse()
+        {
+            return pid;
+        }
+        // In a sandbox a Mac looks for make anew, and that alone can take ten seconds.
+        assert!(
+            began.elapsed() < Duration::from_secs(60),
+            "missing {}",
+            path.display()
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn alive(pid: i32) -> bool {
+    // SAFETY: signal 0 only asks whether the process is there.
+    unsafe { libc::kill(pid, 0) == 0 }
+}
+
+fn stop(child: &mut Child, signal: i32) {
+    // SAFETY: no pointer, and the child is not reaped yet.
+    unsafe { libc::kill(child.id() as i32, signal) };
+}
+
+fn ended(child: &mut Child) -> i32 {
+    let began = Instant::now();
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            return status.code().unwrap_or(1);
+        }
+        assert!(
+            began.elapsed() < Duration::from_secs(5),
+            "Spool is still running"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn gone(leader: i32, child: i32) {
+    let began = Instant::now();
+    while (alive(leader) || alive(child)) && began.elapsed() < Duration::from_secs(2) {
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!alive(leader) && !alive(child), "a check is still running");
 }
 
 fn each() -> Value {
@@ -361,7 +444,17 @@ fn a_shared_build_runs_once_and_sees_only_real_changes() {
     let gone = memory.with_file_name("gone");
     fs::create_dir_all(gone.join("built")).unwrap();
     fs::rename(&old, gone.join("built/retired")).unwrap();
+    // Of builds that were in use at once, only the first stays when it is quiet again.
+    let busy = gone.join("built/busy");
+    for n in ["0", "1"] {
+        fs::create_dir_all(busy.join(n)).unwrap();
+        let list = fs::File::create(busy.join(n).with_extension("json")).unwrap();
+        let hours = std::time::Duration::from_secs(3 * 3600);
+        list.set_modified(std::time::SystemTime::now() - hours)
+            .unwrap();
+    }
     assert!(repo.check(&["--all"]).0);
+    assert!(busy.join("0").exists() && !busy.join("1").exists());
     let left = fs::read_dir(gone.join("built/retired")).unwrap();
     let left: Vec<_> = left.map(|item| item.unwrap().file_name()).collect();
     assert_eq!(left, ["0.lock"]);
@@ -549,6 +642,138 @@ fn a_group_uses_what_another_one_built_and_sees_only_its_own_files() {
     // What is built does.
     repo.write("main.in", "2\n");
     assert_eq!(run(&[]), (false, 3, 1));
+}
+
+/// How often packages were installed since this was last asked.
+fn installs(repo: &Repo) -> usize {
+    let at = repo.0.path().join("installs");
+    let lines = fs::read_to_string(&at).unwrap_or_default().lines().count();
+    fs::write(at, "").unwrap();
+    lines
+}
+
+/// A copy of what is installed takes one step on a Mac. Elsewhere each group
+/// installs it for itself, once.
+fn folders(groups: usize) -> usize {
+    if cfg!(target_os = "macos") { 1 } else { groups }
+}
+
+#[test]
+fn packages_are_installed_once_and_again_when_their_files_change() {
+    let group = |id: &str| {
+        json!({"id":id,"run":["sh",format!("{id}.sh")],"needs":["lock",format!("{id}.sh")],
+            "first":["fetch"],"first_needs":["lock"],"keep":["node_modules"]})
+    };
+    let test = "cmp lock node_modules/lock && echo more >> node_modules/cache\n";
+    let repo = Repo::new(
+        json!([group("a"), group("b"), group("c")]),
+        &[
+            ("lock", "1\n"),
+            ("a.sh", test),
+            ("b.sh", test),
+            ("c.sh", test),
+        ],
+    );
+    let count = repo.0.path().join("installs");
+    let fetch = format!(
+        "#!/bin/sh\necho x >> '{}'\nrm -r node_modules 2> /dev/null\n\
+         mkdir node_modules && cp lock node_modules/lock\n",
+        count.display()
+    );
+    repo.program("fetch", &fetch);
+    let run = |args: &[&str]| {
+        let (ok, said) = repo.check(args);
+        (ok, said["ran"].as_u64().unwrap(), installs(&repo))
+    };
+    assert_eq!(run(&[]), (true, 3, folders(3)));
+    // Neither an edit nor another look at everything needs new packages.
+    assert_eq!(repo.after("a.sh", "true\n"), ["a"]);
+    assert_eq!(run(&[]), (true, 1, 0));
+    assert_eq!(run(&["--all"]), (true, 3, 0));
+    repo.write("lock", "2\n");
+    assert_eq!(run(&[]), (true, 3, folders(3)));
+    // An older list of packages is no other one.
+    repo.write("lock", "1\n");
+    assert_eq!(
+        run(&["--all"]),
+        (true, 3, if cfg!(target_os = "macos") { 0 } else { 3 })
+    );
+
+    // What fails can fail because of its packages, so they come anew.
+    repo.write("a.sh", "exit 1\n");
+    assert_eq!(run(&[]), (false, 1, 0));
+    repo.write("a.sh", test);
+    assert_eq!(run(&["--all"]), (true, 3, 1));
+}
+
+#[test]
+fn files_of_an_install_need_an_install_that_keeps_something() {
+    for (field, value) in [("first", json!(["true"])), ("keep", json!(["out"]))] {
+        let mut group = json!({"id":"a","run":["true"],"needs":["*"],"first_needs":["lock"]});
+        group[field] = value;
+        let repo = Repo::new(json!([group]), &[("lock", "")]);
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .arg("check")
+            .current_dir(repo.root())
+            .env("XDG_CACHE_HOME", repo.0.path().join("cache"))
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("first_needs"));
+    }
+}
+
+#[test]
+fn a_first_plan_installs_packages_once_for_all_that_it_tries() {
+    let package = json!({"scripts":{"test":"cat a.js && test -e made/by-npm",
+        "lint":"cat a.js b.js && test -e node_modules/tool", "typecheck":"cat b.js; exit 1"},
+        "devDependencies":{"tool":"1"}});
+    let repo = Repo::plain(&[
+        ("package.json", &package.to_string()),
+        ("package-lock.json", "{}\n"),
+        ("web/package.json", "{}\n"),
+        ("a.js", "\n"),
+        ("b.js", "\n"),
+    ]);
+    let count = repo.0.path().join("installs");
+    repo.program(
+        "npm",
+        &format!(
+            "#!/bin/sh\ncase $* in --version) exit ;; ci) echo x >> '{}'\n\
+             cat package.json package-lock.json web/package.json; mkdir -p node_modules made\n\
+             touch node_modules/tool made/by-npm; exit ;; esac\n\
+             exec sh -c \"$(python3 -c 'import json, sys\n\
+             print(json.load(open(\"package.json\"))[\"scripts\"][sys.argv[1]])' $2)\"\n",
+            count.display()
+        ),
+    );
+    let Some(said) = drafted(&repo) else { return };
+    assert_eq!(ids(&said), ["npm-lint", "npm-test"]);
+    // More than packages came with it, so no other folder can use them.
+    assert_eq!(installs(&repo), 3);
+    let plan = fs::read_to_string(repo.root().join("checks.json")).unwrap();
+    let keep = "\"first_needs\": [\"package-lock.json\", \"**/package.json\", \".npmrc\"],\n      \
+        \"keep\": [\"node_modules\", \"made\"],";
+    assert_eq!(plan.matches(keep).count(), 2, "{plan}");
+
+    fs::remove_file(repo.root().join("checks.json")).unwrap();
+    let package = package
+        .to_string()
+        .replace("made/by-npm", "node_modules/tool");
+    repo.write("package.json", &package);
+    let npm = fs::read_to_string(repo.0.path().join("bin/npm")).unwrap();
+    let npm = npm.replace(" made\n", "\n").replace(" made/by-npm", "");
+    repo.program("npm", &npm);
+    assert_eq!(ids(&drafted(&repo).unwrap()), ["npm-lint", "npm-test"]);
+    assert_eq!(installs(&repo), folders(3));
+    // A change to the code installs nothing, a new setting does.
+    repo.write("b.js", "1\n");
+    assert_eq!(repo.check(&[]).1["ran"], 2);
+    assert_eq!(installs(&repo), 0);
+    repo.write(".npmrc", "\n");
+    assert!(repo.check(&[]).0);
+    // Both use the same files, so they share one build everywhere.
+    assert_eq!(installs(&repo), 1);
 }
 
 #[test]
@@ -962,8 +1187,9 @@ fn a_first_plan_for_node_starts_only_scripts_that_check() {
     }
     // Packages come the way the project's own workflow gets them.
     let plan = fs::read_to_string(repo.root().join("checks.json")).unwrap();
-    let first =
-        "\"first\": [\"npm\", \"ci\", \"--ignore-scripts\"],\n      \"keep\": [\"node_modules\"],";
+    let first = "\"first\": [\"npm\", \"ci\", \"--ignore-scripts\"],\n      \
+        \"first_needs\": [\".npmrc\", \"package-lock.json\", \"package.json\", \"vendor/tool\"],\n      \
+        \"keep\": [\"node_modules\"],";
     assert_eq!(plan.matches(first).count(), 2, "{plan}");
     // One of them only looks whether a file is there. No disk notes that, so it
     // fails with too few and gets all.
@@ -1135,4 +1361,111 @@ fn a_first_plan_for_uv_and_poetry_runs_their_workflow_checks() {
         plan.contains("\"fix\": [\"uv\", \"run\", \"ruff\", \"format\"]"),
         "{plan}"
     );
+}
+
+fn holding(repo: &Repo) {
+    repo.write("hold.sh", &repo.hold());
+}
+
+#[test]
+fn ctrl_c_ends_the_check_and_what_it_started() {
+    let repo = Repo::new(
+        json!([{"id":"hold","run":["sh","hold.sh"],"needs":["hold.sh"],"seconds":60}]),
+        &[],
+    );
+    holding(&repo);
+    let mut spool = repo.start(&["--jobs", "1"]);
+    let (leader, child) = (
+        pid(&repo.0.path().join("leader.pid")),
+        pid(&repo.0.path().join("child.pid")),
+    );
+    stop(&mut spool, libc::SIGINT);
+    assert_eq!(ended(&mut spool), 130);
+    gone(leader, child);
+}
+
+#[test]
+fn a_kill_ends_the_check_and_what_it_started() {
+    let repo = Repo::new(
+        json!([{"id":"hold","run":["sh","hold.sh"],"needs":["hold.sh"],"seconds":60}]),
+        &[],
+    );
+    holding(&repo);
+    let mut spool = repo.start(&["--jobs", "1"]);
+    let (leader, child) = (
+        pid(&repo.0.path().join("leader.pid")),
+        pid(&repo.0.path().join("child.pid")),
+    );
+    stop(&mut spool, libc::SIGTERM);
+    assert_eq!(ended(&mut spool), 143);
+    gone(leader, child);
+}
+
+#[test]
+fn ctrl_c_ends_what_writing_a_plan_started() {
+    let repo = Repo::plain(&[("Makefile", "test:\n\tsh hold.sh\n")]);
+    holding(&repo);
+    let mut spool = repo.start(&["--write"]);
+    let (leader, child) = (
+        pid(&repo.0.path().join("leader.pid")),
+        pid(&repo.0.path().join("child.pid")),
+    );
+    stop(&mut spool, libc::SIGINT);
+    assert_eq!(ended(&mut spool), 130);
+    gone(leader, child);
+    assert!(!repo.root().join("checks.json").exists());
+}
+
+#[test]
+fn a_second_ctrl_c_does_not_wait() {
+    let repo = Repo::new(
+        json!([{"id":"hold","run":["sh","hold.sh"],"needs":["hold.sh"],"seconds":60}]),
+        &[],
+    );
+    holding(&repo);
+    let mut spool = repo.start(&["--jobs", "1"]);
+    let (leader, child) = (
+        pid(&repo.0.path().join("leader.pid")),
+        pid(&repo.0.path().join("child.pid")),
+    );
+    stop(&mut spool, libc::SIGINT);
+    stop(&mut spool, libc::SIGINT);
+    let code = ended(&mut spool);
+    assert!(code == 130 || code == 128 + libc::SIGINT, "{code}");
+    gone(leader, child);
+}
+
+#[test]
+fn after_ctrl_c_the_next_check_starts_and_what_passed_still_counts() {
+    let repo = Repo::new(
+        json!([
+            {"id":"hold","run":["sh","hold.sh"],"needs":["hold.sh"],"seconds":60},
+            {"id":"quick","run":["true"],"needs":["hold.sh"]}
+        ]),
+        &[],
+    );
+    holding(&repo);
+    let mut spool = repo.start(&["--jobs", "1"]);
+    let (leader, child) = (
+        pid(&repo.0.path().join("leader.pid")),
+        pid(&repo.0.path().join("child.pid")),
+    );
+    stop(&mut spool, libc::SIGINT);
+    assert_eq!(ended(&mut spool), 130);
+    gone(leader, child);
+    let memory = repo.memory();
+    for item in fs::read_dir(memory.join("passed")).unwrap() {
+        let text = fs::read_to_string(item.unwrap().path()).unwrap();
+        assert_eq!(text, "quick\n");
+    }
+    if memory.join("habits.json").exists() {
+        let _: Value =
+            serde_json::from_slice(&fs::read(memory.join("habits.json")).unwrap()).unwrap();
+    }
+    fs::write(repo.0.path().join("go"), "").unwrap();
+    let began = Instant::now();
+    let (ok, said) = repo.check(&[]);
+    assert!(ok, "{said}");
+    assert!(began.elapsed() < Duration::from_secs(10), "{said}");
+    assert_eq!((&said["known"], &said["ran"]), (&json!(1), &json!(1)));
 }

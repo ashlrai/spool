@@ -25,7 +25,7 @@ export type Row={
 }
 
 const makers:Record<string,Owner>={anthropic:'anthropic',claude:'anthropic','claude-code':'anthropic','claude-duet':'anthropic',openai:'openai',codex:'openai','chatgpt-dot':'openai',
-  gemini:'google','gemini-cli':'google',antigravity:'google',grok:'xai',grokbot:'xai',xai:'xai',devin:'cognition',zai:'zai'}
+  gemini:'google','gemini-cli':'google',antigravity:'google',grok:'xai',grokbot:'xai',xai:'xai',devin:'cognition',zai:'zai',meta:'meta',muse:'meta'}
 
 function kindOf(w:WorkerInfo):Kind{
   if(w.kind==='local_api'||(!w.kind&&w.billing==='local'))return 'local'
@@ -41,14 +41,17 @@ export function toolOf(id:string,w:WorkerInfo&Partial<Worker>){
 /** A credit is gone when its window ends. A plan starts over. */
 export const isCredit=(id:string,r:Reading)=>!r.reset_at||!!r.grant_check||id.endsWith('-grant')
 export const readAt=(r:Reading,now:number)=>r.observed_at?'Read '+elapsed(r.observed_at,now).toLowerCase():'Counted by Spool'
-/** What a group may still use by Spool's own count, or nothing where it sets no limit. */
-export function ownLimit(g:Snapshot['groups'][string]|undefined){
+/** What a group may still use of the limit that a person set for Spool. Where the limit of its maker is
+    known, this one counts only once it holds all work back. */
+export function ownLimit(s:Snapshot,id:string){
+  const g=s.groups[id]
   // The largest number the engine can hold stands for no limit.
   if(!g||g.limit>=4294967295||g.limit<=0)return undefined
-  const left=Math.max(0,g.limit-g.used)
+  const left=Math.max(0,g.limit-g.used),known=(w:string)=>!!s.windows[w]&&lastUsed(s.windows[w],s.as_of)!==null
+  if(left&&Object.values(s.workers).some(w=>w.group===id&&w.windows.some(known)))return undefined
   return {share:left*100/g.limit,text:formatNum(left)+' of '+formatNum(g.limit)}
 }
-/** The tightest reading of what a worker draws from, or else the last one. Without any, Spool's own limit. */
+/** The tightest reading of what a worker draws from, or else the last one. Without any, the limit a person set. */
 function leftOf(s:Snapshot,w:WorkerInfo):Left|undefined{
   // An old reading that ran past its end says nothing about what comes next.
   if(w.windows.some(id=>s.windows[id]?.expired&&!s.windows[id].error))return {share:0,text:'0%',at:null,title:'Its credit has ended'}
@@ -58,8 +61,8 @@ function leftOf(s:Snapshot,w:WorkerInfo):Left|undefined{
   }).sort((a,b)=>Number(!!a.old)-Number(!!b.old)||a.left-b.left)
   if(read)return {share:read.left,text:about(read.left),exact:percent(read.left),at:read.old?null:read.at,ends:read.ends,old:read.old,title:meterName(read.id)}
   if(w.windows.length)return {share:null,text:'No reading yet',at:null,old:'Never read'}
-  const g=s.groups[w.group],own=ownLimit(g)
-  return own&&{...own,own:true,at:g.expires_at,ends:true,title:'Spool’s own limit'}
+  const own=ownLimit(s,w.group)
+  return own&&{...own,own:true,at:s.groups[w.group].expires_at,ends:true,title:'Your limit for Spool'}
 }
 
 function workers(s:Snapshot):Row[]{
@@ -81,9 +84,10 @@ const reasons:[RegExp,string,string?][]=[
   [/^disabled by provider/,'Waits for another limit'],
   [/^no eligible grant/,'No credit to use now'],
   [/^quota exhausted in window|paused until/,'Its allowance is used up'],
-  [/^quota exhausted/,'Spool’s own limit is used up','That limit does not start over. The pool file sets it.'],
+  [/^quota exhausted/,'Your limit for Spool is used up','That limit does not start over. The pool file sets it.'],
   [/^expired/,'Its credit has ended'],
   [/disk is full/,'Its disk is full','Compute shows what can go.'],
+  [/rests until/,'Its last calls broke off','It rests for a while. Then one job tries it again.'],
   [/--allow api$/,'Each call costs money','All-in leaves it out. spool queue work --allow api uses it for one shift.'],
   [/--allow/,'Turn on all-in to use it'],
   [/^model requires/,'Its model needs a check','Open Models to check it.'],
@@ -97,12 +101,12 @@ const reasons:[RegExp,string,string?][]=[
   [/billing_mismatch/,'Its billing does not match','Correct the billing of its group in the pool file.'],
   [/target_unconfirmed|--live/,'Its computer is not confirmed','Check now asks it.'],
   [/probe_unsupported/,'It has no check'],
+  [/does not understand$/,'','It goes on by itself once a new version of one of the two fits.'],
   [/inventory_unknown/,'Its models could not be listed'],
   [/probe_failed|invalid_probe/,'The last check failed','Choose Check now to try again.'],
 ]
 /** Why a worker gets no work now: in a few words, and what helps. */
-export function why(s:Snapshot,id:string,w:Worker):[string?,string?]{
-  const state=workerState(s,id,w)
+export function why(s:Snapshot,id:string,w:Worker,state=workerState(s,id,w)):[string?,string?]{
   if(state==='Working'||state==='Ready'||state==='Off')return []
   if(state==='Busy')return [w.slot_limit===1?'Its slot is in use':'All '+w.slot_limit+' slots are in use','It takes more when a call ends.']
   if(state==='Needs sign-in')return [signIn(w.provider,w.peer)]
@@ -113,7 +117,7 @@ export function why(s:Snapshot,id:string,w:Worker):[string?,string?]{
 }
 function reasonOf(said:string):[string?,string?]{
   const [,text,help]=reasons.find(([sign])=>sign.test(said))??[,said?pretty(said):undefined]
-  return [text,help]
+  return [text||said,help]
 }
 /** Why an allowance has no number now. */
 export const unread=(r:Reading)=>reasonOf(r.error??(r.expired?'expired':'stale observation'))[0]!

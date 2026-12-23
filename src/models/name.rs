@@ -263,6 +263,21 @@ fn describe(asked: &Use, said: &[Said], list: Option<&Listed>) -> Value {
     })
 }
 
+/// Who makes the models that get this mark.
+pub fn maker(mark: &str) -> Option<&'static str> {
+    Some(match mark {
+        "claude" => "Anthropic",
+        "openai" => "OpenAI",
+        "gemini" => "Google",
+        "grok" => "xAI",
+        "devin" => "Cognition",
+        "zai" => "Z.ai",
+        "qwen" => "Alibaba",
+        "meta" => "Meta",
+        _ => return None,
+    })
+}
+
 /// The makers' own words for how hard a model thinks.
 pub(super) fn level(effort: &str) -> &str {
     match effort {
@@ -284,7 +299,7 @@ pub(super) struct Name {
 }
 
 /// An ID without its folder, the size of its context and the day it was made.
-pub(super) fn bare(id: &str) -> &str {
+pub fn bare(id: &str) -> &str {
     let id = id.strip_suffix("[1m]").unwrap_or(id);
     let id = id
         .rsplit_once('-')
@@ -337,6 +352,7 @@ pub(super) fn read(id: &str) -> Name {
         "gpt" => ("GPT", "openai"),
         "gemini" => ("Gemini", "gemini"),
         "grok" => ("Grok", "grok"),
+        "muse" => ("Muse", "muse"),
         "swe" => ("SWE", "devin"),
         "glm" => ("GLM", "zai"),
         "qwen" => ("Qwen", "qwen"),
@@ -461,6 +477,7 @@ mod tests {
             ("gemini-4-neon-low", "Gemini 4 Neon low"),
             ("gemini-3.1-pro", "Gemini 3.1 Pro"),
             ("grok-4.7", "Grok 4.7"),
+            ("muse-spark-1.3", "Muse Spark 1.3"),
             ("grok-4.7-fast", "Grok 4.7 fast"),
             ("Grok 4.7 Fast", "Grok 4.7 fast"),
             ("grok-4.7-build-fast", "Grok 4.7 fast"),

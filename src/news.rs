@@ -5,7 +5,7 @@
 use crate::{
     Permissions,
     engine::Engine,
-    lead, meter,
+    lead, meter, offers,
     queue::Queue,
     spec::{Map, Mission, Pool, digest, hash},
     store::{Ledger, lock, now, run_dir, save},
@@ -130,6 +130,14 @@ pub enum Action {
         /// Follow everything Spool knows, including what Spool itself is built on.
         #[arg(long, conflicts_with = "source")]
         all: bool,
+    },
+    /// Look up exact npm, RubyGems or crates.io versions in OSV. No account or pool is needed.
+    Advisories {
+        /// An npm, Bundler or Cargo lockfile. Sends registry names and versions to OSV.
+        lockfile: PathBuf,
+        /// Also report fixed versions listed in each advisory.
+        #[arg(long)]
+        fixes: bool,
     },
     /// Have one worker read the new entries and pick out what matters.
     Read {
@@ -263,6 +271,15 @@ impl News {
         }
     }
 
+    fn finding(&mut self, id: &str) -> Result<&mut Finding> {
+        self.findings
+            .iter_mut()
+            .find(|f| f.id == id)
+            .with_context(|| {
+                format!("finding not found: {id}; run `spool news status` to see findings")
+            })
+    }
+
     fn merge(&mut self, fetched: Fetched) {
         let at = now();
         for (id, page) in fetched.sources {
@@ -274,7 +291,7 @@ impl News {
             if !page.ok {
                 continue;
             }
-            feed.url = page.url;
+            feed.url = safe_url(page.url);
             // Many pages name only the day, so the last reading's own day counts too.
             let since = match feed.read_at {
                 0 => at,
@@ -313,7 +330,7 @@ impl News {
                         // Copied into goals later, where no reader's check applies.
                         title: row.title.chars().filter(|c| !hidden(*c)).collect(),
                         at: row.at,
-                        url: row.url,
+                        url: safe_url(row.url),
                         text: wanted.then_some(row.text),
                         found_at: at,
                         rank: n,
@@ -426,6 +443,7 @@ fn check(pool: &Pool, state: &Path, source: Vec<String>, all: bool) -> Result<Va
         "unknown source, choose from {}",
         SOURCES.iter().map(|s| s.id).collect::<Vec<_>>().join(", ")
     );
+    let chosen = !source.is_empty();
     let ids: Vec<String> = if all {
         SOURCES.iter().map(|s| s.id.into()).collect()
     } else if source.is_empty() {
@@ -449,6 +467,11 @@ fn check(pool: &Pool, state: &Path, source: Vec<String>, all: bool) -> Result<Va
     save(&state.join("news.json"), &news)?;
     let mut view = news.view(pool);
     view["status"] = json!("checked");
+    if !chosen {
+        // The changelogs were read, whatever happens to these pages.
+        view["offers"] =
+            offers::look(pool, state).unwrap_or_else(|error| json!({"error":error.to_string()}));
+    }
     Ok(view)
 }
 
@@ -473,6 +496,14 @@ fn hidden(c: char) -> bool {
         || matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{feff}'
             | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
             | '\u{2060}'..='\u{206f}' | '\u{e0000}'..='\u{e0fff}')
+}
+
+fn safe_url(url: String) -> String {
+    if url.starts_with("https://") && !url.chars().any(|c| hidden(c) || c.is_whitespace()) {
+        url
+    } else {
+        String::new()
+    }
 }
 
 /// The whole of what a reader can say. A link or a hidden character has no
@@ -612,7 +643,8 @@ fn read(pool: &Pool, state: &Path, by: &[String], permissions: &Permissions) -> 
             "Spool runs coding agents headless and in parallel, and routes work by usage left. \
              changes.json holds new entries from official changelogs. factory.json says how Spool \
              uses each tool. Pick the few changes that matter to that use: something will break or \
-             be retired, a limit or price moved, a better model or a feature worth adopting arrived. \
+             be retired, a limit or price moved, an offer gives more usage or credit, a better model \
+             or a feature worth adopting arrived. \
              Skip interface polish and anything unrelated. Fill findings.json with one field, \
              findings: a list of 0–12 objects, most important first. Each has exactly: change (its \
              number), kind (one of {}), summary (what changed, 1–300 characters), advice (what the \
@@ -637,7 +669,9 @@ fn read(pool: &Pool, state: &Path, by: &[String], permissions: &Permissions) -> 
         attempts: 1,
         requires: vec![],
         allow_resources: by.to_vec(),
+        public: false,
         last_time: String::new(),
+        limits: Map::new(),
         revision: None,
     };
     let engine = Engine {
@@ -717,13 +751,7 @@ fn improve(pool: &Pool, state: &Path, id: &str, with: &Template) -> Result<Value
     fs::create_dir_all(state)?;
     let _guard = lock(&state.join("news.lock")).context("changelogs are being updated")?;
     let mut news = News::load(state)?;
-    let f = news
-        .findings
-        .iter_mut()
-        .find(|f| f.id == id)
-        .with_context(|| {
-            format!("finding not found: {id}; run `spool news status` to see findings")
-        })?;
+    let f = news.finding(id)?;
     let name = known(&f.source).map_or(f.source.as_str(), |s| s.name);
     // JSON strings mark exactly where the outside text starts and ends.
     let note = format!(
@@ -795,10 +823,33 @@ pub(crate) fn maintain(
     Ok(out)
 }
 
+pub fn advisories(lockfile: &Path, fixes: bool) -> Result<Value> {
+    let script = transport::with_runtime(SCRIPT);
+    let mut child =
+        transport::isolated_python(&script).context("Python 3.9 or later is required")?;
+    child
+        .arg(if fixes {
+            "--advisory-fixes"
+        } else {
+            "--advisories"
+        })
+        .arg(lockfile);
+    let unfinished = "the advisory check did not finish";
+    let out = transport::run(child, b"", 60_000, 4 * 1024 * 1024).context(unfinished)?;
+    ensure!(out.success, unfinished);
+    let report: Value = transport::object(&out.stdout).context("invalid advisory report")?;
+    if let Some(error) = report["error"].as_str() {
+        anyhow::bail!("{error}");
+    }
+    ensure!(report["version"] == 1, "invalid advisory report");
+    Ok(report)
+}
+
 pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     match action {
         Action::Status => Ok(News::load(state)?.view(pool)),
         Action::Check { source, all } => check(pool, state, source, all),
+        Action::Advisories { lockfile, fixes } => advisories(&lockfile, fixes),
         Action::Read {
             resource,
             permissions,
@@ -808,11 +859,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
             fs::create_dir_all(state)?;
             let _guard = lock(&state.join("news.lock")).context("changelogs are being updated")?;
             let mut news = News::load(state)?;
-            let f = news.findings.iter_mut().find(|f| f.id == id);
-            f.with_context(|| {
-                format!("finding not found: {id}; run `spool news status` to see findings")
-            })?
-            .dismissed = true;
+            news.finding(&id)?.dismissed = true;
             save(&state.join("news.json"), &news)?;
             Ok(news.view(pool))
         }

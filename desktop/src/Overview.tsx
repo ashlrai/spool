@@ -1,6 +1,7 @@
-import { Fragment, useCallback, useMemo, useState } from 'react'
-import { ArrowUpRight, BookOpen, Check, ClipboardCheck, FileDiff, Gauge, Hourglass, ListTodo, MessageSquareText, Plus, RefreshCw } from 'lucide-react'
-import { absolute, clock, count, currentJobs, duration, elapsed, ended, failing, formatNum, headline, jobName, jobSays, needsYou, ownName, recent, running, toReview, views, waiting, waitingJobs, waits, workerName, type Wait } from './model'
+import { Fragment, useCallback, useMemo } from 'react'
+import { ChevronRight, ClipboardCheck, FileDiff, Gauge, Hourglass, ListTodo, MessageSquareText, Plus, RefreshCw } from 'lucide-react'
+import { absolute, clock, count, currentJobs, duration, elapsed, ended, failing, formatNum, headline, jobName, jobSays, ownName, recent, running, toReview, until, views, waiting, waitingJobs, waits, workerName, type Wait } from './model'
+import { useLasting } from './lasting'
 import type { Account, Job, Page, Snapshot } from './types'
 import { roughly } from './accounts'
 import type { App } from './useSpool'
@@ -8,6 +9,7 @@ import { Bars } from './Bars'
 import { atWork, inventory, ownLimit, tally, type Row } from './inventory'
 import { Empty, JobName, MetricBar, SearchBox, Status, useMore, WorkerLabel, WorkerMark, WorkerNames } from './ui'
 import { FleetMap } from './Topology'
+import { asks, Calm, Inbox } from './Inbox'
 import { Loop } from './Loop'
 import { SpoolRack } from './Spools'
 import { doing, WorkingNow } from './Live'
@@ -48,7 +50,7 @@ function Results({app}:{app:App}){
 
 /** One line for all jobs that wait for the same. */
 function WaitLine({wait:{says,worker,first,jobs:{length:n}}}:{wait:Wait}){
-  return <p className="markLine">{worker?<WorkerMark id={worker} size={19}/>:<Hourglass size={16}/>}<span><b>{formatNum(n)+(n===1?' waits ':' wait ')+says}</b>
+  return <p className="markLine">{worker?<WorkerMark id={worker} of="model" size={20}/>:<Hourglass size={16}/>}<span><b>{formatNum(n)+(n===1?' waits ':' wait ')+says}</b>
     {first&&', and '+(n===1?'':'the first ')+'should be done in about '+first.text}</span></p>
 }
 
@@ -57,14 +59,7 @@ export function Home({app,left,panels,customize}:{app:App;left:number;panels:Pan
   const agents=useMemo(()=>inventory(s,null).filter(r=>r.worker&&!r.disabled),[s]),all=useMemo(()=>atWork(s,agents),[s,agents])
   const later=useMemo(()=>waiting(s,s.queue.jobs),[s])
   const pick=useCallback((query:string)=>navigate('agents',query),[navigate]),queue=useCallback(()=>navigate('queue'),[navigate])
-  const {jobs,signIn}=needsYou(s),title=headline(agents.length,jobs+signIn.length,all.length)
-  const needs:[string,()=>void][]=[],busy=running(s)||app.working
-  if(jobs)needs.push([jobs+(jobs===1?' job needs':' jobs need')+' your review.',()=>navigate('queue',s.queue.jobs.some(j=>toReview(s,j))?'review':'')])
-  // Several agents of one account need only one sign-in.
-  const accounts=new Set(signIn.map(id=>s.workers[id].account??workerName(id)))
-  if(accounts.size===1)needs.push([[...accounts][0]+' needs you to sign in again.',()=>app.open({type:'agent',id:signIn[0]})])
-  else if(signIn.length)needs.push([signIn.length+' agents need you to sign in again.',()=>pick('"needs sign-in"')])
-  for(const {words} of Object.values(s.queue.storage??{}))needs.push([words,()=>navigate('compute')])
+  const busy=running(s)||app.working,loop=<Loop app={app} agents={agents} all={all}/>,out=<Summary app={app} left={left}/>
   const sections:Record<Panel,React.ReactNode>={
     map:agents.length>0&&<section aria-label="Fleet map"><div className="sectionHead"><h2>Fleet map</h2><More page="agents" app={app}/></div>
       <FleetMap s={s} onPick={pick} onQueue={queue}/></section>,
@@ -73,17 +68,14 @@ export function Home({app,left,panels,customize}:{app:App;left:number;panels:Pan
     work:<section><div className="sectionHead"><h2>Recent work</h2><More page="queue" app={app}/></div><Results app={app}/></section>,
   }
   return <div className="view">
-    <div className="intro hero">
-      {/* What is counted there stands first among the needs. */}
-      <div><h1>{agents.length&&jobs+signIn.length?<button onClick={needs[0][1]}>{title}</button>:title}</h1>
-        {agents.length?<p>{rangeCount(agents.length,'agent')} on {rangeCount(new Set(agents.map(r=>r.host)).size,'computer')}. <span>{working(agents,all.length)}.</span></p>:
+    {asks(app).length?<Inbox app={app}>{loop}{out}</Inbox>:<div className="intro hero">
+      <div><h1>{headline(agents.length,all.length)}</h1>
+        {agents.length?<><Calm app={app}/><p>{rangeCount(agents.length,'agent')} on {rangeCount(new Set(agents.map(r=>r.host)).size,'computer')}. <span>{working(agents,all.length)}.</span></p></>:
           <><p>Connect an account, or turn one on in Resources.</p>
             <button className="btn primary" onClick={()=>app.open({type:'factory'})}>Connect an account</button></>}
-        <Summary app={app} left={left}/></div>
-      <Loop app={app} agents={agents} all={all}/>
-    </div>
-    {!app.session?.access.trusted&&!app.session?.changed&&<button className="noticeRow" onClick={()=>app.open({type:'access'})}>You can only look at this factory until you trust its pool file. Review access to run agents or check usage.</button>}
-    {needs.length>0&&<div className="needs">{needs.map(([text,go])=><button key={text} className="noticeRow warn" onClick={go}>{text}</button>)}</div>}
+        {out}</div>
+      {loop}
+    </div>}
     {busy&&<WorkingNow app={app} all={all}/>}
     {later.length>0&&<section aria-label="Waiting"><div className="sectionHead"><h2>Waiting</h2><More page="queue" app={app}/></div>
       {later.map(wait=><WaitLine key={wait.says} wait={wait}/>)}</section>}
@@ -109,8 +101,8 @@ function Jobs({app,jobs,name,changes=false}:{app:App;jobs:Job[];name:string;chan
       <td title={absolute(at)}>{works?duration(app.now-at):elapsed(at,app.now)}</td>
     </tr>})}</tbody></table></div>
 }
-/** The first of them, and more on request. */
-function Some({few=50,of,jobs,...rest}:Parameters<typeof Jobs>[0]&{few?:number;of:string}){
+/** The first of them, and more on request. The browser styles every row again when a dialog opens. */
+function Some({few=25,of,jobs,...rest}:Parameters<typeof Jobs>[0]&{few?:number;of:string}){
   const [shown,more]=useMore(few,50,of)
   return <><Jobs jobs={jobs.slice(0,shown)} {...rest}/>{more(jobs.length)}</>
 }
@@ -137,6 +129,7 @@ function Timeline({s,now}:{s:Snapshot;now:number}){
 function queueSays(s:Snapshot):[string,string?]{
   const q=s.queue, at=q.counts.running??0, left=waitingJobs(s), wait=left===1?' waits':' wait'
   if(q.paused)return ['New work is paused','Jobs at work go on, and no other starts.']
+  if(q.hold&&q.hold.until>s.as_of)return ['New jobs wait while a program is updated','Jobs at work go on, for '+until(q.hold.until,s.as_of)+' at the latest.']
   if(failing(s))return ['The queue failed','Spool keeps trying until you stop it: '+failing(s)]
   if(!running(s))return ['The queue is not running',left?count(left,'job')+wait+' for it.':'No job waits.']
   if(!at&&!left)return ['Nothing to do',q.kept?'The queue waits for a job, and runs until you stop it.':'The queue waits for a job.']
@@ -144,8 +137,8 @@ function queueSays(s:Snapshot):[string,string?]{
 }
 export function Work({app,changes=false}:{app:App;changes?:boolean}){
   const s=app.snapshot!, q=s.queue
-  const [filter,setFilter]=useState('All')
-  const [earlier,setEarlier]=useState(false)
+  const [filter,setFilter]=useLasting('queue.filter','All')
+  const [earlier,setEarlier]=useLasting('queue.earlier',false)
   const old=q.jobs.length-currentJobs(s).length
   // What needs a person is always here, also when it is of an earlier pool.
   const list=useMemo(()=>recent(s.queue.jobs.filter(j=>(earlier||j.pool_sha256===s.pool_sha256||toReview(s,j))&&(!changes||j.status==='verified'))),[s,earlier,changes])
@@ -167,6 +160,7 @@ export function Work({app,changes=false}:{app:App;changes?:boolean}){
       {!changes&&<button className="btn" onClick={()=>app.control(q.paused?'resume':'pause')}>{q.paused?'Allow new work':'Pause new work'}</button>}
     </div>
     {!changes&&q.unreadable>0&&<p className="errorBox">{count(q.unreadable,'job')} cannot be read. <code>spool queue status</code> says which.</p>}
+    {!!q.older&&<p className="hint">{count(q.older,'older job')} are not in this list. <code>spool queue status --all</code> shows them.</p>}
     {!changes&&plans>0&&<p className="hint warn">{count(plans,'plan')} of an earlier pool will not start. <code>spool queue status</code> says which.</p>}
     <div className="filterRow">
       {!changes&&<div className="segmented">{Object.entries(parts).map(([id,jobs])=>
@@ -202,8 +196,8 @@ const usedUpSays=(gone:Account[])=>gone.length>1?gone.length+' accounts are used
 export function Usage({app,children,show=true,showRefresh=true}:{app:App;children?:React.ReactNode;show?:boolean;showRefresh?:boolean}){
   const s=app.snapshot!,mix=Object.entries(s.mix.calls),most=Math.max(...mix.map(x=>x[1]))
   const [says,more]=lasts(s,app.now)??[],windows=Object.values(s.windows),read=Math.max(0,...windows.map(r=>r.observed_at??0))
-  const own=Object.entries(s.groups).flatMap(([id,g])=>{
-    const limit=ownLimit(g),workers=Object.keys(s.workers).filter(w=>s.workers[w].group===id)
+  const own=Object.keys(s.groups).flatMap(id=>{
+    const limit=ownLimit(s,id),workers=Object.keys(s.workers).filter(w=>s.workers[w].group===id)
     return limit&&workers.length?[{id,workers,names:workers.map(workerName),...limit}]:[]
   }).sort((a,b)=>a.share-b.share)
   return <div className="view">
@@ -217,9 +211,9 @@ export function Usage({app,children,show=true,showRefresh=true}:{app:App;childre
       <button className="btn" onClick={()=>app.open({type:'factory'})}>Connect an account</button></Empty>}
     {show&&<>
     {windows.length>0&&<SpoolRack s={s} now={app.now}/>}
-    {own.length>0&&<section><div className="sectionHead"><h2>Spool’s own limits</h2></div>
+    {own.length>0&&<section><div className="sectionHead"><h2>Your limits for Spool</h2></div>
       <div className="mixList">{own.map(({id,workers,names,share,text})=><div key={id}>
-        <button className="rowButton inlineName" title={names.join(', ')} onClick={()=>app.navigate('agents','"'+id+'"')}><WorkerMark id={workers[0]} size={19}/>
+        <button className="rowButton inlineName" title={names.join(', ')} onClick={()=>app.navigate('agents','"'+id+'"')}><WorkerMark id={workers[0]} of={names.length<3?'model':'account'} size={20}/>
           <span>{names.length<3?names.join(', '):ownName(id)+', '+names.length+' agents'}</span></button>
         <MetricBar value={share}/><b className={share<=10?'warn':''}>{text} left</b>
       </div>)}</div>
@@ -234,25 +228,24 @@ export function Usage({app,children,show=true,showRefresh=true}:{app:App;childre
 }
 
 export function Community({app}:{app:App}){
-  const [all,setAll]=useState(false)
+  const [all,setAll]=useLasting('community.all',false)
   const catalog=app.catalog
   const challenges=catalog?.challenges.filter(c=>(all||c.status==='open')&&matches(app.query,c.title,c.description,c.id))??[]
   return <div className="view">
-    <div className="intro"><div><h1>Contribute</h1><p>Help test how Spool shares scarce compute.</p></div>
+    <h1>Contribute</h1>
+    <div className="intro"><div><p className="lead">{!catalog?'Reading the challenges…':catalog.open?count(catalog.open,'challenge')+(catalog.open===1?' is':' are')+' open':'No challenge is open'}</p>
+      <p>Test how Spool shares scarce compute, with your own team or another assistant. Spool checks the result on this computer. You share only four numbers and their evidence.</p></div>
       <button className="btn" onClick={()=>app.perform(async()=>{
         const item=await app.call<import('./types').Case|null>({op:'checkCase'})
         if(item)app.open({type:'case',item})
-      })}><ClipboardCheck size={15}/>Check a case</button></div>
-    <div className="communityIntro"><BookOpen size={20}/><div><h3>One public challenge, four numbers</h3>
-      <p>Use your own team or copy a prompt for another assistant. Spool checks the result locally. Share only the numerical case and its replay evidence.</p></div></div>
+      })}><ClipboardCheck size={16}/>Check a case</button></div>
     <div className="filterRow"><div className="segmented">
       <button aria-pressed={!all} onClick={()=>setAll(false)}>Open <span>{catalog?.open}</span></button>
       <button aria-pressed={all} onClick={()=>setAll(true)}>All <span>{catalog?.challenges.length}</span></button>
-    </div><SearchBox app={app} what="challenges"/></div>
-    <div className="challengeList">{challenges.map(c=><button key={c.id} onClick={()=>app.open({type:'challenge',challenge:c})}>
-      <div className="between"><b>{c.title}</b>{c.status==='covered'?<span className="inlineName good"><Check size={14}/>Covered</span>:<ArrowUpRight size={16}/>}</div>
-      <p>{c.description}</p><code>{c.id}</code>
-    </button>)}</div>
+    </div><span className="push"/><SearchBox app={app} what="challenges"/></div>
+    {challenges.length>0&&<div className="challengeList">{challenges.map(c=><button key={c.id} title={c.id} onClick={()=>app.open({type:'challenge',challenge:c})}>
+      <b>{c.title}</b><span>{c.description}</span>{c.status==='covered'&&<span className="good">Covered</span>}<ChevronRight size={16}/>
+    </button>)}</div>}
     {!challenges.length&&<Empty icon={FileDiff} title="No open cases here" body="Review covered examples or try a different search."/>}
   </div>
 }

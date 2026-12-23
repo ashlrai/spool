@@ -19,8 +19,9 @@ export function nativeBridge(root:string,extra:Record<string,string>={}) {
   // Even if Spool is connected on the developer's machine, synthetic Slack
   // threads must never reach a workspace, and the developer's own keys are not
   // part of a test. Windows env names ignore case. What a test builds goes with it.
-  const env={...Object.fromEntries(Object.entries(process.env).filter(([key])=>!/^SPOOL_SLACK_TOKEN$|_API_KEY$/i.test(key))),
-    XDG_CACHE_HOME:join(root,'..','cache'),XDG_CONFIG_HOME:join(root,'..','config')}
+  // An agent that runs the tests stands for a person in them.
+  const env={...Object.fromEntries(Object.entries(process.env).filter(([key])=>!/^SPOOL_(SLACK_TOKEN|WORKER)$|_API_KEY$/i.test(key))),
+    XDG_CACHE_HOME:join(root,'..','cache'),XDG_CONFIG_HOME:join(root,'..','config'),SPOOL_TEST_NOTIFY:join(root,'macos')}
   const child=spawn(bridge,[],{cwd:root,env:{...env,SPOOL_TEST_ENGINE:engine,...extra},stdio:['pipe','pipe','inherit']})
   const pending=new Map<number,Ticket>()
   let seq=0,closing=false

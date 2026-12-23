@@ -15,7 +15,8 @@ cd my-pool
 ```
 
 The first command writes the files and contacts nobody. Enter the new folder before
-running commands that use `pool.json`. Then follow the steps printed by `spool init`.
+running commands that use `pool.json`. Skip the printed `cd` step if you are already
+inside that folder; follow the remaining steps.
 [Start](start.md) shows the whole way with real output.
 
 ## Choose the accounts
@@ -31,8 +32,9 @@ Leave out `--connect` to see what is left of your plans and start nothing.
 | ChatGPT plan with one Codex limit | `codex` | `codex` | |
 | ChatGPT plan with two Codex limits | `codex-dual` | `codex` | |
 | Google plan with Antigravity | `agy` | `agy` | |
-| Grok plan | `grok` | `grok` | [A reader for the usage page](browser.md) |
-| Devin Pro or Max | `devin-pro`, `devin-max` | `devin` | `--devin-workspace`, see [Devin](#devin) |
+| Grok plan | `grok-cli` | `grok` | |
+| Devin Max | `devin-max-cli` | `devin` | `--devin-workspace`, see [Devin](#devin) |
+| Devin Pro | `devin-pro` | `devin` | The same, and [readings of your own](usage.md#devin-from-another-source) |
 | Z.ai coding plan | `glm` | `glm` | `--glm-model`, `ZAI_CODING_PLAN_KEY` |
 | OpenAI credits | `openai` | `openai` | `--openai-model`, a key, [a reader](browser.md) |
 | Anthropic credits | `anthropic` | `anthropic` | `--anthropic-model`, a key, [a reader](browser.md) |
@@ -40,21 +42,22 @@ Leave out `--connect` to see what is left of your plans and start nothing.
 | Another local server, such as LM Studio | | | `--model NAME --port 8000` |
 | More computers | | | `--model NAME --peer ALIAS=MODEL`, see [several computers](three-macs.md) |
 
-A worker whose limits cannot be read gets no work. `spool usage --refresh` says why
-and what to do.
+A worker whose limits cannot be read gets no work, unless [you allow it](usage.md#work-without-a-reading).
+`spool usage --refresh` says why and what to do. On Windows, Grok and Devin Max need the
+profiles `grok`, with [a reader for the usage page](browser.md), and `devin-max`.
 
 `--connect` needs `--all-in`. The pool then lets Spool use a plan to its end, so
 read [what all-in may spend](all-in.md) first. Without both, workers for plans and
 keys stay off, and each account is limited to five calls until you edit the pool.
 
-To give one worker no new calls for a while, and to let it go on later:
+To give one worker no new jobs for a while, and to let it go on later:
 
 ```sh
 spool pool --off codex
 spool pool --on codex
 ```
 
-A call that already runs finishes.
+A call that already runs finishes. The [leader](lead.md#who-answers) may still ask it.
 
 ## See who is signed in
 
@@ -63,7 +66,7 @@ spool access --refresh
 ```
 
 Run it in the folder with your `pool.json`. Spool asks each tool's own status
-command and never starts a sign-in. Antigravity's asks Google. Add `--fleet`
+command, which starts no sign-in. Antigravity's asks Google. Add `--fleet`
 for your other computers.
 
 | Tool | Sign in with | Spool can see |
@@ -73,23 +76,58 @@ for your other computers.
 | Devin CLI | `devin auth login` | `signed_in` or `signed_out` |
 | Antigravity | `agy login` | `signed_in` or `signed_out` |
 | Grok Build | `grok login` | `signed_in` or `signed_out` |
-| Gemini CLI | `gemini`, then `/auth` | `unknown` once it is installed |
-| Cursor, OpenCode, GitHub Copilot, Goose, Qwen Code, Kimi, Kiro, Cline, Droid, Pi, Aider | its own way | `unknown` once it is installed |
+| [Any other agent](#use-any-other-agent) | its own way | `unknown` once it is installed |
 
-Gemini CLI and those in the last row need [a worker added by hand](#use-any-other-agent).
 
 `missing` means the tool is not on the path. `unknown` means it gave no clear
 answer. A sign-in says nothing about the plan, its limits or its models.
 
+Where nobody is signed in, your [inbox](inbox.md) has one entry for the tool and the
+computer. **Sign in** opens a terminal with the tool's own command, also for another
+computer, through SSH. You sign in with the provider. Then Spool asks the tool, the entry
+goes, and the jobs that wait go on. The same without the inbox:
+
+```sh
+spool access --sign-in codex
+spool access --sign-in codex --host studio
+```
+
+This needs macOS, or a Linux with `xdg-terminal-exec`. Elsewhere Spool says which command
+to run yourself.
+
+Codex and Grok can also sign in from [your phone](phone.md). There **Sign in** opens no
+window. The entry shows a code from the tool and opens the page of the provider, and you enter
+the code there yourself. With `--code` the command does the same.
+
 Claude Code also tells when its sign-in ends, however much you use it. `ends_at` is the
-moment from which that can happen. Sign in again before it.
+moment from which that can happen. Seven days before, there is an entry for it too.
 
 Spool also asks by itself. It does so when a call ended and nobody knows why, and now and
 then while `queue work` runs. Where nobody is signed in, no more calls go until somebody
 has signed in, and the jobs that wait for it say so. A key that its provider refuses
 gets one more call after a minute, and then one each hour.
 
-People sign in themselves, on the computer that does the work. Spool copies no
+## When a tool updates itself
+
+Agents update themselves, and a new version may write its answers in another way. So
+Spool tries each new version once, at the same time as it asks who is signed in. The
+installed tool does one made-up job in an empty home folder, and a stand-in on the same
+computer answers in place of its provider. That takes about a second. It needs no
+account, asks no model and costs nothing.
+
+If the worker cannot read the answer, the agent rests, and `spool usage` and the app say
+that its version answers in a way that this Spool does not understand. It is tried again
+every ten minutes while `queue work` runs, and after each `spool access --refresh`. It
+goes on by itself once a new version of the tool or of Spool fits. An
+[`improve`](improve.md) program with `adapters/worker.py` in one of its areas gets the
+defect as its next idea.
+
+This covers Claude Code, also with Z.ai, Codex and Grok Build, on macOS and Linux.
+Antigravity and Devin cannot be led to a stand-in. How a tool behaves on a whole project,
+at a limit or signed out is not tried. On a Mac the tool can reach nothing but the
+stand-in, and nothing can write into your home folder.
+
+People sign in themselves, for each computer that does the work. Spool copies no
 sign-in, opens no credential store and prints no account names.
 
 ## What is special about each
@@ -129,7 +167,7 @@ Devin needs an empty folder it already trusts. Make one outside your projects,
 start `devin` in it once and accept. Then name it:
 
 ```sh
-spool init my-devin --all-in --track devin-max --connect devin \
+spool init my-devin --all-in --track devin-max-cli --connect devin \
   --devin-workspace /absolute/path/to/empty-folder
 ```
 
@@ -138,21 +176,22 @@ worker asks the signed-in CLI whether that exact model is still free, and declin
 job if not. Two other ways:
 
 - `--devin-model UID` uses a model that counts against your plan. Spool then needs
-  [readings of its limits](usage.md#devin). On-demand credits can still be charged
+  [readings of its limits](usage.md#devin-from-another-source). On-demand credits can still be charged
   when a plan runs out, so check that setting with Devin.
 - `--devin-preview UID` with `--follow-models` tries another model for as long as
-  it is free.
+  Devin lists it as free.
 
 Its models sometimes think for minutes and end without a word. The worker then asks for
 the answer once more in the same session, so that the thinking is not lost.
 
-`spool providers --refresh` lists the models of your plan by price. Spool never
-starts Devin Cloud.
+`spool providers --refresh` lists the models of your plan by price. This worker never
+starts Devin Cloud. [Another one](hosted.md#devin) can.
 
 ### Grok Build
 
 The worker uses the installed CLI. What is left of the week comes from
-[the usage page](browser.md), so Grok gets work only while that reader runs.
+[its own screen](usage.md#grok-and-devin-max). While that cannot be read, Grok still gets
+work until it says that the week is used up.
 
 ### Muse Code
 
@@ -165,9 +204,13 @@ spool init my-pool --connect muse --project /absolute/path/to/repository
 It is started as `muse exec --json` in a copy of your project, inside Spool's fence and without
 its own sandbox, because macOS starts none inside another. Spool reads its steps, its model and
 its tokens, and tells apart that it is not signed in and that its plan is used up. Contributor
-mode is off for these calls, so Meta does not train on them. To choose a model, add
-`"--model", "muse-spark-1.3"` and `"--reasoning-effort", "high"` before `{prompt}` in
-`pool.json`.
+mode is off for these calls, so Meta does not train on them. With it, Meta gives you more
+usage for the same plan. [Choose its model](#choose-its-model) in `pool.json`.
+
+With `--track muse` in the same command, Spool reads what is left of the plan for these hours
+and for the week, and gives Muse Code work only while there is something. It asks
+`muse serve`, which costs no prompt. Meta calls that part of its protocol experimental. Without
+`--track` it gets 20 calls.
 
 All of this follows [Meta's documentation](https://dev.meta.ai/docs/muse-code) and the
 [protocol it publishes](https://github.com/meta-models/muse-code-sdk). It was tried with a
@@ -176,19 +219,87 @@ stand-in, and not yet with an account.
 ### Z.ai coding plan
 
 The worker is Claude Code, pointed at Z.ai for that one call. Your own Claude
-settings stay as they are. Use the key of the coding plan, not one of the paid API.
+settings stay as they are. The plan has a key of its own, which is not one of the paid
+API. Press **Connect** in its row of the resource pool: Spool opens the page, you copy
+the key under Plan Overview of your Personal Coding Plan and paste it, and the row shows
+what is left. In a terminal, [`spool vault set ZAI_CODING_PLAN_KEY`](vault.md) keeps it.
 `python3 -I glm_usage.py --fetch --summary` shows both limits.
 
 ### API credits
 
+**Connect** in the row of an organization opens the page where you make a key for it.
+Then you enter [what is left of its credit](usage.md#credits-that-expire).
 Keys come from the environment or [the vault](vault.md), and on
 [another computer](three-macs.md#use-a-coding-agent-there) from its own environment.
 OpenAI needs `OPENAI_API_KEY` and `OPENAI_ORGANIZATION_ID`, and may need
 `OPENAI_PROJECT_ID`. Anthropic needs `ANTHROPIC_API_KEY` and `ANTHROPIC_WORKSPACE_ID`.
-A key for xAI, `XAI_API_KEY`, works with the worker `xai`, which you add
-[by hand](protocol.md#the-pool).
+`XAI_API_KEY` works with the worker `xai`, and `META_API_KEY` for Meta's Muse models with
+the worker `meta`. You add these two [by hand](protocol.md#the-pool).
+
+OpenAI refuses Codex for an organization with promotional credit. The worker `openai`
+asks the API itself, and that works.
+
+Claude Code can work for an organization at Anthropic without a key that you copy. Sign it
+in once more, with a folder of its own, so that your plan stays as it is:
+
+```sh
+CLAUDE_CONFIG_DIR=~/.claude-organization ANTHROPIC_CONFIG_DIR=~/.claude-organization claude auth login --console
+```
+
+[It opens the browser](https://code.claude.com/docs/en/authentication), where you choose
+the organization. The worker belongs into a group with the billing `credit`:
+
+```json
+{"group": "anthropic", "units": 1, "context_bytes": 65536, "env": ["HOME"],
+ "command": ["python3", "-I", "worker.py", "claude", "--console", "~/.claude-organization",
+             "--model", "claude-sonnet-5-6", "--allow-remote", "--replace"]}
+```
+
+It gets no tools and answers at once, so there is a most that a call can cost. Claude Code
+asks up to three more times when an answer is longer than `--max-tokens`, which is 32768
+unless you set it. So much has to be left of the credit, and what a call did not need comes
+back.
+
+An organization can also reach a spending limit that it set itself. Anthropic then says
+until when it refuses every call, and Spool waits until that day. If it says that the
+balance is too low, Spool pauses the account and tries it again later.
 
 A provider may go on charging after credits run out. Set a hard limit there.
+
+### An account that shares its traffic
+
+Some makers give more usage to an account if they may keep what it gets and train on it.
+**Mark such an account**, because Spool cannot see what you agreed to:
+
+```json
+"openai-shared": {"billing": "credit", "slots": 2, "limit": 100000, "shared": true}
+```
+
+It then gets a job only if both are true:
+
+- The [mission](protocol.md#the-mission) says `"public": true`. The [loop of
+  improvements](improve.md) says so by itself for a public repository.
+- GitHub answers that everybody can read the repository that `origin` names. Spool asks
+  with your `gh` when you add or start the job. No answer means no.
+
+Everything else goes to other accounts or waits: private repositories, folders without
+one, talks with your [leader](lead.md), and a change that you sent back with a remark.
+What you have not pushed yet goes along with a public job, and so do a
+[note](queue.md#steer-a-job-with-a-note) for its agent and what its checks print.
+
+OpenAI does this for single projects. Give that project a key of its own, and name it in the
+worker beside your usual one:
+
+```json
+"openai-shared": {"group": "openai-shared", "units": 1, "context_bytes": 262144,
+  "command": ["python3", "-I", "/absolute/path/to/worker.py", "openai", "--allow-remote",
+              "--model", "MODEL", "--key", "OPENAI_SHARED_KEY"],
+  "env": ["OPENAI_SHARED_KEY"]}
+```
+
+`spool vault set OPENAI_SHARED_KEY --for api.openai.com` keeps the key. An action has to name
+the worker too. What goes beyond the daily amount is charged, so set a budget for the project
+there. [A limit of yours](usage.md#limits-of-your-own) can say how many calls it gets in a day.
 
 ### Local models
 
@@ -196,6 +307,20 @@ Spool asks the server on this computer only, without a password. That server can
 still pass requests on, so switch its cloud features off. If answers of an Ollama
 model cannot be used, add `"--response-schema"` to the worker's `command`, which asks
 for a fixed form of answer, or `"--no-think"`, which asks for a direct one.
+
+Ollama can run only while a job needs it. Give the worker a port that nothing else
+uses, and the folder with the models:
+
+```json
+"command": ["python3", "-I", "/absolute/path/to/worker.py", "ollama", "--model", "NAME",
+            "--port", "11435", "--models", "~/.ollama/models"]
+```
+
+When nothing answers on that port, the worker starts Ollama there, with room for 65,536
+tokens in each request. It ends about eight minutes after the last answer. Between jobs
+the model then takes space on the disk only. A server that somebody else started is used
+and never ended. On Windows the server ends with each call, so every job loads the model
+again.
 
 ## Let an agent use its own tools
 
@@ -310,20 +435,27 @@ spool pool --connect opencode --project /absolute/path/to/repository
 | [Aider](https://aider.chat/docs/install.html) | `aider` | Yes, 0.86.2 |
 | [Pi](https://github.com/earendil-works/pi) | `pi` | Yes, 1.11.0 |
 | [Cline](https://docs.cline.bot/usage/cli-overview) | `cline` |  |
-| [Kilo Code](https://kilo.ai/docs/code-with-ai/platforms/cli) | `kilo` |  |
+| [Kilo Code](https://kilo.ai/docs/code-with-ai/platforms/cli) | `kilo` | Yes, 7.11.2 |
 | [Kiro](https://kiro.dev/docs/cli) | `kiro` |  |
 | [Kimi Code](https://moonshotai.github.io/kimi-code/) | `kimi` |  |
-| [Qwen Code](https://qwenlm.github.io/qwen-code-docs/) | `qwen-code` |  |
-| [Mistral Vibe](https://docs.mistral.ai/vibe/code/overview) | `vibe` |  |
+| [Qwen Code](https://qwenlm.github.io/qwen-code-docs/) | `qwen-code` | Yes, 0.31.0 |
+| [Mistral Vibe](https://docs.mistral.ai/vibe/code/overview) | `vibe` | Yes, 3.2.8 |
 | [Droid](https://docs.factory.ai/cli/getting-started/quickstart) | `droid` |  |
 | [Auggie](https://docs.augmentcode.com/cli/overview) | `auggie` |  |
 | [Junie](https://junie.jetbrains.com/docs/junie-cli.html) | `junie` |  |
 | [Amp](https://github.com/tao12345666333/amp-acp) | `amp` |  |
 | [Hermes](https://hermes-agent.nousresearch.com/docs/) | `hermes` |  |
-| [OpenHands](https://docs.openhands.dev/openhands/usage/cli/installation) | `openhands` |  |
+| [OpenHands](https://docs.openhands.dev/openhands/usage/cli/installation) | `openhands` | Yes, 1.16.0 |
 | [GitLab Duo](https://docs.gitlab.com/user/gitlab_duo_cli/) | `duo` |  |
-| [Continue](https://docs.continue.dev/cli/headless-mode) | `continue` |  |
+| [Continue](https://docs.continue.dev/cli/headless-mode) | `continue` | Yes, 1.5.47 |
 | [Warp](https://docs.warp.dev/reference/cli/) | `warp` |  |
+| [OpenClaw](https://docs.openclaw.ai/cli/agent) | `openclaw` |  |
+| [Crush](https://github.com/charmbracelet/crush) | `crush` |  |
+| [Qoder](https://docs.qoder.com/cli/acp) | `qoder` |  |
+| [CodeBuddy](https://www.workbuddy.ai/docs/cli/acp) | `codebuddy` |  |
+| [IBM Bob](https://bob.ibm.com/docs/shell/features/acp) | `ibm-bob` |  |
+| [Poolside](https://github.com/poolsideai/pool) | `poolside` |  |
+| [Stakpak](https://github.com/stakpak/agent) | `stakpak` |  |
 
 This contacts nobody. If the program or its settings are missing, it says what to do. Spool
 cannot see what is left of these plans, so each agent gets 20 calls. Then raise its `limit`
@@ -333,25 +465,36 @@ or [WSL2](#on-windows).
 An agent that was not tried is started the way its maker documents, and nobody here has seen
 it finish a job. [Hand in its first run](#hand-in-a-first-run) if it works for you.
 
+### Choose its model
+
+An agent works with the model of its own settings. Muse Code, OpenCode, Goose, Aider and Pi
+also take one from the pool. Put it before `--` in the worker's `command` in `pool.json`:
+
+```json
+["--model", "muse-spark-1.3", "--effort", "high", "--", "muse", "exec"]
+```
+
+`--effort` says how hard to think, in the agent's own word. Muse Code, Aider and Pi take it.
+
 ### Connect one by hand
 
 An agent that is not in the table works too. For one that speaks the
-[Agent Client Protocol](https://agentclientprotocol.com), such as Crush, add these three parts
+[Agent Client Protocol](https://agentclientprotocol.com), add these three parts
 to `pool.json`:
 
 ```json
 {
-  "groups": {"crush": {"billing": "subscription", "slots": 1, "limit": 20}},
+  "groups": {"my-agent": {"billing": "subscription", "slots": 1, "limit": 20}},
   "resources": {
-    "crush": {
-      "group": "crush", "units": 1, "context_bytes": 65536, "probe": true, "env": ["HOME"],
+    "my-agent": {
+      "group": "my-agent", "units": 1, "context_bytes": 65536, "probe": true, "env": ["HOME"],
       "command": ["python3", "-I", "/absolute/path/to/worker.py", "acp", "--allow-remote",
                   "--project", "/absolute/path/to/repository",
-                  "--keep", "~/.config/crush", "--keep", "~/.local/share/crush",
-                  "--", "crush", "acp"]
+                  "--keep", "~/.config/my-agent",
+                  "--", "my-agent", "acp"]
     }
   },
-  "actions": {"crush": {"writer": "crush"}}
+  "actions": {"my-agent": {"writer": "my-agent"}}
 }
 ```
 
@@ -360,7 +503,8 @@ calls in all. [Others](usage.md#limits-of-your-own) start over each week or mont
 
 An agent without the protocol works too, if it takes a task and does it in the current
 folder. Write `command` in place of `acp`. It gets the task on standard input, or where one
-of its arguments says `{prompt}`. Spool reads the answer, the model and the tokens from the
+of its arguments says `{prompt}`. The worker's `--model` and `--effort` go where they say
+`{model}` and `{effort}`. Without them, the argument before goes too. Spool reads the answer, the model and the tokens from the
 events of Claude Code, Codex, OpenCode, Pi and Muse Code. From any other it takes the last
 lines as its answer.
 
@@ -384,11 +528,11 @@ Spool puts [a fence](../adapters/fence.py) of its own around them:
   agent itself is still there, and it may not ask.
 - A key in the agent's own settings is still spent. Let the `billing` of its group say who
   pays.
-- On [another computer](three-macs.md#use-a-coding-agent-there), put `fence.py` beside
-  `worker.py`, write `--keep .cursor` without the `~/`, and leave out `env` and `{prompt}`.
+- On [another computer](three-macs.md#use-a-coding-agent-there), write `--keep .cursor`
+  without the `~/`, and leave out `env` and `{prompt}`.
 
-`spool init` writes both files, and an update
-[renews them](releases.md#what-an-update-brings-to-your-pool).
+`spool init` writes `worker.py` and `fence.py`, and `spool peer` does so on another
+computer. An update [renews them](releases.md#what-an-update-brings-to-your-pool).
 
 Gemini CLI 0.74.1 started here but did no work, because Google turned down the personal account
 it was signed in to.
@@ -410,6 +554,21 @@ an account.
 An agent that is missing is one more line in `adapters/agents.json`: how it is started, the
 folders with its settings, its documentation and [its mark](../desktop/public/brands/NOTICE.txt).
 Do not go around a sign-in, a limit or anybody's terms for it.
+
+### Go on from another app
+
+These apps give every task a Git worktree of its own. For Spool that is a project like any
+other. Connect an agent with the folder of a workspace, and it starts from the commits there.
+
+| App | Where its workspaces are |
+| --- | --- |
+| [Conductor](https://www.conductor.build/docs/concepts/git-worktrees) | `~/conductor/workspaces` |
+| [Paradev](https://docs.paradev.com/migrate-from-conductor) | `~/.paradev/worktrees` |
+| [Emdash](https://github.com/generalaction/emdash) | `~/emdash/worktrees` |
+| [T3 Code](https://github.com/pingdotgg/t3code) | `~/.t3/worktrees` |
+
+Changes that are not committed stay where they are. A folder that you chose yourself in the
+app's settings works as well.
 
 ### Agents that cannot be used this way
 

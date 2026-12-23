@@ -120,18 +120,20 @@ pub struct Workspace {
     pub found: bool,
 }
 
+/// A pool goes by its folder, or by its file if that has a name of its own.
+pub fn called(pool: &Path) -> String {
+    let name = match pool.file_name() {
+        Some(file) if file == "pool.json" => pool.parent().and_then(Path::file_name),
+        _ => pool.file_stem(),
+    };
+    let name = name.and_then(|name| name.to_str());
+    name.unwrap_or("Spool").into()
+}
+
 impl Workspace {
     pub fn open(path: &Path) -> Result<Self> {
         let file = Self::find(path)?;
-        let dir = file.parent().context("Missing pool directory")?;
-        let name = if file.file_name().is_some_and(|f| f == "pool.json") {
-            dir.file_name()
-        } else {
-            file.file_stem()
-        }
-        .and_then(|n| n.to_str())
-        .unwrap_or("Spool")
-        .to_string();
+        let name = called(&file);
         let token = Self::fingerprint(&file, &read_limited(&file)?);
         Ok(Self {
             file,
@@ -185,6 +187,14 @@ impl Workspace {
     pub fn flags(&self, args: &mut Vec<&str>) {
         if self.access.all_in {
             args.push("--all-in");
+        }
+    }
+
+    /// Who gave all-in lets the leader act, too.
+    pub fn leads(&self, args: &mut Vec<&str>) {
+        self.flags(args);
+        if self.access.all_in {
+            args.push("--act");
         }
     }
 

@@ -22,7 +22,6 @@ if not globals().get("READY"):
     _runtime = runpy.run_path(str(Path(__file__).resolve().with_name("runtime.py")))
     globals().update((key, _runtime[key]) for key in _runtime if not key.startswith("_"))
 
-WINDOWS = os.name == "nt"
 MAC = sys.platform == "darwin"
 DEADLINE = 18
 CLEANUP = 2  # Time kept for a late probe to stop its CLI and still report.
@@ -77,9 +76,15 @@ def computer_use():
     noca = executable("noca") is not None
     chatgpt = False
     if MAC:
+        roots = [Path("/Applications")]
+        try:
+            roots.append(Path.home() / "Applications")
+        except RuntimeError:
+            pass
+
         def installed(name):
             return any(present(parent / (name + ".app") / "Contents/Info.plist")
-                       for parent in (Path("/Applications"), Path.home() / "Applications"))
+                       for parent in roots)
         freefall |= installed("Freefall")
         chatgpt = installed("ChatGPT")
     elif WINDOWS:
@@ -173,7 +178,10 @@ def run(exe, args, cwd, deadline, *, limit=MAX_HELP, profile=None, wait=4):
 
 def help_fields(text, usage):
     plain = re.sub(r"\x1b\[[0-9;]*m", "", text).replace("\r\n", "\n")
-    require(re.search(r"(?im)^usage:\s*" + re.escape(usage) + r"(?:[ \t]|$)", plain))
+    tool, *rest = usage.split(" ", 1)
+    head = re.escape(tool) + (r"(?:\.(?:exe|cmd))?" if WINDOWS else "")
+    tail = re.escape(" " + rest[0]) if rest else ""
+    require(re.search(r"(?im)^usage:\s*" + head + tail + r"(?:[ \t]|$)", plain))
     flags = set(re.findall(r"(?m)^[ \t]{1,8}(?:-[A-Za-z],\s*)?--([a-z][a-z0-9-]*)(?=[\s=<\[]|$)", plain))
     headings = {"commands:", "subcommands:"}
     if usage == "devin":
@@ -189,15 +197,11 @@ def help_fields(text, usage):
     return flags, commands
 
 
-def unique(pairs):
+def active_count(body):
     def invalid():
         raise Invalid()
 
-    return unique_pairs(pairs, invalid)
-
-
-def active_count(body):
-    rows = json.loads(body, object_pairs_hook=unique, parse_constant=lambda _: require(False))
+    rows = decode_object(body.encode("utf-8"), 256 * 1024, invalid, object_only=False)
     require(isinstance(rows, list) and len(rows) <= MAX_SESSIONS)
     seen = set()
     for row in rows:

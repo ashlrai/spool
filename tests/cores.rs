@@ -13,7 +13,8 @@ use std::{
 };
 
 /// Says how it was started, and takes a moment.
-const NOTE: &str = r#"echo "$0 $SPOOL_CORES $(($(ps -o nice= -p $$)))" >> "$LOG"; "#;
+/// `ps` would tell its priority too, but not in a sandbox.
+const NOTE: &str = r#"echo "$0 $SPOOL_CORES $(perl -e 'print getpriority 0, 0')" >> "$LOG"; "#;
 
 struct Place(tempfile::TempDir);
 
@@ -131,9 +132,8 @@ fn until(what: &str, done: impl Fn() -> bool) {
 
 /// The priority of this very test, which everything it starts inherits.
 fn nice() -> i32 {
-    let pid = std::process::id().to_string();
-    let out = Command::new("ps")
-        .args(["-o", "nice=", "-p", &pid])
+    let out = Command::new("perl")
+        .args(["-e", "print getpriority 0, 0"])
         .output();
     let out = String::from_utf8(out.unwrap().stdout).unwrap();
     out.trim().parse().unwrap()
@@ -239,4 +239,48 @@ fn a_job_that_waits_for_cores_does_not_keep_its_agent() {
     let check = format!("check 1 {nice}");
     let worker = format!("worker  {nice}");
     assert_eq!(log, [&*check, &check, &check, &check, &worker, &worker]);
+}
+
+#[test]
+fn zero_given_cores_does_not_make_ci_wait_for_shared_cores() {
+    let place = Place::new();
+    place.json("pool", &["compute", "--cores", "1"]);
+    let _core = place.hold("0");
+    let mut ci = Command::new(env!("CARGO_BIN_EXE_spool"));
+    place.set(&mut ci, "app", &["check", "--all"]);
+    let mut child = ci
+        .env("CI", "true")
+        .env("SPOOL_CORES", "0")
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    let done = loop {
+        if child.try_wait().unwrap().is_some() {
+            break true;
+        }
+        if start.elapsed() > Duration::from_secs(5) {
+            let _ = child.kill();
+            break false;
+        }
+        thread::sleep(Duration::from_millis(20));
+    };
+    assert!(done, "CI check with SPOOL_CORES=0 waited for shared cores");
+    assert_eq!(end(child)["ran"], 2);
+}
+
+#[test]
+fn falsy_ci_env_still_gives_way_and_waits_for_shared_cores() {
+    let place = Place::new();
+    place.json("pool", &["compute", "--cores", "1"]);
+    let core = place.hold("0");
+    let mut check = Command::new(env!("CARGO_BIN_EXE_spool"));
+    place.set(&mut check, "app", &["check", "--all"]);
+    let waits = check.env("CI", "false").spawn().unwrap();
+    let spool = || place.json("pool", &["compute"])["spool"].clone();
+    until("waiting check", || spool()["work_waits"] == true);
+    assert!(place.log().is_empty());
+    drop(core);
+    assert_eq!(end(waits)["ran"], 2);
+    let start = format!("check 1 {}", nice().max(5));
+    assert_eq!(place.log(), [&*start, "end", &*start, "end"]);
 }

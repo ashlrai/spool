@@ -424,7 +424,7 @@ fn ignores_aliased_or_inconsistent_receipts_without_leaking_their_contents() {
     let p = Fleet::new();
     let malformed = p.save("PRIVATE_malformed", &json!({"private":"PRIVATE_contents"}));
     fs::write(malformed.join("record.json"), b"{PRIVATE").unwrap();
-    for i in 0..9 {
+    for i in 0..10 {
         let id = format!("bad_{i}");
         let mut rec = one(&id, &p.current, p.now);
         match i {
@@ -436,6 +436,7 @@ fn ignores_aliased_or_inconsistent_receipts_without_leaking_their_contents() {
             5 => rec["events"][2]["detail"]["models"] = json!({"a":"PRIVATE arg"}),
             6 => rec["events"][2]["detail"]["billing"] = json!({"PRIVATE":"api"}),
             7 => rec["events"][2]["detail"]["family"] = json!("PRIVATE kind"),
+            8 => rec["events"][2]["detail"]["billing"] = json!({"a":"api"}),
             _ => rec["events"][4]["event"] = json!("unknown_thing"),
         }
         p.save(&id, &rec);
@@ -445,7 +446,7 @@ fn ignores_aliased_or_inconsistent_receipts_without_leaking_their_contents() {
     p.save("good", &one("good", &p.current, p.now));
     let r = p.analytics(&[]);
     assert_eq!(r["coverage"]["records"], 1);
-    assert_eq!(r["coverage"]["unreadable"], 11);
+    assert_eq!(r["coverage"]["unreadable"], 12);
     assert_eq!(r["workload"]["calls"], 1);
     assert_eq!(r["workload"]["verified"], 1);
 }
@@ -532,6 +533,29 @@ fn a_blocked_runs_directory_is_named_with_the_next_step() {
     assert!(text.contains("runs is not a directory. Move it"), "{text}");
     assert!(!text.contains("PRIVATE"));
     fs::rename(&runs, p.root.path().join("moved")).unwrap();
+    assert_eq!(p.analytics(&[])["workload"]["calls"], 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlinked_runs_directory_is_named_as_a_link_with_the_next_step() {
+    let p = Fleet::new();
+    let target = p.root.path().join("target_runs");
+    let runs = p.root.path().join(".spool/runs");
+    fs::create_dir(&target).unwrap();
+    fs::create_dir(p.root.path().join(".spool")).unwrap();
+    std::os::unix::fs::symlink(&target, &runs).unwrap();
+    let out = p.cli(&["analytics"]);
+    assert!(!out.status.success());
+    let text = format!("{out:?}");
+    assert!(
+        text.contains(
+            "runs is a symbolic link, not a directory. Replace it with its target, then retry"
+        ),
+        "{text}"
+    );
+    fs::remove_file(&runs).unwrap();
+    fs::rename(&target, &runs).unwrap();
     assert_eq!(p.analytics(&[])["workload"]["calls"], 0);
 }
 
@@ -783,7 +807,9 @@ fn the_work_of_each_account_model_and_kind_has_its_price() {
     let plan = &spend["accounts"]["plan"];
     let expected = json!({"calls":2,"tokens":10*M+M/5,"input_tokens":3*M,"cached_tokens":4*M,
         "written_tokens":3*M,"output_tokens":M/5,"thinking_tokens":M/10,"from_cache_bps":4000,
-        "included_micro_usd":12_900_000,"finished":1,"added_lines":30,"removed_lines":10});
+        "included_micro_usd":12_900_000,"finished":1,"added_lines":30,"removed_lines":10,
+        "per_finished_micro_usd":12_900_000,"lost_micro_usd":8_000_000,
+        "per_finished_added_lines":30,"per_finished_removed_lines":10});
     assert_eq!(*plan, expected);
     assert_eq!(spend["jobs"]["fix"], *plan);
     let same = [
@@ -793,18 +819,26 @@ fn the_work_of_each_account_model_and_kind_has_its_price() {
         &spend["days"][1],
     ];
     assert!(same.iter().all(|row| row["from_cache_bps"].is_u64()));
-    let key = json!({"calls":1,"tokens":M/50,"output_tokens":M/50,"cached_tokens":0,"paid_micro_usd":100_000});
+    let key = json!({"calls":1,"tokens":M/50,"output_tokens":M/50,"cached_tokens":0,
+        "paid_micro_usd":100_000,"lost_micro_usd":100_000});
     assert_eq!(spend["accounts"]["key"], key);
     let other = &spend["jobs"]["other"];
     assert_eq!(
         (&other["paid_micro_usd"], &other["credit_micro_usd"]),
         (&json!(100_000), &json!(500_000))
     );
+    // Whoever pays, the price is the same, so these two can count all of it.
+    let total = &spend["total"];
+    assert_eq!(
+        (&total["per_finished_micro_usd"], &total["lost_micro_usd"]),
+        (&json!(13_500_000), &json!(8_600_000))
+    );
     let models = spend["models"].as_array().unwrap();
     let models: Vec<_> = models
         .iter()
         .map(|m| {
             (
+                m["name"].as_str().unwrap(),
                 &m["model"],
                 &m["effort"],
                 m["calls"].as_u64(),
@@ -820,11 +854,12 @@ fn the_work_of_each_account_model_and_kind_has_its_price() {
     assert_eq!(
         models,
         [
-            (&haiku, &high, Some(2), Some(7_900_000)),
-            (&opus, &Value::Null, Some(1), Some(5_000_000)),
-            (&haiku, &Value::Null, Some(2), None),
+            ("Haiku 4.5 high", &haiku, &high, Some(2), Some(7_900_000)),
+            ("Opus 4.5", &opus, &Value::Null, Some(1), Some(5_000_000)),
+            ("Haiku 4.5", &haiku, &Value::Null, Some(2), None),
         ]
     );
+    assert_eq!(spend["models"][0]["mark"], "claude");
     for (outcome, micros) in [("passed", 4_900_000), ("failed_check", 8_000_000)] {
         assert_eq!(spend["outcomes"][outcome]["included_micro_usd"], micros);
     }
@@ -834,7 +869,7 @@ fn the_work_of_each_account_model_and_kind_has_its_price() {
     let each = &spend["per_finished_change"];
     let expected = json!({"finished":1,"tokens":10*M+M/5,"input_tokens":3*M,"cached_tokens":4*M,
         "written_tokens":3*M,"output_tokens":M/5,"thinking_tokens":M/10,
-        "included_micro_usd":12_900_000,"added_lines":30,"removed_lines":10});
+        "included_micro_usd":12_900_000,"lost_micro_usd":8_000_000,"added_lines":30,"removed_lines":10});
     assert_eq!(*each, json!({"fix":expected}));
     let days = spend["days"].as_array().unwrap();
     assert_eq!(
@@ -877,7 +912,8 @@ fn a_call_without_a_price_says_why_and_is_in_no_average() {
         (
             "helper",
             json!({}),
-            json!({"used":[own,{"model":"new-1","input":3},{"model":"new-1","input":1,"fast":true}],"effort":"high"}),
+            json!({"used":[own,{"model":"new-1","input":3},{"model":"new-1","input":1,"fast":true}],
+                "model":"claude-haiku-4-5","effort":"PRIVATE effort"}),
             "No price for new-1.",
         ),
         (
@@ -921,7 +957,11 @@ fn a_call_without_a_price_says_why_and_is_in_no_average() {
 
     let spend = p.analytics(&[])["spend"].take();
     let total = json!({"calls":10,"unpriced_calls":6,"finished":7,"added_lines":180,"removed_lines":60,
-        "tokens":2*M+74,"input_tokens":2*M+9,"included_micro_usd":M});
+        "tokens":2*M+74,"input_tokens":2*M+9,"included_micro_usd":M,
+        // Of seven, four have no price, and two ran at home for nothing.
+        "per_finished_micro_usd":M/3,
+        // And one is older than the counting of lines.
+        "per_finished_added_lines":30,"per_finished_removed_lines":10});
     assert_eq!(spend["total"], total);
     assert_eq!(
         spend["summary"],
@@ -943,6 +983,7 @@ fn a_call_without_a_price_says_why_and_is_in_no_average() {
                 m["fast"] == true,
                 &m["tokens"],
                 &m["unpriced_calls"],
+                m["finished"].as_u64(),
             )
         })
         .collect();
@@ -950,11 +991,12 @@ fn a_call_without_a_price_says_why_and_is_in_no_average() {
     assert_eq!(
         models,
         [
-            ("claude-haiku-4-5", false, &json!(2 * M), one),
-            ("claude-haiku-4-5", true, &json!(7), one),
-            ("new-1", false, &json!(3), one),
-            ("new-1", true, one, one),
-            ("vendor/model", false, &Value::Null, one),
+            ("claude-haiku-4-5", false, &json!(2 * M), one, Some(2)),
+            ("claude-haiku-4-5", true, &json!(7), one, Some(1)),
+            // They only helped, so the job is not theirs.
+            ("new-1", false, &json!(3), one, None),
+            ("new-1", true, one, one, None),
+            ("vendor/model", false, &Value::Null, one, Some(1)),
         ]
     );
     for outcome in ["answered", "bad_answer", "failed_check"] {

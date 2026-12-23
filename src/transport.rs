@@ -3,8 +3,12 @@
 
 use crate::storage::Folder;
 use anyhow::{Context, Result, ensure};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{
+    OnceLock,
+    atomic::{AtomicBool, Ordering},
+};
 
 #[cfg(unix)]
 mod unix;
@@ -14,6 +18,43 @@ mod windows;
 pub(crate) use unix::ended;
 #[cfg(windows)]
 pub(crate) use windows::{ended, wait_stdio};
+
+/// While `spool check` runs, Ctrl-C and SIGTERM end every command it started.
+pub(crate) struct Watch;
+
+impl Watch {
+    pub(crate) fn begin() -> Self {
+        #[cfg(unix)]
+        unix::watch();
+        Self
+    }
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        unix::unwatch();
+    }
+}
+
+pub(crate) fn interrupted() -> bool {
+    #[cfg(unix)]
+    {
+        unix::interrupted()
+    }
+    #[cfg(windows)]
+    {
+        false
+    }
+}
+
+/// Leave with the code a shell expects, if a signal asked `spool check` to stop.
+pub(crate) fn leave_if_interrupted() {
+    #[cfg(unix)]
+    if let Some(code) = unix::interrupt_code() {
+        std::process::exit(code);
+    }
+}
 
 // Use the standard local installer name when generating commands. Literal
 // commands supplied by operators, including SSH argv, are never rewritten.
@@ -49,27 +90,25 @@ pub(crate) fn with_runtime_bytes(script: &[u8]) -> Vec<u8> {
 
 // Do not look in the caller's working directory, honor shell aliases, or
 // resolve an implicit Windows command extension such as .cmd or .bat.
-pub(crate) fn isolated_python(script: &str) -> Option<Command> {
+pub(crate) fn program(name: &str) -> Option<std::path::PathBuf> {
     use std::env;
-    let name = format!("{}{}", PYTHON, env::consts::EXE_SUFFIX);
-    for dir in env::split_paths(&env::var_os("PATH")?).filter(|d| d.is_absolute()) {
-        let Ok(bin) = dir.join(&name).canonicalize() else {
-            continue;
-        };
-        if !runs(&bin) {
-            continue;
-        }
-        let mut cmd = Command::new(bin);
-        cmd.args(["-I", "-S", "-B", "-X", "utf8", "-c", script])
-            .env_clear();
-        #[cfg(windows)]
-        cmd.env("SystemRoot", env::var_os("SystemRoot")?);
-        return Some(cmd);
-    }
-    None
+    let name = format!("{name}{}", env::consts::EXE_SUFFIX);
+    env::split_paths(&env::var_os("PATH")?)
+        .filter(|dir| dir.is_absolute())
+        .filter_map(|dir| dir.join(&name).canonicalize().ok())
+        .find(|file| runs(file))
 }
 
-fn runs(file: &Path) -> bool {
+pub(crate) fn isolated_python(script: &str) -> Option<Command> {
+    let mut cmd = Command::new(program(PYTHON)?);
+    cmd.args(["-I", "-S", "-B", "-X", "utf8", "-c", script])
+        .env_clear();
+    #[cfg(windows)]
+    cmd.env("SystemRoot", std::env::var_os("SystemRoot")?);
+    Some(cmd)
+}
+
+pub(crate) fn runs(file: &Path) -> bool {
     #[cfg(unix)]
     let fits = |meta: std::fs::Metadata| {
         std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o111 != 0
@@ -150,6 +189,29 @@ impl Output {
     }
 }
 
+/// Set once, in a Spool that works for another computer.
+static STOPPED: AtomicBool = AtomicBool::new(false);
+static LENT: OnceLock<Vec<(&str, PathBuf)>> = OnceLock::new();
+
+/// End every program that this one runs, and start none after them. Each leaves
+/// the way it does when its time is up.
+pub(crate) fn stop() {
+    STOPPED.store(true, Ordering::Relaxed);
+}
+
+fn stopped() -> bool {
+    STOPPED.load(Ordering::Relaxed)
+}
+
+pub(crate) fn lent() -> impl Iterator<Item = (&'static str, &'static PathBuf)> {
+    LENT.get().into_iter().flatten().map(|(k, v)| (*k, v))
+}
+
+/// Give all programs from now on these variables, such as another home folder.
+pub(crate) fn lend(variables: Vec<(&'static str, PathBuf)>) {
+    let _ = LENT.set(variables);
+}
+
 pub(crate) const SSH_ENV: [&str; 2] = ["HOME", "SSH_AUTH_SOCK"];
 
 pub(crate) fn ssh(alias: &str) -> Vec<String> {
@@ -194,16 +256,15 @@ pub(crate) fn holder(argv: &[String], pass_env: &[String]) -> Result<Command> {
 pub fn worker(
     r: &crate::spec::Resource,
     request: Option<(&[u8], u64)>,
-    steps: Option<(std::path::PathBuf, crate::trace::Hear)>,
+    ear: Option<crate::trace::Ear>,
     hands: Option<String>,
 ) -> Result<Output> {
     let mut argv = vec![];
     let mut env = r.env.clone();
     if let Some(alias) = &r.host {
         argv = ssh(alias);
-        if steps.is_some() {
-            argv.insert(1, format!("-oSendEnv={}", crate::trace::ASK));
-        }
+        let asks = ear.iter().flat_map(crate::trace::Ear::asks);
+        argv.splice(1..1, asks.map(|name| format!("-oSendEnv={name}")));
         env = SSH_ENV.map(String::from).to_vec();
     }
     argv.extend(crate::models::command(r)?);
@@ -223,23 +284,27 @@ pub fn worker(
     }
     // Its own folder also holds its temporary files, so it needs no second one.
     work.lend(&mut command)?;
+    // All it starts can tell that no person sits there.
+    command.env(crate::inbox::WORKER, "1");
     if let Some(hands) = hands {
         command.env("SPOOL_APPS", hands);
     }
-    let Some((steps, hear)) = steps else {
+    let Some(ear) = ear else {
         return watch(command, input, timeout_ms, limit, None);
     };
     let (told, tells) = {
         let _turn = turn();
         std::io::pipe()?
     };
-    command.env(crate::trace::ASK, "1").stderr(tells);
+    command
+        .envs(ear.asks().map(|name| (name, "1")))
+        .stderr(tells);
     let here = r.computer() == Some(crate::fleet::LOCAL);
-    let note = here.then(|| steps.with_extension("group"));
+    let note = here.then(|| ear.path.with_extension("group"));
     if let Some(folder) = note.as_ref().and_then(|note| note.parent()) {
         std::fs::create_dir_all(folder)?;
     }
-    let all_read = crate::trace::record(told, steps, crate::trace::secrets(r), hear);
+    let all_read = crate::trace::record(told, ear, crate::trace::secrets(r));
     let out = watch(command, input, timeout_ms, limit, note.as_deref());
     // Its last steps may still be in the pipe. A program it left behind can
     // hold the pipe open, so do not wait for long.
@@ -287,7 +352,7 @@ pub(crate) fn swift(
         invoke(&argv, cwd, input, timeout_ms, limit, &env)
     };
     ensure!(
-        run(&[TOOLS, "--print-path"], &[], 2_000, 4096)?.success,
+        developer_tools(),
         "Apple's developer tools are missing. Run xcode-select --install"
     );
     run(
@@ -296,6 +361,13 @@ pub(crate) fn swift(
         timeout_ms,
         limit,
     )
+}
+
+/// Whether the programs in /usr/bin that belong to them do more than ask.
+pub(crate) fn developer_tools() -> bool {
+    let ask = [TOOLS.to_owned(), "--print-path".into()];
+    let env = ["HOME".into(), "DEVELOPER_DIR".into()];
+    invoke(&ask, &std::env::temp_dir(), &[], 2_000, 4096, &env).is_ok_and(|out| out.success)
 }
 
 // Unit tests are a Mac without the tools.
@@ -324,7 +396,7 @@ pub fn invoke_git(
     run(cmd, input, timeout_ms, limit)
 }
 
-fn git_null() -> &'static str {
+pub(crate) fn git_null() -> &'static str {
     if cfg!(windows) { "NUL" } else { "/dev/null" }
 }
 
@@ -517,6 +589,7 @@ pub(crate) fn command(argv: &[String], cwd: &Path, pass_env: &[String]) -> Resul
             command.env(key, value);
         }
     }
+    command.envs(lent());
     Ok(command)
 }
 

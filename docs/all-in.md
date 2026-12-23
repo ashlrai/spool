@@ -35,7 +35,8 @@ may charge for the call that crosses the line. **Use accounts that stop by
 themselves**, or set a hard limit there before you connect them.
 
 A mission can narrow this down: `allow_resources` names the only workers that may
-see its files.
+see its files. An account that [shares its
+traffic](providers.md#an-account-that-shares-its-traffic) gets only what is public.
 
 In `spool init`, `--all-in` also sets the limits of the pool. A full week counts as
 10,000 units and a call as one, so that even the last hundredth of a percent gets
@@ -43,6 +44,11 @@ used. If your calls are large, raise `units` of that worker. Existing pools keep
 the limits they have.
 
 ## Who gets the next job
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/spools-dark.svg">
+  <img src="images/spools.svg" alt="Spools of thread, one for each limit of the plans and credits in the factory that builds Spool. A full spool has all of its limit left, a thin one little, and an empty one shows its bare core. Beside each stands what is left, when it starts over and whether it lasts until then.">
+</picture>
 
 1. A plan or credit before [a model of your own](#models-of-your-own).
 2. Whoever may have something left when its plan starts over. A plan that is [used up
@@ -56,8 +62,12 @@ the limits they have.
 
 With `--learn`, an agent that lately [needed more than twice as
 long](queue.md#learn-from-results) as the best goes after the others, even if its plan
-starts over sooner. A queue looks ahead as well. If the next jobs can only go to A or B,
-a job that could go anywhere goes to C.
+starts over sooner. There is one exception. If the quick ones are all used up before
+their reset anyway, what a [loop of improvements](improve.md) writes goes to a slower one
+that would have something left. So the quick ones can do more of what somebody waits for.
+
+A queue looks ahead as well. If the next jobs can only go to A or B, a job that could go
+anywhere goes to C.
 
 **Why** in `spool plan` and `spool queue status ID` says in one sentence what decided.
 
@@ -68,10 +78,6 @@ experiment. Those are for when you decide.
 
 They are there for what your plans leave. A local model gets a job when every plan that
 could do it is used up, resting or off. If a plan is only busy, the job waits for it.
-
-Small jobs of [the loop](improve.md) that only have to leave less code go to the local
-model first. Small means at most 48 KiB to read. If the model is busy, a plan takes them.
-With `--learn` it gets no more of them once it did five within two weeks and none well.
 
 On each computer one model works at a time. It gets nothing while that computer runs on its
 battery, its memory is short or its processors are 90 percent busy.
@@ -88,9 +94,10 @@ The same goes for a pool without any plan.
 
 A job moves to another writer when its agent has used up its plan, ends without an
 answer or gives one that cannot be used. The call that ended stays paid. In one attempt
-each worker is asked once. When nobody is left, the next attempt begins and may ask all
-of them again. A worker that is busy is waited for. One that rests, is off or cannot be
-reached is waited for only in the last attempt.
+each worker is asked once, and one whose plan is used up before its reset anyway comes
+after the others. When nobody is left, the next attempt begins and may ask all of them
+again. A worker that is busy is waited for. One that rests, is off or cannot be reached
+is waited for only in the last attempt.
 
 - **It keeps** the findings of the readers, the last change that was tried and the
   hints of the failed check, as far as they fit into the next agent's input. A job

@@ -9,7 +9,7 @@ export type Place=keyof typeof places
 export const pagesOf:Record<Place,Page[]>={
   home:['overview'],live:['live'],work:['queue','changes'],
   resources:['agents','usage','models','compute','integrations','routes','memory','network'],
-  insights:['analytics','improve'],
+  insights:['analytics','spend','improve'],
 }
 const placeIds=Object.keys(places) as Place[]
 export const placeOf=(page:Page)=>placeIds.find(id=>pagesOf[id].includes(page))
@@ -17,7 +17,7 @@ export const placeOf=(page:Page)=>placeIds.find(id=>pagesOf[id].includes(page))
 export const numbered:Page[]=['overview','live','queue','agents','usage','changes','analytics','compute','models','integrations']
 // Everything and the command search lead to these. They can be tabs too.
 const quiet:Page[]=['routes','memory','network']
-export const owners={anthropic:'Anthropic',openai:'OpenAI',google:'Google',xai:'xAI',cognition:'Cognition',zai:'Z.ai',other:'Other providers',local:'Local models',computers:'Your computers'} as const
+export const owners={anthropic:'Anthropic',openai:'OpenAI',google:'Google',xai:'xAI',cognition:'Cognition',zai:'Z.ai',meta:'Meta',other:'Other providers',local:'Local models',computers:'Your computers'} as const
 export type Owner=keyof typeof owners
 export const panels=['work','allowances','map'] as const
 export type Panel=typeof panels[number]
@@ -27,10 +27,13 @@ export type Accent=typeof accents[number]
 export type Theme='light'|'dim'|'dark'
 export const groupings={kind:'Kind',maker:'Maker',none:'Nothing'} as const
 type Order<T>={order:T[];hidden:T[]}
-export type Layout={version:2;night:'dim'|'dark';prompts:string[];rail:'open'|'mini'|null;side:'left'|'right';leader:number|null;accent:Accent;roomy:boolean;
-  pool:Order<string>&{by:keyof typeof groupings;brief:boolean;used:boolean}
+export type Layout={version:2;night:'dim'|'dark';prompts:string[];rail:'open'|'mini'|null;side:'left'|'right';leader:number|null;wide:number|null;accent:Accent;roomy:boolean;
+  pool:Order<string>&{by:keyof typeof groupings;soon:boolean;used:boolean;full:boolean;shut:boolean;closed:string[]}
   nav:Order<Place>;tabs:Order<Page>;overview:Order<Panel>;resources:Order<Owner>&{grid:boolean;map:boolean}}
 export const leaderRange=[280,620] as const
+/** How wide the sidebar can be with its names. Narrower than that it shows only icons. */
+export const railRange=[180,360] as const
+const within=(n:unknown,[least,most]:readonly[number,number])=>typeof n==='number'&&Number.isFinite(n)?Math.round(Math.min(most,Math.max(least,n))):null
 export const starters=['What should run next?','Which limits could block work?','Summarize this factory.']
 export const promptLimit=6
 const key='spool.layout'
@@ -50,7 +53,7 @@ const sidebar:Page[]=[...numbered.slice(0,6),'improve',...numbered.slice(6)]
 function upgrade(v:Partial<Layout>):Partial<Layout>{
   if(!v.nav||v.tabs)return v
   const old=arrange(v.nav,sidebar,'overview')
-  const gone=placeIds.filter(id=>pagesOf[id].every(p=>old.hidden.includes(p)||quiet.includes(p)))
+  const gone=placeIds.filter(id=>pagesOf[id].every(p=>old.hidden.includes(p)||!sidebar.includes(p)))
   const tabs=placeIds.flatMap(id=>{
     const [was,now]=[sidebar,old.order].map(list=>list.filter(p=>pagesOf[id].includes(p)))
     return was.join()===now.join()?pagesOf[id]:[...now,...pagesOf[id].filter(p=>!now.includes(p))]
@@ -61,16 +64,16 @@ function upgrade(v:Partial<Layout>):Partial<Layout>{
 const texts=(list:unknown)=>Array.isArray(list)?[...new Set(list)].filter((x):x is string=>typeof x==='string').slice(0,200):[]
 export function clean(value:unknown):Layout{
   const v=upgrade((value&&typeof value==='object'?value:{}) as Partial<Layout>)
-  const width=typeof v.leader==='number'&&Number.isFinite(v.leader)?v.leader:null
   const prompts=Array.isArray(v.prompts)?v.prompts.filter(x=>typeof x==='string').map(x=>x.slice(0,200)).slice(0,promptLimit):starters
   // Results come before the map now. Who never chose an order gets the new one.
   const overview=v.version!==2&&String(v.overview?.order)==='map,allowances,work'?{...v.overview,order:[...panels]}:v.overview
   return {
     version:2,night:v.night==='dark'?'dark':'dim',prompts,rail:v.rail==='open'||v.rail==='mini'?v.rail:null,side:v.side==='left'?'left':'right',
-    leader:width===null?null:Math.round(Math.min(leaderRange[1],Math.max(leaderRange[0],width))),
+    leader:within(v.leader,leaderRange),wide:within(v.wide,railRange),
     accent:accents.includes(v.accent as Accent)?v.accent as Accent:'indigo',roomy:v.roomy!==false,
     // Another pool has other accounts, so what this one does not know stays.
-    pool:{order:texts(v.pool?.order),hidden:texts(v.pool?.hidden),by:Object.hasOwn(groupings,String(v.pool?.by))?v.pool!.by:'kind',brief:v.pool?.brief===true,used:v.pool?.used===true},
+    pool:{order:texts(v.pool?.order),hidden:texts(v.pool?.hidden),by:Object.hasOwn(groupings,String(v.pool?.by))?v.pool!.by:'kind',soon:v.pool?.soon===true,used:v.pool?.used===true,
+      full:v.pool?.full===true,shut:v.pool?.shut===true,closed:texts(v.pool?.closed)},
     nav:arrange(v.nav,placeIds,'home'),tabs:arrange(v.tabs??{hidden:quiet},placeIds.flatMap(id=>pagesOf[id])),overview:arrange(overview,panels),
     resources:{...arrange(v.resources,Object.keys(owners) as Owner[]),grid:v.resources?.grid===true,map:v.resources?.map===true},
   }

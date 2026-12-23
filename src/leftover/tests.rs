@@ -836,3 +836,96 @@ fn a_broken_line_does_not_cost_the_others() {
     assert_eq!(load(dir.path())["week"].len(), 2);
     assert!(load(&dir.path().join("none")).is_empty());
 }
+
+#[test]
+fn what_jobs_took_begins_where_all_of_them_are_known() {
+    let levels = steady(2, 600, 5000, NOW + DAY);
+    let jobs = [(NOW, 600_000), (NOW - HOUR, 600_000)];
+    assert_eq!(took(&levels, 0, &jobs), (200.0, 2.0));
+    assert_eq!(took(&levels, NOW - HOUR, &jobs), (100.0, 1.0));
+}
+
+#[test]
+fn only_a_plan_that_surely_keeps_some_has_something_to_give() {
+    let pool = pool();
+    let end = NOW + 40 * HOUR;
+    let unused = |all: History| {
+        let data = json!({"windows":{}});
+        View::new(&pool, all, &data, NOW).unused()
+    };
+    let claude = |levels| history(vec![("claude-week", levels)]);
+    // At one percent an hour 60 are left, and at two nothing is.
+    let kept = unused(claude(steady(30, 100, 10_000, end)));
+    assert_eq!(kept, BTreeMap::from([("claude".to_owned(), end)]));
+    assert!(unused(claude(steady(30, 200, 5_000, end))).is_empty());
+    // The last hours were quiet, so it is not sure.
+    let mut levels = until(NOW - 3 * HOUR, 30, 100, 5_000, end);
+    note(&mut levels, Level::new(NOW, 5_000, end));
+    assert!(unused(claude(levels)).is_empty());
+    assert!(unused(history(vec![])).is_empty());
+    // An hour of what is short does not matter while the week runs out.
+    let both = |week| {
+        unused(history(vec![
+            ("google-short", steady(3, 100, 9_000, NOW + 2 * HOUR)),
+            ("google-week", steady(30, 200, week, end)),
+        ]))
+    };
+    assert!(both(5_000).is_empty());
+    assert_eq!(both(10_000), BTreeMap::from([("google".to_owned(), end)]));
+}
+
+#[test]
+fn a_credit_gives_each_day_its_share() {
+    let mut pool = pool();
+    let grant = pool.windows["key"];
+    pool.windows.insert("openai-grant".into(), grant);
+    let key = pool.groups.get_mut("key").unwrap();
+    key.billing = "credit".into();
+    key.windows = vec!["openai-grant".into()];
+    let given = |pool: &Pool, levels| {
+        let all = history(vec![("openai-grant", levels)]);
+        !View::new(pool, all, &json!({"windows":{}}), NOW)
+            .given()
+            .is_empty()
+    };
+    // A twentieth of 80 percent is 4 percent a day.
+    let end = NOW + 20 * DAY;
+    assert!(given(&pool, steady(48, 17, 8000, end)));
+    assert!(!given(&pool, steady(48, 16, 8000, end)));
+    // One busy hour takes the share of the whole day, and gives it back a day later.
+    let busy = |ago| {
+        let mut levels = until(NOW - ago * HOUR, 1, 500, 8000, end);
+        note(&mut levels, Level::new(NOW, 8000, end));
+        levels
+    };
+    assert!(given(&pool, busy(20)));
+    assert!(!given(&pool, busy(24)));
+    // On its last day it may give all.
+    assert!(!given(&pool, steady(24, 200, 5000, NOW + 20 * HOUR)));
+    // A key without a credit costs what it is used for, and a plan has its own pace.
+    pool.groups.get_mut("key").unwrap().billing = "subscription".into();
+    assert!(!given(&pool, busy(20)));
+    let week = history(vec![("claude-week", steady(24, 200, 5000, end))]);
+    pool.groups.get_mut("claude").unwrap().billing = "credit".into();
+    let view = View::new(&pool, week, &json!({"windows":{}}), NOW);
+    assert!(view.given().is_empty());
+}
+
+#[test]
+fn what_is_left_of_a_credit_stays_known_without_a_call() {
+    let mut pool = pool();
+    let grant = pool.windows["key"];
+    pool.windows.insert("openai-grant".into(), grant);
+    let end = NOW + 20 * HOUR;
+    let forecast = |row: Value| {
+        let quiet = history(vec![(
+            "openai-grant",
+            until(NOW - 3 * HOUR, 3, 400, 5000, end),
+        )]);
+        let data = json!({"windows":{"openai-grant":row}});
+        let view = View::new(&pool, quiet, &data, NOW);
+        view.forecast("openai-grant").map(|f| f.per_hour)
+    };
+    assert_eq!(forecast(json!({"credit":{}})), Some(200.0));
+    assert_eq!(forecast(json!({"credit":null})), None);
+}

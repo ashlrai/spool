@@ -402,7 +402,8 @@ impl Hands {
     fn app(&mut self, asked: &str) -> Result<App> {
         let apps = self.apps()?;
         let names: Vec<_> = apps.iter().map(|a| app_name(a)).collect();
-        let at = names.iter().position(|n| n.eq_ignore_ascii_case(asked));
+        let lower = asked.to_lowercase();
+        let at = names.iter().position(|n| n.to_lowercase() == lower);
         let at = at.with_context(|| {
             format!(
                 "{} is not one of your apps: {}",
@@ -898,6 +899,12 @@ pub fn offer(pool: &Pool, worker: &str, run: &str) -> Result<Option<String>> {
     let mut words = words.map(|w| w.to_string_lossy()).to_vec();
     words.extend(["--worker", worker, "--run", run].map(Into::into));
     Ok(Some(json!(words).to_string()))
+}
+
+/// What this Mac does not let agents do yet. Only a person can change that.
+pub fn refused() -> Option<String> {
+    let desk = cfg!(target_os = "macos").then(desk)?;
+    desk.err().map(|why| why.to_string())
 }
 
 /// Whether the operator stopped the hands of every agent, in every project.

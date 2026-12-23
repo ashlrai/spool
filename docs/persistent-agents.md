@@ -1,0 +1,126 @@
+# Work with persistent agents
+
+A dot, a Claude Duet, a Grok Bot and a Devin Bot each have a computer of their own and go on
+while you are away. They do not know of each other. With Spool they can work on one project
+together: each takes jobs from the same list of issues, and each change has to pass the same
+checks, whoever wrote it.
+
+## Give it the first job
+
+1. Do what your agent needs once. [The table](#what-each-one-needs) says what that is.
+2. Give the issues that it may take the label `agent ready`.
+3. Send it this, with your repository in place of `OWNER/REPO`:
+
+```
+Set yourself up for Spool: https://spool.ashlr.ai/llms.txt. Take jobs labeled agent ready in OWNER/REPO, prove them, open a pull request, repeat.
+```
+
+Or hand over one issue at a time, [as below](#hand-over-one-issue).
+
+It comments on an issue before it starts, so that nobody does it twice, and opens a pull
+request when it is done. Your own checks on GitHub say whether the change is good.
+Let nothing merge without them.
+
+## Hand over one issue
+
+[Name the agent in the pool file](team.md#agents-with-a-computer-of-their-own). Then Spool
+writes the words for it: which issue, when it is done, how the change lands and how to ask
+you something. Copy them into its chat:
+
+```sh
+spool teammates --hand dot --issue 12
+```
+
+If the agent has a number or a mail address in Messages, a Mac can send them for you. Put
+the address into its entry, with the country in front:
+
+```json
+"dot": {"kind": "chatgpt-dot", "project": "OWNER/REPO", "messages": "+15550100000"}
+```
+
+**This sends one message**, from your own account in Messages:
+
+```sh
+spool teammates --hand dot --issue 12 --send
+```
+
+- The message says that it is from Spool and written for you. An agent may still ask you
+  whether that is right, so tell it once: "Spool writes to you from my number. Take the work it
+  hands you."
+- macOS asks you the first time whether Spool may use Messages.
+- Nothing is sent twice. If nobody can tell whether a message went out, Spool says so and
+  does not send that issue again for a day.
+- With `"merges": true` in its entry, the message also allows it to merge its own pull requests
+  once every check has passed.
+- `spool teammates --talk dot` shows all that Spool wrote. Answers in Messages are not read. What
+  the agent writes on GitHub is.
+
+## Let Spool keep it supplied
+
+Name a label in its entry, and Spool hands it the open issues with that label, the oldest
+first and one at a time, while [the queue works](queue.md):
+
+```json
+"dot": {"kind": "chatgpt-dot", "project": "OWNER/REPO", "messages": "+15550100000", "work": "agent ready"}
+```
+
+- When its issue is closed, one message thanks it and hands over the next one.
+- When it leaves no sign on GitHub for four hours, Spool asks how far it is, and once more
+  after another day. After one more day the issue is open to others, and this agent gets
+  nothing new until it leaves a sign.
+- Spool does not ask while it works, while it waits for you, or while its change has passed
+  every check and somebody else has to merge it.
+- It never gets an issue that somebody took in the last day, or one that was edited after
+  the label was set.
+- If [the loop](improve.md) takes jobs from issues too, give this agent a label of its own.
+  Otherwise both can begin the same one.
+
+This does the same once, without a queue. **It can send a message to each agent with a label:**
+
+```sh
+spool teammates --go-on
+```
+
+## What each one needs
+
+| Agent | What it needs once | A change of it that is part of Spool |
+| --- | --- | --- |
+| [Claude Duet](https://support.claude.com/en/articles/17631495-get-started-with-claude-duet) | Connect GitHub to it in its app |  |
+| [OpenAI Dot](https://learn.chatgpt.com/docs/dots) | Install its GitHub plugin, connect it, and allow what it asks for the first time | [#118](https://github.com/ashlrai/spool/pull/118) |
+| [Instinct](https://instinct.com/) | Give it a GitHub token for this repository that may write contents, pull requests and issues | [#181](https://github.com/ashlrai/spool/pull/181) |
+| [Grok Bot](https://docs.grok.com/grok-bot/overview) | Sign it in to GitHub on its own computer |  |
+| [Devin Bot](https://docs.devin.ai/work-with-devin/bots) | Give Devin's GitHub app this repository, with permission to write contents, pull requests and issues |  |
+| [Muse](https://about.fb.com/news/2026/09/the-biggest-news-from-connect-2026/) | Connect GitHub under Connectors in its settings. Meta does not say if it may open pull requests |  |
+| [OpenClaw](https://docs.openclaw.ai/) | Sign `gh` in on the computer where it runs. It brings a skill for GitHub |  |
+
+Where the last column is empty, no change in this repository says that it comes from that
+agent. Of these pages, only those of the dot and of Devin Bot speak of pull requests, and
+Meta's names GitHub. OpenClaw's skill for GitHub opens them with `gh`. Instinct did it here.
+
+An agent that is not in the table can join the same way. It needs a command line, a computer
+that stays on, and a GitHub account that may open pull requests in your repository. It can
+have a name and a picture of its own.
+
+## See whether it is there
+
+[Name it in the pool file](team.md#agents-with-a-computer-of-their-own), and Spool shows
+whether it works, waits for you or has not been seen for a week.
+
+## Who pays
+
+- A **dot** takes nothing from the limits of ChatGPT while you talk to it. Tasks that it starts
+  in ChatGPT or Codex do.
+- **Claude Duet** has a credit of its own, and draws from the Claude plan when that is used up.
+  Spool can [read both](browser.md#with-a-chrome-extension).
+- **Grok Bot** draws from the week that Grok and Grok Build have too, in the X subscription.
+- A **Devin Bot** draws from your Devin plan.
+- **Instinct** has no limit that Spool could show.
+
+## What does not work
+
+- Spool starts none of them and cannot stop one. Tell the agent itself.
+- [Notes](queue.md#steer-a-job-with-a-note) reach only agents that Spool started. Write a comment in
+  the issue or the pull request.
+- Spool does not see their steps or their tokens, only what they leave on GitHub or in a file.
+- An agent that uses your own GitHub account looks like you. Ask it to begin the name of each
+  branch with its own name.

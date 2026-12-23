@@ -10,7 +10,7 @@ const ROWS: usize = 40;
 pub const CELL: usize = 48;
 
 /// How much of what ended a report has when nobody asks for all of it.
-const LATEST: usize = 20;
+pub(crate) const LATEST: usize = 20;
 
 /// Keeps what goes on and the latest of what ended, in the order they have.
 /// Returns how many older ones that leaves out.
@@ -132,9 +132,14 @@ fn page(result: &Value, width: usize) -> String {
     };
     page.lay(result, 0);
     let mut out = page.out.trim_matches('\n').to_owned();
+    // What matters most, in a sentence.
+    if let Some(says) = result["says"].as_str() {
+        out.insert_str(0, &format!("{says}\n\n"));
+    }
     if out.is_empty() {
         out = "Nothing yet.".into();
     }
+    out = wrapped(&crate::still::lines(result), width) + &out;
     let mut ends = vec![];
     if page.left_out > 0 {
         ends.push(format!("{} more with --json", page.left_out));
@@ -222,6 +227,7 @@ fn label(key: &str) -> (String, Option<Unit>) {
     let words = match key {
         "ms" => "took ms".into(),
         "tokens" => "tokens tokens".into(),
+        "micro_usd" => "cost micro usd".into(),
         "time" => "time ms".into(),
         // A rate has its unit in the middle, such as `bytes_per_hour`.
         _ if key.contains("bytes_per_") => key.replace("bytes_", "").replace('_', " ") + " bytes",
@@ -249,6 +255,8 @@ fn label(key: &str) -> (String, Option<Unit>) {
 fn hidden(map: &Map<String, Value>, key: &str) -> bool {
     match key {
         "version" | "binding" | "funding" | "ledger" => true,
+        // It stands above all else.
+        "still" => true,
         // A sentence for the app. The other fields of its row say the same.
         "says" => true,
         // The last line says it.
@@ -284,8 +292,8 @@ fn fields(map: &Map<String, Value>) -> Vec<(&String, &Value)> {
 
 fn rank(key: &str) -> usize {
     let first = "id name label title run status state blocked verified writer_runs units \
-        runs action why model effort fast tokens included_micro_usd credit_micro_usd \
-        paid_micro_usd finished calls from_cache_bps";
+        runs action why tokens included_micro_usd credit_micro_usd \
+        paid_micro_usd per_finished_micro_usd lost_micro_usd finished calls from_cache_bps";
     let mut first = first.split(' ');
     first.position(|k| k == key).unwrap_or(usize::MAX)
 }
@@ -456,6 +464,20 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn what_stands_still_comes_before_all_else() {
+        let says = "Nothing landed for 40 minutes: a check fails. Spool set it aside.";
+        let still = json!([{"kind":"landing", "turn":false, "says":says}]);
+        let text = page(&json!({"counts": {"queued": 2}, "still": still}), 40);
+        assert!(
+            text.starts_with(
+                "Nothing landed for 40 minutes: a check\nfails. Spool set it aside.\n\nCounts"
+            ),
+            "{text}"
+        );
+        assert!(!text.contains("Still"), "{text}");
+    }
+
+    #[test]
     fn a_unit_in_a_name_goes_to_the_value() {
         let ago = now() - 90;
         let result = json!({
@@ -554,21 +576,21 @@ Jobs
         ] {
             let row = json!({"added_lines":n,"from_cache_bps":9000,"calls":n,"finished":n,
                 "paid_micro_usd":n,"input_tokens":n,"credit_micro_usd":n,"tokens":n,
-                "included_micro_usd":n,"fast":true,"effort":"max","model":"m"});
+                "included_micro_usd":n,"lost_micro_usd":n,"per_finished_micro_usd":n,"name":"m"});
             let shown = format!(
                 "\
-Model        m
-Effort       max
-Fast         yes
-Tokens       {tokens}
-Included     {money}
-Credit       {money}
-Paid         {money}
-Finished     {n}
-Calls        {n}
-From cache   90.00%
-Added lines  {n}
-Input        {tokens}"
+Name          m
+Tokens        {tokens}
+Included      {money}
+Credit        {money}
+Paid          {money}
+Per finished  {money}
+Lost          {money}
+Finished      {n}
+Calls         {n}
+From cache    90.00%
+Added lines   {n}
+Input         {tokens}"
             );
             assert_eq!(page(&row, 80), shown);
         }

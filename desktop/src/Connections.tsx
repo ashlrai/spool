@@ -1,11 +1,9 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import {
-  ArrowUpRight, Cable, ChevronDown, ChevronRight, CircleAlert, CodeXml,
-  Download, Layers3, Plug, Puzzle, RefreshCw, Search, X, type LucideIcon,
-} from 'lucide-react'
+import { Cable, ChevronDown, ChevronRight, CircleAlert, CodeXml, Download, Layers3, Plug, Puzzle, RefreshCw, Search, X, type LucideIcon } from 'lucide-react'
+import { useLasting } from './lasting'
 import { Brand, brandKey } from './brands'
 import { hostName, nameOf } from './names'
-import { absolute, elapsed, pretty } from './model'
+import { absolute, count, elapsed, pretty } from './model'
 import type { Snapshot } from './types'
 import { Detail, Dot, Empty, Host, IconButton, State, WorkerLabel, openDialog } from './ui'
 import { useReport } from './useReport'
@@ -48,7 +46,6 @@ const origins:Record<SourceId, {title:string; kind:Kind; provider:string}> = {
   python_sdks: {title:'Python SDK',kind:'sdk',provider:'python'},
   node_sdks: {title:'Node.js SDK',kind:'sdk',provider:'nodejs'},
 }
-const count = (n:number, noun:string) => n+' '+noun+(n===1?'':'s')
 const sourceIds = Object.keys(origins) as SourceId[]
 const fallback = (value:boolean|null) => value==null ? 'Unknown' : value ? 'Yes' : 'No'
 
@@ -165,7 +162,7 @@ function Result({row}:{row:Entry}) {
 function Listings({nodes,snapshot,found,filtered,onWorker}:Pick<Props,'snapshot'|'onWorker'> & {
   nodes:Node[]; found:Entry[][]; filtered:boolean
 }) {
-  const [limit,setLimit]=useState(perPage)
+  const [limit,setLimit]=useLasting('connections.limit',perPage)
   const [selected,setSelected]=useState<string|null>(null)
   const rows=useMemo(()=>nodes.flatMap(n=>n.entries),[nodes])
   const current=selected?rows.find(row=>row.key===selected):null
@@ -235,7 +232,7 @@ function Inspector({row,rows,snapshot,select,close,onWorker}:InspectorProps) {
     onKeyDown={e=>e.stopPropagation()} onCancel={e=>{e.preventDefault();close()}}
     onClick={e=>{if(e.target===e.currentTarget)close()}}>
     <div className="modalContent">
-      <div className="modalTitle"><h2 className="cnSheetTitle"><ProductMark row={row} size={25}/><span>{row.name}</span></h2>
+      <div className="modalTitle"><h2 className="cnSheetTitle"><ProductMark row={row} size={24}/><span>{row.name}</span></h2>
         <IconButton text="Close" icon={X} run={close}/>
       </div>
       <div className="body" ref={body}>
@@ -250,7 +247,7 @@ function Inspector({row,rows,snapshot,select,close,onWorker}:InspectorProps) {
           <h3>Agents on this computer</h3>
           <p className="caption">What an agent may use depends on its own settings.</p>
           {here.map(id=><button key={id} onClick={()=>leave(()=>onWorker(id))}>
-            <WorkerLabel id={id}/><State id={id} s={snapshot}/><ArrowUpRight size={15}/>
+            <WorkerLabel id={id}/><State id={id} s={snapshot}/>
           </button>)}
         </section>}
         {related.length>0&&<section className="cnRelated">
@@ -266,8 +263,8 @@ function Inspector({row,rows,snapshot,select,close,onWorker}:InspectorProps) {
 }
 
 export function Connections({app,data,snapshot,busy,onRefresh,onWorker,onUpdates}:Props & {app:App}) {
-  const [tab,setTab]=useState<'tools'|'access'>('tools')
-  const [filters,setFilters]=useState<Filters>(initial)
+  const [tab,setTab]=useLasting<'tools'|'access'>('connections.tab','tools')
+  const [filters,setFilters]=useLasting<Filters>('connections.filters',initial)
   const access=useReport<AccessReport>(app,tab==='access'?{op:'accessReport',refresh:false}:null,30000)
   const nodes=useMemo(()=>data?inventory(data):[],[data])
   const read=nodes.some(n=>n.connectors||n.issues.length), tools=tab==='tools'
@@ -303,7 +300,7 @@ export function Connections({app,data,snapshot,busy,onRefresh,onWorker,onUpdates
         {filtered&&<button className="link" onClick={()=>setFilters(initial)}>Clear filters</button>}
         <span className="push"/>
         <label className="search"><Search size={16}/>
-          <input type="search" placeholder="Filter tools" aria-label="Filter tools" value={filters.query} onChange={e=>change({query:e.target.value})}/>
+          <input type="search" placeholder="Filter" aria-label="Filter tools" value={filters.query} onChange={e=>change({query:e.target.value})}/>
         </label>
         {nodes.length>1&&<select aria-label="Computer" value={filters.host} onChange={e=>change({host:e.target.value})}>
           <option value="">Any computer</option>

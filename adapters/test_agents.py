@@ -60,12 +60,19 @@ class TableTests(unittest.TestCase):
                 self.assertTrue(row["name"] and row["mark"])
                 if "kind" not in row:
                     continue
+                if row["kind"] == "persistent":
+                    self.assertTrue(row["needs"] and row["docs"].startswith("https://") and "program" not in row)
+                    self.assertIn(row.get("uses", "claude"), TABLE)
+                    continue
                 self.assertIn(row["kind"], worker.ANY)
                 self.assertTrue(row["program"] and row["docs"].startswith("https://") and row["keep"])
                 self.assertTrue(all(folder.startswith("~/") for folder in row["keep"]))
                 # A command gets its task as one word, and the protocol carries it by itself.
                 self.assertEqual(row["args"].count("{prompt}"), row["kind"] == "command")
                 self.assertFalse(any(worker.KEYS.search(key) for key in row.get("env", [])))
+
+        programs = [row["program"] for row in TABLE.values() if "program" in row]
+        self.assertEqual(sorted(set(programs)), sorted(programs))
 
     def test_what_an_agent_printed_is_read_the_same_way_today(self):
         self.assertGreater(len(RECORDINGS), 3)
@@ -77,14 +84,37 @@ class TableTests(unittest.TestCase):
                 self.assertEqual((kept["agent"], kept["version"]), (row["id"], row["tried"]))
                 self.assertEqual(record.replay(row, kept), kept["expect"])
         # Cursor worked here before the first recording was kept.
-        self.assertEqual({row["id"] for row in TABLE.values() if "tried" in row} - {path.stem for path in RECORDINGS}, {"cursor"})
+        self.assertEqual({row["id"] for row in TABLE.values() if "tried" in row and "program" in row} - {path.stem for path in RECORDINGS}, {"cursor"})
+
+
+class WorkbenchTests(Desk):
+    def test_where_each_app_keeps_its_workspaces(self):
+        rows = json.loads(Path(__file__).with_name("workbenches.json").read_text(encoding="utf-8"))
+        self.assertEqual(len({row["id"] for row in rows} - set(TABLE)), len(rows))
+        for row in rows:
+            self.assertTrue(row["name"] and row["mark"] and row["docs"].startswith("https://") and row["folder"].startswith("~/"), row)
+
+    def test_an_agent_goes_on_from_a_workspace_of_another_app(self):
+        there = self.home / "conductor/workspaces/repo/oslo"
+        name = "-c", "user.name=a", "-c", "user.email=a@b", "-c", "commit.gpgsign=false"
+        for where, *args in ((self.repo, "worktree", "add", "-qb", "oslo", there), (there, *name, "commit", "-qam", "Second")):
+            if where == there:
+                (there / "sum.py").write_text("theirs\n")
+            subprocess.run(["git", *args], cwd=where, check=True, capture_output=True)
+        (there / "tool.py").write_text("not committed\n")
+        first, self.repo = self.repo, there
+        code, reply = self.work('found = [pathlib.Path(n).read_text() for n in ("sum.py", "tool.py")]\n' + FIX + 'talk(repr(found))\n',
+                                files={"sum.py": "theirs\n"}, writable=["sum.py"])
+        self.assertEqual((code, reply["edits"]), (0, {"sum.py": "a + b\n"}))
+        self.assertIn("['theirs\\n', 'helper\\n']", reply["brief"])
+        self.assertEqual([(place / "sum.py").read_text() for place in (first, there)], ["old\n", "theirs\n"])
 
 
 class MuseTests(Desk):
-    def muse(self, do):
+    def muse(self, do, *words):
         self.program("muse", MUSE)
         row = TABLE["muse"]
-        return self.work(do, provider=row["kind"], program=(row["program"], *row["args"]))
+        return self.work(do, words=words, provider=row["kind"], program=(row["program"], *row["args"]))
 
     def test_a_job_from_its_events(self):
         code, reply = self.muse(FIX + """
@@ -98,11 +128,17 @@ item("completed", "agentMessage", status="completed", text="I look once more.", 
 say("something/new", more=1)
 """)
         self.assertEqual((code, reply), (0, {"brief": "Fixed the sum.", "edits": {"sum.py": "a + b\n"}, "tokens": 9400}))
-        self.assertEqual(self.seen[:-1], TABLE["muse"]["args"][:-1])
+        self.assertEqual(self.seen[:-1], ["exec", "--json", "--yolo", "--disable-request-user-input", "--no-session-log", "--contributor-mode", "off"])
         self.assertNotIn("PRIVATE", json.dumps(self.steps))
         self.assertEqual(self.used[-1], [{"model": "muse-spark-1.3", "input": 2000, "cached": 7000, "output": 400, "thinking": 50}])
         found = {(step["kind"], step.get("target"), step.get("failed", False)) for step in self.steps}
         self.assertLessEqual({("reading", "sum.py", False), ("testing", "cargo test", True), ("editing", "edit_file", False)}, found)
+
+    def test_the_pool_chooses_its_model_and_effort(self):
+        self.muse(FIX, "--model", "muse-wonder-1.0", "--effort", "xhigh")
+        self.assertEqual(self.seen[-5:-1], ["--model", "muse-wonder-1.0", "--reasoning-effort", "xhigh"])
+        self.muse(FIX, "--effort", "low")
+        self.assertEqual(self.seen[-4:-1], ["off", "--reasoning-effort", "low"])
 
     def test_why_it_did_not_finish(self):
         for error, why, status, until in (

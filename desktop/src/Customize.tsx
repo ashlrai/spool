@@ -50,8 +50,9 @@ function Choice<T extends string>({name,options,value,run}:{name:string;options:
 export function PoolSettings({app,state}:{app:App;state:LayoutState}){
   const {pool}=state.layout,{rows,ids,groupOf,set}=arranged(app,state)
   return <><section><h3>Resource pool</h3>
-    <Choice name="Group by" options={groupings} value={pool.by} run={by=>set({by})}/>
-    <Choice name="Show" options={{all:'Every limit',one:'One line'}} value={pool.brief?'one':'all'} run={v=>set({brief:v==='one'})}/>
+    <Choice name="Shows" options={{full:'All limits',line:'One line',shut:'Closed'}} value={pool.shut?'shut':pool.full?'full':'line'} run={v=>set({shut:v==='shut',...v!=='shut'&&{full:v==='full'}})}/>
+    <Choice name="Groups" options={groupings} value={pool.by} run={by=>set({by})}/>
+    <Choice name="Order" options={{own:'As below',soon:'Ends first'}} value={pool.soon?'soon':'own'} run={v=>set({soon:v==='soon'})}/>
     <Choice name="Percent" options={{left:'Left',used:'Used'}} value={pool.used?'used':'left'} run={v=>set({used:v==='used'})}/></section>
     {rows.length>0&&<Arrange title="Accounts in the pool" items={ids} hidden={pool.hidden} names={Object.fromEntries(rows.map(a=>[a.id,a.name]))}
       group={groupOf} onChange={set}/>}</>

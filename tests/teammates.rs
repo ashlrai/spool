@@ -1,0 +1,562 @@
+//! Who has a computer of their own, and what they left where it can be seen. The
+//! `gh` here is made up and answers from a file, with ages in place of times.
+#![cfg(unix)]
+use serde_json::{Value, json};
+use std::{fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
+
+const GH: &str = r#"#!/usr/bin/env python3
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+import json, sys
+root = Path(__file__).parent.parent
+with (root/"asked").open("a") as out:
+    out.write("\n".join(sys.argv[1:]) + "\n")
+if any(word.startswith("repos/") for word in sys.argv):
+    print((root/"state").read_text())
+    sys.exit()
+labeled = any(word.startswith("label=") for word in sys.argv)
+if not (root/"answer").exists():
+    sys.exit(1)
+def dated(value):
+    if isinstance(value, list):
+        return [dated(v) for v in value]
+    if not isinstance(value, dict):
+        return value
+    at = lambda age: (datetime.now(timezone.utc) - timedelta(seconds=age)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return {k: at(v) if k in ("createdAt", "committedDate") else dated(v) for k, v in value.items()}
+answer = dated(json.loads((root/("ready" if labeled else "answer")).read_text()))
+searches = {k: answer.pop(k) for k in list(answer) if k[0] == "p" and k[1:].isdigit()}
+print(json.dumps({"data": {"repository": answer, **searches}}))
+"#;
+/// It keeps the script that it was given, and answers what the test says.
+const MESSAGES: &str = r#"#!/bin/sh
+cd "$(dirname "$0")/.." || exit 1
+echo "$@" >> scripts
+cat >> scripts
+cat says 2>/dev/null || echo sent
+"#;
+const MINUTE: i64 = 60;
+const DAY: i64 = 86400;
+
+struct Place {
+    dir: tempfile::TempDir,
+    pool: Value,
+}
+
+impl Place {
+    fn new(teammates: Value) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir(root.join("bin")).unwrap();
+        for (name, script) in [("bin/gh", GH), ("bin/osascript", MESSAGES)] {
+            fs::write(root.join(name), script).unwrap();
+            fs::set_permissions(root.join(name), fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let pool = json!({"version":1,"default":"solo","teammates":teammates,
+            "groups":{"own":{"slots":1,"limit":9,"billing":"local"}},
+            "resources":{"one":{"group":"own","command":["true"],"units":1,"context_bytes":4096}},
+            "actions":{"solo":{"readers":[],"writer":"one"}}});
+        Self { dir, pool }
+    }
+
+    fn root(&self) -> &Path {
+        self.dir.path()
+    }
+
+    fn run(&self, args: &[&str]) -> Result<Value, String> {
+        let root = self.root();
+        fs::write(root.join("pool.json"), self.pool.to_string()).unwrap();
+        let path = format!(
+            "{}:{}",
+            root.join("bin").display(),
+            std::env::var("PATH").unwrap()
+        );
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .args(args)
+            .current_dir(root)
+            .env("HOME", root)
+            .env("PATH", path)
+            .output()
+            .unwrap();
+        match out.status.success() {
+            true => Ok(serde_json::from_slice(&out.stdout).unwrap()),
+            false => Err(String::from_utf8_lossy(&out.stderr).into_owned()),
+        }
+    }
+
+    fn look(&self, answer: &Value) -> Value {
+        fs::write(self.root().join("answer"), answer.to_string()).unwrap();
+        self.run(&["teammates", "--refresh"]).unwrap()["teammates"].take()
+    }
+}
+
+fn pull(number: u64, branch: &str, state: &str, pushed: i64) -> Value {
+    let commit = |age: i64, parents: u64| json!({"commit":{"committedDate":age,"parents":{"totalCount":parents}}});
+    json!({"number":number,"title":format!("Change {number}"),"url":format!("https://github.com/acme/app/pull/{number}"),
+        "state":state,"headRefName":branch,"isCrossRepository":false,"createdAt":pushed + 60,
+        "commits":{"nodes":[commit(pushed, 1), commit(0, 2)]},"comments":{"nodes":[]}})
+}
+
+fn issue(number: u64, said: &str, by: &str, age: i64) -> Value {
+    let url = format!("https://github.com/acme/app/issues/{number}");
+    json!({"number":number,"title":format!("Job {number}"),"url":url,"state":"OPEN",
+        "comments":{"nodes":[{"createdAt":age,"bodyText":said,"url":format!("{url}#said"),"authorAssociation":by}]}})
+}
+
+#[test]
+fn each_is_what_it_left_on_github() {
+    let at = |kind: &str| json!({"kind":kind,"project":"acme/app"});
+    let mut bots = at("grok-bot");
+    bots["branches"] = json!(["cursor", "ci"]);
+    let place = Place::new(
+        json!({"dot":at("chatgpt-dot"),"instinct":at("instinct"),"bots":bots,
+        "dev":at("devin-bot"),"duet":at("claude-duet"),"old":at("other")}),
+    );
+    // A line in the pool shows nothing by itself.
+    let before = place.run(&["teammates"]).unwrap();
+    assert_eq!(
+        before["teammates"]["dot"],
+        json!({"kind":"chatgpt-dot","name":"OpenAI Dot","mark":"chatgpt-dot","state":"unseen","open":[]})
+    );
+
+    let mut copy = pull(9, "duet/more", "OPEN", MINUTE);
+    copy["isCrossRepository"] = json!(true);
+    let branch = json!({"nodes":[{"name":"spool-12","target":{"committedDate":2 * DAY}}]});
+    let all = place.look(&json!({
+        "pullRequests":{"nodes":[pull(5, "dot/faster", "OPEN", 10 * MINUTE), pull(6, "ci/windows", "MERGED", 2 * DAY),
+            pull(7, "old/thing", "OPEN", 9 * DAY), copy]},
+        "issues":{"nodes":[issue(20, "Waiting for push access.\nMore about it. instinct", "OWNER", 5 * MINUTE),
+            issue(21, "Taking this. dev", "MEMBER", 30 * MINUTE), issue(22, "Taking this. duet", "NONE", MINUTE)]},
+        "b0":{"nodes":[]},"b1":{"nodes":[]},"b2":branch}));
+    let pick = |name: &str, key: &str| all[name][key].clone();
+    let states = ["dot", "instinct", "bots", "dev", "duet", "old"].map(|name| pick(name, "state"));
+    assert_eq!(
+        json!(states),
+        json!(["working", "waits", "idle", "working", "unseen", "unseen"])
+    );
+    // The merge of somebody else a moment ago is nothing the dot did.
+    assert_eq!(pick("dot", "seen"), "Pushed to #5");
+    assert_eq!(pick("dot", "url"), "https://github.com/acme/app/pull/5");
+    assert_eq!(pick("dot", "open")[0]["title"], "Change 5");
+    assert_eq!(pick("instinct", "asks"), "Waiting for push access.");
+    assert_eq!(pick("bots", "seen"), "Pushed to #6");
+    assert_eq!(
+        (
+            pick("dev", "seen"),
+            pick("dev", "open")[0]["number"].clone()
+        ),
+        (json!("Took #21"), json!(21))
+    );
+    assert_eq!(pick("duet", "seen_at"), Value::Null);
+    assert!(
+        pick("old", "seen_at").is_u64(),
+        "when it was last seen is still said"
+    );
+    let asked = fs::read_to_string(place.root().join("asked")).unwrap();
+    assert_eq!(
+        asked.matches("graphql").count(),
+        1,
+        "one question for each project"
+    );
+    assert!(asked.contains("refs/heads/cursor/"));
+
+    // GitHub is away for a while. What was seen stays, and it says so.
+    fs::remove_file(place.root().join("answer")).unwrap();
+    let later = place.run(&["teammates", "--refresh"]).unwrap()["teammates"]["dot"].take();
+    assert_eq!(
+        (&later["state"], &later["seen"]),
+        (&json!("working"), &json!("Pushed to #5"))
+    );
+    assert!(later["failed"].as_str().unwrap().contains("gh auth status"));
+}
+
+#[test]
+fn what_is_over_counts_for_a_week_however_much_came_after_it() {
+    let at = |kind: &str| json!({"kind":kind,"project":"acme/app"});
+    let place = Place::new(json!({"dot":at("chatgpt-dot"),"instinct":at("instinct")}));
+    let mut opened = issue(30, "Go on.", "OWNER", MINUTE);
+    opened["createdAt"] = json!(3 * DAY);
+    opened["bodyText"] = json!("The export forgets the last row.\n\n— dot");
+    opened["authorAssociation"] = json!("MEMBER");
+    let busy: Vec<_> = (100..160)
+        .map(|n| pull(n, "somebody/else", "OPEN", MINUTE))
+        .collect();
+    let answer = json!({"pullRequests":{"nodes":busy},"issues":{"nodes":[opened]},
+        "p0":{"nodes":[]},"p1":{"nodes":[pull(28, "instinct/report", "MERGED", 2 * DAY)]}});
+    let all = place.look(&answer);
+    let of = |name: &str| (all[name]["state"].clone(), all[name]["seen"].clone());
+    assert_eq!(of("dot"), (json!("idle"), json!("Opened #30")));
+    assert_eq!(of("instinct"), (json!("idle"), json!("Pushed to #28")));
+    let asked = fs::read_to_string(place.root().join("asked")).unwrap();
+    assert!(asked.contains("repo:acme/app is:pr head:instinct/ "));
+}
+
+#[test]
+fn the_signs_of_one_never_count_for_another() {
+    let mut place = Place::new(json!({"dot":{"kind":"chatgpt-dot","project":"acme/app"}}));
+    let seen = place.look(&json!({"pullRequests":{"nodes":[pull(5, "dot/a", "OPEN", MINUTE)]}}));
+    assert_eq!(seen["dot"]["state"], "working");
+    place.pool["teammates"]["dot"]["project"] = json!("acme/other");
+    let now = place.run(&["teammates"]).unwrap();
+    assert_eq!(now["teammates"]["dot"]["state"], "unseen");
+}
+
+#[test]
+fn a_person_gets_the_words_that_hand_over_an_issue() {
+    let place = Place::new(json!({"dot":{"kind":"chatgpt-dot","project":"acme/app"},
+        "bots":{"kind":"grok-bot","project":"acme/app","branches":["cursor"],"merges":true},
+        "duet":{"kind":"claude-duet","file":"/outbox"}}));
+    let hand = |name: &str| place.run(&["teammates", "--hand", name, "--issue", "12"]);
+    let out = hand("dot").unwrap();
+    let text = out["text"].as_str().unwrap();
+    for part in [
+        "This is Spool",
+        "https://github.com/acme/app/issues/12",
+        "\"Taking this. dot\"",
+        "\"dot/\"",
+        "\"Closes #12\"",
+        "Leave the merge to others.",
+    ] {
+        assert!(text.contains(part), "{part} is missing in {text}");
+    }
+    let token = out["token"].as_str().unwrap();
+    assert!(token.contains("name=dot&target_name=acme&"), "{token}");
+    assert!(out["needs"].as_str().unwrap().contains("GitHub"));
+    let out = hand("bots").unwrap();
+    let text = out["text"].as_str().unwrap();
+    assert!(text.contains("\"cursor/\"") && text.contains("You may merge it yourself"));
+    assert!(hand("duet").unwrap_err().contains("no project"));
+    assert!(hand("nobody").unwrap_err().contains("no teammate nobody"));
+    let sent = place.run(&["teammates", "--hand", "dot", "--issue", "12", "--send"]);
+    assert!(sent.unwrap_err().contains("no address of dot"));
+    let all = place.run(&["teammates", "--talk", "dot"]).unwrap();
+    assert_eq!(all["lines"], json!([]));
+    assert!(!place.root().join("scripts").exists(), "nothing was sent");
+}
+
+#[test]
+fn spool_sends_a_piece_of_work_once_and_keeps_what_was_said() {
+    let mut place = Place::new(json!({"dot":{"kind":"chatgpt-dot","project":"acme/app",
+        "messages":"+15550100000"}}));
+    let send = |place: &Place, issue: &str| {
+        place.run(&["teammates", "--hand", "dot", "--issue", issue, "--send"])
+    };
+    let scripts = |place: &Place| fs::read_to_string(place.root().join("scripts")).unwrap();
+    let says = |place: &Place, what: &str| fs::write(place.root().join("says"), what).unwrap();
+    // Nothing went out, so it can be tried again.
+    says(&place, "-1743");
+    assert!(send(&place, "12").unwrap_err().contains("Automation"));
+    says(&place, "sent");
+    send(&place, "12").unwrap();
+    let script = scripts(&place);
+    assert!(script.contains("to participant \"+15550100000\" of own"));
+    assert!(
+        script.contains(r#"Write \"Taking this. dot\" in the issue."#),
+        "{script}"
+    );
+    assert!(
+        script.starts_with("-\n"),
+        "the words are no argument: {script}"
+    );
+    assert!(
+        send(&place, "12")
+            .unwrap_err()
+            .contains("within the last day")
+    );
+    // Whoever knows how it goes gets fewer words.
+    let next = send(&place, "15").unwrap()["text"].take();
+    assert!(
+        next.as_str()
+            .unwrap()
+            .starts_with("This is Spool. The next one"),
+        "{next}"
+    );
+    // Messages said nothing, so nobody knows. That is never sent a second time.
+    says(&place, "");
+    assert!(send(&place, "16").unwrap_err().contains("Nobody knows"));
+    assert!(
+        send(&place, "16")
+            .unwrap_err()
+            .contains("within the last day")
+    );
+    assert_eq!(scripts(&place).matches("tell application").count(), 4);
+    let all = place.run(&["teammates", "--talk", "dot"]).unwrap()["lines"].take();
+    let lines = all.as_array().unwrap().iter();
+    let lines: Vec<_> = lines
+        .map(|l| (l["issue"].clone(), l["sent"].clone()))
+        .collect();
+    let line = |issue: u64, sent: Value| (json!(issue), sent);
+    let want = [
+        line(12, json!(true)),
+        line(15, json!(true)),
+        line(16, Value::Null),
+    ];
+    assert_eq!(lines, want);
+    assert!(all[0]["text"].as_str().unwrap().contains("How it lands"));
+    // Its address is nobody else's business.
+    let seen = place.run(&["teammates"]).unwrap().to_string();
+    assert!(!seen.contains("+1555"), "{seen}");
+    place.pool["teammates"]["dot"]["messages"] = json!("Mom\" & quit");
+    assert!(send(&place, "17").unwrap_err().contains("+15550100000"));
+}
+
+/// An issue with the label, as the list of those that are ready has it.
+fn labeled(number: u64, comment: &str) -> Value {
+    let mut row = issue(number, comment, "OWNER", MINUTE);
+    row["bodyText"] = json!("More about it.");
+    row["lastEditedAt"] = Value::Null;
+    row["authorAssociation"] = json!("OWNER");
+    row["labels"] = json!({"nodes":[{"name":"agent ready"}]});
+    row["timelineItems"] =
+        json!({"nodes":[{"createdAt":DAY,"label":{"name":"agent ready"},"actor":null}]});
+    row
+}
+
+#[test]
+fn one_that_spool_keeps_supplied_gets_one_thing_after_the_other() {
+    let place = Place::new(json!({"dot":{"kind":"chatgpt-dot","project":"acme/app",
+        "messages":"+15550100000","work":"agent ready"}}));
+    let put = |name: &str, what: &str| fs::write(place.root().join(name), what).unwrap();
+    let signs = |pulls: Value| {
+        let none = json!({"nodes":[]});
+        put(
+            "answer",
+            &json!({"pullRequests":{"nodes":pulls},"issues":none,"b0":none}).to_string(),
+        );
+    };
+    let ready = |issues: Vec<Value>, branches: Value| {
+        put(
+            "ready",
+            &json!({"issues":{"nodes":issues},"refs":{"nodes":branches}}).to_string(),
+        );
+    };
+    let said = || place.run(&["teammates", "--talk", "dot"]).unwrap()["lines"].take();
+    let go_on = || {
+        place.run(&["teammates", "--go-on"]).unwrap();
+        let lines = said();
+        let last = lines
+            .as_array()
+            .unwrap()
+            .last()
+            .cloned()
+            .unwrap_or_default();
+        let text = last["text"].as_str().unwrap_or_default().to_owned();
+        (
+            lines.as_array().unwrap().len(),
+            last["step"].clone(),
+            last["issue"].clone(),
+            text,
+        )
+    };
+    // As if everything had been said so many hours earlier.
+    let later = |hours: u64| {
+        let mut lines = said();
+        for line in lines.as_array_mut().unwrap() {
+            line["at"] = json!(line["at"].as_u64().unwrap() - hours * 3600);
+        }
+        let path = place.root().join(".spool/talks.json");
+        fs::write(path, json!({"dot":lines}).to_string()).unwrap();
+    };
+    signs(json!([]));
+    put("state", "open");
+    let branch = json!({"name":"claude/spool-11","target":{"committedDate":DAY}});
+    let jobs = || {
+        vec![
+            labeled(10, "Taking this. codex"),
+            labeled(11, "Yes."),
+            labeled(12, "Yes."),
+            labeled(13, "Yes."),
+        ]
+    };
+    ready(jobs(), json!([branch]));
+
+    // One is taken by a word and one by a branch.
+    let (count, step, issue, _) = go_on();
+    assert_eq!((count, step, issue), (1, json!("hand"), json!(12)));
+    assert_eq!(go_on().0, 1, "one piece at a time");
+    later(3);
+    assert_eq!(go_on().0, 1, "it has some hours");
+    later(2);
+    let (count, step, issue, text) = go_on();
+    assert_eq!((count, step, issue), (2, json!("again"), json!(12)));
+    assert!(text.contains("for 5 hours"), "{text}");
+    later(5);
+    assert_eq!(go_on().0, 2, "it is asked again only after a day");
+
+    // A change whose checks passed waits for somebody else.
+    let mut change = pull(30, "dot/spool-12", "OPEN", 2 * DAY);
+    change["commits"]["nodes"][1]["commit"]["statusCheckRollup"] = json!({"state":"SUCCESS"});
+    signs(json!([change]));
+    later(48);
+    assert_eq!(go_on().0, 2);
+    // It is in, so there is thanks and the next one in the same message. But GitHub has
+    // to say so.
+    signs(json!([]));
+    put("state", "");
+    assert_eq!(go_on().1, json!("again"));
+    put("state", "closed");
+    let (count, step, issue, text) = go_on();
+    assert_eq!((count, step, issue), (4, json!("hand"), json!(13)));
+    assert!(
+        text.starts_with("This is Spool. Issue #12 is closed, thank you. The next one"),
+        "{text}"
+    );
+    let (count, step, _, text) = go_on();
+    assert_eq!((count, step), (5, json!("done")));
+    assert!(
+        text.contains("#13 is closed, thank you. Nothing else is ready"),
+        "{text}"
+    );
+    assert_eq!(go_on().0, 5, "nothing is said when there is nothing to say");
+}
+
+#[test]
+fn one_that_never_answers_loses_the_issue_and_gets_no_other() {
+    let mut place = Place::new(json!({"dot":{"kind":"chatgpt-dot","project":"acme/app",
+        "messages":"+15550100000","work":"agent ready"}}));
+    let none = json!({"nodes":[]});
+    let ready = json!({"issues":{"nodes":[labeled(12, "Yes."), labeled(13, "Yes.")]},"refs":none});
+    for (name, what) in [
+        (
+            "answer",
+            json!({"pullRequests":none,"issues":none,"b0":none}).to_string(),
+        ),
+        ("ready", ready.to_string()),
+        ("state", "open".into()),
+        ("says", "-1743".into()),
+    ] {
+        fs::write(place.root().join(name), what).unwrap();
+    }
+    let path = place.root().join(".spool/talks.json");
+    let go_on = |place: &Place, hours: u64| {
+        if let Ok(raw) = fs::read(&path) {
+            let mut all: Value = serde_json::from_slice(&raw).unwrap();
+            for line in all["dot"].as_array_mut().unwrap() {
+                line["at"] = json!(line["at"].as_u64().unwrap() - hours * 3600);
+            }
+            fs::write(&path, all.to_string()).unwrap();
+        }
+        place.run(&["teammates", "--go-on"]).unwrap();
+        let all: Value = serde_json::from_slice(&fs::read(&path).unwrap_or(b"{}".into())).unwrap();
+        let lines = all["dot"].as_array().cloned().unwrap_or_default();
+        lines
+            .iter()
+            .map(|l| l["step"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let scripts = |place: &Place| {
+        let all = fs::read_to_string(place.root().join("scripts")).unwrap_or_default();
+        all.matches("tell application").count()
+    };
+    // What macOS refuses is tried again after an hour, in the same place.
+    assert_eq!(go_on(&place, 0), ["hand"]);
+    assert_eq!(
+        (go_on(&place, 0), scripts(&place)),
+        (vec!["hand".to_owned()], 1)
+    );
+    fs::write(place.root().join("says"), "sent").unwrap();
+    assert_eq!(
+        (go_on(&place, 1), scripts(&place)),
+        (vec!["hand".to_owned()], 2)
+    );
+    assert_eq!(go_on(&place, 4), ["hand", "again"]);
+    assert_eq!(go_on(&place, 24), ["hand", "again", "again"]);
+    assert_eq!(go_on(&place, 24), ["hand", "again", "again", "back"]);
+    assert_eq!(
+        go_on(&place, 100).len(),
+        4,
+        "nothing new before it shows a sign"
+    );
+    assert_eq!(scripts(&place), 4, "giving up is no message");
+    // Without a label nothing goes out by itself.
+    place.pool["teammates"]["dot"]["work"] = Value::Null;
+    fs::remove_file(&path).unwrap();
+    assert_eq!(go_on(&place, 0), Vec::<String>::new());
+    place.pool["teammates"]["dot"] =
+        json!({"kind":"chatgpt-dot","project":"acme/app","work":"agent ready"});
+    assert!(
+        place
+            .run(&["teammates"])
+            .unwrap_err()
+            .contains("needs `project` and `messages`")
+    );
+}
+
+#[test]
+fn a_file_of_its_own_is_a_sign_too_and_the_app_gets_it() {
+    let mut place = Place::new(json!({}));
+    let without = place.run(&["status"]).unwrap();
+    let file = place.root().join("outbox.md");
+    place.pool["teammates"] = json!({"duet":{"kind":"claude-duet","file":file}});
+    let state = |place: &Place| place.run(&["status", "--refresh"]).unwrap();
+    assert_eq!(state(&place)["teammates"]["duet"]["state"], "unseen");
+    fs::write(&file, "Done.").unwrap();
+    let with = state(&place);
+    let duet = &with["teammates"]["duet"];
+    assert_eq!(
+        (&duet["state"], &duet["seen"]),
+        (&json!("idle"), &json!("Wrote in its file"))
+    );
+    assert!(
+        !place.root().join("asked").exists(),
+        "nothing of it is on GitHub"
+    );
+    // No job depends on who else is there.
+    assert_eq!(with["pool_sha256"], without["pool_sha256"]);
+}
+
+#[test]
+fn one_of_the_table_has_its_name_and_mark_and_any_other_brings_its_own() {
+    let project = "acme/app";
+    let place = Place::new(json!({
+        "dot":{"kind":"chatgpt-dot","project":project},
+        "helper":{"kind":"grok-bot","name":"Night shift","project":project},
+        "scout":{"kind":"my-own","name":"Scout","mark":"github","project":project},
+        "plain":{"kind":"my-own","project":project}
+    }));
+    let now = place.run(&["teammates"]).unwrap();
+    let of = |id: &str| {
+        (
+            now["teammates"][id]["name"].clone(),
+            now["teammates"][id]["mark"].clone(),
+        )
+    };
+    assert_eq!(of("dot"), (json!("OpenAI Dot"), json!("chatgpt-dot")));
+    assert_eq!(of("helper"), (json!("Night shift"), json!("grokbot")));
+    assert_eq!(of("scout"), (json!("Scout"), json!("github")));
+    assert_eq!(of("plain"), (Value::Null, Value::Null));
+}
+
+#[test]
+fn a_pool_says_where_each_can_be_seen() {
+    for (of, why) in [
+        (json!({"kind":"instinct"}), "needs a project or a file"),
+        (json!({"kind":"instinct","project":"app"}), "OWNER/REPO"),
+        (
+            json!({"kind":"instinct","project":"acme/a\"b"}),
+            "OWNER/REPO",
+        ),
+        (
+            json!({"kind":"instinct","project":"acme/app","branches":["a/b"]}),
+            "before the slash",
+        ),
+        (json!({"kind":"instinct","file":"outbox.md"}), "full path"),
+        (
+            json!({"kind":"mine","project":"acme/app","name":"Two\nlines"}),
+            "one line",
+        ),
+        (
+            json!({"kind":"mine","project":"acme/app","mark":"../logo"}),
+            "identifier",
+        ),
+        (
+            json!({"kind":"instinct","project":"acme/app","connected":true}),
+            "connected",
+        ),
+    ] {
+        let error = Place::new(json!({"one":of}))
+            .run(&["teammates"])
+            .unwrap_err();
+        assert!(error.contains(why), "{error}");
+    }
+}

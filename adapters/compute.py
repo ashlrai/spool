@@ -28,7 +28,7 @@ SERVER = re.compile(r"(?:\S*/)?(?:python[\d.]* (?:-\S+ )*(?:\S*/)?)?(ollama|omlx
 def optional(fn, *args):
     try:
         return fn(*args)
-    except (OSError, LookupError, TypeError, ValueError, ArithmeticError, AttributeError, RuntimeError,
+    except (OSError, LookupError, TypeError, ValueError, ArithmeticError, AttributeError, RuntimeError, StopIteration,
             c.ArgumentError, subprocess.SubprocessError):
         return None
 
@@ -92,6 +92,8 @@ def mac_available(path):
     lib.CFRelease.argtypes, lib.CFRelease.restype = [ref], None
     raw = os.fsencode(path)
     url = lib.CFURLCreateFromFileSystemRepresentation(None, raw, len(raw), True)
+    if not url:
+        return None
     key = ref.in_dll(lib, "kCFURLVolumeAvailableCapacityForImportantUsageKey")
     number, value = ref(), c.c_int64()
     if lib.CFURLCopyResourcePropertyForKey(url, key, c.byref(number), None) and number:
@@ -320,6 +322,13 @@ class Mac:
         lib.IOPSGetTimeRemainingEstimate.restype = c.c_double
         return lib.IOPSGetTimeRemainingEstimate() != -2  # kIOPSTimeRemainingUnlimited
 
+    def idle(self):
+        """Seconds since somebody used the keyboard or the mouse, also when asked over SSH."""
+        argv = ["ioreg", "-c", "IOHIDSystem", "-d", "4", "-r"]
+        said = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              timeout=5).stdout
+        return min(map(int, re.findall(rb'"HIDIdleTime" = (\d+)', said))) // 10**9
+
 
 class Performance(c.Structure):
     # psapi.h PERFORMANCE_INFORMATION. All memory counts are in pages.
@@ -428,12 +437,13 @@ class Windows:
             path, length, memory = c.create_unicode_buffer(1024), UINT(1024), ProcessMemory()
             memory.cb = c.sizeof(memory)
             made, ended, kernel, user = U64(), U64(), U64(), U64()
-            if self.kernel.QueryFullProcessImageNameW(program, UINT(0), path, c.byref(length)) \
-                    and self.kernel.K32GetProcessMemoryInfo(program, c.byref(memory), memory.cb) \
-                    and self.kernel.GetProcessTimes(program, *map(c.byref, (made, ended, kernel, user))):
+            if self.kernel.QueryFullProcessImageNameW(program, UINT(0), path, c.byref(length)):
                 folder, _, name = path.value.rpartition("\\")
-                yield (memory.used, (kernel.value + user.value) / 1e7,
-                       "/.lmstudio/" if "\\.lmstudio" in folder.lower() else name)
+                command = "/.lmstudio/" if "\\.lmstudio" in folder.lower() else name
+                if SERVER.match(command) \
+                        and self.kernel.K32GetProcessMemoryInfo(program, c.byref(memory), memory.cb) \
+                        and self.kernel.GetProcessTimes(program, *map(c.byref, (made, ended, kernel, user))):
+                    yield memory.used, (kernel.value + user.value) / 1e7, command
             self.kernel.CloseHandle(program)
 
     def disk(self, path):
@@ -497,7 +507,8 @@ def sample(machine):
         "disk_total_bytes": size, "disk_free_bytes": free, "disk_available_bytes": room, "disk_pressure": storage,
         "pressure": strongest(host, storage) if storage in ("critical", "elevated") else host,
         "model_servers": optional(lambda: model_servers(programs())) or [],
-        "on_battery": optional(lambda: machine.on_battery()), **memory,
+        "on_battery": optional(lambda: machine.on_battery()),
+        "idle_seconds": optional(lambda: machine.idle()), **memory,
     }
 
 
@@ -520,9 +531,15 @@ def collect():
             optional(machine.close)
 
 
+def spool():
+    # What Spool's own updater wrote down about the command line here.
+    record = json.loads((Path.home() / ".local/share/spool/updates/auto.json").read_bytes())
+    return {"spool": next(place["version"] for place in record["places"].values() if place["kind"] == "cli")}
+
+
 def main():
     try:
-        report = collect()
+        report = {**collect(), **(optional(spool) or {})}
         payload = json.dumps(report, separators=(",", ":"), allow_nan=False)
     except Exception:
         print('{"version":1,"error":"compute_unavailable"}')

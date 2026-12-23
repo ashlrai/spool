@@ -76,12 +76,14 @@ func descendants(_ root: AXUIElement, findDialogs: Bool = false) throws -> [AXUI
     for _ in 0..<1800 {
         guard let n = todo.popLast() else { return out }
         let r = role(n)
-        if r == "AXGroup" && ["AXApplicationDialog","AXApplicationAlertDialog","AXDialog"].contains(text(n, "AXSubrole")) {
+        let kind = r == "AXGroup" ? text(n, "AXSubrole") : r
+        let dialog = ["AXApplicationDialog","AXApplicationAlertDialog","AXDialog","AXSheet"].contains(kind)
+        if dialog {
             // A confirmation can be inside the dialog that it covers.
             if findDialogs {out.append(n)} else {continue}
         }
         if !findDialogs {out.append(n)}
-        if ["AXGroup","AXList","AXScrollArea","AXTabGroup","AXSplitGroup","AXLandmarkRegion"].contains(r) {
+        if ["AXGroup","AXList","AXScrollArea","AXTabGroup","AXSplitGroup","AXLandmarkRegion"].contains(r) || dialog {
             todo.append(contentsOf:try children(n))
         }
     }
@@ -655,7 +657,7 @@ func opened<Element: Equatable>(
     var last: RenderedUsage<Element>?
     for _ in 0..<40 {
         pause()
-        guard let current = try lookup() else { continue }
+        guard let current = try lookup() else { last = nil; continue }
         try check(current.window == target.window && current.tab == target.tab && current.site == target.site)
         let next = current.loading ? nil : read(current.url)
         if let usage = next {
@@ -737,9 +739,11 @@ private func accountReading(_ site: UsageSite, _ account: String) throws -> Rend
     return Render(area:area,panel:view.panel,data:try panelData(view.rows))
 }
 
-func reloadUsage(focusIfNeeded: Bool = false, site: UsageSite = .claude, account: String? = nil) throws -> Data {
+func reloadUsage(focusIfNeeded: Bool = false, behind: Bool = false, site: UsageSite = .claude, account: String? = nil) throws -> Data {
     try check((site == .claude) == (account == nil))
-    let chrome = try ChromeUsage(site:site,allowOpen:focusIfNeeded)
+    let chrome = try ChromeUsage(site:site,allowOpen:focusIfNeeded || behind)
+    // Nobody asked for it just now, so a person who works in Chrome comes first.
+    try check(!(behind && chrome.app.isActive))
     var restore: NSRunningApplication?
     defer {
         // Respect a user switching apps while the refresh is in progress.
@@ -763,7 +767,7 @@ func reloadUsage(focusIfNeeded: Bool = false, site: UsageSite = .claude, account
         return Render(area:view.area,panel:view.panel,data:try panelData(view.payload()))
     }
     guard let target = try chrome.lookup() else {
-        try check(focusIfNeeded)
+        try check(focusIfNeeded || behind)
         try rememberApp()
         // The new tab navigated from a blank document. Claude may normalize
         // its URL. Both tab and window IDs must survive the first navigation.
@@ -864,12 +868,13 @@ func parentArea(_ n: AXUIElement) throws -> AXUIElement {
 }
 
 enum PanelAction: Equatable {
-    case reload, focusAndReload, grok(open: Bool), grant(UsageSite, open: Bool)
+    case reload, focusAndReload, reloadBehind, grok(open: Bool), grant(UsageSite, open: Bool)
     case redeemFree(deadline: Int, remaining: Int)
 
     init(_ arguments: [String]) throws {
         if arguments == ["--reload"] { self = .reload }
         else if arguments == ["--open","--reload"] { self = .focusAndReload }
+        else if arguments == ["--behind","--reload"] { self = .reloadBehind }
         else if arguments == ["--grok","--reload"] { self = .grok(open:false) }
         else if arguments == ["--grok","--open","--reload"] { self = .grok(open:true) }
         else if arguments.count >= 3, arguments[0] == "--grant",
@@ -890,8 +895,8 @@ do {
     case let .redeemFree(deadline,remaining):
         try redeem(View(),deadline:deadline,remaining:remaining)
         print("submitted")
-    case .reload, .focusAndReload:
-        FileHandle.standardOutput.write(try reloadUsage(focusIfNeeded:action == .focusAndReload))
+    case .reload, .focusAndReload, .reloadBehind:
+        FileHandle.standardOutput.write(try reloadUsage(focusIfNeeded:action == .focusAndReload,behind:action == .reloadBehind))
     case let .grok(open):
         FileHandle.standardOutput.write(try reloadUsage(focusIfNeeded:open,site:.grok,account:readPanelAccount()))
     case let .grant(site,open):

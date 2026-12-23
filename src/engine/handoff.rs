@@ -105,7 +105,7 @@ fn repeated_snapshot(rec: &Record, step: u8) -> Result<Option<RepeatedSnapshot<'
 impl Engine<'_> {
     /// Whether a writer could take a call if only nobody else kept it busy.
     fn busy(&self, writer: &[String]) -> Result<bool> {
-        let mut ledger = Ledger::load(self.state)?;
+        let mut ledger = self.books()?;
         let full = ledger.clone().stage_at(self.pool, writer, now()).is_err();
         ledger.pending.clear();
         Ok(full && ledger.stage_at(self.pool, writer, now()).is_ok())
@@ -228,7 +228,8 @@ impl Engine<'_> {
                 .min()
                 .unwrap_or(0);
             let (input, delivery) = with_extra(self.mission, &attempt.notes(rec)?, |extra| {
-                let request = self.request("reader", &[], &feedback.reader, extra)?;
+                let most = self.most(&missing);
+                let request = self.request("reader", &[], &feedback.reader, most, extra)?;
                 ensure!(
                     extra.notes.is_empty() && !extra.patch || request.len() <= limit,
                     "extras exceed reader context"
@@ -275,7 +276,7 @@ impl Engine<'_> {
                 }
                 // Skip known unfunded alternatives before probing. The real
                 // reservation still checks the whole team at one fresh instant.
-                let mut projected = Ledger::load(self.state)?;
+                let mut projected = self.books()?;
                 let at = now();
                 let readers_fit = !flexible
                     || (missing.iter().all(|id| self.allowed(id).is_ok())
@@ -336,8 +337,8 @@ impl Engine<'_> {
                 })
             })
             .collect();
-        let ledger = Ledger::load(self.state)?;
         let at = now();
+        let ledger = self.ledger(at)?;
         let mut routes: Vec<_> = pool
             .actions
             .iter()
@@ -346,6 +347,7 @@ impl Engine<'_> {
                     complete
                 } else {
                     flexible
+                        && !ledger.given.contains(&pool.resources[&action.writer].group)
                         && action.accepts_reviews_from(initial)
                         && (action.readers.is_empty() || complete)
                         && step <= action.attempts(self.mission)
@@ -362,10 +364,17 @@ impl Engine<'_> {
             None
         };
         let missed = |key: &str| misses(rec, key, step, "writer").1 > 0;
-        // After a failed check it goes to whoever does best at this kind of job.
-        let plan = rec.events.first();
+        // After a failed check it goes to whoever does best at this kind of job. While
+        // nobody is known to be good at it, to somebody who had no try yet.
+        let plan = rec.events.first().filter(|_| initial.readers.is_empty());
         let best = plan.and_then(|plan| plan["detail"]["best"].as_str());
-        let best = best.filter(|_| initial.readers.is_empty());
+        let unproven = plan.is_some_and(|plan| plan["detail"]["unproven"] == true);
+        let tried = |key: &str| {
+            rec.events.iter().any(|e| {
+                let d = &e["detail"];
+                e["event"] == "dispatch" && d["role"] == "writer" && d["workers"][0] == key
+            })
+        };
         routes.sort_by_cached_key(|(id, a)| {
             let key = &a.writer;
             let resource = &pool.resources[key];
@@ -388,8 +397,10 @@ impl Engine<'_> {
                 !fresh,
                 !alternative,
                 step == 1 && *id != &rec.action,
-                !(best == Some(id.as_str()) && cost(key) <= cost(&initial.writer)),
+                !(best == Some(id.as_str()) && cost(key) <= cost(&initial.writer)
+                    || unproven && a.readers.is_empty() && !self.paid(a) && !tried(key)),
                 *id != &rec.action,
+                self.early(a, &ledger),
                 pace.spend_by.is_none(),
                 pace.spend_by.unwrap_or(u64::MAX),
                 !included,
@@ -495,11 +506,7 @@ impl Engine<'_> {
             });
             let (paid, until) = (rec.units, Instant::now() + attempt.patience(rec, key));
             loop {
-                if !flexible
-                    || Ledger::load(self.state)?
-                        .stage_at(pool, keys, now())
-                        .is_ok()
-                {
+                if !flexible || self.books()?.stage_at(pool, keys, now()).is_ok() {
                     let handoff = handoff.clone();
                     let how = Dispatch::Writer { handoff };
                     let input = (&request[..], &delivery);
@@ -564,22 +571,28 @@ impl Engine<'_> {
         };
         // Re-read after this attempt's charges. A failed dispatch still
         // consumes its account's cumulative limit and any one-time grant.
-        let ledger = Ledger::load(self.state)?;
+        let ledger = self.books()?;
         let mut idle = ledger.clone();
         idle.pending.clear();
         let at = now();
         let (mut later, mut busy) = (false, false);
+        let mut waiting_for = Vec::new();
         for keys in &pending {
-            later |= ledger.can_recover(pool, keys, at)?;
+            let recovers = ledger.can_recover(pool, keys, at)?;
+            later |= recovers;
             let keys: Vec<_> = keys.iter().map(|&key| key.to_owned()).collect();
-            busy |= ledger.clone().stage_at(pool, &keys, at).is_err()
+            let occupied = ledger.clone().stage_at(pool, &keys, at).is_err()
                 && idle.clone().stage_at(pool, &keys, at).is_ok();
+            busy |= occupied;
+            if recovers || occupied {
+                waiting_for.push(keys);
+            }
         }
         let mut detail = json!({"step":step});
         // A worker that is only busy is worth waiting for. One that is off, resting
         // or out of reach can stay so for days, so only the last attempt waits for
         // it. The others go on, and the next one may ask everybody again.
-        let more = had_rejection && step < initial.attempts(self.mission) && !busy;
+        let more = had_rejection && step < initial.attempts(self.mission) && !busy && !self.leads();
         if later && !more {
             rec.status = "paused".into();
             if !rec
@@ -588,6 +601,7 @@ impl Engine<'_> {
                 .is_some_and(|e| e["event"] == "paused" && e["detail"]["reason"].is_null())
             {
                 detail["completed_readers"] = json!(briefs.len());
+                detail["waiting_for"] = json!(waiting_for);
                 rec.event(dir, "paused", detail)?;
             }
             return Ok(None);

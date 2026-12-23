@@ -139,7 +139,7 @@ export const FleetMap=memo(function FleetMap({s,query='',shown,onPick,onQueue}:P
             style={{left:at(n).x,top:n.y,width:at(n).width}} aria-pressed={!!query&&query===n.query}
             aria-label={[n.column===2?first.model:n.name,tool,n.column===1?'on '+(on.size>1?on.size+' computers':first.host):'',n.column===2?'used by '+agents(n.rows.length):text,state,since,look].filter(Boolean).join(', ')}
             title={[n.column===2?first.uses?.model??first.model:n.name,tool,state,n.column===2?'':text,since,look].filter(Boolean).join(', ')} onPointerEnter={()=>setOver(n)} onFocus={()=>{setActive(i);setOver(n)}} onBlur={()=>setOver(null)} onClick={()=>onPick(query===n.query?'':n.query)}>
-            {!n.column&&slim?null:n.column===1&&!(own&&first.model)?<WorkerMark id={first.worker!} size={20}/>:maker?<Brand id={maker} size={17}/>:<Icon size={n.column===1?20:17}/>}
+            {!n.column&&slim?null:n.column===1&&!(own&&first.model)?<WorkerMark id={first.worker!} of="account" size={20}/>:maker?<Brand id={maker} size={16}/>:<Icon size={n.column===1?20:16}/>}
             <span><b>{n.name}</b>{(state||text)&&<small>{state&&<em className={tones[mode]}><Dot tone={tones[mode]}/>{brief}</em>}{text&&!(state&&slim)&&<i>{text}</i>}</small>}</span>
             {look&&<em className="warn"><CircleAlert size={12}/>{bad.length}</em>}
           </button>

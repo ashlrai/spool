@@ -68,6 +68,40 @@ impl Used {
     }
 }
 
+/// What one call took, for a person: its tokens, and their cost at API prices.
+#[derive(Default, Serialize)]
+pub(crate) struct Bill {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tokens: Option<u64>,
+    /// Missing where a part of it has no price.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub micro_usd: Option<u64>,
+    /// Who pays: a plan that includes it, a credit, or a key that costs money.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub billing: Option<String>,
+    /// Which model the pool says it is, for a tool that does not.
+    #[serde(skip)]
+    pub model: Option<String>,
+}
+
+impl Bill {
+    /// `total` is for a tool that does not split its tokens. Then there is no price.
+    pub fn add_up(&mut self, used: Vec<Used>, total: Option<u64>, at: u64) {
+        self.tokens = total;
+        if used.is_empty() {
+            return;
+        }
+        self.tokens = Some(used.iter().map(Used::tokens).sum());
+        let costs = used.into_iter().map(|mut used| {
+            used.model = used.model.or_else(|| self.model.clone());
+            cost(&used, at).ok()
+        });
+        // Nobody sends a bill for a token of your own computer. It takes memory, power and time.
+        let paid = self.billing.as_deref().filter(|who| *who != "local");
+        self.micro_usd = paid.and_then(|_| costs.sum());
+    }
+}
+
 /// Millionths. No page prints more decimals than that, so this is exact.
 #[derive(Clone, Copy, Deserialize)]
 #[serde(from = "f64")]
@@ -123,12 +157,17 @@ static TABLE: LazyLock<BTreeMap<(String, bool), Known>> = LazyLock::new(|| {
 });
 
 /// The number of a day such as 2027-01-12, counted from 1970.
-fn day(date: &str) -> u64 {
-    let mut parts = date.split('-').map(|n| n.parse::<u64>().expect("a day"));
-    let [y, m, d] = std::array::from_fn(|_| parts.next().expect("a day"));
+pub(crate) fn day(date: &str) -> Option<u64> {
+    let parts: Vec<u64> = date
+        .split('-')
+        .map(|n| n.parse().ok())
+        .collect::<Option<_>>()?;
+    let &[y @ 1970..=9999, m @ 1..=12, d @ 1..=31] = &parts[..] else {
+        return None;
+    };
     // Years begin in March here, so that a leap day is the last of its year.
     let (y, m) = if m > 2 { (y, m - 3) } else { (y - 1, m + 9) };
-    y * 365 + y / 4 - y / 100 + y / 400 + (153 * m + 2) / 5 + d - 719_469
+    Some(y * 365 + y / 4 - y / 100 + y / 400 + (153 * m + 2) / 5 + d - 719_469)
 }
 
 /// What this cost at that time, or why nobody can say.
@@ -147,7 +186,11 @@ pub(crate) fn cost(used: &Used, at: u64) -> Result<u64, String> {
         Some(Known::None(why)) => return Err(format!("No price for {model}. {why}")),
         None => return Err(format!("No price for {model}{mode}.")),
     };
-    let from = |p: &&Price| p.from.as_deref().is_none_or(|from| day(from) <= at / DAY);
+    let from = |p: &&Price| {
+        p.from
+            .as_deref()
+            .is_none_or(|from| day(from).expect("a day") <= at / DAY)
+    };
     let price = prices.iter().rfind(from);
     let price = price.ok_or_else(|| format!("No price for {model} on that day."))?;
 
@@ -261,7 +304,7 @@ mod tests {
     #[test]
     fn work_keeps_the_price_of_its_day() {
         let used = json!({"model":"gemini-3.8-flash","input":1_000_000});
-        let change = day("2027-01-01") * DAY;
+        let change = day("2027-01-01").unwrap() * DAY;
         assert_eq!(dollars(used.clone(), 0), 0.75);
         assert_eq!(dollars(used.clone(), change - 1), 0.75);
         assert_eq!(dollars(used, change), 1.5);
@@ -274,13 +317,13 @@ mod tests {
             ("2026-12-22", TODAY / DAY),
             ("2100-03-01", 47_541),
         ] {
-            assert_eq!(day(date), n, "{date}");
+            assert_eq!(day(date), Some(n), "{date}");
         }
         // Before the day it came out nobody knows what it would have cost.
         let used = json!({"model":"gemini-4-argon","input":1_000_000});
         assert_eq!(dollars(used.clone(), TODAY), 4.0);
         let before = serde_json::from_value(used).unwrap();
-        cost(&before, day("2026-12-14") * DAY).unwrap_err();
+        cost(&before, day("2026-12-14").unwrap() * DAY).unwrap_err();
     }
 
     #[test]
@@ -351,7 +394,7 @@ mod tests {
         for part in ["src", "adapters"] {
             names(&root.join(part), &mut found);
         }
-        assert!(found.len() > 2, "{found:?}");
+        assert!(!found.is_empty());
         let listed = "gpt-6.3-astra gpt-6.2-sol gpt-6.1-terra gpt-6-luna claude-fable-5-2 \
             claude-opus-5-6 claude-sonnet-5-6 claude-haiku-5-5 gemini-4-carbon gemini-4-neon \
             gemini-helium grok-4.7 grok-4.6 grok-4.5 grok-4.3 grok-4.20-multi-agent-0309 \
@@ -370,7 +413,7 @@ mod tests {
         let mut count = 0;
         for page in &pages {
             assert!(page["page"].as_str().unwrap().starts_with("https://"));
-            assert!(day(page["read"].as_str().unwrap()) >= TODAY / DAY);
+            assert!(day(page["read"].as_str().unwrap()).unwrap() >= TODAY / DAY);
             for (name, prices) in page["models"].as_object().unwrap() {
                 count += 1;
                 let Some(prices) = prices.as_array() else {

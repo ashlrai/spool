@@ -1,14 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { AlertCircle, ArrowRight, CalendarClock, ChevronDown, History, LoaderCircle, MonitorCog, Play, RefreshCw, ShieldCheck, SlidersHorizontal } from 'lucide-react'
-import { absolute, count, elapsed, pretty, until } from './model'
+import { absolute, count, duration, elapsed, pretty, until } from './model'
+import { hostName } from './names'
+import { useLasting } from './lasting'
+import { Itself, type Renewal } from './Renewal'
 import { bytes } from './Storage'
 import type { Maintenance } from './types'
-import { CheckRow, Dot, Empty, Host, Mark, ResourceName, Spin } from './ui'
+import { CheckRow, Dot, Empty, Host, ResourceName, Spin } from './ui'
 import { Reader, WhatsNew } from './WhatsNew'
 import type { App } from './useSpool'
 
 type Tool = {
   current:string|null; available:string|null; manager:string; state:string; detail:string; observed_at:number
+  since?:number
 }
 type Machine = {observed_at:number; platform:string; tools:Record<string,Tool>; scan_failed?:false}
 type Inventory = Machine|{scan_failed:true; previous?:Machine|null}|null
@@ -17,22 +21,16 @@ type Policy = {
   news?:boolean; news_readers?:string[]; improve?:{with:{mission:string}}
   spool_cli:boolean; spool_desktop:boolean; source:boolean; interval_hours:number
 }
-type Release = {
-  status:string; reason?:string|null; latest?:string|null; installed?:string|null; staged?:string|null
-  previous?:string|null; pending?:boolean; managed?:boolean; installed_source?:boolean; source?:boolean
-  installed_sha?:string|null; staged_sha?:string|null
-}
-type Releases = {cli:Release|null; desktop:Release|null; deferred?:string}
 type Last = {
-  at:number; retry:boolean; releases:Releases|null
+  at:number; retry:boolean
   storage?:Record<string,{freed_bytes?:number;busy?:boolean;scan_failed?:boolean}>|null
   updates:Record<string,{status:string; actions?:{tool:string; status:string}[]}>
 }
-type Check = {as_of:number; pool_sha256:string; machines:Record<string,Inventory>; releases:Releases|null}
+type Check = {as_of:number; pool_sha256:string; machines:Record<string,Inventory>}
 type Report = {
   as_of:number; pool_sha256:string; policy:Policy|null; policy_sha256:string|null; authorized:boolean
-  tools:string[]; machines:Record<string,Inventory>; current:string; source_supported:boolean
-  maintaining:boolean; next_at:number|null; last:Last|null; checked?:Check; releases?:Releases|null
+  tools:string[]; machines:Record<string,Inventory>; source_supported:boolean
+  maintaining:boolean; next_at:number|null; last:Last|null; checked?:Check; spool:Renewal
 }
 type Props = {app:App}
 type Data = {report:Report; now:number}
@@ -65,10 +63,9 @@ function State({state,text}:{state:string;text?:string}){
 }
 function hostsOf(report:Report){return ['local',...Object.keys(report.machines).filter(h=>h!=='local').sort()]}
 function prior(item:Inventory){return item?.scan_failed?item.previous:item}
-function hostName(host:string){return host==='local'?'This computer':host}
 function scopeSummary(p:Policy){
   return [p.tools.length?count(p.tools.length,'tool'):'',p.models?p.qualify?'Model checks':'Model catalog':'',
-    p.news?p.improve?'Changelogs and improvements':p.news_readers?.length?'Changelog reading':'Changelogs':'',p.integrations?'Integrations':'',p.cleanup?'Cleanup':'',p.spool_desktop?'Spool CLI + Desktop':p.spool_cli?'Spool CLI':''].filter(Boolean).join(' · ')
+    p.news?p.improve?'Changelogs and improvements':p.news_readers?.length?'Changelog reading':'Changelogs':'',p.integrations?'Integrations':'',p.cleanup?'Cleanup':'',p.spool_cli?'Your own builds':''].filter(Boolean).join(' · ')
 }
 function interval(hours:number){return hours===1?'Every hour':'Every '+hours+' hours'}
 
@@ -83,7 +80,7 @@ function draftFor(report:Report,allIn:boolean):Maintenance{
 }
 
 function Editor({app,report,allIn,busy,cancel,save}:{app:App;report:Report;allIn:boolean;busy:boolean;cancel:()=>void;save:(p:Maintenance)=>void}){
-  const [draft,set]=useState(()=>draftFor(report,allIn))
+  const [draft,set]=useLasting('upkeep.draft',draftFor(report,allIn))
   const patch=(v:Partial<Maintenance>)=>set(prev=>({...prev,...v}))
   const hosts=hostsOf(report)
   const targets=draft.fleet?hosts:['local']
@@ -115,16 +112,11 @@ function Editor({app,report,allIn,busy,cancel,save}:{app:App;report:Report;allIn
         <CheckRow title="Storage cleanup" detail="Remove work folders of finished programs and caches of deleted repositories, and unused builds and caches when space is short."
           checked={!!draft.cleanup} onChange={cleanup=>patch({cleanup})}/>
       </div>
-      <div className="upGroup">
+      {(report.spool.registered||draft.spoolCli)&&<div className="upGroup">
         <h3>Spool on this computer</h3>
-        <CheckRow title="Update the managed CLI" detail="Install verified stable releases when idle." checked={draft.spoolCli}
-          onChange={spoolCli=>patch({spoolCli,spoolDesktop:spoolCli&&draft.spoolDesktop,source:spoolCli&&draft.source})}/>
-        <CheckRow title="Pair Desktop with the CLI" disabled={!report.source_supported||!draft.spoolCli} checked={draft.spoolDesktop}
-          detail={report.source_supported?'Stage matching releases for a normal quit. Both installs must be registered.':'Desktop pairing requires an Apple silicon Mac.'}
-          onChange={spoolDesktop=>patch({spoolDesktop,source:spoolDesktop&&draft.source})}/>
-        {report.source_supported&&<CheckRow title="Build Desktop from source" disabled={!draft.spoolDesktop} checked={draft.source}
-          detail="Compile attested source locally with cached dependencies and Xcode." onChange={source=>patch({source})}/>}
-      </div>
+        <CheckRow title="Replace your own builds too" detail={'The builds of Spool that you registered here give way to newer releases.'+(report.source_supported?' The app is built from their source.':'')}
+          checked={draft.spoolCli} onChange={on=>patch({spoolCli:on,spoolDesktop:on&&report.source_supported,source:on&&report.source_supported})}/>
+      </div>}
     </div>
     <div className="upGroup">
       <div className="upLine">
@@ -134,7 +126,7 @@ function Editor({app,report,allIn,busy,cancel,save}:{app:App;report:Report;allIn
           <button className="link" disabled={!draft.tools.length} onClick={()=>patch({tools:[]})}>Clear</button>
         </div>
       </div>
-      <p className="caption">Spool can update selected tools wherever they’re installed on the approved machines. Missing tools stay uninstalled.</p>
+      <p className="caption">Spool can update selected tools wherever they’re installed on the approved machines. Missing tools stay uninstalled.{prior(report.machines.local)?.platform==='macos'&&' An app on this Mac that has its update ready restarts once nobody is here and nothing works in it.'}</p>
       <div className="upToolPicker">{report.tools.map(id=><label key={id}>
         <input type="checkbox" checked={draft.tools.includes(id)} onChange={e=>patch({tools:e.target.checked?[...draft.tools,id]:draft.tools.filter(t=>t!==id)})}/>
         <ToolName id={id}/>
@@ -183,7 +175,7 @@ type Administration=Data&{
   allIn:boolean; busy:boolean; running:boolean; onSave:(p:Maintenance|null)=>void; onRun:()=>void
 }
 function Schedule({app,report,now,allIn,busy,running,onSave,onRun}:Administration){
-  const [view,set]=useState<'edit'|'revoke'|null>(null)
+  const [view,set]=useLasting<'edit'|'revoke'|null>('upkeep.view',null)
   const {policy:p,authorized,last,next_at:next}=report
   const active=authorized&&p
   const open=()=>set('edit'), close=()=>set(null)
@@ -202,7 +194,7 @@ function Schedule({app,report,now,allIn,busy,running,onSave,onRun}:Administratio
       </div>
     </div>:<p>Choose the tools and machines Spool can maintain when the factory is idle.</p>}
     {p&&!active&&<p className="upAttention">Saved, but not yet allowed on this computer. Review the scope to let it run here.</p>}
-    {active&&<p className="caption">Runs while Spool is open and the factory is idle.{p.qualify?' Model qualification uses live provider capacity.':''}{p.source?' Desktop builds use attested source.':''}</p>}
+    {active&&<p className="caption">Runs while Spool is open and the factory is idle.{p.qualify?' Model qualification uses live provider capacity.':''}</p>}
     {last?.retry&&<p className="upAttention">Part of the last run was unavailable. Spool schedules another attempt after 15 minutes.</p>}
     {last&&<Receipt last={last}/>}
     {view==='edit'?<Editor app={app} report={report} allIn={allIn} busy={busy} cancel={close} save={onSave}/>:
@@ -226,75 +218,6 @@ function Schedule({app,report,now,allIn,busy,running,onSave,onRun}:Administratio
   </section>
 }
 
-const reasons:Record<string,string>={
-  waiting_for_matching_pair:'Waiting for matching CLI and Desktop releases.',
-  cli_preflight_failed:'The staged CLI could not be verified.',
-  waiting_for_desktop:'Waiting for Desktop to finish installing.',
-  recovery_required:'Review an interrupted installation in the CLI.',
-  installer_unavailable:'Installer unavailable.',
-  revision_changed:'Release changed after verification.',
-}
-function pairIdentity(release:Release|null,source:boolean){
-  if(!release?.managed||release.pending||release.status==='error')return null
-  const fromSource=release.staged?release.source:release.installed_source
-  const sha=release.staged?release.staged_sha:release.installed_sha
-  const version=release.staged??release.installed
-  return version&&fromSource===source&&sha&&/^[a-f0-9]{40}$/.test(sha)?version+'/'+sha:null
-}
-function SpoolReleases({report,now}:Data){
-  const {checked,last,releases,policy:p}=report
-  const useLast=last?.releases&&(!checked||checked.as_of<last.at)
-  const proof=useLast?last:checked
-  const localState=releases??proof?.releases
-  const deferred=last?.releases?.deferred
-  const staged=localState&&(localState.cli?.staged||localState.desktop?.staged)
-  const when=useLast?last.at:checked?.as_of
-  const paired=report.authorized&&p?.spool_desktop
-  const cli=localState&&pairIdentity(localState.cli,false)
-  const matched=cli&&cli===pairIdentity(localState!.desktop,!!p?.source)
-  const notice=paired&&staged&&(deferred==='cli_preflight_failed'?reasons[deferred]:
-    !matched?reasons.waiting_for_matching_pair:'Quit normally once the factory is idle. Spool rechecks the matching releases before installation.')
-  const register=localState?.cli?.managed===false||(report.source_supported&&localState?.desktop?.managed===false)
-  return <section>
-    <div className="sectionHead">
-      <h2 className="inlineName"><Mark size={17}/>Spool releases</h2>
-      <span className="secondary">Running v{report.current}{when?' · Checked '+elapsed(when,now).toLowerCase():''}</span>
-    </div>
-    <div className="upReleases">
-      {(['cli','desktop'] as const).map(kind=>{
-        const latest=proof?.releases?.[kind]
-        const local=releases?.[kind]??latest
-        const eligible=kind==='cli'||report.source_supported
-        const authorized=report.authorized&&(kind==='cli'?p?.spool_cli:p?.spool_desktop)
-        const status=local?.pending?'pending':local?.status==='error'||latest?.status==='error'?'error':local?.staged?'staged':
-          latest?.status==='staged'||latest?.status==='ready'||!latest?(local?.managed?local.status:''):latest.status
-        const reason=local?.reason??latest?.reason
-        return <div key={kind} className="upRelease">
-          <div>
-            <strong>{kind==='cli'?'Command line':'Desktop'}</strong>
-            <small>{!eligible?'Manual installation':local?.managed===false?'Registration required':authorized?
-              (kind==='desktop'&&p?.source?'Local source build':'Automatic'):'Manual'}</small>
-          </div>
-          <div className="upVersion">
-            {local?.installed&&<span>Installed <b>{local.installed}</b></span>}
-            {local?.staged?<span className="blue">Staged <b>{local.staged}</b></span>:
-             latest?.latest&&<span>Latest <b>{latest.latest}</b></span>}
-            {local?.previous&&<span>Previous <b>{local.previous}</b></span>}
-          </div>
-          <div>
-            {status?<State state={status} text={status==='pending'?'Recovery pending':undefined}/>:<span className="secondary">Not checked</span>}
-            {reason&&reason!=='desktop_running'&&<small>{reasons[reason]??pretty(reason)}</small>}
-          </div>
-        </div>
-      })}
-    </div>
-    {notice?<p className={matched&&deferred!=='cli_preflight_failed'?'upMessage':'upAttention'}>{notice}</p>:
-      <p className="caption">{register?'Register trusted local builds with the CLI before enabling automatic Spool updates.':
-        paired?'Maintenance stages matching CLI and Desktop releases for a normal quit.':
-        report.authorized&&p?.spool_cli?'Run maintenance to install a verified CLI update when idle.':'Checking releases only reads versions.'}</p>}
-  </section>
-}
-
 const filterLabels=['Installed','Available','Review','All'] as const
 type Filter=typeof filterLabels[number]
 function shows(tool:Tool|undefined,filter:Filter){
@@ -308,13 +231,29 @@ const advice:Record<string,string>={
   use_app_updater:'Update in the app',use_vendor_updater:'Use the vendor updater',version_not_reported:'Version not reported',
   process_running:'Quit and check again',process_state_unavailable:'Could not check activity',plan_changed:'Check versions again',
   managed_installation:'Managed installation',recovery_required:'Review the previous update',unsupported_package:'Package unsupported',
-  unsupported_platform:'Platform unsupported',release_unavailable:'Release check unavailable',inventory:'Check for updates',
+  app_stays_open:'It did not end when asked',restart_brought_nothing:'Its own updater did nothing',
+  signature_mismatch:'Somebody else signed it, so it stays closed',unsupported_platform:'Platform unsupported',release_unavailable:'Release check unavailable',inventory:'Check for updates',
+}
+// Why it was no good moment for a restart, or what came of it.
+const moments:Record<string,string>={
+  person_at_work:'until nobody is at this computer',app_in_front:'until it is not in front',busy_inside:'something works in it',
+  asked_from_inside:'something works in it',used_elsewhere:'an agent uses it',
+}
+const isApp=(tool:Tool)=>['app','homebrew-cask'].includes(tool.manager)
+/** It has its update ready. */
+const restarts=(tool:Tool)=>isApp(tool)&&tool.state==='available'&&tool.detail!=='newer_release'
+/** What a person wants to know beside the state. */
+function hint(tool:Tool,now:number){
+  const waits=tool.since?now-tool.since:0,app=isApp(tool)
+  if(restarts(tool))return 'For '+duration(waits)+(moments[tool.detail]?', '+moments[tool.detail]:'')
+  if(app&&tool.state==='running'&&waits>=86400)return 'Not downloaded for '+duration(waits)
+  return advice[tool.detail]??(shows(tool,'Review')?pretty(tool.detail):null)
 }
 function ToolInventory({report,now}:Data){
   const hosts=hostsOf(report)
-  const [selected,select]=useState('local')
+  const [selected,select]=useLasting('upkeep.host','local')
   const host=hosts.includes(selected)?selected:'local'
-  const [filter,setFilter]=useState<Filter>('Installed')
+  const [filter,setFilter]=useLasting<Filter>('upkeep.filter','Installed')
   const item=report.machines[host], machine=prior(item), tools=machine?.tools??{}
   const failed=(h:string)=>report.machines[h]?.scan_failed||report.checked?.machines[h]?.scan_failed&&
     (prior(report.machines[h])?.observed_at??0)<=report.checked.as_of
@@ -354,13 +293,13 @@ function ToolInventory({report,now}:Data){
               const tool=tools[id]
               const selected=selectedTools.includes(id)
               const state=tool?.state
-              const extra=tool&&(advice[tool.detail]??(shows(tool,'Review')?pretty(tool.detail):null))
+              const extra=tool&&hint(tool,now)
               const checked=tool?.observed_at
               return <tr key={id}>
                 <td><ToolName id={id}/><small>{tool&&(managers[tool.manager]??tool.manager)}</small></td>
                 <td className="upInstalled">{tool?.current??'—'}</td>
                 <td className="upTarget"><ArrowRight size={13} aria-hidden/><span className={state==='available'?'blue':''}>{tool?.available??'—'}</span></td>
-                <td className="upStatus">{tool?<State state={state}/>:<span className="secondary">Not checked</span>}
+                <td className="upStatus">{tool?<State state={state} text={restarts(tool)?'Waits for a restart':undefined}/>:<span className="secondary">Not checked</span>}
                   {extra&&<small>{extra}</small>}</td>
                 <td className="upScope"><span className={selected&&report.authorized?'good':'secondary'}>
                   {selected?report.authorized?'Approved':'Selected':'Excluded'}</span>
@@ -404,7 +343,7 @@ function Board({app}:Props){
       set(old=>({...next,checked:next.checked??(old?.pool_sha256===next.pool_sha256?old.checked:undefined)}))
       if(action==='check'){
         const failed=Object.values(next.checked?.machines??{}).filter(m=>m?.scan_failed).length
-        say(failed?count(failed,'machine')+' could not be checked. Review the inventory below.':'Update check finished. No software was changed.')
+        say(failed?count(failed,'machine')+' could not be checked. Review the inventory below.':'Update check finished.')
       }
       fail('')
     }catch(e){
@@ -420,16 +359,15 @@ function Board({app}:Props){
     const poll=setInterval(()=>{if(!document.hidden)void load('status')},20000)
     return ()=>{clearInterval(poll);sequence.current++;pending.current=false}
   },[load,session])
+  const {on,ready}=app.spool??{},spool=report?.spool??app.spool
+  useEffect(()=>void load('status'),[load,on,ready])
   const running=busy==='run'||!!report?.maintaining
   const mismatch=!!report&&!!app.snapshot&&app.snapshot.pool_sha256!==report.pool_sha256
   const locked=!!busy||running||app.pendingOp
   return <div className="view updatesView">
-    <div className="intro">
-      <div><h1>Updates</h1><p>What is new in the tools your agents use, and what Spool keeps up to date.</p></div>
-      <button className="btn" disabled={locked||mismatch} onClick={()=>void load('check')}>
-        <RefreshCw className={busy==='check'?'spin':''} size={15}/>{busy==='check'?'Checking…':'Check for updates'}
-      </button>
-    </div>
+    {spool?<Itself app={app} spool={spool}><button className="btn" disabled={locked||mismatch} onClick={()=>void load('check')}>
+      <RefreshCw className={busy==='check'?'spin':''} size={15}/>{busy==='check'?'Checking…':spool.failed?'Try again':'Check for updates'}
+    </button></Itself>:<h1>Updates</h1>}
     {(error||mismatch)?<div className="upLine upError" role="alert"><span>{mismatch?'The factory changed. Reload its status before continuing.':error}</span>
       <button className="btn" disabled={locked} onClick={()=>void load('status')}>Retry</button></div>:
      message&&<div className="upMessage" role="status">{message}</div>}
@@ -438,18 +376,12 @@ function Board({app}:Props){
         <WhatsNew app={app} locked={locked||mismatch}/>
         <Schedule app={app} key={report.policy_sha256??'none'} report={report} now={app.now} allIn={!!session?.access.allIn} busy={locked||mismatch||!!error}
           running={running} onSave={p=>void app.configureMaintenance(p)} onRun={()=>void load('run')}/>
-        <SpoolReleases report={report} now={app.now}/>
         <ToolInventory report={report} now={app.now}/>
       </>}
   </div>
 }
 
 export function Updates({app}:Props){
-  const ws=app.session
-  if(!ws?.access.trusted)return <div className="view updatesView"><h1>Updates</h1>
-    <Empty icon={ShieldCheck} title="Review factory access" body="Trust this factory to inspect software and set up maintenance on this device.">
-      <button className="btn" onClick={app.requireTrust}>Review access</button>
-    </Empty>
-  </div>
+  const ws=app.session!
   return <Board key={[ws.token,ws.maintenance,ws.access.allIn].join('/')} app={app}/>
 }

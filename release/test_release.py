@@ -10,12 +10,14 @@ from pathlib import Path
 import plistlib
 import re
 import shutil
+import ssl
 import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 import zipfile
 
+import signing_key
 import spool_release as release
 import install as updater
 
@@ -28,12 +30,13 @@ def asset_hash(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def mac_app(notarized):
+def mac_app(notarized, icon="Assets.car"):
     """An empty Mac package. Apple's tool leaves its ticket in a file beside Info.plist."""
     data = io.BytesIO()
     with zipfile.ZipFile(data, "w") as app:
         for name in ("Info.plist", "CodeResources")[:1 + notarized]:
             app.writestr("Spool.app/Contents/" + name, "")
+        app.writestr("Spool.app/Contents/Resources/" + icon, "")
     return data.getvalue()
 
 
@@ -159,9 +162,10 @@ class ReleaseTests(unittest.TestCase):
         self.assertIn("    environment:\n      name: ${{ inputs.tag && matrix.bundle == 'app' && 'signing' || '' }}\n"
                       "      deployment: false\n", head)
         (signing,) = [step for step in steps if "secrets." in step]
-        self.assertEqual(re.findall(r"(\w+): \$\{\{ secrets\.(\w+) \}\}", signing), [(n, n) for n in release.SECRETS])
-        self.assertEqual(config.count("secrets."), len(release.SECRETS))
-        self.assertIn("if: runner.os == 'macOS' && inputs.tag\n", signing)
+        names = [signing_key.SECRET, *release.SECRETS]
+        self.assertEqual(re.findall(r"(\w+): \$\{\{ secrets\.(\w+) \}\}", signing), [(n, n) for n in names])
+        self.assertEqual(config.count("secrets."), len(names))
+        self.assertIn("if: runner.os == 'macOS'\n", signing)
         # Nothing is compiled beside the secrets, and every check sees the bytes people download.
         order = [[word in step for step in steps].index(True) for word in
                  ("npm run package", "spool_release.py sign", "spool_release.py stage", "desktop_launch.py")]
@@ -173,7 +177,8 @@ class ReleaseTests(unittest.TestCase):
         # The maintainer has only the guide to go by. A name that differs there would never arrive.
         guide = (release.ROOT / "docs/signing.md").read_text(encoding="utf-8")
         self.assertEqual(set(re.findall(r"APPLE_\w+", guide)), set(release.SECRETS))
-        self.assertEqual(set(re.findall(r"--env (\w+)", guide)), {"signing"})
+        self.assertEqual(set(re.findall(r"--env (\w+)", guide)), {signing_key.ENVIRONMENT})
+        self.assertIn("python3 release/signing_key.py\n", guide)
 
     @unittest.skipIf(os.name == "nt", "Only Macs sign, and Windows cannot start the script that stands in for Tauri.")
     def test_a_mac_build_signs_with_all_secrets_stays_local_with_none_and_stops_in_between(self):
@@ -193,8 +198,8 @@ exit "$RESULT"
         tauri.chmod(0o700)
         engine.write_text("local", encoding="utf-8")
         secrets = {name: "made-up " + name for name in release.SECRETS}
-        env = {"PATH": os.defpath, "RESULT": "0"}
-        with patch.object(release, "run", self.run_command):
+        env = {"PATH": os.defpath, "RESULT": "0", "SPOOL_RELEASE_TAG": TAG, signing_key.SECRET: ""}
+        with patch.object(release, "run", self.run_command), patch.object(release, "sign_alike") as alike:
             for none in ({}, dict.fromkeys(secrets, "")):
                 release.sign({**env, **none}, desktop, engine)
             for name in secrets:
@@ -210,8 +215,63 @@ exit "$RESULT"
         self.assertEqual(given, ["bundle --ci --bundles app", "Developer ID Application", *secrets.values(), "unset"])
         for key in (*keys, key):
             self.assertFalse(Path(key).parent.exists())
+        alike.assert_not_called()
         self.assertEqual(self.said.getvalue().count("keeps its local signature"), 2)
         self.assertNotIn("made-up", self.said.getvalue())
+
+    def test_without_apple_every_release_has_the_name_and_certificate_of_the_one_before(self):
+        desktop, engine = self.root / "desktop", self.root / "engine"
+        app = desktop / "src-tauri/target/release/bundle/macos/Spool.app"
+        inside = app / "Contents/MacOS/spool"
+        inside.parent.mkdir(parents=True)
+        pem = "made-up key\n" + ssl.DER_cert_to_PEM_cert(b"made up")
+        certificate = hashlib.sha1(b"made up").hexdigest()
+        calls, says = [], {}
+
+        def apple(tool, *args, env=None, timeout=60):
+            calls.append(args)
+            if args[0] == "-d":
+                return f'designated => {says[args[-1]]}'
+            self.assertNotIn("made-up", " ".join(map(str, args)))
+            # Neither the key nor the keychains of whoever runs this.
+            self.assertEqual(set(env), {"PATH", "HOME"})
+            self.assertNotEqual(env["HOME"], os.environ.get("HOME"))
+            if args[0] == "import":
+                self.assertEqual(args[1].read_text(encoding="ascii"), pem)
+                self.assertEqual(args[1].parent, Path(env["HOME"]))
+                self.key = args[1]
+            if args[0] == "--force":
+                self.assertIn(("list-keychains", "-d", "user", "-s", self.key.parent / "spool.keychain-db"), calls)
+                given = dict(zip(args[1::2], args[2::2]))
+                self.assertEqual(given["--options"], "runtime")
+                says[args[-1]] = f'identifier "{given["--identifier"]}" and certificate leaf = H"{given["--sign"]}"'
+                inside.write_text("signed", encoding="utf-8")
+            return ""
+
+        env = {"SPOOL_RELEASE_TAG": TAG, signing_key.SECRET: pem}
+        with patch.object(release, "run", apple):
+            release.sign(env, desktop, engine)
+            self.assertEqual(says, {part: f'identifier "{name}" and certificate leaf = H"{certificate}"' for part, name
+                                    in ((inside, "ai.ashlr.spool.cli"), (app, "ai.ashlr.spool"))})
+            # The seal of the app covers the engine, so the app is signed last.
+            self.assertEqual([call[-1] for call in calls if call[0] == "--force"], [inside, app])
+            self.assertEqual(engine.read_text(encoding="utf-8"), "signed")
+            self.assertFalse(self.key.parent.exists())
+            self.assertIn(certificate, self.said.getvalue())
+            self.assertNotIn("made-up", self.said.getvalue())
+            # The Intel app is built on an Apple chip and has a folder of its own.
+            intel = desktop / "src-tauri/target" / release.INTEL / "release/bundle/macos/Spool.app"
+            (intel / "Contents/MacOS").mkdir(parents=True)
+            shutil.copy2(inside, intel / "Contents/MacOS/spool")
+            release.sign(env, desktop, engine, release.INTEL)
+            self.assertIn(certificate, says[intel])
+            # A trial has no key and tries the same way with one of its own.
+            with patch.object(signing_key, "make", return_value=pem) as make:
+                release.sign({"SPOOL_RELEASE_TAG": "", signing_key.SECRET: ""}, desktop, engine)
+            make.assert_called_once_with()
+        with patch.object(release, "run", lambda *args, **_: 'designated => cdhash H"00"'), \
+                self.assertRaisesRegex(release.ReleaseError, "another app"):
+            release.sign(env, desktop, engine)
 
     def test_a_signed_app_asks_for_nothing_but_apple_events(self):
         # Agents and Python are programs of their own, and starting one needs no entitlement.
@@ -224,44 +284,48 @@ exit "$RESULT"
 
     def test_native_jobs_match_the_updater_and_the_six_target_matrix(self):
         runners = {
-            "ubuntu-24.04": ("x86_64-unknown-linux-gnu", "x64", "deb"),
-            "ubuntu-24.04-arm": ("aarch64-unknown-linux-gnu", "arm64", "deb"),
-            "macos-latest": ("aarch64-apple-darwin", "arm64", "app"),
-            "macos-26-intel": ("x86_64-apple-darwin", "x64", "app"),
-            "windows-latest": ("x86_64-pc-windows-msvc", "x64", "nsis"),
-            "windows-11-arm": ("aarch64-pc-windows-msvc", "arm64", "nsis"),
+            "x86_64-unknown-linux-gnu": ("ubuntu-24.04", "x64", "deb"),
+            "aarch64-unknown-linux-gnu": ("ubuntu-24.04-arm", "arm64", "deb"),
+            "aarch64-apple-darwin": ("macos-latest", "arm64", "app"),
+            "x86_64-apple-darwin": ("macos-latest", "arm64", "app"),
+            "x86_64-pc-windows-msvc": ("windows-latest", "x64", "nsis"),
+            "aarch64-pc-windows-msvc": ("windows-11-arm", "arm64", "nsis"),
         }
         self.assertEqual(set(release.PLATFORMS), set(updater.DESKTOP))
-        self.assertEqual(set(release.PLATFORMS), {row[0] for row in runners.values()})
+        self.assertEqual(set(release.PLATFORMS), set(runners))
         text = (release.ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
         rows = re.findall(r"- os: (\S+)\s+target: (\S+)\s+arch: (\S+)\s+bundle: (\S+)"
                           r"\s+standalone: (\S+)", text)
         self.assertEqual(len(rows), 6)
-        self.assertEqual({os: tuple(row[:-1]) for os, *row in rows}, runners)
+        self.assertEqual({target: (os, arch, kind) for os, target, arch, kind, _ in rows}, runners)
         for _, target, _, kind, engine in rows:
             exe = ".exe" if kind == "nsis" else ""
-            self.assertEqual(engine, "../target/desktop-engine/release/spool" + exe)
+            expected = ("../target/desktop-engine/x86_64-apple-darwin/release/spool"
+                        if target == "x86_64-apple-darwin"
+                        else "../target/desktop-engine/release/spool" + exe)
+            self.assertEqual(engine, expected)
             self.assertEqual(release.PLATFORMS[target], (kind, updater.DESKTOP[target]))
             self.assertEqual(release.names(TAG, target), tuple(
                 updater.names(role, target, TAG)[0] for role in ("cli", "desktop")))
+        self.assertNotIn("macos-26-intel", text)
+        self.assertIn("rustup target add", text)
+        self.assertIn("lipo -archs", text)
+        self.assertIn("softwareupdate --install-rosetta --agree-to-license", text)
+        self.assertIn("--target x86_64-apple-darwin", text)
         self.assertIn("working-directory: target/release-checkout/desktop", text)
         self.assertIn("release/spool_release.py stage ${{ matrix.target }}", text)
         # Every package has to open on a clean computer before it is published.
-        self.assertIn("../tests/desktop_launch.py ${{ matrix.bundle }} --hosted-runner", text)
+        self.assertIn("../tests/desktop_launch.py ${{ matrix.bundle }} --hosted-runner --target ${{ matrix.target }}",
+                      text)
+        install = (release.ROOT / ".github/workflows/install.yml").read_text(encoding="utf-8")
+        self.assertIn("os: macos-26-intel", install)
 
     def test_the_gate_waits_for_every_job_that_checks_a_change(self):
-        import importlib.util
-        spec = importlib.util.spec_from_file_location("ci_plan", release.ROOT / "tests/ci_plan.py")
-        ci_plan = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(ci_plan)
         text = (release.ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         rows = re.findall(r"\{name: ([\w ]+), .*part: (\d)/(\d)", text)
-        for shard in ci_plan.LINUX_SHARDS:
-            k, n = shard["part"].split("/")
-            rows.append((shard["name"], k, n))
-        count = len(ci_plan.WINDOWS_PARTS)
+        count = len(re.search(r"part: \[(.*?)\]", text)[1].split(","))
         self.assertIn(f"tests/windows.py ${{{{ matrix.part }}}}/{count}", text)
-        rows += [(f"Windows {k}", k, count) for k in ci_plan.WINDOWS_PARTS]
+        rows += [(f"Windows {k}", k, count) for k in range(1, count + 1)]
         self.assertEqual(release.REQUIRED_CI, {name for name, *_ in rows})
         # No share of the checks is left out.
         for where in ("Linux", "macOS", "Interface", "Windows"):
@@ -311,7 +375,7 @@ exit "$RESULT"
             with patch.object(sys, "argv", ["spool_release.py", "sign"]), patch.object(release, "sign") as sign:
                 release.main()
             sign.assert_called_once_with(env.environ, checkout / "desktop",
-                                         checkout / "target/desktop-engine/release/spool")
+                                         checkout / "target/desktop-engine/release/spool", None)
             for triple, (kind, _) in release.PLATFORMS.items():
                 with patch.object(sys, "argv", ["spool_release.py", "stage", triple]):
                     release.main()
@@ -319,6 +383,19 @@ exit "$RESULT"
                 stage.assert_called_with(TAG, triple, checkout / "desktop/src-tauri/target/release",
                                          checkout / "target/desktop-engine/release" / exe,
                                          target / "release-assets")
+            intel = checkout / "target/desktop-engine/x86_64-apple-darwin/release/spool"
+            intel.parent.mkdir(parents=True)
+            intel.write_bytes(b"intel")
+            app = checkout / "desktop/src-tauri/target/x86_64-apple-darwin/release/bundle/macos/Spool.app"
+            app.mkdir(parents=True)
+            with patch.object(sys, "argv", ["spool_release.py", "sign"]), patch.object(release, "sign") as sign:
+                release.main()
+            sign.assert_called_once_with(env.environ, checkout / "desktop", intel, "x86_64-apple-darwin")
+            with patch.object(sys, "argv", ["spool_release.py", "stage", "x86_64-apple-darwin"]):
+                release.main()
+            stage.assert_called_with(TAG, "x86_64-apple-darwin",
+                                     checkout / "desktop/src-tauri/target/x86_64-apple-darwin/release",
+                                     intel, target / "release-assets")
 
     def test_stage_checks_the_uploaded_cli_and_native_package_for_every_host(self):
         for target, (kind, suffix) in release.PLATFORMS.items():
@@ -330,6 +407,7 @@ exit "$RESULT"
                 engine.write_bytes(b"standalone")
                 output = checkout / "release-assets"
                 cli, desktop = (output / name for name in release.names(TAG, target))
+                body = mac_app(False) if kind == "app" else b"packaged"
                 ran = []
 
                 def simulate(*argv, **_):
@@ -347,19 +425,23 @@ exit "$RESULT"
                         folder = argv[-1]
                         folder.mkdir()
                         package = folder / ("tested" + suffix)
-                        package.write_bytes(b"packaged")
-                        (folder / "SHA256SUMS").write_text(f"{asset_hash(b'packaged')}  {package.name}\n")
+                        package.write_bytes(body)
+                        (folder / "SHA256SUMS").write_text(f"{asset_hash(body)}  {package.name}\n")
                         return f"How {target} is signed"
                     else:
                         ran.append("standalone")
                         self.assertEqual(argv[4:], (release.ROOT / "tests/platform_smoke.py", cli))
 
-                with patch.object(release, "run", side_effect=simulate):
+                def image(package, to):
+                    self.assertEqual(package, desktop)
+                    to.write_bytes(b"disk")
+
+                with patch.object(release, "run", side_effect=simulate), patch.object(release, "disk_image", image):
                     release.stage(TAG, target, native, engine, output)
                 self.assertEqual(ran, ["bundle", "version", "standalone"])
                 self.assertIn(f"How {target} is signed", self.said.getvalue())
                 self.assertEqual(set(output.iterdir()), {output / name for name in release.asset_names(TAG, target)})
-                self.assertEqual(desktop.read_bytes(), b"packaged")
+                self.assertEqual(desktop.read_bytes(), body)
                 compressed = release.compressed_name(TAG, target)
                 if compressed:
                     self.assertEqual(gzip.decompress((output / compressed).read_bytes()), b"standalone")
@@ -369,10 +451,12 @@ exit "$RESULT"
         output = self.root / "assets"
         engine = self.root / "engine"
         engine.write_bytes(b"standalone")
-        with patch.object(release, "run", return_value="host: aarch64-apple-darwin"):
+        with patch.object(release, "run", return_value="host: x86_64-unknown-linux-gnu"):
             with self.assertRaisesRegex(release.ReleaseError, "Expected Rust host"):
                 release.stage(TAG, target, self.root, engine, output)
         self.assertFalse(output.exists())
+        self.assertTrue(release.intel_cross(target, "aarch64-apple-darwin"))
+        self.assertFalse(release.intel_cross("aarch64-apple-darwin", "aarch64-apple-darwin"))
 
         def change(*argv, **_):
             if argv == ("rustc", "-vV"):
@@ -381,12 +465,39 @@ exit "$RESULT"
             argv[argv.index("--standalone") + 1].write_bytes(b"changed")
             folder = argv[-1]
             folder.mkdir()
-            (folder / "Spool.app.zip").write_bytes(b"zip")
-            (folder / "SHA256SUMS").write_text(f"{asset_hash(b'zip')}  Spool.app.zip\n")
+            (folder / "Spool.app.zip").write_bytes(package)
+            (folder / "SHA256SUMS").write_text(f"{asset_hash(package)}  Spool.app.zip\n")
 
-        with patch.object(release, "run", side_effect=change):
-            with self.assertRaisesRegex(release.ReleaseError, "after architecture verification"):
-                release.stage(TAG, target, self.root, engine, output)
+        for package, reason in ((mac_app(False), "after architecture verification"),
+                                (mac_app(False, icon="icon.icns"), "needs Xcode 26")):
+            with patch.object(release, "run", side_effect=change), patch.object(release, "disk_image"):
+                with self.assertRaisesRegex(release.ReleaseError, reason):
+                    release.stage(TAG, target, self.root, engine, self.root / reason)
+
+    @unittest.skipUnless(sys.platform == "darwin", "Only a Mac makes disk images.")
+    def test_a_mac_app_comes_on_a_disk_that_opens_as_a_window(self):
+        app, package, image = self.root / "Spool.app", self.root / "Spool.app.zip", self.root / "Spool.dmg"
+        (app / "Contents/MacOS").mkdir(parents=True)
+        shutil.copy("/usr/bin/true", app / "Contents/MacOS/Spool")
+        (app / "Contents/Info.plist").write_bytes(plistlib.dumps(
+            {"CFBundleExecutable": "Spool", "CFBundleIdentifier": "test.spool", "CFBundlePackageType": "APPL"}))
+        self.run_command("/usr/bin/codesign", "--force", "--sign", "-", app)
+        self.run_command("/usr/bin/ditto", "-c", "-k", "--keepParent", app, package)
+        disk = self.root / "disk"
+        with patch.object(release, "run", self.run_command):
+            release.disk_image(package, image)
+            with release.mounted(image, disk, "-readonly"):
+                self.assertEqual({path.name for path in disk.iterdir()} - {".Trashes", ".fseventsd"},
+                                 {"Spool.app", "Applications", ".background", ".DS_Store", ".VolumeIcon.icns"})
+                self.assertEqual(os.readlink(disk / "Applications"), "/Applications")
+                flags = self.run_command("/usr/bin/xattr", "-px", "com.apple.FinderInfo", disk).split()
+                self.assertTrue(int(flags[8], 16) & 4, "The disk does not show its own icon.")
+            # An app that changed after it was signed does not go on a disk.
+            (app / "Contents/Info.plist").write_bytes(plistlib.dumps({"CFBundleExecutable": "Spool"}))
+            package.unlink()
+            self.run_command("/usr/bin/ditto", "-c", "-k", "--keepParent", app, package)
+            with self.assertRaisesRegex(release.ReleaseError, "codesign"):
+                release.disk_image(package, self.root / "changed.dmg")
 
     def test_dispatch_is_pinned_to_repository_branch_workflow_and_checkout(self):
         env = {
@@ -426,7 +537,7 @@ exit "$RESULT"
                     release.main()
             assemble.assert_not_called()
             draft.assert_not_called()
-        # The jobs that sign and publish never start for one.
+        # The jobs that vouch for it and publish it never start for one.
         config = (release.ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
         for job in ("attest", "draft"):
             self.assertRegex(config, rf"\n  {job}:\n    if: inputs\.tag\n")
@@ -461,7 +572,7 @@ exit "$RESULT"
         self.tag_object = {"type": "tag", "sha": MOVED}
         release.draft(TAG, SHA, self.root)
         self.assertEqual(self.uploaded, {**self.files, f"spool-{TAG}.intoto.jsonl": self.provenance.read_bytes()})
-        self.assertEqual(len(self.uploaded), 17)
+        self.assertEqual(len(self.uploaded), 19)
         verified = [c[3].name for c in self.call if c[:3] == ("gh", "attestation", "verify")]
         self.assertEqual(sorted(verified), sorted(self.files))
         self.assertEqual(sum(c[:3] == ("gh", "release", "create") for c in self.call), 1)
@@ -593,7 +704,7 @@ exit "$RESULT"
         self.cut_off = False
         shutil.rmtree(self.root / "release-assets")
         release.draft(TAG, SHA, self.root)
-        self.assertEqual(len(self.uploaded), 17)
+        self.assertEqual(len(self.uploaded), 19)
 
     def test_a_tag_that_moves_during_the_upload_leaves_no_draft_in_the_way_of_a_retry(self):
         def move(*args, **_):
@@ -609,7 +720,7 @@ exit "$RESULT"
         self.tag_object = {"type": "commit", "sha": SHA}
         shutil.rmtree(self.root / "release-assets")
         release.draft(TAG, SHA, self.root)
-        self.assertEqual(len(self.uploaded), 17)
+        self.assertEqual(len(self.uploaded), 19)
 
     def test_an_interrupt_or_a_malformed_reply_leaves_no_draft_in_the_way_of_a_retry(self):
         def interrupt(*args, **_):
@@ -629,7 +740,7 @@ exit "$RESULT"
                 self.assertIsNone(self.uploaded)
                 shutil.rmtree(self.root / "release-assets")
                 release.draft(TAG, SHA, self.root)
-                self.assertEqual(len(self.uploaded), 17)
+                self.assertEqual(len(self.uploaded), 19)
                 self.uploaded = None
                 shutil.rmtree(self.root / "release-assets")
 

@@ -1,9 +1,9 @@
 import { useLayoutEffect, useRef, useState } from 'react'
-import { ArrowRight, CheckCircle2, CircleAlert, LoaderCircle, Search, ServerCog } from 'lucide-react'
+import { CheckCircle2, CircleAlert, LoaderCircle, Search, ServerCog } from 'lucide-react'
 import type { App } from './useSpool'
 
 type Status='custom'|'missing'|'current'|'update'|'unmanaged'|'unsafe'|'unavailable'|
-  'installed'|'upgraded'|'changed'|'unconfirmed'|'cancelled'
+  'installed'|'upgraded'|'changed'|'busy'|'unconfirmed'|'cancelled'
 type Report={
   version:1;pool_sha256:string;host:string;worker_sha256:string;workers:string[];status:Status
   installed_sha256:string|null;review_sha256:string|null;backup_sha256:string|null
@@ -23,6 +23,7 @@ const labels:Record<Status,[string,string]>={
   installed:['Installed','The file there is the one you reviewed. Each agent still needs its own sign-in.'],
   upgraded:['Updated','The new file and the copy of the old one are as you reviewed them.'],
   changed:['Something changed meanwhile','Check again to see what is there now.'],
+  busy:['An agent works there','Nothing was changed. Try again once it is done.'],
   unconfirmed:['Not certain','The file may have changed. Check again before you do anything else.'],
   cancelled:['Cancelled','Check again to start anew.'],
 }
@@ -42,11 +43,11 @@ function matches(row:Report,host:string,pool:string,routes:string[],previous:Rep
       !row.workers.every((w,i)=>previous.workers[i]===w))return false
     if(status==='installed')return previous.status==='missing'&&installed===worker&&backup===null
     if(status==='upgraded')return previous.status==='update'&&installed===worker&&backup===previous.installed_sha256
-    return ['changed','unsafe','unavailable','unconfirmed','cancelled'].includes(status)&&installed===null&&backup===null
+    return ['changed','busy','unsafe','unavailable','unconfirmed','cancelled'].includes(status)&&installed===null&&backup===null
   }
   if(backup!==null)return false
   if(status==='missing'||status==='update')return digest(review)&&
-    (status==='missing'?installed===null:digest(installed)&&installed!==worker)
+    (status==='missing'?installed===null:digest(installed))
   if(review!==null)return false
   if(status==='current')return installed===worker
   if(status==='unmanaged')return digest(installed)&&installed!==worker
@@ -112,14 +113,14 @@ export function PeerSetup({app,host,select,machines,disabled,stale}:Props){
       </button>
     </div>
     {pending?<p role="status">{pending}</p>:stale?<p role="alert">Check sign-ins first. This page is not current.</p>:
-      error?<p role="alert">{error}</p>:!report?<p>They need one file of Spool there. A check changes nothing.</p>:
+      error?<p role="alert">{error}</p>:!report?<p>They need two small files of Spool there. A check changes nothing.</p>:
       <div className="amPeerResult">
         <div role="status" className={'amPeerState '+(success?'good':review||report.status==='cancelled'?'':'warn')}>
           {success?<CheckCircle2 size={15}/>:!review&&report.status!=='cancelled'?<CircleAlert size={15}/>:null}
-          <strong>{labels[report.status][0]} · {host}</strong>
+          <strong>{labels[report.status][0]} on {host}</strong>
         </div>
         <p>{labels[report.status][1]}</p>
-        {report.workers.length>0&&<p>Agents · <b>{report.workers.join(' · ')}</b></p>}
+        {report.workers.length>0&&<p>Agents: <b>{report.workers.join(', ')}</b></p>}
         {(review||success||report.status==='unmanaged')&&<dl>
           <dt>File</dt><dd>{destination}</dd>
           {report.installed_sha256&&<><dt>SHA-256 there now</dt><dd>{report.installed_sha256}</dd></>}
@@ -133,7 +134,7 @@ export function PeerSetup({app,host,select,machines,disabled,stale}:Props){
           <div className="amPeerActions">
             <button className="btn" onClick={()=>setReport(null)}>Cancel</button>
             <button className="btn primary" disabled={blocked||active} onClick={()=>void request(review)}>
-              {review.status==='missing'?'Continue to install':'Continue to update'}<ArrowRight size={14}/>
+              {review.status==='missing'?'Continue to install':'Continue to update'}
             </button>
           </div>
         </>}

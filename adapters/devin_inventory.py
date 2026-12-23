@@ -19,6 +19,13 @@ import sys
 import tempfile
 import time
 
+
+if not globals().get("READY"):
+    import runpy
+
+    _runtime = runpy.run_path(str(Path(__file__).resolve().with_name("runtime.py")))
+    globals().update((key, _runtime[key]) for key in _runtime if not key.startswith("_"))
+
 LIMIT = 8 * 1024 * 1024
 NAME = re.compile(r"(?!.*\.\.)[a-z0-9][a-z0-9._-]{0,126}")
 PRICE = {"Free": "free", "Low cost": "low", "Med cost": "medium", "High cost": "high"}
@@ -37,21 +44,23 @@ def require(ok):
 
 
 def unique(pairs):
-    data = dict(pairs)
-    require(len(data) == len(pairs))
-    return data
+    return unique_pairs(pairs, lambda: require(False))
 
 
 def parse_plan(text):
     plain = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", text)
+    lines = plain.splitlines()
     # A cached plan name can remain in an expired or signed-out status.
     # Count malformed and duplicate Plan lines as conflicting evidence too.
     plans = [
         line.strip()[5:].strip().lower()
-        for line in plain.splitlines()
+        for line in lines
         if re.match(r"\s*plan\s*:", line, re.I)
     ]
-    positive = re.search(r"^[ \t✓✔]*(?:status:[ \t]*)?(?:signed|logged) in\b", plain, re.I | re.M)
+    positive = any(
+        re.match(r"[ \t✓✔]*(?:status:[ \t]*)?(?:signed|logged) in\b", line, re.I)
+        for line in lines
+    )
     negative = re.search(
         r"\b(?:not (?:currently )?(?:authenticated|(?:signed|logged) in)|unauthenticated|"
         r"(?:signed|logged) out|(?:authentication|login) failed|expired)\b",
@@ -70,10 +79,13 @@ def included(plan, uid, tier):
 
 
 def project(raw, plan):
-    families = json.loads(raw, object_pairs_hook=unique)["families"]
+    data = json.loads(raw, object_pairs_hook=unique)
+    require(isinstance(data, dict) and "families" in data)
+    families = data["families"]
     require(isinstance(families, list) and 0 < len(families) <= 256)
     rows, seen, ids, hidden = [], set(), set(), 0
     for f in families:
+        require(isinstance(f, dict) and "slug" in f and "variants" in f)
         name, models = f["slug"], f["variants"]
         require(isinstance(models, list) and len(models) <= 8192)
         require(isinstance(name, str))
@@ -82,6 +94,7 @@ def project(raw, plan):
         seen.add(name)
         tiers = {}
         for item in models:
+            require(isinstance(item, dict) and "model_uid" in item)
             uid = item["model_uid"]
             require(isinstance(uid, str))
             if not NAME.fullmatch(uid):
@@ -213,7 +226,7 @@ def inventory(included_only=False):
 
 
 def newest(report, name):
-    """The newest free model of a family. A name without a version is one, such as swe-high."""
+    """The newest model of a family that Devin lists as free. A name without a version is one, such as swe-high."""
     free = (uid for family in report["families"] for uid in family["tiers"].get("free", []))
     swe = filter(None, map(SWE.fullmatch, free))
     same = [m for m in swe if re.sub(r"(-\d{1,3}){1,2}", "", m[0], count=1) == name]

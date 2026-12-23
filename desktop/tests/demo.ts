@@ -1,6 +1,7 @@
 import type { Page } from '@playwright/test'
 import type { ComputeSample } from '../src/Compute'
-import type { Account, ActivityCall, Job, Limit, Model, Operation, Reading, Snapshot, Trace, TraceCall, Uses, Worker } from '../src/types'
+import type { Account, ActivityCall, Inbox, Job, Limit, Model, Operation, Reading, Snapshot, Trace, TraceCall, Uses, Worker } from '../src/types'
+import { kinds, now as today, several } from './waiting'
 
 // A made-up factory that has something to show on every page, always at the same moment. No engine, account or provider is contacted.
 const now=1_790_000_000, minute=60, hour=3600, day=86400, gb=2**30
@@ -28,12 +29,12 @@ const limit=(id:keyof typeof windows,name:string,more:Partial<Limit>={}):Limit=>
 const accounts:Account[]=([['claude','Claude subscription','Anthropic','claude-code',['opus','sonnet'],[limit('claude-short','5 hours',{lasts_until_reset:true}),limit('claude-week','Weekly',{lasts_until_reset:true,tightest:true})]],
   ['openai','Codex subscription','OpenAI','codex',['codex'],[limit('codex-primary','Weekly',{tightest:true})]],['xai','Grok subscription','xAI','grok',['grok'],[limit('grok-week','Weekly',{tightest:true,runs_out_at:now+32*hour})]],
   ['google','Antigravity','Google','antigravity',['agy'],[limit('google-short','5 hours',{tightest:true,runs_out_at:now+14*minute}),limit('google-week','Weekly')]],['cognition','Devin','Cognition','devin',['devin'],[limit('devin-pro-week','Weekly',{lasts_until_reset:true,tightest:true})]],
-  ['zai','GLM Lite','Z.ai','zai',['glm'],[limit('glm-week','Weekly',{tightest:true})]],['studio','studio',undefined,'qwen',['qwen'],[]],['cedar','cedar',undefined,'gemma',['local'],[]]] as [string,string,string|undefined,string,string[],Limit[]][])
+  ['zai','GLM Lite subscription','Z.ai','zai',['glm'],[limit('glm-week','Weekly',{tightest:true})]],['studio','studio',undefined,'qwen',['qwen'],[]],['cedar','cedar',undefined,'gemma',['local'],[]]] as [string,string,string|undefined,string,string[],Limit[]][])
   .map(([id,name,maker,mark,workers,limits])=>({id,name,maker,mark,workers,limits,kind:maker?'Subscription':'Local model',state:id==='zai'?'signed_out':id==='openai'?'used_up':'ready',groups:[id]}))
 for(const a of accounts)if(a.maker)for(const id of a.workers)Object.assign(workers[id],{account:a.name,provider:{'claude-code':'claude',antigravity:'agy',zai:'glm'}[a.mark!]??a.mark})
 // Three that no worker belongs to: an old reading, one that was never read, and one without a limit.
 accounts.push({id:'claude-duet',name:'Claude Duet',kind:'Persistent agent',maker:'Anthropic',mark:'claude-duet',state:'old',groups:[],workers:[],limits:[{id:'duet-week',name:'Weekly credit',state:'old',percent_left:74,resets_at:now+2*day,read_at:now-21*hour,tightest:true}]},
-  {id:'openai',name:'OpenAI organization',kind:'API credit',maker:'OpenAI',mark:'openai',state:'unread',never_read:true,fix:'page',groups:[],workers:[],limits:[{id:'openai-grant',name:'Credit',state:'unread',tightest:true}]},
+  {id:'openai',name:'OpenAI organization',kind:'Organization',maker:'OpenAI',mark:'openai',state:'unread',fix:'page',groups:[],workers:[],limits:[{id:'openai-grant',name:'Credit',state:'unread',tightest:true}]},
   {id:'chatgpt-dot',name:'OpenAI Dot',kind:'Persistent agent',maker:'OpenAI',mark:'chatgpt-dot',state:'no_limit',groups:[],workers:[],limits:[]})
 
 const areas=['csv-import','date-parser','search','invoices','login','export','tax-rules','printer','undo','shortcuts','backup','calendar','attachments-of-old-messages','themes','units']
@@ -43,12 +44,13 @@ const job=(i:number,status:string,ago:number,more:Partial<Job>={}):Job=>{
     pending:false,binding:sha(i),candidate_sha256:null,evidence_recorded:false,learned:false,reason:null,...more}
 }
 const running=Array.from({length:7},(_,i)=>job(i,'running',30+i*50,{writer:pick(writers,i),units:1,calling:i===5?undefined:{workers:[pick(writers,i)],role:i%4===3?'reader':'writer',step:1+i%2,at:now-40-i*70}}))
-const waiting=Array.from({length:9},(_,i)=>job(7+i,'queued',20+i*8,{why:i%3?'Waits for opus, which is busy but should deliver in about '+(1+i)+' min, sooner than qwen, which is free (4 min).':'Everyone who may do it is busy.'}))
+const waiting=Array.from({length:9},(_,i)=>job(7+i,'queued',20+i*8,{why:i%3?'Waits for opus, which is busy but should deliver in about '+(1+i)+' min, sooner than qwen, which has room (4 min).':'Everyone who may do it is busy.'}))
 const over=Array.from({length:70},(_,i)=>job(20+i,i%11===4?'failed':'verified',90+i*i*22,{writer:pick(writers,i*5+2),units:1+i%3,candidate_sha256:i%11===4?null:sha(i),evidence_recorded:true}))
 const jobs=[...running,...waiting,job(16,'held',400,{writer:'agy',units:2,reason:'execution_error'}),{...job(17,'verified',700,{writer:'opus',units:2,notes:2}),id:'fix-the-rounding-of-totals'},...over]
 const solo=Object.fromEntries(Object.keys(workers).map(writer=>[writer,{readers:[],writer}]))
 const slots=(billing:string,used:number,limit:number,windows:string[]=[])=>({active:1,slots:4,used,limit,billing,windows,expires_at:null,paused_until:null})
-const snapshot:Snapshot={...head,all_in:true,live:true,status:'ok',message:'',next:'',pending_reservations:0,updates:2,model_sources:['codex','claude'],recovery_windows:[],collectors:{},
+const inbox:Inbox={done:[],always:kinds.map((k,i)=>({...k,on:!i})),entries:several.map(e=>({...e,since:e.since&&e.since+now-today}))}
+const snapshot:Snapshot={...head,inbox,all_in:true,live:true,status:'ok',message:'',next:'',pending_reservations:0,updates:2,model_sources:['codex','claude'],recovery_windows:[],collectors:{},
   accounts,windows,
   groups:{claude:slots('subscription',420,9000,['claude-week','claude-short']),openai:slots('subscription',610,9000,['codex-primary']),xai:slots('subscription',120,9000,['grok-week']),
     google:slots('subscription',75,9000,['google-week','google-short']),cognition:slots('subscription',40,9000,['devin-pro-week']),zai:slots('subscription',0,9000,['glm-week']),studio:slots('local',900,0),cedar:slots('local',300,0)},
@@ -70,14 +72,14 @@ export const offered:Snapshot={...snapshot,workers:{...workers,codex:agent('open
 
 const call=(worker:string,at:number,took:number|null,more:Partial<ActivityCall>={}):ActivityCall=>({worker,role:'writer',step:1,start:now-at,end:took===null?null:now-at+took,elapsed_ms:took&&took*1000,notes:0,outcome:took===null?'working':'replied',...more})
 const activity={as_of:now,since:now-hour,unreadable:0,truncated:false,hands_stopped:false,runs:[
-  ...running.map((j,i)=>({run:j.run,job:j.id,status:'running',units:1,marks:[],calls:j.calling?[call(j.writer!,now-j.calling.at,null,{role:j.calling.role,step:j.calling.step})]:[call(j.writer!,400,320)],
+  ...running.map((j,i)=>({run:j.run,job:j.id,status:'running',units:1,marks:[],calls:j.calling?[call(j.writer!,now-j.calling.at,null,{role:j.calling.role,step:j.calling.step,...i%3!==2&&{tokens:90_000+i*31_000,billing:'subscription',...i%3===0&&{micro_usd:120_000+i*70_000}}})]:[call(j.writer!,400,320)],
     ...i===2&&{hands:{app:'Safari',at:now-12,actions:14}}})),
-  ...over.slice(0,22).map((j,i)=>({run:j.run,job:j.id,status:j.status,units:j.units,calls:[call(j.writer!,220+i*140,110+i*9,{outcome:i%7===3?'quota':'replied'})],marks:[{at:now-100-i*131,kind:j.status==='failed'?'failed' as const:'passed' as const,step:1}]}))]}
+  ...over.slice(0,22).map((j,i)=>({run:j.run,job:j.id,status:j.status,units:j.units,calls:[call(j.writer!,220+i*140,110+i*9,{tokens:120_000,micro_usd:210_000,billing:'subscription',outcome:i%7===3?'quota':'replied'})],marks:[{at:now-100-i*131,kind:j.status==='failed'?'failed' as const:'passed' as const,step:1}]}))]}
 const steps=[['thinking',0,21_000],['reading',21_000,22_000,'src/dates.py'],['searching',22_000,24_000,'def parse'],['reading',24_000,25_000,'tests/test_dates.py'],['editing',25_000,71_000,'src/dates.py'],
   ['testing',71_000,96_000,'python -m pytest tests/test_dates.py'],['editing',96_000,120_000,'src/dates.py'],['testing',120_000,141_000,'python -m pytest'],['replying',141_000,150_000]] as const
 const trace=(run:string):Trace[]=>{
-  const calls=[{...call('opus',400,150),tokens:18_200,truncated:false,steps:steps.map(([kind,at,end,target],n)=>({n,kind,at,end,target,failed:n===5}))} as TraceCall,
-    {...call('grok',240,60,{role:'reader',step:1}),tokens:4100,truncated:false,steps:[{n:0,kind:'reading',at:0,end:20_000,target:'the patch'},{n:1,kind:'replying',at:20_000,end:60_000}]} as TraceCall]
+  const calls=[{...call('opus',400,150),tokens:182_400,micro_usd:314_000,billing:'subscription',truncated:false,steps:steps.map(([kind,at,end,target],n)=>({n,kind,at,end,target,failed:n===5}))} as TraceCall,
+    {...call('grok',240,60,{role:'reader',step:1}),tokens:41_000,micro_usd:38_000,billing:'subscription',truncated:false,steps:[{n:0,kind:'reading',at:0,end:20_000,target:'the patch'},{n:1,kind:'replying',at:20_000,end:60_000}]} as TraceCall]
   return [{event:'run_started',at:now-420,seq:1,run,detail:{},calls},...['worker_started','worker_finished','verification_finished'].map((event,i)=>({event,at:now-400+i*150,seq:2+i,run,detail:{worker:'opus',step:1,...i===2&&{passed:true}}}))]
 }
 
@@ -116,7 +118,17 @@ const providers={...head,settings:{grok_build:{configured:true}},machines:each(h
 
 const stats=(n:number)=>({runs:n,reader_runs:n>>2,writer_runs:n,calls:n*2,writer_calls:n+(n>>1),reader_calls:n>>1,replies:n*2,checks:n,verified:Math.floor(n*.9),units:n*2,previous_calls:n,handoffs:n>>4,handoffs_in:n>>5,handoffs_out:n>>5,
   quota_pauses:n>>5,rejected:n>>4,uncertain:0,tokens:n*21_000,token_samples:n,latency_samples:n,p50_ms:74_000+n*40,p95_ms:310_000})
-const analytics=(days:number)=>({...head,days,since:now-days*day,workload:stats(900),current:stats(900),previous:stats(640),lead:stats(4),qualifications:stats(2),trend:Array.from({length:days},(_,i)=>({...stats(60+(i*37)%90),day_start:(Math.floor(now/day)-days+1+i)*day})),
+// What work cost: tokens, millionths of a dollar and jobs that passed, of which each took what failed too.
+const costs=(tokens:number,micro:number,finished:number,lost=micro*.12,kind='included_micro_usd')=>({calls:finished+(finished>>2)+1,tokens,[kind]:Math.round(micro),...finished&&{finished,per_finished_micro_usd:Math.round(micro/finished),
+  per_finished_added_lines:18+finished%23,per_finished_removed_lines:finished%7},lost_micro_usd:Math.round(lost),from_cache_bps:9140})
+const spend=(days:number)=>({summary:'',total:{...costs(212e6,184.2e6,601,21.4e6),paid_micro_usd:3.1e6,unpriced_calls:41},outcomes:{},per_finished_change:{},
+  accounts:{claude:costs(98e6,96.1e6,262),openai:costs(41e6,52.3e6,131),xai:costs(22e6,19.7e6,98),google:costs(48e6,16.1e6,92),mistral:costs(3e6,3.1e6,18,2e5,'paid_micro_usd'),cognition:{calls:41,finished:29,unpriced_calls:41}},
+  models:([['Opus 5.6 high','claude','claude-opus-5-6','high',costs(82e6,88.4e6,214)],['GPT-6.3-Astra extra high, fast','openai','gpt-6.3-astra','xhigh',costs(41e6,52.3e6,131)],['Grok 4.7','grok','grok-4.7',null,costs(22e6,19.7e6,98)],
+    ['Gemini 4 Neon low','gemini','gemini-4-neon-low','low',costs(48e6,16.1e6,92)],['Sonnet 5.6 high','claude','claude-sonnet-5-6','high',costs(14e6,7.5e6,48)],['Devstral Medium','mistral','devstral-medium-latest',null,costs(3e6,3.1e6,18,2e5,'paid_micro_usd')],
+    ['Haiku 5.5','claude','claude-haiku-5-5',null,costs(2e6,2e5,0)],['SWE-2.1 high','devin','swe-2-1-high','high',{calls:41,finished:29,unpriced_calls:41}]] as const).map(([name,mark,model,effort,row])=>({name,mark,model,effort,...row})),
+  jobs:{improve:costs(121e6,117e6,298),review:costs(71e6,52.6e6,281,3e6),leader:costs(20e6,14.6e6,0,1e6)},per_landed_change:{landed:148,included_micro_usd:1.12e6,added_lines:24,removed_lines:3},
+  unpriced:{'The tool told nothing.':{unpriced_calls:41}},days:Array.from({length:days},(_,i)=>({...costs(3e7,(14+(i*37)%23)*1e6,60,(1+(i*5)%7)*7e5),day_start:(Math.floor(now/day)-days+1+i)*day}))})
+const analytics=(days:number)=>({...head,spend:spend(days),days,since:now-days*day,workload:stats(900),current:stats(900),previous:stats(640),lead:stats(4),qualifications:stats(2),trend:Array.from({length:days},(_,i)=>({...stats(60+(i*37)%90),day_start:(Math.floor(now/day)-days+1+i)*day})),
   workers:Object.fromEntries(writers.map((id,i)=>[id,stats(300>>i)])),groups:Object.fromEntries(['claude','xai','google','cognition','studio'].map((id,i)=>[id,stats(320>>i)])),models:Object.fromEntries(['claude-made-up-5','qwen-coder-30b'].map((id,i)=>[id,stats(300>>i)])),
   coverage:{records:900,unreadable:0,truncated:false,ungrouped_calls:0,unmodeled_calls:0,unattributed_units:0}})
 const traceSummary={...head,since:now-7*day,runs:420,unreadable:0,truncated:false,
@@ -128,7 +140,7 @@ const improve={...head,paused:false,running:true,waiting:9,branch:'spool/improve
   open:running.map((_,i)=>change(i,i%4===3?'landing':'writing',{title:undefined,by:undefined,judged_by:undefined})),landings:Array.from({length:24},(_,i)=>change(20+i,'landed',{commit:'a1b2c3d4e5f6',...i<7?{judged_by:undefined}:i===8&&{fault:'A date without a year: It reads the day as the year.'}})),
   refusals:Array.from({length:6},(_,i)=>change(50+i,'refused',{why:'The test passes with the old code too, so it proves nothing.'})),
   workers:writers.map((id,i)=>({id,landed:60>>i,closed:70>>i})),areas:areas.map((id,i)=>({id,landed:20-i,closed:24-i,resting:i%6===5,missing:i===9?'src/keys.py':null})),
-  delivery:{stage:'merged',commit:'a1b2c3d4e5f6',number:41,merged:40,released:'0.4.1',then:'released',waits:['Keep the order of equal results','Say which row has no price'],last:{at:now-4*hour,titles:['Read dates with two digits for the year']}},
+  delivery:{stage:'merged',commit:'a1b2c3d4e5f6',number:41,merged:40,released:'0.4.1',waits:['Keep the order of equal results','Say which row has no price'],last:{at:now-4*hour,titles:['Read dates with two digits for the year']}},
   issues:{open:[{id:12,title:'The export forgets the last row',status:'queued'}]}}
 
 const agents=[['operator','human','spool','desktop'],['leader','leader','spool','leader'],['claude','worker','claude','cli'],['devin','worker','devin','cli'],['grok','agent','grok','grok-bot']].map(([id,role,provider,channel],i)=>({id,role,provider,channel,...role==='worker'&&{worker:id==='claude'?'opus':id,parent:'leader'},pending:i%2}))
@@ -141,10 +153,12 @@ const bus={...head,enabled:true,share_all:true,head:9,oldest:1,agents,events:['j
 
 const news={checked_at:now-3*hour,unread:1,read:{entries:3,found:2,by:'codex',units:1},sources:['codex','claude-code','ollama'].map((id,i)=>({id,name:['Codex','Claude Code','Ollama'][i],used:true,url:'https://example.com/'+id,read_at:now-3*hour,failing:i===2,unread:i&1,latest:{title:'Release 1.'+i,at:now-4*day,url:'https://example.com/'+id}})),
   findings:[['breaking','The example flag is retired next month.','Use `--new-flag` before then.'],['feature','A call can say when its limit starts again.','Read it, so work ends before the limit does.']].map(([kind,summary,advice],i)=>({id:'finding-'+i,source:'codex',name:'Codex',title:'Release 1.'+i,at:now-4*day,url:'https://example.com/',kind,summary,advice,spool:!i,by:'codex',found_at:now}))}
-const release={status:'ready',managed:true,pending:false,installed:'0.4.0',staged:'0.4.1',staged_sha:'a'.repeat(40),source:false}
+const spool={answer:'0.4.1 is ready for the app. It starts once nobody uses the old one. One more computer waits.',on:true,version:'0.4.0',latest:'0.4.1',ready:'0.4.1',works:false,failed:null,registered:false,
+  notes:['Jobs start twice as fast','A disk that fills up says when it is full'],computers:[{id:'local',has:'App 0.4.0, command line 0.4.0',waits:'0.4.1 is ready for the app. It starts once nobody uses the old one'},
+    {id:'studio',has:'Worker 0.4.0',waits:'An agent works there'},{id:'cedar',has:'Worker 0.4.0, command line 0.4.0',waits:null}]}
 const upkeep={...head,tools:['codex','claude','grok','gemini','ollama'],machines:each(software),current:'0.4.0',source_supported:true,maintaining:false,authorized:true,policy_sha256:sha(2),next_at:now+2*hour,
-  policy:{version:1,pool_sha256:hash,hosts:hosts,tools:['codex','claude'],models:true,qualify:true,integrations:true,cleanup:true,news:true,news_readers:['codex'],spool_cli:true,spool_desktop:true,source:false,interval_hours:6},
-  last:{at:now-4*hour,retry:false,releases:null,storage:{local:{freed_bytes:12*gb}},updates:{local:{status:'complete',actions:[{tool:'codex',status:'updated'}]}}},releases:{cli:release,desktop:release}}
+  policy:{version:1,pool_sha256:hash,hosts:hosts,tools:['codex','claude'],models:true,qualify:true,integrations:true,cleanup:true,news:true,news_readers:['codex'],spool_cli:false,spool_desktop:false,source:false,interval_hours:6},
+  last:{at:now-4*hour,retry:false,releases:null,storage:{local:{freed_bytes:12*gb}},updates:{local:{status:'complete',actions:[{tool:'codex',status:'updated'}]}}},spool}
 const storage={...head,machines:each(host=>({leftovers:false,since:now-2*hour,grew:{checks:3*gb},look:{version:1,observed_at:now-600,complete:true,busy:false,refused:{},kinds:{checks:{items:9,bytes:(23-host*4)*gb,removable:20*gb,freed:0},caches:{items:2,bytes:4*gb,removable:0,freed:0},work:{items:2,bytes:gb,removable:gb,freed:0},leftovers:{items:80,bytes:21*gb,removable:6*gb,freed:0}}}}))}
 
 const keys={keys:[['OPENAI_API_KEY','api.openai.com',9],['LINEAR_API_KEY','api.linear.app',null],['MAIL_TOKEN','mail.example.com',400]].map(([name,host,used])=>({name,hosts:[host],kept:'keychain',since:now-40*day,used_at:used===null?null:now-Number(used)*minute,given:'stand_in'})),
@@ -158,7 +172,7 @@ function answer(r:Operation):unknown{
   switch(r.op){
     case 'bootstrap':return {name:'Workshop',file:'/work/workshop/pool.json',token:'a'.repeat(64),access:{trusted:true,allIn:true,autoRefresh:false,monitorCompute:true,rolling:[]},maintenance:sha(2)}
     case 'catalog':return {open:2,covered:1,challenges:['open','open','covered'].map((status,i)=>({id:'case-'+i,title:['An empty list','A very long line','Two equal names'][i],description:'What a reader of tables does with it.',goal:'Say what is wrong instead of failing.',status}))}
-    case 'history':return {unreadable:0,turns:[{id:'t1',message:'What should run next?',answer:'Nine jobs wait, most of them for Claude Opus. **Grok** and **Qwen** are free, so let them take the small ones.',at:now-900,action:'status',writer:'opus',units:1,handoffs:0,status:'verified',resume:null}]}
+    case 'history':return {unreadable:0,turns:[{id:'t1',message:'What should run next?',answer:'Nine jobs wait, most of them for Claude Opus. **Grok** and **Qwen** have room, so let them take the small ones.',at:now-900,action:'status',writer:'opus',units:1,handoffs:0,status:'verified',resume:null}]}
     case 'snapshot':return snapshot
     case 'activity':return activity
     case 'trace':return trace(r.run)
@@ -167,14 +181,19 @@ function answer(r:Operation):unknown{
     case 'notes':return {job:r.id,open:true,remaining:4,max_bytes:2000,notes:[{id:1,at:now-300,text:'Leave dates before 1970 as they are.',state:'sent',recipients:[{worker:'opus',role:'writer',step:1,at:now-280,replied:true}]}]}
     case 'patch':return {patch}
     case 'factories':return [row('f1','workshop',true),row('f2','website',false)]
+    case 'teamRead':return {id:r.id,pool_sha256:team.pool_sha256,sha256:sha(7),text:'The export writes four digits now. Its test passes, and the **old files** stay as they are.'}
+    case 'chooseMission':return {id:'round-the-totals',token:sha(8),file:'/work/workshop/mission.json',poolHash:sha(3),inputHash:sha(9),root:'/work/workshop',family:'repair',goal:'Round each total once, after it is added up.',
+      files:['src/totals.py','tests/test_totals.py'],writable:['src/totals.py'],resources:null,attempts:3,budget:3,guards:1,verify:['python3','-m','unittest','tests.test_totals'],verifyFiles:['tests/test_totals.py'],guardCommands:[['python3','-m','compileall','src']]}
     case 'proposalList':return {proposals:[]}
     default:return ({traceSummary,topology,integrations,accessReport,compute,models,providers,improve,team,bus,news,upkeep,storage,keys,phone,chatApps} as Record<string,unknown>)[r.op]??null
   }
 }
 
-/** Opens the app in this factory. Some answers can be others. */
-export async function demo(page:Page,others:Record<string,unknown>={}){
-  await page.clock.setFixedTime(now*1000)
+/** The same factory while nothing in it needs a person. */
+export const calm={snapshot:{...snapshot,inbox:{...inbox,entries:[]}}}
+/** Opens the app in this factory. Some answers can be others, and so can the time. */
+export async function demo(page:Page,others:Record<string,unknown>={},at=now){
+  await page.clock.setFixedTime(at*1000)
   await page.exposeFunction('demoFactory',({request:r}:{request:Operation})=>r.op in others?others[r.op]:answer(r))
   await page.addInitScript(()=>{
     const shell=window as unknown as {demoFactory:(frame:unknown)=>Promise<unknown>}

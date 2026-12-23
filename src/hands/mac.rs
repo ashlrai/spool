@@ -880,7 +880,12 @@ impl Desk for Mac {
 }
 
 #[cfg(test)]
+#[path = "../../tests/support/fenced.rs"]
+mod fenced;
+
+#[cfg(test)]
 mod tests {
+    use super::fenced::{fenced, skipped};
     use super::*;
     use std::{io::Write, process::Child};
 
@@ -913,10 +918,13 @@ mod tests {
         }
     }
 
-    /// Two apps with a program of their own. The agent built one of them.
-    fn apps() -> (tempfile::TempDir, PathBuf, PathBuf) {
-        let folder = tempfile::tempdir().unwrap();
-        let root = folder.path().canonicalize().unwrap();
+    /// Two apps with a program of their own. The agent built one of them. They stay,
+    /// and macOS clears its folder for such files itself. It looks through a new app
+    /// while that starts. If the app goes away meanwhile, the service that looks can
+    /// crash, and if that happens often, no program starts any more.
+    fn apps() -> (PathBuf, PathBuf) {
+        let folder = tempfile::tempdir().unwrap().keep();
+        let root = folder.canonicalize().unwrap();
         fs::write(root.join("run.c"), RUN).unwrap();
         let app = |name: &str, minutes: &str| {
             let app = root.join(name);
@@ -937,16 +945,24 @@ mod tests {
             app("Mine.app", "-DMINUTES=1"),
             app("Theirs.app", "-DMINUTES=2"),
         );
-        (folder, mine, theirs)
+        (mine, theirs)
+    }
+
+    /// Put another program into an app, so that there is one at any moment.
+    fn exchange(run: &Path, make: impl FnOnce(&Path)) {
+        let new = run.with_extension("new");
+        make(&new);
+        fs::rename(new, run).unwrap();
     }
 
     #[test]
     fn a_hard_link_never_makes_somebody_elses_app_a_build() {
-        let (_folder, mine, theirs) = apps();
+        let (mine, theirs) = apps();
         let mut running = Running::new(&theirs);
         let link = mine.join("Contents/MacOS/Run");
-        fs::remove_file(&link).unwrap();
-        fs::hard_link(program(&theirs).unwrap(), &link).unwrap();
+        exchange(&link, |new| {
+            fs::hard_link(program(&theirs).unwrap(), new).unwrap();
+        });
         // macOS calls a program by the name that was used last.
         fs::read(&link).unwrap();
         let mut mac = Mac::load().unwrap();
@@ -964,15 +980,18 @@ mod tests {
 
     #[test]
     fn a_build_is_judged_by_what_runs_and_quits_only_if_spool_started_it() {
-        let (_folder, mine, theirs) = apps();
+        if fenced() {
+            return skipped("a sandbox keeps the check of a signature from working");
+        }
+        let (mine, theirs) = apps();
         let mut mac = Mac::load().unwrap();
         assert!(!mac.attach(&mine, true).unwrap());
         let mut running = Running::new(&mine);
         assert!(mac.attach(&mine, true).unwrap());
         // Built again while it runs, it is still the same process.
-        let run = program(&mine).unwrap();
-        fs::remove_file(&run).unwrap();
-        fs::copy(program(&theirs).unwrap(), &run).unwrap();
+        exchange(&program(&mine).unwrap(), |new| {
+            fs::copy(program(&theirs).unwrap(), new).unwrap();
+        });
         assert!(mac.attach(&mine, true).unwrap());
         let apple = Running(Command::new("/bin/sleep").arg("60").spawn().unwrap());
         assert_ne!(mac.signer(apple.id()), 0);
@@ -996,7 +1015,10 @@ mod tests {
 
     #[test]
     fn a_build_is_known_by_where_it_was_started_however_that_is_written() {
-        let (_folder, mine, _theirs) = apps();
+        if fenced() {
+            return skipped("a sandbox keeps the check of a signature from working");
+        }
+        let (mine, _theirs) = apps();
         let app = mine.with_file_name("Caf\u{e9}.app");
         fs::rename(&mine, &app).unwrap();
         let run = program(&app).unwrap();
@@ -1016,7 +1038,10 @@ mod tests {
 
     #[test]
     fn an_app_that_turns_into_another_program_counts_as_gone() {
-        let (_folder, mine, _theirs) = apps();
+        if fenced() {
+            return skipped("a sandbox keeps the check of a signature from working");
+        }
+        let (mine, _theirs) = apps();
         let mut mac = Mac::load().unwrap();
         let mut running = Running::new(&mine);
         assert!(mac.attach(&mine, true).unwrap() && mac.alive());

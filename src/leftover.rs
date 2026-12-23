@@ -82,7 +82,7 @@ impl Level {
 }
 
 /// The readings of each window, oldest first.
-type History = Map<Vec<Level>>;
+pub(crate) type History = Map<Vec<Level>>;
 
 #[derive(Serialize, Deserialize)]
 struct Line {
@@ -92,7 +92,7 @@ struct Line {
 }
 
 /// A line that cannot be read is left out, and the others still count.
-fn load(state: &Path) -> History {
+pub(crate) fn load(state: &Path) -> History {
     let raw = fs::read(state.join(FILE)).unwrap_or_default();
     let mut all = History::new();
     for line in raw.split(|b| *b == b'\n') {
@@ -167,7 +167,8 @@ fn note(levels: &mut Vec<Level>, new: Level) {
 }
 
 /// Keeps a day in steps of ten minutes, the week before it by the hour, and of what
-/// is older only how each period ended. What stayed the same needs two readings.
+/// is older only how each period ended. What stayed the same needs two readings. The first
+/// one stays, or what was used in the ten minutes after it would be unknown.
 fn thin(levels: &mut Vec<Level>, now: u64) {
     let step = |l: &Level| match now - l.at {
         ..DAY => l.at / (10 * MINUTE) * (10 * MINUTE),
@@ -183,7 +184,7 @@ fn thin(levels: &mut Vec<Level>, now: u64) {
         if let Some(last) = kept.last()
             && last.ended_at.is_none()
             && (now - last.at > 8 * DAY
-                || step(last) == step(&level)
+                || kept.len() > 1 && step(last) == step(&level)
                 || matches!(&kept[..], [.., first, last] if unchanged(first, last, &level)))
         {
             kept.pop();
@@ -230,6 +231,26 @@ fn used(levels: &[Level], span: f64) -> (f64, f64) {
         }
     }
     (much.max(0.0), time)
+}
+
+/// How much of a limit was used while these jobs ran, and how many jobs that were. Each
+/// job has its end and its milliseconds, and one that was seen in part counts in part.
+/// Others may have used the limit too, so no job took more than this.
+pub(crate) fn took(levels: &[Level], since: u64, jobs: &[(u64, u64)]) -> (f64, f64) {
+    let (mut much, mut seen) = (0.0, 0.0);
+    for (from, seconds, used) in steps(levels).take_while(|(from, ..)| *from >= since) {
+        let (from, to) = (from as f64, from as f64 + seconds);
+        let part = |&(end, ms): &(u64, u64)| {
+            let (end, long) = (end as f64, (ms as f64 / 1000.0).max(1.0));
+            (to.min(end) - from.max(end - long)).max(0.0) / long
+        };
+        let jobs: f64 = jobs.iter().map(part).sum();
+        if jobs > 0.0 {
+            much += used;
+            seen += jobs;
+        }
+    }
+    (much, seen)
 }
 
 struct Forecast<'a> {
@@ -364,7 +385,7 @@ fn moment(then: u64, now: u64, about: bool) -> String {
 
 /// The clock on the wall at that time, in seconds as if it stood in UTC.
 #[cfg(unix)]
-fn wall(at: u64) -> u64 {
+pub(crate) fn wall(at: u64) -> u64 {
     // SAFETY: the system fills a struct that lives here.
     let mut there: libc::tm = unsafe { std::mem::zeroed() };
     let time = at as libc::time_t;
@@ -373,7 +394,7 @@ fn wall(at: u64) -> u64 {
 }
 
 #[cfg(windows)]
-fn wall(at: u64) -> u64 {
+pub(crate) fn wall(at: u64) -> u64 {
     use windows_sys::Win32::{Foundation::FILETIME, Storage::FileSystem::FileTimeToLocalFileTime};
     // Windows counts tenths of a microsecond, from 1601 on.
     const SECOND: u64 = 10_000_000;
@@ -460,6 +481,12 @@ impl<'a> View<'a> {
             let newer = |new: &Level| levels.last().is_none_or(|last| last.at < new.at);
             if let Some(level) = current(window, &data["windows"][id], at).filter(newer) {
                 note(levels, level);
+            }
+            // Spool counts a credit itself, so what it knew last still holds.
+            if data["windows"][id]["credit"].is_object()
+                && let Some(last) = levels.last().filter(|l| l.ends_at > at).cloned()
+            {
+                note(levels, Level { at, ..last });
             }
             let begun = begun(levels);
             match levels.last_mut() {
@@ -549,6 +576,36 @@ impl<'a> View<'a> {
         let held = held.min_by(|a, b| a.0.total_cmp(&b.0));
         forecast(levels, holdings::length(self.pool, id), held)
     }
+
+    fn given(&self) -> BTreeSet<String> {
+        let gave = |id: &String| {
+            let levels = &self.all[id];
+            let last = levels.last().filter(|l| l.ends_at > l.at);
+            last.is_some_and(|l| {
+                let days = (l.ends_at - l.at) as f64 / DAY as f64;
+                used(levels, DAY as f64).0 >= l.left_bps as f64 / days
+            })
+        };
+        let gave = |id: &String| holdings::is_credit(self.pool, id) && gave(id);
+        let groups = self.pool.groups.iter();
+        let given = groups.filter(|(_, g)| g.billing == "credit" && g.windows.iter().any(gave));
+        given.map(|(id, _)| id.clone()).collect()
+    }
+
+    fn unused(&self) -> BTreeMap<String, u64> {
+        let end = |id: &String| {
+            // Shorter limits lose nothing that the longest one does not have in the end.
+            let longest = *self.chain(id).first()?;
+            let f = self.forecast(longest)?;
+            let least = f.lately.unwrap_or(f.left).min(f.left);
+            let lost = f.sure() && f.used_up_at.is_none() && least >= LITTLE as f64;
+            Some(self.all[longest].last().filter(|_| lost)?.ends_at)
+        };
+        let groups = self.pool.groups.iter();
+        groups
+            .filter_map(|(id, group)| Some((id.clone(), end(group.windows.first()?)?)))
+            .collect()
+    }
 }
 
 /// The accounts whose plan is used up before it starts over, if it goes on like this.
@@ -562,6 +619,20 @@ pub(crate) fn early(pool: &Pool, state: &Path, ledger: &Ledger, at: u64) -> BTre
     let groups = pool.groups.iter();
     let early = groups.filter(|(_, group)| group.windows.first().is_some_and(gone));
     early.map(|(id, _)| id.clone()).collect()
+}
+
+/// The accounts whose credit gave its share of the last 24 hours, which is what is left of
+/// it divided by the days until it ends. Nothing else keeps one busy hour from taking all.
+pub(crate) fn given(pool: &Pool, state: &Path, ledger: &Ledger, at: u64) -> BTreeSet<String> {
+    let data = json!({"windows":ledger.balances(pool, at)});
+    View::new(pool, load(state), &data, at).given()
+}
+
+/// The accounts whose plan will not be used up, if it goes on like this, and when what
+/// is left expires.
+pub(crate) fn unused(pool: &Pool, state: &Path, ledger: &Ledger, at: u64) -> BTreeMap<String, u64> {
+    let data = json!({"windows":ledger.balances(pool, at)});
+    View::new(pool, load(state), &data, at).unused()
 }
 
 /// Adds to a usage report what will be left of each window and how its last periods
@@ -578,7 +649,7 @@ fn report(pool: &Pool, all: History, data: &mut Value, wall: fn(u64) -> u64) {
         .filter_map(|id| Some((id, view.forecast(id)?)))
         .collect();
     let say = |then, about| moment(wall(then), wall(at), about);
-    let (mut lost, mut silent) = (vec![], vec![]);
+    let (given, mut lost, mut silent) = (view.given(), vec![], vec![]);
     for (id, window) in &pool.windows {
         let (levels, limit) = (&view.all[id], called(pool, id));
         let (read_at, end) = levels.last().map_or((0, 0), |l| (l.at, l.ends_at));
@@ -645,6 +716,12 @@ fn report(pool: &Pool, all: History, data: &mut Value, wall: fn(u64) -> u64) {
                 ));
             }
         }
+        let mut givers = given.iter().map(|group| &pool.groups[group]);
+        let gave = givers.any(|g| g.windows.contains(id));
+        if gave {
+            text.push("It gave its share for today, so other plans go first.".into());
+        }
+        row["gave_share"] = json!(gave);
         let ended = levels.iter().rev().filter(|l| l.ended_at.is_some());
         let ended: Vec<_> = ended.take(SHOWN).collect();
         let early = |l: &Level| l.ended_at < Some(l.ends_at);

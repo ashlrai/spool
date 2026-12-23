@@ -1,15 +1,19 @@
 """Measure what can be made again on this computer, and take it away when asked.
 
 Runs on its own as `python3 -I -S -`, here and on peers. The engine can put WORK,
-TEMP and CACHES in front of it. It removes what is Spool's own and folders tagged
+TEMP, CACHES and OLLAMA in front of it. It removes what is Spool's own and folders tagged
 as a cache below a folder the operator listed, and only with --leftovers what
 others left in the temp folder. It follows no link. It leaves alone what a program
 has open, what somebody holds a lock on and what changed since it was measured.
+It also lists the local models of this computer, and never removes one.
 """
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+import contextlib
+import glob
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -19,6 +23,7 @@ import stat
 import subprocess
 import sys
 import time
+from urllib.parse import quote
 
 MAC, WINDOWS = sys.platform == "darwin", os.name == "nt"
 if WINDOWS:
@@ -26,12 +31,19 @@ if WINDOWS:
 else:
     import fcntl
 
-GIVEN = {name: globals().get(name) for name in ("WORK", "TEMP", "CACHES")}
+GIVEN = {name: globals().get(name) for name in ("WORK", "TEMP", "CACHES", "OLLAMA")}
 # Where the system keeps what may be thrown away. TMPDIR can lead anywhere.
 # The number is _CS_DARWIN_USER_TEMP_DIR, the temp folder of one user of a Mac.
-TEMPS = [os.confstr(65537), "/tmp"] if MAC else ["/tmp", "/var/tmp"]
+# In a sandbox nobody tells it.
+TEMPS = ["/tmp"] if MAC else ["/tmp", "/var/tmp"]
+if MAC:
+    with contextlib.suppress(OSError):
+        TEMPS.insert(0, os.confstr(65537))
+# The home of Ollama where Linux runs it as a service.
+SERVICE = "/usr/share/ollama"
 USER = getattr(os, "getuid", int)()
 MB, HOUR = 1 << 20, 3600
+PEER_BUILD_AGE = 14 * 24 * HOUR
 TAG, SIGNATURE = "CACHEDIR.TAG", b"Signature: 8a477f597d28d172789f06886806bc55"
 # In the file `lock` of every folder made for one program. src/storage.rs and
 # worker.py write it, and hold that lock for as long as they need the folder.
@@ -114,6 +126,16 @@ def gone(path, name):
         return False
 
 
+def laid(build):
+    """When a check last took this build. Without a list, it was interrupted."""
+    for beside in (".json", ".lock"):
+        try:
+            return os.lstat(build + beside).st_mtime
+        except OSError:
+            pass
+    return 0
+
+
 def opened():
     """What this user's other programs have open. None when that cannot be told."""
     if WINDOWS:
@@ -121,7 +143,7 @@ def opened():
     own = str(os.getpid()), key(os.stat("."))
     try:
         listed = set(open_on_mac() if MAC else open_on_linux())
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, subprocess.SubprocessError, ValueError):
         return None
     # A list that lacks this program itself cannot be trusted.
     return {item for pid, item in listed if pid != own[0]} if own in listed else None
@@ -133,11 +155,11 @@ def open_on_mac():
                          timeout=60).stdout
     pid = disk = None
     for line in out.decode("ascii", "replace").splitlines():
-        if line[0] == "p":
+        if line.startswith("p"):
             pid = line[1:]
-        elif line[0] == "D":
+        elif line.startswith("D"):
             disk = int(line[1:], 16)
-        elif line[0] == "i" and line[1:].isdigit():
+        elif line.startswith("i") and line[1:].isdigit():
             yield pid, (disk, int(line[1:]))
 
 
@@ -202,6 +224,136 @@ def clear(top):
     os.rmdir(top)
 
 
+def weigh(path):
+    """Bytes in a folder. What a link in it leads to counts where it lies."""
+    size = 0
+    for top, _, names in os.walk(path):
+        for name in names:
+            try:
+                info = os.lstat(os.path.join(top, name))
+                size += info.st_size if WINDOWS else info.st_blocks * 512
+            except OSError:
+                pass  # It went since it was listed.
+    return size
+
+
+def told(path):
+    """A file of settings. Empty when there is none."""
+    try:
+        with open(path, encoding="utf-8") as file:
+            return json.load(file)
+    except FileNotFoundError:
+        return {}
+
+
+def ask(port, what):
+    """What an Ollama on this computer tells of its models. Nothing when none answers."""
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    try:
+        conn.request("GET", "/api/" + what)
+        return json.loads(conn.getresponse().read())["models"]
+    except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException):
+        return []
+    finally:
+        conn.close()
+
+
+class Models:
+    """The local models on this disk, whatever program keeps them. `ids` are the names
+    under which a server has one."""
+
+    def __init__(self, home):
+        self.home, self.found, self.refused = home, {}, {}
+        # oMLX comes last, because it links to what the others keep.
+        for keeper, folder in ((self.ollama, ".ollama"), (self.lm_studio, ".lmstudio"),
+                               (self.hugging_face, ".cache/huggingface"), (self.omlx, ".omlx")):
+            try:
+                keeper(os.path.join(home, *folder.split("/")))
+            except Exception:  # Each can change how it keeps them. That must not hide the rest.
+                self.refused["~/" + folder] = "keeps its models in a way that Spool does not know"
+
+    def full(self, path):
+        return os.path.join(self.home, path[2:]) if path.startswith("~/") else path
+
+    def add(self, path, name, keeper, size, server=None, **more):
+        """One row, unless it is as small as the note of a model that runs elsewhere."""
+        row = dict(name=name, keeper=keeper, bytes=size, memory_bytes=None, ids=[(server, name)], used_at=None,
+                   folder=None, prompts=False)
+        row.update(more)
+        if size >= 10 * MB:
+            self.found[path] = row
+        return row
+
+    def ollama(self, base):
+        given, usual = GIVEN["OLLAMA"] or [], os.path.realpath(os.path.join(base, "models"))
+        stores = [usual, SERVICE + "/.ollama/models", *(folder for _, folder in given), os.environ.get("OLLAMA_MODELS")]
+        if MAC and not stores[-1]:  # The app finds it only here.
+            asked = ["/bin/launchctl", "getenv", "OLLAMA_MODELS"]
+            stores.append(subprocess.run(asked, capture_output=True, text=True, timeout=10).stdout.strip())
+        named = {}
+        for store in sorted({os.path.realpath(self.full(at)) for at in stores if at}):
+            folder, owner = None if store == usual else store.replace(self.home, "~", 1), {}
+            for tree, host in (("manifests", "registry.ollama.ai/"), ("manifests-v2", "ollama.com/")):
+                top = os.path.join(store, tree)
+                for path in sorted(glob.glob(os.path.join(glob.escape(top), "*", "*", "*", "*"))):
+                    name = os.path.relpath(path, top).replace(os.sep, "/")
+                    for part in (host, "library/"):
+                        name = name[len(part):] if name.startswith(part) else name
+                    name = ":".join(name.rsplit("/", 1))
+                    layers = {layer["digest"]: layer["size"] for layer in told(path)["layers"]}
+                    more = sum(layers[digest] for digest in layers.keys() - owner.keys())
+                    row = owner.get(max(layers, key=layers.get))
+                    if not row:
+                        row = self.add(path, name, "Ollama", more, "Ollama", folder=folder)
+                    elif ("Ollama", name) not in row["ids"]:  # Another name for the same weights.
+                        row["ids"].append(("Ollama", name))
+                        row["bytes"] += more
+                    owner.update((digest, row) for digest in layers.keys() - owner.keys())
+                    named[name] = row
+        here = [11434] if os.path.isdir(base) or os.path.isdir(SERVICE) else []
+        for port in sorted({*here, *(port for port, _ in given)}):
+            for model in ask(port, "tags"):  # Its models may lie in a folder that nobody named.
+                if model["name"] not in named:
+                    named[model["name"]] = self.add(
+                        (port, model["name"]), model["name"], "Ollama", model["size"], "Ollama")
+            for model in ask(port, "ps"):
+                if model["name"] in named:
+                    named[model["name"]].update(memory_bytes=model["size"], used_at=int(time.time()))
+
+    def lm_studio(self, base):
+        root = told(os.path.join(base, "settings.json")).get("downloadsFolder") or os.path.join(base, "models")
+        for maker in folders(os.path.realpath(root)):
+            for model in folders(maker.path):
+                self.add(model.path, model.name, "LM Studio", weigh(model.path), "LM Studio")
+
+    def hugging_face(self, base):
+        cache = os.environ.get("XDG_CACHE_HOME")
+        base = os.environ.get("HF_HOME") or (os.path.join(cache, "huggingface") if cache else base)
+        for item in folders(os.path.realpath(os.environ.get("HF_HUB_CACHE") or os.path.join(base, "hub"))):
+            if item.name.startswith("models--"):
+                self.add(item.path, item.name[8:].replace("--", "/"), "Hugging Face", weigh(item.path))
+
+    def omlx(self, base):
+        import sqlite3  # Not every Python has it.
+
+        settings, last, usage = told(os.path.join(base, "settings.json")), {}, os.path.join(base, "usage.sqlite3")
+        if os.path.exists(usage):
+            with contextlib.closing(sqlite3.connect(f"file:{quote(usage)}?mode=ro", uri=True, timeout=5)) as db:
+                last = dict(db.execute("select model_id, max(timestamp_hour) from model_usage_hourly group by 1"))
+        for root in settings.get("model", {}).get("model_dirs") or [os.path.join(base, "models")]:
+            for name in sorted(os.listdir(root)) if os.path.isdir(root) else []:
+                path = os.path.realpath(os.path.join(root, name)) + os.sep
+                rows = [row for other, row in self.found.items() if path.startswith(f"{other}{os.sep}")]
+                if rows:  # A link to what another keeps.
+                    rows[0]["ids"].append(("oMLX", name))
+                elif os.path.isdir(path) and not any(str(other).startswith(path) for other in self.found):
+                    rows = [self.add(path[:-1], name, "oMLX", weigh(path), "oMLX")]
+                for row in rows[:1]:
+                    row["used_at"] = max(row["used_at"] or 0, last.get(name, 0)) or None
+        kept = settings.get("cache", {}).get("ssd_cache_dir") or os.path.join(base, "kvcache")
+        self.add(kept, "Earlier prompts", "oMLX", weigh(kept), prompts=True, ids=[])
+
+
 class Storage:
     def __init__(self, seconds):
         self.seconds = seconds
@@ -217,6 +369,7 @@ class Storage:
         if not base and os.environ.get("HOME"):
             base = os.path.join(self.home, "Library/Caches" if MAC else ".cache")
         self.base = base and os.path.join(os.path.realpath(base), "spool", "checks")
+        self.peer_base = os.path.join(self.home, "spool-home", "checks")
 
     def begin(self):
         """A part of the work that has its own time."""
@@ -226,13 +379,15 @@ class Storage:
         """What it holds and when it was last used. An error unless all of it
         can be read, belongs to this user and lies on one disk."""
         top = os.lstat(path)
-        if not ours(top):
+        if not ours(top) or row.kind == "checks" and not stat.S_ISDIR(top.st_mode):
             raise PermissionError(path)
         # A lock is kept as what follows the folder's own path, which changes when it moves.
         row.key, row.locks = key(top), [".lock"] * row.build
         row.bytes = top.st_size if WINDOWS else top.st_blocks * 512
         # Moving it changes this time of its own entry, and of no other.
         row.used = top.st_mtime if moved else max(top.st_mtime, top.st_ctime)
+        if row.build and row.quiet and not moved:
+            row.used = max(row.used, laid(path))
         row.active = busy is None or row.key in busy
         stack, once = [path] if stat.S_ISDIR(top.st_mode) else [], set()
         while stack:
@@ -277,7 +432,9 @@ class Storage:
                 os.close(hold(row.path + lock))
             except OSError:
                 row.active = True
-        row.idle = not row.stays and not row.active and time.time() - row.used >= row.quiet
+        age = time.time() - row.used
+        old = age > row.quiet if row.build and row.quiet else age >= row.quiet
+        row.idle = not row.stays and not row.active and old
         return row
 
     def work(self):
@@ -307,8 +464,22 @@ class Storage:
                         if ASIDE.fullmatch(build.name):
                             yield Row("checks", build.path, dead=True)
                         elif build.name.isdigit():
-                            yield Row("checks", build.path, build=True)
+                            # Several were in use at once. The first is enough again.
+                            extra = build.name != "0" and laid(build.path) < time.time() - 2 * HOUR
+                            yield Row("checks", build.path, build=True, dead=extra)
                 yield Row("checks", cache.path, stays=True)
+
+    def peer_builds(self):
+        """Only builds, not the rest of what a peer keeps for checks."""
+        for cache in folders(self.peer_base):
+            if not re.fullmatch("[0-9a-fA-F]{16}", cache.name):
+                continue
+            for group in folders(os.path.join(cache.path, "built")):
+                for build in folders(group.path):
+                    if ASIDE.fullmatch(build.name):
+                        yield Row("checks", build.path, dead=True)
+                    elif re.fullmatch("[0-9]+", build.name):
+                        yield Row("checks", build.path, quiet=PEER_BUILD_AGE, build=True, dead=True)
 
     def caches(self):
         """The outermost tagged folders below the roots. In one that is in use, look on."""
@@ -340,7 +511,7 @@ class Storage:
                     continue
                 names = {item.name for item in items}
                 # Not in a virtual environment, and not in what counts as another kind.
-                if path == self.base or "pyvenv.cfg" in names or "lock" in names and noted(path):
+                if path in (self.base, self.peer_base) or "pyvenv.cfg" in names or "lock" in names and noted(path):
                     continue
                 if path != root and TAG in names and tagged(path):
                     half = bool(ASIDE.fullmatch(os.path.basename(path)))
@@ -399,6 +570,8 @@ class Storage:
                 held.append(hold(name + lock))
             while WINDOWS and len(held) > row.build:
                 os.close(held.pop())  # It moves no folder with an open file in it.
+            if row.build and row.quiet and laid(name) > was[1]:
+                return 0
             if row.build and os.path.lexists(name + ".json"):
                 os.unlink(name + ".json")
             patiently(os.rename, name, aside)
@@ -442,8 +615,10 @@ def main():
     parser.add_argument("--seconds", type=int, default=240)
     args = parser.parse_args()
     if not WINDOWS:
-        # A shift already gives way, and that adds up.
-        os.nice(max(0, 10 - os.nice(0)))
+        # A shift already gives way, and that adds up. At the lowest priority a Mac
+        # refuses even to add nothing.
+        with contextlib.suppress(PermissionError):
+            os.nice(max(0, 10 - os.nice(0)))
     busy = args.free is not None and not alone()
     want = None if busy else args.free
     storage, freed = Storage(args.seconds), 0
@@ -473,7 +648,7 @@ def main():
                 kinds[row.kind]["freed"] += done
                 freed += done
 
-    own = [*storage.work(), *storage.checks()]
+    own = [*storage.work(), *storage.checks(), *storage.peer_builds()]
     sweep(lambda: map(storage.look, [row for row in own if row.dead]))
     if want != 0:
         sweep(lambda: [*map(storage.look, [row for row in own if not row.dead]), *storage.caches()])
@@ -481,8 +656,10 @@ def main():
         if want is None or freed < want:
             kinds["leftovers"] = dict(NONE)
             sweep(storage.leftovers, args.leftovers)
+    models = Models(storage.home)
     print(json.dumps(dict(version=1, observed_at=int(time.time()), complete=storage.complete and want != 0,
-                          busy=busy, kinds=kinds, refused=storage.refused)))
+                          busy=busy, kinds=kinds, refused=dict(storage.refused, **models.refused),
+                          models=[*models.found.values()])))
 
 
 if __name__ == "__main__":

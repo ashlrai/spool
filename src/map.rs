@@ -1,0 +1,684 @@
+//! One map of everything Spool knows: what there is, how it hangs together, where it
+//! runs and how it goes. Each question makes it anew from the records that exist, so
+//! nothing is kept twice. It changes nothing, starts no program and asks no network.
+//! A person, an agent and the leader ask it in the same words.
+mod broken;
+mod read;
+mod words;
+
+pub use words::{schema, told as words};
+
+use crate::{
+    fleet, help,
+    show::{pick, text as laid_out},
+    spec::{Pool, digest},
+    trace::many,
+};
+use anyhow::{Result, bail};
+use clap::Parser;
+use read::{Thing, World};
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
+use words::{For, Kind};
+
+const LISTED: usize = 20;
+
+#[derive(clap::Args, Clone, Debug, Default)]
+pub struct Options {
+    /// A kind such as jobs, or the name of a thing. Two names show how they hang together.
+    names: Vec<String>,
+    /// List only what failed.
+    #[arg(long, conflicts_with = "state")]
+    failed: bool,
+    /// List only what is in this state.
+    #[arg(long)]
+    state: Option<String>,
+    /// List only what changed in this time, such as 30m, 6h or 2d.
+    #[arg(long, value_name = "TIME", value_parser = seconds)]
+    since: Option<u64>,
+    /// List only what this agent did, or an agent of this account or model.
+    #[arg(long, value_name = "NAME")]
+    by: Option<String>,
+    /// List only what runs on this computer.
+    #[arg(long, value_name = "COMPUTER")]
+    on: Option<String>,
+    /// How many a list shows.
+    #[arg(long, value_name = "N")]
+    limit: Option<usize>,
+    /// Answer this question the way a model gets it, with only what it may see. Repeat for more.
+    #[arg(long, value_name = "QUESTION", allow_hyphen_values = true, conflicts_with_all = ["names", "failed", "state", "since", "by", "on", "limit"])]
+    ask: Vec<String>,
+    /// How many bytes these answers may take together.
+    #[arg(long, value_name = "N", requires = "ask", default_value_t = 24_000)]
+    bytes: usize,
+}
+
+/// A question of a model is one line in the words of the command.
+#[derive(Parser)]
+struct Line {
+    #[command(flatten)]
+    options: Options,
+}
+
+fn seconds(text: &str) -> Result<u64, String> {
+    let wrong = || "use a number with m, h, d or w, such as 6h".to_owned();
+    let (at, unit) = text.char_indices().next_back().ok_or_else(wrong)?;
+    let unit = match unit {
+        'm' => 60,
+        'h' => 3600,
+        'd' => 86_400,
+        'w' => 604_800,
+        _ => return Err(wrong()),
+    };
+    let n: u32 = text[..at].parse().map_err(|_| wrong())?;
+    Ok(u64::from(n) * unit)
+}
+
+/// What nobody can answer, and the nearest question that has an answer.
+struct Unknown {
+    error: String,
+    nearest: String,
+}
+
+/// What a question found, before it is cut to size.
+struct Found {
+    /// The question in words, for people.
+    says: String,
+    things: Vec<Thing>,
+    numbers: Option<Value>,
+    /// How the first and the last hang together, with the words between them.
+    path: Vec<String>,
+}
+
+struct Asker<'a> {
+    world: World<'a>,
+    /// The names of other computers, and what a model reads instead.
+    hosts: Vec<(String, String)>,
+    whom: For,
+}
+
+pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
+    if !options.ask.is_empty() {
+        return Ok(answer(pool, state, &options.ask, options.bytes));
+    }
+    let mut asker = Asker::new(pool, state, For::Person)?;
+    let mut answer = asker.answer(options, usize::MAX)?;
+    if let Some(error) = answer["error"].as_str() {
+        let nearest = format!(
+            "spool map {}",
+            answer["nearest"].as_str().unwrap_or_default()
+        );
+        bail!("{error} The nearest question is `{}`", nearest.trim_end());
+    }
+    answer["version"] = json!(1);
+    answer["as_of"] = json!(asker.world.at);
+    Ok(answer)
+}
+
+/// The answers to several questions, each a line in the words of `spool map`, for a
+/// model. Together they take no more than so many bytes. The first question goes
+/// first, and none takes the room of those after it unless they need less.
+pub(crate) fn answer(pool: &Pool, state: &Path, questions: &[String], most: usize) -> Value {
+    let mut asker = match Asker::new(pool, state, For::Model) {
+        Ok(asker) => asker,
+        // Parts of a damaged record can be private, and the text would quote them.
+        Err(_) => return json!({"error":"The records of this factory cannot be read."}),
+    };
+    let mut report = json!({"as_of":asker.world.at,"answers":[],"left_out":[]});
+    for (n, asked) in questions.iter().enumerate() {
+        let used = report.to_string().len();
+        let room = most.saturating_sub(used) / (questions.len() - n);
+        let mut row = match parse(asked) {
+            Ok(options) => asker
+                .answer(&options, room.saturating_sub(asked.len() + 40))
+                .unwrap_or_else(|_| json!({"error":"The records for this cannot be read."})),
+            Err(unknown) => json!({"error":unknown.error,"nearest":unknown.nearest}),
+        };
+        row["asked"] = json!(asked);
+        let (list, row) = match row.to_string().len() < room {
+            true => ("answers", row),
+            false => ("left_out", json!(asked)),
+        };
+        if used + row.to_string().len() < most {
+            report[list].as_array_mut().expect("list").push(row);
+        }
+    }
+    report
+}
+
+fn parse(asked: &str) -> Result<Options, Unknown> {
+    let asked = asked.trim();
+    let asked = asked.strip_prefix("spool map").unwrap_or(asked);
+    let quotes = |c| matches!(c, '"' | '\'' | '`');
+    let words = asked.split_whitespace().map(|w| w.trim_matches(quotes));
+    let line = Line::try_parse_from(std::iter::once("map").chain(words));
+    line.map(|line| line.options).map_err(|wrong| {
+        let wrong = wrong.to_string();
+        let first = wrong.lines().next().unwrap_or_default();
+        let kind = asked.split_whitespace().find_map(words::kind);
+        Unknown {
+            error: format!("{}.", first.trim_start_matches("error: ")),
+            nearest: kind.map_or("", |k| k.many).into(),
+        }
+    })
+}
+
+impl<'a> Asker<'a> {
+    fn new(pool: &'a Pool, state: &'a Path, whom: For) -> Result<Self> {
+        let hosts = fleet::hosts(pool).into_iter();
+        let hosts = hosts.map(|host| {
+            let other = format!("peer-{}", &digest(host.as_bytes())[..4]);
+            (host, other)
+        });
+        Ok(Self {
+            world: World::new(pool, state)?,
+            hosts: hosts.collect(),
+            whom,
+        })
+    }
+
+    /// As many things as fit into so many bytes, the most useful first.
+    fn answer(&mut self, options: &Options, most: usize) -> Result<Value> {
+        let found = match self.ask(options)? {
+            Ok(found) => found,
+            Err(unknown) => {
+                return Ok(self.shown(json!({"error":unknown.error,"nearest":unknown.nearest})));
+            }
+        };
+        let mut answer = json!({"says":found.says,"things":[]});
+        if let Some(numbers) = found.numbers {
+            answer["numbers"] = numbers;
+        }
+        if !found.path.is_empty() {
+            answer["path"] = json!(found.path);
+        }
+        let mut answer = self.shown(answer);
+        let mut left = most.saturating_sub(answer.to_string().len() + 20);
+        let limit = options.limit.unwrap_or(LISTED);
+        let list = options.names.iter().any(|name| words::kind(name).is_some());
+        let limit = if list { limit } else { usize::MAX };
+        let mut more = 0;
+        let mut things = vec![];
+        for (n, mut thing) in found.things.into_iter().enumerate() {
+            if n >= limit || more > 0 {
+                more += 1;
+                continue;
+            }
+            // Only for what is shown, because a record takes a while.
+            if list && thing.kind() == "job" {
+                self.world.detail(&mut thing, false);
+            }
+            let row = self.row(&thing)?;
+            match left.checked_sub(row.to_string().len() + 1) {
+                Some(rest) => {
+                    left = rest;
+                    things.push(row);
+                }
+                None => more += 1,
+            }
+        }
+        answer["things"] = json!(things);
+        if more > 0 {
+            answer["more"] = json!(more);
+        }
+        Ok(answer)
+    }
+
+    /// A thing as the asker may see it.
+    fn row(&mut self, thing: &Thing) -> Result<Value> {
+        let mut row = json!({"id":thing.id,"kind":thing.kind()});
+        let kind = words::kind(thing.kind()).expect("kind");
+        for (name, whom, _) in words::facts(kind) {
+            if let Some(value) = thing.facts.get(*name)
+                && (self.whom == For::Person || *whom == For::Model)
+            {
+                row[*name] = value.clone();
+            }
+        }
+        if !thing.links.is_empty() {
+            row["links"] = json!(thing.links);
+        }
+        if ["account", "agent", "model", "computer"].contains(&thing.kind()) {
+            row["numbers"] = self.world.numbers(&thing.id)?;
+        }
+        Ok(self.shown(row))
+    }
+
+    /// All that leaves goes through here, the words around the things too.
+    fn shown(&self, mut value: Value) -> Value {
+        if self.whom == For::Model {
+            self.veil(&mut value);
+        }
+        value
+    }
+
+    /// Other computers keep their names to themselves, and so do folders and files.
+    fn veil(&self, value: &mut Value) {
+        match value {
+            Value::String(text) => {
+                for (host, other) in &self.hosts {
+                    *text = replaced(text, host, other);
+                }
+                if text.contains(['/', '\\']) {
+                    *value = Value::Null;
+                }
+            }
+            Value::Array(list) => list.iter_mut().for_each(|v| self.veil(v)),
+            Value::Object(map) => {
+                map.values_mut().for_each(|v| self.veil(v));
+                map.retain(|_, v| !v.is_null());
+            }
+            _ => {}
+        }
+    }
+
+    fn ask(&mut self, options: &Options) -> Result<Result<Found, Unknown>> {
+        // A list of jobs says nothing about the agents, so it can do without.
+        let jobs = |name: &String| words::kind(name).is_some_and(|k| k.one == "job");
+        if !options.names.first().is_some_and(jobs) {
+            self.world.at_work();
+        }
+        // The name of a thing can have spaces.
+        let whole = options.names.join(" ");
+        let names = match self.resolve(&whole)? {
+            Some(_) => vec![whole.clone()],
+            None => options.names.clone(),
+        };
+        let plain = |says: String, things| Found {
+            says,
+            things,
+            numbers: None,
+            path: vec![],
+        };
+        Ok(match &names[..] {
+            [] => {
+                let numbers = Some(self.world.numbers("")?);
+                let shown = |t: &&Thing| match t.kind() {
+                    "account" => !matches!(t.says("state"), "off" | "needs_key"),
+                    "computer" | "fault" => true,
+                    "agent" => t.says("state") == "working" || t.facts.contains_key("type"),
+                    _ => false,
+                };
+                let ids: Vec<_> = self
+                    .world
+                    .things
+                    .iter()
+                    .filter(shown)
+                    .map(|t| t.id.clone())
+                    .collect();
+                Ok(Found {
+                    numbers,
+                    ..plain("Everything in short".into(), self.take(&ids))
+                })
+            }
+            [name] => match words::kind(name) {
+                Some(kind) => self
+                    .list(kind, options)?
+                    .map(|(says, things)| plain(says, things)),
+                None => match self.resolve(name)? {
+                    Some(ids) => {
+                        let title = self.title(&ids[0]);
+                        Ok(plain(
+                            format!("{title} and what hangs on it"),
+                            self.take(&ids),
+                        ))
+                    }
+                    None => Err(self.unknown(name)),
+                },
+            },
+            [one, two] => {
+                let mut ends = vec![];
+                for name in [one, two] {
+                    match self.resolve(name)? {
+                        Some(ids) => ends.push(ids),
+                        None => return Ok(Err(self.unknown(name))),
+                    }
+                }
+                let says = format!(
+                    "How {} and {} hang together",
+                    self.title(&ends[0][0]),
+                    self.title(&ends[1][0])
+                );
+                let path = self.path(&ends[0], &ends[1]);
+                let ids: Vec<_> = match path.is_empty() {
+                    true => ends.into_iter().map(|mut ids| ids.remove(0)).collect(),
+                    false => path.iter().step_by(2).cloned().collect(),
+                };
+                let says = if path.is_empty() {
+                    format!("{says}: nothing that Spool knows connects them")
+                } else {
+                    says
+                };
+                Ok(Found {
+                    path,
+                    ..plain(says, self.take(&ids))
+                })
+            }
+            _ => Err(self.unknown(&whole)),
+        })
+    }
+
+    /// These things, in this order.
+    fn take(&self, ids: &[String]) -> Vec<Thing> {
+        let found = ids.iter().filter_map(|id| self.world.find(id));
+        found.cloned().collect()
+    }
+
+    fn title(&self, id: &str) -> String {
+        let thing = self.world.find(id);
+        let name = thing.map_or("", |t| t.says("name"));
+        match name.is_empty() {
+            true => id.to_owned(),
+            false => name.to_owned(),
+        }
+    }
+
+    /// Everything of this name. A job comes into the map only when it is asked for.
+    fn resolve(&mut self, name: &str) -> Result<Option<Vec<String>>> {
+        if name.is_empty() {
+            return Ok(None);
+        }
+        let mut name = name.to_owned();
+        for (host, other) in &self.hosts {
+            name = replaced(&name, other, host);
+        }
+        let (kind, own) = match name
+            .split_once(':')
+            .and_then(|(k, n)| Some((words::kind(k)?, n)))
+        {
+            Some((kind, own)) => (Some(kind.one), own),
+            None => (None, name.as_str()),
+        };
+        let same = |text: &str| text.eq_ignore_ascii_case(own);
+        let is = |t: &&Thing| {
+            kind.is_none_or(|kind| t.kind() == kind) && (same(t.name()) || same(t.says("name")))
+        };
+        let found: Vec<_> = self
+            .world
+            .things
+            .iter()
+            .filter(is)
+            .map(|t| t.id.clone())
+            .collect();
+        if !found.is_empty() {
+            return Ok(Some(found));
+        }
+        if kind.is_none_or(|kind| kind == "job")
+            && let Ok(mut job) = self.world.job(own)
+        {
+            self.world.detail(&mut job, true);
+            let id = job.id.clone();
+            self.world.enter(job);
+            return Ok(Some(vec![id]));
+        }
+        Ok(None)
+    }
+
+    fn unknown(&self, name: &str) -> Unknown {
+        let (kind, own) = match name.split_once(':') {
+            Some((kind, own)) => (words::kind(kind), own),
+            None => (None, name),
+        };
+        let own = own.to_lowercase();
+        let near = |text: &str| {
+            let text = text.to_lowercase();
+            !own.is_empty() && (help::typo(&text, &own) || own.len() > 2 && text.contains(&own))
+        };
+        let things = self.world.things.iter();
+        let mut things = things.filter(|t| kind.is_none_or(|k| k.one == t.kind()));
+        let thing = things.find(|t| near(t.name()) || near(t.says("name")));
+        let kinds = words::KINDS.iter().find(|k| near(k.one) || near(k.many));
+        let nearest = match (thing, kind.or(kinds)) {
+            (Some(thing), _) => thing.id.clone(),
+            (None, Some(kind)) => kind.many.into(),
+            (None, None) => String::new(),
+        };
+        Unknown {
+            error: format!("Nothing here is called {name}."),
+            nearest,
+        }
+    }
+
+    fn list(
+        &mut self,
+        kind: &Kind,
+        options: &Options,
+    ) -> Result<Result<(String, Vec<Thing>), Unknown>> {
+        let mut says = kind.many.to_owned();
+        let state = match options.failed {
+            true => Some("failed"),
+            false => options.state.as_deref(),
+        };
+        match state {
+            Some("failed") => says += " that failed",
+            Some(state) => says += &format!(" in the state {state}"),
+            None => {}
+        }
+        let mut sets = vec![];
+        for (name, word) in [(&options.by, "by"), (&options.on, "on")] {
+            let Some(name) = name else { continue };
+            let Some(ids) = self.resolve(name)? else {
+                return Ok(Err(self.unknown(name)));
+            };
+            says += &format!(" {word} {}", self.title(&ids[0]));
+            sets.push(self.around(ids));
+        }
+        if let Some(since) = options.since {
+            let units = [
+                (604_800, "week"),
+                (86_400, "day"),
+                (3600, "hour"),
+                (60, "minute"),
+            ];
+            let unit = units
+                .into_iter()
+                .find(|(unit, _)| since.is_multiple_of(*unit));
+            let (unit, word) = unit.expect("a time has whole minutes");
+            let time = match since / unit {
+                1 => word.to_owned(),
+                n => many(n, word),
+            };
+            let changed = if state.is_none() { " that changed" } else { "" };
+            says += &format!("{changed} in the last {time}");
+        }
+        let things = match kind.one {
+            "job" => self.world.jobs()?,
+            _ => {
+                let own = self.world.things.iter().filter(|t| t.kind() == kind.one);
+                let ids: Vec<_> = own.map(|t| t.id.clone()).collect();
+                self.take(&ids)
+            }
+        };
+        let since = self.world.at - options.since.unwrap_or(self.world.at);
+        let fits = |t: &Thing| {
+            state.is_none_or(|state| t.says("state") == state)
+                && t.number("at").unwrap_or(0.0) as u64 >= since
+                && sets.iter().all(|set| {
+                    set.contains(&t.id) || t.links.iter().any(|(_, other)| set.contains(other))
+                })
+        };
+        let mut things: Vec<_> = things.into_iter().filter(fits).collect();
+        // What is in use says more than what one could have.
+        things.sort_by_key(|t| {
+            let off = ["off", "needs_key", "blocked"].contains(&t.says("state"));
+            kind.one != "job"
+                && (off
+                    || t.links
+                        .iter()
+                        .all(|l| ["made by", "offered by"].contains(&l.0)))
+        });
+        let mut first = says.chars();
+        let says = first
+            .next()
+            .map(|c| c.to_uppercase().chain(first).collect());
+        Ok(Ok((says.unwrap_or_default(), things)))
+    }
+
+    /// These and the agents that belong to them.
+    fn around(&self, ids: Vec<String>) -> BTreeSet<String> {
+        let links = ids
+            .iter()
+            .filter_map(|id| self.world.find(id))
+            .flat_map(|t| &t.links);
+        let agents = links
+            .map(|(_, other)| other)
+            .filter(|id| id.starts_with("agent:"));
+        let agents: Vec<_> = agents.cloned().collect();
+        ids.into_iter().chain(agents).collect()
+    }
+
+    /// The shortest way from one to another: a thing, a word, the next thing and so on.
+    fn path(&self, from: &[String], to: &[String]) -> Vec<String> {
+        let mut came = BTreeMap::<&str, (&str, &str)>::new();
+        let mut next: Vec<&str> = from.iter().map(String::as_str).collect();
+        let mut seen: BTreeSet<&str> = next.iter().copied().collect();
+        while !next.is_empty() {
+            if let Some(end) = next.iter().find(|id| to.iter().any(|other| other == *id)) {
+                let mut path = vec![(*end).to_owned()];
+                let mut at = *end;
+                while let Some((word, before)) = came.get(at) {
+                    path.extend([(*word).to_owned(), (*before).to_owned()]);
+                    at = before;
+                }
+                path.reverse();
+                return path;
+            }
+            let mut found = vec![];
+            for id in next {
+                for (word, other) in self.world.find(id).map_or(&[][..], |t| &t.links) {
+                    if seen.insert(other) {
+                        came.insert(other, (word, id));
+                        found.push(other.as_str());
+                    }
+                }
+            }
+            next = found;
+        }
+        vec![]
+    }
+}
+
+/// A name where it stands alone, and not as part of a longer one.
+fn replaced(text: &str, name: &str, other: &str) -> String {
+    let part = |c: char| c.is_alphanumeric() || c == '-' || c == '_';
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find(name) {
+        let (before, after) = (&rest[..at], &rest[at + name.len()..]);
+        let alone = !before.ends_with(part) && !after.starts_with(part);
+        // What was cut off already belongs to the word too.
+        let alone = alone && !(before.is_empty() && out.ends_with(part));
+        out += before;
+        out += if alone { other } else { name };
+        rest = after;
+    }
+    out + rest
+}
+
+/// For a person: things of one kind as a table, and one thing with all there is.
+pub fn text(answer: &Value) -> String {
+    if answer["answers"].is_array() {
+        return format!("{answer:#}");
+    }
+    let things = answer["things"].as_array().map_or(&[][..], Vec::as_slice);
+    let mut page = json!({});
+    if let [thing] = things {
+        let mut row = thing.clone();
+        for (word, other) in links(thing) {
+            let list = &mut row[word];
+            if list.is_null() {
+                *list = json!([]);
+            }
+            list.as_array_mut().expect("list").push(json!(other));
+        }
+        row.as_object_mut()
+            .map(|row| ["links", "kind"].map(|name| row.remove(name)));
+        page = row;
+    } else {
+        for thing in things {
+            let Some(kind) = thing["kind"].as_str().and_then(words::kind) else {
+                continue;
+            };
+            let names: Vec<_> = words::facts(kind).map(|(name, ..)| *name).collect();
+            let mut row = pick(thing, &names);
+            // Which record says so is worth a look at one thing, not at each of many.
+            row.as_object_mut()
+                .map(|row| ["from", "calls"].map(|name| row.remove(name)));
+            let week = &thing["numbers"]["day"];
+            for name in ["jobs", "failed", "cost_micro_usd"] {
+                if !week[name].is_null() {
+                    row[format!("{name}_today").replace("_micro_usd_today", "_today_micro_usd")] =
+                        week[name].clone();
+                }
+            }
+            for word in ["done by", "worked on by", "works on"] {
+                let names = links(thing).filter(|l| l.0 == word).map(|l| l.1);
+                let names: Vec<_> = names
+                    .map(|id| id.split_once(':').map_or(id, |l| l.1))
+                    .collect();
+                if !names.is_empty() {
+                    row[word.replace(' ', "_")] = json!(names);
+                }
+            }
+            let own = thing["id"].as_str().unwrap_or_default();
+            let own = own.split_once(':').map_or(own, |(_, name)| name);
+            page[kind.many][own] = row;
+        }
+        if !answer["numbers"].is_null() {
+            page["jobs"] = answer["numbers"].clone();
+        }
+    }
+    let mut out = format!("{}\n", answer["says"].as_str().unwrap_or_default());
+    if let Some(path) = answer["path"].as_array() {
+        let words = path.iter().filter_map(Value::as_str);
+        out += &format!("\n{}\n", words.collect::<Vec<_>>().join(" "));
+    }
+    out += &format!("\n{}", laid_out(&page));
+    if let Some(more) = answer["more"].as_u64() {
+        out += &format!("\n\n{more} more with --limit");
+    }
+    out
+}
+
+fn links(thing: &Value) -> impl Iterator<Item = (&str, &str)> {
+    let all = thing["links"].as_array().into_iter().flatten();
+    all.filter_map(|link| Some((link[0].as_str()?, link[1].as_str()?)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_list_is_a_table_and_one_thing_shows_all_it_has() {
+        let job = |id: &str, by: &str| {
+            json!({"id":format!("job:{id}"),"kind":"job","state":"failed","from":"receipt",
+                "cause":"Its change did not pass the check.","links":[["done by",by]]})
+        };
+        let [one, two] = [job("one", "agent:good"), job("two", "agent:poor")];
+        let list = text(&json!({"says":"Jobs that failed","things":[one, two],"more":3}));
+        assert!(list.starts_with("Jobs that failed\n"), "{list}");
+        for part in ["one", "two", "good", "poor", "3 more with --limit"] {
+            assert!(list.contains(part), "{part} is missing in\n{list}");
+        }
+        assert!(!list.contains("receipt"), "{list}");
+        let whole =
+            text(&json!({"says":"One","things":[one],"path":["job:one","done by","agent:good"]}));
+        assert!(whole.contains("job:one done by agent:good"), "{whole}");
+        assert!(whole.contains("receipt"), "{whole}");
+        println!("{list}\n\n{whole}");
+    }
+
+    #[test]
+    fn only_a_whole_name_is_replaced() {
+        let other = |text| replaced(text, "air", "peer-1");
+        assert_eq!(
+            other("air is busy, computer:air"),
+            "peer-1 is busy, computer:peer-1"
+        );
+        assert_eq!(other("devin-air airs fair"), "devin-air airs fair");
+    }
+}

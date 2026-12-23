@@ -7,24 +7,20 @@
 .agentLabel{flex:none;width:min(54%,232px);display:flex;align-items:center;gap:8px;color:var(--ink)}
 .agentLabel>span:last-child{display:flex;flex-direction:column;min-width:0;line-height:17px}
 .agentLabel b{font-size:13px;font-weight:550;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-.agentLabel small{font-size:12px;color:var(--soft)}
 .nowJob{flex:1;display:flex;align-items:baseline;gap:12px;min-width:0}
-.nowJob>.jobName{flex:1}
 .nowJob>small{flex-shrink:0;color:var(--quiet);font-size:12px}
 .nowList .nowJob{flex-direction:column;gap:0;line-height:17px}
 .nowList .jobName{flex:none}
 .nowCall time{font-weight:550;color:var(--brand)}
-.nowCall:hover .jobName{color:var(--ink)}
-.lanePanel{--names:clamp(136px,26%,232px);border:1px solid var(--rule);border-radius:12px;background:var(--paper)}
-.lanePanel+.caption{margin-top:10px}
-.laneHead,.laneBody{display:grid;position:relative;grid-template-columns:var(--names) minmax(0,1fr) 18px}
+.lanePanel{--names:clamp(136px,26%,232px)}
+.laneHead,.laneBody{display:grid;position:relative;grid-template-columns:var(--names) minmax(0,1fr)}
 .withNow>div{grid-template-columns:var(--names) minmax(0,1fr) clamp(180px,35%,320px)}
-.laneHead{position:sticky;top:0;z-index:4;border-bottom:1px solid var(--rule);border-radius:12px 12px 0 0;background:var(--paper)}
-.laneNow{position:relative;list-style:none;margin:0;padding:0;font-size:12.5px}
-.laneNow li{position:absolute;left:12px;right:8px;height:20px}
-.laneNow .iconButton{width:24px;height:22px}
-.laneNames>div{display:flex;align-items:center;padding:0 8px 0 14px;min-width:0;font-size:13px}
-.laneNames .inlineName{min-width:0}
+.laneHead{position:sticky;top:0;z-index:4;border-bottom:1px solid var(--rule);background:var(--paper)}
+.laneBody{border-bottom:1px solid var(--rule)}
+.laneNow{position:relative;list-style:none;margin:0;padding:0}
+.laneNow li{position:absolute;left:12px;right:0;height:28px}
+.laneNow .iconButton{width:28px;height:28px}
+.laneNames>div{display:flex;align-items:center;padding-right:8px;min-width:0}
 .laneNames .inlineName span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .lanePlot{position:relative;border-left:1px solid var(--rule)}
 .lanePlot svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
@@ -32,12 +28,13 @@
 .lanePlot .tick{position:absolute;top:0;bottom:0;width:1px;background:var(--rule)}
 .laneBody .rule{position:absolute;left:0;right:0;height:1px;margin-top:-1px;background:var(--rule)}
 .call{border-radius:4px;background:var(--callfill);min-width:0}
-.lanePlot .call{position:absolute;height:20px;margin-top:2px;padding:0;display:flex;align-items:center;transition:left 1s linear}
-.lanePlot .call::before{content:'';position:absolute;inset:-3px min(-1px,calc((100% - 24px)/2))}
-.lanePlot .call:hover,.lanePlot .call:focus-visible{filter:brightness(1.12);outline:2px solid var(--ink);outline-offset:1px;z-index:2}
+/* It is 28 px high to press, and 20 of them are drawn. */
+.lanePlot .call{position:absolute;height:28px;padding:4px 0;border-radius:4px/8px;background-clip:content-box;display:flex;align-items:center;transition:left 1s linear}
+.lanePlot .call::before{content:'';position:absolute;inset:0 min(-1px,calc((100% - 24px)/2))}
+.lanePlot .call:hover,.lanePlot .call:focus-visible{filter:brightness(1.12);outline:2px solid var(--ink);outline-offset:-2px;z-index:2}
 .lanePlot .call span{display:flex;padding-left:4px;color:#fff;overflow:hidden}
 .call.working{--callfill:var(--callwork)}
-.lanePlot .call.working{border-radius:4px 0 0 4px;background-image:linear-gradient(90deg,#fff0,#ffffff59,#fff0);background-size:220px 100%;background-repeat:no-repeat;animation:callSweep 1.9s linear infinite}
+.lanePlot .call.working{border-radius:4px 0 0 4px/8px 0 0 8px;background-image:linear-gradient(90deg,#fff0,#ffffff59,#fff0);background-size:220px 100%;background-repeat:no-repeat;animation:callSweep 1.9s linear infinite}
 @keyframes callSweep{from{background-position:-220px 0}to{background-position:calc(100% + 220px) 0}}
 .call.replied{--callfill:var(--callreply)}
 .call.passed{--callfill:var(--callpass)}
@@ -47,35 +44,31 @@
 /* Fixed, not the accent: a green accent would read as a passed check. */
 :root{--callwork:#3f4bd1;--callreply:#8d97e6;--callpass:#138a6d;--callfail:#c47a17}
 [data-theme=dark]{--callwork:#7f8df0;--callreply:#6470c4;--callpass:#3fa585;--callfail:#c98f3e}
-.callTip{position:absolute;z-index:5;transform:translate(-50%,calc(-100% - 9px));width:max-content;max-width:290px;padding:9px 12px;border-radius:9px;background:var(--float);border:1px solid var(--edge);box-shadow:0 8px 26px #0d1f4426;font-size:12px;color:var(--text);pointer-events:none}
-.callTip b{font-size:14px;color:var(--ink);margin-right:3px;font-variant-numeric:tabular-nums}
-.callTip span{display:block;color:var(--soft)}
-.laneTimes{grid-column:2;position:relative;height:30px;font-size:11px;color:var(--quiet);font-variant-numeric:tabular-nums}
-.laneTimes time{position:absolute;top:8px;transform:translateX(-50%);white-space:nowrap}
-.laneTimes .nowTime{right:0;transform:none;color:var(--ink);font-weight:560;background:var(--paper);padding-left:8px}
-.laneLegend{display:flex;flex-wrap:wrap;gap:6px 18px;padding:10px 16px;border-top:1px solid var(--rule);font-size:12px;color:var(--soft)}
-.laneLegend span{display:inline-flex;align-items:center;gap:6px}
-.laneLegend .call{width:14px;height:10px;border-radius:3px}
-.story{list-style:none;margin:0;padding:0;border:1px solid var(--rule);border-radius:12px;background:var(--paper);overflow:hidden}
-.story+.btn{margin-top:10px}
-.story li+li{border-top:1px solid var(--rule)}
-.story li>*{display:flex;align-items:center;gap:11px;width:100%;padding:9px 14px;text-align:left;font-size:13px;font-weight:440;color:var(--text);border-radius:0;white-space:normal}
-.story button:hover{background:var(--hover)}
-.story li>*>span{display:flex;flex-wrap:wrap;align-items:center;gap:3px 6px;min-width:0}
-.story b{font-weight:580;color:var(--ink);overflow-wrap:anywhere}
+.laneTimes{grid-column:2;position:relative;height:28px;font-size:12px;color:var(--soft);font-variant-numeric:tabular-nums}
+.laneTimes time{position:absolute;top:4px;transform:translateX(-50%);white-space:nowrap}
+.laneTimes .nowTime{right:0;transform:none;color:var(--ink);font-weight:550;background:var(--paper);padding-left:8px}
+.laneLegend{display:flex;flex-wrap:wrap;gap:4px 16px;margin-top:12px;font-size:12px;color:var(--soft)}
+.laneLegend span{display:inline-flex;align-items:center;gap:8px}
+.laneLegend .call{width:12px;height:12px}
+.lanePanel+.caption,.story+.btn{margin-top:12px}
+/* What, how it went, who did it, how long and when stand in columns, so each can be read down. */
+.story{list-style:none;margin:0;padding:0;border-top:1px solid var(--rule)}
+.story li{border-bottom:1px solid var(--rule)}
+.story li>*{display:grid;grid-template-columns:20px minmax(0,3fr) minmax(0,4fr) minmax(0,3fr) 48px 64px;align-items:center;gap:8px;width:100%;min-height:43px;padding:4px 0;text-align:left;font-weight:430;color:var(--text);border-radius:0;white-space:normal;font-variant-numeric:tabular-nums}
+.story b{font-weight:550;color:var(--ink);min-width:0}
+.story li span{min-width:0;overflow-wrap:anywhere}
 .story em{font-style:normal;color:var(--brand)}
-.story small{display:flex;align-items:baseline;gap:7px;margin-left:auto;flex-shrink:0;font-size:12.5px;font-variant-numeric:tabular-nums}
-.story small+time{margin-left:7px}
-.story time{margin-left:auto;flex-shrink:0;min-width:56px;text-align:right;font-size:12px;color:var(--quiet);font-variant-numeric:tabular-nums}
-.storyIcon{display:grid;place-items:center;width:22px;height:22px;border-radius:50%;flex-shrink:0;background:var(--hover);color:var(--soft)}
-.storyIcon.good{color:var(--good);background:var(--ok-bg)}.storyIcon.warn{color:var(--warn);background:var(--warn-bg)}
-.storyIcon.bad{color:var(--bad);background:var(--bad-bg)}
-.awake{position:relative;font-size:12.5px;color:var(--soft)}
-.awake summary{display:flex;align-items:center;gap:7px;cursor:pointer;list-style:none;padding:6px 10px;border-radius:8px}
-.awake summary::-webkit-details-marker{display:none}
-.awake summary:hover{background:var(--hover)}
-.awake ul{position:absolute;right:0;z-index:6;min-width:250px;list-style:none;margin:4px 0 0;padding:6px 14px;border-radius:10px;background:var(--float);border:1px solid var(--edge);box-shadow:0 8px 26px #0d1f4426}
-.awake li{display:flex;justify-content:space-between;gap:18px;padding:6px 0}
-@media(max-width:680px){.laneHead,.laneBody{grid-template-columns:48px minmax(0,1fr) 12px}.withNow>div{grid-template-columns:48px minmax(0,1fr) minmax(0,1fr)}.laneNames .inlineName span,.laneNow .iconButton{display:none}
+.story li>*>:is(small,time){font-size:12px;color:var(--soft);text-align:right;white-space:nowrap}
+.story svg.dim{color:var(--soft)}.story svg.good{color:var(--good)}.story svg.warn{color:var(--warn)}.story svg.bad{color:var(--bad)}
+.awake{position:relative;font-size:12px;color:var(--soft)}
+.awake summary{display:flex;align-items:center;gap:8px;min-height:32px;cursor:pointer;list-style:none;padding:0 8px;border-radius:8px}
+.awake ul{position:absolute;right:0;z-index:6;min-width:250px;list-style:none;margin:4px 0 0;padding:4px 16px;border-radius:10px;background:var(--float);border:1px solid var(--edge);box-shadow:0 8px 26px #0d1f4426}
+.awake li{display:flex;justify-content:space-between;gap:16px;padding:4px 0}
+@container(max-width:640px){
+  .story li>*{grid-template-columns:20px minmax(0,1fr) auto}
+  .story li>*>span{grid-column:2;grid-row:2}
+  .story li>*>:is(.storyWho,small){display:none}
+}
+@media(max-width:680px){.lanePanel{--names:28px}.withNow>div{grid-template-columns:28px minmax(0,1fr) minmax(0,1fr)}.laneNames .inlineName span,.laneNow .iconButton{display:none}
   .nowList{grid-template-columns:minmax(0,1fr)}}
-@media(prefers-reduced-motion:reduce){.lanePlot .call{transition:none}.lanePlot .call.working{animation:none;background-image:none}}
+@media(prefers-reduced-motion:reduce){.lanePlot .call.working{animation:none;background-image:none}}

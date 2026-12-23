@@ -1,19 +1,22 @@
 //! What every agent is doing and just did, one row per call. This is the feed
-//! behind the live view. It carries IDs, times and outcomes only, never a goal,
-//! a reply, a source file or the text of a note.
+//! behind the live view. It carries IDs, times, outcomes and costs only, never a
+//! goal, a reply, a source file or the text of a note.
 use crate::{
     hands,
     models::name,
-    show,
+    prices::{Bill, Used},
+    queue, show,
+    spec::Map,
     store::{Record, now, record_head, spread},
+    trace,
 };
 use anyhow::Result;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     cmp::Reverse,
     fs,
-    path::Path,
+    path::{Path, PathBuf},
     time::{Duration, SystemTime},
 };
 
@@ -31,7 +34,7 @@ pub struct Options {
     pub(crate) all: bool,
 }
 
-#[derive(Serialize)]
+#[derive(Default, Serialize)]
 pub(crate) struct Call {
     /// Which event of the record sent it. Its steps are kept by this number.
     #[serde(skip)]
@@ -42,19 +45,23 @@ pub(crate) struct Call {
     /// ended, or from the start where somebody picked it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) uses: Option<String>,
+    /// The same for programs, as `name::way` writes it.
+    #[serde(skip)]
+    pub(crate) way: String,
     pub(crate) step: u64,
-    start: u64,
+    pub(crate) start: u64,
     /// Absent while the agent is still working.
     pub(crate) end: Option<u64>,
     pub(crate) elapsed_ms: Option<u64>,
     pub(crate) outcome: &'static str,
     /// Why it ended without an answer, in Spool's own words.
     #[serde(skip_serializing_if = "Option::is_none")]
-    why: Option<String>,
+    pub(crate) why: Option<String>,
     /// How many of the operator's notes this call carried.
     notes: usize,
-    #[serde(skip)]
-    pub(crate) tokens: Option<u64>,
+    /// While it works, what its tool told until now.
+    #[serde(flatten)]
+    pub(crate) bill: Bill,
 }
 
 #[derive(Serialize)]
@@ -100,7 +107,7 @@ pub(crate) fn alive(dir: &Path) -> bool {
 
 fn outcome(kind: &str) -> Option<&'static str> {
     Some(match kind {
-        "reply" => "replied",
+        "reply" | "asked" => "replied",
         "quota_paused" => "quota",
         "dispatch_declined" => "declined",
         "edit_rejected" | "proposal_rejected" => "rejected",
@@ -131,7 +138,7 @@ fn uses(detail: &Value) -> Option<String> {
     Some(name::noted(detail)?["words"].as_str()?.to_owned())
 }
 
-pub(crate) fn trace(record: &Record, alive: bool) -> (Vec<Call>, Vec<Mark>) {
+pub(crate) fn calls(record: &Record, dir: &Path, alive: bool) -> (Vec<Call>, Vec<Mark>) {
     let mut calls: Vec<Call> = Vec::new();
     let mut marks = Vec::new();
     let mut open = 0;
@@ -158,8 +165,13 @@ pub(crate) fn trace(record: &Record, alive: bool) -> (Vec<Call>, Vec<Mark>) {
             {
                 call.outcome = outcome;
                 call.why = why(kind, detail);
-                call.uses = uses(detail).or(call.uses.take());
-                call.tokens = detail["tokens"].as_u64();
+                if let Some(uses) = uses(detail) {
+                    call.uses = Some(uses);
+                    call.way = name::way(&call.worker, detail);
+                }
+                let used = Vec::<Used>::deserialize(&detail["used"]).unwrap_or_default();
+                call.bill
+                    .add_up(used, detail["tokens"].as_u64(), call.start);
                 call.elapsed_ms = detail["elapsed_ms"].as_u64();
                 call.end = Some(match call.elapsed_ms {
                     // Parallel results are recorded together, after the last.
@@ -173,14 +185,26 @@ pub(crate) fn trace(record: &Record, alive: bool) -> (Vec<Call>, Vec<Mark>) {
         }
         match kind {
             "dispatch" => {
+                for call in calls[open..].iter_mut().filter(|c| c.end.is_none()) {
+                    call.outcome = "lost";
+                    call.end = Some(call.start);
+                }
                 open = calls.len();
                 for worker in detail["workers"].as_array().into_iter().flatten() {
+                    let id = worker.as_str().unwrap_or("");
+                    let of = |key: &str| detail[key][id].as_str().map(str::to_owned);
+                    let picked = &detail["picked"][id];
                     calls.push(Call {
                         event: index,
-                        tokens: None,
-                        worker: worker.as_str().unwrap_or("").into(),
+                        bill: Bill {
+                            billing: of("billing"),
+                            model: of("models"),
+                            ..Bill::default()
+                        },
+                        worker: id.into(),
                         role: text("role").unwrap_or_default(),
-                        uses: uses(&detail["picked"][worker.as_str().unwrap_or("")]),
+                        uses: uses(picked),
+                        way: name::way(id, picked),
                         step,
                         start: at,
                         end: None,
@@ -205,13 +229,43 @@ pub(crate) fn trace(record: &Record, alive: bool) -> (Vec<Call>, Vec<Mark>) {
             _ => {}
         }
     }
-    if !alive {
-        for call in calls.iter_mut().filter(|c| c.end.is_none()) {
+    for call in calls.iter_mut().filter(|c| c.end.is_none()) {
+        let used = trace::used(dir, call.event, &call.worker);
+        call.bill.add_up(used.unwrap_or_default(), None, call.start);
+        if !alive {
             call.outcome = "lost";
             call.end = Some(call.start);
         }
     }
     (calls, marks)
+}
+
+/// What the calls of one job took of one agent with one model.
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub(crate) struct Spent {
+    pub(crate) calls: u64,
+    pub(crate) ms: u64,
+    pub(crate) tokens: u64,
+    pub(crate) micro_usd: u64,
+    /// Calls whose cost nobody knows, so that a sum never looks complete.
+    #[serde(default)]
+    pub(crate) unpriced: u64,
+}
+
+/// Every call of a run that ended, by `name::way`.
+pub(crate) fn spent(calls: &[Call]) -> Map<Spent> {
+    let mut all = Map::<Spent>::new();
+    for call in calls.iter().filter(|c| c.end.is_some()) {
+        let sum = all.entry(call.way.clone()).or_default();
+        // A computer of your own takes no money.
+        let free = call.bill.billing.as_deref() == Some("local");
+        sum.calls += 1;
+        sum.ms += call.elapsed_ms.unwrap_or(0);
+        sum.tokens += call.bill.tokens.unwrap_or(0);
+        sum.micro_usd += call.bill.micro_usd.unwrap_or(0);
+        sum.unpriced += u64::from(call.bill.micro_usd.is_none() && !free);
+    }
+    all
 }
 
 /// Read the runs that changed since then, newest first and within fixed
@@ -223,30 +277,68 @@ pub(crate) fn scan<T: Send>(
     most: usize,
     read: impl Fn(&Path, Record, bool) -> T + Sync,
 ) -> Result<(Vec<T>, usize, bool)> {
-    let floor = SystemTime::UNIX_EPOCH + Duration::from_secs(since);
-    // The longest time that a job gives a call.
-    let hour = Duration::from_secs(3600);
+    Ok(scan_dirs(&run_dirs(state)?, since, most, read))
+}
+
+pub(crate) fn run_dirs(state: &Path) -> Result<Vec<PathBuf>> {
     let runs = state.join("runs");
     let mut dirs = Vec::new();
     if runs.try_exists()? {
         for entry in fs::read_dir(&runs)? {
             dirs.push(entry?.path());
+            crate::io_counts::entry(false, true);
         }
     }
-    let found = spread(&dirs, |dir| {
-        let path = dir.join("record.json");
-        // Leftover files and half-made runs are not worth an error here.
-        let meta = path.symlink_metadata().ok().filter(|m| m.is_file())?;
-        let modified = meta.modified().ok()?;
-        // Nothing is written while an agent works, so ask who still does.
-        (modified >= floor || modified + hour >= floor && alive(dir)).then_some((
-            Reverse(modified),
-            path,
-            meta.len(),
-        ))
-    });
+    Ok(dirs)
+}
+
+fn record_paths(
+    dirs: &[PathBuf],
+    since: u64,
+    include_live: bool,
+) -> Vec<(Reverse<SystemTime>, PathBuf, u64)> {
+    let floor = SystemTime::UNIX_EPOCH + Duration::from_secs(since);
+    // The longest time that a job gives a call.
+    let hour = Duration::from_secs(3600);
+    let found =
+        spread(dirs, |dir| {
+            let path = dir.join("record.json");
+            // Leftover files and half-made runs are not worth an error here.
+            let meta = path.symlink_metadata().ok().filter(|m| m.is_file())?;
+            let modified = meta.modified().ok()?;
+            // Nothing is written while an agent works, so ask who still does.
+            (modified >= floor || include_live && modified + hour >= floor && alive(dir))
+                .then_some((Reverse(modified), path, meta.len()))
+        });
     let mut found: Vec<_> = found.into_iter().flatten().collect();
     found.sort_unstable();
+    found
+}
+
+pub(crate) fn select_recent<T>(
+    dirs: &[PathBuf],
+    since: u64,
+    most: usize,
+    mut select: impl FnMut(&Path, Record, SystemTime) -> Option<T>,
+) -> Vec<T> {
+    record_paths(dirs, since, false)
+        .into_iter()
+        .filter(|(_, _, size)| *size <= MAX_BODY)
+        .filter_map(|(Reverse(modified), path, _)| {
+            let record = record_head(&path, MAX_BODY).ok()?;
+            select(path.parent()?, record, modified)
+        })
+        .take(most)
+        .collect()
+}
+
+pub(crate) fn scan_dirs<T: Send>(
+    dirs: &[PathBuf],
+    since: u64,
+    most: usize,
+    read: impl Fn(&Path, Record, bool) -> T + Sync,
+) -> (Vec<T>, usize, bool) {
+    let found = record_paths(dirs, since, true);
     let mut truncated = found.len() > most;
     let mut unreadable = 0;
     let mut left = MAX_SCAN;
@@ -272,14 +364,14 @@ pub(crate) fn scan<T: Send>(
     });
     let rows: Vec<_> = rows.into_iter().flatten().collect();
     unreadable += paths.len() - rows.len();
-    Ok((rows, unreadable, truncated))
+    (rows, unreadable, truncated)
 }
 
 pub fn run(state: &Path, options: &Options) -> Result<Value> {
     let as_of = now();
     let since = as_of.saturating_sub(u64::from(options.minutes) * 60);
     let (mut rows, unreadable, truncated) = scan(state, since, MAX_RUNS, |dir, record, live| {
-        let (mut calls, mut marks) = trace(&record, live);
+        let (mut calls, mut marks) = calls(&record, dir, live);
         calls.retain(|c| c.end.is_none_or(|end| end >= since));
         marks.retain(|m| m.at >= since);
         let status = match record.status.as_str() {
@@ -296,6 +388,39 @@ pub fn run(state: &Path, options: &Options) -> Result<Value> {
             run: record.id,
         }
     })?;
+    // A session on a maker's own computer has no run here. It is one call.
+    let away = queue::improve::away(state).into_iter();
+    rows.extend(
+        away.filter(|a| a.end.is_none() || a.at() >= since)
+            .map(|a| {
+                let mark = |at| Mark {
+                    at,
+                    kind: "passed",
+                    step: 1,
+                    worker: None,
+                    from: None,
+                };
+                Run {
+                    run: a.job,
+                    job: None,
+                    status: a.status.into(),
+                    units: a.units,
+                    marks: a.passed.into_iter().map(mark).collect(),
+                    calls: vec![Call {
+                        way: a.worker.clone(),
+                        worker: a.worker,
+                        role: "writer".into(),
+                        step: 1,
+                        start: a.start,
+                        end: a.end,
+                        elapsed_ms: a.end.map(|end| (end - a.start) * 1000).filter(|ms| *ms > 0),
+                        outcome: a.outcome,
+                        ..Call::default()
+                    }],
+                    hands: None,
+                }
+            }),
+    );
     let mut report = json!({
         "version":1, "as_of":as_of, "since":since,
         "unreadable":unreadable, "truncated":truncated
@@ -336,10 +461,14 @@ pub fn table(report: &Value) -> String {
             if call["end"].is_null() {
                 let start = call["start"].as_u64().unwrap_or(as_of);
                 let seconds = as_of.saturating_sub(start);
-                work.push(json!({"agent":call["worker"], "job":job, "for_seconds":seconds}));
+                work.push(
+                    json!({"agent":call["worker"], "job":job, "for_seconds":seconds,
+                    "tokens":call["tokens"], "cost_micro_usd":call["micro_usd"]}),
+                );
             } else {
                 let row = json!({"agent":call["worker"], "job":job, "ended_at":call["end"],
-                    "outcome":call["outcome"], "took_ms":call["elapsed_ms"]});
+                    "outcome":call["outcome"], "took_ms":call["elapsed_ms"],
+                    "tokens":call["tokens"], "cost_micro_usd":call["micro_usd"]});
                 if let Some(why) = call["why"].as_str() {
                     let agent = call["worker"].as_str().unwrap_or_default();
                     let id = run["run"].as_str().unwrap_or_default();
@@ -407,7 +536,7 @@ mod tests {
             {"event":"handoff","at":22,"detail":{"step":1,"writer":"b","original_writer":"a"}},
             {"event":"dispatch","at":22,"detail":{"step":1,"role":"writer","workers":["b"]}},
         ]);
-        let (calls, marks) = trace(&record(events.clone()), true);
+        let (calls, marks) = calls(&record(events.clone()), Path::new("none"), true);
         let seen: Vec<_> = calls
             .iter()
             .map(|c| (c.worker.as_str(), c.outcome, c.start, c.end, c.notes))
@@ -424,8 +553,57 @@ mod tests {
         assert_eq!(marks[0].kind, "handoff");
         assert_eq!(marks[0].from.as_deref(), Some("a"));
         // Without a live process, nobody is working on that last call.
-        let (calls, _) = trace(&record(events), false);
+        let (calls, _) = super::calls(&record(events), Path::new("none"), false);
         assert_eq!((calls[3].outcome, calls[3].end), ("lost", Some(22)));
+    }
+
+    #[test]
+    fn a_call_tells_its_tokens_and_what_they_cost_also_while_it_works() {
+        let dir = tempfile::tempdir().unwrap();
+        let who = json!(["plan", "home", "total", "odd", "key", "new"]);
+        let detail = json!({"step":1,"role":"reader","workers":who,
+            "billing":{"plan":"subscription","home":"local","total":"credit","odd":"subscription","key":"api"},
+            "models":{"key":"claude-haiku-4-5"}});
+        let ended = |worker: &str, used: Value| {
+            let detail = json!({"step":1,"worker":worker,"tokens":7,"used":used});
+            json!({"event":"reply","at":19,"detail":detail})
+        };
+        let haiku = json!({"model":"claude-haiku-4-5","input":900_000,"cached":1_000_000});
+        let events = json!([
+            {"event":"dispatch","at":10,"detail":detail},
+            ended("plan", json!([haiku, haiku])),
+            ended("home", json!([haiku])),
+            ended("total", Value::Null),
+            ended("odd", json!([haiku, {"input":1}])),
+        ]);
+        // The tool of this one does not say its model, but the pool does.
+        let told = trace::path(dir.path(), 0, "key").with_extension("used");
+        fs::create_dir_all(told.parent().unwrap()).unwrap();
+        fs::write(told, r#"[{"input":500000}]"#).unwrap();
+        let (calls, _) = calls(&record(events), dir.path(), true);
+        let bill = |c: &Call| (c.bill.tokens, c.bill.micro_usd);
+        assert_eq!(
+            calls.iter().map(bill).collect::<Vec<_>>(),
+            [
+                (Some(3_800_000), Some(2_000_000)),
+                (Some(1_900_000), None),
+                (Some(7), None),
+                (Some(1_900_001), None),
+                (Some(500_000), Some(500_000)),
+                (None, None),
+            ]
+        );
+        let call = json!(calls[4]);
+        assert_eq!(
+            (&call["billing"], &call["model"]),
+            (&json!("api"), &Value::Null)
+        );
+        let shown = table(&json!({"as_of":70,"runs":[{"run":"q-a","job":"a","calls":calls}]}));
+        assert!(
+            shown.contains("500.0k") && shown.contains("$0.50"),
+            "{shown}"
+        );
+        assert!(shown.contains("3.8M") && shown.contains("$2.00"), "{shown}");
     }
 
     #[test]
@@ -493,7 +671,7 @@ mod tests {
             {"event":"joined","at":7210,"detail":{"step":1}},
         ]);
         let told = |events: &Value| {
-            let (calls, _) = trace(&record(events.clone()), true);
+            let (calls, _) = calls(&record(events.clone()), Path::new("none"), true);
             (calls[0].end, calls[0].why.clone())
         };
         // Spool crashed, and somebody went on hours later.

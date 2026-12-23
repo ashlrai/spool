@@ -136,6 +136,7 @@ impl Task<'_> {
                 role: "projection".into(),
                 total_units: units,
                 until: None,
+                first: false,
             },
         );
         Ok(units)
@@ -288,7 +289,9 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
             "mission of job {} is outside the batch file's folder",
             job.id
         );
-        missions.push((read::<Mission>(&path)?, path));
+        let mission: Mission = read(&path)?;
+        mission.check_public(path.parent().context("invalid mission path")?)?;
+        missions.push((mission, path));
     }
     let mut tasks = vec![];
     let mut bytes = 0;
@@ -399,8 +402,8 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
     let mut siblings_finished = false;
     let mut attempted_at = now();
     let mut waiting = Duration::from_secs(options.wait_seconds);
-    // Neither a new reading nor a free slot can supply a missing grant or
-    // widen the resources a mission allows.
+    // Neither a new reading nor a free slot can supply a missing grant,
+    // raise a mission's budget, or widen the resources a mission allows.
     let granted = |key: &String| health::authorize(pool, &options.permissions, key).is_ok();
     let allowed = |i: usize, key: &String| {
         let resources = &missions[i].0.allow_resources;
@@ -418,7 +421,9 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
                             .as_ref()
                             .map(|p| p.routes.get(family).unwrap_or(&pool.default))
                     });
-                    pin.is_none_or(|id| name == id) && keys.clone().all(|key| allowed(i, key))
+                    pin.is_none_or(|id| name == id)
+                        && action.funded_attempts(pool, &missions[i].0) > 0
+                        && keys.clone().all(|key| allowed(i, key))
                 });
                 (keys.clone().all(granted) && requested)
                     .then_some((action.readers.as_slice(), &action.writer))
@@ -588,8 +593,9 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
         }
     }
     let report = summary(&batch, options, &mut results, &manifest.binding);
-    if !options.plan {
-        save(&dir.join("report.json"), &report)?;
+    let report_path = dir.join("report.json");
+    if !options.plan && (wave > 0 || !report_path.try_exists()?) {
+        save(&report_path, &report)?;
     }
     Ok(report)
 }

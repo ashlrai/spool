@@ -96,6 +96,92 @@ impl Factory {
 }
 
 #[test]
+fn advisory_check_needs_no_pool_or_worker() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(
+        root.path().join("package-lock.json"),
+        r#"{"lockfileVersion":3,"packages":{"":{"name":"project"},"node_modules/local":{"link":true}}}"#,
+    )
+    .unwrap();
+    let run = |options: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(root.path())
+            .args(["news", "advisories", "package-lock.json"])
+            .args(options)
+            .output()
+            .unwrap()
+    };
+    let out = run(&[]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&out.stdout).unwrap(),
+        json!({"version":1,"source":"osv","checked":0,"skipped":1,"findings":[]})
+    );
+    let with_fixes = run(&["--fixes"]);
+    assert!(with_fixes.status.success());
+    assert_eq!(with_fixes.stdout, out.stdout);
+    assert!(!root.path().join(".spool").exists());
+    fs::write(root.path().join("package-lock.json"), "{}").unwrap();
+    let out = run(&[]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("version 2 or 3"));
+}
+
+#[test]
+fn bundler_lockfiles_need_no_project_code_or_pool() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(
+        root.path().join("gems.locked"),
+        "PATH\n  remote: .\n  specs:\n    local (1.0.0)\n\nDEPENDENCIES\n  local!\n",
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(root.path())
+        .args(["news", "advisories", "gems.locked", "--fixes"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&out.stdout).unwrap(),
+        json!({"version":1,"source":"osv","checked":0,"skipped":1,"findings":[]})
+    );
+    assert!(!root.path().join(".spool").exists());
+}
+
+#[test]
+fn cargo_lockfiles_need_no_project_code_or_pool() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(
+        root.path().join("Cargo.lock"),
+        "version = 3\n\n[[package]]\nname = \"local\"\nversion = \"1.0.0\"\n",
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(root.path())
+        .args(["news", "advisories", "Cargo.lock", "--fixes"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&out.stdout).unwrap(),
+        json!({"version":1,"source":"osv","checked":0,"skipped":1,"findings":[]})
+    );
+    assert!(!root.path().join(".spool").exists());
+}
+
+#[test]
 fn a_worker_reads_once_and_only_its_small_form_is_kept() {
     let f = Factory::new();
     f.arrive(&[
@@ -294,187 +380,6 @@ fn a_check_follows_only_the_tools_in_use_and_can_come_before_anything_else() {
         "ollama\n"
     );
     assert!(!news(&["check", "--source", "elsewhere"]).status.success());
-}
-
-// Spool's own updater, built here against a stand-in for the installer, so
-// nothing is downloaded or replaced.
-#[allow(dead_code)]
-#[path = "../src/upkeep/self_update.rs"]
-mod self_update;
-
-mod spec {
-    pub fn digest(_: &[u8]) -> String {
-        unreachable!("no local build is adopted here")
-    }
-}
-
-mod transport {
-    use serde_json::{Value, json};
-    pub const PYTHON: &str = super::PYTHON;
-    pub struct Output {
-        pub stdout: Vec<u8>,
-        pub success: bool,
-        pub code: Option<i32>,
-    }
-    thread_local! {
-        pub static BROKEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-        /// The tag and commit a release check finds, and how often one was staged.
-        pub static FOUND: std::cell::Cell<Option<(&'static str, &'static str)>> = const { std::cell::Cell::new(None) };
-        pub static STAGED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
-    }
-    /// A newer release is staged, and an install always succeeds.
-    pub fn invoke(
-        argv: &[String],
-        _: &std::path::Path,
-        _: &[u8],
-        _: u64,
-        _: usize,
-        _: &[String],
-    ) -> anyhow::Result<Output> {
-        anyhow::ensure!(!BROKEN.get(), "python3 did not start");
-        let status = match argv[4].as_str() {
-            "install" => "installed",
-            _ => "ready",
-        };
-        let sha = "a".repeat(40);
-        STAGED.set(STAGED.get() + u32::from(argv[4] == "stage"));
-        let mut reply = json!({"version":1,"kind":argv[6],"status":status,"managed":true,
-            "pending":false,"staged":"9.9.9","source":false,"tag":"v9.9.9",
-            "staged_sha":sha,"sha":sha,"verified":true});
-        if let Some((tag, sha)) = FOUND.get().filter(|_| argv[4] == "check") {
-            reply["status"] = json!("available");
-            reply["latest"] = json!("9.9.10");
-            reply["tag"] = json!(tag);
-            reply["sha"] = json!(sha);
-        }
-        Ok(Output {
-            stdout: reply.to_string().into_bytes(),
-            success: true,
-            code: Some(0),
-        })
-    }
-    pub fn object(bytes: &[u8]) -> anyhow::Result<Value> {
-        Ok(serde_json::from_slice(bytes)?)
-    }
-}
-
-#[test]
-fn disabled_updates_stop_only_the_automatic_update_of_spool() {
-    use clap::Parser;
-    #[derive(Parser)]
-    struct Manual {
-        #[command(flatten)]
-        options: self_update::Options,
-    }
-    // The setting belongs to a whole process, so this test runs itself again.
-    if std::env::var("DISABLE_UPDATES").as_deref() != Ok("1") {
-        let out = Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "disabled_updates_stop_only_the_automatic_update_of_spool",
-            ])
-            .env("DISABLE_UPDATES", "1")
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stdout)
-        );
-        return;
-    }
-    let rest = || -> anyhow::Result<fs::File> { panic!("nothing may be replaced") };
-    for finish in [false, true] {
-        let both = self_update::maintain(true, false, finish, rest);
-        for kind in ["cli", "desktop"] {
-            assert_eq!(both[kind]["reason"], "updates_disabled", "{both}");
-            assert_eq!(both[kind]["status"], "ready");
-        }
-        let cli = self_update::maintain(false, false, finish, rest);
-        assert_eq!(cli["cli"]["reason"], "updates_disabled", "{cli}");
-        assert_eq!(cli["desktop"], Value::Null);
-    }
-    // A person who asks for an install still gets it.
-    let manual = Manual::try_parse_from(["self", "install", "--tag", "v9.9.9"])
-        .ok()
-        .unwrap();
-    let done = self_update::run(manual.options).unwrap();
-    assert_eq!(done["status"], "installed");
-    assert!(done.get("reason").is_none());
-}
-
-#[test]
-fn nobody_stops_working_for_a_pair_that_cannot_match() {
-    let mut rests = 0;
-    for finish in [false, true] {
-        for _ in 0..3 {
-            // The staged desktop is a download, but a source build is wanted.
-            let report = self_update::maintain(true, true, finish, || {
-                rests += 1;
-                Ok(tempfile::tempfile()?)
-            });
-            assert_eq!(report["deferred"], "waiting_for_matching_pair", "{report}");
-        }
-    }
-    assert_eq!(rests, 0);
-    // A matching pair still asks for rest, once.
-    self_update::maintain(true, false, true, || {
-        rests += 1;
-        Ok(tempfile::tempfile()?)
-    });
-    assert_eq!(rests, 1);
-}
-
-#[test]
-fn an_updater_that_cannot_run_says_why_and_what_to_do_next() {
-    transport::BROKEN.set(true);
-    let status = self_update::inspect(false);
-    let pass = self_update::maintain(true, false, false, || anyhow::bail!("nothing to replace"));
-    transport::BROKEN.set(false);
-    for report in [status, pass] {
-        for kind in ["cli", "desktop"] {
-            let half = &report[kind];
-            assert_eq!(half["reason"], "installer_unavailable", "{report}");
-            assert_eq!(half["detail"], "python3 did not start", "{report}");
-            let next = half["next"].as_str().unwrap();
-            let command = format!("spool upkeep self status --kind {kind}");
-            assert!(next.contains(&command), "{report}");
-        }
-    }
-}
-
-#[test]
-fn a_malformed_release_never_reaches_the_installer() {
-    const SHA: &str = "1234567890123456789012345678901234567890";
-    for (tag, sha, kept) in [
-        ("v9.9.10", SHA, true),
-        ("9.9.10", SHA, false),
-        ("v9.9", SHA, false),
-        ("v9.9.", SHA, false),
-        ("v9.9.10/../other", SHA, false),
-        ("--source", SHA, false),
-        ("v9.9.10", "main", false),
-        ("v9.9.10", "--source", false),
-    ] {
-        transport::FOUND.set(Some((tag, sha)));
-        transport::STAGED.set(0);
-        let report = self_update::maintain(false, false, false, || anyhow::bail!("busy"));
-        transport::FOUND.set(None);
-        let staged = transport::STAGED.get();
-        assert_eq!(staged, u32::from(kept), "{tag} {sha}: {report}");
-        assert_eq!(report["cli"]["status"] == "error", !kept, "{report}");
-    }
-}
-
-#[test]
-fn spool_replaces_itself_only_while_nobody_works() {
-    for finish in [false, true] {
-        let busy = self_update::maintain(false, false, finish, || anyhow::bail!("busy"));
-        assert_eq!(busy["deferred"], "busy", "{busy}");
-        assert_eq!(busy["cli"]["status"], "ready");
-        let done = self_update::maintain(false, false, finish, || Ok(tempfile::tempfile()?));
-        assert_eq!(done["cli"]["status"], "installed", "{done}");
-    }
 }
 
 #[cfg(unix)]
@@ -1039,4 +944,51 @@ fn an_unknown_finding_says_which_id_and_where_to_look() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("finding not found: missing"), "{err}");
     assert!(err.contains("spool news status"), "{err}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_fetched_link_that_is_not_https_is_dropped() {
+    for bad in [
+        "file:///etc/passwd",
+        "javascript:alert(1)",
+        "http://github.com/ollama/ollama/releases",
+        "https://github.com/ollama/ollama/releases next",
+        "https://github.com/ollama/ollama/releases\u{200b}",
+    ] {
+        let f = Factory::new();
+        let mut page: Value = serde_json::from_str(&changelog(&[("a", "v1")])).unwrap();
+        page["sources"]["ollama"]["url"] = json!(bad);
+        page["sources"]["ollama"]["entries"][0]["url"] = json!(bad);
+        serve_changelog(f.root(), &page.to_string());
+        let view = check_news(&f);
+        let rows = view["sources"].as_array().unwrap();
+        let ollama = rows.iter().find(|s| s["id"] == "ollama").unwrap();
+        assert_eq!(ollama["url"], "", "{bad}");
+        assert_eq!(ollama["latest"]["url"], "", "{bad}");
+        let news = saved_news(&f);
+        assert_eq!(news["entries"]["a"]["url"], "", "{bad}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_software_check_reports_why_it_failed() {
+    let f = Factory::new();
+    serve_changelog(f.root(), "not json");
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(f.root())
+        .env("PATH", f.root())
+        .args(["upkeep", "check", "--tool", "claude"])
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{err}");
+    let checked: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let local = &checked["machines"]["local"];
+    assert_eq!(local["scan_failed"], true, "{checked}");
+    assert!(
+        local["detail"].as_str().is_some_and(|d| !d.is_empty()),
+        "{checked}"
+    );
 }

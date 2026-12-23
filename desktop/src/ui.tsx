@@ -1,25 +1,30 @@
+import { useLasting } from './lasting'
 import { Brand, brandKey, workerMarks } from './brands'
 import { createContext, useContext, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
-import { Check, ChevronRight, CircleDot, Command, LoaderCircle, Monitor, Network, Search, X, type LucideIcon } from 'lucide-react'
+import { Check, ChevronRight, CircleDot, Command, LoaderCircle, Monitor, Network, Search, X, type LucideIcon, Activity, Boxes, ChartNoAxesCombined, House, ListTodo } from 'lucide-react'
 import { toolOf, why } from './inventory'
-import { agentColor, jobName, jobNumber, jobState, pretty, usesOf, workerName, workerState, worksWith } from './model'
+import type { Place } from './layout'
+import { agentColor, jobName, jobNumber, jobState, meterName, pretty, usesOf, workerName, workerState, worksWith } from './model'
 import type { Snapshot } from './types'
 import type { App } from './useSpool'
 
-export function IconButton({text,icon:Icon,run,active=false,busy=false,disabled=false}:{text:string;icon:LucideIcon;run:()=>void;active?:boolean;busy?:boolean;disabled?:boolean}){
-  return <button type="button" className={'iconButton'+(active?' active':'')} aria-label={text} title={text} onClick={run} disabled={disabled||busy}>
+export const placeIcons:Record<Place,LucideIcon>={home:House,live:Activity,work:ListTodo,resources:Boxes,insights:ChartNoAxesCombined}
+
+/** The key that does the same with the command key, for screen readers and for the tip. */
+export const shortcut=(key:string)=>(navigator.platform.includes('Mac')?'Meta+':'Control+')+key
+export function IconButton({text,keys,icon:Icon,run,active=false,busy=false,disabled=false}:{text:string;keys?:string;icon:LucideIcon;run:()=>void;active?:boolean;busy?:boolean;disabled?:boolean}){
+  return <button type="button" className={'iconButton'+(active?' active':'')} aria-label={text} title={text} aria-keyshortcuts={keys&&shortcut(keys)} onClick={run} disabled={disabled||busy}>
     {busy?<LoaderCircle className="spin" size={17}/>:<Icon size={17}/>}
   </button>
 }
 export function SearchBox({app,what}:{app:App;what:string}){
-  return <label className="search"><Search size={15}/><input placeholder={'Filter '+what} type="search" aria-label={'Filter '+what}
+  return <label className="search"><Search size={15}/><input placeholder="Filter" type="search" aria-label={'Filter '+what}
     value={app.query} onChange={e=>app.setQuery(e.target.value)}/></label>
 }
 export function Switch({name,on,run,disabled=false,title}:{name:string;on:boolean;run:(on:boolean)=>void;disabled?:boolean;title?:string}){
   return <button type="button" role="switch" className="switch" aria-checked={on} aria-label={name} title={title} disabled={disabled} onClick={()=>run(!on)}/>
 }
-/** How wide an element is now, for what a style sheet cannot decide. */
 /** How wide an element is. A step spares a view that only needs a rough idea. */
 export function useWidth<T extends HTMLElement>(start:number,step=1){
   const ref=useRef<T>(null),[width,setWidth]=useState(start)
@@ -32,10 +37,12 @@ export function useWidth<T extends HTMLElement>(start:number,step=1){
   return [ref,width] as const
 }
 export const Workers=createContext<Snapshot['workers']>({})
-/** The tool a worker drives. Where there is room, its model's maker too. */
-export function WorkerMark({id,size=22}:{id:string;size?:number}){
+/** The mark says the same as the name beside it. An account has that of its tool, such as the figure of Claude Code,
+ * and where there is room that of its model's maker too. A model has only that of its maker, such as the spark of Claude. */
+export function WorkerMark({id,of,size=22}:{id:string;of:'account'|'model';size?:number}){
   const workers=useContext(Workers), worker=Object.hasOwn(workers,id)?workers[id]:undefined
   const {tool,maker}=workerMarks(id,worker?.provider??worker?.tool,worker?.model)
+  if(of==='model')return <Brand id={usesOf(id)?.mark??maker??(tool==='claude-code'?'claude':tool)??id} size={size}/>
   const mark=<Brand id={tool??id} size={size}/>
   return maker&&size>20?<span className="workerMark" title={worker?.model??undefined}>{mark}<span><Brand id={maker} size={Math.round(size*.5)}/></span></span>:mark
 }
@@ -43,16 +50,20 @@ export function ResourceName({id,children}:{id:string;children?:ReactNode}){
   const key=id==='google'?'gemini':id
   return <span className="inlineName">{brandKey(key)&&<Brand id={key} size={20}/>}{children??id}</span>
 }
+/** A limit, with the mark of the account it belongs to. */
+export function MeterName({id,s,children=meterName(id)}:{id:string;s:Snapshot|null;children?:ReactNode}){
+  return <ResourceName id={s?.accounts?.find(a=>a.limits.some(l=>l.id===id))?.mark??id}>{children}</ResourceName>
+}
 export function WorkerNames({ids}:{ids:string[]}){
   return <span className="resourceNames">{ids.map(id=><WorkerLabel id={id} key={id}/>)}</span>
 }
 export function WorkerLabel({id}:{id:string|null|undefined}){
-  return id?<span className="inlineName" title={workerName(id)}><WorkerMark id={id} size={19}/><span>{workerName(id)}</span></span>:<span className="secondary">Unassigned</span>
+  return id?<span className="inlineName" title={workerName(id)}><WorkerMark id={id} of="model" size={20}/><span>{workerName(id)}</span></span>:<span className="secondary">Unassigned</span>
 }
 /** Who works and with what: the account first, then the model it runs just now. */
 export function AgentLabel({id}:{id:string}){
   const workers=useContext(Workers),worker=Object.hasOwn(workers,id)?workers[id]:undefined
-  return <span className="agentLabel"><WorkerMark id={id} size={20}/><span><b>{worker?worker.account??toolOf(id,worker):workerName(id)}</b>{usesOf(id)&&<ModelLine id={id}/>}</span></span>
+  return <span className="agentLabel"><WorkerMark id={id} of={worker?'account':'model'} size={20}/><span><b>{worker?worker.account??toolOf(id,worker):workerName(id)}</b>{usesOf(id)&&<ModelLine id={id}/>}</span></span>
 }
 /** The model of an agent has the mark of the model, and the exact ID for who points at it. */
 export function ModelLine({id}:{id:string}){
@@ -60,8 +71,8 @@ export function ModelLine({id}:{id:string}){
   return <small className="modelLine" title={uses?.model??undefined}>{uses?.mark&&<Brand id={uses.mark} size={12}/>}<span>{worksWith(id,Object.hasOwn(workers,id)?workers[id].account:null)}</span></small>
 }
 /** The thread around a mark is as long as what is left. Without a number there are only the stitches. */
-export function RingThread({left,twin}:{left?:number|null;twin?:boolean}){
-  return <svg className="ringThread" viewBox="0 0 36 36" aria-hidden="true">{(twin?[17,14]:[16]).map(r=><g key={r}><circle className={left==null?'unread':''} cx="18" cy="18" r={r}/>
+export function RingThread({left,second}:{left?:number|null;second?:number|null}){
+  return <svg className="ringThread" viewBox="0 0 36 36" aria-hidden="true">{(second==null?[{r:16,left}]:[{r:17,left},{r:14,left:second}]).map(({r,left})=><g key={r}><circle className={left==null?'unread':''} cx="18" cy="18" r={r}/>
     {!!left&&<circle className="left" cx="18" cy="18" r={r} pathLength="100" strokeDasharray={left+' 100'}/>}</g>)}</svg>
 }
 /** What a job is called. Those of a series differ in how they end, so a long name gives way before that. */
@@ -84,7 +95,7 @@ export function Mark({size=26}:{size?:number}){
 /** How much of a long list to show, and the button for more, right after the list.
  * It starts over when `of` changes, such as a filter. */
 export function useMore(first:number,step=first,of=''){
-  const [at,setAt]=useState({of,shown:first}), shown=at.of===of?at.shown:first
+  const [at,setAt]=useLasting('more/'+first+of,{of,shown:first}), shown=at.of===of&&at.shown||first
   const more=(total:number)=>total>shown&&<button type="button" className="btn more" onClick={e=>{
     const list=e.currentTarget.previousElementSibling, rows=(list?.querySelector('tbody')??list)?.children, inside='button,summary,a'
     flushSync(()=>setAt({of,shown:shown+step}))
@@ -136,19 +147,20 @@ export function CheckRow({title,detail,checked,disabled,onChange}:{title:ReactNo
 }
 export function RadioItem({icon:Icon,title,description,onClick,disabled}:{icon:LucideIcon;title:string;description:string;onClick:()=>void;disabled?:boolean}){
   return <button type="button" className="radioItem" disabled={disabled} onClick={onClick}>
-    <Icon size={21}/><span><strong>{title}</strong><small>{description}</small></span><ChevronRight size={16}/>
+    <Icon size={20}/><span><strong>{title}</strong><small>{description}</small></span><ChevronRight size={16}/>
   </button>
 }
 export function Detail({label,children}:{label:string;children:ReactNode}){
   return <div className="detail"><span>{label}</span><div>{children}</div></div>
 }
 export function Kbd({command=false,children}:{command?:boolean;children:ReactNode}){
-  return <kbd>{command&&(navigator.platform.includes('Mac')?<Command size={11}/>:'Ctrl ')}{children}</kbd>
+  return <kbd>{command&&(navigator.platform.includes('Mac')?<Command size={12}/>:'Ctrl ')}{children}</kbd>
 }
 export function Host({name}:{name?:string|null}){
   const Icon=name?Network:Monitor
   return <span className="inlineName"><Icon size={14}/><span>{name||'This computer'}</span></span>
 }
+export const patchTone=(line:string)=>line.startsWith('diff ')||line.startsWith('@@')?'hunk':line.startsWith('+')?'insert':line.startsWith('-')?'remove':''
 export function Validator({passed}:{passed:boolean}){
   return <span className={'status '+(passed?'good':'bad')}>{passed?<Check size={14}/>:<X size={14}/>}{passed?'Passed':'Failed'}</span>
 }

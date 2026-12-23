@@ -2,6 +2,7 @@ import { FileCode, ShieldAlert } from 'lucide-react'
 import { Brand } from './brands'
 import { commandLine, duration, formatNum } from './model'
 import { Markdown, ReadButton } from './Reading'
+import { patchTone } from './ui'
 import type { App } from './useSpool'
 
 type Target={id:string;agent:string}
@@ -64,7 +65,7 @@ export function ProposalFiles({app,packet:p}:{app:App;packet:Packet}){
   const files=Object.entries(p.files)
   return <>
     <div className="statement"><Markdown app={app} text={p.goal} title="Goal"/></div>
-    <div className="between"><h3>Shared files · {files.length}</h3><small>{p.writable.length} writable</small></div>
+    <div className="between"><h3>Shared files: {files.length}</h3><small>{p.writable.length} writable</small></div>
     <div className="proposalFiles">
       {files.map(([path,text])=><details key={path}>
         <summary><span><FileCode size={15}/><code>{path}</code>
@@ -112,7 +113,7 @@ export function ProposalReview({review:r}:{review:Review}){
       Your checkout stays unchanged.</p>}
     <div className="diff" role="region" aria-label="Proposed Git patch" tabIndex={0}>
       <pre>{lines.length>4000?r.patch:lines.map((line,i)=>
-        <span key={i} className={line.startsWith('diff ')||line.startsWith('@@')?'hunk':line.startsWith('+')?'insert':line.startsWith('-')?'remove':''}>
+        <span key={i} className={patchTone(line)}>
           {line}{i<lines.length-1?'\n':''}</span>)}</pre>
     </div>
     <Argv label="Check" of={r}/>
@@ -122,7 +123,7 @@ export function ProposalReview({review:r}:{review:Review}){
       {files.map(([path,hash])=><div key={path}><b>{path}</b><code>{hash}</code></div>)}
     </div>
     <details className="proposalPins">
-      <summary>Review identifiers · SHA-256 · <code>{r.review_sha256.slice(0,12)}</code></summary>
+      <summary>Review identifiers, SHA-256 <code>{r.review_sha256.slice(0,12)}</code></summary>
       <div className="proposalProof">
         <div><b>Inputs</b><code>{r.input_sha256}</code></div>
         <div><b>Definition</b><code>{r.definition_sha256}</code></div>

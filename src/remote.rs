@@ -7,9 +7,10 @@
 //! commands: a shift it starts uses the flags given to `spool remote serve`.
 mod chat;
 mod http;
+mod push;
 
 use crate::{
-    Permissions, activity, compute, factories, fleet, overview,
+    Permissions, activity, compute, factories, fleet, inbox, overview,
     queue::{self, improve},
     show::pick,
     spec::{self, Pool, identifier},
@@ -22,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeMap,
     fs,
     io::{BufRead, BufReader, ErrorKind, IsTerminal, Read, Write},
     net::{Ipv4Addr, TcpListener},
@@ -110,6 +112,9 @@ pub struct Serve {
     /// Stand-in for the chat adapter, for tests.
     #[arg(long, hide = true)]
     chat_adapter: Option<PathBuf>,
+    /// Stand-in for the push adapter, for tests.
+    #[arg(long, hide = true)]
+    push_adapter: Option<PathBuf>,
     #[command(flatten)]
     permissions: Permissions,
 }
@@ -128,6 +133,9 @@ struct Device {
     /// A linked chat that asked for answers only.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     muted: bool,
+    /// Where this phone's browser takes a push, once the person wants one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    push: Option<String>,
     token_sha256: String,
     paired_at: u64,
     seen_at: u64,
@@ -331,48 +339,35 @@ fn change(program: &str, args: &[&str]) -> Result<Option<String>> {
         .spawn()
         .context("could not run Tailscale")?;
     let stdout = child.stdout.take().context("missing Tailscale output")?;
-    let (send, lines) = mpsc::channel();
+    let (send, found) = mpsc::channel();
     thread::spawn(move || {
-        for line in BufReader::new(stdout.take(64 * 1024))
+        let approve = BufReader::new(stdout.take(64 * 1024))
             .lines()
             .map_while(Result::ok)
-        {
-            if send.send(line).is_err() {
-                break;
-            }
-        }
-    });
-    let end = Instant::now() + Duration::from_secs(20);
-    let approve = loop {
-        match lines.recv_timeout(end.saturating_duration_since(Instant::now())) {
-            Ok(line) => {
+            .find_map(|line| {
                 let line = line.trim();
-                if line.starts_with("https://login.tailscale.com/")
+                (line.starts_with("https://login.tailscale.com/")
                     && line.len() <= 512
-                    && line.bytes().all(|b| b.is_ascii_graphic())
-                {
-                    break Some(line.to_owned());
-                }
-            }
-            Err(mpsc::RecvTimeoutError::Disconnected) => break None,
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                bail!("Tailscale did not answer. Open it and try again");
-            }
+                    && line.bytes().all(|b| b.is_ascii_graphic()))
+                .then(|| line.to_owned())
+            });
+        let _ = send.send(approve);
+    });
+    match found.recv_timeout(Duration::from_secs(20)) {
+        Ok(None) => {
+            ensure!(
+                child.wait()?.success(),
+                "Tailscale refused the change. Open it and check that you are signed in"
+            );
+            Ok(None)
         }
-    };
-    if approve.is_some() {
-        // It may be waiting for the approval. Asking again later is free.
-        let _ = child.kill();
-        let _ = child.wait();
-        return Ok(approve);
+        other => {
+            // It may be waiting for the approval. Asking again later is free.
+            let _ = child.kill();
+            let _ = child.wait();
+            other.map_err(|_| anyhow::anyhow!("Tailscale did not answer. Open it and try again"))
+        }
     }
-    ensure!(
-        child.wait()?.success(),
-        "Tailscale refused the change. Open it and check that you are signed in"
-    );
-    Ok(None)
 }
 
 fn connect(off: bool, port: u16) -> Result<Value> {
@@ -570,6 +565,10 @@ struct Server {
     cache: Mutex<Option<(Instant, Vec<u8>)>>,
     shift: Mutex<Option<Child>>,
     asking: Mutex<Option<Question>>,
+    /// The chat services that are connected now.
+    lines: chat::Lines,
+    /// What a number means in each chat, by the device.
+    numbers: Mutex<BTreeMap<String, Vec<Value>>>,
     open: AtomicUsize,
 }
 
@@ -624,6 +623,8 @@ fn serve(options: Serve, state: &Path, pool: &Path) -> Result<Value> {
         cache: Mutex::new(None),
         shift: Mutex::new(None),
         asking: Mutex::new(None),
+        lines: Default::default(),
+        numbers: Default::default(),
         open: AtomicUsize::new(0),
     });
     println!(
@@ -632,6 +633,7 @@ fn serve(options: Serve, state: &Path, pool: &Path) -> Result<Value> {
     );
     std::io::stdout().flush()?;
     chat::watch(&server);
+    push::watch(&server);
     if attached {
         thread::spawn(|| {
             let mut rest = Vec::new();
@@ -699,6 +701,20 @@ struct QueueBody {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct InboxBody {
+    id: String,
+    /// The name of an answer, or words instead of one.
+    answer: Option<String>,
+    text: Option<String>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AlwaysBody {
+    kind: String,
+    on: bool,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ImproveBody {
     paused: bool,
 }
@@ -753,6 +769,9 @@ impl Server {
                 );
             }
             (false, "/api/leader") => self.leader(),
+            (false, "/api/tell") => self.told(&device),
+            (false, "/api/notice") => self.notice(),
+            (false, "/api/cost") => self.cost().map(|words| json!({"words":words})),
             (false, path) => match path.strip_prefix("/api/jobs/") {
                 Some(id) => self.job(id),
                 None => return fail(404, "Not found"),
@@ -762,6 +781,15 @@ impl Server {
             }
             (true, "/api/queue") => body(request)
                 .and_then(|QueueBody { action, id }| self.control(&action, id, &device)),
+            (true, "/api/inbox") => body(request).and_then(|InboxBody { id, answer, text }| {
+                let said = answer.map(inbox::Said::Answer);
+                let said = said.or(text.map(inbox::Said::Words));
+                self.settle(&id, said.context("Choose an answer")?, &device)
+            }),
+            (true, "/api/always") => {
+                body(request).and_then(|AlwaysBody { kind, on }| self.always(&kind, on, &device))
+            }
+            (true, "/api/tell") => body(request).and_then(|body| self.tell_me(body, &device)),
             (true, "/api/improve") => {
                 body(request).and_then(|ImproveBody { paused }| self.improve(paused, &device))
             }
@@ -838,6 +866,7 @@ impl Server {
             login,
             chat,
             muted: false,
+            push: None,
             token_sha256: digest(&token),
             paired_at: now(),
             seen_at: now(),
@@ -913,6 +942,11 @@ impl Server {
         Ok(body)
     }
 
+    /// It reads the runs of a day, so it is no part of what a phone asks for all the time.
+    fn cost(&self) -> Result<String> {
+        crate::analytics::last_day(&spec::read(&self.pool)?, &self.state)
+    }
+
     fn working(&self) -> Result<bool> {
         queue::Queue::new(&self.state).consumer_active()
     }
@@ -922,13 +956,16 @@ impl Server {
     fn collect(&self) -> Result<Value> {
         let pool: Pool = spec::read(&self.pool)?;
         pool.validate()?;
-        let report = overview::run(&pool, &self.state, overview::Options::offline())?;
         let hour = activity::Options {
             minutes: 60,
             all: true,
         };
+        // The calls first. So the job of each one that works already names it.
         let live = activity::run(&self.state, &hour)?;
+        let report = overview::run(&pool, &self.state, overview::Options::offline())?;
         let queue = &report["queue"];
+        let known = self.reviewed.as_deref();
+        let reviewed = known.is_none_or(|known| report["pool_sha256"] == known);
         let rows = |key: &str, keys: &[&str]| -> serde_json::Map<_, _> {
             let all = report[key].as_object().into_iter().flatten();
             all.map(|(id, row)| (id.clone(), pick(row, keys))).collect()
@@ -1021,7 +1058,8 @@ impl Server {
         let (name, elsewhere) = factories::beside(&self.pool);
         Ok(json!({
             "version":1, "as_of":report["as_of"], "name":name, "elsewhere":elsewhere,
-            "queue":pick(queue, &["counts","units","paused","stopping","consumer_active","awake","storage"]),
+            "queue":pick(queue, &["counts","units","paused","stopping","consumer_active","awake","storage","hold"]),
+            "inbox":inbox::away(&self.state, &report["inbox"], reviewed),
             "jobs":jobs, "allowances":allowances, "runs":live["runs"],
             "workers":rows("workers", &["group","billing","kind","provider","windows","peer","signed_out"]),
             "groups":rows("groups", &["limit","remaining","expires_at","paused_until"]),
@@ -1036,7 +1074,14 @@ impl Server {
     fn job(&self, id: &str) -> Result<Value> {
         identifier(id)?;
         let about = self.queue(queue::Command::Describe { id: id.into() })?;
-        let notes = self.queue(queue::Command::Notes { id: id.into() })?;
+        let mut notes = self.queue(queue::Command::Notes { id: id.into() })?;
+        for note in notes["notes"].as_array_mut().into_iter().flatten() {
+            // With an answer comes what the agent asked.
+            let text = note["text"].as_str().unwrap_or_default();
+            if text.starts_with(inbox::ASKED) {
+                note["text"] = json!(inbox::unnamed(&self.state, Some(id), text));
+            }
+        }
         let files = about["files"].as_array().map_or(0, Vec::len);
         Ok(json!({"id":id, "goal":about["goal"], "files":files, "notes":notes}))
     }
@@ -1088,15 +1133,43 @@ impl Server {
         Ok(json!({"paused":paused}))
     }
 
-    /// This program again, for work that outlives a request.
-    fn spool(&self, args: &[&str]) -> Result<Command> {
+    /// The pool, unless it is another one than somebody reviewed.
+    fn reviewed(&self) -> Result<Pool> {
+        let pool: Pool = spec::read(&self.pool)?;
         if let Some(reviewed) = &self.reviewed {
             ensure!(
-                spec::hash(&spec::read::<Pool>(&self.pool)?)? == *reviewed,
+                spec::hash(&pool)? == *reviewed,
                 "The pool changed. Review it in Spool on your computer"
             );
         }
-        let mut command = Command::new(std::env::current_exe()?);
+        Ok(pool)
+    }
+
+    /// Only what needs nobody at the computer. What takes longer than a phone
+    /// waits goes on without it, and the list says how.
+    fn settle(&self, id: &str, said: inbox::Said, device: &Device) -> Result<Value> {
+        let pool = self.reviewed()?;
+        self.log(&device.id, "answer", Some(id));
+        let (state, path, id) = (self.state.clone(), self.pool.clone(), id.to_owned());
+        let (done, answered) = mpsc::channel();
+        thread::spawn(move || {
+            let _ = done.send(inbox::answer((&pool, &state, &path), &id, &said, true));
+        });
+        let answered = answered.recv_timeout(Duration::from_secs(5));
+        answered.unwrap_or_else(|_| Ok(json!({"version":1,"answered":[]})))
+    }
+
+    /// Leave one kind of what waits to Spool, or ask the person again.
+    fn always(&self, kind: &str, on: bool, device: &Device) -> Result<Value> {
+        let pool = self.reviewed()?;
+        self.log(&device.id, if on { "always" } else { "ask" }, Some(kind));
+        inbox::always((&pool, &self.state, &self.pool), kind, on)
+    }
+
+    /// Spool again, for work that outlives a request. A newer one if it came.
+    fn spool(&self, args: &[&str]) -> Result<Command> {
+        self.reviewed()?;
+        let mut command = Command::new(crate::upkeep::program()?);
         command
             .current_dir(self.pool.parent().context("pool folder")?)
             .arg("--pool")
@@ -1301,6 +1374,10 @@ fn asset(path: &str) -> Option<Reply> {
         "/app.js" => (
             "text/javascript; charset=utf-8",
             include_bytes!("remote/page/app.js"),
+        ),
+        "/worker.js" => (
+            "text/javascript; charset=utf-8",
+            include_bytes!("remote/page/worker.js"),
         ),
         "/markdown.mjs" => (
             "text/javascript; charset=utf-8",

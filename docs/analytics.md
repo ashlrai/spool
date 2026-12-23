@@ -23,6 +23,7 @@ charts, in **Insights → Analytics**.
 | **Trend** | A row for each day, in UTC. Only with `--all` |
 | **Current**, **Previous** | The same calls, split into those with the pool as it is now and those with an earlier version of it |
 | **Lead**, **Qualifications** | Questions to the [leader](lead.md) and tests of new models, which are in no other row |
+| **Way**, **Places** | [What a change waits for](#see-what-a-change-waits-for), and what the agents do meanwhile |
 | **Spend** | [What all of it cost](#see-what-it-costs), in tokens and dollars |
 | **Coverage** | What could not be read or was left out |
 
@@ -53,17 +54,84 @@ last saved more than a day before the first day is not even read.
 The names of your workers, accounts and models are in the report. Goals, code and
 replies are not.
 
+## See what a change waits for
+
+The report begins with the last day, whatever `--days` says:
+
+```
+A change takes 65 min from the idea to main. The longest part is waiting for the
+pull request before it, 20 min. The places of the agents were at work for 37% of the
+last day. Most of the rest, 31%: no job was waiting.
+```
+
+**Way** follows the changes that the [loop](improve.md) brought to their branch. A change
+that was refused or taken back is not in it.
+
+- **Mean** is the average, and those of all parts add up to the whole. Many changes skip
+  a part, such as another try, so its **P50** can be zero.
+- **Share** is the part's share of all that time, and **Slowest** has the three jobs that
+  waited longest there.
+- **Day before** says the same about the 24 hours before.
+
+| Part | From | To |
+| --- | --- | --- |
+| `idea` | Your idea, an issue or a check that failed on GitHub comes in | It becomes a job |
+| `place` | The job is in the queue | An agent begins. Checks before that count too |
+| `agent` | The agent begins | Its answer is there |
+| `proof` | The answer is there | Its own test ran |
+| `again` | That test failed | The last try is tested |
+| `judge` | The test passed | A judge accepted it, where one has to |
+| `landing` | It is accepted | It is on Spool's branch |
+| `sending` | It is on that branch | It is sent to GitHub |
+| `repair` | It is sent | It is sent or checked there for the last time |
+| `computer` | It is sent for the last time | Nothing but time in which no check ran and one waited for a computer |
+| `github` | A computer is there | It is merged |
+
+Without `ship` the way ends at `landing`. Suggestions of a judge have no `idea` time,
+because they are for whenever there is room.
+
+**Requests** says the same about every pull request that was merged in the last day,
+whoever sent it. With [`ship`](improve.md#give-it-full-authority) the loop looks at
+GitHub every two minutes and adds up how long each one was in one of these states. Time
+in which no loop ran is missing.
+
+| Waits | What it means |
+| --- | --- |
+| `draft` | It is a draft |
+| `checks` | Its checks run |
+| `failed` | A check failed |
+| `conflict` | Its checks passed, but something that was merged before it is in conflict with it |
+| `ready` | Its checks passed, and nobody merged it |
+
+**Places** adds up what each place of each account did while the queue was at work. The
+places of an account are its `slots`. A place that stands idle has one reason:
+
+| Reason | What it means |
+| --- | --- |
+| `no_job`, `no_fitting_job` | Nothing waited, or nothing that may go there |
+| `waits_for_quicker` | With `--learn` a job waited for a busy agent that would still be done sooner |
+| `too_many_jobs` | As many jobs ran as `--jobs` allows, or so many waited for their checks that more answers would not help |
+| `limit`, `unreadable`, `off`, `unreachable`, `full_disk` | A job waited, and this account could not take it: its allowance is used up or cannot be read, it is turned off, does not answer, or its disk is full |
+| `starts`, `lost` | A job held the place without a call: before its first one, or after one that nobody heard from again |
+| `paused`, `other` | The queue was paused, or Spool knows no reason |
+
+One waiting job is missing at one place only, however many could have taken it.
+
+Both begin with the version that writes them down, in `queue/arrived.jsonl` and
+`queue/places.json`. Nothing of it leaves this computer.
+
 ## See what it costs
 
 **Spend** adds up the tokens of all calls, also those of the leader and of tests, and what
-they cost at the public prices of the models' makers. Different kinds of money are never
-one number:
+they cost at the public prices of the models' makers. The app shows it in
+**Insights → Spend**. Different kinds of money are never one sum:
 
 - **Included** is an estimate. Your plans include this work, and with an API key it would
   have cost about that much. With it you can compare models, and see what a plan is worth.
 - **Paid** went through an API key and **Credit** through API credits. The provider's
   bill can still differ.
-- A model on your own computer costs nothing here.
+- A model on your own computer has no price for tokens. It takes disk, memory, power and
+  a computer that is slower meanwhile, and none of that is in these sums.
 
 | Part | What it holds |
 | --- | --- |
@@ -74,6 +142,8 @@ one number:
 | **Unpriced** | Calls without a price, and why |
 | **Days** | A row for each day, in UTC. Only with `--all` |
 
+In a row, **Per finished** is what each job that passed took, with the tries that failed,
+and **Lost** went into calls that brought nothing. Both are at API prices, whoever paid.
 **Input** is new input. **Cached** came from the cache, **Written** went into it, and **From
 cache** is the share of the first in all input. **Thinking** is a part of **Output**.
 
@@ -93,8 +163,8 @@ What is known depends on the tool:
 - Of a call that was stopped, only what it had told until then is counted.
 - A price for long contexts goes by the size of one request. Agents make many and tell
   the sum, so for them the usual price counts, and it can be too low.
-- A call can use several models and then counts in the row of each. Its effort stands
-  only with its own model, not with those of its helpers.
+- A call can use several models and then counts in the row of each. Its effort and its job
+  stand only with its own model, not with those of its helpers.
 - An average leaves out jobs with a call that has no price.
 - Calls of older versions have only a total. Without its parts, or without the name of the
   model, there is no price.

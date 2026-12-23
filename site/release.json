@@ -1,31 +1,31 @@
 {
-  "version": "0.1.11",
+  "version": "0.1.13",
   "date": "2026-12-23",
   "notarized": false,
   "apps": {
     "aarch64-apple-darwin": {
-      "url": "https://github.com/ashlrai/spool/releases/download/v0.1.11/Spool-v0.1.11-aarch64-apple-darwin.app.zip",
-      "size": 9128015
+      "url": "https://github.com/ashlrai/spool/releases/download/v0.1.13/Spool-v0.1.13-aarch64-apple-darwin.app.zip",
+      "size": 10766191
     },
     "x86_64-apple-darwin": {
-      "url": "https://github.com/ashlrai/spool/releases/download/v0.1.11/Spool-v0.1.11-x86_64-apple-darwin.app.zip",
-      "size": 10072306
+      "url": "https://github.com/ashlrai/spool/releases/download/v0.1.13/Spool-v0.1.13-x86_64-apple-darwin.app.zip",
+      "size": 11948480
     },
     "x86_64-unknown-linux-gnu": {
-      "url": "https://github.com/ashlrai/spool/releases/download/v0.1.11/Spool-v0.1.11-x86_64-unknown-linux-gnu.deb",
-      "size": 10248018
+      "url": "https://github.com/ashlrai/spool/releases/download/v0.1.13/Spool-v0.1.13-x86_64-unknown-linux-gnu.deb",
+      "size": 11951188
     },
     "aarch64-unknown-linux-gnu": {
-      "url": "https://github.com/ashlrai/spool/releases/download/v0.1.11/Spool-v0.1.11-aarch64-unknown-linux-gnu.deb",
-      "size": 9834624
+      "url": "https://github.com/ashlrai/spool/releases/download/v0.1.13/Spool-v0.1.13-aarch64-unknown-linux-gnu.deb",
+      "size": 11464248
     },
     "x86_64-pc-windows-msvc": {
-      "url": "https://github.com/ashlrai/spool/releases/download/v0.1.11/Spool-v0.1.11-x86_64-pc-windows-msvc-setup.exe",
-      "size": 7045923
+      "url": "https://github.com/ashlrai/spool/releases/download/v0.1.13/Spool-v0.1.13-x86_64-pc-windows-msvc-setup.exe",
+      "size": 8188912
     },
     "aarch64-pc-windows-msvc": {
-      "url": "https://github.com/ashlrai/spool/releases/download/v0.1.11/Spool-v0.1.11-aarch64-pc-windows-msvc-setup.exe",
-      "size": 6174881
+      "url": "https://github.com/ashlrai/spool/releases/download/v0.1.13/Spool-v0.1.13-aarch64-pc-windows-msvc-setup.exe",
+      "size": 7165407
     }
   }
 }

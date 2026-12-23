@@ -75,6 +75,8 @@ img {display: block; max-width: 100%; height: auto}
 .actions {display: flex; flex-wrap: wrap; align-items: center; gap: 14px 26px}
 .actions a {white-space: nowrap}
 .quiet {font-weight: 600; font-size: 17px}
+.proven svg {display: inline-block; margin-right: 10px; vertical-align: -.2em; fill: none; stroke: var(--dye); stroke-width: 3.5; stroke-linecap: round; stroke-linejoin: round}
+.proven circle {fill: var(--dye); stroke: none}
 .key {display: flex; flex-wrap: wrap; gap: 8px 22px; margin: 0; padding: 0; color: var(--soft); font-size: 15px; list-style: none}
 .key li {display: flex; align-items: center; gap: 9px}
 .key i {width: 26px; height: 12px; border: 1.5px solid var(--dye); border-radius: 6px; background: var(--dye)}
@@ -196,7 +198,7 @@ td:nth-child(n + 2) {min-width: 130px; color: var(--soft)}
   }
 }
 
-.app, .pool, .pair, .get, .help {padding-top: 130px}
+.app, .any, .pool, .pair, .get, .help {padding-top: 130px}
 .views {display: flex; flex-wrap: wrap; gap: 8px; margin: 56px var(--edge) 0}
 .views input {position: absolute; opacity: 0}
 .views label {padding: .5em 1em; border-radius: 10px; font-size: 17px; font-weight: 600; cursor: pointer}
@@ -207,6 +209,15 @@ td:nth-child(n + 2) {min-width: 130px; color: var(--soft)}
 #live:checked ~ .live, #changes:checked ~ .changes, #agents:checked ~ .agents, #usage:checked ~ .usage {display: block}
 .views img {width: 100%; border: 1px solid var(--line); border-radius: 16px}
 figcaption {margin-top: 14px; color: var(--soft); font-size: 16px}
+
+/* Marks in a column of their own, so that the names stand in line. */
+.any ul {display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 22px 24px; margin: 56px var(--edge) 32px; padding: 0; font-weight: 600; list-style: none}
+.any li {display: flex; align-items: center; gap: 14px}
+.any li img {width: 28px; height: 28px; object-fit: contain}
+.any > .small {margin: 0 var(--edge)}
+.any h3 {margin: 0; font-size: 28px; line-height: 1.25}
+.any .beside + ul {margin-top: 40px}
+.any .small + .beside {margin-top: 72px}
 
 /* The thread on a reel is as long as what is left of the plan. */
 .defs {position: absolute; width: 0; height: 0}
@@ -296,7 +307,11 @@ footer .small {max-width: 52em; margin: 24px 0 40px}
   .turns svg {width: 104px; stroke-width: 15}
   .turns .gap {stroke-width: 25}
   .turns img {left: 14px; top: 14px; width: 48px; height: 48px; padding: 9px}
-  .app, .pool, .pair, .get, .help {padding-top: 80px}
+  .app, .any, .pool, .pair, .get, .help {padding-top: 80px}
+  .any ul {grid-template-columns: repeat(auto-fill, minmax(126px, 1fr)); gap: 18px 12px; margin-top: 36px; font-size: 16px}
+  .any li {gap: 10px}
+  .any .beside {gap: 20px}
+  .any .small + .beside {margin-top: 56px}
   .phone picture {height: 340px}
   .ways {gap: 44px; margin-top: 32px}
   .systems {--bead-size: 76px; margin-bottom: 24px}

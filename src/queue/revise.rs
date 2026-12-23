@@ -1,4 +1,5 @@
-//! Send a verified change back with what to do differently.
+//! Send a verified change back with what to do differently, or let a job that
+//! failed be tried again that way.
 //!
 //! The new job runs the frozen mission of the first one, so its change starts
 //! from the same files and replaces the earlier one. The comment is private,
@@ -9,8 +10,9 @@ use super::*;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Revision {
+    /// Empty like the patch if the first job failed and so left no change.
     pub(crate) candidate_sha256: String,
-    patch: String,
+    pub(crate) patch: String,
     text: String,
 }
 
@@ -32,6 +34,13 @@ impl Revision {
 
     /// What every call hears after the goal, with the earlier change if it fits.
     pub(crate) fn told(&self, patch: bool) -> String {
+        let text = self.text.replace('\n', "\n  ");
+        if self.patch.is_empty() {
+            return format!(
+                "\n\nAn earlier job with this goal failed. \
+                 The operator says what to do differently.\n- {text}"
+            );
+        }
         let shown = if patch {
             format!(
                 "Here it is as a Git diff of the files you were given. \
@@ -45,8 +54,7 @@ impl Revision {
             "\n\nAn earlier job reached this goal and its change passed the checks. {shown}\n\
              The operator sent it back. Make the whole change again on the files you were given. \
              Do what this comment asks and keep the rest. \
-             The same change again is not accepted.\n- {}",
-            self.text.replace('\n', "\n  ")
+             The same change again is not accepted.\n- {text}"
         )
     }
 }
@@ -63,9 +71,8 @@ pub(super) fn reason(rec: &Record) -> Option<&'static str> {
     (!fits).then_some("earlier_patch_did_not_fit")
 }
 
-/// Why a job cannot be sent back yet, and where its comment can go instead.
-/// A revision that failed or was dropped leaves the verified change that it
-/// started from.
+/// Why a job cannot be sent back, and where its comment can go instead. A
+/// revision that failed or was dropped leaves the job that it started from.
 fn unready(job: &str, status: &Status, first: Option<&str>) -> String {
     let status = serde_json::json!(status);
     let status = status.as_str().unwrap_or_default();
@@ -73,6 +80,14 @@ fn unready(job: &str, status: &Status, first: Option<&str>) -> String {
         "queued" | "blocked" | "paused" | "running" | "uncertain" => {
             format!("To tell its next agent, use `spool queue note {job}`.")
         }
+        "held" => format!(
+            "`spool queue status {job}` names what held it. \
+             `spool queue retry {job}` lets it go on. \
+             Send it back once it is verified."
+        ),
+        "already_passing" => "It already passed its checks and left no change. \
+             Add its mission again under a new ID, with the comment in the goal."
+            .into(),
         "failed" | "cancelled" | "abandoned" => match first {
             Some(first) => format!(
                 "Send {first} back again with `spool queue revise {first} --id NEW`, \
@@ -82,7 +97,12 @@ fn unready(job: &str, status: &Status, first: Option<&str>) -> String {
         },
         _ => format!("`spool queue status {job}` says more."),
     };
-    format!("only a verified job can be sent back, and {job} is {status}. {next}")
+    // Of those that failed, only a revision gets here.
+    let why = match status {
+        "failed" => format!("{job} is failed and left no change of its own"),
+        _ => format!("only a verified or failed job can be sent back, and {job} is {status}"),
+    };
+    format!("{why}. {next}")
 }
 
 impl Queue<'_> {
@@ -90,15 +110,26 @@ impl Queue<'_> {
         validate_id(&id)?;
         ensure!(!discover::reserved(&id), "reserved discovery ID");
         let text = notes::clean(&crate::words::heard(text, self.state))?;
-        // A job without a comment never matches, so do not read the change for it.
+        // A taken ID for a different job or comment never matches, so do not read the change for it.
         let taken = self.path(&id);
-        ensure!(
-            !taken.join("receipt.json").exists() || taken.join("revision.json").exists(),
-            "that ID already belongs to a different submission"
-        );
+        if taken.join("receipt.json").exists() {
+            let previous = std::fs::read(taken.join("revision.json"))
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<Revision>(&bytes).ok());
+            let same_text = previous.as_ref().is_some_and(|r| r.text == text);
+            let same_job = self
+                .get(&id)
+                .ok()
+                .is_some_and(|row| serde_json::json!(row)["revises"].as_str() == Some(job));
+            ensure!(
+                same_text && same_job,
+                "that ID already belongs to a different submission"
+            );
+        }
         let entry = self.get(job)?;
         let row = serde_json::json!(entry);
         let first = row["revises"].as_str();
+        let failed = entry.status == Status::Failed && first.is_none();
         let mission = self.path(job).join("mission.json");
         // A shift can die between the last check and the receipt.
         let ended = matches!(row["status"].as_str(), Some("running" | "interrupted"))
@@ -109,20 +140,27 @@ impl Queue<'_> {
              `spool queue work` records it without another agent call. Then send it back."
         );
         ensure!(
-            entry.status == Status::Verified,
+            failed || entry.status == Status::Verified,
             "{}",
             unready(job, &entry.status, first)
         );
-        self.check_verified(&entry)?;
+        if !failed {
+            self.check_verified(&entry)?;
+        }
         let mut snapshot = self.frozen(&entry)?;
         ensure!(
             snapshot.mission.family != "community-pace",
             "community cases run one fixed public request, so they cannot be sent back"
         );
-        let (before, after) = patch::verified(self.state, &mission, &entry.run)?;
+        let (mut candidate_sha256, mut patch) = Default::default();
+        if !failed {
+            let (before, after) = patch::verified(self.state, &mission, &entry.run)?;
+            candidate_sha256 = hash(&after)?;
+            patch = String::from_utf8(patch::diff(&before, &after)?)?;
+        }
         let revision = Revision {
-            candidate_sha256: hash(&after)?,
-            patch: String::from_utf8(patch::diff(&before, &after)?)?,
+            candidate_sha256,
+            patch,
             text,
         };
         snapshot.identity = Identity {

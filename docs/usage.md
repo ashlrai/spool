@@ -8,6 +8,12 @@ Run these commands inside the folder containing your `pool.json`. On a new pool,
 to any provider. There may be no readings yet.
 
 ```sh
+spool usage
+```
+
+When you have a configured provider and want new readings:
+
+```sh
 spool usage --refresh
 ```
 
@@ -32,8 +38,8 @@ shows what is left in **Resources → Usage**, and whether it lasts at the pace 
 An old reading is pale there.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="images/usage-dark.webp">
-  <img src="images/usage.webp" alt="The Usage page of the app. Two spools show what is left of a plan, one for its window of a few hours and one for its week, and when each starts over.">
+  <source media="(prefers-color-scheme: dark)" srcset="images/spools-dark.svg">
+  <img src="images/spools.svg" alt="Spools of thread, one for each limit of the plans and credits in the factory that builds Spool. A full spool has all of its limit left, a thin one little, and an empty one shows its bare core. Beside each stands what is left, when it starts over and whether it lasts until then.">
 </picture>
 
 A **window** is one limit, such as a week. The percentage comes from the provider. A
@@ -53,8 +59,9 @@ reads what it needs before it starts an agent.
 | Codex | The app server of the installed CLI |
 | Antigravity | `agy usage`, for the Gemini models |
 | Z.ai coding plan | Its quota page, with your key |
-| Grok, Claude Duet, OpenAI and Anthropic credits | Their usage pages, by a [reader in Chrome](browser.md) |
-| Devin | Numbers you [supply](#devin) |
+| Grok, Devin Max | [Their own screens](#grok-and-devin-max) |
+| Claude Duet, OpenAI and Anthropic credits | Their usage pages, by a [reader in Chrome](browser.md) |
+| Devin Pro | Numbers you [supply](#devin-from-another-source) |
 | Anything else | A [program of yours](#your-own-source) |
 
 [Connect your coding agents](providers.md) says how to switch each one on. Several workers on
@@ -97,6 +104,35 @@ because A's one call stays good until the week is over.
 
 Never add the rows. Two workers can live from the same plan. The mix below them counts
 each limit once.
+
+## What a job takes
+
+No agent works for nothing, and each is paid in its own way. Every account says what one
+job takes of it, under its name in the app and at the end of `spool usage`:
+
+```text
+Antigravity          A job takes at most about 0.04% of Antigravity's week, from 46
+                     jobs.
+OpenAI organization  A job costs about $0.12, from 7 jobs.
+This computer        A job keeps the computer busy for about 15 min, from 13 jobs. Its
+                     model server held 22.4 GB of memory. The model takes 37.0 GB on
+                     disk.
+```
+
+- **A plan** gives a share of its longest limit. It comes from the readings before and
+  after the jobs. You may use the same plan meanwhile, so a job took at most that much.
+  Fewer than five jobs say too little.
+- **An API key or a credit** gives money, at the [prices of the maker](analytics.md).
+- **A model on your own computer** gives the time it kept the computer busy, the memory
+  that its server held, and the space it takes on the disk once a shift or
+  [`spool storage`](storage.md#see-what-local-models-take) has seen it. Spool does not
+  know how much power it took.
+
+These are averages of the last two weeks. What nobody measured is not known, and the
+account says that. In `spool usage` and `spool status` as JSON it is `cost` of each
+account: `says` is the sentence, and beside it stand `jobs`, `percent_per_job` with its
+`limit`, `micro_usd_per_job`, `seconds_per_job`, `memory_bytes` and `disk_bytes`, as far
+as they are known. For a plan the money is what the job would have cost at API prices.
 
 ## Limits of your own
 
@@ -145,6 +181,14 @@ env -i HOME="$HOME" PATH="$PATH" USER="$USER" claude auth status
 
 An API key has [workers of its own](providers.md#api-credits).
 
+### Work without a reading
+
+`"estimate": true` in an `observed` window lets work go on while nobody can read it. Until
+the known reset, Spool counts on from the last reading. After that it takes the limit for
+full, until the provider says that it is used up. Spool allows this only for a group with
+`"billing": "subscription"`, and it cannot see whether such a plan charges for extra usage.
+So turn that off at the provider first.
+
 ## When a limit comes back early
 
 Some plans give capacity back before the time is up. Without your permission Spool
@@ -166,6 +210,8 @@ reconcile WINDOW` works out how much of it is not needed. It changes nothing unt
 add `--apply-shared-history` with the **Preview sha256** it printed.
 
 ## Use a free Claude reset
+
+What else your makers give you on top stands in [Get more out of what you pay for](offers.md).
 
 Claude sometimes offers a free reset that ends on a certain day. This needs a Mac, a
 pool with `--track claude-cli`, the Claude usage page signed in in Chrome, and both
@@ -193,20 +239,77 @@ within the hour. Until then Spool takes the week for used up.
 
 ## Credits that expire
 
-OpenAI and Anthropic give credits with an end date. Spool reads the grant that ends
-first and counts what is left of that one. It does not add grants up. When one is used
-up, the next one takes over only if a fresh reading shows the old one at zero.
+OpenAI and Anthropic give credits with an end date, and offer no way to ask for what is
+left. Look on [Anthropic's](https://platform.claude.com/spending/billing) or
+[OpenAI's page](https://platform.openai.com/settings/organization/billing/credit-grants) and
+tell Spool once:
+
+```sh
+spool credit anthropic --left 180 --of 200 --ends 2030-01-20 --monthly
+spool credit openai --left 0 --of 300 --monthly --next 400
+spool credit anthropic --left 180 --of 200 --ends 2030-01-20 --monthly \
+  --blocked-until 2030-01-01 --because "its own spending limit"
+```
+
+- `--ends` is the last day. Spool stops when that day begins in UTC, which can be more than
+  a day before the credit ends. For the exact time, write it in UNIX seconds. If there are
+  several credits, name the one that ends first. It may be missing if nothing is left.
+- `--monthly` says that a new one comes when this one ends, or with the next month if no end
+  is known. `--next` is how much it is, if it differs. From that day on your
+  [inbox](inbox.md) asks once a day whether it is there. **Yes** is the same as
+  `spool credit anthropic --came`: Spool counts on that amount for another 30 days. Enter
+  what the page says if it is something else.
+- `--blocked-until` is for a page that says you reached a limit of the organization. Until
+  then no call goes there, also if there is credit.
+
+In the app, press the row of the organization in the pool.
+
+From then on Spool takes off what its own calls cost at the prices of the provider, and
+says "about". It cannot see what other programs use. Say it again whenever you look.
+
+A call goes out only if the credit covers the most that it can cost, which is all the text
+it may have and the longest answer. What it did not need comes back when it ends. Spool
+also needs [the key](providers.md#api-credits) and a worker of the group.
+
+With `--all-in`, a credit is spent evenly up to its end. In 24 hours it gives what is left
+divided by the days until then, so of $196 with 28 days to go about $7. After that, new jobs
+go to others or wait. A job that has begun goes on. What a quiet day leaves makes the
+shares of the days after it larger. A plan that ends sooner goes first, as with [any
+other limit](all-in.md#who-gets-the-next-job).
+
+A reader in Chrome can [read the same page](browser.md) instead. It takes the grant that ends
+first and does not add grants up. When one is used up, the next one takes over only if a
+fresh reading shows the old one at zero.
 
 Check that your key belongs to the organization on the page, because Spool cannot see
 that. When the credits are gone, the provider may charge your card. Set a hard limit
 there.
 
-## Devin
+## Grok and Devin Max
 
-Models that are free on your plan need no reading. For the others, Devin has no exact
-source that Spool could ask. If you have one, pass it on, in the folder of a pool made
-with `--track devin-pro` or `devin-max`. This shows the form, with an old example that
-gives no capacity:
+Both show their week only on their own screen. `screen_usage.py`, beside your pool, starts
+the tool in a terminal of its own, reads that screen and ends the tool. In Grok it types
+`/usage`. It types nothing else, answers no question and starts no job. This needs macOS
+or Linux:
+
+```sh
+python3 -I screen_usage.py grok --map weekly=grok-week
+python3 -I screen_usage.py devin --map weekly=devin-max-week --host studio
+```
+
+`--host` reads it on another computer, by the name that `ssh` has for it. Devin starts in
+the empty folder that it trusts there, `~/spool-home/devin` or the one after `--folder`.
+A new pool has these commands with `--track grok-cli` and `devin-max-cli`. In another one,
+put them under `collectors`, as in [your own source](#your-own-source), with
+`"every_seconds": 600`. Add `HOME` to `env`, and `SSH_AUTH_SOCK` for another computer. If a
+new version of a tool shows it in another way, the last reading counts until it is too old,
+and `spool usage --refresh` says why.
+
+## Devin from another source
+
+Models that Devin lists as free on your plan need no reading. If you have an exact source of your own
+for the others, pass it on, in the folder of a pool made with `--track devin-pro` or
+`devin-max`. This shows the form, with an old example that gives no capacity:
 
 ```sh
 python3 -I desktop.py devin --plan pro --demo
@@ -245,6 +348,9 @@ and all windows of a source come from the same one. If it fails, its windows giv
 until the next good reading. If it only takes too long or ends with exit code 75, the
 last reading counts until it is `max_age_seconds` old. Numbers from elsewhere go in the
 same form to `spool observe`.
+
+With `every_seconds`, Spool asks a slow source only once in that time and repeats its last
+answer until then. `max_age_seconds` of its windows has to be longer.
 
 A source that has no reading ends with an error and can say why. `spool usage --refresh`
 shows that sentence, and nothing else that a source writes:

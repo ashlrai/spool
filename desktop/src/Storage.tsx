@@ -8,7 +8,8 @@ import type { App } from './useSpool'
 type Kind='checks'|'caches'|'work'|'leftovers'
 type Found={bytes:number;removable:number;freed:number}
 type Look={observed_at:number;complete:boolean;busy:boolean;kinds:Partial<Record<Kind,Found>>;refused:Record<string,string>}
-type Machine={leftovers:boolean;look:Look|null;grew?:Partial<Record<Kind,number>>;since?:number|null}
+type Model={name:string;keeper:string;bytes:number;memory_bytes:number|null;used_at:number|null;used_by:string[];removal:string}
+type Machine={leftovers:boolean;look:Look|null;models?:Model[];grew?:Partial<Record<Kind,number>>;since?:number|null}
 // The words of `spool storage`.
 const kinds:[Kind,string][]=[['checks','Builds kept by spool check'],['caches','Folders tagged as a cache'],
   ['work','Work folders of programs'],['leftovers','What others left in the temp folder']]
@@ -39,7 +40,7 @@ function Kept({host,row,now,busy,disabled,free}:{host:string;row:Machine;now:num
       <div><Host name={host==='local'?null:host}/>
         <small title={absolute(look.observed_at)}>{freed>0?bytes(freed)+' freed':'Measured'} {elapsed(look.observed_at,now).toLowerCase()}</small></div>
       {more>0&&<button className="btn" disabled={disabled} onClick={free}>
-        {busy?<LoaderCircle size={15} className="spin"/>:<BrushCleaning size={15}/>}{busy?'Freeing…':'Free '+bytes(more)}</button>}
+        {busy?<LoaderCircle size={16} className="spin"/>:<BrushCleaning size={16}/>}{busy?'Freeing…':'Free '+bytes(more)}</button>}
     </div>
     {rows.length>0&&<table aria-label={'Storage of '+hostName(host)}>
       <thead><tr><th>What</th><th>Size</th><th>Can go</th><th title={absolute(since??null)}>{since&&'Since '+elapsed(since,now)}</th></tr></thead>
@@ -47,7 +48,21 @@ function Kept({host,row,now,busy,disabled,free}:{host:string;row:Machine;now:num
         <td>{!!grew[r.id]&&(grew[r.id]!<0?'−':'+')+bytes(Math.abs(grew[r.id]!))}</td></tr>)}</tbody>
     </table>}
     {notes.map(note=><p key={note} className="caption">{note}</p>)}
+    {!!row.models?.length&&<LocalModels host={host} models={row.models} now={now}/>}
   </div>
+}
+
+function LocalModels({host,models,now}:{host:string;models:Model[];now:number}){
+  const others=models.filter(m=>!m.used_by.length)
+  const about=(m:Model)=>[m.keeper,m.memory_bytes&&bytes(m.memory_bytes)+' of memory while it runs',
+    m.used_at&&'last worked '+elapsed(m.used_at,now).toLowerCase(),!m.used_by.length&&'not used. To remove it: '+m.removal].filter(Boolean).join(', ')
+  return <>
+    <table aria-label={'Local models of '+hostName(host)}>
+      <thead><tr><th>Local model</th><th>Size</th></tr></thead>
+      <tbody>{models.map(m=><tr key={m.keeper+m.name}><td>{m.name}<small>{about(m)}</small></td><td>{bytes(m.bytes)}</td></tr>)}</tbody>
+    </table>
+    {others.length>0&&<p className="caption">What the pool does not use takes {bytes(others.reduce((n,m)=>n+m.bytes,0))}. Spool never removes a model.</p>}
+  </>
 }
 
 export function Storage({app,poolHash}:{app:App;poolHash:string}){
@@ -72,12 +87,12 @@ export function Storage({app,poolHash}:{app:App;poolHash:string}){
     <div className="sectionHead">
       <h2>Storage</h2>
       {trusted?<button className="btn" disabled={!!busy} onClick={()=>void run()}>
-        {busy==='all'?<LoaderCircle className="spin" size={15}/>:<ScanSearch size={15}/>}
+        {busy==='all'?<LoaderCircle className="spin" size={16}/>:<ScanSearch size={16}/>}
         {busy==='all'?'Measuring…':machines?'Measure again':'Measure storage'}
       </button>:<button className="btn" onClick={app.requireTrust}>Review access</button>}
     </div>
     <p className="caption">What nobody needs any more and what can be made again. A shift frees it by itself when space gets short.</p>
-    {error&&<p className="computeWarning" role="alert"><AlertCircle size={15}/>{error}</p>}
+    {error&&<p className="computeWarning" role="alert"><AlertCircle size={16}/>{error}</p>}
     {trusted&&machines&&<div className="storageMachines" aria-live="polite">
       {Object.entries(machines).sort(([a],[b])=>a==='local'?-1:b==='local'?1:a.localeCompare(b)).map(([host,row])=>
         <Kept key={host} host={host} row={row} now={app.now} busy={busy===host} disabled={!!busy} free={()=>void run(host)}/>)}

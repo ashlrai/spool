@@ -1,31 +1,38 @@
 //! What an agent did during a call, step by step, where the time went, and how
 //! many tokens it used. A worker tells it on stderr while it works. Only a kind,
 //! times, counts and the name of a file, program or model are kept, beside the
-//! run's record, never what was said.
+//! run's record. What the model says and thinks is kept only for a question to the
+//! leader, where somebody waits for it.
 use crate::{
-    activity::{Call, MAX_RUNS, Mark, scan, trace as calls},
+    activity::{Call, MAX_RUNS, Mark, calls, run_dirs, scan, scan_dirs, select_recent},
     models::name::{Said, Use},
     prices::Used,
     show::hides,
     spec::{Map, Mission, Pool, Resource, hash, read},
-    store::{Record, now, past_run},
+    store::{Record, now, past_run, save, wait},
     vault,
 };
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
+    cmp::Reverse,
     collections::{BTreeMap, BTreeSet, HashMap},
     fs,
     io::{BufRead, BufReader, PipeReader, Read, Write},
     path::{Path, PathBuf},
-    sync::mpsc,
-    time::Instant,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    time::{Instant, SystemTime},
 };
 
 /// Asks a worker for its steps. SSH servers on macOS and Debian accept LC_*
 /// variables, and a worker that does not know this one ignores it.
-pub(crate) const ASK: &str = "LC_SPOOL_TRACE";
+const ASK: &str = "LC_SPOOL_TRACE";
+/// Asks it for the words of its model too, as they come.
+const ASK_WORDS: &str = "LC_SPOOL_TEXT";
 const MAX_LINE: u64 = 1024;
 const MAX_STEPS: u32 = 2000;
 const MAX_FILE: usize = 1024 * 1024;
@@ -109,6 +116,25 @@ impl Step {
     }
 }
 
+/// A piece of what the model says or thinks, in order.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Word {
+    Text(String),
+    Thought(String),
+}
+
+impl Word {
+    fn clean(mut self, secrets: &[(String, String)]) -> Option<Self> {
+        let (Self::Text(text) | Self::Thought(text)) = &mut self;
+        let mut out = Vec::new();
+        vault::scrub(text.as_bytes(), &mut out, secrets);
+        *text = String::from_utf8(out).ok()?;
+        text.retain(|c| c == '\n' || !c.is_control() && !hides(c));
+        Some(self)
+    }
+}
+
 /// A short text of a program, without the values it must not repeat.
 pub(crate) fn shown(text: &str, secrets: &[(String, String)]) -> Option<String> {
     let mut out = Vec::new();
@@ -121,6 +147,20 @@ pub(crate) fn shown(text: &str, secrets: &[(String, String)]) -> Option<String> 
 
 /// Told of all that a worker has said about its model so far.
 pub(crate) type Hear = Box<dyn FnMut(&[Said]) + Send>;
+
+/// What is kept of a call while it runs, and where.
+pub(crate) struct Ear {
+    pub(crate) path: PathBuf,
+    pub(crate) hear: Hear,
+    /// Somebody waits for this answer, so the words of the model are kept too.
+    pub(crate) words: bool,
+}
+
+impl Ear {
+    pub(crate) fn asks(&self) -> impl Iterator<Item = &'static str> {
+        [ASK].into_iter().chain(self.words.then_some(ASK_WORDS))
+    }
+}
 
 /// Where the steps of one call go: the number of its dispatch event and its
 /// worker name it.
@@ -145,11 +185,15 @@ impl Usage {
     }
 }
 
+/// What the worker of this call told until now.
+pub(crate) fn used(dir: &Path, event: usize, worker: &str) -> Option<Vec<Used>> {
+    read(&path(dir, event, worker).with_extension("used")).ok()
+}
+
 /// Write what a call used beside how it ended, if its worker told. Some tools say
 /// their model apart from that, and a row with it has all that a price needs.
 pub(crate) fn note_used(detail: &mut Value, dir: &Path, event: usize, worker: &str) {
-    let file = path(dir, event, worker).with_extension("used");
-    let Ok(mut used) = read::<Vec<Used>>(&file) else {
+    let Some(mut used) = used(dir, event, worker) else {
         return;
     };
     for row in used.iter_mut().filter(|row| row.model.is_none()) {
@@ -180,12 +224,16 @@ pub(crate) fn secrets(r: &Resource) -> Vec<(String, String)> {
 /// much never waits for a full pipe.
 pub(crate) fn record(
     pipe: PipeReader,
-    path: PathBuf,
+    ear: Ear,
     secrets: Vec<(String, String)>,
-    mut hear: Hear,
 ) -> mpsc::Receiver<()> {
     let (done, all_read) = mpsc::channel();
     let started = Instant::now();
+    let Ear {
+        path,
+        mut hear,
+        words,
+    } = ear;
     std::thread::spawn(move || {
         let _done = done;
         let mut from = BufReader::new(pipe);
@@ -204,7 +252,23 @@ pub(crate) fn record(
                 let _ = from.skip_until(b'\n');
                 continue;
             }
-            let Some(step) = crate::transport::object::<Step>(&line) else {
+            let (row, over) = if let Some(step) = crate::transport::object::<Step>(&line) {
+                // Its first line is sent at once, so that is when its clock started
+                // on ours. Another computer's own time would not help.
+                let offset = shift.unwrap_or_else(|| {
+                    let now = u64::try_from(started.elapsed().as_millis()).unwrap_or(0);
+                    now.saturating_sub(step.end.unwrap_or(step.at))
+                });
+                let over = step.n > MAX_STEPS;
+                let row = step.clean(offset, &secrets);
+                if row.is_some() {
+                    shift = Some(offset);
+                }
+                (row.map(|row| json!(row)), over)
+            } else if let Some(word) = crate::transport::object::<Word>(&line) {
+                let row = word.clean(&secrets).filter(|_| words);
+                (row.map(|row| json!(row)), false)
+            } else {
                 crate::transport::object(&line).and_then(|usage: Usage| usage.keep(&path));
                 // A line about its model. A call changes it a few times at most.
                 if let Some(Said { from, what }) = crate::transport::object(&line)
@@ -218,23 +282,9 @@ pub(crate) fn record(
                 }
                 continue;
             };
-            // Its first line is sent at once, so that is when its clock started
-            // on ours. Another computer's own time would not help.
-            let offset = shift.unwrap_or_else(|| {
-                let now = u64::try_from(started.elapsed().as_millis()).unwrap_or(0);
-                now.saturating_sub(step.end.unwrap_or(step.at))
-            });
-            let over = step.n > MAX_STEPS;
-            let Some(row) = step
-                .clean(offset, &secrets)
-                .and_then(|s| serde_json::to_string(&s).ok())
-            else {
+            let Some(row) = row.map(|row| row.to_string()).filter(|_| left > 0) else {
                 continue;
             };
-            shift = Some(offset);
-            if left == 0 {
-                continue;
-            }
             let full = over || left < row.len() + TRUNCATED.len() + 2;
             left = if full { 0 } else { left - row.len() - 1 };
             if file.is_none() {
@@ -256,9 +306,13 @@ pub(crate) fn record(
 struct Told {
     #[serde(flatten)]
     call: Call,
-    tokens: Option<u64>,
     steps: Option<Vec<Step>>,
     truncated: bool,
+    /// What the model thinks, and its answer as far as it goes. Only for the leader.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    thought: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    text: Option<String>,
 }
 
 impl Told {
@@ -267,6 +321,14 @@ impl Told {
         let raw = fs::read(path(dir, call.event, &call.worker)).ok();
         let raw = raw.map(|raw| String::from_utf8_lossy(&raw).into_owned());
         let truncated = raw.as_ref().is_some_and(|r| r.contains(TRUNCATED));
+        let (mut thought, mut text) = (String::new(), String::new());
+        for line in raw.iter().flat_map(|raw| raw.lines()) {
+            match serde_json::from_str(line) {
+                Ok(Word::Thought(more)) => thought += &more,
+                Ok(Word::Text(more)) => text += &more,
+                Err(_) => {}
+            }
+        }
         let steps = raw.map(|raw| {
             let rows = raw
                 .lines()
@@ -293,10 +355,11 @@ impl Told {
             steps
         });
         Self {
-            tokens: call.tokens,
             call,
             steps,
             truncated,
+            thought: thought.trim().into(),
+            text: crate::lead::so_far(&text),
         }
     }
 
@@ -315,7 +378,7 @@ struct Run {
 
 impl Run {
     fn load(dir: &Path, record: &Record, alive: bool) -> Self {
-        let (calls, marks) = calls(record, alive);
+        let (calls, marks) = calls(record, dir, alive);
         let calls = calls.into_iter().map(|call| Told::load(dir, call));
         Self {
             id: record.id.clone(),
@@ -639,6 +702,107 @@ pub(crate) fn evidence(state: &Path, files: &Map<String>, all: bool) -> String {
     }
 }
 
+const RECENT_RUNS: usize = 100;
+const RECENT_FILE: &str = "recent-runs.json";
+const RECENT_LOCK: &str = "recent-runs.lock";
+
+#[derive(Deserialize, Serialize)]
+struct RecentRun {
+    id: String,
+    modified: SystemTime,
+}
+
+impl RecentRun {
+    fn finished(dir: &Path, record: &Record) -> bool {
+        let id = &record.id;
+        !record.open()
+            && id.starts_with("q-")
+            && crate::spec::identifier(id).is_ok()
+            && dir.file_name().is_some_and(|name| name == id.as_str())
+    }
+}
+
+fn read_recent(path: &Path) -> Result<Vec<RecentRun>> {
+    let recent: Vec<RecentRun> = read(path)?;
+    anyhow::ensure!(
+        recent.len() <= RECENT_RUNS
+            && recent
+                .iter()
+                .all(|r| r.id.starts_with("q-") && crate::spec::identifier(&r.id).is_ok()),
+        "invalid recent run index"
+    );
+    Ok(recent)
+}
+
+fn recent_runs(state: &Path) -> Result<Vec<PathBuf>> {
+    let runs = state.join("runs");
+    let path = state.join(RECENT_FILE);
+    let recent = if let Ok(recent) = read_recent(&path) {
+        recent
+    } else {
+        let _lock = wait(&state.join(RECENT_LOCK))?;
+        match read_recent(&path) {
+            Ok(recent) => recent,
+            Err(_) => {
+                let mut dirs = run_dirs(state)?;
+                dirs.retain(|dir| {
+                    dir.file_name()
+                        .and_then(|name| name.to_str())
+                        .is_some_and(|id| id.starts_with("q-"))
+                });
+                let recent =
+                    select_recent(&dirs, since(30), RECENT_RUNS, |dir, record, modified| {
+                        RecentRun::finished(dir, &record).then_some(RecentRun {
+                            id: record.id,
+                            modified,
+                        })
+                    });
+                let _ = save(&path, &recent);
+                recent
+            }
+        }
+    };
+    Ok(recent.iter().map(|r| runs.join(&r.id)).collect())
+}
+
+pub(crate) fn remember_finished(dir: &Path, record: &Record) {
+    let Some(state) = dir
+        .parent()
+        .filter(|p| p.ends_with("runs"))
+        .and_then(Path::parent)
+    else {
+        return;
+    };
+    if !RecentRun::finished(dir, record) {
+        return;
+    }
+    let Ok(modified) = dir
+        .join("record.json")
+        .symlink_metadata()
+        .and_then(|m| m.modified())
+    else {
+        return;
+    };
+    let Ok(_lock) = wait(&state.join(RECENT_LOCK)) else {
+        return;
+    };
+    let path = state.join(RECENT_FILE);
+    // Until a reader backfills the index, the record itself is enough.
+    let Ok(mut recent) = read_recent(&path) else {
+        return;
+    };
+    recent.retain(|r| r.id != record.id);
+    recent.push(RecentRun {
+        id: record.id.clone(),
+        modified,
+    });
+    recent.sort_unstable_by(|a, b| (Reverse(a.modified), &a.id).cmp(&(Reverse(b.modified), &b.id)));
+    recent.truncate(RECENT_RUNS);
+    if save(&path, &recent).is_err() {
+        let _ = fs::remove_file(path);
+    }
+}
+
 /// A short note about the last finished job on the same files. Empty when there
 /// was none in the last month.
 pub(crate) fn last_time(state: &Path, run: &str, mission: &Mission, files: &Map<String>) -> String {
@@ -647,8 +811,13 @@ pub(crate) fn last_time(state: &Path, run: &str, mission: &Mission, files: &Map<
         .iter()
         .filter_map(|n| Some((n.clone(), files.get(n)?.clone())))
         .collect();
-    let notes = scan(state, since(30), 100, |dir, record, alive| {
-        if record.open() || record.id == run || !same_work(state, &record.id, &files) {
+    let found = AtomicBool::new(false);
+    let find = |dir: &Path, record: Record, alive| {
+        if found.load(Ordering::Relaxed)
+            || record.open()
+            || record.id == run
+            || !same_work(state, &record.id, &files)
+        {
             return None;
         }
         let mut sum = Sum::default();
@@ -656,6 +825,7 @@ pub(crate) fn last_time(state: &Path, run: &str, mission: &Mission, files: &Map<
         if sum.workers.is_empty() {
             return None;
         }
+        found.store(true, Ordering::Relaxed);
         slow.retain(|s| s.target.is_some() && s.ms() >= 10_000);
         slow.sort_by_key(|s| std::cmp::Reverse(s.ms()));
         let mut note = format!(
@@ -672,7 +842,11 @@ pub(crate) fn last_time(state: &Path, run: &str, mission: &Mission, files: &Map<
             ));
         }
         Some(note)
-    });
+    };
+    let notes = match recent_runs(state) {
+        Ok(dirs) => Ok(scan_dirs(&dirs, since(30), RECENT_RUNS, find)),
+        Err(_) => scan(state, since(30), RECENT_RUNS, find),
+    };
     let mut notes = notes.into_iter().flat_map(|(notes, ..)| notes).flatten();
     notes.next().unwrap_or_default()
 }
@@ -713,7 +887,9 @@ mod tests {
         let hear: Hear = Box::new(move |said| heard.send(said.to_vec()).unwrap());
         let secrets = vec![("KEY".to_owned(), "hunter2".to_owned())];
         let file = path(dir.path(), 0, "ann");
-        let all_read = super::record(from, file.clone(), secrets, hear);
+        let path = file.clone();
+        let words = false;
+        let all_read = super::record(from, Ear { path, hear, words }, secrets);
         writeln!(to, r#"{{"from":"settings","effort":"high"}}"#).unwrap();
         writeln!(to, r#"{{"n":1,"kind":"thinking","at":1}}"#).unwrap();
         // Neither what is hidden nor what would break a line is kept.
@@ -763,7 +939,12 @@ mod tests {
                 let (from, mut to) = std::io::pipe().unwrap();
                 let file = path(dir.path(), 0, "ann");
                 let secrets = vec![("KEY".to_owned(), "hunter2".to_owned())];
-                let all_read = super::record(from, file.clone(), secrets, Box::new(|_| ()));
+                let ear = super::Ear {
+                    path: file.clone(),
+                    hear: Box::new(|_| ()),
+                    words: false,
+                };
+                let all_read = super::record(from, ear, secrets);
                 let sent = lines.join(&b'\n');
                 to.write_all(&sent).unwrap();
                 drop(to);
