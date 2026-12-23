@@ -78,13 +78,12 @@ def end_time(label, zone, now, *, pacific=False):
 def parse(panel, now):
     require(isinstance(panel, dict))
     require(set(panel) == {"timezone", "rows", "weekly_reset", "boost_until", "claim_by"})
-    require(type(panel["timezone"]) is str and 1 <= len(panel["timezone"]) <= 96)
-    require(panel["timezone"].isprintable())
+    tz = panel["timezone"]
+    require(type(tz) is str and 1 <= len(tz) <= 96 and tz.isprintable())
     # ZoneInfo's own path check lets "../_/name" leave the time zone folder, and
     # "." or empty parts, as in "./America/New_York", open a zone under another name.
-    require("." not in panel["timezone"] and "\\" not in panel["timezone"]
-            and "//" not in panel["timezone"])
-    zone = _zone(panel["timezone"])
+    require("." not in tz and "\\" not in tz and "//" not in tz)
+    zone = _zone(tz)
     rows = panel["rows"]
     require(isinstance(rows, list) and 1 <= len(rows) <= 5)
     keys = {}
