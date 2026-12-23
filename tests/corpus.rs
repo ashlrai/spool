@@ -105,6 +105,14 @@ fn escaped_quotes_stay_inside_a_quoted_word() {
 }
 
 #[test]
+fn separator_or_end_after_quoted_text_keeps_the_whole_word() {
+    assert_eq!(odd::word(br#"{"k": "a b"}"#, 11), 6..11);
+    assert_eq!(odd::word(br#"xx "a b" yy"#, 8), 3..8);
+    assert_eq!(odd::word(br#""a b""#, 5), 0..5);
+    assert_eq!(odd::word(br#""a b""c d""#, 5), 5..10);
+}
+
+#[test]
 fn a_huge_odd_text_does_not_flood_the_log() {
     let named = |example: String| {
         let failed = std::panic::catch_unwind(|| odd::each(vec![example], |_| panic!("broke")));

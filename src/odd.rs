@@ -113,7 +113,8 @@ pub(crate) fn word(text: &[u8], at: usize) -> Range<usize> {
             escaped = true;
         } else if b == b'"' {
             if let Some(from) = open.take() {
-                if at >= from && at <= i {
+                let end = at == i + 1 && (at == text.len() || apart(&text[at]));
+                if at >= from && (at <= i || end) {
                     return from..i + 1;
                 }
             } else {
