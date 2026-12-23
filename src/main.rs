@@ -11,6 +11,7 @@ mod community;
 mod compute;
 mod contribute;
 mod cores;
+mod credit;
 mod docs;
 mod engine;
 mod factories;
@@ -324,6 +325,8 @@ enum Command {
         #[arg(long, requires = "refresh", value_name = "ID", value_delimiter = ',')]
         rolling_return: Vec<String>,
     },
+    /// Say what is left of a credit that ends, as its page shows it.
+    Credit(credit::Options),
     /// Take a usage reading as JSON on stdin.
     Observe {
         /// Reject the input if the pool changed since a collector was provisioned.
@@ -699,6 +702,7 @@ fn app(cli: Cli) -> Result<Value> {
         Command::Topology(options) => return topology::run(&pool, state, options),
         Command::Providers(options) => return providers::run(&pool, state, options),
         Command::Offers(options) => return offers::run(&pool, state, options),
+        Command::Credit(options) => return credit::run(options, &pool, state),
         Command::Status(options) => return overview::run(&pool, state, options),
         Command::Lead(options) => return lead::run(&pool, state, options),
         Command::Doctor { permissions } => {

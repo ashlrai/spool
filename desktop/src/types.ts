@@ -39,8 +39,10 @@ export type Uses = {words:string; name:string; more?:string|null; exact:boolean;
   /** One line that names this agent and no other one, if its model is known at all. */
   title?:string|null; from:Partial<Record<'model'|'effort'|'fast','tool'|'command'|'settings'|'list'|null>>}
 /** What runs out on an account and starts over, or ends. */
-export type Limit = {id:string; name:string; state:'current'|'used_up'|'old'|'started_over'|'ended'|'unread'; percent_left?:number; units_left?:number; units?:number;
+export type Limit = {id:string; name:string; state:'current'|'used_up'|'old'|'started_over'|'ended'|'unread'|'blocked'; percent_left?:number; units_left?:number; units?:number;
   resets_at?:number; ends_at?:number; read_at?:number; tried_at?:number; lasts_until_reset?:boolean; runs_out_at?:number; counted_by_spool?:boolean; note?:string; help?:string
+  /** Of a credit in dollars, and whether Spool counted on from what a person read. */
+  dollars_left?:number; dollars?:number; estimated?:boolean
   /** The workers it holds for, where that is not all of them. */
   only_for?:string[]; tightest?:boolean}
 /** What somebody pays for, was given or owns. The engine names it and its limits. */

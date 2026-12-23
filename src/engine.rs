@@ -2,7 +2,7 @@ mod handoff;
 mod refresh;
 
 use crate::{
-    cores, feedback, hands, health,
+    cores, credit, feedback, hands, health,
     inbox::Question,
     models::{
         name,
@@ -1438,6 +1438,7 @@ impl Engine<'_> {
         crate::models::annotate(self.pool, keys.iter(), &mut detail);
         rec.event(dir, "dispatch", detail)?;
         let event = rec.events.len() - 1;
+        let sent = rec.events[event]["at"].as_u64().unwrap_or(0);
         let start = Instant::now();
         let run = &rec.id;
         let request = (input, self.most(keys));
@@ -1463,7 +1464,8 @@ impl Engine<'_> {
         });
         let (mut lost, mut asked) = (None, false);
         let job = queue.and(run.strip_prefix("q-")).map(str::to_owned);
-        let (mut told, mut unexplained, mut heard) = (vec![], vec![], vec![]);
+        let (mut told, mut unexplained, mut costs) = (vec![], vec![], vec![]);
+        let mut heard = vec![];
         let ledger = Ledger::load(self.state)?;
         for ((id, key), (result, elapsed_ms, said)) in ids.iter().zip(keys).zip(results) {
             told.extend(result.signed_in().map(|works| (key, works)));
@@ -1535,6 +1537,7 @@ impl Engine<'_> {
                     rec.event(dir, "unknown", used(detail))?;
                 }
             }
+            costs.push((key, rec.events.last().and_then(credit::spent)));
         }
         let hear = |l: &mut Ledger| {
             for (key, answered) in heard {
@@ -1562,6 +1565,9 @@ impl Engine<'_> {
                 sign_ins::heard(l, self.pool, key, works);
             }
             hear(l);
+            for (key, cost) in costs {
+                l.usage.settle(self.pool, key, sent, cost, now())?;
+            }
             Ok(())
         })?;
         sign_ins::look(self.pool, self.state, unexplained.into_iter());

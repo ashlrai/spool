@@ -293,8 +293,10 @@ fn moment(stamp: &str) -> Option<u64> {
     let digit = |c: char| if c.is_ascii_digit() { '0' } else { c };
     let shape: String = stamp.chars().map(digit).collect();
     let part = |at: usize| stamp[at..at + 2].parse::<u64>().unwrap_or(0);
-    (shape == "0000-00-00T00:00:00Z" && stamp.starts_with("20"))
-        .then(|| prices::day(&stamp[..10]) * DAY + part(11) * 3600 + part(14) * 60 + part(17))
+    if shape != "0000-00-00T00:00:00Z" {
+        return None;
+    }
+    Some(prices::day(&stamp[..10])? * DAY + part(11) * 3600 + part(14) * 60 + part(17))
 }
 
 #[derive(Deserialize)]
