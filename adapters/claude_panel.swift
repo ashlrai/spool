@@ -104,23 +104,25 @@ func usage(at url: String? = nil) throws -> (area:AXUIElement, panel:AXUIElement
     // A previous reading must not answer this one.
     knownRoles.removeAll()
     knownParents.removeAll()
-    var matches = [(AXUIElement, AXUIElement, [AXUIElement])]()
     let candidates = try areas().filter { url == nil || address($0) == url }
     // A refresh must be unambiguous even when another dialog (for example a
     // confirmation) covers Usage. Do not dismiss it or reload underneath it.
     if url != nil { try check(candidates.count == 1) }
+    var dialogs = [(AXUIElement, AXUIElement)]()
     for area in candidates {
-        let dialogs = try descendants(area,findDialogs:true)
-        if url != nil { try check(dialogs.count == 1) }
-        // Drop roles and parent links from the dialog search. The next walk is the snapshot
-        // reused for the heading, meters and offers.
-        knownRoles.removeAll()
-        knownParents.removeAll()
-        for dialog in dialogs {
-            let nodes = try descendants(dialog)
-            if nodes.contains(where: { role($0) == "AXHeading" && (named($0,"Usage") || text($0,"AXValue") == "Usage") }) {
-                matches.append((area,dialog,nodes))
-            }
+        let found = try descendants(area,findDialogs:true)
+        if url != nil { try check(found.count == 1) }
+        dialogs.append(contentsOf: found.map { (area,$0) })
+    }
+    // Drop roles and parent links from the dialog search. The next walk is the snapshot
+    // reused for the heading, meters and offers.
+    knownRoles.removeAll()
+    knownParents.removeAll()
+    var matches = [(AXUIElement, AXUIElement, [AXUIElement])]()
+    for (area,dialog) in dialogs {
+        let nodes = try descendants(dialog)
+        if nodes.contains(where: { role($0) == "AXHeading" && (named($0,"Usage") || text($0,"AXValue") == "Usage") }) {
+            matches.append((area,dialog,nodes))
         }
     }
     let match = try only(matches)

@@ -493,7 +493,7 @@ FileHandle.standardOutput.write(result)
 # Elements of made-up processes are only keys here. These three functions replace
 # the ones that ask macOS, so no permission, app or window is involved.
 CLAUDE_FIXTURE = r"""
-var fields = [AXUIElement:[String:Any]](), page = AXUIElementCreateApplication(900_000)
+var fields = [AXUIElement:[String:Any]](), page = AXUIElementCreateApplication(900_000), extraPages = [AXUIElement]()
 var reads = [AXUIElement:Int](), childReads = [AXUIElement:Int](), pressed = [AXUIElement](), modal = page
 func press(_ b: AXUIElement, _ area: AXUIElement) throws {
     pressed.append(b)
@@ -507,7 +507,7 @@ func attr(_ node: AXUIElement, _ key: String) -> CFTypeRef? {
     if key == "AXChildren" { childReads[node,default:0] += 1 }
     return fields[node]?[key] as CFTypeRef?
 }
-func areas(_ site: UsageSite = .claude) throws -> [AXUIElement] { [page] }
+func areas(_ site: UsageSite = .claude) throws -> [AXUIElement] { [page] + extraPages }
 
 func node(_ role: String, _ values: [String:Any] = [:], _ items: [AXUIElement] = []) -> AXUIElement {
     let me = AXUIElementCreateApplication(900_001 + pid_t(fields.count))
@@ -570,6 +570,17 @@ for _ in 0..<24 { spare.append(node("AXStaticText",["AXValue":"Spare"])) }
 reads = [:]
 precondition(rows([week],[note]+spare) == [week])
 precondition(reads[note] == 2 && spare.allSatisfy { reads[$0] == 2 })
+// Another permitted Claude tab after Usage must not clear its snapshot.
+let blank = node("AXWebArea",["AXURL":URL(string:"https://claude.ai/new")!])
+let other = node("AXGroup",["AXSubrole":"AXApplicationDialog"],[node("AXHeading",["AXTitle":"Settings"])])
+let settings = node("AXWebArea",["AXURL":URL(string:"https://claude.ai/new")!],[other])
+for sibling in [blank,settings] {
+    precondition(permitted(sibling))
+    extraPages = [sibling]
+    reads = [:]
+    precondition((try? View())?.rows == [week] && reads[note] == 2)
+}
+extraPages = []
 // A page that says it is loading can show 0% before the real number.
 fields = [:]
 _ = rows([week])
