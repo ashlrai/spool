@@ -164,7 +164,7 @@ fn with_verified<T>(
     let lock = dir.join("lock");
     regular(&lock)?;
     let guard = fs::File::open(lock)?;
-    share(&guard).context("run is busy")?;
+    share(&guard).context("run is busy; wait for it to finish, then try again")?;
     let path = dir.join("record.json");
     regular(&path)?;
     let rec: Record = read(&path)?;

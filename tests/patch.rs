@@ -139,6 +139,11 @@ fn export_uses_the_supplied_pool_and_source_from_an_unrelated_directory() {
     let busy = export();
     assert_eq!(busy.status.code(), Some(2));
     assert!(busy.stdout.is_empty());
+    let error = String::from_utf8(busy.stderr).unwrap();
+    assert!(
+        error.contains("wait for it to finish, then try again"),
+        "{error}"
+    );
     drop(lock);
     let result = export();
     assert!(result.status.success());
