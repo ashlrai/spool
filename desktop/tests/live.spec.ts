@@ -30,7 +30,7 @@ test('the live view shows a call as it happens, how it ended, and opens the job'
 
   const card=page.getByLabel('Working now').getByRole('listitem')
   await soon(page,expect=>expect(card).toContainText('held-job'))
-  await expect(page.getByRole('status').first()).toContainText('1 agent is working now')
+  await expect(page.getByRole('status').first()).toHaveText('1 agent at work')
   // The window gets every field of every call, not the short report for agents.
   const feed=()=>native.invoke<Activity>({token,request:{op:'activity',minutes:60}})
   expect((await feed()).runs[0].calls[0]).toMatchObject({end:null,elapsed_ms:null})
@@ -67,11 +67,12 @@ test('the live view shows a call as it happens, how it ended, and opens the job'
   const [failed,passed]=await Promise.all(['failed','passed'].map(k=>page.locator('.lanePlot .call.'+k).boundingBox()))
   expect(failed!.y+failed!.height<=passed!.y||failed!.x+failed!.width<=passed!.x).toBe(true)
   const story=page.locator('.story')
-  await expect(story.locator('li').first()).toContainText('held-job passed its checks')
-  await expect(story).toContainText('held-job failed its checks on attempt 1')
+  await expect(story.locator('li').first()).toContainText(/held-job.*Passed its checks/)
+  await expect(story).toContainText(/held-job.*Failed its checks on attempt 1/)
   // Each result says whose work it was, and no line repeats it.
   await expect(story.locator('li',{hasText:'Local model'})).toHaveCount(2)
   await expect(story.locator('li')).toHaveCount(2)
+  await expect(page.locator('.liveView .intro')).toContainText('2 calls in the last hour. 1 passed the checks, 1 failed.')
   await shot(page,'live-done')
   // The feed carries what happened, never what was said.
   const [run]=(await feed()).runs
