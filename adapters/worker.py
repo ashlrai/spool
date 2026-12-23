@@ -222,12 +222,13 @@ class Steps:
     """Tells the engine what the agent does while it works, as short JSON lines
     on stderr. Only when asked, and never what was read, written or said: a step
     is a kind, its times, and the name of a file or program. The last line for a
-    number is the one that counts. See docs/protocol.md."""
+    number is the one that counts. Lines without a number name the model. See
+    docs/protocol.md."""
 
     def __init__(self):
         self.on = os.environ.pop("LC_SPOOL_TRACE", None) == "1"
         self.start, self.room = time.monotonic(), os.sep
-        self.count, self.open, self.changed, self.edits, self.calls = 0, {}, [], set(), {}
+        self.count, self.open, self.changed, self.edits, self.calls, self.model = 0, {}, [], set(), {}, None
         self.begin("model", "waiting")
         self.flush()
 
@@ -252,9 +253,17 @@ class Steps:
             if "n" not in step:
                 self.count += 1
                 step["n"] = self.count
-            line = json.dumps({k: v for k, v in step.items() if v is not None and v is not False}, separators=(",", ":"))
-            with suppress(OSError):
-                os.write(2, line.encode() + b"\n")
+            self.write({k: v for k, v in step.items() if v is not None and v is not False})
+
+    def write(self, line):
+        with suppress(OSError):
+            os.write(2, json.dumps(line, separators=(",", ":")).encode() + b"\n")
+
+    def tell(self, source="tool", **said):
+        """What the agent works with: its model, its effort, and whether it is fast."""
+        said = {k: v for k, v in said.items() if isinstance(v, (str, bool)) and v != ""}
+        if self.on and said:
+            self.write({"from": source, **said})
 
     def close(self):
         for key in list(self.open):
@@ -302,6 +311,9 @@ class Steps:
     def feed(self, event):
         """One event from Claude Code, Codex, Grok, Antigravity or `acp`."""
         kind, part = event.get("type"), event.get("subtype")
+        if part == "init":
+            self.model, fast = event.get("model"), event.get("fast_mode_state")
+            self.tell(model=self.model, effort=event.get("effort"), fast=fast and fast == "on")
         if "jsonrpc" in event:
             acp_step(self, event)
         elif event.get("event") == "step_update":
@@ -321,6 +333,11 @@ class Steps:
             self.begin("model", "waiting")
         elif kind in ("assistant", "user") and isinstance(event["message"].get("content"), list):
             message = event["message"]
+            # It can go on with another model. A message of the program itself has none.
+            model = message.get("model")
+            if model and model[0] != "<" and model != (self.model or "").replace("[1m]", ""):
+                self.model = model
+                self.tell(model=model)
             tokens = message.get("usage", {}).get("output_tokens") if message.get("stop_reason") else None
             for block in message["content"]:
                 if block["type"] == "tool_use":
@@ -656,7 +673,9 @@ def api_request(args, task, role):
         require(response.status == 200, f"provider HTTP {response.status}")
         raw = response.read(LIMIT + 1)
         require(len(raw) <= LIMIT, "provider output too large")
-        return api_result(provider, decode(raw), strict=args.replace and role == "writer")
+        data = decode(raw)
+        args.steps.tell(model=data.get("model"))
+        return api_result(provider, data, strict=args.replace and role == "writer")
     finally:
         conn.close()
 
@@ -1251,9 +1270,29 @@ def stream_reply(provider, output):
     return said, tokens
 
 
+def own_settings(args, room, env):
+    """What the agent's settings say about its model, where this call loads them.
+    Nothing else is taken from these files."""
+    if args.provider == "grok" and not args.model:
+        text = (Path(env.get("GROK_HOME") or Path(env["HOME"], ".grok")) / "config.toml").read_text(encoding="utf-8")
+        (part,) = re.findall(r"(?ms)^\[models\][ \t]*$(.*?)(?=^\[|\Z)", text)
+        found = dict(re.findall(r"""(?m)^(\w+)[ \t]*=[ \t]*["']([^"'\n]+)["']""", part))
+        return {"model": found.get("default"), "effort": found.get("default_reasoning_effort")}
+    if args.provider == "claude" and args.project:
+        level = env.get("CLAUDE_CODE_EFFORT_LEVEL")
+        for folder in (room / ".claude", Path(env.get("CLAUDE_CONFIG_DIR") or Path(env["HOME"], ".claude"))):
+            for name in ("settings.local.json", "settings.json"):
+                with suppress(OSError, ValueError, AttributeError):
+                    level = level or json.loads((folder / name).read_text(encoding="utf-8")).get("effortLevel")
+        return {"effort": level if level not in ("auto", "unset") else None}
+    return {}
+
+
 def run_cli(args, argv, prompt, cwd, env, tmp):
     if args.provider in ANY:
         return run_any(args, prompt.decode(), cwd, env, tmp)
+    with suppress(Exception):  # Only people read it. The call goes on without.
+        args.steps.tell("settings", **own_settings(args, Path(cwd), env))
     if args.provider == "grok":
         # Its windows can share a background service, which goes on without this call.
         env = {**env, "GROK_SHARED_DAEMON": "0"}
@@ -1605,6 +1644,11 @@ def acp_call(calls, change):
 def acp_step(steps, message):
     """What the agent does, as Spool's steps. The title of a tool call can quote
     anything, so only its kind, a file and what command_step keeps are told."""
+    given = message.get("result") or message.get("params", {}).get("update") or {}
+    for option in given.get("configOptions") or ():
+        part = {"model": "model", "thought_level": "effort"}.get(option.get("category"))
+        if part:
+            steps.tell(**{part: option.get("currentValue")})
     if message.get("method") != "session/update":
         return
     change = message["params"]["update"]

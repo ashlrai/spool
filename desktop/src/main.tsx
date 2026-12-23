@@ -55,6 +55,7 @@ function Navigation({app,state,customize}:{app:App;state:LayoutState;customize:(
       </button>})}
     </div>
     <Pool app={app} state={state}/>
+    <div className="push"/>
     <div className="railTools">{tools.map(([name,Icon,run],i)=>
       <button key={i} className="iconButton" id={i===2?'customize':undefined} aria-label={name} title={name} onClick={run}><Icon size={17}/>{i===3&&updates>0&&<Dot tone="blue"/>}</button>)}</div>
     <Mode app={app}/>

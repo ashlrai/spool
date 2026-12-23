@@ -3,6 +3,7 @@
 //! a file or program are kept, beside the run's record, never what was said.
 use crate::{
     activity::{Call, MAX_RUNS, scan, trace as calls},
+    models::name::{Said, Use},
     show::hides,
     spec::{Map, Mission, Pool, Resource, hash, read},
     store::{Record, now, past_run},
@@ -98,20 +99,26 @@ impl Step {
             }
             None => None,
         };
-        self.target = self.target.and_then(|t| {
-            let mut out = Vec::new();
-            vault::scrub(t.as_bytes(), &mut out, secrets);
-            String::from_utf8(out)
-                .ok()
-                .filter(|t| !t.trim().is_empty() && t.chars().count() <= 160)
-                .filter(|t| !t.contains(|c: char| c.is_control() || hides(c)))
-        });
+        self.target = self.target.and_then(|t| shown(&t, secrets));
         self.digest = self
             .digest
             .filter(|d| !d.is_empty() && d.len() <= 16 && d.bytes().all(|b| b.is_ascii_hexdigit()));
         Some(self)
     }
 }
+
+/// A short text of a program, without the values it must not repeat.
+pub(crate) fn shown(text: &str, secrets: &[(String, String)]) -> Option<String> {
+    let mut out = Vec::new();
+    vault::scrub(text.as_bytes(), &mut out, secrets);
+    String::from_utf8(out)
+        .ok()
+        .filter(|t| !t.trim().is_empty() && t.chars().count() <= 160)
+        .filter(|t| !t.contains(|c: char| c.is_control() || hides(c)))
+}
+
+/// Told of all that a worker has said about its model so far.
+pub(crate) type Hear = Box<dyn FnMut(&[Said]) + Send>;
 
 /// Where the steps of one call go: the number of its dispatch event and its
 /// worker name it.
@@ -142,6 +149,7 @@ pub(crate) fn record(
     pipe: PipeReader,
     path: PathBuf,
     secrets: Vec<(String, String)>,
+    mut hear: Hear,
 ) -> mpsc::Receiver<()> {
     let (done, all_read) = mpsc::channel();
     let started = Instant::now();
@@ -149,6 +157,7 @@ pub(crate) fn record(
         let _done = done;
         let mut from = BufReader::new(pipe);
         let (mut file, mut shift, mut left) = (None, None, MAX_FILE);
+        let mut said = Vec::new();
         loop {
             let mut line = Vec::new();
             if !matches!(
@@ -163,6 +172,16 @@ pub(crate) fn record(
                 continue;
             }
             let Some(step) = crate::transport::object::<Step>(&line) else {
+                // A line about its model. A call changes it a few times at most.
+                if let Some(Said { from, what }) = crate::transport::object(&line)
+                    && said.len() < 16
+                {
+                    let what = what.shown(|text| shown(text, &secrets));
+                    if what != Use::default() {
+                        said.push(Said { from, what });
+                        hear(&said);
+                    }
+                }
                 continue;
             };
             // Its first line is sent at once, so that is when its clock started
@@ -603,6 +622,39 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_worker_names_its_model_between_its_steps() {
+        let dir = tempfile::tempdir().unwrap();
+        let (from, mut to) = std::io::pipe().unwrap();
+        let (heard, all) = mpsc::channel();
+        let hear: Hear = Box::new(move |said| heard.send(said.to_vec()).unwrap());
+        let secrets = vec![("KEY".to_owned(), "hunter2".to_owned())];
+        let file = path(dir.path(), 0, "ann");
+        let all_read = super::record(from, file.clone(), secrets, hear);
+        writeln!(to, r#"{{"from":"settings","effort":"high"}}"#).unwrap();
+        writeln!(to, r#"{{"n":1,"kind":"thinking","at":1}}"#).unwrap();
+        // Neither what is hidden nor what would break a line is kept.
+        writeln!(to, r#"{{"model":"hunter2\u0007","effort":"\u202e"}}"#).unwrap();
+        for _ in 0..20 {
+            writeln!(
+                to,
+                r#"{{"from":"tool","model":"claude-opus-5-6","fast":true}}"#
+            )
+            .unwrap();
+        }
+        drop(to);
+        all_read.recv().unwrap_err();
+        let said: Vec<_> = all.iter().collect();
+        assert_eq!(said.len(), 16);
+        let last = serde_json::to_value(&said[1]).unwrap();
+        assert_eq!(
+            last,
+            json!([{"from":"settings","effort":"high"},
+                {"from":"tool","model":"claude-opus-5-6","fast":true}])
+        );
+        assert_eq!(fs::read_to_string(file).unwrap().lines().count(), 1);
+    }
+
+    #[test]
     fn odd_steps_are_dropped_or_kept_within_limits() {
         let dir = tempfile::tempdir().unwrap();
         let record: Record = serde_json::from_value(json!({
@@ -627,7 +679,7 @@ mod tests {
                 let (from, mut to) = std::io::pipe().unwrap();
                 let file = path(dir.path(), 0, "ann");
                 let secrets = vec![("KEY".to_owned(), "hunter2".to_owned())];
-                let all_read = super::record(from, file.clone(), secrets);
+                let all_read = super::record(from, file.clone(), secrets, Box::new(|_| ()));
                 let sent = lines.join(&b'\n');
                 to.write_all(&sent).unwrap();
                 drop(to);

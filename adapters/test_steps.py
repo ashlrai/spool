@@ -1,10 +1,12 @@
 """What an agent did during a call, told as short steps and never as content."""
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 
 import worker
@@ -116,7 +118,9 @@ class StepTests(unittest.TestCase):
         done = subprocess.run([sys.executable, "-I", WORKER, provider, "--allow-remote", *more], input=json.dumps(request),
                               env=env, capture_output=True, text=True, timeout=60)
         self.raw = done.stderr
-        last = {step["n"]: step for step in map(json.loads, filter(lambda line: line[0] == "{", done.stderr.splitlines()))}
+        rows = [json.loads(line) for line in done.stderr.splitlines() if line[0] == "{"]
+        self.said = [row for row in rows if "n" not in row]
+        last = {step["n"]: step for step in rows if "n" in step}
         return done, sorted(last.values(), key=lambda step: (step["at"], step["n"]))
 
     def test_each_agent_with_tools_tells_the_same_story(self):
@@ -141,6 +145,62 @@ class StepTests(unittest.TestCase):
                 for private in ("hunter2", "hidden", "--key", str(self.home)):
                     self.assertNotIn(private, self.raw)
                 self.assertNotIn("LC_SPOOL_TRACE", json.loads((self.home / "seen").read_text())[1])
+
+    def test_the_model_is_told_as_soon_as_the_tool_names_it(self):
+        def by(model, **more):
+            line = claude({"type": "text", "text": REPLY}, **more)
+            return {**line, "message": {**line["message"], "model": model}}
+
+        (self.home / ".claude").mkdir()
+        (self.home / ".claude/settings.json").write_text(json.dumps({"effortLevel": "xhigh", "apiKeyHelper": "hunter2"}))
+        init = {**CLAUDE[0], "model": "claude-opus-5-6[1m]", "fast_mode_state": "on"}
+        lines = [init, by("claude-opus-5-6"), by("<synthetic>"), by("claude-haiku-5-5", parent_tool_use_id="c"),
+                 by("claude-sonnet-5-6"), {**CLAUDE[-1], "result": REPLY}]
+        self.call("claude", lines, "--project", str(self.repo))
+        first, other = {"from": "tool", "model": init["model"], "fast": True}, {"from": "tool", "model": "claude-sonnet-5-6"}
+        self.assertEqual(self.said, [{"from": "settings", "effort": "xhigh"}, first, other])
+        self.assertNotIn("hunter2", self.raw)
+        # What is set for the project comes before what is set for everything.
+        (self.repo / ".claude").mkdir()
+        (self.repo / ".claude/settings.json").write_text(json.dumps({"effortLevel": "low"}))
+        for words in (["add", "-A"], ["-c", "user.name=a", "-c", "user.email=a@b", "-c", "commit.gpgsign=false", "commit", "-qm", "Settings"]):
+            subprocess.run(["git", *words], cwd=self.repo, check=True)
+        self.call("claude", lines, "--project", str(self.repo))
+        self.assertEqual(self.said[0], {"from": "settings", "effort": "low"})
+
+    def test_the_settings_of_a_tool_count_only_where_a_call_loads_them(self):
+        (self.home / ".grok").mkdir()
+        (self.home / ".grok/config.toml").write_text(
+            '[ui]\ndefault = "hunter2"\n[models]\ndefault = "grok-4.7"\ndefault_reasoning_effort = "high"\n[mcp]\ndefault = "hunter2"\n')
+        lines = [GROK[0], claude({"type": "text", "text": REPLY}), {**GROK[-1], "result": REPLY}]
+        self.call("grok", lines)
+        self.assertEqual(self.said, [{"from": "settings", "model": "grok-4.7", "effort": "high"}])
+        self.call("grok", lines, "--model", "grok-4.6")
+        self.assertEqual(self.said, [])
+        # Spool starts Codex without the settings of its user.
+        (self.home / ".codex").mkdir()
+        (self.home / ".codex/config.toml").write_text('model = "gpt-6.1-sol"\nmodel_reasoning_effort = "xhigh"\n')
+        self.call("codex", [*CODEX[:2], item("completed", id="e", type="agent_message", text=REPLY), CODEX[-1]])
+        self.assertEqual(self.said, [])
+
+    def test_a_server_can_name_the_model_behind_an_alias(self):
+        class Server(BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                body = json.dumps({"model": "qwen3.8-27b", "choices": [{"finish_reason": "stop", "message": {"content": REPLY}}]}).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_):
+                pass
+
+        server = HTTPServer(("127.0.0.1", 0), Server)
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.handle_request, daemon=True).start()
+        self.call("local", [], "--model", "fast", "--port", str(server.server_port))
+        self.assertEqual(self.said, [{"from": "tool", "model": "qwen3.8-27b"}])
 
     def test_a_call_without_tools_is_waiting_thinking_and_replying(self):
         text = {"type": "text", "text": REPLY}

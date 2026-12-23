@@ -1,8 +1,8 @@
 import { identityMark, workerMarks } from './brands/catalog'
 import { owners, type Owner } from './layout'
-import { about, blockedBy, elapsed, formatNum, lastUsed, limitedUntil, meterName, modelName, modeOf, modes, otherCapabilities, percent, pretty, readingValid, targetLabel, time, workerName, workerState, type Mode } from './model'
+import { about, blockedBy, elapsed, formatNum, lastUsed, limitedUntil, meterName, modelName, modeOf, modes, otherCapabilities, ownName, percent, pretty, readingValid, targetLabel, time, workerName, workerState, type Mode } from './model'
 import { hostName, loginOf, nameOf } from './names'
-import type { Reading, Snapshot, TopologyNode, TopologyReport, Worker, WorkerInfo } from './types'
+import type { Reading, Snapshot, TopologyNode, TopologyReport, Uses, Worker, WorkerInfo } from './types'
 
 // One list of all that can do work here: the workers jobs are sent to, and
 // what was only found on a computer. The fleet map draws from the same rows.
@@ -16,6 +16,8 @@ export type Row={
   mode:Mode;state:string;until?:number|null;left?:Left
   /** What keeps it from working, or what helps, in a few words. */
   why?:string
+  /** Who pays for it, and what it works with now. */
+  account?:string;uses?:Uses
   /** A worker of this pool. Anything else is a node of the topology report. */
   worker?:string;node?:TopologyNode;disabled?:boolean;words:string[]
 }
@@ -32,7 +34,7 @@ function kindOf(w:WorkerInfo):Kind{
 function toolOf(id:string,w:WorkerInfo&Partial<Worker>){
   if(w.target)return targetLabel(w.target)
   if(w.provider)return w.provider==='claude'?'Claude Code':nameOf(w.provider)
-  return w.kind==='local_api'?'Local server':workerName(id)
+  return w.kind==='local_api'?'Local server':ownName(id)
 }
 /** A credit is gone when its window ends. A plan starts over. */
 export const isCredit=(id:string,r:Reading)=>!r.reset_at||!!r.grant_check||id.endsWith('-grant')
@@ -62,10 +64,10 @@ function workers(s:Snapshot):Row[]{
   return [...Object.entries(s.workers),...Object.entries(s.disabled_workers)].map(([id,w])=>{
     const on=Object.hasOwn(s.workers,id)?s.workers[id]:null
     const kind=kindOf(w),mark=workerMarks(id,w.provider??w.tool,w.model).tool??id,tool=toolOf(id,w)
-    const model=w.model&&modelName(w.model),state=on?workerState(s,id,on):'Off',owner=w.billing==='local'||kind==='local'?'local':makers[identityMark(w.provider,id)??'']??'other'
-    return {key:'worker:'+id,name:workerName(id),kind,owner,mark,tool,host:hostName(w.peer),model,detail:model??(on?.channel?'Awaiting qualification':on?.target?targetLabel(on.target):null),
+    const uses=w.uses??undefined,model=uses?.words??(w.model&&modelName(w.model)),state=on?workerState(s,id,on):'Off',owner=w.billing==='local'||kind==='local'?'local':makers[identityMark(w.provider,id)??'']??'other'
+    return {key:'worker:'+id,name:workerName(id),kind,owner,mark,tool,host:hostName(w.peer),model,uses,account:w.account??undefined,detail:model??(on?.channel?'Awaiting qualification':on?.target?targetLabel(on.target):null),
       mode:modeOf(state),state,until:on&&state==='Limited'?limitedUntil(s,on):null,why:on?why(s,id,on)[0]:'In the pool file',left:leftOf(s,w),worker:id,disabled:!on,
-      words:[id,w.group,...on?otherCapabilities(on):[],on?.target?.accelerator??'',on?.channel??'']}
+      words:[id,w.group,w.account??'',w.model??'',uses?.model??'',...on?otherCapabilities(on):[],on?.target?.accelerator??'',on?.channel??'']}
   })
 }
 

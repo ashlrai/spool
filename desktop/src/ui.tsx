@@ -3,7 +3,7 @@ import { createContext, useContext, useLayoutEffect, useRef, useState, type Reac
 import { flushSync } from 'react-dom'
 import { Check, ChevronRight, CircleDot, Command, LoaderCircle, Monitor, Network, Search, X, type LucideIcon } from 'lucide-react'
 import { why } from './inventory'
-import { agentColor, jobState, pretty, workerName, workerState } from './model'
+import { agentColor, jobState, pretty, usesOf, workerName, workerState, worksWith } from './model'
 import type { Snapshot } from './types'
 import type { App } from './useSpool'
 
@@ -48,6 +48,21 @@ export function WorkerNames({ids}:{ids:string[]}){
 }
 export function WorkerLabel({id}:{id:string|null|undefined}){
   return id?<span className="inlineName"><WorkerMark id={id} size={19}/><span>{workerName(id)}</span></span>:<span className="secondary">Unassigned</span>
+}
+/** Who works and with what: the account first, then the model it runs just now. */
+export function AgentLabel({id}:{id:string}){
+  const workers=useContext(Workers),account=Object.hasOwn(workers,id)?workers[id].account:null
+  return <span className="agentLabel"><WorkerMark id={id} size={22}/><span><b>{account??workerName(id)}</b>{account&&<ModelLine id={id}/>}</span></span>
+}
+/** The model of an agent has the mark of the model, and the exact ID for who points at it. */
+export function ModelLine({id}:{id:string}){
+  const uses=usesOf(id)
+  return <small className="modelLine" title={uses?.model??undefined}>{uses?.mark&&<Brand id={uses.mark} size={12}/>}<span>{worksWith(id)}</span></small>
+}
+/** The thread around a mark is as long as what is left. Without a number there are only the stitches. */
+export function RingThread({left,twin}:{left?:number|null;twin?:boolean}){
+  return <svg className="ringThread" viewBox="0 0 36 36" aria-hidden="true">{(twin?[17,14]:[16]).map(r=><g key={r}><circle className={left==null?'unread':''} cx="18" cy="18" r={r}/>
+    {!!left&&<circle className="left" cx="18" cy="18" r={r} pathLength="100" strokeDasharray={left+' 100'}/>}</g>)}</svg>
 }
 export function Dot({tone}:{tone:string}){return <i className={'dot '+tone} aria-hidden/>}
 export function Status({state}:{state:string}){

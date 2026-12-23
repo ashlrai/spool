@@ -13,6 +13,7 @@ fn spool(root: &Path, args: &[&str], input: &Value) -> Result<Value, String> {
         .args(args)
         .current_dir(root)
         .env("HOME", root)
+        .env("XDG_CONFIG_HOME", root.join("config"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -114,4 +115,27 @@ fn what_was_in_the_way_of_duet_is_said_until_its_page_is_read() {
     assert_eq!(limits[0]["note"], "Its 24 hours start with the first use.");
     let kept: Value = serde_json::from_slice(&fs::read(&ledger).unwrap()).unwrap();
     assert!(kept["claude_page"].is_null());
+}
+
+#[test]
+fn a_plan_without_its_key_says_which_one_until_the_vault_has_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (mut pool, key) = (pool(), "ZAI_CODING_PLAN_KEY");
+    pool["windows"]["glm-week"] = pool["windows"]["claude-week"].clone();
+    pool["groups"]["glm"] =
+        json!({"billing":"subscription","slots":1,"limit":9,"windows":["glm-week"]});
+    pool["resources"]["glm"] = json!({"group":"glm","command":["false"],"units":1,
+        "context_bytes":4096,"disabled":true,"env":[key]});
+    fs::write(root.join("pool.json"), pool.to_string()).unwrap();
+    let says = || {
+        let usage = spool(root, &["usage"], &Value::Null).unwrap();
+        let mut rows = usage["accounts"].as_array().unwrap().iter();
+        let row = rows.find(|row| row["name"] == "GLM Lite").unwrap();
+        ["state", "needs_key", "fix"].map(|part| row[part].clone())
+    };
+    assert_eq!(says(), [json!("needs_key"), json!(key), json!("key")]);
+    let made_up = json!(1234567890123456u64);
+    spool(root, &["vault", "set", key, "--for", "api.z.ai"], &made_up).unwrap();
+    assert_eq!(says(), [json!("off"), Value::Null, json!("turn_on")]);
 }

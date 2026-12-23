@@ -1,5 +1,5 @@
 import names from './labels.json'
-import type { ExecutionTarget, Job, Page, Reading, Snapshot, Worker, Workspace } from './types'
+import type { ExecutionTarget, Job, Page, Reading, Snapshot, Uses, Worker, Workspace } from './types'
 
 // The item in the menu bar reads the same file, so both use the same names.
 const {workers:providers,meters:labels}: Record<string,Record<string,string>> = names
@@ -8,12 +8,28 @@ export function plain(text:string){return text.replace(/[\u061c\u200e\u200f\u202
 /** The exact arguments, with quotes where the parts would not be clear. */
 export const commandLine=(argv:string[])=>plain(argv.map(arg=>/^[\w@%+=:,./-]+$/.test(arg)?arg:JSON.stringify(arg)).join(' '))
 export function pretty(id:string){return id.replace(/[_-]/g,' ').replace(/^./,s=>s.toUpperCase())}
-/** Several of one kind say which they are: "devin-air" is Devin · Air, and "studio-qwen" is Qwen · Studio. */
-export function workerName(id:string){
+// What the engine says that each agent works with. It is learned with every
+// snapshot, so an agent has the same name in every view.
+let known=new Map<string,Uses|null|undefined>(),from:Snapshot|null=null
+export function learnNames(s:Snapshot|null){
+  if(s===from)return
+  from=s
+  known=new Map(Object.entries({...s?.disabled_workers,...s?.workers}).map(([id,w])=>[id,w.uses]))
+}
+export const usesOf=(id:string)=>known.get(id)??undefined
+/** What an agent works with. Without that, its own name has to tell it from the others of its account. */
+export function worksWith(id:string){
+  const uses=usesOf(id)
+  return uses?.title??workerName(id)+(uses?', model not known yet':'')
+}
+/** The name of an agent in its pool. Several of one kind say which they are: "devin-air" is Devin · Air, and "studio-qwen" is Qwen · Studio. */
+export function ownName(id:string){
   if(Object.hasOwn(providers,id))return providers[id]
   const words=id.split('-'),of=(kind:string,own:string[])=>own.join('')&&Object.hasOwn(providers,kind)&&providers[kind]+' · '+pretty(own.join('-'))
   return of(words[0],words.slice(1))||of(words[words.length-1],words.slice(0,-1))||id
 }
+/** An agent is called by its model, in full, as soon as that is known. */
+export const workerName=(id:string)=>usesOf(id)?.title??ownName(id)
 /** A sentence from Spool, with each agent called by the name the app shows. */
 export function named(text:string,s:Snapshot){
   return text.replace(/[\w-]+/g,id=>Object.hasOwn(s.workers,id)||Object.hasOwn(s.actions,id)?workerName(id):id)

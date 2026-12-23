@@ -79,6 +79,8 @@ kbd{height:20px;background:var(--float);border:1px solid var(--edge);border-radi
   align-items:center;gap:2px;font-size:11px;color:var(--soft);font-family:inherit}
 .push{flex:1}
 .between,.inlineName,.miniHeader,.sectionHead,.filterRow,.inlineCheck,.jobMeta{display:flex;align-items:center;gap:9px}
+.modelLine{display:flex;align-items:center;gap:5px;min-width:0}
+.modelLine>span:last-child{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .between,.filterRow,.sectionHead{justify-content:space-between}
 .between{min-width:0}
 .secondary,.caption{color:var(--soft);font-size:12px}

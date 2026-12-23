@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
 import { Ellipsis } from 'lucide-react'
-import { ahead, arranged, remark, resting, said, share, spoken, stateOf, tightest } from './accounts'
+import { ahead, arranged, helpFor, later, remark, resting, roughly, said, share, spoken, stateOf, tightest } from './accounts'
 import { Brand } from './brands'
 import { PoolSettings, useSort } from './Customize'
 import type { LayoutState } from './layout'
@@ -8,15 +8,19 @@ import { duration, elapsed, formatNum, jobName, jobsOf, workerName, workerState 
 import { hostIn, hostName, loginOf } from './names'
 import { beside, useTip } from './Tip'
 import type { Account, Limit, Snapshot } from './types'
+import { RingThread } from './ui'
 import type { App } from './useSpool'
 import './pool.css'
+
+/** Without what the group already says. */
+const short=(a:Account)=>a.name.replace(/ (subscription|organization)\b/,'')
 
 /** What this factory draws from, always in sight: every account with what is left and when it starts over. */
 export function Pool({app,state}:{app:App;state:LayoutState}){
   const {pool}=state.layout,{mini}=state
   const {groups,ids,groupOf,set}=arranged(app,state)
   const [at,setAt]=useState(''),[open,setOpen]=useState(false)
-  const root=useRef<HTMLElement>(null),menu=useRef<HTMLDivElement>(null)
+  const root=useRef<HTMLElement>(null),menu=useRef<HTMLDivElement>(null),list=useRef<HTMLDivElement>(null),[cut,setCut]=useState(false)
   const {drag,row,place}=useSort(ids,order=>set({order}),groupOf)
   const shown=ids.filter(id=>!pool.hidden.includes(id)),stop=shown.includes(at)?at:shown[0]
   const find=(what:string)=>root.current!.querySelector<HTMLElement>(what)!
@@ -24,10 +28,25 @@ export function Pool({app,state}:{app:App;state:LayoutState}){
   useEffect(()=>{
     if(!open)return
     const outside=(e:PointerEvent)=>{if(!(e.target as Element).closest('.poolHead,.poolMenu'))setOpen(false)}
-    window.addEventListener('pointerdown',outside);return()=>window.removeEventListener('pointerdown',outside)
+    // Safari leaves a clicked button without focus, so the menu itself would not hear this key.
+    const escape=(e:globalThis.KeyboardEvent)=>{if(e.key==='Escape'){e.stopPropagation();setOpen(false);find('.poolHead button').focus()}}
+    window.addEventListener('pointerdown',outside);window.addEventListener('keydown',escape,true)
+    return()=>{window.removeEventListener('pointerdown',outside);window.removeEventListener('keydown',escape,true)}
   },[open])
+  const names=groups.map(g=>g.name).join(),{accounts}=app.snapshot??{}
+  useLayoutEffect(()=>{
+    if(!list.current)return
+    const box=list.current,watch=new ResizeObserver(()=>setCut(box.scrollHeight>box.clientHeight+1))
+    for(const el of [box,...box.children])watch.observe(el)
+    return()=>watch.disconnect()
+  },[names,!accounts])
   // An older engine has no list.
-  if(!app.snapshot?.accounts)return <div className="push"/>
+  if(!accounts)return null
+  /** Where something happens first, for when not all of it is in sight. */
+  const first=(key:'runs_out_at'|'resets_at')=>accounts.filter(a=>shown.includes(a.id)).flatMap(a=>a.limits.map(l=>({a,at:l[key]??0})))
+    .filter(({at})=>at>app.now).sort((x,y)=>x.at-y.at)[0]
+  // All groups share the columns, so only the first one with numbers names them.
+  const top=groups.find(g=>g.name!==later&&g.accounts.some(a=>a.limits.length&&shown.includes(a.id)))
   function keys(e:KeyboardEvent){
     const i=shown.indexOf(stop),to=({ArrowDown:i+1,ArrowUp:i-1,Home:0,End:shown.length-1} as Record<string,number>)[e.key]
     if(to===undefined||!(e.target as Element).matches('.account'))return
@@ -37,16 +56,18 @@ export function Pool({app,state}:{app:App;state:LayoutState}){
     if(e.altKey)place(stop,next)
     else find(`[data-account="${CSS.escape(next)}"]`).focus()
   }
-  return <section className="pool" aria-label="Resource pool" ref={root} onKeyDown={e=>{if(e.key==='Escape'&&open){e.stopPropagation();setOpen(false);find('.poolHead button').focus()}}}>
-    {/* Safari leaves a clicked button without focus. Escape has to reach this menu. */}
+  return <section className="pool" aria-label="Resource pool" ref={root}>
     <header className="poolHead">{!mini&&<h2>Resource pool</h2>}
       <button className={'iconButton'+(open?' active':'')} aria-label="Arrange the resource pool" title="Arrange the resource pool" aria-expanded={open}
-        onClick={e=>{e.currentTarget.focus();setOpen(!open)}}><Ellipsis size={17}/></button></header>
+        onClick={()=>setOpen(!open)}><Ellipsis size={17}/></button></header>
     {open&&<div className="poolMenu customizeBody" role="group" aria-label="Arrange the resource pool" ref={menu}><PoolSettings app={app} state={state}/></div>}
-    <div className={'poolList'+(pool.brief?' brief':'')} onKeyDown={keys}>{groups.map(({name,accounts})=>{
-      const rows=accounts.filter(a=>shown.includes(a.id)),limits=rows.flatMap(a=>pool.brief?tightest(a)??[]:a.limits)
+    {cut&&!mini&&<div className="poolFirst">{([['runs_out_at','runs out'],['resets_at','resets']] as const).map(([key,what])=>{
+      const next=first(key)
+      return next&&<button key={key} onClick={()=>find(`[data-account="${CSS.escape(next.a.id)}"]`).focus()}><b>{short(next.a)}</b><span className={key==='runs_out_at'?'warn':undefined}>{what} in {roughly(duration(next.at-app.now))}</span></button>})}</div>}
+    <div className={'poolList'+(pool.brief?' brief':'')} onKeyDown={keys} ref={list}>{groups.map(({name,accounts})=>{
+      const rows=accounts.filter(a=>shown.includes(a.id))
       return rows.length>0&&<section key={name} aria-label={name}>
-        {!mini&&<h3>{name}{limits.length>0&&<><span>{pool.used?'used':'left'}</span><span>{!pool.brief&&limits.some(l=>l.resets_at)&&'resets'}</span></>}</h3>}
+        {!mini&&<h3>{name}{name===top?.name&&<><span>{pool.used?'used':'left'}</span><span>{!pool.brief&&'resets'}</span></>}</h3>}
         <ul>{rows.map(a=><li key={a.id} className={drag===a.id?'moving':undefined} {...row(a.id)}>
           <Row app={app} a={a} mini={mini} brief={pool.brief} used={pool.used} quiet={open||drag!==null} stop={a.id===stop} onStop={()=>setAt(a.id)}/></li>)}</ul>
       </section>})}
@@ -56,14 +77,17 @@ export function Pool({app,state}:{app:App;state:LayoutState}){
 }
 
 function Row({app,a,mini,brief,used,quiet,stop,onStop}:{app:App;a:Account;mini:boolean;brief:boolean;used:boolean;quiet:boolean;stop:boolean;onStop:()=>void}){
-  const {now}=app,state=stateOf(a,now),tight=tightest(a),icon=<Brand id={a.mark??'local'} size={17}/>
+  const {now}=app,state=stateOf(a,now),tight=tightest(a),help=helpFor(a)
+  const name=<span className="accountName"><Brand id={a.mark??'local'} size={17}/><b>{brief?short(a):a.name}</b></span>
+  // What stands in place of a number, or what helps where there never was one.
+  const line=!a.never_read?brief&&a.state==='unchecked'?'':state:brief?'':help?.[0]
   const {on,tip}=useTip(()=><AccountTip s={app.snapshot!} a={a} now={now} used={used}/>,quiet)
-  const open=()=>a.limits.length?app.navigate('usage'):a.workers.length===1?app.open({type:'agent',id:a.workers[0]}):app.navigate('agents')
-  return <><button className={'account'+(resting(a)?' resting':'')} data-thread={a.mark??''} data-account={a.id} aria-label={spoken(a,now,used)}
+  const open=()=>help?help[1](app,a):a.limits.length?app.navigate('usage'):a.workers.length===1?app.open({type:'agent',id:a.workers[0]}):app.navigate('agents')
+  return <><button className={'account'+(resting(a)?' resting':'')+(a.never_read?' later':'')} data-thread={a.mark??''} data-account={a.id} aria-label={spoken(a,now,used)+(help?'. '+help[0]:'')}
     aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" tabIndex={stop?0:-1} onClick={open} {...on} onFocus={e=>{onStop();on.onFocus?.(e)}}>
-    {mini?<Ring a={a}/>:brief&&tight&&!state?<LimitRow l={tight} now={now} used={used} brief><span className="accountName">{icon}<b>{a.name.replace(/ (subscription|organization)\b/,'')}</b></span></LimitRow>:<>
-      <span className="accountName">{icon}<b>{a.name}</b>{state&&<small className={a.state==='signed_out'?'warn':undefined}>{state}</small>}</span>
-      {!brief&&a.limits.map(l=><LimitRow key={l.id} l={l} now={now} used={used}><span>{l.name}</span></LimitRow>)}
+    {mini?<Ring a={a}/>:brief&&tight&&!state&&!a.never_read?<LimitRow l={tight} now={now} used={used} brief>{name}</LimitRow>:<>
+      {name}{line&&<small className={a.state==='signed_out'?'warn':undefined}>{line}</small>}
+      {!brief&&!a.never_read&&a.limits.map(l=><LimitRow key={l.id} l={l} now={now} used={used}><span>{l.name.replace(/-hour\b/,'h')}</span></LimitRow>)}
     </>}
   </button>{tip}</>
 }
@@ -82,14 +106,10 @@ function Strand({left}:{left?:number}){
   return <span className={'strand'+(left==null?' none':'')} aria-hidden="true">{!!left&&<i style={{'--left':left} as CSSProperties}/>}</span>
 }
 
-/** The same thread around a mark. Its round ends reach a little further than its length. */
+/** Folded, the same thread goes around the mark. */
 function Ring({a}:{a:Account}){
-  const l=tightest(a),left=l?.percent_left,whole=left!=null&&left>=100
-  return <span className={'poolRing '+(l?.state??'')}>
-    {l&&<svg viewBox="0 0 36 36" aria-hidden="true">{(a.mark==='claude-duet'?[17,14]:[16]).map((r,i)=><g key={r} className={i?'second':''}>
-      <circle className={left==null?'none':''} cx="18" cy="18" r={r}/>
-      {!!left&&<circle className="left" cx="18" cy="18" r={r} pathLength="100" strokeDasharray={whole?undefined:Math.max(.1,left-4)+' 100'} strokeDashoffset={whole?undefined:-2}/>}
-    </g>)}</svg>}
+  const l=tightest(a)
+  return <span className={'ring '+(l?.state??'')}>{l&&<RingThread left={l.percent_left} twin={a.mark==='claude-duet'}/>}
     <Brand id={a.mark??'local'} size={17}/>{a.state==='signed_out'&&<em>!</em>}</span>
 }
 

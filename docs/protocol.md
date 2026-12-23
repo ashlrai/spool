@@ -233,6 +233,24 @@ A line holds up to 1,023 bytes. After 2,000 steps or 1 MiB the call is marked
 `truncated` and the rest is dropped. SSH servers on macOS, Debian and Ubuntu accept
 this variable. Where one does not, only the whole call is timed.
 
+### Say which model does the work
+
+A line without `n` says what the call works with, so that every view can name the model
+in full. Each part is optional, and a later line adds to the ones before it.
+
+```json
+{"from":"tool","model":"gpt-6.1-sol","effort":"xhigh","fast":true}
+```
+
+- `from` is `tool` when the program behind the worker said it during this call, and
+  `settings` when it stands in settings that this call really uses.
+- `model` and `effort` are the maker's own words. Leave out what you only expect.
+
+Spool reads `--model` and `--effort` from the command itself. What was said comes first,
+then the command, then the settings, then what the tool's own list has as the default.
+The record of a call keeps `model`, `effort` and `fast`. Under `uses`, `spool status` has
+the words for people beside the exact ID.
+
 ### Say whether it is ready
 
 With `"probe": true` in the pool, `--live` runs the same command with `--probe` at

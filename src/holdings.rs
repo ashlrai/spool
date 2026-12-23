@@ -78,6 +78,20 @@ fn known(id: &str) -> Option<(usize, &str)> {
         .map(|(_, n, rest)| (n, rest))
 }
 
+/// The row for a group. A plan that is called after its maker is not the organization
+/// of that name. What runs out on it says which plan it is.
+fn plan<'a>(pool: &'a Pool, id: &'a str) -> Option<(usize, &'a str)> {
+    let found = known(id)?;
+    let organization = KNOWN[found.0].tool.is_none() && KNOWN[found.0].key.is_some();
+    match pool.groups.get(id) {
+        Some(group) if organization && group.billing == "subscription" => {
+            let mut windows = group.windows.iter();
+            windows.find_map(|window| known(parts(window).0))
+        }
+        _ => Some(found),
+    }
+}
+
 /// `claude` and `week` of `claude-week`.
 fn parts(window: &str) -> (&str, &str) {
     if window == "fable" {
@@ -189,7 +203,7 @@ pub(crate) fn list(
     // The account of each window.
     let mut home = BTreeMap::<&str, &str>::new();
     for (name, group) in &pool.groups {
-        let same = known(name);
+        let same = plan(pool, name);
         let whole = same.filter(|(_, rest)| rest.is_empty());
         // Groups with a limit in common draw from one account.
         let shared = group.windows.iter().find_map(|w| home.get(w.as_str()));
@@ -381,7 +395,10 @@ impl View<'_> {
         }
         let mut using = if on.is_empty() { &members } else { &on }.iter();
         let provider = using.find_map(|(_, r)| integrations::adapter(r, "").1);
-        let by_name = groups.iter().find_map(|id| known(id)).or_else(|| known(id));
+        let by_name = groups
+            .iter()
+            .find_map(|id| plan(pool, id))
+            .or_else(|| plan(pool, id));
         let what = by_name.or_else(|| {
             let by_window = || windows.iter().find_map(|window| known(parts(window).0));
             Some((provider.and_then(known).or_else(by_window)?.0, ""))

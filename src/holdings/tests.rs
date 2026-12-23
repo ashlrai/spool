@@ -141,6 +141,34 @@ fn every_account_and_limit_has_the_name_people_know() {
 }
 
 #[test]
+fn a_plan_called_after_its_maker_is_not_the_organization_of_that_name() {
+    let plan = |windows: Value| json!({"billing":"subscription","windows":windows});
+    let pool = pool(json!({
+        "windows":observed(&["claude-week", "codex-primary"]),
+        "groups":{"anthropic":plan(json!(["claude-week"])),"openai":plan(json!(["codex-primary"])),
+            "xai":plan(json!([])),"openrouter":{"billing":"credit"}},
+        "resources":{"claude":worker("anthropic", "claude"),"codex":worker("openai", "codex"),
+            "grok":worker("xai", "grok"),"router":worker("openrouter", "openai")}
+    }));
+    let list = accounts(&pool, &Ledger::default(), NOW);
+    let of = |name| {
+        (
+            one(&list, name)["kind"].clone(),
+            one(&list, name)["groups"].clone(),
+        )
+    };
+    for (name, kind, group) in [
+        ("Claude subscription", "Subscription", "anthropic"),
+        ("Codex subscription", "Subscription", "openai"),
+        ("Grok subscription", "Subscription", "xai"),
+        ("OpenRouter", "API credit", "openrouter"),
+    ] {
+        assert_eq!(of(name), (json!(kind), json!([group])), "{name}");
+    }
+    assert_eq!(list.as_array().unwrap().len(), 4);
+}
+
+#[test]
 fn a_second_account_and_one_with_a_name_of_its_own_stay_apart() {
     let mut value = json!({
         "windows":observed(&["claude-week","claude-2-week","claude-opus-week","codex-primary",

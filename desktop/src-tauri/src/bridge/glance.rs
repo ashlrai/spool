@@ -209,8 +209,13 @@ pub fn view(report: &Value, checked: &Value, trusted: bool) -> View {
             || probe["evidence"] == "signed_out" && number(&probe["checked_at"]) + 90 > now;
         let used = worker["off"] != true && !blocked.contains("requires --allow");
         if signed_out && used && !busy.contains(&id.as_str()) {
-            let words = format!("{} needs you to sign in again", worker_name(id));
-            waits.push(sheet("agent", id, words));
+            // Several agents of one account need only one sign-in.
+            let account = worker["account"].as_str().map(str::to_owned);
+            let who = account.unwrap_or_else(|| worker_name(id));
+            let row = sheet("agent", id, format!("{who} needs you to sign in again"));
+            if !waits.iter().any(|other: &Row| other.text == row.text) {
+                waits.push(row);
+            }
         }
     }
     for (_, disk) in entries(&queue["storage"]) {
@@ -456,6 +461,9 @@ mod tests {
         let sign_in = ["Codex needs you to sign in again"];
         let none = Vec::<String>::new();
         assert_eq!(asks(json!({"signed_out":true}), 0, Value::Null), sign_in);
+        let plan = json!({"signed_out":true,"account":"Codex subscription"});
+        let of_plan = ["Codex subscription needs you to sign in again"];
+        assert_eq!(asks(plan, 0, Value::Null), of_plan);
         // What a live check found holds as long as in the window.
         assert_eq!(asks(json!({}), 911, Value::Null), sign_in);
         assert_eq!(asks(json!({}), 910, Value::Null), none);

@@ -1,11 +1,15 @@
 .nowList{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:0 28px;list-style:none;margin:0;padding:0}
 .nowList li,.laneNow li{display:flex;align-items:center;gap:4px;min-width:0}
-.nowList li{height:36px;border-bottom:1px solid var(--rule)}
+.nowList li{height:48px;border-bottom:1px solid var(--rule)}
 .nowList li[aria-hidden]{visibility:hidden}
 .nowCall{flex:1;min-width:0;height:100%;justify-content:flex-start;gap:12px;text-align:left;color:var(--soft);font-weight:430;border-radius:5px}
 .nowName{flex:1;display:flex;min-width:0;white-space:pre}
 .nowName>span{overflow:hidden;text-overflow:ellipsis}
-.nowCall .inlineName{flex-shrink:0;color:var(--ink);font-weight:570}
+.agentLabel{flex:0 1 auto;display:flex;align-items:center;gap:9px;min-width:0;color:var(--ink)}
+.agentLabel>span:last-child{display:flex;flex-direction:column;min-width:0;line-height:17px}
+.agentLabel b{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.agentLabel b{font-size:13px;font-weight:590}
+.agentLabel small{font-size:12px;color:var(--soft)}
 .nowCall time{font-weight:600;color:var(--brand)}
 .nowCall:hover .nowName{color:var(--ink)}
 .handsNow{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;font-size:13px;color:var(--soft)}

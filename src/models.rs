@@ -2,6 +2,7 @@
 //! Readiness requires a matching signed-in inventory and a local verification
 //! receipt. Runtime selections never change the serialized pool or its limits.
 mod catalog;
+pub(crate) mod name;
 mod qualify;
 
 use crate::{

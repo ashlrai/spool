@@ -354,7 +354,20 @@ def read_codex(child):
     receive(1)
     send({"method": "initialized"})
     send({"method": "account/rateLimits/read", "id": 2, "params": {}})
-    return receive(2)
+    limits, models = receive(2), {}
+    if os.environ.get("SPOOL_MODELS"):
+        # Codex never says in a call which model it uses. Spool starts it without
+        # the settings of its user, so it takes the default of this list. The
+        # limits count without it.
+        with suppress(Exception):
+            send({"method": "model/list", "id": 3, "params": {}})
+            for row in receive(3)["data"]:
+                fast = row.get("defaultServiceTier") in ("fast", "priority")
+                uses = {"model": row["model"], "effort": row["defaultReasoningEffort"], "fast": fast}
+                models[row["model"]] = uses
+                if row["isDefault"] is True:
+                    models["default"] = uses
+    return limits, models
 
 
 def deadline(*_):
@@ -455,7 +468,7 @@ def fetch(provider, timeout):
                 return read_codex(child)
             result = decode(child.stdout.read(MAX_BYTES + 1))
             require(child.wait() == 0)
-            return result
+            return result, {}
         finally:
             if WINDOWS:
                 timer.cancel()
@@ -500,15 +513,17 @@ def main():
     if args.require_complete:
         require(args.provider == "codex" and mappings and "primary" in mappings)
     if args.fetch:
-        data = fetch(args.provider, args.timeout or 30)
+        data, models = fetch(args.provider, args.timeout or 30)
     else:
-        data = decode(sys.stdin.buffer.read(MAX_BYTES + 1))
+        data, models = decode(sys.stdin.buffer.read(MAX_BYTES + 1)), {}
     now = int(time.time())
     if args.inventory:
         result = codex_inventory(data, now) if args.provider == "codex" else agy_inventory(data, now)
     else:
         result = normalize(data, args.provider, mappings, selected, group, now,
                            require_complete=args.require_complete)
+        if models:
+            result["models"] = {args.provider: models}
     wire = json.dumps(result, separators=(",", ":"))
     require(len(wire) + 1 <= 65536)
     try:

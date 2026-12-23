@@ -191,6 +191,12 @@ pub struct Ledger {
     /// Workers the operator turned off. A call that already runs finishes.
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub off: std::collections::BTreeSet<String>,
+    /// Which model each worker last said it works with. Only for people to read,
+    /// like what the tools list as their models.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub models: Map<crate::models::name::Last>,
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub listed: Map<crate::models::name::Listed>,
     /// Computers without room on their disk. Only a running shift knows them.
     #[serde(skip)]
     pub full: std::collections::BTreeSet<String>,
