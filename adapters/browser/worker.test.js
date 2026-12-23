@@ -720,3 +720,28 @@ test("in-flight page reads wake on stop, tab loss, or allowed redirect", async (
   assert.deepEqual(steady.closed, [1]);
   assert.equal(steady.reads.length, 2);
 });
+
+test("host rejection and native host failure tooltips tell the user what to run", async () => {
+  const rejected = worker({ send: () => ({ ok: false }) });
+  await rejected.click();
+  assert.equal(rejected.badges.at(-1), "!");
+  assert.match(rejected.titles.at(-1), /claude: reading rejected\. Run spool browser status and check browser\.json\./);
+
+  const missing = worker({ send: () => { throw Error("sensitive detail"); } });
+  await missing.click();
+  assert.equal(missing.badges.at(-1), "!");
+  assert.match(missing.titles.at(-1), /claude: native host unavailable\. Run spool browser status or spool browser register\./);
+  assert.doesNotMatch(missing.titles.at(-1), /sensitive/);
+
+  const pausedAndMissing = worker({
+    open: tab => { tab.url = "https://claude.ai/login"; },
+    send: () => { throw Error("sensitive detail"); },
+  });
+  await pausedAndMissing.click();
+  assert.equal(pausedAndMissing.badges.at(-1), "!");
+  assert.match(
+    pausedAndMissing.titles.at(-1),
+    /claude: paused\. Check sign-in, then toggle off and on\. Native host unavailable\. Run spool browser status or spool browser register\./,
+  );
+  assert.doesNotMatch(pausedAndMissing.titles.at(-1), /sensitive/);
+});

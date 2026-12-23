@@ -213,9 +213,10 @@ async function sample(profile, ticket) {
     if (open) return paused;
     if (lease.denied) return "dashboard unavailable. Site access is off. Allow it in chrome://extensions.";
     if (!reading) return "dashboard unavailable";
-    return reply?.ok === true ? "accepted" : "reading rejected";
+    return reply?.ok === true ? "accepted" : "reading rejected. Run spool browser status and check browser.json.";
   } catch {
-    return open ? paused + " Native host unavailable." : "native host unavailable";
+    const next = " Run spool browser status or spool browser register.";
+    return (open ? paused + " Native host unavailable." : "native host unavailable.") + next;
   }
 }
 
