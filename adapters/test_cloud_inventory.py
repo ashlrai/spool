@@ -585,6 +585,43 @@ class InventoryTests(unittest.TestCase):
             self.assertIsNone(cloud.executable("codex"))
         self.assertEqual(checked, [missing / "codex"])
 
+    def test_unreadable_sandbox_exec_does_not_fail_macos_run(self):
+        seen = {}
+
+        class FakeStream:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, n):
+                return b"ok"
+
+        class FakeChild:
+            pid = 42
+            returncode = 0
+            stdout = FakeStream()
+
+            def wait(self, timeout=None):
+                return 0
+
+        def popen(argv, **kw):
+            seen["argv"] = argv
+            return FakeChild()
+
+        def is_file(path):
+            raise PermissionError(13, "Permission denied")
+
+        with patch.object(cloud, "MAC", True), patch.object(cloud, "WINDOWS", False), \
+                patch.object(Path, "is_file", is_file), \
+                patch.object(os, "killpg", create=True), \
+                patch.object(cloud.signal, "SIGKILL", 9, create=True), \
+                patch.object(subprocess, "Popen", side_effect=popen):
+            self.assertEqual(cloud.run(self.root / "codex", ["--version"], self.root,
+                                       time.monotonic() + 5), "ok")
+        self.assertEqual(seen["argv"], [str(self.root / "codex"), "--version"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -53,7 +53,10 @@ def search_path(entries):
 
 @lru_cache(maxsize=1)
 def sandbox_exec(is_file):
-    return is_file(Path("/usr/bin/sandbox-exec"))
+    try:
+        return is_file(Path("/usr/bin/sandbox-exec"))
+    except OSError:
+        return False
 
 
 class Invalid(Exception):
