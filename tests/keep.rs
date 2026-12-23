@@ -187,6 +187,18 @@ fn next_engine() -> &'static Path {
 
 struct Computer(tempfile::TempDir);
 
+#[cfg(target_os = "macos")]
+impl Drop for Computer {
+    fn drop(&mut self) {
+        // macOS looks through a new app while that starts. If the app goes away
+        // meanwhile, the service that looks can crash, and if that happens often, no
+        // program starts any more. These apps are too large to leave them here.
+        if self.app().exists() {
+            sleep(Duration::from_secs(3));
+        }
+    }
+}
+
 impl Computer {
     fn new() -> Self {
         let computer = Self(tempfile::tempdir().unwrap());

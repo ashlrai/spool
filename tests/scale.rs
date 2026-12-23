@@ -3,6 +3,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::{Command, Output},
+    time::{Duration, SystemTime},
 };
 
 const WORKER: &str = r#"
@@ -15,6 +16,13 @@ else:
     request = json.load(sys.stdin)
     assert request["files"]["code"] == "unfinished\n"
     root = Path(__file__).parent
+    if (root / "capture-goal").is_file():
+        (root / "goal").write_text(request["goal"])
+    if (root / "change-pool").is_file():
+        pool = root / "fleet.json"
+        replacement = root / "replacement.json"
+        replacement.write_text(pool.read_text().replace('"limit":100', '"limit":101'))
+        replacement.replace(pool)
     if (root / "together").is_file():
         (root / ("arrived-" + str(os.getpid()))).touch()
         deadline = time.monotonic() + 10
@@ -52,6 +60,14 @@ impl Factory {
 
     fn queue(&self) -> PathBuf {
         self.root().join(".spool/queue")
+    }
+
+    fn runs(&self) -> PathBuf {
+        self.root().join(".spool/runs")
+    }
+
+    fn last_time_index(&self) -> PathBuf {
+        self.root().join(".spool/recent-runs.json")
     }
 
     fn command(&self, args: &[&str]) -> Command {
@@ -105,6 +121,36 @@ impl Factory {
         self.run(&["work", "--jobs", "1"]);
     }
 
+    fn seed_results(&self, total: usize) -> usize {
+        let at = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let lines: String = (0..total)
+            .map(|n| {
+                json!({"job":format!("past-{n:04}"),"family":"repair","way":"a",
+                "at":at,"ms":900,"passed":true})
+                .to_string()
+                    + "\n"
+            })
+            .collect();
+        fs::write(self.queue().join("results.jsonl"), &lines).unwrap();
+        lines.len()
+    }
+
+    fn size_pool(&self, total: usize) -> usize {
+        let path = self.root().join("fleet.json");
+        let mut pool: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let mut unused = pool["resources"]["a"].clone();
+        unused["disabled"] = json!(true);
+        for n in 1..total {
+            pool["resources"][format!("unused-{n:04}")] = unused.clone();
+        }
+        let text = pool.to_string();
+        fs::write(path, &text).unwrap();
+        text.len()
+    }
+
     fn measured_work(&self) -> (Value, Value) {
         let file = self.root().join("io.json");
         let report = Self::report(
@@ -116,6 +162,63 @@ impl Factory {
         let counts = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
         (report, counts)
     }
+}
+
+#[test]
+fn dispatch_with_results_and_pool_at_scale() {
+    for (source, seed, max_copies) in [
+        (
+            "historical results",
+            Factory::seed_results as fn(&Factory, usize) -> usize,
+            2,
+        ),
+        ("pool agents", Factory::size_pool, 3),
+    ] {
+        let mut baseline = None;
+        for total in [10, 100, 1_000] {
+            let factory = Factory::new();
+            factory.add("warmup");
+            assert_eq!(factory.measured_work().0["counts"]["verified"], 1);
+            let size = seed(&factory, total);
+            for n in 0..5 {
+                factory.add(&format!("fresh-{n}"));
+            }
+            let (report, counts) = factory.measured_work();
+            assert_eq!(report["finished"], 5, "{report}");
+            assert_eq!(report["counts"]["verified"], 6, "{report}");
+            println!("{total} {source} ({size} bytes): {counts}");
+            let bytes = counts["bytes_read"].as_u64().unwrap();
+            let files = counts["files_read"].as_u64().unwrap();
+            let (small_size, small_bytes, small_files) =
+                *baseline.get_or_insert((size, bytes, files));
+            assert!(files.abs_diff(small_files) <= 3, "{source}: {counts}");
+            if size > small_size {
+                let added = (size - small_size) as u64;
+                assert!(
+                    bytes.saturating_sub(small_bytes) < max_copies * added,
+                    "{source}: {counts}; input grew by {added} bytes"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn replacing_the_pool_between_claims_stops_the_worker() {
+    let factory = Factory::new();
+    for id in ["first", "second"] {
+        factory.add(id);
+    }
+    fs::write(factory.root().join("change-pool"), "").unwrap();
+    let out = factory
+        .command(&["work", "--live", "--jobs", "1"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert!(error.contains("pool changed, restart the queue"), "{error}");
+    assert_eq!(factory.run(&["status", "first"])["status"], "verified");
+    assert_eq!(factory.run(&["status", "second"])["status"], "queued");
 }
 
 #[test]
@@ -135,6 +238,116 @@ fn dispatch_with_finished_history() {
         assert!(visited > 0);
         assert_eq!(*previous.get_or_insert(visited), visited, "{counts}");
     }
+}
+
+#[test]
+fn dispatch_with_finished_run_history() {
+    let template = Factory::new();
+    template.add("template");
+    assert_eq!(template.measured_work().0["counts"]["verified"], 1);
+    let record: Value =
+        serde_json::from_slice(&fs::read(template.runs().join("q-template/record.json")).unwrap())
+            .unwrap();
+
+    for total in [10, 100, 1_000] {
+        let factory = Factory::new();
+        for n in 0..total {
+            let id = format!("q-past-{n:04}");
+            let dir = factory.runs().join(&id);
+            fs::create_dir_all(&dir).unwrap();
+            let mut record = record.clone();
+            record["id"] = json!(id);
+            fs::write(dir.join("record.json"), record.to_string()).unwrap();
+        }
+        factory.add("warmup");
+        assert_eq!(factory.measured_work().0["counts"]["verified"], 1);
+        factory.add("measured");
+        let (report, counts) = factory.measured_work();
+        assert_eq!(report["finished"], 1);
+        assert_eq!(report["counts"]["verified"], 2, "{report}");
+        println!("{total} historical runs: {counts}");
+        assert_eq!(counts["run_dir_entries_read"], 0, "{counts}");
+    }
+}
+
+#[test]
+fn last_time_backfills_from_an_existing_run() {
+    let factory = Factory::new();
+    factory.add("first");
+    assert_eq!(factory.measured_work().0["counts"]["verified"], 1);
+    let path = factory.runs().join("q-first/record.json");
+    let original = fs::read(&path).unwrap();
+    fs::remove_file(factory.last_time_index()).unwrap();
+    fs::write(factory.root().join("capture-goal"), "").unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(SystemTime::now() - Duration::from_secs(3600))
+        .unwrap();
+    let mut unrelated: Value = serde_json::from_slice(&original).unwrap();
+    for (prefix, status) in [("q-open", "running"), ("standalone", "verified")] {
+        for n in 0..100 {
+            let id = format!("{prefix}-{n}");
+            let dir = factory.runs().join(&id);
+            fs::create_dir(&dir).unwrap();
+            unrelated["id"] = json!(id);
+            unrelated["status"] = json!(status);
+            fs::write(dir.join("record.json"), unrelated.to_string()).unwrap();
+        }
+    }
+
+    factory.add("second");
+    let (report, counts) = factory.measured_work();
+    assert_eq!(report["counts"]["verified"], 2);
+    assert!(counts["run_dir_entries_read"].as_u64().unwrap() > 0);
+    assert_eq!(fs::read(path).unwrap(), original);
+    let goal = fs::read_to_string(factory.root().join("goal")).unwrap();
+    assert!(goal.contains("The job ended as verified."), "{goal}");
+    assert!(factory.last_time_index().is_file());
+
+    factory.add("third");
+    let (report, counts) = factory.measured_work();
+    assert_eq!(report["counts"]["verified"], 3);
+    assert_eq!(counts["run_dir_entries_read"], 0);
+    let goal = fs::read_to_string(factory.root().join("goal")).unwrap();
+    assert!(goal.contains("The job ended as verified."), "{goal}");
+}
+
+#[test]
+fn last_time_index_does_not_count_as_unreadable_run_history() {
+    let factory = Factory::new();
+    factory.add("first");
+    assert_eq!(factory.measured_work().0["counts"]["verified"], 1);
+    assert!(factory.last_time_index().is_file());
+    let analytics = Factory::report(
+        Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(factory.root())
+            .args(["--pool", "fleet.json", "analytics"])
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(analytics["coverage"]["unreadable"], 0, "{analytics}");
+    assert_eq!(analytics["workload"]["calls"], 1, "{analytics}");
+}
+
+#[test]
+fn last_time_recovers_a_damaged_index() {
+    let factory = Factory::new();
+    factory.add("first");
+    assert_eq!(factory.measured_work().0["counts"]["verified"], 1);
+    fs::write(factory.last_time_index(), "not JSON").unwrap();
+    fs::write(factory.root().join("capture-goal"), "").unwrap();
+
+    factory.add("second");
+    let (report, counts) = factory.measured_work();
+    assert_eq!(report["counts"]["verified"], 2);
+    assert!(counts["run_dir_entries_read"].as_u64().unwrap() > 0);
+    let goal = fs::read_to_string(factory.root().join("goal")).unwrap();
+    assert!(goal.contains("The job ended as verified."), "{goal}");
+    let rows: Value =
+        serde_json::from_slice(&fs::read(factory.last_time_index()).unwrap()).unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 2);
 }
 
 #[test]
@@ -197,6 +410,11 @@ fn two_workers_can_complete_together() {
         assert_eq!(factory.run(&["status", id])["status"], "verified");
         assert!(!factory.marker(id).exists());
     }
+    let rows: Value =
+        serde_json::from_slice(&fs::read(factory.last_time_index()).unwrap()).unwrap();
+    let mut ids: Vec<_> = rows.as_array().unwrap().iter().map(|r| &r["id"]).collect();
+    ids.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
+    assert_eq!(ids, [&json!("q-first"), &json!("q-second")]);
 }
 
 #[test]
