@@ -325,8 +325,8 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
             "mission of job {} is outside the batch file's folder",
             job.id
         );
-        let mission: Mission = read(&real)
-            .with_context(|| format!("cannot read the mission of job {}", job.id))?;
+        let mission: Mission =
+            read(&real).with_context(|| format!("cannot read the mission of job {}", job.id))?;
         let dir = real.parent().context("invalid mission path")?;
         let root = dir
             .join(&mission.root)
