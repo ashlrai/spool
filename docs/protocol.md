@@ -366,4 +366,4 @@ the new folder. `spool cycle` runs several such rounds and then uses the winner 
 work. Both spend units on every action, and neither takes `--all-in`. Use jobs that
 nobody has seen, and keep variants of one job on the same side.
 
-[How Spool is judged](design.md) tells what such results prove.
+[How Spool is judged](design.md#is-it-getting-better) tells what such results prove.
