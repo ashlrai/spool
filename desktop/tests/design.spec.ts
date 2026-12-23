@@ -33,7 +33,7 @@ const today:Record<string,Partial<Record<Rule,number>>>={
   Usage:{size:5, weight:7, distance:15, press:2},
   Models:{size:10, weight:3, distance:16, press:2},
   Compute:{size:22, weight:12, distance:23, press:1},
-  Connections:{size:8, weight:6, contrast:1, distance:16, press:1},
+  Connections:{size:8, weight:6, contrast:0, distance:16, press:1},
   Routes:{size:1, weight:4, distance:9, press:1},
   'Shared memory':{size:8, weight:5, distance:13, filled:1, press:1},
   Network:{size:14, weight:4, contrast:1, distance:27, press:2},
