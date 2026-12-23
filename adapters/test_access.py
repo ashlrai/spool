@@ -342,7 +342,7 @@ class Readiness(unittest.TestCase):
                               stdin=subprocess.DEVNULL, capture_output=True, timeout=16)
         self.assertEqual(proc.returncode, 2)
         self.assertEqual(proc.stdout, b"")
-        self.assertIn(b"takes no arguments. Run it again without them", proc.stderr)
+        self.assertIn(b"takes names of programs", proc.stderr)
         self.assertNotIn(b"PRIVATE", proc.stderr)
 
     @unittest.skipIf(access.WINDOWS, "POSIX fake executable")
