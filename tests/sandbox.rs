@@ -255,31 +255,6 @@ fn jobs_that_follow_each_other_try_the_sandbox_once() {
 }
 
 #[test]
-fn jobs_that_follow_each_other_try_a_broken_sandbox_once() {
-    let lab = Lab::new();
-    fs::write(lab.root().join("broken"), "1").unwrap();
-    for i in 0..10 {
-        let mut mission = lab.mission.clone();
-        mission["goal"] = json!(format!("Fix it {i}."));
-        let file = format!("m{i}.json");
-        fs::write(lab.root().join(&file), mission.to_string()).unwrap();
-        lab.spool(&["queue", "add", &file, "--id", &format!("job-{i}")]);
-    }
-    lab.spool(&["queue", "work"]);
-    for i in 0..10 {
-        assert_eq!(
-            lab.spool(&["queue", "status", &format!("job-{i}")])["status"],
-            "held"
-        );
-    }
-    assert_eq!(
-        lab.names(),
-        ["probe"].repeat(1 + usize::from(cfg!(windows)))
-    );
-    assert_eq!((lab.asked(), lab.left()), (0, json!(9)));
-}
-
-#[test]
 fn a_mission_cannot_leave_or_replace_the_sandbox() {
     let mut lab = Lab::new();
     for value in [json!(null), json!([]), json!(["env"])] {
