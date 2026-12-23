@@ -149,11 +149,20 @@ jobs:
             built-Windows-v2-${{ matrix.part }}-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}-
             built-Windows-v2-${{ matrix.part }}-
       - if: steps.seen.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/windows-passed
+          key: passed-Windows-${{ matrix.part }}-${{ github.sha }}-${{ github.run_attempt }}
+          restore-keys: |
+            passed-Windows-${{ matrix.part }}-${{ github.sha }}-
+            passed-Windows-${{ matrix.part }}-
+      - if: steps.seen.outputs.cache-hit != 'true'
         run: python -B tests/windows.py ${{ matrix.part }}/4
         # The disk with the checkout is the faster one.
         env:
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
+          SPOOL_WINDOWS_MEMORY: ${{ runner.temp }}/windows-passed
           SPOOL_CHECK_REPORT: ${{ runner.temp }}/check-report.json
           SPOOL_CHECK_JOB: Windows ${{ matrix.part }}
       - if: failure() && github.event_name == 'pull_request'
@@ -163,6 +172,11 @@ jobs:
           path: ${{ runner.temp }}/check-report.json
           if-no-files-found: ignore
           retention-days: 1
+      - if: always() && steps.seen.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/windows-passed
+          key: passed-Windows-${{ matrix.part }}-${{ github.sha }}-${{ github.run_attempt }}
       - if: steps.seen.outputs.cache-hit != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -201,7 +215,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           GITHUB_RUN_ID: ${{ github.run_id }}
-          GITHUB_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           CHECK_RESULT: ${{ needs.check.result }}
           WINDOWS_RESULT: ${{ needs.windows.result }}
