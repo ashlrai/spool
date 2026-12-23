@@ -12,7 +12,7 @@ inventory uses the current local installation. Public catalogs are hints
 only. A listed model does not establish account access or a usable quota.
 """
 
-from concurrent.futures import wait
+from concurrent.futures import TimeoutError as Stalled, wait
 from contextlib import suppress
 import http.client
 import json
@@ -392,6 +392,11 @@ def main(args):
         message = (
             f"Nothing is listening on 127.0.0.1:{port}. "
             f"Start the {args[0]} server or correct --port, then retry."
+        )
+    except (Stalled, TimeoutError):
+        message = (
+            f"{args[0]} timed out before returning a model inventory. "
+            f"Check that {args[0]} is responsive, then retry."
         )
     except Exception:
         message = "No reliable model inventory. Check --help and the selected provider."

@@ -507,6 +507,26 @@ else:
                 self.assertIn(f"Update {source}", err.getvalue())
                 self.assertNotIn(PRIVATE, err.getvalue())
 
+    def test_timed_out_provider_names_the_provider_and_next_step(self):
+        for args, target in (
+            (["codex"], "models.cli"),
+            (["agy"], "models.cli"),
+            (["ollama"], "models.local"),
+            (["local", "--port", "9001"], "models.local"),
+        ):
+            out, err = io.StringIO(), io.StringIO()
+            with (
+                redirect_stdout(out),
+                redirect_stderr(err),
+                patch(target, side_effect=Stalled(PRIVATE)),
+            ):
+                code = models.main(args)
+            self.assertEqual((code, out.getvalue()), (1, ""))
+            self.assertIn(f"{args[0]} timed out", err.getvalue())
+            self.assertIn("retry", err.getvalue())
+            self.assertNotIn("No reliable model inventory", err.getvalue())
+            self.assertNotIn(PRIVATE, err.getvalue())
+
     def test_public_catalogs_use_fixed_get_paths_and_never_return_text(self):
         endpoints = {}
 
