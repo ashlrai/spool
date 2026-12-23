@@ -834,7 +834,7 @@ fn import(file: &Path, clean: bool) -> Result<Value> {
                 None => {
                     different.contains(&name)
                         || vault.list.keys.contains_key(name) && vault.value(name)? != value
-                },
+                }
             };
             if !other {
                 kept.insert(name, (value, host));
