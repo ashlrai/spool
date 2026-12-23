@@ -311,6 +311,15 @@ impl History {
                 || s.on_battery == Some(true)
         })
     }
+    /// The most that the only model server of a computer lately held in memory. With
+    /// several, nobody can tell which one has the model.
+    pub(crate) fn held(&self, host: &str) -> Option<u64> {
+        let samples = self.machines.get(host)?.trend.iter();
+        let servers: Vec<_> = samples.flat_map(|s| &s.model_servers).collect();
+        let one = servers.windows(2).all(|two| two[0].name == two[1].name);
+        let most = servers.iter().map(|server| server.memory_bytes).max();
+        most.filter(|_| one)
+    }
     fn metric(&self, host: &str, at: u64) -> Option<(Pressure, u16)> {
         let s = self.machines.get(host)?.current(at)?;
         let cpu = s.cpu_busy_bps?;

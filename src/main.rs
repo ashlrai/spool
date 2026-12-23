@@ -10,6 +10,7 @@ mod checks;
 mod community;
 mod compute;
 mod cores;
+mod cost;
 mod docs;
 mod engine;
 mod factories;

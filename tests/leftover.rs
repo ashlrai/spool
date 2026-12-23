@@ -164,6 +164,34 @@ fn a_limit_that_spool_counts_itself_has_a_history_too() {
 }
 
 #[test]
+fn people_and_agents_hear_what_a_job_takes() {
+    let plan = Plan::new();
+    plan.day(60, 5000, now() + 2 * DAY);
+    plan.read(5000, now() + 2 * DAY, true);
+    // For twenty hours one job after the other, each for nearly half an hour.
+    let job = |way: &str, n: u64| {
+        let job = json!({"job":format!("{way}-{n}"),"family":"fix","way":way,
+            "at":now() - n * HOUR / 2,"ms":29 * 60_000,"passed":true});
+        format!("{job}\n")
+    };
+    let lines: String = (0..40).map(|n| job("opus", n)).collect();
+    fs::create_dir_all(plan.0.path().join(".spool/queue")).unwrap();
+    plan.write(".spool/queue/results.jsonl", &(lines + &job("local", 1)));
+    let share = "A job takes at most about 0.30% of Claude's week, from 40 jobs.";
+    let time = "A job keeps the computer busy for about 29 min, from 1 job.";
+    for command in ["usage", "status"] {
+        let accounts = &plan.cli(&[command])["accounts"];
+        assert_eq!(accounts[0]["cost"]["says"], share, "{accounts:#}");
+        assert_eq!(accounts[0]["cost"]["percent_per_job"], 0.3);
+        assert_eq!(accounts[1]["cost"]["says"], time);
+    }
+    let table = plan.text(&["usage", "--table"], "UTC0", true);
+    let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let told = format!("Claude subscription {share} This computer {time}");
+    assert!(words(&table).ends_with(&told), "{table}");
+}
+
+#[test]
 fn people_and_agents_hear_what_would_expire() {
     let plan = Plan::new();
     // Six in the evening in London, and eleven five hours further east.

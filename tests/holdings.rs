@@ -65,6 +65,8 @@ fn status_and_usage_name_the_same_accounts_and_a_name_changes_no_fingerprint() {
     let models = account.remove("models").unwrap();
     assert_eq!(models[0]["ways"], json!([{"worker":"writer","usual":true}]));
     assert_eq!(status["accounts"], before["accounts"]);
+    let unknown = json!({"says":"What a job takes of Claude's week is not known yet."});
+    assert_eq!(status["accounts"][0]["cost"], unknown);
     assert_eq!(status["accounts"][0]["workers"], json!(["writer"]));
 
     pool["groups"]["claude"]["name"] = json!("Claude at work");

@@ -99,6 +99,32 @@ because A's one call stays good until the week is over.
 Never add the rows. Two workers can live from the same plan. The mix below them counts
 each limit once.
 
+## What a job takes
+
+No agent works for nothing, and each is paid in its own way. Every account says what one
+job takes of it, under its name in the app and at the end of `spool usage`:
+
+```text
+Antigravity          A job takes at most about 0.04% of Antigravity's week, from 46
+                     jobs.
+OpenAI organization  A job costs about $0.12, from 7 jobs.
+This computer        A job keeps the computer busy for about 15 min, from 13 jobs. Its
+                     model server held 18.0 GB of memory. The size on disk is not known.
+```
+
+- **A plan** gives a share of its longest limit. It comes from the readings before and
+  after the jobs. You may use the same plan meanwhile, so a job took at most that much.
+  Fewer than five jobs say too little.
+- **An API key or a credit** gives money, at the [prices of the maker](analytics.md).
+- **A model on your own computer** gives the time it kept the computer busy, and the
+  memory that its server held. Spool does not know how much power it took.
+
+These are averages of the last two weeks. What nobody measured is not known, and the
+account says that. In `spool usage` and `spool status` as JSON it is `cost` of each
+account: `says` is the sentence, and beside it stand `jobs`, `percent_per_job` with its
+`limit`, `micro_usd_per_job`, `seconds_per_job` and `memory_bytes`, as far as they are
+known. For a plan the money is what the job would have cost at API prices.
+
 ## Limits of your own
 
 Set a limit where the provider has none, or a lower one than it has. In `pool.json`:
