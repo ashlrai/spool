@@ -571,3 +571,35 @@ esac
         "inspect\ninspect\nwrite\ninspect\n"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn a_closed_connection_says_why_the_peer_is_unavailable() {
+    let tmp = fixture();
+    let root = tmp.path();
+    fake_ssh(root);
+    // Keep the executable mode, and close without a receipt.
+    fs::write(root.join("ssh"), "#!/bin/sh\n/bin/cat >/dev/null\nexit 255\n").unwrap();
+    let path = std::env::var_os("PATH").unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(root)
+        .args(["--pool", "kit/pool.json", "peer", "--host", ALIAS, "--check"])
+        .env("HOME", root.join("remote"))
+        .env(
+            "PATH",
+            std::env::join_paths(
+                std::iter::once(root.to_owned()).chain(std::env::split_paths(&path)),
+            )
+            .unwrap(),
+        )
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["status"], "unavailable");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("no usable answer from reader.invalid: "),
+        "{stderr}"
+    );
+}

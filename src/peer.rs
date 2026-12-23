@@ -247,7 +247,13 @@ impl<'a> Report<'a> {
 
     fn inspect(&mut self, result: Result<Receipt>) -> Result<()> {
         self.held("unavailable");
-        let Ok(row) = result else { return Ok(()) };
+        let row = match result {
+            Ok(row) => row,
+            Err(error) => {
+                eprintln!("spool: no usable answer from {}: {error:#}", self.host);
+                return Ok(());
+            }
+        };
         if row.version != 1 || row.backup_sha256.is_some() {
             return Ok(());
         }
