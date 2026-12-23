@@ -232,8 +232,9 @@ pub struct Watch {
     /// A search on this computer, and what was sent when it began.
     here: Option<(String, JoinHandle<Result<Option<Search>>>)>,
     /// What was sent and failed, and its repair while that runs.
-    mend: Option<(String, Option<JoinHandle<Result<Vec<u8>>>>)>,
+    mend: Option<(String, Option<Mending>)>,
 }
+type Mending = JoinHandle<Result<Vec<u8>>>;
 
 pub(super) fn shorten(text: &mut String, max: usize) {
     let mut end = text.len().min(max);
@@ -1179,7 +1180,7 @@ pub fn step(
     {
         found(&mut d, watch);
     }
-    let mended = |(_, run): &(String, Option<JoinHandle<_>>)| {
+    let mended = |(_, run): &(String, Option<Mending>)| {
         let run = run.as_ref();
         run.is_some_and(|run| run.is_finished())
     };
