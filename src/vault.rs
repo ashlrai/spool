@@ -55,6 +55,9 @@ pub struct Set {
     /// Hand programs the key itself. For tools that cannot use a stand-in.
     #[arg(long, conflicts_with = "hosts")]
     open: bool,
+    /// Replace a kept key without changing where it may go.
+    #[arg(long, conflicts_with_all = ["hosts", "open"])]
+    replace: bool,
 }
 
 #[derive(Args)]
@@ -752,7 +755,7 @@ fn set(options: &Set) -> Result<Value> {
         .iter()
         .map(|h| host(h))
         .collect::<Result<_>>()?;
-    if hosts.is_empty() && !options.open {
+    if hosts.is_empty() && !options.open && !options.replace {
         let known = KNOWN.iter().find(|k| k.0 == bare);
         let known = known.with_context(|| {
             format!(
@@ -762,8 +765,17 @@ fn set(options: &Set) -> Result<Value> {
         hosts.push(known.1.to_owned());
     }
     let value = hidden("key")?;
-    usable(&value, hosts.is_empty())?;
     Vault::edit(|vault| {
+        if options.replace {
+            hosts = vault
+                .list
+                .keys
+                .get(&options.name)
+                .with_context(|| missing(&options.name))?
+                .hosts
+                .clone();
+        }
+        usable(&value, hosts.is_empty())?;
         vault.put(&options.name, &value, hosts)?;
         Ok(vault.show(&options.name))
     })
@@ -911,9 +923,20 @@ fn send(name: &str, to: &str) -> Result<Value> {
     Ok(json!({"name": name, "sent_to": to}))
 }
 
-pub fn run(action: Action) -> Result<Value> {
+pub fn run(action: Action, pool: &Path) -> Result<Value> {
     match action {
-        Action::Set(options) => set(&options),
+        Action::Set(options) => {
+            let kept = set(&options)?;
+            if options.replace
+                && let Ok(path) = pool.canonicalize()
+                && let Some(folder) = path.parent()
+                && let Ok(pool) = read::<Pool>(&path)
+                && pool.validate().is_ok()
+            {
+                crate::sign_ins::key_replaced(&pool, &folder.join(".spool"), &options.name);
+            }
+            Ok(kept)
+        }
         Action::List => {
             let vault = Vault::open()?;
             let keys: Vec<_> = vault.list.keys.keys().map(|n| vault.show(n)).collect();

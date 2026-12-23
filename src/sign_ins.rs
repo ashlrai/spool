@@ -83,6 +83,46 @@ pub(crate) fn signs_in(tool: &str) -> bool {
     HOW.iter().any(|(id, ..)| *id == tool)
 }
 
+pub(crate) fn vault_key<'a>(pool: &'a Pool, host: &str, tool: &str) -> Option<&'a str> {
+    let (key, _) = crate::holdings::key_from(tool)?;
+    if host != LOCAL || signs_in(tool) {
+        return None;
+    }
+    let mut workers = pool
+        .resources
+        .iter()
+        .filter(|(id, worker)| !worker.disabled && place(pool, id) == Some((host, tool)))
+        .map(|(_, worker)| {
+            let key = if tool == "openai" {
+                worker
+                    .own()
+                    .iter()
+                    .rev()
+                    .enumerate()
+                    .find_map(|(i, arg)| {
+                        arg.strip_prefix("--key=").or_else(|| {
+                            (arg == "--key" && i > 0)
+                                .then(|| worker.own()[worker.own().len() - i].as_str())
+                        })
+                    })
+                    .unwrap_or(key)
+            } else {
+                key
+            };
+            worker.env.iter().any(|name| name == key).then_some(key)
+        });
+    let key = workers.next()??;
+    (std::env::var_os(key).is_none() && workers.all(|name| name == Some(key))).then_some(key)
+}
+
+pub(crate) fn key_replaced(pool: &Pool, state: &Path, key: &str) {
+    edit(state, |all| {
+        if let Some(tools) = all.get_mut(LOCAL) {
+            tools.retain(|tool, _| vault_key(pool, LOCAL, tool) != Some(key));
+        }
+    });
+}
+
 /// Whether Spool can open the sign-in of this tool.
 pub(crate) fn opens(tool: &str) -> bool {
     cfg!(unix) && signs_in(tool)

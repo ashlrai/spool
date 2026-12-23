@@ -229,6 +229,40 @@ test('a credit that ends unused leads to the key it lacks',async({page,native})=
   await expect(page.getByRole('dialog',{name:'Connect GLM Lite'}).getByLabel('Paste it here')).toBeFocused()
 })
 
+test('a refused vault key opens the key dialog and only leaves the inbox after a save',async({page,native})=>{
+  createFleet(native.root)
+  const key='OPENAI_API_KEY'
+  const poolPath=join(native.root,'pool.json')
+  const pool=JSON.parse(readFileSync(poolPath,'utf8'))
+  pool.resources.codex.command=['python3','worker.py','openai']
+  pool.resources.codex.env=[key]
+  writeFileSync(poolPath,JSON.stringify(pool))
+  native.input('first-fixture','vault','set','--for','example.invalid',key)
+  native.cli('pool','--off','codex')
+  native.cli('pool','--on','codex')
+  const ledgerFile=join(native.root,'.spool','capacity.json')
+  const ledger=JSON.parse(readFileSync(ledgerFile,'utf8'))
+  const at=Math.floor(Date.now()/1000)
+  ledger.signed_out={local:{openai:{since:at-300,again:at+3600,told:false}}}
+  writeFileSync(ledgerFile,JSON.stringify(ledger))
+  await native.trust()
+  await native.load(page)
+  await expect(title(page)).toHaveText('Replace the key of OpenAI on this computer.')
+  await button(page,'Enter the new key').click()
+  const dialog=page.getByRole('dialog',{name:/^Replace the key of /})
+  const field=dialog.getByLabel('Paste it here')
+  await expect(field).toBeFocused()
+  await field.fill('bad fixture')
+  await dialog.getByRole('button',{name:'Save',exact:true}).click()
+  await expect(dialog.getByRole('alert')).toContainText('one line without spaces')
+  await expect(field).toHaveValue('')
+  await field.fill('second-fixture')
+  await dialog.getByRole('button',{name:'Save',exact:true}).click()
+  await expect(dialog).not.toBeVisible()
+  await expect(button(page,'Enter the new key')).toHaveCount(0)
+  expect(native.cli('vault','list').keys[0].hosts).toEqual(['example.invalid'])
+})
+
 test('beside every other page it is one question, and whoever types goes on typing',async({page,native})=>{
   createFleet(native.root)
   await native.trust(true)

@@ -451,6 +451,30 @@ printf '{"workspace_root":"%s","packages":[{"manifest_path":"%s/Cargo.toml","dep
     let report: Value = serde_json::from_slice(&batch.stdout).unwrap();
     assert_eq!(report["checked"], 0);
     assert_eq!(report["repairs"], json!([]));
+    fs::write(
+        root.path().join("improve.json"),
+        r#"{"version":1,"repo":".","budget":1,"cargo_repairs":"dependencies",
+            "areas":[{"id":"dependencies","files":["Cargo.toml","Cargo.lock"],
+                      "tests":["src/lib.rs"],"test":["cargo","test"]}]}"#,
+    )
+    .unwrap();
+    let improve = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(root.path())
+        .env("PATH", &path)
+        .env("RUSTUP_HOME", "fixture-rustup")
+        .env("RUSTUP_TOOLCHAIN", "fixture-toolchain")
+        .args(["improve", "repairs", "improve.json"])
+        .output()
+        .unwrap();
+    assert!(
+        improve.status.success(),
+        "{}",
+        String::from_utf8_lossy(&improve.stderr)
+    );
+    let report: Value = serde_json::from_slice(&improve.stdout).unwrap();
+    assert_eq!(report["checked"], 0);
+    assert_eq!(report["proposed"], 0);
+    assert_eq!(report["proposals"], json!([]));
     assert!(!root.path().join(".spool").exists());
 }
 

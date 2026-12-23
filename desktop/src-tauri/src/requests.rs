@@ -324,6 +324,8 @@ pub enum Request {
         name: String,
         hosts: Vec<String>,
         open: bool,
+        #[serde(default)]
+        replace: bool,
         secret: String,
     },
     KeyImport {
