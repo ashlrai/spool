@@ -171,7 +171,7 @@ class Mission:
                 chain.append(parent)
                 parent = parent.parent
             self.dirs.extend(reversed(chain))
-        self.definition = self.last_error = self.settled = None
+        self.definition = self.last_error = self.settled = self.pending = None
         # One digest per accepted snapshot. Returning to old content needs no queue calls.
         self.sent = set()
         self.cache = pins.cache
@@ -245,7 +245,8 @@ class Mission:
                 raise Refused("invalid_reply", "spool") from None
             return data, 0
 
-        data, code = queue("inspect")
+        cached = self.pending and self.pending[0] == contents
+        data, code = (self.pending[1], 0) if cached else queue("inspect")
         if code:
             return "inspect_failed", code
         source, pool, definition = [data[k] for k in FIELDS]
@@ -255,10 +256,11 @@ class Mission:
             raise Refused("trusted_input_changed", "mission")
         pins.pool_hash, self.definition = pool, definition
         # Rust hashed content, so a touch during inspection is not a change.
-        after = self.sample({})
+        after = current if cached else self.sample({})
         if after is None or [digest for _, digest in after] != [digest for _, digest in current]:
             self.previous = None
             return "unstable", 1
+        self.pending = (contents, data)
         # Rust owns the content hashes and checks all three again at publication.
         identity = json.dumps([str(self.path), source, pool, definition]).encode()
         job = "watch-" + hashlib.sha256(identity).hexdigest()
