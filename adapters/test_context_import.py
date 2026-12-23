@@ -202,6 +202,15 @@ class Import(unittest.TestCase):
         result = self.convert(*self.args("markdown", self.note, "--heading", "Notes on C#"))
         self.assertEqual(result["status"], "preview")
 
+    def test_heading_scan_skips_regexes_on_plain_lines(self):
+        lines = ["# Summary", ANS, *("Plain body line." for _ in range(200)), "# Other", "PRIVATE_OTHER"]
+        with mock.patch.object(converter.re, "match", wraps=converter.re.match) as match, \
+                mock.patch.object(converter.re, "fullmatch", wraps=converter.re.fullmatch) as fullmatch:
+            chosen = converter.section(lines, "Summary")
+        self.assertEqual(chosen, lines[:-2])
+        self.assertEqual(match.call_count, 0)
+        self.assertEqual(fullmatch.call_count, 2)
+
     def test_rejects_ambiguous_members_and_special_archive_files(self):
         bundle = self.root / "export.zip"
         link = zipfile.ZipInfo("link.md")

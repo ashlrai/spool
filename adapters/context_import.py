@@ -224,7 +224,8 @@ def section(lines, title):
     headings = []
     fence = None
     for i, line in enumerate(lines):
-        marker = re.match(r"^ {0,3}(\x60{3,}|~{3,})(.*)$", line)
+        stripped = line.lstrip(" ")
+        marker = re.match(r"^ {0,3}(\x60{3,}|~{3,})(.*)$", line) if stripped.startswith(("\x60\x60\x60", "~~~")) else None
         if marker:
             mark = marker[1]
             if fence is None:
@@ -234,16 +235,20 @@ def section(lines, title):
             elif mark.startswith(fence) and not marker[2].strip():
                 fence = None
             continue
-        match = re.fullmatch(r" {0,3}(#{1,6})[ \t]+(.+)", line) if fence is None else None
-        if match:
-            # Closing marks after a space are not part of the title.
-            label = re.sub(r"[ \t]#+$", "", match[2].strip()).rstrip()
-            headings.append((i, len(match[1]), label))
-        # An underlined heading also ends a section, but has no selectable title.
-        underline = fence is None and i and re.fullmatch(r" {0,3}(=+|-+)[ \t]*", line)
-        text = r" {0,3}(?!#{1,6}(?:[ \t]|$)|[-+*>][ \t]|[0-9]{1,9}[.)][ \t]|[-=]+[ \t]*$|\x60{3}|~{3})[^ \t]"
-        if underline and re.match(text, lines[i - 1]):
-            headings.append((i - 1, 1 if underline[1][0] == "=" else 2, None))
+        if fence is not None:
+            continue
+        if stripped.startswith("#"):
+            match = re.fullmatch(r" {0,3}(#{1,6})[ \t]+(.+)", line)
+            if match:
+                # Closing marks after a space are not part of the title.
+                label = re.sub(r"[ \t]#+$", "", match[2].strip()).rstrip()
+                headings.append((i, len(match[1]), label))
+        elif i and stripped.startswith(("=", "-")):
+            # An underlined heading also ends a section, but has no selectable title.
+            underline = re.fullmatch(r" {0,3}(=+|-+)[ \t]*", line)
+            text = r" {0,3}(?!#{1,6}(?:[ \t]|$)|[-+*>][ \t]|[0-9]{1,9}[.)][ \t]|[-=]+[ \t]*$|\x60{3}|~{3})[^ \t]"
+            if underline and re.match(text, lines[i - 1]):
+                headings.append((i - 1, 1 if underline[1][0] == "=" else 2, None))
     start, depth = only([(i, depth) for i, depth, label in headings if label == title], "select_one_heading")
     end = next((n for n, d, _ in headings if n > start and d <= depth), len(lines))
     return lines[start:end]
