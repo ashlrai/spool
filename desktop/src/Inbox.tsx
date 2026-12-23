@@ -49,10 +49,15 @@ function go(app:App,{job,account,provider,host}:Entry,to:string){
       const id=Object.keys(snapshot!.workers).find(id=>{const w=snapshot!.workers[id];return w.provider===provider&&(w.peer??'local')===host})
       return id?open({type:'agent',id}):navigate('agents')
     }
+    case 'credit':{
+      const of=snapshot!.accounts?.find(a=>a.id===account)
+      return of?open({type:'credit',account:of}):navigate('usage')
+    }
     case 'key':{
       const of=snapshot!.accounts?.find(a=>a.id===account)
       return of?.fix==='key'?helpFor(of)![2](app,of):open({type:'factory'})
     }
+    case 'offers':return navigate('usage','Offers')
     case 'queue':case 'improve':case 'updates':return navigate(to)
     default:navigate(({disk:'compute',proposal:'memory',outbox:'network'} as const)[to]??'overview')
   }

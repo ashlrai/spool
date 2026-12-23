@@ -95,6 +95,10 @@ spool access --sign-in codex --host studio
 This needs macOS, or a Linux with `xdg-terminal-exec`. Elsewhere Spool says which command
 to run yourself.
 
+Codex and Grok can also sign in from [your phone](phone.md). There **Sign in** opens no
+window. The entry shows a code from the tool and opens the page of the provider, and you enter
+the code there yourself. With `--code` the command does the same.
+
 Claude Code also tells when its sign-in ends, however much you use it. `ends_at` is the
 moment from which that can happen. Seven days before, there is an entry for it too.
 
