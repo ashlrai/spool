@@ -349,13 +349,10 @@ class SourceBuild:
                 yield None
                 return
             try:
-                same = os.path.samestat(info, target.lstat())
-            except OSError:
                 same = False
-            if not same:
-                shutil.rmtree(name, ignore_errors=True, dir_fd=parent)
-                raise SourceError("unsafe_dependency_cache")
-            try:
+                with suppress(OSError):
+                    same = os.path.samestat(info, target.lstat())
+                cls.check(same, "unsafe_dependency_cache")
                 lease = os.open(".spool-build.json", os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
                                 0o600, dir_fd=build)
                 stack.callback(os.close, lease)
@@ -367,11 +364,13 @@ class SourceBuild:
                     json.dump(receipt, out)
                     out.flush()
                     os.fsync(lease)
-            except OSError:
+            except BaseException as error:
                 # A cache without locks or free space is not suitable either.
                 shutil.rmtree(name, ignore_errors=True, dir_fd=parent)
-                yield None
-                return
+                if isinstance(error, OSError):
+                    yield None
+                    return
+                raise
             token = _BUILD_LEASE.set(lease)
             try:
                 yield target
