@@ -205,8 +205,8 @@ const graph = nodes => JSON.stringify({ '@context': 'https://schema.org', '@grap
    a `kind` have an adapter of their own, and `tried` says that another one did a job. */
 const table = JSON.parse(read('adapters/agents.json'))
 const agents = table.filter(({ program }, i, all) => program && i === all.findIndex(one => one.program === program))
-// Its maker does not say whether Muse works with GitHub. So it waits for its first job here.
-const personal = table.filter(({ kind, id, tried }) => kind === 'persistent' && (tried || id !== 'meta-muse'))
+// One that Spool can start itself, such as OpenClaw, stands with those and not twice.
+const persistent = table.filter(({ kind, name }) => kind === 'persistent' && !agents.some(one => one.name === name))
 const logo = mark => {
   const picture = read(`desktop/public/brands/${mark}.svg`)
   write(`marks/${mark}.svg`, picture)
@@ -215,7 +215,7 @@ const logo = mark => {
 const row = ({ mark, name }) => `<li>${logo(mark)}${safe(name)}</li>`
 Object.assign(facts, {
   'coding agents': agents.map(row).join(''), tried: agents.filter(({ kind, tried }) => !kind || tried).length,
-  'personal agents': personal.map(row).join(''), 'personal tried': personal.filter(({ tried }) => tried).length,
+  'persistent agents': persistent.map(row).join(''), 'persistent tried': persistent.filter(({ tried }) => tried).length,
 })
 
 /** Writes a page, its Markdown and the picture that stands beside a link to it.
