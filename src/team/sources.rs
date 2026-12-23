@@ -57,19 +57,24 @@ pub(super) fn read_export(path: &Path) -> Result<Packet> {
 }
 
 pub(super) fn project(root: &Path) -> Result<Packet> {
-    // A trailing slash or dot would make the system follow a link here.
-    ensure!(
-        root.components().all(|c| {
-            matches!(
-                c,
-                std::path::Component::Normal(_)
-                    | std::path::Component::RootDir
-                    | std::path::Component::Prefix(_)
+    // A trailing slash, dot, or parent component after a link would follow it.
+    let mut tip = std::path::PathBuf::new();
+    let mut plain = true;
+    for component in root.components() {
+        if component == std::path::Component::ParentDir
+            && matches!(
+                tip.components().next_back(),
+                Some(std::path::Component::Normal(_))
             )
-        }) && {
-            let tip = std::path::PathBuf::from_iter(root.components());
-            tip.symlink_metadata()?.is_dir()
-        },
+            && !tip.symlink_metadata()?.is_dir()
+        {
+            plain = false;
+            break;
+        }
+        tip.push(component);
+    }
+    ensure!(
+        plain && tip.symlink_metadata()?.is_dir(),
         "expected a plain project directory"
     );
     let path = root.canonicalize()?;

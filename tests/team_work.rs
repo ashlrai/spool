@@ -1222,6 +1222,24 @@ fn project_import_refuses_a_linked_folder_however_its_path_ends() {
 }
 
 #[test]
+fn project_import_accepts_relative_plain_directories() {
+    let f = Fixture::new();
+    f.init();
+    f.write("AGENTS.md", "Run the tests.\n");
+    fs::create_dir(f.path("docs")).unwrap();
+    f.write("docs/AGENTS.md", "Keep changes small.\n");
+    let root = f.dir.path().file_name().unwrap().to_str().unwrap();
+    let via_parent = format!("../{root}/docs");
+    let digest = |path| f.ok(&["project", path])["preview_sha256"].clone();
+    assert_eq!(digest("./docs"), digest("docs"));
+    assert_eq!(digest(&via_parent), digest("docs"));
+    assert_eq!(
+        f.ok(&["project", "."])["memories"].as_array().unwrap().len(),
+        1
+    );
+}
+
+#[test]
 fn project_import_names_the_file_it_cannot_read() {
     let f = Fixture::new();
     f.init();
