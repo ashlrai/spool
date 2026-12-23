@@ -480,20 +480,16 @@ class Email:
                 raise Trouble("offline")
             self.box = box
             return box
-        except imaplib.IMAP4.error as e:
+        except (imaplib.IMAP4.error, OSError) as e:
             if box:
                 self.leave(box)
             # A dropped or refused connection says nothing about the password.
-            if not box or isinstance(e, imaplib.IMAP4.abort):
+            if not box or isinstance(e, (imaplib.IMAP4.abort, OSError)):
                 raise Trouble("offline") from None
             # These codes mean later. The password may be fine.
             if re.search(r"\[(UNAVAILABLE|INUSE|LIMIT)\]", str(e).upper()):
                 raise Trouble("slow_down", 30) from None
             raise Trouble("bad_secret", 300) from None
-        except OSError:
-            if box:
-                self.leave(box)
-            raise Trouble("offline") from None
 
     @staticmethod
     def leave(box):
@@ -581,15 +577,12 @@ class Email:
                 if nxt - 1 > self.after:
                     self.after = nxt - 1
                     yield dict(event="cursor", cursor=self.position())
-        except (imaplib.IMAP4.error, OSError):
+        except BaseException as e:
             self.leave(box)
             if self.box is box:
                 self.box = None
-            raise Trouble("offline") from None
-        except BaseException:
-            self.leave(box)
-            if self.box is box:
-                self.box = None
+            if isinstance(e, (imaplib.IMAP4.error, OSError)):
+                raise Trouble("offline") from None
             raise
 
     def parse(self, raw):
@@ -653,16 +646,14 @@ class Email:
             server.login(self.me, self.secret)
             self.out = server
             return server
-        except smtplib.SMTPAuthenticationError as e:
+        except (smtplib.SMTPException, OSError) as e:
             if server:
                 server.close()
-            # A 4xx answer means later. It says nothing about the password.
-            if e.smtp_code < 500:
-                raise Trouble("slow_down", 30) from None
-            raise Trouble("bad_secret", 300) from None
-        except (smtplib.SMTPException, OSError):
-            if server:
-                server.close()
+            if isinstance(e, smtplib.SMTPAuthenticationError):
+                # A 4xx answer means later. It says nothing about the password.
+                if e.smtp_code < 500:
+                    raise Trouble("slow_down", 30) from None
+                raise Trouble("bad_secret", 300) from None
             raise Trouble("offline") from None
 
     def letter(self, chat, text, reply):
@@ -686,21 +677,18 @@ class Email:
         letter, server = self.letter(chat, text, reply), self.outgoing()
         try:
             server.send_message(letter)
-        except (smtplib.SMTPException, OSError) as e:
+        except BaseException as e:
             server.close()
             if self.out is server:
                 self.out = None
+            if not isinstance(e, (smtplib.SMTPException, OSError)):
+                raise
             codes = [code for code, _ in getattr(e, "recipients", {}).values()]
             # A 4xx answer means later, and that the letter was not taken. A
             # dropped connection has no code, and the letter may have arrived.
             if all(400 <= code < 500 for code in codes or [getattr(e, "smtp_code", 0)]):
                 raise Trouble("slow_down", 30) from None
             raise Trouble("offline") from None
-        except BaseException:
-            server.close()
-            if self.out is server:
-                self.out = None
-            raise
 
     def typing(self, _chat):
         pass
