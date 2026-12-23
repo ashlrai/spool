@@ -11,7 +11,7 @@ import { SpoolGauge } from './Spools'
 import { Team } from './Team'
 import { FleetMap } from './Topology'
 import type { InboxThread, Page, TopologyReport } from './types'
-import { Dot, Empty, IconButton, ModelLine, SearchBox, State, Switch, useWidth, WorkerLabel, WorkerNames } from './ui'
+import { Dot, Empty, IconButton, ModelLine, SearchBox, State, Switch, useWidth, WorkerLabel, WorkerMark, WorkerNames } from './ui'
 import { useReport } from './useReport'
 import type { App } from './useSpool'
 import { wordsOf } from './vault'
@@ -21,7 +21,9 @@ const ways:[Page,string][]=[['routes','Who reads and who writes for each kind of
 // The first of a long list. The rest is one press away.
 const few=24
 
-export function RowMark({row,size=20}:{row:Pick<Row,'kind'|'mark'|'host'|'key'>;size?:number}){
+export function RowMark({row,size=20}:{row:Pick<Row,'kind'|'mark'|'host'|'key'|'worker'|'account'>;size?:number}){
+  // Without an account a row is called by its model.
+  if(row.worker&&!row.account)return <WorkerMark id={row.worker} of="model" size={size}/>
   if(row.kind!=='computer'&&row.mark)return <Brand id={row.mark} size={size}/>
   const Icon=row.kind==='agent'?Bot:row.key==='host:local'?Laptop:Server
   return <Icon className="rsIcon" size={size-3}/>
