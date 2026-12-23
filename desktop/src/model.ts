@@ -22,7 +22,7 @@ export function worksWith(id:string,account?:string|null){
   const uses=usesOf(id),own=workerName(id)
   return uses?.title??(!uses?own:account?.startsWith(own)?uses.name:own+', model not known yet')
 }
-/** The name of an agent in its pool. Several of one kind say which they are: "devin-air" is Devin · Air, and "studio-qwen" is Qwen · Studio. */
+/** The name of a tool, a maker or a group, and of an agent in its pool. Several of one kind say which they are: "devin-air" is Devin · Air, and "studio-qwen" is Qwen · Studio. */
 export function ownName(id:string){
   if(Object.hasOwn(providers,id))return providers[id]
   const words=id.split('-'),of=(kind:string,own:string[])=>own.join('')&&Object.hasOwn(providers,kind)&&providers[kind]+' · '+pretty(own.join('-'))
@@ -75,7 +75,12 @@ export function ms(n:number|null){
 }
 export function elapsed(at:number,now:number){return now-at<5?'Just now':duration(now-at)+' ago'}
 export function absolute(at:number|null){return at ? new Date(at*1000).toLocaleString():'Unknown'}
-export function time(at:number){return new Date(at*1000).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})}
+/** Says many times of day. Making this takes as long as using it a hundred times. */
+export function clock(){
+  const {format}=new Intl.DateTimeFormat([],{hour:'2-digit',minute:'2-digit'})
+  return (at:number)=>format(at*1000)
+}
+export const time=(at:number)=>clock()(at)
 export function until(at:number|null,now:number){return at==null?'—':at<=now?'Due':duration(at-now)}
 export function readingValid(r:Reading,now:number){
   return !r.error&&!r.expired&&[r.valid_until,r.reset_at,r.expires_at].every(t=>t==null || t>now)
@@ -102,11 +107,18 @@ export function sortedWindows(s:Snapshot,now:number){
 export function currentJobs(s:Snapshot){
   return s.queue.jobs.filter(j=>j.pool_sha256===s.pool_sha256)
 }
+const found=new WeakMap<Snapshot,Job[]>()
+/** Every agent asks for them, so thousands of jobs are looked through once for each snapshot. */
+function runningJobs(s:Snapshot){
+  const jobs=found.get(s)??currentJobs(s).filter(j=>j.status==='running')
+  found.set(s,jobs)
+  return jobs
+}
 /** The jobs an agent works on. An open call names its agents. Between calls, while checks run,
  * a job still belongs to its last writer, or to the one its route starts with. */
 export function jobsOf(s:Snapshot,id:string){
-  return currentJobs(s).filter(j=>j.status==='running'&&(j.calling?j.calling.workers.includes(id):
-    j.writer===id||(!j.writer&&j.action&&s.actions[j.action]?.writer===id)))
+  return runningJobs(s).filter(j=>j.calling?j.calling.workers.includes(id):
+    j.writer===id||(!j.writer&&j.action&&s.actions[j.action]?.writer===id))
 }
 export function recent(rows:Job[]){return [...rows].sort((a,b)=>b.updated_at-a.updated_at||b.submitted_ns-a.submitted_ns)}
 /** Jobs in these states came to an end and have a result. */

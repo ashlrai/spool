@@ -1,6 +1,7 @@
 """Offline release policy and byte checks. No GitHub credentials or network calls."""
 
 import contextlib
+import gzip
 import hashlib
 import io
 import json
@@ -76,7 +77,7 @@ class ReleaseTests(unittest.TestCase):
         for target in release.PLATFORMS:
             directory = self.root / "platforms" / f"spool-release-{target}"
             directory.mkdir(parents=True, exist_ok=True)
-            for name in release.names(TAG, target):
+            for name in release.asset_names(TAG, target):
                 self.files[name] = (mac_app(target in notarized) if name.endswith(".app.zip")
                                     else name.encode("ascii") + b"\x00\xff")
                 (directory / name).write_bytes(self.files[name])
@@ -357,8 +358,11 @@ exit "$RESULT"
                     release.stage(TAG, target, native, engine, output)
                 self.assertEqual(ran, ["bundle", "version", "standalone"])
                 self.assertIn(f"How {target} is signed", self.said.getvalue())
-                self.assertEqual(set(output.iterdir()), {cli, desktop})
+                self.assertEqual(set(output.iterdir()), {output / name for name in release.asset_names(TAG, target)})
                 self.assertEqual(desktop.read_bytes(), b"packaged")
+                compressed = release.compressed_name(TAG, target)
+                if compressed:
+                    self.assertEqual(gzip.decompress((output / compressed).read_bytes()), b"standalone")
 
     def test_wrong_compiler_and_changed_checked_executable_stop_before_launch(self):
         target = "x86_64-apple-darwin"
@@ -457,7 +461,7 @@ exit "$RESULT"
         self.tag_object = {"type": "tag", "sha": MOVED}
         release.draft(TAG, SHA, self.root)
         self.assertEqual(self.uploaded, {**self.files, f"spool-{TAG}.intoto.jsonl": self.provenance.read_bytes()})
-        self.assertEqual(len(self.uploaded), 15)
+        self.assertEqual(len(self.uploaded), 17)
         verified = [c[3].name for c in self.call if c[:3] == ("gh", "attestation", "verify")]
         self.assertEqual(sorted(verified), sorted(self.files))
         self.assertEqual(sum(c[:3] == ("gh", "release", "create") for c in self.call), 1)
@@ -589,7 +593,7 @@ exit "$RESULT"
         self.cut_off = False
         shutil.rmtree(self.root / "release-assets")
         release.draft(TAG, SHA, self.root)
-        self.assertEqual(len(self.uploaded), 15)
+        self.assertEqual(len(self.uploaded), 17)
 
     def test_a_tag_that_moves_during_the_upload_leaves_no_draft_in_the_way_of_a_retry(self):
         def move(*args, **_):
@@ -605,7 +609,7 @@ exit "$RESULT"
         self.tag_object = {"type": "commit", "sha": SHA}
         shutil.rmtree(self.root / "release-assets")
         release.draft(TAG, SHA, self.root)
-        self.assertEqual(len(self.uploaded), 15)
+        self.assertEqual(len(self.uploaded), 17)
 
     def test_an_interrupt_or_a_malformed_reply_leaves_no_draft_in_the_way_of_a_retry(self):
         def interrupt(*args, **_):
@@ -625,7 +629,7 @@ exit "$RESULT"
                 self.assertIsNone(self.uploaded)
                 shutil.rmtree(self.root / "release-assets")
                 release.draft(TAG, SHA, self.root)
-                self.assertEqual(len(self.uploaded), 15)
+                self.assertEqual(len(self.uploaded), 17)
                 self.uploaded = None
                 shutil.rmtree(self.root / "release-assets")
 

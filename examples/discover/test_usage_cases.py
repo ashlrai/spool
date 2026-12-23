@@ -36,6 +36,7 @@ class UsageCases(unittest.TestCase):
             reader.parent.mkdir()
             shutil.copyfile(SOURCE, module)
             shutil.copyfile(SOURCE.parents[2] / "adapters/usage.py", reader)
+            shutil.copyfile(SOURCE.parents[2] / "adapters/runtime.py", reader.with_name("runtime.py"))
             loaded = runpy.run_path(str(module))
             self.assertEqual(loaded["PINS"], [reader])
             self.assertEqual(loaded["evaluate"]([7 ^ 1]), {"codex-flags"})

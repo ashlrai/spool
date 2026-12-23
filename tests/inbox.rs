@@ -874,9 +874,9 @@ esac
     let still = why(&answer().output().unwrap());
     assert_eq!(still, "it still does not work");
     assert_eq!(f.entry("signin")["failed"], still);
-    // It says nothing about the next time.
+    // From before this sign-in ended, it would say nothing.
     f.change(".spool/inbox.json", |book| {
-        book["runs"]["signin-claude-local"][2] = json!(now() - 3600);
+        book["runs"]["signin-claude-local"][2] = json!(now() - 48 * 3600);
     });
     assert_eq!(f.entry("signin")["failed"], Value::Null);
 

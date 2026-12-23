@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useMemo, useState } from 'react'
 import { ArrowUpRight, BookOpen, Check, ClipboardCheck, FileDiff, Gauge, Hourglass, ListTodo, MessageSquareText, Plus, RefreshCw } from 'lucide-react'
-import { absolute, count, currentJobs, duration, elapsed, ended, failing, formatNum, headline, jobName, jobSays, recent, running, time, toReview, views, waiting, waitingJobs, waits, workerName, type Wait } from './model'
+import { absolute, clock, count, currentJobs, duration, elapsed, ended, failing, formatNum, headline, jobName, jobSays, ownName, recent, running, toReview, views, waiting, waitingJobs, waits, workerName, type Wait } from './model'
 import type { Account, Job, Page, Snapshot } from './types'
 import { roughly } from './accounts'
 import type { App } from './useSpool'
@@ -107,7 +107,7 @@ function Some({few=50,of,jobs,...rest}:Parameters<typeof Jobs>[0]&{few?:number;o
 }
 
 function Timeline({s,now}:{s:Snapshot;now:number}){
-  const end=Math.floor(now/1800)
+  const end=Math.floor(now/1800),say=clock()
   const bins=useMemo(()=>{
     const bins=Array.from({length:48},(_,i)=>({at:(end-47+i)*1800,verified:0,failed:0}))
     for(const {status,updated_at} of s.queue.jobs){
@@ -119,8 +119,8 @@ function Timeline({s,now}:{s:Snapshot;now:number}){
   const [verified,failed]=(['verified','failed'] as const).map(key=>bins.reduce((n,bin)=>n+bin[key],0))
   return <section className="timeline"><div className="sectionHead"><h2>Last 24 hours</h2>
     <span className="secondary">{verified+failed?count(verified,'job')+' verified, '+formatNum(failed)+' failed':'No job ended'}</span></div>
-    <Bars name="Jobs that ended in each half hour" good bars={bins.map(({at,verified,failed},i)=>({at:time(at)+' to '+(i<47?time(at+1800):'now'),
-      tick:i<47?time(at):'Now',value:verified,rest:failed,says:[verified+' verified',failed+' failed']}))}/>
+    <Bars name="Jobs that ended in each half hour" good bars={bins.map(({at,verified,failed},i)=>({at:say(at)+' to '+(i<47?say(at+1800):'now'),
+      tick:i<47?say(at):'Now',value:verified,rest:failed,says:[verified+' verified',failed+' failed']}))}/>
   </section>
 }
 
@@ -211,7 +211,7 @@ export function Usage({app,children,show=true,showRefresh=true}:{app:App;childre
     {own.length>0&&<section><div className="sectionHead"><h2>Spool’s own limits</h2></div>
       <div className="mixList">{own.map(({id,workers,names,share,text})=><div key={id}>
         <button className="rowButton inlineName" title={names.join(', ')} onClick={()=>app.navigate('agents','"'+id+'"')}><WorkerMark id={workers[0]} size={19}/>
-          <span>{names.length<3?names.join(', '):workerName(id)+', '+names.length+' agents'}</span></button>
+          <span>{names.length<3?names.join(', '):ownName(id)+', '+names.length+' agents'}</span></button>
         <MetricBar value={share}/><b className={share<=10?'warn':''}>{text} left</b>
       </div>)}</div>
       <p className="caption">The pool file sets them. Each call counts, and they do not start over.</p></section>}

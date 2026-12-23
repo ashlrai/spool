@@ -1,5 +1,6 @@
 import { type Page } from '@playwright/test'
 import { expect, home, test, visit } from './app'
+import { demo } from './demo'
 import { headline, jobName, jobNumber, jobTitle, revisionId } from '../src/model'
 import type { Job, Operation, Reading, Snapshot, Worker } from '../src/types'
 
@@ -14,6 +15,14 @@ const reading=(bps:number)=>({kind:'observed',limit:10000,remaining:bps,used:100
 const job=(id:string,worker:string,calling=true)=>({id,run:'q-'+id,pool_sha256:'b'.repeat(64),status:'running',writer:worker,units:1,handoffs:0,priority:0,updated_at:now-60,submitted_ns:0,
   calling:calling?{workers:[worker],role:'writer',step:2,at:now-60}:null}) as unknown as Job
 
+/** How often a list was drawn, as it asks for dates each time. */
+async function countDates(page:Page){
+  await page.addInitScript(()=>{
+    const w=window as unknown as {drawn:number},say=Date.prototype.toLocaleString
+    w.drawn=0;Date.prototype.toLocaleString=function(...how:[]){w.drawn++;return say.apply(this,how)}
+  })
+  return ()=>page.evaluate(()=>(window as unknown as {drawn:number}).drawn)
+}
 /** Starts the app on this fleet. What it returns is what the page asked so far. */
 async function boot(page:Page,change:(s:Snapshot)=>void=()=>{},theme='light'){
   const asked:Operation[]=[]
@@ -221,6 +230,22 @@ test('a job of the loop reads as its kind and its area, and its ID stays in reac
   await expect(page.getByRole('dialog',{name:'Judge work 1950'})).toBeVisible()
 })
 
+test('only a worker goes by its model, and a tool or a member of the team by its own name',async({page})=>{
+  await demo(page)
+  // This factory has a worker called codex, and one called devin.
+  const main=page.locator('main'),models=/GPT|SWE|Gemini 4|GLM 5|Grok 4/
+  await visit(page,'Models')
+  await expect(page.getByRole('button',{name:'Devin and Grok'})).toBeVisible()
+  const offered=main.locator('.modelSources summary .inlineName')
+  await expect(offered).toHaveText(['Codex','Claude','Codex','Antigravity','Claude','GLM','Grok'])
+  for(const view of ['Network','Shared memory']){
+    await visit(page,view)
+    if(view==='Shared memory')await main.getByRole('button',{name:/^Members/}).click()
+    await expect(main).toContainText('Devin')
+    await expect(main).not.toContainText(models)
+  }
+})
+
 test('recent work is what came out, the latest first and a line each',async({page})=>{
   const row=(id:string,status:string,ago:number):Job=>({...job(id,'grok',false),status,updated_at:now-ago*60})
   await boot(page,s=>{s.queue.jobs=[job('at-work','claude'),row('waits','queued',0),row('stuck','held',0),row('given-up','cancelled',0),row('parser','verified',9),row('lexer','failed',3),
@@ -265,13 +290,8 @@ test('jobs that wait for the same are one line, and the next one stands first be
 
 test('Home asks little while agents work, and draws only what changed',async({page})=>{
   await page.clock.install()
-  // Lists ask for dates each time they are drawn.
-  await page.addInitScript(()=>{
-    const w=window as unknown as {drawn:number},say=Date.prototype.toLocaleString
-    w.drawn=0;Date.prototype.toLocaleString=function(...how:[]){w.drawn++;return say.apply(this,how)}
-  })
+  const drawn=await countDates(page)
   const {snapshot:s,times}=await boot(page,s=>{s.queue.jobs.push({...job('parser','grok',false),status:'verified'})})
-  const drawn=()=>page.evaluate(()=>(window as unknown as {drawn:number}).drawn)
   await expect(page.getByRole('table',{name:'Recent work'})).toContainText('parser')
   const [once,asked]=[await drawn(),times('snapshot')]
   // It is asked for eight times. Only the words for how long ago change, every ten seconds.
@@ -293,6 +313,33 @@ test('Home asks little while agents work, and draws only what changed',async({pa
   expect(times('snapshot')).toBe(many)
   await page.clock.runFor(2000)
   await expect.poll(()=>times('snapshot')).toBe(many+1)
+})
+
+test('a dialog, the leader and the theme do not draw the page again',async({page})=>{
+  await page.clock.install()
+  const drawn=await countDates(page)
+  await boot(page)
+  const place=(name:string)=>page.getByRole('navigation',{name:'Factory'}).getByRole('button',{name,exact:true}).click()
+  await place('Work')
+  await expect(page.locator('table.jobs')).toContainText('first')
+  // Nothing ticks from here on.
+  await page.clock.pauseAt(Date.now()+60_000)
+  const once=await drawn()
+  expect(once).toBeGreaterThan(0)
+  await page.getByRole('button',{name:'Search and commands'}).click()
+  await expect(page.getByRole('dialog')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await page.locator('table.jobs').getByText('first').click()
+  await expect(page.getByRole('dialog',{name:'first'})).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await page.getByRole('button',{name:/^(Hide|Show) leader/}).click()
+  await page.getByRole('button',{name:/^(Hide|Show) leader/}).click()
+  await page.getByRole('button',{name:'Switch theme'}).click()
+  await expect(page.locator('html')).toHaveAttribute('data-shade','dim')
+  expect(await drawn()).toBe(once)
+  await place('Home');await place('Work')
+  expect(await drawn()).toBeGreaterThan(once)
 })
 
 test('the last state is there at once, while the engine still starts',async({page})=>{

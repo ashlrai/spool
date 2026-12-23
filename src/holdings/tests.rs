@@ -419,6 +419,40 @@ fn the_credit_of_duet_is_an_account_of_its_own() {
 }
 
 #[test]
+fn a_dot_has_no_limit_to_read_and_says_what_counts_instead() {
+    let of = |group: &str, resources: Value| {
+        let plan = json!({"billing":"subscription"});
+        let p = pool(json!({"groups":{group:plan},"resources":resources}));
+        accounts(&p, &Ledger::default(), NOW)
+    };
+    // Nobody here has to work through it. The person who has one can still list it.
+    for group in ["dot", "openai-dot", "chatgpt-dot"] {
+        let list = of(group, json!({}));
+        let dot = one(&list, "OpenAI Dot");
+        assert_eq!(
+            labels(&list),
+            ["OpenAI Dot | Persistent agent | - | OpenAI | chatgpt-dot | "]
+        );
+        assert_eq!(dot["state"], "no_limit");
+        // It waits for no reading, so it does not stand among those that do.
+        for nothing in ["never_read", "note", "fix"] {
+            assert!(dot[nothing].is_null(), "{nothing}: {dot:#}");
+        }
+        let about = dot["about"].as_str().unwrap();
+        for part in ["Codex or ChatGPT Work", "in a day", "OpenAI chooses"] {
+            assert!(about.contains(part), "{about}");
+        }
+        assert!(!about.contains("Duet"), "{about}");
+    }
+    let work = json!({"group":"dot","command":["bridge"],"units":1,"context_bytes":4096});
+    let mut off = work.clone();
+    off["disabled"] = json!(true);
+    let state = |r: Value| one(&of("dot", json!({"helper":r})), "OpenAI Dot")["state"].clone();
+    assert_eq!(state(work), "no_limit");
+    assert_eq!(state(off), "off");
+}
+
+#[test]
 fn a_count_of_spool_is_never_taken_for_what_a_plan_holds() {
     let p = pool(json!({
         "windows":{"day":{"kind":"periodic","limit":10,"seconds":DAY,"anchor":0},

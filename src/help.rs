@@ -308,32 +308,34 @@ fn answer(wrong: &Value) -> String {
     text + &said("docs").map_or(String::new(), |page| format!(" and {page}"))
 }
 
+/// How to make a factory with what is installed on this computer.
+pub fn make() -> String {
+    let mut agents = vec!["claude", "codex", "agy", "grok"];
+    let dirs = env::var_os("PATH").unwrap_or_default();
+    let here = |name: &&str| {
+        let file = format!("{name}{}", env::consts::EXE_SUFFIX);
+        env::split_paths(&dirs).any(|dir| dir.join(&file).is_file())
+    };
+    agents.retain(here);
+    if agents.is_empty() {
+        return "Spool found no claude, codex, agy or grok on your PATH.\n\
+                Install one and run spool again, or use a local model:\n  \
+                spool init factory --model qwen3:4b"
+            .into();
+    }
+    let connect = agents.join(",");
+    // Only tracking the plan of claude is called something else.
+    let track = connect.replace("claude", "claude-cli");
+    format!(
+        "Make a factory with the agents you have:\n  \
+         spool init factory --all-in --track {track} --connect {connect}"
+    )
+}
+
 /// What `spool` alone says: what it is, and what to do next in this folder.
 pub fn hello(path: &Path) -> Result<Value> {
     let about = "Spool turns the coding agents, models and computers you have into one team.";
     if path == Path::new("pool.json") && !path.exists() {
-        let mut agents = vec!["claude", "codex", "agy", "grok"];
-        let dirs = env::var_os("PATH").unwrap_or_default();
-        let here = |name: &&str| {
-            let file = format!("{name}{}", env::consts::EXE_SUFFIX);
-            env::split_paths(&dirs).any(|dir| dir.join(&file).is_file())
-        };
-        agents.retain(here);
-        let connect = agents.join(",");
-        // Only tracking the plan of claude is called something else.
-        let track = connect.replace("claude", "claude-cli");
-        let (make, init) = if connect.is_empty() {
-            (
-                "Spool found no claude, codex, agy or grok on your PATH.\n\
-                 Install one and run spool again, or use a local model",
-                "spool init factory --model qwen3:4b".to_owned(),
-            )
-        } else {
-            (
-                "Make your own with the agents you have",
-                format!("spool init factory --all-in --track {track} --connect {connect}"),
-            )
-        };
         let (known, next) = if factories::known(None).is_empty() {
             ("", "spool up")
         } else {
@@ -343,8 +345,9 @@ pub fn hello(path: &Path) -> Result<Value> {
         let summary = format!(
             "{about}\nThere is no factory in this folder yet.\n\n\
              {known}See how one works, offline:\n  spool up\n\n\
-             {make}:\n  {init}\n\n\
-             See every command:\n  spool --help"
+             {}\n\n\
+             See every command:\n  spool --help",
+            make()
         );
         return Ok(json!({"summary": summary, "next": next}));
     }
