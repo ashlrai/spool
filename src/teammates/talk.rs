@@ -307,8 +307,8 @@ fn supply(
     let is_open = |issue: u64| {
         let path = format!("repos/{project}/issues/{issue}");
         let out = Hub::call(state, &["gh", "api", &path, "--jq", ".state"], &[]);
-        // GitHub answered a moment ago, so without an answer the issue is gone.
-        out.is_ok_and(|out| out.success && out.stdout.trim_ascii() == b"open")
+        // Without an answer nobody is thanked. One that is gone ends in no sign at all.
+        !out.is_ok_and(|out| out.success && out.stdout.trim_ascii() == b"closed")
     };
     let mut line = None;
     match own {

@@ -389,22 +389,25 @@ fn one_that_spool_keeps_supplied_gets_one_thing_after_the_other() {
     signs(json!([change]));
     later(48);
     assert_eq!(go_on().0, 2);
-    // It is in, so there is thanks and the next one in the same message.
+    // It is in, so there is thanks and the next one in the same message. But GitHub has
+    // to say so.
     signs(json!([]));
+    put("state", "");
+    assert_eq!(go_on().1, json!("again"));
     put("state", "closed");
     let (count, step, issue, text) = go_on();
-    assert_eq!((count, step, issue), (3, json!("hand"), json!(13)));
+    assert_eq!((count, step, issue), (4, json!("hand"), json!(13)));
     assert!(
         text.starts_with("This is Spool. Issue #12 is closed, thank you. The next one"),
         "{text}"
     );
     let (count, step, _, text) = go_on();
-    assert_eq!((count, step), (4, json!("done")));
+    assert_eq!((count, step), (5, json!("done")));
     assert!(
         text.contains("#13 is closed, thank you. Nothing else is ready"),
         "{text}"
     );
-    assert_eq!(go_on().0, 4, "nothing is said when there is nothing to say");
+    assert_eq!(go_on().0, 5, "nothing is said when there is nothing to say");
 }
 
 #[test]
