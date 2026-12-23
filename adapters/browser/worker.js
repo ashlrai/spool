@@ -69,7 +69,11 @@ async function capture({ source, account, labels, offers }, ticket, lease) {
   if (!Object.hasOwn(pages, source)) return null;
   const url = pages[source];
   const origins = [new URL(url).origin + "/*"];
-  if (!await chrome.permissions.contains({ origins }) || generation !== ticket) return null;
+  if (!await chrome.permissions.contains({ origins })) {
+    lease.denied = true;
+    return null;
+  }
+  if (generation !== ticket) return null;
   const tab = await chrome.tabs.create({ url, active: false });
   lease.id = tab.id;
   const state = { id: tab.id, windowId: tab.windowId, source, url };
@@ -173,6 +177,7 @@ async function sample(profile, ticket) {
   try {
     const reply = await bounded(chrome.runtime.sendNativeMessage("ai.ashlr.spool", payload), 10000);
     if (open) return paused;
+    if (lease.denied) return "dashboard unavailable. Site access is off. Allow it in chrome://extensions.";
     if (!reading) return "dashboard unavailable";
     return reply?.ok === true ? "accepted" : "reading rejected";
   } catch {

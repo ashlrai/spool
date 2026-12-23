@@ -518,3 +518,23 @@ test("host rejection and native messaging failure are distinct and private", asy
   assert.match(broken.titles.at(-1), /native host unavailable/);
   assert.doesNotMatch(broken.titles.at(-1), /sensitive/);
 });
+
+test("missing site access explains how to re-enable it and recovers on the next poll", async () => {
+  const denied = ["https://claude.ai/*"];
+  const w = worker({ denied });
+  await w.click();
+  assert.deepEqual(w.opened, []);
+  assert.equal(w.sent[0].payload.rows, null);
+  assert.deepEqual(w.session, {});
+  assert.equal(w.badges.at(-1), "!");
+  assert.match(w.titles.at(-1), /claude: dashboard unavailable\. Site access is off\. Allow it in chrome:\/\/extensions\./);
+  denied.length = 0;
+  await w.tick();
+  assert.deepEqual(w.sent[1].payload.rows, rows);
+  assert.equal(w.badges.at(-1), "ON");
+  assert.match(w.titles.at(-1), /claude: accepted/);
+
+  const unreadable = worker({ read: ({ result }) => { result.result = null; } });
+  await unreadable.click();
+  assert.match(unreadable.titles.at(-1), /claude: dashboard unavailable$/);
+});
