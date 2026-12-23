@@ -234,6 +234,8 @@ enum Command {
     },
     /// Lend your agents to an open project that has jobs for them.
     Contribute(contribute::Options),
+    /// Let what strangers send to your project land by itself where that is safe.
+    Receive(contribute::receive::Options),
     /// Print the JSON Schema of a pool, a mission or another file.
     Schema {
         #[arg(value_parser=["pool","mission","plan","discovery","request","reply","experiment","cycle","policy","batch","observation","browser","improvement","checks","map"])]
@@ -607,6 +609,7 @@ fn app(cli: Cli) -> Result<Value> {
         | Command::Experiment { .. }
         | Command::Cycle { .. }
         | Command::Contribute(_)
+        | Command::Receive(_)
         | Command::Resume { .. } => true,
         _ => false,
     };
@@ -643,6 +646,7 @@ fn app(cli: Cli) -> Result<Value> {
             | Command::Experiment { .. }
             | Command::Cycle { .. }
             | Command::Contribute(_)
+        | Command::Receive(_)
             | Command::Resume { .. }
             // A sleeping computer would drop off the phone's network.
             | Command::Remote {
@@ -723,6 +727,9 @@ fn app(cli: Cli) -> Result<Value> {
     }
     if let Command::Improve { action } = cmd {
         return queue::improve::run(&pool, state, action);
+    }
+    if let Command::Receive(options) = cmd {
+        return contribute::receive::run(&options, &pool, state);
     }
     if let Command::Contribute(options) = cmd {
         if pool.check_inside.as_ref().is_none_or(Vec::is_empty) {

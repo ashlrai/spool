@@ -24,6 +24,7 @@ use super::{
 };
 use crate::{checks, cores, engine::billing, flow, pace, transport};
 pub(crate) use issues::{seen, unlinked};
+pub(crate) use offer::code;
 pub(crate) use ship::Hub;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -554,15 +555,15 @@ fn kind(area: &Area) -> String {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Verdict {
-    verdict: String,
-    reason: String,
+pub(crate) struct Verdict {
+    pub(crate) verdict: String,
+    pub(crate) reason: String,
     quote: String,
     #[serde(default)]
     next: Option<String>,
 }
 
-fn verdict(raw: &[u8], diff: &str) -> Option<Verdict> {
+pub(crate) fn verdict(raw: &[u8], diff: &str) -> Option<Verdict> {
     let v: Verdict = transport::object(raw)?;
     let length = |s: &str| s.trim().chars().count();
     (["land", "refuse"].contains(&v.verdict.as_str())

@@ -190,7 +190,7 @@ fn seconds() -> u64 {
 pub(crate) type Files = Map<(String, String)>;
 
 /// `*` stays inside one folder. `**` does not.
-fn matches(pattern: &[u8], path: &[u8]) -> bool {
+pub(crate) fn matches(pattern: &[u8], path: &[u8]) -> bool {
     match pattern {
         [] => path.is_empty(),
         [b'*', b'*', b'/', rest @ ..] => {

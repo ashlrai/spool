@@ -11,6 +11,7 @@ import { Empty, JobName, MetricBar, SearchBox, Status, useMore, WorkerLabel, Wor
 import { FleetMap } from './Topology'
 import { asks, Calm, Inbox } from './Inbox'
 import { Loop } from './Loop'
+import { Leftovers } from './Leftovers'
 import { Shares } from './Share'
 import { SpoolRack } from './Spools'
 import { doing, WorkingNow } from './Live'
@@ -212,7 +213,7 @@ export function Usage({app,children,show=true,showRefresh=true}:{app:App;childre
       <button className="btn" onClick={()=>app.open({type:'factory'})}>Connect an account</button></Empty>}
     {show&&<>
     {windows.length>0&&<SpoolRack s={s} now={app.now}/>}
-    {app.session?.access.allIn&&<Shares app={app} s={s}/>}
+    {app.session?.access.allIn&&<><Shares app={app} s={s}/><Leftovers app={app} s={s}/></>}
     {own.length>0&&<section><div className="sectionHead"><h2>Spool’s own limits</h2></div>
       <div className="mixList">{own.map(({id,workers,names,share,text})=><div key={id}>
         <button className="rowButton inlineName" title={names.join(', ')} onClick={()=>app.navigate('agents','"'+id+'"')}><WorkerMark id={workers[0]} of={names.length<3?'model':'account'} size={20}/>

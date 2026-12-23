@@ -1,7 +1,7 @@
 // Measures every view against the rules in desktop/DESIGN.md, light and dark, in a narrow and a wide window.
 import type { Page } from '@playwright/test'
 import { expect, test, visit } from './app'
-import { calm, demo, offered } from './demo'
+import { calm, demo, keeps, offered } from './demo'
 import { views } from '../src/model'
 
 const rules={
@@ -31,7 +31,7 @@ const today:Record<string,Partial<Record<Rule,number>>>={
   Updates:{size:9, weight:1, distance:25, apart:4},
 }
 /** What the factory says otherwise in a view. */
-const others:Record<string,Record<string,unknown>>={Welcome:{bootstrap:null},'Nothing waits':calm,'Choose who answers':{snapshot:offered},
+const others:Record<string,Record<string,unknown>>={Welcome:{bootstrap:null},Leftovers:keeps,'Nothing waits':calm,'Choose who answers':{snapshot:offered},
   'Folder not read':{bootstrap:{barred:{id:'a'.repeat(16),name:'workshop',folder:'Documents',denied:true}}}}
 
 /** A folder for a picture of every view, so before and after can be compared. */
@@ -58,6 +58,7 @@ const all:[name:string,part:string,open:(page:Page)=>Promise<void>][]=[
   ['Trace',dialog,then('fix-the-rounding','Trace')],
   ['Patch',dialog,then('fix-the-rounding','Patch')],
   ['Tool',dialog,then('Everything','Ollama')],
+  ['Leftovers',dialog,then('Usage','Give them to a project')],
   ['New key',dialog,then('Everything','Add a key or an account')],
   ['New factory',dialog,then('Switch factory',/^Create a factory/)],
   ['Challenge',dialog,then('Contribute',/^An empty list/)],
