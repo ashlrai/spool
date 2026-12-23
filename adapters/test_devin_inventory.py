@@ -110,6 +110,7 @@ class DevinCatalogTests(unittest.TestCase):
     def test_plan_requires_one_recognized_line_and_discards_identity(self):
         self.assertEqual(devin.parse_plan("Logged in\n  Plan:              Max\n"), "max")
         self.assertEqual(devin.parse_plan("\x1b[32m✓\x1b[0m Logged in\nPlan: Pro\n"), "pro")
+        self.assertEqual(devin.parse_plan("Checking...\r✓ Logged in\nPlan: Max\n"), "max")
         for label in ("Pro", "Max", "TEAMS", "Team", "Free", "Trial", "Enterprise"):
             text = (
                 f"Signed in as {PRIVATE}\n  \x1b[1mPlan:\x1b[0m {label}\r\nWorkspace: {PRIVATE}\n"
@@ -333,6 +334,13 @@ class DevinCatalogTests(unittest.TestCase):
             payload(family("x", model(HIGH)), family("x", model(MAX))),
             '{"families":[],"families":[]}',
             '{"families":{}}',
+            "null",
+            "[]",
+            "{}",
+            '{"families":[null]}',
+            '{"families":[{"slug":"x"}]}',
+            '{"families":[{"slug":"x","variants":[null]}]}',
+            '{"families":[{"slug":"x","variants":[{}]}]}',
             payload(*(family("f" + str(i), model("v" + str(i))) for i in range(257))),
             payload(family("x", *(model("v" + str(i)) for i in range(8193)))),
         ]:

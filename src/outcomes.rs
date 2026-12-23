@@ -60,9 +60,7 @@ pub(crate) fn proof(pool: &Pool, engine: &Engine<'_>, rec: &Record) -> Option<u8
     {
         return None;
     }
-    let mut charged = 0;
     for step in 1..=attempts {
-        charged += initial.units(pool);
         for (role, workers) in [
             ("reader", initial.readers.as_slice()),
             ("writer", std::slice::from_ref(&initial.writer)),
@@ -123,7 +121,8 @@ pub(crate) fn proof(pool: &Pool, engine: &Engine<'_>, rec: &Record) -> Option<u8
             return None;
         }
     }
-    (events.next().is_none() && charged == rec.units).then_some(attempts)
+    (events.next().is_none() && rec.units == u64::from(attempts) * initial.units(pool))
+        .then_some(attempts)
 }
 
 /// An operator's note or comment helped this agent. Its result says nothing
@@ -230,15 +229,26 @@ fn needed(rec: &Record) -> Vec<(&str, u64, bool)> {
 
 /// One write, so that the lines of two processes never mix.
 fn add(state: &Path, lines: &[Line]) -> Result<()> {
+    if lines.is_empty() {
+        return Ok(());
+    }
     let mut text = String::new();
     for line in lines {
         text += &serde_json::to_string(line)?;
         text.push('\n');
     }
     let mut file = File::options()
+        .read(true)
         .create(true)
         .append(true)
         .open(state.join(FILE))?;
+    if file.metadata()?.len() > 0 {
+        file.seek(SeekFrom::End(-1))?;
+        let mut last = [0];
+        if file.read(&mut last)? == 1 && last[0] != b'\n' {
+            text.insert(0, '\n');
+        }
+    }
     Ok(file.write_all(text.as_bytes())?)
 }
 
