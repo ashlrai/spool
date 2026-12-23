@@ -456,14 +456,15 @@ def repair_command(root, args, *, capture=False, check=True, timeout=240):
             try:
                 stdout, _ = child.communicate(timeout=timeout)
             except subprocess.TimeoutExpired:
+                if os.name != "posix":
+                    child.kill()
+                raise
+            finally:
                 if os.name == "posix":
                     try:
                         os.killpg(child.pid, signal.SIGKILL)
                     except ProcessLookupError:
                         pass
-                else:
-                    child.kill()
-                raise
             result = subprocess.CompletedProcess(args, child.returncode, stdout)
     except (OSError, subprocess.TimeoutExpired):
         raise ValueError(f"could not finish {' '.join(args[:2])}") from None

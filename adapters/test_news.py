@@ -168,12 +168,23 @@ class NpmRepairTests(unittest.TestCase):
 
     @unittest.skipUnless(os.name == "posix", "needs Unix process groups")
     def test_timeout_stops_test_descendants(self):
+        self.assert_repair_stops_test_descendants(times_out=True)
+
+    @unittest.skipUnless(os.name == "posix", "needs Unix process groups")
+    def test_success_stops_test_descendants(self):
+        self.assert_repair_stops_test_descendants(times_out=False)
+
+    def assert_repair_stops_test_descendants(self, *, times_out):
         import fcntl
 
         script = ("import os, subprocess, sys, time\n"
                   "from pathlib import Path\n"
-                  "if len(sys.argv) == 1:\n"
-                  "    subprocess.Popen([sys.executable, __file__, 'child']).wait()\n"
+                  "if sys.argv[1] != 'child':\n"
+                  "    child = subprocess.Popen([sys.executable, __file__, 'child'])\n"
+                  "    if sys.argv[1] == 'timeout':\n"
+                  "        child.wait()\n"
+                  "    while not Path('ready').exists():\n"
+                  "        time.sleep(0.01)\n"
                   "else:\n"
                   "    import fcntl\n"
                   "    with open('held', 'w') as held:\n"
@@ -181,8 +192,12 @@ class NpmRepairTests(unittest.TestCase):
                   "        Path('ready').write_text(str(os.getpid()))\n"
                   "        time.sleep(10)\n")
         (self.root / "parent.py").write_text(script, encoding="utf-8")
-        with self.assertRaisesRegex(ValueError, "could not finish"):
-            self.command(self.root, [sys.executable, "parent.py"], timeout=1)
+        if times_out:
+            with self.assertRaisesRegex(ValueError, "could not finish"):
+                self.command(self.root, [sys.executable, "parent.py", "timeout"], timeout=1)
+        else:
+            result = self.command(self.root, [sys.executable, "parent.py", "success"], timeout=3)
+            self.assertEqual(result.returncode, 0)
         pid = int((self.root / "ready").read_text())
         with (self.root / "held").open() as held:
             deadline = time.monotonic() + 1
@@ -197,7 +212,7 @@ class NpmRepairTests(unittest.TestCase):
                         os.kill(pid, signal.SIGKILL)
                     except ProcessLookupError:
                         pass
-                    self.fail("the timed-out command left its child holding the lock")
+                    self.fail("the command left its child holding the lock")
                 break
 
     def test_includes_dev_dependencies_when_the_project_omits_them(self):
