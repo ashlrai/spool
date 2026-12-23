@@ -708,6 +708,29 @@ fn static_text_with_an_empty_value_keeps_its_name() {
     assert!(shown.contains("row \"Item\"\n"), "{shown}");
 }
 
+#[test]
+fn a_named_part_with_no_role_word_has_no_leading_space() {
+    let part = |role: &str, name: &str| view::Part {
+        role: role.into(),
+        name: name.into(),
+        does: vec!["Press".into()],
+        ..Default::default()
+    };
+    let window = view::Part {
+        role: "Window".into(),
+        name: "Shop".into(),
+        kids: vec![part("", "Save"), part("123", "Send")],
+        ..Default::default()
+    };
+    let look = view::Look {
+        windows: vec![window],
+        ..Default::default()
+    };
+    let shown = view::View::new(look, 200).show(None);
+    assert!(shown.contains("\n  \"Save\" @"), "{shown}");
+    assert!(shown.contains("\n  \"Send\" @"), "{shown}");
+}
+
 /// A window with a field, a password, a popup, a button, a text, a page and a list
 /// that is longer than what one look reads.
 #[cfg(target_os = "macos")]

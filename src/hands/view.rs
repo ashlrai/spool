@@ -173,9 +173,11 @@ impl Part {
 
     /// What it is and what it is called.
     pub fn label(&self, longest: usize) -> String {
-        match self.name.as_str() {
-            "" => self.word(),
-            name => format!("{} {}", self.word(), quote(name, longest)),
+        let word = self.word();
+        match (word.as_str(), self.name.as_str()) {
+            (_, "") => word,
+            ("", name) => quote(name, longest),
+            (_, name) => format!("{word} {}", quote(name, longest)),
         }
     }
 
