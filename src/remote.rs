@@ -1123,7 +1123,13 @@ impl Server {
         let (command, target) = match action {
             "pause" => (queue::Command::Pause, None),
             "resume" => (queue::Command::Resume, None),
-            "checkpoint" => (queue::Command::Stop { checkpoint: true }, None),
+            "checkpoint" => (
+                queue::Command::Stop {
+                    checkpoint: true,
+                    hand_over: false,
+                },
+                None,
+            ),
             "cancel" => {
                 let id = job()?;
                 (queue::Command::Cancel { id: id.clone() }, Some(id))

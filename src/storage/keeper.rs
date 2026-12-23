@@ -72,6 +72,13 @@ impl Keeper {
         keeper
     }
 
+    /// Leave the disks and what is said about them to the next shift.
+    pub(crate) fn rest(&self) {
+        for stop in &self.stop {
+            let _ = stop.send(());
+        }
+    }
+
     /// Whether room is being made where jobs wait for it.
     pub(crate) fn cleaning(&self) -> bool {
         let holds = self.holds.lock().expect("disk holds");

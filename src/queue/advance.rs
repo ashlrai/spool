@@ -591,7 +591,7 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: Options) -
             }
             let e = queue.get(id)?;
             // Without its shift only an open call is worth waiting for.
-            let left = e.status == Status::Running && !queue.consumer_active()?;
+            let left = e.status == Status::Running && !queue.works_on(&e)?;
             if !e.resumable() || left && !queue.record(&e).is_some_and(|rec| rec.unclear()) {
                 break;
             }

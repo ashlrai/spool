@@ -5,6 +5,7 @@ mod attribution;
 mod copies;
 mod counts;
 mod discover;
+mod finishing;
 mod forecast;
 pub(crate) mod improve;
 mod land;
@@ -32,7 +33,8 @@ use std::{
     fs::{self, File},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
-    time::{SystemTime, UNIX_EPOCH},
+    thread,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 /// Not zero once this process alone shall end, as if somebody had stopped the
@@ -77,6 +79,10 @@ pub enum Command {
         /// Finish reserved calls and pause claimed work before its next reservation.
         #[arg(long)]
         checkpoint: bool,
+        /// Let go of the queue at once, so that a new shift can start while this one finishes
+        /// the jobs it has begun.
+        #[arg(long, conflicts_with = "checkpoint")]
+        hand_over: bool,
     },
     /// Allow new jobs again. Starts no shift.
     Resume,
@@ -477,6 +483,10 @@ impl Queue<'_> {
         Ok(self.hold()?.is_some())
     }
     fn tell_hold(&self, report: &mut Value) -> Result<()> {
+        let finishing = self.finishing().len();
+        if finishing > 0 {
+            report["finishing"] = json!(finishing);
+        }
         if let Some(hold) = self.hold()? {
             report["hold"] = hold;
         }
@@ -489,18 +499,33 @@ impl Queue<'_> {
     fn stopping(&self) -> Result<bool> {
         self.dir.join("stop").try_exists().map_err(Into::into)
     }
+    /// A new shift can clear the flag while the one before still looks.
+    fn stop_says(&self, what: &str) -> Result<bool> {
+        let path = self.dir.join("stop");
+        match read::<Value>(&path) {
+            Ok(stop) => Ok(stop[what] == true),
+            Err(_) if !path.try_exists()? => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
     // Only the consumer that holds worker.lock can clear this flag at startup.
     // Legacy stops stored a bare true, which means drain to completion.
     pub(crate) fn checkpoint_requested(&self) -> Result<bool> {
-        Ok(self.stopping()? && read::<Value>(&self.dir.join("stop"))?["checkpoint"] == true)
+        self.stop_says("checkpoint")
+    }
+    /// Whether the shift should let a new one start while it finishes its jobs.
+    fn hand_over_requested(&self) -> Result<bool> {
+        self.stop_says("hand_over")
     }
     /// Tells the running shift to finish what it began. Needs `edit`.
-    fn drain(&self, checkpoint: bool) -> Result<(bool, bool)> {
+    fn drain(&self, checkpoint: bool, hand_over: bool) -> Result<(bool, bool)> {
         let active = self.consumer_active()?;
         // A second stop can upgrade a drain but cannot revoke a checkpoint.
         let requested = active && (checkpoint || self.checkpoint_requested()?);
         if active {
-            save(&self.dir.join("stop"), &json!({"checkpoint":requested}))?;
+            let hand_over = hand_over || self.hand_over_requested()?;
+            let stop = json!({"checkpoint":requested,"hand_over":hand_over});
+            save(&self.dir.join("stop"), &stop)?;
         }
         Ok((active, requested))
     }
@@ -786,7 +811,7 @@ impl Queue<'_> {
         if e.in_hand(ledger) && self.wish(&e.run).is_some_and(|wish| wish.exists()) {
             view["cancels"] = json!(true);
         }
-        if active && e.status == Status::Running {
+        if e.status == Status::Running && (active || self.finishing().contains(&e.id)) {
             if let Some(calling) = record.as_ref().and_then(Record::open_call) {
                 view["calling"] = calling;
             }
@@ -1210,7 +1235,7 @@ impl Queue<'_> {
             ensure!(!retry, "its agent may still work");
             let asked = self.wish(&e.run).is_some_and(|wish| wish.exists());
             ensure!(
-                asked || self.consumer_active()?,
+                asked || self.works_on(&e)?,
                 "its agent may still work, and no shift runs that could end it"
             );
             return self.drop_soon(&e);
@@ -1240,7 +1265,7 @@ impl Queue<'_> {
 
     fn drop_soon(&self, e: &Entry) -> Result<Value> {
         fs::write(self.wish(&e.run).context("not a run of a job")?, b"")?;
-        let works = e.status == Status::Running && self.consumer_active()?;
+        let works = self.works_on(e)?;
         let lost = Ledger::load(self.state)?.pending.remove(&e.run);
         let left = lost.filter(|_| !works).map(|call| {
             let end = self.record(e).map(|rec| call.end(&rec));
@@ -1281,10 +1306,16 @@ impl Queue<'_> {
         Ok(e)
     }
 
+    /// Whether a shift works on a job, as far as anybody can tell.
+    pub(crate) fn works_on(&self, e: &Entry) -> Result<bool> {
+        Ok(e.status == Status::Running
+            && (self.consumer_active()? || self.finishing().contains(&e.id)))
+    }
+
     /// Whether surely nobody works on a job. A shift that died has left it at
     /// running.
     fn idle(&self, e: &Entry) -> Result<bool> {
-        let works = e.status == Status::Running && self.consumer_active()?;
+        let works = self.works_on(e)?;
         Ok(!works && !Ledger::load(self.state)?.pending.contains_key(&e.run))
     }
 
@@ -1406,6 +1437,8 @@ pub(crate) fn next_name(state: &Path, id: &str) -> String {
 /// So many jobs that are over a report lists at most. The app takes no answer
 /// above 32 MiB, and a factory that never rests gets there in weeks.
 const LISTED: usize = 10_000;
+/// How long a hand-over waits for the old shift to let go.
+const HAND_OVER: Duration = Duration::from_secs(60);
 
 /// From when on jobs that ended are among the last so many, and how many ended before.
 fn latest(mut ended: Vec<u64>, most: usize) -> (u64, usize) {
@@ -1509,18 +1542,42 @@ pub(crate) fn can_return(state: &Path, id: &str) -> bool {
 pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
     let queue = Queue::new(state);
     match command {
-        Command::Stop { checkpoint } => {
-            let _edit = queue.edit()?;
+        Command::Stop {
+            checkpoint,
+            hand_over,
+        } => {
+            let edit = queue.edit()?;
             let generation = queue
                 .stop_generation()?
                 .checked_add(1)
                 .context("stop count overflow")?;
             save(&queue.dir.join("stop-generation.json"), &generation)?;
-            let (active, requested) = queue.drain(checkpoint)?;
+            let (active, requested) = queue.drain(checkpoint, hand_over)?;
+            drop(edit);
             let mut result =
                 json!({"version":1,"stop_requested":active,"discovery_generation":generation});
             if checkpoint || requested {
                 result["checkpoint"] = json!(requested);
+            }
+            if active && hand_over {
+                // It may still have to end a look for new work.
+                let began = Instant::now();
+                // A new shift that is already there took the request away.
+                let waits = || {
+                    Ok::<_, anyhow::Error>(queue.consumer_active()? && queue.hand_over_requested()?)
+                };
+                while waits()? && began.elapsed() < HAND_OVER {
+                    thread::sleep(Duration::from_millis(20));
+                }
+                let free = !waits()?;
+                result["handed_over"] = json!(free);
+                result["summary"] = json!(if free {
+                    let jobs = crate::trace::many(queue.finishing().len() as u64, "job");
+                    format!("You can start the queue again now. The old shift finishes {jobs}.")
+                } else {
+                    "The queue lets go once its look for new work is over.".into()
+                });
+                return Ok(result);
             }
             result["summary"] = json!(match (active, requested) {
                 (false, _) =>

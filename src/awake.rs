@@ -118,11 +118,11 @@ impl Awake {
     }
 
     /// Keep this computer and each SSH peer this shift may use awake. A peer
-    /// that sleeps between calls would drop out of the fleet.
-    pub(crate) fn shift(pool: &Pool, permissions: &Permissions, path: PathBuf) -> Self {
+    /// that sleeps between calls would drop out of the fleet. The file tells how it goes.
+    pub(crate) fn shift(pool: &Pool, permissions: &Permissions, path: Option<PathBuf>) -> Self {
         let mut awake = Self::default();
         let report = Arc::new(Report {
-            path: Some(path),
+            path,
             states: Default::default(),
         });
         if ALLOW_SLEEP.load(Ordering::Relaxed) {

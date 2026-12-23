@@ -410,6 +410,7 @@ spool queue describe first
 spool queue reconcile google-week
 spool queue pause
 spool queue stop
+spool queue stop --hand-over
 spool queue resume
 spool queue cancel first
 spool queue cancel-plan bounds

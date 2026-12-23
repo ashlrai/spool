@@ -2,7 +2,7 @@
 //! the queue lock are short, and the capacity ledger remains the final gate.
 mod placement;
 
-use super::*;
+use super::{finishing::Finishing, *};
 use crate::{
     Permissions,
     awake::Awake,
@@ -22,7 +22,7 @@ use std::{
     collections::BTreeSet,
     io::IsTerminal,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc,
     },
     thread,
@@ -826,7 +826,50 @@ impl Wait {
 struct Signals {
     cancelled: AtomicBool,
     released: AtomicBool,
+    /// How many threads look for work or answers beside the scheduler.
+    beside: AtomicUsize,
     disks: Keeper,
+}
+
+struct Beside<'a>(&'a AtomicUsize);
+impl<'a> Beside<'a> {
+    fn new(count: &'a AtomicUsize) -> Self {
+        count.fetch_add(1, Ordering::AcqRel);
+        Self(count)
+    }
+}
+impl Drop for Beside<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// What only the shift that has the queue may do, and what a new one takes over.
+struct Reign<'a> {
+    signals: &'a Signals,
+    consumer: Option<File>,
+    awake: Awake,
+    followers: Vec<mpsc::Sender<()>>,
+}
+
+impl Reign<'_> {
+    /// Let a new shift start. This one only finishes what it has begun.
+    fn end(
+        &mut self,
+        queue: &Queue,
+        pool: &Pool,
+        opts: &Options,
+        jobs: &BTreeSet<&str>,
+    ) -> Result<Finishing> {
+        self.followers.clear();
+        self.signals.disks.rest();
+        // The computers stay awake without a gap. What is said about it is up to the next.
+        self.awake = Awake::shift(pool, &opts.permissions, None);
+        let _edit = queue.edit()?;
+        let finishing = Finishing::new(queue, jobs)?;
+        self.consumer = None;
+        Ok(finishing)
+    }
 }
 
 struct Cancel<'a>(&'a AtomicBool);
@@ -846,12 +889,13 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
         let _edit = queue.edit()?;
         let guard = lock(&queue.dir.join("worker.lock"))?;
         queue.init_active()?;
+        queue.forget_dead_shifts();
         if queue.stopping()? {
             fs::remove_file(queue.dir.join("stop"))?;
         }
         let stops = queue.stop_generation()?;
         if opts.stops_before.is_some_and(|before| before != stops) {
-            queue.drain(false)?;
+            queue.drain(false, false)?;
         }
         let progress = queue.dir.join("discovery-active.json");
         if progress.try_exists()? {
@@ -871,13 +915,19 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
             countdown(opts.for_seconds)
         );
     }
-    let awake = Awake::shift(pool, &opts.permissions, queue.dir.join("awake.json"));
-    let _sign_ins = sign_ins::follow(pool, &opts.permissions, queue.state);
-    let _teammates = teammates::follow(pool, queue.state);
     let file = queue.dir.join("storage.json");
-    let signals = Signals {
+    let signals = &Signals {
         disks: Keeper::shift(pool, &opts.permissions, queue.state, file),
         ..Default::default()
+    };
+    let mut reign = Reign {
+        signals,
+        consumer: Some(consumer),
+        awake: Awake::shift(pool, &opts.permissions, Some(queue.dir.join("awake.json"))),
+        followers: vec![
+            sign_ins::follow(pool, &opts.permissions, queue.state),
+            teammates::follow(pool, queue.state),
+        ],
     };
     let began = Instant::now();
     let end = began + Duration::from_secs(opts.for_seconds);
@@ -885,13 +935,16 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
     let (report, mut results) = thread::scope(|scope| -> Result<_> {
         // A one-shot drain sees one full pass before admitting any work.
         // During a shift the verifier and scheduler make progress independently.
-        let scan = || discover::follow(feeds, &signals.released, true, opts.campaign.as_deref());
+        let scan =
+            move || discover::follow(feeds, &signals.released, true, opts.campaign.as_deref());
         let mut scanned = Map::new();
         let background = if opts.for_seconds == 0 {
             scanned = scan()?;
             None
         } else if opts.discover.is_some() || !opts.feed.is_empty() {
-            Some(scope.spawn(|| {
+            let beside = Beside::new(&signals.beside);
+            Some(scope.spawn(move || {
+                let _beside = beside;
                 let outcome = scan();
                 if outcome.is_err() {
                     signals.cancelled.store(true, Ordering::Release);
@@ -905,10 +958,15 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
             // What it needs a person for stays in the list.
             let _ = inbox::by_itself(pool, queue.state, pool_path);
         } else {
-            scope.spawn(|| inbox::follow(pool, queue.state, pool_path, &signals.cancelled));
+            let beside = Beside::new(&signals.beside);
+            let over = &signals.cancelled;
+            scope.spawn(move || {
+                let _beside = beside;
+                inbox::follow(pool, queue.state, pool_path, over);
+            });
         }
         let cancel = Cancel(&signals.cancelled);
-        let report = consume(queue, pool, pool_path, opts, end, &signals, meters);
+        let report = consume(queue, pool, pool_path, opts, end, meters, &mut reign);
         drop(cancel);
         if let Some(handle) = background {
             scanned = handle
@@ -917,9 +975,11 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
         }
         Ok((report?, scanned))
     })?;
-    drop(awake);
-    let _ = fs::remove_file(speaks);
-    drop(consumer);
+    // After a hand-over the file may belong to the next shift.
+    if reign.consumer.is_some() {
+        let _ = fs::remove_file(speaks);
+    }
+    drop(reign);
     let mut summary = queue.summary(false)?;
     summary["skipped"] = json!(report.skipped);
     if report.skipped.values().any(|why| why == "pool_changed") {
@@ -1111,6 +1171,10 @@ fn look(
     }))
 }
 
+fn names<'a>(active: &'a [Slot]) -> BTreeSet<&'a str> {
+    active.iter().map(|slot| slot.entry.id.as_str()).collect()
+}
+
 fn take_tools(state: &Path) -> Result<Option<File>> {
     match upkeep::existing_lease(state)? {
         Some(file) => Ok(Some(file)),
@@ -1125,12 +1189,15 @@ fn consume(
     pool_path: &Path,
     opts: &Options,
     end: Instant,
-    signals: &Signals,
     mut meters: meter::QueueMeters,
+    reign: &mut Reign,
 ) -> Result<Drain> {
+    let signals = reign.signals;
     let cancelled = &signals.cancelled;
     let began = Instant::now();
     let (mut stopping, mut pause) = (false, false);
+    // Set once a new shift may have the queue.
+    let mut finishing = None;
     // Held together with other shifts, and let go while new jobs wait for an update.
     let mut tools = take_tools(queue.state)?;
     let digest = hash(pool)?;
@@ -1210,6 +1277,9 @@ fn consume(
                         "job changed during execution"
                     );
                     let receipt = queue.dropped(receipt)?;
+                    if let Some(finishing) = &finishing {
+                        Finishing::keep(finishing, &names(&active))?;
+                    }
                     // Notify only after the receipt exposing the free slot is durable.
                     signals.released.store(true, Ordering::Release);
                     let peer_finished = releases > slot.releases_at_start;
@@ -1255,7 +1325,7 @@ fn consume(
                 // Say so where everyone looks, unless somebody deleted it all.
                 if queue.dir.exists() {
                     let _edit = queue.edit()?;
-                    queue.drain(false)?;
+                    queue.drain(false, false)?;
                 }
             }
             let ends = cancelled.load(Ordering::Acquire)
@@ -1268,13 +1338,22 @@ fn consume(
             if stopping && active.is_empty() {
                 break;
             }
+            if finishing.is_none() && stopping && queue.hand_over_requested()? {
+                // What looks for work or answers questions would do it twice.
+                cancelled.store(true, Ordering::Release);
+                if producers.is_empty() && signals.beside.load(Ordering::Acquire) == 0 {
+                    finishing = Some(reign.end(queue, pool, opts, &names(&active))?);
+                }
+            }
             let holding = queue.holding()?;
             if holding && active.is_empty() && producers.is_empty() {
                 tools = None;
             } else if !holding && tools.is_none() {
                 tools = take_tools(queue.state)?;
             }
-            looker.look(pool, queue.state, |ledger| idle(pool, ledger));
+            if finishing.is_none() {
+                looker.look(pool, queue.state, |ledger| idle(pool, ledger));
+            }
             let cleaning = signals.disks.cleaning();
             // A new job, a new plan, a changed ledger or room on a disk is worth
             // a look at once.
@@ -1323,6 +1402,8 @@ fn consume(
                 // Skip incompatible work before any provider account is polled.
                 let mut jobs = Vec::new();
                 let calls = Ledger::load(queue.state)?;
+                // Before the receipts, so that one which is not here any more is final.
+                let elsewhere = queue.finishing();
                 let entries = queue.active_entries()?;
                 let ids: BTreeSet<_> = entries.iter().map(|e| e.id.as_str()).collect();
                 meter_keys.retain(|id, _| ids.contains(id.as_str()));
@@ -1336,6 +1417,7 @@ fn consume(
                         continue;
                     }
                     if (!timed && paused.contains(&e.id))
+                        || elsewhere.contains(&e.id)
                         || active.iter().any(|a| a.entry.id == e.id)
                         // A child receipt can appear before the plan has
                         // acknowledged it. Avoid caching a blocked result
@@ -1601,7 +1683,7 @@ fn consume(
                     }
                 }
             }
-            if record.due() || started {
+            if finishing.is_none() && (record.due() || started) {
                 // A look that fails now must not end the shift.
                 let jobs = (&active[..], room(&active) == 0);
                 let seen = look(queue, pool, opts, jobs, &cache, signals);
