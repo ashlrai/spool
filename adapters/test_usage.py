@@ -552,6 +552,23 @@ print(json.dumps({"id":2, "error":%r}), flush=True)
             spoil()
             self.assertEqual(self.reject({}, *AGY, "--fetch", why=message), 1)
 
+    def test_fetch_says_when_systemroot_is_not_set_on_windows(self):
+        message = "SYSTEMROOT is not set. Set SYSTEMROOT so Windows can start the CLI."
+        installed = str(FILTER.resolve().with_name("codex.exe"))
+        for value in (None, ""):
+            env = dict(HOME="home", PATH="path", USERPROFILE="home")
+            if value is not None:
+                env["SYSTEMROOT"] = value
+            with self.subTest(value=value), _DIRECT, patch.multiple(
+                usage,
+                WINDOWS=True,
+                os=Mock(environ=env, path=usage.os.path),
+                shutil=Mock(which=Mock(return_value=installed)),
+            ):
+                with self.assertRaises(usage.Reason) as stopped:
+                    usage.fetch("codex", 1)
+            self.assertEqual(str(stopped.exception), message)
+
     def test_claude_only_selected_fields_and_exact_rounding(self):
         data = {
             "transcript_path": "/" + PRIVATE,
