@@ -16,7 +16,7 @@
         <ComboBoxItem Content="Large"/>
       </ComboBox>
       <Button x:Name="AddOrder" Content="Add order" Margin="0,8,0,0"/>
-      <TextBlock x:Name="Status" Text="No order" Margin="0,8"/>
+      <TextBlock x:Name="Status" AutomationProperties.AutomationId="Status" Text="No order" Margin="0,8"/>
       <Button x:Name="LoadPreview" Content="Load preview"/>
       <TextBlock x:Name="Preview" Margin="0,4"/>
       <UniformGrid Rows="1" Margin="0,0,0,8">
