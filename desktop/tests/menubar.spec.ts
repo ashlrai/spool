@@ -30,11 +30,11 @@ test('the item says what the window shows, and each row opens its place',async({
   const busy=await read()
   expect(busy).toMatchObject({running:1,waits:false,tip:'Spool: 1 running, 1 waiting'})
   expect(busy.rows[0].text).toBe('1 running, 1 waiting')
-  expect(busy.rows.slice(-4).map(r=>r.text)).toEqual(['Pause new work','','Open Spool','Quit Spool'])
+  expect(busy.rows.slice(-5).map(r=>r.text)).toEqual(['Pause new work','','Open Spool','Show the desktop companion','Quit Spool'])
   await native.invoke({token,request:{op:'control',action:'pause'}})
   const paused=await read()
   expect(paused.rows[0].text).toBe('Paused. 1 running, 1 waiting')
-  expect(paused.rows.at(-4)).toEqual({id:'resume',text:'Allow new work'})
+  expect(paused.rows.at(-5)).toEqual({id:'resume',text:'Allow new work'})
   rmSync(join(native.root,'hold'))
   await work
   const [job]=below(busy,'Running')
@@ -85,7 +85,7 @@ test('the item says what the window shows, and each row opens its place',async({
 test('the item never offers to pause a pool that nobody trusted',async({page,native})=>{
   createFleet(native.root)
   native.cli('queue','add','mission.json','--id','held-job')
-  expect((await glance(native))!.rows.map(r=>r.text)).toEqual(['No factory is open','','Open Spool','Quit Spool'])
+  expect((await glance(native))!.rows.map(r=>r.text)).toEqual(['No factory is open','','Open Spool','Show the desktop companion','Quit Spool'])
   await native.load(page)
   await expect(home(page)).toBeVisible()
   const view=(await glance(native))!

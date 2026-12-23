@@ -4,7 +4,7 @@
 //! The list beside it holds names and the hosts each key may go to, never a
 //! value. `run` gives a program stand-ins, and a small local proxy
 //! (adapters/vault.py) swaps each one for its key on the way to those hosts.
-use crate::{accounts, spec::*, store::*, transport};
+use crate::{accounts, spec::*, store::*, terminal, transport};
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Args, Subcommand};
 use serde::{Deserialize, Serialize};
@@ -689,98 +689,6 @@ fn ticket() -> Result<String> {
     getrandom::fill(&mut raw).map_err(|_| anyhow::anyhow!("no secure random source"))?;
     let hex: String = raw.iter().map(|b| format!("{b:02x}")).collect();
     Ok(format!("spool-{hex}"))
-}
-
-/// What a person types or pastes is not shown, and echo comes back even after
-/// Ctrl-C.
-#[cfg(unix)]
-mod terminal {
-    use std::sync::OnceLock;
-    static BEFORE: OnceLock<libc::termios> = OnceLock::new();
-
-    extern "C" fn leave(signal: libc::c_int) {
-        show();
-        // SAFETY: both calls are async-signal-safe. The signal arrives again
-        // once this returns, and ends Spool.
-        unsafe {
-            libc::signal(signal, libc::SIG_DFL);
-            libc::raise(signal);
-        }
-    }
-
-    /// The terminal as it was, without some of what it does for a person.
-    fn without(flags: libc::tcflag_t) {
-        if let Some(mut now) = BEFORE.get().copied() {
-            now.c_lflag &= !flags;
-            // SAFETY: async-signal-safe, with a pointer to a live value.
-            unsafe { libc::tcsetattr(0, libc::TCSANOW, &now) };
-        }
-    }
-
-    pub fn hide() {
-        // SAFETY: termios is plain data, and the pointer is to a live value.
-        unsafe {
-            let mut now: libc::termios = std::mem::zeroed();
-            if libc::tcgetattr(0, &mut now) == 0 {
-                let _ = BEFORE.set(now);
-                let leave = leave as extern "C" fn(libc::c_int) as libc::sighandler_t;
-                libc::signal(libc::SIGINT, leave);
-                without(libc::ECHO);
-            }
-        }
-    }
-
-    pub fn show() {
-        without(0);
-    }
-
-    /// Throw away what was pasted after the first line. The shell would show
-    /// it, run it and remember it. Over a slow connection a paste comes in
-    /// parts, so once there is more, wait longer for the rest.
-    pub fn more() -> bool {
-        // Otherwise a last line without an end would not count as waiting.
-        without(libc::ECHO | libc::ICANON);
-        let mut more = false;
-        while waiting(if more { 1000 } else { 300 }) {
-            more = true;
-            // SAFETY: descriptor 0 is this terminal.
-            if unsafe { libc::tcflush(0, libc::TCIFLUSH) } != 0 {
-                break;
-            }
-        }
-        more
-    }
-
-    /// Whether anything arrives in time. `poll` cannot watch /dev/tty on a Mac.
-    fn waiting(milliseconds: libc::suseconds_t) -> bool {
-        // SAFETY: a set of descriptors is plain data, and every pointer is to
-        // a live value.
-        unsafe {
-            let mut input: libc::fd_set = std::mem::zeroed();
-            libc::FD_SET(0, &mut input);
-            let mut time = libc::timeval {
-                tv_sec: 0,
-                tv_usec: milliseconds * 1000 - 1,
-            };
-            let none = std::ptr::null_mut();
-            libc::select(1, &mut input, none, none, &mut time) > 0
-        }
-    }
-}
-
-#[cfg(windows)]
-mod terminal {
-    pub fn hide() {
-        let _ = std::process::Command::new("stty").arg("-echo").status();
-    }
-
-    pub fn show() {
-        let _ = std::process::Command::new("stty").arg("echo").status();
-    }
-
-    pub fn more() -> bool {
-        false
-    }
 }
 
 /// One secret from stdin. Echo is off while it is typed or pasted.

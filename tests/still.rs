@@ -284,3 +284,49 @@ fn a_person_reads_it_before_everything_else() {
     let first = "Nothing landed for 40 minutes: a check fails. Spool set it aside.\n\nSpool  ·";
     assert!(table.starts_with(first), "{table}");
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_crash_that_the_system_wrote_down_is_told_and_becomes_a_defect_once() {
+    let factory = Factory::new();
+    let reports = factory.dir.path().join("Library/Logs/DiagnosticReports");
+    fs::create_dir_all(&reports).unwrap();
+    let crash = |name: &str, program: &str, seconds: i64| {
+        let frame = |symbol: &str| json!({"symbol":symbol});
+        let data = json!({"procName":program, "parentProc":"launchd",
+            "procPath":"/Users/somebody/spool", "exception":{"signal":"SIGSEGV"},
+            "faultingThread":0, "threads":[{"frames":[frame("_platform_memmove"),
+                frame("_RNvNtCscHMvH7jFKnv_5spool5queue4work")]}]});
+        let path = reports.join(name);
+        fs::write(&path, format!("{}\n{data}", json!({"app_name":program}))).unwrap();
+        let file = File::options().write(true).open(path).unwrap();
+        let by = Duration::from_secs(seconds.unsigned_abs());
+        let now = SystemTime::now();
+        file.set_modified(if seconds < 0 { now - by } else { now + by })
+            .unwrap();
+    };
+    // One from before the shift is no news, and neither is that of a stranger.
+    crash("old.ips", "spool", -600);
+    crash("other.ips", "Mail", 5);
+    assert_eq!(factory.finds(), [] as [Value; 0]);
+    crash("new.ips", "spool", 5);
+    let found = factory.finds();
+    let says = says(&found[0]);
+    let line = " ago: SIGSEGV at spool::queue::work. Spool goes on without it.";
+    assert!(
+        says.starts_with("A process of Spool crashed ") && says.ends_with(line),
+        "{says}"
+    );
+    assert_eq!((found.len(), &found[0]["turn"]), (1, &json!(true)));
+    let defect = factory.state().join("defects/still-crash-queue.json");
+    let idea: (String, String) = serde_json::from_slice(&fs::read(&defect).unwrap()).unwrap();
+    assert_eq!(idea.0, "src/queue.rs");
+    assert!(
+        idea.1.contains("SIGSEGV") && !idea.1.contains("somebody"),
+        "{}",
+        idea.1
+    );
+    fs::remove_file(&defect).unwrap();
+    factory.finds();
+    assert!(!defect.exists());
+}

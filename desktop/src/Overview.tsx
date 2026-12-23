@@ -13,6 +13,7 @@ import { asks, Calm, Inbox } from './Inbox'
 import { Loop } from './Loop'
 import { Leftovers } from './Leftovers'
 import { Shares } from './Share'
+import { Standstill } from './Factories'
 import { SpoolRack } from './Spools'
 import { doing, WorkingNow } from './Live'
 import type { Panel } from './layout'
@@ -70,6 +71,7 @@ export function Home({app,left,panels,customize}:{app:App;left:number;panels:Pan
     work:<section><div className="sectionHead"><h2>Recent work</h2><More page="queue" app={app}/></div><Results app={app}/></section>,
   }
   return <div className="view">
+    <Standstill app={app}/>
     {asks(app).length?<Inbox app={app}>{loop}{out}</Inbox>:<div className="intro hero">
       <div><h1>{headline(agents.length,all.length)}</h1>
         {agents.length?<><Calm app={app}/><p>{rangeCount(agents.length,'agent')} on {rangeCount(new Set(agents.map(r=>r.host)).size,'computer')}. <span>{working(agents,all.length)}.</span></p></>:

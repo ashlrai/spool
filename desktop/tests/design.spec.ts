@@ -1,8 +1,13 @@
 // Measures every view against the rules in desktop/DESIGN.md, light and dark, in a narrow and a wide window.
 import type { Page } from '@playwright/test'
 import { expect, test, visit } from './app'
+<<<<<<< HEAD
 import { calm, demo, keeps, offered } from './demo'
+=======
+import { calm, demo, offered, stuck } from './demo'
+>>>>>>> flywheel
 import { views } from '../src/model'
+import type { Snapshot } from '../src/types'
 
 const rules={
   size:'Text is 12, 13, 16 or 22 px, and from 28 where a page gives its answer. Spool\'s letters start at 22.',
@@ -31,7 +36,11 @@ const today:Record<string,Partial<Record<Rule,number>>>={
   Updates:{size:9, weight:1, distance:25, apart:4},
 }
 /** What the factory says otherwise in a view. */
+<<<<<<< HEAD
 const others:Record<string,Record<string,unknown>>={Welcome:{bootstrap:null},Leftovers:keeps,'Nothing waits':calm,'Choose who answers':{snapshot:offered},
+=======
+const others:Record<string,Record<string,unknown>>={Welcome:{bootstrap:null},'Nothing waits':calm,'Stands still':{snapshot:{...calm.snapshot as Snapshot,still:stuck}},'Choose who answers':{snapshot:offered},
+>>>>>>> flywheel
   'Folder not read':{bootstrap:{barred:{id:'a'.repeat(16),name:'workshop',folder:'Documents',denied:true}}}}
 
 /** A folder for a picture of every view, so before and after can be compared. */
@@ -45,6 +54,7 @@ const all:[name:string,part:string,open:(page:Page)=>Promise<void>][]=[
   ['Frame','.rail,.topbar,.tabs,.leader',page=>visit(page,'Everything')],
   ...Object.values(views).map(name=>[name,'main',(page:Page)=>visit(page,name)] as typeof all[number]),
   ['Nothing waits','main',page=>visit(page,'Home')],
+  ['Stands still','main',page=>visit(page,'Home')],
   ['Sign-ins','main',then('Connections','Sign-ins')],
   ['Mailbox','main',then('Shared memory',/^Local mailbox/)],
   ['Members','main',then('Shared memory',/^Members/)],
