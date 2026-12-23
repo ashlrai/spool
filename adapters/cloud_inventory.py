@@ -202,10 +202,7 @@ def help_fields(text, usage):
 
 
 def active_count(body):
-    def invalid():
-        raise Invalid()
-
-    rows = decode_object(body.encode("utf-8"), 256 * 1024, invalid, object_only=False)
+    rows = decode_object(body.encode("utf-8"), 256 * 1024, lambda: require(False), object_only=False)
     require(isinstance(rows, list) and len(rows) <= MAX_SESSIONS)
     seen = set()
     for row in rows:
