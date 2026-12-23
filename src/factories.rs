@@ -55,7 +55,7 @@ pub fn run(options: Options, pool: &Path) -> Result<Value> {
     {
         remember(path, &pool);
     }
-    let all = known(here.ok().as_deref());
+    let all = list(here.ok().as_deref(), !options.names);
     let row = |one: &Factory| match options.names {
         true => one.names(&all),
         false => one.row(&all),
@@ -111,6 +111,10 @@ fn temporary(pool: &Path, home: &Path) -> bool {
 
 /// Every factory that is still there, and the one of `here` in any case.
 pub(crate) fn known(here: Option<&Path>) -> Vec<Factory> {
+    list(here, true)
+}
+
+fn list(here: Option<&Path>, check: bool) -> Vec<Factory> {
     let files = home().and_then(|dir| Ok(fs::read_dir(dir.join("factories"))?));
     let mut all: Vec<Factory> = files
         .into_iter()
@@ -119,7 +123,7 @@ pub(crate) fn known(here: Option<&Path>) -> Vec<Factory> {
             let file = file.ok()?.path();
             let one: Factory = read(&file).ok()?;
             // Only what is surely gone. A disk can say no for a while.
-            if one.pool.try_exists().is_ok_and(|there| !there) {
+            if check && one.pool.try_exists().is_ok_and(|there| !there) {
                 let _ = fs::remove_file(file);
                 return None;
             }

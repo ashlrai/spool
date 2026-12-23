@@ -315,3 +315,22 @@ fn a_corrupt_factory_record_is_repaired_when_seen_again() {
     assert_eq!(row["name"], "repair");
     assert_eq!(row["pool"], json!(dir.join("pool.json")));
 }
+
+#[test]
+fn names_do_not_check_or_prune_factory_folders() {
+    let here = Computer::new();
+    let dir = here.factory("away");
+    here.run(&dir, &["factories"]);
+    let pool = dir.join("pool.json");
+    fs::remove_file(&pool).unwrap();
+
+    let list = here.run(&here.path(""), &["factories", "--names"]);
+    assert_eq!(
+        list["factories"],
+        json!([{"name":"away","pool":pool,"state":"unread",
+            "running":null,"waiting":null,"finished_at":null}])
+    );
+    assert_eq!(here.records(), 1);
+    assert!(here.list().is_empty());
+    assert_eq!(here.records(), 0);
+}
