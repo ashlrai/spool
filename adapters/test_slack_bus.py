@@ -352,6 +352,31 @@ class SlackTests(unittest.TestCase):
         self.assertEqual((result["imported"], result["replay"]), (1, True))
         self.assertEqual([item.args[0] for item in parsed.call_args_list], [root, cursor, answer])
 
+    def test_page_reads_hash_each_reply_sender_once(self):
+        root = "1700000000.000001"
+        packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", external_id=root, thread=None,
+                      text=BODY, page_sha256="1" * 64, after=None, expect="2" * 64)
+        rows = [dict(ts=root, text=BODY)] + [
+            dict(ts=f"1700000000.0000{i:02d}", thread_ts=root, text=f"reply-{i}", user=USER)
+            for i in range(2, 17)
+        ]
+        pages = []
+
+        def call(action, msg, digest=None, data=None, **kw):
+            if action == "thread":
+                return packet
+            pages.append(data)
+            return {"state": "recorded", "id": msg, "imported": len(data["rows"])}
+
+        with patch.object(bus, "connected", return_value=USER), \
+                patch.object(bus, "api", return_value={"messages": rows}), \
+                patch.object(bus, "sender_key", wraps=bus.sender_key) as hashed:
+            result = bus.receive(SimpleNamespace(call=call), TOKEN, "issue")
+        self.assertEqual(result["imported"], 15)
+        self.assertEqual(hashed.call_count, 1)
+        expected = bus.sender_key(packet, USER)
+        self.assertEqual([row["sender_sha256"] for row in pages[0]["rows"]], [expected] * 15)
+
 
 @unittest.skipUnless(BIN.is_file(), "build the engine before the Slack receipt tests")
 class BridgeTests(unittest.TestCase):

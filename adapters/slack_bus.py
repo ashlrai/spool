@@ -210,7 +210,7 @@ class Local:
         return item
 
 
-def proof(packet, row, reply=False):
+def proof(packet, row, reply=False, senders=None):
     # Only our own post must stay unedited. Another author may edit a reply too.
     check(isinstance(row, dict) and (reply or not row.get("edited"))
           and row.get("team", packet["workspace"]) == packet["workspace"]
@@ -240,8 +240,15 @@ def proof(packet, row, reply=False):
         check(row.get("thread_ts") == thread and stamp != thread)
     item = {"transport": "slack", "workspace": packet["workspace"], "target": packet["target"],
             "external_id": stamp, "thread": thread, "text": message}
-    if row.get("user") is not None:
-        item["sender_sha256"] = sender_key(packet, row["user"])
+    user = row.get("user")
+    if user is not None:
+        if senders is not None and isinstance(user, str) and user in senders:
+            item["sender_sha256"] = senders[user]
+        else:
+            digest = sender_key(packet, user)
+            if senders is not None:
+                senders[user] = digest
+            item["sender_sha256"] = digest
     return item
 
 
@@ -330,6 +337,7 @@ def receive(local, token, msg, after=None, replay=False):
     rows = data.get("messages")
     check(isinstance(rows, list) and len(rows) <= 16)
     receipts = []
+    senders = {}
     for index, row in enumerate(rows):
         check(isinstance(row, dict))
         if row.get("ts") == thread:
@@ -337,7 +345,7 @@ def receive(local, token, msg, after=None, replay=False):
             check(index == 0 and not (thread == root and row.get("edited"))
                   and row.get("thread_ts") in (None, thread))
             continue
-        item = proof(packet, row, True)
+        item = proof(packet, row, True, senders)
         current = stamp(item["external_id"])
         check(current > boundary)
         boundary = current
