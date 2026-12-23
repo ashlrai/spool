@@ -1808,7 +1808,9 @@ def pack(home, target, needs, number):
 def receive(folder):
     """The other end of `pack`: one line of JSON, then each of the files."""
     global PARCEL
-    parcel = parse(sys.stdin.buffer.readline())
+    header = sys.stdin.buffer.readline(MIB + 1)
+    require(len(header) <= MIB, "invalid_metadata")
+    parcel = parse(header)
     files = parcel.get("files") if isinstance(parcel, dict) else None
     require(isinstance(files, list) and len(files) <= 32, "invalid_metadata")
     seen = set()

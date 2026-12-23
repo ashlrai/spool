@@ -1601,6 +1601,16 @@ class UpdateTests(unittest.TestCase):
         with patch.object(updater, "PARCEL", {"rows": {"cli latest": None}}):
             self.assertIsNone(updater.published("cli", self.target))
 
+    def test_receive_rejects_an_oversized_parcel_header(self):
+        folder = self.home / "parcel"
+        folder.mkdir()
+        raw = b'{"files": []}' + b" " * updater.MIB + b"\n"
+        with patch.object(updater, "PARCEL", None), \
+             patch.object(updater.sys, "stdin", io.TextIOWrapper(io.BytesIO(raw))):
+            with self.assertRaisesRegex(updater.Stop, "invalid_metadata"):
+                updater.receive(folder)
+        self.assertEqual(list(folder.iterdir()), [])
+
     def test_receive_rejects_invalid_parcel_file_entries(self):
         folder = self.home / "parcel"
         folder.mkdir()
