@@ -229,17 +229,32 @@ fn wait(
         let allowed = allowed();
         // One test that hangs must not keep all others from starting.
         let need = cores.clamp(1, allowed.div_ceil(2));
+        let mut room = false;
+        let mut known = false;
         for n in 0..allowed {
             if mine.contains_key(&n) {
                 continue;
+            }
+            if mine.len() >= need {
+                if !known {
+                    // The cores past this are locked and given straight back.
+                    room = !short();
+                    known = true;
+                }
+                if room {
+                    break;
+                }
             }
             let core = lock_file(&dir.join(n.to_string()))?;
             if core.try_lock().is_ok() {
                 mine.insert(n, core);
             }
         }
+        if !known && mine.len() >= need && mine.len() < allowed {
+            room = !short();
+        }
         // Whoever has all of them is alone, and waiting would free no memory.
-        if mine.len() >= allowed || mine.len() >= need && !short() {
+        if mine.len() >= allowed || room {
             return Ok(mine.into_values().take(need).collect());
         }
         thread::sleep(Duration::from_millis(100));
