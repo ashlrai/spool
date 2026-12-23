@@ -1510,7 +1510,12 @@ def apply(install, target):
     except Exception as exc:
         if changed:
             return report("failed", "update_unconfirmed", observed, target)
-        reason = str(exc) if isinstance(exc, Refusal) else "preflight_failed"
+        if isinstance(exc, Refusal):
+            reason = str(exc)
+        elif isinstance(exc, (FutureTimeout, subprocess.TimeoutExpired)):
+            reason = "preflight_timeout"
+        else:
+            reason = "preflight_failed"
         return report("running" if reason == "process_running" else "blocked", reason, install, target)
 
 

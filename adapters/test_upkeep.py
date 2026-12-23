@@ -439,6 +439,17 @@ class UpkeepTests(unittest.TestCase):
         self.assertEqual(receipt["state"], "running")
         launch.assert_not_called()
 
+    def test_preflight_command_timeout_reports_preflight_timeout(self):
+        for timeout in (FutureTimeout(), subprocess.TimeoutExpired(["brew"], 25)):
+            with (
+                self.subTest(timeout=type(timeout).__name__),
+                patch.object(u, "process_images", return_value=["/usr/bin/python3"]),
+                patch.object(u, "discover", return_value=self.claude),
+                patch.object(u, "prepare", side_effect=timeout),
+            ):
+                receipt = u.apply(self.claude, "2.1.354")
+            self.assertEqual((receipt["state"], receipt["detail"]), ("blocked", "preflight_timeout"))
+
     def test_ensure_stopped_checks_process_images_without_building_paths(self):
         images = [f"/usr/bin/worker-{i}" for i in range(50)]
         with (
