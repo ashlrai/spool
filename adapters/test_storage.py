@@ -111,8 +111,8 @@ class StorageTests(unittest.TestCase):
         return told, row
 
     @unittest.skipIf(storage.WINDOWS, "nice")
-    def test_a_scan_gives_way_as_much_as_a_shift_and_no_more(self):
-        for before, more in ((0, 10), (4, 6), (10, 0), (15, 0)):
+    def test_a_scan_has_the_same_low_priority_wherever_it_starts(self):
+        for before, more in ((0, 10), (5, 5), (10, 0), (15, 0)):
             self.sweep(nice=before)
             self.assertEqual(self.nice.call_args[0], (more,))
 

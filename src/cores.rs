@@ -49,13 +49,14 @@ pub(crate) fn own(cores: usize) {
 
 /// Let everything else go first. What this program starts inherits it.
 fn give_way() {
-    // Measured on a busy Mac: 10 costs next to nothing when there is room. Its
-    // background class can take fifty times as long.
+    // Measured on a full Mac: with 5, what a person does is as fast as with 10,
+    // and checks get twice as much done. In the background class of macOS, they
+    // can take fifty times as long.
     #[cfg(unix)]
     // SAFETY: both take plain numbers and concern only this program.
     unsafe {
-        if libc::getpriority(libc::PRIO_PROCESS, 0) < 10 {
-            libc::setpriority(libc::PRIO_PROCESS, 0, 10);
+        if libc::getpriority(libc::PRIO_PROCESS, 0) < 5 {
+            libc::setpriority(libc::PRIO_PROCESS, 0, 5);
         }
     }
     #[cfg(windows)]

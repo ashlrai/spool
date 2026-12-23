@@ -435,7 +435,7 @@ def main():
     parser.add_argument("--seconds", type=int, default=240)
     args = parser.parse_args()
     if not WINDOWS:
-        # A shift already gives way. This does not go behind its checks.
+        # A shift already gives way, and that adds up.
         os.nice(max(0, 10 - os.nice(0)))
     busy = args.free is not None and not alone()
     want = None if busy else args.free

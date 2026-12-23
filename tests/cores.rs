@@ -13,7 +13,7 @@ use std::{
 };
 
 /// Says how it was started, and takes a moment.
-const NOTE: &str = r#"echo "$0 $SPOOL_CORES $(ps -o nice= -p $$)" >> "$LOG"; "#;
+const NOTE: &str = r#"echo "$0 $SPOOL_CORES $(($(ps -o nice= -p $$)))" >> "$LOG"; "#;
 
 struct Place(tempfile::TempDir);
 
@@ -148,7 +148,7 @@ fn all_programs_together_use_the_cores_a_person_allows() {
     for child in both {
         assert_eq!(end(child)["ran"], 2);
     }
-    let start = format!("check 1 {}", nice().max(10));
+    let start = format!("check 1 {}", nice().max(5));
     let one_by_one = [&*start, "end"].repeat(4);
     assert_eq!(place.log(), one_by_one, "each waited for the one before");
 }
@@ -233,7 +233,7 @@ fn a_job_that_waits_for_cores_does_not_keep_its_agent() {
     drop(core);
     end(shift);
     assert_eq!([status("one"), status("two")], ["verified", "verified"]);
-    let nice = nice().max(10);
+    let nice = nice().max(5);
     let mut log = place.log();
     log.sort();
     let check = format!("check 1 {nice}");
