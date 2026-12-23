@@ -373,6 +373,23 @@ fn a_broken_core_limit_uses_only_one_core() {
 }
 
 #[test]
+fn a_check_hears_only_the_cores_set_aside_for_it() {
+    let place = Place::new();
+    let all = std::thread::available_parallelism().unwrap().get();
+    place.json("pool", &["compute", "--cores", &all.to_string()]);
+    let file = place.path("app/checks.json");
+    let mut checks: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+    checks["groups"][0]["cores"] = json!(all);
+    fs::write(&file, checks.to_string()).unwrap();
+    assert_eq!(place.json("app", &["check", "--all"])["ran"], 2);
+    let start = format!("check {} {}", all.div_ceil(2), nice().max(5));
+    let log = place.log();
+    let starts: Vec<_> = log.iter().filter(|line| line.starts_with("check")).collect();
+    assert_eq!(starts.len(), 2);
+    assert!(starts.iter().all(|line| *line == &start), "{log:?}");
+}
+
+#[test]
 fn padded_given_cores_keeps_priority_and_does_not_wait() {
     let place = Place::new();
     place.json("pool", &["compute", "--cores", "1"]);
