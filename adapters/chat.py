@@ -692,17 +692,16 @@ def serve(setup):
         poster = threading.Thread(target=post, daemon=True)
         poster.start()
         threading.Thread(target=listen, daemon=True).start()
-    ready = tried = False
+    tried = False
     # Input that ends early still gets one attempt to open and deliver it.
     while not (tried and ended.is_set()):
         try:
             tried = True
-            if not ready:
+            if not opened.is_set():
                 about = link.open()
                 say(event="ready", **about)
                 if setup.get("check"):
                     return
-                ready = True
                 opened.set()
             for row in link.read():
                 if row.get("event") == "cursor":
