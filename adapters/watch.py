@@ -145,6 +145,9 @@ class Mission:
         except (ValueError, KeyError, TypeError):
             raise Refused("invalid", "mission") from None
         root, self.root = contained(self.path.parent, spec["root"], "source_root")
+        parts = self.root.relative_to(self.path.parent).parts
+        if any(part.lower() == ".git" for part in parts):
+            raise Refused("invalid", "mission")
         pins.roots[root] = self.root
         if not self.root.is_dir():
             raise Refused("missing", "source_root")

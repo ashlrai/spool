@@ -626,6 +626,28 @@ class WatchTests(unittest.TestCase):
             self.assertEqual(self.once(code=2)[0]["event"], "refused")
         self.assertFalse(self.calls.exists())
 
+    def test_source_root_cannot_reach_git_metadata(self):
+        spec = json.loads(self.mission.read_text())
+        git = self.root / ".git"
+        git.mkdir()
+        (git / "config").write_text("PRIVATE")
+        (self.root / "link").symlink_to(git)
+        for root in (".git", "src/../.git", "link"):
+            with self.subTest(root=root):
+                self.mission.write_text(json.dumps(dict(spec, root=root, files=["config"])))
+                (refusal,) = self.once(code=2)
+                self.assertEqual(
+                    refusal,
+                    dict(
+                        version=1,
+                        event="refused",
+                        reason="invalid",
+                        component="mission",
+                        action="correct its JSON or version, then restart watch",
+                    ),
+                )
+        self.assertFalse(self.calls.exists())
+
     def test_root_and_verify_files_cannot_escape_mission_directory(self):
         outside = self.root / "outside"
         outside.mkdir()
