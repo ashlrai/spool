@@ -648,7 +648,7 @@ print(json.dumps(dict(event="result", result=dict(
             self.expect_failure(self.invoke("claude", "--allow-remote"))
 
     def invoke_claude_stream(
-        self, events, code=1, provider="claude", replace=False, request=REQUEST
+        self, events, code=1, provider="claude", replace=False, request=REQUEST, quota=True
     ):
         raw = "".join(
             (
@@ -676,8 +676,8 @@ sys.stdout.buffer.write({raw.encode()!r})
 sys.exit({code})
 """,
         )
-        flags = ["--replace"] if replace else []
-        return self.invoke(provider, "--allow-remote", "--quota-events", *flags, request=request)
+        flags = ["--replace"] * replace + ["--quota-events"] * quota
+        return self.invoke(provider, "--allow-remote", *flags, request=request)
 
     def test_pools_that_still_ask_how_a_call_ended_are_understood(self):
         self.fake_cli("codex", FAKE_CLI)
@@ -1060,10 +1060,11 @@ sys.exit({code})
             self.assertIn(b"invalid quota mode", process.stderr)
         self.fake_cli("claude", FAKE_CLI)
         self.expect_ok(self.invoke("claude", "--allow-remote"))
-        _, argv = json.loads((self.home / "called").read_text())
-        self.assertNotIn("--verbose", argv)
-        self.assertNotIn("--output-format", argv)
         self.expect_failure(self.invoke("claude", "--allow-remote", "--quota-events"))
+        # Without it a refusal is only a stop. What an answer used is told in any case.
+        self.expect_stopped(self.invoke_claude_stream(claude_refusal(), quota=False), "transport")
+        done = self.invoke_claude_stream(claude_completed(json.dumps(ANSWER)), code=0, quota=False)
+        self.expect_ok(done, tokens=21)
 
     def test_worker_deadline(self):
         self.fake_cli("claude", "import time;time.sleep(30)")
@@ -1812,6 +1813,37 @@ print("You are not authenticated.")
                 self.assertEqual(json.loads(raw)[token_key], 123)
                 self.assertNotIn("tools", json.loads(raw))
                 http.close.assert_called_once()
+
+    def test_an_api_tells_what_its_answer_used_even_when_that_is_useless(self):
+        self.env["LC_SPOOL_TRACE"] = "1"
+        openai = dict(prompt_tokens=100, completion_tokens=7, total_tokens=107,
+                      prompt_tokens_details=dict(cached_tokens=60, cache_write_tokens=30),
+                      completion_tokens_details=dict(reasoning_tokens=5))
+        xai = dict(prompt_tokens=32, completion_tokens=9, total_tokens=135,
+                   prompt_tokens_details=dict(cached_tokens=6), completion_tokens_details=dict(reasoning_tokens=94))
+        claude = dict(input_tokens=10, output_tokens=1, cache_creation_input_tokens=20, cache_read_input_tokens=30,
+                      cache_creation=dict(ephemeral_5m_input_tokens=15, ephemeral_1h_input_tokens=5), service_tier="priority")
+        cut = dict(finish_reason="length", message=dict(content="{"))
+        for provider, body, used in (
+            ("openai", dict(choices=[cut], usage=openai, service_tier="priority"),
+             dict(fast=True, input=10, cached=60, written=30, output=7, thinking=5)),
+            ("openai", dict(choices=[cut], usage=openai, service_tier="default"),
+             dict(input=10, cached=60, written=30, output=7, thinking=5)),
+            # Its `completion_tokens` leave the thinking out.
+            ("xai", dict(choices=[cut], usage=xai, service_tier="default"), dict(input=26, cached=6, output=103, thinking=94)),
+            # This tier is a contract with Anthropic. It is not the fast mode.
+            ("anthropic", dict(stop_reason="max_tokens", content=[], usage=claude),
+             dict(input=10, cached=30, written=20, written_long=5, output=1)),
+            ("ollama", dict(done=True, done_reason="length", prompt_eval_count=9, eval_count=2), dict(input=9, output=2)),
+            ("openai", dict(choices=[cut], usage=dict(total_tokens=107)), None),
+            ("openai", dict(choices=[cut], usage=dict(openai, prompt_tokens="100")), None),
+        ):
+            with self.subTest(provider, used=used):
+                done = self.invoke_mock_http(provider, 200, dict(body, model="exact-1"))
+                self.assertEqual(done.returncode, 68, done.stderr)
+                rows = [json.loads(line) for line in done.stderr.splitlines() if line.startswith(b"{")]
+                said = [row["used"] for row in rows if "used" in row]
+                self.assertEqual(said, [[dict(used, model="exact-1", requests=1)]] if used else [])
 
     def test_anthropic_cache_tokens_count_toward_usage(self):
         usage = dict(

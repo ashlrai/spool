@@ -16,6 +16,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde_json::json;
 use std::{
     borrow::Cow,
+    collections::HashMap,
     fs,
     path::Path,
     thread,
@@ -279,6 +280,21 @@ fn workers(action: &Action) -> impl Iterator<Item = &String> {
 /// How the account of this worker is paid.
 fn billing<'a>(pool: &'a Pool, key: &str) -> &'a str {
     &pool.groups[&pool.resources[key].group].billing
+}
+
+/// How many lines a change adds and how many it takes away. One that only moves
+/// within its file counts as neither.
+fn lines(before: &Map<String>, after: &Map<String>) -> (u64, u64) {
+    let mut more = HashMap::<_, i64>::new();
+    for (files, n) in [(before, -1), (after, 1)] {
+        for (name, text) in files {
+            for line in text.lines() {
+                *more.entry((name, line)).or_default() += n;
+            }
+        }
+    }
+    let sum = |sign: i64| more.values().map(|n| (n * sign).max(0) as u64).sum();
+    (sum(1), sum(-1))
 }
 
 // Called inside change(). Project the handoff at the reader reservation's
@@ -1023,6 +1039,11 @@ impl Engine<'_> {
                 .map(|key| (key.clone(), &self.pool.resources[key].group))
                 .collect::<Map<_>>()
         );
+        detail["billing"] = json!(
+            keys.iter()
+                .map(|key| (key.clone(), billing(self.pool, key)))
+                .collect::<Map<_>>()
+        );
         detail["worker_units"] = json!(
             keys.iter()
                 .map(|key| (key.clone(), self.pool.resources[key].units))
@@ -1064,6 +1085,11 @@ impl Engine<'_> {
         });
         let mut lost = None;
         for ((id, key), (result, elapsed_ms)) in ids.iter().zip(keys).zip(results) {
+            // However it ended, it cost something.
+            let used = |mut detail: serde_json::Value| {
+                crate::trace::note_used(&mut detail, dir, event, key);
+                detail
+            };
             match result {
                 Outcome::Rejected(kind, how) => {
                     // No usable proposal, including a confirmed preflight stop.
@@ -1072,7 +1098,7 @@ impl Engine<'_> {
                     if let Some((name, text)) = how {
                         detail[name] = json!(text);
                     }
-                    rec.event(dir, kind, detail)?;
+                    rec.event(dir, kind, used(detail))?;
                 }
                 Outcome::QuotaPaused => {
                     // Keep the reservation charged. Record the group pause
@@ -1084,13 +1110,13 @@ impl Engine<'_> {
                     rec.event(
                         dir,
                         "quota_paused",
-                        json!({"worker":key,"step":step,"role":role}),
+                        used(json!({"worker":key,"step":step,"role":role})),
                     )?;
                 }
                 Outcome::Reply(reply) => {
                     let detail = json!({"worker":key,"step":step,"role":role,"tokens":reply.tokens,"elapsed_ms":elapsed_ms,"brief_bytes":reply.brief.len(),"reply_sha256":hash(&reply)?});
                     rec.replies.insert(id.clone(), reply);
-                    rec.event(dir, "reply", detail)?;
+                    rec.event(dir, "reply", used(detail))?;
                 }
                 Outcome::Unknown(why, stage) => {
                     // Hold the whole reservation until its agent has surely stopped.
@@ -1100,7 +1126,7 @@ impl Engine<'_> {
                     if let Some(stage) = stage {
                         detail["stage"] = json!(stage);
                     }
-                    rec.event(dir, "unknown", detail)?;
+                    rec.event(dir, "unknown", used(detail))?;
                 }
             }
         }
@@ -1527,6 +1553,9 @@ impl Engine<'_> {
             // Unchanged files are not checked again.
             if changed {
                 detail["sandboxed"] = json!(sandboxed);
+                let (added, removed) = lines(&self.files, &files);
+                detail["added"] = json!(added);
+                detail["removed"] = json!(removed);
             }
             // Freeze the recommendation with the rejection. A resume must
             // not recalculate it against another job's newer history.
@@ -1553,6 +1582,21 @@ impl Engine<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_that_only_moved_is_no_new_line() {
+        let files = |files: &[(&str, &str)]| -> Map<String> {
+            let own = |(name, text): &(&str, &str)| (name.to_string(), text.to_string());
+            files.iter().map(own).collect()
+        };
+        let before = files(&[("a", "one\ntwo\ntwo\nthree\n"), ("b", "same\n")]);
+        let after = files(&[("a", "three\none\ntwo\nfour\nfive\n"), ("b", "same\n")]);
+        assert_eq!(lines(&before, &after), (2, 1));
+        // In another file it is new.
+        let moved = files(&[("a", "same\n"), ("b", "")]);
+        let from = files(&[("a", ""), ("b", "same\n")]);
+        assert_eq!(lines(&from, &moved), (1, 1));
+    }
 
     #[test]
     fn quota_receipts_require_a_bounded_unambiguous_object_and_terminal_code() {

@@ -31,6 +31,7 @@ mod overview;
 mod pace;
 mod patch;
 mod peer;
+mod prices;
 mod prove;
 mod providers;
 mod queue;

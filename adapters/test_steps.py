@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 import worker
 
@@ -43,6 +44,13 @@ def use(key, name, **given):
 
 def back(key, failed=False):
     return claude({"type": "tool_result", "tool_use_id": key, "is_error": failed}, role="user")
+
+
+def by(model, key, usage, **more):
+    """An answer of Claude Code with what it used so far."""
+    line = claude({"type": "text", "text": REPLY}, **more)
+    line["message"].update(id=key, model=model, usage=usage)
+    return line
 
 
 def grok(part, key, tool, **body):
@@ -116,7 +124,9 @@ class StepTests(unittest.TestCase):
         done = subprocess.run([sys.executable, "-I", WORKER, provider, "--allow-remote", *more], input=json.dumps(request),
                               env=env, capture_output=True, text=True, timeout=60)
         self.raw = done.stderr
-        last = {step["n"]: step for step in map(json.loads, filter(lambda line: line[0] == "{", done.stderr.splitlines()))}
+        rows = [json.loads(line) for line in done.stderr.splitlines() if line[0] == "{"]
+        self.used = [row["used"] for row in rows if "used" in row]
+        last = {step["n"]: step for step in rows if "n" in step}
         return done, sorted(last.values(), key=lambda step: (step["at"], step["n"]))
 
     def test_each_agent_with_tools_tells_the_same_story(self):
@@ -176,6 +186,66 @@ class StepTests(unittest.TestCase):
         self.assertEqual([(k, v["kind"]) for k, v in steps.open.items()], [("model", "replying")])
         steps.feed({"event": "result", "result": {}})
         self.assertEqual(steps.open, {})
+
+    def test_claude_code_tells_what_each_model_used(self):
+        cache = dict(cache_read_input_tokens=300, cache_creation_input_tokens=100, cache_creation=dict(ephemeral_5m_input_tokens=40, ephemeral_1h_input_tokens=60))
+        first = dict(input_tokens=4, output_tokens=1, output_tokens_details=dict(thinking_tokens=1), speed="fast", service_tier="standard", **cache)
+        helper = by("claude-haiku-5-5", "m2", dict(input_tokens=50, output_tokens=20), parent_tool_use_id="c")
+        helper["message"]["stop_reason"] = "end_turn"
+        # Each part of an answer repeats its counts, and those of its output are not real yet.
+        lines = [CLAUDE[0], by("claude-opus-5-6", "m1", first), by("claude-opus-5-6", "m1", first), helper, by("<synthetic>", "m3", dict(input_tokens=0, output_tokens=0)), 0.3]
+        models = {
+            "claude-haiku-5-5": dict(inputTokens=50, outputTokens=20, cacheReadInputTokens=0, cacheCreationInputTokens=0, webSearchRequests=0, costUSD=0.1),
+            "claude-opus-5-6[1m]": dict(inputTokens=4, outputTokens=90, thinkingTokens=70, cacheReadInputTokens=300, cacheCreationInputTokens=100, cacheCreationEphemeral1hInputTokens=60),
+        }
+        end = dict(CLAUDE[-1], result=REPLY, usage=dict(first, output_tokens=90), modelUsage=models)
+        opus = dict(model="claude-opus-5-6", fast=True, input=4, cached=300, written=100, written_long=60)
+        so_far = [opus, dict(model="claude-haiku-5-5", input=50, output=20)]
+        done, _ = self.call("claude", [*lines, end])
+        self.assertEqual((json.loads(done.stdout)["tokens"], self.used[-2]), (564, so_far))
+        self.assertEqual(self.used[-1], [dict(opus, model="claude-opus-5-6[1m]", output=90, thinking=70), dict(model="claude-haiku-5-5", input=50, cached=0, written=0, output=20)])
+        # What a stopped call told until then is what it cost at least, and a failed one still counts.
+        done, _ = self.call("claude", [*lines, 5], "--timeout", "1")
+        self.assertEqual((done.returncode, self.used[-1]), (68, so_far))
+        done, _ = self.call("claude", [*lines, dict(end, is_error=True, subtype="error_max_turns")])
+        self.assertEqual((done.returncode, self.used[-1][0]["output"]), (68, 90))
+
+    def test_codex_and_grok_tell_it_at_the_end(self):
+        codex = dict(input_tokens=1000, cached_input_tokens=700, cache_write_input_tokens=200, output_tokens=50, reasoning_output_tokens=20)
+        grok = dict(inputTokens=100, cacheReadTokens=700, cacheWriteTokens=200, outputTokens=50, reasoningTokens=20)
+        text = [item("completed", id="e", type="agent_message", text=REPLY)]
+        for provider, lines in (("codex", [*text, dict(CODEX[-1], usage=codex)]), ("grok", [claude({"type": "text", "text": REPLY}), dict(GROK[-1], result=REPLY, usage=grok)])):
+            with self.subTest(provider):
+                done, _ = self.call(provider, lines)
+                self.assertEqual((json.loads(done.stdout)["tokens"], self.used), (1050, [[dict(input=100, cached=700, written=200, output=50, thinking=20)]]))
+
+    def test_antigravity_tells_it_after_each_step(self):
+        steps = worker.Steps()
+        usage = lambda *n: dict(zip(("input_tokens", "output_tokens", "thinking_tokens", "cache_read_tokens"), n), total_tokens=n[0] + n[1])
+        step = lambda n, *used: {"event": "step_update", "step_update": {"step_index": n, "state": "DONE", "step_type": "agent_response", **({"usage": usage(*used)} if used else {})}}
+        for event in (step(0), step(3, 10418, 589, 551, 8113), step(4, 116, 7, 0, 0)):
+            steps.feed(event)
+        self.assertEqual(steps.used(), [dict(input=10534, output=596, thinking=551, cached=8113)])
+        steps.feed({"event": "result", "result": {"status": "ERROR", "usage": {}}})
+        self.assertEqual(len(steps.used()), 1)
+        steps.feed({"event": "result", "result": {"usage": usage(10600, 600, 551, 8113)}})
+        self.assertEqual(steps.used(), [dict(input=10600, output=600, thinking=551, cached=8113)])
+
+    def test_a_line_about_many_models_stays_short(self):
+        models = {f"model-{n}-with-a-rather-long-name": dict(inputTokens=10**6 + n, outputTokens=10**6) for n in range(30)}
+        self.call("claude", [CLAUDE[0], dict(CLAUDE[-1], result=REPLY, modelUsage=models)])
+        line = next(line for line in self.raw.splitlines() if "used" in line)
+        self.assertTrue(700 < len(line) < 1024, len(line))
+        self.assertEqual(self.used[0][0]["input"], 10**6 + 29)
+
+    def test_windows_tells_it_once_the_call_has_ended(self):
+        with mock.patch.dict(os.environ, LC_SPOOL_TRACE="1"), mock.patch.object(worker.os, "write"):
+            steps = worker.Steps()
+        with mock.patch.object(worker, "WINDOWS", True), tempfile.TemporaryFile() as output:
+            with self.assertRaises(ZeroDivisionError), steps.follow(output, "."):
+                output.write(b"no event\n" + json.dumps(CODEX[-1]).encode() + b"\n")
+                1 / 0
+        self.assertEqual(steps.used(), [dict(input=1, cached=4, output=2)])
 
     def test_a_command_in_the_shell_of_the_fence_is_a_command(self):
         given = {"command": "npx playwright test --key hunter2", "seconds": 60}

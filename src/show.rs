@@ -155,10 +155,11 @@ fn page(result: &Value, width: usize) -> String {
 type Unit = fn(u64) -> String;
 
 /// A unit in a field's name goes to its value, where people look for it.
-const UNITS: [(&str, Unit); 6] = [
+const UNITS: [(&str, Unit); 8] = [
     (" at", when),
     (" bps", |n| format!("{:.2}%", n as f64 / 100.)),
     (" bytes", size),
+    (" micro usd", usd),
     (" ms", |n| {
         if n < 1000 {
             format!("{n} ms")
@@ -168,6 +169,7 @@ const UNITS: [(&str, Unit); 6] = [
     }),
     (" ns", |n| when(n / 1_000_000_000)),
     (" seconds", span),
+    (" tokens", |n| scaled(n, "", ["k", "M", "B", "T", "P", "E"])),
 ];
 
 /// `countdown` calls a time that is up "due".
@@ -188,15 +190,27 @@ fn when(at: u64) -> String {
 }
 
 pub(crate) fn size(bytes: u64) -> String {
-    let (mut size, mut units) = (bytes as f64, ["kB", "MB", "GB", "TB", "PB", "EB"].iter());
-    let mut unit = "bytes";
-    while size >= 1000.
-        && let Some(next) = units.next()
-    {
-        (size, unit) = (size / 1000., next);
+    scaled(bytes, " bytes", [" kB", " MB", " GB", " TB", " PB", " EB"])
+}
+
+fn scaled(n: u64, one: &str, more: [&str; 6]) -> String {
+    let (mut size, mut unit, mut digits) = (n as f64, one, 0);
+    for next in more {
+        if size >= 1000. {
+            (size, unit, digits) = (size / 1000., next, 1);
+        }
     }
-    let digits = if unit == "bytes" { 0 } else { 1 };
-    format!("{size:.digits$} {unit}")
+    format!("{size:.digits$}{unit}")
+}
+
+/// Cents say nothing about hundreds of dollars, and a call can cost less than one.
+pub(crate) fn usd(micros: u64) -> String {
+    let digits = match micros {
+        0 | 100_000_000.. => 0,
+        100_000.. => 2,
+        _ => 4,
+    };
+    format!("${:.digits$}", micros as f64 / 1e6)
 }
 
 fn label(key: &str) -> (String, Option<Unit>) {
@@ -206,6 +220,7 @@ fn label(key: &str) -> (String, Option<Unit>) {
     }
     let words = match key {
         "ms" => "took ms".into(),
+        "tokens" => "tokens tokens".into(),
         "time" => "time ms".into(),
         // A rate has its unit in the middle, such as `bytes_per_hour`.
         _ if key.contains("bytes_per_") => key.replace("bytes_", "").replace('_', " ") + " bytes",
@@ -266,7 +281,8 @@ fn fields(map: &Map<String, Value>) -> Vec<(&String, &Value)> {
 
 fn rank(key: &str) -> usize {
     let first = "id name label title run status state blocked verified writer_runs units \
-        runs action why";
+        runs action why model effort fast tokens included_micro_usd credit_micro_usd \
+        paid_micro_usd";
     let mut first = first.split(' ');
     first.position(|k| k == key).unwrap_or(usize::MAX)
 }

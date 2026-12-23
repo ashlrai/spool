@@ -1,8 +1,10 @@
-//! What an agent did during a call, step by step, and where the time went. A
-//! worker tells it on stderr while it works. Only a kind, times and the name of
-//! a file or program are kept, beside the run's record, never what was said.
+//! What an agent did during a call, step by step, where the time went, and how
+//! many tokens it used. A worker tells it on stderr while it works. Only a kind,
+//! times, counts and the name of a file, program or model are kept, beside the
+//! run's record, never what was said.
 use crate::{
     activity::{Call, MAX_RUNS, scan, trace as calls},
+    prices::Used,
     show::hides,
     spec::{Map, Mission, Pool, Resource, hash, read},
     store::{Record, now, past_run},
@@ -119,6 +121,36 @@ pub(crate) fn path(dir: &Path, event: usize, worker: &str) -> PathBuf {
     dir.join("steps").join(format!("{event}-{worker}.jsonl"))
 }
 
+/// What the call used until now, with a row for each model. The last one counts.
+#[derive(Deserialize)]
+struct Usage {
+    used: Vec<Used>,
+}
+
+impl Usage {
+    /// It has a small file of its own, where no limit on steps can cut it off. So
+    /// it is known of every call, also when Spool itself was stopped.
+    fn keep(self, steps: &Path) -> Option<()> {
+        let used: Vec<_> = self.used.into_iter().filter_map(Used::clean).collect();
+        fs::create_dir_all(steps.parent()?).ok()?;
+        fs::write(steps.with_extension("used"), json!(used).to_string()).ok()
+    }
+}
+
+/// Write what a call used beside how it ended, if its worker told. Some tools say
+/// their model apart from that, and a row with it has all that a price needs.
+pub(crate) fn note_used(detail: &mut Value, dir: &Path, event: usize, worker: &str) {
+    let file = path(dir, event, worker).with_extension("used");
+    let Ok(mut used) = read::<Vec<Used>>(&file) else {
+        return;
+    };
+    for row in used.iter_mut().filter(|row| row.model.is_none()) {
+        row.model = detail["model"].as_str().map(str::to_owned);
+        row.fast = detail["fast"] == true;
+    }
+    detail["used"] = json!(used);
+}
+
 /// The values of variables named like credentials that this worker was given.
 /// They must not come back in a file name or a command.
 pub(crate) fn secrets(r: &Resource) -> Vec<(String, String)> {
@@ -163,6 +195,7 @@ pub(crate) fn record(
                 continue;
             }
             let Some(step) = crate::transport::object::<Step>(&line) else {
+                crate::transport::object(&line).and_then(|usage: Usage| usage.keep(&path));
                 continue;
             };
             // Its first line is sent at once, so that is when its clock started
@@ -601,6 +634,28 @@ pub(crate) fn last_time(state: &Path, run: &str, mission: &Mission, files: &Map<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_row_without_a_model_gets_the_one_of_its_call() {
+        let dir = tempfile::tempdir().unwrap();
+        let used = |detail: Value, rows: Value| {
+            let line = json!({"used":rows}).to_string();
+            let usage: Usage = crate::transport::object(line.as_bytes()).unwrap();
+            usage.keep(&path(dir.path(), 2, "ann")).unwrap();
+            let mut detail = detail;
+            note_used(&mut detail, dir.path(), 2, "ann");
+            detail["used"].take()
+        };
+        let call = json!({"model":"main-1","effort":"high","fast":true});
+        assert_eq!(
+            used(call.clone(), json!([{"input":1}])),
+            json!([{"model":"main-1","input":1,"fast":true}])
+        );
+        // One that names its model knows better how it ran.
+        let own = json!([{"model":"other-1","input":1}]);
+        assert_eq!(used(call, own.clone()), own);
+        assert_eq!(used(json!({}), json!([{"input":1}])), json!([{"input":1}]));
+    }
 
     #[test]
     fn odd_steps_are_dropped_or_kept_within_limits() {

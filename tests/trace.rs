@@ -1,7 +1,13 @@
 //! What an agent did during a call is kept step by step, without what it said,
 //! and the next agent hears what it cost.
 use serde_json::{Value, json};
-use std::{fs, path::Path, process::Command};
+use std::{
+    fs,
+    path::Path,
+    process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
 
 const PYTHON: &str = if cfg!(windows) { "python" } else { "python3" };
 /// Prints the lines the test wrote for it as its steps. "sleep" is a pause.
@@ -87,11 +93,17 @@ impl Factory {
         ]);
         self.spool(&["queue", "work"]);
     }
-    fn call(&self, id: &str) -> Value {
+    fn events(&self, id: &str) -> Vec<Value> {
         let trace = self.spool(&["trace", &format!("q-{id}")]);
-        let events = trace
-            .lines()
-            .map(|l| serde_json::from_str::<Value>(l).unwrap());
+        let events = trace.lines().map(|l| serde_json::from_str(l).unwrap());
+        events.collect()
+    }
+    fn detail(&self, id: &str, event: &str) -> Value {
+        let mut events = self.events(id).into_iter();
+        events.find(|e| e["event"] == event).unwrap()["detail"].clone()
+    }
+    fn call(&self, id: &str) -> Value {
+        let events = self.events(id).into_iter();
         let sent: Vec<_> = events.filter(|e| !e["calls"].is_null()).collect();
         assert_eq!((sent.len(), &sent[0]["event"]), (1, &json!("dispatch")));
         sent[0]["calls"][0].clone()
@@ -194,6 +206,74 @@ fn a_call_is_kept_step_by_step_without_secrets_or_noise() {
         (&Value::Null, &json!(false))
     );
     assert!(call["elapsed_ms"].as_u64().unwrap() >= 300);
+}
+
+#[test]
+fn what_a_call_used_is_kept_however_it_ends() {
+    let f = Factory::new();
+    let used = json!([
+        {"model":"exact-1[1m]","input":5,"cached":70,"written":20,"written_long":20,"output":3,"thinking":2,"fast":true,"requests":1},
+        {"model":"exact-2","input":1},
+    ]);
+    let mut lines = vec![
+        json!({"used":[{"model":"exact-1","input":4}]}),
+        json!("flood"),
+        json!({"used":used}),
+        json!({"used":"SECRET"}),
+    ];
+    for (id, event) in [("answers", "reply"), ("stops", "worker_stopped")] {
+        f.steps(&lines);
+        f.work("app", id);
+        assert_eq!(f.detail(id, event)["used"], used, "{id}");
+        lines.push(json!("stop"));
+    }
+    assert_eq!(
+        f.detail("answers", "dispatch")["billing"],
+        json!({"ann":"local"})
+    );
+    let check = f.detail("answers", "check");
+    assert_eq!((&check["added"], &check["removed"]), (&json!(1), &json!(4)));
+    // No name may be a path, and no call uses that much.
+    let odd = json!([{"model":"/home/SECRET/model","output":3},{"input":u64::MAX},{"input":-1}]);
+    for (id, rows, kept) in [
+        ("path", json!([odd[0], odd[1]]), json!([{"output":3}])),
+        ("odd", json!([odd[2]]), Value::Null),
+    ] {
+        f.steps(&[json!({"used":rows})]);
+        f.work("app", id);
+        assert_eq!(f.detail(id, "reply")["used"], kept, "{id}");
+    }
+}
+
+#[test]
+fn what_a_call_used_is_known_when_spool_was_stopped_in_it() {
+    let f = Factory::new();
+    f.steps(&[json!({"used":[{"input":7}]}), json!("sleep 1")]);
+    f.spool(&["queue", "add", "app/mission.json", "--id", "one"]);
+    let mut shift = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(f.root())
+        .args(["queue", "work"])
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    let wait = |what: &str, over: &dyn Fn() -> bool| {
+        while !over() {
+            assert!(start.elapsed() < Duration::from_secs(20), "{what}");
+            thread::sleep(Duration::from_millis(50));
+        }
+    };
+    let kept = f.root().join(".spool/runs/q-one/steps/2-ann.used");
+    wait("the worker tells it", &|| kept.exists());
+    shift.kill().unwrap();
+    shift.wait().unwrap();
+    f.steps(&[]);
+    wait("the next shift goes on", &|| {
+        f.spool(&["queue", "work"]);
+        f.events("one").iter().any(|e| e["event"] == "reply")
+    });
+    assert_eq!(f.detail("one", "unknown")["used"], json!([{"input":7}]));
+    assert_eq!(f.detail("one", "reply")["used"], Value::Null);
 }
 
 #[test]
@@ -500,7 +580,7 @@ fn a_note_reads_the_steps_of_a_call_once() {
     };
     fs::remove_file(&kept).unwrap();
     pipe(&kept);
-    std::thread::spawn(move || {
+    thread::spawn(move || {
         for read in 1..=9 {
             // This opens when somebody reads. The next read gets its own pipe.
             let mut to = fs::File::create(&kept).unwrap();
