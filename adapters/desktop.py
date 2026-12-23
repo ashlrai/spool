@@ -129,7 +129,7 @@ def read_rows():
         except BaseException:
             try:
                 os.killpg(child.pid, signal.SIGKILL)
-            except ProcessLookupError:
+            except (ProcessLookupError, PermissionError):
                 pass
             raise
         require(code == 0)
