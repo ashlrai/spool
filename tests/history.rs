@@ -12,14 +12,25 @@ const PYTHON: &str = if cfg!(windows) { "python" } else { "python3" };
 const SPOOL: &str = env!("CARGO_BIN_EXE_spool");
 const DAY: Duration = Duration::from_secs(86_400);
 
+const REPORTS: [&str; 7] = [
+    "status",
+    "queue status --all",
+    "activity",
+    "analytics",
+    "trace --summary",
+    "lead --history",
+    "usage",
+];
+
+fn run(factory: &Path, command: &str) -> Command {
+    let mut spool = Command::new(SPOOL);
+    spool.args(command.split(' ')).current_dir(factory);
+    spool.env("XDG_CONFIG_HOME", factory.join("config"));
+    spool
+}
+
 fn report(factory: &Path, command: &str) -> Value {
-    let args = command.split(' ');
-    let out = Command::new(SPOOL)
-        .args(args)
-        .current_dir(factory)
-        .env("XDG_CONFIG_HOME", factory.join("config"))
-        .output()
-        .unwrap();
+    let out = run(factory, command).output().unwrap();
     assert!(out.status.success(), "{out:?}");
     let mut report: Value = serde_json::from_slice(&out.stdout).unwrap();
     for now in ["as_of", "since"] {
@@ -82,17 +93,7 @@ fn no_report_reads_the_runs_of_jobs_that_ended_long_ago() {
     let dir = tempfile::tempdir().unwrap();
     let factory = factory(dir.path(), "40");
 
-    let all = || {
-        [
-            "status",
-            "queue status --all",
-            "activity",
-            "analytics",
-            "trace --summary",
-            "lead --history",
-        ]
-        .map(|command| (command, report(&factory, command)))
-    };
+    let all = || REPORTS.map(|command| (command, report(&factory, command)));
     let before = all();
     assert_eq!(rewrite_old_runs(&factory), 30);
     for ((command, before), (_, after)) in before.iter().zip(all()) {
@@ -145,6 +146,29 @@ fn no_report_reads_the_runs_of_jobs_that_ended_long_ago() {
             ended.is_some_and(|code| code.success()),
             "it read the notes"
         );
+    }
+}
+
+/// To start one takes longer than most reports.
+#[test]
+#[cfg(unix)]
+fn no_report_starts_another_program() {
+    let dir = tempfile::tempdir().unwrap();
+    let factory = factory(dir.path(), "6");
+    let (bin, started) = (dir.path().join("bin"), dir.path().join("started"));
+    fs::create_dir(&bin).unwrap();
+    // The last one keeps a computer awake.
+    for name in ["git", "ssh", "systemd-inhibit"] {
+        let text = format!("#!/bin/sh\necho {name} >> '{}'\n", started.display());
+        fs::write(bin.join(name), text).unwrap();
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o700);
+        fs::set_permissions(bin.join(name), mode).unwrap();
+    }
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    for command in REPORTS {
+        let out = run(&factory, command).env("PATH", &path).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(fs::read_to_string(&started).ok(), None, "{command}");
     }
 }
 
