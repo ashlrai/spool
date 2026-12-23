@@ -253,7 +253,7 @@ class ChatTests(unittest.TestCase):
         self.assertIn("TO", mail.searches[0])
         # An old cursor has no generation. Adopting the current one must not
         # skip the mail that was already waiting.
-        self.assertEqual(box.after, 41)
+        self.assertEqual(box.after, 99)
 
         box = chat.Email(dict(EMAIL, cursor="5:40"))
         mail = self.mailbox(9, 10, {4: kept, 11: kept})
@@ -580,6 +580,17 @@ class ChatTests(unittest.TestCase):
             for _ in range(3):
                 self.assertEqual(list(box.read()), [])
         self.assertEqual(len(mail.searches), 0)
+
+    def test_unrelated_mail_advances_the_cursor_and_stops_repeated_searches(self):
+        box = chat.Email(dict(EMAIL, cursor="8:40"))
+        mail = self.mailbox(8, 45, {})
+        with patch.object(box, "inbox", return_value=mail):
+            first = list(box.read())
+            for _ in range(3):
+                self.assertEqual(list(box.read()), [])
+        self.assertEqual(first, [dict(event="cursor", cursor="8:44")])
+        self.assertEqual(box.after, 44)
+        self.assertEqual(len(mail.searches), 1)
 
     def test_ignored_mail_advances_the_stored_cursor(self):
         box = chat.Email(dict(EMAIL, cursor="8:4"))
