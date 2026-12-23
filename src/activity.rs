@@ -4,7 +4,7 @@
 use crate::{
     hands,
     models::name,
-    show,
+    queue, show,
     store::{Record, now, record_head, spread},
 };
 use anyhow::Result;
