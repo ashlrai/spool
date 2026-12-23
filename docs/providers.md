@@ -239,7 +239,8 @@ It then gets a job only if both are true:
 
 Everything else goes to other accounts or waits: private repositories, folders without
 one, talks with your [leader](lead.md), and a change that you sent back with a remark.
-What you have not pushed yet goes along with a public job, and so does what its checks print.
+What you have not pushed yet goes along with a public job, and so do a
+[note](queue.md#steer-a-job-with-a-note) for its agent and what its checks print.
 
 OpenAI does this for single projects. Give that project a key of its own, and name it in the
 worker beside your usual one:

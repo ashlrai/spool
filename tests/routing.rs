@@ -1322,9 +1322,7 @@ fn an_account_that_is_shared_gets_only_what_everybody_can_read() {
     let revise = ["queue", "revise", "third", "--id", "fourth"];
     let mut asked = f.command(&revise).stdin(Stdio::piped()).spawn().unwrap();
     let mut remark = asked.stdin.take().unwrap();
-    remark
-        .write_all(b"\"Our customer needs it shorter.\"")
-        .unwrap();
+    write!(remark, r#"{{"text":"Our customer needs it shorter."}}"#).unwrap();
     drop(remark);
     assert!(asked.wait().unwrap().success());
     f.json(&["queue", "work", "--allow", "subscription"]);
