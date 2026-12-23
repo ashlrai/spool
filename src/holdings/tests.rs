@@ -842,7 +842,8 @@ fn an_organization_that_signs_in_needs_no_key() {
     let usage = meter::snapshot(&p, &l, NOW, Default::default()).unwrap();
     let row = |evidence: &str| {
         let seen = json!({"anthropic":{"observation":{"state":"unavailable","evidence":evidence}}});
-        let list = list(&p, &l, &usage, &Default::default(), &seen, &|_| false);
+        let out = Default::default();
+        let list = list(&p, &l, &usage, &out, &seen, &|_| false, &Value::Null);
         let row = one(&list, "Anthropic organization");
         ["state", "fix", "needs_key"].map(|key| row[key].as_str().unwrap_or("-").to_owned())
     };
