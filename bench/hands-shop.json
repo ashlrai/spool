@@ -41,5 +41,33 @@
       {"args": ["press", "Size", "Small"], "contains": ["= \"Small\""]},
       {"args": ["press", "Add"], "contains": ["-   text \"Large for Ada\"", "+   text \"Small for Lee\""]}
     ]
+  },
+  {
+    "id": "update-the-details-window",
+    "steps": [
+      {"args": ["press", "Show details"], "contains": ["window \"Order details\""]},
+      {"args": ["wait", "Details: Empty"], "contains": ["window \"Order details\"", "text \"Details: Empty\""]},
+      {"args": ["type", "Name", "Ada"], "contains": ["= \"Ada\""]},
+      {"args": ["press", "Add"], "contains": ["text \"Small for Ada\""]},
+      {"args": ["wait", "Details: Small for Ada"], "contains": ["window \"Order details\"", "text \"Details: Small for Ada\""]}
+    ]
+  },
+  {
+    "id": "cancel-an-order",
+    "steps": [
+      {"args": ["type", "Name", "Ada"], "contains": ["= \"Ada\""]},
+      {"args": ["press", "Review"], "contains": ["button \"Confirm\" @", "button \"Cancel\" @"]},
+      {"args": ["press", "Cancel"], "contains": ["button \"Cancel\" @"]},
+      {"args": ["see", "Empty"], "contains": ["window \"Shop\"", "text \"Empty\""]}
+    ]
+  },
+  {
+    "id": "confirm-an-order",
+    "steps": [
+      {"args": ["type", "Name", "Ada"], "contains": ["= \"Ada\""]},
+      {"args": ["press", "Review"], "contains": ["button \"Confirm\" @", "button \"Cancel\" @"]},
+      {"args": ["press", "Confirm"], "contains": ["button \"Confirm\" @"]},
+      {"args": ["wait", "Small for Ada"], "contains": ["window \"Shop\"", "text \"Small for Ada\""]}
+    ]
   }
 ]
