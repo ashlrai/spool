@@ -72,7 +72,7 @@ function draw(rows:Row[]){
 }
 
 function columns(width:number,models:boolean,shared:boolean){
-  const size=[clamp(112,width*.2,160),clamp(166,width*(shared?.24:models?.27:.4),320),models?clamp(120,width*(shared?.22:.26),210):0]
+  const size=[clamp(112,width*.22,220),clamp(166,width*(shared?.24:models?.27:.4),320),models?clamp(120,width*(shared?.22:.26),210):0]
   // Threads that cross get twice the room.
   const wide=shared?2:1,gap=(width-72-size[0]-size[1]-size[2])/(wide+(models?2:1))
   const left=[72+gap,72+gap*(1+wide)+size[0],width-size[2]]

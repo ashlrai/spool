@@ -63,6 +63,7 @@ async function signs(page:Page,allIn=true,trusted=true,starter?:StarterProvider)
     if(r.op==='history')return {turns:[],unreadable:0}
     if(r.op==='snapshot')return snapshot
     if(r.op==='models')return {work:[]}
+    if(r.op==='compute')return {version:1,as_of:now,pool_sha256:hash,machines:{}}
     calls.push(r)
     if(r.op==='integrations')return {version:1,pool_sha256:hash,as_of:now,machines:{},routes:{}}
     if(r.op==='accessReport'){

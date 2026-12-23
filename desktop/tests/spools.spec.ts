@@ -26,6 +26,7 @@ async function usage(page:Page,theme:'light'|'dark'='light',more:(row:(bps:numbe
     if(r.op==='catalog')return {open:0,covered:0,challenges:[]}
     if(r.op==='history')return {turns:[],unreadable:0}
     if(r.op==='snapshot')return snapshot
+    if(r.op==='compute')return {version:1,as_of:now,pool_sha256:'b'.repeat(64),machines:{}}
     errors.push(r.op);return null
   })
   await page.addInitScript(theme=>{

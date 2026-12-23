@@ -67,6 +67,7 @@ async function workspace(page:Page,mode:'off'|'private'|'team'='team',worker?:{b
     // Nothing to see yet of an answer.
     if(r.op==='trace')return []
     if(r.op==='snapshot'){sender.snapshots++;return snapshot}
+    if(r.op==='compute')return {version:1,as_of:now,pool_sha256:hash,machines:{}}
     if(r.op==='team')return report
     if(r.op==='bus'&&network.data)return network.data
     calls.push(r)
