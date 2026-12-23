@@ -36,10 +36,15 @@ class PublishTests(unittest.TestCase):
         (self.root / publish.SITE).write_text("{}", encoding="utf-8")
         (self.root / publish.FORMULA).parent.mkdir()
         self.now = publish.version(self.root)
+        # What somebody wrote ahead for the next version is not there yet.
+        path = self.root / publish.CHANGELOG
+        head, _, versions = path.read_text(encoding="utf-8").partition("\n## v")
+        path.write_text(f"{head}\n## v{self.now} ({versions.partition(f'{self.now} (')[2]}", encoding="utf-8")
         self.did, self.tags, self.head = [], {}, NEW
         self.local_tags = {}
         self.rows, self.merges, self.out, self.building = [], [], [], None
         self.stop = self.refused = None
+        self.missed = False
         self.since = "src/main.rs"
         # The website and Homebrew know the last release, unless a test says something else.
         with patch.multiple(publish, ROOT=self.root, commit=lambda title, files, change: change(),
@@ -124,6 +129,11 @@ class PublishTests(unittest.TestCase):
             if route.startswith("/releases"):
                 return self.rows
             begun = any("workflow run" in d for d in self.did)
+            if "status=completed" in route:
+                stopped = dict(conclusion="cancelled", html_url="u")
+                return dict(workflow_runs=[stopped, dict(conclusion=checks, html_url="u")])
+            if begun and self.missed:
+                return dict(workflow_runs=[])
             if self.building and OLD in route:
                 return dict(workflow_runs=[dict(id=1 + begun, html_url="u", **self.building)])
             made = "ci.yml" in route or begun
@@ -149,7 +159,20 @@ class PublishTests(unittest.TestCase):
                  for part in ("git tag", "git push", "gh workflow run")]
         self.assertEqual(order, sorted(order))
 
-    def test_a_merge_while_the_checks_run_is_taken_along(self):
+    def test_a_build_begins_before_the_checks_have_ended(self):
+        with patch.object(publish, "wait", side_effect=publish.ReleaseError("the packages and the checks ended")) as wait:
+            with self.assertRaisesRegex(publish.ReleaseError, "ended"):
+                self.run_all()
+        self.assertEqual(wait.call_count, 1)
+        self.assertTrue(any("gh workflow run" in d for d in self.did))
+
+    def test_a_build_that_github_began_from_a_newer_commit_is_not_waited_for(self):
+        self.missed = True
+        with patch.object(publish.time, "sleep"), self.assertRaisesRegex(publish.ReleaseError, "Run this again"):
+            self.run_all()
+        self.assertEqual(self.out, [])
+
+    def test_a_merge_before_the_tag_is_taken_along(self):
         self.merges = [NEW, OLD]
         self.assertEqual(self.run_all()[3], f"v{self.now}")
         self.assertEqual([d for d in self.did if "git tag -m" in d], [f"git tag -m Spool v{self.now} v{self.now} {OLD}"])
@@ -179,8 +202,9 @@ class PublishTests(unittest.TestCase):
         self.assertIsNone(self.run_all())
         self.assertFalse([d for d in self.did if "push" in d or "workflow" in d])
         self.rows, self.tags = [], {}
-        with self.assertRaisesRegex(publish.ReleaseError, "the checks on main ended with failure"):
+        with self.assertRaisesRegex(publish.ReleaseError, "main is red: u"):
             self.run_all("failure")
+        self.assertIsNone(self.run_all("failure", every=24))
         self.assertFalse([d for d in self.did if "git tag" in d])
 
     def test_the_list_of_releases_is_read_once_when_nothing_is_new(self):
@@ -196,19 +220,21 @@ class PublishTests(unittest.TestCase):
             self.rows[0]["published_at"] = out.strftime("%Y-%m-%dT%H:%M:%SZ")
             self.assertEqual(self.run_all(every=24) is not None, published)
 
-    def test_a_release_by_another_run_during_the_checks_is_not_followed_at_once(self):
+    def test_a_release_by_another_run_meanwhile_is_not_followed_at_once(self):
         tag, after = f"v{self.now}", f"v{publish.successor(self.now)}"
         self.rows, self.tags = [self.draft(tag, False)], {tag: OLD}
         now = datetime.now(timezone.utc)
         self.rows[0]["published_at"] = (now - timedelta(hours=25)).strftime("%Y-%m-%dT%H:%M:%SZ")
         self.merges = [NEW, NEW, "d" * 40]
+        commit = publish.commit
 
-        def wait(*_):
+        def meanwhile(*args):
             self.tags[after] = "c" * 40
             self.rows.insert(0, self.draft(after, False))
             self.rows[0]["published_at"] = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+            return commit(*args)
 
-        with patch.object(publish, "wait", wait):
+        with patch.object(publish, "commit", meanwhile):
             self.run_all(every=24)
         self.assertEqual(self.out, [])
         self.assertFalse([d for d in self.did if "git tag" in d or "gh workflow run" in d])
@@ -361,10 +387,10 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(self.run_all()[3], f"v{self.now}")
         self.assertEqual(self.local_tags, {f"v{self.now}": OLD})
 
-    def test_a_tag_that_another_run_pushed_during_the_checks_is_not_replaced(self):
+    def test_a_tag_that_another_run_pushed_meanwhile_is_not_replaced(self):
         tag = f"v{self.now}"
-        self.local_tags = {tag: OLD}
-        with patch.object(publish, "wait", lambda *_: self.tags.update({tag: OLD})):
+        self.local_tags, red = {tag: OLD}, publish.red
+        with patch.object(publish, "red", lambda: self.tags.update({tag: OLD}) or red()):
             with self.assertRaisesRegex(publish.ReleaseError, "Another run put"):
                 self.run_all()
         self.assertFalse([d for d in self.did if "git tag -m" in d or "git push" in d])
