@@ -171,7 +171,9 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
             let r = &pool.resources[*key];
             let mut windows = pool.groups[&r.group].windows.iter().chain(&r.windows);
             !off.contains(*key)
-                && usage["groups"][&r.group]["remaining"] != 0
+                && usage["groups"][&r.group]["remaining"]
+                    .as_u64()
+                    .is_some_and(|left| left >= r.units as u64)
                 && (opts.refresh
                     || windows.all(|id| usage["windows"][id]["observed_remaining_bps"] != 0))
         }),
