@@ -26,13 +26,13 @@ Let nothing merge without them.
 | [Claude Duet](https://support.claude.com/en/articles/17631495-get-started-with-claude-duet) | Connect GitHub to it in its app |  |
 | [OpenAI Dot](https://learn.chatgpt.com/docs/dots) | Install its GitHub plugin, connect it, and allow what it asks for the first time | [#118](https://github.com/ashlrai/spool/pull/118) |
 | [Instinct](https://instinct.com/) | Give it a GitHub token for this repository that may write contents, pull requests and issues | [#181](https://github.com/ashlrai/spool/pull/181) |
-| [Grok Bot](https://docs.grok.com/grok-bot/overview) | Sign it in to GitHub on its own computer | [#158](https://github.com/ashlrai/spool/pull/158) |
+| [Grok Bot](https://docs.grok.com/grok-bot/overview) | Sign it in to GitHub on its own computer |  |
 | [Devin Bot](https://docs.devin.ai/work-with-devin/bots) | Give Devin's GitHub app this repository, with permission to write contents, pull requests and issues |  |
-| [Muse](https://muse.ai/) | Ask it first if it can work with GitHub. Meta does not say |  |
+| [Muse](https://muse.ai/blog/security-and-safety-for-ai-agents-our-approach-with-muse) | Ask it first if it can work with GitHub. Meta does not say |  |
 
-Where the last column is empty, nobody has seen it finish a job for Spool. Of these
-pages, only those of the dot and of Devin Bot speak of GitHub or pull requests. Instinct and
-Grok Bot did it here.
+Where the last column is empty, no change in this repository says that it comes from that
+agent. Of these pages, only those of the dot and of Devin Bot speak of GitHub or pull
+requests. Instinct did it here.
 
 An agent that is not in the table can join the same way. It needs a command line, a computer
 that stays on, and a GitHub account that may open pull requests in your repository. It can
