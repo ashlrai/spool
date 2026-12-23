@@ -1452,3 +1452,35 @@ fn spaces_around_added_names_and_comma_separated_heard_phrases_are_trimmed() {
     let fixed = words(&["fix", "push to git hub and get hub"]);
     assert_eq!(fixed["text"], "push to GitHub and GitHub");
 }
+
+#[test]
+fn a_lexicon_symlink_is_not_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let (code, shown) = run(dir.path(), false, &["up", "demo"]);
+    assert_eq!(code, 0, "{shown}");
+    let elsewhere = dir.path().join("elsewhere");
+    fs::create_dir_all(&elsewhere).unwrap();
+    let target = elsewhere.join("lexicon.yaml");
+    fs::write(
+        &target,
+        "- canonical: Secret.Name\n  aliases:\n    - secret name\n",
+    )
+    .unwrap();
+    let lexicon_dir = dir.path().join("config/lexicon");
+    let lexicon = lexicon_dir.join("lexicon.yaml");
+    fs::create_dir_all(&lexicon_dir).unwrap();
+    std::os::unix::fs::symlink(&target, &lexicon).unwrap();
+    let words = || {
+        let args = ["--pool", "demo/pool.json", "words"];
+        let (code, shown) = run(dir.path(), false, &args);
+        assert_eq!(code, 0, "{shown}");
+        serde_json::from_str::<Value>(&shown).unwrap()
+    };
+    let list = words();
+    assert!(list["names"].get("Secret.Name").is_none(), "{list}");
+
+    fs::remove_dir_all(&lexicon_dir).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &lexicon_dir).unwrap();
+    let list = words();
+    assert!(list["names"].get("Secret.Name").is_none(), "{list}");
+}

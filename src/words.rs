@@ -106,8 +106,13 @@ fn uncommented(line: &str) -> &str {
 
 /// The operator's own names, their Lexicon, and what this project is called.
 fn known(mut book: Book, state: &Path) -> Book {
-    let lexicon = home().map(|spool| spool.with_file_name("lexicon").join("lexicon.yaml"));
-    let lexicon = lexicon.and_then(|path| Ok(fs::read_to_string(path)?));
+    let lexicon = home()
+        .ok()
+        .map(|spool| spool.with_file_name("lexicon"))
+        .filter(|dir| dir.symlink_metadata().is_ok_and(|meta| meta.is_dir()))
+        .map(|dir| dir.join("lexicon.yaml"))
+        .filter(|path| path.symlink_metadata().is_ok_and(|meta| meta.is_file()))
+        .and_then(|path| fs::read_to_string(path).ok());
     let (mut aliases, mut listing) = (None, false);
     for raw in lexicon.iter().flat_map(|text| text.lines()) {
         let line = uncommented(raw).trim().trim_start_matches("- ").trim();
