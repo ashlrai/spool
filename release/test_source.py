@@ -298,7 +298,7 @@ class SourceTests(unittest.TestCase):
                 folder = Path(argv[-1])
                 folder.mkdir()
                 (folder / "Spool.app.zip").write_bytes(package)
-                (folder / "SHA256SUMS").write_text(f"{digest}  Spool.app.zip\n")
+                (folder / "SHA256SUMS").write_text(f"{digest}  Spool.app.zip\n", newline="\n")
         with patch.object(source.sys, "platform", "darwin"), patch.object(Builder, "preflight"), \
                 patch.object(Builder, "run", side_effect=fake_run):
             result = Builder.build(self.root, self.source, {"sha": SHA, "tag": TAG}, self.output)
@@ -327,7 +327,7 @@ class SourceTests(unittest.TestCase):
                 folder.mkdir()
                 (folder / "Spool.app.zip").write_bytes(b"package")
                 checksum = hashlib.sha256(b"package").hexdigest()
-                (folder / "SHA256SUMS").write_text(checksum + "  Spool.app.zip\n")
+                (folder / "SHA256SUMS").write_text(checksum + "  Spool.app.zip\n", newline="\n")
 
         with patch.object(source.sys, "platform", "darwin"), patch.object(Builder, "preflight"), \
                 patch.object(Builder, "run", side_effect=simulate):
@@ -434,7 +434,7 @@ class SourceTests(unittest.TestCase):
                 packages.append(folder)
                 package = b"tested-release"
                 (folder / "Spool.app.zip").write_bytes(package)
-                (folder / "SHA256SUMS").write_text(hashlib.sha256(package).hexdigest() + "  Spool.app.zip\n")
+                (folder / "SHA256SUMS").write_text(hashlib.sha256(package).hexdigest() + "  Spool.app.zip\n", newline="\n")
             elif "tests/platform_smoke.py" in argv:
                 self.assertEqual(Path(argv[-1]), targets[0] / "engine/release/spool")
 
