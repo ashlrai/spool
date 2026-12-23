@@ -8,7 +8,7 @@ The engine supplies this over stdin, with the shared runtime in front. Never ech
 diagnostics, argv, arbitrary names, server URLs, credentials or tool schemas.
 """
 
-from concurrent.futures import FIRST_COMPLETED, wait
+from concurrent.futures import FIRST_COMPLETED, TimeoutError as FutureTimeout, wait
 from contextlib import suppress
 import json
 import os
@@ -362,10 +362,11 @@ def run_cli(command, cwd, env, deadline, found=None):
                 with child.stdin:
                     return server(child, found)
             raw = child.stdout.read(LIMIT + 1)
-            require(len(raw) <= LIMIT and child.wait(timeout=1) == 0)
+            require(len(raw) <= LIMIT and exited.result(timeout=1) == 0)
             return raw
 
-    job, exited = background(read), background(child.wait)
+    exited = background(child.wait)
+    job = background(read)
     try:
         # A helper can hold the output open after its CLI has answered and exited.
         timeout = max(0, deadline - time.monotonic())
@@ -375,17 +376,17 @@ def run_cli(command, cwd, env, deadline, found=None):
                 os.killpg(child.pid, signal.SIGKILL)
         return job.result(timeout=max(0, deadline - time.monotonic()))
     finally:
-        if job.done() and child.poll() is None:
-            with suppress(subprocess.TimeoutExpired):
-                child.wait(timeout=0.5)
+        if job.done() and not exited.done():
+            with suppress(FutureTimeout):
+                exited.result(timeout=0.5)
         if not WINDOWS:
             # Helpers can outlive a CLI that has answered and exited cleanly.
             with suppress(OSError):
                 os.killpg(child.pid, signal.SIGKILL)
-        elif child.poll() is None:
+        elif not exited.done():
             with suppress(OSError):
                 child.kill()
-        child.wait(timeout=1)
+        exited.result(timeout=1)
         wait([job], timeout=0.25)
 
 

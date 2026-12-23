@@ -542,6 +542,19 @@ class Integrations(unittest.TestCase):
                 scan.run_cli(command, cwd, {}, started + 0.05)
             self.assertLess(scan.time.monotonic() - started, 0.4)
 
+    @unittest.skipIf(os.name == "nt", "process groups are Unix only")
+    def test_closed_output_does_not_wait_for_a_lingering_cli(self):
+        program = (
+            "import os, time; time.sleep(0.2); print('done', flush=True); "
+            "os.close(1); time.sleep(8)"
+        )
+        with tempfile.TemporaryDirectory() as cwd:
+            command = [sys.executable, "-I", "-S", "-c", program]
+            started = scan.time.monotonic()
+            with self.assertRaises(FutureTimeout):
+                scan.run_cli(command, cwd, {}, started + 12)
+            self.assertLess(scan.time.monotonic() - started, 4)
+
     @unittest.skipIf(os.name == "nt", "process groups and named pipes are Unix only")
     def test_helpers_left_by_a_finished_cli_are_stopped(self):
         program = (
