@@ -126,6 +126,9 @@ require path segment to the gem name; the two names can differ. The scans
 read committed source as data, including tests and examples, without running
 it. A known dynamic loader or a source file the scan cannot cover leaves
 unmatched pins `unknown`. A literal match still reports its file and line.
+For renamed Cargo dependencies, the scan uses the Cargo.toml dependency
+key. Otherwise, a negative result labels the normalized crate name as a
+guess because the library can have a different name.
 
 Nothing is applied, committed, queued, opened as a pull request or merged.
 To propose the repairs, see [Improve](improve.md#propose-tested-npm-repairs).
@@ -160,7 +163,9 @@ spool news repair path/to/crate --ecosystem cargo --all
 Use Git and Cargo on Linux or macOS. Start with a standalone package with
 committed `Cargo.toml` and version 3 or 4 `Cargo.lock`. Spool repairs exact
 direct crates.io requirements written as strings, such as
-`example-crate = "=1.2.2"`. It skips path and Git pins and does not repair
+`example-crate = "=1.2.2"`, or simple renamed dependencies, such as
+`alias = { package = "example-crate", version = "=1.2.2" }`.
+It skips path and Git pins and does not repair
 vendored projects or projects with Cargo source configuration.
 
 Each candidate gets its own checkout of the scanned commit, Cargo home,
