@@ -330,3 +330,63 @@ fn a_crash_that_the_system_wrote_down_is_told_and_becomes_a_defect_once() {
     factory.finds();
     assert!(!defect.exists());
 }
+
+#[test]
+fn nothing_new_starts_while_macos_cannot_look_at_new_programs() {
+    // It crashed twice within nine seconds and was held back. Every new program hung, and
+    // after some minutes macOS ended the session, with all that worked in it.
+    let factory = Factory::new();
+    let root = factory.dir.path();
+    fs::write(root.join("code"), "old").unwrap();
+    let mission = json!({"version":1,"root":".","files":["code"],"writable":["code"],
+        "family":"test","goal":"repair","timeout_ms":9000,"budget":1,"attempts":1,
+        "verify":["false"]});
+    fs::write(root.join("m.json"), mission.to_string()).unwrap();
+    assert!(
+        factory
+            .cli(&["queue", "add", "m.json", "--id", "next"])
+            .status
+            .success()
+    );
+    let reports = root.join("reports");
+    fs::create_dir(&reports).unwrap();
+    let data = json!({"procName":"syspolicyd","procLaunch":"2026-12-23 02:07:49.9 -0500",
+        "captureTime":"2026-12-23 02:07:58.6 -0500","throttleTimeout":15});
+    let path = reports.join("syspolicyd-2026-12-23-020759.ips");
+    fs::write(&path, format!("{{}}\n{data}")).unwrap();
+    // It is back 67 seconds after that crash, which is 10 seconds from now.
+    let file = File::options().write(true).open(path).unwrap();
+    file.set_modified(SystemTime::now() - Duration::from_secs(57))
+        .unwrap();
+
+    let spool = |args: &[&str]| {
+        let mut spool = Command::new(env!("CARGO_BIN_EXE_spool"));
+        spool.current_dir(root).args(args);
+        spool.env("HOME", root).env("SPOOL_TEST_REPORTS", &reports);
+        spool
+    };
+    let status = || {
+        let out = spool(&["queue", "status"]).output().unwrap();
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let mut shift = spool(&["queue", "work", "--for-seconds", "60"]);
+    let mut shift = shift.stdout(Stdio::null()).spawn().unwrap();
+    thread::sleep(Duration::from_secs(3));
+    let now = status();
+    assert_eq!(now["consumer_active"], true);
+    assert_eq!(now["jobs"][0]["status"], "queued");
+    assert_eq!(
+        says(&now["still"][0]),
+        "macOS could start no new program for 1 minute: the part of macOS that looks at each \
+         of them has crashed. What runs goes on, and Spool starts nothing new for 1 minute."
+    );
+    // Nobody has to do anything for it to go on.
+    let end = SystemTime::now() + Duration::from_secs(40);
+    while status()["jobs"][0]["status"] == "queued" {
+        assert!(SystemTime::now() < end, "it goes on");
+        thread::sleep(Duration::from_millis(100));
+    }
+    assert!(status()["still"].is_null());
+    factory.cli(&["queue", "stop"]);
+    assert!(shift.wait().unwrap().success());
+}

@@ -235,7 +235,8 @@ fn wait(
             }
         }
         // Whoever has all of them is alone, and waiting would free no memory.
-        if mine.len() >= allowed || mine.len() >= need && !short() {
+        let room = mine.len() >= allowed || mine.len() >= need && !short();
+        if room && !crate::crashes::closed() {
             return Ok(mine.into_values().take(need).collect());
         }
         thread::sleep(Duration::from_millis(100));

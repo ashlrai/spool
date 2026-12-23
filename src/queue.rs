@@ -473,7 +473,7 @@ impl Queue<'_> {
         Ok(Some(json!({"reason":"update","until":until})))
     }
     pub(crate) fn holding(&self) -> Result<bool> {
-        Ok(self.hold()?.is_some())
+        Ok(crate::crashes::closed() || self.hold()?.is_some())
     }
     fn tell_hold(&self, report: &mut Value) -> Result<()> {
         if let Some(hold) = self.hold()? {

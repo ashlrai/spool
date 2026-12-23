@@ -1653,6 +1653,12 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         if !queue.consumer_active()? {
             looker.look(pool, state, |_| 0);
         }
+        let stopped = queue.stop_generation()? != generation;
+        if crate::crashes::closed() && !stopped && Instant::now() < end {
+            // Each round starts programs, and all of them would hang now.
+            p.rest(Duration::from_secs(1));
+            continue;
+        }
         for item in fs::read_dir(&p.dir)?.filter_map(|e| e.ok()) {
             if item.file_name() != "ideas" {
                 continue;

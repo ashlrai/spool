@@ -1,7 +1,7 @@
 //! What the system wrote down when a program of Spool crashed, or one that Spool
 //! started. Nobody else reads that, because Spool goes on without it.
 use crate::{
-    still::{CRASH, Event, known},
+    still::{CLOSED, CRASH, Event, known},
     store::now,
 };
 use serde_json::{Value, json};
@@ -9,7 +9,8 @@ use std::{
     collections::BTreeSet,
     env, fs,
     path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
+    sync::Mutex,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 /// How long whoever looks still hears of one, in seconds.
@@ -81,6 +82,86 @@ impl Crashes {
         event.evidence.insert("times".into(), json!(times));
         self.found.push(event);
     }
+}
+
+/// macOS asks this program about every new one. While it is away none can start, and
+/// after some minutes macOS ends the session of the person.
+const GUARD: &str = "syspolicyd";
+
+/// When that program crashed last, and until when nothing new should start here.
+fn away() -> Option<(u64, u64)> {
+    type Last = Option<(Instant, Option<(u64, u64)>)>;
+    static LAST: Mutex<Last> = Mutex::new(None);
+    let mut last = LAST.lock().expect("reports of the system");
+    if last.is_none_or(|(at, _)| at.elapsed() >= Duration::from_secs(5)) {
+        // A test has its own, whatever happens on the computer it runs on.
+        let folder = if cfg!(debug_assertions) {
+            env::var_os("SPOOL_TEST_REPORTS").map(PathBuf::from)
+        } else {
+            cfg!(target_os = "macos").then(|| "/Library/Logs/DiagnosticReports".into())
+        };
+        *last = Some((Instant::now(), folder.and_then(|folder| latest(&folder))));
+    }
+    last.and_then(|(_, crash)| crash)
+        .filter(|(_, until)| *until > now())
+}
+
+/// Whether a new program could hang now.
+pub(crate) fn closed() -> bool {
+    away().is_some()
+}
+
+/// The same for whoever shows what stands still.
+pub(crate) fn guard() -> Option<Event> {
+    let (at, until) = away()?;
+    let left = until.saturating_sub(now()).div_ceil(60);
+    let does = format!(
+        "What runs goes on, and Spool starts nothing new for {}.",
+        crate::trace::many(left, "minute")
+    );
+    Some(Event {
+        kind: CLOSED.into(),
+        key: "macos".into(),
+        since: at,
+        evidence: known([("until", json!(until))]),
+        ..Event::new(
+            "the part of macOS that looks at each of them has crashed",
+            &does,
+        )
+    })
+}
+
+fn latest(folder: &Path) -> Option<(u64, u64)> {
+    let ours = |name: &str| name.starts_with(GUARD) && name.ends_with(".ips");
+    let files = fs::read_dir(folder).ok()?.flatten();
+    let files = files.filter(|file| file.file_name().to_str().is_some_and(ours));
+    let time = |file: &fs::DirEntry| file.metadata().ok()?.modified().ok();
+    let last = files.filter_map(|file| Some((time(&file)?, file.path())));
+    let (at, file) = last.max()?;
+    let at = at.duration_since(UNIX_EPOCH).ok()?.as_secs();
+    if at + NEWS < now() {
+        return None;
+    }
+    let text = fs::read_to_string(file).ok()?;
+    let data: Value = serde_json::from_str(text.split_once('\n')?.1).ok()?;
+    Some((at, at + absence(&data)))
+}
+
+/// After many crashes in a row macOS starts it again only so many seconds after the
+/// last start. It also has to work off what waited meanwhile.
+fn absence(data: &Value) -> u64 {
+    let time = |key: &str| {
+        let (day, time) = data[key].as_str()?.split_once(' ')?;
+        let mut parts = time.get(..8)?.split(':').map(|part| part.parse::<u64>());
+        let mut part = || parts.next()?.ok();
+        Some((day.to_owned(), part()? * 3600 + part()? * 60 + part()?))
+    };
+    let lived = match (time("procLaunch"), time("captureTime")) {
+        (Some((day, from)), Some((last, to))) if day == last => to.saturating_sub(from),
+        _ => 0,
+    };
+    let pause = data["throttleTimeout"].as_u64().unwrap_or(0).min(NEWS);
+    pause.saturating_sub(lived) + 60
 }
 
 /// `spool-7f81e6c4` is Spool as well: a build that has its commit in its name.
@@ -272,11 +353,31 @@ mod tests {
     }
 
     #[test]
+    fn nothing_starts_until_macos_starts_its_guard_again() {
+        let told = |from: &str, to: &str, pause: u64| {
+            absence(&json!({"procLaunch":from,"captureTime":to,"throttleTimeout":pause}))
+        };
+        // The last of fifteen crashes, nine seconds after a start.
+        let (from, to) = (
+            "2026-12-23 02:07:49.9286 -0500",
+            "2026-12-23 02:07:58.6373 -0500",
+        );
+        assert_eq!(told(from, to, 320), 371);
+        // The one before had run for hours, so it is back at once.
+        assert_eq!(told("2026-12-22 20:52:07.1 -0500", from, 160), 220);
+        assert_eq!(
+            told("2026-12-22 18:04:57 -0500", "2026-12-22 18:08:37 -0500", 10),
+            60
+        );
+        assert_eq!(absence(&json!({})), 60);
+    }
+
+    #[test]
     fn a_crash_of_a_worker_counts_and_that_of_a_stranger_does_not() {
         let worker = report(&macos("Python", "spool", &["_PyEval_EvalFrame"])).unwrap();
         assert_eq!(worker.key, "Python");
         assert_eq!(worker.file.as_deref(), Some("adapters/worker.py"));
-        assert!(worker.evidence.get("frames").is_none());
+        assert!(!worker.evidence.contains_key("frames"));
         assert!(report(&macos("Python", "zsh", &[])).is_none());
         assert!(report(&macos("spooler", "launchd", &[])).is_none());
         assert!(report("{}\nnot JSON").is_none());

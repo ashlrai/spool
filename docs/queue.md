@@ -286,6 +286,12 @@ writes down where it happened, and Linux too if it has `coredumpctl`. Spool read
 reports from after the shift began, and keeps the program, the signal and the names of the
 functions. On Linux it finds only its own crashes.
 
+On a Mac, each new program is looked at by a part of macOS called `syspolicyd`. If that
+crashes again and again, macOS waits longer each time before it starts it again. Until then
+new programs hang, and after some minutes macOS can sign you out. So Spool reads its latest
+crash report and starts no job, check or build until macOS says that it is back, and one
+minute more. What runs already goes on.
+
 Home in the app and the first page on your phone begin with it too. If it lasts longer
 than 30 minutes, a [linked chat](chat.md) gets one message. The phone and the chat get
 only Spool's own words, because those of a check can name private files.

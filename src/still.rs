@@ -4,7 +4,7 @@
 //! look wrote, see `events`.
 use crate::{
     again,
-    crashes::Crashes,
+    crashes::{self, Crashes},
     queue::{Queue, improve},
     rests,
     spec::{Map, Pool, read},
@@ -72,7 +72,17 @@ impl Help {
     }
 }
 
-const KINDS: [Kind; 8] = [
+const KINDS: [Kind; 9] = [
+    Kind {
+        name: CLOSED,
+        says: "macOS could start no new program",
+        after: 0,
+        fails: HOUR,
+        source: None,
+        helps: &[Help::Say(
+            "If it comes back again and again, only a restart of the Mac helps",
+        )],
+    },
     Kind {
         name: ENDED,
         says: "ended",
@@ -169,6 +179,7 @@ const KINDS: [Kind; 8] = [
     },
 ];
 pub(crate) const ENDED: &str = "ended";
+pub(crate) const CLOSED: &str = "closed";
 pub(crate) const CRASH: &str = "crash";
 const QUEUE: &str = "queue";
 pub(crate) const LANDING: &str = "landing";
@@ -377,6 +388,7 @@ impl Looker {
         found.extend(self.loops.look(state));
         found.extend(resting(pool, &ledger));
         found.extend(self.crashes.look());
+        found.extend(crashes::guard());
         let last = std::mem::take(&mut self.last);
         let began = match last.as_of + LATE > at {
             true => last.began,
@@ -540,13 +552,15 @@ pub(crate) fn lines(report: &Value) -> String {
 pub(crate) fn events(state: &Path) -> Vec<Event> {
     // Perhaps nobody is left who looks, so this is always as it is now.
     let mut all = again::events(state);
+    all.extend(crashes::guard());
     for event in &mut all {
         event.counts(0, now());
     }
     let Ok(mut last) = read::<Look>(&state.join(FILE)) else {
         return all;
     };
-    last.events.retain(|event| event.kind != ENDED);
+    last.events
+        .retain(|event| ![ENDED, CLOSED].contains(&event.kind.as_str()));
     let shift = Queue::new(state).consumer_active().unwrap_or(false);
     let late = last.as_of + LATE <= now();
     // Nobody works, so nobody waits. A loop alone can rest longer between two looks.
