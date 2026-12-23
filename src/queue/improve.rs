@@ -2057,7 +2057,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         ship::finish(&p.dir, &mut p.progress, &mut watch);
         offer::finish(&mut p, &mut found.offers);
         // What landed last is not still being worked on.
-        issues::line_up(&mut p, &found);
+        issues::line_up(&mut p, &mut found)?;
         p.save()?;
     }
     let mut out = p.view()?;

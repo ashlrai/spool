@@ -2,6 +2,7 @@
 //! starts none of them, and nobody can ask them how they are. So it says only what
 //! they left themselves: a branch, a pull request, a signed comment or a file.
 mod talk;
+pub(crate) use talk::claims;
 
 use crate::{
     agents,
