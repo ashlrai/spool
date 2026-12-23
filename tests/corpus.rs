@@ -151,11 +151,16 @@ fn odd_text_that_comes_up_again_is_not_read_again() {
 #[test]
 fn a_refused_example_is_named_as_refused() {
     let failed = std::panic::catch_unwind(|| {
-        odd::each(vec!["[1]".to_string(), "[2]".to_string()], |text| text == b"[1]");
+        odd::each(vec!["[1]".to_string(), "[2]".to_string()], |text| {
+            text == b"[1]"
+        });
     });
     let error = failed.expect_err("a refused example was accepted");
     let error = error.downcast_ref::<String>().unwrap();
-    assert!(error.contains("an example is no longer valid: [2]"), "{error}");
+    assert!(
+        error.contains("an example is no longer valid: [2]"),
+        "{error}"
+    );
 }
 
 #[test]
