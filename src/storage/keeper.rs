@@ -107,20 +107,22 @@ struct Watch {
 
 impl Watch {
     fn run(&self, stopped: &Receiver<()>, mut known: Option<Sender<()>>) {
-        let read = || Disk::read(&self.pool, &self.state, &self.host);
-        if known.is_some()
-            && let Some(disk) = crate::compute::local_disk(&self.pool)
-        {
-            self.judge(Some(&disk), None);
+        let disk_only = || crate::compute::local_disk(&self.pool);
+        let mut first = known.is_some().then(disk_only).flatten();
+        if let Some(disk) = first.as_ref() {
+            self.judge(Some(disk), None);
             known.take();
         }
+        let measure = || Disk::read(&self.pool, &self.state, &self.host);
+        let read = || measure().or_else(|| (self.host == LOCAL).then(disk_only).flatten());
         let mut next = Instant::now();
         // What a sweep saw that did not help enough, or that it failed.
         let mut found = None;
         // Another sweep was at work, so the next one waits for its time.
         let mut busy = false;
         loop {
-            let disk = read();
+            let first = first.take();
+            let disk = first.map_or_else(read, |disk| measure().or(Some(disk)));
             let full = self.judge(disk.as_ref(), found.as_ref());
             if !full {
                 found = None;
@@ -138,7 +140,9 @@ impl Watch {
                     if !busy {
                         found = Some(look.map(|look| look.takes()));
                     }
-                    if !self.judge(read().as_ref(), found.as_ref()) {
+                    let fresh = read();
+                    let last = first.filter(Disk::full).and(disk).filter(Disk::full);
+                    if !self.judge(fresh.as_ref().or(last.as_ref()), found.as_ref()) {
                         found = None;
                         busy = false;
                     }
