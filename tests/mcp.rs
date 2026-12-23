@@ -1033,7 +1033,7 @@ fn team_mcp_rejects_bidi_controls_and_bare_carriage_returns_in_text() {
 fn closing_stdin_cancels_queued_tool_calls_instead_of_running_them() {
     let mut f = Fixture::new();
     f.init(true);
-    let mut s = f.server(&["--structured"]);
+    let mut s = f.server(&["--contribute", "--structured"]);
     let mut batch = String::new();
     for id in 1..=8u64 {
         let frame = json!({
@@ -1041,8 +1041,8 @@ fn closing_stdin_cancels_queued_tool_calls_instead_of_running_them() {
             "id": id,
             "method": "tools/call",
             "params": {
-                "name": "spool_team_brief",
-                "arguments": {},
+                "name": "spool_team_remember",
+                "arguments": {"id": format!("note-{id}"), "text": "Queued note."},
                 "_meta": {
                     "io.modelcontextprotocol/protocolVersion": MODERN,
                     "io.modelcontextprotocol/clientCapabilities": {}
@@ -1068,6 +1068,8 @@ fn closing_stdin_cancels_queued_tool_calls_instead_of_running_them() {
         emitted += 1;
     }
     assert_eq!(emitted, 0, "expected queued calls to be cancelled on EOF");
+    // Only the call already running may have saved its note.
+    assert!(f.get(&["team", "status"])["revision"].as_u64().unwrap() <= 2);
     assert!(
         std::io::read_to_string(s.child.stderr.take().unwrap())
             .unwrap()
