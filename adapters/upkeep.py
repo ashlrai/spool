@@ -270,7 +270,11 @@ def brew_version(tool, raw):
 
 
 def bundle_info(path, tool):
-    info = plistlib.loads(bounded(path / "Contents/Info.plist"))
+    try:
+        info = plistlib.loads(bounded(path / "Contents/Info.plist"))
+    except Exception as exc:
+        raise Refusal("invalid_metadata") from exc
+    require(isinstance(info, dict), "invalid_metadata")
     require(info.get("CFBundleIdentifier") == APPS[tool][1])
     return info, version(tool, info.get("CFBundleShortVersionString"))
 

@@ -514,6 +514,18 @@ class UpkeepTests(unittest.TestCase):
         with self.assertRaises(u.Refusal):
             u.validate_pair(receipt, "1.261220")
 
+    def test_missing_or_malformed_bundle_metadata_is_named(self):
+        app = u.MAC_APPS / "Claude Duet.app"
+        folder = app / "Contents"
+        folder.mkdir(parents=True)
+        plist = folder / "Info.plist"
+        row = self.cli("--check", "--tool", "claude-duet")["claude-duet"]
+        self.assertEqual((row["state"], row["detail"]), ("blocked", "invalid_metadata"))
+        for raw in (b"<plist", plistlib.dumps(["PRIVATE"])):
+            plist.write_bytes(raw)
+            row = self.cli("--check", "--tool", "claude-duet")["claude-duet"]
+            self.assertEqual((row["state"], row["detail"]), ("blocked", "invalid_metadata"))
+
     def bundle(self, app, tool, version):
         (app / "Contents").mkdir(parents=True)
         info = {"CFBundleIdentifier": u.APPS[tool][1], "CFBundleShortVersionString": version}
