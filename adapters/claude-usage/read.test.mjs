@@ -86,9 +86,15 @@ test("resolve symlinked kits, including mixed argument failures, with a local SD
   const sample = run("--fable");
   assert.equal(sample.status, 0, sample.stderr);
   assert.equal(JSON.parse(sample.stdout).windows.fable.remaining_bps, 9000);
-  const invalid = run("--fable", "--fable");
-  assert.equal(invalid.status, 1);
-  assert.match(JSON.parse(invalid.stdout).reason, /^Claude Code did not answer as/);
+  for (const invalid of [run("--fable", "--fable"), run("--usage")]) {
+    assert.equal(invalid.status, 1);
+    assert.deepEqual(JSON.parse(invalid.stdout), {
+      version: 1,
+      reason:
+        "An argument for the Claude usage collector is unknown or repeated. Use only --dual and --fable, " +
+        "each at most once.",
+    });
+  }
   // A temporary folder that is still in use does not spoil a good reading.
   writeFileSync(join(sdk, "read.mjs"), `
     import fs from "node:fs";
