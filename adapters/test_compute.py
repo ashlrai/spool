@@ -672,6 +672,8 @@ class ComputeTests(unittest.TestCase):
         class Limited:
             @staticmethod
             def GlobalMemoryStatusEx(value):
+                if value._obj.length != 64:
+                    raise AssertionError("wrong memory status size")
                 info = value._obj
                 info.physical, info.available, info.unused[0] = 8 * m.GIB, 4 * m.GIB, 90 * m.GIB
                 return 1

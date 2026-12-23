@@ -364,7 +364,7 @@ class MemoryStatus(c.Structure):
     # MEMORYSTATUSEX's last six fields include commit limits. Never expose
     # those values as the size or usage of the backing page files.
     _fields_ = [("length", UINT), ("load", UINT), ("physical", U64), ("available", U64),
-                ("unused", U64 * 6)]
+                ("unused", U64 * 5)]
 
 
 def windows_memory(stats, pagefiles):
