@@ -146,6 +146,7 @@ class NpmRepairTests(unittest.TestCase):
         result = self.repair()
         self.assertEqual([args[1] for args in self.npm], ["install", "ci", "test"])
         self.assertEqual((result["status"], result["test_exit"], result["tested_repairs"]), ("tested", 0, 1))
+        self.assertEqual(result["reached"], "not imported")
         self.assertRegex(result["patch"], r'(?m)^\+\s+"example": "1\.0\.1"')
         self.assertEqual(json.loads(self.manifest.read_bytes())["dependencies"]["example"], "1.0.0")
         self.assertEqual(self.command(self.root, ["git", "status", "--porcelain"], capture=True).stdout, b"")
@@ -250,6 +251,19 @@ class NpmRepairTests(unittest.TestCase):
             "sys.exit(sum(v == '1.0.1' for v in pins.values()) != 1 or pins['broken'] != '1.0.0')\n",
             encoding="utf-8",
         )
+        (self.root / "app.js").write_text(
+            "// require('broken')\n"
+            "import {\n  entry\n} from 'example/subpath';\n"
+            "const other = require('other');\n"
+            "const text = \"require('unknown')\";\n"
+            "/* import 'broken'; */\n"
+            "import('unfixed');\n",
+            encoding="utf-8",
+        )
+        vendor = self.root / "node_modules"
+        vendor.mkdir()
+        (vendor / "vendor.js").write_text("require('unknown');\n", encoding="utf-8")
+        self.command(self.root, ["git", "add", "-f", "--", "app.js", "node_modules/vendor.js"])
         self.command(self.root, ["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
                                  "commit", "-qam", "Add more pins"])
 
@@ -285,6 +299,14 @@ class NpmRepairTests(unittest.TestCase):
 
         self.assertEqual((result["checked"], result["tested_repairs"]), (5, 2))
         repairs = {item["package"]: item for item in result["repairs"]}
+        self.assertEqual(sum(item["reached"] != "unknown" for item in repairs.values()), 5)
+        for name, line in (("example", 2), ("other", 5), ("unfixed", 8)):
+            self.assertEqual(repairs[name]["reached"], "imported")
+            self.assertEqual(repairs[name]["reachability_location"], {"file": "app.js", "line": line})
+        for name in ("broken", "unknown"):
+            self.assertEqual(repairs[name]["reached"], "not imported")
+            self.assertNotIn("reachability_location", repairs[name])
+        self.assertTrue(all("committed JS/TS" in item["reachability_method"] for item in repairs.values()))
         self.assertEqual(len(result["repairs"]), 5)
         self.assertEqual(repairs["example"]["advisories"], ["OSV-fixture", "OSV-second"])
         self.assertEqual(repairs["other"]["attempts"], [{"fixed": "1.0.0+bad", "status": "affected"}])
@@ -298,6 +320,25 @@ class NpmRepairTests(unittest.TestCase):
         for name in ("broken", "unfixed", "unknown"):
             self.assertNotIn("patch", repairs[name])
         self.assertEqual(self.command(self.root, ["git", "status", "--porcelain"], capture=True).stdout, b"")
+
+    def test_only_committed_source_can_support_an_import_and_dynamic_calls_leave_unknown(self):
+        (self.root / "app.cjs").write_text(
+            "const source = `require('decoy')`;\n"
+            "const scoped = require('@scope/real/subpath');\n"
+            "other.require('decoy');\n"
+            "require(runtimeName);\n",
+            encoding="utf-8",
+        )
+        self.command(self.root, ["git", "add", "--", "app.cjs"])
+        self.command(self.root, ["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                                 "commit", "-qm", "Add imports"])
+        (self.root / "app.cjs").write_text("require('decoy');\n", encoding="utf-8")
+        (self.root / "untracked.js").write_text("require('decoy');\n", encoding="utf-8")
+        with news.npm_checkout(self.root) as (clone, relative):
+            report = news.npm_import_evidence(clone / relative, ["@scope/real", "decoy"])
+        self.assertEqual(report["@scope/real"]["reachability_location"], {"file": "app.cjs", "line": 2})
+        self.assertEqual(report["decoy"]["reached"], "unknown")
+        self.assertNotIn("reachability_location", report["decoy"])
 
     def test_repairs_a_nested_project_and_reports_repository_relative_paths(self):
         project = self.root / "desktop"

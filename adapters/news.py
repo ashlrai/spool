@@ -41,6 +41,15 @@ LIMIT = 2 * 1024 * 1024
 TIMEOUT = 25
 ENTRIES, TEXT, TITLE = 8, 6000, 160
 NPM_NAME = re.compile(r"(?:@[a-zA-Z0-9_.-]+/)?[a-zA-Z0-9_.-]+")
+NPM_SOURCE = {".js", ".mjs", ".cjs", ".ts", ".mts", ".cts"}
+NPM_IMPORT_METHOD = "Static scan of committed JS/TS source for literal imports and require calls"
+JS_WORD = re.compile(r"(?:[^\W\d]|\$)[\w$]*")
+JS_TOKEN = re.compile(
+    r"""(?P<skip>\s+|//[^\n]*|/\*.*?\*/|\A\#![^\n]*)"""
+    r"""|(?P<string>"(?:[^"\\\r\n]|\\.)*"|'(?:[^'\\\r\n]|\\.)*')"""
+    r"""|(?P<template>`(?:[^`\\]|\\.)*`)"""
+    r"""|(?P<other>(?:[^\W\d]|\$)[\w$]*|.)""", re.S,
+)
 SEMVER_VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9.-]+)?(?:\+[a-zA-Z0-9.-]+)?")
 GEM_VERSION = re.compile(r"[0-9]+(?:\.[a-zA-Z0-9]+)*")
 GEM_SPEC = re.compile(rf"    ([a-zA-Z0-9_.-]+) \(({GEM_VERSION.pattern})(?:-[a-zA-Z0-9_.-]+)?\)")
@@ -603,6 +612,114 @@ def npm_checkout(project):
         yield clone, relative
 
 
+def js_import_target(tokens, index):
+    if tokens[index].startswith(("'", '"')):
+        return tokens[index]
+    if JS_WORD.fullmatch(tokens[index]):
+        index += 1
+        if tokens[index] == ",":
+            index += 1
+    if tokens[index:index + 2] == ["*", "as"] and JS_WORD.fullmatch(tokens[index + 2]):
+        index += 3
+    elif tokens[index] == "{":
+        index += 1
+        while tokens[index] and tokens[index] not in ("}", "{", ";"):
+            index += 1
+        if tokens[index] != "}":
+            return ""
+        index += 1
+    return tokens[index + 1] if tokens[index] == "from" else ""
+
+
+def js_imports(source):
+    tokens, lines = [], []
+    line, complete = 1, True
+    for match in JS_TOKEN.finditer(source):
+        token = match[0]
+        kind = match.lastgroup
+        if kind != "skip":
+            if token in ("/", "'", '"', "`", "\\") or (
+                    kind == "template" and "${" in token) or (
+                    token == "<" and re.match(r"[A-Za-z/>]", source[match.end():match.end() + 1])):
+                complete = False
+                break
+            tokens.append(token)
+            lines.append(line)
+        line += token.count("\n")
+    tokens.extend([""] * 4)
+    found = {}
+    for index, number in enumerate(lines):
+        keyword, next_ = tokens[index:index + 2]
+        if keyword not in ("import", "require") or (index and tokens[index - 1] == "."):
+            continue
+        if next_ == "(":
+            target, close = tokens[index + 2:index + 4]
+            if close != ")" and not (keyword == "import" and close == ","):
+                complete = False
+                continue
+        elif keyword == "import" and next_ != ".":
+            if next_ == "type" and tokens[index + 2] not in ("from", ","):
+                continue
+            target = js_import_target(tokens, index + 1)
+        else:
+            continue
+        if not target.startswith(("'", '"')) or "\\" in target:
+            complete = False
+            continue
+        spec = target[1:-1]
+        name = "/".join(spec.split("/")[:2]) if spec.startswith("@") else spec.split("/")[0]
+        if NPM_NAME.fullmatch(name):
+            found.setdefault(name, number)
+    return found, complete
+
+
+def npm_import_evidence(root, names):
+    names = set(names)
+    if not names:
+        return {}
+    found = {}
+    remaining = 16 * 1024 * 1024
+    try:
+        tracked = repair_command(root, ["git", "ls-files", "-z"], capture=True).stdout
+        complete = True
+    except (OSError, ValueError):
+        tracked, complete = b"", False
+    for raw in tracked.split(b"\0"):
+        rel = Path(os.fsdecode(raw))
+        if "node_modules" in rel.parts or rel.name.endswith((".d.ts", ".d.mts", ".d.cts")):
+            continue
+        if rel.suffix in (".jsx", ".tsx", ".vue", ".svelte"):
+            complete = False
+        if rel.suffix not in NPM_SOURCE:
+            continue
+        path = root / rel
+        try:
+            filename = raw.decode("utf-8")
+            if path.resolve() != path or not path.is_file():
+                complete = False
+                continue
+            with path.open("rb") as source:
+                raw_source = source.read(min(1024 * 1024, remaining) + 1)
+            if len(raw_source) > min(1024 * 1024, remaining):
+                complete = False
+                continue
+            remaining -= len(raw_source)
+            source = raw_source.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
+            imports, covered = js_imports(source)
+            complete &= covered
+        except (OSError, UnicodeError, RuntimeError):
+            complete = False
+            continue
+        for name in names.intersection(imports):
+            found.setdefault(name, {"file": filename, "line": imports[name]})
+    return {
+        name: {"reached": "imported" if name in found else "not imported" if complete else "unknown",
+               "reachability_method": NPM_IMPORT_METHOD,
+               **({"reachability_location": found[name]} if name in found else {})}
+        for name in names
+    }
+
+
 def npm_repair(project, name, advisory, fixed):
     if not NPM_NAME.fullmatch(name) or not ADVISORY_ID.fullmatch(advisory) or not SEMVER_VERSION.fullmatch(fixed):
         raise ValueError("expected an npm package, advisory ID and exact fixed version")
@@ -616,9 +733,10 @@ def npm_repair(project, name, advisory, fixed):
             raise ValueError("OSV does not list this fixed version for the package")
         if osv_matches([(name, fixed)], "npm")[0]:
             raise ValueError("OSV matches an advisory to the proposed version")
+        evidence = npm_import_evidence(clone / relative, [name])[name]
         result = npm_test_pin(clone, relative, before, name, fixed)
         return {"version": 1, "package": name, "advisory": advisory, "from": version, "fixed": fixed,
-                "tested_repairs": int(result["status"] == "tested"), **result}
+                "tested_repairs": int(result["status"] == "tested"), **evidence, **result}
 
 
 def require_npm_test(files):
@@ -676,6 +794,10 @@ def npm_repair_all(project):
                 continue
             versions.append((name, version))
         findings = advisory_findings(versions, "npm")
+        evidence = npm_import_evidence(root, (finding["package"] for finding in findings))
+        for finding in findings:
+            del finding["reachability"]
+            finding.update(evidence[finding["package"]])
         add_fix_evidence(findings, "npm")
         repairs = [npm_repair_cause(root, finding) for finding in findings]
         return {"version": 1, "source": "osv", "base": base, "checked": len(versions),

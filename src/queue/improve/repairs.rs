@@ -2,6 +2,28 @@ use super::*;
 
 pub(super) const FILES: &[&str] = &["package-lock.json", "package.json"];
 
+fn reachability(repair: &Value) -> String {
+    let location = &repair["reachability_location"];
+    let reached = match repair["reached"].as_str() {
+        Some("imported") => match (location["file"].as_str(), location["line"].as_u64()) {
+            (Some(file), Some(line)) => {
+                let file = file.replace('`', "\\u{60}");
+                let file = file.escape_debug();
+                format!("imported (`{file}:{line}`)")
+            }
+            _ => "unknown".into(),
+        },
+        Some("not imported") => "not imported".into(),
+        _ => "unknown".into(),
+    };
+    let method = repair["reachability_method"]
+        .as_str()
+        .unwrap_or("No import evidence available");
+    format!(
+        "Reached: {reached}.\n\nMethod: {method}. This is package import evidence, not proof that the vulnerable code runs."
+    )
+}
+
 pub(crate) fn run(path: &Path) -> Result<Value> {
     prepare(path, crate::news::repair_all)
 }
@@ -145,11 +167,12 @@ fn proposal(
             "missing repair test evidence"
         );
         let body = format!(
-            "OSV advisories: {}\n\nFixed version: `{fixed}` (was `{version}`).\n\nTest: `npm test` passed (exit 0) on the isolated repair.\n\nReachability: unknown. The project pins the affected version; this does not show that it calls the vulnerable code.",
+            "OSV advisories: {}\n\nFixed version: `{fixed}` (was `{version}`).\n\nTest: `npm test` passed (exit 0) on the isolated repair.\n\n{}",
             ids.iter()
                 .map(|id| format!("`{id}`"))
                 .collect::<Vec<_>>()
-                .join(", ")
+                .join(", "),
+            reachability(repair)
         );
         let cause = hash(&(hub.target(), package, version))?;
         let head = format!("spool/npm-repair-prs/{cause}");
@@ -271,8 +294,10 @@ esac
         let second = patch("a 1.0.0\nb 1.0.1\n", true)?;
         let scan = |_: &Path| {
             Ok(json!({"base":base,"repairs":[
-                {"status":"tested","package":"a","version":"1.0.0","fixed":"1.0.1","patch":first,"advisories":["OSV-a","GHSA-a"],"test_exit":0},
-                {"status":"tested","package":"b","version":"1.0.0","fixed":"1.0.1","patch":second,"advisories":["OSV-b"],"test_exit":0},
+                {"status":"tested","package":"a","version":"1.0.0","fixed":"1.0.1","patch":first,"advisories":["OSV-a","GHSA-a"],"test_exit":0,
+                 "reached":"imported","reachability_location":{"file":"src/main.js","line":7},"reachability_method":"Static scan of committed JS/TS source"},
+                {"status":"tested","package":"b","version":"1.0.0","fixed":"1.0.1","patch":second,"advisories":["OSV-b"],"test_exit":0,
+                 "reached":"not imported","reachability_method":"Static scan of committed JS/TS source"},
                 {"status":"tests_failed","package":"c"}
             ]}))
         };
@@ -300,12 +325,10 @@ esac
         let tags = git(&["ls-remote", "--tags", "origin"])?;
         assert!(tags.is_empty(), "{tags}");
         git(&["config", "--unset", "push.followTags"])?;
-        for (row, advisory) in report["proposals"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .zip(["OSV-a", "OSV-b"])
-        {
+        for (row, (advisory, evidence)) in report["proposals"].as_array().unwrap().iter().zip([
+            ("OSV-a", "Reached: imported (`src/main.js:7`)"),
+            ("OSV-b", "Reached: not imported"),
+        ]) {
             let branch = row["delivery"]["branch"].as_str().unwrap();
             let local = git(&["rev-parse", row["branch"].as_str().unwrap()])?;
             assert!(git(&["ls-remote", "--heads", "origin", branch])?.starts_with(local.trim()));
@@ -316,7 +339,9 @@ esac
                 advisory,
                 "Fixed version: `1.0.1`",
                 "`npm test` passed (exit 0)",
-                "Reachability: unknown",
+                evidence,
+                "Method: Static scan of committed JS/TS source",
+                "not proof that the vulnerable code runs",
             ] {
                 assert!(body.contains(evidence), "{body}");
             }
