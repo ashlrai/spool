@@ -422,6 +422,23 @@ BUNDLED WITH
                 pins, _ = news.rubygems_pins(line, *news.gem_lock_sections(self.lock.encode()))
                 self.assertNotIn("good-gem", pins)
 
+    def test_gemfile_skips_continued_keyword_options(self):
+        for tail in (
+            b', require: false,\n  group: :test',
+            b', require: false, # continue\n  group: :test',
+            b', require: false \\' + b'\n  if enabled',
+            b', group: [:test\n  ]',
+            b', platforms: {ruby: [:test]\n  }',
+            b', platforms: [:test}',
+        ):
+            with self.subTest(tail=tail):
+                pins, _ = news.rubygems_pins(b'gem "good-gem", "1.0"' + tail,
+                                            *news.gem_lock_sections(self.lock.encode()))
+                self.assertNotIn("good-gem", pins)
+        line = b'gem("good-gem", "1.0", group: [:test, :dev], require: "path[#,") # ignore ] \\'
+        pins, _ = news.rubygems_pins(line, *news.gem_lock_sections(self.lock.encode()))
+        self.assertIn("good-gem", pins)
+
     def test_single_and_batch_test_only_public_direct_pins_on_the_scanned_commit(self):
         config = self.repo / ".git" / "force-color"
         config.write_text("[color]\nui = always\n", encoding="utf-8")

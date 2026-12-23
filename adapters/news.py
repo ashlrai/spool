@@ -66,8 +66,10 @@ GEM_FIX_VERSION = re.compile(rf"{GEM_VERSION.pattern}(?:-[a-zA-Z0-9-]+(?:\.[a-zA
 GEM_PIN = re.compile(rb"""(?m)^[ \t]*gem(?:[ \t]*(?P<call>\()|[ \t]+)[ \t]*"""
                      rb"""(?P<quote>['"])(?P<name>[a-zA-Z0-9_.][a-zA-Z0-9_.-]*)(?P=quote)[ \t]*,[ \t]*"""
                      rb"""(?P<value>['"])(?:=[ \t]*)?(?P<version>[0-9]+(?:\.[a-zA-Z0-9]+)*)(?P=value)"""
-                     rb"""(?:[ \t]*,[ \t]*[a-zA-Z_]\w*:[ \t]*[^ \t\r\n#][^\r\n]*?)?"""
-                     rb"""[ \t]*(?(call)\)[ \t]*)(?:#[^\r\n]*)?\r?$""")
+                     rb"""(?P<tail>[^\r\n]*)\r?$""")
+GEM_OPTION = re.compile(rb",[ \t]*[a-zA-Z_]\w*:[ \t]*")
+GEM_OPTION_TOKEN = re.compile(rb"""[ \t]+|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|#.*|.""")
+GEM_BRACKETS = {b"(": b")", b"[": b"]", b"{": b"}"}
 CARGO_NAME = re.compile(r'name = "([a-zA-Z0-9_-]+)"')
 CARGO_VERSION = re.compile(rf'version = "({SEMVER_VERSION.pattern})"')
 CARGO_SOURCES = (
@@ -1465,6 +1467,33 @@ def gem_version_key(version):
     return release, prerelease
 
 
+def gem_pin_complete(match):
+    tail = match["tail"].lstrip()
+    call = bool(match["call"])
+    option = GEM_OPTION.match(tail)
+    if option is None:
+        if not call:
+            return not tail or tail.startswith(b"#")
+        if not tail.startswith(b")"):
+            return False
+    expected = [b")"] if call else []
+    last = b""
+    for token in GEM_OPTION_TOKEN.finditer(tail, option.end() if option else 0):
+        value = token[0]
+        if value.startswith(b"#"):
+            break
+        if value.isspace():
+            continue
+        if value in (b'"', b"'") or (call and not expected):
+            return False
+        if value in GEM_BRACKETS:
+            expected.append(GEM_BRACKETS[value])
+        elif value in (b")", b"]", b"}") and (not expected or expected.pop() != value):
+            return False
+        last = value
+    return not expected and last not in (b"", b",", b"\\")
+
+
 def rubygems_pins(manifest, sections, sources):
     locked = {}
     for lines in sources:
@@ -1476,6 +1505,8 @@ def rubygems_pins(manifest, sections, sources):
     direct = dict(match.groups() for line in deps if (match := GEM_LOCK_PIN.fullmatch(line)))
     pins, seen = {}, set()
     for match in GEM_PIN.finditer(manifest):
+        if not gem_pin_complete(match):
+            continue
         name, version = (match[key].decode("ascii") for key in ("name", "version"))
         if name in seen:
             pins.pop(name, None)
