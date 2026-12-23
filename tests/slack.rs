@@ -914,7 +914,7 @@ sys.exit(code)
             json!({"version":1,"pool_sha256":f.pool,"id":"handoff","state":"delivered"})
         );
         assert_eq!(f.get("bus status")["deliveries"][0]["state"], "delivered");
-        assert_eq!(f.call(&reconcile, "stopped", 1), hold("unavailable"));
+        assert_eq!(f.call(&reconcile, "stopped", 1), hold("local_hold"));
         assert_eq!(f.attempts(), 1);
     }
 
@@ -1028,7 +1028,7 @@ sys.exit(code)
             "reconcile --sender {SENDER} --expect {} --timestamp {stamp}",
             f.digest
         );
-        assert_eq!(f.call(&reconcile, "fake_delivered", 1), hold("unavailable"));
+        assert_eq!(f.call(&reconcile, "fake_delivered", 1), hold("local_hold"));
         assert_eq!(f.attempts(), 1);
     }
 
@@ -1103,5 +1103,32 @@ sys.exit(code)
                 .count(),
             starts
         );
+    }
+
+    #[test]
+    fn an_already_delivered_reconcile_holds_without_starting_the_adapter() {
+        let f = Fixture::simulated();
+        assert_eq!(f.call(&f.post(), "ok", 0)["state"], "delivered");
+        let stamp = fs::read_to_string(f.root.path().join("runtime/submitted")).unwrap();
+        let reconcile = format!(
+            "reconcile --sender {SENDER} --expect {} --timestamp {stamp}",
+            f.digest
+        );
+        let starts = fs::read_to_string(f.root.path().join("runtime/starts"))
+            .unwrap()
+            .lines()
+            .count();
+        assert_eq!(starts, 1);
+        for _ in 0..3 {
+            assert_eq!(f.call(&reconcile, "ok", 1), hold("local_hold"));
+        }
+        assert_eq!(
+            fs::read_to_string(f.root.path().join("runtime/starts"))
+                .unwrap()
+                .lines()
+                .count(),
+            starts
+        );
+        assert_eq!(f.attempts(), 1);
     }
 }

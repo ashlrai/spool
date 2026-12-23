@@ -338,7 +338,7 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
         return Ok(hold("invalid_paths"));
     }
     let _lease = crate::upkeep::using_tools(&state)?;
-    let Some(team) = (match load(pool, &state) {
+    let Some(_) = (match load(pool, &state) {
         Ok(team) => team,
         Err(_) => return Ok(hold("state_unreadable")),
     }) else {
@@ -362,34 +362,25 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
                 Err(_) => true,
             }
         }
-        Action::Reconcile { .. } => match delivery::pending(pool, &state, &opts.id) {
-            Ok(pending) => {
-                if pending.get("sender_sha256").is_none() {
-                    return Ok(hold("sender_unbound"));
+        Action::Reconcile { .. } | Action::Check { pending: true, .. } => {
+            match delivery::pending(pool, &state, &opts.id) {
+                Ok(pending) => {
+                    if pending.get("sender_sha256").is_none() {
+                        return Ok(hold("sender_unbound"));
+                    }
+                    false
                 }
-                false
+                Err(_) => true,
             }
-            Err(_) => !team.bus.outgoing(&opts.id),
-        },
+        }
         Action::Replies { .. } => {
             !delivered(pool, &state, scope, &opts.id)
                 || delivery::thread(pool, &state, &opts.id).is_err()
         }
-        Action::Check { pending: true, .. } => match delivery::pending(pool, &state, &opts.id) {
-            Ok(pending) => {
-                if pending.get("sender_sha256").is_none() {
-                    return Ok(hold("sender_unbound"));
-                }
-                false
-            }
-            Err(_) => true,
-        },
     };
     if held {
         return Ok(hold("local_hold"));
     }
-    let was_delivered =
-        matches!(opts.action, Action::Reconcile { .. }) && delivered(pool, &state, scope, &opts.id);
     let result = invoke(path, scope, &opts.id, &args, &token)
         .and_then(|out| accepted(pool, &state, &opts, scope, out))
         .unwrap_or_else(|| hold("unavailable"));
@@ -397,7 +388,6 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
     // adapter stops or reports unavailable after recording it.
     if result["state"] == "unavailable"
         && matches!(opts.action, Action::Post(_) | Action::Reconcile { .. })
-        && !was_delivered
         && delivered(pool, &state, scope, &opts.id)
     {
         return Ok(json!({
