@@ -241,7 +241,10 @@ pub fn view(report: &Value, trusted: bool) -> View {
     // question that is chosen here.
     let inbox = report["inbox"]["entries"].as_array().into_iter().flatten();
     let inbox = inbox.map(|entry| {
-        let job = entry["job"].as_str().map(|id| job_name(id) + ": ");
+        // Only the words of an agent do not name the work.
+        let theirs = entry["kind"] == "question";
+        let job = entry["job"].as_str().filter(|_| theirs);
+        let job = job.map(|id| job_name(id) + ": ");
         let words = job.unwrap_or_default() + &brief(text(&entry["ask"]));
         row(json!({"page":"overview","ask":entry["id"]}), words)
     });
@@ -519,7 +522,8 @@ mod tests {
         let long = "May I delete the 14 old build folders of last year, or do you still need one of them for the audit?";
         let entries = json!([
             {"id":"signin-codex-local","ask":"Sign in to Codex on this computer."},
-            {"id":"held-fix","ask":"Try this job again?","job":format!("find-{}", "0123456789abcdef".repeat(4))},
+            {"id":"held-fix","kind":"held","ask":"The check of “Fix” broke. Try again?","job":"fix"},
+            {"id":"question-2","kind":"question","ask":"Which one?","job":format!("find-{}", "0123456789abcdef".repeat(4))},
             {"id":"question-1","ask":long},
         ]);
         let report = json!({"as_of":1_000, "inbox":{"entries":entries}});
@@ -535,7 +539,8 @@ mod tests {
         let words: Vec<_> = rows.iter().map(|row| row.text.as_str()).collect();
         let expected = [
             "Sign in to Codex on this computer.",
-            "Repair 01234567: Try this job again?",
+            "The check of “Fix” broke. Try again?",
+            "Repair 01234567: Which one?",
             "May I delete the 14 old build folders of last year, or do…",
         ];
         assert_eq!(words, expected);
