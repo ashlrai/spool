@@ -1165,5 +1165,8 @@ fn truncated_report_says_what_happened_and_how_to_narrow_it() {
     let r = p.analytics(&[]);
     assert_eq!(r["coverage"]["truncated"], true);
     let says = r["says"].as_str().unwrap_or("");
-    assert!(says.contains("truncated") && says.contains("--days"), "{says}");
+    assert!(
+        says.contains("truncated") && says.contains("--days"),
+        "{says}"
+    );
 }
