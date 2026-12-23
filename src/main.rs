@@ -172,7 +172,7 @@ enum Command {
     },
     /// See what is new in Spool since the version you had before.
     Changelog(docs::Changes),
-    /// Follow the changelogs of your tools, and find npm packages with known vulnerabilities.
+    /// Read your tools' changelogs and find vulnerable npm packages.
     News {
         #[command(subcommand)]
         action: news::Action,
