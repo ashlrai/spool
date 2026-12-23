@@ -1,6 +1,7 @@
 mod access;
 mod accounts;
 mod activity;
+mod again;
 mod agents;
 mod analytics;
 mod awake;
@@ -44,6 +45,7 @@ mod numbers;
 mod odd;
 mod offers;
 mod outcomes;
+mod outside;
 mod overview;
 mod pace;
 mod patch;
@@ -59,6 +61,7 @@ mod report;
 mod rests;
 mod sandbox;
 mod service;
+mod share;
 mod show;
 mod sign_ins;
 mod spec;
@@ -171,6 +174,8 @@ enum Command {
     Team(team::Options),
     /// See the agents that work on their own, and their last sign.
     Teammates(teammates::Options),
+    /// See the sessions you have with agents outside Spool.
+    Outside(outside::Options),
     /// Connect an MCP client to the team of this factory.
     Mcp(mcp::Options),
     /// Let agents use the apps you list, in the background.
@@ -274,12 +279,22 @@ enum Command {
         /// Give this worker calls again. Repeat for more.
         #[arg(long, value_name = "WORKER", value_delimiter = ',')]
         on: Vec<String>,
+        /// How much Spool may use: all, up to a share such as 80%, or leftover, which is
+        /// only what would be lost. claude=80% is for one account. Repeat for more.
+        #[arg(long = "use", value_name = "HOW", value_delimiter = ',')]
+        uses: Vec<share::Order>,
+        /// Go back after that, such as 18:00 or 6h.
+        #[arg(long, requires = "uses", value_name = "TIME")]
+        until: Option<String>,
         /// Connect one more agent. Repeat for more.
-        #[arg(long, requires = "project", value_delimiter = ',', value_parser = agents::names(), conflicts_with_all = ["off", "on"])]
+        #[arg(long, requires = "project", value_delimiter = ',', value_parser = agents::names(), conflicts_with_all = ["off", "on", "uses"])]
         connect: Vec<String>,
         /// Git repository it works in, in a copy of it.
         #[arg(long, requires = "connect", value_name = "PATH")]
         project: Option<PathBuf>,
+        /// Let it work although it may cost money, where Spool cannot see who pays. Without it, a terminal asks.
+        #[arg(long, requires = "connect")]
+        may_cost_money: bool,
         /// Read what is left of its plan, and give it work only then. Repeat for more.
         #[arg(long, requires = "connect", value_delimiter = ',', value_parser = ["muse"])]
         track: Vec<String>,
@@ -514,6 +529,9 @@ fn app(cli: Cli) -> Result<Value> {
     if let Command::Browser { command } = cmd {
         return browser::run(command, &cli.pool);
     }
+    if let Command::Outside(options) = cmd {
+        return outside::run(&options);
+    }
     if let Command::Mcp(options) = cmd {
         return mcp::run(&cli.pool, options);
     }
@@ -654,6 +672,7 @@ fn app(cli: Cli) -> Result<Value> {
         let report = queue::run(command, state, &path)?;
         if let Some(rest) = report.get("goes_on") {
             drop(lease);
+            again::pause();
             return upkeep::go_on(&path, &serde_json::from_value::<Vec<_>>(rest.clone())?);
         }
         return Ok(report);
@@ -812,14 +831,19 @@ fn app(cli: Cli) -> Result<Value> {
         Command::Pool {
             off,
             on,
+            uses,
+            until,
             connect,
             project,
+            may_cost_money,
             track,
         } => {
             if let Some(project) = project {
-                return agents::add(&path, &connect, &project, &track);
+                return agents::add(&path, &connect, &project, &track, may_cost_money);
             }
-            if !off.is_empty() || !on.is_empty() {
+            let chose = !uses.is_empty();
+            if !off.is_empty() || !on.is_empty() || chose {
+                let until = until.map(|time| share::end(&time, now())).transpose()?;
                 for id in off.iter().chain(&on) {
                     let r = pool
                         .resources
@@ -838,16 +862,29 @@ fn app(cli: Cli) -> Result<Value> {
                     l.off.extend(off);
                     // Whoever switches one on wants it to work now.
                     l.rests.retain(|id, _| !on.contains(id));
-                    Ok(())
+                    share::choose(&pool, l, &uses, until)
                 })?;
             }
-            let l = Ledger::load(state)?;
+            let (l, at) = (Ledger::load(state)?, now());
+            let uses: Map<_> = pool
+                .groups
+                .keys()
+                .filter_map(|id| Some((id.clone(), l.told(&pool, id, at)?)))
+                .collect();
+            if chose {
+                let rows = uses
+                    .iter()
+                    .map(|(id, told)| format!("{id}  {}", told["says"].as_str().unwrap_or("")));
+                let rows = rows.collect::<Vec<_>>().join("\n");
+                return Ok(json!({"version":1,"may_use":l.for_all(at),"accounts":uses,
+                    "summary":format!("How much Spool may use of each account, from its next call on:\n{rows}")}));
+            }
             let workers:Map<_>=pool.resources.iter().map(|(id,r)| (id.clone(),
                 json!({"group":r.group,"units":r.units,"context_bytes":r.context_bytes,"host":r.host,
                     "windows":r.windows,"disabled":r.disabled,"probe":r.probe,"capabilities":r.capabilities}))).collect();
             return Ok(
                 json!({"version":1,"pool_sha256":hash(&pool)?,"groups":pool.groups,"windows":pool.windows,
-                "resources":workers,"actions":pool.actions,"default":pool.default,"ledger":l}),
+                "resources":workers,"actions":pool.actions,"default":pool.default,"may_use":l.for_all(at),"accounts":uses,"ledger":l}),
             );
         }
         Command::Cycle {
@@ -966,9 +1003,6 @@ fn app(cli: Cli) -> Result<Value> {
         );
         if let Some(pace) = &c.pace {
             report["pace"] = json!(pace);
-        }
-        if let Some(load) = &c.compute {
-            report["compute"] = load.clone();
         }
         if let Some((ledger, at)) = snapshot {
             report["forecast"] = queue::forecast(&e, &c, &ledger, at)?;
@@ -1111,7 +1145,9 @@ fn serve() -> std::process::ExitCode {
         _ => None,
     };
     let text = text.or(person.then_some(show::text));
-    match app(cli) {
+    let result = app(cli);
+    again::end(&result);
+    match result {
         Ok(result) => {
             if !result.is_null() {
                 // Make all of it first. Printed piece by piece, a long report

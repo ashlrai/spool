@@ -119,6 +119,7 @@ impl Page {
 pub enum Control {
     Pause,
     Resume,
+    Again,
     Checkpoint,
     Drain,
     Cancel,
@@ -204,6 +205,10 @@ pub enum Request {
     OpenPage {
         page: Page,
     },
+    /// Show the page of an offer that `spool offers` names.
+    OpenOffer {
+        name: String,
+    },
     /// What a person read on the billing page of an organization, in dollars.
     Credit {
         window: String,
@@ -242,6 +247,10 @@ pub enum Request {
     Switch {
         worker: String,
         on: bool,
+    },
+    MayUse {
+        accounts: Vec<String>,
+        how: String,
     },
     Analytics {
         days: u16,

@@ -312,6 +312,57 @@ fn what_would_be_lost_goes_before_what_is_used_up_early_anyway() {
 }
 
 #[test]
+fn a_person_says_how_much_of_each_plan_is_used() {
+    // Opus would keep a quarter of its week, and grok is used up early.
+    let plan = two_plans(LASTS, Some(GONE));
+    let mut n = 0;
+    let mut takes = || {
+        let writer = plan.cli(&["plan", "mission.json", "--all-in"])["action"].clone();
+        // A queue keeps to the same.
+        n += 1;
+        let id = format!("job-{n}");
+        plan.cli(&["queue", "add", "mission.json", "--id", &id]);
+        let work = plan.cli(&["queue", "work", "--all-in"]);
+        let jobs = work["jobs"].as_array().unwrap();
+        let job = jobs.iter().find(|job| job["id"] == *id).unwrap();
+        assert_eq!(job["writer"], writer, "{work}");
+        plan.write("code", "broken");
+        writer
+    };
+    assert_eq!(takes(), "opus");
+    let told = plan.cli(&["pool", "--use", "leftover", "--until", "6h"]);
+    assert_eq!(told["may_use"]["how"], "leftover");
+    assert!(told["may_use"]["until"].as_u64().unwrap() > now() + 5 * HOUR);
+    assert!(told["accounts"]["claude"]["lost_until"].is_u64(), "{told}");
+    assert!(told["accounts"]["grok"]["lost_until"].is_null(), "{told}");
+    assert!(
+        told["accounts"]["machine"].is_null(),
+        "a model of one's own"
+    );
+    let line = told["accounts"]["grok"]["says"].as_str().unwrap();
+    assert!(
+        line.starts_with("Only what would be lost, nothing now, until "),
+        "{line}"
+    );
+    assert_eq!(takes(), "opus");
+    // Half of the week is gone, so a share of less than that gives nothing.
+    plan.cli(&["pool", "--use", "claude=40"]);
+    assert_eq!(takes(), "local");
+    plan.cli(&["pool", "--use", "claude=60%,grok=90"]);
+    assert_eq!(takes(), "opus");
+    let table = plan.text(&["usage", "--table"], "UTC0", true);
+    for line in ["Up to 60%.", "Up to 90%."] {
+        assert!(table.contains(&format!("Spool may use: {line}")), "{table}");
+    }
+    plan.cli(&["pool", "--use", "claude=40"]);
+    assert_eq!(takes(), "grok");
+    plan.cli(&["pool", "--use", "all,claude=pool,grok=pool"]);
+    let table = plan.text(&["usage", "--table"], "UTC0", true);
+    assert!(!table.contains("Spool may use"), "{table}");
+    assert_eq!(takes(), "opus");
+}
+
+#[test]
 fn work_that_nobody_waits_for_saves_a_quick_plan_that_runs_out() {
     // Opus is quick, grok is slow, and devin is slow and mostly fails.
     let job = |claude, grok, family: &str, priority: &str, good: usize, mode: &str| {

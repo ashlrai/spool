@@ -419,16 +419,21 @@ fn a_queue_that_waits_says_so_and_how_to_end_it() {
     let nothing = "No queue is running now. If spool service or spool improve was going to start \
                    one, it no longer does.\n";
     assert_eq!(queue(true, &["stop"]), (0, nothing.into()));
-    // Nobody should learn only at the end of a long shift that a job is skipped.
+    // Nobody should learn only at the end of a long shift that a job is skipped. A step of
+    // a plan is, because it was approved for the pool as it was.
     let (code, shown) = queue(false, &["add", "demo/next/mission.json", "--id", "early"]);
     assert_eq!(code, 0, "{shown}");
+    let receipt = dir.path().join("demo/.spool/queue/jobs/early/receipt.json");
+    let mut job: Value = serde_json::from_slice(&fs::read(&receipt).unwrap()).unwrap();
+    job["plan"] = json!("steps");
+    fs::write(&receipt, job.to_string()).unwrap();
     let pool = dir.path().join("demo/pool.json");
     let mut edited: Value = serde_json::from_slice(&fs::read(&pool).unwrap()).unwrap();
     edited["groups"]["cpu"]["limit"] = json!(99);
     fs::write(&pool, edited.to_string()).unwrap();
     let (_, shown) = queue(true, &shift);
-    let note = "Some jobs are skipped, because the pool changed after they were added. Add them \
-                again\nwith new IDs, or undo the edit.\n";
+    let note = "Some plans, finds or team messages are skipped, because they were approved for \
+                the pool\nas it was. Approve them again, or undo the edit.\n";
     assert!(shown.starts_with(&format!("{line}{note}")), "{shown}");
 }
 

@@ -57,7 +57,7 @@ const beads=(page:Page)=>home(page).getByRole('button')
 const beside=(page:Page)=>page.getByRole('list',{name:'Agents beside it'}).getByRole('button')
 /** Whether a bead is somewhere else after some steps. */
 const moves=(page:Page)=>page.evaluate(async()=>{
-  const at=()=>[...document.querySelectorAll<HTMLElement>('.bead')].map(b=>b.style.transform).join(),before=at()
+  const at=()=>[...document.querySelectorAll<HTMLElement>('.bead')].map(b=>b.style.translate).join(),before=at()
   await new Promise(done=>setTimeout(done,400))
   return at()!==before
 })
@@ -149,6 +149,18 @@ test('an agent that gives no answer leads to it',async({page})=>{
   await expect(page.getByRole('searchbox').first()).toHaveValue('grok')
 })
 
+test('a shift that ended without being told to starts again with one press',async({page})=>{
+  const what='The shift ended 4 minutes ago',says=what+': nobody told it to, and it left no word. Nothing runs that could start it again. spool queue again does.'
+  const {snapshot,asked}=await boot(page,s=>{s.still=[{id:'ended-queue-1',kind:'ended',key:'queue',since:now-240,places:0,what,says}]})
+  const line=page.getByRole('main').getByRole('status').first()
+  await expect(line).toHaveText(says+'Start it now')
+  snapshot.still=undefined
+  await line.getByRole('button',{name:'Start it now'}).click()
+  await expect(page.getByText('It goes on with the options and the time it had.')).toBeVisible()
+  expect(asked.filter(r=>r.op==='control')).toEqual([{op:'control',action:'again'}])
+  await expect(page.locator('.still')).toHaveCount(0)
+})
+
 test('a job can be cancelled while its agent works, and says so until that has ended',async({page})=>{
   const {snapshot,asked}=await boot(page)
   await visit(page,'Work')
@@ -167,6 +179,26 @@ test('the loop stands still once the queue has stopped',async({page})=>{
   await boot(page,s=>{s.queue.consumer_active=false})
   await expect(beads(page)).toHaveCount(3)
   expect(await moves(page)).toBe(false)
+})
+
+test('a session in the cloud goes on without the queue, and one that has nothing to do waits for no one',async({page})=>{
+  await page.emulateMedia({reducedMotion:'no-preference'})
+  const away={...job('improve-main-mean-1','cloud'),run:'improve-main-mean-1',pool_sha256:undefined,away:{id:41,title:'mean: Find one real defect',status:'A session works on it.'}} as unknown as Job
+  const {snapshot}=await boot(page,s=>{
+    s.workers.cloud=agent('cloud',{target:{kind:'hosted_session',provider:'claude'}} as Partial<Worker>)
+    Object.assign(s.queue,{counts:{},jobs:[],away:[away],consumer_active:false})
+  })
+  await expect(beads(page)).toHaveCount(1)
+  expect(await moves(page)).toBe(true)
+  await beads(page).click()
+  // Its maker may not have said yet where it is.
+  await expect(page.getByRole('dialog',{name:'Improve mean 1'})).toContainText('A session works on it.')
+  await expect(page.getByRole('dialog').getByRole('button')).toHaveText([''])
+  await page.keyboard.press('Escape')
+  snapshot.queue.away=[]
+  await page.getByRole('button',{name:'Refresh usage and probes'}).click()
+  await expect(page.getByRole('heading',{name:'All at rest',level:1})).toBeVisible()
+  await expect(page.getByText('4 agents on 1 computer and 1 agent in the cloud. 4 ready, 1 not checked.')).toBeVisible()
 })
 
 test('without an agent Home says once how to start',async({page})=>{
@@ -221,7 +253,16 @@ test('jobs that can be told apart are a bead each, and more are one bead for eac
   for(const id of many)s.workers[id]=agent(id)
   await next(jobs(14,many))
   await expect(beads(page)).toHaveCount(11)
-  await page.getByRole('button',{name:'+4',exact:true}).click()
+  // It grows where it is under the pointer, and does not leave its place.
+  await page.emulateMedia({reducedMotion:'no-preference'})
+  const rest=page.getByRole('button',{name:'+4',exact:true}),middle=()=>rest.evaluate(b=>{const r=b.getBoundingClientRect();return r.x+r.width/2})
+  const was=await middle()
+  await rest.hover()
+  await expect(rest).toHaveCSS('scale','1.1')
+  expect(Math.abs(await middle()-was)).toBeLessThan(3)
+  await page.emulateMedia({reducedMotion:'reduce'})
+  await expect(rest).toHaveCSS('scale','none')
+  await rest.click()
   await expect(page.getByRole('heading',{name:'Live',exact:true,level:1})).toBeVisible()
 })
 
@@ -496,6 +537,24 @@ test('the app is drawn with the letters it brings, and figures stand in columns'
   await page.keyboard.press('Escape')
   await beside(page).and(page.getByLabel(/^Codex/)).click()
   expect(await face('Codex')).toBe('Hanken Grotesk')
+})
+
+test('a number shows which way it changed, and a press gives way',async({page})=>{
+  const {snapshot:s}=await boot(page)
+  await page.emulateMedia({reducedMotion:'no-preference'})
+  const work=page.getByRole('navigation',{name:'Factory'}).getByRole('button',{name:'Work',exact:true})
+  const next=async(n:number)=>{s.queue.counts.queued=n;await page.getByRole('button',{name:'Refresh usage and probes'}).click();await expect(work.locator('.badge')).toHaveText(n+' waiting')}
+  await next(3)
+  // It was not there before, so it only appears.
+  await expect(work.locator('.count')).toHaveClass('count')
+  await next(5)
+  await expect(work.locator('.count')).toHaveClass('count up')
+  await next(4)
+  await expect(work.locator('.count')).toHaveClass('count down')
+  const button=page.getByRole('button',{name:'New job'}).first()
+  await button.hover();await page.mouse.down()
+  await expect(button).toHaveCSS('scale','0.94')
+  await page.mouse.up()
 })
 
 test('the place you are in opens into the page',async({page})=>{

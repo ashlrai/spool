@@ -296,6 +296,8 @@ pub(super) struct Name {
     pub fast: bool,
     /// Not just an alias, which stands for another model tomorrow.
     pub exact: bool,
+    /// How its file was made smaller and the like. Nobody calls a model by that.
+    pub packed: String,
 }
 
 /// An ID without its folder, the size of its context and the day it was made.
@@ -318,11 +320,32 @@ pub fn bare(id: &str) -> &str {
 /// model's fast mode.
 pub fn key(id: &str) -> (String, bool) {
     let name = read(id);
-    (name.text.replace(" Preview", ""), name.fast)
+    let text = name.text.replace(" Preview", "");
+    ((text + " " + &name.packed).trim_end().to_owned(), name.fast)
 }
 
 fn is_day(part: &str) -> bool {
     part.len() == 8 && part.starts_with("20") && part.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Whether a part of an ID tells how the file was packed, how many experts of the model work at
+/// once, or that it takes instructions. In `q4_k_m` the first part says so for those behind it.
+fn is_packing(part: &str) -> bool {
+    let between = |start: &str, end: &str| {
+        let n = part.strip_prefix(start).and_then(|p| p.strip_suffix(end));
+        n.is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    };
+    matches!(part, "it" | "instruct" | "gguf" | "mlx" | "awq" | "gptq")
+        || [
+            ("a", "b"),
+            ("", "bit"),
+            ("q", ""),
+            ("iq", ""),
+            ("fp", ""),
+            ("bf", ""),
+        ]
+        .iter()
+        .any(|(start, end)| between(start, end))
 }
 
 const CLAUDE: &[&str] = &["opus", "sonnet", "haiku", "fable"];
@@ -386,6 +409,18 @@ pub(super) fn read(id: &str) -> Name {
     if mark == "grok" && parts.len() > 1 && parts.last() == Some(&"build") {
         parts.pop();
     }
+
+    let (mut packed, mut deeper): (Vec<&str>, bool) = (Vec::new(), false);
+    parts.retain(|part| {
+        let more = deeper && matches!(*part, "k" | "xs" | "s" | "m" | "l" | "xl" | "0" | "1");
+        let gone = more || is_packing(part);
+        deeper = more || gone && part.trim_start_matches('i').starts_with('q');
+        if gone {
+            packed.push(part);
+        }
+        !gone
+    });
+    name.packed = packed.join(" ");
 
     // `5-6` is version 5.6. The day an ID was made says nothing to people.
     if let [.., year, month, day] = parts[..]
@@ -487,12 +522,14 @@ mod tests {
             ("glm-5.4", "GLM 5.4"),
             ("glm-5.4-air", "GLM 5.4 Air"),
             ("qwen3.8:27b", "Qwen 3.8 27B"),
-            ("mlx-community/Qwen3.8-27B-4bit", "Qwen 3.8 27B 4bit"),
+            ("mlx-community/Qwen3.8-27B-4bit", "Qwen 3.8 27B"),
             ("/models/models--Qwen--Qwen3-8B/snapshots/0a1b", "Qwen 3 8B"),
             ("qwen3-max", "Qwen 3 Max"),
+            ("qwen4:35b-a3b-q4_K_M", "Qwen 4 35B"),
+            ("Qwen4-35B-A3B-Instruct-GGUF:Q8_0", "Qwen 4 35B"),
             // These end in three words like the day above.
-            ("qwen3-20b-a3b-it", "Qwen 3 20B A3b It"),
-            ("qwen2.5-math-7b-it", "Qwen 2.5 Math 7B It"),
+            ("qwen3-20b-a3b-it", "Qwen 3 20B"),
+            ("qwen2.5-math-7b-it", "Qwen 2.5 Math 7B"),
             // Nobody here knows these, so they stay as they are.
             ("o4-mini", "o4-mini"),
             ("deepseek-v3.2", "deepseek-v3.2"),
@@ -513,6 +550,8 @@ mod tests {
         }
         assert_ne!(key("gpt-6.3-astra-fast"), key("gpt-6.3-astra"));
         assert_ne!(key("gpt-5.4-mini"), key("gpt-5.4"));
+        // Two files of one model share its name, and are still two.
+        assert_ne!(key("qwen4:35b-a3b-q4_K_M"), key("qwen4:35b-a3b-q8_0"));
     }
 
     #[test]
