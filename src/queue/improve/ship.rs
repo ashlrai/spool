@@ -573,21 +573,29 @@ impl<'a> Hub<'a> {
         self.text(&argv.concat(), &[]).map(|_| ())
     }
 
-    fn pull(&self, repo: &[&str], branch: &str, state: &str) -> Result<Option<Value>> {
+    fn pull(
+        &self,
+        repo: &[&str],
+        branch: &str,
+        state: &str,
+        base: Option<&str>,
+    ) -> Result<Option<Value>> {
         let args = [
             "gh",
             "pr",
             "list",
             "--head",
             branch,
-            "--base",
-            self.target(),
             "--state",
             state,
             "--json",
-            "number,url,isCrossRepository",
+            "number,url,isCrossRepository,baseRefName",
         ];
-        let known = self.hub(&[&args[..], repo].concat(), &[])?;
+        let base = base.map(|base| ["--base", base]);
+        let known = self.hub(
+            &[&args[..], repo, base.as_ref().map_or(&[], |args| &args[..])].concat(),
+            &[],
+        )?;
         Ok(known
             .as_array()
             .context("missing pull requests")?
@@ -648,19 +656,25 @@ impl<'a> Hub<'a> {
     pub(super) fn offer_repair(
         &self,
         repo: &str,
+        ecosystem: &str,
         branch: &str,
         commit: &str,
         title: &str,
         body: &str,
     ) -> Result<Value> {
         let forge = ["--repo", repo];
-        if let Some(open) = self.pull(&forge, branch, "all")? {
+        if let Some(open) = self.pull(&forge, branch, "all", None)? {
+            if open["baseRefName"] != self.target() {
+                return Ok(
+                    json!({"status":"retargeted","url":open["url"],"base":open["baseRefName"]}),
+                );
+            }
             return Ok(json!({"status":"already_opened","url":open["url"]}));
         }
         let seen = self.fetch(branch)?;
         if seen.as_deref() != Some(commit) {
             let id = crate::spec::hash(&(repo, branch))?;
-            let receipt = format!("refs/spool/npm-repair-pushes/{id}");
+            let receipt = format!("refs/spool/{ecosystem}-repair-pushes/{id}");
             if let Some(seen) = &seen {
                 let owned = self
                     .tree
@@ -761,7 +775,7 @@ impl<'a> Hub<'a> {
             body.push_str(&text);
         }
         shorten(&mut body, 60_000);
-        if let Some(open) = self.pull(&[], branch, "open")? {
+        if let Some(open) = self.pull(&[], branch, "open", Some(self.target()))? {
             d.number = open["number"].as_u64();
             d.url = open["url"].as_str().map(str::to_owned);
             let number = d.number.context("missing number")?.to_string();

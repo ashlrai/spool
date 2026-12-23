@@ -139,7 +139,7 @@ pub enum Action {
         #[arg(long)]
         fixes: bool,
     },
-    /// Test npm security pins in temporary copies and report their patches.
+    /// Test dependency security pins in temporary copies and report their patches.
     Repair(Repair),
     /// Have one worker read the new entries and pick out what matters.
     Read {
@@ -170,9 +170,38 @@ pub struct Repair {
     /// The exact version listed by OSV.
     #[arg(required_unless_present = "all")]
     fixed: Option<String>,
-    /// Check and try repairs for all eligible direct npm pins.
+    /// The dependency ecosystem to repair.
+    #[arg(long, value_enum, default_value = "npm")]
+    ecosystem: RepairChoice,
+    /// Check and try repairs for all eligible direct pins.
     #[arg(long, conflicts_with_all = ["package", "advisory", "fixed"])]
     all: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum RepairEcosystem {
+    Npm,
+    Go,
+    Cargo,
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum RepairChoice {
+    Npm,
+    Go,
+    Cargo,
+    Pypi,
+    Rubygems,
+}
+
+impl From<RepairEcosystem> for RepairChoice {
+    fn from(ecosystem: RepairEcosystem) -> Self {
+        match ecosystem {
+            RepairEcosystem::Npm => Self::Npm,
+            RepairEcosystem::Go => Self::Go,
+            RepairEcosystem::Cargo => Self::Cargo,
+        }
+    }
 }
 
 /// The operator's mission decides everything a job may touch or run.
@@ -861,35 +890,55 @@ pub fn advisories(lockfile: &Path, fixes: bool) -> Result<Value> {
 }
 
 pub fn repair(options: &Repair) -> Result<Value> {
+    let ecosystem = options.ecosystem;
     if options.all {
-        return repair_all(&options.project);
+        return repair_batch_choice(&options.project, ecosystem);
     }
     let (Some(package), Some(advisory), Some(fixed)) =
         (&options.package, &options.advisory, &options.fixed)
     else {
-        anyhow::bail!("the npm repair needs a package, advisory and fixed version, or --all");
+        anyhow::bail!("the repair needs a package, advisory and fixed version, or --all");
     };
-    npm_repair(
+    run_repair(
         &options.project,
-        "--npm-repair",
+        ecosystem,
+        match ecosystem {
+            RepairChoice::Npm => "--npm-repair",
+            RepairChoice::Go => "--go-repair",
+            RepairChoice::Cargo => "--cargo-repair",
+            RepairChoice::Pypi => "--pypi-repair",
+            RepairChoice::Rubygems => "--rubygems-repair",
+        },
         &[package, advisory, fixed],
         20 * 60_000,
         4 * 1024 * 1024,
     )
 }
 
-pub(crate) fn repair_all(project: &Path) -> Result<Value> {
-    npm_repair(
+pub(crate) fn repair_batch(project: &Path, ecosystem: RepairEcosystem) -> Result<Value> {
+    repair_batch_choice(project, ecosystem.into())
+}
+
+fn repair_batch_choice(project: &Path, ecosystem: RepairChoice) -> Result<Value> {
+    run_repair(
         project,
-        "--npm-repair-all",
+        ecosystem,
+        match ecosystem {
+            RepairChoice::Npm => "--npm-repair-all",
+            RepairChoice::Go => "--go-repair-all",
+            RepairChoice::Cargo => "--cargo-repair-all",
+            RepairChoice::Pypi => "--pypi-repair-all",
+            RepairChoice::Rubygems => "--rubygems-repair-all",
+        },
         &[],
         60 * 60_000,
         32 * 1024 * 1024,
     )
 }
 
-fn npm_repair(
+fn run_repair(
     project: &Path,
+    ecosystem: RepairChoice,
     flag: &str,
     pins: &[&str],
     timeout: u64,
@@ -897,18 +946,42 @@ fn npm_repair(
 ) -> Result<Value> {
     ensure!(
         cfg!(unix),
-        "the npm repair needs Git and npm on macOS or Linux"
+        "repair needs Git and the ecosystem toolchain on macOS or Linux"
     );
-    let path = std::env::var_os("PATH").context("the npm repair needs Git and npm on PATH")?;
+    let path =
+        std::env::var_os("PATH").context("repair needs Git and the ecosystem toolchain on PATH")?;
     let path = std::env::join_paths(std::env::split_paths(&path).filter(|dir| dir.is_absolute()))?;
-    ensure!(!path.is_empty(), "the npm repair needs Git and npm on PATH");
+    ensure!(
+        !path.is_empty(),
+        "repair needs Git and the ecosystem toolchain on PATH"
+    );
     security_report(
         |child| {
             child.env("PATH", path).arg(flag).arg(project).args(pins);
+            if matches!(ecosystem, RepairChoice::Pypi) {
+                for key in ["HOME", "PYTHONUSERBASE"] {
+                    if let Some(value) = std::env::var_os(key) {
+                        child.env(key, value);
+                    }
+                }
+            }
+            if matches!(ecosystem, RepairChoice::Cargo) {
+                let rustup = std::env::var_os("RUSTUP_HOME")
+                    .map(PathBuf::from)
+                    .or_else(|| {
+                        std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".rustup"))
+                    });
+                if let Some(rustup) = rustup.and_then(|path| std::path::absolute(path).ok()) {
+                    child.env("RUSTUP_HOME", rustup);
+                }
+                if let Some(toolchain) = std::env::var_os("RUSTUP_TOOLCHAIN") {
+                    child.env("RUSTUP_TOOLCHAIN", toolchain);
+                }
+            }
         },
         timeout,
         limit,
-        "the npm repair did not finish",
+        "the dependency repair did not finish",
     )
 }
 

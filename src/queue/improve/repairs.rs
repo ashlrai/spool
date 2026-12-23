@@ -1,18 +1,177 @@
 use super::*;
+use crate::news::RepairEcosystem as Ecosystem;
 
-pub(super) const FILES: &[&str] = &["package-lock.json", "package.json"];
+const NPM_FILES: &[&str] = &["package-lock.json", "package.json"];
+const GO_FILES: &[&str] = &["go.mod", "go.sum"];
+const CARGO_FILES: &[&str] = &["Cargo.lock", "Cargo.toml"];
+const ECOSYSTEMS: [Ecosystem; 3] = [Ecosystem::Npm, Ecosystem::Go, Ecosystem::Cargo];
 
-pub(crate) fn run(path: &Path) -> Result<Value> {
-    prepare(path, crate::news::repair_all)
+impl Ecosystem {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Npm => "npm",
+            Self::Go => "go",
+            Self::Cargo => "cargo",
+        }
+    }
+
+    fn settings(self, program: &Program) -> (Option<&str>, Option<&str>) {
+        match self {
+            Self::Npm => (
+                program.npm_repairs.as_deref(),
+                program.npm_repair_prs.as_deref(),
+            ),
+            Self::Go => (
+                program.go_repairs.as_deref(),
+                program.go_repair_prs.as_deref(),
+            ),
+            Self::Cargo => (
+                program.cargo_repairs.as_deref(),
+                program.cargo_repair_prs.as_deref(),
+            ),
+        }
+    }
+
+    fn files(self) -> &'static [&'static str] {
+        match self {
+            Self::Npm => NPM_FILES,
+            Self::Go => GO_FILES,
+            Self::Cargo => CARGO_FILES,
+        }
+    }
+
+    fn accepts(self, files: &[String]) -> bool {
+        files == self.files() || matches!(self, Self::Go) && files == ["go.mod"]
+    }
+
+    fn test(self) -> &'static str {
+        match self {
+            Self::Npm => "npm test",
+            Self::Go => "go test -mod=readonly -count=1 -json ./...",
+            Self::Cargo => "cargo test --locked --color never",
+        }
+    }
 }
 
-fn prepare(path: &Path, scan: impl FnOnce(&Path) -> Result<Value>) -> Result<Value> {
-    let (program, repo) = Program::project(path)?;
-    let Some(area) = program.npm_repairs else {
-        return Ok(json!({"version": 1, "status": "disabled", "proposed": 0, "proposals": []}));
+pub(super) fn validate(program: &Program, repo: &Path) -> Result<()> {
+    for ecosystem in ECOSYSTEMS {
+        let name = ecosystem.name();
+        let (area, target) = ecosystem.settings(program);
+        if let Some(id) = area {
+            let area = program
+                .area(id)
+                .with_context(|| format!("unknown {name} repair area: {id}"))?;
+            let files = ecosystem.files();
+            ensure!(
+                files
+                    .iter()
+                    .all(|file| area.files.iter().any(|name| name == file)),
+                "{name} repair area {id} must allow {} and {}",
+                files[0],
+                files[1]
+            );
+        }
+        if let Some(into) = target {
+            ensure!(area.is_some(), "`{name}_repair_prs` needs `{name}_repairs`");
+            ensure!(
+                !into.starts_with('-')
+                    && transport::project_git(
+                        repo,
+                        &["check-ref-format", &format!("refs/heads/{into}")],
+                        &[],
+                        None
+                    )?
+                    .success,
+                "`{name}_repair_prs` must name a branch"
+            );
+        }
+    }
+    Ok(())
+}
+
+fn reachability(repair: &Value) -> String {
+    let location = &repair["reachability_location"];
+    let reached = match repair["reached"].as_str() {
+        Some("imported") => match (location["file"].as_str(), location["line"].as_u64()) {
+            (Some(file), Some(line)) => {
+                let file = file.replace('`', "\\u{60}");
+                let file = file.escape_debug();
+                let note = if repair["reachability_type_reference"].as_bool() == Some(true) {
+                    "; possible type reference, may be erased at compile time"
+                } else {
+                    ""
+                };
+                format!("imported (`{file}:{line}`{note})")
+            }
+            _ => "unknown".into(),
+        },
+        Some("not imported") => "not imported".into(),
+        _ => "unknown".into(),
     };
-    let mut report = scan(&repo)?;
-    let proposals = propose(&repo, &area, program.npm_repair_prs.as_deref(), &report)?;
+    let method = repair["reachability_method"]
+        .as_str()
+        .unwrap_or("No import evidence available");
+    format!(
+        "Reached: {reached}.\n\nMethod: {method}. This is package import evidence, not proof that the vulnerable code runs."
+    )
+}
+
+pub(crate) fn run(path: &Path) -> Result<Value> {
+    prepare(path, crate::news::repair_batch)
+}
+
+fn prepare(path: &Path, scan: impl Fn(&Path, Ecosystem) -> Result<Value>) -> Result<Value> {
+    let (program, repo) = Program::project(path)?;
+    let mut reports = Vec::new();
+    for ecosystem in ECOSYSTEMS {
+        let (area, into) = ecosystem.settings(&program);
+        if let Some(area) = area {
+            let report = scan(&repo, ecosystem)
+                .and_then(|report| finish(&repo, ecosystem, area, into, report));
+            reports.push((ecosystem.name(), report));
+        }
+    }
+    match reports.len() {
+        0 => Ok(json!({"version": 1, "status": "disabled", "proposed": 0, "proposals": []})),
+        1 => reports.pop().unwrap().1,
+        _ => Ok(combine(reports)),
+    }
+}
+
+fn combine(reports: Vec<(&str, Result<Value>)>) -> Value {
+    let reports = reports
+        .into_iter()
+        .map(|(name, result)| {
+            let report = result
+                .unwrap_or_else(|error| json!({"status":"error","reason":format!("{error:#}")}));
+            (name.to_owned(), report)
+        })
+        .collect::<serde_json::Map<_, _>>();
+    let sum = |key| {
+        reports
+            .values()
+            .filter_map(|report| report[key].as_u64())
+            .sum::<u64>()
+    };
+    let mut report = json!({"version":1,"proposed":sum("proposed")});
+    if reports.values().any(|r| r["status"] == "error") {
+        report["status"] = json!("error");
+    }
+    if reports.values().any(|r| r.get("opened").is_some()) {
+        report["opened"] = json!(sum("opened"));
+    }
+    report["ecosystems"] = json!(reports);
+    report
+}
+
+fn finish(
+    repo: &Path,
+    ecosystem: Ecosystem,
+    area: &str,
+    into: Option<&str>,
+    mut report: Value,
+) -> Result<Value> {
+    let proposals = propose(repo, ecosystem, area, into, &report)?;
     let proposed = proposals
         .iter()
         .filter(|row| row["status"] == "proposed")
@@ -25,7 +184,10 @@ fn prepare(path: &Path, scan: impl FnOnce(&Path) -> Result<Value>) -> Result<Val
         }
     }
     report["proposed"] = json!(proposed);
-    if program.npm_repair_prs.is_some() {
+    if into.is_some() {
+        if proposals.iter().any(|row| row["status"] == "failed") {
+            report["status"] = json!("error");
+        }
         report["opened"] = json!(
             proposals
                 .iter()
@@ -37,10 +199,16 @@ fn prepare(path: &Path, scan: impl FnOnce(&Path) -> Result<Value>) -> Result<Val
     Ok(report)
 }
 
-fn propose(repo: &Path, area: &str, into: Option<&str>, report: &Value) -> Result<Vec<Value>> {
+fn propose(
+    repo: &Path,
+    ecosystem: Ecosystem,
+    area: &str,
+    into: Option<&str>,
+    report: &Value,
+) -> Result<Vec<Value>> {
     let repairs = report["repairs"]
         .as_array()
-        .context("missing npm repairs")?;
+        .context("missing tested repairs")?;
     let mut repairs = repairs
         .iter()
         .filter(|row| row["status"] == "tested")
@@ -48,12 +216,10 @@ fn propose(repo: &Path, area: &str, into: Option<&str>, report: &Value) -> Resul
     if repairs.peek().is_none() {
         return Ok(vec![]);
     }
-    let base = report["base"]
-        .as_str()
-        .context("missing npm repair baseline")?;
+    let base = report["base"].as_str().context("missing repair baseline")?;
     ensure!(
         matches!(base.len(), 40 | 64) && base.bytes().all(|b| b.is_ascii_hexdigit()),
-        "invalid npm repair baseline"
+        "invalid repair baseline"
     );
     Tree::detached(repo, base, |tree| {
         let ship = into.map(ship::Ship::repair_prs);
@@ -61,13 +227,20 @@ fn propose(repo: &Path, area: &str, into: Option<&str>, report: &Value) -> Resul
         let forge = hub.as_ref().map(|hub| hub.repair_repo(base)).transpose()?;
         Ok(repairs
             .map(|repair| {
-                proposal(tree, base, area, repair, hub.as_ref().zip(forge.as_deref()))
-                    .unwrap_or_else(|error| {
-                        json!({
-                            "area":area, "package":repair["package"], "version":repair["version"],
-                            "status":"failed", "reason":format!("{error:#}")
-                        })
+                proposal(
+                    tree,
+                    base,
+                    ecosystem,
+                    area,
+                    repair,
+                    hub.as_ref().zip(forge.as_deref()),
+                )
+                .unwrap_or_else(|error| {
+                    json!({
+                        "area":area, "package":repair["package"], "version":repair["version"],
+                        "status":"failed", "reason":format!("{error:#}")
                     })
+                })
             })
             .collect())
     })
@@ -76,19 +249,21 @@ fn propose(repo: &Path, area: &str, into: Option<&str>, report: &Value) -> Resul
 fn proposal(
     tree: &Tree,
     base: &str,
+    ecosystem: Ecosystem,
     area: &str,
     repair: &Value,
     delivery: Option<(&ship::Hub<'_>, &str)>,
 ) -> Result<Value> {
+    let name = ecosystem.name();
     let field = |key: &str| {
         repair[key]
             .as_str()
-            .with_context(|| format!("missing npm repair {key}"))
+            .with_context(|| format!("missing {name} repair {key}"))
     };
     let (package, version, fixed) = (field("package")?, field("version")?, field("fixed")?);
     let patch = field("patch")?;
     let id = hash(&(base, package, version, fixed))?;
-    let branch = format!("spool/npm-repairs/{id}");
+    let branch = format!("spool/{name}-repairs/{id}");
     let reference = format!("refs/heads/{branch}");
     let mut row = json!({"area":area, "package":package, "version":version, "branch":branch});
     let exists = || {
@@ -100,16 +275,16 @@ fn proposal(
         row["status"] = json!("already_proposed");
         return Ok(row);
     }
-    let title = format!("Repair npm {package} from {version} to {fixed}");
+    let title = format!("Repair {name} {package} from {version} to {fixed}");
     let change = (patch.as_bytes().to_vec(), title.clone());
     let commit = tree
         .stack(base, &[change], false)?
         .pop()
         .flatten()
-        .context("tested npm repair no longer applies")?;
+        .with_context(|| format!("tested {name} repair no longer applies"))?;
     ensure!(
-        tree.files(&commit)?.as_slice() == FILES,
-        "npm repair changed files outside its area"
+        ecosystem.accepts(&tree.files(&commit)?),
+        "{name} repair changed files outside its area"
     );
     let created = !known
         && tree
@@ -121,7 +296,7 @@ fn proposal(
     } else if exists()? {
         row["status"] = json!("already_proposed");
     } else {
-        bail!("cannot create npm repair proposal {branch}");
+        bail!("cannot create {name} repair proposal {branch}");
     }
     if let Some((hub, repo)) = delivery {
         let on = tree.text(&["rev-parse", "--verify", &reference])?;
@@ -135,7 +310,7 @@ fn proposal(
         }
         let ids = repair["advisories"]
             .as_array()
-            .context("missing npm advisories")?;
+            .context("missing repair advisories")?;
         let ids: Vec<&str> = ids
             .iter()
             .map(|id| id.as_str().context("invalid advisory ID"))
@@ -144,16 +319,24 @@ fn proposal(
             !ids.is_empty() && repair["test_exit"] == 0,
             "missing repair test evidence"
         );
+        let reached = match ecosystem {
+            Ecosystem::Npm => reachability(repair),
+            Ecosystem::Go => "Reached: unknown. No Go reachability analysis was performed.".into(),
+            Ecosystem::Cargo => {
+                "Reached: unknown. No Cargo reachability analysis was performed.".into()
+            }
+        };
         let body = format!(
-            "OSV advisories: {}\n\nFixed version: `{fixed}` (was `{version}`).\n\nTest: `npm test` passed (exit 0) on the isolated repair.\n\nReachability: unknown. The project pins the affected version; this does not show that it calls the vulnerable code.",
+            "OSV advisories: {}\n\nFixed version: `{fixed}` (was `{version}`).\n\nTest: `{}` passed (exit 0) on the isolated repair.\n\n{reached}",
             ids.iter()
                 .map(|id| format!("`{id}`"))
                 .collect::<Vec<_>>()
-                .join(", ")
+                .join(", "),
+            ecosystem.test()
         );
         let cause = hash(&(hub.target(), package, version))?;
-        let head = format!("spool/npm-repair-prs/{cause}");
-        row["delivery"] = hub.offer_repair(repo, &head, &on, &title, &body)?;
+        let head = format!("spool/{name}-repair-prs/{cause}");
+        row["delivery"] = hub.offer_repair(repo, name, &head, &on, &title, &body)?;
         row["delivery"]["branch"] = json!(head);
     }
     Ok(row)
@@ -161,7 +344,15 @@ fn proposal(
 
 #[cfg(test)]
 mod tests {
+    use super::NPM_FILES as FILES;
     use super::*;
+
+    fn prepare(path: &Path, scan: impl Fn(&Path) -> Result<Value>) -> Result<Value> {
+        super::prepare(path, |repo, ecosystem| {
+            assert!(matches!(ecosystem, Ecosystem::Npm));
+            scan(repo)
+        })
+    }
 
     #[cfg(unix)]
     #[test]
@@ -181,6 +372,7 @@ case "$1 $2" in
   'repo view') echo '{"url":"https://github.example/fixture/project"}';;
   'pr list'|'pr create')
     op=$2
+    target=
     shift 2
     while [ "$#" -gt 0 ]; do
       case "$1" in
@@ -192,11 +384,13 @@ case "$1 $2" in
     done
     id=${branch##*/}
     if [ "$op" = list ]; then
-      if [ -f "$target.$id.body" ]; then
-        echo '[{"number":7,"url":"https://github.example/fixture/project/pull/7","isCrossRepository":false}]'
-      else
-        echo '[]'
-      fi
+      for file in ${target:-*}."$id".body; do
+        if [ -f "$file" ]; then
+          printf '[{"number":7,"url":"https://github.example/fixture/project/pull/7","isCrossRepository":false,"baseRefName":"%s"}]\n' "${file%%.*}"
+          exit 0
+        fi
+      done
+      echo '[]'
     else
       git --git-dir=remote.git show-ref --quiet --verify "refs/heads/$branch"
       test ! -f "$target.$id.body"
@@ -271,8 +465,11 @@ esac
         let second = patch("a 1.0.0\nb 1.0.1\n", true)?;
         let scan = |_: &Path| {
             Ok(json!({"base":base,"repairs":[
-                {"status":"tested","package":"a","version":"1.0.0","fixed":"1.0.1","patch":first,"advisories":["OSV-a","GHSA-a"],"test_exit":0},
-                {"status":"tested","package":"b","version":"1.0.0","fixed":"1.0.1","patch":second,"advisories":["OSV-b"],"test_exit":0},
+                {"status":"tested","package":"a","version":"1.0.0","fixed":"1.0.1","patch":first,"advisories":["OSV-a","GHSA-a"],"test_exit":0,
+                 "reached":"imported","reachability_location":{"file":"src/main.js","line":7},"reachability_method":"Static scan of committed JS/TS source"},
+                {"status":"tested","package":"b","version":"1.0.0","fixed":"1.0.1","patch":second,"advisories":["OSV-b"],"test_exit":0,
+                 "reached":"imported","reachability_location":{"file":"src/types.ts","line":4},"reachability_type_reference":true,
+                 "reachability_method":"Static scan of committed JS/TS source"},
                 {"status":"tests_failed","package":"c"}
             ]}))
         };
@@ -300,12 +497,13 @@ esac
         let tags = git(&["ls-remote", "--tags", "origin"])?;
         assert!(tags.is_empty(), "{tags}");
         git(&["config", "--unset", "push.followTags"])?;
-        for (row, advisory) in report["proposals"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .zip(["OSV-a", "OSV-b"])
-        {
+        for (row, (advisory, evidence)) in report["proposals"].as_array().unwrap().iter().zip([
+            ("OSV-a", "Reached: imported (`src/main.js:7`)"),
+            (
+                "OSV-b",
+                "Reached: imported (`src/types.ts:4`; possible type reference, may be erased at compile time)",
+            ),
+        ]) {
             let branch = row["delivery"]["branch"].as_str().unwrap();
             let local = git(&["rev-parse", row["branch"].as_str().unwrap()])?;
             assert!(git(&["ls-remote", "--heads", "origin", branch])?.starts_with(local.trim()));
@@ -316,14 +514,25 @@ esac
                 advisory,
                 "Fixed version: `1.0.1`",
                 "`npm test` passed (exit 0)",
-                "Reachability: unknown",
-            ] {
+                evidence,
+                "Method: Static scan of committed JS/TS source",
+                "not proof that the vulnerable code runs",
+        ] {
                 assert!(body.contains(evidence), "{body}");
             }
         }
         assert_eq!(prepare(&program, scan)?["opened"], 0);
         assert_eq!(branch_count()?, 2);
         assert!(git(&["ls-remote", "--heads", "origin", "main"])?.starts_with(&base));
+        let head = report["proposals"][0]["delivery"]["branch"]
+            .as_str()
+            .unwrap();
+        let previous = git(&["ls-remote", "--heads", "origin", head])?;
+        let id = head.rsplit('/').next().unwrap();
+        fs::rename(
+            root.join(format!("main.{id}.body")),
+            root.join(format!("maintainer.{id}.body")),
+        )?;
         git(&["commit", "--allow-empty", "-qm", "New baseline"])?;
         git(&["push", "-q", "origin", "main"])?;
         let newer = git(&["rev-parse", "HEAD"])?.trim().to_owned();
@@ -335,6 +544,10 @@ esac
         assert_eq!(updated["proposed"], 2);
         assert_eq!(updated["opened"], 0);
         assert_eq!(branch_count()?, 2);
+        assert_eq!(git(&["ls-remote", "--heads", "origin", head])?, previous);
+        assert_eq!(updated["proposals"][0]["delivery"]["status"], "retargeted");
+        assert_eq!(updated["proposals"][0]["delivery"]["base"], "maintainer");
+        assert!(!root.join(format!("main.{id}.body")).exists());
 
         git(&["push", "-q", "origin", "HEAD:other"])?;
         config["npm_repair_prs"] = json!("other");
@@ -359,6 +572,7 @@ esac
         assert_eq!(mixed["proposals"][0]["status"], "failed");
         assert_eq!(mixed["proposals"][0]["package"], "a");
         assert_eq!(mixed["opened"], 1);
+        assert_eq!(mixed["status"], "error");
         assert_eq!(branch_count()?, 5);
 
         git(&["push", "-q", "origin", "HEAD:retry"])?;
@@ -367,6 +581,7 @@ esac
         fs::write(root.join("retry.fail"), "")?;
         let failed = prepare(&program, against_other)?;
         assert_eq!(failed["opened"], 0);
+        assert_eq!(failed["status"], "error");
         assert_eq!(failed["proposals"][0]["reason"], "`gh pr` failed");
         assert_eq!(branch_count()?, 7);
         fs::remove_file(root.join("retry.fail"))?;
@@ -379,7 +594,229 @@ esac
             Ok(report)
         })?;
         assert_eq!(retry["opened"], 2, "{retry}");
+        assert_ne!(retry["status"], "error");
         assert_eq!(branch_count()?, 7);
+
+        let go_mod = "module example.org/project\n\nrequire (\n\texample.org/a v1.0.0\n\texample.org/b v1.0.0\n)\n";
+        fs::write(root.join("go.mod"), go_mod)?;
+        let go_sum = "example.org/b v1.0.1 h1:already=\n";
+        fs::write(root.join("go.sum"), go_sum)?;
+        fs::write(root.join("project_test.go"), "package project\n")?;
+        git(&["add", "--", "go.mod", "go.sum", "project_test.go"])?;
+        git(&["commit", "-qm", "Go fixture"])?;
+        git(&["push", "-q", "origin", "main"])?;
+        let go_base = git(&["rev-parse", "HEAD"])?.trim().to_owned();
+        let go_patch = |name: &str| -> Result<String> {
+            fs::write(
+                root.join("go.mod"),
+                go_mod.replace(
+                    &format!("example.org/{name} v1.0.0"),
+                    &format!("example.org/{name} v1.0.1"),
+                ),
+            )?;
+            git(&["diff", "--binary", "HEAD", "--", "go.mod", "go.sum"])
+        };
+        fs::write(
+            root.join("go.sum"),
+            "example.org/a v1.0.1 h1:fixture=\nexample.org/b v1.0.1 h1:already=\n",
+        )?;
+        let first_go = go_patch("a")?;
+        fs::write(root.join("go.sum"), go_sum)?;
+        let second_go = go_patch("b")?;
+        let go_scan = |_: &Path, ecosystem| {
+            assert!(matches!(ecosystem, Ecosystem::Go));
+            Ok(json!({"base":go_base,"repairs":[
+                {"status":"tested","package":"example.org/a","version":"1.0.0","fixed":"1.0.1","patch":first_go,
+                 "advisories":["GO-2026-0001"],"test_exit":0,"reachability":"unknown"},
+                {"status":"tested","package":"example.org/b","version":"1.0.0","fixed":"1.0.1","patch":second_go,
+                 "advisories":["GO-2026-0002"],"test_exit":0,"reachability":"unknown"},
+                {"status":"tests_failed","package":"example.org/c"}
+            ]}))
+        };
+        config.as_object_mut().unwrap().remove("npm_repairs");
+        config.as_object_mut().unwrap().remove("npm_repair_prs");
+        config["go_repair_prs"] = json!("main");
+        save(&program, &config)?;
+        assert!(
+            Program::project(&program)
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("`go_repair_prs` needs `go_repairs`")
+        );
+        config.as_object_mut().unwrap().remove("go_repair_prs");
+        config["go_repairs"] = json!("deps");
+        save(&program, &config)?;
+        assert!(
+            Program::project(&program)
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("must allow go.mod and go.sum")
+        );
+        config["areas"].as_array_mut().unwrap().push(json!({
+            "id":"go-deps","files":GO_FILES,"tests":["project_test.go"],"test":["go","test","./..."]
+        }));
+        config["go_repairs"] = json!("go-deps");
+        save(&program, &config)?;
+        let go_remotes = || {
+            git(&[
+                "ls-remote",
+                "--heads",
+                "origin",
+                "refs/heads/spool/go-repair-prs/*",
+            ])
+        };
+        let local = super::prepare(&program, go_scan)?;
+        assert_eq!(local["proposed"], 2);
+        assert!(go_remotes()?.is_empty());
+        config["go_repair_prs"] = json!("main");
+        save(&program, &config)?;
+        let delivered = super::prepare(&program, go_scan)?;
+        assert_eq!(delivered["opened"], 2);
+        assert_eq!(go_remotes()?.lines().count(), 2);
+        for (row, (module, other, advisory)) in delivered["proposals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .zip([("a", "b", "GO-2026-0001"), ("b", "a", "GO-2026-0002")])
+        {
+            let head = row["delivery"]["branch"].as_str().unwrap();
+            let content = git(&["--git-dir=remote.git", "show", &format!("{head}:go.mod")])?;
+            assert!(content.contains(&format!("example.org/{module} v1.0.1")));
+            assert!(content.contains(&format!("example.org/{other} v1.0.0")));
+            let body = fs::read_to_string(
+                root.join(format!("main.{}.body", head.rsplit('/').next().unwrap())),
+            )?;
+            for evidence in [
+                advisory,
+                "Fixed version: `1.0.1`",
+                "go test -mod=readonly -count=1 -json ./...` passed",
+                "Reached: unknown. No Go reachability analysis was performed.",
+            ] {
+                assert!(body.contains(evidence), "{body}");
+            }
+        }
+        assert_eq!(super::prepare(&program, go_scan)?["opened"], 0);
+        assert!(git(&["ls-remote", "--heads", "origin", "main"])?.starts_with(&go_base));
+
+        config["npm_repairs"] = json!("deps");
+        save(&program, &config)?;
+        let combined = super::prepare(&program, |repo, ecosystem| match ecosystem {
+            Ecosystem::Npm => anyhow::bail!("npm scan failed"),
+            Ecosystem::Go => go_scan(repo, ecosystem),
+            Ecosystem::Cargo => anyhow::bail!("Cargo was not enabled"),
+        })?;
+        assert_eq!(combined["status"], "error");
+        assert_eq!(combined["ecosystems"]["npm"]["reason"], "npm scan failed");
+        assert_eq!(
+            combined["ecosystems"]["go"]["proposals"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+
+        let cargo_toml = "[dependencies]\nalpha = \"=1.0.0\"\nbeta = \"=1.0.0\"\n";
+        let cargo_lock = "version = 4\n\n[[package]]\nname = \"alpha\"\nversion = \"1.0.0\"\n\n[[package]]\nname = \"beta\"\nversion = \"1.0.0\"\n";
+        fs::write(root.join("Cargo.toml"), cargo_toml)?;
+        fs::write(root.join("Cargo.lock"), cargo_lock)?;
+        git(&["add", "--", "Cargo.toml", "Cargo.lock"])?;
+        git(&["commit", "-qm", "Cargo fixture"])?;
+        git(&["push", "-q", "origin", "main"])?;
+        let cargo_base = git(&["rev-parse", "HEAD"])?.trim().to_owned();
+        let cargo_patch = |name: &str| -> Result<String> {
+            fs::write(
+                root.join("Cargo.toml"),
+                cargo_toml.replace(
+                    &format!("{name} = \"=1.0.0\""),
+                    &format!("{name} = \"=1.0.1\""),
+                ),
+            )?;
+            fs::write(
+                root.join("Cargo.lock"),
+                cargo_lock.replace(
+                    &format!("name = \"{name}\"\nversion = \"1.0.0\""),
+                    &format!("name = \"{name}\"\nversion = \"1.0.1\""),
+                ),
+            )?;
+            git(&["diff", "--binary", "HEAD", "--", "Cargo.lock", "Cargo.toml"])
+        };
+        let first_cargo = cargo_patch("alpha")?;
+        let second_cargo = cargo_patch("beta")?;
+        let cargo_scan = |_: &Path, ecosystem| {
+            assert!(matches!(ecosystem, Ecosystem::Cargo));
+            Ok(json!({"base":cargo_base,"repairs":[
+                {"status":"tested","package":"alpha","version":"1.0.0","fixed":"1.0.1","patch":first_cargo,
+                 "advisories":["RUSTSEC-2026-0001"],"test_exit":0,"reachability":"unknown"},
+                {"status":"tested","package":"beta","version":"1.0.0","fixed":"1.0.1","patch":second_cargo,
+                 "advisories":["RUSTSEC-2026-0002"],"test_exit":0,"reachability":"unknown"},
+                {"status":"tests_failed","package":"gamma"}
+            ]}))
+        };
+        for key in ["npm_repairs", "go_repairs", "go_repair_prs"] {
+            config.as_object_mut().unwrap().remove(key);
+        }
+        config["cargo_repair_prs"] = json!("main");
+        save(&program, &config)?;
+        assert!(
+            Program::project(&program)
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("`cargo_repair_prs` needs `cargo_repairs`")
+        );
+        config.as_object_mut().unwrap().remove("cargo_repair_prs");
+        config["areas"].as_array_mut().unwrap().push(json!({
+            "id":"cargo-deps","files":CARGO_FILES,"tests":["src/lib.rs"],"test":["cargo","test"]
+        }));
+        config["cargo_repairs"] = json!("cargo-deps");
+        save(&program, &config)?;
+        let cargo_remotes = || {
+            git(&[
+                "ls-remote",
+                "--heads",
+                "origin",
+                "refs/heads/spool/cargo-repair-prs/*",
+            ])
+        };
+        let local = super::prepare(&program, cargo_scan)?;
+        assert_eq!(local["proposed"], 2);
+        assert!(local.get("opened").is_none());
+        assert!(cargo_remotes()?.is_empty());
+        config["cargo_repair_prs"] = json!("main");
+        save(&program, &config)?;
+        let delivered = super::prepare(&program, cargo_scan)?;
+        assert_eq!(delivered["opened"], 2);
+        assert_eq!(cargo_remotes()?.lines().count(), 2);
+        for (row, (name, other, advisory)) in
+            delivered["proposals"].as_array().unwrap().iter().zip([
+                ("alpha", "beta", "RUSTSEC-2026-0001"),
+                ("beta", "alpha", "RUSTSEC-2026-0002"),
+            ])
+        {
+            let head = row["delivery"]["branch"].as_str().unwrap();
+            let remote = |file| git(&["--git-dir=remote.git", "show", &format!("{head}:{file}")]);
+            let manifest = remote("Cargo.toml")?;
+            assert!(manifest.contains(&format!("{name} = \"=1.0.1\"")));
+            assert!(manifest.contains(&format!("{other} = \"=1.0.0\"")));
+            let lock = remote("Cargo.lock")?;
+            assert!(lock.contains(&format!("name = \"{name}\"\nversion = \"1.0.1\"")));
+            assert!(lock.contains(&format!("name = \"{other}\"\nversion = \"1.0.0\"")));
+            let body = fs::read_to_string(
+                root.join(format!("main.{}.body", head.rsplit('/').next().unwrap())),
+            )?;
+            for evidence in [
+                advisory,
+                "Fixed version: `1.0.1`",
+                "cargo test --locked --color never` passed",
+                "Reached: unknown. No Cargo reachability analysis was performed.",
+            ] {
+                assert!(body.contains(evidence), "{body}");
+            }
+        }
+        assert_eq!(super::prepare(&program, cargo_scan)?["opened"], 0);
+        assert!(git(&["ls-remote", "--heads", "origin", "main"])?.starts_with(&cargo_base));
         Ok(())
     }
 

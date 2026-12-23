@@ -126,6 +126,95 @@ fn until(done: impl Fn() -> bool) {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn console_setup_requires_review_before_opening_the_local_sign_in() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut app = setup(root.path())?;
+    let original = local_workspace(root.path(), &app)?;
+    let worker = root.path().join("worker.py");
+    rewrite(&original.file, |pool| {
+        pool["resources"]["local"]["command"] = json!(["python3", "-I", worker, "unused"]);
+    })?;
+    let mut ws = Workspace::open(&original.file)?;
+    app.select(ws.clone())?;
+    wrap(
+        root.path(),
+        &mut app,
+        r#"
+if [ "$3" = access ]; then
+    [ "$#" = 7 ] && [ "$4 $5 $6 $7" = "--sign-in claude-console --host local" ] || exit 2
+    touch signed-in
+    printf '{"state":"ok"}\n'
+    exit 0
+fi
+"#,
+    )?;
+    let prepare = |model: &str| Request::PrepareConsole {
+        model: model.into(),
+    };
+    let sign_in = || Request::SignInConsole {};
+    let folder = root.path().join(".spool/claude-console");
+    assert!(app.handle(&ws.token, prepare("claude-sonnet-5-6")).is_err());
+    assert!(app.handle(&ws.token, sign_in()).is_err());
+    assert!(!folder.exists());
+    ws.configure(all_in())?;
+    app.select(ws.clone())?;
+    assert!(app.handle(&ws.token, prepare("--help")).is_err());
+    assert!(!folder.exists());
+    let receipt = app.handle(&ws.token, prepare("claude-sonnet-5-6"))?;
+    assert_eq!(receipt["connected"], json!(["claude-console"]));
+    assert!(folder.is_dir());
+    assert!(app.handle(&ws.token, sign_in()).is_err());
+    let changed = app.handle("", Request::Bootstrap {})?;
+    let token = changed["token"].as_str().unwrap();
+    assert_ne!(token, ws.token);
+    assert_eq!(changed["access"]["trusted"], false);
+    assert!(app.handle(token, sign_in()).is_err());
+    assert!(!root.path().join("signed-in").exists());
+    app.handle(token, Request::Allow {})?;
+    assert_eq!(app.handle(token, sign_in())?["state"], "ok");
+    assert!(root.path().join("signed-in").is_file());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn sign_in_monitor_respects_trust_readings_and_all_in() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut app = setup(root.path())?;
+    let mut ws = local_workspace(root.path(), &app)?;
+    wrap(
+        root.path(),
+        &mut app,
+        r#"if [ "$3" = access ]; then
+    printf '%s\n' "$@" > sign-ins
+    printf '{}\n'
+    exit 0
+fi"#,
+    )?;
+    let calls = root.path().join("sign-ins");
+    assert!(app.check_sign_ins(&ws.token)?.is_null());
+    assert!(!calls.exists());
+
+    ws.access.trusted = false;
+    app.select(ws.clone())?;
+    assert!(app.check_sign_ins(&ws.token).is_err());
+    assert!(!calls.exists());
+
+    ws.access.trusted = true;
+    ws.access.auto_refresh = true;
+    app.select(ws.clone())?;
+    app.check_sign_ins(&ws.token)?;
+    assert!(fs::read_to_string(&calls)?.ends_with("access\n--if-idle\n"));
+
+    ws.access.all_in = true;
+    app.select(ws.clone())?;
+    app.check_sign_ins(&ws.token)?;
+    assert!(fs::read_to_string(&calls)?.ends_with("access\n--if-idle\n--fleet\n"));
+    Ok(())
+}
+
 #[test]
 fn new_factory_reports_only_enabled_workers_and_leaves_the_previous_team_untouched() -> Result<()> {
     let root = tempfile::tempdir()?;

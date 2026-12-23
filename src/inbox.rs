@@ -200,6 +200,8 @@ pub(crate) struct Entry {
     #[serde(skip_serializing_if = "Option::is_none")]
     account: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     provider: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     host: Option<String>,
@@ -353,6 +355,7 @@ impl Entry {
             from: None,
             job: None,
             account: None,
+            key: None,
             provider: None,
             host: None,
             waiting: 0,

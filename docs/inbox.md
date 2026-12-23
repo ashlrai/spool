@@ -78,7 +78,8 @@ other kinds they offer it below the first. In a terminal, put commas between the
 | A call that broke off | It stopped, so give the job up. Only somebody at the computer can know that. Without an answer the job goes on once the time of the call is up |
 | Jobs that wait while nobody works | Start the agents, or allow new jobs again |
 | Jobs for agents that are off, not allowed or missing | Turn one on, choose who may work, or connect an account |
-| A sign-in that ended, or a key that was refused | Sign in or replace the key, or do without those agents. **Sign in** [opens a terminal](providers.md#see-who-is-signed-in) for it |
+| A sign-in that ended, or a key that was refused | **Sign in** [opens a terminal](providers.md#see-who-is-signed-in). **Enter the new key** replaces a local key in Spool's vault; the next call shows whether it works. For a key supplied outside the vault, replace it there and choose **I replaced it** |
+| A tool update that Spool no longer understands | See updates, update Spool or use a version of the tool it understands. The entry shows how many jobs wait and goes away when the affected agents can use the tool again. If an earlier version already works for them, no entry appears |
 | A monthly [credit](usage.md#credits-that-expire) that is over | The next one is there, or not yet. Or enter what its page says |
 | A sign-in that ends within a week | Sign in again before it does, or later |
 | A [free reset](usage.md#use-a-free-claude-reset) of a plan that ends within two days, or while the plan is used up | Use it on its page, or let it go. Whoever lets Spool use resets is not asked |

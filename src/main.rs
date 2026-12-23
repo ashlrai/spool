@@ -287,7 +287,7 @@ enum Command {
         #[arg(long, requires = "uses", value_name = "TIME")]
         until: Option<String>,
         /// Connect one more agent. Repeat for more.
-        #[arg(long, requires = "project", value_delimiter = ',', value_parser = agents::names(), conflicts_with_all = ["off", "on", "uses"])]
+        #[arg(long, value_delimiter = ',', value_parser = agents::names(), conflicts_with_all = ["off", "on", "uses"])]
         connect: Vec<String>,
         /// Git repository it works in, in a copy of it.
         #[arg(long, requires = "connect", value_name = "PATH")]
@@ -298,6 +298,9 @@ enum Command {
         /// Read what is left of its plan, and give it work only then. Repeat for more.
         #[arg(long, requires = "connect", value_delimiter = ',', value_parser = ["muse"])]
         track: Vec<String>,
+        /// Pin a model for --connect claude-console.
+        #[arg(long, requires = "connect", conflicts_with_all = ["project", "track", "may_cost_money"])]
+        anthropic_model: Option<String>,
     },
     /// See which workers can take work now, and why others cannot.
     Doctor {
@@ -491,8 +494,9 @@ fn app(cli: Cli) -> Result<Value> {
             let person = std::io::IsTerminal::is_terminal(&std::io::stdout()) && !cli.json;
             return checks::run(options, &cli.pool, person);
         }
+        Command::Hands(ref options) if options.computer_only()? => return hands::computer_status(),
         Command::Away => return checks::serve(),
-        Command::Vault { action } => return vault::run(action),
+        Command::Vault { action } => return vault::run(action, &cli.pool),
         Command::Account { action } => return accounts::run(action),
         Command::As(options) => return accounts::act(options),
         Command::Factories(options) => return factories::run(options, &cli.pool),
@@ -867,10 +871,23 @@ fn app(cli: Cli) -> Result<Value> {
             project,
             may_cost_money,
             track,
+            anthropic_model,
         } => {
+            if let Some(model) = anthropic_model {
+                ensure!(
+                    connect == [init::CONSOLE],
+                    "--anthropic-model needs --connect claude-console"
+                );
+                return init::add_console(&path, state, pool, &model);
+            }
+            ensure!(
+                !connect.iter().any(|id| id == init::CONSOLE),
+                "--connect claude-console needs --anthropic-model MODEL"
+            );
             if let Some(project) = project {
                 return agents::add(&path, &connect, &project, &track, may_cost_money);
             }
+            ensure!(connect.is_empty(), "--connect needs --project REPOSITORY");
             let chose = !uses.is_empty();
             if !off.is_empty() || !on.is_empty() || chose {
                 let until = until.map(|time| share::end(&time, now())).transpose()?;
