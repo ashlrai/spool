@@ -155,7 +155,7 @@ impl Spend {
                 };
                 let price = |name| cost(&used, call.at).map(|n| Some((name, n)));
                 let price = match (call.route.billing.as_deref(), tokens) {
-                    // A computer of your own takes no money for a token.
+                    // Nobody sends a bill for a token of your own computer.
                     (Some("local"), _) => Ok(None),
                     (_, None) => Err("The tool told nothing.".into()),
                     _ if !split => Err("The tool told only a total.".into()),

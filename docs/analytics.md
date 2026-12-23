@@ -63,7 +63,8 @@ they cost at the public prices of the models' makers. The app shows it in
   have cost about that much. With it you can compare models, and see what a plan is worth.
 - **Paid** went through an API key and **Credit** through API credits. The provider's
   bill can still differ.
-- A model on your own computer costs nothing here.
+- A model on your own computer has no price for tokens. It takes disk, memory, power and
+  a computer that is slower meanwhile, and none of that is in these sums.
 
 | Part | What it holds |
 | --- | --- |
