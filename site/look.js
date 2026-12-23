@@ -52,7 +52,7 @@
       places.push((await count(400)).drawn)
     }
     scrollTo({top: 0, behavior: 'instant'})
-    say('Story', (story.className.replace('story', '').trim() || 'wide') + ', drawn ' + places.join(', ') + ' times at 8 places')
+    say('Story', (story.querySelectorAll('.live').length || 'one') + ' pictures, drawn ' + places.join(', ') + ' times at 8 places')
     say('Wrong', wrong.length ? wrong.join('; ') : 'nothing')
     say('Done', 'send a picture of this')
   }
