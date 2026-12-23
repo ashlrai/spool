@@ -656,6 +656,7 @@ impl<'a> Hub<'a> {
     pub(super) fn offer_repair(
         &self,
         repo: &str,
+        ecosystem: &str,
         branch: &str,
         commit: &str,
         title: &str,
@@ -673,7 +674,7 @@ impl<'a> Hub<'a> {
         let seen = self.fetch(branch)?;
         if seen.as_deref() != Some(commit) {
             let id = crate::spec::hash(&(repo, branch))?;
-            let receipt = format!("refs/spool/npm-repair-pushes/{id}");
+            let receipt = format!("refs/spool/{ecosystem}-repair-pushes/{id}");
             if let Some(seen) = &seen {
                 let owned = self
                     .tree

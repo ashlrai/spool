@@ -230,8 +230,12 @@ what is left. In a terminal, [`spool vault set ZAI_CODING_PLAN_KEY`](vault.md) k
 
 ### API credits
 
-**Connect** in the row of an organization opens the page where you make a key for it.
-Then you enter [what is left of its credit](usage.md#credits-that-expire).
+In an Anthropic organization's **Connect** dialog on macOS and Linux, sign in
+through Claude Code or choose **Use a key**. To set up a sign-in, enter an exact
+Claude model and review the pool change. Open **Connect** again to sign in.
+When the terminal finishes, Spool asks [what is left of the credit](usage.md#credits-that-expire).
+If you use a key instead, or connect an OpenAI organization, make the key
+on the provider's page, paste it into Spool, then enter the remaining credit.
 Keys come from the environment or [the vault](vault.md), and on
 [another computer](three-macs.md#use-a-coding-agent-there) from its own environment.
 OpenAI needs `OPENAI_API_KEY` and `OPENAI_ORGANIZATION_ID`, and may need
@@ -244,6 +248,20 @@ asks the API itself, and that works.
 
 Claude Code can work for an organization at Anthropic without a key that you copy. Sign it
 in once more, with a folder of its own, so that your plan stays as it is:
+
+```sh
+spool init spool-home --connect claude-console --anthropic-model claude-sonnet-5-6
+cd spool-home
+spool access --sign-in claude-console
+```
+
+For an existing factory, use `spool pool --connect claude-console --anthropic-model
+claude-sonnet-5-6` instead of `spool init`. Both commands create a new
+`.spool/claude-console` folder and refuse to take over one already there. They do
+not sign in or contact Anthropic. Pin a model that your organization can use.
+Once signed in, [enter what is left of the credit](usage.md#credits-that-expire).
+
+To set up a worker by hand instead:
 
 ```sh
 CLAUDE_CONFIG_DIR=~/.claude-organization ANTHROPIC_CONFIG_DIR=~/.claude-organization claude auth login --console
@@ -356,6 +374,10 @@ agent changed other files too, its summary names them.
   so an agent on a plan stays on the plan.
 - Give its jobs at least ten minutes in [`timeout_ms`](protocol.md#the-mission).
 - `--replace` and `--quota-events` do not go with it.
+
+Add `--no-subagents` to the worker command to turn off built-in sub-agents in Claude
+Code, Codex or Grok while keeping its own project tools. Without that option, the
+worker leaves the agent's sub-agent settings alone. Other workers refuse the option.
 
 ### Prepare its copy
 

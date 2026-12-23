@@ -190,6 +190,20 @@ impl Bridge {
         Ok(ws)
     }
 
+    #[allow(dead_code)] // The desktop_test harness does not start monitors.
+    pub fn check_sign_ins(&self, token: &str) -> Result<Value> {
+        let ws = self.workspace(token)?;
+        ws.trusted()?;
+        if !ws.access.auto_refresh {
+            return Ok(Value::Null);
+        }
+        let mut args = vec!["access", "--if-idle"];
+        if ws.access.all_in {
+            args.push("--fleet");
+        }
+        self.engine.json(Some(&ws.file), &args, None)
+    }
+
     fn draft(&self, ws: &Workspace, path: PathBuf, id: &str) -> Result<Value> {
         ws.trusted()?;
         let path = path.canonicalize()?;
@@ -366,6 +380,7 @@ impl Bridge {
             | Request::Maintenance { .. }
             | Request::GrokMonitor { .. }
             | Request::GrantMonitor { .. }
+            | Request::PrepareConsole { .. }
             | Request::Settings { .. } => {
                 // Nobody sees the reads in the background, and one of a computer
                 // that is off takes many seconds. A person's change waits for
@@ -700,6 +715,21 @@ impl Bridge {
                 call(&["queue", "notes", identifier(&id)?])
             }
             Request::Answer { ids, answer, text } => self.answer(ws, ids, answer, text),
+            Request::PrepareConsole { model } => {
+                ws.trusted()?;
+                ensure!(cfg!(unix), "Claude Console sign-in needs macOS or Linux");
+                checked_call(&[
+                    "pool",
+                    "--connect",
+                    "claude-console",
+                    &format!("--anthropic-model={model}"),
+                ])
+            }
+            Request::SignInConsole {} => {
+                ws.trusted()?;
+                ensure!(cfg!(unix), "Claude Console sign-in needs macOS or Linux");
+                checked_call(&["access", "--sign-in", "claude-console", "--host", "local"])
+            }
             Request::Credit {
                 window,
                 left,

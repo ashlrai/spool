@@ -3,8 +3,9 @@
 #![cfg(unix)]
 use serde_json::{Value, json};
 use std::{
-    fs,
+    env, fs,
     io::Write,
+    os::unix::fs::PermissionsExt,
     path::Path,
     process::{Command, Stdio},
 };
@@ -169,6 +170,139 @@ fn the_operator_sees_who_may_use_what_and_stops_all_of_it() {
     assert_eq!(project.json(&["hands", "resume"])["stopped"], false);
     assert_eq!(project.json(&["hands", "resume"])["stopped"], false);
     assert_eq!(other(&["activity"])["hands_stopped"], false);
+}
+
+#[test]
+fn a_peer_reports_its_own_readiness_and_only_its_enabled_workers() {
+    let project = Project::new();
+    let root = project.path();
+    let file = root.join("pool.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    let mut peer = pool["resources"]["maker"].clone();
+    peer["host"] = json!("desk.invalid");
+    peer["apps"] = json!(["/Applications/Preview.app"]);
+    pool["resources"]["peer"] = peer.clone();
+    peer["disabled"] = json!(true);
+    pool["resources"]["off"] = peer.clone();
+    peer["host"] = json!("off.invalid");
+    pool["resources"]["other"] = peer;
+    fs::write(file, pool.to_string()).unwrap();
+    let ssh = root.join("ssh");
+    fs::write(
+        &ssh,
+        r#"#!/bin/sh
+set -eu
+printf '%s\n' "$@" > "$HOME/args"
+if read -r input; then exit 2; fi
+test -z "${FIXTURE_PRIVATE:-}"
+if test -f "$HOME/unavailable"; then exit 255; fi
+cat "$HOME/receipt"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(ssh, fs::Permissions::from_mode(0o700)).unwrap();
+    let path = env::join_paths(
+        [root.to_owned()]
+            .into_iter()
+            .chain(env::split_paths(&env::var_os("PATH").unwrap_or_default())),
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(root)
+            .env("HOME", root)
+            .env("XDG_CONFIG_HOME", root.join("local-config"))
+            .env("PATH", &path)
+            .env("FIXTURE_PRIVATE", "not shared")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let denied = |args: &[&str], message: &str| {
+        let out = run(args);
+        assert!(!out.status.success());
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(error.contains(message), "{error}");
+    };
+    for host in ["missing.invalid", "off.invalid"] {
+        denied(&["hands", "status", "--host", host], "enabled SSH alias");
+    }
+    denied(
+        &["hands", "status", "--host", "user@desk.invalid"],
+        "use an SSH config alias",
+    );
+    denied(
+        &["hands", "resume", "--host", "desk.invalid"],
+        "unexpected argument",
+    );
+    assert!(!root.join("args").exists());
+    fs::write(
+        root.join("receipt"),
+        r#"{"version":1,"stopped":true,"macos":"ready"}"#,
+    )
+    .unwrap();
+    let out = run(&["hands", "status", "--host", "desk.invalid"]);
+    assert!(out.status.success(), "{:?}", out);
+    let answer: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        answer,
+        json!({"version":1,"host":"desk.invalid","stopped":true,"macos":"ready",
+            "workers":{"peer":["/Applications/Preview.app"]}})
+    );
+    let args = fs::read_to_string(root.join("args")).unwrap();
+    let args: Vec<_> = args.lines().collect();
+    for flag in [
+        "-oBatchMode=yes",
+        "-oStrictHostKeyChecking=yes",
+        "-oForwardAgent=no",
+        "-oForwardX11=no",
+        "-oClearAllForwardings=yes",
+        "-oPermitLocalCommand=no",
+    ] {
+        assert!(args.contains(&flag));
+    }
+    assert!(args.ends_with(&[
+        "--",
+        "desk.invalid",
+        r#"exec "$HOME/.local/bin/spool" --json hands status --computer-only"#,
+    ]));
+    assert_eq!(project.json(&["hands", "status"])["stopped"], false);
+    fs::write(root.join("receipt"), "").unwrap();
+    denied(
+        &["hands", "status", "--host", "desk.invalid"],
+        "Expected a Hands status from the peer",
+    );
+    fs::write(
+        root.join("receipt"),
+        r#"{"version":2,"stopped":true,"macos":"ready"}"#,
+    )
+    .unwrap();
+    denied(
+        &["hands", "status", "--host", "desk.invalid"],
+        "Invalid Hands status from the peer",
+    );
+    fs::write(root.join("unavailable"), "").unwrap();
+    denied(
+        &["hands", "status", "--host", "desk.invalid"],
+        "Could not check Hands on desk.invalid",
+    );
+}
+
+#[test]
+fn computer_only_status_needs_no_pool_and_reports_no_workers() {
+    let project = Project::new();
+    project.json(&["hands", "stop"]);
+    let status = project.json(&[
+        "--pool",
+        "missing.json",
+        "hands",
+        "status",
+        "--computer-only",
+    ]);
+    assert_eq!(status["version"], 1);
+    assert_eq!(status["stopped"], true);
+    assert!(status["macos"].as_str().is_some_and(|s| !s.is_empty()));
+    assert!(status.get("workers").is_none());
 }
 
 #[test]

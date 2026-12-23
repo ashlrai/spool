@@ -977,6 +977,65 @@ fn a_tool_without_a_sign_in_is_one_entry_for_all_its_agents() {
 }
 
 #[test]
+fn a_tool_spool_no_longer_understands_is_one_entry_per_computer_until_it_works() {
+    let f = Factory::new(&["a", "b", "c", "d"]);
+    f.change("pool.json", |pool| {
+        for name in ["b", "c", "d"] {
+            pool["resources"][name]["command"] = json!(["python3", "worker.py", "claude"]);
+        }
+        pool["resources"]["d"]["host"] = json!("other");
+    });
+    f.add("one", json!({"allow_resources":["b","c"]}));
+    f.add("two", json!({"allow_resources":["c"]}));
+    f.add("unrelated", json!({"allow_resources":["a"]}));
+    for job in ["one", "two", "unrelated"] {
+        f.became(job, "blocked", "no_eligible_route");
+    }
+    let entries = || {
+        f.inbox()
+            .into_iter()
+            .filter(|entry| entry["kind"] == "outgrown")
+            .collect::<Vec<_>>()
+    };
+    assert!(entries().is_empty());
+    f.json(&["pool", "--off", "a"]);
+    f.json(&["pool", "--on", "a"]);
+    let rehearse = |rehearsed: Value| {
+        f.change(".spool/capacity.json", |ledger| {
+            ledger["rehearsed"] = rehearsed;
+        });
+    };
+    let local = json!({"version":"1.2.3","misread":{"b":"output","c":"output"}});
+    let remote = json!({"version":"1.2.4","misread":{"d":"output"}});
+    rehearse(json!({"local":{"claude":local},"other":{"claude":remote}}));
+    let [here, there] = &entries()[..] else {
+        panic!("Expected one entry on each computer: {:?}", entries());
+    };
+    assert_eq!(here["id"], "outgrown-claude-local");
+    assert_eq!(here["provider"], "claude");
+    assert_eq!(here["host"], "local");
+    assert_eq!(here["waiting"], 2);
+    assert_eq!(here["ask"], "Claude Code is too new on this computer.");
+    assert!(here["why"].as_str().unwrap().contains("Update Spool"));
+    assert_eq!(here["answers"][0]["run"], json!(["upkeep", "status"]));
+    assert_eq!(there["id"], "outgrown-claude-other");
+    assert_eq!(there["waiting"], 0);
+
+    let mut fallback = local;
+    fallback["fits"] = json!({"b":"1.2.2","c":"1.2.2"});
+    rehearse(json!({"local":{"claude":fallback},"other":{"claude":remote}}));
+    assert_eq!(f.entry("outgrown")["id"], "outgrown-claude-other");
+    f.json(&["pool", "--off", "d"]);
+    assert!(entries().is_empty());
+    f.json(&["pool", "--on", "d"]);
+    assert_eq!(entries().len(), 1);
+    rehearse(
+        json!({"local":{"claude":{"version":"1.2.3"}},"other":{"claude":{"version":"1.2.4"}}}),
+    );
+    assert!(entries().is_empty());
+}
+
+#[test]
 fn a_key_that_was_refused_is_replaced_and_no_answer_claims_that_it_works() {
     let f = Factory::new(&["a", "b"]);
     f.change("pool.json", |pool| {
@@ -985,6 +1044,12 @@ fn a_key_that_was_refused_is_replaced_and_no_answer_claims_that_it_works() {
     signed_out(&f, "openai", false);
     let entry = f.entry("signin");
     assert_eq!(entry["ask"], "Replace the key of OpenAI on this computer.");
+    assert!(
+        entry["why"]
+            .as_str()
+            .unwrap()
+            .contains("outside Spool's vault")
+    );
     assert_eq!(answers(&entry), ["done", "off"]);
     let done = &entry["answers"][0];
     assert_eq!(
@@ -1001,6 +1066,65 @@ fn a_key_that_was_refused_is_replaced_and_no_answer_claims_that_it_works() {
     signed_out(&f, "glm", false);
     let ask = f.entry("signin")["ask"].take();
     assert_eq!(ask, "Replace the key of Z.ai on this computer.");
+}
+
+#[test]
+fn replacing_a_refused_vault_key_lets_the_next_call_try_it() {
+    let f = Factory::new(&["a", "openai"]);
+    f.change("pool.json", |pool| {
+        pool["resources"]["openai"]["command"] = json!(["python3", "worker.py", "openai"]);
+        pool["resources"]["openai"]["env"] = json!(["OPENAI_API_KEY"]);
+    });
+    let command = |args: &[&str], external: bool| {
+        let mut command = f.command(args);
+        command.env("XDG_CONFIG_HOME", f.root().join("config"));
+        command.env_remove("OPENAI_API_KEY");
+        if external {
+            command.env("OPENAI_API_KEY", "external-fixture");
+        }
+        command
+    };
+    let inbox = |external| {
+        let out = command(&["inbox"], external).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+        report["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["kind"] == "signin")
+            .cloned()
+    };
+    let key = "OPENAI_API_KEY";
+    let save = |args: &[&str], value| f.told(command(args, false), &json!(value));
+    let out = save(
+        &["vault", "set", "--for", "example.invalid", key],
+        "first-fixture",
+    );
+    assert!(out.status.success(), "{out:?}");
+    assert!(inbox(false).is_none());
+
+    signed_out(&f, "openai", false);
+    let entry = inbox(false).unwrap();
+    assert_eq!(entry["account"], "openai");
+    assert_eq!(entry["key"], key);
+    assert_eq!(answers(&entry), ["open", "off"]);
+    assert_eq!(entry["answers"][0]["label"], "Enter the new key");
+    assert_eq!(entry["answers"][0]["open"], "key");
+    assert_eq!(answers(&inbox(true).unwrap()), ["done", "off"]);
+
+    let replace = ["vault", "set", "--replace", key];
+    let out = save(&replace, "short");
+    assert!(!out.status.success());
+    assert!(inbox(false).is_some());
+    let out = save(&replace, "second-fixture");
+    assert!(out.status.success(), "{out:?}");
+    let kept: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(kept["hosts"], json!(["example.invalid"]));
+    assert!(inbox(false).is_none());
+
+    signed_out(&f, "openai", false);
+    assert!(inbox(false).is_some());
 }
 
 /// A stand-in for the tool itself. It answers while no file `wait` is there.

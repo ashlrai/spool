@@ -67,7 +67,7 @@ export function Settings({app}:{app:App}){
           detail="After two checks that agree, uses a free weekly reset once nothing is left, or in its last 30 minutes. It never buys credits."/>
       </>}
       <CheckRow title="Keep readings current" checked={trusted&&autoRefresh} disabled={!trusted} onChange={setAuto}
-        detail={`Checks sign-ins and usage every minute while this window is visible, or closed with Spool in the ${bar}.`}/>
+        detail={`Checks usage up to once a minute and sign-ins up to once an hour while Spool is open, even in the ${bar}.`}/>
       {ws.grokBinding&&<p>{trusted?'Regular checks of Grok are set under Usage, Grok.':'Saving also stops the regular checks of Grok.'}</p>}
       {(ws.grantBindings?.anthropic||ws.grantBindings?.openai)&&<p>{trusted?'Regular checks of API credits are set under Usage, Grants.':'Saving also stops the regular checks of API credits.'}</p>}
       </section>

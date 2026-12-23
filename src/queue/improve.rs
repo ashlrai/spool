@@ -95,9 +95,9 @@ const RETRY: Duration = Duration::from_secs(300);
 pub enum Action {
     /// Queue, land and review improvements until the time is up or nothing is left to do.
     Run(Run),
-    /// Prepare independent local branches for opt-in tested npm repairs.
+    /// Prepare independent branches for opt-in tested dependency repairs.
     Repairs {
-        /// The improvement program that opts into npm repairs.
+        /// The improvement program that opts into dependency repairs.
         program: PathBuf,
     },
     /// Show what landed, what was refused and why, and what is being worked on.
@@ -174,6 +174,18 @@ pub struct Program {
     /// Branch on origin to open tested npm repair pull requests against.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     npm_repair_prs: Option<String>,
+    /// Area allowed to propose tested repairs to the root Go modules.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    go_repairs: Option<String>,
+    /// Branch on origin to open tested Go repair pull requests against.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    go_repair_prs: Option<String>,
+    /// Area allowed to propose tested repairs to the root Cargo pins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cargo_repairs: Option<String>,
+    /// Branch on origin to open tested Cargo repair pull requests against.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cargo_repair_prs: Option<String>,
     /// Workers who may judge a change. Always on another account than its writer.
     #[serde(default)]
     judges: Vec<String>,
@@ -291,34 +303,7 @@ impl Program {
             repo.join(".git").exists(),
             "`repo` must be the top folder of a Git repository"
         );
-        if let Some(id) = &p.npm_repairs {
-            let area = p
-                .area(id)
-                .with_context(|| format!("unknown npm repair area: {id}"))?;
-            ensure!(
-                repairs::FILES
-                    .iter()
-                    .all(|file| area.files.iter().any(|name| name == file)),
-                "npm repair area {id} must allow package.json and package-lock.json"
-            );
-        }
-        if let Some(into) = &p.npm_repair_prs {
-            ensure!(
-                p.npm_repairs.is_some(),
-                "`npm_repair_prs` needs `npm_repairs`"
-            );
-            ensure!(
-                !into.starts_with('-')
-                    && transport::project_git(
-                        &repo,
-                        &["check-ref-format", &format!("refs/heads/{into}")],
-                        &[],
-                        None
-                    )?
-                    .success,
-                "`npm_repair_prs` must name a branch"
-            );
-        }
+        repairs::validate(&p, &repo)?;
         Ok((p, repo))
     }
 

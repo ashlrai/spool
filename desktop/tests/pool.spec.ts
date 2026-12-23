@@ -60,8 +60,8 @@ const runs:Record<string,Partial<Worker>>={claude:{uses:uses('Opus 5.6','high'),
 const worker=(id:string,peer:string|null=null)=>({state:'eligible',peer,blocked:null,probe:true,model:null,capabilities:[],context_bytes:4096,slot_limit:1,units:1,observation:null,billing:'subscription',
   funding:{free_slots:1,funded:1,paused:false,spend_by:null,next_hour:null,limiting_groups:[],limiting_windows:[]},
   provider:id.split('-')[0],group:id.split('-')[0],windows:[]}) as unknown as Worker
-type Options={accounts?:Account[]|null;layout?:object;workers?:Record<string,Partial<Worker>>;busy?:string|string[]}
-async function open(page:Page,{accounts=all,layout,workers={},busy}:Options={}){
+type Options={accounts?:Account[]|null;layout?:object;workers?:Record<string,Partial<Worker>>;busy?:string|string[];consoleError?:string}
+async function open(page:Page,{accounts=all,layout,workers={},busy,consoleError}:Options={}){
   const token='a'.repeat(64),pool_sha256='b'.repeat(64),errors:string[]=[]
   const ids=[...new Set((accounts??[]).flatMap(a=>a.workers))],works=[busy??[]].flat().map((id,i)=>({id,job:'parser-'+(42+i)}))
   const snapshot={
@@ -78,9 +78,11 @@ async function open(page:Page,{accounts=all,layout,workers={},busy}:Options={}){
   const calls:Operation[]=[]
   page.on('pageerror',e=>errors.push(e.message))
   await page.clock.setFixedTime(now*1000)
-  await page.exposeFunction('poolFixture',({request:r}:{request:Operation})=>
-    r.op==='bootstrap'?{name:'Demo factory',file:'/test/pool.json',token,access:{trusted:true,allIn:true,autoRefresh:false}}:
-    r.op==='catalog'?{open:0,covered:0,challenges:[]}:r.op==='outside'?{on:false,sessions:[]}:r.op==='history'?{turns:[],unreadable:0}:r.op==='snapshot'?snapshot:r.op==='activity'?activity:r.op==='keys'?{keys:[],accounts:[]}:(calls.push(r),null))
+  await page.exposeFunction('poolFixture',({request:r}:{request:Operation})=>{
+    if(consoleError&&r.op==='signInConsole'){calls.push(r);throw Error(consoleError)}
+    return r.op==='bootstrap'?{name:'Demo factory',file:'/test/pool.json',token,access:{trusted:true,allIn:true,autoRefresh:false}}:
+      r.op==='catalog'?{open:0,covered:0,challenges:[]}:r.op==='outside'?{on:false,sessions:[]}:r.op==='history'?{turns:[],unreadable:0}:r.op==='snapshot'?snapshot:r.op==='activity'?activity:r.op==='keys'?{keys:[],accounts:[]}:(calls.push(r),null)
+  })
   await page.addInitScript(({layout})=>{
     // What this page saved itself stays when it loads again.
     if(!sessionStorage.length){
@@ -431,6 +433,51 @@ test('what is left of a credit is entered once, and a new key leads there',async
   await expect(dialog).toHaveCount(0)
   expect(calls.slice(1)).toEqual([{op:'openPage',page:'openaiCredit'},
     {op:'credit',window:'openai-grant',left:-.54,of:300,ends:'2027-01-20',monthly:true,next:400,blockedUntil:'2027-01-01',because:'its own spending limit'}])
+})
+
+const consoleAccount:Account={...credit,state:'unread',fix:'credit',workers:['claude-console'],limits:[unread('anthropic-grant','Credit')]}
+const consoleWorkers={ 'claude-console':{provider:'claude-console'} }
+
+test('Anthropic Connect offers sign-in setup before the key and leaves both paths usable',async({page})=>{
+  const pending:Account={...consoleAccount,workers:['anthropic'],state:'needs_key',fix:'key',needs_key:'ANTHROPIC_API_KEY'}
+  const {account,calls}=await open(page,{accounts:[pending]})
+  const dialog=page.getByRole('dialog',{name:'Connect Anthropic organization'})
+  await account(pending.name).click()
+  await expect(dialog.getByText(/^Sign in to the Claude Console/)).toBeVisible()
+  await expect(dialog.getByLabel('Paste it here')).toHaveCount(0)
+  await shot(page,'console-setup')
+  await dialog.getByRole('button',{name:'Use a key'}).click()
+  await expect(dialog.getByLabel('Paste it here')).toBeVisible()
+  expect(calls).toEqual([])
+  await page.keyboard.press('Escape')
+  await account(pending.name).click()
+  await dialog.getByLabel('Exact Claude model').fill('claude-sonnet-5-6')
+  await dialog.getByRole('button',{name:'Prepare sign-in'}).click()
+  await expect(page.getByText(/Review the pool change/)).toBeVisible()
+  expect(calls).toEqual([{op:'prepareConsole',model:'claude-sonnet-5-6'}])
+})
+
+test('a local Console sign-in leads to the existing Anthropic credit form',async({page})=>{
+  const {account,calls}=await open(page,{accounts:[consoleAccount],workers:consoleWorkers})
+  await account(consoleAccount.name).click()
+  await shot(page,'console-sign-in')
+  await page.getByRole('button',{name:'Sign in',exact:true}).click()
+  const dialog=page.getByRole('dialog',{name:'Credit of Anthropic organization'})
+  await expect(dialog.getByLabel('Dollars left')).toBeVisible()
+  await shot(page,'console-credit')
+  expect(calls).toEqual([{op:'signInConsole'}])
+})
+
+test('a failed Console sign-in stays in Connect and does not ask for credit',async({page})=>{
+  const {account,calls}=await open(page,{accounts:[{...consoleAccount,state:'signed_out',fix:'sign_in'}],workers:consoleWorkers,
+    consoleError:'The sign-in was not finished'})
+  await account(consoleAccount.name).click()
+  const dialog=page.getByRole('dialog',{name:'Connect Anthropic organization'})
+  await dialog.getByRole('button',{name:'Sign in',exact:true}).click()
+  await expect(dialog.getByRole('alert')).toContainText('The sign-in was not finished')
+  await expect(dialog.getByRole('button',{name:'Sign in',exact:true})).toBeEnabled()
+  await expect(page.getByRole('dialog',{name:'Credit of Anthropic organization'})).toHaveCount(0)
+  expect(calls).toEqual([{op:'signInConsole'}])
 })
 
 test('a credit with nothing left asks for the next one and for no end',async({page})=>{

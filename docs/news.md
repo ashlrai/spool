@@ -136,8 +136,69 @@ the fixed version. Run it only if you trust the project's tests: Spool runs
 
 `--all` tries each pin independently and suggests removing or replacing a
 module when OSV lists no fix. A failed test produces no patch. Go repair
-reports say reachability is unknown. Go repairs do not feed into
-`improve.json` or open pull requests yet.
+reports say reachability is unknown. To propose or publish passing patches,
+see [Improve](improve.md#propose-tested-npm-repairs).
+
+## Test Cargo repairs
+
+```sh
+spool news repair path/to/crate --ecosystem cargo example-crate RUSTSEC-2026-0001 1.2.3
+spool news repair path/to/crate --ecosystem cargo --all
+```
+
+Use Git and Cargo on Linux or macOS. Start with a standalone package with
+committed `Cargo.toml` and version 3 or 4 `Cargo.lock`. Spool repairs exact
+direct crates.io requirements written as strings, such as
+`example-crate = "=1.2.2"`. It skips path and Git pins and does not repair
+vendored projects or projects with Cargo source configuration.
+
+Each candidate gets its own checkout of the scanned commit, Cargo home,
+and build directory. Spool reports a lockfile format upgrade from 3 to 4 if
+Cargo makes one. It rejects patches if another locked package changes or if
+`cargo test --locked` fails or runs no passing tests. Run this only if
+you trust the project's tests. The report suggests removing or replacing the
+crate when OSV lists no fix and says reachability is unknown. To propose or
+publish passing patches, see [Improve](improve.md#propose-tested-npm-repairs).
+
+## Test PyPI repairs
+
+```sh
+spool news repair path/to/project --ecosystem pypi example-package GHSA-xxxx-yyyy-zzzz 1.2.3
+spool news repair path/to/project --ecosystem pypi --all
+```
+
+Use Git and Pipenv on Linux or macOS, with committed `Pipfile` and
+`Pipfile.lock` files and pytest in the project's locked dependencies.
+Spool repairs exact direct PyPI requirements written as strings, such as
+`example-package = "==1.2.2"`, where the lock identifies the default public
+index. It skips VCS, path, and private-index pins.
+
+Each candidate gets a separate checkout, virtual environment, and caches.
+Spool rejects changes to other locked packages and runs the project's
+suite with `pipenv run python -m pytest`. A failed run or a run with no
+passing tests yields no patch. Use this only if you trust the project's
+tests. The report suggests removing or replacing the dependency if OSV
+lists no fix and says reachability is unknown.
+
+## Test RubyGems repairs
+
+```sh
+spool news repair path/to/project --ecosystem rubygems example-gem GHSA-xxxx-yyyy-zzzz 1.2.3
+spool news repair path/to/project --ecosystem rubygems --all
+```
+
+Use Git and Bundler on Linux or macOS, with committed `Gemfile` and
+`Gemfile.lock` files. Spool repairs exact direct requirements declared as
+literal strings on one line, such as `gem "example-gem", "1.2.2", require: false`,
+when the lock identifies RubyGems.org as the gem's only source. It skips
+multi-line declarations and Git, path, and private-source pins.
+
+Each candidate clones the scanned checkout and gets its own bundle path and
+gem home. Spool rejects changes to any other locked gem and runs
+`bundle exec rake test` after a frozen install. It returns no patch if the
+command fails or does not report at least one passing Minitest test. Run this
+only if you trust the project's Gemfile and tests. The report suggests removing
+or replacing the gem if OSV lists no fix and says reachability is unknown.
 
 ## Have it read for you
 
