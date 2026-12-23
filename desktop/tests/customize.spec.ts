@@ -125,6 +125,51 @@ test('the leader resizes from either side and keeps its width',async({page,nativ
   expect(await width()).toBe(start)
 })
 
+test('the leader goes where a person drags it, and stays there',async({page,native})=>{
+  createFleet(native.root)
+  await native.trust(true)
+  await page.setViewportSize({width:1440,height:930})
+  await native.load(page)
+  const leader=page.getByRole('complementary',{name:'Leader'}),main=page.locator('main')
+  const at=async()=>(await leader.boundingBox())!,page_=async()=>(await main.boundingBox())!
+  const drag=async(x:number,y:number)=>{
+    const b=(await leader.getByRole('heading',{name:'Leader'}).boundingBox())!
+    await page.mouse.move(b.x+20,b.y+10);await page.mouse.down();await page.mouse.move(x+30,y-40,{steps:4});await page.mouse.move(x,y,{steps:4});await page.mouse.up()
+  }
+  await expect(leader).toBeVisible()
+  await drag(20,500)
+  expect((await at()).x).toBeLessThan((await page_()).x)
+  expect(await page.evaluate(()=>String(getSelection()))).toBe('')
+  await drag(700,920)
+  expect((await at()).y).toBeGreaterThanOrEqual((await page_()).y+(await page_()).height-1)
+  expect((await at()).width).toBeCloseTo((await page_()).width,0)
+  // Over the page, where nothing gives way to it. What it is called stays under the pointer.
+  await drag(600,300)
+  const spot=await at(),wide=(await page_()).width
+  expect(Math.abs(spot.y-290)).toBeLessThan(40)
+  expect(wide).toBeGreaterThan(1100)
+  await page.reload()
+  await expect(leader).toBeVisible()
+  expect(await at()).toEqual(spot)
+  await page.getByRole('separator',{name:'Resize leader'}).focus()
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('ArrowRight')
+  expect((await at()).height-spot.height).toBe(16)
+  expect((await at()).width-spot.width).toBe(16)
+  await page.setViewportSize({width:900,height:640})
+  const small=await at()
+  expect(small.x+small.width).toBeLessThanOrEqual(900)
+  expect(small.y+small.height).toBeLessThanOrEqual(640)
+  // The same without a mouse, and a press on the head alone moves nothing.
+  await page.setViewportSize({width:1440,height:930})
+  await leader.getByRole('heading',{name:'Leader'}).click()
+  expect((await at()).x).toBe(spot.x)
+  await leader.getByRole('button',{name:'Move leader'}).press('Enter')
+  await leader.getByRole('group',{name:'Leader position'}).getByRole('button',{name:'Right'}).press('Enter')
+  expect((await at()).x+(await at()).width).toBe(1440)
+  await expect(leader.getByRole('group',{name:'Leader position'})).toHaveCount(0)
+})
+
 test('spending mode switches in place and drops options that need all-in',async({page,native})=>{
   createFleet(native.root)
   await native.trust(true)

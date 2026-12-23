@@ -14,7 +14,7 @@ import { Improve } from './Improve'
 import { Sheets } from './Sheets'
 import { BarredPage, Notices } from './Factories'
 import { Customize } from './Customize'
-import { numbered, placeOf, places, tabsOf, useLayout, type LayoutState, type Place } from './layout'
+import { numbered, placeOf, places, tabsOf, useLayout, type Layout, type LayoutState, type Place } from './layout'
 import { Mode } from './Mode'
 import { asks, want } from './Inbox'
 import { useLasting, stood } from './lasting'
@@ -150,6 +150,8 @@ function useLeft(now:number){
   },[])
   return seen&&now-seen>BREAK?seen:left
 }
+/** How large the leader is and where it floats, as far as this person chose it. */
+const placed=({leader,tall,low,spot}:Layout)=>({...leader&&{'--leader':leader+'px'},...tall&&{'--tall':tall+'px'},...low&&{'--low':low+'px'},...spot&&{'--x':spot[0]+'px','--y':spot[1]+'px'}}) as CSSProperties
 function Desktop(){
   const app=useSpool()
   const state=useLayout(),left=useLeft(app.now)
@@ -192,8 +194,8 @@ function Desktop(){
   return <Workers.Provider value={app.snapshot?.workers??{}}>
     {app.loading?<Spin text="Opening Spool…"/>:!app.session&&app.barred?<BarredPage app={app}/>:!app.session?
       app.page==='community'?<main className="publicView"><button className="link" onClick={()=>app.navigate('overview')}>← Back to Spool</button><Community app={app}/></main>:<Welcome app={app}/>:
-      <div className={'shell'+(app.panel?' showLeader':'')+(state.mini?' mini':'')+(state.layout.side==='left'?' leaderLeft':'')}
-        style={state.layout.leader?{'--leader':state.layout.leader+'px'} as CSSProperties:undefined}>
+      <div className={'shell'+(app.panel?' showLeader':'')+(state.mini?' mini':'')+({right:'',left:' leaderLeft',bottom:' leaderBottom',float:' leaderFloat'})[state.layout.side]}
+        style={placed(state.layout)}>
         <Navigation app={app} state={state} customize={customize}/>
         <div className="workbench"><Topbar app={app} state={state} leader={app.panel?hideLeader:showLeader}/>
           <Notices app={app}/>

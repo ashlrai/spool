@@ -28,7 +28,7 @@
      left, done or here is in front, what is used or to come is the lighter one behind.
      A provider's own dye goes into --thread-left. */
   --thread-width:4px;--thread-left:var(--brand);--thread-used:var(--tint-edge);--thread-low:#c9770c;
-  --rail:210px;--leader:324px;--bar:60px;--pad:32px;--page:1420px;
+  --rail:210px;--leader:324px;--tall:600px;--low:320px;--bar:60px;--pad:32px;--page:1420px;
   accent-color:var(--solid);
   text-rendering:optimizeLegibility;-webkit-font-smoothing:antialiased;
 }

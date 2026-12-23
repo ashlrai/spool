@@ -26,11 +26,15 @@ export const accents=['indigo','woad','verdigris','cochineal','walnut','graphite
 export type Accent=typeof accents[number]
 export type Theme='light'|'dim'|'dark'
 export const groupings={kind:'Kind',maker:'Maker',none:'Nothing'} as const
+/** Where the leader stands. */
+export const sides={left:'Left',right:'Right',bottom:'Bottom',float:'Floating'} as const
+export type Side=keyof typeof sides
 type Order<T>={order:T[];hidden:T[]}
-export type Layout={version:2;night:'dim'|'dark';prompts:string[];rail:'open'|'mini'|null;side:'left'|'right';leader:number|null;accent:Accent;roomy:boolean;
+export type Layout={version:2;night:'dim'|'dark';prompts:string[];rail:'open'|'mini'|null;side:Side;leader:number|null;tall:number|null;low:number|null;spot:[number,number]|null;accent:Accent;roomy:boolean;
   pool:Order<string>&{by:keyof typeof groupings;soon:boolean;used:boolean}
   nav:Order<Place>;tabs:Order<Page>;overview:Order<Panel>;resources:Order<Owner>&{grid:boolean;map:boolean}}
-export const leaderRange=[280,620] as const
+/** How wide the leader can be, how tall over the page, and how tall at the bottom. */
+export const leaderRange=[280,620] as const,tallRange=[360,900] as const,lowRange=[240,700] as const
 export const starters=['What should run next?','Which limits could block work?','Summarize this factory.']
 export const promptLimit=6
 const key='spool.layout'
@@ -61,13 +65,14 @@ function upgrade(v:Partial<Layout>):Partial<Layout>{
 const texts=(list:unknown)=>Array.isArray(list)?[...new Set(list)].filter((x):x is string=>typeof x==='string').slice(0,200):[]
 export function clean(value:unknown):Layout{
   const v=upgrade((value&&typeof value==='object'?value:{}) as Partial<Layout>)
-  const width=typeof v.leader==='number'&&Number.isFinite(v.leader)?v.leader:null
+  const size=(n:unknown,[least,most]:readonly number[])=>typeof n==='number'&&Number.isFinite(n)?Math.round(Math.min(most,Math.max(least,n))):null
+  const spot=Array.isArray(v.spot)&&v.spot.length===2&&v.spot.every(Number.isFinite)?v.spot:null
   const prompts=Array.isArray(v.prompts)?v.prompts.filter(x=>typeof x==='string').map(x=>x.slice(0,200)).slice(0,promptLimit):starters
   // Results come before the map now. Who never chose an order gets the new one.
   const overview=v.version!==2&&String(v.overview?.order)==='map,allowances,work'?{...v.overview,order:[...panels]}:v.overview
   return {
-    version:2,night:v.night==='dark'?'dark':'dim',prompts,rail:v.rail==='open'||v.rail==='mini'?v.rail:null,side:v.side==='left'?'left':'right',
-    leader:width===null?null:Math.round(Math.min(leaderRange[1],Math.max(leaderRange[0],width))),
+    version:2,night:v.night==='dark'?'dark':'dim',prompts,rail:v.rail==='open'||v.rail==='mini'?v.rail:null,side:Object.hasOwn(sides,String(v.side))?v.side!:'right',
+    leader:size(v.leader,leaderRange),tall:size(v.tall,tallRange),low:size(v.low,lowRange),spot,
     accent:accents.includes(v.accent as Accent)?v.accent as Accent:'indigo',roomy:v.roomy!==false,
     // Another pool has other accounts, so what this one does not know stays.
     pool:{order:texts(v.pool?.order),hidden:texts(v.pool?.hidden),by:Object.hasOwn(groupings,String(v.pool?.by))?v.pool!.by:'kind',soon:v.pool?.soon===true,used:v.pool?.used===true},
