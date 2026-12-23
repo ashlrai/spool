@@ -494,3 +494,14 @@ fn reserve_prunes_expired_receipts_and_keeps_recent_ones() {
     assert!(receipt(d.path(), last_end).exists());
     assert!(receipt(d.path(), at - 100_000 + 6_100).exists());
 }
+
+#[test]
+fn a_future_reading_says_how_far_ahead_it_is_and_how_to_recover() {
+    let (p, mut l, mut view) = fixture();
+    view.observed_at = 105;
+    let error = decide(&p, &mut l, &view, 100, true).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "Claude usage reading is 5 seconds in the future; check the clock and take a new reading"
+    );
+}
