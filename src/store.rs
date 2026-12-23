@@ -396,6 +396,17 @@ fn workers(call: &Value) -> impl Iterator<Item = &str> {
     ids.filter_map(Value::as_str)
 }
 
+/// A time for a person. No countdown, because a job that waits keeps this text.
+fn clock(until: u64, at: u64) -> String {
+    let (days, minutes) = ((until - at) / 86_400, until / 60 % 1_440);
+    let day = if days > 0 {
+        format!(" in {days}d")
+    } else {
+        String::new()
+    };
+    format!("{:02}:{:02} UTC{day}", minutes / 60, minutes % 60)
+}
+
 impl Ledger {
     pub fn paused_until(&self, group: &str, at: u64) -> Option<u64> {
         let claim = self.claude_offer.as_ref().and_then(|o| o.hold(group, at));
@@ -570,7 +581,7 @@ impl Ledger {
                 r.group
             );
             if let Some(until) = self.paused_until(&r.group, at) {
-                anyhow::bail!("group {} paused until {until}", r.group);
+                anyhow::bail!("group {} paused until {}", r.group, clock(until, at));
             }
             let count = active.entry(r.group.clone()).or_default();
             ensure!(*count < g.slots, "no free slots in {}", r.group);
@@ -884,6 +895,10 @@ impl Record {
         if let Some(stage) = self.uncertain_stage() {
             out["stage"] = json!(stage);
         }
+        if self.status == "failed" {
+            // Only its log says what went wrong.
+            out["more"] = json!(format!("spool trace {}", self.id));
+        }
         out
     }
 }
@@ -1196,7 +1211,16 @@ mod tests {
         l.pause_group(&p, "alias", None, 105);
         let mut l: Ledger = serde_json::from_slice(&serde_json::to_vec(&l)?)?;
         assert_eq!(l.paused_until("account", 899), Some(900));
-        assert!(l.stage_at(&p, &["alias".into()], 899).is_err());
+        // People read this, also with a job that waits.
+        for (until, said) in [(900, "00:15 UTC"), (900 + 2 * 86_400, "00:15 UTC in 2d")] {
+            let mut l = l.clone();
+            l.cooldowns.insert("account".into(), until);
+            let refused = l.stage_at(&p, &["alias".into()], 899).unwrap_err();
+            assert_eq!(
+                refused.to_string(),
+                format!("group account paused until {said}")
+            );
+        }
         l.stage_at(&p, &["backup".into()], 899)?;
         assert_eq!(l.spent["account"], 1);
         assert_eq!(l.paused_until("account", 900), None);
