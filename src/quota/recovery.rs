@@ -766,6 +766,7 @@ mod tests {
                         role: "writer".into(),
                         total_units: 3,
                         until: None,
+                        first: false,
                     },
                 );
             }

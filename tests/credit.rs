@@ -352,3 +352,54 @@ fn a_job_that_began_with_a_credit_ends_with_it() {
     assert!(fine && said["status"] == "verified", "{said}");
     assert_eq!(f.calls(), 2);
 }
+
+#[test]
+fn the_next_monthly_credit_is_asked_for_once_it_should_be_there() {
+    let f = Fixture::new();
+    let came = ["credit", "anthropic", "--came"];
+    assert!(!f.cli(&came).0);
+    let entry = || {
+        let all = f.cli(&["inbox"]).1["entries"].clone();
+        let mut all = all.as_array().unwrap().clone().into_iter();
+        all.find(|entry| entry["kind"] == "credit")
+    };
+    let enter = [
+        "credit",
+        "anthropic",
+        "--left",
+        "0",
+        "--of",
+        "2",
+        "--monthly",
+    ];
+    assert!(f.cli(&[&enter[..], &["--next", "4"]].concat()).0);
+    assert_eq!(entry(), None);
+
+    // The day has come.
+    let ended = now() - 60;
+    let path = f.0.path().join(".spool/capacity.json");
+    let mut ledger: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    ledger["usage"]["anthropic-grant"]["credit"]["ends_at"] = json!(ended);
+    fs::write(&path, ledger.to_string()).unwrap();
+    let asks = entry().unwrap();
+    assert_eq!(asks["ask"], "Is Anthropic's credit there again?");
+    assert_eq!(asks["answers"][0]["label"], "Yes, $4.00");
+    let id = asks["id"].as_str().unwrap();
+    let (fine, said) = f.cli(&["inbox", "answer", id, "came"]);
+    assert!(fine, "{said}");
+    assert_eq!(entry(), None);
+    let ledger: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let credit = &ledger["usage"]["anthropic-grant"]["credit"];
+    assert_eq!(
+        (&credit["left"], &credit["of"]),
+        (&json!(4_000_000), &json!(4_000_000))
+    );
+    assert_eq!(credit["ends_at"], ended + 30 * DAY);
+    // There is something left, so nothing came in its place.
+    let (fine, said) = f.cli(&came);
+    assert!(!fine);
+    assert!(
+        said["error"].as_str().unwrap().contains("not used up"),
+        "{said}"
+    );
+}
