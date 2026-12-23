@@ -319,6 +319,16 @@ class PeerSetupTests(unittest.TestCase):
         self.assertEqual(self.worker.read_bytes(), OLD)
         self.assertEqual(set(self.folder.iterdir()), {self.worker, self.backup})
 
+    def test_conflicting_backup_leaves_the_fence_alone(self):
+        self.prior()
+        fence = self.fence(b"old fence", b"old fence")
+        self.backup.write_bytes(b"existing")
+        self.call("changed", BEFORE, PAYLOAD)
+        self.assertEqual(fence.read_bytes(), b"old fence")
+        self.assertEqual(self.backup.read_bytes(), b"existing")
+        self.assertEqual(self.worker.read_bytes(), OLD)
+        self.assertEqual(set(self.folder.iterdir()), {self.worker, self.backup, fence})
+
     def test_changed_directory_does_not_redirect_or_leave_an_install(self):
         self.folder.mkdir()
         displaced = self.home / "displaced"

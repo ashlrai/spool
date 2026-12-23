@@ -264,6 +264,11 @@ def setup(worker_sha256, expected, payload_hex):
         unchanged(expected == (old or "absent") and (stale or old != worker_sha256))
         if works():
             return "busy", None, None
+        if previous and old != worker_sha256:
+            backup_name = f".worker-{old}.bak"
+            # An interrupted upgrade leaves a valid backup. Reuse only an exact copy.
+            saved = read(folder, backup_name)
+            unchanged(saved is None or saved[1] == previous[1])
         if stale:
             # First, so that a new worker never meets an old one.
             data = bytes.fromhex(fence_hex)
@@ -272,10 +277,6 @@ def setup(worker_sha256, expected, payload_hex):
         if old == worker_sha256:
             return "upgraded", old, old
         if previous:
-            backup_name = f".worker-{old}.bak"
-            # An interrupted upgrade leaves a valid backup. Reuse only an exact copy.
-            saved = read(folder, backup_name)
-            unchanged(saved is None or saved[1] == previous[1])
             if saved is None or saved[0][2] & 0o077:
                 # Other accounts must not read the old worker through a loose copy.
                 backup = publish(folder, backup_name, previous[1], saved, guard)
