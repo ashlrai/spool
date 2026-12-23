@@ -138,6 +138,7 @@ def connected(token, workspace, target, labels=None, *, posting=False):
           and info.get("is_archived") is False and info.get("is_ext_shared") is False
           and not any(info.get(key) for key in ("is_shared", "is_org_shared", "is_pending_ext_shared",
                                                 "pending_shared", "pending_connected_team_ids",
+                                                "connected_team_ids", "connected_limited_team_ids",
                                                 "is_im", "is_mpim")), "channel_not_approved")
     _label(labels, "channel_name", info.get("name"))
     if posting:
