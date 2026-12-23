@@ -8,6 +8,16 @@ each agent did in the last hour, and how it ended.
   <img src="images/live.webp" alt="The Live page of the app. Three agents are working. A chart shows the last hour of every agent, with jobs handed from one Devin to another and from Grok to Antigravity.">
 </picture>
 
+**Home** shows the same as a loop:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/loop-dark.svg">
+  <img src="images/loop.svg" width="420" alt="The endless loop of Spool with a bead for each model at work, with its mark and how many jobs it has. Below it stand the agents that wait. The ring around each is as long as what is left of its limit.">
+</picture>
+
+A thread runs through it while somebody works. Beside it stand those who wait, each in a
+ring as long as what is left of its limit.
+
 - **The timeline** has a row for each agent and reaches back up to a day. A solid bar
   passed its check, a hatched one failed it, a pale one ended without a change. A line
   between two bars means that another agent took over.

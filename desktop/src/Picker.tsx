@@ -1,11 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { Check, ChevronDown, Search } from 'lucide-react'
-import { arranged, helpFor, resting, said, standing, usedUp } from './accounts'
+import { arranged, helpFor, resting, roughly, said, standing, usedUp } from './accounts'
 import { Brand } from './brands'
 import { why } from './inventory'
 import type { LayoutState } from './layout'
-import { limitedUntil, soloWriters, stateForMore, usesOf, workerName, workerState } from './model'
-import type { Account, Asked, Model, Snapshot, Way } from './types'
+import { limitedUntil, soloWriters, stateForMore, usesOf, workerName } from './model'
+import type { Account, Asked, Model, Snapshot, Way, Worker } from './types'
 import { Mark, openDialog } from './ui'
 import type { App } from './useSpool'
 
@@ -30,26 +30,30 @@ export function Who({mark,name,way,size}:{mark?:string|null;name:string;way:{eff
   return <><Brand id={mark??'local'} size={size}/><b>{name}</b>{manner(way)&&<span>{manner(way)}</span>}</>
 }
 
-const works=['Working','Ready','Busy','Not checked','No reading','Unknown','Unverified']
+const works=['Ready','Busy','Not checked','No reading','Unknown','Unverified']
+/** An agent as the leader finds it. It has a place beside the jobs, and one that gets no jobs still answers. */
+const leading=(w:Worker):Worker=>({...w,off:false,blocked:w.leader_blocked??null})
 /** Why a model cannot answer now, and when it can. Nothing, if it can. */
 export function obstacle(s:Snapshot,{a,m,way:{worker}}:Choice,now:number){
-  const w=s.workers[worker],state=w&&workerState(s,worker,w)
-  // One that still works on its last job has no room for a question either. The limit of another model does not count.
+  const w=s.workers[worker]&&leading(s.workers[worker])
+  // The limit of another model does not count.
   const out=a.limits.filter(l=>l.state==='used_up'&&(l.id===m.window||(l.only_for?.includes(worker)??!a.models!.some(x=>x.window===l.id))))
   if(out.length)return usedUp(Math.max(...out.map(l=>l.resets_at??0)),now)
-  return w?hindrance(s,worker,state,works,now):'turned off'
+  return w?hindrance(s,worker,w,works,now):'turned off'
 }
-function hindrance(s:Snapshot,id:string,state:string,able:string[],now:number){
-  const w=s.workers[id]
+function hindrance(s:Snapshot,id:string,w:Worker,able:string[],now:number){
+  const state=stateForMore(s,w)
   if(state==='Limited')return usedUp(limitedUntil(s,w),now)
-  return able.includes(state)?'':state==='Off'?'turned off':state==='Needs sign-in'?'signed out':why(s,id,w,state)[0]??state.toLowerCase()
+  return able.includes(state)?'':state==='Needs sign-in'?'signed out':why(s,id,w,state)[0]??state.toLowerCase()
 }
-/** Whom Auto would ask now, in this order, and why it passes over the others. The engine
- * decides it the same way, once it has read the limits and checked the sign-ins again. */
+/** Whom Auto would ask now, in this order, why it passes over the others, and who of them is
+ * back first. The engine decides it the same way, once it has read the limits and checked the
+ * sign-ins again. */
 export function order(s:Snapshot,leaders:string[],now:number){
-  const all=leaders.map(id=>({name:usesOf(id)?.name??workerName(id),
-    why:hindrance(s,id,stateForMore(s,s.workers[id]),['Ready','Not checked','Unknown','Unverified'],now)}))
-  return {next:[...new Set(all.filter(x=>!x.why).map(x=>x.name))],passed:all.filter(x=>x.why)}
+  const all=leaders.map(id=>{const w=leading(s.workers[id]);return {name:usesOf(id)?.name??workerName(id),
+    why:hindrance(s,id,w,['Ready','Not checked','Unknown','Unverified'],now),until:limitedUntil(s,w)??0}})
+  const passed=all.filter(x=>x.why),[first]=passed.filter(x=>x.until>now).sort((x,y)=>x.until-y.until)
+  return {next:[...new Set(all.filter(x=>!x.why).map(x=>x.name))],passed,back:first?first.name+' is back in '+roughly(first.until-now)+'.':''}
 }
 
 /** Whom this person asks in this factory: Spool picks, or it is the last of their own choices.
