@@ -82,6 +82,8 @@ struct Project<'a> {
     /// What each way to install packages read. The next check that needs the same
     /// ones gets a copy.
     installed: BTreeMap<Vec<String>, Installed>,
+    /// Install commands that already failed, so later checks do not run them again.
+    failed_first: BTreeMap<(Vec<String>, Vec<String>), (String, String)>,
 }
 
 #[derive(Clone)]
@@ -370,6 +372,7 @@ impl<'a> Project<'a> {
             left: vec![],
             install: vec![],
             installed: BTreeMap::new(),
+            failed_first: BTreeMap::new(),
         }
     }
 
@@ -651,6 +654,10 @@ impl<'a> Project<'a> {
         }
         let line = group.run.join(" ");
         eprintln!("Trying {line}");
+        let fail_key = (!group.first.is_empty()).then(|| (group.first.clone(), group.env.clone()));
+        if let Some(failed) = fail_key.as_ref().and_then(|k| self.failed_first.get(k)) {
+            return Ok(Some(failed.clone()));
+        }
         let mut kept = Kept::take(room.memory, &group.id, &[])?;
         // From nothing, or what an earlier try built would not be opened again.
         Kept::clear(&kept.dir, Path::new(""), &Files::new(), &[])?;
@@ -726,7 +733,13 @@ impl<'a> Project<'a> {
                 false if built => "It fails here, even with every file".into(),
                 false => format!("{} fails here", group.first.join(" ")),
             };
-            Some((why, end(&said)))
+            let drop = (why, end(&said));
+            if !built
+                && let Some(key) = fail_key
+            {
+                self.failed_first.insert(key, drop.clone());
+            }
+            Some(drop)
         } else if reads && files.keys().any(own) && !seen.iter().any(own) {
             Some((
                 "It passes without opening any of the code here".into(),

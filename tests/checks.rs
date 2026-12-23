@@ -777,6 +777,39 @@ fn a_first_plan_installs_packages_once_for_all_that_it_tries() {
 }
 
 #[test]
+fn a_first_plan_tries_a_failing_install_once() {
+    let scripts: serde_json::Map<_, _> = (0..12)
+        .map(|n| (format!("test:{n}"), json!("cat a.js")))
+        .collect();
+    let package = json!({"scripts": scripts, "devDependencies": {"tool": "1"}});
+    let repo = Repo::plain(&[
+        ("package.json", &package.to_string()),
+        ("package-lock.json", "{}\n"),
+        ("a.js", "\n"),
+    ]);
+    let count = repo.0.path().join("installs");
+    repo.program(
+        "npm",
+        &format!(
+            "#!/bin/sh\ncase $* in --version) exit ;; esac\necho x >> '{}'\necho offline\nexit 1\n",
+            count.display()
+        ),
+    );
+    let (ok, said) = repo.check(&["--write"]);
+    assert!(ok && said["status"] == "nothing found", "{said}");
+    assert_eq!(installs(&repo), 1);
+    let left_out = said["left_out"].as_array().unwrap();
+    assert_eq!(left_out.len(), 12, "{said}");
+    for n in 0..12 {
+        assert_eq!(
+            left(&said, &format!("npm run test:{n}")),
+            "npm ci fails here"
+        );
+    }
+    assert_eq!(left_out[0]["end"], "offline");
+}
+
+#[test]
 fn only_a_build_can_be_used_by_another_group() {
     let group = |id| json!({"id":id,"run":["true"],"needs":["*"]});
     for (field, value) in [("keep", json!(["out"])), ("from", json!("gone"))] {
