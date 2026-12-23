@@ -1,7 +1,7 @@
 import { useState, type FormEvent, type ReactNode } from 'react'
 import { ArrowRight, ChevronRight, Copy } from 'lucide-react'
 import { Bars, type Bar } from './Bars'
-import { count, elapsed, formatNum, looks } from './model'
+import { count, elapsed, formatNum } from './model'
 import { Phrase } from './Reading'
 import type { Issue, Operation } from './types'
 import { useReport, type Report } from './useReport'
@@ -197,8 +197,11 @@ export function Improve({app}:{app:App}){
       <Changes label="Refused" says={shown.refusals.length?'The reason goes into the next request, so that the same idea does not come back.':'Nothing has been refused.'} rows={shown.refusals} now={app.now} refused/>
       {shown.issues&&<section aria-label="Issues"><div className="sectionHead"><h2>Issues</h2><span className="secondary">{shown.issues.open.length}</span></div>
         {shown.issues.why&&<p className="caption warnText">{shown.issues.why}</p>}
-        <ul className="imList">{shown.issues.open.map(item=><li key={item.id} className="imIssue"><b>{item.title}</b><small>#{item.id}</small>
-          <span>{item.by&&<WorkerLabel id={item.by}/>}<span>{item.status}</span><Phrase app={app} text={looks(item)}/></span></li>)}</ul>
+        <ul className="imList">{shown.issues.open.map(item=><li key={item.id}><details>
+          <summary>{item.by?<ChevronRight size={14}/>:<i/>}<b>{item.title}</b><small>#{item.id}</small>
+            <span className="imStands">{item.by&&<WorkerLabel id={item.by}/>}<span title={item.status}>{item.status}</span></span></summary>
+          {item.by&&<p>{item.status} <Phrase app={app} text={[item.session&&'[session]('+item.session+')',
+            item.pull&&'[pull request '+item.pull.split('/').pop()+']('+item.pull+')'].filter(Boolean).join(', ')}/></p>}</details></li>)}</ul>
       </section>}
     </>}
     {shown&&<form className="imForm" onSubmit={send}>

@@ -1,5 +1,5 @@
 import names from './labels.json' with { type:'json' }
-import type { ExecutionTarget, Issue, Job, Page, Reading, Snapshot, Worker } from './types'
+import type { ExecutionTarget, Job, Page, Reading, Snapshot, Worker } from './types'
 
 // The item in the menu bar reads the same file, so both use the same names.
 const {workers:providers,meters:labels}: Record<string,Record<string,string>> = names
@@ -92,8 +92,6 @@ export function currentJobs(s:Snapshot){
 export const allWork=(s:Snapshot)=>[...s.queue.jobs,...s.queue.away??[]]
 /** How much of it goes on. The queue counts only its own. */
 export const countAtWork=(s:Snapshot)=>(s.queue.counts.running??0)+(s.queue.away??[]).filter(j=>j.status==='running').length
-/** Where to look at such a job, as links. */
-export const looks=({session,pull}:Issue)=>[session&&'[session]('+session+')',pull&&'[pull request '+pull.split('/').pop()+']('+pull+')'].filter(Boolean).join(', ')
 /** The jobs an agent works on. An open call names its agents. Between calls, while checks run,
  * a job still belongs to its last writer, or to the one its route starts with. */
 export function jobsOf(s:Snapshot,id:string){

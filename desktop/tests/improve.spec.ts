@@ -284,8 +284,10 @@ test('a session in the cloud is one more agent at work, and says where to look',
   await now.getByRole('button',{name:'Claude · Cloud, Improve mean, checks, 5m. Show how it stands'}).click()
   const sheet=page.getByRole('dialog',{name:'Improve mean 2'})
   await expect(sheet).toContainText('The checks on GitHub have not finished.')
-  await expect(sheet.getByRole('button',{name:'session'})).toHaveAttribute('title','Copy '+session.url)
-  await expect(sheet.getByRole('button',{name:'pull request 51'})).toHaveAttribute('title','Copy '+url+51)
+  // The app opens no browser, so a link is copied.
+  await expect(sheet.getByRole('button',{name:'Copy link to session'})).toBeVisible()
+  await sheet.getByRole('button',{name:'Copy link to pull request'}).click()
+  await expect(sheet.getByRole('button',{name:'Copied'})).toHaveText('Copy link to pull request')
   await page.keyboard.press('Escape')
   await visit(page,'Claude · Cloud')
   const agent=page.getByRole('dialog',{name:'Claude · Cloud'})
@@ -295,7 +297,9 @@ test('a session in the cloud is one more agent at work, and says where to look',
   await expect(page.getByRole('row',{name:/^Improve mean/})).toHaveCount(3)
   await visit(page,'Improve')
   await expect(list(page,'Issues',/#41/)).toContainText('Claude · CloudA session works on it.')
-  await expect(list(page,'Issues',/#42/).getByRole('button')).toHaveText(['session','pull request 51'])
+  await list(page,'Issues',/#42/).click()
+  await expect(list(page,'Issues',/#42/).getByRole('button',{name:'session'})).toHaveAttribute('title','Copy '+session.url)
+  await expect(list(page,'Issues',/#42/).getByRole('button',{name:'pull request 51'})).toHaveAttribute('title','Copy '+url+51)
   // Somebody on GitHub is no agent, whatever they are called there.
   await expect(list(page,'Issues',/#43/)).toContainText('@dev-claudeIt is a draft.')
   await expect(list(page,'Issues')).toHaveCount(3)

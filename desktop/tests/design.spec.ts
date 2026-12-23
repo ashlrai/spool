@@ -24,7 +24,7 @@ type Breaks=Record<string,{rule:Rule;where:string;say:string}>
 // A new view begins with what the parts it uses still break.
 const today:Record<string,Partial<Record<Rule,number>>>={
   Frame:{size:16, weight:9, distance:33, press:2},
-  Home:{size:13, weight:15, distance:30, press:2},
+  Home:{size:12, weight:14, distance:30, press:2},
   Live:{size:9, weight:7, distance:17, rows:1, box:1, press:3},
   Queue:{size:8, weight:5, contrast:1, distance:19, rows:1, press:1},
   Changes:{size:4, weight:2, distance:11, press:1},
@@ -37,7 +37,7 @@ const today:Record<string,Partial<Record<Rule,number>>>={
   'Shared memory':{size:8, weight:5, distance:13, filled:1, press:1},
   Network:{size:14, weight:4, contrast:1, distance:27, press:2},
   Analytics:{size:11, weight:13, distance:38, line:1, press:8},
-  Improve:{size:19, weight:10, distance:34, line:1, filled:1},
+  Improve:{size:19, weight:9, distance:34, line:1, filled:1},
   Updates:{size:20, weight:9, contrast:1, distance:44, filled:2, press:3},
   Contribute:{size:6, weight:2, contrast:1, distance:14, line:1},
   'Sign-ins':{size:9, weight:5, distance:17},
@@ -52,6 +52,7 @@ const today:Record<string,Partial<Record<Rule,number>>>={
   Search:{size:4, distance:15, cut:1},
   'Queue controls':{size:1, weight:1, distance:8},
   Job:{size:6, weight:2, distance:14},
+  Session:{size:5, weight:1, distance:13},
   Notes:{size:4, weight:2, contrast:1, distance:15},
   Trace:{size:10, weight:6, distance:26},
   Patch:{size:3, weight:2, distance:22},
@@ -81,6 +82,7 @@ const all:[name:string,part:string,open:(page:Page)=>Promise<void>][]=[
   ['Search',dialog,page=>press(page,'Search and commands')],
   ['Queue controls',dialog,page=>press(page,'Stop')],
   ['Job',dialog,page=>visit(page,'fix-the-rounding')],
+  ['Session',dialog,page=>visit(page,'invoices 387')],
   ['Notes',dialog,then('fix-the-rounding',/^Notes/)],
   ['Trace',dialog,then('fix-the-rounding','Trace')],
   ['Patch',dialog,then('fix-the-rounding','Patch')],
@@ -206,17 +208,19 @@ async function look(part:string):Promise<Breaks>{
   }
 
   for(const {e,says,at} of texts){
+    let right=at.right
     for(let a:Element|null=e;a&&a!==document.body;a=a.parentElement){
       const s=css(a), box=a.getBoundingClientRect()
       if(/auto|scroll/.test(s.overflow))break
       if(s.overflow==='visible'||at.right<=box.right+1&&at.bottom<=box.bottom+2)continue
       if(!e.closest('[title]')&&!a.querySelector('[title]'))note('cut',e,'is cut and has no title',says)
+      right=box.right
       break
     }
     const x=at.left+Math.min(at.width/2,20), y=at.top+at.height/2, front=document.elementsFromPoint(x,y)
     const cover=front.slice(0,Math.max(0,front.findIndex(h=>h.contains(e)||e.contains(h)))).find(h=>rgb(css(h).backgroundColor)[3]>.1)
     if(cover)note('cut',e,'is behind '+where(cover),says)
-    if(at.right>innerWidth+1)note('cut',e,'leaves the window',says)
+    if(right>innerWidth+1)note('cut',e,'leaves the window',says)
   }
   for(const e of within('*'))if(/auto|scroll/.test(css(e).overflowX)&&e.scrollWidth>e.clientWidth+1&&!e.matches('pre,textarea,input,.diff'))note('cut',e,`scrolls sideways by ${e.scrollWidth-e.clientWidth} px in ${innerWidth}`)
 

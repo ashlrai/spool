@@ -3,7 +3,7 @@ import { ArrowRight, Check, ChevronRight, Clipboard, Copy, Download, FileDiff, G
 import { Brand } from './brands'
 import { inventory, isCredit, kinds, linksOf, nodeStates, ownLimit, readAt, ties, why } from './inventory'
 import { numbered, placeOf, places } from './layout'
-import { absolute, allWork, count, currentJobs, duration, elapsed, formatNum, jobSays, jobsOf, jobTitle, lastUsed, looks, meterName, modelName, named, otherCapabilities, outdated, percent, plain, pretty, readingValid, recent, runName, running, shortId, targetLabel, targetReady, tones, until, views, waits, workerName, workerState } from './model'
+import { absolute, allWork, count, currentJobs, duration, elapsed, formatNum, jobSays, jobsOf, jobTitle, lastUsed, meterName, modelName, named, otherCapabilities, outdated, percent, plain, pretty, readingValid, recent, runName, running, shortId, targetLabel, targetReady, tones, until, views, waits, workerName, workerState } from './model'
 import { hostIn, hostName, loginOf } from './names'
 import { KeySheet } from './Keys'
 import { RowMark } from './Resources'
@@ -13,7 +13,7 @@ import { CheckRow, Detail, Dot, Empty, Host, JobName, Kbd, Modal, Spin, State, S
 import { PhoneAccess } from './Phone'
 import { NoteBar, NoteList, ReviseBar, takesNotes, useNotes } from './Notes'
 import { TraceView } from './Trace'
-import { Markdown, Phrase } from './Reading'
+import { Markdown } from './Reading'
 import type { App } from './useSpool'
 import type { Case, Challenge, Details, Issue, Job, Page, Sheet, TopologyReport } from './types'
 
@@ -177,15 +177,16 @@ function JobSheet({app,job:j,diff,focus}:{app:App;job:Job;diff:boolean;focus?:st
 
 /** A job that a session does on its maker's computers. What Spool knows of it is on GitHub. */
 function SessionSheet({app,job:j,issue}:{app:App;job:Job;issue:Issue}){
-  const {calling:c}=j
+  const {calling:c}=j,[copied,setCopied]=useState('')
   return <Modal app={app} own title={jobTitle(j.id)}>
     <div className="body">
       <div className="jobMeta"><Status state={j.status}/><WorkerLabel id={j.writer}/><span>{c?'writing, '+duration(app.now-c.at):elapsed(j.updated_at,app.now)}</span></div>
       <p className="hint">{issue.status}</p>
       <Detail label={'Issue '+issue.id}>{issue.title}</Detail>
-      <Detail label="Look at"><Phrase app={app} text={looks(issue)||'Its maker has not said where it is.'}/></Detail>
     </div>
-    <div className="modalActions"><button className="btn" onClick={app.close}>Close</button></div>
+    <div className="modalActions">{([['session',issue.session],['pull request',issue.pull]] as const).map(([what,url])=>url&&
+      <button className="btn" key={what} onClick={async()=>{if(await app.copy(url))setCopied(what)}}>
+        {copied===what?<Check size={14} aria-label="Copied"/>:<Copy size={14}/>}Copy link to {what}</button>)}</div>
   </Modal>
 }
 

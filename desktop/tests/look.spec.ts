@@ -142,7 +142,8 @@ test('a session in the cloud goes on without the queue, and one that has nothing
   expect(await moves(page)).toBe(true)
   await beads(page).click()
   // Its maker may not have said yet where it is.
-  await expect(page.getByRole('dialog',{name:'Improve mean 1'})).toContainText('Its maker has not said where it is.')
+  await expect(page.getByRole('dialog',{name:'Improve mean 1'})).toContainText('A session works on it.')
+  await expect(page.getByRole('dialog').getByRole('button')).toHaveText([''])
   await page.keyboard.press('Escape')
   snapshot.queue.away=[]
   await page.getByRole('button',{name:'Refresh usage and probes'}).click()
