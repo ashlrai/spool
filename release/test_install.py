@@ -1606,6 +1606,20 @@ class UpdateTests(unittest.TestCase):
                 updater.receive(folder)
         self.assertEqual(list(folder.iterdir()), [])
 
+    def test_receive_rejects_duplicate_parcel_file_names(self):
+        folder = self.home / "parcel"
+        folder.mkdir()
+        cases = (
+            b'{"files": [["asset.bin", 4], ["asset.bin", 4]]}\nabcdabcd',
+            b'{"files": [["asset.bin", 4], ["ASSET.BIN", 4]]}\nabcdabcd',
+        )
+        for raw in cases:
+            with self.subTest(raw=raw), patch.object(updater, "PARCEL", None), \
+                 patch.object(updater.sys, "stdin", io.TextIOWrapper(io.BytesIO(raw))):
+                with self.assertRaisesRegex(updater.Stop, "invalid_metadata"):
+                    updater.receive(folder)
+        self.assertEqual(list(folder.iterdir()), [])
+
     def test_malformed_release_metadata_reports_invalid_metadata(self):
         repo = {"id": updater.REPO_ID, "full_name": updater.REPO,
                 "private": False, "default_branch": "main"}

@@ -1807,11 +1807,14 @@ def receive(folder):
     parcel = parse(sys.stdin.buffer.readline())
     files = parcel.get("files") if isinstance(parcel, dict) else None
     require(isinstance(files, list) and len(files) <= 32, "invalid_metadata")
+    seen = set()
     for item in files:
         require(isinstance(item, list) and len(item) == 2
                 and isinstance(item[0], str) and item[0] not in (".", "..")
                 and re.fullmatch("[A-Za-z0-9._-]+", item[0])
+                and item[0].casefold() not in seen
                 and type(item[1]) is int and 0 < item[1] <= 192 * MIB, "invalid_metadata")
+        seen.add(item[0].casefold())
     require(shutil.disk_usage(folder).free > 2 * sum(size for _, size in files) + 256 * MIB, "disk_full")
     for name, size in files:
         with (folder / name).open("xb") as file:
