@@ -134,10 +134,9 @@ def connected(token, workspace, target, labels=None, *, posting=False):
     info = response.get("channel")
     check(isinstance(info, dict) and info.get("id") == target and info.get("is_member") is True
           and info.get("is_archived") is False and info.get("is_ext_shared") is False
-          and not info.get("is_shared") and not info.get("is_org_shared")
-          and not info.get("is_pending_ext_shared")
-          and not info.get("pending_shared") and not info.get("pending_connected_team_ids")
-          and not info.get("is_im") and not info.get("is_mpim"), "channel_not_approved")
+          and not any(info.get(key) for key in ("is_shared", "is_org_shared", "is_pending_ext_shared",
+                                                "pending_shared", "pending_connected_team_ids",
+                                                "is_im", "is_mpim")), "channel_not_approved")
     _label(labels, "channel_name", info.get("name"))
     if posting:
         # Bind the sender and a recent lower bound from Slack's clock in
