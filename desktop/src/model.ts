@@ -18,9 +18,9 @@ export function learnNames(s:Snapshot|null){
 }
 export const usesOf=(id:string)=>known.get(id)??undefined
 /** What an agent works with. Without that, its own name has to tell it from the others of its account. */
-export function worksWith(id:string){
-  const uses=usesOf(id)
-  return uses?.title??workerName(id)+(uses?', model not known yet':'')
+export function worksWith(id:string,account?:string|null){
+  const uses=usesOf(id),own=workerName(id)
+  return uses?.title??(!uses?own:account?.startsWith(own)?uses.name:own+', model not known yet')
 }
 /** The name of an agent in its pool. Several of one kind say which they are: "devin-air" is Devin · Air, and "studio-qwen" is Qwen · Studio. */
 export function ownName(id:string){

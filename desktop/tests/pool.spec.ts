@@ -49,21 +49,21 @@ const runs:Record<string,Partial<Worker>>={claude:{uses:uses('Opus 5.6','high')}
 const worker=(id:string,peer:string|null=null)=>({state:'eligible',peer,blocked:null,probe:true,model:null,channel:null,capabilities:[],context_bytes:4096,slot_limit:1,units:1,observation:null,billing:'subscription',
   funding:{free_slots:1,funded:1,paused:false,spend_by:null,next_hour:null,limiting_groups:[],limiting_windows:[]},
   provider:id.split('-')[0],group:id.split('-')[0],windows:[]}) as unknown as Worker
-type Options={accounts?:Account[]|null;layout?:object;workers?:Record<string,Partial<Worker>>;busy?:string}
+type Options={accounts?:Account[]|null;layout?:object;workers?:Record<string,Partial<Worker>>;busy?:string|string[]}
 async function open(page:Page,{accounts=all,layout,workers={},busy}:Options={}){
   const token='a'.repeat(64),pool_sha256='b'.repeat(64),errors:string[]=[]
-  const ids=[...new Set((accounts??[]).flatMap(a=>a.workers))]
+  const ids=[...new Set((accounts??[]).flatMap(a=>a.workers))],works=[busy??[]].flat().map((id,i)=>({id,job:'parser-'+(42+i)}))
   const snapshot={
     pool_sha256,as_of:now,all_in:true,live:false,status:'ok',message:'',next:'',pending_reservations:0,...(accounts&&{accounts}),
     model_sources:[],recovery_windows:[],collectors:{},disabled_workers:{},mix:{calls:{}},actions:{},eligible_actions:{},windows:{'grok-week':{kind:'observed'}},
     groups:Object.fromEntries(ids.map(id=>[worker(id).group,{active:0,slots:1,used:431,limit:id.startsWith('devin')?10000:4294967295,blocked:null}])),
     workers:Object.fromEntries(ids.map(id=>[id,{...worker(id),account:accounts?.find(a=>a.workers.includes(id)&&a.kind!=='Local model')?.name??null,...runs[id],...workers[id]}])),
-    queue:{counts:{running:busy?1:0},all_counts:{},units:0,consumer_active:!!busy,stopping:false,paused:false,other_pool_pending:0,unreadable:0,ready_plans:0,last_verified_at:null,
-      jobs:busy?[{id:'parser-42',run:'q-parser-42',priority:0,status:'running',action:null,writer:busy,handoffs:0,units:1,submitted_ns:0,updated_at:now,pending:false,binding:null,candidate_sha256:null,
-        evidence_recorded:false,learned:false,reason:null,pool_sha256,calling:{workers:[busy],role:'writer',step:1,at:now}}]:[]},
+    queue:{counts:{running:works.length},all_counts:{},units:0,consumer_active:!!busy,stopping:false,paused:false,other_pool_pending:0,unreadable:0,ready_plans:0,last_verified_at:null,
+      jobs:works.map(({id,job},i)=>({id:job,run:'q-'+job,priority:0,status:'running',action:null,writer:id,handoffs:0,units:1,submitted_ns:0,updated_at:now,pending:false,binding:null,candidate_sha256:null,
+        evidence_recorded:false,learned:false,reason:null,pool_sha256,calling:{workers:[id],role:'writer',step:1,at:now+i}}))},
   } as unknown as Snapshot
-  const activity:Activity={as_of:now,since:now-900,unreadable:0,truncated:false,hands_stopped:false,runs:busy?[{run:'q-parser-42',job:'parser-42',status:'running',units:0,marks:[],
-    calls:[{worker:busy,role:'writer',step:1,start:now-75,end:null,elapsed_ms:null,notes:0,outcome:'working'}]}]:[]}
+  const activity:Activity={as_of:now,since:now-900,unreadable:0,truncated:false,hands_stopped:false,runs:works.map(({id,job})=>({run:'q-'+job,job,status:'running',units:0,marks:[],
+    calls:[{worker:id,role:'writer',step:1,start:now-75,end:null,elapsed_ms:null,notes:0,outcome:'working'}]}))}
   page.on('pageerror',e=>errors.push(e.message))
   await page.clock.setFixedTime(now*1000)
   await page.exposeFunction('poolFixture',({request:r}:{request:Operation})=>
@@ -358,6 +358,18 @@ for(const [busy,text] of [['codex','Codex subscriptionGPT-6.1-Sol extra high, fa
   expect(await cutOff(label.locator('b,small'))).toEqual([])
   await now.getByRole('button',{name:/Show its steps$/}).click()
   await expect(page.getByRole('dialog')).toContainText('parser-42')
+})
+
+test('who works now, on what and for how long are three columns, and nothing in them is cut off',async({page})=>{
+  await page.setViewportSize({width:1280,height:1400})
+  await open(page,{busy:['claude','antigravity','grok','devin-air']})
+  const now=page.getByRole('region',{name:'Working now'}),rows=now.locator('.nowCall')
+  await expect(rows).toHaveText(['Claude subscriptionOpus 5.6 highparser-42writes0s','AntigravityGemini 4 Neon lowparser-43writes0s','Grok subscriptionModel not known yetparser-44writes0s','DevinSWE 2.1 maxparser-45writes0s'])
+  expect(await cutOff(rows.locator('b,small,.jobName>span'))).toEqual([])
+  // Whatever is as wide as its column starts where the others do.
+  const edges=(what:string)=>rows.locator(what).evaluateAll(all=>new Set(all.map(e=>Math.round(e.getBoundingClientRect().x))).size)
+  expect(await edges('.agentLabel b')).toBe(1)
+  expect(await edges('.nowJob')).toBe(1)
 })
 
 test('the fleet map gives each model its version, its effort and its speed',async({page})=>{

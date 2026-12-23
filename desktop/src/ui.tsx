@@ -56,8 +56,8 @@ export function AgentLabel({id}:{id:string}){
 }
 /** The model of an agent has the mark of the model, and the exact ID for who points at it. */
 export function ModelLine({id}:{id:string}){
-  const uses=usesOf(id)
-  return <small className="modelLine" title={uses?.model??undefined}>{uses?.mark&&<Brand id={uses.mark} size={12}/>}<span>{worksWith(id)}</span></small>
+  const uses=usesOf(id),workers=useContext(Workers)
+  return <small className="modelLine" title={uses?.model??undefined}>{uses?.mark&&<Brand id={uses.mark} size={12}/>}<span>{worksWith(id,Object.hasOwn(workers,id)?workers[id].account:null)}</span></small>
 }
 /** The thread around a mark is as long as what is left. Without a number there are only the stitches. */
 export function RingThread({left,twin}:{left?:number|null;twin?:boolean}){
