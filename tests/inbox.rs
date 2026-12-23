@@ -1506,6 +1506,35 @@ fn what_ends_for_good_soon_is_asked_once_where_only_a_person_can_use_it() {
     f.answer(&entry, "go");
     assert_eq!(f.kinds(), [""; 0]);
 
+    // The key is there, but nobody was set up to draw on it.
+    let end = credit(4, "PATH");
+    let alone = |pool: &mut Value| {
+        pool["resources"].as_object_mut().unwrap().remove("meta");
+        pool["actions"].as_object_mut().unwrap().remove("meta");
+    };
+    f.change("pool.json", alone);
+    let entry = f.entry("ends");
+    assert_eq!(
+        (&entry["ask"], &entry["why"], &entry["due"]),
+        (
+            &json!("Use the credit of Meta Model API before it ends?"),
+            &json!("100% of it is left, and no agent here draws on it."),
+            &json!(end)
+        )
+    );
+    assert_eq!(entry["answers"][0]["open"], "factory");
+    // It goes as soon as somebody can use it.
+    let file = f.read("pool.json");
+    f.change("pool.json", |pool| {
+        pool["resources"]["other"] = pool["resources"]["claude"].clone();
+        pool["resources"]["other"]["group"] = json!("meta");
+        pool["actions"]["other"] = json!({"writer":"other"});
+    });
+    assert!(!f.kinds().contains(&"ends".into()));
+    f.write("pool.json", &file);
+    f.answer(&entry, "go");
+    assert_eq!(f.kinds(), [""; 0]);
+
     let reset = |hours: u64, left: u64| {
         let (sha, at) = (f.json(&["status"])["pool_sha256"].clone(), now());
         let mut ledger = json!({"spent":{},"pending":{}});
@@ -2161,4 +2190,52 @@ fn a_worker_cannot_answer_or_reopen_what_the_leader_decided() {
         inside(&["inbox", "answer", entry["id"].as_str().unwrap(), "1"]),
         never
     );
+}
+
+#[test]
+fn what_claude_duet_leaves_of_its_week_is_said_two_days_ahead() {
+    let f = Factory::new(&["a"]);
+    f.change("pool.json", |pool| {
+        pool["windows"] =
+            json!({"duet-week":{"kind":"observed","limit":100,"max_age_seconds":3600}});
+    });
+    let read = |hours: u64, left: u64| {
+        let (at, end) = (now(), now() + hours * 3600);
+        let window = &f.read("pool.json")["windows"]["duet-week"];
+        let seen = json!({"observed_at":at,"reset_at":end,"revision":1,
+            "remaining_bps":left * 100,"local_units":0,"last_charge_at":0});
+        let usage = json!({"duet-week":{"window":window,"last_at":at,"events":[],"used":0,"observation":seen}});
+        f.write(
+            ".spool/capacity.json",
+            &json!({"spent":{},"pending":{},"usage":usage}),
+        );
+        end
+    };
+    let ends = || f.waiting().iter().filter(|kind| *kind == "ends").count();
+    for (hours, left) in [(60, 90), (30, 9), (30, 0)] {
+        read(hours, left);
+        assert_eq!(ends(), 0, "{hours} {left}");
+    }
+    // 60% are there. As fast as so far, 9% more go in the last 30 hours.
+    let end = read(30, 60);
+    let entry = f.entry("ends");
+    let why =
+        "About 51% of this week's credit would be left over, and none of it is carried over. ";
+    assert_eq!(
+        (&entry["ask"], &entry["due"]),
+        (&json!("Give Claude Duet more to do?"), &json!(end))
+    );
+    assert_eq!(
+        entry["why"],
+        format!("{why}Duet can work on issues of your project.")
+    );
+    // Where Spool hands it issues already, more of those are enough.
+    f.change("pool.json", |pool| {
+        pool["teammates"] =
+            json!({"duet":{"kind":"claude-duet","project":"acme/app","work":"ready","messages":"+15550100000"}});
+    });
+    let more = "Duet takes the issues with the label ready.";
+    assert_eq!(f.entry("ends")["why"], format!("{why}{more}"));
+    f.answer(&f.entry("ends"), "go");
+    assert_eq!(ends(), 0);
 }
