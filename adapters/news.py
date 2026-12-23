@@ -61,6 +61,7 @@ SEMVER_VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9.-]+)?(?:\+[a-
 GEM_VERSION = re.compile(r"[0-9]+(?:\.[a-zA-Z0-9]+)*")
 GEM_NAME = re.compile(r"[a-zA-Z0-9_.-]+")
 GEM_SPEC = re.compile(rf"    ({GEM_NAME.pattern}) \(({GEM_VERSION.pattern})(?:-[a-zA-Z0-9_.-]+)?\)")
+GEM_LOCK_PIN = re.compile(rf"  ({GEM_NAME.pattern}) \(= ({GEM_VERSION.pattern})\)")
 GEM_FIX_VERSION = re.compile(rf"{GEM_VERSION.pattern}(?:-[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*)?")
 GEM_PIN = re.compile(rb"""(?m)^[ \t]*gem(?:[ \t]*(?P<call>\()|[ \t]+)[ \t]*"""
                      rb"""(?P<quote>['"])(?P<name>[a-zA-Z0-9_.][a-zA-Z0-9_.-]*)(?P=quote)[ \t]*,[ \t]*"""
@@ -1451,6 +1452,19 @@ def rubygems_repair_files(root):
     return result
 
 
+def gem_version_key(version):
+    release, prerelease = [], []
+    parts = release
+    for segment in re.findall(r"[0-9]+|[a-zA-Z]+", version):
+        if not segment.isdigit():
+            parts = prerelease
+        parts.append((segment.lstrip("0") or "0") if segment.isdigit() else segment)
+    for parts in (release, prerelease):
+        while parts and parts[-1] == "0":
+            parts.pop()
+    return release, prerelease
+
+
 def rubygems_pins(manifest, sections, sources):
     locked = {}
     for lines in sources:
@@ -1459,14 +1473,16 @@ def rubygems_pins(manifest, sections, sources):
             if spec := GEM_SPEC.fullmatch(line):
                 locked.setdefault(spec[1], set()).add((spec[2], public))
     deps = [line for lines in sections if lines[0] == "DEPENDENCIES" for line in lines[1:] if line]
-    direct = set(deps)
+    direct = dict(match.groups() for line in deps if (match := GEM_LOCK_PIN.fullmatch(line)))
     pins, seen = {}, set()
     for match in GEM_PIN.finditer(manifest):
         name, version = (match[key].decode("ascii") for key in ("name", "version"))
         if name in seen:
             pins.pop(name, None)
-        elif locked.get(name) == {(version, True)} and f"  {name} (= {version})" in direct:
-            pins[name] = (version, *match.span("version"))
+        elif name in direct and len(locked.get(name, ())) == 1:
+            [(resolved, public)] = locked[name]
+            if public and gem_version_key(version) == gem_version_key(direct[name]) == gem_version_key(resolved):
+                pins[name] = (resolved, *match.span("version"))
         seen.add(name)
     return pins, len(deps)
 
@@ -1490,8 +1506,9 @@ def rubygems_lock_without_pin(sections, name, version):
                     result.append(f"    {name} (*{match[1] or ''})" if match else line)
                 continue
         for line in lines:
-            if lines[0] == "DEPENDENCIES" and line == f"  {name} (= {version})":
-                line = f"  {name} (= *)"
+            if lines[0] == "DEPENDENCIES" and (match := GEM_LOCK_PIN.fullmatch(line)):
+                if match[1] == name and gem_version_key(match[2]) == gem_version_key(version):
+                    line = f"  {name} (= *)"
             elif lines[0] == "CHECKSUMS" and (match := checksum.fullmatch(line)):
                 line = f"  {name} (*{match[1] or ''})"
             result.append(line)
@@ -1516,7 +1533,7 @@ def rubygems_test_pin(clone, relative, name, fixed):
         raise ValueError("RubyGems repair needs an exact direct public RubyGems pin")
     old, start, end = pins[name]
     version = fixed.replace("-", ".pre.")
-    if version == old:
+    if gem_version_key(version) == gem_version_key(old):
         raise ValueError("expected a different fixed version")
     expected = manifest[:start] + version.encode("ascii") + manifest[end:]
     (root / "Gemfile").write_bytes(expected)
@@ -1524,8 +1541,9 @@ def rubygems_test_pin(clone, relative, name, fixed):
     after, locked = rubygems_repair_files(root)
     updated, sources = gem_lock_sections(locked)
     new_pins, _ = rubygems_pins(after, updated, sources)
-    if (after != expected or new_pins.get(name, (None,))[0] != version
-            or rubygems_lock_without_pin(sections, name, old) != rubygems_lock_without_pin(updated, name, version)):
+    resolved = new_pins[name][0] if name in new_pins else None
+    if (after != expected or resolved is None or gem_version_key(resolved) != gem_version_key(version)
+            or rubygems_lock_without_pin(sections, name, old) != rubygems_lock_without_pin(updated, name, resolved)):
         raise ValueError("Bundler changed more than the selected locked gem")
     changed = repair_command(clone, ["git", "diff", "--name-only", "-z", "HEAD", "--"], capture=True).stdout
     allowed = {os.fsencode((relative / file).as_posix()) for file in ("Gemfile", "Gemfile.lock")}

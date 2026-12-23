@@ -460,6 +460,19 @@ BUNDLED WITH
         self.assertIn("Remove or replace", repairs["unfixed"]["fixes"][0]["mitigation"])
         self.assertEqual(self.git("status", "--porcelain"), "")
 
+    def test_repairs_equivalent_gemfile_and_locked_versions(self):
+        self.lock = self.lock.replace("good-gem (1.0", "good-gem (1.0.0")
+        (self.root / "Gemfile.lock").write_text(self.lock, encoding="utf-8")
+        self.commit()
+        with patch.object(news, "osv_matches", side_effect=[[{"OSV-fixture"}], [set()]]) as matches:
+            result = self.single()
+        self.assertEqual(matches.call_args_list[0].args, ([("good-gem", "1.0.0")], "RubyGems"))
+        self.assertEqual((result["status"], result["from"]), ("tested", "1.0.0"))
+        self.assertIn("+    good-gem (1.1.0-x86_64-linux)", result["patch"])
+        self.assertIn("+  good-gem (= 1.1)", result["patch"])
+        pins, _ = news.rubygems_pins(b'gem "good-gem", "1.0.pre"', *news.gem_lock_sections(self.lock.encode()))
+        self.assertNotIn("good-gem", pins)
+
     def test_rejects_lock_or_source_drift_and_requires_a_passing_test(self):
         for self.drift, message in (("other_gem", "selected locked gem"), ("other_checksum", "selected locked gem"),
                                     ("other_file", "changed files outside"), ("install", "installation changed"),
