@@ -163,7 +163,16 @@ def main(argv=None):
                               "and its target as --confirm.")
     except (Exception, KeyboardInterrupt):
         code, result = 2, {"state": "unavailable", "check_local_receipt": True}
-    print(json.dumps(result))
+    try:
+        print(json.dumps(result), flush=True)
+    except OSError:
+        code = 2
+        try:
+            sys.stdout.close()  # Otherwise exit flushes the broken pipe again.
+        except OSError:
+            pass
+        print("Output closed before the result was written (state: %s). Check the local receipt."
+              % result["state"], file=sys.stderr)
     return code
 
 

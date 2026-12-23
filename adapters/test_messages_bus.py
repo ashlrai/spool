@@ -282,6 +282,21 @@ class PacketTests(unittest.TestCase):
             self.assertIn("--confirm", result["next"])
             runner.assert_not_called()
 
+    def test_closed_output_pipe_still_reports_the_outcome(self):
+        cmd = ["--spool", "/trusted/spool", "--pool", "/trusted/pool.json", "--expect-pool",
+               "a" * 64, "--id", "task", "--target", "instinct", "preview"]
+        read, write = os.pipe()
+        os.close(read)
+        result = {"state": "submitted", "text": "PRIVATE"}
+        with os.fdopen(write, "w") as stdout, redirect_stdout(stdout), \
+                redirect_stderr(io.StringIO()) as errors, \
+                patch.object(bus, "bridge", return_value=(0, result)):
+            self.assertEqual(bus.main(cmd), 2)
+            self.assertTrue(stdout.closed)
+        self.assertIn("state: submitted", errors.getvalue())
+        self.assertIn("Check the local receipt", errors.getvalue())
+        self.assertNotIn("PRIVATE", errors.getvalue())
+
     def test_confirmation_cannot_be_omitted_or_abbreviated(self):
         cmd = ["--spool", "/trusted/spool", "--pool", "/trusted/pool.json", "--expect-pool",
                "a" * 64, "--id", "task", "--target", "instinct", "submit"]
