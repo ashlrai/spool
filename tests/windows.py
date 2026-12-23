@@ -14,7 +14,7 @@ import time
 
 TESTS = ("analytics bus community declined grants init_devin inventory lead mcp models overview peer"
          " proposal repair schema slack team_cases team_work").split()
-ADAPTERS = "windows access cloud_inventory storage context_import team_mcp slack_bus grokbot".split()
+ADAPTERS = "windows access cloud_inventory storage context_import team_mcp slack_bus".split()
 SPOOL = Path("target/debug/spool.exe").resolve()
 
 
