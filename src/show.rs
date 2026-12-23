@@ -135,6 +135,7 @@ fn page(result: &Value, width: usize) -> String {
     if out.is_empty() {
         out = "Nothing yet.".into();
     }
+    out = wrapped(&crate::still::lines(result), width) + &out;
     let mut ends = vec![];
     if page.left_out > 0 {
         ends.push(format!("{} more with --json", page.left_out));
@@ -249,6 +250,8 @@ fn label(key: &str) -> (String, Option<Unit>) {
 fn hidden(map: &Map<String, Value>, key: &str) -> bool {
     match key {
         "version" | "binding" | "funding" | "ledger" => true,
+        // It stands above all else.
+        "still" => true,
         // A sentence for the app. The other fields of its row say the same.
         "says" => true,
         // The last line says it.

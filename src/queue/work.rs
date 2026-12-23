@@ -12,6 +12,7 @@ use crate::{
     outcomes,
     report::countdown,
     sign_ins,
+    still::Looker,
     storage::Keeper,
     teammates,
 };
@@ -931,6 +932,21 @@ fn check_pool(path: &Path, digest: &str) -> Result<()> {
     Ok(())
 }
 
+/// How many agents could take a job now and have none.
+fn idle(pool: &Pool, ledger: &Ledger) -> u32 {
+    let at = now();
+    let free = |(id, group): (&String, &Group)| {
+        let own = pool.resources.iter().filter(|(_, r)| r.group == *id);
+        let mut own = own.filter(|(_, r)| !r.disabled).map(|(id, _)| id);
+        let may = |id| ledger.clone().stage_at(pool, std::slice::from_ref(id), at);
+        let busy = ledger.pending.values().flat_map(|call| &call.groups);
+        let busy = busy.filter(|group| *group == id).count() as u32;
+        own.any(|id| may(id).is_ok())
+            .then(|| group.slots.saturating_sub(busy))
+    };
+    pool.groups.iter().filter_map(free).sum()
+}
+
 // Wake the scheduler on success, early return and unwind. Never block a
 // child during scope teardown. Joining the handle still determines the result.
 struct Completion<'a>(&'a mpsc::SyncSender<thread::ThreadId>);
@@ -996,6 +1012,7 @@ fn consume(
             .min(all - active.len())
     };
     let (sender, notices) = mpsc::sync_channel(all + MAX_PRODUCERS);
+    let mut looker = Looker::new(queue.state);
     thread::scope(|scope| -> Result<()> {
         let mut active: Vec<Slot> = Vec::new();
         let mut producers: Vec<(String, thread::ScopedJoinHandle<'_, Result<()>>)> = vec![];
@@ -1085,6 +1102,7 @@ fn consume(
             if stopping && active.is_empty() {
                 break;
             }
+            looker.look(pool, queue.state, |ledger| idle(pool, ledger));
             let cleaning = signals.disks.cleaning();
             // A new job, a new plan, a changed ledger or room on a disk is worth
             // a look at once.

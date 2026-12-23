@@ -16,7 +16,7 @@ pub use advance::Plan;
 pub(crate) use attribution::open_receipt;
 pub use discover::Discovery;
 
-use crate::{patch, show, spec::*, store::*};
+use crate::{patch, show, spec::*, still, store::*};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -671,6 +671,9 @@ impl Queue<'_> {
         advance::inbox::summarize(self, &mut report)?;
         if !all {
             brief(&mut report);
+        }
+        if let Some(still) = still::told(self.state) {
+            report["still"] = still;
         }
         // Only now is it clear which jobs are shown.
         for job in report["jobs"].as_array_mut().into_iter().flatten() {
