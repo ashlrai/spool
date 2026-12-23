@@ -147,7 +147,7 @@ pub(crate) fn beside(pool: &Path) -> (String, Option<String>) {
 }
 
 impl Factory {
-    fn state(&self) -> PathBuf {
+    pub(crate) fn state(&self) -> PathBuf {
         self.pool.with_file_name(".spool")
     }
 

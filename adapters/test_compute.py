@@ -561,6 +561,21 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(m.pressure("critical", 0, 0, 4), "critical")
         self.assertEqual(m.pressure("unknown", 0, 0, 4), "unknown")
 
+    def test_a_computer_with_spool_says_its_version_and_any_other_record_is_left_out(self):
+        for record, said in (
+            ({"places": {"app": {"kind": "desktop", "version": "0.3.0"}, "cli": {"kind": "cli", "version": "0.2.0"}}}, "0.2.0"),
+            ({"places": {"app": {"kind": "desktop", "version": "0.3.0"}}}, None),
+            ([], None), (None, None),
+        ):
+            with tempfile.TemporaryDirectory() as home, contextlib.redirect_stdout(io.StringIO()) as out, \
+                    patch.object(m.Path, "home", return_value=Path(home)), patch.object(m, "collect", return_value={"version": 1}):
+                if record is not None:
+                    folder = Path(home, ".local/share/spool/updates")
+                    folder.mkdir(parents=True)
+                    (folder / "auto.json").write_text(json.dumps(record))
+                self.assertEqual(m.main(), 0)
+                self.assertEqual(json.loads(out.getvalue()), {"version": 1, **({"spool": said} if said else {})})
+
     def test_unavailable_host_returns_a_fixed_error_with_no_diagnostics(self):
         out = io.StringIO()
         with patch.object(m, "collect", side_effect=OSError("private machine path")), \

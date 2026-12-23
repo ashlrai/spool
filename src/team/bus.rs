@@ -1,7 +1,7 @@
 //! Durable mailbox events, explicitly scoped external delivery, and computer
 //! observations. Routes never contain credentials or grant model permissions.
 mod delivery;
-mod devices;
+pub(super) mod devices;
 mod events;
 pub(super) mod relay;
 mod slack;

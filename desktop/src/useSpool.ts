@@ -1,12 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Theme } from './layout'
-import { invoke } from '@tauri-apps/api/core'
+import { dispatch } from './dispatch'
+import { forget, stood, useLasting } from './lasting'
+import { useRenewal } from './Renewal'
 import type { Access, Asked, Barred, Catalog, Control, Draft, Factory, FactoryRow, History, Job, LeadFocus, Maintenance, Opened, Operation, Page, Setup, Sheet, Snapshot, Turn, Workspace } from './types'
 import { leaderRouting, learnNames, ownName, workerName } from './model'
 
-function dispatch<T>(token:string,request:Operation){
-  return invoke<T>('dispatch',{token,request})
-}
 const seconds=()=>Math.floor(Date.now()/1000)
 /** The time, every second. Only what counts seconds asks for it, as all of it is drawn again each time. */
 export function useSeconds(every=1000){
@@ -88,8 +87,8 @@ export function useSpool(){
   learnNames(snapshot)
   const [history,setHistory]=useState<History>(emptyHistory)
   const [sheet,setSheet]=useState<Sheet|null>(null)
-  const [page,setPage]=useState<Page>('overview')
-  const [panel,setPanel]=useState(window.innerWidth>=1140)
+  const [page,setPage]=useLasting<Page>('page','overview')
+  const [panel,setPanel]=useLasting('panel',window.innerWidth>=1140)
   const [theme,setTheme]=useState<Theme>(()=>{
     const saved=localStorage.getItem('theme')
     if(saved==='light'||saved==='dim'||saved==='dark')return saved
@@ -104,7 +103,7 @@ export function useSpool(){
   const [chosen,setChosen]=useState(()=>last&&routeOf(last.session.token))
   const [pending,setPending]=useState<{id:string;message:string}|null>(null)
   const [sending,setSending]=useState(false)
-  const [query,setQuery]=useState('')
+  const [query,setQuery]=useLasting('query','')
   const [pendingOp,setPendingOp]=useState(false)
   const active=useRef(last?.session.token??'')
   const epoch=useRef(0)
@@ -120,6 +119,7 @@ export function useSpool(){
   const call=useCallback(async<T,>(request:Operation)=>{await opened.catch(()=>null);return dispatch<T>(token,request)},[opened,token])
   const report=useCallback((e:unknown)=>{setNotice('');setError(errorText(e))},[])
   const tell=useCallback((txt:string)=>{setError('');setNotice(txt)},[])
+  const renewal=useRenewal(loading,!loading&&(!session||!!snapshot||!!readError),tell,report)
   const navigate=useCallback((p:Page,text='')=>{setPage(p);setSheet(null);setQuery(text)},[])
   const close=useCallback(()=>{setSheet(null)},[])
   const open=useCallback((value:Sheet)=>{setError('');setSheet(value)},[])
@@ -139,10 +139,10 @@ export function useSpool(){
     setError('');setReadError('');setNotice('')
     setSheet(null);setSnapshot(null);setHistory(emptyHistory);setChosen(routeOf(ws.token))
     lastLive.current=0
-    if(reset)navigate('overview')
+    if(reset){forget();navigate('overview')}
   },[navigate])
   const show=useCallback((said:Opened,again?:Operation)=>{
-    if(!said||!('barred' in said)){if(said)select(said);return}
+    if(!said||!('barred' in said)){if(said)select(said,again?.op!=='bootstrap'||!stood);return}
     setBarred({of:said.barred,again:again??{op:'openFactory',id:said.barred.id}})
     // Where nobody chose it just now, a dialog that they opened meanwhile stays.
     if(!again)setSheet(null)
@@ -169,7 +169,7 @@ export function useSpool(){
     opened.then(ws=>{
       if(!mounted)return
       if(ws&&'barred' in ws){setSession(null);show(ws,{op:'bootstrap'})}
-      else if(ws&&ws.token!==last?.session.token)select(ws)
+      else if(ws&&ws.token!==last?.session.token)select(ws,!stood)
       else setSession(was=>same(was,ws)?was:ws)
     }).catch(report).finally(()=>{if(mounted)setLoading(false)})
     return()=>{mounted=false}
@@ -365,6 +365,6 @@ export function useSpool(){
   return {session,loading,barred:barred?.of,forgetBarred:()=>setBarred(null),catalog,snapshot,history,page,panel,setPanel,theme,setTheme,notice,error,readError,now,
     sheet,open,close,refreshing,working,pendingOp,leaders,pending,sending,query,setQuery,navigate,
     /** When the last live check began. */
-    checked:()=>lastLive.current,call,report,tell,pull,pullHistory,perform,requireTrust,choose,openFactory,nameFactory,dismissFactory,allow,practice,create,settings,configureMaintenance,monitorUsage,preview,submit,control,turn,work,saveRouting,leadFirst,ask,copy}
+    checked:()=>lastLive.current,call,report,tell,pull,pullHistory,perform,requireTrust,choose,openFactory,nameFactory,dismissFactory,allow,practice,create,settings,configureMaintenance,monitorUsage,preview,submit,control,turn,work,saveRouting,leadFirst,ask,copy,...renewal}
 }
 export type App=ReturnType<typeof useSpool>
