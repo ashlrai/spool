@@ -102,6 +102,8 @@ measure the ten-project target in #108.
 of sixty items, a confirmation dialog and a second window that reflects the
 current status. Drag **Sample order** onto **Drop here** to update the status.
 The fixture uses synthetic data and needs no account or network.
+Choose **Load preview** to see **Loading…** change to **Preview ready** after
+two seconds without changing the order status.
 Run it with `python3 -B bench/hands_linux.py` on X11 or Wayland. On Debian
 and Ubuntu the program needs `python3-gi` and `gir1.2-gtk-3.0`; use
 `/usr/bin/python3` if those packages are installed for the system Python.
@@ -153,6 +155,9 @@ updates from the main window, that cancelling in the Shop's confirmation
 sheet leaves the summary unchanged, and that confirming updates it.
 It also checks that Hands can wait for delayed page content loaded from
 local HTML, without a server.
+In a visible Shop window, drag **Sample parcel** onto **Drop here** to update
+the status. The native test checks the controls and sample payload handling,
+but does not move the pointer.
 Run it on a Mac with Hands allowed:
 
 ```sh
@@ -176,6 +181,8 @@ the job, even if it was fast. The report does not include window text.
 The WPF Shop has a size popup, a scrolling list of sixty items, a modal
 confirmation window, and a second window that shows the current status.
 Drag **Sample order** onto **Drop here** to update the status.
+Choose **Load preview** to see **Loading...** change to **Preview ready**
+after two seconds without changing the order status.
 It uses only synthetic data. From the repository folder on Windows, launch
 it with the built-in Windows PowerShell:
 
