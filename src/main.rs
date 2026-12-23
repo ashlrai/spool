@@ -746,10 +746,18 @@ fn app(cli: Cli) -> Result<Value> {
                 use std::io::Write;
                 loop {
                     let value = snapshot()?;
-                    if table {
-                        writeln!(std::io::stdout().lock(), "{}\n", report::table(&value))?;
+                    let text = if table {
+                        format!("{}\n", report::table(&value))
                     } else {
-                        writeln!(std::io::stdout().lock(), "{value}")?;
+                        format!("{value}\n")
+                    };
+                    match writeln!(std::io::stdout().lock(), "{text}") {
+                        // A reader such as `head` may leave early. The reports so far count.
+                        Err(err) if err.kind() == std::io::ErrorKind::BrokenPipe => {
+                            return Ok(Value::Null)
+                        }
+                        Err(err) => return Err(err).context("cannot print the result"),
+                        _ => {}
                     }
                     std::thread::sleep(std::time::Duration::from_secs(interval));
                 }
