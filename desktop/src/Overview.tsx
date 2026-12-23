@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useMemo, useState } from 'react'
 import { ArrowUpRight, BookOpen, Check, ClipboardCheck, FileDiff, Gauge, Hourglass, ListTodo, MessageSquareText, Plus, RefreshCw } from 'lucide-react'
-import { absolute, clock, count, currentJobs, duration, elapsed, ended, failing, formatNum, headline, jobName, jobSays, needsYou, recent, running, toReview, views, waiting, waitingJobs, waits, workerName, type Wait } from './model'
+import { absolute, clock, count, currentJobs, duration, elapsed, ended, failing, formatNum, headline, jobName, jobSays, needsYou, ownName, recent, running, toReview, views, waiting, waitingJobs, waits, workerName, type Wait } from './model'
 import type { Account, Job, Page, Snapshot } from './types'
 import { roughly } from './accounts'
 import type { App } from './useSpool'
@@ -220,7 +220,7 @@ export function Usage({app,children,show=true,showRefresh=true}:{app:App;childre
     {own.length>0&&<section><div className="sectionHead"><h2>Spool’s own limits</h2></div>
       <div className="mixList">{own.map(({id,workers,names,share,text})=><div key={id}>
         <button className="rowButton inlineName" title={names.join(', ')} onClick={()=>app.navigate('agents','"'+id+'"')}><WorkerMark id={workers[0]} size={19}/>
-          <span>{names.length<3?names.join(', '):workerName(id)+', '+names.length+' agents'}</span></button>
+          <span>{names.length<3?names.join(', '):ownName(id)+', '+names.length+' agents'}</span></button>
         <MetricBar value={share}/><b className={share<=10?'warn':''}>{text} left</b>
       </div>)}</div>
       <p className="caption">The pool file sets them. Each call counts, and they do not start over.</p></section>}
