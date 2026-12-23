@@ -2,7 +2,7 @@
 //! contacts nobody.
 use super::*;
 use crate::{
-    fleet::LOCAL, hands, kit, queue, service, sign_ins, store::Ledger, team, topology, upkeep,
+    fleet::LOCAL, hands, kit, lead, queue, service, sign_ins, store::Ledger, team, topology, upkeep,
 };
 use std::{cell::OnceCell, collections::BTreeMap, time::UNIX_EPOCH};
 
@@ -33,6 +33,7 @@ pub(super) fn all(pool: &Pool, state: &Path, book: &Book, data: &Value) -> Vec<E
     [
         See::ended,
         See::questions,
+        See::steps,
         See::queue,
         See::computers,
         See::sign_ins,
@@ -279,6 +280,27 @@ impl<'a> See<'a> {
             text: Some(field),
             ..Entry::new(QUESTION, "", &*q.text, why)
         })
+    }
+
+    /// What the leader wants to do and may not decide.
+    fn steps(&self) -> Vec<Entry> {
+        let entry = |row: lead::acts::Row| {
+            let (turn, _) = row.id.rsplit_once('.')?;
+            let run = ["lead", "--id", turn, "--do", &row.n.to_string()];
+            Some(Entry {
+                from: Some(lead::LEADER.into()),
+                since: Some(row.at),
+                answers: vec![Answer::new("yes", "Do it", &run), Answer::go("No")],
+                ..Entry::new(
+                    STEP,
+                    &digest(row.id.as_bytes())[..12],
+                    format!("{}?", row.says),
+                    format!("{} {}", row.step.why, row.asks.unwrap_or_default()),
+                )
+            })
+        };
+        let rows = lead::acts::waiting(self.state).into_iter();
+        rows.filter_map(entry).collect()
     }
 
     /// Jobs that nobody may take as things are, by those who could if they were on.

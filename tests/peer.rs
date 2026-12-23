@@ -1,5 +1,9 @@
 //! Real CLI, with a disposable local interpreter in place of SSH. No agent,
 //! external account, remote host or model is contacted by these tests.
+#[cfg(unix)]
+#[path = "support/fenced.rs"]
+mod fenced;
+
 use serde_json::{Value, json};
 use std::{fs, path::Path, process::Command};
 
@@ -142,6 +146,9 @@ sys.exit(result.returncode)
 #[cfg(unix)]
 #[test]
 fn only_the_reviewed_public_worker_is_sent_and_a_lost_receipt_cannot_repeat_a_write() {
+    if fenced::fenced() {
+        return fenced::skipped("an install asks ps who works there");
+    }
     for interrupt in [false, true] {
         let tmp = fixture();
         let root = tmp.path();
@@ -221,6 +228,9 @@ fn a_check_with_an_install_review_is_refused_before_connecting() {
 #[cfg(unix)]
 #[test]
 fn an_outdated_review_is_refused_without_connecting() {
+    if fenced::fenced() {
+        return fenced::skipped("an install asks ps who works there");
+    }
     let tmp = fixture();
     let root = tmp.path();
     fake_ssh(root);

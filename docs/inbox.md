@@ -43,6 +43,7 @@ below the first of them. In a terminal, put commas between the IDs.
 | It is about | Your answers |
 | --- | --- |
 | A question of an agent | One of its choices, **You decide**, or your own words |
+| A step of the [leader](lead.md#it-acts) that can cost money, or that nobody can take back | Do it, or no |
 | A job whose check broke, or that needs a file as it was | Try it again, or cancel it |
 | A job that failed | Let it go, see what happened, or say what should change. With your words an agent starts again |
 | A change that you [sent back](queue.md#send-a-patch-back) | It is good, or say what should still change |

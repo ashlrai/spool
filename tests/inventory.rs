@@ -2041,13 +2041,9 @@ fn shop(p: &Pool) {
     for name in ["sh", "cat", "grep", "touch", "sleep"] {
         let to = p.root().join("bin").join(name);
         let _ = fs::remove_file(&to);
-        let from = Path::new("/usr/bin").join(name);
-        // A Mac has some of these in only one of the two folders.
-        let from = if from.exists() {
-            from
-        } else {
-            Path::new("/bin").join(name)
-        };
+        // A Mac keeps some of them in the second folder.
+        let from = ["/bin", "/usr/bin"].map(|dir| Path::new(dir).join(name));
+        let from = from.iter().find(|path| path.exists()).unwrap();
         std::os::unix::fs::symlink(from, &to).unwrap();
     }
     for (id, priority) in [("first", "2"), ("second", "1")] {
