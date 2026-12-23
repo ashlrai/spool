@@ -38,7 +38,7 @@ pub(super) fn run(
     cache: &mut Catalog,
 ) -> Result<Map<Value>> {
     let mut results = Map::new();
-    let mut meters = QueueMeters::new(pool, &[], &[])?;
+    let mut meters = QueueMeters::default();
     let mut proved = false;
     for (id, r) in &pool.resources {
         let Some(track) = &r.follow else { continue };

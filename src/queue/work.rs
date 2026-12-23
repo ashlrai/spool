@@ -58,12 +58,6 @@ pub struct Options {
     /// would still be first and, in all-in mode, give the best one what failed its check.
     #[arg(long)]
     learn: bool,
-    /// Confirm one return per subscription period across two fresh polls. Repeat per window.
-    #[arg(long, requires = "all_in", value_name = "ID", value_delimiter = ',')]
-    recover_window: Vec<String>,
-    /// Confirm each return after exhaustion in the same subscription period. Repeat per window.
-    #[arg(long, requires = "all_in", value_name = "ID", value_delimiter = ',')]
-    rolling_return: Vec<String>,
     /// Run this trusted discovery profile alongside the whole queue.
     #[arg(long, requires = "campaign", value_name = "PROFILE")]
     discover: Option<PathBuf>,
@@ -829,7 +823,6 @@ impl Drop for Cancel<'_> {
 
 pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) -> Result<Value> {
     let profiles = opts.profiles()?;
-    let meters = meter::QueueMeters::new(pool, &opts.recover_window, &opts.rolling_return)?;
     fs::create_dir_all(&queue.dir)?;
     let (consumer, stops) = {
         // Clear a past stop only after we hold exclusive ownership. A stop
@@ -894,7 +887,7 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
             scope.spawn(|| inbox::follow(pool, queue.state, pool_path, &signals.cancelled));
         }
         let cancel = Cancel(&signals.cancelled);
-        let report = consume(queue, pool, pool_path, opts, end, &signals, meters);
+        let report = consume(queue, pool, pool_path, opts, end, &signals);
         drop(cancel);
         if let Some(handle) = background {
             scanned = handle
@@ -989,7 +982,6 @@ fn consume(
     opts: &Options,
     end: Instant,
     signals: &Signals,
-    mut meters: meter::QueueMeters,
 ) -> Result<Drain> {
     let cancelled = &signals.cancelled;
     let began = Instant::now();
@@ -1002,6 +994,7 @@ fn consume(
     let digest = hash(pool)?;
     let timed = opts.for_seconds != 0;
     let watching = timed && (opts.discover.is_some() || !opts.feed.is_empty());
+    let mut meters = meter::QueueMeters::default();
     let mut meter_keys = Map::new();
     let mut cache = Checks::default();
     let mut checked = Map::<Wait>::new();

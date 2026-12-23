@@ -317,12 +317,6 @@ enum Command {
         /// Poll only these collectors, retaining other readings. Repeat per source.
         #[arg(long, requires = "refresh", value_name = "NAME", value_delimiter = ',')]
         collector: Vec<String>,
-        /// Confirm one return per subscription period across two fresh polls. Repeat per window.
-        #[arg(long, requires = "refresh", value_name = "ID", value_delimiter = ',')]
-        recover_window: Vec<String>,
-        /// Confirm each return after exhaustion in the same subscription period. Repeat per window.
-        #[arg(long, requires = "refresh", value_name = "ID", value_delimiter = ',')]
-        rolling_return: Vec<String>,
     },
     /// Take a usage reading as JSON on stdin.
     Observe {
@@ -708,21 +702,12 @@ fn app(cli: Cli) -> Result<Value> {
         Command::Usage {
             refresh,
             collector,
-            recover_window,
-            rolling_return,
             watch,
             table,
             pace,
         } => {
             let snapshot = || -> Result<Value> {
-                let mut value = meter::usage(
-                    &pool,
-                    state,
-                    refresh,
-                    &recover_window,
-                    &rolling_return,
-                    &collector,
-                )?;
+                let mut value = meter::usage(&pool, state, refresh, &collector)?;
                 if pace {
                     pace::add_report(&pool, &mut value);
                 }

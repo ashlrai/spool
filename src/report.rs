@@ -196,21 +196,8 @@ pub fn table(report: &Value) -> String {
             e.strip_suffix(&format!(" for {id}"))
                 .unwrap_or(e)
                 .to_owned()
-        } else if row["rolling_return"]["pending"]["state"] == "pending" {
-            "confirming another return".to_owned()
-        } else if let Some(units) = row["rolling_return"]["withheld"].as_u64() {
-            if row["rolling_return"]["legacy_bound"].is_u64() {
-                format!("legacy reserve {units} units")
-            } else {
-                format!("{units} units already charged")
-            }
-        } else if row["recovery"]["state"] == "pending" {
-            "awaiting confirmation".to_owned()
-        } else if row["recovery"]["state"] == "confirmed" && units != 0 {
-            format!(
-                "{}, recovered",
-                age(now.saturating_sub(row["observed_at"].as_u64().unwrap_or(now)))
-            )
+        } else if row["doubt"] == true {
+            "reading it once more".to_owned()
         } else if units == 0 && bps.is_some_and(|v| v > 0) {
             "no units until reset".to_owned()
         } else if let Some(at) = row["observed_at"].as_u64() {
@@ -387,19 +374,6 @@ mod tests {
             table(&snapshot),
             format!("{message}\nlocal paused for 1h 0m after a quota stop.")
         );
-    }
-
-    #[test]
-    fn another_pending_return_takes_priority_over_the_original_receipt() {
-        let mut sample = json!({"as_of":100,"windows":{"week":{
-            "remaining":0,"observed_remaining_bps":83,"observed_at":99,"reset_at":300,
-            "recovery":{"state":"confirmed"},"rolling_return":{"pending":{"state":"pending"}}
-        }}});
-        assert!(table(&sample).contains("confirming another return"));
-        sample["windows"]["week"]["rolling_return"] = json!({"withheld":12});
-        assert!(table(&sample).contains("12 units already charged"));
-        sample["windows"]["week"]["rolling_return"]["legacy_bound"] = json!(12);
-        assert!(table(&sample).contains("legacy reserve 12 units"));
     }
 
     #[test]

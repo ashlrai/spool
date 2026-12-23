@@ -19,9 +19,6 @@ pub(super) struct Options {
     /// Resume the exact frozen turn after a pause or interrupted local commit.
     #[arg(long)]
     pub(super) resume: bool,
-    /// Apply the usual repeated subscription return checks to this window.
-    #[arg(long, requires = "all_in", value_delimiter = ',')]
-    pub(super) rolling_return: Vec<String>,
     #[command(flatten)]
     pub(super) permissions: Permissions,
 }
@@ -274,7 +271,6 @@ pub(super) fn dispatch(
             resume: opts.resume,
             message: msg.text.clone(),
             permissions: opts.permissions,
-            rolling_return: opts.rolling_return,
         },
     );
     // Release an unsuccessful preflight only when no plan or reservation

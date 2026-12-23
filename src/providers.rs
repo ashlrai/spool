@@ -284,7 +284,7 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
         "cloud discovery is coordinator only"
     );
     let machines = scan(pool, state, &hosts, opts.refresh, opts.cloud);
-    let usage = meter::usage(pool, state, false, &[], &[], &[])?;
+    let usage = meter::usage(pool, state, false, &[])?;
     let mut accounts = Map::new();
     for (id, g) in &pool.groups {
         if g.billing == "local" {

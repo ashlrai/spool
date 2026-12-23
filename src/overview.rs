@@ -15,8 +15,7 @@ use std::path::Path;
 #[derive(clap::Args)]
 pub struct Options {
     /// Return only this run's existing JSON receipt.
-    #[arg(conflicts_with_all = ["table", "refresh", "live", "all_in", "allow", "jobs",
-        "recover_window", "rolling_return"])]
+    #[arg(conflicts_with_all = ["table", "refresh", "live", "all_in", "allow", "jobs"])]
     pub id: Option<String>,
     /// Include the queue's job receipts in the same JSON snapshot.
     #[arg(long, conflicts_with = "table")]
@@ -30,12 +29,6 @@ pub struct Options {
     /// Read configured usage collectors before reporting.
     #[arg(long)]
     refresh: bool,
-    /// Confirm one return in this subscription period. Repeat per window.
-    #[arg(long, requires = "refresh", value_name = "ID", value_delimiter = ',')]
-    recover_window: Vec<String>,
-    /// Confirm each return after exhaustion in this subscription period.
-    #[arg(long, requires = "refresh", value_name = "ID", value_delimiter = ',')]
-    rolling_return: Vec<String>,
     #[command(flatten)]
     permissions: Permissions,
 }
@@ -153,8 +146,6 @@ impl Options {
             since: 0,
             table: false,
             refresh: false,
-            recover_window: vec![],
-            rolling_return: vec![],
             permissions: Permissions::default(),
         }
     }
@@ -185,14 +176,7 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
                     || windows.all(|id| usage["windows"][id]["observed_remaining_bps"] != 0))
         }),
     );
-    let collectors = meter::collect_usage(
-        pool,
-        state,
-        opts.refresh,
-        &opts.recover_window,
-        &opts.rolling_return,
-        &[],
-    )?;
+    let collectors = meter::collect_usage(pool, state, opts.refresh, &[])?;
     if opts.refresh {
         // What went wrong there is said with each of them.
         let _ = teammates::look(pool, state);
@@ -317,7 +301,6 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
         "live":p.live,"all_in":p.all_in,"refreshed":opts.refresh,"dispatched":false,
         "collectors":usage["collectors"],"accounts":accounts,
         "windows":usage["windows"],"groups":usage["groups"],
-        "recovery_windows":crate::quota::recovery::Policy::supported_windows(pool),
         "model_sources":pool.model_sources.keys().collect::<Vec<_>>(),
         "leftover":usage["leftover"],
         "pending_reservations":ledger.pending.len(),"workers":workers,"disabled_workers":disabled,

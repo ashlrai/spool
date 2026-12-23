@@ -1,5 +1,5 @@
 use super::*;
-use crate::{quota::recovery::Policy, store::Reservation};
+use crate::store::Reservation;
 
 fn fixture() -> (Pool, Ledger, Panel) {
     let p:Pool=serde_json::from_value(json!({
@@ -65,7 +65,7 @@ fn claimed() -> (Pool, Ledger) {
     assert_eq!(e.state(131), "ready");
     let d = tempfile::tempdir().unwrap();
     assert_eq!(
-        reserve(&p, &l, d.path(), &view, &mut e, 131).unwrap(),
+        reserve(&l, d.path(), &view, &mut e, 131).unwrap(),
         Some(1200)
     );
     e.claim.as_mut().unwrap().status = "submitted".into();
@@ -137,11 +137,7 @@ fn claim_requires_two_native_samples_idle_ledger_and_no_earlier_intent() {
     let d = tempfile::tempdir().unwrap();
     let mut e = decide(&p, &mut l, &v, 100, true).unwrap();
     assert_eq!(e.state(100), "confirming");
-    assert!(
-        reserve(&p, &l, d.path(), &v, &mut e, 100)
-            .unwrap()
-            .is_none()
-    );
+    assert!(reserve(&l, d.path(), &v, &mut e, 100).unwrap().is_none());
     l.claude_offer = Some(e);
     v.observed_at = 129;
     assert_eq!(
@@ -171,7 +167,7 @@ fn claim_requires_two_native_samples_idle_ledger_and_no_earlier_intent() {
     let mut ready = decide(&p, &mut l, &v, 131, true).unwrap();
     let mut interrupted = ready.clone();
     assert_eq!(
-        reserve(&p, &l, d.path(), &v, &mut ready, 131).unwrap(),
+        reserve(&l, d.path(), &v, &mut ready, 131).unwrap(),
         Some(1200)
     );
     let bytes = fs::read(receipt(d.path(), 1200)).unwrap();
@@ -180,7 +176,7 @@ fn claim_requires_two_native_samples_idle_ledger_and_no_earlier_intent() {
     assert_eq!(ready.hold("other", 132), None);
     assert_eq!(ready.hold("claude", 221), None);
     assert_eq!(
-        reserve(&p, &l, d.path(), &v, &mut interrupted, 132).unwrap(),
+        reserve(&l, d.path(), &v, &mut interrupted, 132).unwrap(),
         None
     );
     assert_eq!(interrupted.state(132), "review");
@@ -277,7 +273,7 @@ fn a_claimed_offer_stays_spent_after_its_week_renews() {
     assert!(!e.unspent());
     assert_eq!(e.state(160), "submitted");
     let d = tempfile::tempdir().unwrap();
-    assert_eq!(reserve(&p, &l, d.path(), &view, &mut e, 160).unwrap(), None);
+    assert_eq!(reserve(&l, d.path(), &view, &mut e, 160).unwrap(), None);
     assert_eq!(e.claim.as_ref().unwrap().requested_at, 131);
     assert_eq!(e.hold("claude", 221), None);
     assert_eq!(e.state(1200), "stale");
@@ -415,7 +411,7 @@ fn a_reading_from_a_fast_clock_does_not_block_later_readings() {
         expires_at: 900,
         reset_at: 12000,
         prior_bps: 2000,
-        companions: Map::new(),
+        companions: Default::default(),
         status: "unconfirmed".into(),
     });
     l.claude_offer = Some(ahead);

@@ -1,20 +1,20 @@
 //! One private, persistent inbox per pool. Publication is an atomic directory
 //! rename. Neither editing a live checkout nor appending work changes a claim.
 mod advance;
-mod attribution;
 mod copies;
 mod discover;
 mod forecast;
 pub(crate) mod improve;
 mod land;
+mod receipt;
 mod tree;
 pub(crate) use forecast::forecast;
 pub(crate) mod notes;
 pub(crate) mod revise;
 mod work;
 pub use advance::Plan;
-pub(crate) use attribution::open_receipt;
 pub use discover::Discovery;
+pub(crate) use receipt::open_receipt;
 
 use crate::{patch, show, spec::*, store::*};
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -56,14 +56,6 @@ pub enum Command {
     },
     /// Show the goal, files, limits and workers of a job.
     Describe { id: String },
-    /// Compare the reserve of an older plan with what its jobs used.
-    Reconcile {
-        /// One collected subscription window with a legacy reserve.
-        window: String,
-        /// Apply this preview only if queue and ledger have always shared one history.
-        #[arg(long, value_name = "PREVIEW_SHA256")]
-        apply_shared_history: Option<String>,
-    },
     /// Start no new jobs. Those that run may finish.
     Pause,
     /// End the shift once the jobs it has begun are done.
@@ -360,66 +352,6 @@ impl Queue<'_> {
                 report[key] = row;
             }
         }
-    }
-
-    fn reconcile(
-        &self,
-        pool: &Pool,
-        pool_path: &Path,
-        id: &str,
-        apply: Option<&str>,
-    ) -> Result<Value> {
-        let policy = crate::quota::recovery::Policy::configured(pool, &[], &[id.to_owned()])?;
-        let before = Ledger::load(self.state)?;
-        let clock = now();
-        ensure!(before.pending.is_empty(), "outstanding reservations");
-        ensure!(
-            before.usage.window_deadline(pool, id, clock, 0).is_some(),
-            "refresh the subscription before reconciliation"
-        );
-        // Terminal evidence is immutable. Do all filesystem scans outside
-        // the capacity lock. Bind the decision to this exact ledger snapshot.
-        let evidence = attribution::inspect(self, pool, &before)?;
-        let ledger_hash = hash(&before)?;
-        let pool_hash = hash(pool)?;
-        let mut preview = before.clone();
-        let audit = policy.reconcile(id, &mut preview, &evidence.credited, clock)?;
-        let proof = hash(&(
-            "reconcile-v1",
-            &pool_hash,
-            id,
-            &ledger_hash,
-            &evidence,
-            &audit,
-        ))?;
-        if let Some(expected) = apply {
-            ensure!(expected == proof, "preview changed, inspect again");
-            ensure!(
-                audit["previous_bound"] != audit["proposed_bound"],
-                "no improvement"
-            );
-            change(self.state, |ledger| {
-                let at = now();
-                ensure!(
-                    hash(ledger)? == ledger_hash && hash(&read::<Pool>(pool_path)?)? == pool_hash,
-                    "pool or ledger changed during reconciliation"
-                );
-                ensure!(
-                    ledger.usage.window_deadline(pool, id, at, 0).is_some(),
-                    "subscription expired during reconciliation"
-                );
-                ensure!(
-                    policy.reconcile(id, ledger, &evidence.credited, at)? == audit,
-                    "reconciliation changed"
-                );
-                Ok(())
-            })?;
-        }
-        Ok(
-            json!({"version":1,"window":id,"status":if apply.is_some() {"applied"} else {"preview"},
-            "preview_sha256":proof,"pool_sha256":pool_hash,
-            "accepted_jobs":evidence.accepted,"skipped_jobs":evidence.skipped,"audit":audit}),
-        )
     }
 
     fn path(&self, id: &str) -> PathBuf {
@@ -1328,10 +1260,6 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
                 Command::Revise { job, id, text } => {
                     queue.revise(&job, id, &text.map_or_else(notes::stdin, Ok)?, &pool)
                 }
-                Command::Reconcile {
-                    window,
-                    apply_shared_history,
-                } => queue.reconcile(&pool, pool_path, &window, apply_shared_history.as_deref()),
                 Command::Inspect { mission } => Ok(serde_json::to_value(
                     Snapshot::capture(&mission, &pool)?.identity,
                 )?),
