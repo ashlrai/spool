@@ -244,6 +244,8 @@ a Git sign-in that may push and a `gh` sign-in that may start workflows and publ
 
 - `--every 24` does nothing if the last release is younger than 24 hours. What came since
   waits for the next one.
+- When a loop runs it, a new version waits while `main` has changes of that loop that no
+  judge has read yet.
 - It raises only the last number. For a bigger step, first change the version in the files
   that `VERSIONED` in `release/publish.py` lists.
 - A release has 15 files: two for each of six systems, the source, the checksums and the
