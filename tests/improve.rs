@@ -1697,6 +1697,15 @@ fn four_go_out(culprit: &str, log: &str) -> Factory {
 
 #[cfg(unix)]
 impl Factory {
+    /// As if the request had been sent so many seconds earlier.
+    fn age(&self, seconds: u64) {
+        let progress = self.root().join(".spool/improve/main/progress.json");
+        let mut old: Value = serde_json::from_slice(&fs::read(&progress).unwrap()).unwrap();
+        let sent = old["delivery"]["at"].as_u64().unwrap();
+        old["delivery"]["at"] = json!(sent - seconds);
+        fs::write(&progress, old.to_string()).unwrap();
+    }
+
     fn connect(&self) {
         use std::os::unix::fs::PermissionsExt;
         let root = self.root();
@@ -2134,6 +2143,7 @@ fn what_github_does_not_check_is_all_checked_here_before_it_is_merged() {
 
     // It was sent long ago, so nobody looks at it there. One of them fails here.
     f.recall("at", json!(0));
+    assert_eq!(f.pass()["delivery"]["merged"], 0);
     let done = f.pass();
     assert_eq!(done["landed"], 3);
     assert_eq!(done["delivery"]["merged"], 0);
@@ -2650,20 +2660,41 @@ fn a_service_that_only_comments_holds_nothing_up() {
 
 #[cfg(unix)]
 #[test]
-fn a_project_with_workflows_waits_longer_for_checks_to_start() {
-    let age = |f: &Factory, seconds: u64| {
-        let progress = f.root().join(".spool/improve/main/progress.json");
-        let mut old: Value = serde_json::from_slice(&fs::read(&progress).unwrap()).unwrap();
-        let sent = old["delivery"]["at"].as_u64().unwrap();
-        old["delivery"]["at"] = json!(sent - seconds);
-        fs::write(&progress, old.to_string()).unwrap();
-    };
+fn the_loop_goes_on_while_all_checks_run_here() {
+    let f = on_github();
+    let app = f.root().join("app");
+    // It passes once the loop has written something down meanwhile.
+    let record = f.root().join(".spool/improve/main/progress.json");
+    let slow = format!(
+        "import os, time\nend = time.time() + 20\nat = lambda: os.stat({record:?}).st_mtime_ns\n\
+         was = at()\nwhile at() == was:\n    assert time.time() < end\n    time.sleep(0.05)\n"
+    );
+    fs::write(app.join("slow.py"), slow).unwrap();
+    let mut plan: Value =
+        serde_json::from_slice(&fs::read(app.join("checks.json")).unwrap()).unwrap();
+    // What builds something first does not run for a landing.
+    let group = json!({"id":"slow","first":["true"],"run":["python3","slow.py"],"needs":["*.py"]});
+    plan["groups"].as_array_mut().unwrap().push(group);
+    fs::write(app.join("checks.json"), plan.to_string()).unwrap();
+    f.commit("A slow check");
+    f.git(&["push", "-q", "origin", "main"]);
+    f.program(json!({"ship":{"every_minutes":0}}));
+    fs::write(f.root().join("ci"), "[]").unwrap();
+    f.round();
+    f.age(120);
+    let run = ["improve", "run", "improve.json", "--for-seconds", "9"];
+    let done = f.json(&[&run[..], &["--interval-seconds", "1"]].concat());
+    assert_eq!(done["delivery"]["merged"], 1, "{done}");
+}
 
+#[cfg(unix)]
+#[test]
+fn a_project_with_workflows_waits_longer_for_checks_to_start() {
     let f = on_github();
     f.program(json!({"ship":{"every_minutes":0}}));
     fs::write(f.root().join("ci"), "[]").unwrap();
     f.round();
-    age(&f, 120);
+    f.age(120);
     f.pass();
     assert_eq!(f.pass()["delivery"]["merged"], 1);
 
@@ -2676,7 +2707,7 @@ fn a_project_with_workflows_waits_longer_for_checks_to_start() {
     f.program(json!({"ship":{"every_minutes":0}}));
     fs::write(f.root().join("ci"), "[]").unwrap();
     f.round();
-    age(&f, 120);
+    f.age(120);
     let waiting = f.pass();
     assert_eq!(waiting["delivery"]["stage"], "checking");
     assert_eq!(waiting["delivery"]["merged"], 0);
@@ -2684,7 +2715,7 @@ fn a_project_with_workflows_waits_longer_for_checks_to_start() {
     assert!(why.contains("workflow"), "{why}");
     // Its workflows may never run here, so it says that this ends by itself.
     assert!(why.contains("merges 30 minutes after"), "{why}");
-    age(&f, 30 * 60);
+    f.age(30 * 60);
     f.pass();
     assert_eq!(f.pass()["delivery"]["merged"], 1);
 }
