@@ -1,11 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import {
+import fs, {
   copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync,
 } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { delimiter, join, sep } from "node:path";
 import { collect, executable, observation } from "./read.mjs";
 
 const reset = "2099-04-13T09:00:00+00:00";
@@ -272,6 +273,76 @@ test("Windows lookup skips cmd, bat, directories and links to non-exe files", (t
   const native = join(programs, "claude.exe");
   writeFileSync(native, "", { mode: 0o700 });
   assert.equal(executable([root, programs], true), realpathSync.native(native));
+});
+
+test("probe and pass each repeated PATH directory only once", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "spool-dedup-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const empty = join(root, "empty");
+  const bin = join(root, "bin");
+  mkdirSync(empty);
+  mkdirSync(bin);
+  const posixBin = join(bin, "claude");
+  const winBin = join(bin, "claude.exe");
+  writeFileSync(posixBin, "", { mode: 0o700 });
+  writeFileSync(winBin, "", { mode: 0o700 });
+  const repeated = [...Array(50).fill(empty), ...Array(50).fill(empty + sep), bin];
+  const origAccess = fs.accessSync;
+  const origRealpath = fs.realpathSync;
+  let accessCalls = 0;
+  let realpathCalls = 0;
+  fs.accessSync = (...args) => {
+    accessCalls++;
+    return origAccess(...args);
+  };
+  fs.realpathSync = Object.assign((...args) => origRealpath(...args), origRealpath, {
+    native: (...args) => {
+      realpathCalls++;
+      return origRealpath.native(...args);
+    },
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.equal(executable(repeated, false), posixBin);
+    assert.equal(accessCalls, 2);
+    accessCalls = 0;
+    assert.equal(executable(repeated, true), origRealpath.native(winBin));
+    assert.equal(realpathCalls, 2);
+    assert.equal(accessCalls, 1);
+  } finally {
+    fs.accessSync = origAccess;
+    fs.realpathSync = origRealpath;
+    syncBuiltinESMExports();
+  }
+  const sdk = join(root, "node_modules", "@anthropic-ai", "claude-agent-sdk");
+  mkdirSync(sdk, { recursive: true });
+  copyFileSync(new URL("./read.mjs", import.meta.url), join(root, "read.mjs"));
+  writeFileSync(join(sdk, "package.json"), JSON.stringify({ type: "module", main: "read.mjs" }));
+  const want = [empty, bin].join(delimiter);
+  writeFileSync(join(sdk, "read.mjs"), `
+    export function query({prompt, options}) {
+      if (options.env.PATH !== ${JSON.stringify(want)}) throw new Error("duplicate path");
+      return {
+        async supportedCommands() { return ${JSON.stringify([builtin])} },
+        async *[Symbol.asyncIterator]() { await prompt.next(); yield* ${JSON.stringify(events())} },
+        close() {},
+      };
+    }
+  `);
+  const win = process.platform === "win32";
+  const env = {
+    PATH: [...Array(50).fill(empty), ...Array(50).fill(bin)].join(delimiter),
+    HOME: root,
+    TMPDIR: root,
+    TEMP: root,
+    TMP: root,
+  };
+  if (win) Object.assign(env, { USERPROFILE: root, SYSTEMROOT: process.env.SYSTEMROOT });
+  const end = spawnSync(process.execPath, [join(root, "read.mjs")], {
+    cwd: root, env, timeout: 5000, encoding: "utf8",
+  });
+  assert.equal(end.status, 0, end.stdout + end.stderr);
+  assert.equal(JSON.parse(end.stdout).windows["claude-week"].remaining_bps, 3998);
 });
 
 function mock(commands, data, state, models) {

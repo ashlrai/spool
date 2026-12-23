@@ -305,9 +305,12 @@ export async function collect(query, options, config) {
 export function executable(directories, windows) {
   // Never select a .cmd or .bat shim for direct native execution. Check
   // the final target as well as the name supplied by the PATH directory.
+  const seen = new Set();
   for (const dir of directories) {
     if (!isAbsolute(dir)) continue;
     const candidate = join(dir, windows ? "claude.exe" : "claude");
+    if (seen.has(candidate)) continue;
+    seen.add(candidate);
     try {
       const path = windows ? realpathSync.native(candidate) : candidate;
       if (windows && !path.toLowerCase().endsWith(".exe")) continue;
@@ -332,7 +335,7 @@ async function main() {
         "and include it in env for this collector in pool.json.",
     );
   }
-  const directories = PATH ? PATH.split(delimiter).filter(isAbsolute) : [];
+  const directories = PATH ? [...new Set(PATH.split(delimiter).filter(isAbsolute))] : [];
   const binary = executable(directories, windows);
   if (!binary) throw told("Could not start claude. Check that it is installed and on PATH.");
   const env = { HOME, PATH: directories.join(delimiter), USER: userInfo().username };
