@@ -1,6 +1,6 @@
 //! What a person sees in a terminal. A pipe gets the same result as JSON, and
 //! what a short report leaves out is left out of both.
-use crate::{report::countdown, store::now};
+use crate::{report::countdown, store::now, terminal};
 use serde_json::{Map, Value};
 use std::{collections::BTreeSet, fmt::Write};
 
@@ -45,16 +45,7 @@ pub fn trim(value: &mut Value) {
 
 /// The width of the terminal that standard output goes to.
 pub fn width() -> usize {
-    #[cfg(unix)]
-    {
-        // SAFETY: the kernel fills a struct that lives here.
-        let mut size: libc::winsize = unsafe { std::mem::zeroed() };
-        let told = unsafe { libc::ioctl(1, libc::TIOCGWINSZ, &raw mut size) };
-        if told == 0 && size.ws_col > 0 {
-            return size.ws_col.into();
-        }
-    }
-    100
+    terminal::size().map_or(100, |(columns, _)| columns)
 }
 
 /// A result can say what matters in `summary`. Any other is laid out: short

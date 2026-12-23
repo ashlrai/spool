@@ -54,6 +54,8 @@ fn main() -> Result<()> {
             // without a request.
             let result = if frame.request["op"] == "glance" {
                 Ok(json!(handle.glance()))
+            } else if frame.request["op"] == "scene" {
+                Ok(handle.scene())
             } else if frame.request["op"] == "notify" {
                 let selected = handle.selected();
                 selected.map(|ws| json!(ws.map(|ws| handle.notify(&ws))))

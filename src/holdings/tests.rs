@@ -527,8 +527,8 @@ fn every_persistent_agent_can_be_listed_and_waits_for_nothing() {
         [
             "Instinct | Persistent agent | - | Instinct | instinct | ",
             "Grok Bot | Persistent agent | - | xAI | grokbot | ",
-            "Devin Bot | Persistent agent | - | Cognition | devin | ",
-            "Muse | Persistent agent | - | Meta | muse | ",
+            "Devin Bot | Persistent agent | - | Cognition | devin-bot | ",
+            "Meta Muse | Persistent agent | - | Meta | muse | ",
         ]
     );
     for row in list.as_array().unwrap() {
