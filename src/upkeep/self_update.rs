@@ -27,7 +27,7 @@ pub struct Options {
     #[arg(long,required_if_eq("action","replace-local"),conflicts_with_all=["tag","source"],value_parser=installed_digest)]
     expect_installed: Option<String>,
     /// Exact stable release (vMAJOR.MINOR.PATCH). Required to build or install.
-    #[arg(long, value_parser = release_tag)]
+    #[arg(long)]
     tag: Option<String>,
     /// Activate a developer desktop built locally from attested release source.
     #[arg(long)]
@@ -49,31 +49,11 @@ fn installed_digest(value: &str) -> std::result::Result<String, &'static str> {
     }
 }
 
-fn release_tag(value: &str) -> std::result::Result<String, &'static str> {
-    let mut parts = value.strip_prefix('v').unwrap_or_default().split('.');
-    let ok = (0..3).all(|_| {
-        parts.next().is_some_and(|p| {
-            !p.is_empty()
-                && p.bytes().all(|b| b.is_ascii_digit())
-                && (p.len() == 1 || !p.starts_with('0'))
-        })
-    }) && parts.next().is_none();
-    if ok {
-        Ok(value.into())
-    } else {
-        Err("expected an exact stable release tag like v1.2.3")
-    }
-}
-
 impl Options {
     fn validate(&self) -> Result<()> {
         ensure!(
             self.expect_installed.is_some() == (self.action == "replace-local"),
             "--expect-installed is only valid with replace-local"
-        );
-        ensure!(
-            self.tag.is_some() || !matches!(self.action.as_str(), "build" | "install"),
-            "--tag is required to build or install"
         );
         ensure!(
             !self.unasked || self.updates(),

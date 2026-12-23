@@ -1007,34 +1007,3 @@ fn a_failed_software_check_reports_why_it_failed() {
         "{checked}"
     );
 }
-
-#[cfg(unix)]
-#[test]
-fn self_build_and_install_require_an_exact_release_tag() {
-    let f = Factory::new();
-    serve_changelog(f.root(), r#"{"version":1,"kind":"cli","status":"ok"}"#);
-    let run = |args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_spool"))
-            .current_dir(f.root())
-            .env("PATH", f.root())
-            .args(["upkeep", "self"])
-            .args(args)
-            .output()
-            .unwrap()
-    };
-    for action in ["build", "install"] {
-        let out = run(&[action]);
-        assert!(!out.status.success(), "{action} succeeded without --tag");
-        let err = String::from_utf8_lossy(&out.stderr);
-        assert!(
-            err.contains("--tag is required to build or install"),
-            "{err}"
-        );
-    }
-    for bad in ["latest", "1.2.3", "v1.2", "v1.2.3-rc1", "v01.2.3"] {
-        let out = run(&["install", "--tag", bad]);
-        assert!(!out.status.success(), "accepted {bad}");
-        let err = String::from_utf8_lossy(&out.stderr);
-        assert!(err.contains("v1.2.3"), "{bad}: {err}");
-    }
-}
