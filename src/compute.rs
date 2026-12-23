@@ -37,13 +37,13 @@ pub struct Options {
     scope: Scope,
 }
 
-/// Zero stands for auto.
+/// Zero stands for auto, and more than there are for all of them.
 fn number(text: &str) -> Result<usize, String> {
     match text {
         "auto" => Ok(0),
         _ => match text.parse() {
-            Ok(n) if (1..=cores::all()).contains(&n) => Ok(n),
-            _ => Err(format!("use auto or a number up to {}", cores::all())),
+            Ok(n) if n > 0 => Ok(n),
+            _ => Err("use auto or a number of cores".into()),
         },
     }
 }

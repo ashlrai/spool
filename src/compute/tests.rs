@@ -216,10 +216,8 @@ fn a_model_server_that_holds_memory_for_nobody_is_named_after_two_hours() {
 #[test]
 fn a_person_says_how_many_cores_checks_may_use() {
     assert_eq!(number("auto"), Ok(0));
-    assert_eq!(number("1"), Ok(1));
-    assert_eq!(number(&cores::all().to_string()), Ok(cores::all()));
-    let most = format!("use auto or a number up to {}", cores::all());
-    for wrong in ["0", "-1", "all", "", &(cores::all() + 1).to_string()] {
-        assert_eq!(number(wrong), Err(most.clone()));
+    assert_eq!(number("8"), Ok(8));
+    for wrong in ["0", "-1", "all", ""] {
+        assert_eq!(number(wrong), Err("use auto or a number of cores".into()));
     }
 }

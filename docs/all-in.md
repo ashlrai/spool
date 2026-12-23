@@ -68,7 +68,7 @@ could do it is used up, resting or off. If a plan is only busy, the job waits fo
 
 Small jobs of [the loop](improve.md) that only have to leave less code go to the local
 model first. Small means at most 48 KiB to read. If the model is busy, a plan takes them.
-With `--learn` it gets no more of them after three tries within a day without a result.
+With `--learn` it gets no more of them once it did five within two weeks and none well.
 
 On each computer one model works at a time. It gets nothing while that computer runs on its
 battery, its memory is short or its processors are 90 percent busy.
@@ -98,7 +98,8 @@ reached is waited for only in the last attempt.
 - An account whose plan is used up rests until its limit starts over. If nobody
   knows when that is, Spool asks again after five minutes.
 - In a job without readers, once an agent has failed twice with the same result, a fresh
-  writer goes first, if one is as cheap.
+  writer goes first, if one is as cheap. With `--learn`, what failed its check goes to
+  [whoever does best](queue.md#learn-from-results) at such jobs.
 
 Nothing is handed over while an agent may still be working. The job is `uncertain`
 until [that agent has ended](protocol.md#settle-an-uncertain-call). If the connection to

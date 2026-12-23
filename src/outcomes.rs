@@ -1,132 +1,26 @@
-//! What agents needed lately decides which of them gets the next job. Only the
-//! engine supplies candidates. An outcome cannot add a route or authorize a call.
-pub(crate) mod recovery;
-
+//! What agents needed for earlier jobs decides which of them gets the next one.
+//! Only the engine supplies candidates. A result cannot add a route or authorize
+//! a call.
 use crate::{
-    engine::Engine,
-    spec::{Map, Pool, digest, hash},
-    store::{Ledger, Record, run_dir, save, tree_hash},
-    trace::{long, many},
+    engine::{Engine, workers},
+    spec::{Action, Map, Pool, hash},
+    store::{Record, now},
+    trace::long,
 };
-use anyhow::{Result, ensure};
+use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{collections::BTreeSet, fs::File, io::Read, path::Path};
-
-const LIMIT: usize = 512;
-const MAX_BYTES: u64 = 512 * 1024;
-const MIN_TASKS: u64 = 2;
-const FILE: &str = "outcomes.json";
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Receipt {
-    pool: String,
-    live: bool,
-    family: String,
-    action: String,
-    task: String,
-    verified: bool,
-    attempts: u8,
-    units: u32,
-}
-
-impl Receipt {
-    fn key(&self) -> (&str, bool, &str, &str, &str) {
-        (
-            &self.pool,
-            self.live,
-            &self.family,
-            &self.action,
-            &self.task,
-        )
-    }
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Snapshot {
-    version: u8,
-    rows: Vec<Receipt>,
-    digest: String,
-}
-
-impl Snapshot {
-    fn rows(state: &Path) -> Result<Vec<Receipt>> {
-        let path = state.join(FILE);
-        if !path.try_exists()? {
-            return Ok(vec![]);
-        }
-        ensure!(path.symlink_metadata()?.is_file(), "invalid outcome file");
-        let mut bytes = vec![];
-        File::open(path)?
-            .take(MAX_BYTES + 1)
-            .read_to_end(&mut bytes)?;
-        ensure!(bytes.len() as u64 <= MAX_BYTES, "outcome history too large");
-        let data: Self = serde_json::from_slice(&bytes)
-            .map_err(|_| anyhow::anyhow!("invalid outcome history"))?;
-        let mut seen = BTreeSet::new();
-        ensure!(
-            data.version == 1
-                && data.rows.len() <= LIMIT
-                && data.digest == hash(&data.rows)?
-                && data.rows.iter().all(|r| {
-                    (1..=8).contains(&r.attempts)
-                        && r.units >= u32::from(r.attempts)
-                        && [&r.pool, &r.family, &r.action, &r.task]
-                            .iter()
-                            .all(|v| v.len() == 64 && v.bytes().all(|b| b.is_ascii_hexdigit()))
-                        && seen.insert(r.key())
-                }),
-            "inconsistent outcome history"
-        );
-        Ok(data.rows)
-    }
-
-    fn insert(state: &Path, row: Receipt) -> Result<()> {
-        // Independent of the capacity lock. Serialize concurrent completions,
-        // keep the first result per task/action, and evict in completion order.
-        let guard = File::options()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(state.join("outcomes.lock"))?;
-        guard.lock()?;
-        let mut rows = Self::rows(state)?;
-        if rows.iter().any(|r| r.key() == row.key()) {
-            return Ok(());
-        }
-        if rows.len() == LIMIT {
-            rows.remove(0);
-        }
-        rows.push(row);
-        save(
-            &state.join(FILE),
-            &Self {
-                version: 1,
-                digest: hash(&rows)?,
-                rows,
-            },
-        )
-    }
-}
+use std::{
+    collections::BTreeMap,
+    fs::File,
+    io::{Read, Seek, SeekFrom, Write},
+    path::Path,
+};
 
 // Require a clean sequence of completed attempts. In particular, the initial
 // action is not evidence for a substitute writer, and a quota stop is not a
 // verifier rejection. Reconstruct each checked snapshot from the saved reply.
 pub(crate) fn proof(pool: &Pool, engine: &Engine<'_>, rec: &Record) -> Option<u8> {
-    u8::try_from(trace_proof(pool, engine, rec, false)?.len()).ok()
-}
-
-// Validate the entire trace, including attempts after an unsuccessful
-// transfer. Single-action ranking never accepts a transfer at any step.
-fn trace_proof<'a>(
-    pool: &Pool,
-    engine: &Engine<'_>,
-    rec: &'a Record,
-    allow_transfers: bool,
-) -> Option<Vec<&'a str>> {
     fn take<'a>(events: &mut impl Iterator<Item = &'a Value>, name: &str) -> Option<&'a Value> {
         let e = events.next()?;
         (e["event"] == name).then_some(&e["detail"])
@@ -151,12 +45,7 @@ fn trace_proof<'a>(
     {
         return None;
     }
-    let mut events = rec
-        .events
-        .iter()
-        .filter(|e| e["event"] != "probe")
-        .peekable();
-    let mut actions = Vec::with_capacity(usize::from(attempts));
+    let mut events = rec.events.iter().filter(|e| e["event"] != "probe");
     let plan = take(&mut events, "plan")?;
     let baseline = take(&mut events, "baseline")?;
     if plan["action"] != rec.action
@@ -171,34 +60,10 @@ fn trace_proof<'a>(
     }
     let mut charged = 0;
     for step in 1..=attempts {
-        let action = if allow_transfers && step > 1 && events.peek()?["event"] == "handoff" {
-            let handoff = take(&mut events, "handoff")?;
-            let id = handoff["action"].as_str()?;
-            let other = pool.actions.get(id)?;
-            if !initial.readers.is_empty()
-                || !other.readers.is_empty()
-                || other.writer == initial.writer
-                || other.units(pool) > initial.units(pool)
-                || step > other.attempts(engine.mission)
-                || handoff["step"] != step
-                || handoff["initial_action"] != rec.action
-                || handoff["writer"] != other.writer
-                || handoff["input_sha256"] != rec.input_sha256
-                || handoff["completed_readers"] != 0
-                || handoff["forwarded_readers"] != 0
-            {
-                return None;
-            }
-            actions.push(id);
-            other
-        } else {
-            actions.push(&rec.action);
-            initial
-        };
-        charged += action.units(pool);
+        charged += initial.units(pool);
         for (role, workers) in [
-            ("reader", action.readers.as_slice()),
-            ("writer", std::slice::from_ref(&action.writer)),
+            ("reader", initial.readers.as_slice()),
+            ("writer", std::slice::from_ref(&initial.writer)),
         ] {
             if workers.is_empty() {
                 continue;
@@ -237,7 +102,7 @@ fn trace_proof<'a>(
         }
         let edits = &rec
             .replies
-            .get(&format!("{step}-writer-{}", action.writer))?
+            .get(&format!("{step}-writer-{}", initial.writer))?
             .edits;
         if edits.is_empty() || edits.keys().any(|k| !engine.mission.writable.contains(k)) {
             return None;
@@ -256,7 +121,7 @@ fn trace_proof<'a>(
             return None;
         }
     }
-    (events.next().is_none() && charged == rec.units).then_some(actions)
+    (events.next().is_none() && charged == rec.units).then_some(attempts)
 }
 
 /// An operator's note or comment helped this agent. Its result says nothing
@@ -265,209 +130,279 @@ fn helped(dispatch: &Value) -> bool {
     !dispatch["notes"].is_null() || !dispatch["earlier_patch"].is_null()
 }
 
-/// Tries older than a day say little about how an agent does now. Leaving them
-/// out also gives one that kept failing another chance without anybody asking.
-const DAY: u64 = 86_400;
-const RECENT: usize = 20;
+/// Beside the jobs, with a line for each agent that a job asked. A run takes a
+/// hundred times as much room and is kept as well, so nothing cuts this file.
+const FILE: &str = "queue/results.jsonl";
+/// The most a start reads of it.
+const MOST: u64 = 8 * 1024 * 1024;
+/// Older results say little about how an agent does now. Leaving them out also
+/// gives one that kept failing another chance without anybody asking.
+const WEEKS: u64 = 14 * 86_400;
+const LATEST: usize = 200;
+/// A few failures can be bad luck, and whoever goes last gets few jobs to show
+/// it. An agent that failed counts as untried until it had this many.
+const ENOUGH: u64 = 5;
 
-/// One request to one action, from its first dispatch to its check or stop.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum Line {
+    Try(Try),
+    /// The change of this job passed its check, but did not land after all.
+    Lost {
+        lost: String,
+    },
+}
+
+/// What one agent needed for one job.
+#[derive(Serialize, Deserialize)]
 struct Try {
+    job: String,
     family: String,
-    action: String,
+    way: String,
     at: u64,
     ms: u64,
     passed: bool,
 }
 
-// Count the time a job lost, not only what it got: a stopped or unusable
-// answer and a failed check took theirs too. A quota pause, a declined call
-// and one whose end is unknown say nothing about the agent. Neither does a
-// call that the operator helped, or one that the first check helped.
-fn tries(rec: &Record) -> Vec<Try> {
-    let mut done = Vec::new();
-    let mut action = rec.action.clone();
-    // The open try, whether a note helped it and whether it stopped.
-    let mut open: Option<(Try, bool, bool)> = None;
+/// Whom an action asks, by worker and model. What is known about them outlives a
+/// change of the pool file, and ends when one of them gets another model.
+fn way(pool: &Pool, action: &Action) -> String {
+    let names = workers(action).map(|id| {
+        let r = &pool.resources[id];
+        let followed = r.follow.as_ref().and_then(|t| t.active.as_ref());
+        let model = followed.map(|a| a.model.as_str());
+        match model.or_else(|| r.argument(|a| a == "--model")) {
+            Some(model) => format!("{id} {model}"),
+            None => id.clone(),
+        }
+    });
+    names.collect::<Vec<_>>().join(", ")
+}
+
+/// What each action needed that had its turn before the first check: the time of
+/// all its calls in this job, and whether the job ended well with its change. Who
+/// was asked only later had the help of that check, and a job with a note or an
+/// earlier change that of the operator, so neither counts. A quota pause, a
+/// declined call and one whose end is unknown say nothing about an agent.
+fn needed(rec: &Record) -> Vec<(&str, u64, bool)> {
+    let mut found: Vec<(&str, u64, bool)> = vec![];
+    let (mut step, mut action) = (None, rec.action.as_str());
+    let (mut calls, mut checked) = (false, false);
     for e in &rec.events {
         let d = &e["detail"];
         match e["event"].as_str().unwrap_or("") {
-            "handoff" => action = d["action"].as_str().unwrap_or(&action).into(),
+            "handoff" => (step, action) = (d["step"].as_u64(), d["action"].as_str().unwrap_or("")),
+            "dispatch" if helped(d) => return vec![],
             "dispatch" => {
-                let (_, noted, _) = open.get_or_insert_with(|| {
-                    let family = d["family"].as_str().unwrap_or("").into();
-                    let action = action.clone();
-                    (
-                        Try {
-                            family,
-                            action,
-                            at: 0,
-                            ms: 0,
-                            passed: false,
-                        },
-                        false,
-                        false,
-                    )
-                });
-                *noted |= helped(d);
+                if d["step"].as_u64() != step {
+                    (step, action) = (d["step"].as_u64(), &rec.action);
+                }
+                calls = true;
             }
-            "worker_stopped" | "proposal_rejected" | "edit_rejected" => {
-                if let Some((_, _, stopped)) = &mut open {
-                    *stopped = true;
+            "quota_paused" | "dispatch_declined" | "unknown" => calls = false,
+            "joined" if std::mem::take(&mut calls) => {
+                let ms = d["elapsed_ms"].as_u64().unwrap_or(0);
+                match found.iter_mut().find(|(id, ..)| *id == action) {
+                    Some((_, all, _)) => *all = all.saturating_add(ms),
+                    None if !checked => found.push((action, ms, false)),
+                    None => {}
                 }
             }
-            "quota_paused" | "dispatch_declined" | "unknown" => open = None,
-            kind @ ("joined" | "check") => {
-                if let Some((mut t, noted, stopped)) = open.take() {
-                    t.ms = t.ms.saturating_add(d["elapsed_ms"].as_u64().unwrap_or(0));
-                    if kind == "joined" && !stopped {
-                        open = Some((t, noted, stopped));
-                    // More than a day is a damaged number or too old to count.
-                    } else if !noted && t.ms <= DAY * 1000 {
-                        t.at = e["at"].as_u64().unwrap_or(0);
-                        t.passed = d["passed"] == true;
-                        done.push(t);
-                    }
-                }
-                if kind == "check" {
-                    break;
+            "check" => {
+                checked = true;
+                for (id, _, passed) in &mut found {
+                    *passed = *id == action && d["passed"] == true;
                 }
             }
             _ => {}
         }
     }
-    done
+    found
 }
 
-/// What each action needed lately, from the queue's runs with this pool and
-/// live mode. Only runs that changed are read again.
+/// One write, so that the lines of two processes never mix.
+fn add(state: &Path, lines: &[Line]) -> Result<()> {
+    let mut text = String::new();
+    for line in lines {
+        text += &serde_json::to_string(line)?;
+        text.push('\n');
+    }
+    let mut file = File::options()
+        .create(true)
+        .append(true)
+        .open(state.join(FILE))?;
+    Ok(file.write_all(text.as_bytes())?)
+}
+
+/// Remember how a finished job went.
+pub(crate) fn keep(engine: &Engine<'_>, job: &str, rec: &Record) -> Result<()> {
+    let tries = needed(rec).into_iter().filter_map(|(action, ms, passed)| {
+        Some(Line::Try(Try {
+            job: job.into(),
+            family: engine.mission.family.clone(),
+            way: way(engine.pool, engine.pool.actions.get(action)?),
+            at: now(),
+            ms,
+            passed,
+        }))
+    });
+    add(engine.state, &tries.collect::<Vec<_>>())
+}
+
+/// The change of this job passed its check and was still no good.
+pub(crate) fn lost(state: &Path, job: &str) -> Result<()> {
+    add(state, &[Line::Lost { lost: job.into() }])
+}
+
+/// The latest results of each kind of job and way. Only new lines are read again.
 #[derive(Default)]
 pub(crate) struct History {
-    runs: Map<Vec<Try>>,
-    seen: u64,
+    tries: BTreeMap<(String, String), Vec<Try>>,
+    read: u64,
 }
 
 pub(crate) struct Costs {
-    /// Milliseconds an action needs for each checked result, its failures
-    /// included. One without a recent try counts as quick as the best, so
-    /// that it gets a chance.
+    /// Milliseconds an action needs for each good result, its failures included.
+    /// One that is untried counts as quick as the best, so that it gets a chance.
     pub(crate) ms: Map<u64>,
     pub(crate) evidence: Value,
 }
 
 impl Costs {
-    /// Whether an action lately had a checked result of this kind.
+    fn count(&self, action: &str, key: &str) -> u64 {
+        self.evidence["actions"][action][key].as_u64().unwrap_or(0)
+    }
+
+    /// Whether an action lately had a good result of this kind.
     pub(crate) fn delivers(&self, action: &str) -> bool {
-        self.evidence["actions"][action]["verified"].as_u64() > Some(0)
+        self.count(action, "succeeded") > 0
     }
 
-    /// Whether an action lately tried often enough and had no result at all.
+    /// Whether it had none, although it did enough jobs to tell.
     pub(crate) fn fails(&self, action: &str) -> bool {
-        self.evidence["actions"][action]["tries"].as_u64() > Some(2) && !self.delivers(action)
+        self.count(action, "jobs") >= ENOUGH && !self.delivers(action)
     }
 
-    /// What was measured, for a person.
-    pub(crate) fn told(&self, action: &str) -> String {
-        let row = &self.evidence["actions"][action];
-        let count = |key: &str| row[key].as_u64().unwrap_or(0);
-        let tries = count("tries");
-        let Some(ms) = count("ms").checked_div(tries) else {
-            return "no recent call".into();
-        };
-        let calls = many(tries, "recent call");
-        format!(
-            "{} of {calls} passed, about {} each",
-            count("verified"),
-            long(ms)
-        )
+    /// What was measured, for a person: how many jobs went well, and the usual time.
+    pub(crate) fn told(&self, action: &str) -> (String, String) {
+        let count = |key| self.count(action, key);
+        let jobs = count("jobs");
+        let usual = count("ms").checked_div(jobs).unwrap_or(0);
+        (format!("{} of {jobs}", count("succeeded")), long(usual))
     }
 }
 
 impl History {
-    /// As if each action had passed so many tries that took this long.
+    /// As if each action had done so many jobs well that took this long.
     pub(crate) fn passed<'a>(
+        pool: &Pool,
         family: &str,
         at: u64,
         actions: impl IntoIterator<Item = (&'a str, u64, u8)>,
     ) -> Self {
-        let runs = actions.into_iter().map(|(action, ms, count)| {
-            let one = |_| Try {
-                family: family.into(),
-                action: action.into(),
-                at,
-                ms,
-                passed: true,
-            };
-            (action.to_owned(), (0..count).map(one).collect())
-        });
-        Self {
-            runs: runs.collect(),
-            seen: at,
+        let mut history = Self::default();
+        for (action, ms, count) in actions {
+            for n in 0..count {
+                history.take(Line::Try(Try {
+                    job: format!("{action}-{n}"),
+                    family: family.into(),
+                    way: way(pool, &pool.actions[action]),
+                    at,
+                    ms,
+                    passed: true,
+                }));
+            }
         }
+        history
     }
 
-    pub(crate) fn refresh(&mut self, state: &Path, pool: &str, live: bool, at: u64) -> Result<()> {
-        // A run can change again within the second it was read in.
-        let since = self.seen.saturating_sub(1).max(at.saturating_sub(DAY));
-        let most = crate::activity::MAX_RUNS;
-        let (runs, _, _) = crate::activity::scan(state, since, most, |_, rec, _| {
-            let ours = rec.pool_sha256 == pool && rec.live == live && rec.batch_sha256.is_some();
-            let found = if ours { tries(&rec) } else { vec![] };
-            (rec.id, found)
-        })?;
-        self.runs.extend(runs);
-        self.runs
-            .retain(|_, tries| tries.iter().any(|t| t.at.saturating_add(DAY) > at));
-        self.seen = at;
-        Ok(())
-    }
-
-    // The latest tries of each action, in the order they ended.
-    fn recent(&self, family: &str, at: u64) -> Map<Vec<&Try>> {
-        let mut rows = Map::<Vec<(&String, &Try)>>::new();
-        for (run, tries) in &self.runs {
-            for t in tries {
-                if t.family == family && t.at.saturating_add(DAY) > at {
-                    rows.entry(t.action.clone()).or_default().push((run, t));
+    fn take(&mut self, line: Line) {
+        match line {
+            // More is a damaged number.
+            Line::Try(t) if t.ms > WEEKS * 1000 => {}
+            Line::Try(t) => {
+                let key = (t.family.clone(), t.way.clone());
+                let tries = self.tries.entry(key).or_default();
+                // A crash can have a job counted twice.
+                tries.retain(|old| old.job != t.job);
+                if tries.len() == LATEST {
+                    tries.remove(0);
+                }
+                tries.push(t);
+            }
+            Line::Lost { lost } => {
+                let tries = self.tries.values_mut().flatten();
+                for t in tries.filter(|t| t.job == lost) {
+                    t.passed = false;
                 }
             }
         }
-        rows.into_iter()
-            .map(|(id, mut v)| {
-                v.sort_by_key(|(run, t)| (t.at, *run));
-                let old = v.len().saturating_sub(RECENT);
-                (id, v.into_iter().skip(old).map(|(_, t)| t).collect())
+    }
+
+    pub(crate) fn refresh(&mut self, state: &Path) -> Result<()> {
+        let path = state.join(FILE);
+        if !path.try_exists()? {
+            return Ok(());
+        }
+        let mut file = File::open(path)?;
+        let size = file.metadata()?.len();
+        if size < self.read {
+            // It is another file now.
+            *self = Self::default();
+        }
+        let from = self.read.max(size.saturating_sub(MOST));
+        file.seek(SeekFrom::Start(from))?;
+        let mut raw = vec![];
+        file.take(MOST).read_to_end(&mut raw)?;
+        let whole = raw.iter().rposition(|b| *b == b'\n').map_or(0, |n| n + 1);
+        self.read = from + whole as u64;
+        // A damaged line costs only what it said.
+        for line in raw[..whole].split(|b| *b == b'\n') {
+            if let Ok(line) = serde_json::from_slice(line) {
+                self.take(line);
+            }
+        }
+        Ok(())
+    }
+
+    /// How many jobs of this kind an action had lately, how many went well, and
+    /// the time of all of them.
+    fn recent(&self, pool: &Pool, family: &str, action: &Action, at: u64) -> (u64, u64, u64) {
+        let tries = self.tries.get(&(family.into(), way(pool, action)));
+        let recent = tries.into_iter().flatten();
+        recent
+            .filter(|t| t.at.saturating_add(WEEKS) > at)
+            .fold((0, 0, 0), |(jobs, passed, ms), t| {
+                (jobs + 1, passed + u64::from(t.passed), ms + t.ms)
             })
-            .collect()
     }
 
-    /// How long one try of this action usually takes. None without a recent one.
-    pub(crate) fn usual(&self, family: &str, action: &str, at: u64) -> Option<u64> {
-        let tries = self.recent(family, at).remove(action)?;
-        Some(tries.iter().map(|t| t.ms).sum::<u64>() / tries.len() as u64)
+    /// How long this action usually works on such a job. None without a recent one.
+    pub(crate) fn usual(&self, pool: &Pool, family: &str, action: &str, at: u64) -> Option<u64> {
+        let (jobs, _, ms) = self.recent(pool, family, pool.actions.get(action)?, at);
+        ms.checked_div(jobs)
     }
 
-    /// None until some action delivered a checked result of this kind lately.
+    /// None until some action lately did a job of this kind well.
     pub(crate) fn costs(&self, pool: &Pool, family: &str, at: u64) -> Option<Costs> {
-        let stats: Vec<_> = self
-            .recent(family, at)
-            .into_iter()
-            .map(|(id, v)| {
-                let ms: u64 = v.iter().map(|t| t.ms).sum();
-                let passed = v.iter().filter(|t| t.passed).count() as u64;
-                (id, v.len() as u64, passed, ms)
-            })
+        let actions = pool.actions.iter();
+        let known: Vec<_> = actions
+            .map(|(id, a)| (id, self.recent(pool, family, a, at)))
+            .filter(|(_, (jobs, ..))| *jobs > 0)
             .collect();
-        let total_ms: u64 = stats.iter().map(|s| s.3).sum();
-        let total_passed: u64 = stats.iter().map(|s| s.2).sum();
+        let total_ms: u64 = known.iter().map(|(_, (.., ms))| ms).sum();
+        let total_passed: u64 = known.iter().map(|(_, (_, passed, _))| passed).sum();
         let average = total_ms.checked_div(total_passed)?;
         // Every action starts with one average result, so that one lucky or
         // unlucky try decides nothing. A failed try costs one more, because
         // somebody has to do the job again. Giving up at once is not quick.
         let (mut costs, mut evidence) = (Map::new(), Map::new());
-        for (id, tries, passed, ms) in stats {
-            let failed = tries - passed;
-            costs.insert(id.clone(), (average * (1 + failed) + ms) / (1 + passed));
-            evidence.insert(id, json!({"tries":tries,"verified":passed,"ms":ms}));
+        for (id, (jobs, passed, ms)) in known {
+            let failed = jobs - passed;
+            if failed == 0 || jobs >= ENOUGH {
+                costs.insert(id.clone(), (average * (1 + failed) + ms) / (1 + passed));
+            }
+            evidence.insert(id.clone(), json!({"jobs":jobs,"succeeded":passed,"ms":ms}));
         }
         let best = *costs.values().min()?;
         for id in pool.actions.keys() {
@@ -486,8 +421,8 @@ mod tests {
     use crate::{
         Permissions,
         engine::{Desk, Running},
-        spec::Mission,
-        store::Reservation,
+        spec::{Mission, digest},
+        store::{Ledger, Reservation},
         transport::PYTHON,
     };
     use std::fs;
@@ -536,119 +471,131 @@ mod tests {
     }
 
     #[test]
-    fn tries_count_with_their_time_until_the_first_check() {
-        let dispatch = |at, detail: Value| {
-            let mut all = json!({"family":"fix","step":1,"role":"writer","workers":["x"]});
-            all.as_object_mut()
-                .unwrap()
-                .extend(detail.as_object().unwrap().clone());
-            event("dispatch", at, all)
+    fn a_job_counts_for_whoever_it_asked_before_its_first_check() {
+        let dispatch = |step: u8, role: &str| {
+            event(
+                "dispatch",
+                1,
+                json!({"step":step,"role":role,"workers":["x"]}),
+            )
         };
-        let joined = |at, ms: u64| event("joined", at, json!({"elapsed_ms":ms}));
-        let found = |events: Value| -> Vec<_> {
-            tries(&run("a", events))
-                .into_iter()
-                .map(|t| (t.family, t.action, t.at, t.ms, t.passed))
+        let joined = |ms: u64| event("joined", 1, json!({"elapsed_ms":ms}));
+        let to = |step: u8, id: &str| event("handoff", 1, json!({"step":step,"action":id}));
+        let check = |passed: bool| event("check", 1, json!({"passed":passed}));
+        let stopped = || event("worker_stopped", 1, json!({"worker":"x"}));
+        let first = [
+            event("plan", 1, json!({"action":"a"})),
+            dispatch(1, "writer"),
+            event("quota_paused", 1, json!({"worker":"x"})),
+            joined(1000),
+            dispatch(1, "writer"),
+            stopped(),
+            joined(7000),
+            to(1, "b"),
+            // Readers and the writer of a team belong together.
+            dispatch(1, "reader"),
+            joined(3000),
+            dispatch(1, "writer"),
+            joined(2000),
+            check(false),
+        ];
+        let needed = |more: &[Value]| -> Vec<(String, u64, bool)> {
+            let rec = run("a", json!([&first, more].concat()));
+            let found = needed(&rec).into_iter();
+            found
+                .map(|(id, ms, passed)| (id.into(), ms, passed))
                 .collect()
         };
-        let want = |action: &str, at, ms, passed| ("fix".into(), action.into(), at, ms, passed);
-        let checked = found(json!([
-            event("plan", 1, json!({"action":"a"})),
-            dispatch(2, json!({})),
-            event("quota_paused", 3, json!({"worker":"x"})),
-            joined(3, 1000),
-            dispatch(4, json!({})),
-            event("worker_stopped", 9, json!({"worker":"x"})),
-            joined(9, 7000),
-            event("handoff", 9, json!({"action":"b"})),
-            // Readers and the writer of a team belong to one try.
-            dispatch(9, json!({"role":"reader"})),
-            joined(12, 3000),
-            dispatch(12, json!({})),
-            event("reply", 14, json!({"worker":"x"})),
-            joined(14, 2000),
-            event("check", 15, json!({"passed":false})),
-            // This one had the feedback of the check.
-            dispatch(15, json!({})),
-            joined(19, 4000),
-            event("check", 20, json!({"passed":true})),
-        ]));
-        assert_eq!(
-            checked,
-            [want("a", 9, 7000, false), want("b", 15, 5000, false)]
-        );
+        let both = |a: (u64, bool), b: (u64, bool)| {
+            vec![("a".to_owned(), a.0, a.1), ("b".to_owned(), b.0, b.1)]
+        };
+        assert_eq!(needed(&[]), both((7000, false), (5000, false)));
+        // The next attempt begins with the first one again, and its change passes.
+        let second = [dispatch(2, "writer"), joined(4000), check(true)];
+        assert_eq!(needed(&second), both((11_000, true), (5000, false)));
+        // One that is asked only after a failed check had help.
+        let other = [to(2, "c"), dispatch(2, "writer"), joined(4000), check(true)];
+        assert_eq!(needed(&other), both((7000, false), (5000, false)));
         // A note, or a change that was sent back with a comment.
         for help in [json!({"notes":[1]}), json!({"earlier_patch":false})] {
-            let helped = found(json!([
-                dispatch(2, help),
-                joined(3, 1000),
-                event("check", 3, json!({"passed":true})),
-            ]));
-            assert_eq!(helped, []);
+            let help = event("dispatch", 1, help);
+            assert_eq!(needed(&[help, joined(4000), check(true)]), []);
         }
-        let damaged = found(json!([
-            dispatch(2, json!({})),
-            joined(3, u64::MAX),
-            event("check", 3, json!({"passed":true,"elapsed_ms":1})),
-        ]));
-        assert_eq!(damaged, []);
     }
 
-    fn history(tries: &[(&str, u64, u64, bool)]) -> History {
-        let runs = tries
-            .iter()
-            .enumerate()
-            .map(|(n, (action, at, ms, passed))| {
-                let t = Try {
-                    family: "fix".into(),
-                    action: action.to_string(),
-                    at: *at,
-                    ms: *ms,
-                    passed: *passed,
-                };
-                (format!("q-{n}"), vec![t])
-            });
-        History {
-            runs: runs.collect(),
-            seen: 0,
+    /// Each with its own job, in this order.
+    fn history(pool: &Pool, tries: &[(&str, u64, u64, bool)]) -> History {
+        let mut history = History::default();
+        for (n, (action, at, ms, passed)) in tries.iter().enumerate() {
+            history.take(Line::Try(Try {
+                job: format!("job-{n}"),
+                family: "fix".into(),
+                way: way(pool, &pool.actions[*action]),
+                at: *at,
+                ms: *ms,
+                passed: *passed,
+            }));
         }
+        history
     }
 
     #[test]
-    fn only_new_and_changed_runs_of_this_pool_are_read() -> Result<()> {
+    fn results_outlive_the_pool_file_but_not_the_model() -> Result<()> {
         let temp = tempfile::tempdir()?;
-        let at = crate::store::now();
-        let write = |id: &str, pool: &str, ms: u64, age: u64| -> Result<()> {
-            let mut rec = run(
-                "a",
-                json!([
-                    event("dispatch", at, json!({"family":"fix"})),
-                    event("joined", at, json!({"elapsed_ms":ms})),
-                    event("check", at, json!({"passed":true})),
-                ]),
-            );
-            (rec.id, rec.pool_sha256) = (id.into(), pool.into());
-            rec.batch_sha256 = Some("queue".into());
-            let dir = temp.path().join("runs").join(id);
-            fs::create_dir_all(&dir)?;
-            save(&dir.join("record.json"), &rec)?;
-            let file = File::options().write(true).open(dir.join("record.json"))?;
-            file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(at - age))?;
-            Ok(())
+        fs::create_dir(temp.path().join("queue"))?;
+        let mut pool = accounts();
+        let done = |ms: u64, passed: bool| {
+            let events = json!([
+                event("dispatch", 1, json!({"step":1})),
+                event("joined", 1, json!({"elapsed_ms":ms})),
+                event("check", 1, json!({"passed":passed})),
+            ]);
+            run("fast", events)
         };
         let mut history = History::default();
-        let mut usual = |at| {
-            history.refresh(temp.path(), "ours", false, at).unwrap();
-            history.usual("fix", "a", at)
+        let mut seen = |pool: &Pool| {
+            history.refresh(temp.path()).unwrap();
+            let row = history.recent(pool, FAMILY, &pool.actions["fast"], now());
+            (row.0, row.1, row.2)
         };
-        write("q-one", "ours", 1000, 60)?;
-        write("q-other", "theirs", 9000, 60)?;
-        assert_eq!(usual(at), Some(1000));
-        write("q-two", "ours", 3000, 0)?;
-        assert_eq!(usual(at), Some(2000), "one that ended since then counts");
-        write("q-one", "ours", 5000, 60)?;
-        assert_eq!(usual(at), Some(2000), "an old one is not opened again");
-        assert_eq!(usual(at + DAY), None, "after a day it is forgotten");
+        assert_eq!(seen(&pool), (0, 0, 0), "nothing is kept yet");
+        deciding_in(temp.path(), &pool, |engine| {
+            keep(engine, "one", &done(1000, true))?;
+            keep(engine, "two", &done(2000, true))?;
+            // The same job once more, after a crash.
+            keep(engine, "two", &done(3000, true))
+        })?;
+        assert_eq!(seen(&pool), (2, 2, 4000));
+        // Its change was refused later. Nobody knows the other job.
+        lost(temp.path(), "one")?;
+        lost(temp.path(), "stranger")?;
+        assert_eq!(seen(&pool), (2, 1, 4000));
+
+        pool.groups.get_mut("fast").unwrap().slots = 7;
+        assert_eq!(seen(&pool), (2, 1, 4000), "it is still the same agent");
+        let fast = pool.resources.get_mut("fast").unwrap();
+        fast.command.extend(["--model".into(), "newer".into()]);
+        assert_eq!(seen(&pool), (0, 0, 0), "a new model has done nothing yet");
+        deciding_in(temp.path(), &pool, |engine| {
+            keep(engine, "three", &done(9000, true))
+        })?;
+        assert_eq!(seen(&pool), (1, 1, 9000));
+
+        // Neither what is damaged nor half a line counts, and only the end is new.
+        let path = temp.path().join(FILE);
+        let text = fs::read_to_string(&path)?;
+        let line = text.lines().last().unwrap();
+        let old = " ".repeat(text.len() - 1) + "\n";
+        let absurd = line
+            .replace("three", "four")
+            .replace("9000", &u64::MAX.to_string());
+        let next = line.replace("three", "five");
+        fs::write(&path, format!("{old}{{\n{absurd}\n{next}"))?;
+        assert_eq!(seen(&pool), (1, 1, 9000));
+        fs::write(&path, format!("{old}{{\n{absurd}\n{next}\n"))?;
+        assert_eq!(seen(&pool), (2, 2, 18_000));
+        fs::write(&path, format!("{next}\n"))?;
+        assert_eq!(seen(&pool), (1, 1, 9000), "another file starts again");
         Ok(())
     }
 
@@ -674,14 +621,21 @@ mod tests {
     }
 
     fn deciding(pool: &Pool, test: impl FnOnce(&Engine) -> Result<()>) -> Result<()> {
-        let temp = tempfile::tempdir()?;
+        deciding_in(tempfile::tempdir()?.path(), pool, test)
+    }
+
+    fn deciding_in(
+        state: &Path,
+        pool: &Pool,
+        test: impl FnOnce(&Engine) -> Result<()>,
+    ) -> Result<()> {
         let permissions = Permissions {
             allow: vec!["subscription".into(), "api".into()],
             ..Default::default()
         };
         test(&Engine {
             pool,
-            state: temp.path(),
+            state,
             permissions: &permissions,
             mission: &fixtures()?.1,
             files: Map::from([("code".into(), "x".into())]),
@@ -706,54 +660,55 @@ mod tests {
     }
 
     #[test]
-    fn an_action_costs_the_time_its_recent_tries_took() {
+    fn an_action_costs_the_time_its_recent_jobs_took() {
         let pool = accounts();
-        let day = DAY + 1000;
-        // Slow never delivered, and what a day ago says about fast is old.
-        let mut tries = vec![("fast", 1, 900_000, false), ("slow", 5000, 60_000, false)];
+        let at = WEEKS + 1000;
+        // Slow never did well, and what fast did two weeks ago is old.
+        let mut tries = vec![("fast", 1, 900_000, false)];
+        tries.extend((0..ENOUGH).map(|n| ("slow", 5000 + n, 60_000, false)));
         tries.extend((0..3).map(|n| ("fast", 6000 + n, 10_000, true)));
-        let costs = history(&tries).costs(&pool, "fix", 1000 + DAY).unwrap();
-        // The average is 90 seconds of work over three results.
-        assert_eq!(costs.ms["fast"], (30_000 + 30_000) / 4);
+        let costs = history(&pool, &tries).costs(&pool, "fix", at).unwrap();
+        // The average is 330 seconds of work over three results.
+        assert_eq!(costs.ms["fast"], (110_000 + 30_000) / 4);
         // A failed try costs one more average result than the time it took.
-        assert_eq!(costs.ms["slow"], 2 * 30_000 + 60_000);
+        assert_eq!(costs.ms["slow"], 6 * 110_000 + 300_000);
         assert_eq!(
             costs.ms["api"], costs.ms["fast"],
             "an untried agent gets a chance"
         );
-        for (id, told) in [
-            ("fast", "3 of 3 recent calls passed, about 10 s each"),
-            ("slow", "0 of 1 recent call passed, about 60 s each"),
-            ("api", "no recent call"),
-        ] {
-            assert_eq!(costs.told(id), told);
-        }
+        assert_eq!(costs.told("fast"), ("3 of 3".into(), "10 s".into()));
+        assert_eq!(costs.told("slow"), ("0 of 5".into(), "60 s".into()));
         assert_eq!(
-            costs.evidence["actions"]["slow"],
-            json!({"tries":1,"verified":0,"ms":60_000})
+            costs.evidence["actions"],
+            json!({"fast":{"jobs":3,"succeeded":3,"ms":30_000},
+                "slow":{"jobs":5,"succeeded":0,"ms":300_000}})
         );
-        // Only the latest tries count, and nothing without a checked result.
-        let many: Vec<_> = (0..RECENT as u64 + 5)
-            .map(|n| ("fast", day + n, if n < 5 { 1_000_000 } else { 1000 }, true))
+        // Fewer failures can be bad luck.
+        tries.remove(1);
+        let costs = history(&pool, &tries).costs(&pool, "fix", at).unwrap();
+        assert_eq!(costs.ms["slow"], costs.ms["fast"]);
+
+        // Only the latest jobs count, and nothing without a good result.
+        let many: Vec<_> = (0..LATEST as u64 + 5)
+            .map(|n| ("fast", at + n, if n < 5 { 1_000_000 } else { 1000 }, true))
             .collect();
-        assert_eq!(history(&many).usual("fix", "fast", day + 30), Some(1000));
-        assert!(
-            history(&[("slow", 5000, 1, false)])
-                .costs(&pool, "fix", 6000)
-                .is_none()
-        );
-        assert!(history(&many).costs(&pool, "other", day).is_none());
+        let many = history(&pool, &many);
+        assert_eq!(many.usual(&pool, "fix", "fast", at), Some(1000));
+        assert_eq!(many.usual(&pool, "fix", "fast", at + 2 * WEEKS), None);
+        assert!(many.costs(&pool, "other", at).is_none());
+        let failed = history(&pool, &[("slow", 5000, 1, false); 9]);
+        assert!(failed.costs(&pool, "fix", 6000).is_none());
     }
 
     #[test]
     fn a_job_leaves_a_slow_agent_but_never_for_a_paid_api() -> Result<()> {
         let mut pool = accounts();
-        let costs = history(&known()).costs(&pool, "fix", AT).unwrap();
+        let costs = history(&pool, &known()).costs(&pool, "fix", AT).unwrap();
         let mut tries = known();
         tries.retain(|(id, ..)| *id != "fast");
-        let untried = history(&tries).costs(&pool, "fix", AT).unwrap();
-        let slow = "slow (4 of 4 recent calls passed, about 100 s each).";
-        let slowest = "slowest (4 of 4 recent calls passed, about 8 min each).";
+        let untried = history(&pool, &tries).costs(&pool, "fix", AT).unwrap();
+        let slow = ("slow", "100 s");
+        let slowest = ("slowest", "8 min");
         for (usual, billing, other) in [
             ("slow", "subscription", slow),
             // It may also leave a paid API, but not for another one.
@@ -762,18 +717,24 @@ mod tests {
         ] {
             pool.default = usual.into();
             pool.groups.get_mut("slow").unwrap().billing = billing.into();
-            let sooner = "fast usually delivers this kind of job sooner \
-                (4 of 4 recent calls passed, about 10 s each) than";
-            let first = "fast gets a try at this kind of job before";
+            let (other, time) = other;
+            let sooner = format!(
+                "fast goes first: 4 of 4 such jobs succeeded at about 10 s each, \
+                 {other} 4 of 4 at about {time}."
+            );
+            let first = format!(
+                "fast gets a try first: with {other}, 4 of 4 such jobs succeeded at about \
+                 {time} each."
+            );
             deciding(&pool, |engine| {
                 let ledger = Ledger::default();
-                for (costs, why) in [(&costs, sooner), (&untried, first)] {
+                for (costs, why) in [(&costs, &sooner), (&untried, &first)] {
                     let mut choice =
                         engine.choose_on(None, None, false, &ledger, &mut Map::new(), AT)?;
                     assert_eq!(choice.why, format!("{usual} is the usual first choice."));
                     engine.rank_queue_choice(&mut choice, costs, &ledger, AT)?;
                     assert_eq!(choice.action, "fast");
-                    assert_eq!(choice.why, format!("{why} {other}"));
+                    assert_eq!(choice.why, *why);
                     assert_eq!(choice.learning.unwrap()["default_action"], usual);
                 }
                 Ok(())
@@ -785,7 +746,7 @@ mod tests {
     #[test]
     fn a_job_waits_for_a_busy_agent_only_while_that_is_quicker() -> Result<()> {
         let pool = accounts();
-        let costs = history(&known()).costs(&pool, "fix", AT).unwrap();
+        let costs = history(&pool, &known()).costs(&pool, "fix", AT).unwrap();
         deciding(&pool, |engine| {
             let mut ledger = Ledger::default();
             // This consumer has a call that runs for `past` of its usual 10
@@ -827,7 +788,7 @@ mod tests {
             assert_eq!(
                 found.why,
                 "Waits for fast, which is busy but should deliver in about 37 s, sooner than \
-                 slow, which is free (4 of 4 recent calls passed, about 100 s each)."
+                 slow, which is free: 4 of 4 such jobs succeeded at about 100 s each."
             );
             // It decides again once that call took so long that slow would win.
             let spare = costs.ms["slow"] - costs.ms["fast"];
@@ -848,7 +809,7 @@ mod tests {
             }
             let mut tries = known();
             tries.retain(|(id, ..)| *id != "fast");
-            let untried = history(&tries).costs(&pool, "fix", AT).unwrap();
+            let untried = history(&pool, &tries).costs(&pool, "fix", AT).unwrap();
             let found = wait(&untried, &ledger, Some(5000), 0)?;
             assert!(found.is_none(), "it delivered nothing lately");
             ledger.spent.insert("fast".into(), 100);
@@ -904,78 +865,6 @@ mod tests {
             }
             assert_eq!(proof(&pool, &engine, &bad), None, "{mutation}");
         }
-        Ok(())
-    }
-
-    fn receipt(pool: &str, action: &str, n: usize, verified: bool) -> Receipt {
-        Receipt {
-            pool: pool.to_owned(),
-            live: false,
-            family: digest(FAMILY.as_bytes()),
-            action: digest(action.as_bytes()),
-            task: digest(n.to_string().as_bytes()),
-            verified,
-            attempts: 1,
-            units: 1,
-        }
-    }
-
-    #[test]
-    fn concurrent_results_are_all_kept_once() -> Result<()> {
-        let temp = tempfile::tempdir()?;
-        let state = temp.path();
-        let key = digest(b"pool");
-        std::thread::scope(|scope| {
-            for (action, n) in [(GOOD, 4), (BAD, 2)] {
-                for i in 0..n {
-                    let row = receipt(&key, action, i, i % 2 == 0);
-                    scope.spawn(move || Snapshot::insert(state, row).unwrap());
-                }
-            }
-        });
-        assert_eq!(Snapshot::rows(state)?.len(), 6);
-        // A rerun of the same item must not change the first result.
-        Snapshot::insert(state, receipt(&key, GOOD, 1, true))?;
-        let rows = Snapshot::rows(state)?;
-        assert_eq!(rows.len(), 6);
-        assert_eq!(rows.iter().filter(|r| r.verified).count(), 3);
-        Ok(())
-    }
-
-    #[test]
-    fn only_the_latest_distinct_results_fit_and_corruption_cannot_vote() -> Result<()> {
-        let temp = tempfile::tempdir()?;
-        let state = temp.path();
-        let path = state.join(FILE);
-        let key = digest(b"pool");
-        let rows: Vec<_> = (0..LIMIT).map(|n| receipt(&key, GOOD, n, true)).collect();
-        save(
-            &path,
-            &Snapshot {
-                version: 1,
-                digest: hash(&rows)?,
-                rows,
-            },
-        )?;
-        Snapshot::insert(state, receipt(&key, BAD, LIMIT, false))?;
-        let mut rows = Snapshot::rows(state)?;
-        assert_eq!(rows.len(), LIMIT);
-        assert_eq!(rows[0].task, receipt(&key, GOOD, 1, true).task);
-        assert_eq!(rows.last().unwrap().action, digest(BAD.as_bytes()));
-        let digest = hash(&rows)?;
-        rows[0].verified = false;
-        save(
-            &path,
-            &Snapshot {
-                version: 1,
-                digest,
-                rows,
-            },
-        )?;
-        assert!(Snapshot::rows(state).is_err());
-        assert!(Snapshot::insert(state, receipt(&key, GOOD, LIMIT + 1, true)).is_err());
-        fs::write(&path, vec![b' '; MAX_BYTES as usize + 1])?;
-        assert!(Snapshot::rows(state).is_err());
         Ok(())
     }
 }
