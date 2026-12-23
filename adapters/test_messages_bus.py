@@ -107,6 +107,13 @@ class PacketTests(unittest.TestCase):
                 self.assertEqual(bus.packet(self.args, action, reviewed), self.row)
             self.assertEqual(runner.call_args[1].get("cwd"), "/")
 
+    def test_claim_rejects_non_int_version_equal_to_one(self):
+        for version in (True, 1.0):
+            data = json.dumps(dict(self.row, version=version)).encode()
+            with patch.object(bus.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout=data)):
+                with self.assertRaisesRegex(bus.Hold, "invalid_packet"):
+                    bus.packet(self.args, "claim", self.row)
+
     def test_no_contact_or_shell_targets(self):
         for alias in ["-arg", "user@example.invalid", "+15550000", "1234", "A", "  name",
                       "", "../name", "name;", "a\n", "a/b", "x" * 65]:
