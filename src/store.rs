@@ -64,36 +64,32 @@ pub(crate) fn spread<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Syn
     done.into_iter().flat_map(|(_, rows)| rows).collect()
 }
 
-/// This person's own Spool folder, shared by every project. Private, like all
-/// that Spool writes.
-pub(crate) fn home() -> Result<PathBuf> {
+fn user_dir(xdg: &str, win: &str, fallback: &str) -> Result<PathBuf> {
     use std::env::var_os;
-    let base = if let Some(dir) = var_os("XDG_CONFIG_HOME") {
+    let base = if let Some(dir) = var_os(xdg) {
         PathBuf::from(dir)
     } else if cfg!(windows) {
-        PathBuf::from(var_os("APPDATA").context("APPDATA is not set")?)
+        PathBuf::from(var_os(win).with_context(|| format!("{win} is not set"))?)
     } else {
-        PathBuf::from(var_os("HOME").context("HOME is not set")?).join(".config")
+        PathBuf::from(var_os("HOME").context("HOME is not set")?).join(fallback)
     };
     Ok(base.join("spool"))
 }
 
+/// This person's own Spool folder, shared by every project. Private, like all
+/// that Spool writes.
+pub(crate) fn home() -> Result<PathBuf> {
+    user_dir("XDG_CONFIG_HOME", "APPDATA", ".config")
+}
+
 /// Where Spool keeps what it can make again, for every project of this person.
 pub(crate) fn cache() -> Result<PathBuf> {
-    use std::env::var_os;
-    let base = if let Some(dir) = var_os("XDG_CACHE_HOME") {
-        PathBuf::from(dir)
-    } else if cfg!(windows) {
-        PathBuf::from(var_os("LOCALAPPDATA").context("LOCALAPPDATA is not set")?)
+    let fallback = if cfg!(target_os = "macos") {
+        "Library/Caches"
     } else {
-        let home = PathBuf::from(var_os("HOME").context("HOME is not set")?);
-        home.join(if cfg!(target_os = "macos") {
-            "Library/Caches"
-        } else {
-            ".cache"
-        })
+        ".cache"
     };
-    Ok(base.join("spool"))
+    user_dir("XDG_CACHE_HOME", "LOCALAPPDATA", fallback)
 }
 
 pub fn save<T: Serialize>(path: &Path, value: &T) -> Result<()> {
