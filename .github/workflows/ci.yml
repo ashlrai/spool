@@ -29,7 +29,8 @@ jobs:
           - {name: Linux 3, os: ubuntu-latest, build: engine, part: 2/3, groups: *engine}
           - {name: Linux 4, os: ubuntu-latest, build: engine, part: 3/3, groups: *engine}
           # What differs on a Mac. Only `app` is missing, which a release builds.
-          - {name: macOS, os: macos-latest, build: engine, part: 1/1, groups: --only unit --only smoke --only installer --only engine/awake --only engine/browser --only engine/checks --only engine/hands --only engine/sandbox --only engine/schema --only engine/service --only engine/vault --only adapters/access --only adapters/vault}
+          - {name: macOS 1, os: macos-latest, build: engine, part: 1/2, groups: &macos --only unit --only smoke --only installer --only engine/awake --only engine/browser --only engine/checks --only engine/hands --only engine/sandbox --only engine/schema --only engine/service --only engine/vault --only adapters/access --only adapters/vault}
+          - {name: macOS 2, os: macos-latest, build: engine, part: 2/2, groups: *macos}
           - {name: Interface 1, os: ubuntu-latest, build: ui, part: 1/5, groups: &interface --only ui --only page --only types --only bridge}
           - {name: Interface 2, os: ubuntu-latest, build: ui, part: 2/5, groups: *interface}
           - {name: Interface 3, os: ubuntu-latest, build: ui, part: 3/5, groups: *interface}
@@ -45,16 +46,20 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
-      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy && rustup default stable
-      # Compiled dependencies, and enough of the last build to continue it.
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - run: (command -v rustc >/dev/null && command -v rustfmt >/dev/null && command -v cargo-clippy >/dev/null) || (rustup toolchain install stable --profile minimal --component rustfmt,clippy && rustup default stable)
+      # Compiled dependencies, and enough of the last main build to continue it.
+      - id: built
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry/cache
             ~/.cargo/registry/index
             ~/.npm
             ${{ runner.temp }}/checks/built
-          key: built-${{ runner.os }}-${{ matrix.build }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'desktop/src-tauri/Cargo.*', 'desktop/package-lock.json') }}
+          key: built-${{ runner.os }}-${{ matrix.build }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'desktop/src-tauri/Cargo.*', 'desktop/package-lock.json') }}-${{ github.sha }}
+          restore-keys: |
+            built-${{ runner.os }}-${{ matrix.build }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'desktop/src-tauri/Cargo.*', 'desktop/package-lock.json') }}-
+            built-${{ runner.os }}-${{ matrix.build }}-
       # What has passed so far, a few kilobytes, new with every commit.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -80,6 +85,16 @@ jobs:
       - run: target/debug/spool check --jobs 6 --memory "$RUNNER_TEMP/checks" --part ${{ matrix.part }} ${{ matrix.groups }}
         env:
           SPOOL_TEST_CHROME: ${{ runner.os == 'Linux' && '/usr/bin/google-chrome' || '' }}
+      # Keep compiled artifacts fresh on main so every PR starts from main's build.
+      - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && (matrix.part == '1/1' || matrix.part == '1/2' || matrix.part == '1/3' || matrix.part == '1/5')
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+            ~/.npm
+            ${{ runner.temp }}/checks/built
+          key: built-${{ runner.os }}-${{ matrix.build }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'desktop/src-tauri/Cargo.*', 'desktop/package-lock.json') }}-${{ github.sha }}
       # After a failure too, so the next try runs only what failed.
       - if: always()
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -96,7 +111,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3]
+        part: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -106,7 +121,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .passed
-          key: windows-${{ matrix.part }}-${{ hashFiles('.github/**', 'CHANGELOG.md', 'Cargo.*', 'LICENSE', 'adapters/**', 'bench/**', 'brand/**', 'docs/*.md', 'examples/**', 'release/**', 'site/install.*', 'skills/**', 'src/**', 'tests/**') }}
+          key: windows-v2-${{ matrix.part }}-${{ hashFiles('.github/**', 'CHANGELOG.md', 'Cargo.*', 'LICENSE', 'adapters/**', 'bench/**', 'brand/**', 'docs/*.md', 'examples/**', 'release/**', 'site/install.*', 'skills/**', 'src/**', 'tests/**') }}
       - if: steps.seen.outputs.cache-hit != 'true'
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -114,19 +129,44 @@ jobs:
       - if: steps.seen.outputs.cache-hit != 'true'
         run: rustup default stable
       - if: steps.seen.outputs.cache-hit != 'true'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry/cache
             ~/.cargo/registry/index
             target
-          key: built-Windows-${{ matrix.part }}-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}
+          key: built-Windows-v2-${{ matrix.part }}-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}-${{ github.sha }}
+          restore-keys: |
+            built-Windows-v2-${{ matrix.part }}-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}-
+            built-Windows-v2-${{ matrix.part }}-
       - if: steps.seen.outputs.cache-hit != 'true'
-        run: python -B tests/windows.py ${{ matrix.part }}/3
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/windows-passed
+          key: passed-Windows-${{ matrix.part }}-${{ github.sha }}-${{ github.run_attempt }}
+          restore-keys: |
+            passed-Windows-${{ matrix.part }}-${{ github.sha }}-
+            passed-Windows-${{ matrix.part }}-
+      - if: steps.seen.outputs.cache-hit != 'true'
+        run: python -B tests/windows.py ${{ matrix.part }}/4
         # The disk with the checkout is the faster one.
         env:
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
+          SPOOL_WINDOWS_MEMORY: ${{ runner.temp }}/windows-passed
+      - if: always() && steps.seen.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/windows-passed
+          key: passed-Windows-${{ matrix.part }}-${{ github.sha }}-${{ github.run_attempt }}
+      - if: steps.seen.outputs.cache-hit != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+            target
+          key: built-Windows-v2-${{ matrix.part }}-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}-${{ github.sha }}
       - if: steps.seen.outputs.cache-hit != 'true'
         shell: bash
         run: echo yes > .passed
