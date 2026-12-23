@@ -251,7 +251,7 @@ pub(crate) fn inspect_dispatch<'a>(
         }),
         |id| {
             if needs(id) {
-                let mut result = recovery_probe(pool, state, id);
+                let mut result = recovery_probe(pool, state, id, ledger.first);
                 result.recovery = true;
                 result
             } else {
@@ -261,18 +261,17 @@ pub(crate) fn inspect_dispatch<'a>(
     )
 }
 
-fn recovery_probe(pool: &Pool, state: &Path, id: &String) -> Observation {
+fn recovery_probe(pool: &Pool, state: &Path, id: &String, first: bool) -> Observation {
     if !pool.resources[id].probe {
         return Observation::unknown("probe_unsupported");
     }
     let mut lease = None;
     let claimed = change(state, |ledger| {
         let at = now();
+        let mut trial = ledger.clone();
+        trial.first = first;
         if rests::needs_probe(ledger, id)
-            && ledger
-                .clone()
-                .stage_at(pool, std::slice::from_ref(id), at)
-                .is_ok()
+            && trial.stage_at(pool, std::slice::from_ref(id), at).is_ok()
         {
             let end = at + 60;
             if rests::claim_probe(ledger, id, at, end) {
