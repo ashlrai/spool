@@ -118,9 +118,16 @@ class Pins:
 class Mission:
     def __init__(self, path, pins):
         self.path = pins.pin(path, "mission")
+        before = pins.files[path][1]
+        fd = os.open(self.path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(fd)
+            require(stat.S_ISREG(info.st_mode) and (info.st_dev, info.st_ino) == before[:2])
+            raw = stream.read(MAX + 1)
+        require(stamp(self.path) == before)
         try:
-            require(self.path.stat().st_size <= MAX)
-            spec = decode(self.path.read_bytes())
+            require(len(raw) <= MAX)
+            spec = decode(raw)
         except (ValueError, KeyError, TypeError):
             raise Refused("invalid", "mission") from None
         root = self.path.parent / spec["root"]

@@ -536,6 +536,26 @@ class WatchTests(unittest.TestCase):
             self.assertEqual(self.once(code=2), [dict(version=1, event="refused")])
         self.assertFalse(self.calls.exists())
 
+    def test_mission_swap_after_pinning_cannot_read_another_file(self):
+        outside = self.root / "outside.json"
+        outside.write_bytes(self.mission.read_bytes())
+        real_pin = watch.Pins.pin
+
+        def swap(pins, path, kind="input"):
+            target = real_pin(pins, path, kind)
+            if kind == "mission":
+                target.unlink()
+                target.symlink_to(outside)
+            return target
+
+        with patch.object(sys, "argv", self.command("--once")), contextlib.redirect_stdout(
+            io.StringIO()
+        ):
+            with patch.object(watch.Pins, "pin", swap):
+                with self.assertRaises(OSError):
+                    watch.main()
+        self.assertFalse(self.calls.exists())
+
     @unittest.skipUnless(os.environ.get("SPOOL_BIN"), "set SPOOL_BIN for queue integration")
     def test_real_queue_freezes_without_dispatch(self):
         self.controller = Path(os.environ["SPOOL_BIN"]).resolve(strict=True)
