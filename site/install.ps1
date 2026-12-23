@@ -33,10 +33,19 @@
     [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($bytes)) -replace '-'
   }
 
+  # GitHub is busy at times, and another program can look into a new file.
+  $try = {
+    param($step)
+    foreach ($wait in 1, 2, 4, 0) {
+      try { return & $step } catch { if (-not $wait) { throw } }
+      Start-Sleep $wait
+    }
+  }
+
   # Download a file of the release and compare it with the checksum named there.
   $fetch = {
     param($name)
-    Invoke-WebRequest "$from/download/$tag/$name" -OutFile "$room\$name" -UseBasicParsing
+    & $try { Invoke-WebRequest "$from/download/$tag/$name" -OutFile "$room\$name" -UseBasicParsing }
     $row = Select-String "$room\SHA256SUMS" -Pattern "^([0-9a-f]{64}) [ *]$name$"
     if (-not $row -or (& $sum "$room\$name") -ne $row.Matches[0].Groups[1].Value) {
       throw 'The download does not match its checksum. It was not installed.'
@@ -46,7 +55,7 @@
   $room = Join-Path ([IO.Path]::GetTempPath()) "spool-$([Guid]::NewGuid())"
   New-Item -ItemType Directory $room | Out-Null
   try {
-    Invoke-WebRequest "$from/latest/download/SHA256SUMS" -OutFile "$room\SHA256SUMS" -UseBasicParsing
+    & $try { Invoke-WebRequest "$from/latest/download/SHA256SUMS" -OutFile "$room\SHA256SUMS" -UseBasicParsing }
     $row = Select-String "$room\SHA256SUMS" -Pattern "^([0-9a-f]{64}) [ *](spool-(v[0-9.]+)-$system\.exe)$"
     if (-not $row) { throw "The newest release has no file for $system. $build" }
     $found = $row.Matches[0].Groups
@@ -85,7 +94,7 @@
       }
     }
   } finally {
-    Remove-Item -Recurse -Force $room
+    & $try { Remove-Item -Recurse -Force $room }
   }
 
   $first = Get-Command spool -ErrorAction SilentlyContinue
