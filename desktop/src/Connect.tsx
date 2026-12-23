@@ -14,7 +14,6 @@ const ways:Record<string,{page:ProviderPage;credit?:ProviderPage;at:string;step:
   openai:{page:'openai',credit:'openaiCredit',at:'OpenAI',step:'Choose the organization there, make a key for it and copy it.'},
   anthropic:{page:'anthropic',credit:'anthropicCredit',at:'the Claude Console',step:'Choose the organization there, make a key for it and copy it.'},
 }
-export const connects=(a:Account)=>!!a.needs_key&&!!known[a.needs_key]&&!!ways[a.mark??'']
 
 function Page({app,page,at}:{app:App;page:ProviderPage;at:string}){
   return <button type="button" className="btn" onClick={()=>void app.perform(()=>app.call({op:'openPage',page}))}>Open {at}<ArrowUpRight size={14}/></button>

@@ -227,6 +227,8 @@ spool credit anthropic --left 180 --of 200 --ends 2030-01-20 --monthly \
 - `--blocked-until` is for a page that says you reached a limit of the organization. Until
   then no call goes there, also if there is credit.
 
+In the app, press the row of the organization in the pool.
+
 From then on Spool takes off what its own calls cost at the prices of the provider, and
 says "about". It cannot see what other programs use. Say it again whenever you look.
 
