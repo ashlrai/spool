@@ -1178,6 +1178,24 @@ fn an_exhausted_account_still_waits_for_a_recoverable_backup() {
 }
 
 #[test]
+fn a_paused_handoff_says_who_can_still_complete_it() {
+    let mut f = Fixture::new();
+    f.mission["allow_resources"] = json!(["review", "primary", "backup"]);
+    f.mission["attempts"] = json!(1);
+    fs::write(f.dir.path().join("primary"), REJECT).unwrap();
+    let offline = f.dir.path().join("backup.offline");
+    fs::write(&offline, "").unwrap();
+    let paused = f.run(1);
+    assert_eq!(paused["status"], "paused");
+    assert_eq!(
+        event(&f, "live", "paused")["waiting_for"],
+        json!([["backup"]])
+    );
+    fs::remove_file(offline).unwrap();
+    assert_eq!(f.resume(0)["writer"], "backup");
+}
+
+#[test]
 fn an_incomplete_team_must_still_afford_all_unfinished_work_on_a_shared_account() {
     let mut f = Fixture::new();
     f.pool["resources"]["review"]["group"] = json!("first");

@@ -507,6 +507,26 @@ fn settling_a_run_whose_record_is_damaged_frees_its_slot_without_a_refund() {
 
 #[test]
 #[cfg(unix)]
+fn a_linked_record_cannot_release_a_reservation() {
+    let f = Fixture::new("credit");
+    f.begin();
+    let dir = f.temp.path().join(".spool/runs/job");
+    fs::create_dir_all(&dir).unwrap();
+    let elsewhere = f.temp.path().join("elsewhere.json");
+    let record = json!({"id":"job","input_sha256":"","pool_sha256":"","policy_sha256":"",
+        "action":"","status":"running","units":1,"events":[],"candidate_sha256":null,
+        "replies":{}});
+    fs::write(&elsewhere, record.to_string()).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, dir.join("record.json")).unwrap();
+    f.update(f.ledger(), |l| {
+        l["pending"]["job"] = json!({"groups":["shared"],"step":1,"role":"writer",
+            "total_units":1});
+    });
+    assert_eq!(f.usage()["pending"]["job"]["total_units"], 1);
+}
+
+#[test]
+#[cfg(unix)]
 fn settling_takes_the_lock_before_it_looks_for_the_record() {
     let f = Fixture::new("credit");
     f.begin();

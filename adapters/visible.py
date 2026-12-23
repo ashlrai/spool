@@ -293,13 +293,19 @@ class _ReadFailed(ValueError):
     pass
 
 
+class _UnsupportedPlatform(ValueError):
+    pass
+
+
 def require(ok):
     if not ok:
         raise ValueError()
 
 
 def _read(browser, script, url, limit, *extra):
-    require(sys.platform == "darwin" and browser in ("chrome", "safari"))
+    if sys.platform != "darwin":
+        raise _UnsupportedPlatform()
+    require(browser in ("chrome", "safari"))
     argv = ["/usr/bin/osascript", "-l", "JavaScript", "-e", script, browser, url, *extra]
     with subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL, env={"PATH": "/usr/bin:/bin"}) as process:
@@ -420,6 +426,8 @@ def main(argv):
     except subprocess.TimeoutExpired:
         problem = ("The browser did not answer in time. Check for a macOS permission prompt "
                    "or a hung browser and retry.")
+    except _UnsupportedPlatform:
+        problem = "Reading the browser directly is only supported on macOS."
     except Exception:
         problem = "No observation. Check the focused usage page, label and options."
     print(problem, file=sys.stderr)

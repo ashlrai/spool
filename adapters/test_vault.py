@@ -259,6 +259,25 @@ class VaultTests(unittest.TestCase):
         self.assertIsNone(reply.headers["X-Hop"])
         self.assertEqual(reply.headers["X-Kept"], "2")
 
+    def test_request_headers_named_in_any_connection_header_go_no_further(self):
+        with socket.create_connection(("127.0.0.1", self.door.server_address[1]), 10) as conn:
+            req = (
+                f"GET /{self.host}/v1/x HTTP/1.1\r\n"
+                f"Host: 127.0.0.1:{self.door.server_address[1]}\r\n"
+                "Connection: keep-alive\r\n"
+                "Connection: X-Hop\r\n"
+                "X-Hop: 1\r\n"
+                "X-Kept: 2\r\n"
+                f"Authorization: {TICKET}\r\n\r\n"
+            )
+            conn.sendall(req.encode())
+            reply = http.client.HTTPResponse(conn)
+            reply.begin()
+            self.assertEqual(reply.status, 200)
+            reply.read()
+        self.assertNotIn("x-hop", self.service.seen)
+        self.assertEqual(self.service.seen["x-kept"], "2")
+
     def test_an_answer_that_was_cut_short_does_not_look_whole(self):
         reply = self.ask(f"/{self.host}/short", Authorization=TICKET)
         with self.assertRaises(http.client.IncompleteRead):
