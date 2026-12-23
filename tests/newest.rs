@@ -190,6 +190,35 @@ fn the_shift_changes_first_then_the_loop_and_both_go_back_together() {
 }
 
 #[test]
+fn whoever_takes_it_out_of_the_program_gets_the_former_version_back() {
+    let f = Factory::new(BUILD);
+    let old = PathBuf::from(SPOOL).canonicalize().unwrap();
+    f.checks("Linux\tsuccess\n");
+    let mut shift = f.start(&["queue", "work"]);
+    let mut improve = f.start_loop();
+    f.until("changed", || {
+        f.run()[0] != old && f.record()["stage"] == "shift"
+    });
+    let path = f.root().join("improve.json");
+    let mut program: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    program.as_object_mut().unwrap().remove("newest");
+    fs::write(&path, program.to_string()).unwrap();
+    assert!(f.spool(&["queue", "stop"]).status().unwrap().success());
+    assert!(shift.wait().unwrap().success() && improve.wait().unwrap().success());
+
+    let mut shift = f.start(&["queue", "work"]);
+    let mut improve = f.start_loop();
+    f.until("went back", || {
+        f.record()["stage"] == "back" && f.run() == [old.clone(), old.clone()]
+    });
+    // It was somebody's wish, so it is no news and the commit is not a bad one.
+    let record = f.record();
+    assert_eq!((&record["why"], &record["bad"]), (&Value::Null, &json!([])));
+    assert!(f.spool(&["queue", "stop"]).status().unwrap().success());
+    assert!(shift.wait().unwrap().success() && improve.wait().unwrap().success());
+}
+
+#[test]
 fn a_new_version_that_ends_gives_its_place_back_and_one_that_cannot_read_gets_none() {
     let f = Factory::new(BUILD);
     let old = PathBuf::from(SPOOL).canonicalize().unwrap();
@@ -218,7 +247,7 @@ fn a_new_version_that_ends_gives_its_place_back_and_one_that_cannot_read_gets_no
         f.record()["bad"].as_array().unwrap().len() == 2
     });
     let record = f.record();
-    let why = record["why"].as_str().unwrap();
+    let why = record["refused"].as_str().unwrap();
     assert!(why.contains("failed: this state is too old"), "{why}");
     assert_eq!(
         (record["stage"].as_str(), f.run()),

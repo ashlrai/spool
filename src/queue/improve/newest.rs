@@ -151,7 +151,12 @@ struct Record {
     former: Vec<(PathBuf, u64)>,
     before: Hour,
     after: Hour,
+    /// Why it went back.
     why: Option<String>,
+    /// Why the last new one was not even taken.
+    refused: Option<String>,
+    /// The loop that builds it.
+    id: String,
     /// Commits that were not good enough.
     bad: BTreeSet<String>,
 }
@@ -224,6 +229,14 @@ pub(crate) fn change_over(state: &Path, shift: bool) -> Option<PathBuf> {
     change(state, turn).ok().map(|()| to)
 }
 
+/// Whether another program than this one does the work here. Then the scripts beside the
+/// pool are those of that one, and this one leaves them alone.
+pub(crate) fn leads(state: &Path) -> bool {
+    let record = load(state);
+    let at_work = matches!(record.stage, Stage::Shift | Stage::Loop | Stage::Kept);
+    at_work && own().is_ok_and(|own| own != record.to)
+}
+
 /// The shift or the loop ended without being told to. If its program is not proven yet,
 /// it goes on as the former one.
 pub(crate) fn fell(state: &Path, shift: bool, program: &Path) -> Option<PathBuf> {
@@ -261,7 +274,8 @@ fn excused(state: &Path, before: &Hour, after: &Hour) -> bool {
         || crate::still::events(state).iter().any(elsewhere)
 }
 
-/// Whoever looks after both compares the two hours when it is time.
+/// Compare the two hours when it is time. The shift and the loop both ask for it, so a new
+/// version is never the only one that judges itself.
 pub(crate) fn look(pool: &Pool, state: &Path) -> Result<()> {
     let record = load(state);
     let next = match record.stage {
@@ -275,7 +289,12 @@ pub(crate) fn look(pool: &Pool, state: &Path) -> Result<()> {
     let after = Hour::now(pool, state)?;
     let worse = after.worse(&record.before);
     let excused = worse.is_some() && excused(state, &record.before, &after);
+    let (stage, since) = (record.stage, record.since);
     change(state, |record| {
+        // The other one was faster.
+        if (record.stage, record.since) != (stage, since) {
+            return;
+        }
         record.after = after;
         match worse {
             // The next hour says more.
@@ -292,6 +311,8 @@ pub(crate) fn event(state: &Path) -> Option<Event> {
     if record.stage != Stage::Back || record.since + HOUR < now() {
         return None;
     }
+    // Somebody who turns it off needs no news of that.
+    let why = record.why.as_deref()?;
     let does = "What it did goes on, and Spool leaves that version out.";
     Some(Event {
         kind: NEWEST.into(),
@@ -302,7 +323,7 @@ pub(crate) fn event(state: &Path) -> Option<Event> {
             ("before", json!(record.before)),
             ("after", json!(record.after)),
         ]),
-        ..Event::new(record.why.as_deref().unwrap_or_default(), does)
+        ..Event::new(why, does)
     })
 }
 
@@ -312,7 +333,7 @@ pub(super) fn view(state: &Path) -> Option<Value> {
     (record.looked > 0).then(|| {
         json!({"stage":record.stage, "since":record.since, "looked":record.looked,
             "commit":record.commit, "before":record.before, "after":record.after,
-            "why":record.why})
+            "why":record.why, "refused":record.refused})
     })
 }
 
@@ -321,14 +342,24 @@ pub(super) fn view(state: &Path) -> Option<Value> {
 pub(super) struct Watch(Option<(String, JoinHandle<Result<Option<PathBuf>>>)>);
 
 pub(super) fn step(p: &Round, watch: &mut Watch) -> Result<()> {
+    let state = p.q.state;
+    let name = p.dir.file_name().unwrap_or_default().to_string_lossy();
     let (Some(switch), Some(ship)) = (&p.program.newest, &p.program.ship) else {
+        let record = load(state);
+        // Somebody took it out of the program of this loop.
+        if record.id == name && !matches!(record.stage, Stage::Rest | Stage::Back) {
+            change(state, |record| record.turn(Stage::Back))?;
+        }
         return Ok(());
     };
-    let state = p.q.state;
+    look(p.pool, state)?;
     if let Some((commit, run)) = watch.0.take_if(|(_, run)| run.is_finished()) {
         let built = run.join().unwrap_or_else(|_| Err(anyhow!("it broke off")));
         let (own, before) = (own()?, Hour::now(p.pool, state)?);
-        return change(state, |record| record.built(built, commit, own, before));
+        return change(state, |record| {
+            record.id = name.into();
+            record.built(built, commit, own, before)
+        });
     }
     let record = load(state);
     let open = matches!(record.stage, Stage::Rest | Stage::Kept | Stage::Back);
@@ -369,12 +400,7 @@ pub(super) fn step(p: &Round, watch: &mut Watch) -> Result<()> {
         own,
         pool: serde_json::to_value(p.pool)?,
         state: state.to_owned(),
-        id: p
-            .dir
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into(),
+        id: name.into(),
     };
     watch.0 = Some((commit, thread::spawn(move || work.run())));
     Ok(())
@@ -395,14 +421,14 @@ impl Record {
                     .retain(|(path, time)| *path != own && stamp(path) == *time);
                 self.former.push((own.clone(), stamp(&own)));
                 (self.commit, self.to, self.before) = (commit, to, before);
-                self.why = None;
+                (self.why, self.refused) = (None, None);
                 self.turn(Stage::Ready);
             }
             // It is the program that runs already.
             Ok(None) => (self.commit, self.to) = (commit, own),
             Err(why) => {
                 self.bad.insert(commit);
-                self.why = Some(format!("{why:#}"));
+                self.refused = Some(format!("{why:#}"));
             }
         }
     }

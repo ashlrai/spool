@@ -278,10 +278,14 @@ accounts were used up, or when something outside stood still, such as the checks
 Then the next one is compared. A version that was not good enough is left out from then on,
 and its cause becomes the next idea of the loop.
 
-`spool improve status` has it under `newest`: the commit, since when, both hours, and why the
-last one was refused. The programs are in `.spool/newest`, the one of now and the one before.
-Nothing else gets them: not the installed Spool, not the app and no other computer. With
-`spool upkeep self off` this is off too. On Windows it does nothing.
+`spool improve status` has it under `newest`: the commit, since when, both hours, why it went
+back and why the last one was refused. The programs are in `.spool/newest`, the one of now and
+the one before. The scripts beside the pool are those of the version that works. Nothing else
+changes: not the installed Spool and not the app, and workers on other computers get new
+scripts only with a release.
+
+To turn it off, take `newest` out and start the loop again. Both then go back to the former
+version. With `spool upkeep self off` nothing new is built either. On Windows it does nothing.
 
 ## Find out what helps a second try
 

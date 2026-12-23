@@ -3,6 +3,7 @@
 //! repaired one would never reach a pool that is already there.
 use crate::{
     peer,
+    queue::improve::newest,
     spec::{Map, digest, read},
     store::{lock, replace, save},
 };
@@ -140,6 +141,10 @@ pub(crate) fn changed(dir: &Path) -> Vec<(&'static str, String)> {
 /// What to tell a person, if anything changed. While an agent works, or
 /// somebody asks an account, all stays as it is until later.
 fn check(dir: &Path, state: &Path, seen: bool) -> Result<Vec<String>> {
+    // An older program would put its own back while a newer one works with them.
+    if newest::leads(state) {
+        return Ok(vec![]);
+    }
     let path = dir.join(NOTES);
     let mut notes: Notes = match path.is_file() {
         true => read(&path)?,
@@ -261,6 +266,25 @@ mod tests {
 
     fn notes(old: &Old) -> Notes {
         read(&old.dir().join(NOTES)).unwrap()
+    }
+
+    #[test]
+    fn while_the_factory_runs_another_version_its_scripts_stay() {
+        let old = Old::new();
+        let at = |stage: &str| {
+            let to = old.dir().join("spool-newer");
+            let record = serde_json::json!({"stage":stage,"to":to});
+            save(&old.dir().join(".spool/newest/record.json"), &record).unwrap();
+        };
+        fs::create_dir_all(old.dir().join(".spool/newest")).unwrap();
+        for stage in ["shift", "loop", "kept"] {
+            at(stage);
+            assert_eq!(old.renew(), [""; 0], "{stage}");
+        }
+        assert_ne!(old.has("usage.py"), ours("usage.py"));
+        at("back");
+        assert_eq!(old.renew().len(), 1);
+        assert_eq!(old.has("usage.py"), ours("usage.py"));
     }
 
     #[test]
