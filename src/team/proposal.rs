@@ -168,10 +168,7 @@ fn writable_program(mission: &Mission) -> bool {
             while let Some(rest) = command.strip_prefix("./") {
                 command = rest;
             }
-            mission
-                .writable
-                .iter()
-                .any(|file| file.as_str() == command)
+            mission.writable.iter().any(|file| file.as_str() == command)
         })
 }
 
