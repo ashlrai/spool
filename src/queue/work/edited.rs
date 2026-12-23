@@ -47,9 +47,10 @@ impl<'a> Source<'a> {
     /// The new pool, once it can be read and may be used.
     pub(super) fn edited(&mut self) -> Result<Option<Pool>> {
         let seen = PoolStamp::read(self.path);
-        let new = fs::read(self.path)
-            .map_err(Into::into)
-            .and_then(|raw| Ok((self.load(&raw)?, raw)));
+        let new = fs::read(self.path).map_err(Into::into).and_then(|raw| {
+            crate::io_counts::read(raw.len());
+            Ok((self.load(&raw)?, raw))
+        });
         match new {
             Ok((pool, raw)) => {
                 let same = raw == self.raw;
@@ -69,7 +70,8 @@ impl<'a> Source<'a> {
 
     fn load(&self, raw: &[u8]) -> Result<Pool> {
         self.allowed(raw)?;
-        let mut pool: Pool = read(self.path)?;
+        // Not from the file again: that may be another version by now.
+        let mut pool: Pool = crate::spec::parse(self.path, raw)?;
         pool.validate()?;
         crate::models::attach(&mut pool, self.state)?;
         meter::QueueMeters::new(&pool, &self.opts.recover_window, &self.opts.rolling_return)?;
