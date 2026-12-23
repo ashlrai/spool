@@ -641,6 +641,23 @@ fn a_saved_edit_outside_the_writable_files_stops_the_resume() {
 }
 
 #[test]
+fn a_saved_reader_reply_with_an_edit_stops_the_resume() {
+    let p = Project::new();
+    p.write("fault", "");
+    p.output(RUN, 2);
+    p.charges(2);
+    fs::remove_file(p.dir.path().join("fault")).unwrap();
+    let path = ".spool/runs/repair/record.json";
+    let mut record = parse(&p.read(path));
+    let reply = &mut record["replies"]["1-reader-reader"];
+    assert_eq!(reply["brief"], "reviewed");
+    reply["edits"] = json!({"code":"from a reader"});
+    p.write(path, &record.to_string());
+    p.output(RESUME, 2);
+    p.charges(2);
+}
+
+#[test]
 fn actual_hint_envelope_must_fit_before_dispatch() {
     for resource in ["reader", "writer"] {
         let mut p = Project::new();

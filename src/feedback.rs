@@ -91,9 +91,14 @@ impl Feedback {
     ) -> Result<Self> {
         // A saved reply skips the check of a fresh one. Its edits must still
         // stay within the hash-bound mission on resume.
-        let mut edited = rec.replies.values().flat_map(|reply| reply.edits.keys());
+        // A reader changes nothing.
+        let allowed = |(id, reply): (&String, &Reply)| {
+            let reader = id.split('-').nth(1) == Some("reader");
+            let mut edited = reply.edits.keys();
+            edited.all(|path| !reader && m.writable.contains(path))
+        };
         ensure!(
-            edited.all(|path| m.writable.contains(path)),
+            rec.replies.iter().all(allowed),
             "invalid proposal checkpoint"
         );
         if !rec.looked.is_empty() {
