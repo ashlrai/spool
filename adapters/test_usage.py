@@ -221,6 +221,16 @@ if asked:
         self.fake_cli("codex", answer % (report, {"id": 3, "error": {"message": PRIVATE}}))
         self.env["SPOOL_MODELS"] = "1"
         self.check(*args, short=4500)
+        # Unsafe model or effort names are dropped without leaking earlier rows.
+        valid = row("gpt-6.3-astra", True)
+        for bad in (
+            dict(valid, model="--config=" + PRIVATE),
+            dict(valid, defaultReasoningEffort="medium\n" + PRIVATE),
+            dict(valid, supportedReasoningEfforts=[{"reasoningEffort": "--flag"}]),
+        ):
+            self.fake_cli("codex", answer % (report, {"id": 3, "result": {"data": [valid, bad]}}))
+            self.env["SPOOL_MODELS"] = "1"
+            self.check(*args, short=4500)
 
     def test_what_is_left_of_metas_plan_is_asked_for_without_a_prompt(self):
         # The frames follow the protocol that Meta publishes. Nobody here has an account.
@@ -426,6 +436,16 @@ print(json.dumps({"id":2, "error":%r}), flush=True)
             with self.assertRaises(usage.Reason) as stopped:
                 usage.fetch("codex", 1)
         self.assertEqual(str(stopped.exception), message % "codex")
+
+    def test_fetch_says_when_home_is_not_set(self):
+        message = "HOME is not set. Set HOME so the CLI can find your sign-in."
+        self.fake_cli("agy", "")
+        for spoil in (
+            lambda: self.env.pop("HOME", None),
+            lambda: self.env.update(HOME=""),
+        ):
+            spoil()
+            self.assertEqual(self.reject({}, *AGY, "--fetch", why=message), 1)
 
     def test_claude_only_selected_fields_and_exact_rounding(self):
         data = {
@@ -770,6 +790,12 @@ print(json.dumps({"id":2, "error":%r}), flush=True)
         data["command"]["data"]["groups"] = rows
         self.assertIn("5h", usage.agy_limits(data, "Gemini Models"))
         self.assertEqual(scans, [1])
+
+    def test_agy_limits_rejects_none_group_even_with_one_group(self):
+        data = agy()
+        data["command"]["data"]["groups"] = data["command"]["data"]["groups"][-1:]
+        with self.assertRaises(ValueError):
+            usage.agy_limits(data, None)
 
     def inventory(self, data, *args):
         before = int(time.time())

@@ -411,6 +411,10 @@ pub(crate) fn command_ok(cmd: &[String]) -> bool {
     cmd.first().is_some_and(|s| !s.trim().is_empty()) && cmd.iter().all(|s| !s.contains('\0'))
 }
 
+fn one_line(s: &str, max: usize) -> bool {
+    !s.trim().is_empty() && s.chars().count() <= max && !s.chars().any(char::is_control)
+}
+
 impl Action {
     /// A successor can require the original reviews in the original order,
     /// or none. Dispatch must still check for this attempt's complete replies.
@@ -530,9 +534,7 @@ impl Pool {
                 "only a local group can say whether it is spare, and {name} is none"
             );
             ensure!(
-                g.name.as_deref().is_none_or(|n| !n.trim().is_empty()
-                    && n.chars().count() <= 60
-                    && !n.chars().any(char::is_control)),
+                g.name.as_deref().is_none_or(|n| one_line(n, 60)),
                 "the name of group {name} needs 1 to 60 letters on one line"
             );
         }
@@ -634,21 +636,13 @@ impl Mission {
         ensure!(self.verify_hints.len() <= 32, "too many verifier hints");
         if let Some(line) = &self.verify_failure_line {
             ensure!(
-                self.verify_hints.len() == 1
-                    && !line.trim().is_empty()
-                    && line.chars().count() <= 512
-                    && !line.chars().any(char::is_control),
+                self.verify_hints.len() == 1 && one_line(line, 512),
                 "verify_failure_line requires a single hint and a printable line of 1–512 characters"
             );
         }
         for (id, hint) in &self.verify_hints {
             identifier(id)?;
-            ensure!(
-                !hint.trim().is_empty()
-                    && hint.chars().count() <= 448
-                    && !hint.chars().any(char::is_control),
-                "invalid verifier hint"
-            );
+            ensure!(one_line(hint, 448), "invalid verifier hint");
         }
         ensure!(
             (1..=8).contains(&self.attempts)

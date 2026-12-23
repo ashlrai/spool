@@ -686,7 +686,7 @@ fn completed_plans_leave_the_open_index_so_work_scans_only_active_plans() {
         assert_eq!(d.run(&["cancel-plan", id])["status"], "cancelled");
     }
     let open_count = || {
-        fs::read_dir(d.root().join(".spool/queue/registered/open"))
+        fs::read_dir(d.root().join(".spool/queue/registered/open-v2"))
             .unwrap()
             .count()
     };
@@ -695,4 +695,54 @@ fn completed_plans_leave_the_open_index_so_work_scans_only_active_plans() {
     verified(&report, "p10");
     assert_eq!(open_count(), 0);
     assert_eq!(d.calls(), 2);
+}
+
+#[test]
+fn the_first_indexed_registration_keeps_earlier_plans_open() {
+    let d = Shift::new(&["old", "new"]);
+    d.enqueue("old", false);
+    // A queue from before the index has registrations but no open directory.
+    fs::remove_dir_all(d.root().join(".spool/queue/registered/open-v2")).unwrap();
+    d.enqueue("new", false);
+    let report = d.run(&["work", "--all-in"]);
+    verified(&report, "old");
+    verified(&report, "new");
+    assert_eq!(d.calls(), 4);
+}
+
+#[test]
+fn a_partial_index_from_an_earlier_build_cannot_hide_a_plan() {
+    let d = Shift::new(&["old", "new"]);
+    d.enqueue("old", false);
+    d.enqueue("new", false);
+    // The faulty build listed only the plan that made it create the index.
+    let registered = d.root().join(".spool/queue/registered");
+    for index in ["open", "open-v2"] {
+        let _ = fs::remove_dir_all(registered.join(index));
+    }
+    fs::create_dir(registered.join("open")).unwrap();
+    fs::write(registered.join("open/new"), "").unwrap();
+    let report = d.run(&["work", "--all-in"]);
+    verified(&report, "old");
+    verified(&report, "new");
+    assert_eq!(d.calls(), 4);
+}
+
+#[test]
+fn work_retracts_the_blocked_child_of_a_damaged_registration() {
+    let d = Shift::blocked();
+    let file = d.root().join(".spool/queue/registered/fix.json");
+    fs::write(&file, "{\"id\":").unwrap();
+    // The child still lacks permission, so it never reaches a claim.
+    let report = d.run(&["work"]);
+    assert_eq!(report["plans"]["fix"]["status"], "invalid");
+    assert_eq!(report["counts"], json!({"cancelled":1}));
+    // The damaged file is kept as it was found.
+    assert_eq!(fs::read_to_string(file).unwrap(), "{\"id\":");
+    assert!(
+        !d.root()
+            .join(".spool/queue/registered/open-v2/fix")
+            .exists()
+    );
+    d.remains_cancelled("invalid");
 }

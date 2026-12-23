@@ -189,6 +189,29 @@ fn claim_requires_two_native_samples_idle_ledger_and_no_earlier_intent() {
 }
 
 #[test]
+fn repeat_reserve_scans_companion_balances_once() {
+    let (p, mut l, mut v) = fixture();
+    let d = tempfile::tempdir().unwrap();
+    let e = decide(&p, &mut l, &v, 100, true).unwrap();
+    l.claude_offer = Some(e);
+    v.observed_at = 131;
+    let ready = decide(&p, &mut l, &v, 131, true).unwrap();
+    BALANCE_SCANS.with(|n| n.set(0));
+    let mut first = ready.clone();
+    assert_eq!(
+        reserve(&p, &l, d.path(), &v, &mut first, 131).unwrap(),
+        Some(1200)
+    );
+    assert_eq!(BALANCE_SCANS.with(|n| n.get()), 1);
+    let mut second = ready;
+    assert_eq!(
+        reserve(&p, &l, d.path(), &v, &mut second, 132).unwrap(),
+        None
+    );
+    assert_eq!(BALANCE_SCANS.with(|n| n.get()), 1);
+}
+
+#[test]
 fn only_two_distinct_fresh_post_request_readings_can_restore_each_meter() {
     let (p, mut l) = claimed();
     l.cooldowns.insert("claude".into(), 12000);

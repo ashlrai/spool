@@ -124,6 +124,17 @@ print(commands[tuple(sys.argv[2:])])
             self.assertEqual(self.invoke(["inventory", "--usage"])["usage"], "unsupported")
             self.assertEqual(run.call_count, 2)
 
+    def test_relative_path_entries_are_not_searched_or_inherited(self):
+        name = "grok.exe" if grok.WINDOWS else "grok"
+        exe = self.root / name
+        exe.write_text("")
+        exe.chmod(0o700)
+        os.environ["PATH"] = os.pathsep.join(["", ".", "rel", str(self.root)])
+        with patch("grok.local_command", return_value=b"grok 1.0.0") as run:
+            result = self.invoke(["inventory"])
+        self.assertEqual(result["cli"], "ok")
+        self.assertEqual(run.call_args.args[3]["PATH"], str(self.root))
+
     def test_capability_exposes_only_exact_numeric_first_party_ids(self):
         names = [PRIVATE, "composer-latest", "claude-4.6-sonnet-thinking", MODEL, "composer-2.5"]
         client = self.reply(200, [{"id": name, "displayName": PRIVATE} for name in names])
@@ -132,6 +143,16 @@ print(commands[tuple(sys.argv[2:])])
         self.assertEqual(result["billing"], "unknown")
         self.assertEqual(self.network.call_args.args, (grok.BUILD,))
         self.assertEqual(client.request.call_args.args, ("GET", "/v1/models"))
+
+    def test_whitespace_around_the_build_key_is_not_part_of_it(self):
+        os.environ[grok.KEY] = " " + PRIVATE + "\r\n"
+        client = self.reply(200, [{"id": MODEL}])
+        self.assertEqual(self.invoke(["cloud"])["state"], "ok")
+        sent = client.request.call_args.kwargs["headers"]
+        self.assertEqual(sent["Authorization"], "Bearer " + PRIVATE)
+        os.environ[grok.KEY] = "\r\n"
+        result = self.invoke(["cloud"])
+        self.assertEqual((result["state"], result["cloud_key"]), ("missing", False))
 
     def test_each_refusal_has_its_own_name_and_is_not_read(self):
         for status, expected in [

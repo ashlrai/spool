@@ -299,6 +299,17 @@ print(json.dumps(packet))
                                request("alive", "ping"))
         self.assertEqual([r["id"] for r in result], ["alive"])
 
+    def test_eof_drains_queued_calls_before_closing(self):
+        def slow_call(name, fields, cancelled, checked=None):
+            if cancelled.wait(timeout=0.05):
+                raise ValueError()
+            return {"ok": True}
+
+        self.native.call.side_effect = slow_call
+        [reply] = self.exchange(call(1, "inbox"))
+        self.assertEqual(reply["id"], 1)
+        self.assertFalse(reply["result"]["isError"])
+
     def test_a_page_is_named_and_a_question_cannot_become_an_option(self):
         ask = lambda name, **fields: m.arguments("spool_" + name, fields, "alice")[0]
         self.assertEqual(ask("docs"), ["docs"])
@@ -310,6 +321,14 @@ print(json.dumps(packet))
         replies = self.exchange(*(request(i, "tools/call", name="spool_" + ("changelog" if "version" in fields else "docs"),
                                           arguments=fields) for i, fields in enumerate(wrong)))
         self.assertTrue(all(packet["result"]["isError"] for packet in replies))
+        self.native.call.assert_not_called()
+
+    def test_docs_reject_oversized_find_and_page_before_calling_native(self):
+        replies = self.exchange(
+            request(1, "tools/call", name="spool_docs", arguments={"find": "a" * 257}),
+            request(2, "tools/call", name="spool_docs", arguments={"page": "a" * 129}),
+        )
+        self.assertEqual([packet["result"]["isError"] for packet in replies], [True, True])
         self.native.call.assert_not_called()
 
     def test_untrusted_tool_input_stays_outside_native_args(self):
