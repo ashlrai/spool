@@ -141,7 +141,6 @@ impl Bridge {
             expected_pool.is_none_or(|pin| digest(pin) && status["pool_sha256"] == pin),
             "Review the selected pool again"
         );
-        ws.validate_rolling(&status)?;
         ws.validate(&ws.token)?;
         if ws.access.trusted
             && ws
@@ -769,7 +768,6 @@ impl Bridge {
                 ws.trusted()?;
                 let mut args = vec!["team", "respond", "--id", identifier(&id)?, "--live"];
                 ws.flags(&mut args);
-                ws.rolling(&mut args);
                 call(&args)
             }
             Request::TeamWork {
@@ -807,7 +805,6 @@ impl Bridge {
                     "--live",
                 ];
                 ws.flags(&mut args);
-                ws.rolling(&mut args);
                 call(&args)
             }
             Request::TeamAck { id } => {
@@ -1227,7 +1224,6 @@ impl Bridge {
                         .try_lock()
                         .map_err(|_| anyhow::anyhow!("Already checking usage"))?;
                     args.extend(["--refresh", "--live"]);
-                    ws.rolling(&mut args);
                 }
                 {
                     let mut look = self.look.lock().unwrap();
@@ -1320,7 +1316,6 @@ impl Bridge {
                     .into_iter()
                     .map(|h| json!({"role":h.role,"text":h.text,"quoted":h.quoted}))
                     .collect();
-                ws.rolling(&mut args);
                 let mut body = json!({"version":1,"message":message,"history":history});
                 if let Some(item) = focus {
                     // The engine retrieves the single reviewed body, checks audience and
@@ -1348,7 +1343,6 @@ impl Bridge {
                 // and grants, including turns created outside the desktop.
                 let mut args = vec!["lead", "--id", identifier(&id)?, "--resume", "--live"];
                 ws.leads(&mut args);
-                ws.rolling(&mut args);
                 call(&args)
             }
             Request::LeadStep { id, n, undo } => {
@@ -1386,7 +1380,6 @@ impl Bridge {
                     path_str(&allowed)?,
                 ];
                 ws.flags(&mut args);
-                ws.rolling(&mut args);
                 if keep {
                     args.splice(..0, ["service", "start"]);
                 } else {

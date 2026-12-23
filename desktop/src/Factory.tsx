@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { ArrowDown, ArrowUp, Check, ChevronRight, Copy, FileCode, FolderOpen, Gauge, Layers3, Play, Plus, Server, ShieldCheck, Users, X } from 'lucide-react'
 import { commandLine, count, displayName, running, soloWriters, waitingJobs, workerName } from './model'
 import { TextSizes } from './Customize'
-import { CheckRow, Detail, IconButton, MeterName, Modal, RadioItem, State, WorkerLabel, WorkerNames, ResourceName } from './ui'
+import { CheckRow, Detail, IconButton, Modal, RadioItem, State, WorkerLabel, WorkerNames, ResourceName } from './ui'
 import { Tell } from './Inbox'
 import { mac } from './MacAccess'
 import { Markdown, Phrase } from './Reading'
@@ -45,8 +45,6 @@ export function Settings({app}:{app:App}){
   const [monitor,setMonitor]=useState(!!ws.access.monitorCompute)
   const [offers,setOffers]=useState(!!ws.access.monitorOffers)
   const [redeem,setRedeem]=useState(!!ws.access.redeemFree)
-  const [rolling,setRolling]=useState(ws.access.rolling)
-  const supported=s?.recovery_windows??[]
   const disabled=app.pendingOp||app.working||app.sending||app.refreshing, kept=!!s?.queue.kept
   return <Modal app={app} title="Factory settings">
     <div className="body">
@@ -73,17 +71,11 @@ export function Settings({app}:{app:App}){
       {ws.grokBinding&&<p>{trusted?'Regular checks of Grok are set under Usage, Grok.':'Saving also stops the regular checks of Grok.'}</p>}
       {(ws.grantBindings?.anthropic||ws.grantBindings?.openai)&&<p>{trusted?'Regular checks of API credits are set under Usage, Grants.':'Saving also stops the regular checks of API credits.'}</p>}
       </section>
-      {trusted&&allIn&&supported.length>0&&<section className="formSection">
-        <div className="between"><h3>Early resets</h3><button className="link" disabled={kept} onClick={()=>setRolling(rolling.length===supported.length?[]:supported)}>
-          {rolling.length===supported.length?'Clear':'Select all'}</button></div>
-        <p>A plan can get room back before its reset. Once two fresh checks say so, Spool works with it again.</p>
-        <div className="choiceGrid">{supported.map(id=><CheckRow key={id} title={<MeterName id={id} s={s}/>} checked={rolling.includes(id)} disabled={kept} onChange={()=>setRolling(toggle(rolling,id))}/>)}</div>
-      </section>}
       <section className="formSection"><h3>This app</h3><div className="choice textSize"><span>Text size</span><TextSizes app={app}/></div><MenuBar app={app}/><Companion app={app}/><Beside app={app}/><Tell app={app}/></section>
     </div>
     <div className="modalActions"><button className="link" onClick={()=>app.navigate('updates')}>Updates</button><button className="link" onClick={()=>app.navigate('community')}>Contribute</button><span className="push"/>
       <button className="btn" onClick={app.choose} disabled={disabled}><FolderOpen size={16}/>Open another pool</button>
-      <button className="btn primary" disabled={disabled||(!s&&trusted)} onClick={()=>app.settings({trusted,allIn:trusted&&allIn,autoRefresh:trusted&&autoRefresh,monitorCompute:trusted&&monitor,monitorOffers:trusted&&offers,redeemFree:trusted&&allIn&&offers&&redeem,rolling:trusted&&allIn?rolling.filter(id=>supported.includes(id)):[]})}>Save access</button></div>
+      <button className="btn primary" disabled={disabled||(!s&&trusted)} onClick={()=>app.settings({trusted,allIn:trusted&&allIn,autoRefresh:trusted&&autoRefresh,monitorCompute:trusted&&monitor,monitorOffers:trusted&&offers,redeemFree:trusted&&allIn&&offers&&redeem})}>Save access</button></div>
   </Modal>
 }
 

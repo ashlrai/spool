@@ -8,7 +8,7 @@ export type TopologyEdge = {from:string; to:string; relation:string}
 export type TopologyReport = {version:1; as_of:number; pool_sha256:string; nodes:TopologyNode[]; edges:TopologyEdge[]}
 
 export type Page = 'overview'|'live'|'queue'|'changes'|'agents'|'usage'|'compute'|'integrations'|'routes'|'memory'|'network'|'analytics'|'spend'|'improve'|'updates'|'community'
-export type Access = {trusted:boolean; allIn:boolean; autoRefresh:boolean; monitorCompute?:boolean; monitorOffers?:boolean; redeemFree?:boolean; rolling:string[]}
+export type Access = {trusted:boolean; allIn:boolean; autoRefresh:boolean; monitorCompute?:boolean; monitorOffers?:boolean; redeemFree?:boolean}
 export type GrantSource = 'anthropic'|'openai'
 export type Workspace = {name:string; file:string; token:string; access: Access; maintenance?:string|null;
   grokBinding?:string|null; grantBindings?:Partial<Record<GrantSource,string>>; changed?:Changed}
@@ -110,7 +110,7 @@ export type Told = {about:'everything'|'stops';quiet:string|null;app:boolean;mac
 export type Still = {id:string;kind:string;key:string;since:number;places:number;what:string;says:string}
 export type Snapshot = {
   as_of:number; all_in:boolean; pool_sha256:string; live:boolean; status:string; message:string; next:string; pending_reservations:number; updates?:number;
-  may_use?:MayUse; leftovers?:Leftovers|null; accounts?:Account[]; model_sources:string[]; recovery_windows:string[]; windows:Record<string,Reading>; collectors:Record<string,boolean>; groups:Record<string,{active:number;slots:number;used:number;limit:number;billing:string;windows:string[];expires_at:number|null;paused_until:number|null}>;
+  may_use?:MayUse; leftovers?:Leftovers|null; accounts?:Account[]; model_sources:string[]; windows:Record<string,Reading>; collectors:Record<string,boolean>; groups:Record<string,{active:number;slots:number;used:number;limit:number;billing:string;windows:string[];expires_at:number|null;paused_until:number|null}>;
   workers:Record<string,Worker>; disabled_workers:Record<string,WorkerInfo>;
   actions:Record<string,{readers:string[];writer:string}>; eligible_actions:Record<string,Grant>;
   mix:{calls:Record<string,number>};

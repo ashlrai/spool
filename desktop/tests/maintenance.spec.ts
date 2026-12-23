@@ -17,10 +17,10 @@ const shot=async(page:Page,name:string)=>{
 function factory(){
   const now=Math.floor(Date.now()/1000)
   const workspace:Workspace={name:'Workshop',file:'/example/pool.json',token:'e'.repeat(64),
-    access:{trusted:true,allIn:true,rolling:[],autoRefresh:false,monitorCompute:false}}
+    access:{trusted:true,allIn:true,autoRefresh:false,monitorCompute:false}}
   const grant={free_slots:1,funded:1,paused:false,spend_by:null,next_hour:null,limiting_windows:[],limiting_groups:[]}
   const snapshot:Snapshot={pool_sha256:pool,as_of:now,all_in:true,live:false,status:'ok',message:'',next:'',pending_reservations:0,
-    model_sources:['codex'],recovery_windows:[],windows:{},collectors:{},disabled_workers:{},mix:{calls:{}},
+    model_sources:['codex'],windows:{},collectors:{},disabled_workers:{},mix:{calls:{}},
     groups:{openai:{active:0,slots:1,used:2,limit:10,billing:'subscription',windows:[],expires_at:null,paused_until:null}},
     workers:{codex:{group:'openai',billing:'subscription',remote:false,windows:[],state:'eligible',peer:null,blocked:null,probe:true,
       model:'gpt-example-1',channel:'default',capabilities:['code'],context_bytes:8192,slot_limit:1,units:1,observation:null,funding:grant}},

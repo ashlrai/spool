@@ -50,8 +50,8 @@ the shift waits for the first one to start over and goes on.
 ## If a limit starts over early
 
 Claude sometimes offers a free reset that ends on a certain day. Spool can [use the week up
-first and then take it](usage.md#use-a-free-claude-reset). For other plans that give capacity
-back early, [allow it for that limit](usage.md#when-a-limit-comes-back-early).
+first and then take it](usage.md#use-a-free-claude-reset). When a plan gives
+capacity back early, Spool [notices by itself](usage.md#when-a-limit-comes-back-early).
 
 ## Do not pay by accident
 

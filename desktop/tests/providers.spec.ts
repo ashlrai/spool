@@ -10,7 +10,7 @@ async function resources(page:Page,allIn=true,tools=['devin','grok']){
   const settings={grok_build:{configured:true}}
   const snapshot:Snapshot={
     pool_sha256:hash,as_of:now,all_in:allIn,live:false,status:'ok',message:'',next:'',pending_reservations:0,
-    model_sources:[],recovery_windows:[],windows:{},collectors:{},mix:{calls:{}},
+    model_sources:[],windows:{},collectors:{},mix:{calls:{}},
     disabled_workers:Object.fromEntries(tools.map(id=>[id,{billing:'subscription',group:id,remote:false,windows:[],provider:id}])),
     workers:{helper:{billing:'subscription',group:'devin',remote:false,windows:[],provider:'devin',peer:null,state:'ready',blocked:null,probe:true,model:'glm-5.2',channel:null,
       capabilities:[],units:1,context_bytes:16_384,slot_limit:1,observation:null,
@@ -26,7 +26,7 @@ async function resources(page:Page,allIn=true,tools=['devin','grok']){
   await page.exposeFunction('copyFixture',(text:string)=>copies.push(text))
   await page.exposeFunction('catalogFixture',(frame:{token:string;request:Operation})=>{
     const r=frame.request
-    if(r.op==='bootstrap')return {name:'Test',file:'/test/pool.json',token,access:{trusted:true,allIn,autoRefresh:false,rolling:[]},grokBinding:hash}
+    if(r.op==='bootstrap')return {name:'Test',file:'/test/pool.json',token,access:{trusted:true,allIn,autoRefresh:false},grokBinding:hash}
     if(r.op==='catalog')return {open:0,covered:0,challenges:[]}
     if(r.op==='outside')return {on:false,sessions:[]}
     if(frame.token!==token)errors.push('Wrong factory')

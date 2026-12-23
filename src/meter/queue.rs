@@ -223,3 +223,47 @@ impl QueueMeters {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_account_that_rests_is_read_every_ten_minutes_or_a_minute_after_a_doubt() -> Result<()> {
+        let pool: Pool = serde_json::from_value(json!({
+            "version": 1, "default": "run",
+            "windows": {"week": {"kind": "observed", "limit": 100, "max_age_seconds": 900}},
+            "groups": {"plan": {"slots": 1, "billing": "subscription", "windows": ["week"]}},
+            "resources": {
+                "a": {"group": "plan", "units": 1, "command": ["a"], "context_bytes": 1},
+            },
+            "collectors": {"page": {"command": ["read"], "windows": ["week"]}},
+            "actions": {"run": {"writer": "a"}},
+        }))?;
+        pool.validate()?;
+        let key = "a".to_owned();
+        let keys = BTreeSet::from([&key]);
+        let (at, end) = (now(), now() + 86_400);
+        let mut ledger = Ledger::default();
+        ledger.usage.observe(&pool, "week", 0, end, at - 60, at)?;
+        let mut meters = QueueMeters::default();
+        let mut read = |ledger: &Ledger, ago: Option<u64>| {
+            meters.polled.clear();
+            if let Some(ago) = ago.and_then(|s| Instant::now().checked_sub(Duration::from_secs(s)))
+            {
+                meters.polled.insert("page".into(), ago);
+            }
+            !meters.resting(&pool, ledger, &keys).is_empty()
+        };
+        assert!(!read(&ledger, None), "nothing rests yet");
+        ledger.pause_group(&pool, "a", Some(end), at);
+        assert!(read(&ledger, None));
+        assert!(!read(&ledger, Some(590)) && read(&ledger, Some(610)));
+        // It says something else than before, so another one follows soon.
+        let later = end + 86_400;
+        ledger.usage.observe(&pool, "week", 9000, later, at, at)?;
+        assert!(ledger.usage.doubted("week"));
+        assert!(!read(&ledger, Some(50)) && read(&ledger, Some(70)));
+        Ok(())
+    }
+}

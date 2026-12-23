@@ -250,7 +250,7 @@ test('whatever keeps an agent from work is said beside it in plain words, and on
     ['r',make('collector unavailable for paused',{windows:['paused','tight']}),'Limited'],
     ['t',make('agent-t rests until 14:20 UTC, its last 3 calls broke off'),'BlockedIts last calls broke off'],
   ]
-  const snapshot={pool_sha256:hash,as_of:now,all_in:true,live:true,status:'ok',message:'',next:'',pending_reservations:0,model_sources:[],recovery_windows:[],collectors:{},disabled_workers:{},mix:{calls:{}},
+  const snapshot={pool_sha256:hash,as_of:now,all_in:true,live:true,status:'ok',message:'',next:'',pending_reservations:0,model_sources:[],collectors:{},disabled_workers:{},mix:{calls:{}},
     workers:Object.fromEntries(said.map(([id,w])=>['agent-'+id,w])),actions:{alone:{readers:[],writer:'agent-n'},paired:{readers:['agent-n'],writer:'agent-i'}},eligible_actions:{alone:funding},groups:{},windows:{tight:reading({}),over:reading({expires_at:now-60,reset_at:null,expired:true}),
       old:reading({...late,observed_remaining_bps:6400,error:'stale observation for old',reads:true}),spent:reading({...late,reset_at:now+300000,error:'stale observation for spent'}),paused:reading({observed_remaining_bps:9000,error:'disabled by provider'})},
     queue:{counts:{},all_counts:{},units:0,consumer_active:false,stopping:false,paused:false,other_pool_pending:0,unreadable:0,ready_plans:0,last_verified_at:null,jobs:[{id:'parser-42',run:'q-parser-42',status:'running',action:'alone',writer:'agent-o',calling:null,pool_sha256:hash,units:1,handoffs:0,submitted_ns:now*1e9,updated_at:now-60}]}} as unknown as Snapshot
@@ -258,7 +258,7 @@ test('whatever keeps an agent from work is said beside it in plain words, and on
     {id:'tool:local:codex',kind:'tool',label:'codex',provider:'codex',surface:'cli',state:'signed_in',evidence:[]},
     {id:'host:studio',kind:'host',label:'studio',state:'stale',observed_at:now-7300,evidence:[]}]}
   page.on('pageerror',e=>errors.push(e.message))
-  await page.exposeFunction('stateFixture',({request:r}:{request:Operation})=>({bootstrap:{name:'Test',file:'/test/pool.json',token:'a'.repeat(64),access:{trusted:true,allIn:true,autoRefresh:false,rolling:[]}},
+  await page.exposeFunction('stateFixture',({request:r}:{request:Operation})=>({bootstrap:{name:'Test',file:'/test/pool.json',token:'a'.repeat(64),access:{trusted:true,allIn:true,autoRefresh:false}},
     catalog:{open:0,covered:0,challenges:[]},history:{turns:[],unreadable:0},snapshot,topology:report,keys:{keys:[],accounts:[]}} as Record<string,unknown>)[r.op]??null)
   await page.addInitScript(()=>{
     const shell=window as unknown as {stateFixture:(frame:unknown)=>Promise<unknown>}

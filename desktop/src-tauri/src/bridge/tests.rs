@@ -20,8 +20,8 @@ fn requests_do_not_accept_paths_or_commands() {
         json!({"op":"control","action":"settle","id":"test"}),
         json!({"op":"keyImport","clean":true,"file":"/untrusted/.env"}),
         json!({"op":"accountAdd","name":"work","owners":["acme"],"email":"","sshKey":"/untrusted"}),
-        json!({"op":"settings","access":{"trusted":true,"autoRefresh":true,"allIn":true,"rolling":[],"allow":["api"]}}),
-        json!({"op":"allow","access":{"trusted":true,"autoRefresh":true,"allIn":true,"rolling":[]}}),
+        json!({"op":"settings","access":{"trusted":true,"autoRefresh":true,"allIn":true,"allow":["api"]}}),
+        json!({"op":"allow","access":{"trusted":true,"autoRefresh":true,"allIn":true}}),
         json!({"op":"openFactory","id":"a","pool":"/untrusted/pool.json"}),
         json!({"op":"nameFactory","id":"a","name":"b","pool":"/untrusted/pool.json"}),
     ] {
@@ -53,14 +53,6 @@ fn pool_trust_is_scoped_to_path_and_contents() -> Result<()> {
         ws.configure(Access {
             trusted: false,
             all_in: true,
-            ..Access::default()
-        })
-        .is_err()
-    );
-    assert!(
-        ws.configure(Access {
-            trusted: true,
-            rolling: vec!["week".into()],
             ..Access::default()
         })
         .is_err()
@@ -911,34 +903,11 @@ fn a_factory_keeps_the_name_that_this_person_gives_it() -> Result<()> {
 }
 
 #[test]
-fn unsupported_or_repeated_returns_leave_the_saved_grant_unchanged() -> Result<()> {
-    let root = tempfile::tempdir()?;
-    let app = setup(root.path())?;
-    let mut ws = local_workspace(root.path(), &app)?;
-    let saved = fs::read(app.data.join("workspace.json"))?;
-    for ids in [vec!["week"], vec!["week", "week"]] {
-        let access = Access {
-            trusted: true,
-            all_in: true,
-            rolling: ids.into_iter().map(str::to_owned).collect(),
-            ..Access::default()
-        };
-        assert!(app.handle(&ws.token, Request::Settings { access }).is_err());
-        assert!(!app.workspace(&ws.token)?.access.all_in);
-        assert_eq!(fs::read(app.data.join("workspace.json"))?, saved);
-    }
-    ws.configure(Access {
-        trusted: true,
-        all_in: true,
-        rolling: vec!["week".into()],
-        ..Access::default()
-    })?;
-    ws.validate_rolling(&json!({"recovery_windows":["week", "model"]}))?;
-    assert!(
-        ws.validate_rolling(&json!({"recovery_windows":["model"]}))
-            .is_err()
-    );
-    assert!(ws.validate_rolling(&json!({})).is_err());
+fn a_choice_from_before_early_resets_were_noticed_still_counts() -> Result<()> {
+    let older = json!({"trusted":true,"allIn":true,"autoRefresh":true,"rolling":["week"]});
+    let access: Access = serde_json::from_value(older)?;
+    assert!(access.trusted && access.all_in && access.auto_refresh);
+    assert!(json!(access).get("rolling").is_none());
     Ok(())
 }
 
@@ -1049,8 +1018,6 @@ else:
             "primary,backup",
             "--live",
             "--all-in",
-            "--rolling-return",
-            "week",
         ],
         Some(json!({"version":1,"message":"Which allowance is left?"})),
     )?;
@@ -1067,7 +1034,7 @@ else:
             monitor_compute: false,
             monitor_offers: false,
             redeem_free: false,
-            rolling: if all_in { vec!["week".into()] } else { vec![] },
+            ..Access::default()
         },
     };
     let resume = || Request::ResumeLead {
@@ -1076,7 +1043,6 @@ else:
     app.handle(token, access(false))?;
     assert!(app.handle(token, resume()).is_err());
     let full = app.handle(token, access(true))?;
-    assert_eq!(full["access"]["rolling"], json!(["week"]));
     drop(app);
 
     let reopened = setup(root.path())?;
@@ -1212,7 +1178,12 @@ fn a_changed_preview_cannot_publish_and_an_untrusted_pool_cannot_execute() -> Re
         .is_err()
     );
     assert!(app.handle(token, Request::FirstMission {}).is_err());
-    app.handle(token,request(json!({"op":"settings","access":{"trusted":true,"allIn":false,"autoRefresh":false,"rolling":[]}})))?;
+    app.handle(
+        token,
+        request(
+            json!({"op":"settings","access":{"trusted":true,"allIn":false,"autoRefresh":false}}),
+        ),
+    )?;
     let draft = app.handle(token, Request::FirstMission {})?;
     let path = kit.join(draft["writable"][0].as_str().unwrap());
     let before = fs::read(&path)?;
