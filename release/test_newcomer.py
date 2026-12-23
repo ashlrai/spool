@@ -380,6 +380,13 @@ class PersonTests(unittest.TestCase):
         self.assertIn("Cannot get ready", failed["result"])
         self.assertIn("No such file or directory", failed["result"])
 
+    def test_command_output_cannot_run_github_actions_workflow_commands(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            _, _, log = newcomer.start(sys.executable, "-c", 'print("::error::bad\n  ::add-mask::secret")')
+        self.assertIn("::error::bad", log)
+        self.assertNotIn("::", out.getvalue())
+
     def test_an_installer_that_fails_or_never_came_ends_it(self):
         self.installer = "echo 'no room' >&2; exit 1"
         self.assertIn("no room", self.tried()["install"])

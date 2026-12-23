@@ -107,7 +107,8 @@ def start(*argv, **options):
         code, out, err = 1, b"", f"{error}\n".encode("utf-8")
     out, err = (text.decode("utf-8", "replace") for text in (out, err))
     log = f"$ {' '.join(argv)}\n{out}{err}\n"
-    print(log, flush=True)
+    # A line starting with `::` is a workflow command in GitHub Actions logs.
+    print(log.replace("::", ":\u200b:"), flush=True)
     return code, out, log
 
 
