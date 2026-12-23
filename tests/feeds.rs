@@ -595,3 +595,23 @@ fn symlinked_discovery_dir_is_rejected() {
     d.invoke(&["work", "--feed", "a=one"], 2);
     assert!(!outside.join("a.json").exists());
 }
+
+#[test]
+fn a_source_removed_during_a_check_defers_only_its_own_feed() {
+    let d = Fixture::new();
+    d.profile("one", &["slow"], 2);
+    d.profile("two", &["b"], 2);
+    thread::scope(|scope| {
+        let handle = scope.spawn(|| {
+            d.queue(&["work", "--feed", "gone=one", "--feed", "good=two"])
+        });
+        d.wait(|_| d.exists("ready"));
+        fs::remove_file(d.0.path().join("slow")).unwrap();
+        d.write("release", "");
+        let result = handle.join().unwrap();
+        assert_eq!(result["feeds"]["gone"]["status"], "check_error");
+        assert_eq!(result["feeds"]["gone"]["jobs"], 0);
+        assert_eq!(result["feeds"]["good"]["jobs"], 1);
+        assert_eq!(result["counts"], json!({"verified": 1}));
+    });
+}
