@@ -154,7 +154,7 @@ enum Command {
     Integrations(integrations::Options),
     /// Share messages and context between agents.
     Team(team::Options),
-    /// See the agents with a computer of their own, and what they did last.
+    /// See the agents that work on their own, and their last sign.
     Teammates(teammates::Options),
     /// Connect an MCP client to the team of this factory.
     Mcp(mcp::Options),

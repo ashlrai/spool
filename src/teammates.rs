@@ -284,6 +284,8 @@ pub fn look(pool: &Pool, state: &Path) -> Result<()> {
     if pool.teammates.is_empty() {
         return Ok(());
     }
+    // `gh` starts there.
+    fs::create_dir_all(state)?;
     let mut all: Map<Seen> = read(&path(state)).unwrap_or_default();
     all.retain(|name, seen| pool.teammates.get(name) == Some(&seen.of));
     let mut projects = Map::<Vec<&String>>::new();
@@ -326,7 +328,6 @@ pub fn look(pool: &Pool, state: &Path) -> Result<()> {
             }
         }
     }
-    fs::create_dir_all(state)?;
     save(&path(state), &all)
 }
 
