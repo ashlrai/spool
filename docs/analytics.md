@@ -91,6 +91,8 @@ What is known depends on the tool:
 - Of a call that was stopped, only what it had told until then is counted.
 - A price for long contexts goes by the size of one request. Agents make many and tell
   the sum, so for them the usual price counts, and it can be too low.
+- A call can use several models and then counts in the row of each. Its effort stands
+  only with its own model, not with those of its helpers.
 - An average leaves out jobs with a call that has no price.
 - Calls of older versions have only a total. Without its parts, or without the name of the
   model, there is no price.

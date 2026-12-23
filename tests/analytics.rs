@@ -711,11 +711,12 @@ fn the_work_of_each_account_model_and_kind_has_its_price() {
         "good",
         &paid("good", p.now, json!({}), ("reply", usual), Some(true)),
     );
-    // The helper of a call is another model, and a longer cache costs more.
+    // The helper of a call is another model with an effort of its own, and a longer
+    // cache costs more.
     let two = json!({"used":[
         {"model":"claude-haiku-4-5[1m]","input":M,"written":M,"written_long":M},
         {"model":"claude-opus-4-5","input":M},
-    ],"effort":"high"});
+    ],"effort":"high","model":"claude-haiku-4-5-20251001"});
     p.save(
         "bad",
         &paid("bad", p.now, json!({}), ("reply", two), Some(false)),
@@ -783,7 +784,7 @@ fn the_work_of_each_account_model_and_kind_has_its_price() {
         models,
         [
             (&haiku, &high, Some(2), Some(7_900_000)),
-            (&opus, &high, Some(1), Some(5_000_000)),
+            (&opus, &Value::Null, Some(1), Some(5_000_000)),
             (&haiku, &Value::Null, Some(2), None),
         ]
     );
@@ -839,7 +840,7 @@ fn a_call_without_a_price_says_why_and_is_in_no_average() {
         (
             "helper",
             json!({}),
-            json!({"used":[own,{"model":"new-1","input":3},{"model":"new-1","input":1,"fast":true}]}),
+            json!({"used":[own,{"model":"new-1","input":3},{"model":"new-1","input":1,"fast":true}],"effort":"high"}),
             "No price for new-1.",
         ),
         (
