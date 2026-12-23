@@ -110,7 +110,16 @@ fn pace_table(text: &mut String, pace: &Value, now: u64) {
 fn escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
-        if c.is_control() {
+        if c.is_control()
+            || matches!(
+                c,
+                '\u{061c}'
+                    | '\u{200e}'
+                    | '\u{200f}'
+                    | '\u{2028}'..='\u{202e}'
+                    | '\u{2066}'..='\u{2069}'
+            )
+        {
             write!(out, "{}", c.escape_default()).unwrap();
         } else {
             out.push(c);

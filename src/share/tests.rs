@@ -206,6 +206,57 @@ fn only_what_would_be_lost_is_given_until_the_reset() {
 }
 
 #[test]
+fn a_leftover_writer_sees_the_periodic_units_spent_by_readers() {
+    let mut pool = pool();
+    let window = "claude-week";
+    let reset = NOW + HOUR;
+    pool.windows.insert(
+        window.into(),
+        crate::quota::Window::Periodic {
+            limit: 1_000,
+            seconds: 2 * DAY,
+            anchor: reset - 2 * DAY,
+        },
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let lines: String = (1..=24)
+        .rev()
+        .map(|ago| {
+            json!({"window":window,"at":NOW - ago * HOUR,"left_bps":100,"ends_at":reset})
+                .to_string()
+                + "\n"
+        })
+        .collect();
+    std::fs::write(dir.path().join("usage.jsonl"), lines).unwrap();
+    let mut ledger = Ledger::default();
+    ledger.lost.state = Some(dir.path().into());
+    pool.resources.get_mut("opus").unwrap().units = 990;
+    ledger.usage.charge(&pool, "opus", NOW).unwrap();
+    pool.resources.get_mut("opus").unwrap().units = 1;
+    let codex = pool.groups.get_mut("codex").unwrap();
+    codex.windows = vec![window.into()];
+    chosen(&pool, &mut ledger, "codex=leftover", None);
+    assert!(!ledger.closed(&pool, "codex", NOW));
+    let reader = ["opus".into()];
+    let writer = ["codex".into()];
+    let expected = "codex gives only what would be lost, and now nothing would";
+    let active = ledger.occupancy(true);
+    let before = hash(&ledger).unwrap();
+    let mut staged = crate::store::Staging::default();
+    staged.stage(&ledger, &pool, &reader, NOW, &active).unwrap();
+    let err = staged
+        .stage(&ledger, &pool, &writer, NOW, &active)
+        .unwrap_err();
+    assert_eq!(err.to_string(), expected);
+    assert_eq!(hash(&ledger).unwrap(), before);
+    assert!(!ledger.closed(&pool, "codex", NOW));
+    ledger.stage_at(&pool, &reader, NOW).unwrap();
+    assert_eq!(ledger.usage.remaining(&pool, window, NOW).unwrap(), 9);
+    let err = ledger.stage_at(&pool, &writer, NOW).unwrap_err();
+    assert_eq!(err.to_string(), expected);
+}
+
+#[test]
 fn every_view_says_the_same() {
     let pool = pool();
     let mut l = ledger(&pool, &[("claude-week", 100), ("codex-week", 100)]);

@@ -304,3 +304,13 @@ test("reject credit and reset clocks that are not a 12-hour time", () => {
   assert.equal(offer.weekly_reset, "");
   assert.equal(offer.boost_until, "");
 });
+
+test("an old OpenAI grant row carries only dates or a dash to the host", () => {
+  for (const state of ["Expired", "Inactive"]) {
+    const old = ["Oct 1, 2030", state, "$0 / $10", "—"];
+    assert.deepEqual(run("openai", [button(), table([old, credit])]), [old, credit]);
+    for (const bad of [old.with(0, "private note"), old.with(3, "private note")]) {
+      assert.equal(run("openai", [button(), table([bad, credit])]), null);
+    }
+  }
+});

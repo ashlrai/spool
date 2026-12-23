@@ -1123,6 +1123,19 @@ fn history_rejects_a_dangling_runs_symlink() {
 }
 
 #[test]
+fn history_reports_a_locked_uncertain_turn_as_running() {
+    let f = Fixture::new();
+    f.write("primary", "lost");
+    assert_eq!(f.cli(LEAD, TURN, 1)["status"], "uncertain");
+    let lock = f.lock_turn();
+    let active = f.cli(HISTORY, "", 0)["turns"][0].clone();
+    assert_eq!(active["status"], "running");
+    assert!(active["resume"].is_null());
+    drop(lock);
+    assert_eq!(f.cli(HISTORY, "", 0)["turns"][0]["status"], "uncertain");
+}
+
+#[test]
 fn history_builds_no_receipt_for_turns_older_than_the_limit() {
     let f = Fixture::new();
     for id in ["first", "second", "third"] {
@@ -1846,6 +1859,27 @@ fn a_claimed_response_says_how_to_continue_without_a_new_call() {
         assert!(!message.contains("--resume"), "{message}");
     }
     assert_eq!(f.calls(), calls);
+}
+
+#[test]
+fn resume_explains_when_a_team_response_has_no_saved_turn() {
+    let f = Fixture::new();
+    f.cli(&["team", "init", "--share-all"], "", 0);
+    f.send("fresh", "operator", "primary", None, "Please review.");
+    let err = f.cli(
+        &[
+            "team", "respond", "--id", "fresh", "--resume", "--all-in", "--live",
+        ],
+        "",
+        2,
+    );
+    let message = err["error"].as_str().unwrap();
+    assert!(
+        message.contains("no saved team response to resume"),
+        "{message}"
+    );
+    assert!(message.contains("omit --resume"), "{message}");
+    assert!(f.calls().is_empty());
 }
 
 #[test]
@@ -2845,6 +2879,31 @@ fn focus_refuses_a_linked_reply_without_rereading_its_saved_run() {
 }
 
 #[test]
+fn focus_recheck_does_not_reread_a_confirmed_worker_reply_run() {
+    let f = Fixture::new();
+    f.cli(&["team", "init", "--share-all"], "", 0);
+    f.send("ask", "operator", "primary", None, "Worker request");
+    let response = f.cli(
+        &["team", "respond", "--id", "ask", "--all-in", "--live"],
+        "",
+        0,
+    );
+    let request = f.focus(response["reply_id"].as_str().unwrap());
+    f.write("primary", "stop");
+    f.write("next.offline", "");
+    assert_eq!(f.cli(LEAD, &request.to_string(), 1)["status"], "paused");
+    fs::remove_file(f.dir.path().join("next.offline")).unwrap();
+    // Freeze already confirmed the reply's saved run; recheck must not reread it.
+    let run = response["id"].as_str().unwrap();
+    f.write(&format!(".spool/runs/{run}/candidate/answer.json"), "{}");
+    let resumed = f.cli(RESUME, "", 0);
+    assert_eq!(resumed["status"], "verified");
+    assert_eq!(resumed["writer"], "next");
+    let rereads = usize::from(resumed["status"] != "verified");
+    assert_eq!(rereads, 0, "recheck reread the confirmed worker reply run");
+}
+
+#[test]
 fn focus_skips_a_small_worker_without_loosening_limits_or_dropping_mail() {
     let mut f = Fixture::new();
     f.pool["resources"]["primary"]["context_bytes"] = json!(4096);
@@ -2954,6 +3013,61 @@ fn focus_explains_an_acknowledged_message_before_any_call() {
     assert!(!f.dir.path().join(".spool/runs/turn").exists());
     let out = f.cli(LEAD, &f.focus("new").to_string(), 0);
     assert_eq!(out["status"], "verified");
+}
+
+#[test]
+fn focus_checks_review_and_eligibility_before_reporting_acknowledged() {
+    use sha2::{Digest, Sha256};
+    let f = Fixture::new();
+    f.cli(&["team", "init", "--share-all"], "", 0);
+    f.send("ask", "operator", "primary", None, "Check the workspace");
+    let reply = f.cli(
+        &["team", "respond", "--id", "ask", "--all-in", "--live"],
+        "",
+        0,
+    );
+    let calls = f.calls();
+    // `team respond` acknowledges the request, which is still ineligible.
+    let err = f.cli(LEAD, &f.focus("ask").to_string(), 2);
+    let message = err["error"].as_str().unwrap();
+    assert!(
+        message.contains("outside the leader or operator inbox"),
+        "{message}"
+    );
+    assert!(!message.contains("resend"), "{message}");
+
+    let reply_id = reply["reply_id"].as_str().unwrap();
+    f.cli(
+        &["team", "ack", "--agent", "operator", "--id", reply_id],
+        "",
+        0,
+    );
+    let linked = f.focus(reply_id);
+    let scope = linked["focus"]["pool_sha256"].as_str().unwrap();
+    let digest = Sha256::digest(format!("team-job-v1:{scope}:ask"));
+    let job = format!(".spool/queue/jobs/team-{digest:x}");
+    fs::create_dir_all(f.dir.path().join(job)).unwrap();
+    let err = f.cli(LEAD, &linked.to_string(), 2);
+    let message = err["error"].as_str().unwrap();
+    assert!(
+        message.contains("cannot focus an external thread or linked job"),
+        "{message}"
+    );
+    assert!(!message.contains("resend"), "{message}");
+
+    f.send("old", "operator", "leader", None, "Handled request");
+    f.cli(&["team", "ack", "--agent", "leader", "--id", "old"], "", 0);
+    let mut wrong_digest = f.focus("old");
+    wrong_digest["focus"]["sha256"] = json!("0".repeat(64));
+    let err = f.cli(LEAD, &wrong_digest.to_string(), 2);
+    let message = err["error"].as_str().unwrap();
+    assert!(
+        message.contains("review a pending local message"),
+        "{message}"
+    );
+    assert!(!message.contains("resend"), "{message}");
+    assert_eq!(f.calls(), calls);
+    assert!(!f.dir.path().join(".spool/runs/turn").exists());
 }
 
 #[test]

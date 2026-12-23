@@ -440,6 +440,47 @@ fn forecast_reads_a_repeated_input_of_another_family_once() {
 }
 
 #[test]
+fn forecast_reads_a_repeated_input_of_this_family_once_across_actions() {
+    let mut f = Fleet::new();
+    let mut actions = Vec::new();
+    for i in 0..10 {
+        let name = format!("a{i}");
+        f.pool["groups"][&name] = f.pool["groups"]["a"].clone();
+        f.pool["resources"][&name] = f.pool["resources"]["a"].clone();
+        f.pool["resources"][&name]["group"] = json!(&name);
+        f.pool["actions"][&name] = json!({"writer":&name});
+        actions.push(name);
+    }
+    let mut jobs = Vec::new();
+    for i in 0..10 {
+        let job = format!("job{i}");
+        f.submit(&job, json!({"goal":"one","allow_resources":actions}));
+        f.drain();
+        assert_eq!(f.cli(&["queue", "status", &job])["status"], "verified");
+        jobs.push(job);
+    }
+    fs::remove_file(f.dir.path().join(".spool/capacity.json")).unwrap();
+    // Every missing mission that is read adds one to the unreadable count.
+    let damage = |job: &str| {
+        let path = format!(".spool/queue/jobs/{job}/mission.json");
+        fs::remove_file(f.dir.path().join(path)).unwrap();
+    };
+    for job in &jobs[..9] {
+        damage(job);
+    }
+    let args = ["plan", "m.json", "--forecast", "--all-in", "--live"];
+    let plan = f.cli(&args);
+    assert_eq!(plan["forecast"]["unreadable"], 0);
+    for action in &actions {
+        assert_eq!(plan["forecast"]["actions"][action]["tasks"], 1);
+        assert_eq!(plan["forecast"]["actions"][action]["verified"], 1);
+    }
+    // Without a readable newest mission, the older ones are still needed.
+    damage(&jobs[9]);
+    assert_eq!(f.cli(&args)["forecast"]["unreadable"], 10);
+}
+
+#[test]
 fn forecast_reports_a_failed_check_with_contradictory_times() {
     let mut f = Fleet::new();
     f.pool["groups"]["a"]["limit"] = json!(20);
@@ -965,6 +1006,25 @@ fn a_job_without_an_allowed_agent_does_not_hide_the_peer_behind_it() {
         assert_eq!(job["status"], "verified", "{id}");
         assert_eq!(job["writer"], writer, "{id}");
     }
+}
+
+#[test]
+fn an_unprobed_peer_does_not_hide_who_covers_an_earlier_deadline() {
+    let mut f = wave();
+    f.pool["groups"]["a"]["expires_at"] = json!(4_102_444_800_u64);
+    f.pool["groups"]["b"]["expires_at"] = json!(4_102_445_100_u64);
+    let args = ["--jobs", "3", "--all-in", "--live"];
+    f.add("flex", &["a", "b"]);
+    f.add("unprobed", &["c"]);
+    f.add("narrow", &["a"]);
+    let report = f.work(&args);
+    assert_eq!(report["counts"], json!({"verified":3}));
+    for (id, writer) in [("flex", "b"), ("unprobed", "c"), ("narrow", "a")] {
+        let job = f.cli(&["queue", "status", id]);
+        assert_eq!(job["status"], "verified", "{id}");
+        assert_eq!(job["writer"], writer, "{id}");
+    }
+    assert_eq!(f.cli(&["usage"])["spent"], json!({"a":1,"b":1,"c":1}));
 }
 
 #[test]

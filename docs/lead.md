@@ -172,6 +172,22 @@ Unless your notes say them, it sees no code, goals, commands, paths or host name
 Names of workers and accounts are in it, so choose workers that may know them.
 Questions, answers and what the leader thought stay in `.spool/runs`.
 
+## When the loop fails for one reason
+
+A job of the [improvement loop](improve.md) that comes to nothing keeps why. The next
+request of that part names the reason, so the same attempt is not made blindly.
+
+When several fail for one reason, the leader hears of it in a turn of its own. That
+turn is a one-file mission like a question to the leader, but its family is `repeats`.
+The family `leader` keeps a place for a person who waits, and nobody waits here.
+
+It takes only agents that are on and that the failed job's mission permits. Plans
+first, then paid calls, own computers last.
+
+What it reads is only Spool's own facts: the job, the agent, the reason, and how many
+failed that way. No text of agents or checks. Its steps stay offers. An agent's
+process still answers nothing: `SPOOL_WORKER` cannot take a step.
+
 ## When it asks you
 
 What only you can decide, the leader puts into [your inbox](inbox.md#let-an-agent-ask). It

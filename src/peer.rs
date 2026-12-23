@@ -235,7 +235,8 @@ impl<'a> Report<'a> {
         let mut found = self.review()? == expect;
         self.status = "update";
         // The worker can be the one of today, and only its fence older.
-        for old in PREVIOUS {
+        let own = self.worker_sha256.clone();
+        for old in std::iter::once(own.as_str()).chain(PREVIOUS.iter().copied()) {
             if found {
                 break;
             }
@@ -248,7 +249,13 @@ impl<'a> Report<'a> {
 
     fn inspect(&mut self, result: Result<Receipt>) -> Result<()> {
         self.held("unavailable");
-        let Ok(row) = result else { return Ok(()) };
+        let row = match result {
+            Ok(row) => row,
+            Err(error) => {
+                eprintln!("spool: no usable answer from {}: {error:#}", self.host);
+                return Ok(());
+            }
+        };
         if row.version != 1 || row.backup_sha256.is_some() {
             return Ok(());
         }
