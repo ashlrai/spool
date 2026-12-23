@@ -184,6 +184,11 @@ print(commands[tuple(sys.argv[2:])])
         self.assertEqual(self.network.call_args.args, (grok.BUILD,))
         self.assertEqual(client.request.call_args.args, ("GET", "/v1/models"))
 
+    def test_malformed_model_rows_are_reported_as_invalid_response(self):
+        client = self.reply(200, [{}])
+        self.assertEqual(self.invoke(["cloud"])["state"], "invalid_response")
+        client.request.assert_called_once()
+
     def test_whitespace_around_the_build_key_is_not_part_of_it(self):
         os.environ[grok.KEY] = " " + PRIVATE + "\r\n"
         client = self.reply(200, [{"id": MODEL}])

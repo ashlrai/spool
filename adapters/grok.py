@@ -351,18 +351,21 @@ def cloud():
         info["state"] = "missing"
         return info
     try:
-        rows = exchange("/v1/models")["items"]
+        payload = exchange("/v1/models")
+        require(isinstance(payload, dict))
+        rows = payload.get("items")
         require(isinstance(rows, list) and len(rows) <= 512)
         found = set()
         for row in rows:
-            model = row["id"]
+            require(isinstance(row, dict))
+            model = row.get("id")
             require(isinstance(model, str))
             if re.fullmatch(MODEL, model):
                 found.add(model)
         require(len(found) <= 128)
         info.update(state="ok", models=sorted(found))
     except Problem as exc:
-        if str(exc) in ("unauthorized", "forbidden", "rate_limited"):
+        if str(exc) in ("unauthorized", "forbidden", "rate_limited", "invalid_response"):
             info["state"] = str(exc)
     except Exception:
         pass
