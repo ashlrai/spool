@@ -686,7 +686,7 @@ fn completed_plans_leave_the_open_index_so_work_scans_only_active_plans() {
         assert_eq!(d.run(&["cancel-plan", id])["status"], "cancelled");
     }
     let open_count = || {
-        fs::read_dir(d.root().join(".spool/queue/registered/open"))
+        fs::read_dir(d.root().join(".spool/queue/registered/open-v2"))
             .unwrap()
             .count()
     };
@@ -702,8 +702,26 @@ fn the_first_indexed_registration_keeps_earlier_plans_open() {
     let d = Shift::new(&["old", "new"]);
     d.enqueue("old", false);
     // A queue from before the index has registrations but no open directory.
-    fs::remove_dir_all(d.root().join(".spool/queue/registered/open")).unwrap();
+    fs::remove_dir_all(d.root().join(".spool/queue/registered/open-v2")).unwrap();
     d.enqueue("new", false);
+    let report = d.run(&["work", "--all-in"]);
+    verified(&report, "old");
+    verified(&report, "new");
+    assert_eq!(d.calls(), 4);
+}
+
+#[test]
+fn a_partial_index_from_an_earlier_build_cannot_hide_a_plan() {
+    let d = Shift::new(&["old", "new"]);
+    d.enqueue("old", false);
+    d.enqueue("new", false);
+    // The faulty build listed only the plan that made it create the index.
+    let registered = d.root().join(".spool/queue/registered");
+    for index in ["open", "open-v2"] {
+        let _ = fs::remove_dir_all(registered.join(index));
+    }
+    fs::create_dir(registered.join("open")).unwrap();
+    fs::write(registered.join("open/new"), "").unwrap();
     let report = d.run(&["work", "--all-in"]);
     verified(&report, "old");
     verified(&report, "new");

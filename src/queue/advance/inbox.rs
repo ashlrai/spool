@@ -237,7 +237,8 @@ fn ids(q: &Queue) -> Result<BTreeSet<String>> {
 }
 
 fn open_dir(q: &Queue) -> PathBuf {
-    q.dir.join("registered").join("open")
+    // An `open` directory may be partial. Never trust one; this index replaces it.
+    q.dir.join("registered").join("open-v2")
 }
 
 fn open_path(q: &Queue, id: &str) -> Result<PathBuf> {
