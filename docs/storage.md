@@ -64,7 +64,7 @@ that wait stay valid. `spool storage` reads it at once, and a shift when it star
 on the computer. For each it tells how much it takes on the disk, how much memory it held
 when it last ran, when it last worked and which name a server gives it. Below you read
 how many of them the pool uses, how much the others take and how to remove one. Spool
-never removes a model itself.
+never removes a model itself. In the app the list stands under what takes the space.
 
 Only Ollama tells how much memory a model holds, and only Ollama and oMLX when one worked.
 A second folder of Ollama is found if `OLLAMA_MODELS` names it or a worker of the pool

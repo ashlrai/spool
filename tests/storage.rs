@@ -414,7 +414,7 @@ fn local_models_are_told_with_what_they_take_and_whether_the_pool_uses_them() {
     big["folder"] = json!("~/kept");
     let chat = json!([["LM Studio", "Chat-30B-4bit"], ["oMLX", "fast"]]);
     let chat = model("Chat-30B-4bit", "LM Studio", 17, chat);
-    let mut prompts = model("earlier prompts", "oMLX", 9, json!([]));
+    let mut prompts = model("Earlier prompts", "oMLX", 9, json!([]));
     prompts["prompts"] = json!(true);
     let other = model(
         "org/other",
@@ -475,7 +475,7 @@ fn local_models_are_told_with_what_they_take_and_whether_the_pool_uses_them() {
         ("big:7b", 1),
         ("Chat-30B-4bit", 0),
         ("org/other", 0),
-        ("earlier prompts", 0),
+        ("Earlier prompts", 0),
     ];
     assert_eq!(used(&rows), users(&first));
     let line = text.lines().find(|line| line.contains("big:7b")).unwrap();
@@ -486,7 +486,7 @@ fn local_models_are_told_with_what_they_take_and_whether_the_pool_uses_them() {
                To remove one yourself:
     Chat-30B-4bit: in LM Studio, under My Models
     org/other: hf cache rm model/org/other
-    earlier prompts: delete the SSD cache in the dashboard of oMLX";
+    Earlier prompts: delete the SSD cache in the dashboard of oMLX";
     assert!(text.ends_with(end), "{text}");
 
     // Each server has its own names for a model.
@@ -502,11 +502,11 @@ fn local_models_are_told_with_what_they_take_and_whether_the_pool_uses_them() {
         let named = used(&rows).into_iter().filter(|(_, n)| *n == 1);
         let named: Vec<_> = named
             .map(|(name, _)| name)
-            .filter(|n| n != "earlier prompts")
+            .filter(|n| n != "Earlier prompts")
             .collect();
         assert_eq!(named, [name], "{text}");
         // They belong to the model that oMLX serves.
-        let prompts = text.contains("earlier prompts: ");
+        let prompts = text.contains("Earlier prompts: ");
         assert_eq!(prompts, name != "Chat-30B-4bit", "{text}");
         let how = "big:7b: ollama rm big:7b same:latest, on a server whose OLLAMA_MODELS is ~/kept";
         assert!(text.contains(how), "{text}");

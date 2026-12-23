@@ -631,7 +631,7 @@ class StorageTests(unittest.TestCase):
         models = self.models()
         self.assertEqual({name: (row["ids"], row["used_at"], row["prompts"]) for name, row in models.items()}, {
             "Chat-4bit": ([["LM Studio", "Chat-4bit"], ["oMLX", "fast"]], 7200, False),
-            "own": ([["oMLX", "own"]], None, False), "earlier prompts": ([], None, True)})
+            "own": ([["oMLX", "own"]], None, False), "Earlier prompts": ([], None, True)})
 
     def test_a_keeper_that_changed_hides_no_other(self):
         self.file(self.home / ".ollama/models/manifests/registry.ollama.ai/library/m/latest", b"no list")

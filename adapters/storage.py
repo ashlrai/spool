@@ -346,7 +346,7 @@ class Models:
                 for row in rows[:1]:
                     row["used_at"] = max(row["used_at"] or 0, last.get(name, 0)) or None
         kept = settings.get("cache", {}).get("ssd_cache_dir") or os.path.join(base, "kvcache")
-        self.add(kept, "earlier prompts", "oMLX", weigh(kept), prompts=True, ids=[])
+        self.add(kept, "Earlier prompts", "oMLX", weigh(kept), prompts=True, ids=[])
 
 
 class Storage:

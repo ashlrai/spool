@@ -58,7 +58,11 @@ function factory(){
   const kept=(freed=0)=>({leftovers:false,since:now-7200,grew:{checks:3*gb,work:-gb},look:{version:1,observed_at:now,complete:true,busy:false,
     refused:{'~/old':'is not there'},kinds:{checks:{items:9,bytes:23*gb,removable:20*gb,freed},caches:{items:0,bytes:0,removable:0,freed:0},
       work:{items:2,bytes:gb,removable:gb,freed:0},leftovers:{items:80,bytes:210*gb,removable:36*gb,freed:0}}}})
-  const stores={local:kept(),studio:kept(),offline:{leftovers:false,look:null}}
+  const resting={memory_bytes:null,used_at:null,used_by:[] as string[]}
+  const ofOwn=[{...resting,name:'qwen:35b',keeper:'Ollama',bytes:34*gb,memory_bytes:21*gb,used_at:now-7200,used_by:['qwen'],removal:'ollama rm qwen:35b'},
+    {...resting,name:'maker/coder-30b-instruct-4bit',keeper:'Hugging Face',bytes:15*gb,removal:'hf cache rm model/maker/coder-30b-instruct-4bit'},
+    {...resting,name:'Earlier prompts',keeper:'oMLX',bytes:16*gb,removal:'delete the SSD cache in the dashboard of oMLX'}]
+  const stores={local:{...kept(),models:ofOwn},studio:kept(),offline:{leftovers:false,look:null}}
   const compute={...header,machines:{local:machine,studio:{...machine,sample:sample(130),trend:[sample(130)],workers:[],fresh:false}} as Record<string,object>,
     spool:{cores_in_use:5,cores_allowed:6,cores_left:2,work_waits:true}}
   const calls:Operation[]=[]
@@ -627,6 +631,15 @@ test('storage tells what takes the space and frees it on one computer when asked
   await expect(studio.getByRole('row',{name:/^What others left/})).toContainText('210 GiB')
   await expect(page.getByText('Not searched: ~/old is not there.')).toHaveCount(2)
   await expect(page.getByText('"storage": {"studio": {"leftovers": true}}')).toBeVisible()
+  const models=page.getByRole('table',{name:/^Local models of/})
+  await expect(models).toHaveCount(1)
+  await expect(models.getByRole('row')).toHaveText(['Local modelSize',
+    'qwen:35bOllama, 21 GiB of memory while it runs, last worked 2h 0m ago34 GiB',
+    'maker/coder-30b-instruct-4bitHugging Face, not used. To remove it: hf cache rm model/maker/coder-30b-instruct-4bit15 GiB',
+    'Earlier promptsoMLX, not used. To remove it: delete the SSD cache in the dashboard of oMLX16 GiB'])
+  await expect(page.getByText('What the pool does not use takes 31 GiB. Spool never removes a model.')).toBeVisible()
+  await models.scrollIntoViewIfNeeded()
+  await shot(page,'storage-models')
   await page.getByText(/Could not be read/).scrollIntoViewIfNeeded()
   await shot(page,'storage')
   // What others left is not in the offer until the pool file allows it.
