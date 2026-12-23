@@ -183,7 +183,7 @@ def inventory(included_only=False):
                 require(0 < len(raw) <= LIMIT)
                 return raw.decode("utf-8")
 
-        modern = "--process-model" in call("--help")
+        modern = "--process-model" in call("--help", stderr=True)
         mode = ["--process-model", "in-process"] if modern else []
         plan = parse_plan(call("auth", "status", *mode, stderr=True))
         # No catalog can make another plan eligible, so do not fetch one.
