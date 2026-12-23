@@ -420,7 +420,7 @@ class SourceBuild:
                 cls.run(root, env, [*python, "tests/platform_smoke.py", engine],
                         "source_smoke_failed", 300)
             package = checked / "Spool.app.zip"
-            cls.check(package.is_file() and not package.is_symlink()
+            cls.check(not checked.is_symlink() and package.is_file() and not package.is_symlink()
                       and package.stat().st_size <= 192 * 1024 * 1024, "invalid_app")
             with package.open("rb") as stream:
                 checksum = hashlib.file_digest(stream, "sha256").hexdigest()
