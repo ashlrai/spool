@@ -216,11 +216,12 @@ pub(super) fn dispatch(
     let path = claimed(&dir, &run);
     let checkpoint = run_dir(state, &run)?;
     exists(checkpoint.parent().unwrap())?;
+    let has_turn = turn_exists(&checkpoint)?;
     if verify_claim(&path, &scope, &run, msg)? {
         ensure!(
-            opts.resume || matches!(mode, Some(Mode::Restore(_))),
+            (opts.resume && has_turn) || matches!(mode, Some(Mode::Restore(_))),
             "team response already claimed; {}",
-            if checkpoint.is_dir() {
+            if has_turn {
                 "repeat the command with --resume to continue its original turn"
             } else {
                 "its saved turn is missing, so check whether its worker ran, then send the request again under a new --id"
@@ -247,7 +248,7 @@ pub(super) fn dispatch(
         );
     }
     ensure!(
-        opts.resume == turn_exists(&checkpoint)?,
+        opts.resume == has_turn,
         "review the existing response and use --resume only for its original turn"
     );
     let _lease = crate::upkeep::using_tools(state)?;

@@ -635,7 +635,19 @@ fn serving_requires_a_live_sharing_decision_a_real_member_and_an_exact_pool_pin(
     }
     f.get(&["team", "sharing", "all", "--revision", "1"]);
     f.refused(&["mcp", "--agent", "alice"]);
-    f.refused(&["mcp", "--agent", "alice", "--expect-pool", &"a".repeat(64)]);
+    let old = "a".repeat(64);
+    let out = f
+        .cli(&["mcp", "--agent", "alice", "--expect-pool", &old])
+        .output()
+        .unwrap();
+    let advice = String::from_utf8(out.stderr.clone()).unwrap();
+    denied(out);
+    // The refusal names the command that works, which the next call follows.
+    assert!(
+        advice.contains("with --config and without --expect-pool"),
+        "{advice}"
+    );
+    assert!(f.get(&["mcp", "--agent", "alice", "--config"])["mcpServers"].is_object());
     f.refused(&[
         "mcp",
         "--agent",

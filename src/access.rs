@@ -9,7 +9,7 @@ use crate::{
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{fs, path::Path};
+use std::{collections::BTreeSet, fs, path::Path};
 
 /// Each is also the name of its program. Cursor's is `cursor-agent`.
 pub(crate) const PROVIDERS: [&str; 17] = [
@@ -227,7 +227,7 @@ pub(crate) fn scan(pool: &Pool, state: &Path, hosts: &[String], refresh: bool) -
 }
 
 /// A tool that said nobody is signed in to it, and the workers that need it.
-pub(crate) struct SignedOut {
+pub(crate) struct Lapsed {
     pub(crate) tool: &'static str,
     pub(crate) host: String,
     pub(crate) workers: Vec<String>,
@@ -238,7 +238,7 @@ pub(crate) struct SignedOut {
 
 /// What each tool said last. Only a person can change that, so it stands until
 /// somebody asks the tool again.
-pub(crate) fn signed_out(pool: &Pool, state: &Path) -> Vec<SignedOut> {
+pub(crate) fn lapsed(pool: &Pool, state: &Path) -> Vec<Lapsed> {
     let mut out = vec![];
     for (host, row) in scan(pool, state, &fleet::machines(pool), false) {
         for tool in PROVIDERS {
@@ -246,7 +246,7 @@ pub(crate) fn signed_out(pool: &Pool, state: &Path) -> Vec<SignedOut> {
             let workers = said["workers"].as_array().into_iter().flatten();
             let workers = workers.filter_map(Value::as_str).map(str::to_owned);
             if said["state"] == "signed_out" {
-                out.push(SignedOut {
+                out.push(Lapsed {
                     tool,
                     host: host.clone(),
                     workers: workers.collect(),
@@ -257,6 +257,12 @@ pub(crate) fn signed_out(pool: &Pool, state: &Path) -> Vec<SignedOut> {
         }
     }
     out
+}
+
+/// Workers whose tool said so a moment ago.
+pub(crate) fn signed_out(pool: &Pool, state: &Path) -> BTreeSet<String> {
+    let fresh = lapsed(pool, state).into_iter().filter(|tool| tool.fresh);
+    fresh.flat_map(|tool| tool.workers).collect()
 }
 
 pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {

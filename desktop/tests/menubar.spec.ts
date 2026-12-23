@@ -58,7 +58,7 @@ test('the item says what the window shows, and each row opens its place',async({
   expect(idle).toMatchObject({running:0,waits:true,tip:'Spool · Nothing is running, 1 waiting · Needs you'})
   expect(below(idle,'Running')).toEqual([])
   const needs=below(idle,'Needs you'),plans=below(idle,'Plans')
-  expect(needs.map(r=>r.text)).toEqual(['Codex needs you to sign in again','broken-check · Held'])
+  expect(needs.map(r=>r.text)).toEqual(['Codex subscription needs you to sign in again','broken-check · Held'])
   expect(plans.map(r=>r.text.split(' · resets in ')[0]))
     .toEqual(['Google · weekly · 7.5% left','Claude · weekly · 28% left','Claude Fable · 38% left','Codex · 57% left'])
   expect(plans[1].text).toMatch(/ · resets in 1d [23]h$/)

@@ -767,6 +767,26 @@ fn an_observed_reset_cannot_shorten_an_equally_binding_grant() {
 }
 
 #[test]
+fn a_nonbinding_short_reset_cannot_shorten_a_binding_account_cap() {
+    let mut f = Fleet::tied_deadlines();
+    // One call is left on the account. Both of its windows hold more.
+    f.pool["groups"]["a"]["limit"] = json!(1);
+    f.pool["windows"]["week"]["limit"] = json!(90);
+    f.pool["windows"]["week"]["seconds"] = json!(604800);
+    let report = f.cli(&["usage", "--pace"]);
+    let a = &report["pace"]["workers"]["a"];
+    assert_eq!(a["funded"], 1);
+    assert_eq!(a["limiting_groups"], json!(["a"]));
+    assert_eq!(a["limiting_windows"], json!([]));
+    assert_eq!(a["spend_by"], f.at + 604800);
+    assert_eq!(a["next_hour"], 1);
+    // B's calls really do expire within the hour.
+    let plan = f.cli(&["plan", "job.json", "--all-in"]);
+    assert_eq!(plan["action"], "b");
+    assert!(!f.root.path().join("calls").exists());
+}
+
+#[test]
 fn a_nonbinding_short_reset_cannot_shorten_a_binding_expiring_grant() {
     let mut f = Fleet::new();
     f.pool["windows"] = json!({

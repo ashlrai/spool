@@ -223,9 +223,14 @@ class Mission:
         return None, 0
 
 
+class Usage(ValueError):
+    pass
+
+
 class Parser(argparse.ArgumentParser):
     def error(self, message):
-        raise ValueError()
+        # The message can repeat private arguments.
+        raise Usage()
 
 
 def main():
@@ -236,13 +241,14 @@ def main():
     cli.add_argument("--pool", required=True, type=Path)
     cli.add_argument("--mission", required=True, action="append", type=Path)
     cli.add_argument(
-        "--interval", type=float, default=1, help="seconds between samples (default 1)"
+        "--interval", type=float, default=1, help="seconds between samples, 0.01-3600 (default 1)"
     )
     cli.add_argument(
         "--once", action="store_true", help="sample twice, submit stable inputs and exit"
     )
     app = cli.parse_args()
-    require(0.01 <= app.interval <= 3600)
+    if not 0.01 <= app.interval <= 3600:
+        cli.error("interval")
     pins = Pins()
     app.spool, app.pool = pins.pin(app.spool, "spool"), pins.pin(app.pool, "pool")
     missions = [Mission(path, pins) for path in app.mission]
@@ -267,6 +273,13 @@ if __name__ == "__main__":
             sys.exit(main())
         except BrokenPipeError:
             raise
+        except Usage:
+            event(
+                "refused",
+                reason="invalid_options",
+                action="run watch --help, correct the options, then restart watch",
+            )
+            sys.exit(2)
         except Missing as error:
             event(
                 "refused",

@@ -1,0 +1,141 @@
+//! The accounts of a pool, as an agent, the app and a terminal get to read them.
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::Write,
+    path::Path,
+    process::{Command, Stdio},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+fn spool(root: &Path, args: &[&str], input: &Value) -> Result<Value, String> {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .args(args)
+        .current_dir(root)
+        .env("HOME", root)
+        .env("XDG_CONFIG_HOME", root.join("config"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // One that refuses the pool ends before it reads.
+    let _ = write!(child.stdin.take().unwrap(), "{input}");
+    let out = child.wait_with_output().unwrap();
+    if out.status.success() {
+        Ok(serde_json::from_slice(&out.stdout).unwrap())
+    } else {
+        Err(String::from_utf8([out.stdout, out.stderr].concat()).unwrap())
+    }
+}
+
+fn now() -> u64 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    since.unwrap().as_secs()
+}
+
+fn pool() -> Value {
+    let window = json!({"kind":"observed","limit":100,"max_age_seconds":300});
+    json!({
+        "version":1,"default":"solo",
+        "windows":{"claude-week":window,"duet-day":window,"duet-week":window},
+        "groups":{"claude":{"billing":"subscription","slots":1,"limit":4294967295u32,"windows":["claude-week"]}},
+        "resources":{"writer":{"group":"claude","command":["false"],"units":1,"context_bytes":4096}},
+        "actions":{"solo":{"writer":"writer"}}
+    })
+}
+
+#[test]
+fn status_and_usage_name_the_same_accounts_and_a_name_changes_no_fingerprint() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let write = |pool: &Value| fs::write(root.join("pool.json"), pool.to_string()).unwrap();
+    let ask = |command| spool(root, &[command], &Value::Null);
+    let names = |report: &Value| -> Vec<Value> {
+        let rows = report["accounts"].as_array().unwrap().iter();
+        rows.map(|row| row["name"].clone()).collect()
+    };
+    let mut pool = pool();
+    write(&pool);
+    let before = ask("usage").unwrap();
+    assert_eq!(names(&before), ["Claude subscription", "Claude Duet"]);
+    let status = ask("status").unwrap();
+    assert_eq!(status["accounts"], before["accounts"]);
+    assert_eq!(status["accounts"][0]["workers"], json!(["writer"]));
+
+    pool["groups"]["claude"]["name"] = json!("Claude at work");
+    write(&pool);
+    let after = ask("usage").unwrap();
+    assert_eq!(names(&after), ["Claude at work", "Claude Duet"]);
+    assert_eq!(after["pool_sha256"], before["pool_sha256"]);
+    for bad in ["", "  ", "two\nlines", &"x".repeat(61)] {
+        pool["groups"]["claude"]["name"] = json!(bad);
+        write(&pool);
+        assert!(
+            ask("usage").unwrap_err().contains("name of group claude"),
+            "{bad:?}"
+        );
+    }
+}
+
+#[test]
+fn what_was_in_the_way_of_duet_is_said_until_its_page_is_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("pool.json"), pool().to_string()).unwrap();
+    let (at, reset) = (now(), now() + 2 * 86400);
+    let week = json!({"remaining_bps":5400,"reset_at":reset});
+    let reading = json!({"version":1,"observed_at":at,"windows":{"claude-week":week}});
+    spool(root, &["observe"], &reading).unwrap();
+    let ledger = root.join(".spool/capacity.json");
+    let mut kept: Value = serde_json::from_slice(&fs::read(&ledger).unwrap()).unwrap();
+    kept["claude_page"] = json!({"at":at,"why":"Google Chrome is closed."});
+    fs::write(&ledger, kept.to_string()).unwrap();
+    let credit = || {
+        let usage = spool(root, &["usage"], &Value::Null).unwrap();
+        (
+            usage["pool_sha256"].as_str().unwrap().to_owned(),
+            usage["accounts"][1]["limits"].clone(),
+        )
+    };
+    let (sha, limits) = credit();
+    assert_eq!(limits[1]["name"], "Weekly credit");
+    assert_eq!(limits[1]["help"], "Google Chrome is closed.");
+
+    let page = json!({"version":1,"observed_at":now(),"remaining_bps":5400,"reset_at":reset,
+        "boost_until":null,"weekly_expires_at":null,"holiday_weekly":false,"duet":{
+            "duet-week":{"remaining_bps":8700,"reset_at":reset},
+            "duet-day":{"remaining_bps":10000,"reset_at":now() + 900}}});
+    spool(root, &["offers", "--capture", "--pool-sha256", &sha], &page).unwrap();
+    let (_, limits) = credit();
+    assert_eq!(
+        (&limits[1]["percent_left"], &limits[1]["help"]),
+        (&json!(87.0), &Value::Null)
+    );
+    assert_eq!(limits[0]["note"], "Its 24 hours start with the first use.");
+    let kept: Value = serde_json::from_slice(&fs::read(&ledger).unwrap()).unwrap();
+    assert!(kept["claude_page"].is_null());
+}
+
+#[test]
+fn a_plan_without_its_key_says_which_one_until_the_vault_has_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (mut pool, key) = (pool(), "ZAI_CODING_PLAN_KEY");
+    pool["windows"]["glm-week"] = pool["windows"]["claude-week"].clone();
+    pool["groups"]["glm"] =
+        json!({"billing":"subscription","slots":1,"limit":9,"windows":["glm-week"]});
+    pool["resources"]["glm"] = json!({"group":"glm","command":["false"],"units":1,
+        "context_bytes":4096,"disabled":true,"env":[key]});
+    fs::write(root.join("pool.json"), pool.to_string()).unwrap();
+    let says = || {
+        let usage = spool(root, &["usage"], &Value::Null).unwrap();
+        let mut rows = usage["accounts"].as_array().unwrap().iter();
+        let row = rows.find(|row| row["name"] == "GLM Lite").unwrap();
+        ["state", "needs_key", "fix"].map(|part| row[part].clone())
+    };
+    assert_eq!(says(), [json!("needs_key"), json!(key), json!("key")]);
+    let made_up = json!(1234567890123456u64);
+    spool(root, &["vault", "set", key, "--for", "api.z.ai"], &made_up).unwrap();
+    assert_eq!(says(), [json!("off"), Value::Null, json!("turn_on")]);
+}

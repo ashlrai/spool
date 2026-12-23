@@ -1087,15 +1087,21 @@ impl Server {
             identifier(&id)?;
             Ok(id)
         };
-        let command = match action {
-            "pause" => queue::Command::Pause,
-            "resume" => queue::Command::Resume,
-            "checkpoint" => queue::Command::Stop { checkpoint: true },
-            "cancel" => queue::Command::Cancel { id: job()? },
-            "retry" => queue::Command::Retry { id: job()? },
+        let (command, target) = match action {
+            "pause" => (queue::Command::Pause, None),
+            "resume" => (queue::Command::Resume, None),
+            "checkpoint" => (queue::Command::Stop { checkpoint: true }, None),
+            "cancel" => {
+                let id = job()?;
+                (queue::Command::Cancel { id: id.clone() }, Some(id))
+            }
+            "retry" => {
+                let id = job()?;
+                (queue::Command::Retry { id: id.clone() }, Some(id))
+            }
             _ => bail!("Unknown action"),
         };
-        self.log(&device.id, action, id.as_deref());
+        self.log(&device.id, action, target.as_deref());
         self.queue(command)?;
         Ok(json!({"done":action}))
     }

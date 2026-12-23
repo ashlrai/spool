@@ -256,7 +256,7 @@ exit "$RESULT"
         rows += [(f"Windows {k}", k, count) for k in range(1, count + 1)]
         self.assertEqual(release.REQUIRED_CI, {name for name, *_ in rows})
         # No share of the checks is left out.
-        for where in ("Linux", "Interface", "Windows"):
+        for where in ("Linux", "macOS", "Interface", "Windows"):
             shares = [(int(k), int(n)) for name, k, n in rows if name.startswith(where) and n != "1"]
             self.assertEqual(shares, [(k, len(shares)) for k in range(1, len(shares) + 1)])
         for action in re.findall(r"uses: (\S+)", text):

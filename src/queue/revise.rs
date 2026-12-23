@@ -71,24 +71,30 @@ pub(super) fn reason(rec: &Record) -> Option<&'static str> {
     (!fits).then_some("earlier_patch_did_not_fit")
 }
 
-/// Why a job cannot be sent back yet, and where its comment can go instead.
-/// A failed revision leaves the verified change that it started from.
+/// Why a job cannot be sent back, and where its comment can go instead. A
+/// revision that failed or was dropped leaves the job that it started from.
 fn unready(job: &str, status: &Status, first: Option<&str>) -> String {
     let status = serde_json::json!(status);
     let status = status.as_str().unwrap_or_default();
-    let next = match (status, first) {
-        ("queued" | "blocked" | "paused" | "running", _) => {
+    let next = match status {
+        "queued" | "blocked" | "paused" | "running" | "uncertain" => {
             format!("To tell its next agent, use `spool queue note {job}`.")
         }
-        ("failed", Some(first)) => {
-            return format!(
-                "{job} is failed and left no change. Send {first} back again with \
-                 `spool queue revise {first} --id NEW`, and say all that should change."
-            );
-        }
+        "failed" | "cancelled" | "abandoned" => match first {
+            Some(first) => format!(
+                "Send {first} back again with `spool queue revise {first} --id NEW`, \
+                 and say all that should change."
+            ),
+            None => "Add its mission again under a new ID, with the comment in the goal.".into(),
+        },
         _ => format!("`spool queue status {job}` says more."),
     };
-    format!("only a verified or failed job can be sent back, and {job} is {status}. {next}")
+    // Of those that failed, only a revision gets here.
+    let why = match status {
+        "failed" => format!("{job} is failed and left no change of its own"),
+        _ => format!("only a verified or failed job can be sent back, and {job} is {status}"),
+    };
+    format!("{why}. {next}")
 }
 
 impl Queue<'_> {

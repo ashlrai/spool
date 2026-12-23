@@ -23,7 +23,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// What a change can set out to do. All but the last have to prove it with a
+/// What a change can set out to do. All but less code have to prove it with a
 /// test. Each area goes through all of them, and rests once none finds
 /// anything new in the same source.
 const ANGLES: &[(&str, &str)] = &[
@@ -55,8 +55,13 @@ const ANGLES: &[(&str, &str)] = &[
         SIMPLIFY,
         "Say the same thing in clearly less code. Remove what is repeated, unused or more general than anything needs. Nothing may behave differently. It has to be easier to read, not just denser, so keep the comments and messages that help.",
     ),
+    (
+        TENFOLD,
+        "Choose one number of this code that a person or an agent feels as its use grows, such as steps, calls, reads, kept bytes or messages. Make it ten times better, not ten percent. If the design is in the way, change the design. Nothing the code promises may be lost. The test must count, never measure time.",
+    ),
 ];
 const SIMPLIFY: &str = "simplify";
+const TENFOLD: &str = "tenfold";
 const VERDICT: &str = "verdict.json";
 const DIFF: &str = "change.diff";
 const LOG: usize = 400;
@@ -391,6 +396,10 @@ struct Change {
     /// Lines of code the project gained with it. Fewer than zero is good news.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     lines: Option<i64>,
+    /// A log on GitHub pointed at it, so it was left out and lands once more.
+    /// The next time that counts.
+    #[serde(default, skip_serializing_if = "crate::spec::is_false")]
+    suspect: bool,
     /// The queue knows that it broke the project, for its choice of later writers.
     #[serde(default, skip_serializing_if = "crate::spec::is_false")]
     told: bool,
@@ -490,6 +499,7 @@ struct Flight {
     base: String,
     /// The job behind each change, and the lines the project gains with it.
     changes: Vec<(String, i64)>,
+    patches: Vec<(Vec<u8>, String)>,
     made: Vec<Option<String>>,
     trial: JoinHandle<Result<Trial>>,
     /// Closes when the trial is over.
@@ -654,8 +664,12 @@ impl Round<'_> {
                  Start your brief with one plain sentence of at most 70 characters saying what is simpler now, such as \"Read every setting in one place\". It becomes the commit title. Then say why nothing behaves differently."
             )
         } else {
+            let size = match next.angle {
+                TENFOLD => "The change may be as large as that takes. Say the number before and after in your brief.",
+                _ => "Make the smallest change that fully solves it. Prefer a real problem you can name over a likely one.",
+            };
             format!(
-                "Make the smallest change that fully solves it. Prefer a real problem you can name over a likely one.\n\
+                "{size}\n\
                  Add a test in {tests} that fails without your change and passes with it.\n\
                  Start your brief with one plain sentence of at most 70 characters saying what the project does now, such as \"Resume a paused job after the computer restarts\". It becomes the commit title. Then say which input or state went wrong before."
             )
@@ -765,6 +779,7 @@ impl Round<'_> {
             judged_by: None,
             commit: None,
             lines: None,
+            suspect: false,
             told: false,
         });
         self.save()?;
@@ -1031,6 +1046,7 @@ impl Round<'_> {
         self.flight = Some(Flight {
             base,
             changes,
+            patches,
             made,
             trial,
             over,
@@ -1050,12 +1066,17 @@ impl Round<'_> {
         };
         let trial = flight.trial.join();
         let trial = trial.map_err(|_| anyhow!("the checks of a landing ended early"))??;
-        if let (Trial::Passed, Some(last)) = (&trial, flight.made.iter().flatten().last()) {
-            self.tree.advance(&flight.base, last)?;
+        let (head, mut made) = (self.tree.head()?, flight.made);
+        if matches!(trial, Trial::Passed) && head != flight.base {
+            // A delivery took something in meanwhile. GitHub checks both together.
+            made = self.tree.aside(&flight.patches)?;
+        }
+        if let (Trial::Passed, Some(last)) = (&trial, made.iter().flatten().last()) {
+            self.tree.advance(&head, last)?;
             self.progress.sound.clone_from(last);
         }
         self.progress.trouble = None;
-        let rows = flight.changes.into_iter().zip(flight.made).enumerate();
+        let rows = flight.changes.into_iter().zip(made).enumerate();
         for (index, ((job, lines), commit)) in rows {
             let change = self.progress.log.iter_mut().find(|c| c.job == job);
             let change = change.context("missing change")?;
@@ -1095,9 +1116,10 @@ impl Round<'_> {
     }
 
     /// With a check that already fails, every change would look like the cause.
+    /// Unless GitHub checks them.
     fn sound(&mut self) -> Result<()> {
         let head = self.tree.head()?;
-        if self.progress.sound == head {
+        if self.tree.elsewhere || self.progress.sound == head {
             return Ok(());
         }
         let failing = self.tree.failing(&head, &[])?;
@@ -1408,8 +1430,9 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         }
         let time_is_up = Instant::now() >= end;
         moved |= p.land(time_is_up)?;
-        // A delivery can move the branch, so it goes between two landings.
-        if p.flight.is_none() {
+        // It can move the branch. Where GitHub does not check what comes of
+        // that, it goes between two landings.
+        if p.flight.is_none() || p.tree.elsewhere {
             moved |= ship::step(&p.program, &p.tree, &p.dir, &mut p.progress, &mut watch);
             p.tree.elsewhere = ship::checked(&p.program, &p.progress);
         }

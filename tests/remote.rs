@@ -1112,6 +1112,31 @@ fn a_chat_hears_when_its_message_could_not_be_recorded() {
 }
 
 #[test]
+fn a_chat_command_that_goes_on_below_is_a_question_and_does_not_act() {
+    let mut factory = Factory::new(&[]);
+    let mut server = factory.server.take().unwrap();
+    drop(server.stdin.take());
+    server.wait().unwrap();
+    fs::write(factory.root().join("chat.py"), CHAT).unwrap();
+    let added = Chat(&factory).add("telegram");
+    assert!(added.status.success());
+    let added: Value = serde_json::from_slice(&added.stdout).unwrap();
+    let code = added["code"].as_str().unwrap();
+    factory.serve(&["--chat-adapter", "chat.py"]);
+    let chat = Chat(&factory);
+    assert!(chat.ask(code).contains("linked to"));
+
+    let said = chat.ask("pause\nonly the auth job, or everything?");
+    assert!(said.contains("leader is turned off"), "{said}");
+    assert!(!chat.ask("status").contains("is paused"));
+
+    // A mail signature below an empty line changes nothing.
+    let said = chat.ask("pause\n\nSent from my phone");
+    assert!(said.contains("Paused"), "{said}");
+    assert!(chat.ask("status").contains("is paused"));
+}
+
+#[test]
 fn a_chat_unlinked_while_the_leader_thinks_never_gets_the_answer() {
     let mut factory = Factory::new(&[]);
     let mut server = factory.server.take().unwrap();
@@ -1384,4 +1409,17 @@ esac
         assert_ne!(*home, fake, "tailscale got overridden HOME: {seen:?}");
         assert!(Path::new(home).is_absolute(), "not absolute: {home}");
     }
+}
+
+#[test]
+fn a_queue_action_without_a_job_never_logs_an_unvalidated_id() {
+    let factory = Factory::new(&[]);
+    let token = factory.join();
+    let pause = json!({"action":"pause","id":"../secret-note"});
+    assert_eq!(factory.post("/api/queue", &token, pause).0, 200);
+    let log = fs::read_to_string(factory.root().join(".spool/remote.log")).unwrap();
+    assert!(
+        log.contains("\"action\":\"pause\"") && !log.contains("secret-note"),
+        "{log}"
+    );
 }

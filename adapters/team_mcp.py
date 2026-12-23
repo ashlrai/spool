@@ -496,13 +496,11 @@ class Server:
         elif method != "ping" and self.legacy != "ready":
             return error(idx, -32002, "Protocol initialization required")
         cache = dict(ttlMs=0, cacheScope="private") if modern else {}
-        if method == "ping":
-            return invalid if params else self.result(idx, {}, modern)
-        if method == "server/discover" and modern:
-            view = dict(supportedVersions=[VERSION, *LEGACY], capabilities=CAPABILITIES, **cache)
-            return invalid if params else self.result(idx, view, modern)
-        if method == "tools/list":
-            return invalid if params else self.result(idx, dict(tools=list(self.catalog.values()), **cache), modern)
+        views = {"ping": {}, "tools/list": dict(tools=list(self.catalog.values()), **cache)}
+        if modern:
+            views["server/discover"] = dict(supportedVersions=[VERSION, *LEGACY], capabilities=CAPABILITIES, **cache)
+        if method in views:
+            return invalid if params else self.result(idx, views[method], modern)
         if method != "tools/call":
             return error(idx, -32601, "Method not found")
         name = params.get("name")

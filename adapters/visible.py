@@ -85,8 +85,11 @@ _CAPTURE = r"""
             continue;
         }
         let name = match[1];
+        // On a lower line, an amount outside the label's column belongs to another label.
         if (!name && prior && (prior.el === el || prior.el.parentElement === el.parentElement) &&
-            r.top >= prior.rect.top - 4 && r.top <= prior.rect.bottom + 32) name = prior.text;
+            r.top >= prior.rect.top - 4 && r.top <= prior.rect.bottom + 32 &&
+            (r.top + r.height/2 < prior.rect.bottom ||
+             (r.left < prior.rect.right && r.right > prior.rect.left))) name = prior.text;
         if (name && /^[A-Za-z0-9][A-Za-z0-9 ()/._-]{0,95}$/.test(name) &&
             match[2].length <= 40) rows.push([name, match[2]]);
         if (rows.length > 32) return '';

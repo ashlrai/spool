@@ -437,7 +437,7 @@ impl<'a> See<'a> {
         let workers = &self.data["workers"];
         // The last part says whether the tool told it when it was asked.
         let mut tools = BTreeMap::<(String, String), (Vec<String>, u64, bool)>::new();
-        for tool in access::signed_out(self.pool, self.state) {
+        for tool in access::lapsed(self.pool, self.state) {
             let key = (tool.tool.into(), tool.host);
             tools.insert(key, (tool.workers, tool.at, true));
         }

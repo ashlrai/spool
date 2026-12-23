@@ -16,6 +16,7 @@ mod fleet;
 mod hands;
 mod health;
 mod help;
+mod holdings;
 mod inbox;
 mod init;
 mod integrations;

@@ -28,7 +28,22 @@ export type GrantCheck = {binding_sha256:string; checked_at:number; status:'obse
 export type Reading = {kind:string; limit:number; seconds?:number; used:number|null; remaining:number; observed_at:number|null; observed_remaining_bps:number|null; reset_at:number|null; expires_at:number|null; expired:boolean; error:string|null; valid_until:number|null;
   unavailable_at?:number|null; grant_check?:GrantCheck|null; reads?:boolean}
 export type WorkerInfo = {billing:string; group:string; remote:boolean; windows:string[]; peer?:string|null
-  kind?:'cli'|'local_api'|'api'|'worker'|'external'; provider?:string|null; tool?:string|null; model?:string|null}
+  kind?:'cli'|'local_api'|'api'|'worker'|'external'; provider?:string|null; tool?:string|null; model?:string|null
+  uses?:Uses|null; account?:string|null}
+/** What an agent works with, in the engine's words: "Opus 5.6 high" is the name "Opus 5.6" and more, "high". */
+export type Uses = {words:string; name:string; more?:string|null; exact:boolean; mark?:string|null; model?:string|null; effort?:string|null; fast:boolean
+  /** One line that names this agent and no other one, if its model is known at all. */
+  title?:string|null; from:Partial<Record<'model'|'effort'|'fast','tool'|'command'|'settings'|'list'|null>>}
+/** What runs out on an account and starts over, or ends. */
+export type Limit = {id:string; name:string; state:'current'|'used_up'|'old'|'started_over'|'ended'|'unread'; percent_left?:number; units_left?:number; units?:number;
+  resets_at?:number; ends_at?:number; read_at?:number; tried_at?:number; lasts_until_reset?:boolean; runs_out_at?:number; counted_by_spool?:boolean; note?:string; help?:string
+  /** The workers it holds for, where that is not all of them. */
+  only_for?:string[]; tightest?:boolean}
+/** What somebody pays for, was given or owns. The engine names it and its limits. */
+export type Account = {id:string; name:string; kind:string; maker?:string; mark?:string; tool?:string; about?:string; state:string; note?:string; paused_until?:number
+  /** Nobody ever read a number of it. What helps is one of these. */
+  never_read?:boolean; needs_key?:string; fix?:'key'|'turn_on'|'sign_in'|'refresh'|'offers'|'page'|'program'
+  free_reset?:{use_by:number;read_at:number}; groups:string[]; workers:string[]; limits:Limit[]}
 export type ExecutionTarget = {kind:'hosted_session'|'vm'|'serverless'|'computer'; provider:string; accelerator?:string}
 export type Worker = WorkerInfo & {
   target?:ExecutionTarget|null
@@ -52,7 +67,7 @@ export type Entry = {id:string;kind:string;ask:string;why:string;from?:string;jo
 export type Inbox = {entries:Entry[];done:{id:string;says:string;at:number}[];always:{kind:string;says:string;on:boolean}[]}
 export type Snapshot = {
   as_of:number; all_in:boolean; pool_sha256:string; live:boolean; status:string; message:string; next:string; pending_reservations:number; updates?:number;
-  model_sources:string[]; recovery_windows:string[]; windows:Record<string,Reading>; collectors:Record<string,boolean>; groups:Record<string,{active:number;slots:number;used:number;limit:number;billing:string;windows:string[];expires_at:number|null;paused_until:number|null}>;
+  accounts?:Account[]; model_sources:string[]; recovery_windows:string[]; windows:Record<string,Reading>; collectors:Record<string,boolean>; groups:Record<string,{active:number;slots:number;used:number;limit:number;billing:string;windows:string[];expires_at:number|null;paused_until:number|null}>;
   workers:Record<string,Worker>; disabled_workers:Record<string,WorkerInfo>;
   actions:Record<string,{readers:string[];writer:string}>; eligible_actions:Record<string,Grant>;
   mix:{calls:Record<string,number>};
@@ -82,7 +97,9 @@ export type VaultAccount = {account:string;owners:string[];email:string|null;ssh
 export type Vault = {keys:VaultKey[];accounts:VaultAccount[]}
 export type Awake = {here:string;hosts:Record<string,string>}
 export type ActivityCall = {worker:string;role:string;step:number;start:number;end:number|null;elapsed_ms:number|null;notes:number
-  outcome:'working'|'replied'|'quota'|'declined'|'rejected'|'stopped'|'lost';why?:string}
+  outcome:'working'|'replied'|'quota'|'declined'|'rejected'|'stopped'|'lost';why?:string
+  /** What it worked with, once it ended. */
+  uses?:string}
 export type ActivityMark = {at:number;kind:'passed'|'failed'|'handoff'|'paused';step:number;worker?:string;from?:string}
 export type ActivityRun = {run:string;job:string|null;status:string;units:number;calls:ActivityCall[];marks:ActivityMark[]
   hands?:{app:string;at:number;actions:number}}
@@ -124,7 +141,7 @@ export type Sheet =
   | {type:'challenge'; challenge:Challenge}
   | {type:'case'; item:Case; job?:string}
   | {type:'setup'; setup:Setup}
-  | {type:'keys'; vault:Vault; item?:VaultKey|VaultAccount; forget?:boolean}
+  | {type:'keys'; vault:Vault; item?:VaultKey|VaultAccount; forget?:boolean; start?:string}
 export type DeviceLink =
   | {kind:'connected';host:string;agents:string[]}
   | {kind:'hosted';owner:string;platform:'linux'|'macos'|'windows'|'unknown'}

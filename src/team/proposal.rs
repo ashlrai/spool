@@ -250,19 +250,26 @@ impl Offer {
 impl Submission {
     fn check(&self, offer: &Offer) -> Result<()> {
         ensure!(
-            self.actor == offer.agent
-                && self.request_sha256 == offer.request_sha256
-                && matches!(self.source.as_str(), "mcp" | "file")
-                && (1..=MAX_FILES).contains(&self.edits.len())
-                && self
-                    .edits
-                    .iter()
-                    .all(|(name, body)| offer.writable.contains(name) && review::visible(body))
-                && self
-                    .edits
-                    .iter()
-                    .any(|(p, s)| offer.files.get(p) != Some(s)),
-            "expected a matching packet and a change to writable text files only"
+            self.actor == offer.agent && matches!(self.source.as_str(), "mcp" | "file"),
+            "the answer is not from the assigned teammate"
+        );
+        ensure!(
+            self.request_sha256 == offer.request_sha256,
+            "the answer names another request, copy request_sha256 from this request"
+        );
+        ensure!(
+            self.edits.keys().all(|name| offer.writable.contains(name)),
+            "the answer edits a file outside writable, use only the exact names listed there"
+        );
+        ensure!(
+            self.edits.values().all(|body| review::visible(body)),
+            "an edit has hidden control characters, remove them and submit again"
+        );
+        ensure!(
+            self.edits
+                .iter()
+                .any(|(p, s)| offer.files.get(p) != Some(s)),
+            "the edits change nothing, send the whole new text of a writable file"
         );
         Ok(())
     }
