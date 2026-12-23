@@ -24,6 +24,13 @@ answer = dated(json.loads((root/"answer").read_text()))
 searches = {k: answer.pop(k) for k in list(answer) if k[0] == "p" and k[1:].isdigit()}
 print(json.dumps({"data": {"repository": answer, **searches}}))
 "#;
+/// It keeps the script that it was given, and answers what the test says.
+const MESSAGES: &str = r#"#!/bin/sh
+cd "$(dirname "$0")/.." || exit 1
+echo "$@" >> scripts
+cat >> scripts
+cat says 2>/dev/null || echo sent
+"#;
 const MINUTE: i64 = 60;
 const DAY: i64 = 86400;
 
@@ -37,8 +44,10 @@ impl Place {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         fs::create_dir(root.join("bin")).unwrap();
-        fs::write(root.join("bin/gh"), GH).unwrap();
-        fs::set_permissions(root.join("bin/gh"), fs::Permissions::from_mode(0o700)).unwrap();
+        for (name, script) in [("bin/gh", GH), ("bin/osascript", MESSAGES)] {
+            fs::write(root.join(name), script).unwrap();
+            fs::set_permissions(root.join(name), fs::Permissions::from_mode(0o700)).unwrap();
+        }
         let pool = json!({"version":1,"default":"solo","teammates":teammates,
             "groups":{"own":{"slots":1,"limit":9,"billing":"local"}},
             "resources":{"one":{"group":"own","command":["true"],"units":1,"context_bytes":4096}},
@@ -186,6 +195,106 @@ fn the_signs_of_one_never_count_for_another() {
     place.pool["teammates"]["dot"]["project"] = json!("acme/other");
     let now = place.run(&["teammates"]).unwrap();
     assert_eq!(now["teammates"]["dot"]["state"], "unseen");
+}
+
+#[test]
+fn a_person_gets_the_words_that_hand_over_an_issue() {
+    let place = Place::new(json!({"dot":{"kind":"chatgpt-dot","project":"acme/app"},
+        "bots":{"kind":"grok-bot","project":"acme/app","branches":["cursor"],"merges":true},
+        "duet":{"kind":"claude-duet","file":"/outbox"}}));
+    let hand = |name: &str| place.run(&["teammates", "--hand", name, "--issue", "12"]);
+    let out = hand("dot").unwrap();
+    let text = out["text"].as_str().unwrap();
+    for part in [
+        "This is Spool",
+        "https://github.com/acme/app/issues/12",
+        "\"Taking this. dot\"",
+        "\"dot/\"",
+        "\"Closes #12\"",
+        "Leave the merge to others.",
+    ] {
+        assert!(text.contains(part), "{part} is missing in {text}");
+    }
+    let token = out["token"].as_str().unwrap();
+    assert!(token.contains("name=dot&target_name=acme&"), "{token}");
+    assert!(out["needs"].as_str().unwrap().contains("GitHub"));
+    let out = hand("bots").unwrap();
+    let text = out["text"].as_str().unwrap();
+    assert!(text.contains("\"cursor/\"") && text.contains("You may merge it yourself"));
+    assert!(hand("duet").unwrap_err().contains("no project"));
+    assert!(hand("nobody").unwrap_err().contains("no teammate nobody"));
+    let sent = place.run(&["teammates", "--hand", "dot", "--issue", "12", "--send"]);
+    assert!(sent.unwrap_err().contains("no address of dot"));
+    let all = place.run(&["teammates", "--talk", "dot"]).unwrap();
+    assert_eq!(all["lines"], json!([]));
+    assert!(!place.root().join("scripts").exists(), "nothing was sent");
+}
+
+#[test]
+fn spool_sends_a_piece_of_work_once_and_keeps_what_was_said() {
+    let mut place = Place::new(json!({"dot":{"kind":"chatgpt-dot","project":"acme/app",
+        "messages":"+15550100000"}}));
+    let send = |place: &Place, issue: &str| {
+        place.run(&["teammates", "--hand", "dot", "--issue", issue, "--send"])
+    };
+    let scripts = |place: &Place| fs::read_to_string(place.root().join("scripts")).unwrap();
+    let says = |place: &Place, what: &str| fs::write(place.root().join("says"), what).unwrap();
+    // Nothing went out, so it can be tried again.
+    says(&place, "-1743");
+    assert!(send(&place, "12").unwrap_err().contains("Automation"));
+    says(&place, "sent");
+    send(&place, "12").unwrap();
+    let script = scripts(&place);
+    assert!(script.contains("to participant \"+15550100000\" of own"));
+    assert!(
+        script.contains(r#"Write \"Taking this. dot\" in the issue."#),
+        "{script}"
+    );
+    assert!(
+        script.starts_with("-\n"),
+        "the words are no argument: {script}"
+    );
+    assert!(
+        send(&place, "12")
+            .unwrap_err()
+            .contains("within the last day")
+    );
+    // Whoever knows how it goes gets fewer words.
+    let next = send(&place, "15").unwrap()["text"].take();
+    assert!(
+        next.as_str()
+            .unwrap()
+            .starts_with("This is Spool. The next one"),
+        "{next}"
+    );
+    // Messages said nothing, so nobody knows. That is never sent a second time.
+    says(&place, "");
+    assert!(send(&place, "16").unwrap_err().contains("Nobody knows"));
+    assert!(
+        send(&place, "16")
+            .unwrap_err()
+            .contains("within the last day")
+    );
+    assert_eq!(scripts(&place).matches("tell application").count(), 4);
+    let all = place.run(&["teammates", "--talk", "dot"]).unwrap()["lines"].take();
+    let lines = all.as_array().unwrap().iter();
+    let lines: Vec<_> = lines
+        .map(|l| (l["issue"].clone(), l["sent"].clone()))
+        .collect();
+    let line = |issue: u64, sent: Value| (json!(issue), sent);
+    let want = [
+        line(12, json!(false)),
+        line(12, json!(true)),
+        line(15, json!(true)),
+        line(16, Value::Null),
+    ];
+    assert_eq!(lines, want);
+    assert!(all[1]["text"].as_str().unwrap().contains("How it lands"));
+    // Its address is nobody else's business.
+    let seen = place.run(&["teammates"]).unwrap().to_string();
+    assert!(!seen.contains("+1555"), "{seen}");
+    place.pool["teammates"]["dot"]["messages"] = json!("Mom\" & quit");
+    assert!(send(&place, "17").unwrap_err().contains("+15550100000"));
 }
 
 #[test]
