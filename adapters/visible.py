@@ -67,7 +67,9 @@ _PREAMBLE = r"""
 """
 
 # Text whose own fill is fully transparent shows nothing, whatever its color.
-_CAPTURE = _PREAMBLE.replace("EXTRA_HIDDEN", "false") + r"""    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+_CAPTURE = _PREAMBLE.replace("EXTRA_HIDDEN", "false") + r"""    // The address is committed before the body arrives; a TreeWalker rejects a null root.
+    if (!document.body) return '';
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
     const rows = [];
     const range = document.createRange();
     let previous = null, count = 0, node;

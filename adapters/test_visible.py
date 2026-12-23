@@ -209,6 +209,35 @@ if (capture(false) !== read) process.exit(2);
 """
         self.node(harness, body)
 
+    def test_page_without_a_body_yet_is_no_observation(self):
+        # A real TreeWalker rejects a null root, and that failed the whole read.
+        body = visible._CAPTURE.replace("EXPECTED_URL", '"page"')
+        harness = r"""
+function capture(loaded) {
+    let next = 0, current = null;
+    const location = {href:"page"}, window = {}, top = window;
+    const innerWidth = 100, innerHeight = 100, NodeFilter = {SHOW_TEXT:4};
+    const root = {parentElement:null, closest:()=>null};
+    const nodes = [{data:"Promotional credits: $5", length:23, parentElement:root}];
+    const rect = {left:0, top:0, right:90, bottom:16, width:90, height:16};
+    const getComputedStyle = () => ({visibility:"visible", opacity:"1", color:"black"});
+    const document = {visibilityState:"visible", hasFocus:()=>true, body:loaded ? root : null,
+        createTreeWalker:node => {
+            if (!node) throw new TypeError("parameter 1 is not of type 'Node'.");
+            return {nextNode:()=>current = nodes[next++]};
+        },
+        createRange:()=>({selectNodeContents:()=>null, getClientRects:()=>[rect]}),
+        elementFromPoint:()=>current.parentElement};
+    const result = BODY;
+    return result;
+}
+// The address matches but the body has not arrived: no evidence either way.
+if (capture(false) !== "") process.exit(1);
+const rows = JSON.parse(capture(true));
+if (rows.length !== 1 || rows[0][0] !== "Promotional credits" || rows[0][1] !== "$5") process.exit(2);
+"""
+        self.node(harness, body)
+
     def test_capture_reuses_one_range_across_text_nodes(self):
         body = visible._CAPTURE.replace("EXPECTED_URL", '"page"')
         harness = r"""
