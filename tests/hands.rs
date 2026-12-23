@@ -680,6 +680,34 @@ fn a_long_parent_name_is_not_copied_into_every_child_place() {
     assert!(kept < 3_000, "{kept}");
 }
 
+#[test]
+fn static_text_with_an_empty_value_keeps_its_name() {
+    let text = |name: &str| view::Part {
+        role: "StaticText".into(),
+        name: name.into(),
+        value: Some(String::new()),
+        ..Default::default()
+    };
+    let row = view::Part {
+        role: "Row".into(),
+        kids: vec![text("Item")],
+        ..Default::default()
+    };
+    let window = view::Part {
+        role: "Window".into(),
+        name: "Shop".into(),
+        kids: vec![text("Total"), row],
+        ..Default::default()
+    };
+    let look = view::Look {
+        windows: vec![window],
+        ..Default::default()
+    };
+    let shown = view::View::new(look, 200).show(None);
+    assert!(shown.contains("text \"Total\"\n"), "{shown}");
+    assert!(shown.contains("row \"Item\"\n"), "{shown}");
+}
+
 /// A window with a field, a password, a popup, a button, a text, a page and a list
 /// that is longer than what one look reads.
 #[cfg(target_os = "macos")]
