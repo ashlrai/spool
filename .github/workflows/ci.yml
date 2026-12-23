@@ -45,63 +45,81 @@ jobs:
           key: checker-Linux-${{ hashFiles('Cargo.lock', 'src/checks.rs', 'src/checks/**', 'src/spec.rs', 'src/store.rs', 'src/transport.rs') }}
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/checks/passed
+          path: |
+            ${{ runner.temp }}/checks/passed
+            ${{ runner.temp }}/checks/habits.json
           key: passed-Linux 1-${{ github.sha }}-${{ github.run_attempt }}
           restore-keys: |
             passed-Linux 1-${{ github.sha }}-
             passed-Linux 1-
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/checks/passed
+          path: |
+            ${{ runner.temp }}/checks/passed
+            ${{ runner.temp }}/checks/habits.json
           key: passed-Linux 2-${{ github.sha }}-${{ github.run_attempt }}
           restore-keys: |
             passed-Linux 2-${{ github.sha }}-
             passed-Linux 2-
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/checks/passed
+          path: |
+            ${{ runner.temp }}/checks/passed
+            ${{ runner.temp }}/checks/habits.json
           key: passed-Linux 3-${{ github.sha }}-${{ github.run_attempt }}
           restore-keys: |
             passed-Linux 3-${{ github.sha }}-
             passed-Linux 3-
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/checks/passed
+          path: |
+            ${{ runner.temp }}/checks/passed
+            ${{ runner.temp }}/checks/habits.json
           key: passed-Linux 4-${{ github.sha }}-${{ github.run_attempt }}
           restore-keys: |
             passed-Linux 4-${{ github.sha }}-
             passed-Linux 4-
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/checks/passed
+          path: |
+            ${{ runner.temp }}/checks/passed
+            ${{ runner.temp }}/checks/habits.json
           key: passed-Interface 1-${{ github.sha }}-${{ github.run_attempt }}
           restore-keys: |
             passed-Interface 1-${{ github.sha }}-
             passed-Interface 1-
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/checks/passed
+          path: |
+            ${{ runner.temp }}/checks/passed
+            ${{ runner.temp }}/checks/habits.json
           key: passed-Interface 2-${{ github.sha }}-${{ github.run_attempt }}
           restore-keys: |
             passed-Interface 2-${{ github.sha }}-
             passed-Interface 2-
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/checks/passed
+          path: |
+            ${{ runner.temp }}/checks/passed
+            ${{ runner.temp }}/checks/habits.json
           key: passed-Interface 3-${{ github.sha }}-${{ github.run_attempt }}
           restore-keys: |
             passed-Interface 3-${{ github.sha }}-
             passed-Interface 3-
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/checks/passed
+          path: |
+            ${{ runner.temp }}/checks/passed
+            ${{ runner.temp }}/checks/habits.json
           key: passed-Interface 4-${{ github.sha }}-${{ github.run_attempt }}
           restore-keys: |
             passed-Interface 4-${{ github.sha }}-
             passed-Interface 4-
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/checks/passed
+          path: |
+            ${{ runner.temp }}/checks/passed
+            ${{ runner.temp }}/checks/habits.json
           key: passed-Interface 5-${{ github.sha }}-${{ github.run_attempt }}
           restore-keys: |
             passed-Interface 5-${{ github.sha }}-
@@ -111,24 +129,28 @@ jobs:
         with:
           path: .passed
           lookup-only: true
+          enableCrossOsArchive: true
           key: windows-v2-1-${{ hashFiles('.github/**', 'CHANGELOG.md', 'Cargo.*', 'LICENSE', 'adapters/**', 'bench/**', 'brand/**', 'docs/*.md', 'examples/**', 'release/**', 'site/install.*', 'skills/**', 'src/**', 'tests/**') }}
       - id: win2
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .passed
           lookup-only: true
+          enableCrossOsArchive: true
           key: windows-v2-2-${{ hashFiles('.github/**', 'CHANGELOG.md', 'Cargo.*', 'LICENSE', 'adapters/**', 'bench/**', 'brand/**', 'docs/*.md', 'examples/**', 'release/**', 'site/install.*', 'skills/**', 'src/**', 'tests/**') }}
       - id: win3
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .passed
           lookup-only: true
+          enableCrossOsArchive: true
           key: windows-v2-3-${{ hashFiles('.github/**', 'CHANGELOG.md', 'Cargo.*', 'LICENSE', 'adapters/**', 'bench/**', 'brand/**', 'docs/*.md', 'examples/**', 'release/**', 'site/install.*', 'skills/**', 'src/**', 'tests/**') }}
       - id: win4
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .passed
           lookup-only: true
+          enableCrossOsArchive: true
           key: windows-v2-4-${{ hashFiles('.github/**', 'CHANGELOG.md', 'Cargo.*', 'LICENSE', 'adapters/**', 'bench/**', 'brand/**', 'docs/*.md', 'examples/**', 'release/**', 'site/install.*', 'skills/**', 'src/**', 'tests/**') }}
       - id: plan
         run: python3 -B tests/ci_plan.py
@@ -264,6 +286,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .passed
+          enableCrossOsArchive: true
           key: windows-v2-${{ matrix.part }}-${{ hashFiles('.github/**', 'CHANGELOG.md', 'Cargo.*', 'LICENSE', 'adapters/**', 'bench/**', 'brand/**', 'docs/*.md', 'examples/**', 'release/**', 'site/install.*', 'skills/**', 'src/**', 'tests/**') }}
       - if: steps.seen.outputs.cache-hit != 'true'
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
