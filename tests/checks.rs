@@ -1396,6 +1396,31 @@ fn a_first_plan_asks_a_tool_for_its_version_once() {
 }
 
 #[test]
+fn a_first_plan_downloads_go_modules_once() {
+    let repo = Repo::plain(&[
+        ("go.mod", "module example.com/sums\n"),
+        ("sums.go", "package sums\n"),
+        (
+            ".github/workflows/ci.yml",
+            "steps:\n  - run: |\n      go vet ./...\n      go test ./...\n",
+        ),
+    ]);
+    let count = repo.0.path().join("installs");
+    let text = format!(
+        "#!/bin/sh\ncase \"$*\" in\n--version) exit 1 ;;\nversion) echo 'go version go1.22' ;;\n\
+         'mod download') echo x >> '{}'; exit 0 ;;\n*) exit 1 ;;\nesac\n",
+        count.display()
+    );
+    repo.program("go", &text);
+    let (ok, said) = repo.check(&["--write"]);
+    assert!(ok && said["status"] == "nothing found", "{said}");
+    assert_eq!(left(&said, "go vet ./..."), "It fails here, even with every file");
+    assert_eq!(left(&said, "go test ./..."), "It fails here, even with every file");
+    // One download for both checks. It keeps nothing in the folder.
+    assert_eq!(installs(&repo), 1);
+}
+
+#[test]
 fn a_first_plan_for_uv_and_poetry_runs_their_workflow_checks() {
     let repo = Repo::plain(&[
         ("pyproject.toml", "[tool.pytest.ini_options]\n"),

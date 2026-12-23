@@ -80,7 +80,8 @@ struct Project<'a> {
     /// How the project's own workflow gets its packages.
     install: Vec<String>,
     /// What each way to install packages read. The next check that needs the same
-    /// ones gets a copy.
+    /// ones gets a copy. One that only fills a cache outside the folder is not
+    /// run again.
     installed: BTreeMap<Vec<String>, Installed>,
     /// Install commands that already failed, so later checks do not run them again.
     failed_first: BTreeMap<(Vec<String>, Vec<String>), (String, String)>,
@@ -691,7 +692,13 @@ impl<'a> Project<'a> {
             group.first_needs.clone_from(&known.first_needs);
             group.keep.clone_from(&known.keep);
         }
-        let built = room.first(group, files, &kept.dir, &[])?;
+        // It keeps nothing in the folder, so an earlier download already filled its cache.
+        let filled = known.is_some() && !group.keep.iter().any(|k| k == PACKAGES);
+        let built = if filled {
+            true
+        } else {
+            room.first(group, files, &kept.dir, &[])?
+        };
         let first_seen = known.as_ref().map_or_else(seen, |known| known.seen.clone());
         if built && reads && known.is_none() && group.keep.iter().any(|k| k == PACKAGES) {
             self.once(group, &first_seen, &kept.dir)?;
@@ -705,6 +712,19 @@ impl<'a> Project<'a> {
                 keep: group.keep.clone(),
             };
             self.installed.insert(how, known);
+        } else if built
+            && known.is_none()
+            && !group.first.is_empty()
+            && !group.keep.iter().any(|k| k == PACKAGES)
+        {
+            self.installed.insert(
+                how,
+                Installed {
+                    seen: first_seen.clone(),
+                    first_needs: group.first_needs.clone(),
+                    keep: group.keep.clone(),
+                },
+            );
         }
         watch();
         let mut passed = false;
