@@ -384,14 +384,17 @@ for(const [busy,text] of [['codex','Codex subscriptionGPT-6.3-Astra extra high, 
 
 test('who works now, on what and for how long are three columns, and nothing in them is cut off',async({page})=>{
   await page.setViewportSize({width:1280,height:1400})
-  await open(page,{busy:['claude','antigravity','grok','devin-air']})
+  await open(page,{busy:['claude','antigravity','grok','devin-air','codex']})
   const now=page.getByRole('region',{name:'Working now'}),rows=now.locator('.nowCall')
-  await expect(rows).toHaveText(['Claude subscriptionOpus 5.6 highparser-42writes0s','AntigravityGemini 4 Neon lowparser-43writes0s','Grok subscriptionModel not known yetparser-44writes0s','DevinSWE 2.1 maxparser-45writes0s'])
-  expect(await cutOff(rows.locator('b,small,.jobName>span'))).toEqual([])
-  // Whatever is as wide as its column starts where the others do.
-  const edges=(what:string)=>rows.locator(what).evaluateAll(all=>new Set(all.map(e=>Math.round(e.getBoundingClientRect().x))).size)
-  expect(await edges('.agentLabel b')).toBe(1)
-  expect(await edges('.nowJob')).toBe(1)
+  await expect(rows).toHaveText(['Claude subscriptionOpus 5.6 highparser-42writes0s','AntigravityGemini 4 Neon lowparser-43writes0s','Grok subscriptionModel not known yetparser-44writes0s','DevinSWE 2.1 maxparser-45writes0s','Codex subscriptionGPT-6.3-Astra extra high, fastparser-46writes0s'])
+  // A long name moves no other column, however many rows stand beside each other.
+  const edges=(what:string)=>rows.locator(what).evaluateAll(all=>new Set(all.map(e=>Math.round(e.getBoundingClientRect().x-e.closest('li')!.getBoundingClientRect().x))).size)
+  for(const width of [1280,1440,1920]){
+    await page.setViewportSize({width,height:1400})
+    expect(await cutOff(rows.locator('b,small,.jobName>span'))).toEqual([])
+    expect(await edges('.agentLabel b')).toBe(1)
+    expect(await edges('.nowJob')).toBe(1)
+  }
 })
 
 test('the fleet map gives each model its version, its effort and its speed',async({page})=>{
