@@ -122,8 +122,9 @@ pub(crate) fn word(text: &[u8], at: usize) -> Range<usize> {
             }
         }
     }
-    let from = text[..at].iter().rposition(apart).map_or(0, |i| i + 1);
-    let to = text[at..].iter().position(apart);
+    let stop = |b: &u8| apart(b) || *b == b'"';
+    let from = text[..at].iter().rposition(stop).map_or(0, |i| i + 1);
+    let to = text[at..].iter().position(stop);
     from..to.map_or(text.len(), |i| at + i)
 }
 

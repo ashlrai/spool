@@ -120,6 +120,12 @@ fn tabs_separate_words_in_odd_text() {
 }
 
 #[test]
+fn unquoted_words_stop_at_adjacent_quotes() {
+    assert_eq!(odd::word(br#"a"b c""#, 0), 0..1);
+    assert_eq!(odd::word(br#""a b"c"#, 5), 5..6);
+}
+
+#[test]
 fn a_huge_odd_text_does_not_flood_the_log() {
     let named = |example: String| {
         let failed = std::panic::catch_unwind(|| odd::each(vec![example], |_| panic!("broke")));
