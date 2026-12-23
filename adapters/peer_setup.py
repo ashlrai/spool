@@ -225,10 +225,12 @@ def setup(worker_sha256, expected, payload_hex):
         guard()
         old = digest(previous[1]) if previous else None
         sha256, older, fence_hex = FENCE or (None, (), "")
-        fence = read(folder, BESIDE)
-        beside = digest(fence[1]) if fence else None
-        # One that a person changed stays as it is.
-        stale = beside != sha256 and (beside is None or beside in older)
+        stale = False
+        if install or old == worker_sha256:
+            fence = read(folder, BESIDE)
+            beside = digest(fence[1]) if fence else None
+            # One that a person changed stays as it is.
+            stale = beside != sha256 and (beside is None or beside in older)
         if not install:
             status = "missing" if not old else "current" if old == worker_sha256 else "different"
             if status == "current" and stale:

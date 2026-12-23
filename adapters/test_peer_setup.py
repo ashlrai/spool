@@ -93,6 +93,20 @@ class PeerSetupTests(unittest.TestCase):
             self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
             self.assertEqual(path.stat().st_nlink, 1)
 
+    def test_a_different_worker_does_not_read_the_fence(self):
+        self.prior()
+        self.fence(b"old fence", b"old fence")
+        original = peer.read
+        reads = []
+
+        def count(fd, name):
+            reads.append(name)
+            return original(fd, name)
+
+        with patch.object(peer, "read", count):
+            self.call("different", current=BEFORE)
+        self.assertEqual(reads, ["worker.py", f".worker-{BEFORE}.bak"])
+
     def fence(self, data=b"", *older):
         new = b"new fence"
         pin = hashlib.sha256(new).hexdigest(), [hashlib.sha256(old).hexdigest() for old in (new, *older)], new.hex()
