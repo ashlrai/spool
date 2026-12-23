@@ -749,3 +749,28 @@ fn a_removed_subdirectory_does_not_block_script_renewal() {
         include_bytes!("../adapters/claude-usage/read.mjs")
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn removing_all_scripts_still_renews_a_noted_pool() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    starter(home, "devin-max", &[]);
+    install_devin_double(home);
+    let kit = home.join("kit");
+    let notes: Value =
+        serde_json::from_slice(&fs::read(kit.join(".scripts.json")).unwrap()).unwrap();
+    for name in notes.as_object().unwrap().keys() {
+        fs::remove_file(kit.join(name)).unwrap();
+    }
+    let out = invoke(
+        &kit,
+        &["run", "mission.json", "--live", "--all-in", "--id", "first"],
+        0,
+    );
+    assert_eq!(out["status"], "verified");
+    assert_eq!(
+        fs::read(kit.join("worker.py")).unwrap(),
+        include_bytes!("../adapters/worker.py")
+    );
+}

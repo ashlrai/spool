@@ -145,7 +145,7 @@ fn check(dir: &Path, state: &Path, seen: bool) -> Result<Vec<String>> {
         false => Notes::new(),
     };
     let (mut here, mut old, mut gone, mut changed) = (vec![], vec![], vec![], vec![]);
-    let (mut ours, mut noted) = (false, true);
+    let (mut ours, mut noted) = (!notes.is_empty(), true);
     for script in SCRIPTS {
         let (name, text) = script;
         let file = dir.join(name);
