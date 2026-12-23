@@ -875,6 +875,22 @@ fn routable_work_does_not_pay_for_unneeded_collector_polls() {
 }
 
 #[test]
+fn serialized_routable_jobs_do_not_pay_for_unneeded_collector_polls() {
+    let mut polls = 0;
+    for _ in 0..3 {
+        let batch = Batch::with_passive_window(&[("first", "a"), ("second", "alias")]);
+        let result = batch.run(&["--jobs", "2", "--refresh"], 0);
+        assert_eq!(result["status"], "verified");
+        assert_eq!(batch.calls(), "a writer\nalias writer\n");
+        let log = batch.root().join("polls");
+        if log.exists() {
+            polls += fs::read_to_string(log).unwrap().lines().count();
+        }
+    }
+    assert_eq!(polls, 0);
+}
+
+#[test]
 fn fresh_passive_reading_wakes_before_expiry_without_repolling_or_replay() {
     let batch = Batch::with_passive_window(&[("done", "a"), ("waiting", "credit")]);
     thread::scope(|scope| {

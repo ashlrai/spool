@@ -510,6 +510,7 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
             }
         }
         let (pending, handoffs) = if before.is_some() || chosen.is_empty() {
+            let basis = before.as_ref().unwrap_or(&projection);
             let pending: Vec<_> = pool
                 .actions
                 .iter()
@@ -528,7 +529,7 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
                             && action.funded_attempts(pool, &missions[i].0) > 0
                             && keys.clone().all(|key| allowed(i, key))
                     });
-                    (keys.clone().all(granted) && requested && !fits(pool, &projection, pair, at))
+                    (keys.clone().all(granted) && requested && !fits(pool, basis, pair, at))
                         .then_some(pair)
                 })
                 .collect();
