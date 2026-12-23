@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useMemo } from 'react'
 import { ChevronRight, ClipboardCheck, FileDiff, Gauge, Hourglass, ListTodo, MessageSquareText, Plus, RefreshCw } from 'lucide-react'
-import { absolute, clock, count, currentJobs, duration, elapsed, ended, failing, formatNum, headline, jobName, jobSays, ownName, recent, running, toReview, until, views, waiting, waitingJobs, waits, workerName, type Wait } from './model'
+import { absolute, clock, count, currentJobs, duration, elapsed, ended, failing, formatNum, headline, jobName, jobSays, ofPool, ownName, recent, running, toReview, until, views, waiting, waitingJobs, waits, workerName, type Wait } from './model'
 import { allWork, countAtWork } from './model'
 import { useLasting } from './lasting'
 import type { Account, Job, Page, Snapshot } from './types'
@@ -12,6 +12,7 @@ import { Empty, JobName, MetricBar, SearchBox, Status, useMore, WorkerLabel, Wor
 import { FleetMap } from './Topology'
 import { asks, Calm, Inbox } from './Inbox'
 import { Loop } from './Loop'
+import { Shares } from './Share'
 import { Standstill } from './Factories'
 import { SpoolRack } from './Spools'
 import { doing, WorkingNow } from './Live'
@@ -146,7 +147,7 @@ export function Work({app,changes=false}:{app:App;changes?:boolean}){
   const [earlier,setEarlier]=useLasting('queue.earlier',false)
   const old=q.jobs.length-currentJobs(s).length
   // What needs a person is always here, also when it is of an earlier pool.
-  const list=useMemo(()=>recent(allWork(s).filter(j=>(earlier||j.away||j.pool_sha256===s.pool_sha256||toReview(s,j))&&(!changes||j.status==='verified'))),[s,earlier,changes])
+  const list=useMemo(()=>recent(allWork(s).filter(j=>(earlier||j.away||ofPool(s,j)||toReview(s,j))&&(!changes||j.status==='verified'))),[s,earlier,changes])
   const parts:Record<string,Job[]>=useMemo(()=>{
     const All=list.filter(j=>matches(app.query,j.id,jobName(j.id),j.writer,...j.calling?.workers??[],j.action,j.status,j.reason,toReview(s,j)?'review':''))
     const is=(...states:string[])=>All.filter(j=>states.includes(j.status)&&!toReview(s,j))
@@ -157,7 +158,7 @@ export function Work({app,changes=false}:{app:App;changes?:boolean}){
     const go=jobs.filter(j=>!toReview(s,j)),now=go.filter(j=>j.status==='running')
     return [jobs.filter(j=>toReview(s,j)),now.sort((a,b)=>since(a)-since(b)),waiting(s,go),go.filter(j=>j.status!=='running'&&!waits.includes(j.status))]
   },[s,jobs])
-  const plans=q.other_pool_pending-q.jobs.filter(j=>j.pool_sha256!==s.pool_sha256&&(j.status==='running'||toReview(s,j))).length
+  const plans=q.other_pool_pending-q.jobs.filter(j=>!ofPool(s,j)&&(j.status==='running'||toReview(s,j))).length
   const [says,more]=changes?[count(list.length,'change')+' passed','Each passed its check. Open one to read it and save it as a patch.']:queueSays(s)
   const part=(title:string,n:number,body:React.ReactNode)=>n>0&&<section><div className="sectionHead"><h2>{title}</h2><span className="secondary">{formatNum(n)}</span><span className="push"/></div>{body}</section>
   return <div className="view">
@@ -216,6 +217,7 @@ export function Usage({app,children,show=true,showRefresh=true}:{app:App;childre
       <button className="btn" onClick={()=>app.open({type:'factory'})}>Connect an account</button></Empty>}
     {show&&<>
     {windows.length>0&&<SpoolRack s={s} now={app.now}/>}
+    {app.session?.access.allIn&&<Shares app={app} s={s}/>}
     {own.length>0&&<section><div className="sectionHead"><h2>Your limits for Spool</h2></div>
       <div className="mixList">{own.map(({id,workers,names,share,text})=><div key={id}>
         <button className="rowButton inlineName" title={names.join(', ')} onClick={()=>app.navigate('agents','"'+id+'"')}><WorkerMark id={workers[0]} of={names.length<3?'model':'account'} size={20}/>

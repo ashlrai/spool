@@ -246,6 +246,12 @@ impl Entry {
         )
     }
 
+    /// Whether it was approved for one version of the pool: a step of a plan, a find or
+    /// a message of a team. Any other job outlives an edit of the pool.
+    fn pinned(&self) -> bool {
+        self.plan.is_some() || self.grant_sha256.is_some() || self.identity.team_sha256.is_some()
+    }
+
     /// Whether something can still become of it.
     fn open(&self) -> bool {
         self.resumable() || self.status == Status::Held
@@ -879,9 +885,13 @@ impl Queue<'_> {
     }
     fn duplicate(&self, id: &str, identity: &Identity, priority: u8) -> Result<Value> {
         let existing = self.get(id)?;
+        let mut known = existing.identity.clone();
+        if !existing.pinned() {
+            known.pool_sha256.clone_from(&identity.pool_sha256);
+        }
         ensure!(
-            &existing.identity == identity && existing.priority == priority,
-            "ID belongs to a different submission, with another mission, pool or priority. \
+            &known == identity && existing.priority == priority,
+            "ID belongs to a different submission, with another mission or priority. \
              Use a new ID"
         );
         // A crash can leave the receipt behind its run and reservation.
@@ -1461,7 +1471,8 @@ pub(crate) fn activity(
         }
         let status = row["status"].as_str().context("invalid receipt status")?;
         *all_counts.entry(status.into()).or_default() += 1;
-        if e.identity.pool_sha256 == pool_hash {
+        // The next shift takes the others along to its pool.
+        if e.identity.pool_sha256 == pool_hash || e.open() && !e.pinned() {
             *counts.entry(status.into()).or_default() += 1;
             units = units
                 .checked_add(row["units"].as_u64().context("invalid units")?)
