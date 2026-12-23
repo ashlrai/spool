@@ -86,7 +86,7 @@ def api(route=""):
 def version_for(tag):
     number = r"(?:0|[1-9][0-9]*)"
     require(len(tag) <= 64 and re.fullmatch(rf"v{number}\.{number}\.{number}", tag),
-            "Expected an existing stable tag such as v0.1.0.")
+            "Expected a stable version such as v0.1.0.")
     return tag[1:]
 
 
@@ -108,7 +108,7 @@ def check_versions(tag, root):
 
 def check_context(env, head):
     sha = env["GITHUB_SHA"]
-    # Without a tag it is a trial of any branch.
+    # Without a version it is a trial of any branch.
     branch = BRANCH if env["SPOOL_RELEASE_TAG"] else env["GITHUB_REF"]
     require(env["GITHUB_REPOSITORY"] == REPO and env["GITHUB_REPOSITORY_ID"] == str(REPO_ID)
             and env["GITHUB_EVENT_NAME"] == "workflow_dispatch" and env["GITHUB_REF"] == branch
@@ -116,17 +116,22 @@ def check_context(env, head):
             "Dispatch release.yml from the canonical main branch.")
     require(re.fullmatch("[a-f0-9]{40}", sha) and head == sha == env["GITHUB_WORKFLOW_SHA"],
             "Workflow, checkout and source commit must match.")
+    require(not env["SPOOL_RELEASE_TAG"] or env.get("SPOOL_RELEASE_COMMIT") == sha,
+            "The requested release commit must match the main dispatch commit.")
     return sha
 
 
 def check_tag(tag, sha):
     version_for(tag)
     try:
-        ref = api(f"/git/ref/tags/{tag}")
+        refs = api(f"/git/matching-refs/tags/{tag}")
     except ReleaseError as error:
-        raise ReleaseError(f"Cannot read {tag}. {error}. If it is missing, push it before dispatch.") from error
-    require(ref["ref"] == f"refs/tags/{tag}", "Expected the exact tag ref.")
-    obj = ref["object"]
+        raise ReleaseError(f"Cannot read {tag}. {error}.") from error
+    exact = [ref for ref in refs if ref["ref"] == f"refs/tags/{tag}"]
+    if not exact:
+        return
+    require(len(exact) == 1, "Expected one exact tag ref.")
+    obj = exact[0]["object"]
     if obj["type"] == "tag":
         require(re.fullmatch("[a-f0-9]{40}", obj["sha"]), "Invalid annotated tag object.")
         annotated = api("/git/tags/" + obj["sha"])
@@ -505,12 +510,13 @@ def verify_asset(path, bundle, sha, checksum):
     require(matched, f"Attestation missing the exact name and digest of {path.name}.")
 
 
-def check_draft(tag, expected):
+def check_draft(tag, sha, expected):
     ids = release_ids(tag)
     require(len(ids) == 1, f"Expected one draft for {tag}. Inspect GitHub Releases.")
     release = api(f"/releases/{ids[0]}")
     require(release["draft"] is True and release["tag_name"] == tag,
             f"Expected an unpublished draft of {tag}.")
+    require(release["target_commitish"] == sha, f"The draft of {tag} must target {sha}.")
     assets = release["assets"]
     require(len(assets) == len(expected) and {a["name"] for a in assets} == expected.keys()
             and all(a["state"] == "uploaded" and a["digest"] == "sha256:" + expected[a["name"]]
@@ -549,7 +555,7 @@ def draft(tag, sha, target):
         "Authenticode signature or in-app update channel."
     )
     try:
-        run("gh", "release", "create", tag, "--repo", REPO, "--draft", "--verify-tag",
+        run("gh", "release", "create", tag, "--repo", REPO, "--draft",
             "--target", sha, "--title", f"Spool {tag}", "--notes", notes, *assets, bundle, timeout=300)
         check_tag(tag, sha)
     except BaseException:
@@ -564,7 +570,7 @@ def draft(tag, sha, target):
             # Why the upload failed matters more than why its cleanup did.
             print(f"An unfinished draft of {tag} may remain. Delete it in GitHub before a retry.")
         raise
-    check_draft(tag, expected)
+    check_draft(tag, sha, expected)
     print(f"Verified {len(expected)} assets in the unpublished {tag} draft.")
 
 

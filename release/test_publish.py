@@ -46,8 +46,10 @@ class PublishTests(unittest.TestCase):
         self.did, self.tags, self.head = [], {}, NEW
         self.local_tags = {}
         self.rows, self.merges, self.out, self.building = [], [], [], None
+        self.runs = []
         self.stop = self.refused = None
         self.missed = False
+        self.release_checks = None
         self.unread = ""
         self.since = "src/main.rs"
         # The website and Homebrew know the last release, unless a test says something else.
@@ -121,10 +123,17 @@ class PublishTests(unittest.TestCase):
                 self.local_tags[argv[-2]] = argv[-1]
             if argv[1] == "fetch" and self.merges:
                 self.head = self.merges.pop(0)
+            if argv[1] == "fetch" and "--tags" in argv:
+                for tag in self.local_tags.keys() & self.tags.keys():
+                    if self.local_tags[tag] != self.tags[tag]:
+                        raise publish.ReleaseError(f"fetch rejected {tag} (would clobber existing tag)")
             if argv[1] == "commit" and self.stop:
                 raise self.stop
             if argv[1] == "push" and self.refused:
                 raise self.refused
+            if argv[1] == "push" and argv[-1].startswith("refs/tags/"):
+                tag = argv[-1].rsplit("/", 1)[1]
+                self.tags[tag] = self.local_tags[tag]
             if argv[1] == "reset":
                 self.head = argv[-1]
             if argv[1] == "commit":
@@ -137,27 +146,33 @@ class PublishTests(unittest.TestCase):
                 tag = argv[3].rsplit("/", 1)[1]
                 return f"{self.tags[tag]}\trefs/tags/{tag}" if tag in self.tags else ""
             if argv[:3] == ("gh", "workflow", "run"):
-                self.rows.insert(0, self.draft(argv[-1].split("=")[1]))
+                tag, sha = (arg.split("=")[1] for arg in argv[-3::2])
+                self.assertEqual(sha, self.head)
+                if not self.missed:
+                    conclusion = self.release_checks or checks
+                    self.runs.insert(0, dict(id=len(self.runs) + 10, display_title=f"Build {tag}", head_sha=sha,
+                                             status="completed", conclusion=conclusion, html_url="u"))
+                    if conclusion == "success":
+                        self.rows.insert(0, dict(self.draft(tag), target_commitish=sha))
             return ""
 
         def api(route):
             if route.startswith("/releases"):
                 return self.rows
-            begun = any("workflow run" in d for d in self.did)
             if "status=completed" in route:
                 stopped = dict(conclusion="cancelled", html_url="u")
                 return dict(workflow_runs=[stopped, dict(conclusion=checks, html_url="u")])
-            if begun and self.missed:
-                return dict(workflow_runs=[])
-            if self.building and OLD in route:
-                return dict(workflow_runs=[dict(id=1 + begun, html_url="u", **self.building)])
-            made = "ci.yml" in route or begun
-            return dict(workflow_runs=[dict(id=1 + made, status="completed", conclusion=checks, html_url="u")] if made else [])
+            sha = re.search(r"head_sha=([a-f0-9]+)", route)
+            rows = list(self.runs)
+            if self.building:
+                rows.append(dict(id=1, html_url="u", head_sha=OLD, display_title="Draft release", **self.building))
+            return dict(workflow_runs=[row for row in rows if not sha or row["head_sha"] == sha[1]])
 
         def edit(argv, input, **_):
             self.page = input.decode()
             self.out.append(argv[3])
             row = next(r for r in self.rows if r["tag_name"] == argv[3])
+            self.tags.setdefault(argv[3], argv[argv.index("--target") + 1])
             row.update(draft=False, published_at=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
 
         with patch.multiple(publish, ROOT=self.root, run=run, api=api, say=lambda _: None,
@@ -166,13 +181,12 @@ class PublishTests(unittest.TestCase):
             publish.publish(given, every)
         return edited.call_args[0][0] if edited.called else None
 
-    def test_a_new_version_is_checked_tagged_built_and_published(self):
+    def test_a_new_version_is_built_and_checked_before_it_is_tagged_and_published(self):
         done = self.run_all()
         self.assertEqual(done[3], f"v{self.now}")
         self.assertIn("--draft=false", done)
-        order = [next(i for i, d in enumerate(self.did) if part in d)
-                 for part in ("git tag", "git push", "gh workflow run")]
-        self.assertEqual(order, sorted(order))
+        self.assertEqual(self.tags, {done[3]: NEW})
+        self.assertFalse([d for d in self.did if d.startswith(("git tag -m", "git push --quiet origin refs/tags/"))])
 
     def test_a_build_begins_before_the_checks_have_ended(self):
         with patch.object(publish, "wait", side_effect=publish.ReleaseError("the packages and the checks ended")) as wait:
@@ -181,16 +195,31 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(wait.call_count, 1)
         self.assertTrue(any("gh workflow run" in d for d in self.did))
 
+    def test_failed_checks_leave_the_version_free_until_its_checked_commit_is_published(self):
+        tag = f"v{self.now}"
+        self.release_checks = "failure"
+        with self.assertRaisesRegex(publish.ReleaseError, "ended with failure"):
+            self.run_all()
+        self.assertEqual(len(self.tags), 0, self.tags)
+        self.assertEqual(self.out, [])
+        self.assertEqual(self.rows, [])
+        self.assertEqual(self.runs[0]["head_sha"], NEW)
+        self.release_checks, self.head = "success", OLD
+        self.run_all()
+        self.assertEqual([r["display_title"] for r in self.runs], [f"Build {tag}"] * 2)
+        self.assertEqual(self.out, [tag])
+        self.assertEqual(self.tags, {tag: OLD})
+
     def test_a_build_that_github_began_from_a_newer_commit_is_not_waited_for(self):
         self.missed = True
         with patch.object(publish.time, "sleep"), self.assertRaisesRegex(publish.ReleaseError, "Run this again"):
             self.run_all()
         self.assertEqual(self.out, [])
 
-    def test_a_merge_before_the_tag_is_taken_along(self):
+    def test_a_merge_before_dispatch_is_taken_along(self):
         self.merges = [NEW, OLD]
         self.assertEqual(self.run_all()[3], f"v{self.now}")
-        self.assertEqual([d for d in self.did if "git tag -m" in d], [f"git tag -m Spool v{self.now} v{self.now} {OLD}"])
+        self.assertEqual(self.runs[0]["head_sha"], OLD)
 
     def test_what_no_judge_has_read_yet_is_not_released(self):
         self.unread = "abc1234"
@@ -241,10 +270,28 @@ class PublishTests(unittest.TestCase):
         self.run_all()
         self.assertEqual(self.out, [free])
 
-    def test_a_draft_without_a_tag_is_not_published(self):
+    def test_an_untagged_draft_without_a_successful_build_is_not_published(self):
         self.rows = [self.draft(f"v{self.now}")]
         self.run_all()
         self.assertEqual(self.out, [f"v{publish.successor(self.now)}"])
+
+    def test_an_untagged_draft_waits_for_its_build_and_resumes_after_main_moves(self):
+        tag = f"v{self.now}"
+        self.rows = [dict(self.draft(tag), target_commitish=OLD)]
+        build = dict(id=1, html_url="u", head_sha=OLD, display_title=f"Build {tag}",
+                     status="in_progress", conclusion=None)
+        self.runs = [build]
+
+        def finish(_):
+            self.assertEqual(self.tags, {})
+            self.assertEqual(self.out, [])
+            build.update(status="completed", conclusion="success")
+
+        with patch.object(publish.time, "sleep", side_effect=finish) as wait:
+            self.run_all()
+        self.assertEqual(wait.call_count, 1)
+        self.assertEqual(self.tags[tag], OLD)
+        self.assertEqual(self.out[0], tag)
 
     def test_nothing_new_does_nothing_and_failed_checks_stop_it(self):
         self.rows, self.tags = [self.draft(f"v{self.now}", False)], {f"v{self.now}": NEW}
@@ -436,22 +483,18 @@ class PublishTests(unittest.TestCase):
         self.run_all()
         self.assertTrue(self.site()["notarized"])
 
-    def test_a_tag_left_by_a_stopped_push_is_used_on_the_next_run(self):
-        self.refused = publish.ReleaseError("git push failed")
-        with self.assertRaisesRegex(publish.ReleaseError, "git push failed"):
-            self.run_all()
-        self.refused = None
+    def test_a_local_tag_left_by_an_old_publisher_does_not_block_publication(self):
+        self.local_tags[f"v{self.now}"] = NEW
         self.assertEqual(self.run_all()[3], f"v{self.now}")
-        self.assertEqual(len([d for d in self.did if d.startswith("git tag -m")]), 1)
+        self.assertEqual(self.local_tags, {})
+        self.assertEqual(self.tags, {f"v{self.now}": NEW})
 
-    def test_a_tag_left_by_a_stopped_push_is_replaced_when_main_moved_on(self):
-        self.refused = publish.ReleaseError("git push failed")
-        with self.assertRaisesRegex(publish.ReleaseError, "git push failed"):
-            self.run_all()
-        self.assertEqual(self.local_tags, {f"v{self.now}": NEW})
-        self.refused, self.head = None, OLD
+    def test_a_local_tag_left_by_an_old_publisher_does_not_pin_main(self):
+        self.local_tags[f"v{self.now}"] = NEW
+        self.head = OLD
         self.assertEqual(self.run_all()[3], f"v{self.now}")
-        self.assertEqual(self.local_tags, {f"v{self.now}": OLD})
+        self.assertEqual(self.local_tags, {})
+        self.assertEqual(self.tags, {f"v{self.now}": OLD})
 
     def test_a_tag_that_another_run_pushed_meanwhile_is_not_replaced(self):
         tag = f"v{self.now}"
@@ -460,6 +503,21 @@ class PublishTests(unittest.TestCase):
             with self.assertRaisesRegex(publish.ReleaseError, "Another run put"):
                 self.run_all()
         self.assertFalse([d for d in self.did if "git tag -m" in d or "git push" in d])
+
+    def test_resuming_an_untagged_draft_clears_the_stale_local_tag_before_publication(self):
+        new = publish.successor(self.now)
+        tag = f"v{new}"
+        publish.bump(self.root, new)
+        self.local_tags[tag] = OLD
+        self.rows = [dict(self.draft(tag), target_commitish=NEW)]
+        self.runs = [dict(id=1, html_url="u", head_sha=NEW, display_title=f"Build {tag}",
+                          status="completed", conclusion="success")]
+        self.assertEqual(self.run_all()[3], tag)
+        self.assertEqual(self.tags, {tag: NEW})
+        self.assertEqual(self.site()["version"], new)
+        self.assertEqual(self.brew(), publish.formula_text(tag, self.sums(tag)))
+        self.since = ""
+        self.assertIsNone(self.run_all())
 
     def test_what_is_new_is_in_the_source_before_the_tag_and_then_on_the_page(self):
         self.rows, self.tags = [self.draft(f"v{self.now}", False)], {f"v{self.now}": OLD}
@@ -473,7 +531,7 @@ class PublishTests(unittest.TestCase):
         made = next(d for d in self.did if d.startswith("git commit"))
         self.assertIn(f"-m Spool {new}\n\n{text}\nChanges-Until: {NEW} -- Cargo.toml ", made)
         self.assertTrue(made.endswith(f" {publish.CHANGELOG}"))
-        self.assertLess(self.did.index(made), next(i for i, d in enumerate(self.did) if d.startswith("git tag -m")))
+        self.assertLess(self.did.index(made), next(i for i, d in enumerate(self.did) if d.startswith("gh workflow run")))
         self.assertIn(f" into one team. It is better.\n\n## Get it\n", self.page)
         self.assertIn(f"\n\n## New\n\n- **More.** [See]({link})\n\n", self.page)
         self.assertTrue(self.page.endswith("\n\n---\n\nBuilt."))
@@ -616,7 +674,7 @@ class PublishTests(unittest.TestCase):
         row = dict(status="completed", conclusion="success", html_url="u")
         lost = publish.ReleaseError("gh api failed")
         with patch.object(publish, "say"), patch.object(publish.time, "sleep"), \
-                patch.object(publish, "newest", side_effect=[lost, None, row]) as look:
+                patch.object(publish, "newest_build", side_effect=[lost, None, row]) as look:
             self.assertEqual(publish.wait("the checks", look, 90), row)
             look.reset_mock()
             look.side_effect = lost
