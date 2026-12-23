@@ -73,20 +73,6 @@ def measure(args):
         raise ValueError("use a local improvement plan without forge or repair actions")
     for area in plan["areas"]:
         area.setdefault("requires", []).append(WRITER)
-    live_judge = False
-    if any((area["judge"] if area.get("judge") is not None else plan.get("judge")) == "before"
-           for area in plan["areas"]):
-        solo = {action["writer"] for action in pool["actions"].values() if not action.get("readers")}
-        judges = [(name, resource) for name, resource in pool["resources"].items()
-                  if name in solo and not resource.get("disabled")
-                  and resource["group"] != writer["group"]
-                  and (not plan.get("judges") or name in plan["judges"])]
-        grants = [(name, missing_grants(pool, resource, args.allow)) for name, resource in judges]
-        if grants and all(missing for _, missing in grants):
-            raise ValueError("; ".join(f"judge {name} requires --allow {','.join(missing)}"
-                                       for name, missing in grants))
-        live_judge = any(pool["resources"][name].get("probe") and not missing
-                         for name, missing in grants)
     allow = ["--allow", ",".join(args.allow)] if args.allow else []
     branch = "spool/improve"
     plan.update(branch=branch, backlog=1)
@@ -154,8 +140,18 @@ def measure(args):
                     return git("rev-parse", branch)
                 if not report.get("open"):
                     raise ValueError("improve stopped without a proven change")
-                judging = any(change["state"] == "judging" for change in report["open"])
-                live = live_judge if judging else writer.get("probe")
+                live = writer.get("probe")
+                if any(change["state"] == "judging" for change in report["open"]):
+                    pending = command("improve", "status", "--all")["open"]
+                    judge = next(change["judge"] for change in pending if change["state"] == "judging")
+                    candidates = command("queue", "describe", judge)["resources"]
+                    grants = [(name, missing_grants(pool, pool["resources"][name], args.allow))
+                              for name in candidates]
+                    if grants and all(missing for _, missing in grants):
+                        raise ValueError("; ".join(f"judge {name} requires --allow {','.join(missing)}"
+                                                   for name, missing in grants))
+                    live = any(pool["resources"][name].get("probe") and not missing
+                               for name, missing in grants)
                 command("queue", "work", *(["--live"] if live else []), *allow)
 
         stage("init", init)

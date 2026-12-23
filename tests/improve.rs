@@ -186,6 +186,35 @@ fn first_change_clock_inherits_a_null_area_judge() {
         !run.status.success() && err.contains("judge bob requires --allow credit"),
         "{err}"
     );
+    assert_eq!(f.asked(false)[0]["by"], "ann");
+    assert!(f.asked(true).is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn first_change_clock_does_not_require_a_paid_judge_for_a_later_area() {
+    let f = first_change_fixture();
+    let file = f.root().join("pool.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    pool["groups"]["bob"]["billing"] = json!("credit");
+    fs::write(&file, pool.to_string()).unwrap();
+    let file = f.root().join("improve.json");
+    let mut plan: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    plan["areas"][0]["judge"] = json!("after");
+    plan["areas"].as_array_mut().unwrap().push(json!({
+        "id":"other","files":["other.py"],"tests":["test_other.py"],
+        "test":[PYTHON,"-B","-m","unittest","test_other"],"judge":"before"
+    }));
+    plan["budget"] = json!(8);
+    fs::write(&file, plan.to_string()).unwrap();
+
+    let run = first_change_clock(&f, &[]);
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(f.asked(false)[0]["by"], "ann");
     assert!(f.asked(true).is_empty());
 }
 
@@ -199,14 +228,19 @@ fn first_change_clock_never_grants_paid_billing_without_permission() {
     pool["groups"]["bob"]["billing"] = json!("credit");
     fs::write(&file, pool.to_string()).unwrap();
 
-    for (args, message) in [
-        (&[][..], "writer ann requires --allow api"),
-        (&["--allow", "api"][..], "judge bob requires --allow credit"),
+    for (args, message, writer_called) in [
+        (&[][..], "writer ann requires --allow api", false),
+        (
+            &["--allow", "api"][..],
+            "judge bob requires --allow credit",
+            true,
+        ),
     ] {
-        let run = first_change_clock(&f, &[args, &["--timeout", "3"]].concat());
+        let run = first_change_clock(&f, args);
         let err = String::from_utf8_lossy(&run.stderr);
         assert!(!run.status.success() && err.contains(message), "{err}");
-        assert!(f.asked(false).is_empty() && f.asked(true).is_empty());
+        assert_eq!(!f.asked(false).is_empty(), writer_called);
+        assert!(f.asked(true).is_empty());
     }
     let run = first_change_clock(&f, &["--allow", "api,credit"]);
     assert!(
