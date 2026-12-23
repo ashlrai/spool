@@ -489,6 +489,22 @@ class InventoryTests(unittest.TestCase):
         with patch.object(cloud, "WINDOWS", True), patch.object(Path, "is_file", is_file):
             self.assertEqual(cloud.executable("codex"), shim)
 
+    def test_mac_freefall_on_path_skips_app_bundle_checks(self):
+        path = self.root / "freefall"
+        path.write_bytes(b"never execute")
+        path.chmod(0o700)
+        checked = []
+        real = Path.is_file
+
+        def is_file(file):
+            checked.append(file)
+            return real(file)
+
+        with patch.object(cloud, "MAC", True), patch.object(cloud, "WINDOWS", False), \
+                patch.object(Path, "is_file", is_file):
+            self.assertTrue(cloud.computer_use()["freefall"])
+        self.assertFalse(any("Freefall.app" in str(file) for file in checked))
+
 
 if __name__ == "__main__":
     unittest.main()

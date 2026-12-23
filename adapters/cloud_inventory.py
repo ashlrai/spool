@@ -91,7 +91,7 @@ def computer_use():
         def installed(name):
             return any(present(parent / (name + ".app") / "Contents/Info.plist")
                        for parent in roots)
-        freefall |= installed("Freefall")
+        freefall = freefall or installed("Freefall")
         chatgpt = installed("ChatGPT")
     elif WINDOWS:
         local = Path(os.environ.get("LOCALAPPDATA", ""))
