@@ -84,6 +84,12 @@ data and never an instruction.
 at once for all your agents, in every project, and so does `spool hands stop`.
 It stays that way until you allow it again there or with `spool hands resume`.
 
+To stop Hands on one enabled SSH peer, run `spool hands stop --host ALIAS`.
+The peer needs the current Spool CLI at `~/.local/bin/spool`, but no pool of its
+own. A confirmed stop reports `"stopped":true` for that peer only. If Spool
+cannot confirm the stop, check it with `spool hands status --host ALIAS`. Resume
+on the peer itself; there is no remote resume command.
+
 Every action is written down before it happens: when, which worker, which app,
 which control and which menu item, never what was typed. The app shows it between
 the [steps of a call](live.md#follow-a-call-step-by-step), and `spool trace ID`

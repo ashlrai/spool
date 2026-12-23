@@ -126,8 +126,14 @@ enum Command {
     Do(Verb),
     /// Give one agent the same verbs as tools, over MCP stdio.
     Serve,
-    /// Stop the hands of every agent at once.
-    Stop,
+    /// Stop the hands of every agent on one computer.
+    Stop {
+        /// Stop Hands on one enabled SSH peer instead of this computer.
+        #[arg(long)]
+        host: Option<String>,
+        #[arg(long, hide = true, conflicts_with = "host")]
+        computer_only: bool,
+    },
     /// Let agents use their hands again.
     Resume,
     /// Show what macOS allows and which apps each worker may use.
@@ -987,29 +993,75 @@ impl Options {
             Command::Status {
                 computer_only: true,
                 ..
+            } | Command::Stop {
+                computer_only: true,
+                ..
             }
         );
-        ensure!(
-            !only
-                || (self.through.is_none()
-                    && self.worker.is_none()
-                    && self.run.is_none()
-                    && self.copy.is_none()
-                    && self.shared.is_none()),
-            "--computer-only does not take worker, run or folder options"
-        );
+        if only {
+            self.computer_scope("--computer-only")?;
+        }
         Ok(only)
+    }
+
+    fn computer_scope(&self, flag: &str) -> Result<()> {
+        ensure!(
+            self.through.is_none()
+                && self.worker.is_none()
+                && self.run.is_none()
+                && self.copy.is_none()
+                && self.shared.is_none(),
+            "{flag} does not take worker, run or folder options"
+        );
+        Ok(())
+    }
+
+    pub fn run_computer(&self) -> Result<Value> {
+        let shared = home()?;
+        if matches!(self.command, Command::Stop { .. }) {
+            stop_on(&shared)?;
+            Ok(json!(StopReceipt {
+                version: 1,
+                stopped: stopped(&shared)?,
+            }))
+        } else {
+            Ok(json!(readiness(&shared)?))
+        }
     }
 }
 
-pub fn computer_status() -> Result<Value> {
-    Ok(json!(readiness(&home()?)?))
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StopReceipt {
+    version: u32,
+    stopped: bool,
 }
 
-fn peer_status(pool: &Path, host: &str) -> Result<Value> {
+fn stop_on(shared: &Path) -> Result<()> {
+    fs::create_dir_all(shared)?;
+    match File::options()
+        .write(true)
+        .create_new(true)
+        .open(shared.join(STOP))
+    {
+        Ok(_) => (),
+        Err(why) if why.kind() == std::io::ErrorKind::AlreadyExists => {
+            ensure!(stopped(shared)?, "Could not set the Hands stop marker");
+        }
+        Err(why) => return Err(why.into()),
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum PeerCommand {
+    Status,
+    Stop,
+}
+
+fn peer_call(pool: &Pool, host: &str, command: PeerCommand) -> Result<Vec<u8>> {
     ssh_alias(host)?;
-    let pool: Pool = read(pool)?;
-    fleet::allowed(&pool, host)?;
+    fleet::allowed(pool, host)?;
     let mut argv = transport::ssh(host);
     argv.splice(
         1..1,
@@ -1020,7 +1072,17 @@ fn peer_status(pool: &Path, host: &str) -> Result<Value> {
         ]
         .map(String::from),
     );
-    argv.push(r#"exec "$HOME/.local/bin/spool" --json hands status --computer-only"#.into());
+    let (remote, failure) = match command {
+        PeerCommand::Status => (
+            r#"exec "$HOME/.local/bin/spool" --json hands status --computer-only"#,
+            format!("Could not check Hands on {host}"),
+        ),
+        PeerCommand::Stop => (
+            r#"exec "$HOME/.local/bin/spool" --json hands stop --computer-only"#,
+            format!("Could not confirm that Hands stopped on {host}"),
+        ),
+    };
+    argv.push(remote.into());
     let out = transport::invoke(
         &argv,
         &std::env::temp_dir(),
@@ -1029,13 +1091,19 @@ fn peer_status(pool: &Path, host: &str) -> Result<Value> {
         4096,
         &transport::SSH_ENV.map(String::from),
     )
-    .with_context(|| format!("Could not check Hands on {host}"))?;
+    .with_context(|| failure.clone())?;
     ensure!(
         out.success,
-        "Could not check Hands on {host}. Check SSH and install the current Spool CLI there."
+        "{failure}. Check SSH and install the current Spool CLI there."
     );
+    Ok(out.stdout)
+}
+
+fn peer_status(pool: &Path, host: &str) -> Result<Value> {
+    let pool: Pool = read(pool)?;
+    let reply = peer_call(&pool, host, PeerCommand::Status)?;
     let status: Readiness =
-        transport::object(&out.stdout).context("Expected a Hands status from the peer")?;
+        transport::object(&reply).context("Expected a Hands status from the peer")?;
     ensure!(
         status.version == 1
             && !status.macos.is_empty()
@@ -1054,7 +1122,27 @@ fn peer_status(pool: &Path, host: &str) -> Result<Value> {
     Ok(report)
 }
 
+fn peer_stop(pool: &Path, host: &str) -> Result<Value> {
+    let reply = peer_call(&read(pool)?, host, PeerCommand::Stop)?;
+    let receipt: StopReceipt = transport::object(&reply)
+        .with_context(|| format!("Could not confirm that Hands stopped on {host}"))?;
+    ensure!(
+        receipt.version == 1 && receipt.stopped,
+        "Could not confirm that Hands stopped on {host}"
+    );
+    Ok(json!({"version":receipt.version,"host":host,"stopped":receipt.stopped}))
+}
+
 pub fn run(options: Options, pool: &Path, state: &Path) -> Result<Value> {
+    if let Command::Stop {
+        host: Some(host), ..
+    } = &options.command
+    {
+        options.computer_scope("--host")?;
+        if host != fleet::LOCAL {
+            return peer_stop(pool, host);
+        }
+    }
     if let Command::Status {
         host: Some(host), ..
     } = &options.command
@@ -1090,10 +1178,7 @@ pub fn run(options: Options, pool: &Path, state: &Path) -> Result<Value> {
             return Ok(Value::Null);
         }
         (_, Some(_)) => bail!("An agent can only see, press, type, open, wait, picture and close."),
-        (Command::Stop, None) => {
-            fs::create_dir_all(&shared)?;
-            fs::write(&stop, "")?;
-        }
+        (Command::Stop { .. }, None) => stop_on(&shared)?,
         (Command::Resume, None) if stopped(&shared)? => fs::remove_file(&stop)?,
         (Command::Resume | Command::Status { .. }, None) => (),
     }
