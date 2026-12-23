@@ -515,6 +515,12 @@ impl<'a> Project<'a> {
         if self.has(node) && !self.package.is_object() {
             let why = "Its scripts are unknown, because it is not a JSON object";
             self.leave(node, node, why, "");
+        } else if self.has(node)
+            && !self.package["scripts"].is_null()
+            && !self.package["scripts"].is_object()
+        {
+            let why = "Its scripts are unknown, because `scripts` is not a JSON object";
+            self.leave(node, node, why, "");
         }
         let flows = self.text.iter().filter(|(p, _)| p.starts_with(".github/"));
         let flows: Vec<_> = flows.map(|(p, t)| (*p, steps(t))).collect();
