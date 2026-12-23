@@ -640,7 +640,7 @@ impl<'a> Hub<'a> {
         Ok(repo.trim_end_matches('/').into())
     }
 
-    /// Publish a tested change without updating an existing branch or enabling merge.
+    /// Publish a tested change without updating any pull request or enabling merge.
     pub(super) fn offer_repair(
         &self,
         repo: &str,
@@ -649,18 +649,27 @@ impl<'a> Hub<'a> {
         title: &str,
         body: &str,
     ) -> Result<Value> {
-        let repo = ["--repo", repo];
-        if let Some(open) = self.pull(&repo, branch, "all")? {
+        let forge = ["--repo", repo];
+        if let Some(open) = self.pull(&forge, branch, "all")? {
             return Ok(json!({"status":"already_opened","url":open["url"]}));
         }
-        match self.fetch(branch)? {
-            None => self.push(branch, commit, None)?,
-            Some(seen) => ensure!(
-                seen == commit,
-                "remote repair branch {branch} has a different commit"
-            ),
+        let seen = self.fetch(branch)?;
+        if seen.as_deref() != Some(commit) {
+            let id = crate::spec::hash(&(repo, branch))?;
+            let receipt = format!("refs/spool/npm-repair-pushes/{id}");
+            if let Some(seen) = &seen {
+                let owned = self
+                    .tree
+                    .git(&["rev-parse", "--verify", "--quiet", &receipt], &[])?;
+                ensure!(
+                    owned.success && owned.stdout.trim_ascii() == seen.as_bytes(),
+                    "remote repair branch {branch} has a different commit"
+                );
+            }
+            self.push(branch, commit, seen.as_deref())?;
+            self.tree.text(&["update-ref", &receipt, commit])?;
         }
-        let (_, url) = self.open(&repo, branch, title, body)?;
+        let (_, url) = self.open(&forge, branch, title, body)?;
         Ok(json!({"status":"opened","url":url}))
     }
 

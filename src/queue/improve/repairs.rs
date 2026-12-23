@@ -200,6 +200,7 @@ case "$1 $2" in
     else
       git --git-dir=remote.git show-ref --quiet --verify "refs/heads/$branch"
       test ! -f "$target.$id.body"
+      test ! -f "$target.fail"
       cat > "$target.$id.body"
       echo 'https://github.example/fixture/project/pull/7'
     fi;;
@@ -354,6 +355,26 @@ esac
         assert_eq!(mixed["proposals"][0]["package"], "a");
         assert_eq!(mixed["opened"], 1);
         assert_eq!(branch_count()?, 5);
+
+        git(&["push", "-q", "origin", "HEAD:retry"])?;
+        config["npm_repair_prs"] = json!("retry");
+        save(&program, &config)?;
+        fs::write(root.join("retry.fail"), "")?;
+        let failed = prepare(&program, against_other)?;
+        assert_eq!(failed["opened"], 0);
+        assert_eq!(failed["proposals"][0]["reason"], "`gh pr` failed");
+        assert_eq!(branch_count()?, 7);
+        fs::remove_file(root.join("retry.fail"))?;
+        git(&["commit", "--allow-empty", "-qm", "New retry baseline"])?;
+        git(&["push", "-q", "origin", "HEAD:retry"])?;
+        let retry_base = git(&["rev-parse", "HEAD"])?.trim().to_owned();
+        let retry = prepare(&program, |repo| {
+            let mut report = scan(repo)?;
+            report["base"] = json!(retry_base);
+            Ok(report)
+        })?;
+        assert_eq!(retry["opened"], 2, "{retry}");
+        assert_eq!(branch_count()?, 7);
         Ok(())
     }
 
