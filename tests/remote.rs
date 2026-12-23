@@ -1233,3 +1233,41 @@ fn a_linked_chat_steers_asks_and_hears_back_and_strangers_do_nothing() {
     factory.until("end", || factory.root().join("gone").exists());
     assert_eq!(chat.replies().len(), before);
 }
+
+#[cfg(unix)]
+#[test]
+fn tailscale_gets_the_accounts_real_home_when_home_is_overridden() {
+    use std::os::unix::fs::PermissionsExt;
+    let factory = Factory::new(&[]);
+    let root = factory.root();
+    let script = r#"#!/bin/sh
+cd "$(dirname "$0")"
+printf '%s\n' "$HOME" >> homes
+case "$*" in
+  "status --json") echo '{"BackendState":"Running","Self":{"DNSName":"studio.tail1.ts.net."}}';;
+  "serve status --json") echo '{}';;
+esac
+"#;
+    let tool = root.join("tailscale");
+    fs::write(&tool, script).unwrap();
+    fs::set_permissions(&tool, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let fake_home = root.join("fake-home");
+    fs::create_dir(&fake_home).unwrap();
+    let out = factory
+        .command(&["remote", "pair"])
+        .env("HOME", &fake_home)
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{err}");
+
+    let homes = fs::read_to_string(root.join("homes")).unwrap();
+    let seen: Vec<_> = homes.lines().collect();
+    assert!(!seen.is_empty());
+    let fake = fake_home.to_str().unwrap();
+    for home in &seen {
+        assert_ne!(*home, fake, "tailscale got overridden HOME: {seen:?}");
+        assert!(Path::new(home).is_absolute(), "not absolute: {home}");
+    }
+}
