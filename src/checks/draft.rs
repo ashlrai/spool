@@ -734,9 +734,7 @@ impl<'a> Project<'a> {
                 false => format!("{} fails here", group.first.join(" ")),
             };
             let drop = (why, end(&said));
-            if !built
-                && let Some(key) = fail_key
-            {
+            if !built && let Some(key) = fail_key {
                 self.failed_first.insert(key, drop.clone());
             }
             Some(drop)
