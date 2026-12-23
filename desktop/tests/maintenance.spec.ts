@@ -342,8 +342,7 @@ test('machine history and disk space share the keyboard cursor, and a filling di
   await button(page,'Latest').click()
   // An older reading says its age and raises no alarm.
   const studio=page.getByRole('button',{name:/^studio, Normal/})
-  await expect(studio.locator('.status.dim')).toHaveText('Normal')
-  await expect(studio).toContainText('2m ago')
+  await expect(studio.locator('.status.dim')).toHaveText('Normal2m ago')
   await studio.click()
   await expect(page.getByRole('region',{name:'studio details'})).toContainText('Saved ')
   await expect(page.locator('.computeFleet .warn')).toHaveCount(0)
@@ -355,11 +354,19 @@ test('machine history and disk space share the keyboard cursor, and a filling di
 })
 
 test('one computer stands without a list, and before the first check the page asks for it once',async({page,fixture})=>{
-  fixture.compute.machines={local:fixture.compute.machines.local}
+  const local=fixture.compute.machines.local as {sample:ComputeSample}
+  fixture.compute.machines={local}
   await page.goto('/')
   await visit(page,'Compute')
   await expect(page.getByRole('slider',{name:'Readings over time'})).toBeVisible()
   await expect(page.getByRole('region',{name:'Computers'})).toHaveCount(0)
+  // A computer that never swapped has no line for it.
+  await expect(page.locator('.computeLabels')).toContainText('RAM used')
+  await expect(page.locator('.computeLabels')).not.toContainText('Swap')
+  fixture.compute.machines={local:{...local,sample:{...local.sample,swap_used_bytes:1e9},trend:[]}}
+  await page.reload()
+  await visit(page,'Compute')
+  await expect(page.locator('.computeLabels')).toContainText('Swap used')
   fixture.compute.machines={local:{sample:null,scan_failed:false,fresh:false,workers:['codex'],trend:[]}}
   await page.reload()
   await visit(page,'Compute')
@@ -436,12 +443,11 @@ test('a live check that fails by itself stays quiet, and one a person asked for 
   await expect(page.getByRole('alert')).toContainText('Connection lost')
 })
 
-test('a disk that holds jobs back is named on the first page',async({page,fixture})=>{
-  const words='The disk of this computer has 1.1 GB left, and cleaning did not help enough.'
-  fixture.snapshot.queue.storage={local:{status:'full',words}}
+test('a full disk waits for a person, one press from what takes its space',async({page,fixture})=>{
+  fixture.snapshot.inbox={done:[],always:[],entries:[{id:'disk-local',kind:'disk',host:'local',ask:'Make room on the disk of this computer.',waiting:2,
+    why:'The disk of this computer has 1.1 GB left, and cleaning did not help enough.',answers:[{id:'open',label:'See what takes the space',open:'disk',away:false}]}]}
   await page.goto('/')
-  await shot(page,'storage-full')
-  await page.getByRole('button',{name:words}).click()
+  await button(page,'See what takes the space').click()
   await expect(page.getByRole('heading',{name:'Compute',exact:true})).toBeVisible()
 })
 
@@ -487,7 +493,7 @@ test('each state of a job says what it means and what to do',async({page,fixture
   }
   // Nothing to explain: the word for its state says it all.
   for(const id of ['no-luck','done'])await expect(row(id).locator('small')).toHaveCount(0)
-  // Home counts the same jobs. One that an earlier pool left behind is among them.
+  // One that an earlier pool left behind waits for a person as well.
   await page.getByRole('button',{name:/^Review/}).click()
   await expect(rows).toHaveText([/odd-check/,/left/])
   await expect(page.getByRole('button',{name:/^Review/})).toHaveText('Review'+2)

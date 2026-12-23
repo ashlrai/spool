@@ -14,7 +14,7 @@ use std::{
     path::Path,
 };
 
-pub(crate) const SCRIPTS: [(&str, &str); 15] = [
+pub(crate) const SCRIPTS: [(&str, &str); 16] = [
     ("runtime.py", include_str!("../adapters/runtime.py")),
     ("worker.py", include_str!("../adapters/worker.py")),
     ("fence.py", include_str!("../adapters/fence.py")),
@@ -26,6 +26,10 @@ pub(crate) const SCRIPTS: [(&str, &str); 15] = [
         include_str!("../adapters/devin_inventory.py"),
     ),
     ("glm_usage.py", include_str!("../adapters/glm_usage.py")),
+    (
+        "screen_usage.py",
+        include_str!("../adapters/screen_usage.py"),
+    ),
     ("grok.py", include_str!("../adapters/grok.py")),
     ("hosted.py", include_str!("../adapters/hosted.py")),
     ("desktop.py", include_str!("../adapters/desktop.py")),
@@ -99,6 +103,38 @@ pub fn renew(dir: &Path, state: &Path) {
     }
 }
 
+/// Whether another one looks after this script: a link leads to its copy, and
+/// npm brings the reader another version of its package.
+fn theirs(dir: &Path, name: &str) -> bool {
+    dir.join(name)
+        .symlink_metadata()
+        .is_ok_and(|m| !m.is_file())
+        || name == CLAUDE && fs::read(dir.join(PACKAGE.0)).is_ok_and(|p| p != PACKAGE.1.as_bytes())
+}
+
+/// Whether some version of Spool wrote a script with this digest.
+fn wrote(name: &str, was: &str, known: Option<&BTreeSet<String>>) -> bool {
+    known.is_some_and(|k| k.contains(was))
+        || FIRST.contains(&was)
+        || name == "worker.py" && peer::published(was)
+}
+
+/// The scripts that a person changed, each with the digest of what this version
+/// has instead.
+pub(crate) fn changed(dir: &Path) -> Vec<(&'static str, String)> {
+    // Before there are notes, nobody knows whether Spool wrote any of them.
+    let Ok(notes) = read::<Notes>(&dir.join(NOTES)) else {
+        return vec![];
+    };
+    let own = |(name, text): (&'static str, &str)| {
+        let was = digest(&fs::read(dir.join(name)).ok()?);
+        let now = digest(text.as_bytes());
+        let kept = was == now || theirs(dir, name) || wrote(name, &was, notes.get(name));
+        (!kept).then_some((name, now))
+    };
+    SCRIPTS.into_iter().filter_map(own).collect()
+}
+
 /// What to tell a person, if anything changed. While an agent works, or
 /// somebody asks an account, all stays as it is until later.
 fn check(dir: &Path, state: &Path, seen: bool) -> Result<Vec<String>> {
@@ -112,11 +148,7 @@ fn check(dir: &Path, state: &Path, seen: bool) -> Result<Vec<String>> {
     for script in SCRIPTS {
         let (name, text) = script;
         let file = dir.join(name);
-        // A link leads to a copy that somebody else looks after.
-        if file.symlink_metadata().is_ok_and(|m| !m.is_file())
-            || name == CLAUDE
-                && fs::read(dir.join(PACKAGE.0)).is_ok_and(|p| p != PACKAGE.1.as_bytes())
-        {
+        if theirs(dir, name) {
             continue;
         }
         let there = match fs::read(&file) {
@@ -135,11 +167,7 @@ fn check(dir: &Path, state: &Path, seen: bool) -> Result<Vec<String>> {
             notes.insert(name.into(), now);
             continue;
         }
-        let was = digest(&there);
-        if known.is_some_and(|k| k.contains(&was))
-            || FIRST.contains(&&*was)
-            || name == "worker.py" && peer::published(&was)
-        {
+        if wrote(name, &digest(&there), known) {
             ours = true;
             old.push(script);
         } else if seen && known != Some(&now) {

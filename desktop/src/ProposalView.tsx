@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
-import { Archive, Bot, CheckCheck, Copy, Download, FileDiff, FileUp, FolderOpen, Plus, RefreshCw, ShieldCheck, X } from 'lucide-react'
+import { Archive, Bot, CheckCheck, Copy, Download, FileDiff, FileUp, FolderOpen, Plus, RefreshCw, ShieldCheck } from 'lucide-react'
 import { Brand, identityMark } from './brands'
 import { absolute, elapsed, formatNum, pretty } from './model'
-import { CheckRow, Dot, Empty, IconButton, Spin, openDialog, useMore } from './ui'
+import { CheckRow, Dot, Empty, IconButton, Spin, useMore } from './ui'
+import { DialogFrame } from './dialog'
 import { useReport } from './useReport'
 import type { App } from './useSpool'
 import type { TeamReport } from './Team'
@@ -53,7 +54,6 @@ export function ProposalView({app,team}:{app:App;team:TeamReport}){
     mounted.current=true
     return ()=>{mounted.current=false}
   },[])
-  useEffect(()=>box.current?openDialog(box.current):undefined,[panel?.kind])
   useEffect(()=>{
     if(manual){selection.current?.focus();selection.current?.select()}
   },[manual])
@@ -181,15 +181,14 @@ export function ProposalView({app,team}:{app:App;team:TeamReport}){
     onClick={e=>{if(e.detail<2)void run(()=>save(exportable))}}>
     <Download size={14}/>{review?'Save verified patch':'Save packet'}</button>
   return <section className="proposals" aria-label="Code proposals">
-    <div className="tmControls">
-      <div><h2>Code proposals</h2><p className="caption">Share selected files with one agent. Verify the response locally.</p></div>
-      <div className="push"/>
+    <div className="filterRow">
+      <span className="push"/>
       <IconButton icon={RefreshCw} text="Refresh proposals" busy={busy} disabled={working} run={refresh}/>
-      <button className="btn primary" disabled={blocked||!agents.length}
+      <button className="btn" disabled={blocked||!agents.length}
         onClick={()=>{setId('');setAgent(agents.length===1?agents[0].id:'');show({kind:'choose'})}}><Plus size={15}/>New proposal</button>
     </div>
     {!panel&&feedback}
-    {!agents.length&&<p className="hint">Add an agent under Members → MCP setup to share code.</p>}
+    {!agents.length&&<p className="hint">To share code, add an agent with MCP setup under Members.</p>}
     {busy&&!data?<Spin text="Reading proposal metadata…"/>:ready&&(!rows.length?
       <Empty icon={FileDiff} title="No proposals yet" body="Choose a trusted mission to preview the goal, files and allowed edits. Nothing is sent automatically."/>:
       <div className="tmList">
@@ -199,12 +198,12 @@ export function ProposalView({app,team}:{app:App;team:TeamReport}){
           return <div className="proposalRow" key={row.id}>
             <div className="tmTitle">
               <b title={row.id}>{row.id}</b>
-              <span className="tmIdentity">{mark?<Brand id={mark} size={18}/>:<Bot size={14}/>}<span>{row.agent}</span></span>
+              <span className="tmIdentity">{mark?<Brand id={mark} size={20}/>:<Bot size={16}/>}<span>{row.agent}</span></span>
             </div>
             <div className="tmTitle">
               <span className={'status '+(row.status==='verified'?'good':row.status==='failed'?'bad':row.status==='submitted'?'blue':'')}>
                 <Dot tone={row.status==='closed'?'dim':''}/>{pretty(row.status)}</span>
-              <small title={absolute(row.created_at)}>{row.source&&source(row.source)+' · '}{elapsed(row.created_at,app.now)}</small>
+              <small title={absolute(row.created_at)}>{row.source&&source(row.source)+', '}{elapsed(row.created_at,app.now)}</small>
             </div>
             <div className="tmControls">
               {(row.status==='offered'||reviewable(row))&&<button className="btn" disabled={blocked||!a}
@@ -217,11 +216,8 @@ export function ProposalView({app,team}:{app:App;team:TeamReport}){
       </div>)}
     {ready&&more(rows.length)}
     {ready&&rows.some(row=>row.status==='checking')&&<p className="caption">Refresh to see whether checks finished. If a check was interrupted, close the proposal and use a new ID.</p>}
-    {panel&&<dialog key={panel.kind} ref={box} aria-label={titles[panel.kind]} className={'tmDialog proposalDialog'+(packet||review?' wide':'')}
-      onCancel={e=>{e.preventDefault();if(!working)show(null)}} onKeyDown={e=>e.stopPropagation()}>
-      <div className="modalContent">
-        <div className="modalTitle"><h2>{titles[panel.kind]}</h2>
-          <IconButton icon={X} text="Dismiss proposal" disabled={working} run={()=>show(null)}/></div>
+    {panel&&<DialogFrame box={box} dialogKey={panel.kind} label={titles[panel.kind]} className={'tmDialog proposalDialog'+(packet||review?' wide':'')}
+      close={()=>show(null)} closeText="Dismiss proposal" disabled={working} title={titles[panel.kind]}>
         <div className="body">
           {feedback}
           {stale?<p role="alert" className="errorBox">The proposal or recipient changed. Dismiss and refresh this list.</p>:<>
@@ -296,7 +292,6 @@ export function ProposalView({app,team}:{app:App;team:TeamReport}){
           </>}
           {panel.kind==='close'&&<button className="btn bad" disabled={disabled} onClick={()=>void run(()=>close(panel.row))}>Close proposal</button>}
         </div>
-      </div>
-    </dialog>}
+    </DialogFrame>}
   </section>
 }

@@ -1,12 +1,12 @@
 //! One operator view. Probe first, then take a single capacity snapshot for
 //! the queue, workers, coupled actions and next-hour estimates.
 use crate::{
-    Permissions, health, holdings, integrations, meter,
+    Permissions, health, holdings, inbox, integrations, meter,
     models::{name, pick},
     pace, queue, report, show, sign_ins,
     spec::{Map, Pool},
     store::{Ledger, now},
-    upkeep,
+    teammates, upkeep,
 };
 use anyhow::Result;
 use serde_json::{Value, json};
@@ -61,7 +61,7 @@ fn guidance(
     if q["unreadable"] != 0 || count(q, "held") > 0 {
         (
             "review",
-            "Inspect held or unreadable jobs with spool queue status before retrying.",
+            "Something waits for you. See what with spool inbox.",
         )
     } else if q["stopping"] == true {
         ("stopping", "The consumer is draining its current claims.")
@@ -184,6 +184,10 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
         &opts.rolling_return,
         &[],
     )?;
+    if opts.refresh {
+        // What went wrong there is said with each of them.
+        let _ = teammates::look(pool, state);
+    }
     let ledger = Ledger::load(state)?;
     let at = now();
     let mut usage = meter::snapshot(pool, &ledger, at, collectors)?;
@@ -309,13 +313,15 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
         "leftover":usage["leftover"],
         "pending_reservations":ledger.pending.len(),"workers":workers,"disabled_workers":disabled,
         "actions":pool.actions,"eligible_actions":actions,"mix":mix,"next":next,"message":message,
-        "updates":upkeep::tools::waiting(state, pool),
+        "updates":upkeep::tools::waiting(state, pool),"teammates":teammates::view(pool, state, at),
     });
     if let Some(failed) = usage.get("failed") {
         snapshot["failed"] = failed.clone();
     }
     snapshot["queue"] = queue;
+    snapshot["inbox"] = inbox::list(pool, state, &snapshot);
     if !opts.jobs {
+        drop(snapshot["queue"]["jobs"].take());
         show::trim(&mut snapshot);
     }
     Ok(snapshot)
@@ -360,6 +366,11 @@ pub fn table(data: &Value) -> String {
             .map(|(count, state)| format!("{count} {state}"))
             .join("   "),
     );
+    match data["inbox"]["entries"].as_array().map_or(0, Vec::len) {
+        0 => {}
+        1 => out += "\nInbox        1 waits for you, see spool inbox",
+        n => out += &format!("\nInbox        {n} wait for you, see spool inbox"),
+    }
     if q["all_counts"] != q["counts"] {
         let all = &q["all_counts"];
         out += &format!(

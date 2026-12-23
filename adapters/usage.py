@@ -32,7 +32,6 @@ if not globals().get("READY"):
     globals().update((key, _runtime[key]) for key in _runtime if not key.startswith("_"))
 
 MAX_BYTES = 2 * 1024 * 1024
-WINDOWS = os.name == "nt"
 
 
 class Reason(Exception):
@@ -51,9 +50,7 @@ def require(condition):
 
 
 def unique(pairs):
-    obj = dict(pairs)
-    require(len(obj) == len(pairs))
-    return obj
+    return unique_pairs(pairs, lambda: require(False))
 
 
 def integer(text):
@@ -62,18 +59,18 @@ def integer(text):
     return int(text)
 
 
-def invalid_constant(_):
-    raise ValueError()
-
-
 def decode(raw):
-    require(len(raw) <= MAX_BYTES)
-    return json.loads(
-        raw.decode("utf-8"),
-        parse_float=Decimal,
+    def invalid():
+        raise ValueError()
+
+    return decode_object(
+        raw,
+        MAX_BYTES,
+        invalid,
+        empty=True,
         parse_int=integer,
-        parse_constant=invalid_constant,
-        object_pairs_hook=unique,
+        parse_float=Decimal,
+        object_only=False,
     )
 
 
@@ -349,47 +346,32 @@ def normalize(data, provider, mappings, limit_id, group, now, *, require_complet
 
 
 def read_codex(child):
-    remaining = MAX_BYTES
+    def parse(raw):
+        frame = decode(raw)
+        require(isinstance(frame, dict))
+        error = frame.get("error")
+        if isinstance(error, dict) and str(error.get("message")).endswith(
+            "authentication required to read rate limits"
+        ):
+            raise Reason("Codex is signed out, or signed in with an API key. Sign in to "
+                         "your plan with codex login.")
+        require("error" not in frame)
+        return frame
 
-    def send(frame):
-        child.stdin.write(json.dumps(frame).encode() + b"\n")
-        child.stdin.flush()
-
-    def receive(expected_id):
-        nonlocal remaining
-        while True:
-            raw = child.stdout.readline(remaining + 1)
-            remaining -= len(raw)
-            require(remaining >= 0 and raw.endswith(b"\n"))
-            frame = decode(raw)
-            require(isinstance(frame, dict))
-            error = frame.get("error")
-            if isinstance(error, dict) and str(error.get("message")).endswith(
-                "authentication required to read rate limits"
-            ):
-                raise Reason("Codex is signed out, or signed in with an API key. Sign in to "
-                             "your plan with codex login.")
-            require("error" not in frame)
-            if "id" not in frame and isinstance(frame.get("method"), str):
-                continue  # Ignore notifications, including their private metadata.
-            require(type(frame.get("id")) is int and frame["id"] == expected_id)
-            require("method" not in frame and isinstance(frame.get("result"), dict))
-            return frame["result"]
-
+    send, ask = rpc_client(
+        child, MAX_BYTES, parse, require, lambda value: json.dumps(value).encode()
+    )
     client = {"name": "spool", "title": "Spool", "version": "1"}
-    send({"method": "initialize", "id": 1, "params": {"clientInfo": client}})
-    receive(1)
-    send({"method": "initialized"})
-    send({"method": "account/rateLimits/read", "id": 2, "params": {}})
-    limits, models = receive(2), {}
+    ask("initialize", 1, {"clientInfo": client})
+    send("initialized")
+    limits, models = ask("account/rateLimits/read", 2, {}), {}
     if os.environ.get("SPOOL_MODELS"):
         # Codex never says in a call which model it uses. Spool starts it without
         # the settings of its user, so it takes the default of this list. The
         # limits count without it.
         with suppress(Exception):
             # Spool's worker always goes to OpenAI, whatever the settings name.
-            send({"method": "model/list", "id": 3, "params": {"modelProvider": "openai"}})
-            for place, row in enumerate(receive(3)["data"]):
+            for place, row in enumerate(ask("model/list", 3, {"modelProvider": "openai"})["data"]):
                 fast = row.get("defaultServiceTier") in ("fast", "priority")
                 uses = {"model": row["model"], "effort": row["defaultReasoningEffort"], "fast": fast, "place": place}
                 levels = [level["reasoningEffort"] for level in row.get("supportedReasoningEfforts") or ()]
@@ -472,7 +454,7 @@ def fetch(provider, timeout):
         if binary is None:
             not_started(provider)
         # The lookup tries the current folder first, which may be untrusted.
-        require(binary and os.path.isabs(binary) and binary.lower().endswith(".exe"))
+        require(os.path.isabs(binary) and binary.lower().endswith(".exe"))
         command[0] = binary
         env["HOME"] = env["HOME"] or os.environ["USERPROFILE"]
         env.update(SYSTEMROOT=os.environ["SYSTEMROOT"], USERPROFILE=env["HOME"])

@@ -1,22 +1,18 @@
-.nowList{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(400px,100%),1fr));gap:0 32px;list-style:none;margin:0;padding:0}
+.nowList{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(440px,100%),1fr));gap:0 32px;list-style:none;margin:0;padding:0}
 .nowList li,.laneNow li{display:flex;align-items:center;gap:4px;min-width:0}
 .nowList li{height:48px}
 .nowList li[aria-hidden]{visibility:hidden}
 .nowCall{flex:1;min-width:0;height:100%;justify-content:flex-start;gap:12px;text-align:left;color:var(--soft);font-weight:430;border-radius:5px}
 /* Who, on what and for how long are three columns. Only a very long name of a model takes more. */
-.agentLabel{flex:none;min-width:168px;max-width:62%;display:flex;align-items:center;gap:8px;color:var(--ink)}
+.agentLabel{flex:none;width:min(54%,232px);display:flex;align-items:center;gap:8px;color:var(--ink)}
 .agentLabel>span:last-child{display:flex;flex-direction:column;min-width:0;line-height:17px}
 .agentLabel b{font-size:13px;font-weight:550;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-.agentLabel small{font-size:12px;color:var(--soft)}
 .nowJob{flex:1;display:flex;align-items:baseline;gap:12px;min-width:0}
-.nowJob>.jobName{flex:1}
 .nowJob>small{flex-shrink:0;color:var(--quiet);font-size:12px}
 .nowList .nowJob{flex-direction:column;gap:0;line-height:17px}
 .nowList .jobName{flex:none}
 .nowCall time{font-weight:550;color:var(--brand)}
-.nowCall:hover .jobName{color:var(--ink)}
 .lanePanel{--names:clamp(136px,26%,232px);border:1px solid var(--rule);border-radius:12px;background:var(--paper)}
-.lanePanel+.caption{margin-top:10px}
 .laneHead,.laneBody{display:grid;position:relative;grid-template-columns:var(--names) minmax(0,1fr) 18px}
 .withNow>div{grid-template-columns:var(--names) minmax(0,1fr) clamp(180px,35%,320px)}
 .laneHead{position:sticky;top:0;z-index:4;border-bottom:1px solid var(--rule);border-radius:12px 12px 0 0;background:var(--paper)}
@@ -24,7 +20,6 @@
 .laneNow li{position:absolute;left:12px;right:8px;height:20px}
 .laneNow .iconButton{width:24px;height:22px}
 .laneNames>div{display:flex;align-items:center;padding:0 8px 0 14px;min-width:0;font-size:13px}
-.laneNames .inlineName{min-width:0}
 .laneNames .inlineName span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .lanePlot{position:relative;border-left:1px solid var(--rule)}
 .lanePlot svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
@@ -57,10 +52,7 @@
 .laneLegend span{display:inline-flex;align-items:center;gap:6px}
 .laneLegend .call{width:14px;height:10px;border-radius:3px}
 .story{list-style:none;margin:0;padding:0;border:1px solid var(--rule);border-radius:12px;background:var(--paper);overflow:hidden}
-.story+.btn{margin-top:10px}
-.story li+li{border-top:1px solid var(--rule)}
 .story li>*{display:flex;align-items:center;gap:11px;width:100%;padding:9px 14px;text-align:left;font-size:13px;font-weight:440;color:var(--text);border-radius:0;white-space:normal}
-.story button:hover{background:var(--hover)}
 .story li>*>span{display:flex;flex-wrap:wrap;align-items:center;gap:3px 6px;min-width:0}
 .story b{font-weight:580;color:var(--ink);overflow-wrap:anywhere}
 .story em{font-style:normal;color:var(--brand)}
@@ -72,10 +64,8 @@
 .storyIcon.bad{color:var(--bad);background:var(--bad-bg)}
 .awake{position:relative;font-size:12.5px;color:var(--soft)}
 .awake summary{display:flex;align-items:center;gap:7px;cursor:pointer;list-style:none;padding:6px 10px;border-radius:8px}
-.awake summary::-webkit-details-marker{display:none}
-.awake summary:hover{background:var(--hover)}
 .awake ul{position:absolute;right:0;z-index:6;min-width:250px;list-style:none;margin:4px 0 0;padding:6px 14px;border-radius:10px;background:var(--float);border:1px solid var(--edge);box-shadow:0 8px 26px #0d1f4426}
 .awake li{display:flex;justify-content:space-between;gap:18px;padding:6px 0}
 @media(max-width:680px){.laneHead,.laneBody{grid-template-columns:48px minmax(0,1fr) 12px}.withNow>div{grid-template-columns:48px minmax(0,1fr) minmax(0,1fr)}.laneNames .inlineName span,.laneNow .iconButton{display:none}
   .nowList{grid-template-columns:minmax(0,1fr)}}
-@media(prefers-reduced-motion:reduce){.lanePlot .call{transition:none}.lanePlot .call.working{animation:none;background-image:none}}
+@media(prefers-reduced-motion:reduce){.lanePlot .call.working{animation:none;background-image:none}}

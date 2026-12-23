@@ -209,20 +209,18 @@ test('jobs that can be told apart are a bead each, and more are one bead for eac
   await expect(page.getByRole('heading',{name:'Live',exact:true,level:1})).toBeVisible()
 })
 
-test('the headline says what goes on, and what needs a person comes first and leads there',async({page})=>{
-  expect([headline(0,3,2),headline(9,1,2),headline(9,3,2),headline(9,0,12),headline(9,0,0)]).toEqual(['No agents yet','1 needs you','3 need you','12 at work','All at rest'])
+test('the headline says what goes on, and gives its place to what needs a person',async({page})=>{
+  expect([headline(0,2),headline(9,12),headline(9,0)]).toEqual(['No agents yet','12 at work','All at rest'])
   const {snapshot:s}=await boot(page), title=page.getByRole('heading',{level:1})
   await expect(title).toHaveText('3 at work')
   // One agent has two of the three jobs.
   await expect(page.getByText('4 agents on 1 computer. 2 working on 3 jobs, 2 ready.')).toBeVisible()
-  await expect(title.getByRole('button')).toHaveCount(0)
-  s.queue.jobs.push({...job('odd-check','claude',false),status:'held'})
-  s.queue.counts.held=1
-  s.workers.codex.signed_out=true
+  await expect(page.getByText('Nothing needs you.')).toBeVisible()
+  s.inbox={done:[],always:[],entries:[{id:'held-odd-check',kind:'held',job:'odd-check',ask:'Try this job again?',why:'The check itself broke.',waiting:1,
+    answers:[{id:'retry',label:'Try again',away:true}]}]}
   await page.getByRole('button',{name:'Refresh usage and probes'}).click()
-  await expect(title).toHaveText('2 need you')
-  await title.getByRole('button').click()
-  await expect(page.locator('table.jobs tbody tr')).toHaveText([/^odd-check/])
+  await expect(title).toHaveText('Try this job again?')
+  await expect(page.getByText('Nothing needs you.')).toHaveCount(0)
 })
 
 test('a job of the loop reads as its kind and its area, and its ID stays in reach',async({page})=>{

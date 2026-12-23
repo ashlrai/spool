@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
 import {
-  ArrowLeft, ArrowRight, ArrowUpRight, BookOpen, Bot, CheckCheck, ChevronRight, Copy, Eye, FileDiff, FileText, Inbox,
-  LockKeyhole, Mail, MessageSquare, Network, Pencil, Plus, RefreshCw, Reply, Search,
-  Play, Send, Trash2, UserRound, Users, X,
+  ArrowLeft, ArrowRight, ArrowUpRight, BookOpen, CheckCheck, ChevronRight, Copy, Eye, FileText, Inbox,
+  LockKeyhole, Mail, MessageSquare, Pencil, Plus, RefreshCw, Reply, Search,
+  Play, Send, Trash2, Users, X,
 } from 'lucide-react'
 import { Brand, identityMark } from './brands'
-import { absolute, elapsed, formatNum, ownName, pretty, soloWriters, targetLabel, targetReady } from './model'
-import { Dot, Empty, IconButton, Spin, openDialog, useMore } from './ui'
+import { MemberMark, memberName } from './members'
+import { absolute, count, elapsed, formatNum, pretty, soloWriters, targetLabel, targetReady } from './model'
+import { Dot, Empty, IconButton, Spin, useMore } from './ui'
+import { DialogFrame } from './dialog'
 import { Markdown } from './Reading'
 import type { App } from './useSpool'
 import { useReport } from './useReport'
@@ -41,19 +43,12 @@ const isExpired=(item:MemoryItem,now:number)=>item.expires_at!=null&&item.expire
 const channel=(id:string)=>id==='cli'?'CLI':id==='api'?'API':id==='grok-bot'?'Grok Bot':pretty(id)
 const pending=(m:Mail)=>m.acknowledged_at==null
 const operator='operator'
-function alias(id:string){
-  if(id===operator)return 'You'
-  if(id==='leader')return 'Leader'
-  if(/^gb-[a-f0-9]{32}$/.test(id))return 'Grok Bot · '+id.slice(3,9)
-  const name=ownName(id)
-  return typeof name==='string'?name:id
-}
+const alias=memberName
 
 function Identity({id,members}:{id:string; members:Map<string,Agent>}){
   const member=members.get(id)
-  const mark=identityMark(member?.provider,member?.worker)
   return <span className="tmIdentity" title={id}>
-    {id===operator?<UserRound size={15}/>:mark?<Brand id={mark} size={20}/>:<Bot size={16}/>}
+    <MemberMark id={id} provider={member?.provider} worker={member?.worker} size={20} fallback={16}/>
     <span>{alias(id)}</span>
   </span>
 }
@@ -114,6 +109,17 @@ function TeamView({app,thread,back}:TeamProps){
   const mac=navigator.platform.includes('Mac')
   const canWrite=report.share_all&&report.agents.some(a=>a.id!==operator)
   const work=page==='mail'&&filter!=='thread'&&report.share_all?workOptions(app,report,members):[]
+  const others=members.size-Number(members.has(operator)), saved=report.memories.length
+  // Each view opens with its answer.
+  const [lead,about]={
+    memory:[saved?count(saved,'memory','memories')+(report.share_all?' for all workers':' for you alone'):report.share_all?'Shared with all workers':'For you alone',
+      report.share_all?'Every member can read them, and through it the provider of its model.':'No agent gets them.'],
+    mail:[inbox?count(inbox,'message')+' for you':'No message waits for you',report.share_all?
+      'What agents on this computer write to each other and to you. You can read all of it.':'Sending is disabled in local-only mode. Review Sharing to enable the mailbox.'],
+    members:[others?count(others,'agent')+' in the team':'No agent in the team yet',report.share_all?
+      'Each can read the memories, and write to you and to the others.':'Each gets the memories once you share them.'],
+    proposals:['Code from your agents','Share selected files with one agent. Verify the response locally.'],
+  }[page]
   function change(view:Page,folder='all'){
     setPage(view);setQuery('');setFilter(folder);setIssue('');setNotice('')
   }
@@ -177,19 +183,26 @@ function TeamView({app,thread,back}:TeamProps){
       </fieldset>
       <button className="btn primary" disabled={disabled} onClick={()=>void save({op:'teamInit',shareAll:share},'Team initialized.')}>
         <Plus size={15}/>Initialize team</button>
-      <p className="caption">After initialization, connect a teammate under Members → MCP setup.
+      <p className="caption">After initialization, connect a teammate with MCP setup under Members.
         Local delivery and code proposals require sharing with all workers.</p>
     </div>:<>
-      <div className="tmHeader">
-        <span className="tmSymbol">{report.share_all?<Users size={20}/>:<LockKeyhole size={19}/>}</span>
-        <div><h2>{report.share_all?'Shared with all workers':'Local memories'}</h2>
-          <p className="caption">{report.share_all?'Every member can read them, and through it the provider of its model.':'You alone can read them. No agent gets them.'}</p>
+      <div className="intro">
+        <div><p className="lead">{lead}</p>
+          <p>{about} {inbox>0&&filter!=='inbox'&&<button className="link" onClick={()=>change('mail','inbox')}>{page==='mail'?'Show only these':count(inbox,'message')+' for you'}</button>}</p>
         </div>
-        <div className="push"/>
-        {inbox>0&&<button className="tmPending" onClick={()=>change('mail','inbox')}><Inbox size={15}/>{inbox} for you</button>}
-        <button className="btn" disabled={working} aria-expanded={scope!==null}
-          onClick={()=>{show(null);setScope(scope===null?report.revision:null)}}>Sharing</button>
-        <IconButton icon={RefreshCw} text="Refresh team metadata" busy={busy} disabled={working} run={()=>void load({op:'team'})}/>
+        <div className="tmActions">
+          {page==='memory'?<button className="btn" disabled={working} onClick={()=>show({kind:'memory'})}>
+            <Plus size={16}/>New memory</button>:page==='mail'?
+            <button className="btn" disabled={working||!canWrite} onClick={()=>show({kind:'message'})}>
+              <Pencil size={16}/>New message</button>:page==='members'&&<>
+            <button className="btn" disabled={disabled||!mac} onClick={()=>void save({op:'teamSync'},'Grok Bot roster checked.')}
+              title={mac?'Read the visible Grok Bot sidebar on this Mac. Only opaque member IDs are recorded.':'The Grok Bot sidebar reader requires macOS.'}>
+              <Brand id="grok-bot" size={20}/>Read Grok Bot roster</button>
+            <button className="btn" disabled={disabled||!!error} onClick={()=>setClient(true)}><Brand id="mcp" size={20}/>MCP setup</button></>}
+          <button className="btn" disabled={working} aria-expanded={scope!==null}
+            onClick={()=>{show(null);setScope(scope===null?report.revision:null)}}>Sharing</button>
+          <IconButton icon={RefreshCw} text="Refresh team metadata" busy={busy} disabled={working} run={()=>void load({op:'team'})}/>
+        </div>
       </div>
       {scope!==null&&<div className="tmSharing">
         <h3>{report.share_all?'Switch to local only?':'Share with all connected workers?'}</h3>
@@ -203,56 +216,45 @@ function TeamView({app,thread,back}:TeamProps){
             {report.share_all?'Keep local':'Share with all workers'}</button>
         </div>
       </div>}
-      <div className="tmTabs" role="group" aria-label="Team views">
-        <button onClick={()=>change('memory')} aria-pressed={page==='memory'}><BookOpen size={15}/>Memories <span>{report.memories.length}</span></button>
-        <button onClick={()=>change('mail')} aria-pressed={page==='mail'}><Mail size={15}/>Local mailbox <span>{report.messages.length}</span></button>
-        <button onClick={()=>change('members')} aria-pressed={page==='members'}><Users size={15}/>Members <span>{members.size}</span></button>
-        {report.share_all&&<button onClick={()=>change('proposals')} aria-pressed={page==='proposals'}><FileDiff size={15}/>Code proposals</button>}
+      <div className="filterRow">
+        <div className="segmented" role="group" aria-label="Team views">
+          <button onClick={()=>change('memory')} aria-pressed={page==='memory'}>Memories <span>{report.memories.length}</span></button>
+          <button onClick={()=>change('mail')} aria-pressed={page==='mail'}>Local mailbox <span>{report.messages.length}</span></button>
+          <button onClick={()=>change('members')} aria-pressed={page==='members'}>Members <span>{members.size}</span></button>
+          {report.share_all&&<button onClick={()=>change('proposals')} aria-pressed={page==='proposals'}>Code proposals</button>}
+        </div>
+        {page!=='proposals'&&<>
+          <span className="push"/>
+          <div className="search"><Search size={16}/>
+            <input value={query} aria-label={'Search '+kind} placeholder={'Search '+kind} onChange={e=>setQuery(e.target.value)}/>
+            {query&&<IconButton icon={X} text="Clear search" run={()=>setQuery('')}/>}
+          </div>
+          {page==='mail'&&<select aria-label="Local mailbox filter" value={filter} onChange={e=>setFilter(e.target.value)}>
+            {thread&&<option value="thread">This Slack thread</option>}
+            <option value="all">All messages</option><option value="inbox">For me</option>
+            <option value="sent">Sent by me</option><option value="pending">Pending</option>
+          </select>}
+          {work.length>0&&<button className="btn" disabled={disabled||!!error}
+            onClick={()=>{setScope(null);show(null);setReview(true)}}>
+            <Play size={16}/>Review worker replies</button>}
+        </>}
       </div>
       {notice&&<p className="tmNotice" role="status"><CheckCheck size={16}/>{notice}
-        {savedThread&&report.share_all&&<button className="link" onClick={()=>back(savedThread)}>View deliveries <ArrowRight size={13}/></button>}</p>}
+        {savedThread&&report.share_all&&<button className="link" onClick={()=>back(savedThread)}>View deliveries</button>}</p>}
       {!report.share_all&&page!=='mail'&&<div className="tmStarter">
-        <span>Connect a teammate under Members → MCP setup. To exchange code proposals, review Sharing first.
+        <span>Connect a teammate with MCP setup under Members. To exchange code proposals, review Sharing first.
           Enabling it also shares existing memories with all workers.</span>
-        {page!=='members'&&<button className="link" onClick={()=>change('members')}>View members <ArrowRight size={13}/></button>}
+        {page!=='members'&&<button className="link" onClick={()=>change('members')}>View members</button>}
       </div>}
       {page==='proposals'?report.share_all&&!error&&<ProposalView app={app} team={report}/>:<>
-      <div className="tmControls">
-        <div className="search"><Search size={15}/>
-          <input value={query} aria-label={'Search '+kind} placeholder={'Search '+kind} onChange={e=>setQuery(e.target.value)}/>
-          {query&&<IconButton icon={X} text="Clear search" run={()=>setQuery('')}/>}
-        </div>
-        {page==='mail'&&<select aria-label="Local mailbox filter" value={filter} onChange={e=>setFilter(e.target.value)}>
-          {thread&&<option value="thread">This Slack thread</option>}
-          <option value="all">All messages</option><option value="inbox">For me</option>
-          <option value="sent">Sent by me</option><option value="pending">Pending</option>
-        </select>}
-        <div className="push"/>
-        {work.length>0&&<button className="btn" disabled={disabled||!!error}
-          onClick={()=>{setScope(null);show(null);setReview(true)}}>
-          <Play size={14}/>Review worker replies</button>}
-        {page==='members'&&<button className="btn primary" disabled={disabled||!!error}
-          onClick={()=>setClient(true)}><Brand id="mcp" size={20}/>MCP setup</button>}
-        {page==='memory'?<button className="btn primary" disabled={working} onClick={()=>show({kind:'memory'})}>
-          <Plus size={15}/>New memory</button>:page==='mail'?
-          <button className="btn primary" disabled={working||!canWrite} onClick={()=>show({kind:'message'})}>
-            <Pencil size={14}/>New message</button>:
-          <button className="btn" disabled={disabled||!mac} onClick={()=>void save({op:'teamSync'},'Grok Bot roster checked.')}>
-            <Brand id="grok-bot" size={20}/>Read Grok Bot roster</button>}
-      </div>
-      {page==='members'&&<div className="tmRoster">
-        <Network size={16}/>
-        {roster?<span><b>Grok Bot · {pretty(roster.state)}</b> · {roster.members} members · {roster.links} links · Hierarchy {pretty(roster.hierarchy).toLowerCase()}
-          {roster.truncated&&' · Partial roster'} · {absolute(roster.observed_at)}</span>:
-          <span>{mac?'Read the visible Grok Bot sidebar on this Mac. Only opaque member IDs are recorded.':'The Grok Bot sidebar reader requires macOS.'}</span>}
-      </div>}
+      {page==='members'&&roster&&<p className="caption">Grok Bot: {roster.members} members, {roster.links} links, hierarchy {pretty(roster.hierarchy).toLowerCase()},
+        {' '}{pretty(roster.state).toLowerCase()}, read {elapsed(roster.observed_at,app.now)}.{roster.truncated&&' Partial roster.'}</p>}
       {page==='mail'&&thread&&filter==='thread'&&<div className="tmControls tmThread">
         <button className="link" onClick={()=>back()}><ArrowLeft size={14}/>Deliveries</button>
         <Brand id="slack" size={20}/><b>{alias(thread.agent)}</b>
-        <span className="caption">{formatNum(mail.length)} {mail.length===1?'reply':'replies'} · {thread.root}</span>
-        <div className="push"/><button className="link" onClick={()=>change('mail','inbox')}>All replies for me</button>
+        <span className="caption">{count(mail.length,'reply','replies')} in {thread.root}</span>
+        <button className="link" onClick={()=>change('mail','inbox')}>All replies for me</button>
       </div>}
-      {page==='mail'&&filter!=='thread'&&<p className="caption">{report.share_all?'What agents on this computer write to each other and to you. You can read all of it.':'Sending is disabled in local-only mode. Review Sharing to enable the mailbox.'}</p>}
       {page==='mail'&&app.snapshot&&Object.keys(app.snapshot.workers).every(id=>id==='search')&&
         <div className="tmStarter">
           <span>{app.snapshot.workers.search?'The offline search worker only solves its practice case.':'This factory has no enabled model.'} To get worker replies, create or open a factory with a local model.</span>
@@ -262,41 +264,37 @@ function TeamView({app,thread,back}:TeamProps){
         title={query?'No matches':page==='memory'?'No memories yet':page==='mail'?'No messages here':'No members yet'}
         body={query?'Try a different name or ID.':page==='memory'?'Save a decision, a constraint or a handoff for later.':
           page==='mail'?canWrite?'Choose another filter or write to a member.':'To send messages, share with all workers and connect a teammate.':'Connect one with MCP setup.'}/>:
-        <div className="tmList">
+        <div className={'tmList '+page}>
           {page==='memory'&&memories.slice(0,shown).map(item=>{
             const expired=isExpired(item,app.now)
             return <button key={item.id} className="tmRow" disabled={working}
               aria-label={(expired?'Review expired memory ':'Read memory ')+item.id}
               onClick={()=>expired?show({kind:'memory',item,forget:true}):void reveal({kind:'memory',item})}>
-              <FileText size={17}/><span className="tmTitle"><b>{item.id}</b>
-                <small>{pretty(item.source)} · {formatNum(item.bytes)} bytes</small></span>
-              <Identity members={members} id={item.author}/>
+              <FileText size={20}/><b>{item.id}</b><Identity members={members} id={item.author}/>
               <span className="tmDate" title={absolute(item.updated_at)}>{expired?'Expired':elapsed(item.updated_at,app.now)}</span>
-              {expired?<LockKeyhole size={15}/>:<Eye size={16}/>}
+              {expired?<LockKeyhole size={16}/>:<ChevronRight size={16}/>}
             </button>
           })}
           {page==='mail'&&mail.slice(0,shown).map(item=>
             <button key={item.id} className="tmRow" disabled={working}
               aria-label={'Read message '+item.id} onClick={()=>void reveal({kind:'message',item})}>
-              {item.relay?<Brand id="slack" size={21}/>:item.reply_to?<Reply size={17}/>:<Mail size={17}/>}
-              <span className="tmTitle"><span className="tmRoute"><Identity members={members} id={item.from}/>
-                <ArrowRight size={14}/><Identity members={members} id={item.to}/></span>
-                <small>{item.receipt?'Verified reply · ':item.relay?'External Slack copy · ':item.job?'Linked job · ':''}{item.id}{item.reply_to?' · Reply to '+item.reply_to:''}</small></span>
+              <span className="tmRoute"><Identity members={members} id={item.from}/>
+                <span className="secondary">to</span><Identity members={members} id={item.to}/></span>
+              <small>{item.relay&&<Brand id="slack" size={16}/>}{item.receipt?'Verified reply ':item.relay?'External Slack copy ':item.job?'Linked job ':''}{item.id}{item.reply_to?', reply to '+item.reply_to:''}</small>
               <span className={'status '+(pending(item)?'blue':'good')}>
                 <Dot tone={pending(item)?'blue':'good'}/>{pending(item)?'Pending':'Acknowledged'}</span>
-              <span className="tmDate" title={absolute(item.at)}>{elapsed(item.at,app.now)}</span><Eye size={16}/>
+              <span className="tmDate" title={absolute(item.at)}>{elapsed(item.at,app.now)}</span><ChevronRight size={16}/>
             </button>)}
           {page==='members'&&agents.slice(0,shown).map(agent=>
             <div className="tmRow" key={agent.id}>
-              <span className="tmTitle"><Identity members={members} id={agent.id}/>
-                <small>{alias(agent.id).toLowerCase()!==agent.id.toLowerCase()&&agent.id+' · '}{pretty(agent.role)}{agent.parent?' · Reports to '+alias(agent.parent):''}</small></span>
-              <span className="tmTitle"><span>{channel(agent.channel)}</span>
-                {agent.worker&&<small>{app.snapshot?.workers[agent.worker]?
-                  <button className="link" onClick={()=>app.open({type:'agent',id:agent.worker!})}>
-                    {agent.worker}<ArrowUpRight size={13}/></button>:agent.worker}</small>}</span>
-              <span className="tmDate">{formatNum(agent.pending)} pending</span>
+              <Identity members={members} id={agent.id}/>
+              <small>{pretty(agent.role)}{agent.parent?', reports to '+alias(agent.parent):''}</small>
+              <span className="tmChannel">{channel(agent.channel)}
+                {agent.worker&&(app.snapshot?.workers[agent.worker]?
+                  <button className="link" onClick={()=>app.open({type:'agent',id:agent.worker!})}>{agent.worker}</button>:<small>{agent.worker}</small>)}</span>
+              <span className="tmDate">{agent.pending>0&&formatNum(agent.pending)+' pending'}</span>
               {agent.id!==operator?<IconButton icon={MessageSquare} text={'Write to '+agent.id} disabled={working||!canWrite}
-                run={()=>show({kind:'message',to:agent.id})}/>:<UserRound size={16}/>}
+                run={()=>show({kind:'message',to:agent.id})}/>:<span/>}
             </div>)}
         </div>}
       {more(total)}
@@ -363,7 +361,6 @@ function TeamDialog({panel,team,working,issue,now,save,show,app,refresh,openRepl
       team.messages.some(root=>root.id===forwarded.root&&root.from===operator&&root.to===m.from&&!root.reply_to)):undefined
   const waiting=!!focusRoute&&app.sending
   const close=()=>{if(!working&&!waiting)show(null)}
-  useEffect(()=>openDialog(dialog.current!),[])
   useEffect(()=>{if(edit)dialog.current?.querySelector<HTMLElement>('[data-focus]')?.focus()},[edit])
   function submit(){
     if(!ready||working||!edit||forget)return
@@ -371,10 +368,7 @@ function TeamDialog({panel,team,working,issue,now,save,show,app,refresh,openRepl
     else save({op:'teamSend',id,text,to,...(reply?{replyTo:reply}:{})},
       slackDraft?'Saved locally for review. Nothing sent to Slack.':'Delivered to '+alias(to)+' in the local mailbox.')
   }
-  return <dialog className="tmDialog" ref={dialog} aria-label={title}
-    onKeyDown={e=>e.stopPropagation()} onCancel={e=>{e.preventDefault();close()}}>
-    <div className="modalContent">
-      <div className="modalTitle"><h2>{title}</h2><IconButton icon={X} text="Close private detail" disabled={working||waiting} run={close}/></div>
+  return <DialogFrame box={dialog} label={title} className="tmDialog" close={close} closeText="Close private detail" disabled={working||waiting} title={title}>
       {recorded?<p role="status" className="hint">Message ID {id} is already in the local mailbox. Close this draft to review its receipt.</p>:
         issue&&<div role="alert" className="errorBox">{issue}</div>}
       {stale?<div role="alert" className="errorBox">This entry changed or expired. Reopen it to read the latest version.</div>:
@@ -443,8 +437,7 @@ function TeamDialog({panel,team,working,issue,now,save,show,app,refresh,openRepl
               onClick={()=>show({kind:'message',to:seen.from,reply:id})}><Reply size={15}/>Reply</button>}
           </>)}
       </div>}
-    </div>
-  </dialog>
+  </DialogFrame>
 }
 
 // This is a plain-text clipboard export. It never opens a conversation,
@@ -729,7 +722,6 @@ function WorkDialog({app,team,items,members,stale,refresh,close,openReply}:WorkP
   const locked=running||!!reading
   const ready=!changed&&!locked&&count>0&&count<=8
   const title=done?'Reply results':failed?'Check your mailbox':running?'Running worker replies':confirm?'Confirm worker replies':'Choose worker replies'
-  useEffect(()=>openDialog(dialog.current!),[])
   async function inspect(id:string){
     if(body?.id===id){setBody(null);return}
     setReading(id);setBody(null)
@@ -763,10 +755,7 @@ function WorkDialog({app,team,items,members,stale,refresh,close,openReply}:WorkP
     }
   }
   const reviewing=!running&&!done&&!failed
-  return <dialog className="tmDialog tmWork" ref={dialog} aria-label={title}
-    onKeyDown={e=>e.stopPropagation()} onCancel={e=>{e.preventDefault();if(!running)close()}}>
-    <div className="modalContent">
-      <div className="modalTitle"><h2>{title}</h2><IconButton icon={X} text="Close worker review" disabled={running} run={close}/></div>
+  return <DialogFrame box={dialog} label={title} className="tmDialog tmWork" close={close} closeText="Close worker review" disabled={running} title={title}>
       <div className="body" key={title}>
         <div className="tmWorkScope">
           <b>{scope.allIn?'All-in access':'Local compute only'}</b>
@@ -825,8 +814,7 @@ function WorkDialog({app,team,items,members,stale,refresh,close,openReply}:WorkP
           <Play size={14}/>Run {count} {count===1?'reply':'replies'}</button>:
           <button className="btn primary" disabled={!ready} onClick={()=>{setBody(null);setConfirm(true)}}>Review selected <ArrowRight size={14}/></button>)}
       </div>
-    </div>
-  </dialog>
+  </DialogFrame>
 }
 
 function WorkSummary({summary:s}:{summary:WorkResult}){

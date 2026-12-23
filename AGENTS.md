@@ -27,8 +27,9 @@ job.
 4. Open a pull request that closes the issue. Say how you know it works and what
    you are not sure of.
 5. Can you write to this repository? Then run `gh pr merge --auto --merge` right
-   after opening it, and go on with the next job. GitHub merges it when `Verified`
-   is green. Nobody has to look at it first. If it is red, a comment names the check
+   after opening it, and go on with the next job. When `Verified` is
+   green, GitHub checks it once more together with what lands before it, and merges
+   it. Nobody has to look at it first. If it is red, a comment names the check
    and the command that repeats it: repair it and push. If you cannot write here,
    one of us merges it.
 

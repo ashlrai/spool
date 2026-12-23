@@ -270,6 +270,9 @@ pub struct Ledger {
     /// Tools and keys that nobody can work with until somebody signs in again.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub signed_out: crate::sign_ins::AllEnded,
+    /// Which version of a tool did a made-up job last, and who did not understand it.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub rehearsed: crate::rehearsal::AllRehearsed,
     /// Computers without room on their disk. Only a running shift knows them.
     #[serde(skip)]
     pub full: std::collections::BTreeSet<String>,
@@ -580,6 +583,9 @@ impl Ledger {
             let r = &pool.resources[key];
             let g = &pool.groups[&r.group];
             ensure!(!self.off.contains(key), "{key} is turned off");
+            if let Some(why) = crate::rehearsal::outgrown(self, pool, key) {
+                anyhow::bail!(why);
+            }
             ensure!(
                 crate::sign_ins::may(self, pool, key, at),
                 "nobody is signed in for {key}"

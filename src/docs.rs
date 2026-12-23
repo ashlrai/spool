@@ -24,7 +24,7 @@ const CHANGELOG: &str = include_str!("../CHANGELOG.md");
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Where to read about the commands that have no page of their name.
-const ELSEWHERE: [(&str, &str); 17] = [
+const ELSEWHERE: [(&str, &str); 18] = [
     ("start", "up init access factories"),
     ("releases", "changelog"),
     ("three-macs", "compute peer"),
@@ -32,6 +32,7 @@ const ELSEWHERE: [(&str, &str); 17] = [
     ("usage", "offers observe"),
     ("integrations", "topology upkeep"),
     ("queue", "service batch"),
+    ("inbox", "ask"),
     ("checks", "check"),
     ("news", "prove"),
     ("live", "activity"),
@@ -44,7 +45,7 @@ const ELSEWHERE: [(&str, &str); 17] = [
         "run plan patch resume settle status doctor schema experiment cycle",
     ),
     ("assistants", "docs community"),
-    ("team", "mcp"),
+    ("team", "mcp teammates"),
 ];
 
 #[derive(clap::Args)]
@@ -935,6 +936,8 @@ mod tests {
             ("stop after eight hours", "queue"),
             ("delete a key", "vault"),
             ("the disk is full", "storage"),
+            ("work overnight", "overnight"),
+            ("claude and codex together", "claude-code-and-codex"),
         ] {
             let places = find(&parts(PAGES), &[], asked).0["places"].to_string();
             assert!(
