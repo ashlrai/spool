@@ -15,16 +15,28 @@ Which name should the option get?
   Its job waits for your answer.
   from claude, job quiet-option, for 12m 0s, 1 job waits
     quiet               spool inbox answer question-0a1b2c3d4e5f 1
+                        It goes on with this.
     silent              spool inbox answer question-0a1b2c3d4e5f 2
+                        It goes on with this.
     You decide          spool inbox answer question-0a1b2c3d4e5f 3
+                        It decides within what it may already do, and says how.
     Say something else  spool inbox answer question-0a1b2c3d4e5f "…"
+                        It goes on with your words.
+  If you do nothing, this job waits. All others go on.
 
-Try this job again?
-  The check itself broke, so nobody knows whether its change is good.
+The check of “Parser errors” broke. Try again?
+  The check itself did not run through, so nobody knows whether the change is good.
   job parser-errors, for 5h 2m, 1 job waits
     Try again  spool inbox answer held-parser-errors 1
+               The next free agent goes on with it.
     Cancel it  spool inbox answer held-parser-errors 2
+               Nobody does this work, and nothing of it is used.
+  If you do nothing, the work waits.
 ```
+
+Each question says why it comes to you, what follows from each answer, and what happens
+if you do nothing. The recommended answer comes first, and for most kinds it says
+why. For five minutes after an answer the app and the phone say what was done.
 
 In the app, the same looks like this:
 
@@ -44,8 +56,9 @@ is settled in another way goes from the list by itself.
 | A [chat app](chat.md#when-something-waits-for-you) | `inbox` says how much waits and of what kind, never what is asked |
 | A terminal | `spool inbox`, and `spool inbox answer ID` with the number of an answer, its name or your own words |
 
-Several of one kind can get the same answer at once. The app and the phone offer that
-below the first of them. In a terminal, put commas between the IDs.
+Several of one kind can get the same answer at once. For jobs, changes and pull requests
+the app and the phone ask once about all of them, and **One by one** opens them. For
+other kinds they offer it below the first. In a terminal, put commas between the IDs.
 
 ## What can wait there
 
@@ -55,7 +68,7 @@ below the first of them. In a terminal, put commas between the IDs.
 | A step of the [leader](lead.md#it-acts) that can cost money, or that nobody can take back | Do it, or no |
 | A job whose check broke, or that needs a file as it was | Try it again, or cancel it |
 | A job from before the pool changed, which nobody takes | Add it again as it was, or cancel it |
-| A job that failed | Let it go, see what happened, or say what should change. With your words an agent starts again |
+| A job that failed | Try it again, drop it, see what happened, or say what should change. With your words an agent starts again |
 | A change that you [sent back](queue.md#send-a-patch-back) | It is good, or say what should still change |
 | A call that broke off | It stopped, so give the job up. Only somebody at the computer can know that. Without an answer the job goes on once the time of the call is up |
 | Jobs that wait while nobody works | Start the agents, or allow new jobs again |
