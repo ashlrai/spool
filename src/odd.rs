@@ -159,12 +159,9 @@ pub(crate) fn each_from<S: AsRef<[u8]> + Send + 'static>(
             return done.send(None);
         }
         let mut odd = Odd::new(5);
-        let mut took = 0;
-        for _ in 0..MANY {
-            if give(odd.text(&valid)) == Some(true) {
-                took += 1;
-            }
-        }
+        let took = (0..MANY)
+            .filter(|_| give(odd.text(&valid)) == Some(true))
+            .count();
         done.send(Some(took))
     });
     let last = || {
