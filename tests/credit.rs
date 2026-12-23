@@ -250,7 +250,7 @@ fn a_credit_gives_its_share_of_a_day_and_a_plan_with_more_time_goes_first() {
 #[test]
 fn a_credit_that_gave_its_share_gets_no_job_of_a_queue_and_no_second_try() {
     let f = Fixture::new();
-    f.plan(3);
+    f.plan(1);
     f.enter("2", now() + 20 * DAY, &[]);
     f.uses(json!([{"model":"claude-opus-5-6","input":1000,"output":10_000}]));
     // Somebody took the share of this day by hand.
@@ -261,15 +261,28 @@ fn a_credit_that_gave_its_share_gets_no_job_of_a_queue_and_no_second_try() {
     let mut mission: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
     mission["attempts"] = json!(2);
     fs::write(&file, mission.to_string()).unwrap();
-    // A second try goes to somebody else, if one may take it.
+    // The plan has one call and gets it wrong. Only the credit could try again.
     fs::write(f.0.path().join("wrong"), "").unwrap();
     let (fine, said) = f.run("twice");
-    assert!(fine, "{said}");
-    assert_eq!((f.left(), f.calls()), (left, 3));
-    for id in ["one", "two"] {
-        assert!(f.cli(&["queue", "add", "mission.json", "--id", id]).0);
-    }
+    assert!(!fine || said["status"] != "verified", "{said}");
+    assert_eq!((f.left(), f.calls()), (left, 2));
+    assert!(f.cli(&["queue", "add", "mission.json", "--id", "later"]).0);
     f.cli(&["queue", "work", "--all-in"]);
-    // The plan had one call left. The other job waits.
-    assert_eq!((f.left(), f.calls()), (left, 4));
+    assert_eq!((f.left(), f.calls()), (left, 2));
+}
+
+#[test]
+fn a_job_that_began_with_a_credit_ends_with_it() {
+    let f = Fixture::new();
+    f.enter("2", now() + 20 * DAY, &[]);
+    f.uses(json!([{"model":"claude-opus-5-6","input":1000,"output":10_000}]));
+    let file = f.0.path().join("mission.json");
+    let mut mission: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    mission["attempts"] = json!(2);
+    fs::write(&file, mission.to_string()).unwrap();
+    // The first try takes the share of the day and is wrong.
+    fs::write(f.0.path().join("wrong"), "").unwrap();
+    let (fine, said) = f.run("twice");
+    assert!(fine && said["status"] == "verified", "{said}");
+    assert_eq!(f.calls(), 2);
 }
