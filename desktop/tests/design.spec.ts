@@ -46,6 +46,8 @@ const all:[name:string,part:string,open:(page:Page)=>Promise<void>][]=[
   ...Object.values(views).map(name=>[name,'main',(page:Page)=>visit(page,name)] as typeof all[number]),
   ['Nothing waits','main',page=>visit(page,'Home')],
   ['Sign-ins','main',then('Connections','Sign-ins')],
+  ['Offers','main',then('Usage','Offers')],
+  ['Offer',dialog,async page=>{await visit(page,'Usage');await press(page,'Offers');await press(page,/^Credits with/)}],
   ['Mailbox','main',then('Shared memory',/^Local mailbox/)],
   ['Members','main',then('Shared memory',/^Members/)],
   ...['New job','Settings','Phone access','Switch factory','Leader order','Choose who answers'].map(name=>[name,dialog,(page:Page)=>visit(page,name)] as typeof all[number]),

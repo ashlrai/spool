@@ -1065,6 +1065,16 @@ impl Bridge {
                     .context("Already checking usage access")?;
                 usage_access::check(&pool_sha256, request.as_deref(), call)
             }
+            Request::OpenOffer { name } => {
+                ws.trusted()?;
+                let known = call(&["offers"])?;
+                let mut offers = known["more"].as_array().into_iter().flatten();
+                let page = offers.find(|offer| offer["name"] == *name);
+                let url = page.and_then(|offer| offer["page"].as_str());
+                let url = url.context("This offer has ended, or does not fit your accounts")?;
+                ensure!(dialog::page(url), "Open {url} yourself");
+                Ok(Value::Null)
+            }
             Request::Offers {
                 refresh,
                 open_usage,
