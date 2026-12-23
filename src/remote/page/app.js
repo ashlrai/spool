@@ -347,6 +347,12 @@ function drawInbox() {
       h('li', { key: x.id }, h('button.line', { key: x.id, onclick: pick(x.id) }, about(x)[0],
         h('span.flow', h('b', parts(x)[0]), h('small', more.length ? more.length + 1 + ' of them' : x.job ? jobName(x.job) : x.since && ago(x.since)))))))), own, told]
 }
+/** What goes on for it. A sign-in with a code says on which page to enter that. */
+function going({ says }) {
+  const page = says.match(/https:\/\/\S+/)?.[0]
+  return [h('p.told', { role: 'status' }, h('i.thinking'), page ? says.replace(page, new URL(page).host) : says),
+    page && h('div.row', h('a.button', { class: 'primary', href: page, target: '_blank', rel: 'noopener noreferrer' }, 'Open the page'))]
+}
 function question(e, same, own) {
   const [ask, rest] = parts(e), [picture, name] = about(e), all = same.map(x => x.id).join()
   // A second tap was meant for the question before. What comes next is the answer to a tap, so nothing covers it.
@@ -365,7 +371,7 @@ function question(e, same, own) {
   return h('section.ask', { key: e.id, 'aria-label': 'Needs you' }, h('h1', { class: rest != null && 'theirs' }, ask), rest && h('p.rest', rest), h('p.soft', e.why),
     h('p.facts', facts.map(x => x && (typeof x === 'string' ? h('span', x) : x))),
     e.failed && h('p.bad', { role: 'alert' }, 'That did not work: ' + e.failed),
-    e.doing ? h('p.told', { role: 'status' }, h('i.thinking'), e.doing.says) : [
+    e.doing ? going(e.doing) : [
       h('div.row', words && write, can.map((a, n) => [press(a, !n && !words && 'primary'),
         a === first && same.length > 1 && h('button', { key: 'all', onclick: give(all, a.id) }, '“' + a.label + '” for all ' + same.length)]), !words && write),
       far && h('p.soft', 'Only at your computer: ' + far + '.'),

@@ -438,6 +438,11 @@ test('what only the computer can do says so, and what cannot be taken back asks 
   list.entries=[{...several[0],doing:{says:'Checking…',since:0}}]
   await soon(page,expect=>expect(inbox.getByRole('status')).toHaveText('Checking…'))
   await expect(inbox.getByRole('region',{name:'Needs you'}).getByRole('button')).toHaveCount(0)
+  // A sign-in with a code goes on where its page is.
+  list.entries=[{...several[0],doing:{says:'Enter AB12-CD34 on https://example.test/device and Spool goes on when you are done.',since:0}}]
+  await soon(page,expect=>expect(inbox.getByRole('status')).toHaveText('Enter AB12-CD34 on example.test and Spool goes on when you are done.'))
+  await expect(inbox.getByRole('link',{name:'Open the page'})).toHaveAttribute('href','https://example.test/device')
+  await pictures('code')
   list.entries=[{...several[0],failed:'it still does not work'}]
   await soon(page,expect=>expect(inbox.getByRole('alert')).toHaveText('That did not work: it still does not work'))
   await expect(button('I signed in')).toBeVisible()

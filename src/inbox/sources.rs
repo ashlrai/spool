@@ -79,9 +79,12 @@ fn sign_in(tool: &str, host: &str, done: String) -> Answer {
     }
     let run = ["access", "--sign-in", tool, "--host", host];
     let doing = "Sign in in the window that opened. Spool goes on when you are done.";
-    Answer::new("signin", "Sign in", &run)
-        .here()
-        .slow(doing, done)
+    let press = Answer::new(SIGN_IN, "Sign in", &run).slow(doing, done);
+    if sign_ins::by_code(tool) {
+        press
+    } else {
+        press.here()
+    }
 }
 
 impl<'a> See<'a> {
