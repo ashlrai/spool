@@ -86,6 +86,12 @@ class OfferReaderTests(unittest.TestCase):
         self.assertEqual(D["parse"](panel, START)["duet"], {})
         self.assertEqual(calls, 0)
 
+    def test_malformed_duet_rows_fail_closed(self):
+        panel = labels()
+        panel["rows"][1][1] = "credit was cut short"
+        with self.assertRaises(ValueError):
+            D["parse"](panel, START)
+
     def test_repeated_parses_reuse_resolved_offer_deadlines(self):
         zone_calls = ts_calls = 0
         orig_zones, orig_ts = D["METER"]["zone_names"], D["METER"]["timestamp"]
