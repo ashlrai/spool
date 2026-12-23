@@ -86,13 +86,22 @@ function readDashboard(source, account, labels, offers) {
     const panel = matches[0];
     const meters = panel.querySelectorAll(meter);
     if (meters.length > 32) return null;
+    // Count meters per ancestor once so unrequested cards do not rescan shared containers.
+    const counts = new Map();
+    for (const bar of meters) {
+      for (let p = bar.parentElement; p && p !== panel; p = p.parentElement) {
+        const n = counts.get(p) || 0;
+        if (n > 1) break;
+        counts.set(p, n + 1);
+      }
+    }
     const found = new Map();
     for (const bar of meters) {
       if (!rendered(bar) || bar.closest(dialog) !== panel) continue;
       let p = bar, pending = false;
       for (let depth = 0; depth < 5; depth++) {
         p = p.parentElement;
-        if (!p || p === panel || p.querySelector(unsafe) || p.querySelectorAll(meter).length !== 1) break;
+        if (!p || p === panel || counts.get(p) !== 1 || p.querySelector(unsafe)) break;
         if (!rendered(p)) continue;
         const lines = p.innerText.split(/\r?\n/).map(clean);
         const keys = lines.filter(line => names.includes(line));

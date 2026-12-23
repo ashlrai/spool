@@ -370,3 +370,42 @@ test("reject grant tables paginated by a form button or padded aria-label", () =
   t.children.push(foot);
   assert.equal(run("openai", [button(), t]), null);
 });
+
+test("Claude usage counts meters once instead of rescanning the dialog per meter", () => {
+  const card = ([key, amount, reset]) => element("div", {}, [
+    element("div", {}, [element("div", { role: "meter", "aria-valuetext": amount })]),
+  ], [key, reset].join("\n"));
+  const cards = [
+    card(week),
+    ...Array.from({ length: 20 }, (_, i) => card(["Other " + i, "10% used", week[2]])),
+  ];
+  const list = element("div", {}, cards);
+  const dialog = element("section", { role: "dialog" }, [
+    element("h2", {}, [], "Usage"),
+    list,
+  ]);
+  let meterScans = 0, unsafeScans = 0;
+  const origList = list.querySelectorAll;
+  list.querySelectorAll = function (selector) {
+    if (selector.includes("meter")) meterScans++;
+    if (selector.includes("input")) unsafeScans++;
+    return origList.call(this, selector);
+  };
+  let cardMeterScans = 0;
+  const origCard = cards[0].querySelectorAll;
+  cards[0].querySelectorAll = function (selector) {
+    if (selector.includes("meter")) cardMeterScans++;
+    return origCard.call(this, selector);
+  };
+  assert.deepEqual(run("claude", [dialog]), [week]);
+  assert.equal(meterScans, 1);
+  assert.equal(unsafeScans, 0);
+  assert.equal(cardMeterScans, 1);
+
+  const shared = element("div", {}, [
+    element("div", { role: "meter", "aria-valuetext": week[1] }),
+    element("div", { hidden: "" }, [element("div", { role: "meter", "aria-valuetext": daily[1] })]),
+  ], [week[0], week[2]].join("\n"));
+  const mixed = element("section", { role: "dialog" }, [element("h2", {}, [], "Usage"), shared]);
+  assert.equal(run("claude", [mixed]), null);
+});
