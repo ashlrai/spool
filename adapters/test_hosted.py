@@ -554,6 +554,17 @@ class Fixture(unittest.TestCase):
         with self.assertRaisesRegex(hosted.Stop, "unsafe_output"):
             hosted.destination(args)
 
+    def test_inventory_resolves_codex_binary_once(self):
+        args = SimpleNamespace(model=MODEL, environment=None)
+        with patch.object(hosted, "codex_binary", return_value=self.pool) as codex, \
+                patch.object(hosted, "executable", side_effect=hosted.Stop("cli_unavailable")), \
+                patch.object(hosted, "describe", return_value=dict(supported=True)), \
+                patch.object(hosted, "picker", return_value=(True, None)) as picker:
+            report = hosted.inventory(args)
+        self.assertTrue(report["providers"]["codex"]["model_listed"])
+        self.assertEqual(codex.call_count, 1)
+        self.assertEqual(picker.call_args.args[0], self.pool)
+
 
 @unittest.skipIf(os.name == "nt", "POSIX shebang fixtures")
 class Process(unittest.TestCase):
