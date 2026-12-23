@@ -232,7 +232,7 @@ spool offers --refresh --open-usage --all-in --redeem-free
 ```
 
 It presses the button only if it says that it is free and if three things held at both
-readings: the week was used up (or begun, with the offer ending within 30 minutes), Spool
+readings: the week was used up (or begun, with the offer ending within an hour), Spool
 had nothing running on Claude, and the page agreed with Claude Code's own report. If the
 week starts over by itself within five minutes, it waits. It tries once.
 `.spool/offers` remembers that, so never delete files there to try again.

@@ -16,7 +16,9 @@ mod table;
 pub(crate) use table::look;
 
 const VALID: u64 = 900;
-const FINAL_WINDOW: u64 = 1800;
+/// So long before an offer ends it is taken with what is left of the week. Until then two
+/// readings have to agree while nothing runs on Claude, and some readings fail.
+const FINAL_WINDOW: u64 = 3600;
 const WEEK: &str = "claude-week";
 /// Written by each check that may take a free reset, so nobody is asked to.
 const OWN: &str = "resets-by-itself";
