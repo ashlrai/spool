@@ -990,6 +990,28 @@ fn matching_stays_within_the_window_of_each_match() {
     );
 }
 
+#[test]
+fn an_empty_target_does_not_match_an_unnamed_control() {
+    let close = view::Part {
+        role: "Button".into(),
+        kind: "CloseButton".into(),
+        does: vec!["Press".into()],
+        ..Default::default()
+    };
+    let window = view::Part {
+        role: "Window".into(),
+        name: "Shop".into(),
+        kids: vec![close],
+        ..Default::default()
+    };
+    let look = view::Look {
+        windows: vec![window],
+        ..Default::default()
+    };
+    let view = view::View::new(look, 200);
+    assert!(view.target("").unwrap().is_none());
+}
+
 /// A shop with a field, a password, a popup, a button, a text, a page, a list
 /// that is longer than what one look reads, and a second window.
 #[cfg(target_os = "macos")]

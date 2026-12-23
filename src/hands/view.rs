@@ -689,6 +689,9 @@ impl View {
 
     /// The one control an agent means, if it is here and can be used.
     pub fn target(&self, target: &str) -> Result<Option<&Line>> {
+        if target.is_empty() {
+            return Ok(None);
+        }
         let name = || quote(target, 80);
         let last = format!(" > {target}");
         let means = |l: &&Line| match target.starts_with('@') {
