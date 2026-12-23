@@ -197,7 +197,10 @@ impl Names {
         let name = known.first().filter(|_| known.len() == 1)?;
         // A plain word is right as it was said, or was only meant as a word.
         let plain = !core.contains(' ')
-            && name.chars().skip(1).all(|c| c.is_lowercase() || c.is_numeric())
+            && name
+                .chars()
+                .skip(1)
+                .all(|c| c.is_lowercase() || c.is_numeric())
             && fold(name) == fold(core);
         // Paths, links and addresses mean what they say. Between two words
         // there is only a space.
