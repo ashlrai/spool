@@ -26,6 +26,13 @@ Try this job again?
     Cancel it  spool inbox answer held-parser-errors 2
 ```
 
+In the app, the same looks like this:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/inbox-dark.svg">
+  <img src="images/inbox.svg" alt="A question in large letters: Should the export keep the old column names? Below it stands what the agent would do, that its job waits, and who asks. The buttons say Keep both, Only the new ones, You decide and Say something else.">
+</picture>
+
 What is too late within an hour comes first, then what most jobs wait for. A thing that
 is settled in another way goes from the list by itself.
 

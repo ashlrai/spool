@@ -31,6 +31,8 @@
 .doc picture img {display: block; max-width: 100%; height: auto; border: 1px solid var(--line); border-radius: 12px}
 /* The window of the app, so that the text keeps its place while the picture loads. */
 .doc picture img:not([width]) {width: 100%; aspect-ratio: 8 / 5}
+/* A part of the app, drawn on the page itself. */
+.doc picture img[src$='.svg'] {border: 0; border-radius: 0; aspect-ratio: auto}
 .doc dl {display: grid; grid-template-columns: minmax(0, 13em) minmax(0, 1fr); gap: 14px 28px; margin: 0}
 .doc dt {font-weight: 600}
 .doc dd {margin: 0; color: var(--soft)}
@@ -63,6 +65,9 @@
   .pages [aria-current]::before {top: 16px}
 }
 @media (max-width: 600px) {
+  /* A wide one keeps its text readable, and moves under the finger. */
+  .doc picture:has(img[src$='.svg']:not([width])) {margin-right: -20px; overflow: auto hidden}
+  .doc picture img[src$='.svg']:not([width]) {width: 760px; max-width: none}
   .doc .copy pre {padding-right: 18px}
   .doc .copy .button {display: none}
 }

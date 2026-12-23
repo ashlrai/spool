@@ -38,8 +38,8 @@ shows what is left in **Resources → Usage**, and whether it lasts at the pace 
 An old reading is pale there.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="images/usage-dark.webp">
-  <img src="images/usage.webp" alt="The Usage page of the app. Two spools show what is left of a plan, one for its window of a few hours and one for its week, and when each starts over.">
+  <source media="(prefers-color-scheme: dark)" srcset="images/spools-dark.svg">
+  <img src="images/spools.svg" alt="Spools of thread, one for each limit of the plans and credits in the factory that builds Spool. A full spool has all of its limit left, a thin one little, and an empty one shows its bare core. Beside each stands what is left, when it starts over and whether it lasts until then.">
 </picture>
 
 A **window** is one limit, such as a week. The percentage comes from the provider. A
