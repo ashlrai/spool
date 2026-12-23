@@ -210,6 +210,7 @@ impl Receipt {
         let pool_was = pools.find(|e| e.event == "pool_changed").unwrap_or(first);
         ensure!(
             first.event == "plan"
+                && first.detail.pool_sha256.as_deref().is_some_and(digest)
                 && pool_was.detail.pool_sha256.as_ref() == Some(&self.pool_sha256)
         );
         let mut calls: Vec<Call> = Vec::new();
@@ -230,6 +231,7 @@ impl Receipt {
             let d = &event.detail;
             match event.event.as_str() {
                 "pool_changed" => {
+                    ensure!(d.pool_sha256.as_deref().is_some_and(digest));
                     active = d
                         .pool_sha256
                         .as_deref()

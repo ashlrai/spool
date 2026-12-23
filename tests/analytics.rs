@@ -1049,3 +1049,46 @@ fn pool_changed_keeps_earlier_dispatches_on_their_previous_pool() {
     assert_eq!(r["groups"]["pre_move"]["units"], 7);
     assert_eq!(r["groups"]["local"]["units"], 1);
 }
+
+#[test]
+fn rejects_malformed_pool_digests_in_plan_and_pool_changed_events() {
+    let p = Fleet::new();
+    let mut bad_plan = record(
+        "bad_plan",
+        &p.current,
+        p.now,
+        vec![
+            ("pool_changed", json!({"pool_sha256":p.current})),
+            (
+                "dispatch",
+                json!({"step":1,"role":"writer","workers":["a"],"units":1}),
+            ),
+            ("reply", json!({"step":1,"role":"writer","worker":"a"})),
+            ("joined", json!({"step":1,"role":"writer"})),
+        ],
+    );
+    bad_plan["events"][0]["detail"]["pool_sha256"] = json!("not-a-digest");
+    p.save("bad_plan", &bad_plan);
+
+    let bad_change = record(
+        "bad_change",
+        &p.current,
+        p.now,
+        vec![
+            ("pool_changed", json!({"pool_sha256":"not-a-digest"})),
+            ("pool_changed", json!({"pool_sha256":p.current})),
+            (
+                "dispatch",
+                json!({"step":1,"role":"writer","workers":["a"],"units":1}),
+            ),
+            ("reply", json!({"step":1,"role":"writer","worker":"a"})),
+            ("joined", json!({"step":1,"role":"writer"})),
+        ],
+    );
+    p.save("bad_change", &bad_change);
+
+    let r = p.analytics(&[]);
+    assert_eq!(r["coverage"]["unreadable"], 2);
+    assert_eq!(r["coverage"]["records"], 0);
+    assert_eq!(r["workload"]["calls"], 0);
+}
