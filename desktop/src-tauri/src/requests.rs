@@ -223,6 +223,7 @@ pub enum Request {
     PrivacySettings {},
     /// How large the window draws everything, in percent.
     TextSize {
+        #[allow(dead_code)] // The desktop_test harness has no window.
         percent: u16,
     },
     /// Whether Spool shows in the menu bar. Without `on` it only asks.
