@@ -21,7 +21,7 @@ export function nativeBridge(root:string,extra:Record<string,string>={}) {
   // part of a test. Windows env names ignore case. What a test builds goes with it.
   // An agent that runs the tests stands for a person in them.
   const env={...Object.fromEntries(Object.entries(process.env).filter(([key])=>!/^SPOOL_(SLACK_TOKEN|WORKER)$|_API_KEY$/i.test(key))),
-    XDG_CACHE_HOME:join(root,'..','cache'),XDG_CONFIG_HOME:join(root,'..','config')}
+    XDG_CACHE_HOME:join(root,'..','cache'),XDG_CONFIG_HOME:join(root,'..','config'),SPOOL_TEST_NOTIFY:join(root,'macos')}
   const child=spawn(bridge,[],{cwd:root,env:{...env,SPOOL_TEST_ENGINE:engine,...extra},stdio:['pipe','pipe','inherit']})
   const pending=new Map<number,Ticket>()
   let seq=0,closing=false

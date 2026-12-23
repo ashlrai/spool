@@ -132,6 +132,10 @@ fn page(result: &Value, width: usize) -> String {
     };
     page.lay(result, 0);
     let mut out = page.out.trim_matches('\n').to_owned();
+    // What matters most, in a sentence.
+    if let Some(says) = result["says"].as_str() {
+        out.insert_str(0, &format!("{says}\n\n"));
+    }
     if out.is_empty() {
         out = "Nothing yet.".into();
     }
