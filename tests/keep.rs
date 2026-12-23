@@ -616,6 +616,25 @@ fn any_command_brings_the_next_release_and_nobody_waits_for_it() {
 }
 
 #[test]
+fn a_pool_from_a_newer_spool_says_so_and_does_not_hold_the_update_up() {
+    let computer = Computer::new();
+    let tool = computer.tool("home");
+    computer.factory(None);
+    let path = computer.path("pool.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    pool["from_later"] = json!({});
+    fs::write(&path, pool.to_string()).unwrap();
+    computer.release();
+    let said = computer.run(&tool, &["--pool", "pool.json", "status"]);
+    let said = String::from_utf8(said.stderr).unwrap();
+    let why = format!("Spool {OLD} does not know `from_later` in line 1.");
+    assert!(said.contains(&why), "{said}");
+    assert!(said.contains("with `spool upkeep self update`"), "{said}");
+    computer.json(&tool, &["--pool", "pool.json", "upkeep", "self", "update"]);
+    assert_eq!(version(&tool), newer());
+}
+
+#[test]
 fn whoever_turns_it_off_is_left_alone_for_good() {
     for by_variable in [true, false] {
         let computer = Computer::new();

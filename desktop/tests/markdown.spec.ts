@@ -90,6 +90,22 @@ test('a reply reads as a document, and nothing in it can run',async({page,native
   await shot(page,'markdown-reply')
 })
 
+test('a line for each plan stays a line, and wrapped text flows',async({page,native})=>{
+  createFleet(native.root)
+  const plans=['First plan: 10% of the weekly limit is left, and it starts over in two days. '+'What is unused then is lost. '.repeat(2).trim(),
+    'Second plan: 36% of the weekly limit is left, and it starts over in four days.','Third plan: off.']
+  const wrapped=['This text was wrapped by hand at about eighty letters, as an editor does it,','so its lines are one sentence and flow together.']
+  writeFileSync(join(native.root,'answer.md'),plans.join('\n')+'\n\n'+wrapped.join('\n'))
+  await native.trust()
+  await native.load(page)
+  await page.getByLabel('Message the leader').fill('What is left?')
+  await page.getByRole('button',{name:'Send message'}).click()
+  const parts=page.locator('.answer p')
+  await expect(parts.first().locator('br')).toHaveCount(2)
+  await expect(parts.nth(1)).toHaveText(wrapped.join(' '))
+  await expect(parts.nth(1).locator('br')).toHaveCount(0)
+})
+
 test('a long reply opens in a reading view with an outline',async({page,native,context})=>{
   await clipboard(context)
   createFleet(native.root)

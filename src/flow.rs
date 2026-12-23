@@ -2,6 +2,7 @@
 //! that is the longest. The loop writes a line for each change that arrives, as
 //! the records alone do not say when it was sent and what it waited for there.
 pub(crate) mod places;
+pub(crate) mod requests;
 
 use crate::{
     spec::Map,
@@ -204,22 +205,23 @@ pub(crate) fn report(state: &Path) -> Value {
     let Some(arrived) = last.last() else {
         return Value::Null;
     };
-    let part = way["parts"].as_array().into_iter().flatten();
-    let part = part.max_by_key(|row| row["mean_ms"].as_u64());
-    if let Some(part) = part {
-        let ms = |row: &Value| long(row["mean_ms"].as_u64().unwrap_or(0));
-        way["says"] = json!(format!(
-            "A change takes {} from the idea to {}. The longest part is {}, {}.",
-            ms(&way),
-            arrived.to,
-            part["what"].as_str().unwrap_or_default(),
-            ms(part)
-        ));
-        way["from"] = json!(format!(
-            "The average of {} in the last day",
-            many(last.len() as u64, "change")
-        ));
+    let ms = |row: &Value| long(row["mean_ms"].as_u64().unwrap_or(0));
+    let mut says = format!(
+        "A change takes {} from the idea to {}.",
+        ms(&way),
+        arrived.to
+    );
+    let parts = way["parts"].as_array().into_iter().flatten();
+    // None has a part to name if all of them were there within a second.
+    if let Some(part) = parts.max_by_key(|row| row["mean_ms"].as_u64()) {
+        let what = part["what"].as_str().unwrap_or_default();
+        says += &format!(" The longest part is {what}, {}.", ms(part));
     }
+    way["says"] = says.into();
+    way["from"] = json!(format!(
+        "The average of {} in the last day",
+        many(last.len() as u64, "change")
+    ));
     way["day_before"] = day(&before);
     way
 }
@@ -308,5 +310,16 @@ mod tests {
             json!({"job":"two", "area":"docs", "ms":1_200_000})
         );
         assert_eq!(said["day_before"]["longest"], "sending");
+    }
+
+    #[test]
+    fn a_change_that_arrived_within_a_second_has_a_sentence_too() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("queue")).unwrap();
+        let line = json!({"job":"one", "area":"code", "to":"main", "at":now(), "took":{}});
+        std::fs::write(dir.path().join(FILE), format!("{line}\n")).unwrap();
+        let said = report(dir.path());
+        assert_eq!(said["changes"], 1);
+        assert_eq!(said["says"], "A change takes 0 ms from the idea to main.");
     }
 }
