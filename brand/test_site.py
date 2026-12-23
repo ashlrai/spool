@@ -53,12 +53,27 @@ unittest.addModuleCleanup(ROOM.cleanup)
 REPO = Path(ROOM.name).resolve() / "repo"
 for part in ("site", "docs", "skills/spool"):
     shutil.copytree(ROOT / part, REPO / part, ignore=shutil.ignore_patterns("out"))
-for part in ("README.md", "CHANGELOG.md", "desktop/src/markdown.mjs"):
+for part in ("README.md", "desktop/src/markdown.mjs"):
     (REPO / part).parent.mkdir(parents=True, exist_ok=True)
     shutil.copy(ROOT / part, REPO / part)
+RELEASE = json.loads((SITE / "release.json").read_text())
 # One version is not out yet, and there were many before.
-LOG = (ROOT / "CHANGELOG.md").read_text().replace("\n## v", "\n## v99.0.0 (2030-01-01)\n\nNot yet.\n\n## v", 1) + "".join(
-    f"\n## v0.0.{n} (2025-01-01)\n\n[Gone](https://github.com/ashlrai/spool/blob/v0.0.{n}/docs/gone.md).\n" for n in range(40, 0, -1))
+LOG = f"""# Changelog
+
+What is new in each version.
+
+## v99.0.0 (2030-01-01)
+
+Not yet.
+
+## v{RELEASE["version"]} (2026-01-02)
+
+It is better.
+
+### New
+
+- **More.** [How to connect a phone]({CODE.replace("main", "v" + RELEASE["version"])}docs/phone.md)
+""" + "".join(f"\n## v0.0.{n} (2025-01-01)\n\n[Gone]({CODE.replace('main', f'v0.0.{n}')}docs/gone.md).\n" for n in range(40, 0, -1))
 (REPO / "CHANGELOG.md").write_text(LOG)
 
 
@@ -77,7 +92,6 @@ git(REPO, 3, "switch", "--quiet", "main")
 git(REPO, 3, "merge", "--quiet", "--no-ff", "--no-edit", "other")
 change(4, "docs/live.md", "\n## Again\n\nFirst.\n\n## Again\n\n[Second](#again-1).\n", "Say it twice\n\nWritten-By: codex")
 OUT = build(REPO)
-RELEASE = json.loads((SITE / "release.json").read_text())
 
 
 class Page(HTMLParser):
@@ -140,7 +154,9 @@ class Site(unittest.TestCase):
                     self.leads_somewhere(attrs["content"], page)
 
     def test_every_page_says_what_it_is(self):
-        self.assertEqual(len(LISTED), len(list((ROOT / "docs").glob("*.md"))) + 3)
+        # A page of `docs` is here as soon as the index lists it, and `tests/docs.py` asks for that.
+        listed = set(re.findall(r"\]\(([\w-]+)\.md", (ROOT / "docs/README.md").read_text()))
+        self.assertEqual(LISTED.keys(), {"/", "/agents", "/changelog", "/docs", *(f"/docs/{name}" for name in listed)})
         for words in ("title", "about"):
             found = {}
             for address, page in LISTED.items():
@@ -371,7 +387,8 @@ class Site(unittest.TestCase):
     def test_the_words_are_plain(self):
         for name, text in [(p.name, "".join(p.text)) for p in PAGES.values()] + [("llms.txt", (OUT / "llms.txt").read_text())]:
             # The documentation shows with an arrow where a menu leads.
-            self.assertEqual(re.findall("[\u2013\u2014\u00b7]" if "docs" in name else "[\u2013\u2014\u00b7\u2192]", text), [], name)
+            self.assertEqual(re.findall("[\u2013\u2014\u00b7]" if "docs" in name else "[\u2013\u2014\u00b7\u2192]", text), [],
+                             f"{name}: write a full stop, a comma or a new sentence in place of these")
 
     def test_every_page_installs_it_with_a_line_that_is_tried_everywhere(self):
         tried = {line for system in (newcomer.UNIX, newcomer.WINDOWS) for line in system if "https://" in line}

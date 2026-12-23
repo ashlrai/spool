@@ -67,7 +67,7 @@ somebody else's data, and messages in their name.
 | `site/` | The website. `node site/build.mjs` makes it, and a page from each file in `docs/`. |
 | `tests/`, `adapters/test_*.py`, `desktop/tests/` | One file for each subject. |
 | `checks.json` | Every check, what it needs and how to run it. |
-| `docs/` | One page for each subject. |
+| `docs/` | One page for each subject. A new one needs its line in `docs/README.md`, and nothing else. |
 | `CHANGELOG.md` | What is new, for people. A release [writes its own entry](docs/releases.md#say-what-is-new). |
 
 ## How it is written
