@@ -101,7 +101,7 @@ fn each_is_what_it_left_on_github() {
     let before = place.run(&["teammates"]).unwrap();
     assert_eq!(
         before["teammates"]["dot"],
-        json!({"kind":"chatgpt-dot","state":"unseen","open":[]})
+        json!({"kind":"chatgpt-dot","name":"OpenAI Dot","mark":"chatgpt-dot","state":"unseen","open":[]})
     );
 
     let mut copy = pull(9, "duet/more", "OPEN", MINUTE);
@@ -117,7 +117,7 @@ fn each_is_what_it_left_on_github() {
     let states = ["dot", "instinct", "bots", "dev", "duet", "old"].map(|name| pick(name, "state"));
     assert_eq!(
         json!(states),
-        json!(["working", "waits", "free", "working", "unseen", "unseen"])
+        json!(["working", "waits", "idle", "working", "unseen", "unseen"])
     );
     // The merge of somebody else a moment ago is nothing the dot did.
     assert_eq!(pick("dot", "seen"), "Pushed to #5");
@@ -178,7 +178,7 @@ fn a_file_of_its_own_is_a_sign_too_and_the_app_gets_it() {
     let duet = &with["teammates"]["duet"];
     assert_eq!(
         (&duet["state"], &duet["seen"]),
-        (&json!("free"), &json!("Wrote in its file"))
+        (&json!("idle"), &json!("Wrote in its file"))
     );
     assert!(
         !place.root().join("asked").exists(),
@@ -186,6 +186,28 @@ fn a_file_of_its_own_is_a_sign_too_and_the_app_gets_it() {
     );
     // No job depends on who else is there.
     assert_eq!(with["pool_sha256"], without["pool_sha256"]);
+}
+
+#[test]
+fn one_of_the_table_has_its_name_and_mark_and_any_other_brings_its_own() {
+    let project = "acme/app";
+    let place = Place::new(json!({
+        "dot":{"kind":"chatgpt-dot","project":project},
+        "helper":{"kind":"grok-bot","name":"Night shift","project":project},
+        "scout":{"kind":"my-own","name":"Scout","mark":"github","project":project},
+        "plain":{"kind":"my-own","project":project}
+    }));
+    let now = place.run(&["teammates"]).unwrap();
+    let of = |id: &str| {
+        (
+            now["teammates"][id]["name"].clone(),
+            now["teammates"][id]["mark"].clone(),
+        )
+    };
+    assert_eq!(of("dot"), (json!("OpenAI Dot"), json!("chatgpt-dot")));
+    assert_eq!(of("helper"), (json!("Night shift"), json!("grokbot")));
+    assert_eq!(of("scout"), (json!("Scout"), json!("github")));
+    assert_eq!(of("plain"), (Value::Null, Value::Null));
 }
 
 #[test]
@@ -202,6 +224,14 @@ fn a_pool_says_where_each_can_be_seen() {
             "before the slash",
         ),
         (json!({"kind":"instinct","file":"outbox.md"}), "full path"),
+        (
+            json!({"kind":"mine","project":"acme/app","name":"Two\nlines"}),
+            "one line",
+        ),
+        (
+            json!({"kind":"mine","project":"acme/app","mark":"../logo"}),
+            "identifier",
+        ),
         (
             json!({"kind":"instinct","project":"acme/app","connected":true}),
             "connected",

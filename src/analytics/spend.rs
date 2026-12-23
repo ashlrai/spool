@@ -155,7 +155,7 @@ impl Spend {
                 };
                 let price = |name| cost(&used, call.at).map(|n| Some((name, n)));
                 let price = match (call.route.billing.as_deref(), tokens) {
-                    // A computer of your own takes no money for a token.
+                    // Nobody sends a bill for a token of your own computer.
                     (Some("local"), _) => Ok(None),
                     (_, None) => Err("The tool told nothing.".into()),
                     _ if !split => Err("The tool told only a total.".into()),
@@ -257,7 +257,8 @@ impl Spend {
         each(sums, "landed")
     }
 
-    pub(super) fn report(mut self, state: &Path, all: bool) -> Value {
+    /// For a person. Empty where nothing cost money.
+    pub(super) fn summary(&self) -> String {
         let mut lost = Sums::new();
         for outcome in LOST {
             add(
@@ -276,7 +277,11 @@ impl Spend {
             let calls = self.total["calls"];
             summary.push(format!("Without a price: {n} of {calls} calls."));
         }
+        summary.join(" ")
+    }
 
+    pub(super) fn report(mut self, state: &Path, all: bool) -> Value {
+        let summary = self.summary();
         let tables = [&mut self.accounts, &mut self.jobs, &mut self.outcomes];
         let rows = tables.into_iter().flat_map(|table| table.values_mut());
         let rows = rows.chain(self.models.values_mut());
@@ -303,7 +308,7 @@ impl Spend {
             sums
         });
         json!({
-            "summary": summary.join(" "),
+            "summary": summary,
             "total": self.total,
             "accounts": self.accounts,
             "models": models.collect::<Vec<_>>(),

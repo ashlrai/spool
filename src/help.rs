@@ -31,7 +31,7 @@ const GROUPS: [(&str, &str); 9] = [
     ),
     (
         "Improve",
-        "improve check prove news upkeep changelog experiment cycle community",
+        "improve check prove news upkeep changelog experiment cycle community contribute",
     ),
     ("Keys and accounts", "vault account as"),
     ("Computers", "compute storage peer"),
@@ -541,6 +541,7 @@ spool check --only unit,lint
 spool check --list
 spool prove --original ../before --test-file test_app.py -- python3 -m unittest
 spool news check
+spool news advisories package-lock.json
 spool news status
 spool news read --resource claude --all-in --live
 spool news improve FINDING --mission mission.json --test-file test_app.py
@@ -566,6 +567,7 @@ spool community prompt alias-3
 spool community prepare alias-3 pilot --practice
 spool community check case.json
 spool community export first --out replay.json
+spool contribute OWNER/REPO -- python3 -m unittest
 spool vault set OPENAI_API_KEY
 spool vault run -- claude
 spool vault list

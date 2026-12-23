@@ -127,6 +127,18 @@
     }
   },
   {
+    "page": "https://dev.meta.ai/docs/pricing-rate-limits",
+    "read": "2026-12-22",
+    "models": {
+      "muse-wonder-1.0": [{"input": 4, "cached": 0.2, "output": 20}],
+      "muse-spark-1.3": [{"input": 1.25, "cached": 0.15, "output": 4.25}],
+      "muse-spark-1.2": [{"input": 1.25, "cached": 0.15, "output": 4.25}],
+      "muse-spark-1.1": [{"input": 1.25, "cached": 0.15, "output": 4.25}],
+      "muse-ember-1.1": [{"input": 0.07, "cached": 0.002, "output": 0.35}],
+      "muse-ember-1.0": [{"input": 0.1, "cached": 0.004, "output": 0.5, "long": {"over": 200000, "input": 3, "output": 3}}]
+    }
+  },
+  {
     "page": "https://docs.z.ai/guides/overview/pricing",
     "read": "2026-12-22",
     "models": {

@@ -28,7 +28,8 @@ const today:Record<string,Partial<Record<Rule,number>>>={
   Updates:{size:12, weight:1, distance:29},
 }
 /** What the factory says otherwise in a view. */
-const others:Record<string,Record<string,unknown>>={Welcome:{bootstrap:null},'Nothing waits':calm,'Choose who answers':{snapshot:offered}}
+const others:Record<string,Record<string,unknown>>={Welcome:{bootstrap:null},'Nothing waits':calm,'Choose who answers':{snapshot:offered},
+  'Folder not read':{bootstrap:{barred:{id:'a'.repeat(16),name:'workshop',folder:'Documents',denied:true}}}}
 
 /** A folder for a picture of every view, so before and after can be compared. */
 const pictures=process.env.SPOOL_PICTURES
@@ -61,6 +62,7 @@ const all:[name:string,part:string,open:(page:Page)=>Promise<void>][]=[
   ['Resource pool','.poolMenu',page=>press(page,'Arrange the resource pool')],
   ['Account','.tip',async page=>{await page.mouse.move(0,0);await page.locator('.pool .account').first().hover()}],
   ['Welcome','main',async()=>{}],
+  ['Folder not read','main',async()=>{}],
 ]
 
 for(const [name,part,open] of all)test(name,async({page})=>{

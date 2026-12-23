@@ -283,6 +283,8 @@ pub fn view(report: &Value, checked: &Value, trusted: bool) -> View {
     }
     if paused {
         line = format!("Paused. {line}");
+    } else if queue["hold"]["until"].as_u64().is_some() {
+        line = format!("Updating. {line}");
     }
     let needed = !waits.is_empty();
     let sign = if needed { " · Needs you" } else { "" };
@@ -370,6 +372,14 @@ impl Bridge {
             Err(_) => look.view = only(LOST),
         }
         drop(look);
+        self.wake();
+    }
+    /// No factory can be opened before a person has done something.
+    pub(super) fn stuck(&self, why: &str) {
+        self.look.lock().unwrap().view = View {
+            waits: true,
+            ..only(why)
+        };
         self.wake();
     }
     fn wake(&self) {
