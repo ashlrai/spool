@@ -5,6 +5,7 @@ use crate::{
     checks, cores,
     spec::{Map, hash},
     storage::Folder,
+    transport,
 };
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
@@ -12,7 +13,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     path::{Component, Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::{Command, Stdio},
     time::{Duration, Instant},
 };
 
@@ -119,37 +120,6 @@ fn copy(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
-#[cfg(unix)]
-fn stop_tree(child: &mut Child) {
-    let process_group = format!("-{}", child.id());
-    let _ = Command::new("kill")
-        .args(["-s", "KILL", "--", process_group.as_str()])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-}
-
-#[cfg(windows)]
-fn stop_tree(child: &mut Child) {
-    let pid = child.id().to_string();
-    let _ = Command::new("taskkill")
-        .args(["/T", "/F", "/PID", pid.as_str()])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-}
-
-#[cfg(not(any(unix, windows)))]
-fn stop_tree(_: &mut Child) {}
-
-fn stop(child: &mut Child) {
-    stop_tree(child);
-    let _ = child.kill();
-    let _ = child.wait();
-}
-
 /// Whether the tests pass, or nothing when their time was up. `last` is how
 /// many seconds they took when they last passed. A test that hangs would hold
 /// its place until the job ends.
@@ -164,33 +134,47 @@ fn passes(
     let mut run = Command::new(&command[0]);
     run.args(&command[1..])
         .current_dir(dir)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
         .envs(cores::given());
-    // Without it, whoever began the proof ends all of it together.
-    #[cfg(unix)]
-    if opts.seconds.is_some() {
-        use std::os::unix::process::CommandExt;
-        run.process_group(0);
+    // With --seconds the shared runner puts the test in a group of its own and
+    // stops that group at the limit, including what a finished test left behind.
+    if let Some(seconds) = opts.seconds {
+        let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
+        let log = fs::File::options().write(true).open(null)?;
+        return match transport::run_logged(run, seconds.saturating_mul(1000), log) {
+            Ok(success) => Ok(Some(success)),
+            Err(err)
+                if err
+                    .chain()
+                    .any(|cause| cause.to_string() == "command timed out") =>
+            {
+                Ok(None)
+            }
+            Err(err) => Err(err),
+        };
     }
+    // Without --seconds the test stays in the group of whoever began the proof,
+    // so a job that ends takes a hanging test with it. The first proof of a
+    // command has no recorded time yet and waits until the test ends.
+    run.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
     let mut child = run
         .spawn()
         .with_context(|| format!("cannot run {}", command[0]))?;
     let Some(limit) = limit else {
-        let status = child.wait();
-        let status = status.with_context(|| format!("cannot run {}", command[0]))?;
+        let status = child
+            .wait()
+            .with_context(|| format!("cannot run {}", command[0]))?;
         return Ok(Some(status.success()));
     };
     let end = Instant::now() + Duration::from_secs(limit);
     loop {
         if let Some(status) = child.try_wait()? {
-            // What it left running could reach into the next run or another job.
-            stop_tree(&mut child);
             return Ok(Some(status.success()));
         }
         if Instant::now() >= end {
-            stop(&mut child);
+            let _ = child.kill();
+            let _ = child.wait();
             return Ok(None);
         }
         std::thread::sleep(Duration::from_millis(10));
