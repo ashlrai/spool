@@ -2242,6 +2242,82 @@ fn the_standby_clock_counts_dispatches_and_keeps_the_interrupted_call_visible() 
 }
 
 #[test]
+fn the_standby_waits_for_the_lease_and_hands_back_at_a_checkpoint() {
+    let q = Queue::new();
+    q.edit_pool(|pool| pool["groups"]["a"]["slots"] = json!(2));
+    q.add("interrupted", &["a"], 9);
+    q.add("hold", &["b"], 1);
+    let start = |role: &str, seconds: &str| {
+        let log = q.root().join(format!("{role}.stderr"));
+        let process = q
+            .command(&[
+                "work",
+                "--jobs",
+                "1",
+                "--coordinator",
+                role,
+                "--for-seconds",
+                seconds,
+            ])
+            .stdout(Stdio::null())
+            .stderr(fs::File::create(&log).unwrap())
+            .spawn()
+            .unwrap();
+        (process, log)
+    };
+    let busy = || {
+        let out = q.command(&["work"]).output().unwrap();
+        assert!(!out.status.success());
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("another coordinator holds the lock")
+        );
+        assert_eq!(q.json(&["status"])["consumer_active"], true);
+    };
+
+    let (mut primary, _) = start("primary", "0");
+    q.wait("interrupted.started");
+    let (mut standby, standby_log) = start("standby", "30");
+    let began = Instant::now();
+    while !fs::read_to_string(&standby_log)
+        .unwrap()
+        .contains("Waiting for the queue coordinator.")
+    {
+        assert!(standby.try_wait().unwrap().is_none());
+        assert!(began.elapsed() < Duration::from_secs(10));
+        thread::sleep(Duration::from_millis(20));
+    }
+    busy();
+    assert_eq!(q.calls(), "interrupted a\n");
+    primary.kill().unwrap();
+    primary.wait().unwrap();
+
+    q.wait("hold.started");
+    q.add("returned", &["a"], 1);
+    let (mut returned, _) = start("primary", "0");
+    q.wait(".spool/queue/stop");
+    let stop: Value =
+        serde_json::from_slice(&fs::read(q.root().join(".spool/queue/stop")).unwrap()).unwrap();
+    assert_eq!(stop["checkpoint"], true);
+    busy();
+    assert!(standby.try_wait().unwrap().is_none());
+    assert!(returned.try_wait().unwrap().is_none());
+    assert_eq!(q.calls(), "interrupted a\nhold b\n");
+
+    fs::write(q.root().join("release"), "").unwrap();
+    assert!(standby.wait().unwrap().success());
+    assert!(returned.wait().unwrap().success());
+    assert_eq!(q.json(&["status"])["consumer_active"], false);
+    assert_eq!(q.calls(), "interrupted a\nhold b\nreturned a\n");
+    assert!(q.root().join("hold.finished").exists());
+    for (job, worker) in [("interrupted", "a"), ("hold", "b"), ("returned", "a")] {
+        let events = q.events(job);
+        let dispatches: Vec<_> = events.iter().filter(|e| e["event"] == "dispatch").collect();
+        assert_eq!(dispatches.len(), 1, "{job}");
+        assert_eq!(dispatches[0]["detail"]["workers"], json!([worker]));
+    }
+}
+
+#[test]
 fn a_shift_that_died_in_a_call_leaves_the_reservation_and_its_run_can_be_settled() {
     let q = Queue::new();
     q.add("interrupted", &["a"], 1);

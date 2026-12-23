@@ -35,6 +35,14 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
+#[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+enum Coordinator {
+    Primary,
+    Standby,
+}
+
+const WAITING: &str = "Waiting for the queue coordinator.";
+
 #[derive(clap::Args)]
 pub struct Options {
     /// How many jobs agents work on at once, by default as many as the pool has places. As
@@ -47,6 +55,9 @@ pub struct Options {
     /// Go on without this terminal or the program that started it, and return once it works.
     #[arg(long)]
     pub(super) background: bool,
+    /// Wait for exclusive ownership of a shared local queue, preferring the primary.
+    #[arg(long, conflicts_with = "background")]
+    coordinator: Option<Coordinator>,
     /// Return when it has ended, as without `--background`. It outlives this one all the same.
     #[arg(long, hide = true, requires = "background")]
     pub(super) wait: bool,
@@ -954,11 +965,14 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
     let profiles = opts.profiles()?;
     let source = Source::new(pool_path, opts, pool)?;
     fs::create_dir_all(&queue.dir)?;
+    let primary = queue.dir.join("primary.lock");
+    let _preference = (opts.coordinator == Some(Coordinator::Primary))
+        .then(|| lock(&primary))
+        .transpose()?;
     let (consumer, stops) = {
-        // Clear a past stop only after we hold exclusive ownership. A stop
-        // concurrent with startup is ordered by the same admission lock.
-        let _edit = queue.edit()?;
-        let guard = lock(&queue.dir.join("worker.lock"))?;
+        let Some((_edit, guard)) = admit(queue, opts.coordinator, &primary)? else {
+            return Ok(json!({"version":1,"status":"stopped","finished":0}));
+        };
         queue.init_active()?;
         queue.forget_dead_shifts();
         if queue.stopping()? {
@@ -1084,6 +1098,44 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
         summary["feeds"] = json!(results);
     }
     Ok(summary)
+}
+
+fn admit(
+    queue: &Queue,
+    coordinator: Option<Coordinator>,
+    primary: &Path,
+) -> Result<Option<(File, File)>> {
+    let worker = queue.dir.join("worker.lock");
+    // Clearing a past stop and taking ownership are ordered with queue stop.
+    if coordinator.is_none() {
+        let edit = queue.edit()?;
+        return Ok(Some((edit, lock(&worker)?)));
+    }
+    let mut generation = None;
+    loop {
+        {
+            let edit = queue.edit()?;
+            let current = queue.stop_generation()?;
+            if ENDED.load(Ordering::Acquire) > 0 || generation.is_some_and(|at| at != current) {
+                return Ok(None);
+            }
+            if (coordinator != Some(Coordinator::Standby) || !held(primary))
+                && queue.finishing().is_empty()
+            {
+                let file = lock_file(&worker)?;
+                match file.try_lock() {
+                    Ok(()) => return Ok(Some((edit, file))),
+                    Err(fs::TryLockError::WouldBlock) => {}
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            if generation.is_none() {
+                eprintln!("{WAITING}");
+            }
+            generation = Some(current);
+        }
+        thread::sleep(Duration::from_millis(75));
+    }
 }
 
 struct Drain {
@@ -1248,6 +1300,8 @@ fn consume(
     let mut pool = *signals.pool.lock().expect("pool of the shift");
     let began = Instant::now();
     let (mut stopping, mut pause) = (false, false);
+    let primary = queue.dir.join("primary.lock");
+    let yields = || opts.coordinator == Some(Coordinator::Standby) && held(&primary);
     // Set once a new shift may have the queue.
     let mut finishing: Option<Finishing> = None;
     // When a job whose calls broke off last went on without an answer of any agent.
@@ -1386,6 +1440,10 @@ fn consume(
                     queue.drain(false, false)?;
                 }
             }
+            if yields() && !queue.checkpoint_requested()? {
+                let _edit = queue.edit()?;
+                queue.drain(true, false)?;
+            }
             let ends = cancelled.load(Ordering::Acquire)
                 || queue.stopping()?
                 || opts
@@ -1402,7 +1460,7 @@ fn consume(
                 ready.extend(notices.recv_timeout(Duration::from_millis(500)));
                 continue;
             }
-            if stopping && queue.hand_over_requested()? {
+            if stopping && opts.coordinator.is_none() && queue.hand_over_requested()? {
                 // What looks for work or answers questions would do it twice.
                 cancelled.store(true, Ordering::Release);
                 if producers.is_empty() && signals.looks.load(Ordering::Acquire) == 0 {
@@ -1659,6 +1717,7 @@ fn consume(
                     let interrupted = || -> Result<bool> {
                         Ok((timed && Instant::now() >= end)
                             || cancelled.load(Ordering::Acquire)
+                            || yields()
                             || queue.paused()?
                             || queue.holding()?
                             || queue.stopping()?)
