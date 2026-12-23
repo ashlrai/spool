@@ -27,9 +27,10 @@ for line in (root / "steps").read_text().splitlines() if (root / "steps").exists
     elif line == "flood":
         for n in range(1, 4000):
             print(json.dumps(dict(n=n, kind="command", at=0, end=1, target="x" * 150)), file=sys.stderr)
-    elif line == "stop":
-        print(json.dumps(dict(version=1, status="worker_stopped")), end="")
-        sys.exit(68)
+    elif line in ("stop", "pause", "lose"):
+        status, code = dict(stop=("worker_stopped", 68), pause=("quota_paused", 75), lose=("uncertain", 70))[line]
+        print(json.dumps(dict(version=1, status=status, **(dict(stage="transport") if line == "lose" else {}))), end="")
+        sys.exit(code)
     else:
         print(line.replace("SECRET", os.environ.get("TRACE_TEST_KEY", "")), file=sys.stderr, flush=True)
 print(json.dumps(dict(brief="Done.", tokens=12, edits={"code": (root / "answer").read_text()})))
@@ -210,30 +211,36 @@ fn a_call_is_kept_step_by_step_without_secrets_or_noise() {
 
 #[test]
 fn what_a_call_used_is_kept_however_it_ends() {
-    let f = Factory::new();
     let used = json!([
         {"model":"exact-1[1m]","input":5,"cached":70,"written":20,"written_long":20,"output":3,"thinking":2,"fast":true,"requests":1},
         {"model":"exact-2","input":1},
     ]);
-    let mut lines = vec![
-        json!({"used":[{"model":"exact-1","input":4}]}),
-        json!("flood"),
-        json!({"used":used}),
-        json!({"used":"SECRET"}),
-    ];
-    for (id, event) in [("answers", "reply"), ("stops", "worker_stopped")] {
-        f.steps(&lines);
-        f.work("app", id);
-        assert_eq!(f.detail(id, event)["used"], used, "{id}");
-        lines.push(json!("stop"));
+    for (end, event) in [
+        ("", "reply"),
+        ("stop", "worker_stopped"),
+        ("pause", "quota_paused"),
+        ("lose", "unknown"),
+    ] {
+        let f = Factory::new();
+        f.steps(&[
+            json!({"used":[{"model":"exact-1","input":4}]}),
+            json!("flood"),
+            json!({"used":used}),
+            json!({"used":"SECRET"}),
+            json!(end),
+        ]);
+        f.work("app", "one");
+        assert_eq!(f.detail("one", event)["used"], used, "{event}");
+        assert_eq!(
+            f.detail("one", "dispatch")["billing"],
+            json!({"ann":"local"})
+        );
     }
-    assert_eq!(
-        f.detail("answers", "dispatch")["billing"],
-        json!({"ann":"local"})
-    );
-    let check = f.detail("answers", "check");
-    assert_eq!((&check["added"], &check["removed"]), (&json!(1), &json!(4)));
-    // No name may be a path, and no call uses that much.
+}
+
+#[test]
+fn an_odd_line_about_what_a_call_used_is_not_kept() {
+    let f = Factory::new();
     let odd = json!([{"model":"/home/SECRET/model","output":3},{"input":u64::MAX},{"input":-1}]);
     for (id, rows, kept) in [
         ("path", json!([odd[0], odd[1]]), json!([{"output":3}])),
@@ -244,6 +251,8 @@ fn what_a_call_used_is_kept_however_it_ends() {
         f.work("app", id);
         assert_eq!(f.detail(id, "reply")["used"], kept, "{id}");
     }
+    let check = f.detail("path", "check");
+    assert_eq!((&check["added"], &check["removed"]), (&json!(1), &json!(4)));
 }
 
 #[test]

@@ -222,6 +222,24 @@ mod tests {
     }
 
     #[test]
+    fn no_call_uses_more_than_a_sum_can_hold() {
+        let most = 1_000_000_000_000_u64;
+        for part in [
+            "input",
+            "cached",
+            "written",
+            "written_long",
+            "output",
+            "thinking",
+            "requests",
+        ] {
+            let used = |n: u64| serde_json::from_value::<Used>(json!({part:n})).unwrap();
+            assert!(used(most).clean().is_some());
+            assert_eq!(used(most + 1).clean(), None, "{part}");
+        }
+    }
+
+    #[test]
     fn a_fast_mode_and_a_long_request_cost_more() {
         let used = |more: Value| {
             let mut used = json!({"model":"gpt-6.3-astra","input":300_000,"output":100_000});

@@ -223,7 +223,7 @@ class StepTests(unittest.TestCase):
         steps = worker.Steps()
         usage = lambda *n: dict(zip(("input_tokens", "output_tokens", "thinking_tokens", "cache_read_tokens"), n), total_tokens=n[0] + n[1])
         step = lambda n, *used: {"event": "step_update", "step_update": {"step_index": n, "state": "DONE", "step_type": "agent_response", **({"usage": usage(*used)} if used else {})}}
-        for event in (step(0), step(3, 10418, 589, 551, 8113), step(4, 116, 7, 0, 0)):
+        for event in (step(0), step(3, 9000, 1, 0, 0), step(3, 10418, 589, 551, 8113), step(4, 116, 7, 0, None), step(5, -1, 7, 0, 0)):
             steps.feed(event)
         self.assertEqual(steps.used(), [dict(input=10534, output=596, thinking=551, cached=8113)])
         steps.feed({"event": "result", "result": {"status": "ERROR", "usage": {}}})

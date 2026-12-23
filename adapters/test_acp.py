@@ -232,11 +232,12 @@ update("tool_call", toolCallId="6", title="PRIVATE", kind="think", rawInput="PRI
         answers = f"""
 update("token_usage", model="model-1", usage={first})
 update("token_usage", model="model-1", usage=dict(inputTokens=1000, outputTokens=10, cachedReadTokens=600, cachedWriteTokens=300))
-update("token_usage", model="model-2", usage=dict(inputTokens=5, outputTokens=5))
+update("token_usage", model="model-2", usage=dict(inputTokens=5, cachedReadTokens=9, outputTokens=5))
+update("token_usage", model="model-3", usage="much")
 """
         one = dict(model="model-1", input=6100, cached=12600, written=300, output=3010, thinking=500)
         code, reply = self.work(answers + FIX)
-        self.assertEqual((code, reply["tokens"], self.used[-1]), (0, 22020, [one, dict(model="model-2", input=5, output=5)]))
+        self.assertEqual((code, reply["tokens"], self.used[-1]), (0, 22024, [one, dict(model="model-2", input=0, cached=9, output=5)]))
         # It is as much when the agent gives up afterwards.
         code, reply = self.work(answers + "sys.exit()")
         self.assertEqual((code, self.used[-1][0]), (68, one))

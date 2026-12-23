@@ -376,6 +376,10 @@ fn separates_leader_and_qualification_receipts_from_user_work() {
     assert_eq!(r["workload"]["verified"], 2);
     assert_eq!(r["models"]["vendor/a:1"]["calls"], 2);
     assert_eq!(r["coverage"]["records"], 4);
+    // All of them cost something. The pool says that this account is a computer here.
+    let spend = &r["spend"]["models"][0];
+    assert_eq!((&spend["calls"], &spend["tokens"]), (&json!(4), &json!(16)));
+    assert!(spend["unpriced_calls"].is_null());
 }
 
 #[test]
@@ -383,7 +387,7 @@ fn ignores_aliased_or_inconsistent_receipts_without_leaking_their_contents() {
     let p = Fleet::new();
     let malformed = p.save("PRIVATE_malformed", &json!({"private":"PRIVATE_contents"}));
     fs::write(malformed.join("record.json"), b"{PRIVATE").unwrap();
-    for i in 0..7 {
+    for i in 0..9 {
         let id = format!("bad_{i}");
         let mut rec = one(&id, &p.current, p.now);
         match i {
@@ -393,6 +397,8 @@ fn ignores_aliased_or_inconsistent_receipts_without_leaking_their_contents() {
             3 => rec["units"] = json!(2),
             4 => rec["candidate_sha256"] = json!("a".repeat(64)),
             5 => rec["events"][2]["detail"]["models"] = json!({"a":"PRIVATE arg"}),
+            6 => rec["events"][2]["detail"]["billing"] = json!({"PRIVATE":"api"}),
+            7 => rec["events"][2]["detail"]["family"] = json!("PRIVATE kind"),
             _ => rec["events"][4]["event"] = json!("unknown_thing"),
         }
         p.save(&id, &rec);
@@ -402,7 +408,7 @@ fn ignores_aliased_or_inconsistent_receipts_without_leaking_their_contents() {
     p.save("good", &one("good", &p.current, p.now));
     let r = p.analytics(&[]);
     assert_eq!(r["coverage"]["records"], 1);
-    assert_eq!(r["coverage"]["unreadable"], 9);
+    assert_eq!(r["coverage"]["unreadable"], 11);
     assert_eq!(r["workload"]["calls"], 1);
     assert_eq!(r["workload"]["verified"], 1);
 }

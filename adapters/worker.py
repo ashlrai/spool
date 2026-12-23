@@ -254,7 +254,7 @@ def at_the_end(event):
     model there, with all its helpers. Its `usage` leaves those out."""
     models = event.get("modelUsage") or {}
     rows = [counts(usage, model=name) for name, usage in models.items()]
-    return list(filter(None, rows)) or list(filter(None, [counts(event.get("usage"))]))
+    return list(filter(None, rows or [counts(event.get("usage"))]))
 
 
 def total(rows):
@@ -324,8 +324,7 @@ class Steps:
             self.said = used
             while len(json.dumps(used)) > 1000:  # The engine drops a longer line.
                 used = used[:-1]
-            with suppress(OSError):
-                os.write(2, json.dumps({"used": used}, separators=(",", ":")).encode() + b"\n")
+            self.write({"used": used})
         changed, self.changed = self.changed, []
         for step in {id(step): step for step in changed}.values() if self.on else ():
             # A tool can answer in no time. The model cannot, so that is no step.
@@ -334,9 +333,11 @@ class Steps:
             if "n" not in step:
                 self.count += 1
                 step["n"] = self.count
-            line = json.dumps({k: v for k, v in step.items() if v is not None and v is not False}, separators=(",", ":"))
-            with suppress(OSError):
-                os.write(2, line.encode() + b"\n")
+            self.write({k: v for k, v in step.items() if v is not None and v is not False})
+
+    def write(self, line):
+        with suppress(OSError):
+            os.write(2, json.dumps(line, separators=(",", ":")).encode() + b"\n")
 
     def close(self):
         for key in list(self.open):
@@ -748,9 +749,9 @@ def api_request(args, task, role):
         raw = response.read(LIMIT + 1)
         require(len(raw) <= LIMIT, "provider output too large")
         data = decode(raw)
-        with suppress(Exception):  # Before the answer is checked. A useless one costs as much.
-            usage, tier = data if provider == "ollama" else data.get("usage"), data.get("service_tier")
-            args.steps.spent[0] = counts(usage, model=data.get("model"), fast=tier in ("priority", "fast"), requests=1)
+        # Before the answer is checked. A useless one costs as much.
+        usage, tier = data if provider == "ollama" else data.get("usage"), data.get("service_tier")
+        args.steps.spent[0] = counts(usage, model=data.get("model"), fast=tier in ("priority", "fast"), requests=1)
         return api_result(provider, data, strict=args.replace and role == "writer")
     finally:
         conn.close()
