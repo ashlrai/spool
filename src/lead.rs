@@ -12,7 +12,7 @@ use crate::{
         name,
         pick::{self, Pick},
     },
-    overview,
+    overview, report, show,
     spec::{Action, InputSizes, Map, Mission, Pool, hash, identifier},
     store::{Ledger, Record, lock, now, run_dir, save},
     team::{Focus, Focused},
@@ -159,34 +159,71 @@ pub fn check() -> Result<Value> {
     Ok(json!({"status": if valid { "ok" } else { "failed" }}))
 }
 
+/// How the operator pays for what runs on an account. Nothing works for nothing.
+fn paid(kind: &str) -> &'static str {
+    match kind {
+        "Subscription" => {
+            "a paid plan at a fixed price: a job adds nothing to the bill, and what is left when a limit starts over is lost"
+        }
+        "Persistent agent" => "a credit or a plan of its maker",
+        "API credit" => "money paid in advance, which each call spends",
+        "API key" => "money for each call",
+        _ => {
+            "a computer of the operator: no bill, but it takes its memory, disk and power, and slows it down"
+        }
+    }
+}
+
 // Explicit projection: adding a path, job description or raw diagnostic to
 // the operator view must never forward it into somebody's model context.
 fn fleet(data: &Value) -> Value {
     let q = &data["queue"];
+    let at = data["as_of"].as_u64().unwrap_or(0);
+    let rows = |of: &Value| of.as_array().cloned().unwrap_or_default();
+    let mut accounts = vec![];
+    for a in rows(&data["accounts"]).iter().take(64) {
+        let kind = a["kind"].as_str().unwrap_or_default();
+        let limits = rows(&a["limits"]).into_iter().take(16).map(|l| {
+            let ends = l["resets_at"].as_u64().or(l["ends_at"].as_u64());
+            json!({
+                "name":l["name"], "percent_left":l["percent_left"], "state":l["state"], "read_at":l["read_at"],
+                "resets_at":l["resets_at"], "ends_at":l["ends_at"],
+                "time_left":ends.map(|end| report::countdown(end.saturating_sub(at))),
+                "lasts_until_reset":l["lasts_until_reset"], "only_for":l["only_for"],
+            })
+        });
+        // A computer is called by its address.
+        let own = matches!(kind, "Local model" | "Computer");
+        accounts.push(json!({
+            "id":a["id"], "name":Some(&a["name"]).filter(|_| !own), "kind":kind, "paid":paid(kind),
+            "about":a["about"], "cost":a["cost"]["says"], "state":a["state"],
+            "limits":limits.collect::<Vec<_>>(),
+        }));
+    }
+    let mut accounts = Value::Array(accounts);
+    show::trim(&mut accounts);
+    let account = |group: &Value| {
+        let all = data["accounts"].as_array().into_iter().flatten();
+        let mut all = all.filter(|a| a["groups"].as_array().is_some_and(|g| g.contains(group)));
+        all.next().map(|a| a["id"].clone())
+    };
     let workers = data["workers"].as_object().unwrap();
-    let windows = data["windows"].as_object().unwrap();
     let mut agents = Map::new();
+    let mut idle = vec![];
     for (name, r) in workers.iter().take(64) {
         let f = &r["funding"];
+        if r["blocked"].is_null() && f["free_slots"] == r["slot_limit"] {
+            idle.push(name);
+        }
         agents.insert(
             name.clone(),
             json!({
-                "billing":r["billing"], "group":r["group"], "remote":r["remote"],
-                "state":r["state"], "blocked":r["blocked"], "windows":r["windows"],
+                "account":account(&r["group"]), "uses":r["uses"]["words"], "remote":r["remote"],
+                "state":r["state"], "blocked":r["blocked"],
                 "free_slots":f["free_slots"], "funded":f["funded"], "spend_by":f["spend_by"],
                 "target_next_hour":data["mix"]["calls"][name],
             }),
         );
-    }
-    let mut meters = Map::new();
-    for (name, w) in windows.iter().take(64) {
-        let valid = w["error"].is_null() && w["expired"] == false;
-        meters.insert(name.clone(), json!({
-            "kind":w["kind"], "valid":valid, "reset_at":w["reset_at"], "expires_at":w["expires_at"],
-            "remaining_units":valid.then_some(&w["remaining"]),
-            "observed_remaining_bps":valid.then_some(&w["observed_remaining_bps"]),
-            "observed_at":w["observed_at"], "valid_until":w["valid_until"]
-        }));
     }
     json!({
         "as_of":data["as_of"], "next":data["next"], "pending_reservations":data["pending_reservations"],
@@ -194,8 +231,8 @@ fn fleet(data: &Value) -> Value {
             "paused":q["paused"], "consumer_active":q["consumer_active"], "stopping":q["stopping"],
             "ready_plans":q["ready_plans"], "unreadable":q["unreadable"],
             "other_pool_pending":q["other_pool_pending"], "last_verified_at":q["last_verified_at"]},
-        "workers":agents, "omitted_workers":workers.len()-agents.len(),
-        "windows":meters, "omitted_windows":windows.len()-meters.len(),
+        "accounts":accounts, "workers":agents, "omitted_workers":workers.len()-agents.len(),
+        "nothing_to_do":idle,
     })
 }
 
@@ -399,7 +436,10 @@ impl Snapshot {
             "As Spool's engineering lead, answer request.json's message in its language. Use history as context. \
              Rely on fleet.json for current facts. This is a pre-turn snapshot without live probes. \
              Queue counts are for this pool, all_counts includes older revisions. Timestamps are Unix seconds. \
-             Observed remaining basis points divided by 100 give percent LEFT. Missing means unknown. \
+             percent_left is what is LEFT. Missing means unknown. accounts say how each one is paid, and no worker or \
+             model is free of cost, so never call one that. House rule: use the plans first, and each one up before \
+             it starts over, the soonest first. Money for calls only where the plans cannot do it. A model on an own \
+             computer only for what the plans leave. nothing_to_do names who is idle now. \
              whats_new, if present, quotes tool changelogs. Local guard units are not money. Funded calls overlap. Never claim to have performed an action. \
              For what only the operator can decide or do, end answer with a line that starts with \"{}\", \
              what you need and what you would do. asked, if present, holds what you were answered before. \
