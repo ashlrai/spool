@@ -56,7 +56,9 @@ the limits they have.
 
 With `--learn`, an agent that lately [needed more than twice as
 long](queue.md#learn-from-results) as the best goes after the others, even if its plan
-starts over sooner. A queue looks ahead as well. If the next jobs can only go to A or B,
+starts over sooner. There is one exception. If the quick ones are all used up before
+their reset anyway, what a [loop of improvements](improve.md) writes goes to a slower one
+that would have something left. So they can do more of what somebody waits for. A queue looks ahead as well. If the next jobs can only go to A or B,
 a job that could go anywhere goes to C.
 
 **Why** in `spool plan` and `spool queue status ID` says in one sentence what decided.

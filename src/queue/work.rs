@@ -600,6 +600,8 @@ fn prepare(
         // Nobody waits for a job without a priority, so it may try something new. A judge
         // has one: every verdict it gives counts as good, which says nothing about it.
         let open = if e.priority == 0 { &open[..] } else { &[] };
+        // What the improvement loop writes can wait for a slower agent as well.
+        let unhurried = e.priority == 0 && family.split('-').next() == Some("improve");
         if let Some((action, pool, why)) =
             history.untried(&engine, open, &choice.excluded, ledger, &e.id, at)
         {
@@ -610,17 +612,13 @@ fn prepare(
             choice.why = why;
             engine.update_choice(&mut choice, action, ledger, at);
         } else if let Some(costs) = known(&picked) {
-            engine.rank_queue_choice(&mut choice, &costs, ledger, at)?;
+            engine.rank_queue_choice(&mut choice, &costs, unhurried, ledger, at)?;
             choice.best = engine.best(&costs);
             let more = history.took_over((pool, &picked), &choice.action, ledger, family, at);
             choice.why += &more.unwrap_or_default();
             let desk = &mut cache.desk;
-            // Nobody waits for what the improvement loop writes, but a place of a plan that
-            // stays empty is lost.
-            let at_once = e.priority == 0
-                && family.split('-').next() == Some("improve")
-                && engine.included(&pool.actions[&choice.action])
-                && costs.mostly_good(&choice.action);
+            // A place of a plan that stays empty is lost.
+            let at_once = unhurried && engine.suits(&choice.action, &costs);
             if !at_once
                 && let Some(waits) = engine.worth_waiting(&choice, &costs, ledger, at, desk)?
             {
@@ -1184,7 +1182,11 @@ fn consume(
                     let mut seen = BTreeSet::new();
                     let mut observed = Ledger::load(queue.state)?;
                     let mut actual = hash(&observed)?;
-                    let early = crate::leftover::early(pool, queue.state, &observed, now());
+                    let early = if opts.permissions.all_in {
+                        crate::leftover::early(pool, queue.state, &observed, now())
+                    } else {
+                        BTreeSet::new()
+                    };
                     let project = |observed: &Ledger, slots: &[Slot<'_>]| {
                         let mut ledger = observed.clone();
                         for slot in slots {
