@@ -372,13 +372,23 @@ fn link(opts: Link, register: bool) -> Result<Value> {
         Err(e) if !register && e.kind() == std::io::ErrorKind::NotFound => {
             // Allow cleanup if the reader was removed first. The complete
             // manifest, including its exact absolute path, must still match.
-            // Registration resolved links, so resolve the remaining parent.
-            let dir = std::path::absolute(&opts.directory)?;
-            let parent = dir.parent().and_then(|p| p.canonicalize().ok());
-            match parent {
-                Some(parent) => parent.join(dir.file_name().context("missing directory")?),
-                None => dir,
+            // Registration resolved links, so resolve the deepest existing ancestor.
+            let mut dir = std::path::absolute(&opts.directory)?;
+            let mut tail = Vec::new();
+            while let Some(name) = dir.file_name().map(ToOwned::to_owned) {
+                tail.push(name);
+                if !dir.pop() {
+                    break;
+                }
+                if let Ok(base) = dir.canonicalize() {
+                    dir = base;
+                    break;
+                }
             }
+            for name in tail.into_iter().rev() {
+                dir.push(name);
+            }
+            dir
         }
         Err(e) => return Err(e.into()),
     };

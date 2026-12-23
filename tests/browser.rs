@@ -595,6 +595,20 @@ fn deleted_reader_unregisters_through_a_linked_parent() {
 }
 
 #[test]
+fn deleted_reader_unregisters_when_its_parent_was_also_removed() {
+    let f = Reader::new();
+    let nested = format!("nested/{READER}");
+    fs::create_dir(f.root.join("nested")).unwrap();
+    f.cli(&["browser", "prepare", "profile.json", "--out", &nested], 0);
+    f.cli(&["browser", "register", &nested, "--extension-id", ID], 0);
+    fs::remove_dir_all(f.root.join("nested")).unwrap();
+    std::os::unix::fs::symlink(&f.root, f.root.join("alias")).unwrap();
+    let reader = format!("alias/{nested}");
+    f.cli(&["browser", "unregister", &reader, "--extension-id", ID], 0);
+    assert!(!f.registry("chrome").exists());
+}
+
+#[test]
 fn status_accepts_registration_under_a_symlinked_home() {
     let f = Reader::new();
     let alias = f.root.join("home-link");
