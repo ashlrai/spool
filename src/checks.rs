@@ -962,7 +962,71 @@ fn made(group: &Group, files: &Files, tools: &[(String, String)]) -> Result<Opti
     let uses = |name: &String| name == "node" || *name == group.first[0];
     let tools: Vec<_> = tools.iter().filter(|(name, _)| uses(name)).collect();
     let how = (&group.first, &group.keep, &group.env);
+    if cfg!(target_os = "macos") && Shelf::packages(group) {
+        let env = package_env(group)?;
+        let env: Vec<_> = env
+            .iter()
+            .map(|(key, value)| (key.as_encoded_bytes(), value.as_encoded_bytes()))
+            .collect();
+        return hash(&("first-package-v2", place, tools, how, from, env)).map(Some);
+    }
     hash(&("first-v1", place, tools, how, from)).map(Some)
+}
+
+fn package_setting(group: &Group, key: &std::ffi::OsStr) -> bool {
+    let Some(key) = key.to_str() else {
+        return false;
+    };
+    let upper = key.to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "PATH"
+            | "HOME"
+            | "CI"
+            | "HTTP_PROXY"
+            | "HTTPS_PROXY"
+            | "ALL_PROXY"
+            | "NO_PROXY"
+            | "SSL_CERT_FILE"
+            | "SSL_CERT_DIR"
+            | "XDG_CONFIG_HOME"
+            | "XDG_DATA_HOME"
+    ) || ["NODE_", "NPM_", "PNPM_", "YARN_", "BUN_", "COREPACK_"]
+        .iter()
+        .any(|prefix| upper.starts_with(prefix))
+        || group.env.iter().any(|name| name == key)
+}
+
+type PackageEnv = BTreeMap<std::ffi::OsString, std::ffi::OsString>;
+
+fn package_env(group: &Group) -> Result<PackageEnv> {
+    let installer = transport::command(&group.first, Path::new("."), &group.env)?;
+    Ok(installer
+        .get_envs()
+        .filter(|(key, _)| package_setting(group, key))
+        .filter_map(|(key, value)| Some((key.to_owned(), value?.to_owned())))
+        .collect())
+}
+
+fn same_package_env(group: &Group) -> Option<()> {
+    let check = package_env(group).ok()?;
+    let mut proof: PackageEnv = std::env::vars_os()
+        .filter(|(key, _)| package_setting(group, key))
+        .collect();
+    if !check.contains_key(std::ffi::OsStr::new("HOME"))
+        && let Some(home) = proof.remove(std::ffi::OsStr::new("HOME"))
+    {
+        // The shell and package managers fall back to the account's home.
+        let default = std::process::Command::new("/bin/bash")
+            .args(["--posix", "-c", "printf %s ~"])
+            .env_clear()
+            .output()
+            .ok()?;
+        if !default.status.success() || default.stdout != home.as_encoded_bytes() {
+            return None;
+        }
+    }
+    (check == proof).then_some(())
 }
 
 #[derive(Deserialize, Serialize)]
@@ -982,6 +1046,7 @@ impl ProofPackages {
         if !cfg!(target_os = "macos") || !Shelf::packages(&self.build) {
             return None;
         }
+        same_package_env(&self.build)?;
         let tools = self
             .tools
             .iter()
