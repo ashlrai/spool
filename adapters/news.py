@@ -1697,15 +1697,30 @@ def pipenv_test_pin(clone, relative, name, fixed):
         raise ValueError("expected a locked PyPI repair for the selected pin")
     lock[group][key] = {**lock[group][key], "version": f"=={fixed}", "hashes": hashes}
     lock["_meta"]["hash"] = lock_hash
+    restored = []
     for category, entries in lock.items():
         if category == "_meta" or not isinstance(updated.get(category), dict):
             continue
         for package, before in entries.items():
             after_entry = updated[category].get(package)
-            if isinstance(before, dict) and isinstance(after_entry, dict) and "top_level.txt" not in after_entry:
-                before.pop("top_level.txt", None)
+            if (not isinstance(before, dict) or "top_level.txt" not in before
+                    or not isinstance(after_entry, dict) or "top_level.txt" in after_entry):
+                continue
+            if (category, package) == (group, key):
+                before.pop("top_level.txt")
+            else:
+                after_entry["top_level.txt"] = before["top_level.txt"]
+                restored.append((category, package))
     if updated != lock:
         raise ValueError("Pipenv changed more than the selected locked package")
+    if restored:
+        for category, package in restored:
+            updated[category][package] = lock[category][package]
+        indent = re.match(rb"\{\r?\n([ \t]*)\"", new_raw)
+        content = json.dumps(updated, indent=indent[1].decode() if indent else None)
+        ending = "\r\n" if b"\r\n" in new_raw else "\n"
+        content = content.replace("\n", ending)
+        (root / "Pipfile.lock").write_bytes((content + (ending if new_raw.endswith(b"\n") else "")).encode())
     diff = REPAIR_DIFF
     changed = repair_command(clone, ["git", "diff", "--name-only", "-z", "HEAD", "--"], capture=True).stdout
     allowed = {os.fsencode((relative / file).as_posix()) for file in ("Pipfile", "Pipfile.lock")}

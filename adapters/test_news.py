@@ -274,6 +274,11 @@ class PypiRepairTests(unittest.TestCase):
         self.assertIn("top_level.txt from Pipfile.lock", result["reachability_method"])
         self.assertEqual(result["status"], "tested")
         self.assertNotIn('+      "top_level.txt"', result["patch"])
+        self.assertNotIn('-      "top_level.txt": "other_module', result["patch"])
+        subprocess.run(["git", "apply", "-"], cwd=self.repo, input=result["patch"].encode(), check=True)
+        fixed_lock = json.loads((self.root / "Pipfile.lock").read_bytes())
+        self.assertEqual(fixed_lock["default"]["broken"], self.lock["default"]["broken"])
+        self.assertNotIn("top_level.txt", fixed_lock["default"]["good-pkg"])
 
     def test_pypi_rejects_other_lock_changes_and_requires_a_passing_test(self):
         for self.drift, message in (("lock", "selected locked package"), ("sync", "installation changed"),
