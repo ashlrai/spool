@@ -701,7 +701,10 @@ impl Hub<'_> {
         let mut out = vec![];
         for check in bad {
             let said = self.said(check);
-            if let Some(change) = self.tree.pointed(&said, made.iter().map(|(c, _)| c))? {
+            if let Some(change) =
+                self.tree
+                    .pointed(&said, &d.commit, made.iter().map(|(c, _)| c))?
+            {
                 out.push(Out {
                     change: change.clone(),
                     why: why(named(check), &said),
