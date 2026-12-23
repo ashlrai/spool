@@ -249,8 +249,8 @@ a Git sign-in that may push and a `gh` sign-in that may start workflows and publ
 All packages come from one archive of the tagged commit. Each is built and opened on its own
 system by a job that cannot publish. The last job compares everything with the commit
 and the proof before it uploads a draft. After renaming a check in CI, change
-`REQUIRED_CI` in `release/spool_release.py` too. [Sign the Mac app](signing.md) says what
-Apple needs.
+`REQUIRED_CI` in `release/spool_release.py` too. [Sign the Mac app](signing.md) says how
+macOS keeps what people allowed when they update.
 
 ### Say what is new
 

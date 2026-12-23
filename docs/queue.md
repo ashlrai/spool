@@ -123,7 +123,8 @@ and the app stop for good too. They end every kept `queue` and `improve`.
 - **Sleep.** A queue that never ends [keeps computers awake](#keep-computers-awake) day and
   night. If they may sleep, begin with `spool service start --allow-sleep queue work`.
 - **Mac.** If your files are on the Desktop, in Documents or in Downloads, macOS asks whether
-  `spool` may read them, and can ask again after an update. Until you agree, nothing runs.
+  `spool` may read them. It asks again after an update if the release has only a
+  [local signature](signing.md). Until you agree, nothing runs.
   Files in other folders need no answer. In System Settings, Login Items also has a switch
   for `spool`. While that is off, it does not start when you sign in.
 - **Linux.** This needs systemd. It begins when you sign in. With `loginctl enable-linger`
