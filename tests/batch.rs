@@ -1260,3 +1260,36 @@ fn preflight_explains_invalid_batch_policy() {
         assert!(!batch.root().join("calls").exists());
     }
 }
+
+#[test]
+fn preflight_names_the_batch_id_when_missing_or_existing() {
+    let batch = Batch::new(&[("one", "a")]);
+    fs::write(
+        batch.root().join("queue/jobs.json"),
+        json!({"version":1,"jobs":batch.jobs}).to_string(),
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(batch.root())
+        .args(["batch", "queue/jobs.json", "--id", "tasks", "--resume"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("batch tasks does not exist"), "{stderr}");
+    assert!(!batch.root().join(".spool").exists());
+
+    batch.run(&[], 0);
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(batch.root())
+        .args(["batch", "queue/jobs.json", "--id", "tasks"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.contains("batch tasks exists, inspect runs or use --resume"),
+        "{stderr}"
+    );
+    assert_eq!(batch.calls(), "a writer\n");
+}
