@@ -171,7 +171,6 @@ impl Bridge {
         state.checked_case = None;
         state.pool = Some(ws.clone());
         drop(state);
-        self.look.lock().unwrap().checked = Value::Null;
         self.look_again();
         // Phone access follows the factory and access it was allowed for.
         self.phone_sync(&ws);
