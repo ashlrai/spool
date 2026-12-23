@@ -145,6 +145,45 @@ class CodexTests(unittest.TestCase):
             self.assertEqual(self.say("starts", *args, "start")["state"], "refused")
         self.assertEqual(self.called(), [])
 
+    def test_codex_start_reads_the_log_once_while_waiting(self):
+        path = hosted.codex_log(self.job)
+        args = hosted.argparse.Namespace(environment=ENVIRONMENT, model=None, seconds=10)
+        read, real, polls = [], Path.open, [0]
+
+        def opened(target, *open_args, **options):
+            file = real(target, *open_args, **options)
+            if target == path and "r" in (open_args[0] if open_args else "r"):
+                inner = file.read
+
+                def counted(*most):
+                    data = inner(*most)
+                    read.append(len(data))
+                    return data
+
+                file.read = counted
+            return file
+
+        class FakeRun:
+            stdin = io.BytesIO()
+            poll = staticmethod(lambda: None)
+
+        def start(argv, stdout, **options):
+            stdout.write(b"Starting...\n" * 100)
+            stdout.flush()
+            return FakeRun()
+
+        def wait(_):
+            polls[0] += 1
+            if polls[0] == 5:
+                with real(path, "ab") as log:
+                    log.write(b'{"type": "thread.started", "thread_id": "0199-synthetic"}\n')
+
+        with patch.object(hosted.subprocess, "Popen", start), patch.object(hosted.time, "sleep", wait), \
+                patch.object(Path, "open", opened):
+            said = hosted.codex_start(args, self.job)
+        self.assertEqual(said["id"], "0199-synthetic")
+        self.assertEqual(sum(read), path.stat().st_size)
+
 
 class ServiceTests(unittest.TestCase):
     """All others are asked over HTTPS, here through a connection that only notes."""

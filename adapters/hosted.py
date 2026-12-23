@@ -80,18 +80,31 @@ def codex_start(args, job):
     except BrokenPipeError:
         pass  # It has ended, and says why below.
     end = time.monotonic() + args.seconds
-    while time.monotonic() < end:
-        over = run.poll() is not None
-        begun = next((e for e in codex_events(path) if e.get("type") == "thread.started"), None)
-        if begun:
-            return dict(state="started", id=identity(begun["thread_id"]), url=PAGES["codex"])
-        if over:
-            signed_out = "Not logged in" in path.read_text(encoding="utf-8", errors="replace")
-            path.unlink()
-            raise Refused("Codex is not signed in. Run `codex login`." if signed_out else
-                          "Codex started no session. Its environment has to be published, with this project in it: "
-                          "https://chatgpt.com/codex/settings/environments")
-        time.sleep(0.2)
+    over, pending = False, b""
+    with path.open("rb") as log:
+        while time.monotonic() < end:
+            over = run.poll() is not None
+            chunk = log.read()
+            if chunk or (over and pending):
+                pending += chunk
+                lines = pending.splitlines(True)
+                pending = b"" if over or lines[-1].endswith(b"\n") else lines.pop()
+                for line in lines:
+                    try:
+                        event = json.loads(line.decode("utf-8", "replace"))
+                    except ValueError:
+                        continue
+                    if isinstance(event, dict) and event.get("type") == "thread.started":
+                        return dict(state="started", id=identity(event["thread_id"]), url=PAGES["codex"])
+            if over:
+                break
+            time.sleep(0.2)
+    if over:
+        signed_out = "Not logged in" in path.read_text(encoding="utf-8", errors="replace")
+        path.unlink()
+        raise Refused("Codex is not signed in. Run `codex login`." if signed_out else
+                      "Codex started no session. Its environment has to be published, with this project in it: "
+                      "https://chatgpt.com/codex/settings/environments")
     raise TimeoutError
 
 
