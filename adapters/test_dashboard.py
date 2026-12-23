@@ -432,3 +432,22 @@ class Dashboard(unittest.TestCase):
         )
         self.assertEqual(set(result["windows"]), {"main", "duet", "day"})
         self.assertEqual(scans, 1)
+
+    def test_invalid_command_names_the_failing_option(self):
+        run = runpy.run_path
+        path = str(Path(__file__).with_name("dashboard.py"))
+        zone = ["--timezone", "America/New_York"]
+        for source, options, expected in (
+            ("claude", ["--timezone", "America/Nowhere", "--map", "This week=main"], "--timezone 'America/Nowhere'"),
+            ("claude", [*zone, "--map", "This week"], "--map must use unique LABEL=WINDOW pairs"),
+            ("claude", [*zone], "required: --map"),
+            ("claude", [*zone, "--map", "This week=main", "--unknown"], "unrecognized arguments: --unknown"),
+            ("openai", [*zone, "--map", "credit=grant"], "--account is required"),
+            ("anthropic", [*zone, "--map", "credit=grant", "--account", "Example"], "--grant is required"),
+        ):
+            argv = ["dashboard.py", source, "--browser", "safari", *options]
+            with self.subTest(source=source, options=options):
+                with mock.patch.object(D["sys"], "argv", argv), \
+                        self.assertRaises(SystemExit) as raised:
+                    run(path, run_name="__main__")
+                self.assertIn(expected, raised.exception.code)

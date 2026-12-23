@@ -276,7 +276,7 @@ def normalize(source, rows, zone, now, mappings, grant=None, account=None):
 
 class Parser(argparse.ArgumentParser):
     def error(self, message):
-        raise ValueError()
+        raise InvalidCommand(message)
 
 
 def main():
@@ -293,19 +293,40 @@ def main():
         metavar="LABEL=WINDOW",
         help="meter label=window (use credit=WINDOW for anthropic and openai)",
     )
-    try:
-        args = cli.parse_args()
-        require(bool(args.account) == (args.source != "claude"))
-        require(bool(args.grant) == (args.source == "anthropic"))
-        if args.account is not None:
+    args = cli.parse_args()
+    if (args.account is not None) != (args.source != "claude"):
+        raise InvalidCommand(
+            "--account is required for anthropic and openai and not allowed for claude"
+        )
+    if (args.grant is not None) != (args.source == "anthropic"):
+        raise InvalidCommand(
+            "--grant is required for anthropic and not allowed for other sources"
+        )
+    if args.account is not None:
+        try:
             require_text(args.account, compact=True)
-        if args.grant is not None:
+        except ValueError:
+            raise InvalidCommand(
+                "--account must be 1-128 printable characters with single spaces"
+            )
+    if args.grant is not None:
+        try:
             require_text(args.grant)
+        except ValueError:
+            raise InvalidCommand("--grant must be 1-128 printable characters")
+    try:
         zone = ZoneInfo(args.timezone)
+    except Exception:
+        raise InvalidCommand(
+            f"--timezone {args.timezone!r} is not a valid IANA time zone"
+        )
+    try:
         # A mapping that can never be accepted must not cost a capture on every run.
         destinations(args.source, args.map)
     except Exception:
-        raise InvalidCommand()
+        raise InvalidCommand(
+            "--map must use unique LABEL=WINDOW pairs (credit=WINDOW for anthropic and openai)"
+        )
     try:
         capture = runpy.run_path(str(Path(__file__).with_name("visible.py")))[
             "capture_dashboard"
@@ -325,11 +346,11 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except InvalidCommand:
+    except InvalidCommand as error:
+        detail = str(error).rstrip(".")
         sys.exit(
-            "No observation. The page was not read because the command is invalid. "
-            "Correct the source, --browser, --timezone (IANA name), --account (anthropic and openai only), "
-            "--grant (anthropic only) or --map; --help lists them."
+            f"No observation. The page was not read because the command is invalid: {detail}. "
+            "Run --help to list valid options."
         )
     except ReaderUnavailable:
         sys.exit(
