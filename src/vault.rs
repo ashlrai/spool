@@ -652,23 +652,15 @@ fn base64(raw: &[u8], pad: bool) -> String {
     out
 }
 
-fn expanded(keys: &[(String, String)]) -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    for (name, secret) in keys {
-        for form in forms(secret) {
-            out.push((name.clone(), form));
-        }
-    }
-    out
-}
-
 /// Copy, with each key replaced by its name. Only an ending that could be the
 /// start of a key waits for more.
 pub(crate) fn scrub(mut from: impl Read, mut to: impl Write, keys: &[(String, String)]) {
     // One key may begin another. The longer one is looked for first, so that
     // its rest does not stay readable. Encoded copies count as the same key.
-    let keys = expanded(keys);
-    let mut keys: Vec<_> = keys.iter().collect();
+    let mut keys: Vec<_> = keys
+        .iter()
+        .flat_map(|(name, secret)| forms(secret).into_iter().map(move |form| (name, form)))
+        .collect();
     keys.sort_by_key(|(_, key)| std::cmp::Reverse(key.len()));
     let (mut held, mut out) = (Vec::new(), Vec::new());
     let mut chunk = [0; 16 * 1024];
