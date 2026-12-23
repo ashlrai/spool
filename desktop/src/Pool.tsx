@@ -91,15 +91,16 @@ function Row({app,a,mini,brief,used,quiet,stop,onStop}:{app:App;a:Account;mini:b
     {mini?<Ring a={a}/>:<><Brand id={a.mark??'local'} size={17}/>
       {brief?<LimitRow l={a.never_read?undefined:tight} now={now} used={used} word={word} warn={warn}>{name}</LimitRow>:<>
         {name}{word&&<small className={warn?'warn':undefined}>{word}</small>}
-        {!a.never_read&&a.limits.map(l=><LimitRow key={l.id} l={l} now={now} used={used}><span>{l.name.replace(/-hour\b/,'h')}</span></LimitRow>)}
+        {!a.never_read&&a.limits.map(l=><LimitRow key={l.id} l={l} now={now} used={used} ends={a.state==='needs_key'}><span>{l.name.replace(/-hour\b/,'h')}</span></LimitRow>)}
       </>}</>}
   </button>{tip}</>
 }
 
 /** Its number and its time stand in columns, and a word in place of both where they would say nothing.
-    So every thread is as long as the others. Only one line for each account hands over a word. */
-function LimitRow({l,now,used,word,warn,children}:{l?:Limit;now:number;used:boolean;word?:string;warn?:boolean;children:ReactNode}){
-  const said=word||l&&instead(l,now),end=l&&(l.resets_at??(word==null?null:l.ends_at))
+    So every thread is as long as the others. Only one line for each account hands over a word.
+    When a credit ends stands beside the name, or here where the name has something else beside it. */
+function LimitRow({l,now,used,word,warn,ends,children}:{l?:Limit;now:number;used:boolean;word?:string;warn?:boolean;ends?:boolean;children:ReactNode}){
+  const said=word||l&&instead(l,now),end=l&&(l.resets_at??(word==null&&!ends?null:l.ends_at))
   return <span className={'limit '+(l?.state??'')}>{children}
     {said?<em className={warn||l?.state==='used_up'?'warn':undefined}>{said}</em>:
       l&&<><span className={l.runs_out_at?'warn':undefined}>{share(l,used)}</span><time>{end&&roughly(end-now)}</time></>}
