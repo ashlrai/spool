@@ -209,6 +209,7 @@ pub(super) fn run(
         // Spool itself may have been paused past the limit. A command that
         // finished meanwhile has a result, so only a running one is too late.
         ensure!(exited || start.elapsed() < timeout, "command timed out");
+        ensure!(!super::stopped(), "stopped");
         if exited {
             group.stop();
         }

@@ -71,8 +71,8 @@ export function DeviceEditor({app,initial,owner,stale,label,close,refresh}:Props
         {failed?<p role="alert" className="errorBox">Spool does not know whether this was saved. Close this and look at the links before you try again.</p>:
           invalid&&!saving&&<p role="alert" className="errorBox">Something changed meanwhile. Close this and open it again.</p>}
         {review?<div className="bsSummary">
-          <strong>{review.kind==='connected'?hostLabel:'Hosted session · '+label(review.owner)}</strong>
-          {review.kind==='hosted'?<p>Platform · {platforms[review.platform]}. You can link others once it is saved.</p>:
+          <strong>{review.kind==='connected'?hostLabel:'Hosted session of '+label(review.owner)}</strong>
+          {review.kind==='hosted'?<p>Platform: {platforms[review.platform]}. You can link others once it is saved.</p>:
             <>
               {review.kind==='share'&&<p>This replaces the members you linked before. The owner and those linked automatically stay.</p>}
               <div><b>{review.kind==='share'?'Linked by you':'Add links for'}</b>
@@ -81,7 +81,7 @@ export function DeviceEditor({app,initial,owner,stale,label,close,refresh}:Props
                 <p>{prior.filter(id=>!ids.includes(id)).map(label).join(', ')}</p></div>}
             </>}
         </div>:<>
-          {owner?<p>Hosted session · <strong>{label(owner)}</strong>. Who else uses this computer?</p>:
+          {owner?<p>Hosted session of <strong>{label(owner)}</strong>. Who else uses this computer?</p>:
             <div className="segmented" role="group" aria-label="Computer type">
               <button aria-pressed={!hosted} onClick={()=>setHosted(false)}><Monitor size={15}/>Connected</button>
               <button aria-pressed={hosted} onClick={()=>setHosted(true)}><Cloud size={15}/>Hosted</button>
@@ -89,7 +89,7 @@ export function DeviceEditor({app,initial,owner,stale,label,close,refresh}:Props
           {hosted?<>
             <label className="field">Hosted session owner<select value={agent} onChange={e=>setAgent(e.target.value)}>
               <option value="">Choose a team member</option>
-              {owners.map(a=><option key={a.id} value={a.id}>{label(a.id)} · {a.role}</option>)}
+              {owners.map(a=><option key={a.id} value={a.id}>{label(a.id)}, {a.role}</option>)}
             </select></label>
             <label className="field">Platform<select value={platform} onChange={e=>setPlatform(e.target.value as keyof typeof platforms)}>
               {Object.entries(platforms).map(([key,text])=><option key={key} value={key}>{text}</option>)}
@@ -111,7 +111,7 @@ export function DeviceEditor({app,initial,owner,stale,label,close,refresh}:Props
                   <input type="checkbox" aria-label={'Link '+a.id} checked={ids.includes(a.id)||locked.has(a.id)} disabled={locked.has(a.id)}
                     onChange={e=>setIds(e.target.checked?[...ids,a.id]:ids.filter(id=>id!==a.id))}/>
                   {a.id==='operator'?<UserRound size={15}/>:<Brand id={identityMark(a.provider,a.worker)??''} size={19}/>}
-                  <span>{label(a.id)}{label(a.id).toLowerCase()!==a.id.toLowerCase()&&<small> · {a.id}</small>}</span>
+                  <span>{label(a.id)}{label(a.id).toLowerCase()!==a.id.toLowerCase()&&<small> {a.id}</small>}</span>
                   <small>{locked.has(a.id)?owner?'Automatic':'Linked':a.role}</small>
                 </label>)}
               </div>

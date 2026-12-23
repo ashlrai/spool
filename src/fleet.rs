@@ -25,6 +25,14 @@ pub fn hosts(pool: &Pool) -> BTreeSet<String> {
         .collect()
 }
 
+/// The enabled peers that may run checks.
+pub(crate) fn checkers(pool: &Pool) -> Vec<String> {
+    let enabled = hosts(pool);
+    let mut named = pool.checks.clone();
+    named.retain(|host| enabled.contains(host));
+    named
+}
+
 /// The coordinator and every enabled peer.
 pub fn machines(pool: &Pool) -> Vec<String> {
     std::iter::once(LOCAL.to_owned())
@@ -116,6 +124,10 @@ pub fn deliver<T: DeserializeOwned>(
                 "HOME".into(),
                 "USERPROFILE".into(),
                 "XDG_CACHE_HOME".into(),
+                // Where somebody keeps local models, for storage.py.
+                "OLLAMA_MODELS".into(),
+                "HF_HOME".into(),
+                "HF_HUB_CACHE".into(),
                 "LOCALAPPDATA".into(),
                 "APPDATA".into(),
                 "TEMP".into(),
