@@ -256,7 +256,7 @@ def publish(local, token, msg, digest, sender):
     preview = local.call("preview", msg)
     check(preview["expect"] == digest, "preview_changed")
     text = html.escape(preview["text"], quote=False)
-    check(len(text) <= 4000, "message_too_long")
+    check(len(text) <= 4000 and len(preview["text"].encode("utf8")) <= 4096, "message_too_long")
     thread = preview.get("thread")
     check(thread is None or isinstance(thread, str) and re.fullmatch(STAMP, thread))
     user, floor = connected(token, preview["workspace"], preview["target"], posting=True)
