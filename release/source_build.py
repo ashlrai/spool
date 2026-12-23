@@ -125,11 +125,15 @@ class SourceBuild:
             return files
         # Never ask a tar reader to materialize arbitrary filesystem objects.
         output.mkdir(mode=0o700)
-        for name, body in files.items():
-            file = output / name
-            file.parent.mkdir(parents=True, exist_ok=True)
-            with file.open("xb") as stream:
-                stream.write(body)
+        try:
+            for name, body in files.items():
+                file = output / name
+                file.parent.mkdir(parents=True, exist_ok=True)
+                with file.open("xb") as stream:
+                    stream.write(body)
+        except BaseException:
+            shutil.rmtree(output, ignore_errors=True)
+            raise
 
     @classmethod
     def copy_cache(cls, source, dest, checksum=None, algorithm="sha256"):

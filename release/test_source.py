@@ -137,6 +137,21 @@ class SourceTests(unittest.TestCase):
             Builder.unpack(self.source, TAG, SHA, self.output)
         self.assertFalse(self.output.exists())
 
+    def test_a_failed_checkout_is_removed_so_the_next_try_can_start(self):
+        self.source.write_bytes(Builder.pack(self.files, TAG, SHA))
+        opening = Path.open
+
+        def full_disk(file, *args, **kwargs):
+            if file == self.output / "src/main.rs":
+                raise OSError(28, "No space left on device")
+            return opening(file, *args, **kwargs)
+
+        with patch.object(Path, "open", full_disk), self.assertRaisesRegex(OSError, "No space"):
+            Builder.unpack(self.source, TAG, SHA, self.output)
+        self.assertFalse(self.output.exists())
+        Builder.unpack(self.source, TAG, SHA, self.output)
+        self.assertEqual((self.output / "src/main.rs").read_bytes(), b"src/main.rs")
+
     def test_path_traversal_links_hidden_files_and_case_collisions_are_refused(self):
         excluded = ["src/../attack.rs", "/src/a.rs", "desktop/src/.env", "src/.git/config",
                     "src/other\\a.rs", "desktop/node_modules/demo.ts", "src/target/a.rs",
