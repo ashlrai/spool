@@ -1,6 +1,7 @@
 mod access;
 mod accounts;
 mod activity;
+mod agents;
 mod analytics;
 mod awake;
 mod batch;
@@ -244,6 +245,12 @@ enum Command {
         /// Give this worker calls again. Repeat for more.
         #[arg(long, value_name = "WORKER", value_delimiter = ',')]
         on: Vec<String>,
+        /// Add a catalog agent that was tried. Repeat for more.
+        #[arg(long, value_name = "AGENT", value_delimiter = ',', conflicts_with_all = ["off", "on"])]
+        add: Vec<String>,
+        /// Git repository the added agent works in. Required with --add.
+        #[arg(long, requires = "add", value_name = "PATH")]
+        project: Option<PathBuf>,
     },
     /// See which workers can take work now, and why others cannot.
     Doctor {
@@ -699,7 +706,16 @@ fn app(cli: Cli) -> Result<Value> {
                 meter::observe(&pool, state, withdraw_on_conflict)
             };
         }
-        Command::Pool { off, on } => {
+        Command::Pool {
+            off,
+            on,
+            add,
+            project,
+        } => {
+            if !add.is_empty() {
+                let project = project.context("use --add AGENT and --project PATH together")?;
+                return agents::add_to_pool(&path, &add, &project);
+            }
             if !off.is_empty() || !on.is_empty() {
                 for id in off.iter().chain(&on) {
                     let r = pool

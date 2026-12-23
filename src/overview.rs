@@ -263,6 +263,7 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
                 "peer":r.host,"target":r.target,"capabilities":r.capabilities,"slot_limit":g.slots,
                 "probe":r.probe,"context_bytes":r.input_limit(),"units":r.units,
                 "kind":kind,"provider":provider,"tool":tool,"model":model,"uses":uses,
+                "mark": crate::agents::get(key).ok().and_then(|agent| agent.mark),
                 "account":account(&r.group),"channel":r.follow.as_ref().map(|t| &t.channel),
                 "off":ledger.off.contains(key),"signed_out":signed_out.contains(key)
             }),

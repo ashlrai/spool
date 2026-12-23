@@ -77,6 +77,12 @@ pub struct Options {
     /// Ask bundled writers for exact text replacements. Readers are unchanged.
     #[arg(long)]
     replace: bool,
+    /// Add a catalog agent that speaks the Agent Client Protocol or runs as a command.
+    #[arg(long = "agent", value_name = "AGENT", value_delimiter = ',')]
+    agents: Vec<String>,
+    /// Git repository those agents work in. Required with --agent.
+    #[arg(long, requires = "agents", value_name = "PATH")]
+    project: Option<PathBuf>,
 }
 
 const CLAUDE_INSTALL: [&str; 8] = [
@@ -657,7 +663,13 @@ pub fn init(options: Options) -> Result<Value> {
         devin_model,
         devin_preview,
         replace,
+        agents,
+        project,
     } = options;
+    ensure!(
+        agents.is_empty() == project.is_none(),
+        "use --agent AGENT and --project PATH together"
+    );
     ensure!(
         connect.iter().any(|id| id == "devin") == devin_workspace.is_some()
             && (devin_model.is_none() || devin_workspace.is_some()),
@@ -813,6 +825,16 @@ pub fn init(options: Options) -> Result<Value> {
         for worker in pool.resources.values_mut() {
             worker.command.push("--replace".into());
         }
+    }
+    if let Some(project) = &project {
+        let project = crate::agents::project_dir(project)?;
+        crate::agents::attach(
+            &mut pool,
+            script.to_str().context("expected a UTF-8 path")?,
+            PYTHON,
+            &project,
+            &agents,
+        )?;
     }
     for id in &connect {
         let need = match id.as_str() {

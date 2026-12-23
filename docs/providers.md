@@ -255,7 +255,27 @@ gets a second shell where it starts:
 ## Use any other agent
 
 Many agents speak the [Agent Client Protocol](https://agentclientprotocol.com), and Spool can
-give jobs to any of them. For Cursor on its own plan, add these three parts to `pool.json`:
+give jobs to any of them. Each one that was really tried is a row in
+[`adapters/agents.json`](../adapters/agents.json). Add it with one command:
+
+```sh
+spool init my-pool --agent aider --project /absolute/path/to/repository
+```
+
+In a factory that is already there:
+
+```sh
+spool pool --add aider --project /absolute/path/to/repository
+```
+
+This writes the worker, contacts nobody, and gives that agent 20 calls, because
+Spool cannot read what is left of its plan. Sign in with the agent's own command
+first. `--project` needs macOS or Linux.
+
+A row that is not tried yet cannot be added this way. Add it by hand, as below,
+until a recording of a real session is in the repository.
+
+For Cursor on its own plan, add these three parts to `pool.json`:
 
 ```json
 {
@@ -309,13 +329,57 @@ Spool puts [a fence](../adapters/fence.py) of its own around them:
 
 Cursor 2026.12.15 worked both ways. Gemini CLI 0.74.1 starts with `gemini --acp` and
 `--keep ~/.gemini`, but did no work here, because Google turned down the personal account it
-was signed in to. These should work and are untested:
+was signed in to.
 
-- With `acp`: `goose acp`, `opencode acp`, `copilot --acp`, `qwen --acp`, `kimi acp`,
+These four ran once each in command mode and answered. Each has a recording in
+`tests/agents/`:
+
+| Agent | Command | The model that answered |
+| --- | --- | --- |
+| Aider | `aider --yes-always --message {prompt}` | The line that starts with `Model:` |
+| OpenCode | `opencode run --format json {prompt}` | The JSON events do not name it. Spool reads `-m` when that flag is there |
+| Goose | `goose run --no-session --stats -q -t {prompt}` | The quiet output does not name it. Spool reads `GOOSE_MODEL` |
+| Pi | `pi -p --mode json --no-session {prompt}` | The JSON events name `message.model` |
+
+OpenCode and Goose also speak the Agent Client Protocol. The recordings here are
+of the command that was run.
+
+These should work and are untested:
+
+- With `acp`: `copilot --acp`, `qwen --acp`, `kimi acp`,
   `kiro-cli acp`, `cline --acp`, `droid exec --output-format acp-daemon`, `auggie --acp`,
   `kilo acp`, `vibe-acp`, `openhands acp`, `hermes acp`, `junie --acp=true`, and the adapters
   `pi-acp` and `amp-acp`.
-- With `command`: `aider --yes-always --message {prompt}`.
+
+### Add a row
+
+1. Put one row in `adapters/agents.json`: the id, the name, the mark if Spool has
+   one, `acp` or `command`, the program and its words, the folders to keep, and
+   where the model is in the session.
+2. Run the agent once, signed in as yourself. Do not go around a sign-in, a limit
+   or the terms.
+3. Save the session as `tests/agents/ID.json`, without account names, paths,
+   keys or anything the agent read. The test replays that file. Nothing needs a
+   network or an account later.
+4. Set `"tried": true` on the row.
+
+The recording holds the initialize result, the session, any events, the model
+that answered, the mark, and what was left of the plan if the maker offers a
+reading.
+
+### Agents that cannot be used this way
+
+| Agent | Why |
+| --- | --- |
+| Google Jules | Asynchronous cloud agent. Its CLI starts remote sessions and pulls results later; it does not take a task and do it in the current folder |
+| Devin Desktop (formerly Windsurf) | Desktop IDE. Its agents run inside the app; the command line agent it ships is Devin CLI, which is built in |
+| Gemini Code Assist | IDE extension for VS Code and JetBrains, with no separate headless agent; Gemini CLI covers the terminal |
+| Zed Agent | Agent panel inside the Zed editor; Zed is an ACP client, not an ACP agent that another tool can start |
+| Replit Agent | Web-only agent inside Replit |
+| Bolt.new | Web-only app builder |
+| Lovable | Web-only app builder |
+| v0 | Web-only app builder; its API is a hosted service, not a local agent |
+| Roo Code | VS Code extension, shut down on May 15 |
 
 ## Give a worker more room
 
