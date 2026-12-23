@@ -647,7 +647,7 @@ fn job([a, b, c, d]: Numbers, changed: bool) -> Result<[u64; 2]> {
         ("a", minutes(u64::from(a) + u64::from(changed)), c),
         ("b", minutes(b.into()), d),
     ];
-    let history = History::passed("job", 0, tries);
+    let history = History::passed(&pool, "job", 0, tries);
     let costs = history.costs(&pool, "job", 0).context("no recent try")?;
     let ledger = Ledger::default();
     let mut choice = engine.choose_on(None, None, false, &ledger, &mut Map::new(), 0)?;
