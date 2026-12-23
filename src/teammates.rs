@@ -165,7 +165,7 @@ impl Seen {
 }
 
 /// The seconds of a time as GitHub writes it, such as 2026-01-02T08:00:00Z.
-fn seconds(time: &Value) -> Option<u64> {
+pub(crate) fn seconds(time: &Value) -> Option<u64> {
     let part = |at: usize, long: usize| time.as_str()?.get(at..at + long)?.parse::<u64>().ok();
     let (year, month, day) = (part(0, 4)?, part(5, 2)?, part(8, 2)?);
     // A year that begins in March has its leap day at the end.
