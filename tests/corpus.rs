@@ -130,7 +130,11 @@ fn a_huge_odd_text_does_not_flood_the_log() {
             .clone()
     };
     let short = named("[1]".to_string());
-    assert!(short.contains("no answer to [1]"), "{short}");
+    assert!(
+        short.contains("the reader panicked before answering [1]"),
+        "{short}"
+    );
+    assert!(short.contains("fix the reader"), "{short}");
     let long = named("\0".repeat(100_000));
     assert!(long.len() < 20_000, "{} bytes in the log", long.len());
     assert!(long.contains("of 100000 bytes"));

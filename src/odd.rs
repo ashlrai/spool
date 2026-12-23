@@ -171,10 +171,19 @@ pub(crate) fn each_from<S: AsRef<[u8]> + Send + 'static>(
         let start = given[..shown].escape_ascii();
         format!("{start} ({shown} of {} bytes)", given.len())
     };
-    let took = end
-        .recv_timeout(PATIENCE)
-        .unwrap_or_else(|_| panic!("no answer to {}", last()))
-        .unwrap_or_else(|| panic!("an example is no longer valid: {}", last()));
+    let took = match end.recv_timeout(PATIENCE) {
+        Ok(Some(took)) => took,
+        Ok(None) => panic!("an example is no longer valid: {}", last()),
+        Err(mpsc::RecvTimeoutError::Disconnected) => panic!(
+            "the reader panicked before answering {}; fix the reader and run again",
+            last()
+        ),
+        Err(mpsc::RecvTimeoutError::Timeout) => panic!(
+            "no answer within {} seconds to {}; make the reader return for every input",
+            PATIENCE.as_secs(),
+            last()
+        ),
+    };
     // What is always turned away at the door tests only the door.
     assert!(
         took > MANY / 100,
