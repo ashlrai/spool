@@ -216,7 +216,9 @@ appears without changing the order status, then invokes **Show details** and
 **Add order** and checks that both windows show **Enter a name** for an empty
 form. It then checks that **Cancel** closes the confirmation dialog without
 changing the status and **Confirm** closes it and records the sample order.
-It sends no mouse or keyboard input and closes Shop when the test ends:
+Finally, it chooses **Order → Reset summary** and checks that both windows
+show **No order**. It sends no mouse or keyboard input and closes Shop when
+the test ends:
 
 ```powershell
 $env:SPOOL_TEST_UIA = '1'
