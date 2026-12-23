@@ -676,6 +676,36 @@ fn less_of_the_same_needs_no_new_answer() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn safe_pool_updates_follow_the_local_policy_without_approving_a_new_pool() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let app = setup(root.path())?;
+    let ws = local_workspace(root.path(), &app)?;
+    let policy = |args: &[&str]| app.engine.json(Some(&ws.file), args, None);
+    let slots = |count| {
+        rewrite(&ws.file, |pool| {
+            pool["groups"]["cpu"]["slots"] = json!(count)
+        })
+    };
+    let restore = || app.handle("", Request::Bootstrap {});
+
+    slots(2)?;
+    assert_eq!(restore()?["access"]["trusted"], false);
+    policy(&["pool", "--trust"])?;
+    let accepted = restore()?;
+    assert_eq!(accepted["access"], json!(ws.access));
+    assert_ne!(accepted["token"], ws.token);
+    assert_eq!(
+        setup(root.path())?.handle("", Request::Bootstrap {})?,
+        accepted
+    );
+
+    policy(&["pool", "--trust", "manual"])?;
+    slots(3)?;
+    assert_eq!(restore()?["access"]["trusted"], false);
+    Ok(())
+}
+
 #[cfg(unix)]
 #[test]
 fn a_phone_watches_a_changed_pool_and_acts_once_it_is_allowed() -> Result<()> {
