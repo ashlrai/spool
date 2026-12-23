@@ -393,6 +393,10 @@ each agent it asked. With `--learn`, this decides who gets the next one:
 - **An agent goes on with the model that did best.** This holds for one whose command names
   no exact model: none at all, or a family such as `opus` or `gemini-neon`. It keeps to the
   models and efforts that its tool lists. One in `pool.json` such as `gpt-6.2-sol` stays.
+- **A plan that runs out early does with less.** If its last day leads to nothing left
+  before the reset, an agent takes the cheapest model or effort that does such jobs well as
+  often as its best, once each has five of them with a price. Judges, jobs you sent back
+  and those with a `--priority` still get the best.
 - **One such job in 20 tries something new**, such as a model that came out today. It
   changes one thing at a time: the model, or the effort by one step. Judging and other
   urgent jobs are left out. After 5 tries Spool compares, and what takes more than twice
