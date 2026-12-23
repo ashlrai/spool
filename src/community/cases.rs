@@ -487,6 +487,29 @@ impl Challenge {
             let values = [a, 2, c, d];
             return (self.rule.covers(values) && check(values)).then_some(values);
         }
+        if self.rule == Turn {
+            for c in 1..=8_u8 {
+                for d in 1..=8_u8 {
+                    let [cu, du] = [c, d].map(u64::from);
+                    let p = cu * ((cu + du + 1) * (du + 1) - 2 * (cu + 1));
+                    let q = du * (2 * (cu + du + 1) * (cu + 1) - (du + 1));
+                    let Some(diff) = q.checked_sub(p).filter(|&diff| diff > 0) else {
+                        continue;
+                    };
+                    let b = (p * self.n) / diff + 1;
+                    if diff * b < p * (self.n + 1)
+                        && let Some(a) = b.checked_add(self.n)
+                        && let (Ok(a), Ok(b)) = (u8::try_from(a), u8::try_from(b))
+                    {
+                        let values = [a, b, c, d];
+                        if self.rule.covers(values) && check(values) {
+                            return Some(values);
+                        }
+                    }
+                }
+            }
+            return None;
+        }
         self.rule.inputs(check)
     }
 
@@ -904,6 +927,21 @@ mod tests {
             let found = c.search(|v| {
                 checks += 1;
                 Checks.expected(v).is_some_and(|(size, _)| size == n)
+            });
+            assert_eq!(checks, 1, "scanned {checks} inputs for {}", c.id());
+            assert_eq!(found, Some(c.example().unwrap()));
+        }
+    }
+
+    #[test]
+    fn slower_worker_examples_are_constructed_without_scanning_the_input_space() {
+        let (first, last) = Turn.sizes();
+        for n in first..=last {
+            let c = Challenge { rule: Turn, n };
+            let mut checks = 0_usize;
+            let found = c.search(|v| {
+                checks += 1;
+                Turn.expected(v).is_some_and(|(size, _)| size == n)
             });
             assert_eq!(checks, 1, "scanned {checks} inputs for {}", c.id());
             assert_eq!(found, Some(c.example().unwrap()));

@@ -1005,6 +1005,16 @@ fn changed_file_demo_returns_the_direct_example() {
     assert_eq!(record["evidence"]["after"], json!([8, 4]));
 }
 
+#[test]
+fn slower_worker_demo_returns_the_direct_example() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let record = cli(root, &["community", "demo", "turn-4"]);
+    assert_eq!(record["values"], json!([6, 2, 1, 2]));
+    assert_eq!(record["evidence"]["before"], json!([1, 0]));
+    assert_eq!(record["evidence"]["after"], json!([0, 1]));
+}
+
 #[cfg(unix)]
 #[test]
 fn prepare_does_not_read_the_pool_for_an_empty_resource() {
