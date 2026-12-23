@@ -2,6 +2,7 @@ use super::{End, Output, Silence};
 use anyhow::{Context, Result, ensure};
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command};
@@ -176,9 +177,11 @@ pub(super) fn run(
     let mut group = Group {
         child: super::spawn(&mut command).map_err(|e| {
             let program = Path::new(command.get_program());
-            let hint = if e.kind() == io::ErrorKind::NotFound
-                && !(program.is_absolute() && program.exists())
-            {
+            let missing = e.kind() == io::ErrorKind::NotFound;
+            let explicit = program.as_os_str().as_bytes().contains(&b'/');
+            let hint = if missing && explicit && !program.exists() {
+                ". Check the path"
+            } else if missing && !explicit {
                 ". Check that it is installed and on PATH"
             } else {
                 ""
