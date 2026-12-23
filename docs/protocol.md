@@ -129,7 +129,7 @@ until `pool.json` changes. `--planner` asks the program under `planner` in the p
 which reads `family` and `goal` and answers `{"action": "ID"}`. None of these goes
 with `--all-in`. Otherwise Spool takes the plan whose limit starts over first,
 then the default, then the cheapest. A [local model](all-in.md#models-of-your-own) only
-gets small jobs and what no plan can take. A choice you made is never replaced.
+gets what no plan can take. A choice you made is never replaced.
 
 ## Settle an uncertain call
 

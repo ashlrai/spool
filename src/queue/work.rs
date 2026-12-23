@@ -646,7 +646,7 @@ fn prepare(
                 }
             }
             if waits.is_none() {
-                waits = engine.stands_back(&choice, costs.as_ref(), ledger, at, desk)?;
+                waits = engine.stands_back(&choice, costs.as_ref(), ledger, at)?;
             }
         }
         if let Some(waits) = waits {
