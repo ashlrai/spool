@@ -29,7 +29,9 @@ pub fn find(path: &Path) -> Result<PathBuf> {
 }
 
 pub fn read<T: DeserializeOwned>(path: &Path) -> Result<T> {
-    serde_json::from_slice(&fs::read(path).with_context(|| format!("read {}", path.display()))?)
+    let bytes = fs::read(path).with_context(|| format!("read {}", path.display()))?;
+    crate::io_counts::read(bytes.len());
+    serde_json::from_slice(&bytes)
         .map_err(foreign)
         .with_context(|| format!("parse {}", path.display()))
 }
@@ -653,6 +655,7 @@ impl Mission {
             ensure!(bytes <= MAX as u64, "mission exceeds 2 MiB");
             let body = fs::read_to_string(&path)
                 .with_context(|| format!("cannot read {name} as UTF-8 text"))?;
+            crate::io_counts::read(body.len());
             files.insert(name.clone(), body);
         }
         Ok(files)
@@ -686,6 +689,7 @@ pub fn materialize(dir: &Path, files: &Map<String>) -> Result<()> {
         // Never overwrite a local path, including a case-insensitive alias.
         use std::io::Write;
         fs::File::create_new(path)?.write_all(body.as_bytes())?;
+        crate::io_counts::written(body.len());
     }
     Ok(())
 }

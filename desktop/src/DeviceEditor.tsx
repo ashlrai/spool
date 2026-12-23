@@ -110,7 +110,7 @@ export function DeviceEditor({app,initial,owner,stale,label,close,refresh}:Props
                 {visible.map(a=><label key={a.id}>
                   <input type="checkbox" aria-label={'Link '+a.id} checked={ids.includes(a.id)||locked.has(a.id)} disabled={locked.has(a.id)}
                     onChange={e=>setIds(e.target.checked?[...ids,a.id]:ids.filter(id=>id!==a.id))}/>
-                  {a.id==='operator'?<UserRound size={15}/>:<Brand id={identityMark(a.provider,a.worker)??''} size={19}/>}
+                  {a.id==='operator'?<UserRound size={15}/>:<Brand id={identityMark(a.provider,a.worker)??''} size={20}/>}
                   <span>{label(a.id)}{label(a.id).toLowerCase()!==a.id.toLowerCase()&&<small> {a.id}</small>}</span>
                   <small>{locked.has(a.id)?owner?'Automatic':'Linked':a.role}</small>
                 </label>)}

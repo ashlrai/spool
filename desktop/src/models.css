@@ -25,7 +25,6 @@
 .modelRun{gap:1px;margin-left:auto}
 .modelRun code{font-size:11.5px}
 .modelRun .iconButton{width:27px;height:27px}
-.modelRun .iconButton svg{width:14px}
 .modelConfirm{gap:12px;background:var(--haze);border-top:1px solid var(--tint-edge);padding:13px 16px}
 .modelConfirm>div:first-child{flex:1 1 330px}
 .modelConfirm p{font-size:12px;margin-top:4px}
