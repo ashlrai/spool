@@ -949,7 +949,7 @@ test('usage lists every plan and computer by maker, and says why a reading is mi
   await expect(row('Claude weekly')).toContainText('28% leftResets in 1d')
   await expect(row('OpenAI Plan of the whole team')).toContainText('No reading yetSpool reads it when agents work')
   await expect(row('GLM weekly')).toContainText('No reading yetIt needs a usage reader')
-  await expect(row('Grok')).toContainText('400 of 400 leftSpool’s own limitNothing reads the plan itself yet.')
+  await expect(row('Grok')).toContainText('400 of 400 leftYour limit for SpoolNothing reads the plan itself yet.')
   await expect(row('Devin, Air')).toContainText('No limit set')
   await expect(row('Main computer')).toContainText('9 agents')
   await expect(row('studio-in-the-back-room')).toContainText('1 agentNot checked yet.')

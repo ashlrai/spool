@@ -7,6 +7,7 @@
 .tip.glide{animation:none;transition:transform var(--move) var(--ease),width var(--move) var(--ease),height var(--move) var(--ease)}
 .tip[data-side=below]{--from:0 -5px}.tip[data-side=above]{--from:0 5px}.tip[data-side=right]{--from:-5px 0}.tip[data-side=left]{--from:5px 0}
 @keyframes tipIn{from{opacity:0;translate:var(--from)}}
+.tip.over{pointer-events:none}
 .tipBody{position:absolute;left:0;top:0;width:max-content;max-width:min(320px,calc(100vw - 24px));padding:8px 12px;display:flex;align-items:flex-start;gap:8px;
   font-weight:430;overflow-wrap:anywhere;-webkit-user-select:text;user-select:text;cursor:text;animation:tipWords var(--move) var(--ease)}
 @keyframes tipWords{from{opacity:0}}
