@@ -346,8 +346,9 @@ fn export(job: String, pool: &Path, mission: Option<PathBuf>) -> Result<Packet> 
 fn verify(c: Challenge, expected: &str) -> Result<Value> {
     ensure!(contract(c)? == expected, "community challenge changed");
     let path = filename(c);
+    let meta = fs::symlink_metadata(&path)?;
     ensure!(
-        !fs::symlink_metadata(&path)?.file_type().is_symlink(),
+        !meta.file_type().is_symlink() && !meta.is_dir(),
         "expected a regular case file"
     );
     // One byte over the limit is enough for `numbers` to refuse the file.
