@@ -827,7 +827,12 @@ pub fn tree_hash(dir: &Path) -> Result<String> {
 /// The record in the folder of a run. In a copied folder it names another run,
 /// whose reservation is not covered by the lock of this one.
 fn own_record(dir: &Path, id: &str) -> Result<Record> {
-    let rec: Record = read(&dir.join("record.json"))?;
+    let path = dir.join("record.json");
+    ensure!(
+        path.symlink_metadata()?.is_file(),
+        "the record of {id} is not a regular file"
+    );
+    let rec: Record = read(&path)?;
     ensure!(rec.id == id, "the record of {id} belongs to another run");
     Ok(rec)
 }
