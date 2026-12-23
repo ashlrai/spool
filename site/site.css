@@ -75,6 +75,7 @@ img {display: block; max-width: 100%; height: auto}
 .actions {display: flex; flex-wrap: wrap; align-items: center; gap: 14px 26px}
 .actions a {white-space: nowrap}
 .quiet {font-weight: 600; font-size: 17px}
+.hole {display: none}
 .play {align-self: start; border: 1.5px solid var(--line); background: var(--paper); color: var(--dye)}
 .proven svg {display: inline-block; margin-right: 10px; vertical-align: -.2em; fill: none; stroke: var(--dye); stroke-width: 3.5; stroke-linecap: round; stroke-linejoin: round}
 .proven circle {fill: var(--dye); stroke: none}
@@ -104,45 +105,32 @@ td:nth-child(n + 2) {min-width: 130px; color: var(--soft)}
   .top {padding-top: 12px}
   .top nav {gap: 18px}
   .top nav a:nth-child(-n + 3) {display: none}
-  /* First the name, then the picture, then one part after the other. */
-  .story {display: grid; grid-template-columns: minmax(0, 1fr)}
-  .track {display: contents}
-  .stage {position: static; height: 100vh; height: 100lvh}
-  .step {justify-content: start; gap: 18px; width: auto; min-height: 0; margin: 0 var(--edge); padding: 112px 0 8px}
-  .words {display: block}
-  .words .step, .words .step:last-child {gap: 12px; margin-bottom: 64px; padding: 0}
+  /* The name with the loop, then one part after the other, each with its picture above it. */
+  h1 {font-size: clamp(48px, 16.5vw, 104px)}
+  .track {display: none}
+  .step, .words .step, .words .step:last-child {display: block; width: auto; min-height: 0; margin: 0 var(--edge) 64px; padding: 0}
+  .story > .step {padding-top: 92px}
+  .step > * + * {margin-top: 14px}
   .words .step > * {max-width: 34em}
-  .words summary {margin: -12px 0; padding: 12px 0}
-  .story > .step {order: -1}
-
-  /* With a script the picture and its words stay, and only the story moves on.
-     The words change in place. The large height is without the bars of the
-     browser, the small one with them. */
-  .pinned {grid-template-rows: auto calc(2.8 * max(100svh, 600px) + 100lvh)}
-  .pinned .stage, .pinned .words {grid-area: 2 / 1; align-self: start; position: sticky; top: 0}
-  .pinned .words {
-    z-index: 1; display: grid; align-content: end; height: 100svh; margin-bottom: calc(100lvh - 100svh);
-    padding: 0 var(--edge) 32px; pointer-events: none;
-  }
-  .pinned .words > *, .pinned .words::before {position: static; grid-area: 1 / 1; margin: 0; opacity: 0; transition: opacity .15s}
-  .pinned .words::before {
-    content: ""; margin: -24px calc(-1 * var(--edge)) calc(100svh - 100lvh - 32px);
-    background: linear-gradient(transparent, var(--paper) 24px);
-  }
-  .pinned .words.now::before, .pinned .words .now {opacity: 1; transition: opacity .25s .12s}
-  .pinned .words .step:not(.now) > * {pointer-events: none}
-  .pinned .words .key {position: absolute; inset: 16px var(--edge) auto; max-width: none}
-  /* No room for that: large letters, or somebody who asked for less motion. */
-  .plain .stage, .plain .step canvas {height: 92vw; max-height: 94vh}
-  .step canvas {display: none}
-  .plain .step canvas {display: block; width: 100vw; max-width: none; margin: 0 calc(-1 * var(--edge))}
-  /* Nothing moves then. A finished picture appears slowly. */
-  .plain.calm canvas {opacity: 0; transition: opacity 1.2s}
-  .plain.calm canvas.seen {opacity: 1}
+  .words summary {margin: -4px 0 -12px; padding: 12px 0}
+  .step .hole {display: block; position: relative; max-width: none; height: 53vw; max-height: 80vh; margin: 14px calc(-1 * var(--edge))}
+  .step .map {height: 104vw}
+  .step .night {height: 96vw}
+  .hole > * {position: absolute; inset: 0; width: 100%; height: 100%}
+  .hole img {width: 100%; height: 100%; object-fit: contain}
+  .hole svg {padding: 8px 16px; fill: none; stroke-width: 21.7}
+  .hole .behind {stroke: var(--behind)}
+  .hole .gap {stroke: var(--paper); stroke-width: 29}
+  .hole .front {stroke: var(--dye)}
+  .hole .on {stroke: var(--bead); stroke-width: 12.8; stroke-linecap: round; stroke-dasharray: 0 15.6}
+  .live > :not(canvas) {display: none}
+  /* Nothing moves for somebody who asked for that. A finished picture appears slowly. */
+  .calm canvas {opacity: 0; transition: opacity 1.2s}
+  .calm canvas.seen {opacity: 1}
 
   /* A long list opens over the page and leaves the words in peace. */
   .words details[open] {
-    position: fixed; z-index: 9; inset: 20vh 0 0; overflow: auto; overscroll-behavior: contain; padding: 0 var(--edge) 32px;
+    position: fixed; z-index: 9; inset: 20vh 0 0; margin: 0; overflow: auto; overscroll-behavior: contain; padding: 0 var(--edge) 32px;
     border-radius: 24px 24px 0 0; background: var(--paper); box-shadow: 0 0 0 100vmax rgb(0 0 0 / .5);
   }
   .words details[open] summary {position: sticky; top: 0; display: flex; justify-content: space-between; margin: 0; padding: 16px 0 12px; background: var(--paper); font-size: 17px}
@@ -158,24 +146,24 @@ td:nth-child(n + 2) {min-width: 130px; color: var(--soft)}
   #night td:nth-child(3):not(:empty)::before {content: "Judged by "}
   #night span + span::before {content: "then "}
 }
-@media (max-width: 900px) and (scripting: none) {.track {display: none} .words {padding-top: 64px}}
 @media (max-width: 900px) and (max-height: 620px) {
-  .words .step {gap: 8px; font-size: 15px; line-height: 1.45}
-  .pinned .words {padding-bottom: 16px}
+  .story > .step {padding-top: 76px}
+  .step .lede {font-size: 17px; line-height: 1.4}
+  .story > .step .hole {max-height: 25vh}
   .key {gap: 4px 16px; font-size: 13px}
 }
-/* A phone on its side has the words beside the picture. */
+/* A phone on its side has the picture beside the words. */
 @media (max-width: 900px) and (orientation: landscape) {
-  h1 {font-size: 56px}
-  .story > .step {gap: 12px; padding-top: 80px}
-  .pinned .words {align-content: center; padding: 0 52% 0 var(--edge)}
-  .pinned .words::before {position: absolute; grid-area: auto; inset: 0 50% calc(100svh - 100lvh) 0; margin: 0; background: linear-gradient(270deg, transparent, var(--paper) 24px)}
-  .pinned .words .key {left: 50%}
+  h1 {font-size: 60px}
   h2 {font-size: clamp(28px, 4.5vw, 52px)}
+  .step, .words .step, .words .step:last-child {position: relative; min-height: 88vh; padding-right: 50%}
+  .step .hole, .step .hole:is(.map, .night) {position: absolute; inset: 0 calc(-1 * var(--edge)) auto 52%; height: 88vh; max-height: none; margin: 0}
+  .story > .step .hole {top: 60px; height: calc(88vh - 60px); max-height: none}
 }
 @media (min-width: 600px) and (max-width: 900px) and (orientation: portrait) {.words .step {font-size: 20px; line-height: 1.5}}
 /* No room beside the name. The end of the page has this link, too. */
 @media (max-width: 350px) {.top nav a:not(.button) {display: none}}
+@media (max-width: 300px) {.top .name {gap: 6px; font-size: 26px} .top .button {padding-inline: 12px}}
 
 /* A change on its way round the makers, on the longer thread of the same mark. */
 .beside {display: grid; grid-template-columns: 1.15fr 1fr; gap: 32px 72px; align-items: end; padding: 0 var(--edge)}
@@ -194,13 +182,8 @@ td:nth-child(n + 2) {min-width: 130px; color: var(--soft)}
 .turns .behind {stroke: #8f9bff}
 .turns .gap {stroke: #3f4bd1; stroke-width: 36}
 .turns .front {stroke: #fff}
-@supports (animation-timeline: view()) {
-  @media (prefers-reduced-motion: no-preference) {
-    .turns {view-timeline: --turns}
-    .turns .gap, .turns .front {stroke-dasharray: 1 1; animation: draw linear both; animation-timeline: --turns; animation-range: entry 45% exit 30%}
-    @keyframes draw {from {stroke-dashoffset: 1}}
-  }
-}
+/* The page winds it. The script says how far that is. */
+.turns .gap, .turns .front {stroke-dasharray: 1 1; stroke-dashoffset: calc(1 - var(--wound, 1))}
 
 .app, .any, .pool, .pair, .get, .help {padding-top: 130px}
 .views {display: flex; flex-wrap: wrap; gap: 8px; margin: 56px var(--edge) 0}

@@ -5,7 +5,7 @@ import { flushSync } from 'react-dom'
 import { Check, ChevronRight, CircleDot, Command, LoaderCircle, Monitor, Network, Search, X, type LucideIcon, Activity, Boxes, ChartNoAxesCombined, House, ListTodo } from 'lucide-react'
 import { toolOf, why } from './inventory'
 import type { Place } from './layout'
-import { agentColor, jobName, jobNumber, jobState, meterName, pretty, usesOf, workerName, workerState, worksWith } from './model'
+import { agentColor, calledOn, jobName, jobNumber, jobState, meterName, pretty, usesOf, workerName, workerState, worksWith } from './model'
 import type { Snapshot } from './types'
 import type { App } from './useSpool'
 
@@ -41,7 +41,7 @@ export const Workers=createContext<Snapshot['workers']>({})
  * and where there is room that of its model's maker too. A model has only that of its maker, such as the spark of Claude. */
 export function WorkerMark({id,of,size=22}:{id:string;of:'account'|'model';size?:number}){
   const workers=useContext(Workers), worker=Object.hasOwn(workers,id)?workers[id]:undefined
-  const {tool,maker}=workerMarks(id,worker?.provider??worker?.tool,worker?.model)
+  const {tool,maker}=workerMarks(calledOn(id)??id,worker?.provider??worker?.tool,worker?.model)
   if(of==='model')return <Brand id={usesOf(id)?.mark??maker??(tool==='claude-code'?'claude':tool)??id} size={size}/>
   const mark=<Brand id={tool??id} size={size}/>
   return maker&&size>20?<span className="workerMark" title={worker?.model??undefined}>{mark}<span><Brand id={maker} size={Math.round(size*.5)}/></span></span>:mark
@@ -58,12 +58,12 @@ export function WorkerNames({ids}:{ids:string[]}){
   return <span className="resourceNames">{ids.map(id=><WorkerLabel id={id} key={id}/>)}</span>
 }
 export function WorkerLabel({id}:{id:string|null|undefined}){
-  return id?<span className="inlineName" title={workerName(id)}><WorkerMark id={id} of="model" size={20}/><span>{workerName(id)}</span></span>:<span className="secondary">Unassigned</span>
+  return id?<span className="inlineName" title={calledOn(id)?id:workerName(id)}><WorkerMark id={id} of="model" size={20}/><span>{workerName(id)}</span></span>:<span className="secondary">Unassigned</span>
 }
-/** Who works and with what: the account first, then the model it runs just now. */
+/** Who works and with what: the account first, then the model it runs just now. That of a session is chosen where it runs. */
 export function AgentLabel({id}:{id:string}){
   const workers=useContext(Workers),worker=Object.hasOwn(workers,id)?workers[id]:undefined
-  return <span className="agentLabel"><WorkerMark id={id} of={worker?'account':'model'} size={20}/><span><b>{worker?worker.account??toolOf(id,worker):workerName(id)}</b>{usesOf(id)&&<ModelLine id={id}/>}</span></span>
+  return <span className="agentLabel"><WorkerMark id={id} of={worker?'account':'model'} size={20}/><span><b>{worker?worker.account??toolOf(id,worker):workerName(id)}</b>{usesOf(id)?<ModelLine id={id}/>:worker?.target?.kind==='hosted_session'&&<small>In the cloud</small>}</span></span>
 }
 /** The model of an agent has the mark of the model, and the exact ID for who points at it. */
 export function ModelLine({id}:{id:string}){

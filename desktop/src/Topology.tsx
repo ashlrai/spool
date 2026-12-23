@@ -2,7 +2,7 @@ import { memo, useMemo, useState, type KeyboardEvent } from 'react'
 import { Box, ChevronsDownUp, ChevronsUpDown, CircleAlert, Cpu, Laptop, Server } from 'lucide-react'
 import { Brand, brandKey } from './brands'
 import { bestMode, inventory, stateOf, tally, type Row } from './inventory'
-import { currentJobs, duration, jobName, modes, nextStatus, tones, type Mode } from './model'
+import { duration, jobName, jobsOf, modes, nextStatus, tones, type Mode } from './model'
 import type { Snapshot } from './types'
 import { Dot, IconButton, Mark, useWidth, WorkerMark } from './ui'
 import './topology.css'
@@ -92,7 +92,7 @@ export const FleetMap=memo(function FleetMap({s,query='',shown,onPick,onQueue}:P
   /** The state that matters most, what else needs a look, and what is going on. */
   function say({column,more,rows}:Spot){
     const [row]=rows,mode=bestMode(rows),same=rows.filter(r=>r.mode===mode),all=same.length===rows.length
-    const jobs=currentJobs(s).filter(j=>rows.some(r=>j.calling?.workers.includes(r.worker!)))
+    const jobs=[...new Set(rows.flatMap(r=>jobsOf(s,r.worker!)))].filter(j=>j.calling)
     if(column===2)return {mode,state:'',brief:'',text:more??''}
     const state=!column&&mode!=='working'?'':all?stateOf(row):same.length+' of '+rows.length+' '+same[0].state.toLowerCase()
     // Two numbers do not fit on a card of a narrow map.
@@ -134,12 +134,12 @@ export const FleetMap=memo(function FleetMap({s,query='',shown,onPick,onQueue}:P
           const [first]=n.rows,own=first.kind==='local',Icon=n.column===2?Cpu:n.column===1?Box:n.name==='This computer'?Laptop:Server
           const tool=n.column===1&&first.account&&first.tool!==first.account?'through '+first.tool:''
           // A local server has no maker. The model it runs has one.
-          const maker=n.column===2?brandKey(first.uses?.mark??n.name)??(own?brandKey(first.mark):null):null
+          const maker=n.column===2?brandKey(first.uses?.mark??n.name)??(own?brandKey(first.mark):null):own?brandKey(n.name):null
           return <button key={n.key} data-spot={i} tabIndex={i===Math.min(active,spots.length-1)?0:-1} className={'tpSpot tp-'+mode+(n.column===2?' tpModel':'')+faded(n.rows)}
             style={{left:at(n).x,top:n.y,width:at(n).width}} aria-pressed={!!query&&query===n.query}
             aria-label={[n.column===2?first.model:n.name,tool,n.column===1?'on '+(on.size>1?on.size+' computers':first.host):'',n.column===2?'used by '+agents(n.rows.length):text,state,since,look].filter(Boolean).join(', ')}
             title={[n.column===2?first.uses?.model??first.model:n.name,tool,state,n.column===2?'':text,since,look].filter(Boolean).join(', ')} onPointerEnter={()=>setOver(n)} onFocus={()=>{setActive(i);setOver(n)}} onBlur={()=>setOver(null)} onClick={()=>onPick(query===n.query?'':n.query)}>
-            {!n.column&&slim?null:n.column===1&&!(own&&first.model)?<WorkerMark id={first.worker!} of="account" size={20}/>:maker?<Brand id={maker} size={16}/>:<Icon size={n.column===1?20:16}/>}
+            {!n.column&&slim?null:n.column===1&&!(own&&first.model)?<WorkerMark id={first.worker!} of="account" size={20}/>:maker?<Brand id={maker} size={n.column===1?20:16}/>:<Icon size={n.column===1?20:16}/>}
             <span><b>{n.name}</b>{(state||text)&&<small>{state&&<em className={tones[mode]}><Dot tone={tones[mode]}/>{brief}</em>}{text&&!(state&&slim)&&<i>{text}</i>}</small>}</span>
             {look&&<em className="warn"><CircleAlert size={12}/>{bad.length}</em>}
           </button>
