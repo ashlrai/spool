@@ -289,7 +289,9 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
             "mission of job {} is outside the batch file's folder",
             job.id
         );
-        missions.push((read::<Mission>(&path)?, path));
+        let mission: Mission = read(&path)?;
+        mission.check_public(path.parent().context("invalid mission path")?)?;
+        missions.push((mission, path));
     }
     let mut tasks = vec![];
     let mut bytes = 0;

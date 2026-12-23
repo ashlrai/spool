@@ -32,7 +32,7 @@ const FOLLOW_UP: &str = "the follow-up failed";
 const AGAIN: &str = "What failed on GitHub runs once more";
 
 /// Deliver accepted changes without asking anyone. Off unless you add it.
-#[derive(schemars::JsonSchema, Deserialize, Serialize)]
+#[derive(Clone, schemars::JsonSchema, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Ship {
     /// The Git remote to deliver to, on GitHub.
@@ -214,7 +214,7 @@ impl Delivery {
 
     /// The record, and in the words of its commits what waits and what went
     /// out last, or only how many those are.
-    pub fn view(&self, tree: &Tree, words: bool) -> Value {
+    pub(super) fn view(&self, tree: &Tree, words: bool) -> Value {
         let own = Self {
             search: None,
             out: vec![],
@@ -322,16 +322,16 @@ fn end(text: &str, most: usize) -> String {
     text.chars().skip(skip).collect()
 }
 
-fn named(check: &Value) -> &str {
+pub fn named(check: &Value) -> &str {
     let name = check["name"].as_str().or(check["context"].as_str());
     name.unwrap_or("a check")
 }
 /// Actions report a conclusion, older services only a state.
-fn result(check: &Value) -> &str {
+pub fn result(check: &Value) -> &str {
     let ended = check["conclusion"].as_str().filter(|s| !s.is_empty());
     ended.or(check["state"].as_str()).unwrap_or_default()
 }
-fn running(check: &Value) -> bool {
+pub fn running(check: &Value) -> bool {
     matches!(result(check), "" | "PENDING" | "EXPECTED")
 }
 /// No check runs, and one waits for a computer.
@@ -362,11 +362,25 @@ fn why(checks: &str, said: &str) -> String {
 }
 
 /// What GitHub says about a commit.
-struct Seen<'a> {
-    head: &'a str,
-    checks: Vec<&'a Value>,
+pub struct Seen<'a> {
+    pub head: &'a str,
+    pub checks: Vec<&'a Value>,
     /// Runs that need not end, because a check in them holds nothing up.
     excused: Vec<&'a str>,
+}
+
+impl<'a> Seen<'a> {
+    /// The checks that did not pass.
+    pub fn bad(&self) -> Vec<&'a Value> {
+        let mut bad = self.checks.clone();
+        bad.retain(|c| failed(c));
+        // One failure can end the others early, and those say nothing.
+        let real = |c: &&Value| result(c) != "CANCELLED";
+        if bad.iter().any(real) {
+            bad.retain(real);
+        }
+        bad
+    }
 }
 
 pub struct Hub<'a> {
@@ -377,7 +391,34 @@ pub struct Hub<'a> {
     dir: &'a Path,
 }
 
-impl Hub<'_> {
+impl<'a> Hub<'a> {
+    /// For what others hand in, which has nothing to do with our own log.
+    pub(super) fn new(ship: &'a Ship, tree: &'a Tree, dir: &'a Path) -> Self {
+        let log = &[];
+        Self {
+            ship,
+            tree,
+            log,
+            dir,
+        }
+    }
+    pub fn remote(&self) -> &str {
+        &self.ship.remote
+    }
+    /// The branch there that changes are merged into.
+    pub fn target(&self) -> &str {
+        &self.ship.into
+    }
+    /// Something was merged there, so whatever comes after a merge is due.
+    pub fn landed(&self, d: &mut Delivery, commit: &str) {
+        d.merged += 1;
+        if self.ship.then.is_empty() {
+            d.last = Some((commit.into(), store::now()));
+        } else {
+            d.due.push(commit.into());
+        }
+    }
+
     /// Git and gh act as the operator here, on the account the repository
     /// belongs to when one was added.
     pub fn call(dir: &Path, argv: &[&str], input: &[u8]) -> Result<transport::Output> {
@@ -424,19 +465,19 @@ impl Hub<'_> {
     fn run(&self, argv: &[&str], input: &[u8]) -> Result<transport::Output> {
         Self::call(&self.tree.dir, argv, input)
     }
-    fn text(&self, argv: &[&str], input: &[u8]) -> Result<String> {
+    pub fn text(&self, argv: &[&str], input: &[u8]) -> Result<String> {
         let out = self.run(argv, input)?;
         ensure!(out.success, "`{} {}` failed", argv[0], argv[1]);
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
     }
-    fn hub(&self, argv: &[&str], input: &[u8]) -> Result<Value> {
+    pub fn hub(&self, argv: &[&str], input: &[u8]) -> Result<Value> {
         Ok(serde_json::from_str(&self.text(argv, input)?)?)
     }
 
-    fn there(&self) -> String {
+    pub fn there(&self) -> String {
         format!("refs/remotes/{}/{}", self.ship.remote, self.ship.into)
     }
-    fn within(&self, a: &str, b: &str) -> Result<bool> {
+    pub fn within(&self, a: &str, b: &str) -> Result<bool> {
         Ok(self
             .tree
             .git(&["merge-base", "--is-ancestor", a, b], &[])?
@@ -497,7 +538,7 @@ impl Hub<'_> {
     }
 
     /// Take in the branch that changes are merged into.
-    fn fetch_target(&self) -> Result<()> {
+    pub fn fetch_target(&self) -> Result<()> {
         ensure!(
             self.fetch(&self.ship.into)?.is_some(),
             "{} has no branch {}. Set `into` in `ship` to the branch there that changes are merged into",
@@ -655,6 +696,23 @@ impl Hub<'_> {
         Ok(())
     }
 
+    /// The checks in an answer about a pull request, without those to ignore.
+    pub fn seen<'v>(&self, now: &'v Value) -> Result<Seen<'v>> {
+        let head = now["headRefOid"].as_str().context("missing commit")?;
+        let all = now["statusCheckRollup"]
+            .as_array()
+            .context("missing checks")?;
+        let ignored = |c: &&Value| self.ship.ignore.iter().any(|name| name == named(c));
+        let (ignored, checks): (Vec<_>, Vec<_>) = all.iter().partition(ignored);
+        let excused = ignored.into_iter().filter(|c| running(c)).filter_map(run);
+        let excused = excused.collect();
+        Ok(Seen {
+            head,
+            checks,
+            excused,
+        })
+    }
+
     /// The branch without what was left out, as the commit that goes out.
     fn rest(&self, d: &Delivery) -> Result<String> {
         let out: Vec<_> = d.out.iter().map(|out| out.change.clone()).collect();
@@ -689,7 +747,7 @@ impl Hub<'_> {
 
     /// Whether nothing more will come. A job that waits for another one is not
     /// among the checks until it starts.
-    fn over(&self, since: u64, seen: &Seen) -> Result<bool> {
+    pub fn over(&self, since: u64, seen: &Seen) -> Result<bool> {
         let head = seen.head;
         let path = format!("repos/{{owner}}/{{repo}}/actions/runs?head_sha={head}&per_page=100");
         let states = "[.workflow_runs[] | [(.id | tostring), .status]]";
@@ -1037,15 +1095,10 @@ impl Hub<'_> {
         self.tree.take(&self.there())?;
         _ = self.arrived(d, commit);
         d.stage = Stage::Idle;
-        d.merged += 1;
         d.queued = false;
         d.why = None;
         d.search = None;
-        if self.ship.then.is_empty() {
-            d.last = Some((commit.into(), store::now()));
-        } else {
-            d.due.push(commit.into());
-        }
+        self.landed(d, commit);
         Ok(true)
     }
 
@@ -1076,31 +1129,15 @@ impl Hub<'_> {
             self.send(d)?;
             return Ok(None);
         }
-        let all = now["statusCheckRollup"]
-            .as_array()
-            .context("missing checks")?;
-        d.wait(queued(all));
-        let ignored = |c: &&Value| self.ship.ignore.iter().any(|name| name == named(c));
-        let (ignored, checks): (Vec<_>, Vec<_>) = all.iter().partition(ignored);
-        let excused = ignored.into_iter().filter(|c| running(c)).filter_map(run);
-        let excused = excused.collect();
-        let seen = Seen {
-            head,
-            checks,
-            excused,
-        };
+        let seen = self.seen(&now)?;
+        let all = now["statusCheckRollup"].as_array();
+        d.wait(all.is_some_and(|all| queued(all)));
         if d.search.is_some() {
             self.narrow(d, Some(&seen))?;
             return Ok(None);
         }
-        let checks = &seen.checks;
+        let (head, checks, bad) = (seen.head, &seen.checks, seen.bad());
         d.unchecked &= checks.is_empty();
-        let mut bad: Vec<_> = checks.iter().copied().filter(|c| failed(c)).collect();
-        // One failure can end the others early, and those say nothing.
-        let real = |c: &&Value| result(c) != "CANCELLED";
-        if bad.iter().any(real) {
-            bad.retain(real);
-        }
         // What failed before may have been run again.
         let failing = std::mem::replace(&mut d.stage, Stage::Checking) == Stage::Failing;
         let first = bad.first();

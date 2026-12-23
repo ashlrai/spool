@@ -9,7 +9,7 @@ from unittest.mock import patch
 HERE = Path(__file__).resolve().parent
 FILES = [p for p in [*HERE.glob("*.py"), HERE.parent / "release" / "install.py"]
          if not p.name.startswith("test_")]
-SHARED = ("upkeep.py", "grok.py", "chat.py", "glm_usage.py", "models.py", "news.py", "push.py",
+SHARED = ("upkeep.py", "grok.py", "chat.py", "glm_usage.py", "hosted.py", "models.py", "news.py", "push.py",
           "slack_bus.py")
 
 
