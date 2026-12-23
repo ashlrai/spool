@@ -7,14 +7,15 @@ def toolkit():
     import gi
 
     gi.require_version("Gtk", "3.0")
-    from gi.repository import Gtk
+    from gi.repository import GLib, Gtk
 
-    return Gtk
+    return Gtk, GLib
 
 
 class Shop:
-    def __init__(self, gtk):
+    def __init__(self, gtk, glib):
         self.gtk = gtk
+        self.glib = glib
         self.window = gtk.Window(title="Shop", default_width=360, default_height=420)
         content = gtk.Box(orientation=gtk.Orientation.VERTICAL, spacing=8, margin=12)
         self.window.add(content)
@@ -34,6 +35,13 @@ class Shop:
         content.pack_start(self.add, False, False, 0)
         self.status = gtk.Label(label="No order")
         content.pack_start(self.status, False, False, 0)
+
+        self.load = gtk.Button(label="Load preview")
+        self.load.connect("clicked", self.load_preview)
+        content.pack_start(self.load, False, False, 0)
+        self.preview = gtk.Label()
+        content.pack_start(self.preview, False, False, 0)
+        self.preview_timer = None
 
         scroll = gtk.ScrolledWindow()
         self.items = gtk.ListBox()
@@ -84,6 +92,19 @@ class Shop:
     def show_item(self, _list, row):
         self.set_status(f"Selected {row.get_child().get_text()}")
 
+    def load_preview(self, _button):
+        if self.preview_timer is not None:
+            return
+        self.load.set_sensitive(False)
+        self.preview.set_text("Loading…")
+        self.preview_timer = self.glib.timeout_add(2000, self.finish_preview)
+
+    def finish_preview(self):
+        self.preview_timer = None
+        self.preview.set_text("Preview ready")
+        self.load.set_sensitive(True)
+        return False
+
     def set_status(self, label):
         self.status.set_text(label)
         if self.second is not None:
@@ -102,20 +123,23 @@ class Shop:
         self.second = None
 
     def close_children(self, _window):
+        if self.preview_timer is not None:
+            self.glib.source_remove(self.preview_timer)
+            self.preview_timer = None
         if self.second is not None:
             self.second.destroy()
 
 
 def main():
     try:
-        gtk = toolkit()
+        gtk, glib = toolkit()
     except (ImportError, ValueError) as error:
         print(f"The Shop fixture needs Python PyGObject and GTK 3: {error}", file=sys.stderr)
         return 1
     if not gtk.init_check()[0]:
         print("The Shop fixture needs a display.", file=sys.stderr)
         return 1
-    shop = Shop(gtk)
+    shop = Shop(gtk, glib)
     shop.window.connect("destroy", lambda _window: gtk.main_quit())
     shop.window.show_all()
     gtk.main()
