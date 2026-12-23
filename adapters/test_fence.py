@@ -195,6 +195,19 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(json.loads(said.getvalue()), {"jsonrpc": "2.0", "id": 1, "result": {
             "content": [{"type": "text", "text": "Follow the schema of the tool."}], "isError": True}})
 
+    def test_cancelling_with_true_does_not_stop_call_one(self):
+        call = dict(id=1, method="tools/call", params=dict(name="run", arguments=dict(command="true")))
+        cancel = dict(method="notifications/cancelled", params=dict(requestId=True))
+        lines = b"".join(json.dumps(frame).encode() + b"\n" for frame in (call, cancel))
+        running = Mock(request=1, ends=float("inf"), read=Mock(return_value=b""), result=Mock(return_value={"ok": True}))
+        said = io.StringIO()
+        with patch("fence.Call", return_value=running), \
+                patch("select.select", side_effect=[([0], [], []), ([running], [], []), ([0], [], [])]), \
+                patch("os.read", side_effect=[lines, b""]), redirect_stdout(said):
+            fence.serve({}, 0)
+        running.stop.assert_not_called()
+        self.assertEqual(json.loads(said.getvalue()), {"jsonrpc": "2.0", "id": 1, "result": {"ok": True}})
+
     def test_macos_has_to_list_the_servers_that_are_there(self):
         nothing = subprocess.CompletedProcess([], 0, b",state,\nlaunchd.1,,\nudp4 *:5353<->*:*,,\n")
         with patch("subprocess.run", return_value=nothing), patch("fence.aside"), self.assertRaises(OSError):

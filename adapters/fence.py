@@ -255,8 +255,9 @@ def serve(folders, room):
     def take(frame):
         method, given = frame.get("method"), frame.get("params") or {}
         if method == "notifications/cancelled":
+            target = given.get("requestId")
             for call in calls:
-                if call.request == given.get("requestId"):
+                if target is not None and type(call.request) is type(target) and call.request == target:
                     call.request = None
                     call.stop()
         if "id" not in frame:
