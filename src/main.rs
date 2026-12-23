@@ -18,6 +18,7 @@ mod crashes;
 mod credit;
 mod docs;
 mod engine;
+mod extra;
 mod factories;
 mod feedback;
 mod fleet;

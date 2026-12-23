@@ -259,6 +259,9 @@ pub fn table(report: &Value) -> String {
                 )
                 .unwrap();
             }
+            if let Some(why) = group["places_why"].as_str() {
+                write!(text, "\n{id} {why}.").unwrap();
+            }
         }
     }
     if let Some(collectors) = report["collectors"].as_object() {

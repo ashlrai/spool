@@ -676,8 +676,8 @@ impl Engine<'_> {
         let mut ledger = self.books()?;
         ledger.crowded = crate::compute::History::all_crowded(self.state, self.pool, at);
         if self.permissions.all_in {
-            ledger.early = crate::leftover::early(self.pool, self.state, &ledger, at);
-            ledger.given = crate::leftover::given(self.pool, self.state, &ledger, at);
+            let standing = crate::leftover::standing(self.pool, self.state, &ledger, at);
+            (ledger.early, ledger.given) = (standing.early, standing.given);
         }
         Ok(ledger)
     }
@@ -1663,6 +1663,8 @@ impl Engine<'_> {
                     // Keep the reservation charged. Record the group pause
                     // before joining so a crash can only leave a held call.
                     change(self.state, |l| {
+                        let group = &self.pool.resources[key].group;
+                        crate::extra::refused(l, self.pool, group, until, now());
                         l.pause_group(self.pool, key, until, now());
                         Ok(())
                     })?;
@@ -1703,6 +1705,10 @@ impl Engine<'_> {
         let hear = |l: &mut Ledger| {
             for (key, answered, ms, first) in heard {
                 rests::heard(l, &with, key, &self.mission.family, answered, ms);
+                if answered == Some(true) {
+                    let group = &self.pool.resources[key].group;
+                    crate::extra::worked(l, self.pool, group, now());
+                }
                 if let Some((worker, first_ms)) = first {
                     l.calls.first_step(key, worker, first_ms);
                 }
@@ -1733,11 +1739,12 @@ impl Engine<'_> {
             json!({"step":step,"role":role,"elapsed_ms":start.elapsed().as_millis()}),
         )?;
         change(self.state, |l| {
-            l.pending.remove(&rec.id);
             for (key, works) in told {
                 sign_ins::heard(l, self.pool, key, works);
             }
+            // This also asks how many calls ran at once, and this one is among them.
             hear(l);
+            l.pending.remove(&rec.id);
             for (key, cost) in costs {
                 l.usage.settle(self.pool, key, sent, cost, now())?;
             }

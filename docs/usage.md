@@ -95,6 +95,23 @@ between `low_bps` and `high_bps`, and `sure` says that both are known and close.
 To use only that, or to keep a part of every plan for yourself, [say how much Spool may
 use](all-in.md#how-much-it-may-use).
 
+### More at once before it is lost
+
+`slots` in the pool says how many calls an account takes at once. With `--all-in`, a queue
+gives a plan or a credit one place more while something of it would be lost and jobs wait.
+The next place follows only after a call ended well while all were taken. If a call is
+refused although something is left, there is one place fewer than before, never none, and
+no more for an hour. A limit that is used up is not such a refusal.
+
+Nothing new is started this way while the computer that runs the queue is busy, and
+`--jobs` stays the most for all together. API keys and models of your own keep their
+`slots`. `spool usage` says who takes more or fewer at once, and why. In JSON each group has
+`places` and `places_why` for that.
+
+It goes the other way too. The last tenth of a plan that runs out before its reset stays
+for judges, for jobs that an agent has worked on already or that you sent back, and for
+those with a `--priority`.
+
 ## What to use first
 
 ```sh

@@ -80,10 +80,11 @@ you quit the app.
 
 While the answer of an agent is checked, that agent already works on the next job. So
 agents have work as long as jobs wait. By default they work on as many jobs at once as
-your pool has places, the `slots` of all accounts together. `--jobs 3` allows fewer. As
-many jobs again can be checked meanwhile. If more of them wait for your computer, nothing
-new begins, because another answer would only wait too. With `--jobs 1` there is one job
-at a time, and the next begins when its check is over.
+your pool has places, the `slots` of all accounts together and [some
+more](usage.md#more-at-once-before-it-is-lost) while a plan would lose something.
+`--jobs 3` allows fewer. As many jobs again can be checked meanwhile. If more of them
+wait for your computer, nothing new begins, because another answer would only wait too.
+With `--jobs 1` there is one job at a time, and the next begins when its check is over.
 
 Whoever can write to the queue decides which programs run as checks and which files
 leave this computer. Keep the pool to yourself. Read [what all-in may
