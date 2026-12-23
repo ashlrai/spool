@@ -1,0 +1,164 @@
+/* The page about what is proven in this repository, from the numbers that
+   `adapters/public_numbers.py` counted. Its words are Markdown like every other page,
+   so people and agents read the same. The curve and the bars are made here too. */
+const REPO = 'https://github.com/ashlrai/spool'
+const HOUR = 3600e3, DAY = 24 * HOUR, WEEK = 7 * DAY, MONDAY = 4 * DAY
+const SHORT = { month: 'short', year: 'numeric' }
+const STARS = 10 // Fewer make no curve.
+
+const whole = n => n.toLocaleString('en-US')
+const some = (n, one, more = `${one}s`) => `${whole(n)} ${n === 1 ? one : more}`
+const day = (at, more = { year: 'numeric' }) => new Date(at).toLocaleDateString('en-US', { month: 'long', day: 'numeric', ...more, timeZone: 'UTC' })
+const hour = at => `${new Date(at).toISOString().slice(11, 16)} UTC`
+const safe = text => text.replace(/[&<>"]/g, sign => `&#${sign.charCodeAt()};`)
+const place = n => `${+n.toFixed(2)}%`
+
+/** What came in on each day, or in each week once there are more than four. The newest comes first. */
+function spans({ started_at, read_at, history }) {
+  const start = Date.parse(started_at), weekly = Date.parse(read_at) - start > 4 * WEEK
+  const [width, first] = weekly ? [WEEK, MONDAY] : [DAY, 0], ends = new Map()
+  // What a moment shows had landed before it.
+  for (const [at, all, proven] of history.rows) ends.set(Math.floor((Math.max(Date.parse(at) - 1, start) - first) / width), [all, proven])
+  const rows = [...ends].map(([key, [all, proven]], i, list) => {
+    const [before, sound] = list[i - 1]?.[1] ?? [0, 0]
+    return [day(key * width + first, {}), all - before, proven - sound]
+  })
+  return { weekly, rows: rows.reverse().slice(0, 28) }
+}
+
+/** The page as Markdown. `at` is the commit that holds the numbers. */
+export function tell(n, at) {
+  const { weekly, rows } = spans(n), repo = n.repository, people = n.people.map(name => `[${name}](https://github.com/${name})`)
+  const others = n.people_without_account, commit = n.commit.slice(0, 12)
+  return `# ${whole(n.verified)} verified changes
+
+A change counts here when GitHub had run the checks on its pull request, and they had passed before it was merged. Spool began on ${day(n.started_at)}. Of ${some(n.changes, 'change')} since then, ${whole(n.verified)} can show that.
+
+GitHub counts again every two hours. This page was made from the count of ${day(n.read_at)} at ${hour(n.read_at)}. You can get it [as JSON](https://spool.ashlr.ai/numbers.json), and [the newest one](${REPO}/tree/numbers) is always on GitHub.
+
+## Count it yourself
+
+You need no word of ours for this, only Git. This prints ${n.verified}, ${n.changes} and ${n.written_by_loop}: the changes that are verified, all of them, and those that [Spool's own loop](../docs/improve.md) wrote and landed.
+
+\`\`\`sh
+git clone https://github.com/${repo} && cd ${repo.split('/')[1]}
+git show ${at}:verified.tsv | sed 1d | cut -f 1 |
+  while read -r merge; do git rev-list --no-merges "$merge^1..$merge"; done | sort -u | wc -l
+git rev-list --count --no-merges ${commit}
+git rev-list --count --no-merges --grep '^Spool-Job: ' ${commit}
+\`\`\`
+
+[\`verified.tsv\`](${REPO}/blob/numbers/verified.tsv) names each merge that had passed, with its pull request and its checks. GitHub deletes checks after 90 days, so the list keeps what they said.
+
+| What else GitHub shows | |
+| --- | --- |
+| Verified in the last 7 days | ${whole(n.last_7_days.verified)} of ${some(n.last_7_days.changes, 'change')} |
+| From writing to landing | ${n.minutes_to_land < 180 ? some(n.minutes_to_land, 'minute') : `${Math.round(n.minutes_to_land / 60)} hours`} or less for half of them |
+| [Releases](${REPO}/releases) | ${whole(n.releases)} |
+
+A check proves what it checks and nothing else, so this says how Spool is built, not that every change is good. [Each definition](../docs/numbers.md) is written down, with what it leaves out.
+
+## Who wrote them
+
+A commit names the agents that worked on it. Some name two, and some name none.
+
+| Agent | Changes |
+| --- | --- |
+${n.agents.map(({ name, changes }) => `| ${name} | ${whole(changes)} |`).join('\n')}
+
+GitHub lists ${people.length === 1 ? 'one person' : `${whole(people.length)} people`} beside them: ${people.join(', ')}${others ? `, and ${whole(others)} without an account it knows` : ''}.
+
+${n.lent.length ? `These people [lent an agent](../docs/contribute.md) to Spool, and this is what landed of its work:
+
+| Who | Agent | Verified changes |
+| --- | --- | --- |
+${n.lent.map(({ login, agents, changes }) => `| [${login}](https://github.com/${login}) | ${agents.join(', ')} | ${whole(changes)} |`).join('\n')}`
+    : `Your agent can stand here too. [Lend it to Spool](../docs/contribute.md) for an hour, and what lands of its work counts under your name on GitHub.`}
+
+## Who likes it
+
+${n.stars ? `${some(n.stars, 'person has', 'people have')} given Spool a star` : 'Nobody has given Spool a star yet'}. [Give it one](${REPO}) if you want others to find it.
+
+${n.projects_with_topic ? `${some(n.projects_with_topic, 'project says', 'projects say')} that Spool works on it` : 'No project has said yet that Spool works on it'}. Spool sends nothing home, so we only know what somebody wants to be known: give your project [the topic \`built-with-spool\`](https://github.com/topics/built-with-spool) on GitHub, and it counts here.
+
+## ${weekly ? 'Week by week' : 'Day by day'}
+
+| ${weekly ? 'Week from' : 'Day'} | Changes | Verified |
+| --- | --- | --- |
+${rows.map(([name, all, proven]) => `| ${name} | ${whole(all)} | ${whole(proven)} |`).join('\n')}
+
+## The same for your project
+
+\`\`\`sh
+spool numbers
+\`\`\`
+
+This counts all of it in a clone of any project on GitHub, also one that never used Spool. \`spool numbers --publish\` keeps the proof and makes [a picture for your README](../docs/numbers.md#show-them-in-your-readme).
+`
+}
+
+/** Up to four round numbers on the way to the top. */
+function steps(most) {
+  const size = 10 ** Math.floor(Math.log10(most / 2)), step = [1, 2, 5, 10].map(n => n * size).find(step => most / step < 5)
+  return Array.from({ length: Math.ceil(most / step) - 1 }, (_, i) => (i + 1) * step)
+}
+
+/** A thread for each column of the history, the last one in front. Everything stands at a part of
+    the width or height, so no script is needed. Each moment says its numbers under the pointer. */
+function curve(rows, threads, about, says) {
+  const [start, end] = [rows[0], rows.at(-1)].map(([at]) => Date.parse(at)), most = Math.max(1, ...threads.map(({ column }) => rows.at(-1)[column]))
+  const x = at => (Date.parse(at) - start) / Math.max(end - start, 1) * 100, y = n => 100 - n / most * 100
+  const path = column => 'M' + rows.map(row => `${x(row[0]).toFixed(2)} ${y(row[column]).toFixed(2)}`).join('L')
+  const front = threads.at(-1).column
+  return `<figure class="curve">
+<svg role="img" aria-label="${safe(about)}">
+${steps(most).map(n => `<line class="step-line" x1="0" x2="100%" y1="${place(y(n))}" y2="${place(y(n))}"/><text class="count" x="0" y="${place(y(n))}" dy="-7">${whole(n)}</text>`).join('')}
+<svg class="wound" viewBox="0 0 100 100" preserveAspectRatio="none" width="100%" height="100%"><path class="under" d="${path(front)}V100H0Z"/>${threads.map(({ column, name }) => `<path class="${name}" d="${path(column)}"/>`).join('')}</svg>
+<circle class="end" cx="100%" cy="${place(y(rows.at(-1)[front]))}" r="12"/>
+${threads.map(({ column, label, name }) => `<text class="label ${name}" x="100%" y="${place(y(rows.at(-1)[column]))}" dx="24" dy="${column === front ? 8 : -12}">${safe(label)}</text>`).join('')}
+${rows.map((row, i) => {
+    const [from, to] = [rows[i - 1] ?? row, rows[i + 1] ?? row].map(other => (x(row[0]) + x(other[0])) / 2)
+    return `<g class="at"><rect x="${place(from)}" width="${place(to - from)}" height="100%"/><line x1="${place(x(row[0]))}" x2="${place(x(row[0]))}" y1="0" y2="100%"/><circle cx="${place(x(row[0]))}" cy="${place(y(row[front]))}" r="6"/><text x="0" y="0" dy="-22">${safe(says(row))}</text></g>`
+  }).join('')}
+</svg>
+<p class="small">${[rows[0], rows.at(-1)].map(([at]) => `<time datetime="${at.slice(0, 10)}">${day(at, SHORT)}</time>`).join(' ')}</p>
+</figure>`
+}
+
+/** The page for people: the same text in sections, with the curve below its first words and the agents
+    as bars. `logo` makes the picture of a mark. */
+export function draw(n, html, logo) {
+  const rows = n.history.rows, moment = at => n.history.step === 'hour' ? `${day(at, { month: 'short' })}, ${hour(at)}` : day(at, SHORT)
+  const known = n.verified_since && day(n.verified_since) !== day(n.started_at)
+    ? ` GitHub first checked a change that landed on ${day(n.verified_since)}. What came before counts as not verified.` : ''
+  const thread = curve(rows, [{ column: 1, name: 'all', label: `${whole(n.changes)} in all` }, { column: 2, name: 'proven', label: `${whole(n.verified)} verified` }],
+    `${whole(n.verified)} of ${whole(n.changes)} changes were verified by ${day(n.read_at)}. The numbers stand in the table at the end of this page.`,
+    ([at, all, proven]) => `${moment(at)}: ${whole(proven)} of ${whole(all)} verified`)
+  const stars = n.stars >= STARS && rows.at(-1)[3] !== null ? curve(rows, [{ column: 3, name: 'proven', label: some(n.stars, 'star') }],
+    `Spool had ${some(n.stars, 'star')} on ${day(n.read_at)}.`, row => `${moment(row[0])}: ${some(row[3], 'star')}`) : ''
+  const most = Math.max(...n.agents.map(({ changes }) => changes))
+  const bars = `<ul class="makers">${n.agents.map(({ name, mark, changes }) =>
+    `<li>${logo(mark ?? undefined)}<b>${safe(name)}</b><svg aria-hidden="true"><rect width="${place(changes / most * 100)}" height="100%" rx="6"/></svg><span>${whole(changes)}</span></li>`).join('')}</ul>`
+  const [top, ...sections] = html.split(/(?=<h2 )/)
+  const parts = sections.map(part => part.replace(/^(<h2 id="(.*?)".*?<\/h2>)([^]*)$/, (_, title, id, text) => {
+    if (id === 'who-wrote-them') text = text.replace(/<div class="scroll">[^]*?<\/table><\/div>/, () => bars)
+    if (id === 'who-likes-it') text = text.replace('</p>', () => `</p>${stars}`)
+    return `<section>${title}<div>${text}</div></section>`
+  }))
+  return `<div class="hero">${top.replace(/<h1>([\d,]+)/, '<h1><span>$1</span>').replace('</p>', () => `</p>
+</div>${thread}<div class="hero">
+<p class="small">The thick thread is what a check has proven, the thin one every change.${known}</p>`)}</div>${parts.join('\n')}`
+}
+
+/** One line for the first page, with the thread as small as a word. */
+export function line(n) {
+  const rows = n.history.rows, start = Date.parse(rows[0][0]), end = Date.parse(n.read_at)
+  const path = rows.map(([at, , proven]) => `${((Date.parse(at) - start) / Math.max(end - start, 1) * 60 + 3).toFixed(1)} ${(19 - proven / Math.max(n.verified, 1) * 14).toFixed(1)}`).join('L')
+  return `<a href="/numbers"><svg aria-hidden="true" width="70" height="24" viewBox="0 0 70 24"><path d="M${path}"/><circle cx="63" cy="5" r="5"/></svg>${whole(n.verified)} changes proven by a check so far</a>`
+}
+
+/** What there is without numbers, for example in a copy of the repository without that branch. */
+export const NOTHING = `# Verified changes
+
+This copy of the website was made without the numbers of Spool. [The newest count](${REPO}/tree/numbers) is always on GitHub, and [this is how it is made](../docs/numbers.md).
+`
