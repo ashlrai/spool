@@ -329,8 +329,9 @@ fn a_phone_sees_what_waits_and_answers_it() {
     assert!(refused("/api/always", always("held", true)).contains("Review it"));
     assert!(refused("/api/inbox", start("go")).contains("Review it"));
     let inbox = inbox();
-    let kinds: Vec<_> = (0..3).map(|n| &inbox["entries"][n]["kind"]).collect();
-    assert_eq!(kinds, ["pool", "stale", "question"]);
+    let entries = inbox["entries"].as_array().unwrap().iter();
+    let kinds: Vec<_> = entries.map(|entry| &entry["kind"]).collect();
+    assert_eq!(kinds, ["pool", "question"]);
     let text = inbox.to_string();
     assert!(
         !text.contains("\"away\":true") && !text.contains("\"text\""),
