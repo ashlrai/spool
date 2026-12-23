@@ -153,12 +153,7 @@ pub(crate) fn verified(
     // source and verified candidate before releasing the maps.
     let (mission, before) = inputs(mission_path, &rec.input_sha256)?;
     let after = candidate(&rec, &mission, &before)?;
-    let changed =
-        "verified candidate changed; restore the run's candidate/ or run again with a new --id";
-    ensure!(
-        tree_hash(&dir.join("candidate")).context(changed)? == hash(&after)?,
-        changed
-    );
+    check_candidate(&dir, &after)?;
     Ok((before, after))
 }
 
@@ -182,14 +177,19 @@ fn verified_diff(state: &Path, mission_path: &Path, id: &str) -> Result<Vec<u8>>
     let (mission, before) = inputs(mission_path, &rec.input_sha256)?;
     let after = candidate(&rec, &mission, &before)?;
     let patch = diff(&before, &after)?;
+    check_candidate(&dir, &after)?;
+    inputs(mission_path, &rec.input_sha256)?;
+    Ok(patch)
+}
+
+fn check_candidate(dir: &Path, after: &Map<String>) -> Result<()> {
     let changed =
         "verified candidate changed; restore the run's candidate/ or run again with a new --id";
     ensure!(
-        tree_hash(&dir.join("candidate")).context(changed)? == hash(&after)?,
+        tree_hash(&dir.join("candidate")).context(changed)? == hash(after)?,
         changed
     );
-    inputs(mission_path, &rec.input_sha256)?;
-    Ok(patch)
+    Ok(())
 }
 
 /// A person reads it in a terminal. Git reads it from a pipe.
