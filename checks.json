@@ -50,6 +50,11 @@
       "needs": ["action/**", "action.yml", "examples/checks/**", ".github/workflows/example.yml"]
     },
     {
+      "id": "words",
+      "run": ["python3", "-B", "tests/words.py"],
+      "needs": ["tests/words.py", "**/*.md", "site/*", "src/**", "tests/*.rs", "adapters/**", "desktop/src/**", "desktop/tests/*.ts", "desktop/src-tauri/src/**"]
+    },
+    {
       "id": "smoke",
       "run": ["python3", "-I", "-S", "-O", "tests/platform_smoke.py", "target/debug/spool"],
       "needs": ["tests/platform_smoke.py"],
