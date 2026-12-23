@@ -384,6 +384,27 @@ class StorageTests(unittest.TestCase):
         self.assertEqual([row.path for row in rows], [str(folder)])
         self.assertEqual(scanned.count(str(self.work)), 1)
 
+    def test_a_cache_root_inside_another_is_not_scanned_again(self):
+        folder = self.work / "outer"
+        roots = []
+        for n in range(12):
+            folder = folder / str(n)
+            folder.mkdir(parents=True)
+            roots.append(str(folder))
+        self.file(folder / "data")
+        self.given["CACHES"] = roots
+        scanned = []
+        scandir = os.scandir
+
+        def counting(path):
+            scanned.append(path)
+            return scandir(path)
+
+        models = storage.argparse.Namespace(found={})
+        with patch.object(storage.os, "scandir", counting):
+            list(storage.Storage(60).caches(models))
+        self.assertEqual(scanned.count(str(folder)), 1)
+
     def test_another_disk_is_left_alone(self):
         folder = self.target()
         look, lstat = storage.Storage.look, os.lstat

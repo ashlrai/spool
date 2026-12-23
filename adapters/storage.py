@@ -506,6 +506,7 @@ class Storage:
         """The outermost tagged folders below the roots. In one that is in use, look on."""
         found = {}
         seen = set()
+        roots = []
         # The last is what an interrupted build of Spool itself leaves.
         for given in [*(GIVEN["CACHES"] or []), *["~/Library/Application Support/Spool/build-cache"] * MAC]:
             root = os.path.normpath(self.home + given[1:] if given.startswith("~/") else given)
@@ -524,12 +525,27 @@ class Storage:
                 if given in (GIVEN["CACHES"] or []):
                     self.refused[given] = why
                 continue
+            roots.append(root)
+        markers = {root: os.path.normcase(root) for root in roots}
+        listed = set(markers.values())
+        nested = set()
+        for root, marker in markers.items():
+            for other, above in markers.items():
+                if root != other and marker.startswith(above.rstrip(os.sep) + os.sep):
+                    nested.add(marker)
+                    break
+        unseen = set(nested)
+        for root in sorted(roots, key=len):
+            if markers[root] in nested and markers[root] not in unseen:
+                continue
             disk, stack = os.lstat(root).st_dev, [root]
             while stack:
                 if time.monotonic() >= self.end:
                     self.complete = False
                     break
                 path = stack.pop()
+                marker = os.path.normcase(path)
+                unseen.discard(marker)
                 try:
                     with os.scandir(path) as items:
                         items = list(items)
@@ -542,7 +558,7 @@ class Storage:
                 # Hugging Face tags the folder that keeps its models. It holds models, so it stays.
                 if TAG in names and any(model == path or str(model).startswith(path + os.sep) for model in models.found):
                     continue
-                if path != root and TAG in names and tagged(path):
+                if marker not in listed and TAG in names and tagged(path):
                     half = bool(ASIDE.fullmatch(os.path.basename(path)))
                     row = self.look(Row("caches", path, tagged, 0 if half else 3 * HOUR, dead=half))
                     if row and (half or row.bytes >= 10 * MB):
