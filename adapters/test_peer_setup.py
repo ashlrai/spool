@@ -296,6 +296,15 @@ class PeerSetupTests(unittest.TestCase):
             os.close(fd)
         self.assertFalse(self.worker.exists())
 
+    def test_a_restrictive_umask_cannot_make_a_new_folder_unusable(self):
+        restore = os.umask(0o777)
+        try:
+            self.call("installed", "absent", PAYLOAD, current=AFTER)
+        finally:
+            os.umask(restore)
+        self.assertEqual(stat.S_IMODE(self.folder.stat().st_mode), 0o700)
+        self.assertEqual(self.worker.read_bytes(), NEW)
+
     def test_folders_that_pass_on_their_group_can_be_used(self):
         together.outside(self, "A program that runs as its owner")
         # The bit can only be set for a group that this account is in.

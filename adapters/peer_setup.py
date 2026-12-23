@@ -221,7 +221,11 @@ def setup(worker_sha256, expected, payload_hex):
             unchanged(expected == "absent")
             if works():
                 return "busy", None, None
-            os.mkdir(FOLDER, mode=0o700, dir_fd=root)
+            umask = os.umask(0o077)
+            try:
+                os.mkdir(FOLDER, mode=0o700, dir_fd=root)
+            finally:
+                os.umask(umask)
         folder = directory(FOLDER, root)
         if initial is not None:
             unchanged(identity(initial) == identity(os.fstat(folder)))
