@@ -718,6 +718,8 @@ fn status_text(state: &Value) -> String {
     };
     if queue["paused"] == true {
         text += "\nThe queue is paused. Send “resume” to continue";
+    } else if queue["hold"]["until"].as_u64().is_some() {
+        text += "\nNew jobs wait while a program is updated";
     } else if queue["stopping"] == true {
         text += "\nStopping after the current step";
     }

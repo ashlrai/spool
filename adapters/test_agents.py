@@ -60,6 +60,10 @@ class TableTests(unittest.TestCase):
                 self.assertTrue(row["name"] and row["mark"])
                 if "kind" not in row:
                     continue
+                if row["kind"] == "persistent":
+                    self.assertTrue(row["needs"] and row["docs"].startswith("https://") and "program" not in row)
+                    self.assertIn(row.get("uses", "claude"), TABLE)
+                    continue
                 self.assertIn(row["kind"], worker.ANY)
                 self.assertTrue(row["program"] and row["docs"].startswith("https://") and row["keep"])
                 self.assertTrue(all(folder.startswith("~/") for folder in row["keep"]))
@@ -80,7 +84,7 @@ class TableTests(unittest.TestCase):
                 self.assertEqual((kept["agent"], kept["version"]), (row["id"], row["tried"]))
                 self.assertEqual(record.replay(row, kept), kept["expect"])
         # Cursor worked here before the first recording was kept.
-        self.assertEqual({row["id"] for row in TABLE.values() if "tried" in row} - {path.stem for path in RECORDINGS}, {"cursor"})
+        self.assertEqual({row["id"] for row in TABLE.values() if "tried" in row and "program" in row} - {path.stem for path in RECORDINGS}, {"cursor"})
 
 
 class MuseTests(Desk):

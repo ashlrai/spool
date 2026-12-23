@@ -172,6 +172,8 @@ pub enum Request {
         #[serde(default)]
         since: u64,
     },
+    /// Open the page of System Settings that says what Spool may read.
+    PrivacySettings {},
     /// Whether Spool shows in the menu bar. Without `on` it only asks.
     MenuBar {
         on: Option<bool>,
@@ -185,9 +187,10 @@ pub enum Request {
     },
     /// The page stands where it stood before a restart.
     Resumed {},
-    /// Whether Spool keeps itself up to date on this computer.
+    /// Whether Spool keeps itself up to date on this computer. Without `on` a
+    /// person is here now and wants what waits for that.
     UpdateItself {
-        on: bool,
+        on: Option<bool>,
     },
     Switch {
         worker: String,

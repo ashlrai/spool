@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     fs::{self, File},
+    io::Write,
     path::{Path, PathBuf},
     sync::{Arc, Condvar, Mutex},
     time::{Instant, SystemTime},
@@ -689,6 +690,7 @@ impl Room<'_> {
         }
         // Too slow counts as a failure of the check, not of Spool.
         let out = transport::run_logged(command, limit * 1000, file);
+        transport::leave_if_interrupted();
         // For whoever watches. The report follows on stdout.
         let mark = if matches!(out, Ok(true)) {
             "✓"
@@ -697,7 +699,6 @@ impl Room<'_> {
         };
         eprintln!("{mark} {id} {:.1} s", began.elapsed().as_secs_f64());
         if let Err(error) = &out {
-            use std::io::Write;
             let mut file = File::options().append(true).open(log)?;
             writeln!(file, "\nspool: {error}")?;
         }
@@ -1249,7 +1250,11 @@ pub(crate) fn run_all(
         }
         let seconds = began.elapsed().as_secs_f64();
         if passed {
-            fs::write(room.pass(&key), format!("{}\n", check.id))?;
+            // A half-written pass must not count on the next run.
+            let pass = room.pass(&key);
+            let mut temp = tempfile::NamedTempFile::new_in(pass.parent().unwrap())?;
+            writeln!(temp, "{}", check.id)?;
+            crate::store::replace(temp, &pass)?;
             let habit = Habit {
                 seconds,
                 wide: wide && !check.group.built(),
@@ -1281,7 +1286,10 @@ pub(crate) fn run_all(
                         if until.is_some_and(|end| Instant::now() >= end) {
                             b.open.clear();
                         }
-                        if b.error.is_some() || (b.open.is_empty() && b.running == 0) {
+                        if transport::interrupted()
+                            || b.error.is_some()
+                            || (b.open.is_empty() && b.running == 0)
+                        {
                             return;
                         }
                         let free = jobs - b.busy;
@@ -1294,6 +1302,9 @@ pub(crate) fn run_all(
                             break b.open.remove(n);
                         }
                         b = changed.wait(b).expect("checks");
+                        if transport::interrupted() {
+                            return;
+                        }
                     };
                     let cores = task.cores(jobs);
                     b.running += 1;
@@ -1387,6 +1398,7 @@ pub(crate) fn run_all(
         }
     });
     let board = board.into_inner().expect("checks");
+    transport::leave_if_interrupted();
     if let Some(error) = board.error {
         return Err(error);
     }
@@ -1538,6 +1550,13 @@ pub(crate) fn home(repo: &Path) -> Result<PathBuf> {
 }
 
 pub fn run(opts: Options) -> Result<Value> {
+    let _watch = transport::Watch::begin();
+    let out = run_now(opts);
+    transport::leave_if_interrupted();
+    out
+}
+
+fn run_now(opts: Options) -> Result<Value> {
     let top = transport::project_command(&opts.repo, &["rev-parse", "--show-toplevel"])?;
     let top = transport::run(top, &[], 10_000, 1 << 16)?;
     ensure!(top.success, "not inside a Git repository");
@@ -1579,6 +1598,7 @@ pub fn run(opts: Options) -> Result<Value> {
         repair(&repo, &memory, |g| ids.contains(g.id.as_str()))?;
     }
     let out = run_all(&repo, opts.commit.as_deref(), None, &memory, jobs, choice)?;
+    transport::leave_if_interrupted();
     if out["status"] == "failed" {
         println!("{}", serde_json::to_string_pretty(&out)?);
         std::process::exit(1);
