@@ -37,7 +37,7 @@ export type WorkerInfo = {billing:string; group:string; remote:boolean; windows:
 /** What an agent works with, in the engine's words: "Opus 5.6 high" is the name "Opus 5.6" and more, "high". */
 export type Uses = {words:string; name:string; more?:string|null; exact:boolean; mark?:string|null; model?:string|null; effort?:string|null; fast:boolean
   /** One line that names this agent and no other one, if its model is known at all. */
-  title?:string|null; from:Partial<Record<'model'|'effort'|'fast','tool'|'command'|'settings'|'list'|null>>}
+  title?:string|null; from:Partial<Record<'model'|'effort'|'fast','tool'|'command'|'settings'|'list'|'default'|null>>}
 /** What runs out on an account and starts over, or ends. */
 export type Limit = {id:string; name:string; state:'current'|'used_up'|'old'|'started_over'|'ended'|'unread'|'blocked'; percent_left?:number; units_left?:number; units?:number;
   resets_at?:number; ends_at?:number; read_at?:number; tried_at?:number; lasts_until_reset?:boolean; runs_out_at?:number; counted_by_spool?:boolean; note?:string; help?:string
