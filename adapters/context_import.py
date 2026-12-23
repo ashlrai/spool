@@ -60,6 +60,11 @@ def require(ok, reason="unsupported_format"):
         raise Refused(reason)
 
 
+def only(items, reason):
+    require(len(items) == 1, reason)
+    return items[0]
+
+
 def encode(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
 
@@ -118,9 +123,7 @@ def archive_member(raw, name, limit):
     # Cap directory entries before constructing Python ZipInfo objects.
     require(raw.count(b"PK\x01\x02") <= 4096, "archive_size")
     with zipfile.ZipFile(io.BytesIO(raw)) as archive:
-        candidates = [entry for entry in archive.infolist() if entry.filename == name]
-        require(len(candidates) == 1, "select_one_member")
-        item = candidates[0]
+        item = only([entry for entry in archive.infolist() if entry.filename == name], "select_one_member")
         require(item.orig_filename == name and not item.is_dir()
                 and stat.S_IFMT(item.external_attr >> 16) in (0, stat.S_IFREG)
                 and not (item.external_attr & 0x10)
@@ -160,9 +163,8 @@ def chatgpt(raw, args):
             "select_conversation_and_message")
     rows = decode(raw)
     require(isinstance(rows, list) and 0 < len(rows) <= 8192 and all(isinstance(r, dict) for r in rows))
-    candidates = [r for r in rows if args.conversation in (r.get("id"), r.get("conversation_id"))]
-    require(len(candidates) == 1, "select_one_conversation")
-    row = candidates[0]
+    row = only([r for r in rows if args.conversation in (r.get("id"), r.get("conversation_id"))],
+               "select_one_conversation")
     require(all(row.get(key) in (None, args.conversation) for key in ("id", "conversation_id")),
             "ambiguous_conversation")
     project = row.get("project_id")
@@ -218,9 +220,7 @@ def section(lines, title):
         match = re.fullmatch(r" {0,3}(#{1,6})[ \t]+(.+)", line) if fence is None else None
         if match:
             headings.append((i, len(match[1]), match[2].strip()))
-    matches = [(i, depth) for i, depth, label in headings if label == title]
-    require(len(matches) == 1, "select_one_heading")
-    start, depth = matches[0]
+    start, depth = only([(i, depth) for i, depth, label in headings if label == title], "select_one_heading")
     end = next((n for n, d, _ in headings if n > start and d <= depth), len(lines))
     return lines[start:end]
 

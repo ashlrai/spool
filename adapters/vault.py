@@ -240,10 +240,11 @@ class Door(BaseHTTPRequestHandler):
         if not empty and (answer.getheader("Content-Encoding") or "identity").strip().lower() != "identity":
             raise Refused(502, "the service sent a compressed answer, where a key could not be seen")
         stream = not empty and self.request_version != "HTTP/1.0"
+        drop = HOP | {n.strip().lower() for n in answer.getheader("Connection", "").split(",")}
         self.started = True
         self.send_response_only(answer.status, clean(answer.reason or ""))
         for name, value in answer.getheaders():
-            if name.lower() in HOP:
+            if name.lower() in drop:
                 continue
             if name.lower() in ("link", "location"):
                 # Stay on this path while the service moves or continues a page.

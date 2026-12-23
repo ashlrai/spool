@@ -533,6 +533,20 @@ fn invalid_reports_never_supply_authority_or_return_private_cache_contents() {
 }
 
 #[test]
+fn an_invalid_machine_history_is_never_quoted_in_the_error() {
+    let p = Pool::new();
+    for field in ["PRIVATE_field", "pressure", "cpu_threads"] {
+        let mut row = sample(p.now);
+        row[field] = json!("PRIVATE_text");
+        let history = json!({"machines":{"local":{"trend":[row],"scan_failed":false}}});
+        write(&p.cache("compute", "local"), history.to_string());
+        // Every command also checks that nothing private is printed.
+        p.reject(&["compute"], "invalid machine history");
+        p.reject(&["compute"], "run compute --refresh");
+    }
+}
+
+#[test]
 fn compute_rejects_impossible_uncapped_and_unfresh_machine_samples() {
     let p = Pool::new();
     let path = p.cache("compute", "local");

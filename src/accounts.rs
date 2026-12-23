@@ -188,13 +188,17 @@ fn load() -> Result<Accounts> {
     Ok(accounts)
 }
 
+/// Change the list while nobody else can. Written only if it did change.
 fn edit<T>(change: impl FnOnce(&mut Accounts, &Path) -> Result<T>) -> Result<T> {
     let home = home()?;
     fs::create_dir_all(&home)?;
     let _held = lock(&home.join("accounts.lock"))?;
     let mut accounts = load()?;
+    let before = json!(accounts);
     let done = change(&mut accounts, &home.join("accounts"))?;
-    save(&home.join("accounts.json"), &accounts)?;
+    if json!(accounts) != before {
+        save(&home.join("accounts.json"), &accounts)?;
+    }
     Ok(done)
 }
 

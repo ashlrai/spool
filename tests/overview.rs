@@ -949,6 +949,24 @@ fn doctor_never_probes_workers_that_cost_more_than_their_group_has_left() {
 }
 
 #[test]
+fn doctor_never_probes_workers_whose_saved_window_is_exhausted() {
+    // One unit left is enough to make the answer useful.
+    for (remaining, useful) in [("0", false), ("100", true)] {
+        let f = Fleet::new();
+        f.write("remaining", remaining);
+        f.cli(&["status", "--refresh", "--all-in"]);
+        let report = f.cli(&["doctor", "--live", "--allow", "subscription"]);
+        assert!(f.root().join("cpu.probe").exists());
+        for id in ["main", "alias"] {
+            assert_eq!(f.root().join(format!("{id}.probe")).exists(), useful);
+            let worker = &report["resources"][id];
+            assert_eq!(worker["blocked"].is_null(), useful);
+            assert_eq!(worker["observation"].is_object(), useful);
+        }
+    }
+}
+
+#[test]
 fn live_status_never_probes_workers_whose_group_has_spent_its_limit() {
     let mut f = Fleet::new();
     f.pool["groups"]["shared"]["billing"] = json!("local");
