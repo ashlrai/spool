@@ -80,11 +80,9 @@ def decode(raw):
         require(len(result) == len(items), "duplicate_fields")
         return result
 
-    def invalid(_):
-        raise Refused("unsupported_format")
-
     try:
-        return json.loads(raw.decode("utf-8-sig"), object_pairs_hook=unique, parse_constant=invalid)
+        return json.loads(raw.decode("utf-8-sig"), object_pairs_hook=unique,
+                          parse_constant=lambda _: require(False))
     except (UnicodeDecodeError, json.JSONDecodeError):
         raise Refused("unsupported_format")
 
