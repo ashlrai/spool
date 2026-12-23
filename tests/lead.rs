@@ -2005,10 +2005,7 @@ if mode == 'stop':"#;
 
 #[test]
 fn a_waiting_reply_reads_a_busy_mailbox_once() {
-    use std::{
-        thread,
-        time::Duration,
-    };
+    use std::{thread, time::Duration};
     let f = Fixture::new();
     let init = f.cli(&["team", "init", "--share-all"], "", 0);
     let scope = init["pool_sha256"].as_str().unwrap();
