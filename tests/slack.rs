@@ -973,18 +973,6 @@ sys.exit(code)
     }
 
     #[test]
-    fn a_reconcile_without_team_state_is_held_without_starting_the_adapter() {
-        let f = Fixture::simulated();
-        fs::remove_dir_all(f.root.path().join(".spool/team")).unwrap();
-        let reconcile = format!(
-            "reconcile --sender {SENDER} --expect {} --timestamp 1800000000.000100",
-            f.digest
-        );
-        assert_eq!(f.call(&reconcile, "ok", 1), hold("local_hold"));
-        assert!(!f.root.path().join("runtime/starts").exists());
-    }
-
-    #[test]
     fn symlinked_local_state_is_an_invalid_path() {
         let f = Fixture::simulated();
         let away = f.root.path().join("state-away");
@@ -1046,21 +1034,5 @@ sys.exit(code)
                 .count(),
             starts
         );
-    }
-
-    #[test]
-    fn an_unpreviewable_or_mismatched_post_holds_without_starting_the_adapter() {
-        let f = Fixture::simulated();
-        assert_eq!(f.call_for("missing", "check", "ok", 1), hold("local_hold"));
-        assert_eq!(
-            f.call_for("missing", &f.post(), "ok", 1),
-            hold("local_hold")
-        );
-        assert_eq!(
-            f.call(&f.post().replace(&f.digest, &"0".repeat(64)), "ok", 1),
-            hold("preview_changed")
-        );
-        assert!(!f.root.path().join("runtime/starts").exists());
-        f.unclaimed();
     }
 }

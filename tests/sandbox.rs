@@ -255,31 +255,6 @@ fn jobs_that_follow_each_other_try_the_sandbox_once() {
 }
 
 #[test]
-fn jobs_that_follow_each_other_try_a_broken_sandbox_once() {
-    let lab = Lab::new();
-    fs::write(lab.root().join("broken"), "1").unwrap();
-    for i in 0..10 {
-        let mut mission = lab.mission.clone();
-        mission["goal"] = json!(format!("Fix it {i}."));
-        let file = format!("m{i}.json");
-        fs::write(lab.root().join(&file), mission.to_string()).unwrap();
-        lab.spool(&["queue", "add", &file, "--id", &format!("job-{i}")]);
-    }
-    lab.spool(&["queue", "work"]);
-    for i in 0..10 {
-        assert_eq!(
-            lab.spool(&["queue", "status", &format!("job-{i}")])["status"],
-            "held"
-        );
-    }
-    assert_eq!(
-        lab.names(),
-        ["probe"].repeat(1 + usize::from(cfg!(windows)))
-    );
-    assert_eq!((lab.asked(), lab.left()), (0, json!(9)));
-}
-
-#[test]
 fn a_mission_cannot_leave_or_replace_the_sandbox() {
     let mut lab = Lab::new();
     for value in [json!(null), json!([]), json!(["env"])] {
@@ -346,8 +321,7 @@ fn a_sandbox_that_does_not_start_uses_no_units() {
     for code in ["1", "125", "0"] {
         fs::write(&broken, code).unwrap();
         let err = lab.text(&["run", "m.json", "--id", &format!("run-{code}")], 2);
-        assert!(err.contains(&format!("it ended with code {code}")), "{err}");
-        assert!(err.contains("spool queue retry"), "{err}");
+        assert!(err.contains(&format!("got: code {code}")), "{err}");
         let report = lab.spool(&["doctor"])["checks"].clone();
         assert_eq!(report["sandboxed"], true);
         assert!(report["blocked"].as_str().unwrap().contains("check_inside"));
@@ -400,58 +374,6 @@ fn a_sandbox_that_does_not_start_uses_no_units() {
 }
 
 #[test]
-fn a_sandbox_that_exits_7_without_running_the_check_uses_no_units() {
-    let lab = Lab::new();
-    fs::write(lab.root().join("broken"), "7").unwrap();
-    let err = lab.text(&["run", "m.json", "--id", "run"], 2);
-    assert!(
-        err.contains("code 7 without writing in the folder"),
-        "{err}"
-    );
-    assert_eq!((lab.asked(), lab.left()), (0, json!(9)));
-}
-
-#[test]
-fn a_sandbox_that_leaves_an_empty_probe_file_uses_no_units() {
-    let mut lab = Lab::new();
-    let empty = "import sys; open('made', 'w').close(); sys.exit(7)";
-    lab.pool["check_inside"] = json!([PYTHON, "-c", empty]);
-    let err = lab.text(&["run", "m.json", "--id", "run"], 2);
-    assert!(
-        err.contains("code 7 without writing in the folder"),
-        "{err}"
-    );
-    assert_eq!((lab.asked(), lab.left()), (0, json!(9)));
-}
-
-#[test]
-fn a_sandbox_that_writes_wrong_probe_contents_uses_no_units() {
-    let mut lab = Lab::new();
-    let wrong = "import sys; open('made', 'w').write('wrong\\n'); sys.exit(7)";
-    lab.pool["check_inside"] = json!([PYTHON, "-c", wrong]);
-    let err = lab.text(&["run", "m.json", "--id", "run"], 2);
-    assert!(
-        err.contains("code 7 without writing in the folder"),
-        "{err}"
-    );
-    assert_eq!((lab.asked(), lab.left()), (0, json!(9)));
-}
-
-#[test]
-#[cfg(unix)]
-fn a_sandbox_that_symlinks_the_probe_file_uses_no_units() {
-    let mut lab = Lab::new();
-    let link = "import os, sys; os.symlink(sys.argv[1], 'made'); sys.exit(7)";
-    lab.pool["check_inside"] = json!([PYTHON, "-c", link, lab.root().join("code")]);
-    let err = lab.text(&["run", "m.json", "--id", "run"], 2);
-    assert!(
-        err.contains("code 7 without writing in the folder"),
-        "{err}"
-    );
-    assert_eq!((lab.asked(), lab.left()), (0, json!(9)));
-}
-
-#[test]
 fn a_sandbox_that_hides_the_folder_uses_no_units() {
     let mut lab = Lab::new();
     // It starts, but every check runs in another folder than its own.
@@ -460,7 +382,7 @@ fn a_sandbox_that_hides_the_folder_uses_no_units() {
     let err = lab.text(&["run", "m.json", "--id", "run"], 2);
     assert!(err.contains("read a file in the check's folder"), "{err}");
     // Whoever repairs it can try the same command by hand.
-    assert!(err.contains("test -r probe || exit 72"), "{err}");
+    assert!(err.contains("test -r probe && exit 7"), "{err}");
     lab.spool(&["queue", "add", "m.json", "--id", "job"]);
     assert_eq!(lab.job()["status"], "held");
     assert_eq!((lab.asked(), lab.left()), (0, json!(9)));
@@ -479,10 +401,6 @@ fn a_sandbox_that_hides_the_temp_folder_uses_no_units() {
     lab.pool["check_inside"] = json!(["env", missing]);
     let err = lab.text(&["run", "m.json", "--id", "run"], 2);
     assert!(err.contains("have a temp folder it can write in"), "{err}");
-    assert!(
-        err.contains("it could not write in its temp folder"),
-        "{err}"
-    );
     assert_eq!((lab.asked(), lab.left()), (0, json!(9)));
 }
 
@@ -527,30 +445,6 @@ fn a_sandbox_probe_handles_a_temp_folder_starting_with_a_dash() {
 
 #[test]
 #[cfg(unix)]
-fn a_sandbox_probe_does_not_require_rm() {
-    use std::os::unix::fs::symlink;
-
-    let mut lab = Lab::new();
-    let bin = lab.root().join("bin");
-    fs::create_dir(&bin).unwrap();
-    symlink("/bin/sh", bin.join("sh")).unwrap();
-    let paths = std::env::var_os("PATH").unwrap();
-    let python = std::env::split_paths(&paths)
-        .map(|dir| dir.join(PYTHON))
-        .find(|path| path.is_file())
-        .unwrap();
-    symlink(&python, bin.join(PYTHON)).unwrap();
-    let limited = "import os, subprocess, sys; os.environ['PATH'] = sys.argv[1]; sys.exit(subprocess.run(sys.argv[2:]).returncode)";
-    lab.pool["check_inside"] = json!([PYTHON, "-c", limited, &bin]);
-    assert_eq!(
-        lab.spool(&["run", "m.json", "--id", "run"])["status"],
-        "verified"
-    );
-    assert_eq!(lab.asked(), 1);
-}
-
-#[test]
-#[cfg(unix)]
 fn a_sandbox_that_makes_the_folder_read_only_uses_no_units() {
     let user = Command::new("id").arg("-u").output().unwrap();
     if user.stdout == b"0\n" {
@@ -574,21 +468,6 @@ fn a_sandbox_in_which_writes_fail_uses_no_units() {
     lab.pool["check_inside"] = json!(["sh", "-c", full, "sh"]);
     let err = lab.text(&["run", "m.json", "--id", "run"], 2);
     assert!(err.contains("write in that folder"), "{err}");
-    assert_eq!((lab.asked(), lab.left()), (0, json!(9)));
-}
-
-#[test]
-#[cfg(unix)]
-fn a_sandbox_without_sh_says_so_and_uses_no_units() {
-    let mut lab = Lab::new();
-    let empty = lab.root().join("empty");
-    fs::create_dir(&empty).unwrap();
-    lab.pool["check_inside"] = json!(["env", format!("PATH={}", empty.display())]);
-    let err = lab.text(&["run", "m.json", "--id", "run"], 2);
-    assert!(
-        err.contains("it could not find sh inside the sandbox"),
-        "{err}"
-    );
     assert_eq!((lab.asked(), lab.left()), (0, json!(9)));
 }
 

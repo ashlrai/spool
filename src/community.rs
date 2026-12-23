@@ -252,18 +252,17 @@ impl Packet {
     fn emit(self, Output { patch, out }: Output) -> Result<Value> {
         let record = serde_json::to_value(&self)?;
         if let Some(path) = out {
-            let bytes = if patch {
-                self.diff()?
-            } else {
-                format!("{record}\n").into_bytes()
-            };
             // Keep JSON and patch bytes independent of shell redirection and
             // platform encoding. A retry never overwrites a reviewed file.
             // Errors from tempfile can include private workspace paths.
             let mut tmp = tempfile::NamedTempFile::new_in(folder(&path))
                 .ok()
                 .context(OUTPUT_FAILED)?;
-            tmp.as_file_mut().write_all(&bytes)?;
+            if patch {
+                tmp.as_file_mut().write_all(&self.diff()?)?;
+            } else {
+                writeln!(tmp.as_file_mut(), "{record}")?;
+            }
             tmp.as_file().sync_all()?;
             tmp.persist_noclobber(&path).map_err(|e| {
                 if e.error.kind() == io::ErrorKind::AlreadyExists || path.symlink_metadata().is_ok()
@@ -307,10 +306,7 @@ fn export(job: String, pool: &Path, mission: Option<PathBuf>) -> Result<Packet> 
     // Reuse Spool's locked, settled reconstruction, then require a single
     // known fixture and replay it. Only canonical numbers leave this function.
     // No path in a message. What someone types here is about to be shared.
-    let path = pool
-        .canonicalize()
-        .ok()
-        .context("cannot find the pool. Pass --pool with the pool.json path.")?;
+    let path = pool.canonicalize().ok().context("cannot find the pool")?;
     ensure!(path.is_file(), "expected a pool file");
     let state = path.parent().unwrap().join(".spool");
     let edits: Map<String> = if let Some(file) = mission {
@@ -346,9 +342,8 @@ fn export(job: String, pool: &Path, mission: Option<PathBuf>) -> Result<Packet> 
 fn verify(c: Challenge, expected: &str) -> Result<Value> {
     ensure!(contract(c)? == expected, "community challenge changed");
     let path = filename(c);
-    let meta = fs::symlink_metadata(&path)?;
     ensure!(
-        !meta.file_type().is_symlink() && !meta.is_dir(),
+        !fs::symlink_metadata(&path)?.file_type().is_symlink(),
         "expected a regular case file"
     );
     // One byte over the limit is enough for `numbers` to refuse the file.
@@ -404,23 +399,6 @@ pub(crate) fn practice(pool: &Pool) -> bool {
     })
 }
 
-// A directory we cannot create will never hold a mission. Check it before
-// reading a pool, which grows every time a resource is added.
-fn fresh(dir: &Path) -> Result<()> {
-    if dir.symlink_metadata().is_ok() {
-        bail!("choose a new directory for this challenge");
-    }
-    match folder(dir).metadata() {
-        Ok(meta) if meta.is_dir() => Ok(()),
-        Err(e)
-            if e.kind() == io::ErrorKind::NotFound && folder(dir).symlink_metadata().is_err() =>
-        {
-            Ok(())
-        }
-        _ => bail!("cannot create the parent directory. Choose another path for the challenge."),
-    }
-}
-
 fn prepare(
     c: Challenge,
     dir: &Path,
@@ -428,18 +406,10 @@ fn prepare(
     budget: u32,
     source: &Path,
 ) -> Result<Prepared> {
-    fresh(dir)?;
-    let offline = resources.is_empty();
-    if offline {
-        resources.push("search".into());
-    }
-    let keys: BTreeSet<_> = resources.iter().collect();
-    ensure!(
-        keys.len() == resources.len(),
-        "select distinct, enabled resources from --pool"
-    );
     let exe = std::env::current_exe()?;
+    let offline = resources.is_empty();
     let pool: Pool = if offline {
+        resources.push("search".into());
         serde_json::from_value(json!({
             "version":1,"default":"local",
             "groups":{"local":{"billing":"local","slots":1,"limit":budget}},
@@ -451,9 +421,12 @@ fn prepare(
         read(source)?
     };
     pool.validate()?;
+    let keys: BTreeSet<_> = resources.iter().collect();
     ensure!(
-        keys.iter()
-            .all(|k| pool.resources.get(*k).is_some_and(|r| !r.disabled)),
+        keys.len() == resources.len()
+            && keys
+                .iter()
+                .all(|k| pool.resources.get(*k).is_some_and(|r| !r.disabled)),
         "select distinct, enabled resources from --pool"
     );
     ensure!(

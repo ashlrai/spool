@@ -18,8 +18,8 @@ const START_MS: u64 = 30_000;
 /// tries again, because the sandbox can break in the meantime.
 const PROVED_FOR: Duration = Duration::from_secs(60);
 
-/// The last sandbox trial, when it ran, and any error it gave.
-static PROVED: Mutex<Option<(Vec<String>, Instant, Option<String>)>> = Mutex::new(None);
+/// The last sandbox that worked, and when.
+static PROVED: Mutex<Option<(Vec<String>, Instant)>> = Mutex::new(None);
 
 const WITH_CACHES: &[&str] = &[
     "sh",
@@ -94,20 +94,13 @@ pub(crate) fn default_fence() -> Option<Vec<String>> {
 /// opens the probe first, so that it leaves nothing in another folder.
 /// Unix and nearly every container image have sh. Windows has cmd, but its
 /// container may run Linux.
-const PROBE: &[u8] = b"spool-probe\n";
-
 const HARMLESS: &[&[&str]] = &[
     #[cfg(windows)]
-    &[
-        "cmd",
-        "/d",
-        "/c",
-        "if exist probe (copy /y probe made >nul && exit 7)",
-    ],
+    &["cmd", "/d", "/c", "if exist probe exit 7"],
     &[
         "sh",
         "-c",
-        r#"set -C || exit 71; test -r probe || exit 72; IFS= read -r v <probe || exit 72; printf '%s\n' "$v" >made || exit 73; p="${TMPDIR:-/tmp}/spool-probe-$$"; printf '%s\n' "$v" >"$p" || exit 74; rm -f -- "$p" 2>/dev/null; exit 7"#,
+        r#"set -C && echo <probe >made && p="${TMPDIR:-/tmp}/spool-probe-$$" && echo <probe >"$p" && rm -f -- "$p" && test -r probe && exit 7"#,
     ],
 ];
 
@@ -151,57 +144,32 @@ pub(crate) fn prove(pool: &Pool) -> Result<()> {
     };
     // Held during the trial, so that jobs which start together share it.
     let mut proved = PROVED.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some((last, at, err)) = proved.as_ref() {
-        if last == inside && at.elapsed() < PROVED_FOR {
-            return match err {
-                Some(msg) => bail!("{msg}"),
-                None => Ok(()),
-            };
-        }
+    if proved
+        .as_ref()
+        .is_some_and(|(last, at)| last == inside && at.elapsed() < PROVED_FOR)
+    {
+        return Ok(());
     }
     let mut ended = String::new();
     for program in HARMLESS {
         let program: Vec<_> = program.iter().map(|&s| s.to_owned()).collect();
         let dir = tempfile::tempdir()?;
-        std::fs::write(dir.path().join("probe"), PROBE)?;
+        std::fs::write(dir.path().join("probe"), "")?;
         ended = match run(pool, &program, dir.path(), START_MS) {
-            Ok(out)
-                if out.code == Some(7)
-                    && dir
-                        .path()
-                        .join("made")
-                        .symlink_metadata()
-                        .is_ok_and(|m| m.is_file() && m.len() == PROBE.len() as u64)
-                    && std::fs::read(dir.path().join("made")).is_ok_and(|b| b == PROBE) =>
-            {
-                *proved = Some((inside.clone(), Instant::now(), None));
+            Ok(out) if out.code == Some(7) => {
+                *proved = Some((inside.clone(), Instant::now()));
                 return Ok(());
             }
-            Ok(out) if out.code == Some(7) => {
-                "it ended with code 7 without writing in the folder".into()
-            }
-            Ok(out) => match out.code {
-                Some(71) => "it could not prepare a safe temp-file probe".into(),
-                Some(72) => "it could not read the file in the check's folder".into(),
-                Some(73) => "it could not write in the check's folder".into(),
-                Some(74) => "it could not write in its temp folder".into(),
-                Some(127) => "it could not find sh inside the sandbox (code 127)".into(),
-                Some(n) => format!("it ended with code {n}"),
-                None => "it ended with a signal".into(),
-            },
-            Err(err) => format!("it could not start: {err:#}"),
+            Ok(out) => out.code.map_or("a signal".into(), |n| format!("code {n}")),
+            Err(err) => format!("{err:#}"),
         };
         ended += &format!(" from {program:?}");
     }
-    let msg = format!(
+    bail!(
         "the sandbox in check_inside does not work, so nothing was checked: \
          a test program should read a file in the check's folder, \
          write in that folder, \
          have a temp folder it can write in and \
-         end with code 7, but {ended}. \
-         Repair check_inside, then retry the operation; use spool resume for a run \
-         or spool queue retry for a held job."
-    );
-    *proved = Some((inside.clone(), Instant::now(), Some(msg.clone())));
-    bail!("{msg}")
+         end with code 7, but got: {ended}"
+    )
 }

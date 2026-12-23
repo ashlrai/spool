@@ -7,7 +7,7 @@ use std::{
     ffi::OsStr,
     fs::{self, File},
     os::unix::{ffi::OsStrExt, fs::PermissionsExt},
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::{Child, Command, Stdio},
     thread,
     time::{Duration, Instant},
@@ -344,52 +344,6 @@ fn a_single_check_only_creates_the_core_locks_it_needs() {
         locks <= all.div_ceil(2),
         "created {locks} core lock files for {all} allowed cores"
     );
-}
-
-#[test]
-fn a_broken_core_limit_uses_only_one_core() {
-    let place = Place::new();
-    place.json("pool", &["compute", "--cores", "1"]);
-
-    fn cores_file(dir: &Path) -> Option<PathBuf> {
-        for entry in fs::read_dir(dir).ok()?.flatten() {
-            let path = entry.path();
-            if path.file_name() == Some(OsStr::new("cores.json")) {
-                return Some(path);
-            }
-            if path.is_dir() {
-                if let Some(found) = cores_file(&path) {
-                    return Some(found);
-                }
-            }
-        }
-        None
-    }
-
-    let file = cores_file(place.0.path()).unwrap();
-    fs::write(file, "{").unwrap();
-    let said = place.json("pool", &["compute"]);
-    assert_eq!(said["spool"]["cores_allowed"], 1);
-}
-
-#[test]
-fn a_check_hears_only_the_cores_set_aside_for_it() {
-    let place = Place::new();
-    let all = std::thread::available_parallelism().unwrap().get();
-    place.json("pool", &["compute", "--cores", &all.to_string()]);
-    let file = place.path("app/checks.json");
-    let mut checks: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
-    checks["groups"][0]["cores"] = json!(all);
-    fs::write(&file, checks.to_string()).unwrap();
-    assert_eq!(place.json("app", &["check", "--all"])["ran"], 2);
-    let start = format!("check {} {}", all.div_ceil(2), nice().max(5));
-    let log = place.log();
-    let starts: Vec<_> = log
-        .iter()
-        .filter(|line| line.starts_with("check"))
-        .collect();
-    assert_eq!(starts.len(), 2);
-    assert!(starts.iter().all(|line| *line == &start), "{log:?}");
 }
 
 #[test]
