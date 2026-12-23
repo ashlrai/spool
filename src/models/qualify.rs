@@ -113,18 +113,6 @@ pub(super) fn run(
             files: Map::from([("slots.py".into(), init::SOURCE.into())]),
             verifier: Map::new(),
         };
-        if !proved {
-            crate::sandbox::prove(&check)?;
-            ensure!(
-                !engine.check(&engine.files)?
-                    && engine.check(&Map::from([(
-                        "slots.py".into(),
-                        init::SOURCE.replace("total + busy", "total - busy")
-                    )]))?,
-                "qualification verifier did not distinguish the control from the repair"
-            );
-            proved = true;
-        }
         meters.refresh(
             &check,
             state,
@@ -140,6 +128,18 @@ pub(super) fn run(
             selected.writer == *id && selected.readers.is_empty(),
             "invalid model qualification route"
         );
+        if !proved {
+            crate::sandbox::prove(&check)?;
+            ensure!(
+                !engine.check(&engine.files)?
+                    && engine.check(&Map::from([(
+                        "slots.py".into(),
+                        init::SOURCE.replace("total + busy", "total - busy")
+                    )]))?,
+                "qualification verifier did not distinguish the control from the repair"
+            );
+            proved = true;
+        }
         let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
         let run = format!(
             "model-{}",

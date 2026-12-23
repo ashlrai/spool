@@ -670,3 +670,36 @@ fn qualification_proves_the_sandbox_once_across_multiple_workers() {
     let two = proofs(&both);
     assert!(two < one * 2, "one={one} two={two}");
 }
+
+#[test]
+fn unavailable_workers_do_not_prove_the_sandbox() {
+    let python = if cfg!(windows) { "python" } else { "python3" };
+    let wrapper = "import pathlib,subprocess,sys; pathlib.Path(sys.argv[1]).open('a').write('sandbox\\n'); sys.exit(subprocess.call(sys.argv[2:]))";
+    let mut f = Setup::new();
+    f.1["groups"]["shared"]["limit"] = json!(1);
+    f.1["check_inside"] = json!([
+        python,
+        "-I",
+        "-S",
+        "-c",
+        wrapper,
+        f.path().join("events")
+    ]);
+    let first = f.run("models --refresh --qualify --live");
+    assert_eq!(
+        first["checks"]["worker"]["status"], "verified",
+        "{first}"
+    );
+    let before = f.events().matches("sandbox\n").count();
+    assert!(before > 0);
+    f.inventory("example-2", true);
+    f.run("models --refresh");
+    for _ in 0..3 {
+        let skipped = f.run("models --qualify --live");
+        assert_eq!(
+            skipped["checks"]["worker"]["status"], "unavailable",
+            "{skipped}"
+        );
+    }
+    assert_eq!(f.events().matches("sandbox\n").count(), before);
+}
