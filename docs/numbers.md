@@ -15,7 +15,7 @@ It needs Git, Python 3.9 or newer and GitHub's [`gh`](https://cli.github.com), s
 It reads the clone and what GitHub shows to everybody. It writes nothing, and nothing goes
 to us. In a pipe you get JSON.
 
-Spool counts [its own](https://github.com/ashlrai/spool/tree/numbers) this way.
+[Spool's own numbers](https://spool.ashlr.ai/numbers) are made this way.
 
 ## What counts as verified
 

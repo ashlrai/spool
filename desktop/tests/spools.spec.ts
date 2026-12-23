@@ -24,6 +24,7 @@ async function usage(page:Page,theme:'light'|'dark'='light',more:(row:(bps:numbe
     const r=frame.request
     if(r.op==='bootstrap')return {name:'Demo factory',file:'/test/pool.json',token,access:{trusted:true,allIn:true,autoRefresh:false,rolling:[]}}
     if(r.op==='catalog')return {open:0,covered:0,challenges:[]}
+    if(r.op==='outside')return {on:false,sessions:[]}
     if(r.op==='history')return {turns:[],unreadable:0}
     if(r.op==='snapshot')return snapshot
     errors.push(r.op);return null

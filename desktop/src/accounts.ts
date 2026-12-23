@@ -86,9 +86,22 @@ export function drawn(a:Account){
   const first=tightest(a)
   return first&&(first.percent_left!=null||!a.teammate)?[first,...a.limits.filter(l=>l!==first&&!l.only_for&&l.id!=='own'&&l.percent_left!=null).slice(0,1)]:[]
 }
-/** The end of a row: what is left and when it starts over, or a word in place of both. `known` is what
-    there is to say of an account that needs a hand first. */
-export function glance(a:Account,now:number,used:boolean,busy:number):{known?:string;word?:string;number?:string;time?:number}{
+type Glance={known?:string;word?:string;number?:string;time?:string}
+/** One limit at a glance: what is left and when it starts over, or a word in place of both. */
+export function reading(l:Limit,now:number,used:boolean):Glance{
+  // An empty credit says what comes next, not when nothing ends.
+  if(l.state==='used_up'&&!l.resets_at)return {word:next(l,'short').replace('next ','')||words.used_up}
+  const end=l.resets_at??l.ends_at
+  if(l.state==='started_over'&&end)return {word:'reset '+roughly(now-end)+' ago'}
+  if(l.state==='blocked')return {word:'blocked'+(l.resets_at?' '+roughly(l.resets_at-now):'')}
+  if(l.percent_left==null)return {word:words[l.state]}
+  // A number that is some minutes old is still good for a glance.
+  const age=l.state==='old'&&l.read_at?now-l.read_at:0
+  if(age>3600)return {word:share(l,used)+', '+(age<2*86400?Math.round(age/3600)+'h':roughly(age))+' old'}
+  return {number:share(l,used),time:end?roughly(end-now):undefined}
+}
+/** The end of a row. `known` is what there is to say of an account that needs a hand first. */
+export function glance(a:Account,now:number,used:boolean,busy:number):Glance{
   const l=tightest(a),works=busy?busy+' busy':'',help=lacks(a)
   if(help)return {known:works||(l?share(l,used):''),word:help[0]}
   if(a.teammate){
@@ -99,16 +112,24 @@ export function glance(a:Account,now:number,used:boolean,busy:number):{known?:st
   if(a.state==='too_new')return {word:'too new'}
   if(a.state==='paused')return {word:'paused'+(a.paused_until?' '+roughly(a.paused_until-now):'')}
   // Its name says it all until somebody checks or uses it.
-  if(!l)return {word:works||(['unchecked','no_limit','no_reading'].includes(a.state)?'':stateOf(a,now))}
-  // An empty credit says what comes next, not when nothing ends.
-  if(l.state==='used_up'&&!l.resets_at)return {word:next(l,'short').replace('next ','')||words.used_up}
-  const end=l.resets_at??l.ends_at
-  if(l.state==='started_over'&&end)return {word:'reset '+roughly(now-end)+' ago'}
-  if(l.state==='blocked')return {word:'blocked'+(l.resets_at?' '+roughly(l.resets_at-now):'')}
-  if(l.percent_left==null)return {word:words[l.state]}
-  // A number that is some minutes old is still good for a glance.
-  if(l.state==='old'&&l.read_at&&now-l.read_at>3600)return {word:share(l,used)+', '+roughly(now-l.read_at)+' old'}
-  return {number:share(l,used),time:end?end-now:undefined}
+  return l?reading(l,now,used):{word:works||(['unchecked','no_limit','no_reading'].includes(a.state)?'':stateOf(a,now))}
+}
+/** The one fact of accounts that are out of sight: who waits for the person, else what runs out first,
+    else what has the least left, and with nothing left, what is back first. A limit of one model
+    says nothing about the account. */
+export function gist(rows:Account[],now:number,used:boolean):{a:Account;says:string;warn?:boolean}|undefined{
+  const waits=rows.find(a=>a.state==='signed_out'||a.teammate?.state==='waits')
+  if(waits)return {a:waits,says:waits.teammate?'asks you':'sign in',warn:true}
+  const first=(of:(l:Limit,a:Account)=>number|false|null|undefined)=>rows.flatMap(a=>a.limits.flatMap(l=>{
+    const n=!l.only_for&&of(l,a)
+    return typeof n==='number'?[{a,l,n}]:[]
+  })).sort((x,y)=>x.n-y.n)[0]
+  const out=first((l,a)=>!resting(a)&&l.runs_out_at)
+  if(out)return {a:out.a,says:'out in '+roughly(out.n-now),warn:true}
+  const least=first((l,a)=>!resting(a)&&l.percent_left)
+  if(least)return {a:least.a,says:said(least.l,used)}
+  const back=first(l=>l.state==='used_up'&&l.resets_at)
+  return back&&{a:back.a,says:'back in '+roughly(back.n-now)}
 }
 /** Whether nothing can be had from it now. */
 export const resting=(a:Account)=>a.teammate?a.teammate.state==='unseen':['used_up','blocked','paused','ended','signed_out','too_new','offline'].includes(a.state)
