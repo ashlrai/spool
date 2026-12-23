@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react'
-import { Clock3, ExternalLink, Gauge, RefreshCw, Timer } from 'lucide-react'
+import { Clock3, Gauge, Timer } from 'lucide-react'
+import { BenefitStat, every, MeterChecks, MonitorAsk, SetupChanged } from './Benefit'
 import { absolute, duration, elapsed, meterName, percent, readingValid } from './model'
 import { ResourceName } from './ui'
 import type { NativeUsage } from './types'
@@ -30,8 +31,7 @@ export function GrokUsage({app}:{app:App}){
     </section>
   }
   const pin=data.binding_sha256,changed=!!saved&&saved!==pin
-  const minutes=data.interval_seconds/60
-  const interval=minutes===1?'every minute':'every '+minutes+' minutes'
+  const interval=every(data.interval_seconds)
   const due=data.next_at<=now
   const at=data.observed_at
   const stale=at!==null&&(!data.available||at>now||data.reset_at!==null&&data.reset_at<=now||
@@ -49,35 +49,24 @@ export function GrokUsage({app}:{app:App}){
       <h2><ResourceName id="grok">Grok weekly usage</ResourceName></h2>
       <span className="subtle" role="status">{busy?'Checking…':state}</span>
       <span className="push"/>
-      {!changed&&<>
-        <button className="btn" disabled={blocked} onClick={()=>void check(false)}>
-          <RefreshCw size={14} className={busy?'spin':''}/>Check now</button>
-        <button className="btn" disabled={blocked} onClick={()=>void check(true)}>
-          <ExternalLink size={14}/>Open and check</button>
-      </>}
+      {!changed&&<MeterChecks blocked={blocked} busy={busy} spin onCheck={open=>void check(open)}/>}
     </div>
     <div className="benefitStats">
-      <div><span><Gauge size={15}/>Left this week</span>
-        <strong>{current?percent(data.remaining_bps!/100):'—'}</strong>
-        <small>{at!==null?'Read '+elapsed(at,now).toLowerCase():'No reading yet'}</small></div>
-      <div><span><Clock3 size={15}/>Resets in</span>
-        <strong>{current&&data.reset_at?duration(data.reset_at-now):'—'}</strong>
-        <small>{current&&data.reset_at?absolute(data.reset_at):'Not known'}</small></div>
-      <div><span><Timer size={15}/>Next check</span>
-        <strong>{changed?'—':!saved?'By hand':due?'Now':duration(data.next_at-now)}</strong>
-        <small>{changed?'Stopped':saved?'Checked '+interval:'Regular checks are off'}</small></div>
+      <BenefitStat icon={<Gauge size={15}/>} label="Left this week" value={current?percent(data.remaining_bps!/100):'—'}
+        note={at!==null?'Read '+elapsed(at,now).toLowerCase():'No reading yet'}/>
+      <BenefitStat icon={<Clock3 size={15}/>} label="Resets in" value={current&&data.reset_at?duration(data.reset_at-now):'—'}
+        note={current&&data.reset_at?absolute(data.reset_at):'Not known'}/>
+      <BenefitStat icon={<Timer size={15}/>} label="Next check" value={changed?'—':!saved?'By hand':due?'Now':duration(data.next_at-now)}
+        note={changed?'Stopped':saved?'Checked '+interval:'Regular checks are off'}/>
     </div>
     <div className="benefitTop">
       <p className="wrap">Under Allowances this is <b>{meterName(data.window)}</b>.</p>
       <span className="push"/>
       {saved?stop:<button ref={toggle} className="btn" disabled={blocked} aria-expanded={review===pin} onClick={()=>setReview(review===pin?'':pin)}>Check regularly</button>}
     </div>
-    {changed?<p role="alert">This is not the setup you allowed. Stop the regular checks, then start them again if it is right.</p>:<>
-      {!saved&&review===pin&&<div className="benefitTop">
-        <b className="wrap">Check {meterName(data.window)} {interval} while Spool is open?</b>
-        <button className="btn primary" disabled={blocked} onClick={()=>{answer();void monitor(pin)}}>Turn on</button>
-        <button className="link" disabled={blocked} onClick={answer}>Cancel</button>
-      </div>}
+    {changed?<SetupChanged/>:<>
+      {!saved&&review===pin&&<MonitorAsk text={'Check '+meterName(data.window)+' '+interval+' while Spool is open?'}
+        blocked={blocked} onTurnOn={()=>{answer();void monitor(pin)}} onCancel={answer}/>}
       {(stale||failed)&&<p role="alert">Look at the Grok page in Chrome. Is it signed in to the right account, and does it show the week? Then check again.</p>}
       <p>“Check now” and regular checks reload the Grok page you left open in Chrome. Only “Open and check” opens it or brings it forward.</p>
     </>}

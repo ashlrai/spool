@@ -10,7 +10,7 @@ import { RowMark } from './Resources'
 import { AddJob, LeaderOrder, NewFactory, Review, Settings, SetupGuide, WorkControls } from './Factory'
 import { SwitchFactory } from './Factories'
 import { leaderPart, whoAnswers } from './Leader'
-import { CheckRow, Detail, Dot, Empty, Host, JobName, Kbd, Modal, Spin, State, Status, Switch, WorkerLabel, WorkerMark, WorkerNames, ResourceName } from './ui'
+import { CheckRow, Detail, Dot, Empty, Host, JobName, Kbd, Modal, Spin, State, Status, Switch, WorkerLabel, WorkerMark, WorkerNames, ResourceName, patchTone } from './ui'
 import { PhoneAccess } from './Phone'
 import { NoteBar, NoteList, ReviseBar, takesNotes, useNotes } from './Notes'
 import { TraceView } from './Trace'
@@ -99,7 +99,7 @@ function AgentDetail({app,id,report}:{app:App;id:string;report?:TopologyReport|n
 function Diff({patch}:{patch:string}){
   const lines=plain(patch).split('\n')
   return <div className="diff" role="region" aria-label="Verified Git patch" tabIndex={0}>
-    <pre>{lines.slice(0,4000).map((line,i)=><div key={i} className={line.startsWith('diff ')||line.startsWith('@@')?'hunk':line.startsWith('+')?'insert':line.startsWith('-')?'remove':''}>{line||' '}</div>)}</pre>
+    <pre>{lines.slice(0,4000).map((line,i)=><div key={i} className={patchTone(line)}>{line||' '}</div>)}</pre>
     {lines.length>4000&&<p className="caption">Showing 4,000 lines. Save the patch for the complete diff.</p>}
   </div>
 }
