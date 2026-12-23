@@ -114,10 +114,19 @@ impl Tree {
         if within(base, "HEAD")? {
             return Ok(vec![]);
         }
-        let to = match within("HEAD", base)? {
+        self.go(match within("HEAD", base)? {
             true => Ok((base.to_owned(), vec![])),
-            false => self.join(base),
-        };
+            false => self.join(base, None),
+        })
+    }
+
+    /// Take back a change that passed here and fails elsewhere, and with it
+    /// what no longer works without it. `base` is what the branch builds on.
+    pub(super) fn drop(&self, base: &str, change: &str) -> Result<Vec<String>> {
+        self.go(self.join(base, Some(change)))
+    }
+
+    fn go(&self, to: Result<(String, Vec<String>)>) -> Result<Vec<String>> {
         // Also ends a merge that was only tried.
         self.text(&["reset", "--hard", "HEAD"])?;
         let (to, lost) = to?;
@@ -127,35 +136,35 @@ impl Tree {
 
     /// Both lines of work as one commit. Where they do not go together, the
     /// changes here are put on top of `base`, and those that no longer fit or
-    /// break a check there are left out.
-    fn join(&self, base: &str) -> Result<(String, Vec<String>)> {
+    /// break a check there are left out. So is `without` in any case.
+    fn join(&self, base: &str, without: Option<&str>) -> Result<(String, Vec<String>)> {
         let head = self.head()?;
         let commit = |tree: &str, note: &str| {
-            let message = format!("Merge the project's latest commits\n\n{note}");
+            let title = match without {
+                Some(_) => "Leave out a change that fails elsewhere",
+                None => "Merge the project's latest commits",
+            };
+            let message = format!("{title}\n\n{note}");
             let args = ["commit-tree", tree, "-p", &head, "-p", base, "-F", "-"];
             let made = self.git(&args, message.as_bytes())?;
             ensure!(made.success, "cannot commit the merge");
             Ok::<_, anyhow::Error>(String::from_utf8(made.stdout)?.trim().to_owned())
         };
-        if self
-            .git(&["merge", "--no-commit", "--no-ff", base], &[])?
-            .success
-        {
+        let merge = ["merge", "--no-commit", "--no-ff", base];
+        if without.is_none() && self.git(&merge, &[])?.success {
             self.tidy(base)?;
             let both = commit(&self.text(&["write-tree"])?, "")?;
             if self.broken(&both, base)?.is_empty() {
                 return Ok((both, vec![]));
             }
         }
-        let range = format!("{base}..{head}");
-        let left = self.left_out(&range)?;
-        let own = self.text(&["rev-list", "--reverse", "--no-merges", &range])?;
-        let own = own.lines().filter(|c| !left.contains(c));
-        let patch = |c: &str| self.git(&["diff-tree", "-p", "--binary", c], &[]);
+        let mut last = base.to_owned();
+        let mut lost: Vec<_> = without.map(str::to_owned).into_iter().collect();
+        let own = self.made(&format!("{base}..{head}"))?.into_iter();
+        let own = own.filter(|(change, _)| !lost.contains(change));
         let mut own = own
-            .map(|c| Ok((patch(c)?.stdout, c.to_owned())))
+            .map(|(change, _)| Ok((self.patch(&change)?, change)))
             .collect::<Result<Vec<_>>>()?;
-        let (mut last, mut lost) = (base.to_owned(), vec![]);
         let mut made: Vec<Option<String>> = vec![];
         // Where a check failed before, one change can repair it and the next
         // one break it again. Together that would not show.
@@ -164,7 +173,7 @@ impl Tree {
             let most = if alone { 1 } else { own.len() };
             // Those before one that was taken out are still good.
             let on = made.iter().flatten().next_back().unwrap_or(&last).clone();
-            made.extend(self.stack(&on, &own[made.len()..most])?);
+            made.extend(self.stack(&on, &own[made.len()..most], true)?);
             match self.trial(&last, &made)? {
                 Trial::Passed => {
                     for ((_, change), made) in own.drain(..most).zip(made.drain(..)) {
@@ -186,6 +195,29 @@ impl Tree {
         }
         let note: String = lost.iter().map(|c| format!("Left-out: {c}\n")).collect();
         Ok((commit(&format!("{last}^{{tree}}"), &note)?, lost))
+    }
+
+    /// What makes `head` out of `base`, change by change: a commit without any
+    /// of them, with the first one, with the first two and so on. None if the
+    /// last is not the same as `head`, because then they say nothing about it.
+    pub(super) fn steps(&self, base: &str, head: &str) -> Result<Option<Vec<String>>> {
+        let own = self.made(&format!("{base}..{head}"))?.into_iter();
+        let own = own
+            .map(|(change, text)| Ok((self.patch(&change)?, text)))
+            .collect::<Result<Vec<_>>>()?;
+        let files = |commit: &str| self.text(&["rev-parse", &format!("{commit}^{{tree}}")]);
+        let none = ["commit-tree", &files(base)?, "-p", base, "-m", "No change"];
+        let mut steps = vec![self.text(&none)?];
+        let made = self.stack(&steps[0], &own, false);
+        self.text(&["reset", "--hard", "HEAD"])?;
+        steps.extend(made?.into_iter().flatten());
+        let same = steps.len() == own.len() + 1 && files(&steps[own.len()])? == files(head)?;
+        Ok(same.then_some(steps))
+    }
+
+    fn patch(&self, change: &str) -> Result<Vec<u8>> {
+        let args = ["diff-tree", "-p", "--binary", change];
+        Ok(self.git(&args, &[])?.stdout)
     }
 
     /// The commits that merges in this range left out.
@@ -315,9 +347,14 @@ impl Tree {
         })
     }
 
-    /// A commit for each change, one on top of the other, in the project's own
-    /// format. One that does not fit gets none.
-    fn stack(&self, on: &str, changes: &[(Vec<u8>, String)]) -> Result<Vec<Option<String>>> {
+    /// A commit for each change, one on top of the other, with `tidy` in the
+    /// project's own format. One that does not fit gets none.
+    fn stack(
+        &self,
+        on: &str,
+        changes: &[(Vec<u8>, String)],
+        tidy: bool,
+    ) -> Result<Vec<Option<String>>> {
         let (mut last, mut made) = (on.to_owned(), vec![]);
         // Nothing else stays, also not of a change that does not fit.
         let clean = |commit: &str| {
@@ -328,7 +365,9 @@ impl Tree {
         for (patch, message) in changes {
             let fits = self.apply(patch)?;
             if fits {
-                self.tidy(&last)?;
+                if tidy {
+                    self.tidy(&last)?;
+                }
                 let tree = self.text(&["write-tree"])?;
                 let args = ["commit-tree", &tree, "-p", &last, "-F", "-"];
                 let commit = self.git(&args, message.as_bytes())?;
@@ -344,7 +383,7 @@ impl Tree {
     /// Commit changes aside. The branch and its files stay as they are, so
     /// other work goes on there while these commits are checked.
     pub(super) fn aside(&self, changes: &[(Vec<u8>, String)]) -> Result<Vec<Option<String>>> {
-        let made = self.stack(&self.head()?, changes);
+        let made = self.stack(&self.head()?, changes, true);
         self.text(&["reset", "--hard", "HEAD"])?;
         made
     }
@@ -366,7 +405,7 @@ impl Tree {
     ) -> Result<Landing> {
         let head = self.head()?;
         let landing = (|| {
-            let Some(commit) = self.stack(&head, &[change])?.remove(0) else {
+            let Some(commit) = self.stack(&head, &[change], true)?.remove(0) else {
                 return Ok(Landing::Overtaken);
             };
             let failing = check(&commit)?;
