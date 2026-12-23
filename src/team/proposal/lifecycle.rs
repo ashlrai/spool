@@ -374,16 +374,13 @@ impl Hub<'_> {
     pub(super) fn verify(&self, id: &str, expected: &str) -> Result<Value> {
         ensure!(pin(expected), "review required or already attempted");
         ensure!(key(id), "invalid proposal ID");
-        let team = get(self.pool, self.state)?;
-        let p = team.proposals.get(id).context("unknown proposal")?;
-        ensure_ready(p.status, &[Status::Submitted])?;
-        let _tools = crate::upkeep::using_tools(self.state)?;
-        let _lease = self.lease(id)?;
         let (before, review) = self.inspect(id, &[Status::Submitted], None)?;
         ensure!(
             review.digest() == expected,
             "review required or already attempted"
         );
+        let _tools = crate::upkeep::using_tools(self.state)?;
+        let _lease = self.lease(id)?;
         // A proposal has one attempt. A broken sandbox must not use it up.
         crate::sandbox::prove(self.pool)?;
         self.update(|t| {

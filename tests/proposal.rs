@@ -791,6 +791,25 @@ fn an_unready_verify_creates_no_lock_file() {
 }
 
 #[test]
+fn a_mismatched_verify_digest_creates_no_lock_file() {
+    let t = Lab::new();
+    let review = t.stage("CASE_CORRECT\n");
+    let dir = t.path(".spool/team").join(&t.scope);
+    let locks = || {
+        fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().starts_with("code-"))
+            .count()
+    };
+    t.with_pin("verify", &"a".repeat(64), 2);
+    assert_eq!(locks(), 0);
+    let pin = review["review_sha256"].as_str().unwrap();
+    assert_eq!(t.with_pin("verify", pin, 0)["status"], "verified");
+    t.clean();
+}
+
+#[test]
 fn an_unready_proposal_step_says_what_to_do_next() {
     let pin = "a".repeat(64);
     let t = Lab::new();
