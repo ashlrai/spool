@@ -15,7 +15,10 @@ $status = $shop.FindName('Status')
 $items = $shop.FindName('Items')
 $add = $shop.FindName('AddOrder')
 $details = $shop.FindName('ShowDetails')
-$state = @{ DetailWindow = $null; DetailText = $null }
+$dragSource = $shop.FindName('DragSource')
+$dropTarget = $shop.FindName('DropTarget')
+$state = @{ DetailWindow = $null; DetailText = $null; DragStart = $null; Dragging = $false }
+$dragFormat = 'Spool.Shop.SampleOrder'
 
 function New-Text([string]$text) {
     $label = [Windows.Controls.TextBlock]::new()
@@ -26,6 +29,17 @@ function New-Text([string]$text) {
 function Set-ShopStatus([string]$text) {
     $status.Text = $text
     if ($null -ne $state.DetailText) { $state.DetailText.Text = $text }
+}
+
+function Test-SampleOrderDrag($data) {
+    $state.Dragging -and $data.GetDataPresent($dragFormat, $false) -and
+        $data.GetData($dragFormat, $false) -ceq 'sample-order'
+}
+
+function Receive-SampleOrder($data) {
+    if (-not (Test-SampleOrderDrag $data)) { return [Windows.DragDropEffects]::None }
+    Set-ShopStatus 'Sample order dropped'
+    [Windows.DragDropEffects]::Copy
 }
 
 function Get-Order {
@@ -100,6 +114,41 @@ $add.Add_Click({
     }
 })
 $details.Add_Click({ Show-Details })
+$dragSource.Add_PreviewMouseLeftButtonDown({
+    param($sender, $eventArgs)
+    $state.DragStart = $eventArgs.GetPosition($sender)
+})
+$dragSource.Add_PreviewMouseLeftButtonUp({ $state.DragStart = $null })
+$dragSource.Add_PreviewMouseMove({
+    param($sender, $eventArgs)
+    if ($eventArgs.LeftButton -ne 'Pressed') { $state.DragStart = $null }
+    if ($null -eq $state.DragStart) { return }
+    $at = $eventArgs.GetPosition($sender)
+    if ([math]::Abs($at.X - $state.DragStart.X) -lt [Windows.SystemParameters]::MinimumHorizontalDragDistance -and
+        [math]::Abs($at.Y - $state.DragStart.Y) -lt [Windows.SystemParameters]::MinimumVerticalDragDistance) { return }
+    $state.DragStart = $null
+    $state.Dragging = $true
+    try {
+        $data = [Windows.DataObject]::new($dragFormat, 'sample-order', $false)
+        [Windows.DragDrop]::DoDragDrop($sender, $data, [Windows.DragDropEffects]::Copy) > $null
+    } finally {
+        $state.Dragging = $false
+    }
+})
+$dropTarget.Add_DragOver({
+    param($sender, $eventArgs)
+    $eventArgs.Effects = if (Test-SampleOrderDrag $eventArgs.Data) {
+        [Windows.DragDropEffects]::Copy
+    } else {
+        [Windows.DragDropEffects]::None
+    }
+    $eventArgs.Handled = $true
+})
+$dropTarget.Add_Drop({
+    param($sender, $eventArgs)
+    $eventArgs.Effects = Receive-SampleOrder $eventArgs.Data
+    $eventArgs.Handled = $true
+})
 
 if ($SelfTest) {
     function Check($actual, $expected) {
@@ -129,6 +178,17 @@ if ($SelfTest) {
     $items.SelectedIndex = 59
     Check $status.Text 'Selected Item 60'
     Check $state.DetailText.Text 'Selected Item 60'
+    $sample = [Windows.DataObject]::new($dragFormat, 'sample-order', $false)
+    Check (Receive-SampleOrder $sample) ([Windows.DragDropEffects]::None)
+    $state.Dragging = $true
+    Check (Receive-SampleOrder ([Windows.DataObject]::new())) ([Windows.DragDropEffects]::None)
+    $other = [Windows.DataObject]::new($dragFormat, 'other-order', $false)
+    Check (Receive-SampleOrder $other) ([Windows.DragDropEffects]::None)
+    Check $status.Text 'Selected Item 60'
+    Check (Receive-SampleOrder $sample) ([Windows.DragDropEffects]::Copy)
+    Check $status.Text 'Sample order dropped'
+    Check $state.DetailText.Text 'Sample order dropped'
+    $state.Dragging = $false
     $state.DetailWindow.Close()
     Check $state.DetailWindow $null
     $shop.Close()
