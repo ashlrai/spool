@@ -392,18 +392,15 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
             );
         }
     }
-    let _new = if !options.resume && !options.plan {
+    let new = !options.resume && !options.plan;
+    if new {
         fs::create_dir_all(dir.parent().unwrap())?;
         fs::create_dir(&dir)?;
-        let guard = lock(&dir.join("lock"))?;
+    }
+    let _new = new.then(|| lock(&dir.join("lock"))).transpose()?;
+    if new || (options.resume && !path.try_exists()?) {
         save(&path, &manifest)?;
-        Some(guard)
-    } else if options.resume && !path.try_exists()? {
-        save(&path, &manifest)?;
-        None
-    } else {
-        None
-    };
+    }
     let refresh = !options.plan && (options.refresh || all_in);
     let mut refreshed: Option<Instant> = None;
     let mut projection = initial;
