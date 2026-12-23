@@ -89,7 +89,7 @@ impl Team {
         to: String,
         reply_to: Option<String>,
         text: String,
-        at: u64,
+        mut at: u64,
     ) -> Result<bool> {
         ensure!(
             !id.starts_with("reply-") && !id.starts_with("inbound-") && !bus::relay::reserved(&id),
@@ -112,12 +112,13 @@ impl Team {
             return Ok(false);
         }
         if let Some(parent) = &reply_to {
-            ensure!(
-                self.messages
-                    .get(parent)
-                    .is_some_and(|p| p.from == to && p.to == from && p.at <= at),
-                "wrong reply thread"
-            );
+            let parent = self
+                .messages
+                .get(parent)
+                .filter(|p| p.from == to && p.to == from)
+                .context("wrong reply thread")?;
+            // The clock may have moved back since the parent was sent.
+            at = at.max(parent.at);
         }
         ensure!(
             !state::reorders(&text),

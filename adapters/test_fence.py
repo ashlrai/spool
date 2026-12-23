@@ -151,6 +151,17 @@ class CommandTests(unittest.TestCase):
             with self.assertRaises(OSError):
                 os.fstat(end)
 
+    def test_a_call_without_an_object_for_its_arguments_is_answered(self):
+        for given in "true", ["true"], 7:
+            line = json.dumps(dict(id=1, method="tools/call", params=dict(name="run", arguments=given))).encode() + b"\n"
+            said = io.StringIO()
+            with self.subTest(given), patch("select.select", return_value=([0], [], [])), \
+                    patch("os.read", side_effect=[line, b""]), redirect_stdout(said):
+                fence.serve({}, 0)
+            with self.subTest(given):
+                self.assertEqual(json.loads(said.getvalue()), {"jsonrpc": "2.0", "id": 1, "result": {
+                    "content": [{"type": "text", "text": "Follow the schema of the tool."}], "isError": True}})
+
     def test_macos_has_to_list_the_servers_that_are_there(self):
         nothing = subprocess.CompletedProcess([], 0, b",state,\nlaunchd.1,,\nudp4 *:5353<->*:*,,\n")
         with patch("subprocess.run", return_value=nothing), patch("fence.aside"), self.assertRaises(OSError):

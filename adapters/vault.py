@@ -178,10 +178,15 @@ class Door(BaseHTTPRequestHandler):
             self.through()
         except Refused as error:
             self.say(error.status, str(error))
-        except (OSError, ValueError, http.client.HTTPException):
+        except (OSError, ValueError, http.client.HTTPException) as error:
             # The reason could quote a header, so only the host is named.
             self.close_connection = True
-            if not self.started:
+            if self.started:
+                return
+            if isinstance(error, socket.timeout):
+                # The request may have arrived, so asking again could repeat work.
+                self.say(504, "the service took too long, and may still have acted on the request")
+            else:
                 self.say(502, "the service could not be reached")
 
     def through(self):

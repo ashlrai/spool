@@ -127,10 +127,17 @@ fn engine<'a>(
     }
 }
 
-// The challenger isn't selected until after training. For each test, sum the
-// readers and writer sharing a cap before taking the maximum across actions.
+// The challenger isn't selected until after training, and a matching control
+// action is not run twice. For each test, sum the readers and writer sharing
+// a cap before taking the maximum across the other actions.
 // Two groups can debit the same window, and group and window IDs can coincide.
-fn check_challenger(pool: &Pool, ledger: &Ledger, test: &[Task], at: u64) -> Result<()> {
+fn check_challenger(
+    pool: &Pool,
+    ledger: &Ledger,
+    base: &Policy,
+    test: &[Task],
+    at: u64,
+) -> Result<()> {
     #[derive(Ord, PartialOrd, Eq, PartialEq)]
     enum Cap<'a> {
         Group(&'a str),
@@ -138,8 +145,15 @@ fn check_challenger(pool: &Pool, ledger: &Ledger, test: &[Task], at: u64) -> Res
     }
     let mut required = BTreeMap::<Cap, u64>::new();
     for task in test {
+        let control = base
+            .routes
+            .get(&task.mission.family)
+            .unwrap_or(&pool.default);
         let mut maxima = BTreeMap::<Cap, u64>::new();
-        for action in pool.actions.values() {
+        for (name, action) in &pool.actions {
+            if name == control {
+                continue;
+            }
             let attempts = action.funded_attempts(pool, &task.mission);
             let mut costs = BTreeMap::<Cap, u64>::new();
             for key in action.readers.iter().chain([&action.writer]) {
@@ -294,7 +308,7 @@ fn preflight(
             .unwrap_or(&pool.default);
         project(&pool.actions[name], task)?;
     }
-    check_challenger(pool, &ledger, test, at)?;
+    check_challenger(pool, &ledger, base, test, at)?;
     let panel = pool
         .actions
         .values()

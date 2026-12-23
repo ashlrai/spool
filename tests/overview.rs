@@ -788,6 +788,19 @@ fn nested_program_arguments_remain_outside_worker_metadata() {
 }
 
 #[test]
+fn arguments_of_a_similarly_named_program_are_never_shown_as_its_tool() {
+    let mut f = Fleet::new();
+    for id in ["main", "off"] {
+        f.pool["resources"][id]["command"] =
+            json!(["python3", "-I", "kit/my-worker.py", "secret-token"]);
+    }
+    let view = f.cli(&["status", "--jobs"]);
+    assert_eq!(view["workers"]["main"]["tool"], json!(null));
+    assert_eq!(view["disabled_workers"]["off"]["tool"], json!(null));
+    f.untouched();
+}
+
+#[test]
 fn a_worker_is_described_by_its_tool_and_model() {
     let mut f = Fleet::new();
     let command = |tail: &[&str]| json!([&["python3", "-I", "kit/worker.py"], tail].concat());

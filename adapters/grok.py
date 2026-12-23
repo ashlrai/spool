@@ -562,6 +562,9 @@ def artifact(spec, raw):
     # Status reports any failure here as an invalid artifact, without a reason.
     require(isinstance(raw, str) and len(raw.encode()) <= 4096)
     value = decode(raw.encode())
+    # A misled worker may repeat the key. Compare decoded text, so escapes cannot hide it.
+    key = os.environ.get(KEY)
+    require(not key or key not in encoded(value).decode())
     if spec["challenge"]:
         require(
             set(value) == {"version", "challenge", "values"}

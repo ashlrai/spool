@@ -98,8 +98,8 @@ fn scan(queue: &Queue<'_>, pool: &Pool, ledger: &Ledger) -> Result<Evidence> {
                 continue;
             }
             let id = item.file_name().into_string().ok().context("invalid job")?;
-            validate_id(&id)?;
             ensure!(item.file_type()?.is_dir(), "aliased job");
+            // A stray folder has no receipt either, whatever its name is.
             // A deleted receipt proves nothing. Its units stay in the bound, and
             // the other jobs can still be credited.
             let receipt = queue.receipt(&id);
@@ -107,6 +107,7 @@ fn scan(queue: &Queue<'_>, pool: &Pool, ledger: &Ledger) -> Result<Evidence> {
                 skipped += 1;
                 continue;
             }
+            validate_id(&id)?;
             let e: Entry = stored(&receipt)?;
             ensure!(
                 e.id == id

@@ -692,6 +692,30 @@ fn a_port_in_use_is_refused_with_the_way_around_it() {
 }
 
 #[test]
+fn a_port_that_is_not_allowed_is_not_called_in_use() {
+    // Root may open every port, and then there is nothing to refuse.
+    let denied = |port: &u16| {
+        std::net::TcpListener::bind(("127.0.0.1", *port))
+            .is_err_and(|err| err.kind() == std::io::ErrorKind::PermissionDenied)
+    };
+    let Some(port) = (1..1024).find(denied) else {
+        return;
+    };
+    let mut factory = Factory::new(&[]);
+    let mut server = factory.server.take().unwrap();
+    drop(server.stdin.take());
+    server.wait().unwrap();
+    let out = factory
+        .command(&["remote", "serve", "--port", &port.to_string()])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let said = String::from_utf8_lossy(&out.stderr);
+    let why = format!("port {port} could not be opened. Pass another --port");
+    assert!(said.contains(&why) && !said.contains("in use"), "{said}");
+}
+
+#[test]
 fn the_server_ends_with_its_parent_and_there_is_only_one() {
     let mut factory = Factory::new(&[]);
     let second = factory

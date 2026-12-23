@@ -515,3 +515,57 @@ fn symlinked_discovery_pin_is_rejected() {
     std::os::unix::fs::symlink(dir.join("real.json"), dir.join("linked.json")).unwrap();
     d.invoke(&["work", "--feed", "linked=one"], 2);
 }
+
+#[test]
+fn idle_feeds_reuse_clean_verdicts_checked_during_a_refill() {
+    let d = Fixture::new();
+    d.write(
+        "worker.py",
+        r#"import json, sys, time
+from pathlib import Path
+name, = json.load(sys.stdin)["writable"]
+root = Path(__file__).parent
+if name == "b":
+    (root / "working").write_text("")
+    while not (root / "finish").exists():
+        time.sleep(0.05)
+with (root / "calls").open("a") as out:
+    print(name, file=out)
+print(json.dumps({"brief":"fix", "edits":{name:"good"}}))
+"#,
+    );
+    d.profile("one", &["a", "b", "c"], 1);
+    d.profile("two", &["a"], 1);
+    d.write("a", "good");
+    thread::scope(|scope| {
+        let handle = scope.spawn(|| {
+            d.queue(&[
+                "work",
+                "--jobs",
+                "1",
+                "--for-seconds",
+                "30",
+                "--interval-seconds",
+                "3600",
+                "--feed",
+                "one=one",
+                "--feed",
+                "two=two",
+            ])
+        });
+        d.wait(|v| d.exists("working") && v["feeds"]["two"]["status"] == "idle");
+        assert_eq!(d.checks("a"), 1);
+        d.write("a", "good\n");
+        d.write("finish", "");
+        d.wait(|v| v["counts"]["verified"] == 2);
+        assert_eq!(d.checks("a"), 2);
+        d.queue(&["pause"]);
+        d.wait(|v| v["feeds"]["two"]["status"] == "paused");
+        d.queue(&["resume"]);
+        d.wait(|v| v["feeds"]["two"]["status"] == "idle");
+        d.queue(&["stop"]);
+        let result = handle.join().unwrap();
+        assert_eq!(result["finished"], 2);
+        assert_eq!(d.checks("a"), 2);
+    });
+}

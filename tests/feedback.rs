@@ -273,6 +273,26 @@ fn a_retry_after_an_unchanged_proposal_says_that_it_was_not_checked() {
 }
 
 #[test]
+fn a_retry_after_an_unchanged_proposal_with_hints_says_that_it_was_not_checked() {
+    let p = Project::new();
+    let worker = WORKER.replace(
+        r#""intermediate""#,
+        r#""fixed" if "message" in feedback else "original""#,
+    );
+    p.write("worker.py", &worker);
+    assert_eq!(p.call(RUN, 0)["status"], "verified");
+    // The unchanged files were not checked again.
+    assert_eq!(p.read("checks"), "original\nfixed\n");
+    p.charges(4);
+    let requests = p.requests();
+    let mut expected = json!({"version":1,"stage":"retry","hints":["Handle zero."],
+        "message":"The previous proposal was not checked because it repeats a version that was already turned down. Try a different approach."});
+    assert_eq!(parse(requests[2]["feedback"].as_str().unwrap()), expected);
+    expected["previous_edits"] = json!({"code":"original"});
+    assert_eq!(parse(requests[3]["feedback"].as_str().unwrap()), expected);
+}
+
+#[test]
 fn a_valid_diagnostic_requires_operator_opt_in() {
     let mut p = Project::new();
     p.mission.as_object_mut().unwrap().remove("verify_hints");

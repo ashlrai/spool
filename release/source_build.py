@@ -152,6 +152,7 @@ class SourceBuild:
     def npm_cache(cls, lock, home, fresh):
         packages = json.loads(lock.read_bytes())["packages"]
         cls.check(len(packages) < 4096, "unsupported_lockfile")
+        copied = set()
         for key, package in packages.items():
             if not key:
                 continue
@@ -161,6 +162,10 @@ class SourceBuild:
                       and package.get("resolved", "").startswith("https://registry.npmjs.org/")
                       and re.fullmatch(r"sha512-[A-Za-z0-9+/]{86}==", integrity), "unsupported_lockfile")
             checksum = base64.b64decode(integrity[7:], validate=True).hex()
+            # Nested folders often repeat one package. Copy its content once.
+            if checksum in copied:
+                continue
+            copied.add(checksum)
             path = Path(".npm/_cacache/content-v2/sha512") / checksum[:2] / checksum[2:4] / checksum[4:]
             cls.copy_cache(home / path, fresh / path, checksum, "sha512")
 

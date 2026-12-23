@@ -106,9 +106,15 @@ async function capture({ source, account, labels, offers }, ticket, lease) {
         continue;
       }
       const width = source === "anthropic" ? 5 : source === "openai" ? 4 : 3;
-      if (!Array.isArray(rows) || (!rows.length && !offer) || rows.length > 32 ||
-          !rows.every(row => Array.isArray(row) && row.length === width &&
-            row.every(v => typeof v === "string" && v.length > 0 && v.length <= 256))) return null;
+      const grid = list => Array.isArray(list) && list.length <= 32 &&
+        list.every(row => Array.isArray(row) && row.length === width &&
+          row.every(v => typeof v === "string" && v.length > 0 && v.length <= 256));
+      if (!grid(rows) || (!rows.length && !offer)) return null;
+      // The host gets the known fields of an offer and nothing else from the page.
+      if (offer && (!grid(offer.rows) ||
+          Object.keys(offer).sort().join() !== "boost_until,claim_by,rows,weekly_reset" ||
+          ![offer.weekly_reset, offer.boost_until, offer.claim_by].every(v =>
+            typeof v === "string" && v.length <= 256))) return null;
       state.sampled = true;
       documentId = entry.documentId;
       const snapshot = JSON.stringify(offer ? {rows, offer} : rows);

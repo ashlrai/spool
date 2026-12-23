@@ -98,6 +98,15 @@ impl Queue<'_> {
         let entry = self.get(job)?;
         let row = serde_json::json!(entry);
         let first = row["revises"].as_str();
+        let mission = self.path(job).join("mission.json");
+        // A shift can die between the last check and the receipt.
+        let ended = matches!(row["status"].as_str(), Some("running" | "interrupted"))
+            && patch::verified(self.state, &mission, &entry.run).is_ok();
+        ensure!(
+            !ended,
+            "the change of {job} passed its checks, but that is not recorded yet. \
+             `spool queue work` records it without another agent call. Then send it back."
+        );
         ensure!(
             entry.status == Status::Verified,
             "{}",
@@ -109,7 +118,6 @@ impl Queue<'_> {
             snapshot.mission.family != "community-pace",
             "community cases run one fixed public request, so they cannot be sent back"
         );
-        let mission = self.path(job).join("mission.json");
         let (before, after) = patch::verified(self.state, &mission, &entry.run)?;
         let revision = Revision {
             candidate_sha256: hash(&after)?,

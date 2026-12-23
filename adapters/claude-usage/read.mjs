@@ -6,7 +6,11 @@ import { delimiter, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // Spool then goes on with the last reading until that is too old.
-const late = (why) => Object.assign(new Error(why), { exitCode: 75 });
+// Only errors made here count: the text of any other could hold private data.
+class Late extends Error {
+  exitCode = 75;
+}
+const late = (why) => new Late(why);
 
 function check(value) {
   if (!value) throw new Error("No reliable Claude usage observation");
@@ -307,7 +311,7 @@ function isMain() {
 
 if (isMain()) {
   main().catch((error) => {
-    const why = error?.exitCode === 75 && error.message;
+    const why = error instanceof Late && error.message;
     process.stderr.write(
       (why || "No reliable Claude report. Check the CLI, SDK, account and reader options.") + "\n",
     );

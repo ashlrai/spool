@@ -94,10 +94,10 @@ pub(super) fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     dispatch(&active, state, opts, None)
 }
 
-pub(super) fn exists(path: &Path) -> Result<bool> {
+fn found(path: &Path, valid: fn(&fs::Metadata) -> bool, problem: &str) -> Result<bool> {
     match path.symlink_metadata() {
         Ok(md) => {
-            ensure!(!md.is_symlink(), "invalid response state");
+            ensure!(valid(&md), "{problem}");
             Ok(true)
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
@@ -105,17 +105,14 @@ pub(super) fn exists(path: &Path) -> Result<bool> {
     }
 }
 
+pub(super) fn exists(path: &Path) -> Result<bool> {
+    found(path, |md| !md.is_symlink(), "invalid response state")
+}
+
 // A child lookup beneath a regular file can report NotFound on Windows.
 // Check the checkpoint itself first so a damaged turn is held on every OS.
 pub(super) fn turn_exists(path: &Path) -> Result<bool> {
-    match path.symlink_metadata() {
-        Ok(md) => {
-            ensure!(md.is_dir(), "invalid response directory");
-            Ok(true)
-        }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(e.into()),
-    }
+    found(path, |md| md.is_dir(), "invalid response directory")
 }
 
 // The engine's record and the local reply are two different commits. A

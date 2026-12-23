@@ -963,6 +963,10 @@ fn access_says_when_the_pool_cannot_be_opened() {
     fs::remove_file(&path).unwrap();
     std::os::unix::fs::symlink(&path, &path).unwrap();
     check();
+    // A link whose target is gone is still there to repair.
+    fs::remove_file(&path).unwrap();
+    std::os::unix::fs::symlink(f.root.join("moved.json"), &path).unwrap();
+    check();
 }
 
 #[test]

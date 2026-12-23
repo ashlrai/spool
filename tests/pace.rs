@@ -414,6 +414,34 @@ fn an_expired_account_says_how_to_restore_its_calls() {
 }
 
 #[test]
+fn an_expired_grant_says_how_to_restore_its_calls() {
+    let mut f = Fleet::new();
+    f.pool["windows"] = json!({"grant":{"kind":"expires","limit":40,"expires_at":f.at}});
+    f.pool["groups"]["a"]["windows"] = json!(["grant"]);
+    f.pool["groups"]["b"]["windows"] = json!([]);
+    let expired = f.cli(&["usage", "--pace"]);
+    let a = &expired["pace"]["workers"]["a"];
+    assert_eq!(a["funded"], 0);
+    let note = a["notes"][0].as_str().unwrap_or_default();
+    assert!(
+        note.contains(&format!("window grant expired at {}", f.at)),
+        "{note}"
+    );
+    assert!(note.contains("as a new window"), "{note}");
+    assert_eq!(&expired["pace"]["actions"]["a"], a);
+    assert!(expired["pace"]["workers"]["b"].get("notes").is_none());
+
+    // Following the note restores the calls and removes it.
+    f.pool["windows"]["next"] = json!({"kind":"expires","limit":40,"expires_at":f.at+1800});
+    f.pool["groups"]["a"]["windows"] = json!(["next"]);
+    let renewed = f.cli(&["usage", "--pace"]);
+    let a = &renewed["pace"]["workers"]["a"];
+    assert_eq!(a["funded"], 40);
+    assert!(a.get("notes").is_none());
+    assert!(!f.root.path().join("calls").exists());
+}
+
+#[test]
 fn missing_observations_have_no_usable_deadline_even_with_a_hard_expiry() {
     let mut f = Fleet::new();
     f.pool["groups"]["a"]["expires_at"] = json!(f.at + 1800);

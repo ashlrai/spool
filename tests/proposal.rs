@@ -463,6 +463,8 @@ exec git "$@"
     assert!(verified > reviewed);
     for _ in 0..3 {
         t.with_pin("verify", pin, 2);
+        // A wrong digest is refused from the record, without a new diff.
+        t.with_pin("patch", &"b".repeat(64), 2);
     }
     assert_eq!(runs(), verified);
     assert_eq!(t.with_pin("patch", pin, 0)["patch"], review["patch"]);

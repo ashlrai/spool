@@ -1350,6 +1350,38 @@ fn new_capability_readings_are_reported_when_they_cannot_be_saved() {
     assert!(path.is_file());
 }
 
+#[cfg(unix)]
+#[test]
+fn a_capability_reading_from_the_future_keeps_the_saved_one() {
+    let p = Pool::new();
+    let path = p.cache("cloud-inventory", PEER);
+    write(&path, client_caps(p.now).to_string());
+    let offline = ["topology", "--host", PEER];
+    let refresh = [&offline[..], &["--refresh"]].concat();
+    let host = format!("host:{PEER}");
+    let failed = |map: &Value| {
+        node(map, &host)["evidence"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("Last capability scan failed"))
+    };
+    p.stub("ssh", &client_caps(p.now + 3600));
+    let map = p.ok(&refresh);
+    assert!(failed(&map));
+    assert_eq!(node(&map, &host)["observed_at"], p.now);
+    let map = p.ok(&offline);
+    assert_eq!(node(&map, &host)["observed_at"], p.now);
+    assert_eq!(
+        node(&map, &format!("tool:{PEER}:codex"))["state"],
+        "detected"
+    );
+    // A small clock lead is ordinary.
+    p.stub("ssh", &client_caps(p.now + 10));
+    let map = p.ok(&refresh);
+    assert!(!failed(&map));
+    assert_eq!(node(&map, &host)["observed_at"], p.now + 10);
+}
+
 fn sign_ins(at: u64) -> Value {
     let mut report = json!({
         "version":1,"observed_at":at,"platform":"linux",
