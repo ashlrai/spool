@@ -199,6 +199,11 @@ class KeepTests(unittest.TestCase):
         self.assertEqual([p.name for p in tool.parent.iterdir()], ["spool"])
         self.assertEqual([p.name for p in app.parent.iterdir()], ["Spool.app"])
 
+    def test_what_is_new_is_plain_text(self):
+        body = "Intro\n\n- **It looks better.** [More](https://example.invalid/a)\n- Run `spool` as [docs](b) say\n\n---\n- a file"
+        with patch.object(updater, "api", return_value={"body": body}):
+            self.assertEqual(updater.changes("latest"), ["It looks better.", "Run spool as docs say"])
+
     def test_a_link_leads_to_the_program_that_is_replaced(self):
         real = self.tool(folder="tools")
         link = self.home / ".local/bin/spool"
