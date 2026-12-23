@@ -212,10 +212,20 @@ def inventory(included_only=False):
         return report, modern
 
 
+def newest(report, name):
+    """The newest free model of a family. A name without a version is one, such as swe-high."""
+    free = (uid for family in report["families"] for uid in family["tiers"].get("free", []))
+    swe = filter(None, map(SWE.fullmatch, free))
+    same = [m for m in swe if re.sub(r"(-\d{1,3}){1,2}", "", m[0], count=1) == name]
+    return max(same, key=lambda m: (int(m[1]), int(m[2] or 0)))[0] if same else name
+
+
 def permit(uid, preview=None):
+    """The model that may be used now, and how this version of the CLI is started."""
     report, modern = inventory(included_only=True)
+    uid = newest(report, uid)
     require(eligible(report, uid, preview))
-    return modern
+    return uid, modern
 
 
 if __name__ == "__main__":

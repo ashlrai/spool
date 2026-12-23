@@ -3,7 +3,10 @@ mod refresh;
 
 use crate::{
     cores, feedback, hands, health,
-    models::name,
+    models::{
+        name,
+        pick::{self, Pick},
+    },
     outcomes::Costs,
     pace,
     queue::{Queue, notes::Note},
@@ -17,6 +20,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde_json::json;
 use std::{
     borrow::Cow,
+    collections::HashMap,
     fs,
     path::Path,
     sync::{Arc, Mutex, PoisonError},
@@ -238,7 +242,7 @@ pub struct Engine<'a> {
 
 /// An action that needs more than this many times as long as the best one goes
 /// after the others. Closer than that, the usual order decides.
-const SLOW: u64 = 2;
+pub(crate) const SLOW: u64 = 2;
 
 /// A call of this consumer: the accounts it holds, how long it runs and how
 /// long such a call usually takes, in milliseconds.
@@ -299,9 +303,57 @@ pub(crate) fn workers(action: &Action) -> impl Iterator<Item = &String> {
     action.readers.iter().chain([&action.writer])
 }
 
+/// What a person calls an action: the model of who works alone and how hard it thinks.
+/// Its own name where nobody knows that, or where several work together.
+pub(crate) fn called(pool: &Pool, id: &str, ledger: &Ledger) -> String {
+    let action = &pool.actions[id];
+    let row = &name::fleet(pool, ledger)[&action.writer];
+    let known = action.readers.is_empty() && row["exact"] == true;
+    let title = row["title"].as_str().filter(|_| known);
+    title.unwrap_or(id).to_owned()
+}
+
+/// The pool as the plan of a run has it, so that a resume asks the same models. One
+/// that can no longer be asked is left out, and its worker goes on as the pool says.
+pub(crate) fn planned<'a>(
+    pool: &'a Pool,
+    ledger: &Ledger,
+    state: &Path,
+    run: &str,
+) -> Cow<'a, Pool> {
+    let file = run_dir(state, run).map(|dir| dir.join("record.json"));
+    let plan = file.and_then(|file| read::<Record>(&file)).ok();
+    let picks = plan.and_then(|rec| rec.events.first().map(|e| e["detail"]["picks"].clone()));
+    let picks = picks.and_then(|picks| serde_json::from_value::<Map<Pick>>(picks).ok());
+    let mut planned = Cow::Borrowed(pool);
+    if let Some(picks) = picks {
+        for way in pick::open(pool, ledger, now()) {
+            if way.pick.as_ref() == picks.get(way.worker) {
+                way.take(planned.to_mut());
+            }
+        }
+    }
+    planned
+}
+
 /// How the account of this worker is paid.
 fn billing<'a>(pool: &'a Pool, key: &str) -> &'a str {
     &pool.groups[&pool.resources[key].group].billing
+}
+
+/// How many lines a change adds and how many it takes away. One that only moves
+/// within its file counts as neither.
+fn lines(before: &Map<String>, after: &Map<String>) -> (u64, u64) {
+    let mut more = HashMap::<_, i64>::new();
+    for (files, n) in [(before, -1), (after, 1)] {
+        for (name, text) in files {
+            for line in text.lines() {
+                *more.entry((name, line)).or_default() += n;
+            }
+        }
+    }
+    let sum = |sign: i64| more.values().map(|n| (n * sign).max(0) as u64).sum();
+    (sum(1), sum(-1))
 }
 
 // Called inside change(). Project the handoff at the reader reservation's
@@ -426,7 +478,9 @@ impl Engine<'_> {
         choice.action = name;
     }
 
-    fn priority(&self, action: &Action, ledger: &Ledger, at: u64) -> (bool, u64, bool) {
+    /// With all plans in use, first what would be lost at a reset, then plans that nobody
+    /// has a number for, and then what is used up before its reset anyway.
+    fn priority(&self, action: &Action, ledger: &Ledger, at: u64) -> (u8, u64, bool) {
         let deadline = if self.permissions.all_in {
             pace::action(self.pool, ledger, at, action).spend_by
         } else {
@@ -434,20 +488,24 @@ impl Engine<'_> {
         };
         let plan = |key: &String| matches!(billing(self.pool, key), "subscription" | "credit");
         let included = workers(action).any(plan);
-        (
-            deadline.is_none(),
-            deadline.unwrap_or(u64::MAX),
-            self.permissions.all_in && !included,
-        )
+        let all_in = self.permissions.all_in;
+        let early = |key: &String| ledger.early.contains(&self.pool.resources[key].group);
+        let rank = match deadline {
+            _ if all_in && workers(action).any(early) => 2,
+            Some(_) => 0,
+            None if all_in && included => 1,
+            None => 3,
+        };
+        (rank, deadline.unwrap_or(u64::MAX), all_in && !included)
     }
 
-    fn paid(&self, action: &Action) -> bool {
+    pub(crate) fn paid(&self, action: &Action) -> bool {
         workers(action).any(|key| billing(self.pool, key) == "api")
     }
 
     // Among otherwise eligible routes, draw down the earliest expiring
     // allowance first. A pin always outranks this heuristic.
-    fn order(&self, id: &String, ledger: &Ledger, at: u64) -> ((bool, u64, bool), bool, u64) {
+    fn order(&self, id: &String, ledger: &Ledger, at: u64) -> ((u8, u64, bool), bool, u64) {
         let a = &self.pool.actions[id];
         let other = *id != self.pool.default;
         (self.priority(a, ledger, at), other, a.units(self.pool))
@@ -466,17 +524,24 @@ impl Engine<'_> {
 
     // What sets this action apart from the one that would be next.
     fn reason(&self, id: &String, excluded: &Map<String>, ledger: &Ledger, at: u64) -> String {
+        let who = called(self.pool, id, ledger);
         if let Some(first) = self.next(excluded, ledger, at).filter(|first| *first != id) {
-            return format!("{id} has more allowance to use up soon than {first}.");
+            let first = called(self.pool, first, ledger);
+            return format!("{who} has more allowance to use up soon than {first}.");
         }
         let mut others = excluded.clone();
         others.insert(id.clone(), String::new());
         let Some(next) = self.next(&others, ledger, at) else {
-            return format!("Only {id} can start this job now.");
+            return format!("Only {who} can start this job now.");
         };
-        let ((late, end, extra), other, units) = self.order(id, ledger, at);
-        let ((next_late, next_end, next_extra), _, next_units) = self.order(next, ledger, at);
-        if (late, end) != (next_late, next_end) {
+        let ((rank, end, extra), other, units) = self.order(id, ledger, at);
+        let ((next_rank, next_end, next_extra), _, next_units) = self.order(next, ledger, at);
+        let (id, next) = (who, called(self.pool, next, ledger));
+        if rank < 2 && next_rank == 2 {
+            format!(
+                "{id} goes first because the plan of {next} is used up before its reset anyway."
+            )
+        } else if end != next_end {
             format!("{id} goes first because its allowance resets soonest.")
         } else if extra != next_extra {
             format!("{id} draws on a plan that is already paid for, {next} does not.")
@@ -536,13 +601,14 @@ impl Engine<'_> {
         let usual = choice.action.clone();
         let other = if usual == id { *slowest } else { &usual };
         let ((good, quick), (other_good, slow)) = (costs.told(&id), costs.told(other));
+        let (who, other) = (called(pool, &id, ledger), called(pool, other, ledger));
         choice.why = if costs.delivers(&id) {
             format!(
-                "{id} goes first: {good} such jobs succeeded at about {quick} each, {other} {other_good} at about {slow}."
+                "{who} goes first: {good} such jobs succeeded at about {quick} each, {other} {other_good} at about {slow}."
             )
         } else {
             format!(
-                "{id} gets a try first: with {other}, {other_good} such jobs succeeded at about {slow} each."
+                "{who} gets a try first: with {other}, {other_good} such jobs succeeded at about {slow} each."
             )
         };
         choice.policy = hash(&("queue-results-v1", &choice.policy, &costs.evidence, &id))?;
@@ -601,8 +667,10 @@ impl Engine<'_> {
             work: costs.ms[id],
             until: at + still.div_ceil(1000),
             why: format!(
-                "Waits for {id}, which is busy but should deliver in about {}, sooner than {free}, which is free: {good} such jobs succeeded at about {slow} each.",
-                long(done)
+                "Waits for {}, which is busy but should deliver in about {}, sooner than {}, which is free: {good} such jobs succeeded at about {slow} each.",
+                called(self.pool, id, ledger),
+                long(done),
+                called(pool, free, ledger)
             ),
         }))
     }
@@ -664,14 +732,11 @@ impl Engine<'_> {
         policy: Option<&Policy>,
         planner: bool,
     ) -> Result<Choice> {
-        self.choose_on(
-            forced,
-            policy,
-            planner,
-            &Ledger::load(self.state)?,
-            &mut Map::new(),
-            now(),
-        )
+        let (mut ledger, at) = (Ledger::load(self.state)?, now());
+        if self.permissions.all_in {
+            ledger.early = crate::leftover::early(self.pool, self.state, &ledger, at);
+        }
+        self.choose_on(forced, policy, planner, &ledger, &mut Map::new(), at)
     }
 
     pub fn choose_on(
@@ -795,7 +860,7 @@ impl Engine<'_> {
             (
                 id.clone(),
                 hash(&if self.permissions.all_in {
-                    "all-in-v2"
+                    "all-in-v3"
                 } else {
                     "earliest-reset-v1"
                 })?,
@@ -811,7 +876,10 @@ impl Engine<'_> {
         Ok(Choice {
             why: match (pin, &compute) {
                 (Some(pin), _) => format!("{name} {pin}."),
-                (_, Some(_)) => format!("{name} runs on the least busy computer."),
+                (_, Some(_)) => format!(
+                    "{} runs on the least busy computer.",
+                    called(pool, &name, ledger)
+                ),
                 _ => self.reason(&name, &excluded, ledger, at),
             },
             policy: if let Some(evidence) = &compute {
@@ -1087,6 +1155,11 @@ impl Engine<'_> {
                 .map(|key| (key.clone(), &self.pool.resources[key].group))
                 .collect::<Map<_>>()
         );
+        detail["billing"] = json!(
+            keys.iter()
+                .map(|key| (key.clone(), billing(self.pool, key)))
+                .collect::<Map<_>>()
+        );
         detail["worker_units"] = json!(
             keys.iter()
                 .map(|key| (key.clone(), self.pool.resources[key].units))
@@ -1132,8 +1205,10 @@ impl Engine<'_> {
         let mut lost = None;
         let ledger = Ledger::load(self.state)?;
         for ((id, key), (result, elapsed_ms, said)) in ids.iter().zip(keys).zip(results) {
+            // However it ended, it cost something, and the price needs the model.
             let used = |mut detail: serde_json::Value| {
                 name::note(&mut detail, &self.pool.resources[key], &said, &ledger);
+                crate::trace::note_used(&mut detail, dir, event, key);
                 detail
             };
             match result {
@@ -1399,6 +1474,13 @@ impl Engine<'_> {
         if let Some(best) = c.best {
             plan["best"] = json!(best);
         }
+        let workers = self.pool.resources.iter();
+        let picks: Map<_> = workers
+            .filter_map(|(id, r)| Some((id.clone(), r.pick.as_ref()?)))
+            .collect();
+        if !picks.is_empty() {
+            plan["picks"] = json!(picks);
+        }
         record.event(dir, "plan", plan)?;
         Ok(record)
     }
@@ -1641,6 +1723,9 @@ impl Engine<'_> {
             // Unchanged files are not checked again.
             if changed {
                 detail["sandboxed"] = json!(sandboxed);
+                let (added, removed) = lines(&self.files, &files);
+                detail["added"] = json!(added);
+                detail["removed"] = json!(removed);
             }
             if let Some(how) = crash {
                 detail["crashed"] = json!(how);
@@ -1660,6 +1745,21 @@ impl Engine<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_that_only_moved_is_no_new_line() {
+        let files = |files: &[(&str, &str)]| -> Map<String> {
+            let own = |(name, text): &(&str, &str)| (name.to_string(), text.to_string());
+            files.iter().map(own).collect()
+        };
+        let before = files(&[("a", "one\ntwo\ntwo\nthree\n"), ("b", "same\n")]);
+        let after = files(&[("a", "three\none\ntwo\nfour\nfive\n"), ("b", "same\n")]);
+        assert_eq!(lines(&before, &after), (2, 1));
+        // In another file it is new.
+        let moved = files(&[("a", "same\n"), ("b", "")]);
+        let from = files(&[("a", ""), ("b", "same\n")]);
+        assert_eq!(lines(&from, &moved), (1, 1));
+    }
 
     #[test]
     fn quota_receipts_require_a_bounded_unambiguous_object_and_terminal_code() {

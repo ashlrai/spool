@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import tomllib
 import zipfile
 
@@ -45,6 +46,10 @@ SECRETS = ("APPLE_CERTIFICATE", "APPLE_CERTIFICATE_PASSWORD", "APPLE_API_ISSUER"
 
 
 class ReleaseError(Exception):
+    pass
+
+
+class Unfinished(ReleaseError):
     pass
 
 
@@ -135,8 +140,8 @@ def check_ci(sha):
             and latest["head_repository"]["id"] == REPO_ID and latest["head_branch"] == "main"
             and latest["head_sha"] == sha,
             f"No matching Verify main push run found for {sha}.")
-    require(latest["status"] == "completed",
-            f"Wait for the latest Verify main push run to finish on {sha}.")
+    if latest["status"] != "completed":
+        raise Unfinished(f"The latest Verify main push run on {sha} has not finished.")
     require(latest["conclusion"] == "success",
             f"The latest Verify main push run on {sha} ended with {latest['conclusion']}. "
             "Fix or rerun it before retrying.")
@@ -152,6 +157,18 @@ def check_ci(sha):
     print(f"Verified CI run {latest['id']} for {sha}")
 
 
+def wait_ci(sha, minutes=40):
+    """The packages are built while the checks run. Without all of them green there is no draft."""
+    end = time.monotonic() + minutes * 60
+    while True:
+        try:
+            return check_ci(sha)
+        except Unfinished:
+            if time.monotonic() > end:
+                raise
+        time.sleep(20)
+
+
 def release_ids(tag):
     # Draft releases are not reliably returned by the public release-by-tag endpoint.
     version_for(tag)
@@ -164,7 +181,6 @@ def gate(tag, sha):
     repo = api()
     require(repo["id"] == REPO_ID and repo["full_name"] == REPO and not repo["private"]
             and repo["default_branch"] == "main", "Unexpected repository or default branch.")
-    check_ci(sha)
     check_tag(tag, sha)
     require(not release_ids(tag), f"A release or draft already exists for {tag}. Review it in GitHub.")
 
@@ -357,6 +373,7 @@ def draft(tag, sha, target):
     # Use only the current run's bundle. No indexing delay or fallback to older attestations.
     for asset in assets:
         verify_asset(asset, bundle, sha, expected[asset.name])
+    wait_ci(sha)
     gate(tag, sha)
     require(all(digest(output / name) == checksum for name, checksum in expected.items()),
             "Staged bytes changed after verification.")

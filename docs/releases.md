@@ -89,7 +89,7 @@ need [GitHub's command line](https://cli.github.com) 2.88.1 or newer, signed in.
 example is for a Mac with an Apple chip. The table above has the names of the other files:
 
 ```sh
-tag=v0.1.10
+tag=v0.1.11
 file="spool-$tag-aarch64-apple-darwin"
 gh release download "$tag" --repo ashlrai/spool \
   --pattern "$file" --pattern "spool-$tag.intoto.jsonl"
@@ -104,7 +104,7 @@ chmod +x "$file"
 COMMIT is the full commit of the tag. Take it from a clone of Spool with
 `git rev-parse "$tag^{commit}"`, not from the page you are checking. Stop if the check
 fails or a file is missing. The last command needs no account and stays on your computer.
-In PowerShell, write `$tag = 'v0.1.10'` and `$file = "..."`, put each command on one line,
+In PowerShell, write `$tag = 'v0.1.11'` and `$file = "..."`, put each command on one line,
 leave out `chmod` and start the last one with `&`.
 
 Then rename the file to `spool`, or `spool.exe` on Windows, and move it to a folder on your
@@ -118,7 +118,7 @@ there whether agents work. It needs Python 3.9 and GitHub's command line 2.88.1
 or newer, and no sign-in.
 
 ```sh
-tag=v0.1.10
+tag=v0.1.11
 spool upkeep self check
 spool upkeep self stage --tag "$tag"
 spool upkeep self install --tag "$tag"
@@ -209,10 +209,11 @@ For maintainers, in a checkout of `main` without changes of its own:
 python3 -B release/publish.py
 ```
 
-It fetches the newest `main` and takes the version in the files, or, if that is taken,
-commits the next one to `main`. It waits for the checks of that commit, tags it, starts the
-[release workflow](../.github/workflows/release.yml), waits for the packages and makes the
-release public. Last it writes the version, the links and the sizes of the apps into
+It fetches the newest `main` and takes the version in the files, or, if that is taken, the
+next one. It commits that to `main`, together with [what is new](#say-what-is-new), tags it
+and starts the [release workflow](../.github/workflows/release.yml). The packages are built
+while the checks of that commit run, and only if all of them are green does it make the
+release public. While `main` is red it begins none. Last it writes the version, the links and the sizes of the apps into
 `site/release.json` and pushes that, and the website shows them.
 Nobody confirms a step. If it stops, run it again. It finishes the release
 it had begun, unless its build failed, and then takes up what came since. An
@@ -223,7 +224,6 @@ a Git sign-in that may push and a `gh` sign-in that may start workflows and publ
   waits for the next one.
 - It raises only the last number. For a bigger step, first change the version in the files
   that `VERSIONED` in `release/publish.py` lists.
-- `--notes FILE` puts your own text at the top of the page instead of the list of changes.
 - A release has 15 files: two for each of six systems, the source, the checksums and the
   proof. If a draft has fewer, the script stops. Delete the draft and run it again.
 - A public release is never changed and a tag never moves.
@@ -233,6 +233,22 @@ system by a job that cannot publish. The last job compares everything with the c
 and the proof before it uploads a draft. After renaming a check in CI, change
 `REQUIRED_CI` in `release/spool_release.py` too. [Sign the Mac app](signing.md) says what
 Apple needs.
+
+### Say what is new
+
+An agent writes it. If a [factory](queue.md) is at work on the computer that publishes, it
+gets one more job, ahead of all others: what was merged since the last release, and the
+last entries of [CHANGELOG.md](../CHANGELOG.md) as an example. `release/changelog.py` holds
+what the agent is asked and checks its answer. Every point has to name the changes it rests
+on, every number has to stand in one of them, and links only lead to the docs. That proves
+the form and not that a point is true.
+
+- The commit of the version keeps the changes behind each point. What people read goes into
+  `CHANGELOG.md`, the program, the release page and the website.
+- After eight minutes, or without a factory, the entry lists the titles of the changes.
+- `--notes FILE` takes your own words. Begin with one paragraph. `### New` and
+  `### Repaired` follow. If `CHANGELOG.md` has an entry for the version already, that stays.
+- `SPOOL_BIN` names the `spool` to use when it is not the one on your path.
 
 ### Try a change of the build
 
@@ -252,8 +268,8 @@ starts it by hand. From another branch it only tries and reports nothing.
 
 To see a release before it is public, take these steps of the script yourself:
 
-1. Raise the version in the files of `VERSIONED`, push that to `main` and wait for its
-   checks.
+1. Raise the version in the files of `VERSIONED`, say in `CHANGELOG.md` what is new, push
+   that to `main` and wait for its checks.
 2. Tag the commit `vX.Y.Z` and push the tag.
 3. Under **Actions → Draft release** choose **Run workflow**, then `main` and the tag. The
    tag has to be on the newest commit of `main`. If a draft for that tag exists, delete it
