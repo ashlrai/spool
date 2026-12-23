@@ -259,7 +259,14 @@ fn prepare(profile: &Path, out: &Path, pool: &Path) -> Result<Value> {
         out.symlink_metadata().is_err(),
         "choose a new, private output directory"
     );
-    let profile: Profile = read(profile)?;
+    // Only a regular file can be staged. A symlink would copy another file
+    // into the reader, and parser errors must not quote its contents.
+    let meta = profile
+        .symlink_metadata()
+        .map_err(|_| anyhow::anyhow!("invalid browser profile"))?;
+    ensure!(meta.is_file(), "invalid browser profile");
+    let profile: Profile =
+        read(profile).map_err(|_| anyhow::anyhow!("invalid browser profile"))?;
     let pool = pool.canonicalize()?;
     let binding = Binding {
         binary: std::env::current_exe()?,
