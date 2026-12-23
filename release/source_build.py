@@ -48,6 +48,8 @@ class SourceBuild:
         "release/install.py", "release/source_build.py",
         "tests/platform_smoke.py", "tests/desktop_bundle.py", "tests/desktop_launch.py",
     })
+    # An installed version checks the next archive with the list it came with. A
+    # kind of file that is new here stops the update of everybody who has an older one.
     ALLOWED = re.compile(
         r"(?:src/.*\.(?:rs|html|css|js|json|webmanifest)|adapters/.*\.(?:py|swift|mjs|js)|"
         r"adapters/agents\.json|"

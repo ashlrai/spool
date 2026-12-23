@@ -239,10 +239,14 @@ for the next until its time is up.
 When the change ships, the pull request says `Closes #12`. A judge reads the change
 together with the issue. What it leaves out is repaired then, but the issue stays
 closed. If no change lands, the issue stays open and is left alone until its text
-changes. Nothing is written to an issue.
+changes. Nothing is written to it.
 In a worker's own words `#12` becomes `# 12`, so that it closes no issue.
 
 `spool improve status` shows each issue and what it waits for.
+
+With `"offer": 6` it goes the other way too: Spool opens issues of its own, for [agents
+elsewhere](hosted.md), and merges what they prove. They may take the other issues as well, so
+Spool then writes `Taking this. Spool` where it begins. Whoever wrote that first has a day.
 
 ## Find out what helps a second try
 

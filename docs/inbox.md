@@ -32,7 +32,9 @@ is settled in another way goes from the list by itself.
 | Where | How |
 | --- | --- |
 | The app | It is the first thing on **Home**, one question at a time. `Y` gives the first answer, `N` goes to the next question. It also stands above the [leader](lead.md) |
+| The menu bar | The first few, below **Needs you**. A click opens that one in the app |
 | Your [phone](phone.md) | It is the first page while something waits |
+| A [chat app](chat.md#when-something-waits-for-you) | `inbox` says how much waits and of what kind, never what is asked |
 | A terminal | `spool inbox`, and `spool inbox answer ID` with the number of an answer, its name or your own words |
 
 Several of one kind can get the same answer at once. The app and the phone offer that
@@ -50,7 +52,8 @@ below the first of them. In a terminal, put commas between the IDs.
 | A call that broke off | It stopped, so give the job up. Only somebody at the computer can know that. Without an answer the job goes on once the time of the call is up |
 | Jobs that wait while nobody works | Start the agents, or allow new jobs again |
 | Jobs for agents that are off, not allowed or missing | Turn one on, choose who may work, or connect an account |
-| A sign-in that ended, or a key that was refused | Sign in or replace the key, or do without those agents |
+| A sign-in that ended, or a key that was refused | Sign in or replace the key, or do without those agents. **Sign in** [opens a terminal](providers.md#see-who-is-signed-in) for it |
+| A sign-in that ends within a week | Sign in again before it does, or later |
 | A full disk | See [what takes the space](storage.md) |
 | [Other apps](hands.md) that this Mac does not let agents use | Allow it in System Settings, or do without it |
 | A message or a change from a [teammate](team.md) | Answer it, or read the change |
@@ -89,14 +92,15 @@ sign-ins, keys, spending, messages to others and what may run are always yours.
 
 ## Be told while you look elsewhere
 
-Your Mac and your phone can show a notification when something waits. Before you turn that
-on, nobody is told anything.
+Your Mac and your phone can show a notification when something waits, and a linked chat gets
+a message. Before you turn that on, nobody is told anything.
 
 - **On a Mac**, open **Factory settings** and select **Tell me when something waits**. Only
   then does macOS ask whether Spool may do that.
 - **On a phone**, open **Inbox** on [its page](phone.md) while something is in it, then
   **Tell me when something waits**. It works while the page is closed. An iPhone or iPad
   needs iOS 16.4 and the page on the Home Screen, where you pair it once more.
+- **In a chat app**, [link the chat](chat.md). `mute` there turns it off.
 
 It is one notification for everything that waits, such as "3 things need you" with "2
 sign-ins and a question. Jobs wait for that." It never says what is asked, and it names no

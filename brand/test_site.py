@@ -1,5 +1,6 @@
 """The website keeps its promises: every link leads somewhere, nothing comes from
 another server, and what it shows is what is really in this repository."""
+import base64
 import gzip
 import hashlib
 import itertools
@@ -51,7 +52,6 @@ def git(folder, day, *words):
 # The files of the website in a repository of three changes and a merge. An agent wrote
 # the last one. So a test knows what the page has to say about its history.
 ROOM = tempfile.TemporaryDirectory()
-unittest.addModuleCleanup(ROOM.cleanup)
 REPO = Path(ROOM.name).resolve() / "repo"
 for part in ("site", "docs", "skills/spool", "desktop/public/brands"):
     shutil.copytree(ROOT / part, REPO / part, ignore=shutil.ignore_patterns("out"))
@@ -95,6 +95,11 @@ git(REPO, 3, "merge", "--quiet", "--no-ff", "--no-edit", "other")
 change(4, "docs/live.md", "\n## Again\n\nFirst.\n\n## Again\n\n[Second](#again-1).\n", "Say it twice\n\nWritten-By: codex")
 DAYS = {"/docs/phone": "2026-01-02", "/docs/live": "2026-01-04"}
 OUT = build(REPO)
+
+
+def setUpModule():
+    # Not while this file is read: another file of tests can run before it, and would end it.
+    unittest.addModuleCleanup(ROOM.cleanup)
 
 
 class Page(HTMLParser):
@@ -458,10 +463,10 @@ class Site(unittest.TestCase):
             self.assertLess(sum(len(gzip.compress((OUT / name).read_bytes())) for name in names), most)
 
     def test_the_app_has_the_same_letters_and_the_same_loop(self):
-        fonts = ROOT / "desktop/public/fonts"
-        self.assertEqual((fonts / "spool.woff2").read_bytes(), (SITE / "spool.woff2").read_bytes(), "run brand/type.py")
-        for font in fonts.glob("*.woff2"):
-            self.assertIn(font.name, (fonts / "NOTICE.txt").read_text())
+        fonts = dict(re.findall(r'font-family:"?([^";]+)[^\n]*base64,([^)]+)', (ROOT / "desktop/src/fonts.css").read_text()))
+        self.assertEqual(base64.b64decode(fonts["Spool"]), (SITE / "spool.woff2").read_bytes(), "run brand/type.py")
+        for name in fonts:
+            self.assertIn(name, (ROOT / "desktop/public/fonts/NOTICE.txt").read_text())
         loop = (ROOT / "desktop/src/Loop.tsx").read_text()
         for path in re.findall(' d="(M242[^"]+)"', (ROOT / "brand/spool-wordmark.svg").read_text()):
             self.assertIn(path, loop)

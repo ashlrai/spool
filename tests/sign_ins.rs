@@ -32,9 +32,35 @@ case "$*" in
   --version) echo 'grok 1.2.3 (0123456789ab)';;
   --help) printf 'Usage: grok\nCommands:\n  models  List\n';;
   "models --help") printf 'List\n\nUsage: grok models [OPTIONS]\n';;
+  login) [ -e "$HOME/person" ] && touch "$HOME/signed-in";;
   models) if [ -e "$HOME/signed-in" ]; then echo 'You are logged in with grok.com.'; else echo 'You are not authenticated.'; fi;;
   *) exit 5;;
 esac
+"#;
+
+/// `says` is what it knows of the sign-in. A person who signs in gets the one of `next`.
+const CLAUDE: &str = r#"#!/bin/sh
+case "$*" in
+  --version) echo '2.0.0 (Claude Code)';;
+  --help) printf 'Usage: claude [options]\nCommands:\n  auth  Sign in\n';;
+  "auth --help") printf 'Usage: claude auth\nCommands:\n  status  Show it\n';;
+  "auth login") mv "$HOME/next" "$HOME/says";;
+  "auth login --console") echo "$CLAUDE_CONFIG_DIR $ANTHROPIC_CONFIG_DIR" > "$HOME/folders";;
+  "auth status") cat "$HOME/says";;
+  *) exit 5;;
+esac
+"#;
+
+/// What opens a terminal. The window goes on while whoever opened it does something else.
+const OPEN: &str = r#"#!/bin/sh
+[ -e "$HOME/no-terminal" ] && exit 1
+"$1" > "$HOME/window" 2>&1 < /dev/null &
+"#;
+
+/// Another computer. It only keeps what it was asked in a terminal.
+const SSH: &str = r#"#!/bin/sh
+[ "$1" = -t ] || exit 255
+printf '%s\n' "$@" > "$HOME/there"
 "#;
 
 const STOPPED: &str = r#"68 {"version":1,"status":"worker_stopped","stage":"transport"}"#;
@@ -54,8 +80,17 @@ impl Place {
         fs::write(root.join("worker.py"), WORKER).unwrap();
         fs::write(root.join("code"), "broken").unwrap();
         fs::create_dir(root.join("bin")).unwrap();
-        fs::write(root.join("bin/grok"), GROK).unwrap();
-        fs::set_permissions(root.join("bin/grok"), fs::Permissions::from_mode(0o700)).unwrap();
+        for (tool, script) in [
+            ("grok", GROK),
+            ("claude", CLAUDE),
+            ("open", OPEN),
+            ("xdg-terminal-exec", OPEN),
+            ("ssh", SSH),
+        ] {
+            let tool = root.join("bin").join(tool);
+            fs::write(&tool, script).unwrap();
+            fs::set_permissions(tool, fs::Permissions::from_mode(0o700)).unwrap();
+        }
         let worker = |tool: &str| {
             let command = json!(["python3", "-I", "-S", root.join("worker.py"), tool]);
             json!({"group":tool,"command":command,"units":1,"probe":true,"context_bytes":8192})
@@ -257,4 +292,110 @@ fn a_waiting_job_says_that_somebody_has_to_sign_in() {
     place.cli(&["access", "--refresh"]);
     queue(&place, &work);
     assert_eq!(job(&place).0, "verified");
+}
+
+#[test]
+fn one_press_opens_the_sign_in_and_the_entry_goes_when_it_works() {
+    let mut place = Place::new();
+    place.says("grok", STOPPED);
+    place.run("grok");
+    let press = |place: &Place| place.cli(&["inbox", "answer", "signin-grok-local", "signin"]);
+    let why = |said: Value| said["error"].as_str().unwrap().to_owned();
+    let ended = |place: &Place| place.ledger().get("signed_out").is_some();
+
+    // Where no terminal opens, a person still learns what to do.
+    fs::write(place.root().join("no-terminal"), "").unwrap();
+    assert!(why(press(&place)).ends_with("Run this in one: grok login"));
+    fs::remove_file(place.root().join("no-terminal")).unwrap();
+
+    assert!(why(press(&place)).contains("the sign-in was not finished"));
+    assert!(ended(&place));
+    fs::write(place.root().join("person"), "").unwrap();
+    assert_eq!(press(&place)["version"], 1);
+    assert!(!ended(&place));
+    let window = fs::read_to_string(place.root().join("window")).unwrap();
+    assert!(
+        window.contains("Sign in to Grok Build on this computer."),
+        "{window}"
+    );
+}
+
+#[test]
+fn a_sign_in_elsewhere_and_one_of_an_organization_open_with_their_own_command() {
+    let mut place = Place::new();
+    let worker = place.pool["resources"]["openai"]["command"][3].clone();
+    let console = json!([
+        "python3",
+        "-I",
+        "-S",
+        worker,
+        "claude",
+        "--console",
+        "~/organization"
+    ]);
+    place.pool["resources"]["openai"]["command"] = console;
+    place.pool["resources"]["spare"]["host"] = json!("other");
+    place.pool["resources"]["spare"]["command"][4] = json!("codex");
+
+    place.says("claude", REFUSED);
+    place.run("openai");
+    place.later();
+    place.run("openai");
+    fs::write(place.root().join("says"), r#"{"loggedIn":true}"#).unwrap();
+    let said = place.cli(&["inbox", "answer", "signin-claude-console-local", "signin"]);
+    assert_eq!(said["version"], 1, "{said}");
+    // Nobody is signed in to the other tool, and that one was not asked for.
+    let ended = place.ledger()["signed_out"]["local"].clone();
+    assert_eq!(Vec::from_iter(ended.as_object().unwrap().keys()), ["grok"]);
+    let folder = place.root().join("organization").display().to_string();
+    let folders = fs::read_to_string(place.root().join("folders")).unwrap();
+    assert_eq!(folders.trim(), format!("{folder} {folder}"));
+
+    let said = place.cli(&["access", "--sign-in", "codex", "--host", "other"]);
+    assert_eq!(said["host"], "other", "{said}");
+    let there = fs::read_to_string(place.root().join("there")).unwrap();
+    assert_eq!(
+        there,
+        "-t\n-oForwardAgent=no\n--\nother\nexec \"$SHELL\" -lic \"codex login --device-auth\"\n"
+    );
+}
+
+#[test]
+fn a_sign_in_that_ends_soon_is_an_entry_once() {
+    let mut place = Place::new();
+    place.pool["resources"]["grok"]["command"][4] = json!("claude");
+    let says = |file: &str, day: &str| {
+        let said = json!({"loggedIn":true,"loginExpiresAt":format!("{day}T00:00:00.000Z")});
+        fs::write(place.root().join(file), said.to_string()).unwrap();
+    };
+    let entries = || {
+        let all = place.cli(&["inbox"])["entries"].clone();
+        let all = all.as_array().unwrap().clone();
+        let ours = all.into_iter().filter(|entry| entry["kind"] == "signin");
+        ours.collect::<Vec<_>>()
+    };
+    says("says", "2099-01-01");
+    place.cli(&["access", "--refresh"]);
+    assert_eq!(entries(), Vec::<Value>::new());
+
+    says("says", "2020-01-04");
+    place.cli(&["access", "--refresh"]);
+    let entry = entries().remove(0);
+    let id = entry["id"].as_str().unwrap();
+    assert_eq!(id, "signin-claude-local-1577836800");
+    assert_eq!(
+        entry["ask"],
+        "Sign in to Claude Code on this computer again."
+    );
+    assert_eq!(entry["due"], 1_577_836_800);
+    // Once it is new, or a person said that this can wait, it does not come back.
+    says("next", "2099-01-01");
+    let said = place.cli(&["inbox", "answer", id, "signin"]);
+    assert_eq!(said["version"], 1, "{said}");
+    assert_eq!(entries(), Vec::<Value>::new());
+    says("says", "2020-01-05");
+    place.cli(&["access", "--refresh"]);
+    let id = entries()[0]["id"].as_str().unwrap().to_owned();
+    place.cli(&["inbox", "answer", &id, "go"]);
+    assert_eq!(entries(), Vec::<Value>::new());
 }

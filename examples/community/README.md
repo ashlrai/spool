@@ -178,9 +178,6 @@ the [challenge definitions](../../src/community/cases.rs).
    input in the range. Run `cargo test --locked --bin spool community` and
    `cargo test --locked --test community`. They also replay published
    examples and exercise queue export, direct runs and a quota handoff.
-5. Add its wording to [grok.py](../../adapters/grok.py). For
-   [hosted.py](../../adapters/hosted.py), review the new prompt, then update
-   the largest number and the fingerprint.
 
 ## Start your own factory
 

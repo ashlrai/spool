@@ -564,20 +564,13 @@ impl Queue<'_> {
         }
         Ok(e)
     }
-    fn entries(
-        &self,
-        skip: &std::collections::BTreeSet<String>,
-    ) -> Result<(Vec<Entry>, Vec<String>)> {
-        self.entries_at(skip, None)
+    fn entries(&self) -> Result<(Vec<Entry>, Vec<String>)> {
+        self.entries_at(None)
     }
 
     // Share the status ledger across all rows. Live reads and admission
     // continue to check the current ledger when inspecting a settlement.
-    fn entries_at(
-        &self,
-        skip: &std::collections::BTreeSet<String>,
-        snapshot: Option<&Ledger>,
-    ) -> Result<(Vec<Entry>, Vec<String>)> {
+    fn entries_at(&self, snapshot: Option<&Ledger>) -> Result<(Vec<Entry>, Vec<String>)> {
         let dir = self.dir.join("jobs");
         let mut entries = Vec::new();
         let mut unreadable = Vec::new();
@@ -585,10 +578,11 @@ impl Queue<'_> {
         if dir.try_exists()? {
             for item in fs::read_dir(dir)? {
                 let item = item?;
+                crate::io_counts::entry(false, false);
                 let Ok(id) = item.file_name().into_string() else {
                     continue;
                 };
-                if skip.contains(&id) || validate_id(&id).is_err() {
+                if validate_id(&id).is_err() {
                     continue;
                 }
                 // A link is no job, and a copy of its receipt could not tell.
@@ -599,12 +593,7 @@ impl Queue<'_> {
                 }
             }
         }
-        // A shift skips jobs that ended, so it needs no copies of them.
-        let found = if skip.is_empty() {
-            copies::read(self, &ids, snapshot)
-        } else {
-            spread(&ids, |id| self.get_at(id, snapshot))
-        };
+        let found = copies::read(self, &ids, snapshot);
         for (id, entry) in ids.into_iter().zip(found) {
             // Never run a damaged submission or expose raw parser diagnostics.
             match entry {
@@ -612,10 +601,121 @@ impl Queue<'_> {
                 Err(_) => unreadable.push(id),
             }
         }
-        // Entries are large, so sort their keys and move each entry once.
-        entries.sort_by_cached_key(|e| (Reverse(e.priority), e.submitted_ns, e.id.clone()));
+        Self::order(&mut entries);
         unreadable.sort();
         Ok((entries, unreadable))
+    }
+
+    fn order(entries: &mut [Entry]) {
+        // Entries are large, so sort their keys and move each entry once.
+        entries.sort_by_cached_key(|e| (Reverse(e.priority), e.submitted_ns, e.id.clone()));
+    }
+
+    fn active_dir(&self) -> PathBuf {
+        self.dir.join("active")
+    }
+
+    fn has_active_dir(&self) -> Result<bool> {
+        match self.active_dir().symlink_metadata() {
+            Ok(meta) => {
+                ensure!(meta.is_dir(), "invalid active queue directory");
+                Ok(true)
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    fn mark_active(dir: &Path, id: &str) -> Result<()> {
+        let path = dir.join(id);
+        match File::create_new(&path) {
+            Ok(file) => {
+                crate::io_counts::written(0);
+                sync_file(&file)
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                ensure!(
+                    path.symlink_metadata()?.is_file(),
+                    "invalid active job marker"
+                );
+                Ok(())
+            }
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    // The caller holds edit.lock, so a publisher cannot miss the rebuild.
+    fn init_active(&self) -> Result<()> {
+        if self.has_active_dir()? {
+            return Ok(());
+        }
+        let stage = tempfile::tempdir_in(&self.dir)?;
+        let (jobs, unreadable) = self.entries()?;
+        for id in jobs
+            .iter()
+            .filter(|e| e.open())
+            .map(|e| &e.id)
+            .chain(&unreadable)
+        {
+            Self::mark_active(stage.path(), id)?;
+        }
+        sync_directory(stage.path())?;
+        rename(stage.path(), &self.active_dir())?;
+        sync_directory(&self.dir)
+    }
+
+    fn forget_active(&self, id: &str) -> Result<()> {
+        let dir = self.active_dir();
+        match fs::remove_file(dir.join(id)) {
+            Ok(()) => sync_directory(&dir),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    fn stale_active(&self, id: &str, receipt: &Result<Entry>) -> bool {
+        match receipt {
+            Ok(e) => e.status.finished(),
+            Err(_) => matches!(self.path(id).symlink_metadata(),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound),
+        }
+    }
+
+    fn active_entries(&self) -> Result<Vec<Entry>> {
+        let mut ids = Vec::new();
+        for item in fs::read_dir(self.active_dir())? {
+            let item = item?;
+            crate::io_counts::entry(true, false);
+            if let Ok(id) = item.file_name().into_string()
+                && validate_id(&id).is_ok()
+                && item.file_type()?.is_file()
+            {
+                ids.push(id);
+            }
+        }
+        let found = spread(&ids, |id| self.get(id));
+        let mut entries = Vec::new();
+        let mut stale = Vec::new();
+        for (id, receipt) in ids.into_iter().zip(found) {
+            if self.stale_active(&id, &receipt) {
+                stale.push(id);
+            } else if let Ok(entry) = receipt {
+                entries.push(entry);
+            }
+        }
+        if !stale.is_empty() {
+            let _edit = self.edit()?;
+            for id in stale {
+                let receipt = self.get(&id);
+                if self.stale_active(&id, &receipt) {
+                    self.forget_active(&id)?;
+                } else if let Ok(entry) = receipt {
+                    entries.push(entry);
+                }
+            }
+        }
+        Self::order(&mut entries);
+        Ok(entries)
     }
 
     /// The record of the run that a job has begun.
@@ -689,7 +789,7 @@ impl Queue<'_> {
     /// Every job with every field, or what somebody needs for the next step.
     fn summary(&self, all: bool) -> Result<Value> {
         let ledger = Ledger::load(self.state)?;
-        let (entries, unreadable) = self.entries_at(&Default::default(), Some(&ledger))?;
+        let (entries, unreadable) = self.entries_at(Some(&ledger))?;
         let active = self.consumer_active()?;
         let mut counts = Map::<usize>::new();
         let mut jobs = Vec::new();
@@ -1012,6 +1112,11 @@ impl Queue<'_> {
             spent: Map::new(),
         };
         save(&stage.path().join("receipt.json"), &e)?;
+        if self.has_active_dir()? {
+            let active = self.active_dir();
+            Self::mark_active(&active, &id)?;
+            sync_directory(&active)?;
+        }
         rename(stage.path(), &self.path(&id))?;
         sync_directory(&self.dir.join("jobs"))?;
         let mut result = serde_json::to_value(e)?;
@@ -1089,6 +1194,7 @@ impl Queue<'_> {
         }
         e.set(Status::Cancelled, why);
         save(&self.receipt(&e.id), &e)?;
+        self.forget_active(&e.id)?;
         Ok(e)
     }
 }
@@ -1153,7 +1259,7 @@ pub(crate) fn jobs(
     let q = Queue::new(state);
     let entries = match only {
         Some(id) => vec![q.get_at(id, Some(ledger))?],
-        None => q.entries_at(&Default::default(), Some(ledger))?.0,
+        None => q.entries_at(Some(ledger))?.0,
     };
     let active = q.consumer_active()?;
     let known = spread(&entries, |e| -> Result<_> {
@@ -1206,7 +1312,7 @@ pub(crate) fn activity(
     since: Option<u64>,
 ) -> Result<(Value, Vec<Value>)> {
     let q = Queue::new(state);
-    let (entries, unreadable) = q.entries_at(&Default::default(), Some(ledger))?;
+    let (entries, unreadable) = q.entries_at(Some(ledger))?;
     let active = q.consumer_active()?;
     let mut counts = Map::<usize>::new();
     let mut units = 0_u64;
@@ -1269,6 +1375,10 @@ pub(crate) fn activity(
     q.tell_hold(&mut report)?;
     q.computers(active, &mut report);
     report["jobs"] = Value::Array(jobs);
+    let day = now().saturating_sub(86_400);
+    let away = improve::away(state).into_iter();
+    let away = away.filter(|a| a.status == "running" || a.at() > day);
+    report["away"] = away.map(|a| a.view()).collect();
     if since.is_some() && older > 0 {
         report["older"] = json!(older);
         report["more"] = json!("spool queue status --all");
