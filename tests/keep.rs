@@ -30,7 +30,7 @@ else:
     os.execv(real, [real, *words])
 sys.argv = words[2:]
 if b"\ndef downloaded(" in source:
-    tools = {"__name__": "tools"}
+    tools = vars(sys.modules.setdefault("tools", type(sys)("tools")))
     exec(compile(source, "upkeep.py", "exec"), tools)
     # The agents of whoever runs this test are none of its business.
     os.environ["PATH"] = str(root / "bin")
