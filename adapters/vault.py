@@ -281,6 +281,16 @@ class Door(BaseHTTPRequestHandler):
 
     def back(self, answer, host, extra=()):
         empty = self.command == "HEAD" or answer.status in (204, 304)
+        lengths = answer.headers.get_all("Content-Length", ())
+        codings = answer.headers.get_all("Transfer-Encoding", ())
+        if (
+            len(set(lengths)) > 1
+            or any(not re.fullmatch(r"[0-9]+", v) for v in lengths)
+            or len(codings) > 1
+            or (lengths and codings)
+            or any(v.strip().lower() != "chunked" for v in codings)
+        ):
+            raise Refused(502, "the service sent an answer whose length was not clear")
         # Some services compress without being asked, and a key would pass unseen.
         if not empty and (answer.getheader("Content-Encoding") or "identity").strip().lower() != "identity":
             raise Refused(502, "the service sent a compressed answer, where a key could not be seen")

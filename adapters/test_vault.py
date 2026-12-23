@@ -61,6 +61,13 @@ class Service(BaseHTTPRequestHandler):
             if self.command != "HEAD":
                 self.wfile.write(data)
             return
+        if self.path == "/lengths":
+            self.send_response(200)
+            self.send_header("Content-Length", "5")
+            self.send_header("Content-Length", "10")
+            self.end_headers()
+            self.wfile.write(b"abcde12345")
+            return
         if self.path == "/hop":
             self.send_response(200)
             self.send_header("Connection", "X-Hop")
@@ -249,6 +256,11 @@ class VaultTests(unittest.TestCase):
             reply.begin()
             self.assertEqual((reply.status, b"Content-Length" in reply.read()), (400, True))
         self.assertFalse(self.mark.exists())
+
+    def test_an_answer_with_conflicting_body_lengths_is_refused(self):
+        reply = self.ask(f"/{self.host}/lengths", Authorization=TICKET)
+        self.assertEqual((reply.status, b"length" in reply.read()), (502, True))
+        self.assertEqual(self.ask(Authorization=TICKET).status, 200)
 
     def test_a_negative_chunk_size_is_refused(self):
         with socket.create_connection(("127.0.0.1", self.door.server_address[1]), 10) as conn:
