@@ -161,9 +161,9 @@ async function sample(profile, ticket) {
     const reply = await bounded(chrome.runtime.sendNativeMessage("ai.ashlr.spool", payload), 10000);
     if (open) return paused;
     if (!reading) return "dashboard unavailable";
-    return reply?.ok === true ? "accepted" : "reading rejected. Run spool browser status; if it fits, check browser.json.";
+    return reply?.ok === true ? "accepted" : "reading rejected";
   } catch {
-    return open ? paused + " Native host unavailable." : "native host unavailable. Run spool browser status.";
+    return open ? paused + " Native host unavailable." : "native host unavailable";
   }
 }
 

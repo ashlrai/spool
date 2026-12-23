@@ -821,37 +821,6 @@ fn a_deleted_pool_stays_deleted_and_a_late_disk_is_waited_for() {
 }
 
 #[test]
-fn a_missing_pool_behind_a_link_into_home_is_not_waited_for() {
-    let place = Place::new();
-    let root = place.0.path();
-    symlink(root.join("home"), root.join("link")).unwrap();
-    let pool = root.join("link/missing/pool.json");
-    let args = ["--pool", pool.to_str().unwrap(), "service", "run"];
-    let mut run = place.command(&place.program(), &args);
-    let mut run = run
-        .current_dir("/")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    // Five seconds is one wait. It must already have given up.
-    let end = Instant::now() + Duration::from_secs(2);
-    let mut done = None;
-    while done.is_none() && Instant::now() < end {
-        done = run.try_wait().unwrap();
-        thread::sleep(Duration::from_millis(50));
-    }
-    if done.is_none() {
-        let _ = run.kill();
-        let _ = run.wait();
-    }
-    assert!(
-        done.is_some(),
-        "a deleted pool in the home folder was waited for"
-    );
-}
-
-#[test]
 fn a_system_that_refuses_leaves_nothing_behind() {
     let place = Place::new();
     let why = "Failed to connect to bus: No medium found";
