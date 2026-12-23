@@ -24,7 +24,7 @@ FIELDS = {
     "swap_in_bytes_per_sec", "swap_out_bytes_per_sec", "load_1m", "compressed_bytes",
     "commit_limit_bytes", "commit_used_bytes", "memory_pressure", "pressure",
     "disk_total_bytes", "disk_free_bytes", "disk_available_bytes", "disk_pressure", "model_servers",
-    "on_battery", "idle_seconds",
+    "on_battery", "idle_seconds", "model", "processor",
 }
 
 
@@ -162,7 +162,8 @@ class ComputeTests(unittest.TestCase):
             )
         self.assertEqual(result.returncode, 0)
         self.assertFalse(result.stderr)
-        self.assertLess(len(result.stdout), 1024)
+        self.assertLess(len(result.stdout), 2048)
+        self.assertNotRegex(result.stdout.decode(), r"(?i)serial|username|user name")
         row = json.loads(result.stdout)
         self.assertEqual(set(row), FIELDS)
         self.assertEqual(row["version"], 1)
@@ -812,3 +813,65 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(row["ram_total_bytes"], 8 * m.GIB)
         self.assertEqual(row["memory_pressure"], "elevated")
         self.assertEqual(row["pressure"], "elevated")
+
+    def test_each_system_names_the_model_a_person_knows_and_never_a_serial_or_a_user(self):
+        serial, user = "SERIAL-PRIVATE-99", "login-of-alex"
+        mac = (
+            "Hardware:\n\n"
+            "    Model Name: MacBook Pro\n"
+            "    Model Identifier: Mac16,5\n"
+            "    Chip: Apple M5 Max\n"
+            "    Serial Number (system): " + serial + "\n"
+            "    Hardware UUID: 00000000-0000-0000-0000-000000000099\n"
+            "    User Name: " + user + "\n"
+        )
+        said = m.mac_identity(lambda name: {"machdep.cpu.brand_string": "Apple M5 Max", "hw.model": "Mac16,5"}.get(name), mac)
+        self.assertEqual(said, {"model": "MacBook Pro, M5 Max", "processor": "M5 Max"})
+        self.assertNotIn(serial, json.dumps(said))
+        self.assertNotIn(user, json.dumps(said))
+        self.assertEqual(m.mac_profile(mac).keys(), {"Model Name", "Chip"})
+
+        with tempfile.TemporaryDirectory() as root:
+            base = Path(root)
+            (base / "sys/class/dmi/id").mkdir(parents=True)
+            (base / "proc").mkdir()
+            (base / "sys/class/dmi/id/product_name").write_text("ThinkPad T14 Gen 5\n")
+            (base / "sys/class/dmi/id/sys_vendor").write_text("LENOVO\n")
+            (base / "sys/class/dmi/id/product_serial").write_text(serial + "\n")
+            (base / "sys/class/dmi/id/product_uuid").write_text("uuid-" + serial + "\n")
+            (base / "proc/cpuinfo").write_text("model name\t: AMD Ryzen 7 PRO 8840U\nSerial\t\t: " + serial + "\n")
+            said = m.linux_identity(base)
+            self.assertEqual(said["model"], "LENOVO ThinkPad T14 Gen 5, AMD Ryzen 7 PRO 8840U")
+            self.assertEqual(said["processor"], "AMD Ryzen 7 PRO 8840U")
+            self.assertNotIn(serial, json.dumps(said))
+
+        def read(path, name):
+            table = {
+                ("HARDWARE\\DESCRIPTION\\System\\BIOS", "SystemProductName"): "Surface Laptop 7",
+                ("HARDWARE\\DESCRIPTION\\System\\BIOS", "SystemManufacturer"): "Microsoft Corporation",
+                ("HARDWARE\\DESCRIPTION\\System\\BIOS", "SystemSerialNumber"): serial,
+                ("HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0", "ProcessorNameString"): "Snapdragon X Elite",
+                ("HARDWARE\\DESCRIPTION\\System\\BIOS", "RegisteredOwner"): user,
+            }
+            if "Serial" in name or "Owner" in name or "User" in name:
+                raise AssertionError("must not read " + name)
+            return table.get((path, name))
+        said = m.windows_identity(read)
+        self.assertEqual(said, {"model": "Surface Laptop 7, Snapdragon X Elite", "processor": "Snapdragon X Elite"})
+        self.assertNotIn(serial, json.dumps(said))
+        self.assertNotIn(user, json.dumps(said))
+
+        host = Fixture()
+        host.identity = lambda: {"model": "MacBook Pro, M5 Max", "processor": "M5 Max", "serial": serial, "user": user}
+        row = sample(host)
+        self.assertEqual(row["model"], "MacBook Pro, M5 Max")
+        self.assertEqual(row["processor"], "M5 Max")
+        self.assertNotIn("serial", row)
+        self.assertNotIn(serial, json.dumps(row))
+        self.assertNotIn(user, json.dumps(row))
+
+        unread = Fixture()
+        unread.identity = lambda: {}
+        row = sample(unread)
+        self.assertIsNone(row["model"])
+        self.assertIsNone(row["processor"])

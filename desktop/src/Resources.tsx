@@ -43,7 +43,7 @@ function Account({row:r,app,report,grid,leads}:{row:Row;app:App;report:TopologyR
   return <li className={'rsRow rs-'+mode} data-thread={r.mark} onClick={e=>{if(!(e.target as Element).closest('button'))open()}}>
     <span className="rsWho"><RowMark row={r}/><span><button className="rsName" title={r.name} onClick={open}>{r.account??r.name}</button>{r.account&&r.worker&&worksWith(r.worker,r.account)!==r.account?<ModelLine id={r.worker}/>:
       r.kind!=='local'&&r.kind!=='computer'&&<small>{kinds[r.kind]}</small>}</span></span>
-    <span className="rsWhat">{r.account?r.tool!==r.account&&<span><span>{r.tool}</span></span>:r.detail&&r.detail!==r.name&&<span title={r.detail}>{r.model&&brandKey(r.model)&&<Brand id={r.model} size={14}/>}<span>{r.detail}</span></span>}
+    <span className="rsWhat">{r.account?r.tool!==r.account&&<span title={r.tool}><span title={r.tool}>{r.tool}</span></span>:r.detail&&r.detail!==r.name&&<span title={r.detail}>{r.model&&brandKey(r.model)&&<Brand id={r.model} size={14}/>}<span title={r.detail}>{r.detail}</span></span>}
       {elsewhere&&<span>On {r.host}</span>}</span>
     <span className="rsLeft">{!left?id&&<span className="secondary">No limit set</span>:
       left.share!=null?<button title={left.title+(left.exact?', '+left.exact+' left':'')+(left.at?'\n'+absolute(left.at):'')} onClick={()=>app.navigate('usage')}>
@@ -131,7 +131,7 @@ export function Resources({app,state}:{app:App;state:LayoutState}){
       'Spool only shows what is left of your plans. For agents that work, create a factory and choose “Let these agents work”.':
       'Sign in to a tool such as Claude Code or Codex, or start a local model. Then create a factory that uses it.'}>
       <button className="btn primary" onClick={()=>app.open({type:'factory'})}>{watched?'Create a factory':'Connect an account'}</button></Empty>}
-    {look.map&&agents.length>0&&<FleetMap s={s} outside={app.outside} query={query} shown={shown} onPick={setQuery} onQueue={queue}/>}
+    {look.map&&agents.length>0&&<FleetMap app={app} s={s} outside={app.outside} query={query} shown={shown} onPick={setQuery} onQueue={queue}/>}
     {filtered&&<p className="caption" role="status">{found.length} of {rows.length} shown. <button className="link" onClick={clear}>Clear filters</button></p>}
     {visible.length>0&&<div className={look.grid?'rsGrid':'rsList'} onKeyDown={arrows}>{visible.map(({id,rows:list},i)=>{
       const whole=full.includes(id)||list.length<=few,over=drag?.over===id&&drag.from!==id

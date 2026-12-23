@@ -163,7 +163,7 @@
     {
       "id": "types",
       "run": ["sh", "-c", "cd desktop && npx tsc --noEmit"],
-      "needs": ["adapters/agents.json", "desktop/package.json", "desktop/package-lock.json", "desktop/tsconfig.json", "desktop/vite.config.ts", "desktop/playwright.config.ts", "desktop/src/**", "desktop/tests/**"],
+      "needs": ["adapters/agents.json", "adapters/workbenches.json", "desktop/package.json", "desktop/package-lock.json", "desktop/tsconfig.json", "desktop/vite.config.ts", "desktop/playwright.config.ts", "desktop/src/**", "desktop/tests/**"],
       "first": ["sh", "-c", "cd desktop && (cmp -s package-lock.json node_modules/.spool-lock || (npm ci --ignore-scripts --no-audit --no-fund && cp package-lock.json node_modules/.spool-lock))"],
       "keep": ["desktop/node_modules"],
       "env": ["HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy", "NODE_EXTRA_CA_CERTS"]

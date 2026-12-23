@@ -58,8 +58,9 @@ function find(target:EventTarget|null,x?:number,y?:number):Element|null{
   const off=x===undefined?undefined:[...target.children].find(e=>{
     const r=e.matches(':disabled')&&e.getBoundingClientRect()
     return r&&x>=r.left&&x<=r.right&&y!>=r.top&&y!<=r.bottom})
+  // A rich tip on the way up wins, even when a child is cut and would otherwise speak.
+  for(let e:Element|null=off??target;e;e=e.parentElement)if(e.hasAttribute('data-tip'))return e
   for(let e:Element|null=off??target,n=0;e;e=e.parentElement,n++){
-    if(e.hasAttribute('data-tip'))return e
     const text=says(e)
     if(text&&(e.hasAttribute('aria-keyshortcuts')||!reads(e.closest<HTMLElement>('tr,li,button')??e as HTMLElement,text)||cut(e)||[...e.querySelectorAll('*')].some(cut)))return e
     if(!text&&n<3&&cut(e)&&plain(e.textContent))return e

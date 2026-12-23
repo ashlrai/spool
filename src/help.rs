@@ -412,6 +412,7 @@ spool queue repair --write app.py --pin test.py --resource codex --goal "Fix it"
 spool queue describe first
 spool queue pause
 spool queue stop
+spool queue stop --hand-over
 spool queue resume
 spool queue again
 spool queue cancel first

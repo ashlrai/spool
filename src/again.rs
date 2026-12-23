@@ -18,7 +18,10 @@ use std::{
     io::{self, IsTerminal},
     path::{Path, PathBuf},
     process::{Child, Stdio},
-    sync::OnceLock,
+    sync::{
+        OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -35,6 +38,12 @@ const PAUSES: [u64; 6] = [0, 1, 2, 4, 8, 10];
 
 /// The note of this process.
 static OWN: OnceLock<PathBuf> = OnceLock::new();
+/// Set once the note is the next one's.
+static LEFT: AtomicBool = AtomicBool::new(false);
+
+fn own() -> Option<&'static PathBuf> {
+    OWN.get().filter(|_| !LEFT.load(Ordering::Acquire))
+}
 
 /// How one was started. What is missing comes from another version of Spool.
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -117,7 +126,7 @@ pub(crate) fn begin(state: &Path, name: &str, seconds: u64, most: Option<u64>, s
 }
 
 fn change(change: impl FnOnce(&mut Run)) {
-    let Some(path) = OWN.get() else { return };
+    let Some(path) = own() else { return };
     if let Ok(mut run) = read::<Run>(path) {
         change(&mut run);
         let _ = save(path, &run);
@@ -135,9 +144,17 @@ pub(crate) fn pause(next: Option<&Path>) {
     });
 }
 
+/// Another one may begin now, while this one still finishes what it does.
+pub(crate) fn leave() {
+    if let Some(path) = own() {
+        let _ = fs::remove_file(path);
+        LEFT.store(true, Ordering::Release);
+    }
+}
+
 /// This process ends now, as it should or with an error.
 pub(crate) fn end<T>(result: &Result<T>) {
-    match (result, OWN.get()) {
+    match (result, own()) {
         (Ok(_), Some(path)) => drop(fs::remove_file(path)),
         (Err(error), _) => change(|run| {
             (run.back, run.ended) = (0, Some(now()));
@@ -149,7 +166,7 @@ pub(crate) fn end<T>(result: &Result<T>) {
 
 /// It still runs. What ended without a word did so soon after this.
 pub(crate) fn alive() {
-    let own = OWN.get().map(|own| File::options().append(true).open(own));
+    let own = own().map(|own| File::options().append(true).open(own));
     if let Some(Ok(own)) = own {
         let _ = own.set_modified(SystemTime::now());
     }

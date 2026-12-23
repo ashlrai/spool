@@ -451,6 +451,9 @@ In a factory that is already there:
 spool pool --connect opencode --project /absolute/path/to/repository
 ```
 
+The app lists them too, under **Resources**, **Connections**, **Agents**, and copies the
+command for each.
+
 | Agent | Name | Tried here |
 | --- | --- | --- |
 | [Muse Code](https://dev.meta.ai/docs/muse-code) | `muse` |  |

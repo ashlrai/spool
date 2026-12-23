@@ -33,6 +33,7 @@ async function resources(page:Page,allIn=true,tools=['devin','grok']){
     if(r.op==='history')return {turns:[],unreadable:0}
     if(r.op==='snapshot')return snapshot
     if(r.op==='grokUsage'||r.op==='integrations')return null
+    if(r.op==='compute')return {version:1,as_of:now,pool_sha256:hash,machines:{}}
     if(r.op!=='providers'){errors.push(r.op);return null}
     calls.push(r)
     const stamp=r.refresh?now-8:now-80

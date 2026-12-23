@@ -60,8 +60,8 @@ const runs:Record<string,Partial<Worker>>={claude:{uses:uses('Opus 5.6','high'),
 const worker=(id:string,peer:string|null=null)=>({state:'eligible',peer,blocked:null,probe:true,model:null,capabilities:[],context_bytes:4096,slot_limit:1,units:1,observation:null,billing:'subscription',
   funding:{free_slots:1,funded:1,paused:false,spend_by:null,next_hour:null,limiting_groups:[],limiting_windows:[]},
   provider:id.split('-')[0],group:id.split('-')[0],windows:[]}) as unknown as Worker
-type Options={accounts?:Account[]|null;layout?:object;workers?:Record<string,Partial<Worker>>;busy?:string|string[];consoleError?:string}
-async function open(page:Page,{accounts=all,layout,workers={},busy,consoleError}:Options={}){
+type Options={accounts?:Account[]|null;layout?:object;workers?:Record<string,Partial<Worker>>;busy?:string|string[];compute?:unknown;consoleError?:string}
+async function open(page:Page,{accounts=all,layout,workers={},busy,compute,consoleError}:Options={}){
   const token='a'.repeat(64),pool_sha256='b'.repeat(64),errors:string[]=[]
   const ids=[...new Set((accounts??[]).flatMap(a=>a.workers))],works=[busy??[]].flat().map((id,i)=>({id,job:'parser-'+(42+i)}))
   const snapshot={
@@ -81,7 +81,7 @@ async function open(page:Page,{accounts=all,layout,workers={},busy,consoleError}
   await page.exposeFunction('poolFixture',({request:r}:{request:Operation})=>{
     if(consoleError&&r.op==='signInConsole'){calls.push(r);throw Error(consoleError)}
     return r.op==='bootstrap'?{name:'Demo factory',file:'/test/pool.json',token,access:{trusted:true,allIn:true,autoRefresh:false}}:
-      r.op==='catalog'?{open:0,covered:0,challenges:[]}:r.op==='outside'?{on:false,sessions:[]}:r.op==='history'?{turns:[],unreadable:0}:r.op==='snapshot'?snapshot:r.op==='activity'?activity:r.op==='keys'?{keys:[],accounts:[]}:(calls.push(r),null)
+      r.op==='catalog'?{open:0,covered:0,challenges:[]}:r.op==='outside'?{on:false,sessions:[]}:r.op==='history'?{turns:[],unreadable:0}:r.op==='snapshot'?snapshot:r.op==='activity'?activity:r.op==='keys'?{keys:[],accounts:[]}:r.op==='compute'?(compute??{version:1,as_of:now,pool_sha256,machines:{}}):(calls.push(r),null)
   })
   await page.addInitScript(({layout})=>{
     // What this page saved itself stays when it loads again.
@@ -803,4 +803,74 @@ test('a model shows the thinking level that applies, and the tooltip says where 
   await now.locator('.modelLine').filter({hasText:'Fable 5.2'}).hover()
   await expect(page.getByRole('tooltip')).toContainText('medium, the default of Claude Code')
   await shot(page,'effort-level')
+})
+
+const gb=2**30
+const reading=(platform:'macos'|'linux'|'windows',model:string,processor:string)=>({
+  version:1 as const,platform,observed_at:now-10,sample_ms:250,cpu_threads:12,cpu_busy_bps:2400,load_1m:2.5,
+  ram_total_bytes:64*gb,ram_available_bytes:21*gb,compressed_bytes:gb,swap_total_bytes:2*gb,swap_used_bytes:0,
+  swap_in_bytes_per_sec:0,swap_out_bytes_per_sec:0,commit_limit_bytes:null,commit_used_bytes:null,
+  disk_total_bytes:512*gb,disk_free_bytes:40*gb,disk_available_bytes:40*gb,disk_pressure:'normal' as const,
+  memory_pressure:'normal' as const,pressure:'normal' as const,model,processor,spool:'0.4.0'})
+const computers={version:1,as_of:now,pool_sha256:'b'.repeat(64),machines:{
+  local:{sample:reading('macos','MacBook Pro, M5 Max','M5 Max'),fresh:true,scan_failed:false,workers:['claude'],trend:[]},
+  air:{sample:reading('windows','Studio Box, Ryzen 9','Ryzen 9'),fresh:true,scan_failed:false,workers:['devin-air'],trend:[]},
+  studio:{sample:reading('linux','ThinkPad T14, Ryzen 7','Ryzen 7'),fresh:true,scan_failed:false,workers:['devin-studio'],trend:[]},
+}}
+
+test('the fleet map names each computer by its system and model, and says when one was not read',async({page})=>{
+  await page.setViewportSize({width:1372,height:877})
+  await open(page,{compute:computers})
+  const map=page.getByRole('group',{name:/^Fleet map/})
+  const here=map.getByRole('button',{name:/^This computer,/})
+  await expect(here).toHaveAttribute('data-os','apple')
+  await expect(here.locator('img[data-brand="apple"]')).toBeVisible()
+  await expect(here).toContainText('MacBook Pro, M5 Max')
+  const air=map.getByRole('button',{name:/^air,/})
+  await expect(air).toHaveAttribute('data-os','windows')
+  await expect(air.locator('img[data-brand="windows"]')).toBeVisible()
+  await expect(air).toContainText('Studio Box, Ryzen 9')
+  const studio=map.getByRole('button',{name:/^studio,/})
+  await expect(studio).toHaveAttribute('data-os','linux')
+  await expect(studio.locator('img[data-brand="linux"]')).toBeVisible()
+  await expect(studio).toContainText('ThinkPad T14, Ryzen 7')
+  await expect(here).toHaveAttribute('data-tip',/.+/)
+  await here.hover()
+  const tip=page.getByRole('tooltip')
+  await expect(tip).toContainText('MacBook Pro, M5 Max')
+  await expect(tip).toContainText('Processor M5 Max')
+  await expect(tip).toContainText('12 cores')
+  await expect(tip).toContainText('Memory')
+  await expect(tip).toContainText('of memory left')
+  await expect(tip).toContainText('of disk left')
+  await expect(tip).toContainText('Load 2.50')
+  await expect(tip).toContainText('Runs')
+  await expect(tip).toContainText('Spool 0.4.0')
+  await expect(tip).not.toContainText(/serial|username/i)
+  await shot(page,'map-computers')
+})
+
+test('a computer that was not read says so on the map',async({page})=>{
+  await page.setViewportSize({width:1372,height:877})
+  await open(page)
+  const studio=page.getByRole('group',{name:/^Fleet map/}).getByRole('button',{name:/^studio,/})
+  await expect(studio).toContainText('Not read')
+  await expect(studio).toHaveAccessibleName(/not read/)
+  await studio.hover()
+  await expect(page.getByRole('tooltip')).toContainText('This computer was not read.')
+})
+
+test('accounts and models on the fleet map have the same rich tooltips as the sidebar',async({page})=>{
+  await page.setViewportSize({width:1372,height:877})
+  const {tip}=await open(page,{compute:computers})
+  const map=page.getByRole('group',{name:/^Fleet map/})
+  await map.getByRole('button',{name:/^Claude subscription,/}).hover()
+  await expect(tip).toContainText('Claude subscription')
+  await expect(tip).toContainText('Weekly')
+  await expect(tip).toContainText('54% left')
+  await map.locator('.tpModel').filter({hasText:'Opus 5.6'}).hover()
+  await expect(tip).toContainText('Opus 5.6')
+  await expect(tip).toContainText('high')
+  await expect(tip).toContainText('id-of-Opus 5.6')
+  await shot(page,'map-account-tip')
 })
