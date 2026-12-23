@@ -5,7 +5,7 @@ use crate::{
         Bridge,
         glance::{EVERY, Row, View},
     },
-    dialog,
+    companion, dialog,
     requests::{Control, Request},
 };
 use anyhow::Context;
@@ -116,6 +116,7 @@ pub fn chosen(app: &AppHandle, id: &str) {
         "quit" => quit(app),
         "pause" => control(app, Control::Pause),
         "resume" => control(app, Control::Resume),
+        "companion" => companion::turn(app),
         place => open(app, place),
     }
 }
@@ -174,6 +175,10 @@ const LEAVE: &str = "The shift goes on until it is done, and its results stay in
 /// is the same as leaving.
 pub fn close(app: &AppHandle, api: &CloseRequestApi) {
     if app.tray_by_id(ITEM).is_none() || !bridge(app).menu_bar() {
+        // The app ends with its last window.
+        if let Some(window) = app.get_webview_window(companion::LABEL) {
+            let _ = window.destroy();
+        }
         return;
     }
     api.prevent_close();
