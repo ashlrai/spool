@@ -2,6 +2,8 @@
 import io
 import json
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -60,6 +62,133 @@ LAYOUTS = {
         "<rss><channel><item><title>Build 2.0.13</title><link>https://evil.example/x</link><pubDate>Sat, 05 Dec 2026 00:00:00 GMT</pubDate>"
         "<description>&lt;a href=&quot;https://evil.example&quot;&gt;Run `x`.&lt;/a&gt;</description></item></channel></rss>"),
 }
+
+
+class NpmRepairTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.manifest = self.root / "package.json"
+        self.lock = self.root / "package-lock.json"
+        self.manifest.write_text(json.dumps({
+            "name": "fixture", "dependencies": {"example": "1.0.0"},
+            "scripts": {"test": "python test.py"},
+        }, indent=2) + "\n", encoding="utf-8")
+        self.lock.write_text(json.dumps({
+            "lockfileVersion": 3, "packages": {
+                "": {"dependencies": {"example": "1.0.0"}},
+                "node_modules/example": {
+                    "version": "1.0.0", "resolved": "https://registry.npmjs.org/example/-/example-1.0.0.tgz",
+                    "integrity": "sha512-old",
+                },
+            },
+        }, indent=2) + "\n", encoding="utf-8")
+        (self.root / "test.py").write_text(
+            "import json, sys\nfrom pathlib import Path\n"
+            "pin = json.loads(Path('package-lock.json').read_text())['packages']['node_modules/example']\n"
+            "sys.exit(pin['version'] != '1.0.1' or Path('fail-test').exists())\n", encoding="utf-8",
+        )
+        for args in (["init", "-q"], ["add", "--", "package.json", "package-lock.json", "test.py"],
+                     ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                      "commit", "-qm", "Fixture"]):
+            subprocess.run(["git", *args], cwd=self.root, check=True)
+        self.command = news.repair_command
+        self.npm = []
+        self.pin_drift = False
+        self.fail_test = False
+        self.artifact_metadata = False
+
+    def commands(self, root, args, **options):
+        if args[0] != "npm":
+            return self.command(root, args, **options)
+        self.npm.append(args)
+        if args[1] == "test":
+            self.assertIn("--if-present=false", args)
+            if self.fail_test:
+                (root / "fail-test").touch()
+            return self.command(root, [sys.executable, "test.py"], **options)
+        if args[1] == "install":
+            self.assertIn("--ignore-scripts", args)
+            self.assertEqual(args[-1], "example@1.0.1")
+            manifest, lock = news.npm_repair_files(root)
+            manifest["dependencies"]["example"] = "1.0.1"
+            lock["packages"][""]["dependencies"]["example"] = "1.0.1"
+            lock["packages"]["node_modules/example"].update(
+                version="1.0.1", resolved="https://registry.npmjs.org/example/-/example-1.0.1.tgz",
+                integrity="sha512-fixed",
+            )
+            if self.artifact_metadata:
+                lock["packages"]["node_modules/example"]["funding"] = {"url": "https://example.invalid/fund"}
+            if self.pin_drift:
+                lock["packages"]["node_modules/other"] = {"version": "2.0.0"}
+            for name, data in (("package.json", manifest), ("package-lock.json", lock)):
+                (root / name).write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        else:
+            self.assertEqual(args[1], "ci")
+            self.assertIn("--ignore-scripts", args)
+        return subprocess.CompletedProcess(args, 0)
+
+    def repair(self):
+        with patch.object(news, "repair_command", side_effect=self.commands), \
+                patch.object(news, "osv_matches", side_effect=[[{"OSV-fixture"}], [set()]]) as matches, \
+                patch.object(news, "osv_fixes", return_value={"example": ["1.0.1"]}):
+            result = news.npm_repair(self.root, "example", "OSV-fixture", "1.0.1")
+            self.assertEqual([call.args for call in matches.call_args_list],
+                             [([("example", "1.0.0")], "npm"), ([("example", "1.0.1")], "npm")])
+            return result
+
+    def test_tests_one_repair_and_leaves_the_checkout_unchanged(self):
+        before = self.command(self.root, [sys.executable, "test.py"], check=False)
+        self.assertEqual(before.returncode, 1)
+        result = self.repair()
+        self.assertEqual([args[1] for args in self.npm], ["install", "ci", "test"])
+        self.assertEqual((result["status"], result["test_exit"], result["tested_repairs"]), ("tested", 0, 1))
+        self.assertRegex(result["patch"], r'(?m)^\+\s+"example": "1\.0\.1"')
+        self.assertEqual(json.loads(self.manifest.read_bytes())["dependencies"]["example"], "1.0.0")
+        self.assertEqual(self.command(self.root, ["git", "status", "--porcelain"], capture=True).stdout, b"")
+
+    def test_does_not_report_a_patch_when_tests_fail(self):
+        self.fail_test = True
+        result = self.repair()
+        self.assertEqual((result["status"], result["tested_repairs"]), ("tests_failed", 0))
+        self.assertNotIn("patch", result)
+
+    def test_repairs_a_nested_project_and_reports_repository_relative_paths(self):
+        project = self.root / "desktop"
+        project.mkdir()
+        subprocess.run(["git", "mv", "--", "package.json", "package-lock.json", "test.py", "desktop"],
+                       cwd=self.root, check=True)
+        subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                        "commit", "-qm", "Nest npm project"], cwd=self.root, check=True)
+        self.root = project
+        result = self.repair()
+        self.assertEqual(result["tested_repairs"], 1)
+        self.assertIn("diff --git a/desktop/package-lock.json b/desktop/package-lock.json", result["patch"])
+
+    def test_requires_a_test_script_even_when_npm_would_skip_it(self):
+        manifest = json.loads(self.manifest.read_bytes())
+        del manifest["scripts"]
+        self.manifest.write_text(json.dumps(manifest), encoding="utf-8")
+        (self.root / ".npmrc").write_text("if-present=true\n", encoding="utf-8")
+        subprocess.run(["git", "add", "--", "package.json", ".npmrc"], cwd=self.root, check=True)
+        subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                        "commit", "-qm", "No test script"], cwd=self.root, check=True)
+        with self.assertRaisesRegex(ValueError, "repair needs a package.json test script"):
+            self.repair()
+        self.assertEqual(self.npm, [])
+
+    def test_refuses_unrelated_dependency_changes_before_running_tests(self):
+        self.pin_drift = True
+        with self.assertRaisesRegex(ValueError, "changed more than the selected dependency pin"):
+            self.repair()
+        self.assertEqual([args[1] for args in self.npm], ["install"])
+
+    def test_allows_metadata_for_the_repaired_package_to_change(self):
+        self.artifact_metadata = True
+        result = self.repair()
+        self.assertEqual(result["tested_repairs"], 1)
+        self.assertIn('"funding"', result["patch"])
 
 
 class AdvisoryTests(unittest.TestCase):

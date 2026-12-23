@@ -133,7 +133,7 @@ impl Hour {
                 "{now} changes landed in an hour, and {then} before"
             ));
         }
-        (share(self) >= 50 && share(before) < 50).then(|| {
+        (self.calls >= 8 && share(self) >= 50 && share(before) < 25).then(|| {
             let (now, then) = (share(self), share(before));
             format!("{now} % of the calls of an hour broke off, and {then} % before")
         })
@@ -165,6 +165,8 @@ struct Record {
     after: Hour,
     measured: bool,
     why: Option<String>,
+    /// The loop that builds it.
+    id: String,
     /// Commits that were not good enough.
     bad: BTreeSet<String>,
 }
@@ -281,7 +283,8 @@ fn excused(state: &Path, before: &Hour, after: &Hour) -> bool {
         || crate::still::events(state).iter().any(elsewhere)
 }
 
-/// Whoever looks after both compares the two hours when it is time.
+/// Compare the two hours when it is time. The shift and the loop both ask for it, so a new
+/// version is never the only one that judges itself.
 pub(crate) fn look(pool: &Pool, state: &Path) -> Result<()> {
     let record = load(state);
     let next = match record.stage {
@@ -295,7 +298,12 @@ pub(crate) fn look(pool: &Pool, state: &Path) -> Result<()> {
     let after = Hour::now(pool, state)?;
     let worse = after.worse(&record.before);
     let excused = worse.is_some() && excused(state, &record.before, &after);
+    let was = (record.stage, record.since, record.not_before);
     change(state, |record| {
+        // The other one was faster.
+        if (record.stage, record.since, record.not_before) != was {
+            return;
+        }
         record.after = after;
         record.measured = true;
         match worse {
@@ -313,6 +321,8 @@ pub(crate) fn event(state: &Path) -> Option<Event> {
     if record.stage != Stage::Back || record.since + HOUR < now() {
         return None;
     }
+    // Somebody who turns it off needs no news of that.
+    let why = record.why.as_deref()?;
     let does = "What it did goes on, and Spool leaves that version out.";
     Some(Event {
         kind: NEWEST.into(),
@@ -323,7 +333,7 @@ pub(crate) fn event(state: &Path) -> Option<Event> {
             ("before", json!(record.before)),
             ("after", json!(record.after)),
         ]),
-        ..Event::new(record.why.as_deref().unwrap_or_default(), does)
+        ..Event::new(why, does)
     })
 }
 
@@ -420,14 +430,25 @@ impl Watch {
 }
 
 pub(super) fn step(p: &Round, watch: &mut Watch) -> Result<()> {
+    let state = p.q.state;
+    let name = p.dir.file_name().unwrap_or_default().to_string_lossy();
     let (Some(switch), Some(ship)) = (&p.program.newest, &p.program.ship) else {
+        let record = load(state);
+        // Somebody took it out of the program of this loop.
+        if record.id == name && !matches!(record.stage, Stage::Rest | Stage::Back) {
+            change(state, |record| {
+                record.why = None;
+                record.turn(Stage::Back);
+            })?;
+        }
         return Ok(());
     };
-    let state = p.q.state;
+    look(p.pool, state)?;
     if let Some((commit, run)) = watch.0.take_if(|(_, run)| run.is_finished()) {
         let built = run.join().unwrap_or_else(|_| Err(anyhow!("it broke off")));
         let (own, before) = (own()?, Hour::now(p.pool, state)?);
         return change(state, |record| {
+            record.id = name.into();
             record.looked = now();
             record.built(built, commit, own, before);
         });
@@ -471,12 +492,7 @@ pub(super) fn step(p: &Round, watch: &mut Watch) -> Result<()> {
         own,
         pool: serde_json::to_value(p.pool)?,
         state: state.to_owned(),
-        id: p
-            .dir
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into(),
+        id: name.into(),
     };
     change(state, |current| current.looked = record.looked)?;
     watch.0 = Some((commit, thread::spawn(move || work.run())));
@@ -671,7 +687,7 @@ fn copy(state: &Path, to: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Hour, activity, json};
+    use super::*;
 
     #[test]
     fn cancelled_calls_do_not_count_as_failures() {
@@ -693,15 +709,56 @@ mod tests {
     }
 
     #[test]
-    fn half_the_calls_fail_where_they_did_not_before() {
-        let hour = |calls, failed| Hour {
+    fn an_hour_is_worse_only_if_chance_is_no_reason() {
+        let hour = |landed, calls, failed| Hour {
+            landed,
             calls,
             failed,
-            ..Hour::default()
+            accounts: 3,
         };
-        assert!(hour(6, 3).worse(&hour(6, 2)).is_some());
-        assert!(hour(6, 3).worse(&hour(6, 3)).is_none());
-        assert!(hour(6, 2).worse(&hour(6, 0)).is_none());
-        assert!(hour(0, 0).worse(&hour(6, 0)).is_none());
+        let worse = |now: Hour, before: Hour| now.worse(&before).unwrap_or_default();
+        let all = "2 changes landed in an hour, and 9 before";
+        assert_eq!(worse(hour(2, 30, 0), hour(9, 30, 0)), all);
+        assert_eq!(worse(hour(5, 30, 0), hour(9, 30, 0)), "");
+        // Few changes come and go by themselves.
+        assert_eq!(worse(hour(0, 30, 0), hour(3, 30, 0)), "");
+        let broke = "60 % of the calls of an hour broke off, and 10 % before";
+        assert_eq!(worse(hour(5, 10, 6), hour(5, 10, 1)), broke);
+        assert_eq!(worse(hour(5, 10, 6), hour(5, 10, 4)), "");
+        assert_eq!(worse(hour(5, 4, 4), hour(5, 10, 0)), "");
+    }
+
+    #[test]
+    fn only_the_programs_whose_place_it_takes_change_and_the_shift_is_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = |name: &str| {
+            let path = dir.path().join(name);
+            fs::write(&path, name).unwrap();
+            path
+        };
+        let [first, old, new, own] = ["first", "old", "new", "own"].map(file);
+        let mut record = Record {
+            to: new.clone(),
+            former: vec![(first.clone(), stamp(&first)), (old.clone(), stamp(&old))],
+            ..Record::default()
+        };
+        let mut aims = |stage: Stage, program: &Path| {
+            record.stage = stage;
+            [true, false].map(|shift| record.aim(program, shift).map(Path::to_owned))
+        };
+        let to = |path: &PathBuf| Some(path.clone());
+        assert_eq!(aims(Stage::Rest, &old), [None, None]);
+        assert_eq!(aims(Stage::Ready, &old), [to(&new), None]);
+        assert_eq!(aims(Stage::Shift, &old), [to(&new), None]);
+        assert_eq!(aims(Stage::Loop, &old), [to(&new), to(&new)]);
+        assert_eq!(aims(Stage::Kept, &first), [to(&new), to(&new)]);
+        assert_eq!(aims(Stage::Kept, &new), [None, None]);
+        assert_eq!(aims(Stage::Back, &new), [to(&old), to(&old)]);
+        assert_eq!(aims(Stage::Back, &old), [None, None]);
+        // Somebody started another build by hand, or put a release in the place of one.
+        assert_eq!(aims(Stage::Kept, &own), [None, None]);
+        let release = File::options().write(true).open(&first).unwrap();
+        release.set_modified(UNIX_EPOCH).unwrap();
+        assert_eq!(aims(Stage::Kept, &first), [None, None]);
     }
 }
