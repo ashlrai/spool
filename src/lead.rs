@@ -195,7 +195,7 @@ fn fleet(data: &Value) -> Value {
         // A computer is called by its address.
         let own = matches!(kind, "Local model" | "Computer");
         accounts.push(json!({
-            "id":a["id"], "name":Some(&a["name"]).filter(|_| !own), "kind":kind, "paid":paid(kind),
+            "id":a["id"], "name":(!own).then_some(&a["name"]), "kind":kind, "paid":paid(kind),
             "about":a["about"], "cost":a["cost"]["says"], "state":a["state"],
             "limits":limits.collect::<Vec<_>>(),
         }));
