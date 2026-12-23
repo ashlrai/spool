@@ -1,7 +1,7 @@
 //! Odd text for the tests of everything that reads what others wrote. A seed
 //! always gives the same text, so what went wrong once goes wrong again.
 use std::{
-    collections::HashMap,
+    collections::HashSet,
     ops::Range,
     sync::{Arc, Mutex, mpsc},
     time::Duration,
@@ -59,7 +59,7 @@ impl Odd {
 
     /// Now and then pieces and bytes in a row. Mostly a valid example with one
     /// to three changes, because that gets further into a reader.
-    pub(crate) fn text(&mut self, valid: &[String]) -> Vec<u8> {
+    pub(crate) fn text<S: AsRef<[u8]>>(&mut self, valid: &[S]) -> Vec<u8> {
         let mut text = Vec::new();
         if self.below(16) == 0 {
             for _ in 0..self.below(12) {
@@ -68,10 +68,10 @@ impl Odd {
             }
             return text;
         }
-        text.extend(self.pick(valid).bytes());
+        text.extend_from_slice(self.pick(valid).as_ref());
         for _ in 0..=self.below(3) {
             let other = self.pick(valid);
-            self.change(&mut text, other.as_bytes());
+            self.change(&mut text, other.as_ref());
         }
         text
     }
@@ -118,32 +118,42 @@ pub(crate) fn word(text: &[u8], at: usize) -> Range<usize> {
 /// Give a reader a lot of odd text. It says whether it took each one. The one
 /// that makes it panic, or never come back, is named. A text that comes up again
 /// keeps its first answer and is not read again.
-pub(crate) fn each(valid: Vec<String>, mut read: impl FnMut(&[u8]) -> bool + Send + 'static) {
+pub(crate) fn each(valid: Vec<String>, read: impl FnMut(&[u8]) -> bool + Send + 'static) {
+    each_from(valid, read);
+}
+
+pub(crate) fn each_from<S: AsRef<[u8]> + Send + 'static>(
+    valid: Vec<S>,
+    mut read: impl FnMut(&[u8]) -> bool + Send + 'static,
+) {
     assert!(!valid.is_empty(), "need at least one valid example");
     let given = Arc::new(Mutex::new(Vec::new()));
     let (done, end) = mpsc::channel();
     let now = given.clone();
     std::thread::spawn(move || {
-        let mut known = HashMap::new();
+        let mut known = HashSet::new();
         let mut give = |text: Vec<u8>| {
-            *known.entry(text).or_insert_with_key(|text| {
-                text.clone_into(&mut now.lock().unwrap());
-                read(text)
-            })
+            if known.contains(&text) {
+                return None;
+            }
+            text.clone_into(&mut now.lock().unwrap());
+            let took = read(&text);
+            known.insert(text);
+            Some(took)
         };
-        if !valid.iter().all(|text| give(text.clone().into())) {
+        if !valid
+            .iter()
+            .all(|text| give(text.as_ref().to_vec()).unwrap_or(true))
+        {
             return done.send(None);
         }
         let mut odd = Odd::new(5);
-        // An example that came out unchanged says nothing about odd text.
-        let new = |text: &Vec<u8>| valid.iter().all(|example| example.as_bytes() != text);
+        let mut took = 0;
         for _ in 0..MANY {
-            give(odd.text(&valid));
+            if give(odd.text(&valid)) == Some(true) {
+                took += 1;
+            }
         }
-        let took = known
-            .iter()
-            .filter(|(text, took)| **took && new(text))
-            .count();
         done.send(Some(took))
     });
     let last = || {

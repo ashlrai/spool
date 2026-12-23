@@ -184,6 +184,37 @@ fn empty_examples_are_refused() {
 }
 
 #[test]
+fn odd_each_does_not_rescan_valid_examples_for_every_seen_text() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    struct Counted {
+        bytes: Vec<u8>,
+        reads: Arc<AtomicUsize>,
+    }
+    impl AsRef<[u8]> for Counted {
+        fn as_ref(&self) -> &[u8] {
+            self.reads.fetch_add(1, Ordering::Relaxed);
+            &self.bytes
+        }
+    }
+    let reads = Arc::new(AtomicUsize::new(0));
+    let valid: Vec<Counted> = (0..64)
+        .map(|i| Counted {
+            bytes: format!("[{i}]").into_bytes(),
+            reads: reads.clone(),
+        })
+        .collect();
+    odd::each_from(valid, |_| true);
+    assert!(
+        reads.load(Ordering::Relaxed) <= 64 + 5 * odd::MANY,
+        "read valid examples {} times",
+        reads.load(Ordering::Relaxed)
+    );
+}
+
+#[test]
 fn second_team_gets_only_missing_cases_and_cannot_replace_the_corpus() {
     let dir = fixture();
     let root = dir.path();
