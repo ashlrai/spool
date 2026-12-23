@@ -3,7 +3,7 @@ import names from './labels.json' with { type:'json' }
 import type { ExecutionTarget, Job, Page, Reading, Snapshot, Uses, Worker } from './types'
 
 // The item in the menu bar reads the same files, so both use the same names.
-/** What the agents are called that `--connect` takes with nothing but a project. */
+/** What the agents of the table are called. Those with workers of our own are in labels.json. */
 export const connectable=Object.fromEntries(agents.flatMap(a=>'kind' in a?[[a.id,a.name]]:[])) as Record<string,string>
 const {meters:labels,...own}: Record<string,Record<string,string>> = names
 const providers={...own.workers,...connectable}
@@ -156,10 +156,10 @@ const answers:Record<string,string>={
 /** What the state of a job means and what to do about it. */
 export function jobSays(s:Snapshot,j:Job){
   if(outdated(s,j))return 'The pool changed after it was added, so nobody takes it.'+(j.pending?'':' Cancel it, and add it again if you still want it.')
-  const {paused}=s.queue,on=running(s)
+  const {paused,hold}=s.queue,on=running(s)
   const again=paused?'It goes on when you allow new work.':on?'It goes on by itself.':'It goes on when you run the queue.'
   switch(j.status){
-    case 'queued':return paused?'It starts when you allow new work.':!on?'It starts when you run the queue.':j.why?named(j.why,s):'It waits for its turn.'
+    case 'queued':return paused?'It starts when you allow new work.':hold&&hold.until>s.as_of?'It starts after the update, in '+until(hold.until,s.as_of)+' at the latest.':!on?'It starts when you run the queue.':j.why?named(j.why,s):'It waits for its turn.'
     case 'paused':return (j.reason==='checkpoint_requested'?'You stopped the queue. ':'No account has room for it now. ')+again
     case 'blocked':return j.reason==='disk_full'?'The computers that could take it have no space left. It goes on once there is room.'
       :j.reason==='no_agent_allowed'?'Nobody who is on may do it. Home says what would help.'
@@ -190,7 +190,7 @@ function waitsFor(s:Snapshot,j:Job):Omit<Wait,'jobs'>{
   }
   if(s.queue.paused||!running(s))return {says:s.queue.paused?'until you allow new work':'until the queue runs'}
   const [,id,text,n,unit]=/^Waits for ([\w-]+), .*? in about ((\d+) (\w+))/.exec(j.why??'')??[], worker=s.actions[id]?.writer??id
-  return id?{says:'for '+workerName(worker),worker,first:{text,seconds:unit==='min'?+n*60:unit==='s'?+n:0}}:{says:j.why?.startsWith('Everyone')?'for a free agent':'in line'}
+  return id?{says:'for '+workerName(worker),worker,first:{text,seconds:unit==='min'?+n*60:unit==='s'?+n:0}}:{says:j.why?.startsWith('Everyone')?'for an agent with room':'in line'}
 }
 /** The jobs that go on by themselves, by what they wait for: the most first, and among each the next one first. */
 export function waiting(s:Snapshot,jobs:Job[]):Wait[]{
@@ -234,7 +234,10 @@ export function blockedBy(s:Snapshot,w:Worker){
   return spent?'quota exhausted in window '+spent:w.blocked??''
 }
 export function workerState(s:Snapshot,id:string,w:Worker){
-  if(jobsOf(s,id).length)return 'Working'
+  return jobsOf(s,id).length?'Working':stateForMore(s,w)
+}
+/** Whether it can take one more call, whatever it works on now. */
+export function stateForMore(s:Snapshot,w:Worker){
   if(w.off)return 'Off'
   const why=blockedBy(s,w)
   // All-in never covers an API that is paid for each call.
@@ -281,7 +284,7 @@ export function leaderRouting(s:Snapshot,chosen:string[]|null){
 }
 export function nextStatus(s:Snapshot){
   const q=s.queue
-  return q.stopping?'Draining':q.paused?'Paused':failing(s)?'Failing':running(s)?(q.counts.running?'Working':'Listening'):'Idle'
+  return q.stopping?'Draining':q.paused?'Paused':q.hold&&q.hold.until>s.as_of?'Updating':failing(s)?'Failing':running(s)?(q.counts.running?'Working':'Listening'):'Idle'
 }
 export const views:Record<Page,string> = { overview:'Home', live:'Live', queue:'Queue', changes:'Changes', agents:'Everything', usage:'Usage', models:'Models', compute:'Compute', integrations:'Connections',
   routes:'Routes', memory:'Shared memory', network:'Network', analytics:'Analytics', spend:'Spend', improve:'Improve', updates:'Updates', community:'Contribute' }

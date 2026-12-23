@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     fs::{self, File},
+    io::Write,
     path::{Path, PathBuf},
     sync::{Arc, Condvar, Mutex},
     time::{Instant, SystemTime},
@@ -736,6 +737,7 @@ impl Room<'_> {
         }
         // Too slow counts as a failure of the check, not of Spool.
         let out = transport::run_logged(command, limit * 1000, file);
+        transport::leave_if_interrupted();
         // For whoever watches. The report follows on stdout.
         let mark = if matches!(out, Ok(true)) {
             "✓"
@@ -744,7 +746,6 @@ impl Room<'_> {
         };
         eprintln!("{mark} {id} {:.1} s", began.elapsed().as_secs_f64());
         if let Err(error) = &out {
-            use std::io::Write;
             let mut file = File::options().append(true).open(log)?;
             writeln!(file, "\nspool: {error}")?;
         }
@@ -893,7 +894,9 @@ impl Kept {
         unreachable!()
     }
 
-    /// The folders that were last laid out more than two days ago.
+    /// The folders nobody laid out for two days. All but the first of a group are from a
+    /// time when several were in use at once, and go after two hours, as in
+    /// adapters/storage.py.
     fn unused(memory: &Path) -> Vec<PathBuf> {
         let inside = |at: &Path| -> Vec<PathBuf> {
             let items = fs::read_dir(at).into_iter().flatten().flatten();
@@ -907,7 +910,8 @@ impl Kept {
             let last = if list.exists() { list } else { lock };
             let at = last.metadata().and_then(|m| m.modified()).ok();
             let age = at.and_then(|at| at.elapsed().ok()).unwrap_or_default();
-            dir.is_dir() && age.as_secs() > 2 * DAY
+            let first = dir.ends_with("0");
+            dir.is_dir() && age.as_secs() > if first { 2 * DAY } else { 2 * 3600 }
         });
         found
     }
@@ -1346,7 +1350,11 @@ fn run_on(
         }
         let seconds = began.elapsed().as_secs_f64();
         if passed {
-            fs::write(room.pass(&key), format!("{}\n", check.id))?;
+            // A half-written pass must not count on the next run.
+            let pass = room.pass(&key);
+            let mut temp = tempfile::NamedTempFile::new_in(pass.parent().unwrap())?;
+            writeln!(temp, "{}", check.id)?;
+            crate::store::replace(temp, &pass)?;
             let habit = Habit {
                 seconds,
                 wide: wide && !check.group.built(),
@@ -1394,7 +1402,7 @@ fn run_on(
                             b.open.clear();
                             b.away.end();
                         }
-                        if b.finished() {
+                        if transport::interrupted() || b.finished() {
                             return;
                         }
                         let free = jobs - b.busy;
@@ -1412,6 +1420,9 @@ fn run_on(
                             break task;
                         }
                         b = away::wait(&changed, b);
+                        if transport::interrupted() {
+                            return;
+                        }
                     };
                     let cores = task.cores(jobs);
                     b.running += 1;
@@ -1519,6 +1530,7 @@ fn run_on(
         }
     });
     let board = board.into_inner().expect("checks");
+    transport::leave_if_interrupted();
     if let Some(error) = board.error {
         return Err(error);
     }
@@ -1675,6 +1687,13 @@ pub(crate) fn home(repo: &Path) -> Result<PathBuf> {
 }
 
 pub fn run(opts: Options, pool: &Path) -> Result<Value> {
+    let _watch = transport::Watch::begin();
+    let out = run_now(opts, pool);
+    transport::leave_if_interrupted();
+    out
+}
+
+fn run_now(opts: Options, pool: &Path) -> Result<Value> {
     let top = transport::project_command(&opts.repo, &["rev-parse", "--show-toplevel"])?;
     let top = transport::run(top, &[], 10_000, 1 << 16)?;
     ensure!(top.success, "not inside a Git repository");
@@ -1728,6 +1747,7 @@ pub fn run(opts: Options, pool: &Path) -> Result<Value> {
         repair(&repo, &memory, |g| ids.contains(g.id.as_str()))?;
     }
     let out = run_all(&repo, opts.commit.as_deref(), None, &memory, jobs, choice)?;
+    transport::leave_if_interrupted();
     if out["status"] == "failed" {
         println!("{}", serde_json::to_string_pretty(&out)?);
         std::process::exit(1);

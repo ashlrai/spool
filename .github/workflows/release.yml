@@ -70,11 +70,12 @@ jobs:
             arch: arm64
             bundle: app
             standalone: ../target/desktop-engine/release/spool
-          - os: macos-26-intel
+          # Built on an Apple chip. Tools stay native; the package is Intel code.
+          - os: macos-latest
             target: x86_64-apple-darwin
-            arch: x64
+            arch: arm64
             bundle: app
-            standalone: ../target/desktop-engine/release/spool
+            standalone: ../target/desktop-engine/x86_64-apple-darwin/release/spool
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             arch: x64
@@ -119,9 +120,17 @@ jobs:
         env:
           TARGET: ${{ matrix.target }}
         run: |
-          rustup toolchain install "stable-$TARGET" --profile minimal
-          rustup default "stable-$TARGET"
-          rustc -vV | tr -d '\r' | grep -Fx "host: $TARGET"
+          HOST="$TARGET"
+          # Intel Mac packages are cross-built with the Apple silicon compiler.
+          if [[ "$TARGET" == x86_64-apple-darwin && "$(uname -m)" == arm64 ]]; then
+            HOST=aarch64-apple-darwin
+          fi
+          rustup toolchain install "stable-$HOST" --profile minimal
+          rustup default "stable-$HOST"
+          rustc -vV | tr -d '\r' | grep -Fx "host: $HOST"
+          if [[ "$HOST" != "$TARGET" ]]; then
+            rustup target add "$TARGET"
+          fi
           # Rust can do without a few functions that only new systems have. Its
           # own linker says so in the file, so that it starts on older ones.
           if [[ "$RUNNER_OS" == Linux ]]; then
@@ -135,7 +144,7 @@ jobs:
         env:
           # Local signatures only. No Developer ID or notarization.
           APPLE_SIGNING_IDENTITY: ${{ runner.os == 'macOS' && '-' || '' }}
-        run: npm run package -- --ci --bundles ${{ matrix.bundle }} -- --locked
+        run: npm run package -- --ci --bundles ${{ matrix.bundle }} ${{ matrix.target == 'x86_64-apple-darwin' && '--target x86_64-apple-darwin' || '' }} -- --locked
         working-directory: target/release-checkout/desktop
       - name: Start the command line on the oldest Linux it is for
         if: runner.os == 'Linux'
@@ -147,29 +156,63 @@ jobs:
         if: runner.os == 'macOS'
         env:
           CLI: ${{ matrix.standalone }}
+          TARGET: ${{ matrix.target }}
         run: |
           test -f "$CLI"
           test ! -L "$CLI"
+          APP=src-tauri/target/release/bundle/macos/Spool.app
+          if [[ "$TARGET" == x86_64-apple-darwin ]]; then
+            APP=src-tauri/target/x86_64-apple-darwin/release/bundle/macos/Spool.app
+          fi
           # The Intel linker can leave the separate Cargo executable unsigned.
-          if [[ "$RUNNER_ARCH" == X64 ]] && ! codesign --display "$CLI" 2>/dev/null; then
+          if [[ "$TARGET" == x86_64-apple-darwin ]] && ! codesign --display "$CLI" 2>/dev/null; then
             codesign --sign - "$CLI"
           fi
           codesign --verify --strict "$CLI"
-          codesign --verify --deep --strict src-tauri/target/release/bundle/macos/Spool.app
+          codesign --verify --deep --strict "$APP"
         working-directory: target/release-checkout/desktop
-      - name: Sign and notarize the Mac app if the maintainer has added the secrets
-        if: runner.os == 'macOS' && inputs.tag
+      # Without a tag there is no environment and so no secret. That signs with a key of its own.
+      - name: Sign the Mac app with what the maintainer has added
+        if: runner.os == 'macOS'
         env:
+          SPOOL_SIGNING_KEY: ${{ secrets.SPOOL_SIGNING_KEY }}
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
           APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
           APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
         run: python -I -S -O release/spool_release.py sign
+      - name: Check that the Intel Mac package is Intel code
+        if: matrix.target == 'x86_64-apple-darwin'
+        env:
+          CLI: ${{ matrix.standalone }}
+        run: |
+          APP=src-tauri/target/x86_64-apple-darwin/release/bundle/macos/Spool.app
+          check() {
+            archs="$(lipo -archs "$1")"
+            test "$archs" = x86_64
+          }
+          check "$CLI"
+          check "$APP/Contents/MacOS/spool-desktop"
+          check "$APP/Contents/MacOS/spool"
+          # Sidecar binaries and dylibs must not sneak in as Apple silicon code.
+          while IFS= read -r -d '' file; do
+            if file "$file" | grep -q 'Mach-O'; then
+              check "$file"
+            fi
+          done < <(find "$APP" -type f -print0)
+        working-directory: target/release-checkout/desktop
+      - name: Make sure Intel programs can run through Rosetta
+        if: matrix.target == 'x86_64-apple-darwin'
+        run: |
+          if ! arch -x86_64 /usr/bin/true; then
+            sudo softwareupdate --install-rosetta --agree-to-license
+          fi
+          arch -x86_64 /usr/bin/true
       - name: Smoke-test both the packaged engine and the standalone executable
         run: python -I -S -O release/spool_release.py stage ${{ matrix.target }}
       - name: Open the packaged app on a clean computer
-        run: python -I -S -O ../tests/desktop_launch.py ${{ matrix.bundle }} --hosted-runner
+        run: python -I -S -O ../tests/desktop_launch.py ${{ matrix.bundle }} --hosted-runner --target ${{ matrix.target }}
         working-directory: target/release-checkout/desktop
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

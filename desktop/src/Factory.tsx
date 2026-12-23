@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { ArrowDown, ArrowRight, ArrowUp, Check, Copy, FileCode, FolderOpen, Gauge, Layers3, Play, Plus, Server, ShieldCheck, Users, X } from 'lucide-react'
 import { commandLine, count, displayName, meterName, running, soloWriters, waitingJobs, workerName } from './model'
 import { CheckRow, Detail, IconButton, Modal, RadioItem, State, WorkerLabel, WorkerNames, ResourceName } from './ui'
+import { Tell } from './Inbox'
 import { mac } from './MacAccess'
 import { Markdown, Phrase } from './Reading'
 import type { App } from './useSpool'
@@ -58,7 +59,7 @@ export function Settings({app}:{app:App}){
         <div className="choiceGrid">{supported.map(id=><CheckRow key={id} title={<ResourceName id={id}>{meterName(id)}</ResourceName>} checked={rolling.includes(id)} disabled={kept} onChange={()=>setRolling(toggle(rolling,id))}/>)}</div>
       </section>}
       {(app.working||kept)&&<p>Stop the active queue before switching its access.</p>}
-      <section className="formSection"><h3>This app</h3><MenuBar app={app}/></section>
+      <section className="formSection"><h3>This app</h3><MenuBar app={app}/><Tell app={app}/></section>
     </div>
     <div className="modalActions"><button className="link" onClick={()=>app.navigate('updates')}>Updates</button><button className="link" onClick={()=>app.navigate('community')}>Contribute</button><span className="push"/>
       <button className="btn" onClick={app.choose} disabled={disabled}><FolderOpen size={15}/>Open another pool</button>
@@ -71,12 +72,13 @@ const options=[
   ['fable','Claude Fable','A Claude plan that counts Fable apart'],
   ['codex','Codex','A ChatGPT plan'],
   ['agy','Google Antigravity','A Google plan'],
-  ['grok','Grok','A Grok plan. Read from its usage page'],
+  ['grok','Grok','A Grok plan'],
   ['devin','Devin CLI','Pro or Max'],
   ['glm','GLM Coding Plan','A Z.ai plan and its key'],
   ['openai','OpenAI credits','A key. The credit is read from its page'],
   ['anthropic','Anthropic credits','A key. The credit is read from its page'],
 ]
+const windows=navigator.platform.startsWith('Win')
 export function NewFactory({app,starter}:{app:App; starter?:StarterProvider}){
   const access=useRef<HTMLDivElement>(null)
   const [name,setName]=useState(starter?starter+'-factory':'my-factory')
@@ -114,7 +116,9 @@ export function NewFactory({app,starter}:{app:App; starter?:StarterProvider}){
   }
   function submit(){
     const track=providers.map(id=>{
-      if(id==='devin')return devinPlan
+      // Windows has no such terminal to read their own screens in.
+      if(id==='devin')return devinPlan==='devin-max'&&!windows?'devin-max-cli':devinPlan
+      if(id==='grok')return windows?id:'grok-cli'
       if(id==='claude')return claudeDual?'claude-cli-dual':'claude-cli'
       return id==='codex'&&dual?'codex-dual':id
     })

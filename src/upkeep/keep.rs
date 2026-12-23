@@ -7,6 +7,7 @@
 use super::{
     Policy, hosts,
     self_update::{VERSION, script},
+    tools,
 };
 use crate::{
     awake::Awake,
@@ -81,6 +82,9 @@ pub(super) struct Place {
     pub to: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub package: Option<String>,
+    /// A person said yes to what macOS asks about the next version.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub agreed: bool,
     /// Compared with the release of its version, and the same.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub exact: bool,
@@ -90,6 +94,9 @@ impl Place {
     /// Whether another try can bring more, before there is a next version.
     pub fn open(&self) -> bool {
         matches!(self.state.as_str(), "ready" | "waiting")
+    }
+    fn asks(&self) -> bool {
+        self.reason.as_deref() == Some("asks_again")
     }
 }
 
@@ -169,7 +176,8 @@ fn look(pool: Option<&Path>) -> Result<()> {
     // Only a factory that somebody works with has other computers to look after.
     let pool = pool.and_then(|pool| pool.canonicalize().ok());
     let pool = pool.filter(|pool| pool.with_file_name(".spool").is_dir());
-    if Record::load(&base).due() || pool.as_ref().is_some_and(|pool| hosts::due(pool)) {
+    let others = |pool: &PathBuf| hosts::due(pool) || tools::due(&pool.with_file_name(".spool"));
+    if Record::load(&base).due() || pool.as_ref().is_some_and(others) {
         start(&base, pool.as_deref())?;
     }
     Ok(())
@@ -453,6 +461,8 @@ pub(super) fn keep(known: Option<(&Pool, &Path)>) -> Value {
     apart("keep");
     let own = pass("due", known);
     let others = known.map(|(pool, state)| hosts::renew(pool, state, false));
+    // Whoever cannot be asked keeps what was known, with its time.
+    let _ = known.map(|(pool, state)| tools::look(pool, state));
     json!({"version":1,"status":own["status"],"spool":own,"computers":others})
 }
 
@@ -476,6 +486,9 @@ pub(super) fn why(reason: &str) -> String {
         "at_work" => "It starts once the agents make a pause",
         "with_app" => "It comes together with the app",
         "homebrew" => "Homebrew brought it, so run brew upgrade spool",
+        "asks_again" => {
+            "macOS asks once more what Spool may read, so install it when you can answer"
+        }
         "gh_required" => {
             "GitHub's command line proves where a release comes from, and it is missing. Get gh from cli.github.com, no sign-in needed"
         }
@@ -561,6 +574,14 @@ pub(super) fn told(place: &Place) -> Option<String> {
     })
 }
 
+/// The version for which macOS will ask what it may read. Until somebody
+/// answers, a new app only hangs, so it comes while a person is here.
+pub fn asks() -> Option<String> {
+    let base = folder().filter(|base| !base.join("off").exists())?;
+    let mut places = Record::load(&base).places.into_values();
+    places.find(Place::asks)?.to
+}
+
 /// The page Updates and `spool upkeep status` begin with this.
 pub(super) fn report(pool: Option<(&Pool, &Path)>) -> Value {
     let base = folder();
@@ -585,10 +606,12 @@ pub(super) fn report(pool: Option<(&Pool, &Path)>) -> Value {
     let answer = answer(on, &record, &computers);
     let here = record.here().filter(|_| on == Some(true));
     let ready = here.filter(|p| p.state == "ready");
+    let agreed = ready.is_some_and(|p| p.agreed);
     let ready = ready.and_then(|p| p.to.clone());
     json!({"answer":answer,"on":on,"version":VERSION,"latest":record.latest,"notes":record.notes,
         "checked_at":record.checked_at,"next_at":record.next_at,"updated":record.updated,
         "works":works,"ready":ready,
+        "agreed":agreed,"asks":asks().is_some(),
         "failed":here.filter(|p| p.state == "failed" || p.reason.as_deref() == Some("did_not_open")).and_then(told),
         "registered":record.places.values().any(|p| p.state == "own"),
         "computers":computers})

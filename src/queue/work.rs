@@ -7,13 +7,15 @@ use crate::{
     Permissions,
     awake::Awake,
     engine::{self, Choice, Desk, Engine, Running, Waits, workers},
-    factories, health, inbox, meter,
+    factories,
+    flow::places::{self, Places},
+    health, inbox, meter,
     models::pick,
     outcomes,
     report::countdown,
     sign_ins,
     storage::Keeper,
-    teammates,
+    teammates, upkeep,
 };
 use std::{
     collections::BTreeSet,
@@ -262,6 +264,7 @@ impl Task {
         if !matches!(mission.family.split('-').next(), Some("improve" | "review")) {
             mission.last_time = crate::trace::last_time(queue.state, &entry.run, &mission, &files);
         }
+        mission.limits = outcomes::limits(queue.state, pool, &mission.family);
         let engine = Engine {
             state: queue.state,
             pool,
@@ -350,7 +353,7 @@ impl Queue<'_> {
         staged: Option<&tempfile::TempDir>,
     ) -> Result<bool> {
         let _lock = self.edit()?;
-        if admission.is_some() && (self.paused()? || self.stopping()?) {
+        if admission.is_some() && (self.paused()? || self.stopping()? || self.holding()?) {
             return Ok(false);
         }
         let current = self.get(&old.id)?;
@@ -973,6 +976,77 @@ impl Drop for Completion<'_> {
     }
 }
 
+/// What each place of an account does at this moment, and why it does nothing. The
+/// jobs under way come with whether no other may begin beside them.
+fn look(
+    queue: &Queue,
+    pool: &Pool,
+    opts: &Options,
+    (active, full): (&[Slot], bool),
+    cache: &Checks,
+    signals: &Signals,
+    terminal: &BTreeSet<String>,
+) -> Result<Vec<(String, &'static str, u64)>> {
+    let mut ledger = Ledger::load(queue.state)?;
+    for slot in active {
+        reserve_projection(queue, &mut ledger, pool, &slot.entry, now());
+    }
+    ledger.full = signals.disks.full();
+    let mut waiting = queue.entries(terminal)?.0;
+    waiting.retain(|e| {
+        matches!(e.status, Status::Queued | Status::Blocked | Status::Paused)
+            && !active.iter().any(|slot| slot.entry.id == e.id)
+    });
+    let waiting = waiting.iter().map(|e| {
+        let blocked = cache.blocked.get(&e.id);
+        // One that already has its team goes on there.
+        let team = e.binding.as_ref().and(e.action.as_ref());
+        let own =
+            team.and_then(|id| Some(&pool.resources.get(&pool.actions.get(id)?.writer)?.group));
+        places::Waiting {
+            groups: match own {
+                Some(group) => Some(vec![group.clone()]),
+                None => blocked.map(|b| b.groups.keys().cloned().collect()),
+            },
+            on_purpose: blocked.is_some_and(|b| b.waits.is_some()),
+        }
+    });
+    let used = pool.actions.values().flat_map(workers);
+    let used = used.filter(|id| health::authorize(pool, &opts.permissions, id).is_ok());
+    let used: BTreeSet<_> = used.collect();
+    let answers = |id: &String| cache.live.get(id).is_none_or(health::Observation::ready);
+    let group = |id: &String| &pool.resources[id].group;
+    let accounts: BTreeSet<_> = used.iter().map(|id| group(id)).collect();
+    // A call can also belong to a run that somebody started by hand.
+    let here = |run: &&String| {
+        let works = || run_dir(queue.state, run).is_ok_and(|dir| crate::activity::alive(&dir));
+        active.iter().any(|slot| slot.entry.run == **run) || works()
+    };
+    let speaking: BTreeSet<_> = used
+        .iter()
+        .filter(|id| answers(id))
+        .map(|id| group(id))
+        .collect();
+    Ok(places::now_do(places::Look {
+        pool,
+        ledger: &ledger,
+        silent: &accounts - &speaking,
+        accounts,
+        running: ledger.pending.keys().filter(here).collect(),
+        waiting: waiting.collect(),
+        paused: queue.paused()?,
+        full,
+    }))
+}
+
+fn take_tools(state: &Path) -> Result<Option<File>> {
+    match upkeep::existing_lease(state)? {
+        Some(file) => Ok(Some(file)),
+        // The first shift on a pool makes the lock, as a call would.
+        None => Ok(Some(upkeep::using_tools(state)?)),
+    }
+}
+
 fn consume(
     queue: &Queue,
     pool: &Pool,
@@ -985,6 +1059,8 @@ fn consume(
     let cancelled = &signals.cancelled;
     let began = Instant::now();
     let (mut stopping, mut pause) = (false, false);
+    // Held together with other shifts, and let go while new jobs wait for an update.
+    let mut tools = take_tools(queue.state)?;
     // Terminal IDs are immutable. Avoid reopening and decoding their
     // receipts twice a second throughout a long-running shift.
     let mut terminal = BTreeSet::new();
@@ -1010,6 +1086,7 @@ fn consume(
     ]
     .map(|p| queue.state.join(p));
     let mut last_saved = [None; 4];
+    let mut record = Places::new(queue.state);
     let mut left = false;
     let mut final_rescan = false;
     let mut finished = 0usize;
@@ -1118,6 +1195,12 @@ fn consume(
             if stopping && active.is_empty() {
                 break;
             }
+            let holding = queue.holding()?;
+            if holding && active.is_empty() && producers.is_empty() {
+                tools = None;
+            } else if !holding && tools.is_none() {
+                tools = take_tools(queue.state)?;
+            }
             let cleaning = signals.disks.cleaning();
             // A new job, a new plan, a changed ledger or room on a disk is worth
             // a look at once.
@@ -1132,6 +1215,7 @@ fn consume(
                 && room(&active) > 0
                 && (!timed || Instant::now() < end)
                 && !queue.paused()?
+                && !queue.holding()?
             {
                 // Windows reset on whole seconds, so always look right then.
                 next_scan = Instant::now() + next_second().min(Duration::from_millis(500));
@@ -1259,6 +1343,7 @@ fn consume(
                         Ok((timed && Instant::now() >= end)
                             || cancelled.load(Ordering::Acquire)
                             || queue.paused()?
+                            || queue.holding()?
                             || queue.stopping()?)
                     };
                     let mut jobs = jobs.into_iter();
@@ -1421,13 +1506,19 @@ fn consume(
                     }
                 }
             }
+            if record.due() || started {
+                // A look that fails now must not end the shift.
+                let jobs = (&active[..], room(&active) == 0);
+                let seen = look(queue, pool, opts, jobs, &cache, signals, &terminal);
+                record.turn(seen.unwrap_or_default());
+            }
             // A drain without an end waits only for room that is being made.
             let over = if timed {
                 Instant::now() >= end
             } else {
                 !(left && cleaning)
             };
-            if active.is_empty() && producers.is_empty() && over {
+            if active.is_empty() && producers.is_empty() && over && !holding {
                 break;
             }
             if !started && let Ok(id) = notices.recv_timeout(Duration::from_millis(75)) {

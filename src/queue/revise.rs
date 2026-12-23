@@ -80,6 +80,14 @@ fn unready(job: &str, status: &Status, first: Option<&str>) -> String {
         "queued" | "blocked" | "paused" | "running" | "uncertain" => {
             format!("To tell its next agent, use `spool queue note {job}`.")
         }
+        "held" => format!(
+            "`spool queue status {job}` names what held it. \
+             `spool queue retry {job}` lets it go on. \
+             Send it back once it is verified."
+        ),
+        "already_passing" => "It already passed its checks and left no change. \
+             Add its mission again under a new ID, with the comment in the goal."
+            .into(),
         "failed" | "cancelled" | "abandoned" => match first {
             Some(first) => format!(
                 "Send {first} back again with `spool queue revise {first} --id NEW`, \
@@ -102,12 +110,22 @@ impl Queue<'_> {
         validate_id(&id)?;
         ensure!(!discover::reserved(&id), "reserved discovery ID");
         let text = notes::clean(&crate::words::heard(text, self.state))?;
-        // A job without a comment never matches, so do not read the change for it.
+        // A taken ID for a different job or comment never matches, so do not read the change for it.
         let taken = self.path(&id);
-        ensure!(
-            !taken.join("receipt.json").exists() || taken.join("revision.json").exists(),
-            "that ID already belongs to a different submission"
-        );
+        if taken.join("receipt.json").exists() {
+            let previous = std::fs::read(taken.join("revision.json"))
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<Revision>(&bytes).ok());
+            let same_text = previous.as_ref().is_some_and(|r| r.text == text);
+            let same_job = self
+                .get(&id)
+                .ok()
+                .is_some_and(|row| serde_json::json!(row)["revises"].as_str() == Some(job));
+            ensure!(
+                same_text && same_job,
+                "that ID already belongs to a different submission"
+            );
+        }
         let entry = self.get(job)?;
         let row = serde_json::json!(entry);
         let first = row["revises"].as_str();

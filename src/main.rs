@@ -9,12 +9,16 @@ mod browser;
 mod checks;
 mod community;
 mod compute;
+mod contribute;
 mod cores;
+mod cost;
+mod credit;
 mod docs;
 mod engine;
 mod factories;
 mod feedback;
 mod fleet;
+mod flow;
 mod hands;
 mod health;
 mod help;
@@ -26,6 +30,7 @@ mod kit;
 mod lab;
 mod lead;
 mod leftover;
+mod map;
 mod mcp;
 mod meter;
 mod models;
@@ -46,6 +51,7 @@ mod quota;
 mod rehearsal;
 mod remote;
 mod report;
+mod rests;
 mod sandbox;
 mod service;
 mod show;
@@ -223,9 +229,11 @@ enum Command {
         #[command(subcommand)]
         command: community::Command,
     },
+    /// Lend your agents to an open project that has jobs for them.
+    Contribute(contribute::Options),
     /// Print the JSON Schema of a pool, a mission or another file.
     Schema {
-        #[arg(value_parser=["pool","mission","plan","discovery","request","reply","experiment","cycle","policy","batch","observation","browser","improvement","checks"])]
+        #[arg(value_parser=["pool","mission","plan","discovery","request","reply","experiment","cycle","policy","batch","observation","browser","improvement","checks","map"])]
         kind: String,
     },
     /// Read usage from a provider's page in Chrome.
@@ -320,6 +328,8 @@ enum Command {
         #[arg(long, requires = "refresh", value_name = "ID", value_delimiter = ',')]
         rolling_return: Vec<String>,
     },
+    /// Say what is left of a credit that ends, as its page shows it.
+    Credit(credit::Options),
     /// Take a usage reading as JSON on stdin.
     Observe {
         /// Reject the input if the pool changed since a collector was provisioned.
@@ -367,6 +377,8 @@ enum Command {
     },
     /// List workers, jobs and what is left of each plan.
     Status(overview::Options),
+    /// Ask what there is, how it hangs together and how it goes.
+    Map(map::Options),
     /// List the factories of this computer, the one at work first.
     Factories(factories::Options),
     /// Ask a worker you choose about this factory. Reads JSON on stdin.
@@ -453,6 +465,11 @@ fn app(cli: Cli) -> Result<Value> {
     }
     if let Command::Schema { kind } = cmd {
         use schemars::schema_for;
+        if kind == "map" {
+            let mut words = map::schema();
+            words["how"] = json!(map::words());
+            return Ok(words);
+        }
         let schema = match kind.as_str() {
             "pool" => schema_for!(Pool),
             "mission" => schema_for!(Mission),
@@ -579,14 +596,27 @@ fn app(cli: Cli) -> Result<Value> {
         | Command::Batch(_)
         | Command::Experiment { .. }
         | Command::Cycle { .. }
+        | Command::Contribute(_)
         | Command::Resume { .. } => true,
         _ => false,
     };
     // Previews and rejected admissions must leave a fresh checkout untouched.
     // Execution also takes a lease at the dispatch boundary on a new pool.
+    // A shift takes this lock itself, so it can let go while it holds new jobs
+    // back for an update.
+    let shift = matches!(
+        &cmd,
+        Command::Queue {
+            command: queue::Command::Work(_)
+        }
+    );
     let lease = if uses_tools {
         kit::renew(path.parent().unwrap(), state);
-        upkeep::existing_lease(state)?
+        if shift {
+            None
+        } else {
+            upkeep::existing_lease(state)?
+        }
     } else {
         None
     };
@@ -602,6 +632,7 @@ fn app(cli: Cli) -> Result<Value> {
             | Command::Batch(_)
             | Command::Experiment { .. }
             | Command::Cycle { .. }
+            | Command::Contribute(_)
             | Command::Resume { .. }
             // A sleeping computer would drop off the phone's network.
             | Command::Remote {
@@ -673,6 +704,9 @@ fn app(cli: Cli) -> Result<Value> {
     if let Command::Improve { action } = cmd {
         return queue::improve::run(&pool, state, action);
     }
+    if let Command::Contribute(options) = cmd {
+        return contribute::run(&options, &pool, state);
+    }
     let forecast = matches!(cmd, Command::Plan { forecast: true, .. });
     let refresh = matches!(cmd, Command::Run { refresh: true, .. });
     let (path, route, permissions, id) = match cmd {
@@ -682,7 +716,9 @@ fn app(cli: Cli) -> Result<Value> {
         Command::Topology(options) => return topology::run(&pool, state, options),
         Command::Providers(options) => return providers::run(&pool, state, options),
         Command::Offers(options) => return offers::run(&pool, state, options),
+        Command::Credit(options) => return credit::run(options, &pool, state),
         Command::Status(options) => return overview::run(&pool, state, options),
+        Command::Map(options) => return map::run(&pool, state, &options),
         Command::Lead(options) => return lead::run(&pool, state, options),
         Command::Doctor { permissions } => {
             return health::doctor(&pool, state, &permissions);
@@ -769,6 +805,8 @@ fn app(cli: Cli) -> Result<Value> {
                     l.off
                         .retain(|id| pool.resources.contains_key(id) && !on.contains(id));
                     l.off.extend(off);
+                    // Whoever switches one on wants it to work now.
+                    l.rests.retain(|id, _| !on.contains(id));
                     Ok(())
                 })?;
             }
@@ -1019,6 +1057,7 @@ fn serve() -> std::process::ExitCode {
             options.table.then_some(overview::table)
         }
         Some(Command::Activity(_)) if person => Some(activity::table),
+        Some(Command::Map(_)) if person => Some(map::text),
         Some(Command::Upkeep { command }) if person && command.tells() => Some(upkeep::text),
         Some(Command::Inbox(_)) if person => Some(inbox::text),
         // These go into a file as they are.

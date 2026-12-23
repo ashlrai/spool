@@ -44,32 +44,33 @@ struct Known {
     tool: Option<&'static str>,
     /// The key its workers cannot do without.
     key: Option<&'static str>,
+    /// It has a computer of its own, and nobody here starts it.
+    persistent: bool,
 }
 
 #[rustfmt::skip]
 static KNOWN: LazyLock<Vec<Known>> = LazyLock::new(|| {
     let mut all = vec![
-        Known { ids: vec!["claude", "fable", "opus", "sonnet", "haiku"], name: "Claude subscription", maker: "Anthropic", mark: "claude-code", tool: Some("Claude Code"), key: None },
-        Known { ids: vec!["claude-duet", "duet"], name: "Claude Duet", maker: "Anthropic", mark: "claude-duet", tool: None, key: None },
-        Known { ids: vec!["chatgpt-dot", "openai-dot", "dot"], name: "OpenAI Dot", maker: "OpenAI", mark: "chatgpt-dot", tool: None, key: None },
-        Known { ids: vec!["codex", "chatgpt"], name: "Codex subscription", maker: "OpenAI", mark: "codex", tool: Some("Codex"), key: None },
-        Known { ids: vec!["antigravity", "agy", "google"], name: "Antigravity", maker: "Google", mark: "antigravity", tool: Some("Antigravity"), key: None },
-        Known { ids: vec!["grok"], name: "Grok subscription", maker: "xAI", mark: "grok", tool: Some("Grok Build"), key: None },
-        Known { ids: vec!["devin", "devin-pro", "devin-max", "devin-included"], name: "Devin", maker: "Cognition", mark: "devin", tool: Some("Devin"), key: None },
-        Known { ids: vec!["glm", "zai"], name: "GLM Lite", maker: "Z.ai", mark: "zai", tool: Some("Claude Code"), key: Some("ZAI_CODING_PLAN_KEY") },
-        Known { ids: vec!["anthropic"], name: "Anthropic organization", maker: "Anthropic", mark: "anthropic", tool: None, key: Some("ANTHROPIC_API_KEY") },
-        Known { ids: vec!["openai"], name: "OpenAI organization", maker: "OpenAI", mark: "openai", tool: None, key: Some("OPENAI_API_KEY") },
-        Known { ids: vec!["xai"], name: "xAI organization", maker: "xAI", mark: "xai", tool: None, key: Some("XAI_API_KEY") },
-        Known { ids: vec!["meta"], name: "Meta Model API", maker: "Meta", mark: "meta", tool: None, key: Some("META_API_KEY") },
-        Known { ids: vec!["openrouter"], name: "OpenRouter", maker: "OpenRouter", mark: "openrouter", tool: None, key: Some("OPENROUTER_API_KEY") },
+        Known { ids: vec!["claude", "fable", "opus", "sonnet", "haiku"], name: "Claude subscription", maker: "Anthropic", mark: "claude-code", tool: Some("Claude Code"), key: None, persistent: false },
+        Known { ids: vec!["codex", "chatgpt"], name: "Codex subscription", maker: "OpenAI", mark: "codex", tool: Some("Codex"), key: None, persistent: false },
+        Known { ids: vec!["antigravity", "agy", "google"], name: "Antigravity", maker: "Google", mark: "antigravity", tool: Some("Antigravity"), key: None, persistent: false },
+        Known { ids: vec!["grok"], name: "Grok subscription", maker: "xAI", mark: "grok", tool: Some("Grok Build"), key: None, persistent: false },
+        Known { ids: vec!["devin", "devin-pro", "devin-max", "devin-included"], name: "Devin", maker: "Cognition", mark: "devin", tool: Some("Devin"), key: None, persistent: false },
+        Known { ids: vec!["glm", "zai"], name: "GLM Lite", maker: "Z.ai", mark: "zai", tool: Some("Claude Code"), key: Some("ZAI_CODING_PLAN_KEY"), persistent: false },
+        Known { ids: vec!["anthropic"], name: "Anthropic organization", maker: "Anthropic", mark: "anthropic", tool: None, key: Some("ANTHROPIC_API_KEY"), persistent: false },
+        Known { ids: vec!["openai"], name: "OpenAI organization", maker: "OpenAI", mark: "openai", tool: None, key: Some("OPENAI_API_KEY"), persistent: false },
+        Known { ids: vec!["xai"], name: "xAI organization", maker: "xAI", mark: "xai", tool: None, key: Some("XAI_API_KEY"), persistent: false },
+        Known { ids: vec!["meta"], name: "Meta Model API", maker: "Meta", mark: "meta", tool: None, key: Some("META_API_KEY"), persistent: false },
+        Known { ids: vec!["openrouter"], name: "OpenRouter", maker: "OpenRouter", mark: "openrouter", tool: None, key: Some("OPENROUTER_API_KEY"), persistent: false },
     ];
     all.extend(agents::ALL.iter().filter(|agent| agent.kind.is_some()).map(|agent| Known {
-        ids: [Some(agent.id.as_str()), agent.program.as_deref()].into_iter().flatten().collect(),
+        ids: [Some(&agent.id), agent.program.as_ref()].into_iter().flatten().chain(&agent.also).map(String::as_str).collect(),
         name: &agent.name,
         maker: agent.maker.as_deref().unwrap_or(&agent.name),
         mark: &agent.mark,
-        tool: Some(&agent.name),
+        tool: (!agent.persistent()).then_some(&agent.name),
         key: None,
+        persistent: agent.persistent(),
     }));
     all
 });
@@ -386,8 +387,9 @@ impl View<'_> {
         let mut limits: Vec<_> = limits.into_iter().map(|(.., row)| row).collect();
         let billing = groups.first().map(|id| pool.groups[*id].billing.as_str());
         let local = billing == Some("local");
+        let persistent = known(id).is_some_and(|(n, _)| KNOWN[n].persistent);
         // Nothing says what is left of a dot, so there is nothing to wait for either.
-        let dot = is(id, "chatgpt-dot") && limits.is_empty();
+        let dot = persistent && !is(id, "claude-duet") && limits.is_empty();
         let nobody = members.is_empty();
         if on.is_empty() && limits.is_empty() && (local || nobody && !dot) {
             return None;
@@ -413,7 +415,7 @@ impl View<'_> {
             let rank = match row["state"].as_str() {
                 // While it has room, it says nothing about what a plan still holds.
                 Some("current") if row["id"] == OWN => 4,
-                Some("current" | "used_up") => 0,
+                Some("current" | "used_up" | "blocked") => 0,
                 Some("ended") if row["id"] == OWN => 0,
                 Some("old") => 1,
                 Some("unread") => 3,
@@ -445,9 +447,13 @@ impl View<'_> {
         let what = what.filter(|_| !local);
         let row = what.map(|(n, _)| &KNOWN[n]);
         let mark = row.map(|k| k.mark);
+        // Somebody told of this credit, so it is there to be used.
+        let entered = windows
+            .iter()
+            .any(|id| self.usage["windows"][*id]["credit"].is_object());
         let needs = |key: &str| {
             let mut all = members.iter();
-            !members.is_empty() && all.all(|(_, r)| r.env.iter().any(|name| name == key))
+            (!nobody || entered) && all.all(|(_, r)| r.env.iter().any(|name| name == key))
         };
         let key = row
             .and_then(|k| k.key)
@@ -483,7 +489,7 @@ impl View<'_> {
         });
         let model = |r: &Resource| r.follow.is_some() || r.argument(|a| a == "--model").is_some();
         let kind = match billing {
-            _ if matches!(mark, Some("claude-duet" | "chatgpt-dot")) => "Persistent agent",
+            _ if persistent => "Persistent agent",
             Some("credit") => "API credit",
             Some("api") => "API key",
             Some("local") if members.iter().any(|(_, r)| model(r)) => "Local model",
@@ -495,10 +501,14 @@ impl View<'_> {
             (_, Some("chatgpt-dot")) => {
                 "Talking to it takes nothing from the limits of ChatGPT. Tasks it starts in Codex or ChatGPT Work do. OpenAI also limits how much it can do in a day, and Spool has no number for that. It works on a computer of its own in the cloud, and OpenAI chooses its models."
             }
-            ("Persistent agent", _) if self.at < DUET_OFFER => {
+            ("Persistent agent", Some("grokbot")) => {
+                "It draws from the week that Grok, Grok Build and Grok Bot share in the X subscription."
+            }
+            ("Persistent agent", Some("devin")) => "It draws from your Devin plan.",
+            (_, Some("claude-duet")) if self.at < DUET_OFFER => {
                 "Its promotional credit is spent before the plan. When it or its 24-hour part is used up, Duet draws from the same Claude plan as chat and Claude Code. What is left at the weekly reset is lost. The offer ends on January 8, 2027."
             }
-            ("Persistent agent", _) => {
+            (_, Some("claude-duet")) => {
                 "When its credit is used up, Duet draws from the same Claude plan as chat and Claude Code. The offer was to end on January 8, 2027."
             }
             ("API credit", _) => {
@@ -522,6 +532,7 @@ impl View<'_> {
                 key.unwrap_or_default()
             ),
             "off" => "It is turned off in the pool file.".into(),
+            _ if entered && nobody => "No agent of this pool uses it.".into(),
             "no_reading" => "Nothing in this pool reads what is left. When a call is refused for that, Spool pauses the account.".into(),
             _ => String::new(),
         };
@@ -572,10 +583,17 @@ impl View<'_> {
         // Until its first use, the day of Duet has no end. Its reading has one soon.
         let waits = id == "duet-day"
             && left == Some(100.0)
-            && end.zip(read).is_some_and(|(end, read)| end - read < HOUR);
+            && end
+                .zip(read)
+                .is_some_and(|(end, read)| end.checked_sub(read).is_some_and(|left| left < HOUR));
         let over = !waits && end.is_some_and(|end| end <= self.at);
+        // What a person read on the page, less what calls cost since.
+        let said = &row["credit"];
+        let blocked = said["blocked_until"].as_u64();
+        let dollars = |key: &str| said[key].as_u64().map(|micro| micro as f64 / 1e6);
         let state = match left {
             _ if over && credit => "ended",
+            _ if blocked.is_some() => "blocked",
             None => "unread",
             // What an old reading said ended with its period.
             Some(_) if over => "started_over",
@@ -584,8 +602,17 @@ impl View<'_> {
             Some(_) if error.is_none() => "current",
             Some(_) => "old",
         };
-        let left = left.filter(|_| matches!(state, "used_up" | "current" | "old"));
+        let left = left.filter(|_| matches!(state, "used_up" | "current" | "old" | "blocked"));
+        let why = said["blocked_by"].as_str().filter(|why| !why.is_empty());
+        let why = why.map(|why| format!("What blocks it: {why}."));
         let note = match error.unwrap_or_default() {
+            _ if state == "blocked" => why.as_deref().unwrap_or("Its provider refuses every call."),
+            _ if state == "ended" && said["monthly"] == true => {
+                "The next one has come. Look on its page and enter it with spool credit."
+            }
+            _ if said["counted"] == true => {
+                "Spool took off what its own calls cost. It cannot see what else used it."
+            }
             _ if waits => "Its 24 hours start with the first use.",
             _ if matches!(window, Window::Rolling { .. }) => "What is used comes back bit by bit.",
             "collector unavailable" => "The last try to read it failed.",
@@ -602,8 +629,10 @@ impl View<'_> {
         json!({
             "id":id,"name":title(groups, id, length(self.pool, id)),"state":state,"percent_left":left,
             "units_left":units,"units":counted.then(|| window.limit()),
-            "resets_at":end.filter(|_| !credit),"ends_at":end.filter(|_| credit),
-            "read_at":read,"tried_at":row["unavailable_at"],
+            "resets_at":blocked.or(end.filter(|_| !credit)),"ends_at":end.filter(|_| credit),
+            "dollars_left":dollars("left_micro_usd"),"dollars":dollars("of_micro_usd"),
+            "estimated":(said["counted"] == true).then_some(true),
+            "read_at":said["said_at"].as_u64().or(read),"tried_at":row["unavailable_at"],
             "lasts_until_reset":gone.map(|gone| gone.is_none()),"runs_out_at":gone.flatten(),
             "counted_by_spool":counted.then_some(true),"note":(!note.is_empty()).then_some(note),
             "help":matches!(state, "old" | "started_over" | "unread").then(|| self.help(id)),
@@ -636,7 +665,7 @@ impl View<'_> {
     }
 }
 
-const OWN: &str = "own";
+pub(crate) const OWN: &str = "own";
 
 /// Spool's own limit for a group.
 fn own(group: &Value) -> Value {

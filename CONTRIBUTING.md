@@ -91,6 +91,7 @@ the files that decide whether a change is right.
 | Desktop interface and native bridge | `desktop/src/`, `desktop/src-tauri/src/`, `desktop/tests/` |
 | Shared context, routing messages and MCP | `src/team/`, `src/mcp.rs`, `adapters/slack_bus.py`, `tests/mcp.rs` |
 | Public challenges and portable examples | `src/community/cases.rs`, `examples/community/`, `tests/community.rs` |
+| Jobs of other projects | `src/contribute.rs`, `tests/contribute.rs` |
 | Pool and mission validation | `src/spec.rs`, `tests/schema.rs` |
 | Which factories there are, and access to each | `src/factories.rs`, `tests/factories.rs`, `desktop/src-tauri/src/bridge/factories.rs` |
 | Routing, execution and verification | `src/engine.rs` |

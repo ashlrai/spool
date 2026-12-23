@@ -491,6 +491,16 @@ def mac_signature(path, *options):
     return "local" if code else "developer_id"
 
 
+def lasts(old, new):
+    """Whether macOS takes the new program for the old one, so that what a person allowed it still holds."""
+    _, said = execute(["/usr/bin/codesign", "-d", "-r-", old], "invalid_os_signature")
+    needs = said.decode().partition("designated => ")[2].strip()
+    require(needs, "invalid_os_signature")
+    code, _ = execute(["/usr/bin/codesign", "--verify", *(["--deep"] if new.is_dir() else []), "--strict",
+                       "-R", "=" + needs, new], "invalid_os_signature", codes=(0, 3))
+    return code == 0
+
+
 def approved(path):
     """Whether Apple notarized this app, so that macOS opens it without asking."""
     # spctl answers 3 when it looked and said no.
@@ -723,6 +733,7 @@ class Installer:
         self.managed = False
         self.newest = None
         self.signature = None
+        self.lasting = True
 
     def probe(self, path, tag, **options):
         self.signature = probe(path, self.kind, self.target, tag, **options)
@@ -762,42 +773,47 @@ class Installer:
             return
         require(regular(self.record).st_size <= 16384, "invalid_state")
         data = parse(self.record.read_bytes())
-        require(data.keys() == self.state.keys() and data["version"] == 1
+        require(isinstance(data, dict) and data.keys() == self.state.keys() and data["version"] == 1
                 and data["kind"] == self.kind, "invalid_state")
-        for key in SLOTS:
-            row = data[key]
-            if row is None:
-                continue
-            tag_version(row["tag"])
-            adopted = row.get("adopted", False)
-            source = row.get("source", False)
-            require(type(adopted) is bool and type(source) is bool
-                    and re.fullmatch("[0-9a-f]{32}", row["slot"])
-                    and type(row["asset_size"]) is int and 0 < row["asset_size"] <= 192 * MIB
-                    and re.fullmatch("[0-9a-f]{64}", row["asset"])
-                    and (key == "staged" or re.fullmatch("[0-9a-f]{64}", row["payload"])),
-                    "invalid_state")
-            if self.kind == "desktop" and key != "staged":
-                require(all(re.fullmatch("[0-9a-f]{64}", row[f])
-                            for f in ("engine_sha256", "desktop_sha256")), "invalid_state")
-            if adopted:
-                require(not source and key != "staged" and self.destination and row["local"] == row["asset"]
-                        and "sha" not in row and "bundle" not in row, "invalid_state")
-                continue
-            require(re.fullmatch("[0-9a-f]{40}", row["sha"])
-                    and type(row["bundle_size"]) is int and 0 < row["bundle_size"] <= 2 * MIB
-                    and re.fullmatch("[0-9a-f]{64}", row["bundle"]), "invalid_state")
-            if source:
-                require(self.kind == "desktop" and self.target == MAC
-                        and re.fullmatch("[0-9a-f]{64}", row["local"]), "invalid_state")
-        pending = data["pending"]
-        if pending is not None:
-            require(self.destination and re.fullmatch("[0-9a-f]{32}", pending["slot"])
-                    and re.fullmatch("[0-9a-f]{64}", pending["payload"]), "invalid_state")
-            if "local_slot" in pending:
-                require((not data["installed"] or data["installed"].get("adopted"))
-                        and re.fullmatch("[0-9a-f]{32}", pending["local_slot"])
-                        and re.fullmatch("[0-9a-f]{64}", pending["local_asset"]), "invalid_state")
+        try:
+            for key in SLOTS:
+                row = data[key]
+                if row is None:
+                    continue
+                require(isinstance(row, dict), "invalid_state")
+                tag_version(row["tag"])
+                adopted = row.get("adopted", False)
+                source = row.get("source", False)
+                require(type(adopted) is bool and type(source) is bool
+                        and re.fullmatch("[0-9a-f]{32}", row["slot"])
+                        and type(row["asset_size"]) is int and 0 < row["asset_size"] <= 192 * MIB
+                        and re.fullmatch("[0-9a-f]{64}", row["asset"])
+                        and (key == "staged" or re.fullmatch("[0-9a-f]{64}", row["payload"])),
+                        "invalid_state")
+                if self.kind == "desktop" and key != "staged":
+                    require(all(re.fullmatch("[0-9a-f]{64}", row[f])
+                                for f in ("engine_sha256", "desktop_sha256")), "invalid_state")
+                if adopted:
+                    require(not source and key != "staged" and self.destination and row["local"] == row["asset"]
+                            and "sha" not in row and "bundle" not in row, "invalid_state")
+                    continue
+                require(re.fullmatch("[0-9a-f]{40}", row["sha"])
+                        and type(row["bundle_size"]) is int and 0 < row["bundle_size"] <= 2 * MIB
+                        and re.fullmatch("[0-9a-f]{64}", row["bundle"]), "invalid_state")
+                if source:
+                    require(self.kind == "desktop" and self.target == MAC
+                            and re.fullmatch("[0-9a-f]{64}", row["local"]), "invalid_state")
+            pending = data["pending"]
+            if pending is not None:
+                require(isinstance(pending, dict) and self.destination
+                        and re.fullmatch("[0-9a-f]{32}", pending["slot"])
+                        and re.fullmatch("[0-9a-f]{64}", pending["payload"]), "invalid_state")
+                if "local_slot" in pending:
+                    require((not data["installed"] or data["installed"].get("adopted"))
+                            and re.fullmatch("[0-9a-f]{32}", pending["local_slot"])
+                            and re.fullmatch("[0-9a-f]{64}", pending["local_asset"]), "invalid_state")
+        except (KeyError, TypeError) as error:
+            raise Stop("invalid_state") from error
         require(data["target"] == self.target, "other_computer")
         self.state = data
         active = data["installed"]
@@ -901,7 +917,7 @@ class Installer:
             self.discard(old)
         return self.managed
 
-    def check_local_package(self, package, tag, expected=None, development=True):
+    def check_local_package(self, package, tag, expected=None, development=True, old=None):
         inspect_package(package, self.target, tag[1:])
         with tempfile.TemporaryDirectory(dir=package.parent) as tmp:
             output = Path(tmp)
@@ -910,6 +926,8 @@ class Installer:
             payload = fingerprint(path)
             require(expected is None or payload == expected, "digest_mismatch")
             self.probe(path, tag, development=development)
+            if old:
+                self.lasting = lasts(old, path)
             require(payload == fingerprint(path), "digest_mismatch")
             return payload
 
@@ -1025,7 +1043,10 @@ class Installer:
             row["payload"] = original
             if app:
                 row.update(engine_sha256=checksum, desktop_sha256=desktop_checksum)
-            self.save(installed=row)
+            staged = self.state["staged"]
+            keep = staged if staged and tag_version(staged["tag"]) > tag_version(row["tag"]) else None
+            self.save(installed=row, staged=keep)
+            self.discard(staged)
             self.managed = True
             return self.result("adopted", row, path)
         finally:
@@ -1174,8 +1195,9 @@ class Installer:
                 installed.update(engine_sha256=digest(nested / "spool"),
                                  desktop_sha256=digest(nested / "spool-desktop"))
             self.save(installed=installed, previous=None if rollback else old, pending=None,
-                      # A local replacement is always newer than the staged release.
-                      staged=staged if rollback or adopted and not replacement else None)
+                      # Keep a staged release only if it can still be installed later.
+                      staged=staged if rollback or adopted and not replacement
+                      and staged and tag_version(staged["tag"]) > tag_version(row["tag"]) else None)
             self.managed = True
             self.discard(old if rollback else previous)
             self.discard(staged)
@@ -1479,6 +1501,7 @@ class Keeper:
             self.save(reason="unsupported_platform", next_at=int(time.time()) + self.EVERY)
             return self.report("unsupported")
         self.ends = self.ENDS.get(when, 0)
+        self.asked = when == "now"
         with exclusive(self.base / "auto.lock", 120 if when == "finish" else 0):
             self.load()
             now = int(time.time())
@@ -1486,9 +1509,9 @@ class Keeper:
             waits = any(row.get("state") == "ready" for row in places.values())
             # A clock that was set back must not keep this waiting for long.
             due = not now < self.data.get("next_at", 0) <= now + 2 * self.EVERY
-            if not (when in ("now", "sent") or due and when != "finish" or waits and when != "due"):
+            if not (when in ("now", "check", "sent") or due and when != "finish" or waits and when != "due"):
                 return self.report("not_due")
-            if when == "now":
+            if when in ("now", "check"):
                 for row in places.values():
                     row.pop("tries", None)
                 self.data.update(held=None, held_for=None)
@@ -1610,7 +1633,7 @@ class Keeper:
         newest = (staged if (self.fresh or PARCEL) and staged and staged["tag"] == "v" + number
                   else published(kind, self.target, source=source))
         require(newest and newest["tag"] == "v" + number, "tag_mismatch")
-        known = bool(staged and staged["slot"] == old.get("slot")
+        known = bool(staged and staged["slot"] == old.get("slot") and old["version"] == row["version"]
                      and all(staged.get(key) == value for key, value in newest.items()))
         # What was checked and only waits is checked again when it is exchanged.
         if not known:
@@ -1619,10 +1642,17 @@ class Keeper:
             if kind == "desktop" and app.destination:
                 # An app only ends for an exchange that has been tried beside it.
                 app.check_local_package(app.package(staged), "v" + number,
-                                        development=source or not approved(path))
-        row["slot"] = staged["slot"]
+                                        development=source or not approved(path), old=path)
+            elif self.target in MAC_CPU and any(self.home.glob("Library/LaunchAgents/ai.ashlr.spool.*.plist")):
+                # What the system starts asks for itself. Elsewhere the terminal or the app has the permission.
+                app.lasting = lasts(path, app.package(staged))
+        asks = old.get("asks") if known else not app.lasting
+        row.update(slot=staged["slot"], asks=asks, agreed=bool(asks and (self.asked or known and old.get("agreed"))))
         if app.destination is None and self.target in DEB_ARCH:
             return {**row, "state": "manual", "reason": "package", "package": str(app.package(staged))}
+        if asks and not row["agreed"]:
+            # Until somebody answers macOS, the new one would only hang.
+            return {**row, "state": "manual", "reason": "asks_again"}
         ready = {**row, "state": "ready", "reason": "in_use"}
         # An older app has the command line do this when it ends.
         if self.ends and in_use(path) and self.app in (None, path):
@@ -1766,7 +1796,7 @@ def main():
         parser.add_argument("action", choices=("check", "stage", "build", "adopt", "replace-local", "install",
                                                "rollback", "recover", "status", "keep", "look", "pack", "receive"))
         parser.add_argument("--kind", choices=("cli", "desktop"))
-        parser.add_argument("--when", choices=("due", "pause", "now", "finish"), default="due")
+        parser.add_argument("--when", choices=("due", "pause", "now", "check", "finish"), default="due")
         parser.add_argument("--registered", action="append", choices=("cli", "desktop"), default=[])
         parser.add_argument("--peers", action="store_true")
         parser.add_argument("--failed", action="store_true")

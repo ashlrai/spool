@@ -187,9 +187,10 @@ pub enum Request {
     },
     /// The page stands where it stood before a restart.
     Resumed {},
-    /// Whether Spool keeps itself up to date on this computer.
+    /// Whether Spool keeps itself up to date on this computer. Without `on` a
+    /// person is here now and wants what waits for that.
     UpdateItself {
-        on: bool,
+        on: Option<bool>,
     },
     Switch {
         worker: String,
@@ -398,6 +399,12 @@ pub enum Request {
     Always {
         kind: String,
         on: bool,
+    },
+    /// See or choose when this person is told that something waits.
+    Tell {
+        about: Option<String>,
+        quiet: Option<String>,
+        app: Option<bool>,
     },
     Revise {
         id: String,

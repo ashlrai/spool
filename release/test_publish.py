@@ -48,6 +48,7 @@ class PublishTests(unittest.TestCase):
         self.rows, self.merges, self.out, self.building = [], [], [], None
         self.stop = self.refused = None
         self.missed = False
+        self.unread = ""
         self.since = "src/main.rs"
         # The website and Homebrew know the last release, unless a test says something else.
         with patch.multiple(publish, ROOT=self.root, commit=lambda title, files, change: change(),
@@ -128,6 +129,8 @@ class PublishTests(unittest.TestCase):
                 self.head = argv[-1]
             if argv[1] == "commit":
                 self.head = "c" * 40
+            if argv[1] == "log":
+                return self.unread
             if argv[1] == "diff":
                 return "" if self.tags.get(argv[3]) == self.head else self.since
             if argv[1] == "ls-remote":
@@ -188,6 +191,18 @@ class PublishTests(unittest.TestCase):
         self.merges = [NEW, OLD]
         self.assertEqual(self.run_all()[3], f"v{self.now}")
         self.assertEqual([d for d in self.did if "git tag -m" in d], [f"git tag -m Spool v{self.now} v{self.now} {OLD}"])
+
+    def test_what_no_judge_has_read_yet_is_not_released(self):
+        self.unread = "abc1234"
+        with patch.dict(publish.os.environ, SPOOL_COMMIT=OLD):
+            self.assertIsNone(self.run_all())
+            self.assertFalse(any("git tag -m" in d for d in self.did))
+            # What was begun goes out, whatever came in since.
+            self.tags = {f"v{self.now}": NEW}
+            self.assertEqual(self.run_all()[3], f"v{self.now}")
+        self.did, self.rows, self.tags = [], [], {}
+        # Whoever starts it by hand decides that alone.
+        self.assertEqual(self.run_all()[3], f"v{self.now}")
 
     def test_a_release_lists_its_worker_and_its_fence_once(self):
         """Later versions replace them on other computers, and no change in between has to say so."""
@@ -645,6 +660,15 @@ class PublishTests(unittest.TestCase):
         kept = self.brew()
         publish.bump(self.root, "9.8.7")
         self.assertEqual(self.brew(), kept)
+
+    def test_an_incomplete_draft_says_to_delete_it_and_run_again(self):
+        tag = f"v{self.now}"
+        draft = self.draft(tag)
+        draft["assets"].pop()
+        self.rows, self.tags = [draft], {tag: NEW}
+        with self.assertRaisesRegex(publish.ReleaseError, "Delete the draft and run this again"):
+            self.run_all()
+        self.assertEqual(self.out, [])
 
 
 if __name__ == "__main__":

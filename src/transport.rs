@@ -19,6 +19,43 @@ pub(crate) use unix::ended;
 #[cfg(windows)]
 pub(crate) use windows::{ended, wait_stdio};
 
+/// While `spool check` runs, Ctrl-C and SIGTERM end every command it started.
+pub(crate) struct Watch;
+
+impl Watch {
+    pub(crate) fn begin() -> Self {
+        #[cfg(unix)]
+        unix::watch();
+        Self
+    }
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        unix::unwatch();
+    }
+}
+
+pub(crate) fn interrupted() -> bool {
+    #[cfg(unix)]
+    {
+        unix::interrupted()
+    }
+    #[cfg(windows)]
+    {
+        false
+    }
+}
+
+/// Leave with the code a shell expects, if a signal asked `spool check` to stop.
+pub(crate) fn leave_if_interrupted() {
+    #[cfg(unix)]
+    if let Some(code) = unix::interrupt_code() {
+        std::process::exit(code);
+    }
+}
+
 // Use the standard local installer name when generating commands. Literal
 // commands supplied by operators, including SSH argv, are never rewritten.
 pub const PYTHON: &str = if cfg!(windows) { "python" } else { "python3" };
@@ -217,16 +254,15 @@ pub(crate) fn holder(argv: &[String], pass_env: &[String]) -> Result<Command> {
 pub fn worker(
     r: &crate::spec::Resource,
     request: Option<(&[u8], u64)>,
-    steps: Option<(std::path::PathBuf, crate::trace::Hear)>,
+    ear: Option<crate::trace::Ear>,
     hands: Option<String>,
 ) -> Result<Output> {
     let mut argv = vec![];
     let mut env = r.env.clone();
     if let Some(alias) = &r.host {
         argv = ssh(alias);
-        if steps.is_some() {
-            argv.insert(1, format!("-oSendEnv={}", crate::trace::ASK));
-        }
+        let asks = ear.iter().flat_map(crate::trace::Ear::asks);
+        argv.splice(1..1, asks.map(|name| format!("-oSendEnv={name}")));
         env = SSH_ENV.map(String::from).to_vec();
     }
     argv.extend(crate::models::command(r)?);
@@ -251,20 +287,22 @@ pub fn worker(
     if let Some(hands) = hands {
         command.env("SPOOL_APPS", hands);
     }
-    let Some((steps, hear)) = steps else {
+    let Some(ear) = ear else {
         return watch(command, input, timeout_ms, limit, None);
     };
     let (told, tells) = {
         let _turn = turn();
         std::io::pipe()?
     };
-    command.env(crate::trace::ASK, "1").stderr(tells);
+    command
+        .envs(ear.asks().map(|name| (name, "1")))
+        .stderr(tells);
     let here = r.computer() == Some(crate::fleet::LOCAL);
-    let note = here.then(|| steps.with_extension("group"));
+    let note = here.then(|| ear.path.with_extension("group"));
     if let Some(folder) = note.as_ref().and_then(|note| note.parent()) {
         std::fs::create_dir_all(folder)?;
     }
-    let all_read = crate::trace::record(told, steps, crate::trace::secrets(r), hear);
+    let all_read = crate::trace::record(told, ear, crate::trace::secrets(r));
     let out = watch(command, input, timeout_ms, limit, note.as_deref());
     // Its last steps may still be in the pipe. A program it left behind can
     // hold the pipe open, so do not wait for long.
@@ -356,7 +394,7 @@ pub fn invoke_git(
     run(cmd, input, timeout_ms, limit)
 }
 
-fn git_null() -> &'static str {
+pub(crate) fn git_null() -> &'static str {
     if cfg!(windows) { "NUL" } else { "/dev/null" }
 }
 

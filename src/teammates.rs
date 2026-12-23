@@ -2,6 +2,7 @@
 //! starts none of them, and nobody can ask them how they are. So it says only what
 //! they left themselves: a branch, a pull request, a signed comment or a file.
 use crate::{
+    agents,
     queue::improve::{Hub, line},
     show,
     spec::{Map, Pool, identifier, read},
@@ -47,6 +48,12 @@ pub struct Teammate {
     /// What it is: claude-duet, chatgpt-dot, instinct, grok-bot, devin-bot or another word.
     #[schemars(regex(pattern = "^[A-Za-z0-9_-]{1,96}$"))]
     pub kind: String,
+    /// What people read. Without this it is the name of its kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    /// Its picture, by the name of one in the catalog of the app.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mark: Option<String>,
     /// The repository on GitHub that it works on, as OWNER/REPO.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     project: Option<String>,
@@ -62,6 +69,13 @@ impl Teammate {
     pub fn validate(&self, name: &str) -> Result<()> {
         identifier(name)?;
         identifier(&self.kind)?;
+        self.mark.as_deref().map_or(Ok(()), identifier)?;
+        ensure!(
+            self.name
+                .as_ref()
+                .is_none_or(|n| line(n, 60) == *n && !n.is_empty()),
+            "the name of teammate {name} has to be one line of at most 60 letters"
+        );
         // These go into a question to GitHub, so they hold nothing that could end a word.
         let word = |s: &str| {
             let plain = |b: u8| b.is_ascii_alphanumeric() || b"-_.".contains(&b);
@@ -142,7 +156,7 @@ impl Seen {
             _ if !since(WEEK) => "unseen",
             Some(sign) if sign.asks.is_some() => "waits",
             _ if !self.open.is_empty() && since(DAY) => "working",
-            _ => "free",
+            _ => "idle",
         }
     }
 }
@@ -341,8 +355,10 @@ pub fn view(pool: &Pool, state: &Path, at: u64) -> Value {
         let none = Seen::default();
         let seen = all.get(name).filter(|seen| seen.of == *of).unwrap_or(&none);
         let last = seen.last.as_ref();
+        let known = agents::ALL.iter().find(|agent| agent.id == of.kind);
         let row = json!({
-            "kind":of.kind,"state":seen.state(at),"seen_at":last.map(|l| l.at),"seen":last.map(|l| &l.what),
+            "kind":of.kind,"name":of.name.as_ref().or(known.map(|k| &k.name)),
+            "mark":of.mark.as_ref().or(known.map(|k| &k.mark)),"state":seen.state(at),"seen_at":last.map(|l| l.at),"seen":last.map(|l| &l.what),
             "url":last.and_then(|l| l.url.as_ref()),"asks":last.and_then(|l| l.asks.as_ref()),
             "open":seen.open,"checked_at":seen.checked_at,"failed":seen.failed,
         });

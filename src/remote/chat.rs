@@ -287,7 +287,13 @@ fn settings(service: Service, state: &Path) -> Result<Option<Settings>> {
 }
 
 fn link(service: Service, state: &Path) -> Result<Value> {
-    let settings = settings(service, state)?.context("connect this service first")?;
+    let settings = settings(service, state)?.with_context(|| {
+        format!(
+            "{} is not connected yet. Run `spool remote chat add {}` first",
+            service.title(),
+            service.id()
+        )
+    })?;
     let (code, expires_at) = invite(state, None)?;
     // Telegram and mail can carry the code themselves, so it is one tap.
     let link = match service {
@@ -718,6 +724,8 @@ fn status_text(state: &Value) -> String {
     };
     if queue["paused"] == true {
         text += "\nThe queue is paused. Send “resume” to continue";
+    } else if queue["hold"]["until"].as_u64().is_some() {
+        text += "\nNew jobs wait while a program is updated";
     } else if queue["stopping"] == true {
         text += "\nStopping after the current step";
     }

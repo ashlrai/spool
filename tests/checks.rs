@@ -2,7 +2,14 @@
 //! those very files. It never touches the repository it reads.
 #![cfg(unix)]
 use serde_json::{Value, json};
-use std::{fs, os::unix::fs::PermissionsExt, path::Path, process::Command, thread, time::Duration};
+use std::{
+    fs,
+    os::unix::fs::PermissionsExt,
+    path::Path,
+    process::{Child, Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
 
 struct Repo(tempfile::TempDir);
 
@@ -85,6 +92,81 @@ impl Repo {
         let rows = said["run"].as_array().unwrap().iter();
         rows.map(|r| r["id"].as_str().unwrap().to_owned()).collect()
     }
+    fn start(&self, args: &[&str]) -> Child {
+        Command::new(env!("CARGO_BIN_EXE_spool"))
+            .arg("check")
+            .args(args)
+            .current_dir(self.root())
+            .env("PATH", self.path())
+            .env("XDG_CACHE_HOME", self.0.path().join("cache"))
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap()
+    }
+    fn hold(&self) -> String {
+        format!(
+            "echo $$ > '{0}/leader.pid'\nsleep 60 &\necho $! > '{0}/child.pid'\ntest -e '{0}/go' && exit 0\nwait\n",
+            self.0.path().display()
+        )
+    }
+    fn memory(&self) -> std::path::PathBuf {
+        fs::read_dir(self.0.path().join("cache/spool/checks"))
+            .unwrap()
+            .last()
+            .unwrap()
+            .unwrap()
+            .path()
+    }
+}
+
+fn pid(path: &Path) -> i32 {
+    let began = Instant::now();
+    loop {
+        if let Ok(text) = fs::read_to_string(path)
+            && let Ok(pid) = text.trim().parse()
+        {
+            return pid;
+        }
+        assert!(
+            began.elapsed() < Duration::from_secs(10),
+            "missing {}",
+            path.display()
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn alive(pid: i32) -> bool {
+    // SAFETY: signal 0 only asks whether the process is there.
+    unsafe { libc::kill(pid, 0) == 0 }
+}
+
+fn stop(child: &mut Child, signal: i32) {
+    // SAFETY: no pointer, and the child is not reaped yet.
+    unsafe { libc::kill(child.id() as i32, signal) };
+}
+
+fn ended(child: &mut Child) -> i32 {
+    let began = Instant::now();
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            return status.code().unwrap_or(1);
+        }
+        assert!(
+            began.elapsed() < Duration::from_secs(5),
+            "Spool is still running"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn gone(leader: i32, child: i32) {
+    let began = Instant::now();
+    while (alive(leader) || alive(child)) && began.elapsed() < Duration::from_secs(2) {
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!alive(leader) && !alive(child), "a check is still running");
 }
 
 fn each() -> Value {
@@ -361,7 +443,17 @@ fn a_shared_build_runs_once_and_sees_only_real_changes() {
     let gone = memory.with_file_name("gone");
     fs::create_dir_all(gone.join("built")).unwrap();
     fs::rename(&old, gone.join("built/retired")).unwrap();
+    // Of builds that were in use at once, only the first stays when it is quiet again.
+    let busy = gone.join("built/busy");
+    for n in ["0", "1"] {
+        fs::create_dir_all(busy.join(n)).unwrap();
+        let list = fs::File::create(busy.join(n).with_extension("json")).unwrap();
+        let hours = std::time::Duration::from_secs(3 * 3600);
+        list.set_modified(std::time::SystemTime::now() - hours)
+            .unwrap();
+    }
     assert!(repo.check(&["--all"]).0);
+    assert!(busy.join("0").exists() && !busy.join("1").exists());
     let left = fs::read_dir(gone.join("built/retired")).unwrap();
     let left: Vec<_> = left.map(|item| item.unwrap().file_name()).collect();
     assert_eq!(left, ["0.lock"]);
@@ -1135,4 +1227,111 @@ fn a_first_plan_for_uv_and_poetry_runs_their_workflow_checks() {
         plan.contains("\"fix\": [\"uv\", \"run\", \"ruff\", \"format\"]"),
         "{plan}"
     );
+}
+
+fn holding(repo: &Repo) {
+    repo.write("hold.sh", &repo.hold());
+}
+
+#[test]
+fn ctrl_c_ends_the_check_and_what_it_started() {
+    let repo = Repo::new(
+        json!([{"id":"hold","run":["sh","hold.sh"],"needs":["hold.sh"],"seconds":60}]),
+        &[],
+    );
+    holding(&repo);
+    let mut spool = repo.start(&["--jobs", "1"]);
+    let (leader, child) = (
+        pid(&repo.0.path().join("leader.pid")),
+        pid(&repo.0.path().join("child.pid")),
+    );
+    stop(&mut spool, libc::SIGINT);
+    assert_eq!(ended(&mut spool), 130);
+    gone(leader, child);
+}
+
+#[test]
+fn a_kill_ends_the_check_and_what_it_started() {
+    let repo = Repo::new(
+        json!([{"id":"hold","run":["sh","hold.sh"],"needs":["hold.sh"],"seconds":60}]),
+        &[],
+    );
+    holding(&repo);
+    let mut spool = repo.start(&["--jobs", "1"]);
+    let (leader, child) = (
+        pid(&repo.0.path().join("leader.pid")),
+        pid(&repo.0.path().join("child.pid")),
+    );
+    stop(&mut spool, libc::SIGTERM);
+    assert_eq!(ended(&mut spool), 143);
+    gone(leader, child);
+}
+
+#[test]
+fn ctrl_c_ends_what_writing_a_plan_started() {
+    let repo = Repo::plain(&[("Makefile", "test:\n\tsh hold.sh\n")]);
+    holding(&repo);
+    let mut spool = repo.start(&["--write"]);
+    let (leader, child) = (
+        pid(&repo.0.path().join("leader.pid")),
+        pid(&repo.0.path().join("child.pid")),
+    );
+    stop(&mut spool, libc::SIGINT);
+    assert_eq!(ended(&mut spool), 130);
+    gone(leader, child);
+    assert!(!repo.root().join("checks.json").exists());
+}
+
+#[test]
+fn a_second_ctrl_c_does_not_wait() {
+    let repo = Repo::new(
+        json!([{"id":"hold","run":["sh","hold.sh"],"needs":["hold.sh"],"seconds":60}]),
+        &[],
+    );
+    holding(&repo);
+    let mut spool = repo.start(&["--jobs", "1"]);
+    let (leader, child) = (
+        pid(&repo.0.path().join("leader.pid")),
+        pid(&repo.0.path().join("child.pid")),
+    );
+    stop(&mut spool, libc::SIGINT);
+    stop(&mut spool, libc::SIGINT);
+    let code = ended(&mut spool);
+    assert!(code == 130 || code == 128 + libc::SIGINT, "{code}");
+    gone(leader, child);
+}
+
+#[test]
+fn after_ctrl_c_the_next_check_starts_and_what_passed_still_counts() {
+    let repo = Repo::new(
+        json!([
+            {"id":"hold","run":["sh","hold.sh"],"needs":["hold.sh"],"seconds":60},
+            {"id":"quick","run":["true"],"needs":["hold.sh"]}
+        ]),
+        &[],
+    );
+    holding(&repo);
+    let mut spool = repo.start(&["--jobs", "1"]);
+    let (leader, child) = (
+        pid(&repo.0.path().join("leader.pid")),
+        pid(&repo.0.path().join("child.pid")),
+    );
+    stop(&mut spool, libc::SIGINT);
+    assert_eq!(ended(&mut spool), 130);
+    gone(leader, child);
+    let memory = repo.memory();
+    for item in fs::read_dir(memory.join("passed")).unwrap() {
+        let text = fs::read_to_string(item.unwrap().path()).unwrap();
+        assert_eq!(text, "quick\n");
+    }
+    if memory.join("habits.json").exists() {
+        let _: Value =
+            serde_json::from_slice(&fs::read(memory.join("habits.json")).unwrap()).unwrap();
+    }
+    fs::write(repo.0.path().join("go"), "").unwrap();
+    let began = Instant::now();
+    let (ok, said) = repo.check(&[]);
+    assert!(ok, "{said}");
+    assert!(began.elapsed() < Duration::from_secs(10), "{said}");
+    assert_eq!((&said["known"], &said["ran"]), (&json!(1), &json!(1)));
 }

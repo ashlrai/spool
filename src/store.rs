@@ -64,36 +64,32 @@ pub(crate) fn spread<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Syn
     done.into_iter().flat_map(|(_, rows)| rows).collect()
 }
 
-/// This person's own Spool folder, shared by every project. Private, like all
-/// that Spool writes.
-pub(crate) fn home() -> Result<PathBuf> {
+fn user_dir(xdg: &str, win: &str, fallback: &str) -> Result<PathBuf> {
     use std::env::var_os;
-    let base = if let Some(dir) = var_os("XDG_CONFIG_HOME") {
+    let base = if let Some(dir) = var_os(xdg) {
         PathBuf::from(dir)
     } else if cfg!(windows) {
-        PathBuf::from(var_os("APPDATA").context("APPDATA is not set")?)
+        PathBuf::from(var_os(win).with_context(|| format!("{win} is not set"))?)
     } else {
-        PathBuf::from(var_os("HOME").context("HOME is not set")?).join(".config")
+        PathBuf::from(var_os("HOME").context("HOME is not set")?).join(fallback)
     };
     Ok(base.join("spool"))
 }
 
+/// This person's own Spool folder, shared by every project. Private, like all
+/// that Spool writes.
+pub(crate) fn home() -> Result<PathBuf> {
+    user_dir("XDG_CONFIG_HOME", "APPDATA", ".config")
+}
+
 /// Where Spool keeps what it can make again, for every project of this person.
 pub(crate) fn cache() -> Result<PathBuf> {
-    use std::env::var_os;
-    let base = if let Some(dir) = var_os("XDG_CACHE_HOME") {
-        PathBuf::from(dir)
-    } else if cfg!(windows) {
-        PathBuf::from(var_os("LOCALAPPDATA").context("LOCALAPPDATA is not set")?)
+    let fallback = if cfg!(target_os = "macos") {
+        "Library/Caches"
     } else {
-        let home = PathBuf::from(var_os("HOME").context("HOME is not set")?);
-        home.join(if cfg!(target_os = "macos") {
-            "Library/Caches"
-        } else {
-            ".cache"
-        })
+        ".cache"
     };
-    Ok(base.join("spool"))
+    user_dir("XDG_CACHE_HOME", "LOCALAPPDATA", fallback)
 }
 
 pub fn save<T: Serialize>(path: &Path, value: &T) -> Result<()> {
@@ -270,9 +266,15 @@ pub struct Ledger {
     /// Tools and keys that nobody can work with until somebody signs in again.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub signed_out: crate::sign_ins::AllEnded,
+    /// When a slow source was read last, and why that failed.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub asked: Map<(u64, Option<String>)>,
     /// Which version of a tool did a made-up job last, and who did not understand it.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub rehearsed: crate::rehearsal::AllRehearsed,
+    /// Workers whose last calls broke off. See `rests`.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub rests: Map<crate::rests::Rest>,
     /// Computers without room on their disk. Only a running shift knows them.
     #[serde(skip)]
     pub full: std::collections::BTreeSet<String>,
@@ -578,6 +580,10 @@ impl Ledger {
                 crate::sign_ins::may(self, pool, key, at),
                 "nobody is signed in for {key}"
             );
+            if let Some(rest) = crate::rests::until(self, key, at) {
+                let (calls, until) = (rest.calls, clock(rest.until, at));
+                anyhow::bail!("{key} rests until {until}, its last {calls} calls broke off");
+            }
             ensure!(
                 r.computer().is_none_or(|host| !self.full.contains(host)),
                 "the disk is full where {key} works"
@@ -605,7 +611,10 @@ impl Ledger {
             );
             for id in pool.limits(r) {
                 ensure!(
-                    !self.unavailable.contains(id) || !observed(pool, id),
+                    !self.unavailable.contains(id)
+                        || !observed(pool, id)
+                        || crate::quota::estimates(pool, id)
+                            && self.failures.get(id).is_none_or(|f| !f.disabled),
                     "collector unavailable for {id}"
                 );
             }
@@ -947,7 +956,12 @@ pub fn tree_hash(dir: &Path) -> Result<String> {
 /// The record in the folder of a run. In a copied folder it names another run,
 /// whose reservation is not covered by the lock of this one.
 fn own_record(dir: &Path, id: &str) -> Result<Record> {
-    let rec: Record = read(&dir.join("record.json"))?;
+    let path = dir.join("record.json");
+    ensure!(
+        path.symlink_metadata()?.is_file(),
+        "the record of {id} is not a regular file"
+    );
+    let rec: Record = read(&path)?;
     ensure!(rec.id == id, "the record of {id} belongs to another run");
     Ok(rec)
 }
@@ -1272,6 +1286,7 @@ mod tests {
             Window::Observed {
                 limit: 5,
                 max_age_seconds: 600,
+                estimate: false,
             },
         );
         p.groups.get_mut("account").unwrap().windows = vec!["week".into()];
