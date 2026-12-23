@@ -78,16 +78,15 @@ impl Panel {
                     .weekly_expires_at
                     .zip(self.boost_until)
                     .is_some_and(|(a, b)| a <= b))
-            && (self.duet.is_empty()
-                || self.duet.len() == 2
-                    && self.duet.iter().all(|(k, r)| {
-                        r.remaining_bps <= 10_000
-                            && match k.as_str() {
-                                "duet-week" => future(r.reset_at, 7),
-                                "duet-day" => future(r.reset_at, 1),
-                                _ => false,
-                            }
-                    }))
+            && (matches!(self.duet.len(), 0 | 2)
+                && self.duet.iter().all(|(k, r)| {
+                    r.remaining_bps <= 10_000
+                        && match k.as_str() {
+                            "duet-week" => future(r.reset_at, 7),
+                            "duet-day" => future(r.reset_at, 1),
+                            _ => false,
+                        }
+                }))
     }
     fn due(&self, at: u64) -> bool {
         self.weekly_expires_at.is_some_and(|end| {
@@ -205,7 +204,7 @@ impl Evidence {
         {
             return &c.status;
         }
-        if !self.fresh(at) {
+        if !self.fresh(at) || self.reset_at <= at {
             return "stale";
         }
         if !self.matched {

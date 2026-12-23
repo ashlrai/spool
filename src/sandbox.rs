@@ -24,6 +24,8 @@ static PROVED: Mutex<Option<(Vec<String>, Instant)>> = Mutex::new(None);
 /// Each ends with code 7, which no check may end with, if it can see the file
 /// that `prove` puts in its folder. With sh it also needs that folder and a
 /// temp folder that it can write in, or checks would fail for the lack of them.
+/// It writes a file, because test -w can tell root yes where no write works. It
+/// opens the probe first, so that it leaves nothing in another folder.
 /// Unix and nearly every container image have sh. Windows has cmd, but its
 /// container may run Linux.
 const HARMLESS: &[&[&str]] = &[
@@ -32,7 +34,7 @@ const HARMLESS: &[&[&str]] = &[
     &[
         "sh",
         "-c",
-        r#"test -w . && test -w "${TMPDIR:-/tmp}" && test -r probe && exit 7"#,
+        r#"echo <probe >made && test -w "${TMPDIR:-/tmp}" && test -r probe && exit 7"#,
     ],
 ];
 

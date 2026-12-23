@@ -492,12 +492,13 @@ class ChatTests(unittest.TestCase):
                 self.sent.append(text)
 
         link, left = Fake(), chat.threading.Event()
-        lines = '{"chat": "1", "te\n{"chat": "1", "text": "hi"}\n{"chat": "1", "text": "by'
+        lines = b'{"service": "fake"}\n' \
+                b'{"chat": "1", "te\n{"chat": "1", "text": "hi"}\n{"chat": "1", "text": "by\xc3'
         with patch.dict(chat.SERVICES, fake=lambda _setup: link), \
-             patch.object(chat.sys, "stdin", io.StringIO(lines)), \
+             patch.object(chat.sys, "stdin", io.TextIOWrapper(io.BytesIO(lines), "utf-8")), \
              patch.object(chat.os, "_exit", lambda _code: left.set()), \
              patch.object(chat, "say"):
-            chat.serve(dict(service="fake"))
+            chat.main()
             self.assertTrue(left.wait(5))
         self.assertEqual(link.sent, ["hi"])
 

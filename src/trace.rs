@@ -531,8 +531,10 @@ fn same_work(state: &Path, run: &str, files: &Map<String>) -> bool {
     };
     read::<Mission>(&job.join("mission.json")).is_ok_and(|m| {
         m.writable.iter().any(|name| {
-            let then = fs::read_to_string(job.join("source").join(name));
-            files.get(name).zip(then.ok()).is_some_and(|(now, then)| {
+            // Most old jobs have other files. Those are not worth a read.
+            let path = job.join("source").join(name);
+            let then = |now| Some((now, fs::read_to_string(path).ok()?));
+            files.get(name).and_then(then).is_some_and(|(now, then)| {
                 let (now, then) = (lines(now), lines(&then));
                 let same = now.intersection(&then).count();
                 same > 0 && same * 2 >= now.len().max(then.len())

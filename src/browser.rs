@@ -254,6 +254,11 @@ impl Binding {
 }
 
 fn prepare(profile: &Path, out: &Path, pool: &Path) -> Result<Value> {
+    // Refuse a repeated prepare before reading the pool or starting Python.
+    ensure!(
+        out.symlink_metadata().is_err(),
+        "choose a new, private output directory"
+    );
     let profile: Profile = read(profile)?;
     let pool = pool.canonicalize()?;
     let binding = Binding {

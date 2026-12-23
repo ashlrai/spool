@@ -50,10 +50,14 @@ img {display: block; max-width: 100%; height: auto}
 /* A mark on a bead, as everywhere on the thread. */
 .bead {display: grid; place-items: center; border: 1.5px solid var(--line); border-radius: 50%; background: var(--bead)}
 .bead img {width: 46%; height: 50%; object-fit: contain}
-.button .bead {width: 30px; height: 30px; margin: -5px 0 -5px -5px; border: 0}
+/* The mark of a system, in the color of the text beside it. */
+.mark {display: inline-block; width: 1.1em; height: 1.1em; background: currentcolor; -webkit-mask: var(--mark) center / contain no-repeat; mask: var(--mark) center / contain no-repeat}
+.macos {--mark: url(/systems/macos.svg)}
+.windows {--mark: url(/systems/windows.svg)}
+.linux {--mark: url(/systems/linux.svg)}
 #download {display: inline-flex; align-items: center; gap: 10px}
 .system {white-space: nowrap}
-.system img {display: inline; height: 1.1em; width: auto; margin: 0 .3em 0 .25em; vertical-align: -.16em}
+.system .mark {margin-right: .25em; vertical-align: -.16em}
 
 /* The picture stays while the four texts pass beside it. */
 .story {position: relative}
@@ -65,8 +69,9 @@ img {display: block; max-width: 100%; height: auto}
   width: min(43vw, 660px); min-height: 100vh; min-height: 100svh; margin: 0 0 38vh var(--edge); padding: 90px 0 40px; pointer-events: none;
 }
 .step > * {pointer-events: auto}
-.step:not(:first-of-type) > * {max-width: 480px}
-.step:last-of-type {margin-bottom: 0}
+.words {display: contents}
+.words .step > * {max-width: 480px}
+.words .step:last-child {margin-bottom: 0}
 .actions {display: flex; flex-wrap: wrap; align-items: center; gap: 14px 26px}
 .actions a {white-space: nowrap}
 .quiet {font-weight: 600; font-size: 17px}
@@ -91,18 +96,78 @@ td:nth-child(n + 2) {min-width: 130px; color: var(--soft)}
 
 @media (max-width: 900px) {
   body {font-size: 17px}
+  h2 {font-size: clamp(30px, 9.6vw, 56px)}
   .lede {font-size: 19px}
-  .top {padding-top: 16px}
+  .top {padding-top: 12px}
   .top nav {gap: 18px}
   .top nav a:nth-child(-n + 3) {display: none}
-  .story {display: flex; flex-direction: column}
+  /* First the name, then the picture, then one part after the other. */
+  .story {display: grid; grid-template-columns: minmax(0, 1fr)}
   .track {display: contents}
-  .stage {z-index: 2; order: 1; height: 56vh; height: 56svh; overflow: visible; background: var(--paper)}
-  /* The words go under it. This way no line is cut in half. */
-  .stage::after {content: ''; position: absolute; inset: 100% 0 auto; height: 36px; background: linear-gradient(var(--paper), transparent); pointer-events: none}
-  .step {order: 2; justify-content: flex-start; gap: 18px; width: auto; min-height: 64vh; margin: 0 var(--edge) 8vh; padding: 28px 0 0}
-  .step:first-of-type {order: 0; min-height: 0; margin-bottom: 0; padding: 112px 0 8px}
+  .stage {position: static; height: 100vh; height: 100lvh}
+  .step {justify-content: start; gap: 18px; width: auto; min-height: 0; margin: 0 var(--edge); padding: 112px 0 8px}
+  .words {display: block}
+  .words .step, .words .step:last-child {gap: 12px; margin-bottom: 64px; padding: 0}
+  .words .step > * {max-width: 34em}
+  .words summary {margin: -12px 0; padding: 12px 0}
+  .story > .step {order: -1}
+
+  /* With a script the picture and its words stay, and only the story moves on.
+     The words change in place. The large height is without the bars of the
+     browser, the small one with them. */
+  .pinned {grid-template-rows: auto calc(2.8 * max(100svh, 600px) + 100lvh)}
+  .pinned .stage, .pinned .words {grid-area: 2 / 1; align-self: start; position: sticky; top: 0}
+  .pinned .words {
+    z-index: 1; display: grid; align-content: end; height: 100svh; margin-bottom: calc(100lvh - 100svh);
+    padding: 0 var(--edge) 32px; pointer-events: none;
+  }
+  .pinned .words > *, .pinned .words::before {position: static; grid-area: 1 / 1; margin: 0; opacity: 0; transition: opacity .15s}
+  .pinned .words::before {
+    content: ""; margin: -24px calc(-1 * var(--edge)) calc(100svh - 100lvh - 32px);
+    background: linear-gradient(transparent, var(--paper) 24px);
+  }
+  .pinned .words.now::before, .pinned .words .now {opacity: 1; transition: opacity .25s .12s}
+  .pinned .words .step:not(.now) > * {pointer-events: none}
+  .pinned .words .key {position: absolute; inset: 16px var(--edge) auto; max-width: none}
+  /* No room for that: large letters, or somebody who asked for less motion. */
+  .plain .stage, .plain .step canvas {height: 92vw; max-height: 94vh}
+  .step canvas {display: none}
+  .plain .step canvas {display: block; width: 100vw; max-width: none; margin: 0 calc(-1 * var(--edge))}
+
+  /* A long list opens over the page and leaves the words in peace. */
+  .words details[open] {
+    position: fixed; z-index: 9; inset: 20vh 0 0; overflow: auto; overscroll-behavior: contain; padding: 0 var(--edge) 32px;
+    border-radius: 24px 24px 0 0; background: var(--paper); box-shadow: 0 0 0 100vmax rgb(0 0 0 / .5);
+  }
+  .words details[open] summary {position: sticky; top: 0; display: flex; justify-content: space-between; margin: 0; padding: 16px 0 12px; background: var(--paper); font-size: 17px}
+  .words details[open] summary::after {content: "Close"; color: var(--dye); font-weight: 600}
+  .words details[open] summary::before {content: ""; position: fixed; inset: 0 0 80vh; touch-action: none}
+  html:has(.words details[open]) {overflow: hidden}
+  .wide {max-height: none; margin: 0; overflow: visible; border: 0; border-radius: 0}
+  #night, #night tbody, #night tr, #night td {display: block}
+  #night thead {display: none}
+  #night tr {padding: 12px 0; border-top: 1px solid var(--line)}
+  #night td {padding: 0; border: 0}
+  #night td:nth-child(2)::before {content: "Written by "}
+  #night td:nth-child(3):not(:empty)::before {content: "Judged by "}
+  #night span + span::before {content: "then "}
 }
+@media (max-width: 900px) and (scripting: none) {.track {display: none} .words {padding-top: 64px}}
+@media (max-width: 900px) and (max-height: 620px) {
+  .words .step {gap: 8px; font-size: 15px; line-height: 1.45}
+  .pinned .words {padding-bottom: 16px}
+  .key {gap: 4px 16px; font-size: 13px}
+}
+/* A phone on its side has the words beside the picture. */
+@media (max-width: 900px) and (orientation: landscape) {
+  h1 {font-size: 56px}
+  .story > .step {gap: 12px; padding-top: 80px}
+  .pinned .words {align-content: center; padding: 0 52% 0 var(--edge)}
+  .pinned .words::before {position: absolute; grid-area: auto; inset: 0 50% calc(100svh - 100lvh) 0; margin: 0; background: linear-gradient(270deg, transparent, var(--paper) 24px)}
+  .pinned .words .key {left: 50%}
+  h2 {font-size: clamp(28px, 4.5vw, 52px)}
+}
+@media (min-width: 600px) and (max-width: 900px) and (orientation: portrait) {.words .step {font-size: 20px; line-height: 1.5}}
 /* No room beside the name. The end of the page has this link, too. */
 @media (max-width: 350px) {.top nav a:not(.button) {display: none}}
 
@@ -131,7 +196,7 @@ td:nth-child(n + 2) {min-width: 130px; color: var(--soft)}
   }
 }
 
-.app, .pool, .pair, .get, .send {padding: 130px 0 0}
+.app, .pool, .pair, .get, .help {padding-top: 130px}
 .views {display: flex; flex-wrap: wrap; gap: 8px; margin: 56px var(--edge) 0}
 .views input {position: absolute; opacity: 0}
 .views label {padding: .5em 1em; border-radius: 10px; font-size: 17px; font-weight: 600; cursor: pointer}
@@ -174,39 +239,44 @@ figcaption {margin-top: 14px; color: var(--soft); font-size: 16px}
 .keys li img {width: 104px; height: 104px; padding: 22px; border: 1.5px solid var(--line); border-radius: 50%; background: var(--bead)}
 .keys figure {margin: 0}
 
-/* Three beads on the thread. The visitor's own system comes first, with a button. */
+/* Three beads on the thread. The chosen one is wound with it. */
 .get {padding-inline: var(--edge)}
-.systems {display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 56px; margin-top: 40px}
-.systems section {position: relative; display: grid; grid-template-rows: 148px auto auto 1fr; justify-items: start; align-items: center; align-content: start}
-.systems section:not(:last-child)::before {content: ""; position: absolute; left: 60px; right: -116px; top: 67px; height: 14px; background: var(--dye)}
-.systems section:first-child::before {background: var(--behind)}
-.systems .bead {position: relative; width: 112px; height: 112px}
-.systems h3 {margin: 14px 0 4px; font-size: 23px; line-height: 1.3}
-.files {display: flex; flex-wrap: wrap; gap: 4px 22px; font-weight: 600}
-.files span {position: absolute; left: -99em}
-.systems .small {align-self: start; margin-top: 10px}
-.mine .files {gap: 10px 22px; align-items: center; margin-top: 8px}
-.mine .button span {position: static}
-.systems.known {grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr) minmax(0, 1fr)}
-.systems .mine .bead {width: 148px; height: 148px}
-.get > .small {max-width: none; margin-top: 24px}
-.terminal {display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.32fr); gap: 24px 56px; margin-top: 48px}
-.terminal h3 {margin: 0 0 8px; font-size: 23px}
-.line {display: flex; align-items: center; padding-left: 20px}
-.line span {display: flex; gap: 8px; min-width: 52px}
-.line img {height: 22px; object-fit: contain}
-.line pre {flex: 1; padding: 20px 4px 20px 14px}
-.terminal .copy {margin-top: 0}
-.terminal .copy + .copy {margin-top: 12px}
-
-.send .ways {margin-inline: var(--edge)}
-.ways {display: grid; grid-template-columns: 1fr 1fr; gap: 40px 56px; margin-top: 40px}
-.proof {max-width: 46em; margin: 32px var(--edge) 0}
-.ways .small {margin-top: 16px}
-.ways h3 {margin: 0 0 8px; font-size: 23px}
+.ways {display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: 40px clamp(48px, 7vw, 120px); margin-top: 48px}
+.ways h3 {margin: 0 0 8px; font-size: 23px; line-height: 1.3}
+.systems {--bead-size: 92px; position: relative; display: none; justify-content: space-between; max-width: 460px; margin: 0 0 32px; padding: 0; border: 0}
+.systems::before {content: ""; position: absolute; inset: calc(var(--bead-size) / 2 - 7px) calc(var(--bead-size) / 2) auto; height: 14px; background: var(--dye)}
+.systems::after {
+  content: ""; position: absolute; top: 0; left: calc(var(--chosen) * (100% - var(--bead-size)) / 2); width: var(--bead-size); height: var(--bead-size);
+  border-radius: 50%; background: var(--dye); transition: left .3s cubic-bezier(.3, .8, .3, 1); pointer-events: none;
+}
+.systems legend, .systems input {position: absolute; opacity: 0}
+.systems label {display: grid; justify-items: center; gap: 10px; width: var(--bead-size); color: var(--soft); font-weight: 600; line-height: 1.3; cursor: pointer}
+.systems .bead {position: relative; width: var(--bead-size); height: var(--bead-size); color: var(--ink)}
+.systems .mark {position: relative; z-index: 1; width: 44%; height: 46%; transition: background .3s}
+.systems label:hover .bead {border-color: var(--dye)}
+.systems :checked + .bead {color: var(--on-dye)}
+.systems :focus-visible + .bead {outline: 3px solid var(--behind); outline-offset: 3px}
+@supports selector(:has(a)) {.systems {display: flex}}
+.systems:has([value=Mac]:checked) {--chosen: 0}
+.systems:has([value=Windows]:checked) {--chosen: 1}
+.systems:has([value=Linux]:checked) {--chosen: 2}
+.systems label:has(:checked) {color: var(--ink)}
+.get:has([value=Mac]:checked) [data-system]:not([data-system~=Mac]),
+.get:has([value=Windows]:checked) [data-system]:not([data-system~=Windows]),
+.get:has([value=Linux]:checked) [data-system]:not([data-system~=Linux]) {display: none}
+.files {display: flex; flex-wrap: wrap; align-items: center; gap: 12px 22px; font-weight: 600}
+.files a:not(.button) b {position: absolute; left: -99em}
+.files .button {padding: .7em 1.4em .75em; font-weight: 500; font-size: 15px; line-height: 1.35}
+.files .button b {display: block; font-size: clamp(16px, 5vw, 19px); font-weight: 600}
+.files ~ .small, [data-system] + .small {margin-top: 16px}
+.ways .copy {margin-top: 14px}
+.ways .copy + h3 {margin-top: 36px}
+.help .copy {align-self: start; margin-top: 0}
 .copy {position: relative; margin-top: 20px; padding-right: 74px; border-radius: 14px; background: var(--wash)}
-.copy .button {position: absolute; right: 14px; top: 15px; padding: .5em .9em; font-size: 15px}
-pre {margin: 0; padding: 20px 22px; overflow: auto; font-size: 15px; line-height: 1.65; white-space: pre-wrap}
+.copy .button {position: absolute; right: 14px; top: 15px; padding: .45em .85em; border: 1.5px solid var(--line); background: var(--paper); color: var(--dye); font-size: 15px}
+/* A sentence for an agent is no code. */
+[data-send] :is(pre, code) {font: 400 17px/1.5 system-ui, sans-serif}
+pre {margin: 0; padding: 20px 22px; overflow: auto; font-size: 15px; line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere}
 code {font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace}
 
 footer {margin-top: 130px; padding: 0 var(--edge); overflow: hidden}
@@ -218,7 +288,7 @@ footer .small {max-width: 52em; margin: 24px 0 40px}
 @media (prefers-color-scheme: dark) {.huge {font-palette: --night}}
 
 @media (max-width: 900px) {
-  .beside, .change, .pair, .terminal, .ways {grid-template-columns: minmax(0, 1fr)}
+  .beside, .change, .pair, .ways {grid-template-columns: minmax(0, 1fr)}
   .change {gap: 56px; padding-block: 80px}
   .change .beside {position: static}
   .turns {gap: 40px}
@@ -226,31 +296,38 @@ footer .small {max-width: 52em; margin: 24px 0 40px}
   .turns svg {width: 104px; stroke-width: 15}
   .turns .gap {stroke-width: 25}
   .turns img {left: 14px; top: 14px; width: 48px; height: 48px; padding: 9px}
-  .app, .pool, .pair, .get, .send {padding-top: 80px}
+  .app, .pool, .pair, .get, .help {padding-top: 80px}
   .phone picture {height: 340px}
-  .systems, .systems.known {grid-template-columns: minmax(0, 1fr); gap: 30px}
-  .systems section {grid-template: auto auto 1fr / 88px minmax(0, 1fr); column-gap: 22px}
-  .systems .bead, .systems .mine .bead {grid-row: 1 / 4; align-self: start; width: 88px; height: 88px}
-  .systems section:not(:last-child)::before {left: 37px; right: auto; top: 44px; bottom: -74px; width: 14px; height: auto}
-  .systems h3 {margin-top: 6px}
-  .views {margin-top: 36px}
-  .views label {padding: .45em .7em; font-size: 16px}
+  .ways {gap: 44px; margin-top: 32px}
+  .systems {--bead-size: 76px; margin-bottom: 24px}
+  .systems label {gap: 7px; font-size: 16px}
+  .files {flex-wrap: nowrap; gap: 18px; max-width: 460px}
+  .files .button {flex: 1; padding-inline: 8px; text-align: center}
+  .views {gap: 0; margin-top: 32px}
+  .views label {padding: 10px 12px; font-size: 16px}
   .keys ol {gap: 22px}
   .keys ol::before {left: 32px}
   .keys li {gap: 20px}
   .keys li img {width: 78px; height: 78px; padding: 16px}
   .copy {padding: 0 0 16px}
-  .copy .button {position: static; margin-left: 22px}
-  .line {flex-wrap: wrap; justify-content: space-between; padding: 14px 16px 0 20px}
-  .line .button {order: -1; margin: 0}
-  .line span {order: -2}
-  .line pre {flex: 0 0 100%; padding: 10px 0 14px}
+  .copy .button {position: static; margin: 0 0 0 18px; padding: .75em 1.2em; font-size: 16px}
+  .files a:not(.button) {padding-block: .7em}
+  .copy .button + .button {margin-left: 10px}
   .reels {grid-template-columns: repeat(3, 1fr); gap: 32px 12px; margin-top: 44px; font-size: 14px}
   .reels span {width: min(104px, 100%); margin-bottom: 12px}
   .reels img {width: 36%; height: auto}
   .reels b {font-size: 15px}
-  pre {font-size: 13.5px}
+  pre {padding: 16px 18px; font-size: 13px}
   footer {margin-top: 80px}
+  footer nav {gap: 0 30px}
+  /* Room for a finger. */
+  .top nav a, .quiet, footer nav a {padding-block: 10px}
+  .button, .top .button {padding-block: 13px}
+}
+/* A window onto the app, large enough to read. The rest is a swipe away. */
+@media (max-width: 600px) {
+  .views picture {display: block; height: 420px; margin-right: calc(-1 * var(--edge)); overflow: auto hidden; border: 1px solid var(--line); border-right: 0; border-radius: 16px 0 0 16px}
+  .views img {width: 1152px; max-width: none; margin: -50px 0 0 -162px; border: 0; border-radius: 0}
 }
 
 .lost main {display: grid; align-content: center; justify-items: start; gap: 28px; min-height: 100vh; padding: 100px var(--edge) 60px}

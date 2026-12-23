@@ -699,6 +699,8 @@ def serve(setup):
 
 def main():
     try:
+        # A line cut inside a character must not stop the reader before the end.
+        sys.stdin.reconfigure(errors="replace")
         serve(json.loads(sys.stdin.readline()))
     except Trouble as e:
         say(event="trouble", state=str(e))

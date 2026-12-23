@@ -404,6 +404,36 @@ fn repeated_repairs_read_no_other_jobs_and_run_no_checks() {
 }
 
 #[test]
+fn new_repair_preview_reads_no_other_jobs() {
+    let r = Repo::new();
+    let plan = r.repair(&[], 0);
+    let job = plan["job"].as_str().unwrap();
+    assert_eq!(r.repair(&["--submit", job], 0)["state"], "queued");
+    // Any scan of the whole queue now fails on this job's missing grant.
+    let mut removed = 0;
+    let mut dirs = vec![r.root().join(".spool")];
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path.ends_with("grant.json") {
+                fs::remove_file(path).unwrap();
+                removed += 1;
+            }
+        }
+    }
+    assert_eq!(removed, 1);
+    let checks = r.read("count").lines().count();
+    let fresh = r.repair(&["--family", "alternate"], 0);
+    assert_eq!(fresh["state"], "finding");
+    assert_ne!(fresh["job"], job);
+    assert_eq!(fresh["diagnostics"], json!(["check"]));
+    assert_eq!(fresh["granted_units"], 0);
+    assert_eq!(r.read("count").lines().count(), checks + 2);
+}
+
+#[test]
 fn reordered_repair_files_reuse_the_submitted_job() {
     for flag in ["--write", "--context"] {
         let r = Repo::new();
