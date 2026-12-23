@@ -12,6 +12,8 @@
       </ComboBox>
       <Button x:Name="AddOrder" Content="Add order" Margin="0,8,0,0"/>
       <TextBlock x:Name="Status" Text="No order" Margin="0,8"/>
+      <Button x:Name="LoadPreview" Content="Load preview"/>
+      <TextBlock x:Name="Preview" Margin="0,4"/>
       <UniformGrid Rows="1" Margin="0,0,0,8">
         <Label x:Name="DragSource" Content="Sample order" Background="Transparent"
                BorderBrush="Gray" BorderThickness="1"/>

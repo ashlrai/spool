@@ -35,6 +35,14 @@ class ShopTests(unittest.TestCase):
         self.assertEqual(named["DropTarget"].get("Content"), "Drop here")
         self.assertEqual(named["DropTarget"].get("AllowDrop"), "True")
 
+    def test_preview_has_a_labeled_button_and_starts_empty(self):
+        window = ElementTree.parse(FIXTURE).getroot()
+        named = {node.get(NAME): node for node in window.iter() if node.get(NAME)}
+        self.assertEqual(named["LoadPreview"].tag, WPF + "Button")
+        self.assertEqual(named["LoadPreview"].get("Content"), "Load preview")
+        self.assertEqual(named["Preview"].tag, WPF + "TextBlock")
+        self.assertEqual(named["Preview"].get("Text", ""), "")
+
     @unittest.skipUnless(os.name == "nt", "requires Windows WPF")
     def test_native_controls_and_order_flow(self):
         with tempfile.TemporaryDirectory() as scratch:

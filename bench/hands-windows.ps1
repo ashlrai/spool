@@ -15,6 +15,10 @@ $status = $shop.FindName('Status')
 $items = $shop.FindName('Items')
 $add = $shop.FindName('AddOrder')
 $details = $shop.FindName('ShowDetails')
+$load = $shop.FindName('LoadPreview')
+$preview = $shop.FindName('Preview')
+$previewTimer = [Windows.Threading.DispatcherTimer]::new()
+$previewTimer.Interval = [TimeSpan]::FromSeconds(2)
 $dragSource = $shop.FindName('DragSource')
 $dropTarget = $shop.FindName('DropTarget')
 $state = @{ DetailWindow = $null; DetailText = $null; DragStart = $null; Dragging = $false }
@@ -114,6 +118,18 @@ $add.Add_Click({
     }
 })
 $details.Add_Click({ Show-Details })
+$load.Add_Click({
+    if ($previewTimer.IsEnabled) { return }
+    $load.IsEnabled = $false
+    $preview.Text = 'Loading...'
+    $previewTimer.Start()
+})
+$previewTimer.Add_Tick({
+    $previewTimer.Stop()
+    $preview.Text = 'Preview ready'
+    $load.IsEnabled = $true
+})
+$shop.Add_Closed({ $previewTimer.Stop() })
 $dragSource.Add_PreviewMouseLeftButtonDown({
     param($sender, $eventArgs)
     $state.DragStart = $eventArgs.GetPosition($sender)
@@ -189,9 +205,33 @@ if ($SelfTest) {
     Check $status.Text 'Sample order dropped'
     Check $state.DetailText.Text 'Sample order dropped'
     $state.Dragging = $false
+    Check $preview.Text ''
+    $load.RaiseEvent($click)
+    Check $preview.Text 'Loading...'
+    Check $load.IsEnabled $false
+    Check $previewTimer.IsEnabled $true
+    $frame = [Windows.Threading.DispatcherFrame]::new()
+    $limit = [Windows.Threading.DispatcherTimer]::new()
+    $limit.Interval = [TimeSpan]::FromSeconds(5)
+    $limit.Add_Tick({ $frame.Continue = $false })
+    $previewTimer.Add_Tick({ $frame.Continue = $false })
+    $limit.Start()
+    try {
+        [Windows.Threading.Dispatcher]::PushFrame($frame)
+    } finally {
+        $limit.Stop()
+    }
+    Check $preview.Text 'Preview ready'
+    Check $load.IsEnabled $true
+    Check $previewTimer.IsEnabled $false
+    Check $status.Text 'Sample order dropped'
+    Check $state.DetailText.Text 'Sample order dropped'
+    $load.RaiseEvent($click)
+    Check $previewTimer.IsEnabled $true
     $state.DetailWindow.Close()
     Check $state.DetailWindow $null
     $shop.Close()
+    Check $previewTimer.IsEnabled $false
     'Windows Shop fixture: OK'
 } else {
     $shop.ShowDialog() > $null
