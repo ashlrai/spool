@@ -15,11 +15,16 @@ use std::{
 const START_MS: u64 = 30_000;
 
 /// Jobs that follow each other share one trial. A worker that goes on for longer
-/// tries again, because the sandbox can break in the meantime.
+/// tries again, because the sandbox can break or be repaired in the meantime.
 const PROVED_FOR: Duration = Duration::from_secs(60);
 
-/// The last sandbox that worked, and when.
-static PROVED: Mutex<Option<(Vec<String>, Instant)>> = Mutex::new(None);
+enum Proof {
+    Works(Instant),
+    Failed(String, Instant),
+}
+
+/// The last sandbox trial, what it found, and when.
+static PROVED: Mutex<Option<(Vec<String>, Proof)>> = Mutex::new(None);
 
 const WITH_CACHES: &[&str] = &[
     "sh",
@@ -139,11 +144,16 @@ pub(crate) fn prove(pool: &Pool) -> Result<()> {
     };
     // Held during the trial, so that jobs which start together share it.
     let mut proved = PROVED.lock().unwrap_or_else(PoisonError::into_inner);
-    if proved
-        .as_ref()
-        .is_some_and(|(last, at)| last == inside && at.elapsed() < PROVED_FOR)
-    {
-        return Ok(());
+    if let Some((last, proof)) = proved.as_ref() {
+        if last == inside {
+            match proof {
+                Proof::Works(at) if at.elapsed() < PROVED_FOR => return Ok(()),
+                Proof::Failed(message, at) if at.elapsed() < PROVED_FOR => {
+                    bail!("{message}");
+                },
+                _ => {}
+            }
+        }
     }
     let mut ended = String::new();
     for program in HARMLESS {
@@ -152,7 +162,7 @@ pub(crate) fn prove(pool: &Pool) -> Result<()> {
         std::fs::write(dir.path().join("probe"), "")?;
         ended = match run(pool, &program, dir.path(), START_MS) {
             Ok(out) if out.code == Some(7) => {
-                *proved = Some((inside.clone(), Instant::now()));
+                *proved = Some((inside.clone(), Proof::Works(Instant::now())));
                 return Ok(());
             }
             Ok(out) => out.code.map_or("a signal".into(), |n| format!("code {n}")),
@@ -160,11 +170,16 @@ pub(crate) fn prove(pool: &Pool) -> Result<()> {
         };
         ended += &format!(" from {program:?}");
     }
-    bail!(
+    let message = format!(
         "the sandbox in check_inside does not work, so nothing was checked: \
          a test program should read a file in the check's folder, \
          write in that folder, \
          have a temp folder it can write in and \
          end with code 7, but got: {ended}"
-    )
+    );
+    *proved = Some((
+        inside.clone(),
+        Proof::Failed(message.clone(), Instant::now()),
+    ));
+    bail!("{message}")
 }
