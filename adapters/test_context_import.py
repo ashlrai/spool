@@ -228,8 +228,18 @@ class Import(unittest.TestCase):
                     converter.safe_text("x" * size)
             self.assertEqual(scan.call_count, 0)
         with mock.patch.object(converter.unicodedata, "category", wraps=category) as scan:
-            converter.safe_text("x" * converter.NOTE_LIMIT)
-        self.assertEqual(scan.call_count, converter.NOTE_LIMIT)
+            converter.safe_text("é" * (converter.NOTE_LIMIT // 2))
+        self.assertEqual(scan.call_count, converter.NOTE_LIMIT // 2)
+
+    def test_printable_ascii_skips_unicode_category_lookups(self):
+        category = converter.unicodedata.category
+        note = "Keep\t" + ANS
+        with mock.patch.object(converter.unicodedata, "category", wraps=category) as scan:
+            converter.safe_text(note)
+        self.assertEqual(scan.call_count, 0)
+        with mock.patch.object(converter.unicodedata, "category", wraps=category) as scan:
+            converter.safe_text(note + "é")
+        self.assertEqual(scan.call_count, 1)
 
     def test_surrogate_in_message_is_control_characters(self):
         self.chat.write_bytes(self.chat.read_bytes().replace(ANS.encode(), b"A\\uD800B"))
