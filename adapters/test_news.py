@@ -1,4 +1,5 @@
 """Offline tests of the changelog reader against the shapes real pages use."""
+import io
 import json
 from pathlib import Path
 import tempfile
@@ -589,6 +590,24 @@ class NewsTests(unittest.TestCase):
                 patch("builtins.print") as shown:
             self.assertEqual(news.main(["codex"]), 0)
         self.assertIn("Could not read codex: no reply within 0 s.", shown.call_args_list[0][0][0])
+
+    def test_the_page_of_an_offer_must_still_show_the_same_amounts(self):
+        page = "<p>Up to $1,000&nbsp;a month, or US$20.</p><b>Ultra</b><i>plan</i><script>$500</script>"
+        for words, missing in [(["$1,000", "Ultra", "a month"], []), (["$1", "$20", "$500", "Ult"],) * 2]:
+            with self.subTest(words), patch.object(news, "fetch", lambda _: page):
+                self.assertEqual(news.gone("https://maker.example/offer", words), missing)
+
+        def fetch(url):
+            if url.endswith("closed"):
+                raise ValueError("the site answered HTTP 404")
+            return page
+        pages = {"https://maker.example/" + name: ["Ultra", "$7"] for name in ("open", "closed")}
+        # An address that is no web page is never opened.
+        pages["file:///etc/hosts"] = ["Ultra"]
+        with patch.object(news, "fetch", fetch), patch("sys.stdin", io.StringIO(json.dumps(pages))), \
+                patch("builtins.print") as shown:
+            self.assertEqual(news.main(["--offers"]), 0)
+        self.assertEqual(json.loads(shown.call_args[0][0]), {"https://maker.example/open": ["$7"]})
 
     def test_a_refused_list_of_sources_says_what_is_wrong_with_it(self):
         for names, problem in [(["codex", "codexx"], "Unknown source: 'codexx'."),

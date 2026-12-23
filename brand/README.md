@@ -38,9 +38,21 @@ the layers in every look, open `Spool.icon` in Icon Composer, which comes with X
 | Script | What it makes |
 | --- | --- |
 | `draw.py` | The mark and the name |
+| `window.py` | The window of the Mac download: its picture, and the `.DS_Store` that arranges it, in `desktop/src-tauri/dmg` |
 | `type.py` | Spool's letters, for headings and for the picture beside a link to a page, which `site/card.mjs` draws. Two o's in a row become the thread |
 | `logos.py` | The marks of other tools on the website, in one file |
-| `film.mjs` | The film at the top of the README, its still, and the picture for shared links |
+| `film.mjs` | The film at the top of the README and its still |
+| `desktop/tests/pictures.spec.ts` | The loop, the spools and the fleet map in `docs/images`, and the picture for shared links, from the app and the factory that builds Spool |
+
+Draw the last ones again when these views of the app change:
+
+```sh
+cd desktop && npx vite build && SPOOL_FACTORY=~/factory/pool.json npx playwright test pictures
+```
+
+It takes seconds, needs a `spool` that can read this factory, and changes nothing in it. Look
+at every picture before you publish it, since it shows real accounts, computers and jobs. So no
+release does this by itself.
 
 `test_site.py` checks that the website and the film show what is in this
 repository and load nothing from anywhere else.

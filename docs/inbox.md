@@ -26,6 +26,13 @@ Try this job again?
     Cancel it  spool inbox answer held-parser-errors 2
 ```
 
+In the app, the same looks like this:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/inbox-dark.svg">
+  <img src="images/inbox.svg" alt="A question in large letters: Should the export keep the old column names? Below it stands what the agent would do, that its job waits, and who asks. The buttons say Keep both, Only the new ones, You decide and Say something else.">
+</picture>
+
 What is too late within an hour comes first, then what most jobs wait for. A thing that
 is settled in another way goes from the list by itself.
 
@@ -53,7 +60,10 @@ below the first of them. In a terminal, put commas between the IDs.
 | Jobs that wait while nobody works | Start the agents, or allow new jobs again |
 | Jobs for agents that are off, not allowed or missing | Turn one on, choose who may work, or connect an account |
 | A sign-in that ended, or a key that was refused | Sign in or replace the key, or do without those agents. **Sign in** [opens a terminal](providers.md#see-who-is-signed-in) for it |
+| A monthly [credit](usage.md#credits-that-expire) that is over | The next one is there, or not yet. Or enter what its page says |
 | A sign-in that ends within a week | Sign in again before it does, or later |
+| A [free reset](usage.md#use-a-free-claude-reset) of a plan that ends within two days, or while the plan is used up | Use it on its page, or let it go. Whoever lets Spool use resets is not asked |
+| A credit that ends within a week, and that no agent can use because its key is missing | Connect it, or let it end |
 | A full disk | See [what takes the space](storage.md) |
 | [Other apps](hands.md) that this Mac does not let agents use | Allow it in System Settings, or do without it |
 | A message or a change from a [teammate](team.md) | Answer it, or read the change |
@@ -66,7 +76,7 @@ below the first of them. In a terminal, put commas between the IDs.
 | A pool file that changed | Allow the new version |
 
 What needs nobody is not in there. A change that passed its checks waits in **Changes**,
-and a plan that is used up starts over by itself.
+and a plan that is used up starts over by itself. Only what ends for good is there, once.
 
 ## Let Spool do it from now on
 
@@ -86,6 +96,10 @@ one back. In a terminal `spool inbox always` lists them, and `--off` takes one b
 | `review` | It lets a change go that came back as you asked |
 | `closed` | It lets a closed pull request go |
 | `script` | It keeps the scripts that you changed |
+| `page` | On a Mac, it reads what Claude Duet has left on Claude's usage page, once an hour |
+
+For `page` it opens a window of Chrome behind the one you work in, and waits while Chrome is
+in front or closed.
 
 This happens while the queue runs. The second try comes after ten minutes, the third
 after an hour. What still does not work comes to you. Nothing else has such a switch:

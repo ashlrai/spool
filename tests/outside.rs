@@ -40,7 +40,8 @@ print((root / f"{name}.{action}").read_text())
 /// pull requests in `pulls`, the checks of each in `ci` and what was said there
 /// in `said`. It merges for real. With `lost` an issue is opened and nobody
 /// hears of it, with `rule` nothing may be merged, and with `shut` the issues
-/// are closed before that shows in the list.
+/// are closed before that shows in the list. With `queue` it holds there what it
+/// shall merge, until a test does it.
 const GH: &str = r#"#!/usr/bin/env python3
 import json, subprocess, sys
 from pathlib import Path
@@ -85,6 +86,8 @@ elif what == "issue" and verb == "close":
     close(int(argv[2]), after("--reason"), after("--comment") if "--comment" in argv else None)
 elif what == "api" and verb.startswith("repos/"):
     print(json.dumps([["1", "completed"]]))
+elif what == "api" and any("isInMergeQueue" in a for a in argv):
+    print(json.dumps(dict(isInMergeQueue=int(next(a[7:] for a in argv if a.startswith("number="))) in load("queue", []), autoMergeRequest=None)))
 elif what == "api":
     label = next(a[6:] for a in argv if a.startswith("label="))
     shown = [i for i in issues if dict(name=label) in i["labels"]["nodes"]]
@@ -103,6 +106,9 @@ elif verb == "merge":
     if (root / "rule").exists():
         sys.exit("At least 1 approving review is required")
     assert after("--match-head-commit") == pull["headRefOid"]
+    if (root / "queue").exists():
+        save("queue", load("queue", []) + [pull["number"]])
+        sys.exit()
     files = git("merge-tree", "--write-tree", "main", pull["headRefOid"])
     made = git("commit-tree", files, "-p", "main", "-p", pull["headRefOid"], "-m", "Merge")
     git("update-ref", "refs/heads/main", made)
@@ -473,6 +479,46 @@ fn what_answers_a_job_is_proven_and_merged_without_a_person() {
     f.pass();
     let late = "#50 did this job before, so there is nothing left to do here.";
     assert_eq!(f.said(51), [late]);
+}
+
+#[test]
+fn a_merge_queue_gets_a_request_once_and_may_give_it_back() {
+    let f = Outside::new(json!({}));
+    f.write("queue", &json!([]));
+    f.pass();
+    f.hand_in(50, json!({}), good);
+    f.pass();
+    f.pass();
+    f.later(3600);
+    f.pass();
+    assert_eq!((f.state(50), f.read("queue")), ("OPEN".into(), json!([50])));
+    assert_eq!(f.status(41), "Spool merges it.");
+    // A check failed there, together with what landed before it.
+    f.write("queue", &json!([]));
+    for _ in 0..2 {
+        f.later(3600);
+        f.pass();
+    }
+    assert_eq!(f.called("pr", "merge"), 1);
+    assert_eq!(f.said(50).len(), 1);
+    assert!(
+        f.said(50)[0].contains("took it out of its merge queue"),
+        "{:?}",
+        f.said(50)
+    );
+    // Another commit is another try.
+    f.hand_in(50, json!({}), |project| {
+        good(project);
+        fs::write(
+            project.join("code_.py"),
+            FIXED.replace("if rows", "if rows "),
+        )
+        .unwrap();
+    });
+    for _ in 0..2 {
+        f.pass();
+    }
+    assert_eq!(f.read("queue"), json!([50]));
 }
 
 #[test]

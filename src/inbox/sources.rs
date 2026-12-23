@@ -2,10 +2,15 @@
 //! contacts nobody.
 use super::*;
 use crate::{
-    access, fleet::LOCAL, hands, kit, lead, queue, report::countdown, service, sign_ins,
-    store::Ledger, team, topology, upkeep,
+    access, fleet::LOCAL, hands, holdings, kit, lead, offers, queue, report::countdown, service,
+    show::usd, sign_ins, store::Ledger, team, topology, upkeep,
 };
 use std::{cell::OnceCell, collections::BTreeMap, time::UNIX_EPOCH};
+
+/// Whether Spool itself reads Claude's usage page here. Elsewhere Chrome's extension does.
+pub(super) fn has_page(pool: &Pool) -> bool {
+    cfg!(target_os = "macos") && offers::tracks_duet(pool)
+}
 
 struct See<'a> {
     pool: &'a Pool,
@@ -38,6 +43,9 @@ pub(super) fn all(pool: &Pool, state: &Path, book: &Book, data: &Value) -> Vec<E
         See::queue,
         See::computers,
         See::sign_ins,
+        See::credits,
+        See::page,
+        See::endings,
         See::agents,
         See::team,
         See::deliveries,
@@ -48,6 +56,7 @@ pub(super) fn all(pool: &Pool, state: &Path, book: &Book, data: &Value) -> Vec<E
     .collect()
 }
 
+const DAY: u64 = 24 * HOUR;
 const ELSEWHERE: &str = "It goes on with something else until you answer.";
 
 pub(super) fn said<'a>(row: &'a Value, key: &str) -> &'a str {
@@ -73,9 +82,12 @@ fn sign_in(tool: &str, host: &str, done: String) -> Answer {
     }
     let run = ["access", "--sign-in", tool, "--host", host];
     let doing = "Sign in in the window that opened. Spool goes on when you are done.";
-    Answer::new("signin", "Sign in", &run)
-        .here()
-        .slow(doing, done)
+    let press = Answer::new(SIGN_IN, "Sign in", &run).slow(doing, done);
+    if sign_ins::by_code(tool) {
+        press
+    } else {
+        press.here()
+    }
 }
 
 impl<'a> See<'a> {
@@ -493,12 +505,7 @@ impl<'a> See<'a> {
             });
             let ended = ledger.signed_out[host][tool];
             let check = ["access", "--refresh", "--host", host];
-            let key = match tool {
-                "openai" => Some("OpenAI"),
-                "anthropic" => Some("Anthropic"),
-                "xai" => Some("xAI"),
-                _ => None,
-            };
+            let key = holdings::key_from(tool).filter(|_| !sign_ins::signs_in(tool));
             let (name, place) = (key.unwrap_or(topology::title(tool)), on(host));
             // Only some tools can say that somebody is signed in.
             let done = if ended.told {
@@ -568,6 +575,148 @@ impl<'a> See<'a> {
         };
         let places: BTreeSet<_> = places.collect();
         places.into_iter().filter_map(entry).collect()
+    }
+
+    /// A monthly credit that is over asks for the next one, once a day.
+    fn credits(&self) -> Vec<Entry> {
+        let ledger = Ledger::load(self.state).unwrap_or_default();
+        let entry = |id: &String| {
+            let (next, comes) = ledger.usage.credit(id)?.next()?;
+            let mut workers = self.pool.resources.iter();
+            let used = workers.any(|(name, worker)| {
+                self.data["workers"][name]["off"] == false
+                    && self.pool.limits(worker).any(|limit| limit == id)
+            });
+            if comes > self.at || !used {
+                return None;
+            }
+            let account = holdings::parts(id).0;
+            let yes = format!("Yes, {}", usd(next));
+            Some(Entry {
+                since: Some(comes),
+                account: Some(account.into()),
+                provider: Some(account.into()),
+                answers: vec![
+                    Answer::new("came", &yes, &["credit", id, "--came"]),
+                    Answer::open("Enter what is left", "credit", &["credit", "--help"]),
+                    Answer::go("Not yet"),
+                ],
+                ..Entry::new(
+                    "credit",
+                    &format!("{id}-{}", self.at / (24 * HOUR)),
+                    format!("Is {} there again?", holdings::called(self.pool, id)),
+                    "The last one is over, so its agents rest. The billing page says it.",
+                )
+            })
+        };
+        self.pool.windows.keys().filter_map(entry).collect()
+    }
+
+    /// Only Claude's usage page says what Duet has left. A day later the last
+    /// number says little, and where Spool may read it alone, an hour later.
+    fn page(&self) -> Vec<Entry> {
+        let read = self.data["windows"]["duet-week"]["observed_at"].as_u64();
+        let hours = if self.book.always.contains(PAGE) {
+            1
+        } else {
+            24
+        };
+        let fresh = read.is_some_and(|read| self.at < read + hours * HOUR);
+        if fresh || !has_page(self.pool) {
+            return vec![];
+        }
+        let missed = Ledger::load(self.state).unwrap_or_default().claude_page;
+        let mut answers = vec![
+            Answer::new(
+                "read",
+                "Read it now",
+                &["offers", "--refresh", "--open-usage"],
+            )
+            .here()
+            .slow("Reading Claude's usage page…", "Duet's credit is read."),
+            Answer::go("Do without it"),
+        ];
+        if missed.is_some() {
+            answers.insert(
+                1,
+                Answer::open("See what it needs", "offers", &["browser", "access"]),
+            );
+        }
+        vec![Entry {
+            account: Some("claude-duet".into()),
+            provider: Some("claude".into()),
+            answers,
+            ..Entry::new(
+                PAGE,
+                &format!("duet-{}", read.unwrap_or(0)),
+                "Read what Claude Duet has left.",
+                missed.map_or_else(
+                    || "Only Claude's usage page says it. Spool opens it in Google Chrome.".into(),
+                    |missed| missed.why,
+                ),
+            )
+        }]
+    }
+
+    /// What ends for good soon and only a person can use. The end is in the ID, so
+    /// each is there once. A limit that starts over is not among them.
+    fn endings(&self) -> Vec<Entry> {
+        let mut out = vec![];
+        let accounts = self.data["accounts"].as_array();
+        for account in accounts.into_iter().flatten() {
+            let (id, name) = (said(account, "id"), said(account, "name"));
+            let entry = |what: &str, end: u64, ask: String, why: String, answers| Entry {
+                account: Some(id.into()),
+                provider: account["mark"].as_str().map(str::to_owned),
+                due: Some(end),
+                answers,
+                ..Entry::new("ends", &format!("{id}-{what}-{end}"), ask, why)
+            };
+            let (reset, empty) = (&account["free_reset"], account["state"] == "used_up");
+            // One that was seen long ago can be used by now.
+            if let Some(end) = reset["use_by"].as_u64()
+                && reset["read_at"].as_u64().unwrap_or(0) + DAY > self.at
+                && (empty || end < self.at + 2 * DAY)
+                && !offers::by_itself(self.state)
+            {
+                let page = "https://claude.ai/settings/usage";
+                let why = match empty {
+                    true => "The plan is used up, and the reset fills its week again.",
+                    false => "It fills the week again. After this time it is gone.",
+                };
+                out.push(entry(
+                    "reset",
+                    end,
+                    format!("Use the free reset of {name}?"),
+                    why.into(),
+                    vec![
+                        Answer::open("Open its usage page", page, &["offers"]),
+                        Answer::go("Used or not needed"),
+                    ],
+                ));
+            }
+            let credit = account["limits"].as_array().into_iter().flatten();
+            let left = |row: &Value| row["percent_left"].as_f64().filter(|left| *left > 0.0);
+            let credit = credit.filter_map(|row| Some((row["ends_at"].as_u64()?, left(row)?)));
+            let soon = credit.filter(|(end, _)| (self.at..self.at + WEEK).contains(end));
+            if let Some(key) = account["needs_key"].as_str()
+                && let Some((end, left)) = soon.min_by_key(|(end, _)| *end)
+            {
+                out.push(entry(
+                    "credit",
+                    end,
+                    format!("Use the credit of {name} before it ends?"),
+                    format!(
+                        "{left:.0}% of it is left, and no agent can use it before it is connected."
+                    ),
+                    vec![
+                        Answer::open("Connect it", "key", &["vault", "set", key]),
+                        Answer::go("Let it end"),
+                    ],
+                ));
+            }
+        }
+        out
     }
 
     /// One entry for all jobs that the same would help.

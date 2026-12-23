@@ -12,9 +12,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{fs, io::Read, path::Path};
 
+mod table;
+pub(crate) use table::look;
+
 const VALID: u64 = 900;
 const FINAL_WINDOW: u64 = 1800;
 const WEEK: &str = "claude-week";
+/// Written by each check that may take a free reset, so nobody is asked to.
+const OWN: &str = "resets-by-itself";
 const PANEL: &str = include_str!("../adapters/claude_panel.swift");
 const NORMALIZE: &str = include_str!("../adapters/offers.py");
 const DASHBOARD: &str = include_str!("../adapters/dashboard.py");
@@ -30,6 +35,9 @@ pub struct Options {
     /// Allow the reader to open a dedicated Chrome usage window if absent.
     #[arg(long, requires = "refresh")]
     open_usage: bool,
+    /// Open that window only behind the app in front, and not while Chrome is in front.
+    #[arg(long, requires = "refresh", conflicts_with = "open_usage")]
+    behind: bool,
     /// Accept a normalized snapshot from a pool-bound browser reader.
     #[arg(
         long,
@@ -99,6 +107,13 @@ impl Panel {
                 && (self.reset_at > at + 300 || self.reset_at >= end)
         })
     }
+}
+
+/// Whether Spool takes free resets by itself: a check that may was here within a day.
+pub(crate) fn by_itself(state: &Path) -> bool {
+    let seen = fs::metadata(state.join(OWN)).and_then(|file| file.modified());
+    // The clock can have been set back since.
+    seen.is_ok_and(|at| at.elapsed().is_ok_and(|ago| ago.as_secs() < 86_400))
 }
 
 /// What was in the way of the last reading of Duet's credit, and what helps.
@@ -380,11 +395,13 @@ fn swift(args: &[&str]) -> Result<Vec<u8>> {
     );
     Ok(result.stdout)
 }
-fn panel(open: bool) -> Result<Panel> {
-    let data = swift(if open {
-        &["--open", "--reload"]
-    } else {
-        &["--reload"]
+fn panel(options: &Options) -> Result<Panel> {
+    let data = swift(match options {
+        Options { behind: true, .. } => &["--behind", "--reload"],
+        Options {
+            open_usage: true, ..
+        } => &["--open", "--reload"],
+        _ => &["--reload"],
     })?;
     let dir = tempfile::tempdir()?;
     fs::write(dir.path().join("dashboard.py"), DASHBOARD)?;
@@ -412,7 +429,7 @@ fn capture(input: impl Read) -> Result<Panel> {
 }
 
 /// Whether anybody wants to know what Duet has left. Only this page says it.
-fn tracks_duet(pool: &Pool) -> bool {
+pub(crate) fn tracks_duet(pool: &Pool) -> bool {
     ["duet-week", "duet-day"]
         .iter()
         .all(|id| pool.windows.contains_key(*id))
@@ -490,11 +507,14 @@ pub fn run(pool: &Pool, state: &Path, options: Options) -> Result<Value> {
         ensure!(account(pool), "Track the Claude weekly subscription first");
         fs::create_dir_all(state)?;
         let _guard = lock(&state.join("offers.lock")).context("offer check in progress")?;
+        if options.redeem_free {
+            fs::write(state.join(OWN), "")?;
+        }
         let mut updated = false;
         let p = if options.capture {
             capture(std::io::stdin())?
         } else {
-            let parsed = panel(options.open_usage);
+            let parsed = panel(&options);
             if parsed.is_err() && tracks_duet(pool) {
                 let why = crate::browser::access::obstacle().unwrap_or_else(|| {
                     "Spool did not find Claude's usage page in Google Chrome. Check offers in Usage opens it.".into()
@@ -559,7 +579,7 @@ pub fn run(pool: &Pool, state: &Path, options: Options) -> Result<Value> {
     Ok(
         json!({"version":1,"as_of":at,"pool_sha256":key,"supported":account(pool),
         "native":cfg!(target_os="macos"),"state":evidence.as_ref().map_or("unknown",|e|e.state(at)),
-        "offer":evidence}),
+        "offer":evidence,"more":table::rows(pool, state, at)}),
     )
 }
 

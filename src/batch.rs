@@ -136,6 +136,7 @@ impl Task<'_> {
                 role: "projection".into(),
                 total_units: units,
                 until: None,
+                first: false,
             },
         );
         Ok(units)
