@@ -199,7 +199,7 @@ fn drain(
     let (done, results) = std::sync::mpsc::channel();
     let limit = usize::from(opts.limit);
     let dir = state::directory(state, pool, false)?;
-    let mut active = Map::<(String, &str)>::new();
+    let mut active = Map::<&str>::new();
     let mut ready = BTreeSet::<&str>::new();
     thread::scope(|scope| -> Result<()> {
         loop {
@@ -234,7 +234,7 @@ fn drain(
                         .iter()
                         .filter(|(id, _)| !active.contains_key(*id))
                         .flat_map(|(_, r)| &r.groups);
-                    for group in active.values().map(|(group, _)| group).chain(others) {
+                    for group in active.values().map(|w| &pool.resources[*w].group).chain(others) {
                         *slots.entry(group.clone()).or_default() += 1;
                     }
                     while active.len() < cap {
@@ -243,9 +243,7 @@ fn drain(
                             slots.get(group).copied().unwrap_or(0) < pool.groups[group].slots
                                 && !pool.waits(r.worker, &slots)
                                 && (ready.contains(r.worker.as_str())
-                                    || !active
-                                        .values()
-                                        .any(|(_, worker)| *worker == r.worker.as_str()))
+                                    || !active.values().any(|w| *w == r.worker.as_str()))
                         }) else {
                             break;
                         };
@@ -263,9 +261,10 @@ fn drain(
                             report.record(request.hold(reason), false);
                             continue;
                         }
-                        let group = pool.resources[request.worker].group.clone();
-                        *slots.entry(group.clone()).or_default() += 1;
-                        active.insert(request.run.clone(), (group, request.worker.as_str()));
+                        *slots
+                            .entry(pool.resources[request.worker].group.clone())
+                            .or_default() += 1;
+                        active.insert(request.run.clone(), request.worker.as_str());
                         let done = done.clone();
                         scope.spawn(move || {
                             let row = std::panic::catch_unwind(|| {
