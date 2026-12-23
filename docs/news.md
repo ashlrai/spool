@@ -26,6 +26,9 @@ it knows:
 entry. `check --source lm-studio,codex` reads exactly those, this once. Name the program
 behind a `local` worker that way, because the pool does not say which one it is.
 
+It also looks, at most once a day, whether the pages of the [offers](offers.md) that fit your
+accounts still name the same amounts.
+
 The first check goes back two weeks, or two entries where a page has no dates. Later ones
 show only what is new. Betas, nightly builds and release candidates are left out.
 
