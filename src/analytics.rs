@@ -241,8 +241,11 @@ impl Receipt {
                 | "already_passing"
         ));
         let first = self.events.first().context("plan")?;
+        let mut pools = self.events.iter().rev();
+        let pool_was = pools.find(|e| e.event == "pool_changed").unwrap_or(first);
         ensure!(
-            first.event == "plan" && first.detail.pool_sha256.as_ref() == Some(&self.pool_sha256)
+            first.event == "plan"
+                && pool_was.detail.pool_sha256.as_ref() == Some(&self.pool_sha256)
         );
         let mut calls: Vec<Call> = Vec::new();
         let mut batch: Option<(usize, &Detail)> = None;
@@ -732,11 +735,19 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     let mut report = report.finalize()?;
     report["spend"] = spend;
     // Always the last day, because they say what is slow now.
-    let (way, places) = (flow::report(state), flow::places::report(state)?);
     let requests = flow::requests::report(state);
-    let says = [&way, &requests, &places]
-        .into_iter()
-        .filter_map(|part| part["says"].as_str());
+    let (mut way, places) = (flow::report(state), flow::places::report(state)?);
+    let longest = way["longest"].as_str();
+    if let Some(does) = longest.and_then(|part| crate::queue::improve::does(state, part)) {
+        way["does"] = does.into();
+    }
+    let says = [
+        &way["says"],
+        &way["does"],
+        &requests["says"],
+        &places["says"],
+    ];
+    let says = says.into_iter().filter_map(Value::as_str);
     let says = says.collect::<Vec<_>>().join(" ");
     if !says.is_empty() {
         report["says"] = says.into();

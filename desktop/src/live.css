@@ -69,6 +69,6 @@
   .story li>*>span{grid-column:2;grid-row:2}
   .story li>*>:is(.storyWho,small){display:none}
 }
-@media(max-width:680px){.lanePanel{--names:28px}.withNow>div{grid-template-columns:28px minmax(0,1fr) minmax(0,1fr)}.laneNames .inlineName span,.laneNow .iconButton{display:none}
+@media(max-width:680px){.lanePanel{--names:28px}.withNow>div{grid-template-columns:28px minmax(0,1fr) minmax(0,1fr)}.laneNames .inlineName span,.laneNow :is(.iconButton,.nowJob>small){display:none}
   .nowList{grid-template-columns:minmax(0,1fr)}}
 @media(prefers-reduced-motion:reduce){.lanePlot .call.working{animation:none;background-image:none}}

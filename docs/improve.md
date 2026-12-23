@@ -126,8 +126,8 @@ the code now breaks a promise. Each fault becomes the next request for that part
 before any other idea, with the judge's words as information. If two tries bring no
 repair that passes, Spool takes the change back with a commit of its own. If that no
 longer fits either, the change stays, and its row in `spool improve status` says what
-is wrong with it. A job that nobody had begun when the pool changed is no try. It counts
-as overtaken, and the repair or the issue goes out again.
+is wrong with it. A job that you cancel before an agent had it is no try. It counts as
+overtaken, and the repair or the issue goes out again.
 
 A judge that says nothing about a change is followed by one more, and then by nobody. It
 does not count if its calls ended within five seconds, its limit was used up or nobody is
@@ -263,6 +263,29 @@ changed files only, and mostly by the same agent. Under **Trial**, `spool improv
 says how many passed in each half. The trial ends by itself once the difference is clear,
 or after 150 second tries in each half, and all go on with what was better. If you take the
 setting out, there is no second half anymore.
+
+## Shorten what takes the longest
+
+The loop measures [what a change waits for](analytics.md#see-what-a-change-waits-for)
+from the idea to its branch. Say which area has the code for a part, and once a day the
+longest part becomes the next job of that area:
+
+```json
+"owns": ["sending", "repair"]
+```
+
+The request has the numbers and the three jobs that waited longest. A part that takes
+twice as long as the day before, and a tenth of the way or more, does not wait for the
+next day. With fewer than ten changes in a day the loop chooses nothing.
+
+A day after the change landed its number stands beside the old one, and only then the
+same part can get another. If several areas own a part, they take turns. Once three
+changes in a row did not make it a tenth shorter, the loop goes on with the next part
+and your [inbox](inbox.md) has an entry: it may need another computer, a bigger plan or
+a bigger goal. After a month the part gets another chance.
+
+`spool analytics` says after its first sentence what is done about the longest part.
+If no area owns it, it says that.
 
 ## Checks
 

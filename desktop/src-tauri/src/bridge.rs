@@ -399,6 +399,7 @@ impl Bridge {
             | Request::Companion { .. }
             | Request::PrivacySettings {}
             | Request::OpenPage { .. }
+            | Request::TextSize { .. }
             | Request::Restart { .. }
             | Request::Resumed {}
             | Request::UpdateItself { .. }
@@ -425,6 +426,8 @@ impl Bridge {
                 ensure!(dialog::page(url), "Open {url} yourself");
                 return Ok(Value::Null);
             }
+            // The window does it, see main.rs. Without one there is nothing to enlarge.
+            Request::TextSize { .. } => return Ok(Value::Null),
             Request::MenuBar { on } => return self.switch_menu_bar(on),
             Request::Companion { on } => return self.switch_companion(on),
             Request::Factories {}
@@ -1271,6 +1274,36 @@ impl Bridge {
                 let turn = if on { "--on" } else { "--off" };
                 call(&["pool", turn, identifier(&worker)?])
             }
+            Request::Leftovers { yes: None } => {
+                ws.trusted()?;
+                call(&["contribute", "--stop"])
+            }
+            Request::Leftovers { yes: Some(yes) } => {
+                ws.trusted()?;
+                ensure!(!yes.projects.is_empty(), "Name a project");
+                for project in &yes.projects {
+                    // The engine checks the rest. This only keeps it from being an option.
+                    ensure!(!project.starts_with('-'), "Name a project like OWNER/REPO");
+                }
+                for id in &yes.accounts {
+                    identifier(id)?;
+                }
+                let (accounts, most) = (yes.accounts.join(","), yes.most.to_string());
+                let open = yes.open.to_string();
+                let mut args = vec!["contribute", "--weekly", "--yes", "--accounts", &accounts];
+                args.extend(["--most", &most, "--max-open-prs", &open]);
+                args.extend(yes.projects.iter().map(String::as_str));
+                call(&args)
+            }
+            Request::MayUse { accounts, how } => {
+                ws.trusted()?;
+                identifier(&how)?;
+                let all = accounts
+                    .iter()
+                    .map(|id| Ok(format!("{}={how}", identifier(id)?)));
+                let all = all.collect::<Result<Vec<_>>>()?.join(",");
+                call(&["pool", "--use", if all.is_empty() { &how } else { &all }])
+            }
             Request::History {} => {
                 ws.trusted()?;
                 call(&["lead", "--history", "--include-text", "--limit", "40"])
@@ -1366,6 +1399,7 @@ impl Bridge {
                 );
                 let count = jobs.to_string();
                 let duration = seconds.to_string();
+                let allowed = self.access(&ws.file);
                 let mut args = vec![
                     "queue",
                     "work",
@@ -1375,11 +1409,16 @@ impl Bridge {
                     &duration,
                     "--live",
                     "--learn",
+                    "--allowed-pool",
+                    path_str(&allowed)?,
                 ];
                 ws.flags(&mut args);
                 ws.rolling(&mut args);
                 if keep {
                     args.splice(..0, ["service", "start"]);
+                } else {
+                    // This app can end before the shift does.
+                    args.extend(["--background", "--wait"]);
                 }
                 let report = call(&args)?;
                 if keep && let Some(error) = report["error"].as_str() {
@@ -1393,6 +1432,7 @@ impl Bridge {
                 match action {
                     Control::Pause => call(&["queue", "pause"]),
                     Control::Resume => call(&["queue", "resume"]),
+                    Control::Again => call(&["queue", "again"]),
                     Control::Checkpoint => call(&["queue", "stop", "--checkpoint"]),
                     Control::Drain => call(&["queue", "stop"]),
                     Control::Cancel => call(&["queue", "cancel", job()?]),

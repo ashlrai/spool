@@ -149,6 +149,18 @@ test('an agent that gives no answer leads to it',async({page})=>{
   await expect(page.getByRole('searchbox').first()).toHaveValue('grok')
 })
 
+test('a shift that ended without being told to starts again with one press',async({page})=>{
+  const what='The shift ended 4 minutes ago',says=what+': nobody told it to, and it left no word. Nothing runs that could start it again. spool queue again does.'
+  const {snapshot,asked}=await boot(page,s=>{s.still=[{id:'ended-queue-1',kind:'ended',key:'queue',since:now-240,places:0,what,says}]})
+  const line=page.getByRole('main').getByRole('status').first()
+  await expect(line).toHaveText(says+'Start it now')
+  snapshot.still=undefined
+  await line.getByRole('button',{name:'Start it now'}).click()
+  await expect(page.getByText('It goes on with the options and the time it had.')).toBeVisible()
+  expect(asked.filter(r=>r.op==='control')).toEqual([{op:'control',action:'again'}])
+  await expect(page.locator('.still')).toHaveCount(0)
+})
+
 test('a job can be cancelled while its agent works, and says so until that has ended',async({page})=>{
   const {snapshot,asked}=await boot(page)
   await visit(page,'Work')
@@ -543,6 +555,28 @@ test('a number shows which way it changed, and a press gives way',async({page})=
   await button.hover();await page.mouse.down()
   await expect(button).toHaveCSS('scale','0.94')
   await page.mouse.up()
+})
+
+test('the text has four sizes, which the window draws, the settings offer and the keys change',async({page})=>{
+  const {asked}=await boot(page),sizes=()=>asked.flatMap(r=>r.op==='textSize'?[r.percent]:[])
+  await page.keyboard.press('Control+,')
+  const size=page.getByRole('dialog').getByRole('group',{name:'Text size'})
+  await expect(size.getByRole('button',{name:'Normal',exact:true})).toHaveAttribute('aria-pressed','true')
+  // The window has that size when it opens.
+  expect(sizes()).toEqual([])
+  await size.getByRole('button',{name:'Large',exact:true}).click()
+  await expect.poll(sizes).toEqual([115])
+  await page.keyboard.press('Escape')
+  // It ends at the last one.
+  for(const key of ['=','=','-'])await page.keyboard.press('Control+'+key)
+  await expect.poll(sizes).toEqual([115,135,115])
+  await page.keyboard.press('Control+=')
+  await page.keyboard.press('Control+,')
+  await expect(size.getByRole('button',{name:'Very large'})).toHaveAttribute('aria-pressed','true')
+  // It is asked for again as soon as the app opens.
+  asked.length=0
+  await page.reload()
+  await expect.poll(sizes).toEqual([135])
 })
 
 test('the place you are in opens into the page',async({page})=>{

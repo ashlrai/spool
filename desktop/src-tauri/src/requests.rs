@@ -29,6 +29,16 @@ pub struct Factory {
     pub follow_models: bool,
 }
 
+/// Where leftovers go, and how much of them.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Yes {
+    pub projects: Vec<String>,
+    pub most: u8,
+    pub open: u8,
+    pub accounts: Vec<String>,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Maintenance {
@@ -119,6 +129,7 @@ impl Page {
 pub enum Control {
     Pause,
     Resume,
+    Again,
     Checkpoint,
     Drain,
     Cancel,
@@ -221,6 +232,11 @@ pub enum Request {
     },
     /// Open the page of System Settings that says what Spool may read.
     PrivacySettings {},
+    /// How large the window draws everything, in percent.
+    TextSize {
+        #[allow(dead_code)] // The desktop_test harness has no window.
+        percent: u16,
+    },
     /// Whether Spool shows in the menu bar. Without `on` it only asks.
     MenuBar {
         on: Option<bool>,
@@ -246,6 +262,14 @@ pub enum Request {
     Switch {
         worker: String,
         on: bool,
+    },
+    MayUse {
+        accounts: Vec<String>,
+        how: String,
+    },
+    /// Without a yes it ends.
+    Leftovers {
+        yes: Option<Yes>,
     },
     Analytics {
         days: u16,

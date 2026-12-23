@@ -314,7 +314,7 @@ tr:has(.rowButton):hover td{background-color:var(--float)}
 @media(max-width:1139px){.shell.showLeader{grid-template-columns:var(--rail) minmax(0,1fr)}}
 @container(max-width:720px){.intro{align-items:flex-start}.view{gap:24px}}
 /* The sheet of a job has what goes here. */
-@container(max-width:560px){.jobs td:is(:nth-child(3),:nth-child(4)){display:none}.jobs td:nth-child(2){width:96px}.filterRow .segmented{overflow:auto;max-width:100%}}
+@container(max-width:560px){.jobs td:is(:nth-child(3),:nth-child(4)){display:none}.jobs td:nth-child(2){width:96px}.filterRow .segmented{flex-wrap:wrap}}
 @media(max-width:680px){:root{--pad:16px;--bar:52px}.shell.mini{--rail:52px}.mini .rail{padding:0 8px}.topbar .railToggle{display:none}.topbar{gap:4px}.topbar .systemState,.topbar .divider{display:none}
   .topbar .btn{padding:4px 8px}.topbar h2{font-size:22px}.view{padding-top:16px}.btn{font-size:12px}.topbar .btn{min-height:28px}}
 @media(max-width:495px){.topbar h2{display:none}.topbar .btn{gap:4px}.topbar .push{display:none}.topbar{justify-content:space-between}

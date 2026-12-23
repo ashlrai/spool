@@ -33,6 +33,8 @@ const accounts:Account[]=([['claude','Claude subscription','Anthropic','claude-c
   ['zai','GLM Lite subscription','Z.ai','zai',['glm'],[limit('glm-week','Weekly',{tightest:true})]],['studio','studio',undefined,'qwen',['qwen'],[]],['cedar','cedar',undefined,'gemma',['local'],[]]] as [string,string,string|undefined,string,string[],Limit[]][])
   .map(([id,name,maker,mark,workers,limits])=>({id,name,maker,mark,workers,limits,kind:maker?'Subscription':'Local model',state:id==='zai'?'signed_out':id==='openai'?'used_up':'ready',groups:[id]}))
 for(const a of accounts)if(a.maker)for(const id of a.workers)Object.assign(workers[id],{account:a.name,provider:{'claude-code':'claude',antigravity:'agy',zai:'glm'}[a.mark!]??a.mark})
+// One keeps a part for the person, and one gives only what would be lost.
+for(const a of accounts)if(a.maker)a.may_use={...a.id==='claude'?{how:'share',percent:80,own:true,says:'Up to 80%'}:a.id==='google'?{how:'leftover',own:true,says:'Only what would be lost, nothing now'}:{how:'all',own:false,says:'Everything'}}
 // Three that no worker belongs to: an old reading, one that was never read, and one without a limit.
 accounts.push({id:'claude-duet',name:'Claude Duet',kind:'Persistent agent',maker:'Anthropic',mark:'claude-duet',state:'old',groups:[],workers:[],limits:[{id:'duet-week',name:'Weekly credit',state:'old',percent_left:74,resets_at:now+2*day,read_at:now-21*hour,tightest:true}]},
   {id:'openai',name:'OpenAI organization',kind:'Organization',maker:'OpenAI',mark:'openai',state:'unread',fix:'page',groups:[],workers:[],limits:[{id:'openai-grant',name:'Credit',state:'unread',tightest:true}]},
@@ -59,7 +61,11 @@ const solo=Object.fromEntries(Object.keys(workers).map(writer=>[writer,{readers:
 const slots=(billing:string,used:number,limit:number,windows:string[]=[])=>({active:1,slots:4,used,limit,billing,windows,expires_at:null,paused_until:null})
 const inbox:Inbox={done:[],always:kinds.map((k,i)=>({...k,on:!i})),entries:several.map(e=>({...e,since:e.since&&e.since+now-today}))}
 const snapshot:Snapshot={...head,inbox,all_in:true,live:true,status:'ok',message:'',next:'',pending_reservations:0,updates:2,model_sources:['codex','claude'],recovery_windows:[],collectors:{},
-  accounts,windows,
+  accounts,windows,may_use:{how:'all'},
+  leftovers:{yes:{projects:['ashlrai/spool'],most:50,open:3,accounts:['claude','google']},runs:true,landed:2,open:1,tried:4,took:{claude:6.4,google:2.1},
+    welcome:'Your first change is in ashlrai/spool: Say which file is missing. You are the 12th person whose change landed there. Thank you! Come and meet the others: https://discord.gg/rtBcPuDJxG',
+    latest:[['Name the account in the note about a reset','open','Opus 5.6'],['Say which file is missing','landed','Opus 5.6'],['Sort computers by name','landed','Gemini 4 Neon'],['Keep the filter after a restart','check_failed','Gemini 4 Neon']].map(([title,state,model],i)=>
+      ({at:now-hour*(i+1)*9,repo:'ashlrai/spool',issue:300+i,title,account:'claude',agent:'claude',model,state,...i<3&&{url:'https://github.com/ashlrai/spool/pull/'+(320+i)}}))},
   groups:{claude:slots('subscription',420,9000,['claude-week','claude-short']),openai:slots('subscription',610,9000,['codex-primary']),xai:slots('subscription',120,9000,['grok-week']),
     google:slots('subscription',75,9000,['google-week','google-short']),'claude-cloud':slots('subscription',9,100,['claude-week']),cognition:slots('subscription',40,9000,['devin-pro-week']),zai:slots('subscription',0,9000,['glm-week']),studio:slots('local',900,0),cedar:slots('local',300,0)},
   workers,disabled_workers:{haiku:{billing:'subscription',group:'claude',remote:false,windows:['claude-week']}},
@@ -202,6 +208,8 @@ function answer(r:Operation):unknown{
 
 /** The same factory while nothing in it needs a person. */
 export const calm={snapshot:{...snapshot,inbox:{...inbox,entries:[]}}}
+/** The same factory before its person gave leftovers to anybody. */
+export const keeps={snapshot:{...snapshot,leftovers:null}}
 /** Two things stand still in it, and one of them holds up most agents. */
 export const stuck:Still[]=[
   {id:'landing-main-1',kind:'landing',key:'main',since:now-40*minute,places:6,what:'Nothing landed for 40 minutes',

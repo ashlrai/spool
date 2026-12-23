@@ -383,6 +383,11 @@ fn moment(then: u64, now: u64, about: bool) -> String {
     format!("{day} at {about}{clock}")
 }
 
+/// A time the way people say it, by the clock of this computer.
+pub(crate) fn told(then: u64, now: u64) -> String {
+    moment(wall(then), wall(now), false)
+}
+
 /// The clock on the wall at that time, in seconds as if it stood in UTC.
 #[cfg(unix)]
 pub(crate) fn wall(at: u64) -> u64 {
@@ -597,8 +602,13 @@ impl<'a> View<'a> {
             // Shorter limits lose nothing that the longest one does not have in the end.
             let longest = *self.chain(id).first()?;
             let f = self.forecast(longest)?;
+            // Who empties their five hours is at work, and needs what is left of them.
+            let busy = |id: &&str| self.forecast(id).is_some_and(|f| f.used_up_at.is_some());
+            if self.chain(id).iter().any(busy) {
+                return None;
+            }
             let least = f.lately.unwrap_or(f.left).min(f.left);
-            let lost = f.sure() && f.used_up_at.is_none() && least >= LITTLE as f64;
+            let lost = f.sure() && least >= LITTLE as f64;
             Some(self.all[longest].last().filter(|_| lost)?.ends_at)
         };
         let groups = self.pool.groups.iter();

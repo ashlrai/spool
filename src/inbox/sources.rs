@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     access, fleet::LOCAL, hands, holdings, kit, lead, offers, queue, report::countdown, service,
-    show::usd, sign_ins, store::Ledger, team, topology, upkeep,
+    show::usd, sign_ins, store::Ledger, team, topology, trace::long, upkeep,
 };
 use std::{cell::OnceCell, collections::BTreeMap, time::UNIX_EPOCH};
 
@@ -91,9 +91,10 @@ fn sign_in(tool: &str, host: &str, done: String) -> Answer {
 }
 
 impl<'a> See<'a> {
-    /// The pool changed since, so no shift takes it.
+    /// It was approved for the pool as it was, so no shift takes it.
     fn old(&self, row: &Value) -> bool {
-        row["pool_sha256"] != self.data["pool_sha256"]
+        let pins = ["plan", "grant_sha256", "team_sha256"];
+        row["pool_sha256"] != self.data["pool_sha256"] && pins.iter().any(|pin| !row[pin].is_null())
     }
 
     /// One that goes on until somebody stops it also counts between two shifts.
@@ -154,7 +155,7 @@ impl<'a> See<'a> {
                         ..entry(
                             "stale",
                             "Cancel this job?",
-                            "The pool changed after it was added, so nobody takes it.",
+                            "It was approved for the pool as it was, so nobody takes it.",
                             vec![cancel, Answer::go("Leave it")],
                         )
                     }
@@ -897,6 +898,29 @@ impl<'a> See<'a> {
                             _ => "Look at why a release failed.",
                         },
                         "Spool tries again every five minutes, and it did not work so far.",
+                    )
+                });
+            }
+            for part in row["longest"].as_array().into_iter().flatten() {
+                let what = said(part, "what");
+                let mean = long(part["ms"].as_u64().unwrap_or(0));
+                out.push(Entry {
+                    since: part["at"].as_u64(),
+                    answers: vec![
+                        Answer::open("See the numbers", "analytics", &["analytics"]),
+                        Answer::go("Leave it"),
+                    ],
+                    ..Entry::new(
+                        "slow",
+                        &format!("{name}-{}", said(part, "part")),
+                        "Look at what keeps your changes waiting.",
+                        format!(
+                            "{mean} of the way of a change is {what}. {}",
+                            match part["nobody"] == true {
+                                true => "No area of the loop owns it.",
+                                false => "Three changes of the loop did not make that shorter.",
+                            }
+                        ),
                     )
                 });
             }

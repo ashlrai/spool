@@ -11,6 +11,7 @@
 //! looks up on GitHub what people ask for.
 mod cloud;
 mod issues;
+mod longest;
 mod look;
 mod offer;
 mod others;
@@ -132,6 +133,9 @@ pub struct Run {
     for_seconds: u64,
     #[arg(long, default_value_t = 15, value_parser = clap::value_parser!(u64).range(1..=3600))]
     interval_seconds: u64,
+    /// Go on without this terminal or the program that started it, and return once it works.
+    #[arg(long)]
+    background: bool,
 }
 
 /// What to improve and what must stay true. Written by the operator.
@@ -241,6 +245,10 @@ struct Area {
     /// these files. For code that itself runs agents.
     #[serde(default)]
     all_runs: bool,
+    /// The parts of the way, named as in `way` of `spool analytics`, that its code
+    /// can make shorter. Once a day the longest becomes its next job.
+    #[serde(default)]
+    owns: Vec<String>,
     /// When its changes are judged, if not like all others.
     #[serde(default)]
     judge: Option<Judge>,
@@ -298,6 +306,9 @@ impl Program {
                 "area {} must name each file once, relative to the project",
                 a.id
             );
+            if let Some(part) = a.owns.iter().find(|part| !crate::flow::known(part)) {
+                bail!("area {} owns `{part}`, which is no part of the way", a.id);
+            }
             let able = |r: &crate::spec::Resource| {
                 a.requires.iter().all(|need| r.capabilities.contains(need))
             };
@@ -370,6 +381,8 @@ struct Progress {
     tracker: issues::Tracker,
     #[serde(default)]
     trial: trial::SecondTries,
+    #[serde(default)]
+    longest: longest::Longest,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -405,6 +418,9 @@ struct Idea {
     /// The job of the change whose fault it is about.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     repairs: Option<String>,
+    /// The part of the way that it is to make shorter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    part: Option<String>,
 }
 
 /// One request about to be made: an idea, or an angle on an area.
@@ -965,6 +981,9 @@ impl Round<'_> {
         let idea = next.idea.unwrap_or_default();
         let issue = idea.issue;
         self.progress.tracker.asked(issue, &job);
+        if let Some(part) = &idea.part {
+            self.progress.longest.asked(part, &job);
+        }
         self.progress.log.push(Change {
             job: job.clone(),
             area,
@@ -1005,12 +1024,10 @@ impl Round<'_> {
                 Some(None)
             }
             Status::Running => None,
-            // Something stopped it, and nobody may ever try it again. The queue never
-            // goes on with a job from before the pool changed, and this shift not with
-            // one that began with other options. One whose agent asked something waits
-            // for the answer.
+            // Something stopped it, and nobody may ever try it again. This shift does not
+            // go on with one that began with other options. One whose agent asked something
+            // waits for the answer.
             _ if (entry.status == Status::Held && entry.reason.as_deref() != Some("asked"))
-                || entry.identity.pool_sha256 != hash(self.pool)?
                 || entry.reason.as_deref() == Some("requires_original_mode") =>
             {
                 self.q.control(job, false).is_ok().then_some(None)
@@ -1244,7 +1261,7 @@ impl Round<'_> {
                     let job = self.q.get(&change.job);
                     let change = &mut self.progress.log[index];
                     if job.is_ok_and(|j| j.status == Status::Cancelled && j.units == 0) {
-                        // Nobody had begun it when the pool changed, so nobody failed.
+                        // Somebody took it back before an agent had it, so nobody failed.
                         change.repairs = None;
                         change.turn(State::Overtaken);
                     } else if state == State::Writing {
@@ -1430,7 +1447,7 @@ impl Round<'_> {
 }
 
 /// The runner holds `lock`. Another process sees that and knows the loop is up.
-fn running(dir: &Path) -> bool {
+pub(crate) fn running(dir: &Path) -> bool {
     std::fs::File::open(dir.join("lock")).is_ok_and(|file| {
         matches!(
             file.try_lock_shared(),
@@ -1553,6 +1570,10 @@ fn view(
         report["more"] = json!(format!("spool improve status --id {name} --all"));
         show::trim(&mut report);
     }
+    let longest = progress.longest.told();
+    if !longest.is_empty() {
+        report["longest"] = longest.into();
+    }
     Ok(report)
 }
 
@@ -1570,10 +1591,19 @@ pub(crate) fn loops(state: &Path) -> Vec<Value> {
     let folders = fs::read_dir(state.join("improve"));
     let row = |folder: fs::DirEntry| {
         let (name, p) = (folder.file_name(), load(&folder.path()).ok()?);
-        Some(json!({"id":name.to_str()?, "trouble":p.trouble, "delivery":p.delivery}))
+        Some(
+            json!({"id":name.to_str()?, "trouble":p.trouble, "delivery":p.delivery, "longest":p.longest.needs()}),
+        )
     };
     let folders = folders.into_iter().flatten().flatten();
     folders.filter_map(row).collect()
+}
+
+/// What a loop does about a part of the way, in a sentence.
+pub(crate) fn does(state: &Path, part: &str) -> Option<String> {
+    let folders = fs::read_dir(state.join("improve")).into_iter().flatten();
+    let mut loops = folders.filter_map(|dir| load(&dir.ok()?.path()).ok());
+    loops.find_map(|p| p.longest.does(part))
 }
 
 /// The loop that made this job and the area it is about, as its name has them.
@@ -1595,6 +1625,40 @@ pub(crate) fn origin(loops: &[Value], job: &str) -> Option<(String, String)> {
         .iter()
         .filter_map(part)
         .max_by_key(|(name, _)| name.len())
+}
+
+pub(crate) fn map_changes(
+    state: &Path,
+) -> impl Iterator<Item = (String, Value, Option<String>, bool)> {
+    let dirs = fs::read_dir(state.join("improve")).into_iter().flatten();
+    let rows = dirs.filter_map(|dir| {
+        let dir = dir.ok()?;
+        Some((
+            dir.file_name().into_string().ok()?,
+            load(&dir.path()).ok()?.log,
+        ))
+    });
+    rows.flat_map(|(id, log)| {
+        log.into_iter().filter_map(move |c| {
+            let undo = c.angle == look::UNDO;
+            let job = c
+                .job
+                .strip_prefix(if undo { "undo-" } else { "improve-" })?;
+            let (area, serial) = job.strip_prefix(&id)?.strip_prefix('-')?.rsplit_once('-')?;
+            serial.parse::<u64>().ok()?;
+            validate_id(&c.job).ok()?;
+            let angle = ANGLES.iter().find(|(a, _)| *a == c.angle).map(|(a, _)| *a);
+            let commit = c
+                .commit
+                .filter(|s| matches!(s.len(), 40 | 64) && s.bytes().all(|b| b.is_ascii_hexdigit()));
+            let facts = json!({
+                "state":c.state,"at":c.at,"area":area,"angle":angle,"commit":commit,
+                "title":c.title,"why":c.why,"fault":c.fault,"approved_at":c.approved_at,
+                "issue":c.issue,"pull":c.pull,"writer":c.by,"reviewer":c.judged_by,
+            });
+            Some((c.job, facts, c.repairs, undo))
+        })
+    })
 }
 
 /// The sessions on a maker's own computers that the loops here started. The
@@ -1632,6 +1696,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     validate_id(id)?;
     ensure!(id.len() <= 24, "choose a shorter ID");
     let dir = state.join("improve").join(id);
+    let name = format!("improve-{id}");
     let opts = match action {
         Action::Status { all, .. } => {
             return view(&load(&dir)?, None, &dir, pool, running(&dir), all);
@@ -1671,6 +1736,9 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         }
         Action::Run(opts) => opts,
     };
+    if opts.background {
+        return crate::again::background(state, &name, opts.for_seconds, false);
+    }
     let (program, repo) = Program::load(&opts.program, pool)?;
     fs::create_dir_all(&dir)?;
     let dir = dir.canonicalize()?;
@@ -1711,11 +1779,19 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     let end = Instant::now() + Duration::from_secs(opts.for_seconds);
     crate::store::patient(opts.for_seconds);
     let generation = queue.stop_generation()?;
+    crate::again::begin(state, &name, opts.for_seconds, None, generation);
     let mut looker = crate::still::Looker::new(state);
     let status = loop {
+        crate::again::alive();
         // A shift looks at both.
         if !queue.consumer_active()? {
             looker.look(pool, state, |_| 0);
+        }
+        let stopped = queue.stop_generation()? != generation;
+        if crate::crashes::closed() && !stopped && Instant::now() < end {
+            // Each round starts programs, and all of them would hang now.
+            p.rest(Duration::from_secs(1));
+            continue;
         }
         for item in fs::read_dir(&p.dir)?.filter_map(|e| e.ok()) {
             if item.file_name() != "ideas" {
@@ -1780,6 +1856,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
             let looked = flow::requests::look(&p.tree.dir, queue.state, &mut requests);
             looked.unwrap_or_else(|error| eprintln!("{error:#}"));
         }
+        moved |= !held && longest::step(&mut p)?;
         while !queue.paused()? && !held && p.ask()?.is_some() {
             moved = true;
         }
