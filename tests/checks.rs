@@ -1334,6 +1334,23 @@ fn a_first_plan_leaves_out_what_watches_by_its_short_option() {
 }
 
 #[test]
+fn a_first_plan_leaves_out_what_writes_snapshots_again_by_its_short_option() {
+    // By it Mocha only names a style, so that one stays.
+    let repo = Repo::plain(&[
+        (
+            ".github/workflows/ci.yml",
+            "steps:\n  - run: |\n      npx jest -u\n      npx vitest run -u\n      \
+             bun test -u\n      npx mocha -u tdd\n",
+        ),
+    ]);
+    let (ok, said) = repo.check(&["--write", "--list"]);
+    assert!(ok && ids(&said) == ["mocha"], "{said}");
+    for run in ["npx jest -u", "npx vitest run -u", "bun test -u"] {
+        assert_eq!(left(&said, run), "It can change files");
+    }
+}
+
+#[test]
 fn a_first_plan_keeps_no_build_of_a_check_that_opens_no_code() {
     // Each target may use Cargo, so each has a build.
     let repo = Repo::plain(&[

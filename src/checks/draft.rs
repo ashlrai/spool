@@ -259,7 +259,9 @@ fn unfit(run: &str) -> Option<&'static str> {
         .split(' ')
         .take(3)
         .any(|w| one_of(w, FORMAT));
+    // Jest, Vitest and Bun write snapshots again by `-u`. Mocha only names a style.
     if has("--fix --write --apply --in-place --update --updateSnapshot --install-types")
+        || has("-u --update-snapshots") && has("jest vitest bun")
         || formats && (has("-w -i") || !has(LOOK))
     {
         return Some(CHANGES);
