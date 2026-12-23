@@ -518,6 +518,10 @@ pub enum Request {
     AccessReport {
         refresh: bool,
     },
+    PrepareConsole {
+        model: String,
+    },
+    SignInConsole {},
     Topology {
         refresh: bool,
     },

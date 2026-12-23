@@ -381,6 +381,7 @@ impl Bridge {
             | Request::Maintenance { .. }
             | Request::GrokMonitor { .. }
             | Request::GrantMonitor { .. }
+            | Request::PrepareConsole { .. }
             | Request::Settings { .. } => {
                 // Nobody sees the reads in the background, and one of a computer
                 // that is off takes many seconds. A person's change waits for
@@ -715,6 +716,21 @@ impl Bridge {
                 call(&["queue", "notes", identifier(&id)?])
             }
             Request::Answer { ids, answer, text } => self.answer(ws, ids, answer, text),
+            Request::PrepareConsole { model } => {
+                ws.trusted()?;
+                ensure!(cfg!(unix), "Claude Console sign-in needs macOS or Linux");
+                checked_call(&[
+                    "pool",
+                    "--connect",
+                    "claude-console",
+                    &format!("--anthropic-model={model}"),
+                ])
+            }
+            Request::SignInConsole {} => {
+                ws.trusted()?;
+                ensure!(cfg!(unix), "Claude Console sign-in needs macOS or Linux");
+                checked_call(&["access", "--sign-in", "claude-console", "--host", "local"])
+            }
             Request::Credit {
                 window,
                 left,

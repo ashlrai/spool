@@ -254,6 +254,8 @@ export type Operation =
   | {op:'keyForget'|'accountForget';name:string}
   | {op:'compute';refresh:boolean;cores?:number}
   | {op:'integrations'|'upkeep'|'topology'|'accessReport';refresh:boolean}
+  | {op:'prepareConsole';model:string}
+  | {op:'signInConsole'}
   | {op:'peerSetup';poolSha256:string;host:string;expect?:string}
   | {op:'team'|'teamSync'|'bus'}
   | {op:'busDevice';poolSha256:string;head:number;link:DeviceLink}

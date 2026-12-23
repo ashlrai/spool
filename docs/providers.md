@@ -230,8 +230,12 @@ what is left. In a terminal, [`spool vault set ZAI_CODING_PLAN_KEY`](vault.md) k
 
 ### API credits
 
-**Connect** in the row of an organization opens the page where you make a key for it.
-Then you enter [what is left of its credit](usage.md#credits-that-expire).
+In an Anthropic organization's **Connect** dialog on macOS and Linux, sign in
+through Claude Code or choose **Use a key**. To set up a sign-in, enter an exact
+Claude model and review the pool change. Open **Connect** again to sign in.
+When the terminal finishes, Spool asks [what is left of the credit](usage.md#credits-that-expire).
+If you use a key instead, or connect an OpenAI organization, make the key
+on the provider's page, paste it into Spool, then enter the remaining credit.
 Keys come from the environment or [the vault](vault.md), and on
 [another computer](three-macs.md#use-a-coding-agent-there) from its own environment.
 OpenAI needs `OPENAI_API_KEY` and `OPENAI_ORGANIZATION_ID`, and may need
