@@ -168,7 +168,7 @@ enum Command {
     Team(team::Options),
     /// See the agents that work on their own, and their last sign.
     Teammates(teammates::Options),
-    /// See the sessions you have with agents outside Spool, such as in Claude Code.
+    /// See the sessions you have with agents outside Spool.
     Outside(outside::Options),
     /// Connect an MCP client to the team of this factory.
     Mcp(mcp::Options),
@@ -1092,6 +1092,7 @@ fn serve() -> std::process::ExitCode {
         Some(Command::Map(_)) if person => Some(map::text),
         Some(Command::Upkeep { command }) if person && command.tells() => Some(upkeep::text),
         Some(Command::Inbox(_)) if person => Some(inbox::text),
+        Some(Command::Teammates(o)) if person && o.hand.is_some() => Some(teammates::text),
         Some(Command::Numbers(_)) if person => Some(numbers::text),
         // These go into a file as they are.
         Some(Command::Schema { .. } | Command::Mcp(_)) if person => Some(|out| format!("{out:#}")),

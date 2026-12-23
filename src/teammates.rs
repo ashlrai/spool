@@ -1,6 +1,8 @@
 //! Agents that live on a computer of their own, such as a bot in a chat. Spool
 //! starts none of them, and nobody can ask them how they are. So it says only what
 //! they left themselves: a branch, a pull request, a signed comment or a file.
+mod talk;
+
 use crate::{
     agents,
     queue::improve::{Hub, line},
@@ -66,6 +68,12 @@ pub struct Teammate {
     /// The full path of a file that only it writes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     file: Option<PathBuf>,
+    /// Its number or mail address in Messages. With it Spool may write to it from this Mac.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    messages: Option<String>,
+    /// Whether it may merge its own pull requests once every check has passed.
+    #[serde(default, skip_serializing_if = "crate::spec::is_false")]
+    merges: bool,
 }
 
 impl Teammate {
@@ -98,10 +106,19 @@ impl Teammate {
             "the file of teammate {name} has to be a full path"
         );
         ensure!(
+            self.messages.as_deref().is_none_or(talk::address),
+            "`messages` of teammate {name} has to be a number such as +15550100000 or a mail address"
+        );
+        ensure!(
             self.project.is_some() || self.file.is_some(),
             "teammate {name} needs a project or a file, where its work can be seen"
         );
         Ok(())
+    }
+
+    /// Where it leaves its signs. The rest of the entry says nothing about them.
+    fn leaves(&self) -> (&Option<String>, &[String], &Option<PathBuf>) {
+        (&self.project, &self.branches, &self.file)
     }
 
     fn branches<'a>(&'a self, name: &'a String) -> &'a [String] {
@@ -318,7 +335,10 @@ pub fn look(pool: &Pool, state: &Path) -> Result<()> {
     // `gh` starts there.
     fs::create_dir_all(state)?;
     let mut all: Map<Seen> = read(&path(state)).unwrap_or_default();
-    all.retain(|name, seen| pool.teammates.get(name) == Some(&seen.of));
+    all.retain(|name, seen| {
+        let of = pool.teammates.get(name);
+        of.is_some_and(|of| of.leaves() == seen.of.leaves())
+    });
     let mut projects = Map::<Vec<&String>>::new();
     for (name, of) in &pool.teammates {
         let seen = all.entry(name.clone()).or_insert_with(|| Seen {
@@ -370,7 +390,7 @@ pub fn view(pool: &Pool, state: &Path, at: u64) -> Value {
     };
     let rows = pool.teammates.iter().map(|(name, of)| {
         let none = Seen::default();
-        let seen = all.get(name).filter(|seen| seen.of == *of).unwrap_or(&none);
+        let seen = all.get(name).filter(|seen| seen.of.leaves() == of.leaves()).unwrap_or(&none);
         let last = seen.last.as_ref();
         let known = agents::ALL.iter().find(|agent| agent.id == of.kind);
         let row = json!({
@@ -391,9 +411,29 @@ pub struct Options {
     /// Look now. Otherwise this is what the queue saw in the last minutes.
     #[arg(long)]
     refresh: bool,
+    /// Write the words that hand one issue to this one. You send them, or --send does.
+    #[arg(long, value_name = "NAME", requires = "issue", conflicts_with_all = ["refresh", "talk"])]
+    pub hand: Option<String>,
+    /// The number of that issue.
+    #[arg(long, value_name = "NUMBER", requires = "hand")]
+    issue: Option<u64>,
+    /// Send them from Messages on this Mac, to the address in the pool.
+    #[arg(long, requires = "hand")]
+    send: bool,
+    /// Read all that was said with this one.
+    #[arg(long, value_name = "NAME", conflicts_with = "refresh")]
+    talk: Option<String>,
 }
+pub use talk::text;
 
 pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
+    if let (Some(name), Some(issue)) = (&options.hand, options.issue) {
+        fs::create_dir_all(state)?;
+        return talk::hand(pool, state, name, issue, options.send);
+    }
+    if let Some(name) = &options.talk {
+        return talk::said(pool, state, name);
+    }
     if options.refresh {
         look(pool, state)?;
     }
