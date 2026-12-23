@@ -1652,6 +1652,31 @@ class UpdateTests(unittest.TestCase):
                     updater.receive(folder)
         self.assertEqual(list(folder.iterdir()), [])
 
+    def test_worker_active_stops_scanning_proc_once_a_worker_is_found(self):
+        entries = []
+        for index, content in enumerate((b"python3\0/home/spool-home/worker.py\0", b"sleep\060\0", b"sh\0")):
+            entry = self.home / f"cmdline-{index}"
+            entry.write_bytes(content)
+            entries.append(entry)
+        reads = []
+        original = Path.read_bytes
+
+        def observe(path):
+            reads.append(path)
+            return original(path)
+
+        with patch.object(updater.sys, "platform", "linux"), \
+             patch.object(Path, "glob", return_value=iter(entries)), \
+             patch.object(Path, "read_bytes", observe):
+            self.assertTrue(updater.worker_active())
+        self.assertEqual(reads, [entries[0]])
+        reads.clear()
+        with patch.object(updater.sys, "platform", "linux"), \
+             patch.object(Path, "glob", return_value=iter(entries[1:])), \
+             patch.object(Path, "read_bytes", observe):
+            self.assertFalse(updater.worker_active())
+        self.assertEqual(reads, entries[1:])
+
     def test_malformed_release_metadata_reports_invalid_metadata(self):
         repo = {"id": updater.REPO_ID, "full_name": updater.REPO,
                 "private": False, "default_branch": "main"}

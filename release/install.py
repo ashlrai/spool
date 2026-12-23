@@ -1763,13 +1763,12 @@ def changes(tag):
 def worker_active():
     """Whether an agent works on this computer for some other one. A small Linux has no ps."""
     if sys.platform == "linux":
-        found = []
         for entry in Path("/proc").glob("[0-9]*/cmdline"):
             with contextlib.suppress(OSError):
-                found.append(entry.read_bytes().replace(b"\0", b" "))
-        called = b"\n".join(found)
-    else:
-        called = execute(["ps", "-ax", "-o", "args="], "processes_unknown")[1]
+                if b"spool-home/worker.py" in entry.read_bytes().replace(b"\0", b" "):
+                    return True
+        return False
+    called = execute(["ps", "-ax", "-o", "args="], "processes_unknown")[1]
     return b"spool-home/worker.py" in called
 
 
