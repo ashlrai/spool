@@ -524,6 +524,8 @@ def fetch(provider, timeout, *, want_models=True):
         env.update(SYSTEMROOT=os.environ.get("SYSTEMROOT"), USERPROFILE=env["HOME"])
     if not env["HOME"]:
         raise Reason("HOME is not set. Set HOME so the CLI can find your sign-in.")
+    if WINDOWS and not env["SYSTEMROOT"]:
+        raise Reason("SYSTEMROOT is not set. Set SYSTEMROOT so Windows can start the CLI.")
     require(all(env.values()))
     with tempfile.TemporaryDirectory(prefix="spool-usage-") as cwd:
         try:
