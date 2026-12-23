@@ -4,7 +4,7 @@ import { useLasting } from './lasting'
 import { Brand, brandKey } from './brands'
 import { Bus } from './Bus'
 import { move, owners, standard, type LayoutState, type Owner } from './layout'
-import { absolute, formatNum, jobName, jobsOf, pretty, soloWriters, tones, until, views, workerName, workerState, type Mode } from './model'
+import { absolute, formatNum, jobName, jobsOf, pretty, soloWriters, tones, until, views, workerName, workerState, worksWith, type Mode } from './model'
 import { counts, inventory, kinds, matches, moment, tally, type Kind, type Row } from './inventory'
 import { Keys, useVault } from './Keys'
 import { hostName } from './names'
@@ -12,7 +12,7 @@ import { SpoolGauge } from './Spools'
 import { Team } from './Team'
 import { FleetMap } from './Topology'
 import type { InboxThread, Page, TopologyReport } from './types'
-import { Dot, Empty, IconButton, ModelLine, SearchBox, State, Switch, useWidth, WorkerLabel, WorkerNames } from './ui'
+import { Dot, Empty, IconButton, ModelLine, SearchBox, State, Switch, useWidth, WorkerLabel, WorkerMark, WorkerNames } from './ui'
 import { useReport } from './useReport'
 import type { App } from './useSpool'
 import { wordsOf } from './vault'
@@ -22,7 +22,9 @@ const ways:[Page,string][]=[['routes','Who reads and who writes for each kind of
 // The first of a long list. The rest is one press away.
 const few=24
 
-export function RowMark({row,size=20}:{row:Pick<Row,'kind'|'mark'|'host'|'key'>;size?:number}){
+export function RowMark({row,size=20}:{row:Pick<Row,'kind'|'mark'|'host'|'key'|'worker'|'account'>;size?:number}){
+  // Without an account a row is called by its model.
+  if(row.worker&&!row.account)return <WorkerMark id={row.worker} of="model" size={size}/>
   if(row.kind!=='computer'&&row.mark)return <Brand id={row.mark} size={size}/>
   const Icon=row.kind==='agent'?Bot:row.key==='host:local'?Laptop:Server
   return <Icon className="rsIcon" size={size-3}/>
@@ -39,9 +41,9 @@ function Account({row:r,app,report,grid,leads}:{row:Row;app:App;report:TopologyR
   // Nothing said means this computer.
   const elsewhere=r.host&&r.host!==hostName()
   return <li className={'rsRow rs-'+mode} data-thread={r.mark} onClick={e=>{if(!(e.target as Element).closest('button'))open()}}>
-    <span className="rsWho"><RowMark row={r}/><span><button className="rsName" title={r.name} onClick={open}>{r.account??r.name}</button>{r.account&&r.worker?<ModelLine id={r.worker}/>:
+    <span className="rsWho"><RowMark row={r}/><span><button className="rsName" title={r.name} onClick={open}>{r.account??r.name}</button>{r.account&&r.worker&&worksWith(r.worker,r.account)!==r.account?<ModelLine id={r.worker}/>:
       r.kind!=='local'&&r.kind!=='computer'&&<small>{kinds[r.kind]}</small>}</span></span>
-    <span className="rsWhat">{r.account?<span><span>{r.tool}</span></span>:r.detail&&r.detail!==r.name&&<span title={r.detail}>{r.model&&brandKey(r.model)&&<Brand id={r.model} size={14}/>}<span>{r.detail}</span></span>}
+    <span className="rsWhat">{r.account?r.tool!==r.account&&<span><span>{r.tool}</span></span>:r.detail&&r.detail!==r.name&&<span title={r.detail}>{r.model&&brandKey(r.model)&&<Brand id={r.model} size={14}/>}<span>{r.detail}</span></span>}
       {elsewhere&&<span>On {r.host}</span>}</span>
     <span className="rsLeft">{!left?id&&<span className="secondary">No limit set</span>:
       left.share!=null?<button title={left.title+(left.exact?', '+left.exact+' left':'')+(left.at?'\n'+absolute(left.at):'')} onClick={()=>app.navigate('usage')}>
