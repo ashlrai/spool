@@ -15,6 +15,43 @@ pub(crate) use unix::ended;
 #[cfg(windows)]
 pub(crate) use windows::{ended, wait_stdio};
 
+/// While `spool check` runs, Ctrl-C and SIGTERM end every command it started.
+pub(crate) struct Watch;
+
+impl Watch {
+    pub(crate) fn begin() -> Self {
+        #[cfg(unix)]
+        unix::watch();
+        Self
+    }
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        unix::unwatch();
+    }
+}
+
+pub(crate) fn interrupted() -> bool {
+    #[cfg(unix)]
+    {
+        unix::interrupted()
+    }
+    #[cfg(windows)]
+    {
+        false
+    }
+}
+
+/// Leave with the code a shell expects, if a signal asked `spool check` to stop.
+pub(crate) fn leave_if_interrupted() {
+    #[cfg(unix)]
+    if let Some(code) = unix::interrupt_code() {
+        std::process::exit(code);
+    }
+}
+
 // Use the standard local installer name when generating commands. Literal
 // commands supplied by operators, including SSH argv, are never rewritten.
 pub const PYTHON: &str = if cfg!(windows) { "python" } else { "python3" };
@@ -333,7 +370,7 @@ pub fn invoke_git(
     run(cmd, input, timeout_ms, limit)
 }
 
-fn git_null() -> &'static str {
+pub(crate) fn git_null() -> &'static str {
     if cfg!(windows) { "NUL" } else { "/dev/null" }
 }
 
