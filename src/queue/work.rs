@@ -1362,7 +1362,7 @@ fn consume(
                     }
                     if moved && other.is_none() {
                         // A job can also come from a newer pool than that of this shift.
-                        check_pool(pool_path, &digest)?;
+                        pool_check.check(pool_path, &digest)?;
                         let Some(next) = queue.take_along(&e, pool, &digest, opts)? else {
                             let why = "Its agent left the pool, and nobody else in it may go on.";
                             queue.defer(&e, Status::Blocked, NOBODY, Some(why.into()))?;
