@@ -90,7 +90,11 @@ map, with what it can do, what it costs and [what is left of it](docs/usage.md).
 **It hands out the work.** A job goes to whoever suits it and is free. When a
 plan runs dry or an agent gives up, [the next one takes
 over](docs/all-in.md#what-a-handoff-preserves) with what was found so far. It can
-[go on until you say stop](docs/queue.md#keep-it-running), also after a restart.
+[go on until you say stop](docs/queue.md#keep-it-running), also after a restart. Four
+guides show it step by step: [Claude Code and Codex
+together](docs/claude-code-and-codex.md), [a weekly limit before it
+resets](docs/weekly-limit.md), [work overnight](docs/overnight.md), and [a strong or a cheap
+model](docs/strong-or-cheap.md).
 
 **It checks before it keeps.** Agents work on copies, and
 [your own checks](docs/checks.md) have the last word. When Spool improves a project

@@ -14,7 +14,8 @@
 .doc article ul, .doc article ol {margin: 0 0 16px; padding-left: 1.4em}
 .doc article li {margin-bottom: 7px}
 .doc blockquote {margin: 0 0 16px; padding-left: 20px; border-left: 3px solid var(--behind)}
-/* A command moves to the next line as one, and breaks only if a whole line cannot hold it. */
+/* A command or option moves to the next line as one, and breaks only if a whole line cannot hold it. */
+.doc pre span {display: inline-block; max-width: 100%}
 .doc code {display: inline-block; max-width: 100%; padding: 0 .34em; border-radius: 5px; background: var(--wash); font-size: .87em; line-height: 1.55; overflow-wrap: anywhere}
 .doc pre code {display: inline; padding: 0; background: none; font-size: 14.5px; line-height: inherit}
 .doc pre {padding: 15px 18px}
