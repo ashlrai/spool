@@ -712,11 +712,7 @@ impl<'a> Project<'a> {
                 keep: group.keep.clone(),
             };
             self.installed.insert(how, known);
-        } else if built
-            && known.is_none()
-            && !group.first.is_empty()
-            && group.keep.is_empty()
-        {
+        } else if built && known.is_none() && !group.first.is_empty() && group.keep.is_empty() {
             self.installed.insert(
                 how,
                 Installed {
