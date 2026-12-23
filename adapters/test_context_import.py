@@ -292,6 +292,14 @@ class Import(unittest.TestCase):
         result = self.convert(*self.args("markdown", self.note, "--topic", topic))
         self.assertEqual(result["memories"][0]["id"], "ctx-markdown-" + topic)
 
+    def test_secret_token_topic_slug_is_refused(self):
+        for topic in ("sk-proj-private_abcdefghj01234", "ghp_0123456789abcdef"):
+            args = self.args("markdown", self.note, "--topic", topic)
+            with self.subTest(topic=topic):
+                with self.assertRaisesRegex(converter.Refused, "sensitive_content"):
+                    self.convert(*args)
+                self.assertEqual(self.run_adapter(args, ok=False)["reason"], "sensitive_content")
+
     def test_manual_transcripts_require_a_single_selected_answer(self):
         self.note.write_text("**User**: PRIVATE_QUESTION\n**Assistant**: " + ANS)
         with self.assertRaisesRegex(converter.Refused, "select_one_note"):
