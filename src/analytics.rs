@@ -716,7 +716,11 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     if let Some(does) = longest.and_then(|part| crate::queue::improve::does(state, part)) {
         way["does"] = does.into();
     }
-    let note = truncated.then_some("Report was truncated; narrow --days for complete counts.");
+    let note = truncated.then_some(if opts.days > 1 {
+        "Report was truncated; narrow --days for complete counts."
+    } else {
+        "Report was truncated even at --days 1; counts are partial."
+    });
     let skipped = (unreadable > 0).then(|| {
         let word = if unreadable == 1 {
             "receipt was"

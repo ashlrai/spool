@@ -1305,3 +1305,30 @@ fn does_not_look_up_leader_for_a_record_dropped_at_the_call_limit() {
     assert_eq!(r["coverage"]["records"], 4);
     assert_eq!(r["coverage"]["reads"], 5);
 }
+
+#[test]
+fn truncated_one_day_report_does_not_tell_you_to_narrow_days() {
+    let p = Fleet::new();
+    let old = "d".repeat(64);
+    let mut events = Vec::new();
+    for i in 0..1025 {
+        let id = format!("w{i}");
+        events.push((
+            "dispatch",
+            json!({"step":1,"role":"writer","workers":[id],"units":1}),
+        ));
+        events.push((
+            "quota_paused",
+            json!({"step":1,"role":"writer","worker":id}),
+        ));
+        events.push(("joined", json!({"step":1,"role":"writer"})));
+    }
+    p.save("many", &record("many", &old, p.now, events));
+    let r = p.analytics(&["--days", "1"]);
+    assert_eq!(r["coverage"]["truncated"], true);
+    let says = r["says"].as_str().unwrap_or("");
+    assert!(
+        says.contains("even at --days 1") && !says.contains("narrow --days"),
+        "{says}"
+    );
+}
