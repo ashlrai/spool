@@ -3,8 +3,9 @@
 `spool improve` keeps a project getting better without being asked. Each round
 takes one part of it and one question, such as "find an input this handles
 wrong". A worker proposes a single change with a test that fails before it and
-passes after it. A worker **on another account** reads the change and says land
-or refuse, and why.
+passes after it. A test that takes four times as long as the last time, and five
+minutes more, counts as one that fails. A worker **on another account** reads the
+change and says land or refuse, and why.
 
 What is accepted runs through every check of the project, together with everything
 accepted so far, and becomes one commit. Several that wait share one run, while the
@@ -107,11 +108,12 @@ Add `ship`, and accepted changes go all the way out with nobody in between:
 GitHub then runs the checks, on computers of its own. **Its workflows have to run all
 that `checks.json` names**, for example [with `spool check`](checks.md#in-ci). Before a
 change lands, only those run here that wait for no shared build, such as a formatter
-or a linter. One that runs out of time here blames no change.
+or a linter, and one of many tests gets 15 seconds. What runs out of time here blames
+no change.
 
 1. Accepted changes are pushed and opened as one pull request on GitHub, with
-   what changed and what the judge said about it. The next request begins after the
-   merge, and at the earliest `every_minutes` after this one.
+   what changed and what the judge said about it. More can land meanwhile. The next
+   request begins after the merge, and at the earliest `every_minutes` after this one.
 2. Once all its checks there have passed, also those that wait for others, that exact
    commit is merged. The branch has to allow merge commits and ask for no review. Name
    what tests nothing under `ignore`, such as a preview or a service that only comments.
@@ -124,16 +126,22 @@ or a linter. One that runs out of time here blames no change.
    `SPOOL_COMMIT` holds the commit. It may take three hours and runs again after a
    failure or a crash, so it must be safe to repeat. It has your environment,
    keys included, and so has any merged code that it builds or runs.
-5. What fails on GitHub runs once more. Meanwhile Spool looks for the change it fails
-   with. If the log comes from `spool check`, Spool runs the checks that failed on this
-   computer, with only some of the changes each time. What fails only on GitHub is
-   looked for there, on the branch of the pull request. Among a hundred changes that
-   takes about seven runs, or two when the log names its files. That change is left
-   out, the next request for its area says why, and the rest ships.
-6. If no change is to blame, because the check fails without them too or the branch
-   may not be overwritten, the end of the log goes into the next request. The fix
+5. When checks fail on GitHub, Spool reads the log of each. If it names a file of a
+   change and shows words that are new in that file, such as the name of a test, that
+   change is left out. The rest runs again and ships, so several faults cost one more
+   run. What was left out goes into the next pull request, and is given up if a log
+   points at it once more. If nothing else is left, Spool closes the pull request and
+   says why there.
+6. If no log points at a change, what failed runs once more. Meanwhile Spool looks for
+   the cause. If the log comes from `spool check`, Spool runs the checks that
+   failed on this computer, with only some of the changes each time. What fails only on
+   GitHub is looked for there, on the branch of the pull request. Among a hundred changes
+   that takes about seven runs, or fewer when the log names its files. That change is
+   left out for good, the next request for its area says why, and the rest ships.
+7. If no change is to blame, because the check fails without them too or the branch
+   may not be overwritten, what the log says goes into the next request. The fix
    goes on top of the same pull request.
-7. What others merged in the meantime is taken in. A waiting change that no
+8. What others merged in the meantime is taken in. A waiting change that no
    longer fits, or breaks a check there, is left out and counts as overtaken.
 
 Nobody is asked for approval. What stays is proof: the change's own test, a

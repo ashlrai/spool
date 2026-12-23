@@ -120,20 +120,25 @@ impl Tree {
         }
         self.go(match within("HEAD", base)? {
             true => Ok((base.to_owned(), vec![])),
-            false => self.join(base, None),
+            false => self.join(base, &[]),
         })
     }
 
-    /// Take back a change that passed here and fails elsewhere, and with it
-    /// what no longer works without it. `base` is what the branch builds on.
-    pub(super) fn drop(&self, base: &str, change: &str) -> Result<()> {
+    /// The branch with `base` in it, without some changes that fail elsewhere and
+    /// without what no longer works then, as a commit beside it.
+    pub(super) fn without(&self, base: &str, changes: &[String]) -> Result<String> {
         self.take(base)?;
-        self.go(self.join(base, Some(change))).map(|_| ())
+        if changes.is_empty() {
+            return self.head();
+        }
+        let made = self.join(base, changes);
+        self.text(&["reset", "--hard", "HEAD"])?;
+        Ok(made?.0)
     }
 
     /// Take back what makes a check fail here that nobody ran before it landed.
     pub(super) fn sift(&self, base: &str) -> Result<Vec<String>> {
-        self.go(self.join(base, None))
+        self.go(self.join(base, &[]))
     }
 
     fn go(&self, to: Result<(String, Vec<String>)>) -> Result<Vec<String>> {
@@ -146,13 +151,13 @@ impl Tree {
 
     /// Both lines of work as one commit. Where they do not go together, the
     /// changes here are put on top of `base`, and those that no longer fit or
-    /// break a check there are left out. So is `without` in any case.
-    fn join(&self, base: &str, without: Option<&str>) -> Result<(String, Vec<String>)> {
+    /// break a check there are left out. So are those in `without` in any case.
+    fn join(&self, base: &str, without: &[String]) -> Result<(String, Vec<String>)> {
         let head = self.head()?;
         let commit = |tree: &str, lost: &[String]| {
             let title = match without {
-                Some(_) => "Leave out a change that fails elsewhere",
-                None => "Merge the project's latest commits",
+                [] => "Merge the project's latest commits",
+                _ => "Leave out what fails elsewhere",
             };
             let note: String = lost.iter().map(|c| format!("Left-out: {c}\n")).collect();
             let message = format!("{title}\n\n{note}");
@@ -161,13 +166,19 @@ impl Tree {
             ensure!(made.success, "cannot commit the merge");
             Ok::<_, anyhow::Error>(String::from_utf8(made.stdout)?.trim().to_owned())
         };
-        let mut lost: Vec<_> = without.map(str::to_owned).into_iter().collect();
+        let mut lost = without.to_vec();
         // Mostly everything else can stay as it is.
-        let easy = match without {
-            Some(change) => vec!["revert", "--no-commit", change],
-            None => vec!["merge", "--no-commit", "--no-ff", base],
+        let mut easy = match without {
+            [] => {
+                self.git(&["merge", "--no-commit", "--no-ff", base], &[])?
+                    .success
+            }
+            _ => true,
         };
-        if self.git(&easy, &[])?.success {
+        for change in without {
+            easy = easy && self.git(&["revert", "--no-commit", change], &[])?.success;
+        }
+        if easy {
             self.tidy(base)?;
             let both = commit(&self.text(&["write-tree"])?, &lost)?;
             if self.broken(&both, base)?.is_empty() {
@@ -212,11 +223,19 @@ impl Tree {
     }
 
     /// What makes `head` out of `base`, change by change: a commit without any
-    /// of them, with the first one, with the first two and so on. None if the
-    /// last is not the same as `head`, because then they say nothing about it.
-    pub(super) fn steps(&self, base: &str, head: &str) -> Result<Option<Vec<String>>> {
-        let own = self.made(&format!("{base}..{head}"))?.into_iter();
+    /// of them, with the first one, with the first two and so on, and those in
+    /// `last` on top. None if the end is not the same as `head`, because then
+    /// they say nothing about it.
+    pub(super) fn steps(
+        &self,
+        base: &str,
+        head: &str,
+        last: &[String],
+    ) -> Result<Option<Vec<String>>> {
+        let mut own = self.made(&format!("{base}..{head}"))?;
+        own.sort_by_key(|(change, _)| last.contains(change));
         let own = own
+            .into_iter()
             .map(|(change, text)| Ok((self.patch(&change)?, text)))
             .collect::<Result<Vec<_>>>()?;
         let files = |commit: &str| self.text(&["rev-parse", &format!("{commit}^{{tree}}")]);
@@ -307,7 +326,8 @@ impl Tree {
             only,
             again: !only.is_empty(),
             quick: self.strict || !only.is_empty(),
-            light: self.elsewhere,
+            // To find out which change fails, each answer has to count.
+            light: self.elsewhere && only.is_empty(),
             ..Default::default()
         };
         let jobs = crate::cores::jobs();
@@ -357,7 +377,8 @@ impl Tree {
         }
         Ok(match high.checked_sub(1) {
             Some(first) => Trial::Broke(commits[first].0, failing),
-            None if self.strict => Trial::Unsound(failing),
+            // It can be this computer that is to blame. GitHub will tell.
+            None if self.strict && !self.elsewhere => Trial::Unsound(failing),
             None => Trial::Passed,
         })
     }

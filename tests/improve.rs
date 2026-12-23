@@ -487,7 +487,7 @@ fn four_wait(whole: &str) -> Factory {
         fs::write(app.join(&check), &test).unwrap();
         areas.push(json!({"id":name,"files":[code],"tests":[check],"test":[PYTHON,"-B",check]}));
         edits[&code] = json!("def value():\n    return 1\n");
-        edits[&check] = json!(test + "assert value() == 1\n");
+        edits[&check] = json!(format!("{test}assert value() == 1, 'case_of_{name}'\n"));
     }
     let count = |name| format!("\nopen({:?}, 'a').write('x')\n", f.root().join(name));
     let app = f.root().join("app");
@@ -1127,7 +1127,8 @@ elif argv[0] == "run" and verb == "rerun":
     with (root / "again").open("a") as log:
         print(git("rev-parse", "spool/improve"), file=log)
 elif argv[0] == "run":
-    said = root / "said"
+    job = root / ("said" + argv[argv.index("--job") + 1])
+    said = job if job.exists() else root / "said"
     print("test\tRun\t" + (said.read_text() if said.exists() else "KeyError: 'windows'"))
 elif verb == "list":
     print(json.dumps([now] if now and now["state"] == "OPEN" else []))
@@ -1146,6 +1147,8 @@ elif verb == "view":
     print(json.dumps(now))
 elif verb == "edit":
     now.update(title=argv[argv.index("--title") + 1], body=sys.stdin.read())
+elif verb == "close":
+    now.update(state="CLOSED", said=argv[argv.index("--comment") + 1])
 elif verb == "merge":
     head = argv[argv.index("--match-head-commit") + 1]
     assert head == git("rev-parse", "spool/improve")
@@ -1250,6 +1253,16 @@ impl Factory {
             "HEAD:refs/heads/spool/improve",
         ]);
     }
+    /// The next change adds a name, and is accepted.
+    fn another(&self) {
+        let edits = json!({"code_.py":format!("ANY = 1\n{FIXED}"),
+            "check.py":format!("{TEST}assert mean([]) == 0\nfrom code_ import ANY\n")});
+        let more = json!({"brief":"Name what is there. Nobody could.","edits":edits});
+        fs::write(self.root().join("change"), more.to_string()).unwrap();
+        let said = json!({"verdict":"land","reason":REASON,"quote":"from code_ import ANY"});
+        let said = json!({"brief":"Judged.","edits":{"verdict.json":said.to_string()}});
+        fs::write(self.root().join("verdict"), said.to_string()).unwrap();
+    }
     /// How many commits its checks ran for.
     fn tried(&self) -> usize {
         let heads = fs::read_to_string(self.root().join("heads")).unwrap_or_default();
@@ -1270,10 +1283,21 @@ impl Factory {
 #[cfg(unix)]
 #[test]
 fn a_change_that_fails_only_on_github_is_found_there_and_left_out() {
-    // The log can name its file, as Windows does it. Then two tries are enough.
+    // The log can name its file, as Windows does it. Then one try is enough,
+    // with all the others.
     let named = "2026-01-01T12:00:00.1Z   File \"D:\\a\\app\\app\\a.py\", line 2";
     let long = "It goes on.\n".repeat(99) + "KeyError: 'nt'";
-    for (culprit, log, tries) in [("c", long.as_str(), 2), ("a", named, 2)] {
+    // The report of `spool check` has the reason, and more comes after it.
+    let end = format!("not ok 2 - two\n  KeyError: 'nt'\n{}", "ok\n".repeat(9));
+    let report = json!({"status":"failed","failed":[{"id":"ui","end":end}]});
+    let report = serde_json::to_string_pretty(&report).unwrap();
+    let report = format!("12:00:00.1Z ✗ ui 1.0 s\n{report}\n##[error]Exit code 1.");
+    let not_ok = format!("not ok 2 - two | KeyError: 'nt'{}", " | ok".repeat(9));
+    for (culprit, log, tries, says) in [
+        ("c", long.as_str(), 2, "KeyError: 'nt'"),
+        ("a", named, 1, "File \"D:\\a\\app\\app\\a.py\", line 2"),
+        ("c", &report, 2, &not_ok),
+    ] {
         let f = four_go_out(culprit, log);
         let done = f.until("merged", json!(1));
         assert_eq!((&done["landed"], &done["broke"]), (&json!(3), &json!(1)));
@@ -1292,14 +1316,117 @@ fn a_change_that_fails_only_on_github_is_found_there_and_left_out() {
         let change = recent.iter().find(|c| c["state"] == "broke").unwrap();
         assert_eq!(change["area"], culprit);
         let why = change["why"].as_str().unwrap();
-        let last = log.lines().last().unwrap().split("Z   ").last().unwrap();
-        assert!(why.starts_with("Windows failed on GitHub with it. The log ends with: "));
-        assert!(why.ends_with(last) && !why.contains("Z "), "{why}");
+        assert!(why.starts_with("Windows failed on GitHub with it. Its log says: "));
+        assert!(why.ends_with(says) && !why.contains("Z "), "{why}");
         f.json(&["improve", "continue"]);
         f.turns(1);
-        assert_eq!(f.asked_for(json!(last).to_string().trim_matches('"')), 1);
+        assert_eq!(f.asked_for(json!(says).to_string().trim_matches('"')), 1);
         assert_eq!(f.asked_for("fails on GitHub"), 0);
     }
+}
+
+/// How many landed, wait to land and broke something.
+#[cfg(unix)]
+fn count(done: &Value) -> [usize; 3] {
+    let states = done["open"].as_array().unwrap().iter().map(|c| &c["state"]);
+    let number = |key: &str| done[key].as_u64().unwrap() as usize;
+    let waits = states.filter(|s| *s == "landing").count();
+    [number("landed"), waits, number("broke")]
+}
+
+#[cfg(unix)]
+#[test]
+fn what_the_logs_on_github_point_at_is_left_out_at_once() {
+    let f = four_are_ready("a.py", "never there", "");
+    // Two of them fail, each in a job of its own. Both logs show what is new in
+    // a file that they name, and how GitHub cleans up after that.
+    let (mut checks, mut ends) = (vec![], vec![]);
+    for (job, name) in [(22, "b"), (23, "d")] {
+        let link = format!("https://github.com/acme/app/actions/runs/1/job/{job}");
+        let with = json!([format!("{name}.py"), "return 1"]);
+        checks.push(json!({"name":format!("Windows {job}"),"with":with,"detailsUrl":link}));
+        let end = format!("AssertionError: case_of_{name}");
+        let log = format!(
+            "12:00:00.1Z   File \"D:\\a\\app\\app\\check_{name}.py\", line 3\n{end}\n\
+             12:00:00.2Z ##[error]Exit code 1.\n{}",
+            "Cleaning up orphan processes\n".repeat(50)
+        );
+        fs::write(f.root().join(format!("said{job}")), log).unwrap();
+        ends.push((name, format!("Windows {job}"), end));
+    }
+    f.checks(json!(checks));
+    assert_eq!(f.pass()["landed"], 4);
+    let done = f.until("merged", json!(1));
+    // All four, and the two that are left. Nothing was tried in between, and
+    // nothing ran twice.
+    assert_eq!((f.tried(), f.called("rerun")), (2, 0));
+    // Only a log spoke against the others, so they go into the next request.
+    assert_eq!(count(&done), [2, 2, 0]);
+    let done = f.until("stage", json!("closed"));
+    assert_eq!(count(&done), [2, 0, 2]);
+    assert_eq!((f.tried(), f.called("\"close\"")), (3, 1));
+    assert_eq!(
+        done["delivery"]["why"],
+        "Every change in it failed a check."
+    );
+    let said = f.request()["said"].as_str().unwrap().to_owned();
+    assert_eq!(said.matches("### Return one").count(), 2, "{said}");
+    for (name, check, end) in ends {
+        for branch in ["origin/main", "spool/improve"] {
+            let code = f.git(&["show", &format!("{branch}:{name}.py")]);
+            assert!(code.contains("return 0"), "{branch}: {code}");
+        }
+        let recent = done["recent"].as_array().unwrap();
+        let why = &recent.iter().find(|c| c["area"] == name).unwrap()["why"];
+        let why = why.as_str().unwrap();
+        assert!(why.starts_with(&format!("{check} failed on GitHub with it. Its log says: ")));
+        assert!(why.contains(&end) && said.contains(why), "{why}\n{said}");
+    }
+    // What lands next goes into a new request.
+    f.json(&["improve", "continue"]);
+    f.checks(json!([{"name":"Linux","conclusion":"SUCCESS"}]));
+    f.turns(2);
+    f.until("merged", json!(2));
+    assert_eq!(f.called("\"create\""), 3);
+}
+
+/// The log on GitHub points at a change that has nothing to do with it.
+#[cfg(unix)]
+#[test]
+fn a_change_that_only_a_log_spoke_against_lands_with_the_next_request() {
+    let log = "File \"D:\\a\\app\\app\\check_a.py\", line 3\nAssertionError: case_of_a";
+    let f = four_go_out("c", log);
+    let done = f.until("merged", json!(1));
+    assert_eq!(count(&done), [2, 1, 1]);
+    let done = f.until("merged", json!(2));
+    assert_eq!(count(&done), [3, 0, 1]);
+    for name in ["a", "b", "c", "d"] {
+        let code = f.git(&["show", &format!("origin/main:{name}.py")]);
+        assert_eq!(code.contains("return 1"), name != "c", "{name}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn what_was_left_out_stays_out_when_somebody_closes_the_request() {
+    let f = four_go_out("c", "KeyError: 'nt'");
+    let sent = || f.request()["body"].to_string().matches("### ").count();
+    for _ in 0..12 {
+        if sent() == 3 {
+            break;
+        }
+        f.pass();
+    }
+    let mut request = f.request();
+    request["state"] = json!("CLOSED");
+    fs::write(f.root().join("request"), request.to_string()).unwrap();
+    let done = f.until("stage", json!("closed"));
+    assert_eq!((sent(), count(&done)), (3, [3, 0, 1]));
+    let code = f.git(&["show", "spool/improve:c.py"]);
+    assert_eq!(code, "def value():\n    return 0");
+    // That stands until something new lands.
+    f.pass();
+    assert_eq!(f.called("\"create\""), 1);
 }
 
 #[cfg(unix)]
@@ -1342,9 +1469,8 @@ fn what_github_checks_waits_here_only_for_what_is_quick() {
     let f = ready();
     let done = f.pass();
     assert_eq!((&done["landed"], &done["broke"]), (&json!(4), &json!(0)));
-    // The quick one ran on the new commit, and once on all four. They are out
-    // in the same pass.
-    assert_eq!((f.counted("passed"), f.counted("slow")), (2, 0));
+    // The quick one ran once, on all four. They are out in the same pass.
+    assert_eq!((f.counted("passed"), f.counted("slow")), (1, 0));
     assert_eq!(done["delivery"]["stage"], "checking");
     f.until("merged", json!(1));
     assert_eq!(f.counted("slow"), 0);
@@ -1374,12 +1500,21 @@ fn a_check_that_runs_out_of_time_here_blames_nobody() {
     let f = four_are_ready("a.py", "never there", "");
     let app = f.root().join("app");
     let plan = fs::read_to_string(app.join("checks.json")).unwrap();
-    let busy = r#"[{"id":"busy","run":["sleep","60"],"needs":["*.py"],"seconds":1},{"#;
+    let busy = r#"[{"id":"busy","run":["sleep","60"],"needs":["*.py"],"seconds":1},
+        {"id":"many","each":"many_{name}.py","run":["python3","-B","many_{name}.py"],"needs":["a.py"]},{"#;
     fs::write(app.join("checks.json"), plan.replacen("[{", busy, 1)).unwrap();
-    f.commit("One that takes too long here");
+    // It fails with one of the changes. The second try takes longer than one of
+    // many may take here.
+    let late = "import a, os, time\nif a.value():\n    if os.path.exists(FAILED):\n        \
+        time.sleep(40)\n    open(FAILED, 'w')\n    assert False\n";
+    let failed = f.root().join("failed");
+    let late = late.replace("FAILED", &format!("{failed:?}"));
+    fs::write(app.join("many_a.py"), late).unwrap();
+    f.commit("Two that take too long here");
     f.git(&["push", "-q", "origin", "main"]);
     let done = f.until("merged", json!(1));
     assert_eq!((&done["landed"], &done["broke"]), (&json!(4), &json!(0)));
+    assert!(failed.exists());
 }
 
 #[cfg(unix)]
@@ -1415,13 +1550,7 @@ fn the_next_request_begins_right_after_a_merge() {
     f.program(json!({"ship":{"every_minutes":0}}));
     f.ci("");
     assert_eq!(f.round()["delivery"]["stage"], "checking");
-    let more = json!({"code_.py":format!("ANY = 1\n{FIXED}"),
-        "check.py":format!("{TEST}assert mean([]) == 0\nfrom code_ import ANY\n")});
-    let more = json!({"brief":"Name what is there. Nobody could.","edits":more});
-    fs::write(f.root().join("change"), more.to_string()).unwrap();
-    let said = json!({"verdict":"land","reason":REASON,"quote":"from code_ import ANY"});
-    let said = json!({"brief":"Judged.","edits":{"verdict.json":said.to_string()}});
-    fs::write(f.root().join("verdict"), said.to_string()).unwrap();
+    f.another();
     assert_eq!(f.round()["landed"], 2);
     assert_eq!(f.called("\"create\""), 1);
     f.ci("SUCCESS");
@@ -1431,6 +1560,41 @@ fn the_next_request_begins_right_after_a_merge() {
         (&json!(1), &json!("checking"))
     );
     assert_eq!(f.called("\"create\""), 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_request_is_merged_while_a_landing_is_checked() {
+    let f = on_github();
+    // With the second change in, this waits until the first request is merged.
+    let whole = "import code_, time\nend = time.time() + 20\n\
+        while hasattr(code_, 'ANY') and '\"merge\"' not in open(CALLS).read():\n    \
+        assert time.time() < end\n    time.sleep(0.05)\n";
+    let calls = format!("{:?}", f.root().join("calls"));
+    fs::write(
+        f.root().join("app/whole.py"),
+        whole.replace("CALLS", &calls),
+    )
+    .unwrap();
+    f.commit("One that waits");
+    f.git(&["push", "-q", "origin", "main"]);
+    f.program(json!({"ship":{"every_minutes":0}}));
+    f.ci("");
+    assert_eq!(f.round()["delivery"]["stage"], "checking");
+    f.another();
+    f.turns(2);
+    f.ci("SUCCESS");
+    let run = ["improve", "run", "improve.json", "--for-seconds", "5"];
+    let done = f.json(&[&run[..], &["--interval-seconds", "1"]].concat());
+    assert_eq!((&done["landed"], &done["broke"]), (&json!(2), &json!(0)));
+    assert_eq!(done["delivery"]["merged"], 1);
+    // It is on top of what was merged.
+    f.git(&[
+        "merge-base",
+        "--is-ancestor",
+        "origin/main",
+        "spool/improve",
+    ]);
 }
 
 #[cfg(unix)]
@@ -2513,7 +2677,7 @@ time.sleep(10)
         .unwrap();
     assert!(!out.status.success());
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains("tests-fail"), "{stdout}");
+    assert!(stdout.contains("tests-hang"), "{stdout}");
     std::thread::sleep(std::time::Duration::from_secs(1));
     assert!(!work.join("escaped").exists());
 }
