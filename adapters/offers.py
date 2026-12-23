@@ -37,7 +37,6 @@ def end_time(label, zone, now, *, pacific=False):
     else:
         require(minutes is not None)
     first = datetime.fromtimestamp(now, zone)
-    matches = []
     for year in [first.year, first.year + 1]:
         try:
             local = datetime.strptime(
@@ -52,9 +51,8 @@ def end_time(label, zone, now, *, pacific=False):
         except ValueError:
             continue  # A clock change in one year must not reject the other.
         if now < end <= now + 100 * 86400:
-            matches.append(end)
-    require(len(matches) == 1)
-    return matches[0]
+            return end
+    raise ValueError
 
 
 def parse(panel, now):
