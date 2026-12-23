@@ -3,6 +3,8 @@
 //! names and counts leave this file, never a word of a chat. A transcript can have
 //! hundreds of megabytes, so of each only the start and the end are read, and nothing is
 //! ever written to one.
+mod brief;
+
 use crate::{
     io_counts, show,
     store::{home as settings, now, save, saved},
@@ -42,6 +44,10 @@ pub struct Options {
     /// Look again.
     #[arg(long)]
     on: bool,
+    /// Let the tool sum up the session with this ID, for whoever goes on with it. That
+    /// takes some of its plan. The session itself stays as it is.
+    #[arg(long, value_name = "ID", conflicts_with_all = ["on", "off"])]
+    brief: Option<String>,
 }
 
 #[derive(Serialize, Default, Debug)]
@@ -81,6 +87,9 @@ pub fn run(options: &Options) -> Result<Value> {
     let at = now();
     let on = note(&switch)["off"] != true;
     let sessions = if on { look(at) } else { vec![] };
+    if let Some(id) = &options.brief {
+        return brief::run(brief::find(&sessions, id)?);
+    }
     Ok(json!({"version":1,"as_of":at,"on":on,"sessions":sessions}))
 }
 

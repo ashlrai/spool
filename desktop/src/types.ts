@@ -54,6 +54,9 @@ export type Account = {id:string; name:string; kind:string; maker?:string; mark?
   /** What a job takes of it, in a sentence, and from how many jobs somebody knows that. */
   cost?:{says:string;jobs?:number}
   free_reset?:{use_by:number;read_at:number}; groups:string[]; workers:string[]; limits:Limit[]; models?:Model[]}
+/** A session that the person has with an agent outside Spool. The one they typed in last is steered. */
+export type Outside = {id?:string; tool:string; mark:string; app?:'desktop'|'terminal'|'editor'; folder:string; title?:string
+  since:number; seen:number; asked?:number; agents:number; working:boolean; steered?:boolean}
 /** Whom a message is for: a worker, and what it is told where another model is asked for than its own. */
 export type Asked = {worker:string; pick?:{model:string;effort?:string;fast?:boolean}}
 /** A model of an account, with every way to ask for it. The engine takes only these. */
@@ -194,6 +197,7 @@ export type Operation =
   | {op:'restart';page:{kept:Record<string,unknown>;scroll?:number};seen:boolean}
   | {op:'resumed'}
   | {op:'updateItself';on?:boolean}
+  | {op:'outside';on?:boolean}
   | {op:'switch';worker:string;on:boolean}
   | {op:'analytics';days:number}
   | {op:'activity';minutes:number}

@@ -3,7 +3,7 @@ import type { Theme } from './layout'
 import { dispatch } from './dispatch'
 import { forget, stood, useLasting } from './lasting'
 import { useRenewal } from './Renewal'
-import type { Access, Asked, Barred, Catalog, Control, Draft, Factory, FactoryRow, History, Job, LeadFocus, Maintenance, Opened, Operation, Page, Setup, Sheet, Snapshot, Turn, Workspace } from './types'
+import type { Access, Asked, Barred, Catalog, Control, Draft, Factory, FactoryRow, History, Job, LeadFocus, Maintenance, Opened, Operation, Outside, Page, Setup, Sheet, Snapshot, Turn, Workspace } from './types'
 import { leaderRouting, learnNames, ownName, workerName } from './model'
 
 const seconds=()=>Math.floor(Date.now()/1000)
@@ -95,6 +95,7 @@ export function useSpool(){
     return window.matchMedia('(prefers-color-scheme: dark)').matches?'dim':'light'
   })
   const [notice,setNotice]=useState('')
+  const [outside,setOutside]=useState<Outside[]>([])
   const [error,setError]=useState('')
   const [readError,setReadError]=useState('')
   const now=useSeconds(10_000)
@@ -177,6 +178,18 @@ export function useSpool(){
   // Little shows the public cases, so they are read only for that.
   const cases=!catalog&&(page==='community'||sheet?.type==='case'||!loading&&!session&&!barred)
   useEffect(()=>{if(cases)dispatch<Catalog>('',{op:'catalog'}).then(setCatalog).catch(report)},[cases,report])
+  // What the person does in other tools changes nothing here, so no error of it is worth a word.
+  const lookOutside=useCallback(async(on?:boolean)=>{
+    const said=await call<{on:boolean;sessions:Outside[]}|null>({op:'outside',...(on===undefined?{}:{on})}),found=said?.sessions??[]
+    setOutside(was=>same(was,found)?was:found)
+    return !!said?.on
+  },[call])
+  useEffect(()=>{
+    if(!token)return
+    const look=()=>{if(!document.hidden)void lookOutside().catch(()=>undefined)},timer=setInterval(look,10_000)
+    look()
+    return()=>clearInterval(timer)
+  },[token,lookOutside])
   const kept=useRef(0)
   useEffect(()=>{
     if(!session||!snapshot||seconds()-kept.current<60)return
@@ -367,7 +380,7 @@ export function useSpool(){
     try{await navigator.clipboard.writeText(text);tell('Copied to clipboard.');return true}
     catch{report('Clipboard access unavailable. Select the text and copy it manually.');return false}
   }
-  return {session,loading,barred:barred?.of,forgetBarred:()=>setBarred(null),catalog,snapshot,history,page,panel,setPanel,theme,setTheme,notice,error,readError,now,
+  return {outside,lookOutside,session,loading,barred:barred?.of,forgetBarred:()=>setBarred(null),catalog,snapshot,history,page,panel,setPanel,theme,setTheme,notice,error,readError,now,
     sheet,open,close,refreshing,working,pendingOp,leaders,pending,sending,query,setQuery,navigate,
     /** When the last live check began. */
     checked:()=>lastLive.current,call,report,tell,pull,pullHistory,perform,requireTrust,choose,openFactory,nameFactory,dismissFactory,allow,practice,create,settings,configureMaintenance,monitorUsage,preview,submit,control,turn,work,saveRouting,leadFirst,ask,leadStep,copy,...renewal}
