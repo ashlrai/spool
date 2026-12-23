@@ -1041,6 +1041,7 @@ impl ProofPackages {
     pub(crate) fn stage<'a>(
         &self,
         source: &Source,
+        kept: &Kept,
         trees: impl IntoIterator<Item = &'a Files>,
     ) -> Option<Vec<tempfile::TempDir>> {
         if !cfg!(target_os = "macos") || !Shelf::packages(&self.build) {
@@ -1066,7 +1067,7 @@ impl ProofPackages {
                 {
                     return None;
                 }
-                let folder = tempfile::tempdir_in(memory).ok()?;
+                let folder = kept.proof_copy().ok()?;
                 source.lay(folder.path(), &Files::new(), files).ok()?;
                 let shelf = Shelf::open(memory, &self.build, &key).ok()??;
                 shelf.fill(&self.build, folder.path()).then_some(folder)
@@ -1192,6 +1193,10 @@ pub(crate) struct Kept {
 }
 
 impl Kept {
+    fn proof_copy(&self) -> std::io::Result<tempfile::TempDir> {
+        tempfile::tempdir_in(&self.dir)
+    }
+
     /// The first folder nobody else is using, cleared of what earlier checks
     /// left behind. Only `keep` survives.
     pub(crate) fn take(memory: &Path, name: &str, keep: &[String]) -> Result<Self> {
@@ -2096,6 +2101,26 @@ fn run_now(opts: Options, pool: &Path) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_interrupted_proof_copy_goes_with_its_old_build() {
+        let memory = tempfile::tempdir().unwrap();
+        let kept = Kept::take(memory.path(), crate::prove::KEPT, &[]).unwrap();
+        let copy = kept.proof_copy().unwrap().keep();
+        let build = kept.dir.clone();
+        fs::File::options()
+            .write(true)
+            .open(build.with_extension("lock"))
+            .unwrap()
+            .set_modified(SystemTime::now() - std::time::Duration::from_secs(3 * DAY))
+            .unwrap();
+        drop(kept);
+        let old = Kept::unused(memory.path());
+        assert!(
+            old.iter().any(|dir| copy.starts_with(dir)),
+            "{copy:?}: {old:?}"
+        );
+    }
 
     #[test]
     fn git_is_given_a_path_it_can_open() {

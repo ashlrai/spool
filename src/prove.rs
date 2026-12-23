@@ -331,7 +331,7 @@ impl Proof {
         let mut kept = checks::Kept::take(memory, KEPT, &self.keep)?;
         let cached = self.packages.as_ref().and_then(|packages| {
             let trees = std::iter::once(&self.with).chain(self.without.iter());
-            Some((&packages.test, packages.stage(source, trees)?))
+            Some((&packages.test, packages.stage(source, &kept, trees)?))
         });
         let (command, here) = if let Some((test, folders)) = &cached {
             (*test, folders[0].path())
