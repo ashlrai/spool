@@ -140,7 +140,9 @@ class Site(unittest.TestCase):
                     self.leads_somewhere(attrs["content"], page)
 
     def test_every_page_says_what_it_is(self):
-        self.assertEqual(len(LISTED), len(list((ROOT / "docs").glob("*.md"))) + 3)
+        # A page of `docs` is here as soon as the index lists it, and `tests/docs.py` asks for that.
+        listed = set(re.findall(r"\]\(([\w-]+)\.md", (ROOT / "docs/README.md").read_text()))
+        self.assertEqual(LISTED.keys(), {"/", "/agents", "/changelog", "/docs", *(f"/docs/{name}" for name in listed)})
         for words in ("title", "about"):
             found = {}
             for address, page in LISTED.items():
@@ -371,7 +373,8 @@ class Site(unittest.TestCase):
     def test_the_words_are_plain(self):
         for name, text in [(p.name, "".join(p.text)) for p in PAGES.values()] + [("llms.txt", (OUT / "llms.txt").read_text())]:
             # The documentation shows with an arrow where a menu leads.
-            self.assertEqual(re.findall("[\u2013\u2014\u00b7]" if "docs" in name else "[\u2013\u2014\u00b7\u2192]", text), [], name)
+            self.assertEqual(re.findall("[\u2013\u2014\u00b7]" if "docs" in name else "[\u2013\u2014\u00b7\u2192]", text), [],
+                             f"{name}: write a full stop, a comma or a new sentence in place of these")
 
     def test_every_page_installs_it_with_a_line_that_is_tried_everywhere(self):
         tried = {line for system in (newcomer.UNIX, newcomer.WINDOWS) for line in system if "https://" in line}
