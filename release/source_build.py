@@ -263,6 +263,9 @@ class SourceBuild:
         except PermissionError as error:
             # A past sudo npm or cargo can leave files only root may read.
             raise SourceError("unsafe_dependency_cache") from error
+        except OSError as error:
+            # A full or failing disk can stop the copy into the fresh profile.
+            raise SourceError("source_build_failed") from error
         cls.run(desktop, env, ["npm", "ci", "--offline", "--ignore-scripts", "--no-fund", "--no-audit"],
                 "offline_npm_cache_required")
         for tree in (root, desktop / "src-tauri"):
