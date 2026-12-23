@@ -90,6 +90,8 @@ test('a message goes to the model, the effort and the speed that a person chose'
   expect(asked(native.root)).toEqual(['claude --model opus --effort max'])
   // An effort is chosen with the arrows too, and fast mode comes after the last one.
   await page.keyboard.press('ControlOrMeta+j')
+  // The list opens with the next frame, and until then the keys go to the message.
+  await expect(list(page)).toBeVisible()
   await page.keyboard.type('6.3')
   await expect(row(page,'GPT-6.3-Astra, medium')).toHaveAttribute('aria-selected','true')
   await page.keyboard.press('ArrowRight')
@@ -271,6 +273,7 @@ test('who cannot answer says why and when, and leads to what helps',async({page,
   await native.load(page)
   await expect(who(page)).toBeVisible()
   await page.keyboard.press('ControlOrMeta+j')
+  await expect(list(page)).toBeVisible()
   await page.keyboard.type('opus high')
   await page.keyboard.press('Enter')
   await expect(who(page)).toHaveAccessibleName('Who answers: Opus 5.6, high')

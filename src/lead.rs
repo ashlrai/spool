@@ -422,7 +422,8 @@ impl Snapshot {
             verify_hints: Map::new(),
             verify_failure_line: None,
             budget: self.budget,
-            timeout_ms: 180_000,
+            // Somebody sees it think meanwhile, and a plan at full effort takes minutes.
+            timeout_ms: 600_000,
             attempts: 1,
             requires: vec![],
             allow_resources: self.resources.clone(),

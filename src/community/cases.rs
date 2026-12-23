@@ -594,7 +594,7 @@ fn starts([a, b, c, s]: Numbers, changed: bool) -> Result<[u64; 2]> {
         ensure!(calls <= limit, "the account never runs out");
     }
     let stop = calls * every;
-    ledger.pause_group(&pool, "b", stop);
+    ledger.pause_group(&pool, "b", None, stop);
     ensure!(
         ledger.paused_until("both", stop).is_some(),
         "the account is not paused"

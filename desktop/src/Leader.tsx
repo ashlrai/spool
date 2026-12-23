@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { ArrowUp, Check, ChevronDown, CircleAlert, ListRestart, LoaderCircle, MessageSquareText, RefreshCw, X } from 'lucide-react'
-import { count, ms, pretty, time, usesOf, workerName } from './model'
+import { count, ms, ownName, pretty, time, usesOf, workerName } from './model'
 import type { Action, Trace, TraceCall, Turn } from './types'
 import { useSeconds, type App } from './useSpool'
 import { leaderRange, type LayoutState } from './layout'
@@ -72,7 +72,7 @@ function Reply({app,turn}:{app:App;turn:Turn}){
   }
   const known=action&&action!=='none'&&Object.hasOwn(actions,action),{uses}=turn
   return <div className="turn">
-    {turn.focus&&<div className="turnMeta" title={turn.focus.id}><MessageSquareText size={13}/>With a message from {turn.focus.from==='operator'?'you':workerName(turn.focus.from)}</div>}
+    {turn.focus&&<div className="turnMeta" title={turn.focus.id}><MessageSquareText size={13}/>With a message from {turn.focus.from==='operator'?'you':ownName(turn.focus.from)}</div>}
     {turn.message&&<div className="question">{turn.message}</div>}
     <Speaker id={turn.writer} uses={uses} at={time(turn.at)}/>
     {turn.status==='verified'&&turn.answer?<div className="answer"><Markdown app={app} text={turn.answer} title={'Reply from '+(uses?.name??(turn.writer?workerName(turn.writer):'the leader'))}/></div>:<div className="held">

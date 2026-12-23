@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Theme } from './layout'
 import { invoke } from '@tauri-apps/api/core'
 import type { Access, Asked, Catalog, Control, Draft, Factory, FactoryRow, History, LeadFocus, Maintenance, Operation, Page, Setup, Sheet, Snapshot, Turn, Workspace } from './types'
-import { leaderRouting, learnNames, workerName } from './model'
+import { leaderRouting, learnNames, ownName, workerName } from './model'
 
 function dispatch<T>(token:string,request:Operation){
   return invoke<T>('dispatch',{token,request})
@@ -104,7 +104,7 @@ export function useSpool(){
   const asking=useRef(false)
   const lastLive=useRef(0)
   const token=session?.token??''
-  const leaders=snapshot?leaderRouting(snapshot,chosen):[]
+  const leaders=useMemo(()=>snapshot?leaderRouting(snapshot,chosen):[],[snapshot,chosen])
   const call=useCallback(async<T,>(request:Operation)=>{await opened.catch(()=>null);return dispatch<T>(token,request)},[opened,token])
   const report=useCallback((e:unknown)=>{setNotice('');setError(errorText(e))},[])
   const tell=useCallback((txt:string)=>{setError('');setNotice(txt)},[])
@@ -256,7 +256,7 @@ export function useSpool(){
     const ws=await call<Workspace>(request)
     if(active.current!==token||ws.token!==token)return
     setSession(ws)
-    const meter=request.op==='grokMonitor'?'Grok':workerName(request.source)+' grant'
+    const meter=request.op==='grokMonitor'?'Grok':ownName(request.source)+' grant'
     tell(request.bindingSha256?'Watching the reviewed '+meter+' meter on this Mac.':meter+' monitoring stopped.')
   })
   const preview=(op:Extract<Operation,{op:'prepare'|'chooseTeamMission'}>|{op:'firstMission'|'chooseMission'},onReady?:()=>void)=>perform(async()=>{

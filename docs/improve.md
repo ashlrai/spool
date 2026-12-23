@@ -4,28 +4,30 @@
 takes one part of it and one question, such as "find an input this handles
 wrong". A worker proposes a single change with a test that fails before it and
 passes after it. A test that takes four times as long as the last time, and five
-minutes more, counts as one that fails. A worker **on another account** reads the
-change and says land or refuse, and why.
+minutes more, counts as one that fails.
 
-What is accepted runs through every check of the project, together with everything
-accepted so far, and becomes one commit. Several that wait share one run, while the
-next ones are written and judged. If a check fails, only that one runs again on
-some of them, until Spool has found the change that breaks it. The others go on
-without it. A check that fails without any of them is nobody's fault: `trouble` in
+A change that proves itself this way runs through every check of the project,
+together with all that landed before it, and becomes one commit. Several that wait
+share one run, while the next ones are written. If a check fails, only that one runs
+again on some of them, until Spool has found the change that breaks it. The others go
+on without it. A check that fails without any of them is nobody's fault: `trouble` in
 `spool improve status` names it, and Spool tries again every five minutes. With
 [`ship`](#give-it-full-authority) most checks run on GitHub instead.
+
+A worker **on another account** then reads [what landed](#judge-after-or-before) and
+names what is really wrong with it. That is repaired next.
 
 One question asks for a leap: ten times fewer steps, calls or kept bytes, not ten
 percent, with a test that counts them. That change may be as large as it has to be.
 
 Another one is different: say the same in less code. It needs no new test and
 may not touch the ones there are. The change has to leave fewer lines and fewer
-characters of code, not counting comments, and the second worker looks for any
+characters of code, not counting comments, and whoever judges it looks for any
 input that would now end differently. `lines` in `spool improve status` is what
 landed changes added or removed.
 
-Refusals and their reasons go into the next request, so that the same idea does
-not come back. A part rests once no question finds anything new, and wakes up when
+What was refused or taken back goes into the next request with the reason, so that
+the same idea does not come back. A part rests once no question finds anything new, and wakes up when
 its files change. If one of them is gone or not there yet, that part waits and the
 others go on. `missing` in `spool improve status` names the file.
 
@@ -66,9 +68,9 @@ spool improve run improve.json --for-seconds 21600
 
 Both end after six hours. Spool can also [keep them running](queue.md#keep-it-running).
 
-`budget` counts units, one for each call unless the pool says more. A change usually
-sets aside four, half of them for its review. When none are left, the loop asks for
-nothing new until you raise it.
+`budget` counts units, one for each call unless the pool says more. A change sets
+aside one for each of its `attempts`, usually two, and a call that judges sets aside
+two. When none are left, the loop asks for nothing new until you raise it.
 
 `--plan` shows the first requests and starts no agent. Changes land on the branch
 `spool/improve`. Your own checkout is never touched. Read them in the project
@@ -97,6 +99,35 @@ spool improve continue
 
 `continue` does not start the loop.
 
+## Judge after or before
+
+A change lands on its own proof, and is judged after that. One call reads up to 20
+changes from the same account. It begins when there are that many, when the first has
+waited for ten minutes, or when nothing else is under way. Changes that aim for ten
+times better come first, because they are mostly the largest.
+
+The judge looks for faults only: an input, a state or an order of events with which
+the code now breaks a promise. Each fault becomes the next request for that part,
+before any other idea, with the judge's words as information. If two tries bring no
+repair that passes, Spool takes the change back with a commit of its own. If that no
+longer fits either, the change stays, and its row in `spool improve status` says what
+is wrong with it.
+
+There, `unread` counts the landed changes that nobody has judged yet, and `since` is
+when the first of them landed. `faults` says how many were found, repaired or taken
+back, and are still open.
+
+Where one fault would cost more than a slower start, have each change judged before it
+may land:
+
+```json
+"areas": [{ "id": "keys", "judge": "before", "files": ["src/keys.py"], … }]
+```
+
+Then each has a call of its own, and the judge says land or refuse, and why. Beside
+`areas`, `"judge": "before"` counts for all of them. In `judges` you can name the
+workers who may judge.
+
 ## Give it full authority
 
 Add `ship`, and accepted changes go all the way out with nobody in between:
@@ -106,14 +137,16 @@ Add `ship`, and accepted changes go all the way out with nobody in between:
 ```
 
 GitHub then runs the checks, on computers of its own. **Its workflows have to run all
-that `checks.json` names**, for example [with `spool check`](checks.md#in-ci). Before a
-change lands, only those run here that wait for no shared build, such as a formatter
-or a linter, and one of many tests gets 15 seconds. What runs out of time here blames
-no change.
+that `checks.json` names**, for example [with `spool check`](checks.md#in-ci). Before
+changes land, there is only a short look at them here, for a minute in all. It runs what
+waits for no shared build and is not known to take long. If a check fails and its log
+points at a change, as in step 5, the others land without it. That change gets a second
+try, and is given up if a log points at it again. What fails for any other reason, or
+runs out of time, is left to GitHub.
 
 1. Accepted changes are pushed and opened as one pull request on GitHub, with
-   what changed and what the judge said about it. More can land meanwhile. The next
-   request begins after the merge, and at the earliest `every_minutes` after this one.
+   what each says about itself. More can land meanwhile. The next request begins
+   after the merge, and at the earliest `every_minutes` after this one.
 2. Once all its checks there have passed, also those that wait for others, that exact
    commit is merged. The branch has to allow merge commits and ask for no review. Name
    what tests nothing under `ignore`, such as a preview or a service that only comments.
@@ -126,7 +159,8 @@ no change.
    `SPOOL_COMMIT` holds the commit and `SPOOL_BIN` the program that runs the loop, for
    example to give this factory another job. It may take three hours and runs again after
    a failure or a crash, so it must be safe to repeat. It has your environment, keys
-   included, and so has any merged code that it builds or runs.
+   included, and so has any merged code that it builds or runs. It does not wait for a
+   judge, so a release can hold what nobody has judged yet.
 5. When checks fail on GitHub, Spool reads the log of each. If it names a file of a
    change and shows words that are new in that file, such as the name of a test, that
    change is left out. The rest runs again and ships, so several faults cost one more
@@ -142,11 +176,11 @@ no change.
 7. If no change is to blame, because the check fails without them too or the branch
    may not be overwritten, what the log says goes into the next request. The fix
    goes on top of the same pull request.
-8. What others merged in the meantime is taken in. A waiting change that no
-   longer fits, or breaks a check there, is left out and counts as overtaken.
+8. What others merged in the meantime is taken in, without a check here. A waiting
+   change that no longer fits is left out and counts as overtaken.
 
-Nobody is asked for approval. What stays is proof: the change's own test, a
-second opinion and the project's checks. To step in, push to the branch of the pull
+Nobody is asked for approval. What stays is proof: the change's own test and the
+project's checks. A second opinion follows. To step in, push to the branch of the pull
 request or run `spool queue stop`. If you close the pull request, the next accepted
 change opens a new one with all of them. `spool improve status --all` and a [paired
 phone](phone.md) name what was released last and what waits. The phone can also pause
@@ -174,8 +208,10 @@ A label with the name of an area sends the issue there. For any other issue, one
 is asked once which area fits. The loop asks GitHub every ten minutes and waits
 for the next until its time is up.
 
-When the change ships, the pull request says `Closes #12`. If no change lands, the issue
-stays open and is left alone until its text changes. Nothing is written to an issue.
+When the change ships, the pull request says `Closes #12`. A judge reads the change
+together with the issue. What it leaves out is repaired then, but the issue stays
+closed. If no change lands, the issue stays open and is left alone until its text
+changes. Nothing is written to an issue.
 In a worker's own words `#12` becomes `# 12`, so that it closes no issue.
 
 `spool improve status` shows each issue and what it waits for.

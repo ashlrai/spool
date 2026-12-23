@@ -30,15 +30,16 @@ that the answer has the right form. Check it before you act on it.
 `--resource` names up to 16 workers, the first choice first. Only these see the
 question. With `--all-in` another one takes over when a plan is used up. A question
 costs one call, and `--budget` limits what it may cost with all handoffs. A call
-stops after three minutes, or sooner if the worker has less time.
+stops after ten minutes, or sooner if the worker has less time.
 
 ## Choose a model
 
 In the app, press the name below your message or ⌘J. **Auto** asks the first in your
-order that can answer now, so not one whose plan is used up. The line below the field names
-it and the next one, and its details say why others are passed over. Or choose one model of an account, how hard it thinks and, where
-its tool has one, the fast mode. Then nobody else gets the question. Who cannot answer
-now stands at the end, with the reason and, where it is known, when that ends.
+order that can answer now, so not one whose plan is used up. The line below the field
+names it and the next one, and its details say why others are passed over. Or choose one
+model of an account, how hard it thinks and, where its tool has one, the fast mode. Then
+nobody else gets the question. Who cannot answer now stands at the end, with the reason
+and, where it is known, when that ends.
 
 The list comes from your tools whenever Spool reads their limits or checks their agents,
 so a new model needs no new Spool. If the one you chose is no longer in it, the first of
