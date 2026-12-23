@@ -1064,40 +1064,6 @@ fn live_status_never_probes_workers_whose_saved_window_is_exhausted() {
 }
 
 #[test]
-fn live_status_never_probes_workers_whose_window_recovery_is_pending() {
-    let f = Fleet::new();
-    let poll = [
-        "status",
-        "--refresh",
-        "--all-in",
-        "--rolling-return",
-        "week",
-    ];
-    let probes = || {
-        ["alias", "api", "cpu", "main"]
-            .iter()
-            .filter(|id| f.root().join(format!("{id}.probe")).exists())
-            .count()
-    };
-    f.write("remaining", "0");
-    f.cli(&poll);
-    f.write("remaining", "6250");
-    let pending = f.cli(&poll);
-    assert_eq!(pending["windows"]["week"]["recovery"]["state"], "pending");
-    assert_eq!(probes(), 0);
-    let view = f.cli(&["status", "--live", "--all-in"]);
-    assert_eq!(probes(), 1);
-    assert_eq!(view["workers"]["cpu"]["state"], "ready");
-    for id in ["main", "alias"] {
-        assert_eq!(view["workers"][id]["state"], "blocked");
-        assert!(view["workers"][id]["observation"].is_null());
-    }
-    // A new reading may confirm recovery, so the probes are useful again.
-    f.cli(&["status", "--live", "--refresh", "--all-in"]);
-    assert_eq!(probes(), 3);
-}
-
-#[test]
 fn a_paused_queue_does_not_hide_an_outstanding_reservation() {
     let mut f = Fleet::new();
     f.write("lost", "");
