@@ -117,7 +117,7 @@ function Content({app,state,left,customize}:{app:App;state:LayoutState;left:numb
     case 'memory':case 'network':return <Together app={app}/>
     case 'queue':return <Work key="queue" app={app}/>
     case 'usage':return <UsageView key={app.session?.token} app={app}/>
-    case 'analytics':case 'compute':case 'integrations':case 'models':case 'updates':
+    case 'analytics':case 'spend':case 'compute':case 'integrations':case 'models':case 'updates':
       return <FleetView key={app.session!.token+app.page} app={app}/>
     case 'changes':return <Work key="changes" app={app} changes/>
     case 'improve':return <Improve key={app.session!.token} app={app}/>
