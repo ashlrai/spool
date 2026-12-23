@@ -1,7 +1,7 @@
-Fonts in Spool
+Fonts in Spool, both in desktop/src/fonts.css
 
-  spool.woff2             Spool's own letters, made by brand/type.py
-  hanken-grotesk.woff2    Hanken Grotesk, changed as described below
+  Spool             Spool's own letters, made by brand/type.py
+  Hanken Grotesk    changed as described below
 
 Hanken Grotesk is licensed under the SIL Open Font License 1.1, Copyright
 2021 The Hanken Grotesk Project Authors. See LICENSE-HankenGrotesk.txt.

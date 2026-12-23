@@ -32,7 +32,9 @@ is settled in another way goes from the list by itself.
 | Where | How |
 | --- | --- |
 | The app | It is the first thing on **Home**, one question at a time. `Y` gives the first answer, `N` goes to the next question. It also stands above the [leader](lead.md) |
+| The menu bar | The first few, below **Needs you**. A click opens that one in the app |
 | Your [phone](phone.md) | It is the first page while something waits |
+| A [chat app](chat.md#when-something-waits-for-you) | `inbox` says how much waits and of what kind, never what is asked |
 | A terminal | `spool inbox`, and `spool inbox answer ID` with the number of an answer, its name or your own words |
 
 Several of one kind can get the same answer at once. The app and the phone offer that
@@ -50,7 +52,10 @@ below the first of them. In a terminal, put commas between the IDs.
 | A call that broke off | It stopped, so give the job up. Only somebody at the computer can know that. Without an answer the job goes on once the time of the call is up |
 | Jobs that wait while nobody works | Start the agents, or allow new jobs again |
 | Jobs for agents that are off, not allowed or missing | Turn one on, choose who may work, or connect an account |
-| A sign-in that ended, or a key that was refused | Sign in or replace the key, or do without those agents |
+| A sign-in that ended, or a key that was refused | Sign in or replace the key, or do without those agents. **Sign in** [opens a terminal](providers.md#see-who-is-signed-in) for it |
+| A sign-in that ends within a week | Sign in again before it does, or later |
+| A [free reset](usage.md#use-a-free-claude-reset) of a plan that ends within two days, or while the plan is used up | Use it on its page, or let it go. Whoever lets Spool use resets is not asked |
+| A credit that ends within a week, and that no agent can use because its key is missing | Connect it, or let it end |
 | A full disk | See [what takes the space](storage.md) |
 | [Other apps](hands.md) that this Mac does not let agents use | Allow it in System Settings, or do without it |
 | A message or a change from a [teammate](team.md) | Answer it, or read the change |
@@ -58,11 +63,12 @@ below the first of them. In a terminal, put commas between the IDs.
 | The [improvement loop](improve.md) | Leave a pull request closed, or look at why a release or a check fails |
 | [Updates](integrations.md) that you approved, and that something has changed since | Approve them again |
 | A [new version of Spool](releases.md#keep-spool-up-to-date) about which macOS asks you something | Install it while you are at the computer |
+| An app of an agent that [waits for a restart](integrations.md#keep-tools-up-to-date) for a day | Restart it |
 | A script of Spool that you changed | Keep yours |
 | A pool file that changed | Allow the new version |
 
 What needs nobody is not in there. A change that passed its checks waits in **Changes**,
-and a plan that is used up starts over by itself.
+and a plan that is used up starts over by itself. Only what ends for good is there, once.
 
 ## Let Spool do it from now on
 
@@ -89,14 +95,15 @@ sign-ins, keys, spending, messages to others and what may run are always yours.
 
 ## Be told while you look elsewhere
 
-Your Mac and your phone can show a notification when something waits. Before you turn that
-on, nobody is told anything.
+Your Mac and your phone can show a notification when something waits, and a linked chat gets
+a message. Before you turn that on, nobody is told anything.
 
 - **On a Mac**, open **Factory settings** and select **Tell me when something waits**. Only
   then does macOS ask whether Spool may do that.
 - **On a phone**, open **Inbox** on [its page](phone.md) while something is in it, then
   **Tell me when something waits**. It works while the page is closed. An iPhone or iPad
   needs iOS 16.4 and the page on the Home Screen, where you pair it once more.
+- **In a chat app**, [link the chat](chat.md). `mute` there turns it off.
 
 It is one notification for everything that waits, such as "3 things need you" with "2
 sign-ins and a question. Jobs wait for that." It never says what is asked, and it names no

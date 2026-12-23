@@ -3262,6 +3262,7 @@ fn issue(number: u64, title: &str, labels: &[&str]) -> Value {
     json!({"number":number,"title":title,"bodyText":"More about it.","lastEditedAt":null,
         "authorAssociation":"NONE","author":{"login":"stranger"},
         "labels":{"nodes":labels.map(|name| json!({"name":name})).collect::<Vec<_>>()},
+        "comments":{"nodes":[]},
         "timelineItems":{"nodes":[{"createdAt":"2026-01-01T12:00:00Z",
             "label":{"name":"agent ready"},"actor":{"login":"keeper"}}]}})
 }

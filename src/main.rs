@@ -26,6 +26,7 @@ mod holdings;
 mod inbox;
 mod init;
 mod integrations;
+mod io_counts;
 mod kit;
 mod lab;
 mod lead;
@@ -35,6 +36,7 @@ mod mcp;
 mod meter;
 mod models;
 mod news;
+mod numbers;
 #[cfg(test)]
 mod odd;
 mod offers;
@@ -232,6 +234,8 @@ enum Command {
     },
     /// Lend your agents to an open project that has jobs for them.
     Contribute(contribute::Options),
+    /// Count what a project on GitHub has proven, and who wrote it.
+    Numbers(numbers::Options),
     /// Print the JSON Schema of a pool, a mission or another file.
     Schema {
         #[arg(value_parser=["pool","mission","plan","discovery","request","reply","experiment","cycle","policy","batch","observation","browser","improvement","checks","map"])]
@@ -452,6 +456,7 @@ fn app(cli: Cli) -> Result<Value> {
         Command::As(options) => return accounts::act(options),
         Command::Factories(options) => return factories::run(options, &cli.pool),
         Command::Docs(options) => return docs::run(&options, cli.json),
+        Command::Numbers(options) => return numbers::run(&options),
         Command::Changelog(options) => return docs::changes(&options, cli.json),
         Command::News {
             action: news::Action::Advisories { lockfile, fixes },
@@ -667,7 +672,17 @@ fn app(cli: Cli) -> Result<Value> {
         return inbox::ask(state, asked);
     }
     let mut pool: Pool = read(&path)?;
-    pool.validate()?;
+    if matches!(cmd, Command::Contribute(_))
+        && pool.check_inside.as_ref().is_some_and(Vec::is_empty)
+    {
+        Pool {
+            check_inside: None,
+            ..pool.clone()
+        }
+        .validate()?;
+    } else {
+        pool.validate()?;
+    }
     if let Command::Bus(options) = cmd {
         return team::bus::run(&pool, state, options, &path);
     }
@@ -706,6 +721,9 @@ fn app(cli: Cli) -> Result<Value> {
         return queue::improve::run(&pool, state, action);
     }
     if let Command::Contribute(options) = cmd {
+        if pool.check_inside.as_ref().is_none_or(Vec::is_empty) {
+            pool.check_inside = sandbox::default_fence();
+        }
         return contribute::run(&options, &pool, state);
     }
     let forecast = matches!(cmd, Command::Plan { forecast: true, .. });
@@ -991,17 +1009,23 @@ fn own_umask(mut command: std::process::Command) -> std::process::Command {
 }
 
 fn main() -> std::process::ExitCode {
+    io_counts::start();
     // State includes private inputs and handoffs. New files belong to this user.
     // SAFETY: called once at startup before any worker threads.
     #[cfg(unix)]
     let _ = UMASK.set(unsafe { libc::umask(0o077) });
     // Windows gives a main thread 1 MB, less than describing every command
     // takes. A thread of our own has the same room on every system.
-    std::thread::Builder::new()
+    let code = std::thread::Builder::new()
         .stack_size(8 << 20)
         .spawn(serve)
         .map(|work| work.join().unwrap_or(101.into()))
-        .unwrap_or(1.into())
+        .unwrap_or(1.into());
+    if let Err(error) = io_counts::finish() {
+        eprintln!("cannot write I/O counts: {error}");
+        return 1.into();
+    }
+    code
 }
 
 fn serve() -> std::process::ExitCode {
@@ -1062,6 +1086,7 @@ fn serve() -> std::process::ExitCode {
         Some(Command::Map(_)) if person => Some(map::text),
         Some(Command::Upkeep { command }) if person && command.tells() => Some(upkeep::text),
         Some(Command::Inbox(_)) if person => Some(inbox::text),
+        Some(Command::Numbers(_)) if person => Some(numbers::text),
         // These go into a file as they are.
         Some(Command::Schema { .. } | Command::Mcp(_)) if person => Some(|out| format!("{out:#}")),
         Some(Command::Community {

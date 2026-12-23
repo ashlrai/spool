@@ -18,6 +18,8 @@ pub(crate) use table::look;
 const VALID: u64 = 900;
 const FINAL_WINDOW: u64 = 1800;
 const WEEK: &str = "claude-week";
+/// Written by each check that may take a free reset, so nobody is asked to.
+const OWN: &str = "resets-by-itself";
 const PANEL: &str = include_str!("../adapters/claude_panel.swift");
 const NORMALIZE: &str = include_str!("../adapters/offers.py");
 const DASHBOARD: &str = include_str!("../adapters/dashboard.py");
@@ -102,6 +104,13 @@ impl Panel {
                 && (self.reset_at > at + 300 || self.reset_at >= end)
         })
     }
+}
+
+/// Whether Spool takes free resets by itself: a check that may was here within a day.
+pub(crate) fn by_itself(state: &Path) -> bool {
+    let seen = fs::metadata(state.join(OWN)).and_then(|file| file.modified());
+    // The clock can have been set back since.
+    seen.is_ok_and(|at| at.elapsed().is_ok_and(|ago| ago.as_secs() < 86_400))
 }
 
 /// What was in the way of the last reading of Duet's credit, and what helps.
@@ -493,6 +502,9 @@ pub fn run(pool: &Pool, state: &Path, options: Options) -> Result<Value> {
         ensure!(account(pool), "Track the Claude weekly subscription first");
         fs::create_dir_all(state)?;
         let _guard = lock(&state.join("offers.lock")).context("offer check in progress")?;
+        if options.redeem_free {
+            fs::write(state.join(OWN), "")?;
+        }
         let mut updated = false;
         let p = if options.capture {
             capture(std::io::stdin())?
