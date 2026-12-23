@@ -144,7 +144,7 @@ times there was nothing worth changing. They are in this repository, by the auth
 | | |
 | --- | --- |
 | Agents | Claude Code, Codex, Grok Build, Devin and Antigravity. [By their name](docs/providers.md#use-any-other-agent) also Muse Code, Cursor, GitHub Copilot, OpenCode, Goose, OpenClaw and many more, and any that speaks the Agent Client Protocol |
-| Persistent agents | OpenAI's dot, Claude Duet, Instinct, Grok Bot, Devin Bot and OpenClaw. They can [take jobs from one list](docs/persistent-agents.md) and so work on a project together. Meta's Muse connects to GitHub too, but nobody has seen it do a job |
+| Persistent agents | OpenAI's dot, Claude Duet, Instinct, Grok Bot, Devin Bot and Meta Muse. They can [take jobs from one list](docs/persistent-agents.md) and so work on a project together. Nobody has seen Meta Muse do a job here yet |
 | Apps for many agents | Conductor, Paradev, Emdash and T3 Code. Spool [goes on from their workspaces](docs/providers.md#go-on-from-another-app) |
 | Models by key | OpenAI, Anthropic, xAI, Meta and Z.ai's coding plan |
 | Models at home | Ollama, and anything that speaks the OpenAI protocol, such as LM Studio or vLLM |
