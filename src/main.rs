@@ -11,6 +11,7 @@ mod community;
 mod compute;
 mod contribute;
 mod cores;
+mod cost;
 mod credit;
 mod docs;
 mod engine;
