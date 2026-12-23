@@ -92,6 +92,15 @@ def mac_available(path):
     return value.value
 
 
+def home():
+    # HOME comes from the environment. A relative one would measure the
+    # volume of the current directory, which may belong to a job.
+    path = Path.home()
+    if not path.is_absolute():
+        raise ValueError
+    return path
+
+
 def strongest(*levels):
     return max(levels, key=("unknown", "normal", "elevated", "critical").index)
 
@@ -387,7 +396,7 @@ def sample(machine):
     timely = 0.2 <= elapsed <= 2
     cpu = busy(before[0], after[0]) if timely else None
     usage = machine.disk if machine.platform == "windows" else shutil.disk_usage
-    disk = optional(lambda: usage(Path.home()))
+    disk = optional(lambda: usage(home()))
     size, free = (disk.total, disk.free) if disk else (None, None)
     room = optional(mac_available, Path.home()) if disk and machine.platform == "macos" else None
     room = min(size, max(free, room or 0)) if disk else None
