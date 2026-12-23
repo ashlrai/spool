@@ -77,12 +77,18 @@ export type Snapshot = {
   actions:Record<string,{readers:string[];writer:string}>; eligible_actions:Record<string,Grant>;
   mix:{calls:Record<string,number>};
   queue:{counts:Counts; all_counts:Counts; units:number; consumer_active:boolean; stopping:boolean; paused:boolean; other_pool_pending:number; unreadable:number; ready_plans:number; last_verified_at:number|null; jobs:Job[]; awake?:Awake
+    /** Jobs that ended longer ago than the ten thousand that are listed. */
+    older?:number
     // Starts again after each shift, until somebody stops it. The last one can have failed.
     kept?:{error:string|null}|null}
   inbox?:Inbox
   // Another factory that works while this one rests.
   elsewhere?:FactoryRow|null
+  teammates?:Record<string,Teammate>
 }
+/** An agent with a computer of its own. Its state comes only from what it left, and `seen` says what that was. */
+export type Teammate = {kind:string;state:'working'|'waits'|'free'|'unseen';seen_at?:number;seen?:string;url?:string
+  asks?:string;open:{number:number;title:string;url:string}[];checked_at?:number;failed?:string}
 export type PhonePolicy = {start:boolean;leaders:string[]}
 export type PhoneStatus = {policy:PhonePolicy|null;running:boolean;error:string|null;address:string|null;pairing_expires_at:number|null
   devices:{id:string;name:string;login:string|null;chat:boolean;paired_at:number;seen_at:number}[]}
@@ -160,7 +166,7 @@ export type Operation =
   | {op:'bootstrap'|'catalog'|'choose'|'history'|'chooseMission'|'firstMission'|'checkCase'|'allow'|'factories'}
   | {op:'openFactory'|'dismissFactory';id:string}
   | {op:'nameFactory';id:string;name:string}
-  | {op:'snapshot';refresh:boolean}
+  | {op:'snapshot';refresh:boolean;since?:number}
   | {op:'menuBar';on?:boolean}
   | {op:'switch';worker:string;on:boolean}
   | {op:'analytics';days:number}

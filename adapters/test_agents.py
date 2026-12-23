@@ -67,6 +67,9 @@ class TableTests(unittest.TestCase):
                 self.assertEqual(row["args"].count("{prompt}"), row["kind"] == "command")
                 self.assertFalse(any(worker.KEYS.search(key) for key in row.get("env", [])))
 
+        programs = [row["program"] for row in TABLE.values() if "program" in row]
+        self.assertEqual(sorted(set(programs)), sorted(programs))
+
     def test_what_an_agent_printed_is_read_the_same_way_today(self):
         self.assertGreater(len(RECORDINGS), 3)
         for path in RECORDINGS:
