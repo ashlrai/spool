@@ -451,3 +451,19 @@ class Dashboard(unittest.TestCase):
                         self.assertRaises(SystemExit) as raised:
                     run(path, run_name="__main__")
                 self.assertIn(expected, raised.exception.code)
+
+    def test_invalid_command_escapes_control_characters_in_error_output(self):
+        run = runpy.run_path
+        path = str(Path(__file__).with_name("dashboard.py"))
+        argv = [
+            "dashboard.py", "claude", "--browser", "safari",
+            "--timezone", "America/New_York", "--map", "This week=main",
+            "--bad\nforged\x1b[31m",
+        ]
+        with mock.patch.object(D["sys"], "argv", argv), \
+                self.assertRaises(SystemExit) as raised:
+            run(path, run_name="__main__")
+        self.assertTrue(raised.exception.code.isprintable())
+        self.assertNotIn("\n", raised.exception.code)
+        self.assertNotIn("\x1b", raised.exception.code)
+        self.assertIn("--bad\\nforged\\x1b[31m", raised.exception.code)

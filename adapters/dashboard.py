@@ -347,7 +347,11 @@ if __name__ == "__main__":
     try:
         main()
     except InvalidCommand as error:
-        detail = str(error).rstrip(".")
+        detail = "".join(
+            ch if ch.isprintable() else repr(ch)[1:-1] for ch in str(error)
+        ).rstrip(".")
+        if len(detail) > 256:
+            detail = detail[:253] + "..."
         sys.exit(
             f"No observation. The page was not read because the command is invalid: {detail}. "
             "Run --help to list valid options."
