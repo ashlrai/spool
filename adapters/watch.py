@@ -206,7 +206,10 @@ class Mission:
         if code:
             return "inspect_failed", code
         source, pool, definition = [data[k] for k in FIELDS]
-        require(pins.pool_hash in (None, pool) and self.definition in (None, definition))
+        if pins.pool_hash not in (None, pool):
+            raise Refused("trusted_input_changed", "pool")
+        if self.definition not in (None, definition):
+            raise Refused("trusted_input_changed", "mission")
         pins.pool_hash, self.definition = pool, definition
         # Rust hashed content, so a touch during inspection is not a change.
         after = self.sample()
