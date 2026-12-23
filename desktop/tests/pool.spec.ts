@@ -249,7 +249,7 @@ test('the keyboard and a finger open the same tooltip',async({page})=>{
   await expect(tip).toBeVisible()
 })
 
-test('a dot has no limit to show, and says what is free and what is not',async({page})=>{
+test('a dot has no limit to show, and says what counts against a limit and what does not',async({page})=>{
   await page.setViewportSize({width:1280,height:860})
   const dot:Account={id:'chatgpt-dot',name:'OpenAI Dot',kind:'Persistent agent',maker:'OpenAI',mark:'chatgpt-dot',state:'no_limit',groups:['dot'],workers:[],limits:[],
     about:'Talking to it takes nothing from the limits of ChatGPT.'}

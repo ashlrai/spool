@@ -23,7 +23,7 @@ dialog[open]:focus-visible,.leaderSize:focus-visible,.customize:focus-visible{ou
 .commands kbd,.anCoverage summary span{margin-left:auto}
 .diff .remove,.modelError{background:var(--bad-bg);color:var(--bad)}
 .events details,.customize>header,.rsList .rsGroup>header{border-bottom:1px solid var(--rule)}
-.events details[open] summary>svg,.anCompare .anOpen .anExpand svg,.anCoverage[open] summary svg:last-child,.traceCall[open]>summary>svg,.record[open]>summary>svg,.spentPanel details[open]>summary>svg{transform:rotate(90deg)}
+.events details[open] summary>svg,.anCompare .anOpen .anExpand svg,.traceCall[open]>summary>svg,.record[open]>summary>svg,.spentPanel details[open]>summary>svg{transform:rotate(90deg)}
 .amCell[aria-pressed=true],.bsCount:hover,.bsCount[aria-expanded=true],.modeMenu button[aria-pressed=true],.arrange li.dragging{background:var(--tint)}
 .amCell:focus-visible,.bsRows:focus-visible,.reading>nav button:focus-visible,.account:focus-visible,.rsGrip:focus-visible,.cnEntry:focus-visible{outline-offset:-2px}
 .amDetails p,.rsGroup>.link{margin:8px 0}
@@ -36,7 +36,7 @@ dialog[open]:focus-visible,.leaderSize:focus-visible,.customize:focus-visible{ou
 .amPeerHead,.amPeerActions,.analytics .intro,.modelsView .intro,.modelsView .sectionHead,.modelButtons,.modelConfirm,.modelPolicy,.modelError,.modelFooter,.modelEvidence>div,.modelEntry,.proposalCommand .between{flex-wrap:wrap}
 .amPeer dt,.proposalIdentity>span,.benefitTop .subtle,.benefitStats small,.agentLabel small{font-size:12px;color:var(--soft)}
 .analytics{font-variant-numeric:tabular-nums}
-.anResults section>p,.tmWork .tmBody{font-size:12.5px}
+.tmWork .tmBody{font-size:13px}
 .anCompare tbody tr:hover:not(:has(.anMore)),.anCompare .anOpen,.bsEvent:hover,.modelSources summary:hover,.modelSources details[open]>summary,.rsList .rsRow:hover{background:var(--float)}
 .anIdentity .anExpand:hover,.modeButton:hover,.modeButton[aria-expanded=true]{background:var(--hover);color:var(--ink)}
 .anBreakdown span{text-align:right}
