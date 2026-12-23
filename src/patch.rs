@@ -124,6 +124,32 @@ pub(crate) fn verified(
     mission_path: &Path,
     id: &str,
 ) -> Result<(Map<String>, Map<String>)> {
+    with_verified(state, mission_path, id, |before, after| {
+        Ok((before.clone(), after.clone()))
+    })
+}
+
+/// The changed lines alone, for a person.
+pub(crate) fn changed_lines(state: &Path, mission_path: &Path, id: &str) -> Result<String> {
+    let patch = String::from_utf8(with_verified(state, mission_path, id, diff)?)?;
+    let lines = patch
+        .split_once("\n@@")
+        .and_then(|(_, rest)| rest.split_once('\n'));
+    Ok(lines.context("no changed lines")?.1.into())
+}
+
+pub fn emit(state: &Path, mission_path: &Path, id: &str) -> Result<()> {
+    print(with_verified(state, mission_path, id, diff)?)
+}
+
+// Keep the run lock through construction and recheck the unlocked source
+// and verified candidate before releasing any maps or patch bytes.
+fn with_verified<T>(
+    state: &Path,
+    mission_path: &Path,
+    id: &str,
+    build: impl FnOnce(&Map<String>, &Map<String>) -> Result<T>,
+) -> Result<T> {
     let dir = past_run(state, id)?;
     ensure!(
         dir.canonicalize()? == dir,
@@ -145,10 +171,9 @@ pub(crate) fn verified(
         rec.status
     );
 
-    // Keep the run lock while reconstructing and rechecking the unlocked
-    // source and verified candidate before releasing the maps.
     let (mission, before) = inputs(mission_path, &rec.input_sha256)?;
     let after = candidate(&rec, &mission, &before)?;
+    let result = build(&before, &after)?;
     let changed =
         "verified candidate changed; restore the run's candidate/ or run again with a new --id";
     ensure!(
@@ -156,22 +181,7 @@ pub(crate) fn verified(
         changed
     );
     inputs(mission_path, &rec.input_sha256)?;
-    Ok((before, after))
-}
-
-/// The changed lines alone, for a person.
-pub(crate) fn changed_lines(state: &Path, mission_path: &Path, id: &str) -> Result<String> {
-    let (before, after) = verified(state, mission_path, id)?;
-    let patch = String::from_utf8(diff(&before, &after)?)?;
-    let lines = patch
-        .split_once("\n@@")
-        .and_then(|(_, rest)| rest.split_once('\n'));
-    Ok(lines.context("no changed lines")?.1.into())
-}
-
-pub fn emit(state: &Path, mission_path: &Path, id: &str) -> Result<()> {
-    let (before, after) = verified(state, mission_path, id)?;
-    print(diff(&before, &after)?)
+    Ok(result)
 }
 
 /// A person reads it in a terminal. Git reads it from a pipe.
