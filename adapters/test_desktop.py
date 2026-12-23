@@ -266,6 +266,17 @@ class DesktopTests(unittest.TestCase):
         self.tools.assert_not_called()
         self.launch.assert_not_called()
 
+    def test_symlinked_helper_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "other.swift"
+            target.write_text('print("[]")\n')
+            link = Path(tmp) / "desktop.swift"
+            link.symlink_to(target)
+            with patch("desktop.HELPER", link):
+                self.display([WEEK])
+        self.tools.assert_not_called()
+        self.launch.assert_not_called()
+
     def test_unlisted_command_is_named(self):
         def failure(argv):
             out, err = io.StringIO(), io.StringIO()

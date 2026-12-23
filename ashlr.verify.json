@@ -212,6 +212,7 @@
     "tests/keep.rs",
     "tests/lab.rs",
     "tests/lead.rs",
+    "tests/map.rs",
     "tests/mcp.rs",
     "tests/meter.rs",
     "tests/models.rs",

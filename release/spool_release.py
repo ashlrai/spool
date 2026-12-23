@@ -40,7 +40,7 @@ PLATFORMS = {
     "aarch64-pc-windows-msvc": ("nsis", "-setup.exe"),
 }
 # Keep these names aligned with ci.yml. A successful workflow may contain skipped jobs.
-REQUIRED_CI = {f"{where} {part}" for where, parts in (("Linux", 2), ("macOS", 2), ("Interface", 2), ("Windows", 4))
+REQUIRED_CI = {f"{where} {part}" for where, parts in (("Linux", 3), ("macOS", 2), ("Interface", 2), ("Windows", 4))
                for part in range(1, parts + 1)}
 # Named as Tauri reads them, except the last one, which Tauri wants as a file.
 # docs/signing.md says where each comes from.
@@ -518,12 +518,9 @@ def draft(tag, sha, target):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="op", required=True)
-    commands.add_parser("gate")
-    commands.add_parser("extract")
-    commands.add_parser("sign")
+    for name in ("gate", "extract", "sign", "assemble", "draft"):
+        commands.add_parser(name)
     commands.add_parser("stage").add_argument("target", choices=PLATFORMS)
-    commands.add_parser("assemble")
-    commands.add_parser("draft")
     args = parser.parse_args()
     trial = not os.environ["SPOOL_RELEASE_TAG"]
     require(not trial or args.op in ("gate", "extract", "sign", "stage"), "A trial releases nothing.")
