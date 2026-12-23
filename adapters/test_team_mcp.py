@@ -566,6 +566,30 @@ print(json.dumps(packet))
                     native.call("spool_team_inbox", {}, threading.Event())
                 self.assertEqual(run.call_count, calls)
 
+    @unittest.skipIf(os.name == "nt", "POSIX executable fixtures")
+    def test_native_rejects_symlinked_spool_parent_directory(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            real_dir = root / "bin"
+            other_dir = root / "other"
+            real_dir.mkdir()
+            other_dir.mkdir()
+            exe = real_dir / "spool"
+            fake = other_dir / "spool"
+            for path in (exe, fake):
+                path.write_text("exe")
+                path.chmod(0o700)
+            pool = root / "pool.json"
+            pool.write_bytes(b"{}")
+            args = SimpleNamespace(actor="alice", contribute=False, pool=pool, spool=exe, expect_pool=SCOPE)
+            native = m.Native(args)
+            exe.unlink()
+            real_dir.rmdir()
+            real_dir.symlink_to(other_dir)
+            with patch.object(subprocess, "Popen") as run, self.assertRaises(ValueError):
+                native.call("spool_team_inbox", {}, threading.Event())
+            run.assert_not_called()
+
 @unittest.skipUnless(ENGINE, "set SPOOL_BIN to run with a native Spool CLI")
 class Native(unittest.TestCase):
     def setUp(self):
