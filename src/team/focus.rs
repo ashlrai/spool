@@ -146,7 +146,9 @@ impl Focus {
                 &row.relay,
             ));
             ensure!(
-                chain[..chain.len() - 1].iter().all(|(prev, ..)| *prev != id)
+                chain[..chain.len() - 1]
+                    .iter()
+                    .all(|(prev, ..)| *prev != id)
                     && !id.starts_with("inbound-")
                     && !team.bus.outgoing(id)
                     && !team.promoted.contains_key(id)
