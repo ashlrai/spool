@@ -404,6 +404,31 @@ echo '{{"version":1,"status":"'"$status"'","installed_sha256":'"$sha"',"backup_s
 }
 
 #[test]
+fn a_changed_pool_without_the_reviewed_host_is_reported_as_changed() {
+    let tmp = fixture();
+    let root = tmp.path();
+    let planned = peer(root, &[]);
+    let digest = planned["pool_sha256"].as_str().unwrap();
+    // The host is renamed in the pool after its digest was recorded.
+    let path = root.join("kit/pool.json");
+    let old = fs::read_to_string(&path).unwrap();
+    let new = old.replace(ALIAS, "moved.invalid");
+    assert_ne!(old, new);
+    fs::write(&path, new).unwrap();
+    let args = ["--pool", "kit/pool.json", "peer", "--host", ALIAS];
+    let changed = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(root)
+        .args(args)
+        .args(["--expect-pool", digest])
+        .output()
+        .unwrap();
+    assert!(!changed.status.success());
+    assert!(String::from_utf8_lossy(&changed.stderr).contains("pool changed"));
+    // Without a recorded digest the unknown host is still refused.
+    invoke(root, &args, false);
+}
+
+#[test]
 fn malformed_expect_pool_is_reported_as_invalid_digest() {
     let tmp = fixture();
     let root = tmp.path();
