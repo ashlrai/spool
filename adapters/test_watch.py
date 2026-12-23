@@ -516,6 +516,7 @@ class WatchTests(unittest.TestCase):
             with patch.object(watch, "time", clock), patch.object(subprocess, "run", run):
                 with self.assertRaises(StopIteration):
                     watch.main()
+        self.assertEqual(self.calls.read_text().count("inspect"), 1)
         self.assertEqual(
             [json.loads(x)["event"] for x in output.getvalue().splitlines()],
             ["inspect_failed", "add_failed", "queued"],
