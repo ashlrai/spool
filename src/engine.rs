@@ -843,7 +843,13 @@ impl Engine<'_> {
                 })?,
             )
         };
-        ensure!(pool.actions.contains_key(&name), "unknown proposed action");
+        if !pool.actions.contains_key(&name) {
+            let available: Vec<_> = pool.actions.keys().map(String::as_str).collect();
+            bail!(
+                "unknown action {name}. Choose one of: {}",
+                available.join(", ")
+            );
+        }
         if let Some(reason) = excluded.get(&name) {
             bail!(
                 "ineligible action {name}: {reason}. Exclusions: {}",

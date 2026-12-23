@@ -1166,3 +1166,15 @@ fn repeated_failed_candidates_are_not_checked_again() {
     // One baseline check and one check for the first wrong candidate.
     assert_eq!(fs::read_to_string(&checks).unwrap().lines().count(), 2);
 }
+
+#[test]
+fn unknown_action_names_the_request_and_available_actions() {
+    let mut p = Project::new();
+    p.pool["actions"]["two"] = json!({"writer": "a"});
+    let out = p.out(&["plan", "m.json", "--action", "missing"], 2);
+    let error = parse(&out.stderr)["error"].as_str().unwrap().to_owned();
+    assert!(
+        error.contains("unknown action missing. Choose one of: one, two"),
+        "{error}"
+    );
+}
