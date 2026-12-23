@@ -30,12 +30,13 @@ def asset_hash(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def mac_app(notarized):
+def mac_app(notarized, icon="Assets.car"):
     """An empty Mac package. Apple's tool leaves its ticket in a file beside Info.plist."""
     data = io.BytesIO()
     with zipfile.ZipFile(data, "w") as app:
         for name in ("Info.plist", "CodeResources")[:1 + notarized]:
             app.writestr("Spool.app/Contents/" + name, "")
+        app.writestr("Spool.app/Contents/Resources/" + icon, "")
     return data.getvalue()
 
 
@@ -406,6 +407,7 @@ exit "$RESULT"
                 engine.write_bytes(b"standalone")
                 output = checkout / "release-assets"
                 cli, desktop = (output / name for name in release.names(TAG, target))
+                body = mac_app(False) if kind == "app" else b"packaged"
                 ran = []
 
                 def simulate(*argv, **_):
@@ -423,8 +425,8 @@ exit "$RESULT"
                         folder = argv[-1]
                         folder.mkdir()
                         package = folder / ("tested" + suffix)
-                        package.write_bytes(b"packaged")
-                        (folder / "SHA256SUMS").write_text(f"{asset_hash(b'packaged')}  {package.name}\n")
+                        package.write_bytes(body)
+                        (folder / "SHA256SUMS").write_text(f"{asset_hash(body)}  {package.name}\n")
                         return f"How {target} is signed"
                     else:
                         ran.append("standalone")
@@ -435,7 +437,7 @@ exit "$RESULT"
                 self.assertEqual(ran, ["bundle", "version", "standalone"])
                 self.assertIn(f"How {target} is signed", self.said.getvalue())
                 self.assertEqual(set(output.iterdir()), {output / name for name in release.asset_names(TAG, target)})
-                self.assertEqual(desktop.read_bytes(), b"packaged")
+                self.assertEqual(desktop.read_bytes(), body)
                 compressed = release.compressed_name(TAG, target)
                 if compressed:
                     self.assertEqual(gzip.decompress((output / compressed).read_bytes()), b"standalone")
@@ -459,12 +461,14 @@ exit "$RESULT"
             argv[argv.index("--standalone") + 1].write_bytes(b"changed")
             folder = argv[-1]
             folder.mkdir()
-            (folder / "Spool.app.zip").write_bytes(b"zip")
-            (folder / "SHA256SUMS").write_text(f"{asset_hash(b'zip')}  Spool.app.zip\n")
+            (folder / "Spool.app.zip").write_bytes(package)
+            (folder / "SHA256SUMS").write_text(f"{asset_hash(package)}  Spool.app.zip\n")
 
-        with patch.object(release, "run", side_effect=change):
-            with self.assertRaisesRegex(release.ReleaseError, "after architecture verification"):
-                release.stage(TAG, target, self.root, engine, output)
+        for package, reason in ((mac_app(False), "after architecture verification"),
+                                (mac_app(False, icon="icon.icns"), "needs Xcode 26")):
+            with patch.object(release, "run", side_effect=change):
+                with self.assertRaisesRegex(release.ReleaseError, reason):
+                    release.stage(TAG, target, self.root, engine, self.root / reason)
 
     def test_dispatch_is_pinned_to_repository_branch_workflow_and_checkout(self):
         env = {

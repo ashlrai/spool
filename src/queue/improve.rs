@@ -9,9 +9,12 @@
 //! Your checkout is never touched. Nothing leaves your computer unless the
 //! program says `ship`, and then nobody is asked again. With `issues` it also
 //! looks up on GitHub what people ask for.
+mod cloud;
 mod issues;
 mod look;
+mod offer;
 mod others;
+mod pulls;
 mod ship;
 pub(crate) mod still;
 mod trial;
@@ -70,6 +73,7 @@ const ANGLES: &[(&str, &str)] = &[
 const SIMPLIFY: &str = "simplify";
 const TENFOLD: &str = "tenfold";
 const VERDICT: &str = "verdict.json";
+const FORM: &str = "verdict.json needs exactly verdict (land or refuse), reason (40 to 600 characters), quote (one exact line from change.diff) and optionally next.";
 const DIFF: &str = "change.diff";
 /// The heading in AGENTS.md of what the project wants now.
 const WANTED: &str = "What we want now";
@@ -177,6 +181,15 @@ pub struct Program {
     /// what the first one changed. Until that is clear, half of them are as before.
     #[serde(default)]
     trial: bool,
+    /// Keep this many jobs open for others, each as an issue with that label.
+    /// What comes back is merged once it is proven. Needs `ship` too.
+    #[serde(default)]
+    #[schemars(range(max = 32))]
+    offer: usize,
+    /// Workers that do such a job in a session on their maker's own computers.
+    /// Naming one lets it have this repository and draw on its account.
+    #[serde(default)]
+    cloud: Vec<String>,
 }
 fn branch() -> String {
     "spool/improve".into()
@@ -199,7 +212,7 @@ enum Judge {
     Before,
 }
 
-#[derive(schemars::JsonSchema, Deserialize, Serialize)]
+#[derive(Clone, schemars::JsonSchema, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Area {
     id: String,
@@ -263,6 +276,7 @@ impl Program {
                 .is_none_or(|l| !l.trim().is_empty() && l.chars().count() <= 50),
             "`issues` must name a label of at most 50 characters"
         );
+        offer::check(&p, pool)?;
         let mut ids = BTreeSet::new();
         for a in &p.areas {
             validate_id(&a.id)?;
@@ -470,6 +484,9 @@ struct Change {
     /// Lines of code the project gained with it. Fewer than zero is good news.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     lines: Option<i64>,
+    /// The pull request that has nothing but this in it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pull: Option<u64>,
     /// A log on GitHub pointed at it, so it was left out and lands once more.
     /// The next time that counts.
     #[serde(default, skip_serializing_if = "crate::spec::is_false")]
@@ -704,32 +721,37 @@ impl Round<'_> {
         Ok((idle.values().sum::<u64>() as usize).saturating_sub(waits.count()))
     }
 
-    /// The next area to ask about: urgent ideas first, then all others, then
-    /// whoever waited longest. Areas being worked on are left alone, and so are
-    /// any sharing a file.
     fn next(&mut self) -> Result<Option<Next>> {
-        let open: Vec<_> = self
-            .progress
-            .log
-            .iter()
-            .filter(|c| c.state.open())
-            .collect();
         // What only waits to land keeps nobody busy.
-        let out = open.iter().filter(|c| c.state != State::Landing);
+        let out = |c: &&Change| matches!(c.state, State::Writing | State::Judging);
+        let out = self.progress.log.iter().filter(out).count();
         // More than that only if somebody asked for it or it probably lands. Work that
         // only fills a place uses up a plan for nothing.
-        let more = out.count() >= self.program.backlog.unwrap_or(FEW);
+        let more = out >= self.program.backlog.unwrap_or(FEW);
         if more && (self.program.backlog.is_some() || self.idle()? == 0) {
             return Ok(None);
         }
         if !self.affords(u64::from(self.program.attempts) + 2) {
             return Ok(None);
         }
-        let busy: BTreeSet<String> = open
-            .iter()
-            .filter_map(|c| self.program.area(&c.area))
-            .flat_map(|a| a.files.iter().chain(&a.tests).cloned())
-            .collect();
+        self.pick(None, more)
+    }
+
+    /// The next area to ask about: urgent ideas first, then all others, then
+    /// whoever waited longest.
+    /// Areas being worked on are left alone, and so are any sharing a file. For
+    /// somebody else, so are files that look different on GitHub. With `sure` only
+    /// those count whose changes mostly land.
+    fn pick(&mut self, away: Option<BTreeSet<String>>, sure: bool) -> Result<Option<Next>> {
+        let (others, offers) = (away.is_some(), &self.progress.tracker.offers);
+        let open = self.progress.log.iter().filter(|c| c.state.open());
+        let mut busy = away.unwrap_or_default();
+        busy.extend(
+            open.map(|c| &c.area)
+                .chain(offers.areas())
+                .filter_map(|id| self.program.area(id))
+                .flat_map(|a| a.files.iter().chain(&a.tests).cloned()),
+        );
         let mut best: Option<(u8, u64, usize)> = None;
         for (index, area) in self.program.areas.iter().enumerate() {
             if area
@@ -756,8 +778,11 @@ impl Round<'_> {
                 track.tried = 0;
             }
             if track.ideas.is_empty()
-                && (track.tried >= ANGLES.len() || more && !lands(&self.progress.log, area))
+                && (track.tried >= ANGLES.len() || sure && !lands(&self.progress.log, area))
             {
+                continue;
+            }
+            if others && !self.progress.tracker.offers.fits(area, track) {
                 continue;
             }
             let first = track.ideas.first();
@@ -880,6 +905,12 @@ impl Round<'_> {
         goal
     }
 
+    /// Whether an account that is shared may take part. Asked for each job, because a
+    /// repository can become private at any time.
+    fn public(&self) -> bool {
+        self.pool.groups.values().any(|g| g.shared) && crate::contribute::public(&self.tree.dir)
+    }
+
     /// One request, with the test files it has to extend.
     fn mission(&self, next: &Next) -> (Mission, Vec<String>) {
         let area = &self.program.areas[next.index];
@@ -906,6 +937,7 @@ impl Round<'_> {
             attempts: self.program.attempts,
             requires: area.requires.clone(),
             allow_resources: vec![],
+            public: self.public(),
             last_time: String::new(),
             limits: Map::new(),
             revision: None,
@@ -1086,13 +1118,9 @@ impl Round<'_> {
             self.about(),
             json!(line(&brief, 1200)),
         );
-        let form = (
-            VERDICT,
-            "verdict.json needs exactly verdict (land or refuse), reason (40 to 600 characters), quote (one exact line from change.diff) and optionally next.",
-        );
         self.progress.log[index].judge = Some(job.clone());
         self.progress.log[index].turn(State::Judging);
-        self.question(job, "review", goal, files, form, judges)
+        self.question(job, "review", goal, files, (VERDICT, FORM), judges)
     }
 
     /// One small job. The answer is a file filled in, and the job checks its
@@ -1135,6 +1163,7 @@ impl Round<'_> {
             attempts: 2,
             requires: vec![],
             allow_resources: workers,
+            public: self.public(),
             last_time: String::new(),
             limits: Map::new(),
             revision: None,
@@ -1567,6 +1596,17 @@ pub(crate) fn origin(loops: &[Value], job: &str) -> Option<(String, String)> {
         .max_by_key(|(name, _)| name.len())
 }
 
+/// The sessions on a maker's own computers that the loops here started. The
+/// queue does not know them.
+pub(crate) fn away(state: &Path) -> Vec<cloud::Away> {
+    let folders = fs::read_dir(state.join("improve"));
+    let folders = folders.into_iter().flatten().flatten();
+    let loops = folders.filter_map(|folder| load(&folder.path()).ok());
+    loops
+        .flat_map(|p| p.tracker.offers.away().collect::<Vec<_>>())
+        .collect()
+}
+
 /// Every change that is over: whether it landed, and its jobs, the writer's first.
 pub(crate) fn closed(state: &Path) -> Vec<(bool, Vec<String>)> {
     let dirs = fs::read_dir(state.join("improve")).into_iter().flatten();
@@ -1806,6 +1846,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     }
     if status != "stopped" {
         ship::finish(&p.dir, &mut p.progress, &mut watch);
+        offer::finish(&mut p, &mut found.offers);
         // What landed last is not still being worked on.
         issues::line_up(&mut p, &found);
         p.save()?;

@@ -13,16 +13,27 @@ each result starts the next job. It never runs out and it never sits still.
 
 | File | Use |
 | --- | --- |
-| `spool-mark.svg` | App icon, avatars and favicons, at any size |
-| `spool-app-icon.png` | The mark on Apple's icon grid |
+| `spool-mark.svg` | Avatars and favicons, at any size |
+| `spool-app-icon.png`, `icon.*` and `Spool.icon` in `desktop/src-tauri/icons` | The app icon |
 | `spool-wordmark.svg`, `spool-wordmark-dark.svg` | The name on light and dark |
 | `spool-lockup.svg`, `spool-lockup-dark.svg` | Mark and name together |
 | `spool-mark-mono.svg`, `spool-wordmark-mono.svg` | One-color print and engraving |
 | `menu-bar.png`, `menu-bar-waits.png` in `desktop/src-tauri/icons` | The mark in the menu bar, with a dot when something waits for a person |
 
 All of these come from `draw.py`. Change the drawing there and run it, never
-one file by hand. Leave clear space around the mark as wide as its thread.
+one file by hand. `test_draw.py` fails when a file and the drawing differ. Leave clear space around the mark as wide as its thread.
 Avoid outlines, shadows, gradients and tilting it.
+
+## App icon
+
+The app icon is the mark close up. Four threads lie side by side on two full reels, and
+the thread in front throws a shadow on the one behind. Below 48 pixels it is one thread.
+
+macOS 26 and later wants an icon in layers and adds the light, the shadows and the shape
+itself. An icon that does not fill that shape gets a gray plate behind it. `Spool.icon` has
+the layers, with colors for the dark look, and Tauri compiles it with Xcode 26. `icon.icns`
+has the same shape drawn in, for older versions and for a build without Xcode 26. To see
+the layers in every look, open `Spool.icon` in Icon Composer, which comes with Xcode.
 
 | Script | What it makes |
 | --- | --- |

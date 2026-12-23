@@ -73,7 +73,8 @@ with Ubuntu 22.04, Debian 12 and Fedora 35.
 
 ### Open the app for the first time
 
-Unzip the Mac app and move it to Applications. On Windows open the setup program, on Linux
+On a Mac, open the `.dmg` and drag Spool into Applications. Where a release has only the
+`.app.zip`, unzip it and move Spool there. On Windows open the setup program, on Linux
 the `.deb`. In the app, choose **Try offline** to see it work without an account.
 
 **On a Mac.** The release page says whether Apple has [notarized](signing.md) the app. If
