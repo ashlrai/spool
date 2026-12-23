@@ -110,15 +110,18 @@ impl Hour {
         let (runs, ..) = activity::scan(state, since, usize::MAX, read)?;
         let ended = |call: &activity::Call| call.end.is_some_and(|end| end >= since);
         let calls: Vec<_> = runs.into_iter().flatten().filter(ended).collect();
-        let failed = |call: &&activity::Call| ["lost", "stopped"].contains(&call.outcome);
         let ledger = Ledger::load(state)?;
         let open = |group: &&String| ledger.paused_until(group, now()).is_none();
         Ok(Self {
             landed: still::landed(state, since),
             calls: calls.len(),
-            failed: calls.iter().filter(failed).count(),
+            failed: calls.iter().filter(|call| Self::failed(call)).count(),
             accounts: pool.groups.keys().filter(open).count(),
         })
+    }
+
+    fn failed(call: &activity::Call) -> bool {
+        !call.cancelled && matches!(call.outcome, "lost" | "stopped")
     }
 
     /// Why this one was so much worse that chance is no reason.
@@ -668,7 +671,26 @@ fn copy(state: &Path, to: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::Hour;
+    use super::{Hour, activity, json};
+
+    #[test]
+    fn cancelled_calls_do_not_count_as_failures() {
+        let record = serde_json::from_value(json!({
+            "id":"job","input_sha256":"","pool_sha256":"","policy_sha256":"","action":"",
+            "status":"ended","units":1,"replies":{},"events":[
+                {"at":10,"event":"dispatch","detail":{"workers":["a","b","c"]}},
+                {"at":11,"event":"worker_stopped","detail":{"worker":"a","stage":"dropped"}},
+                {"at":12,"event":"worker_stopped","detail":{"worker":"b"}}
+            ]
+        }))
+        .unwrap();
+        let room = tempfile::tempdir().unwrap();
+        let (calls, _) = activity::calls(&record, room.path(), false);
+        assert_eq!(
+            calls.iter().map(Hour::failed).collect::<Vec<_>>(),
+            [false, true, true]
+        );
+    }
 
     #[test]
     fn half_the_calls_fail_where_they_did_not_before() {
