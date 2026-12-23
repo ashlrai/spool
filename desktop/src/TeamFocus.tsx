@@ -79,7 +79,7 @@ export function TeamFocus({app,team,mail,proof,disabled,close,route,setRoute,acc
     lock.current=true
     const focus={id:mail.id,sha256:proof.sha256,revision,poolSha256:team.pool_sha256}
     try{
-      if(await app.ask(question.trim(),false,undefined,{id:turnId,focus}))view()
+      if(await app.ask(question.trim(),false,{review:{id:turnId,focus}}))view()
       else setIssue('No confirmed response. Check leader history or review this message again.')
     }finally{lock.current=false}
   }
