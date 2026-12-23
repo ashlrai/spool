@@ -1,7 +1,7 @@
 import { type Page } from '@playwright/test'
 import { expect, home, test, visit } from './app'
 import { demo } from './demo'
-import { headline, jobName, jobNumber, jobTitle, revisionId } from '../src/model'
+import { headline, jobName, jobNumber, jobSays, jobTitle, nextStatus, revisionId, toReview, waits } from '../src/model'
 import type { Job, Operation, Reading, Snapshot, Worker } from '../src/types'
 
 // A made-up fleet. No engine, account or provider is contacted.
@@ -221,6 +221,22 @@ test('the headline says what goes on, and gives its place to what needs a person
   await page.getByRole('button',{name:'Refresh usage and probes'}).click()
   await expect(title).toHaveText('Try this job again?')
   await expect(page.getByText('Nothing needs you.')).toHaveCount(0)
+})
+
+test('a wait for an update is waiting, and not something for a person',async({page})=>{
+  const {snapshot:s}=await boot(page)
+  s.queue.hold={reason:'update',until:s.as_of+90}
+  const later={...job('later','claude',false),status:'queued'}
+  delete later.calling
+  s.queue.jobs=[later]
+  s.queue.counts={queued:1,running:0}
+  expect(nextStatus(s)).toBe('Updating')
+  expect(jobSays(s,s.queue.jobs[0])).toContain('after the update')
+  expect(waits.includes(s.queue.jobs[0].status)).toBe(true)
+  expect(toReview(s,s.queue.jobs[0])).toBe(false)
+  await page.getByRole('button',{name:'Refresh usage and probes'}).click()
+  await visit(page,'queue')
+  await expect(page.getByText(/New jobs wait while a program is updated/)).toBeVisible()
 })
 
 test('a job of the loop reads as its kind and its area, and its ID stays in reach',async({page})=>{

@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useMemo } from 'react'
 import { ArrowUpRight, BookOpen, Check, ClipboardCheck, FileDiff, Gauge, Hourglass, ListTodo, MessageSquareText, Plus, RefreshCw } from 'lucide-react'
-import { absolute, clock, count, currentJobs, duration, elapsed, ended, failing, formatNum, headline, jobName, jobSays, ownName, recent, running, toReview, views, waiting, waitingJobs, waits, workerName, type Wait } from './model'
+import { absolute, clock, count, currentJobs, duration, elapsed, ended, failing, formatNum, headline, jobName, jobSays, ownName, recent, running, toReview, until, views, waiting, waitingJobs, waits, workerName, type Wait } from './model'
 import { allWork, countAtWork } from './model'
 import { useLasting } from './lasting'
 import type { Account, Job, Page, Snapshot } from './types'
@@ -132,6 +132,7 @@ function Timeline({s,now}:{s:Snapshot;now:number}){
 function queueSays(s:Snapshot):[string,string?]{
   const q=s.queue, at=countAtWork(s), left=waitingJobs(s), wait=left===1?' waits':' wait'
   if(q.paused)return ['New work is paused','Jobs at work go on, and no other starts.']
+  if(q.hold&&q.hold.until>s.as_of)return ['New jobs wait while a program is updated','Jobs at work go on, for '+until(q.hold.until,s.as_of)+' at the latest.']
   if(failing(s))return ['The queue failed','Spool keeps trying until you stop it: '+failing(s)]
   if(!running(s))return ['The queue is not running',left?count(left,'job')+wait+' for it.':'No job waits.']
   if(!at&&!left)return ['Nothing to do',q.kept?'The queue waits for a job, and runs until you stop it.':'The queue waits for a job.']

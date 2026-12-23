@@ -167,10 +167,10 @@ const answers:Record<string,string>={
 export function jobSays(s:Snapshot,j:Job){
   if(j.away)return j.away.status
   if(outdated(s,j))return 'The pool changed after it was added, so nobody takes it.'+(j.pending?'':' Cancel it, and add it again if you still want it.')
-  const {paused}=s.queue,on=running(s)
+  const {paused,hold}=s.queue,on=running(s)
   const again=paused?'It goes on when you allow new work.':on?'It goes on by itself.':'It goes on when you run the queue.'
   switch(j.status){
-    case 'queued':return paused?'It starts when you allow new work.':!on?'It starts when you run the queue.':j.why?named(j.why,s):'It waits for its turn.'
+    case 'queued':return paused?'It starts when you allow new work.':hold&&hold.until>s.as_of?'It starts after the update, in '+until(hold.until,s.as_of)+' at the latest.':!on?'It starts when you run the queue.':j.why?named(j.why,s):'It waits for its turn.'
     case 'paused':return (j.reason==='checkpoint_requested'?'You stopped the queue. ':'No account has room for it now. ')+again
     case 'blocked':return j.reason==='disk_full'?'The computers that could take it have no space left. It goes on once there is room.'
       :j.reason==='no_agent_allowed'?'Nobody who is on may do it. Home says what would help.'
@@ -293,7 +293,7 @@ export function leaderRouting(s:Snapshot,chosen:string[]|null){
 }
 export function nextStatus(s:Snapshot){
   const q=s.queue
-  return q.stopping?'Draining':q.paused?'Paused':failing(s)?'Failing':running(s)?(countAtWork(s)?'Working':'Listening'):'Idle'
+  return q.stopping?'Draining':q.paused?'Paused':q.hold&&q.hold.until>s.as_of?'Updating':failing(s)?'Failing':running(s)?(countAtWork(s)?'Working':'Listening'):'Idle'
 }
 export const views:Record<Page,string> = { overview:'Home', live:'Live', queue:'Queue', changes:'Changes', agents:'Everything', usage:'Usage', models:'Models', compute:'Compute', integrations:'Connections',
   routes:'Routes', memory:'Shared memory', network:'Network', analytics:'Analytics', spend:'Spend', improve:'Improve', updates:'Updates', community:'Contribute' }

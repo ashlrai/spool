@@ -288,6 +288,8 @@ pub fn view(report: &Value, checked: &Value, trusted: bool) -> View {
     }
     if paused {
         line = format!("Paused. {line}");
+    } else if queue["hold"]["until"].as_u64().is_some() {
+        line = format!("Updating. {line}");
     }
     let needed = !waits.is_empty();
     let sign = if needed { " · Needs you" } else { "" };
