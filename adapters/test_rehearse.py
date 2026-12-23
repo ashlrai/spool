@@ -19,7 +19,7 @@ me = pathlib.Path(sys.argv[0]).resolve()
 home = pathlib.Path(os.environ["HOME"])
 assert home.name.startswith("rehearse-") and "--shell" not in sys.argv
 how = (me.parent / "how").read_text()
-if me.name == "claude":
+if me.name == "claude" or me.name[0].isdigit():
     base, path = os.environ["ANTHROPIC_BASE_URL"], "/v1/messages"
 elif me.name == "codex":
     base, path = re.search('base_url="([^"]+)/v1"', " ".join(sys.argv))[1], "/v1/responses"
@@ -61,7 +61,8 @@ class Rehearsal(unittest.TestCase):
         for tool in ("claude", "codex", "grok"):
             (self.bin / tool).write_text(TOOL, encoding="utf-8")
             (self.bin / tool).chmod(0o700)
-        change = patch.dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}")
+        # Never the versions of whoever runs this.
+        change = patch.dict(os.environ, HOME=temporary.name, PATH=f"{self.bin}:{os.environ['PATH']}")
         change.start()
         self.addCleanup(change.stop)
 
@@ -81,10 +82,30 @@ class Rehearsal(unittest.TestCase):
 
     def test_a_new_form_is_told_with_its_lines(self):
         said, = self.rehearse("new", opus=["claude", "--allow-remote"])
-        self.assertEqual((said["state"], said["kinds"]), ("misread", ["begin/room", "speech"]))
+        self.assertEqual((said["state"], said["kinds"], said["fits"]), ("misread", ["begin/room", "speech"], None))
         self.assertTrue(said["stage"])
         self.assertEqual(json.loads(said["lines"][0])["where"], "ROOM")
         self.assertIn(rehearse.MARK, said["lines"][1])
+
+    def test_the_last_version_that_its_installer_kept_is_tried_too(self):
+        versions = self.bin.parent / ".local/share/claude/versions"
+        versions.mkdir(parents=True)
+        for version, how in {"2.1.9": "new", "2.1.10": "known", "2.1.11": "new", "bundles": "known"}.items():
+            (versions / version).mkdir()
+            (versions / version / "how").write_text(how)
+            # In its own folder each behaves in its own way, but the installer keeps files.
+            tool = versions / version / version
+            tool.write_text(TOOL, encoding="utf-8")
+            tool.chmod(0o700)
+            (versions / version).rename(versions.parent / version)
+            (versions / version).symlink_to(versions.parent / version / version)
+        (self.bin / "claude").unlink()
+        (self.bin / "claude").symlink_to(versions.parent / "2.1.11/2.1.11")
+        words = dict(opus=["claude", "--allow-remote"])
+        self.assertEqual(self.rehearse("", **words)[0]["fits"], "2.1.10")
+        # It has to read that one as well, and a worker has to know how to start it.
+        (versions.parent / "2.1.10/how").write_text("new")
+        self.assertIsNone(self.rehearse("", **words)[0]["fits"])
 
     def test_what_says_nothing_about_the_form_is_unknown(self):
         for how in ("silent", "broken", "other"):
