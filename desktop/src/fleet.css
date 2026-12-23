@@ -1,22 +1,21 @@
 /* What came out, read as one line. */
-.summary,.summary div{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 24px}
-.summary{margin-top:26px}
-.summary :is(p,button){display:flex;align-items:baseline;gap:7px;font-size:13px;font-weight:430;white-space:nowrap}
+.summary,.summary div{display:flex;flex-wrap:wrap;align-items:baseline;gap:8px 24px}
+.summary{margin-top:24px}
+.summary :is(p,button){display:flex;align-items:baseline;gap:8px;font-size:13px;font-weight:430;white-space:nowrap}
 .summary button{flex-direction:row-reverse}
 .summary span{color:var(--soft)}
 .summary button:hover span{color:var(--brand);text-decoration:underline;text-underline-offset:3px}
-.summary b{font-size:26px;color:var(--ink)}
+.summary b{font-size:22px;color:var(--ink)}
 .challengeList{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:12px}
-.challengeList>button,.communityIntro{border:1px solid var(--rule);border-radius:12px;padding:17px;align-items:stretch;text-align:left;display:flex;flex-direction:column;background:var(--paper);gap:10px}
+.challengeList>button,.communityIntro{border:1px solid var(--rule);border-radius:12px;padding:16px;align-items:stretch;text-align:left;display:flex;flex-direction:column;background:var(--paper);gap:12px}
 .challengeList>button{justify-content:start}
 .challengeList>button:hover{border-color:var(--tint-edge);background:var(--float)}
-.challengeList code{color:var(--brand);font-size:11px;align-self:flex-start;margin-top:auto}
+.challengeList code{color:var(--brand);align-self:flex-start;margin-top:auto}
 .challengeList .between{color:var(--brand)}
-.challengeList b{font-size:14px}
-.communityIntro{flex-direction:row;gap:14px;color:var(--brand);background:var(--haze);border-color:var(--tint-edge)}
-.communityIntro h3{margin-bottom:3px}
-.timeline .sectionHead{margin-bottom:6px}
+.communityIntro{flex-direction:row;gap:16px;color:var(--brand);background:var(--haze);border-color:var(--tint-edge)}
+.communityIntro h3{margin-bottom:4px}
+.timeline .sectionHead{margin-bottom:8px}
 .timeline .barsDraw{height:64px}
-.mixList{display:flex;flex-direction:column;gap:12px;margin:20px 0 14px}
+.mixList{display:flex;flex-direction:column;gap:12px;margin:24px 0 16px}
 .mixList>div{display:grid;grid-template-columns:minmax(96px,21%) 1fr 92px;gap:12px;align-items:center}
 .mixList b{text-align:right}

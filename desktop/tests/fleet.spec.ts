@@ -89,7 +89,7 @@ test('trust, two checks, queue and verified leader suggestion through the produc
   await button(page,'Send message').click()
   await expect(page.getByText(/The local worker can take/)).toBeVisible()
   await expect(home(page)).toBeVisible()
-  await page.locator('.suggestedAction').click()
+  await page.locator('.turn .link').click()
   await expect(nav(page,'Work')).toHaveAttribute('aria-current','page')
   await nav(page,'Home').click()
   await button(page,'Refresh usage and probes').click()

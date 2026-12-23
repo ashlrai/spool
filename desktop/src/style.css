@@ -28,7 +28,7 @@
      left, done or here is in front, what is used or to come is the lighter one behind.
      A provider's own dye goes into --thread-left. */
   --thread-width:4px;--thread-left:var(--brand);--thread-used:var(--tint-edge);--thread-low:#c9770c;
-  --rail:210px;--leader:324px;--bar:60px;--pad:clamp(22px,2.2vw,38px);
+  --rail:210px;--leader:324px;--bar:60px;--pad:32px;--page:1420px;
   accent-color:var(--solid);
   text-rendering:optimizeLegibility;-webkit-font-smoothing:antialiased;
 }
@@ -53,7 +53,7 @@ html,body,#root{height:100%;width:100%;overflow:hidden}
 *{scrollbar-width:thin;scrollbar-color:var(--edge) transparent}
 *::selection{color:var(--ink);background:var(--tint)}
 button,input,textarea,select{color:inherit;font:inherit;letter-spacing:inherit}
-button{display:inline-flex;align-items:center;justify-content:center;gap:7px;cursor:pointer;background:none;appearance:none;
+button{display:inline-flex;align-items:center;justify-content:center;gap:8px;cursor:pointer;background:none;appearance:none;
   border:none;padding:0;border-radius:6px;transition:background-color .14s ease,border-color .14s ease,color .14s ease,box-shadow .14s ease}
 button:disabled{opacity:.48;cursor:default}
 button:focus-visible,summary:focus-visible,[tabindex]:focus-visible{outline:2px solid var(--brand);outline-offset:3px}
@@ -65,23 +65,25 @@ h1,h2,h3,p,pre{margin:0}
 h1,h2,h3,b,strong{color:var(--ink)}
 h1,h2,h3{font-weight:630;line-height:1.25}
 h2{font-size:16px;letter-spacing:-.1px}
-h3{font-size:14px}
-b,strong{font-weight:580}
+h3{font-size:13px}
+b,strong{font-weight:550}
 /* Where a page speaks, it does so in Spool's letters: its name, the first line of
    a dialog and of what is empty, and the big figures. They are never small text,
    and the name of a person's own thing stays as they wrote it. */
 h1,.topbar h2,.leaderTitle h2,.modalTitle h2:not(.own),.empty strong,.summary b{font-family:var(--letters);font-weight:400;font-palette:var(--threads);letter-spacing:0;line-height:1.1}
 h1{font-size:34px}
-small,.small{font-size:11.5px;color:var(--soft)}
+small,.small{font-size:12px;color:var(--soft)}
 p{line-height:1.6;color:var(--soft)}
+/* No line of text is longer than the eye finds the next one: 70 letters. */
+p,.caption,.checkRow small{max-width:33em}
 code,pre,kbd{font-family:var(--mono);font-size:12px}
 code{overflow-wrap:anywhere}
 .wrap{white-space:pre-wrap;overflow-wrap:anywhere}
-kbd{height:20px;background:var(--float);border:1px solid var(--edge);border-radius:5px;padding:0 4px;display:inline-flex;
+kbd{height:20px;background:var(--float);border:1px solid var(--edge);border-radius:6px;padding:0 4px;display:inline-flex;
   align-items:center;gap:2px;font-size:12px;color:var(--soft);font-family:inherit}
 .push{flex:1}
-.between,.inlineName,.miniHeader,.sectionHead,.filterRow,.inlineCheck,.jobMeta{display:flex;align-items:center;gap:9px}
-.modelLine{display:flex;align-items:center;gap:5px;min-width:0}
+.between,.inlineName,.miniHeader,.sectionHead,.filterRow,.inlineCheck,.jobMeta{display:flex;align-items:center;gap:8px}
+.modelLine{display:flex;align-items:center;gap:4px;min-width:0}
 .modelLine>span:last-child{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .between,.filterRow,.sectionHead{justify-content:space-between}
 .between{min-width:0}
@@ -90,11 +92,11 @@ kbd{height:20px;background:var(--float);border:1px solid var(--edge);border-radi
 .number,time,.status,.badge,.summary b{font-variant-numeric:tabular-nums}
 /* The words set the line and the height, so they always agree with the text
    beside them. The icon is centered on them. */
-.inlineName{display:inline-flex;align-items:baseline;gap:7px;min-width:0}
-.inlineName>:not(b,span:last-child),.inlineName>.workerMark{align-self:center;margin-block:-3px}
+.inlineName{display:inline-flex;align-items:baseline;gap:8px;min-width:0}
+.inlineName>:not(b,span:last-child),.inlineName>.workerMark{align-self:center;margin-block:-4px}
 .inlineName span:last-child{overflow:hidden;text-overflow:ellipsis}
 .inlineName svg{color:inherit}
-.status{display:inline-flex;align-items:baseline;gap:7px;font-size:12px;font-weight:500;white-space:nowrap}
+.status{display:inline-flex;align-items:baseline;gap:8px;white-space:nowrap}
 .status>:first-child{align-self:center}
 .good{color:var(--good)}
 .bad{color:var(--bad)}
@@ -105,14 +107,14 @@ kbd{height:20px;background:var(--float);border:1px solid var(--edge);border-radi
 .dot{height:6px;width:6px;border-radius:50%;display:inline-block;background:currentColor;flex-shrink:0}
 .dot.dim{background:var(--faint)}
 .spacer{margin-left:auto}
-input,select,textarea{border-radius:9px;background:var(--paper);padding:8px 10px;border:1px solid var(--edge);color:var(--ink);outline:none;min-width:0}
+input,select,textarea{border-radius:10px;background:var(--paper);padding:8px 12px;border:1px solid var(--edge);color:var(--ink);outline:none;min-width:0}
 /* WebKitGTK paints its own grey box over the background. Every system gets the
    same arrow instead, and room for it whatever the padding is. */
-select{appearance:none;padding-right:26px!important;
-  background:var(--paper) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%239096b0' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") right 8px center/13px no-repeat}
+select{appearance:none;padding-right:24px!important;
+  background:var(--paper) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%239096b0' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") right 8px center/12px no-repeat}
 input::placeholder,textarea::placeholder{color:var(--quiet)}
 input:focus,textarea:focus,select:focus,.search:focus-within,.composer:focus-within{border-color:var(--brand);box-shadow:0 0 0 3px var(--tint)}
-input:is([type=checkbox],[type=radio]){flex-shrink:0;width:14px;height:14px;cursor:pointer;margin:0}
+input:is([type=checkbox],[type=radio]){flex-shrink:0;width:16px;height:16px;cursor:pointer;margin:0}
 /* WebKitGTK fills an empty box with white in the dark, so it looks chosen. */
 [data-theme=dark] input:is([type=checkbox],[type=radio]):not(:checked){appearance:none;padding:0;border-color:var(--faint);border-radius:3px}
 [data-theme=dark] input[type=radio]:not(:checked){border-radius:50%}
@@ -121,119 +123,130 @@ input:is([type=checkbox],[type=radio]){flex-shrink:0;width:14px;height:14px;curs
 input[type=checkbox]:focus-visible{outline:2px solid var(--brand);outline-offset:2px}
 input:disabled,select:disabled{opacity:.6}
 textarea{resize:vertical}
-.inlineCheck{font-size:12px;gap:7px;color:var(--soft);cursor:pointer}
-.btn,.iconButton{font-weight:550;color:var(--text);font-size:12.5px;white-space:nowrap}
-.btn{background:var(--paper);border:1px solid var(--edge);min-height:33px;padding:6px 13px;border-radius:10px}
+.inlineCheck{min-height:28px;font-size:12px;color:var(--soft);cursor:pointer}
+.btn,.iconButton{font-weight:550;color:var(--text);font-size:13px;white-space:nowrap}
+.btn{background:var(--paper);border:1px solid var(--edge);min-height:32px;padding:4px 12px;border-radius:10px}
 .btn:hover:not(:disabled){background:var(--float);border-color:var(--faint)}
 .btn.primary,.send{color:white;background:var(--solid);border-color:transparent}
 .btn.primary:hover:not(:disabled),.send:hover:not(:disabled){background:var(--solid-hover);border-color:transparent}
+/* One button of the window is filled: New job, or the answer that a question waits for. What else a page offers has an outline. */
+.workbench main .btn.primary:not(.asking *,dialog *){color:var(--brand);background:none;border-color:var(--tint-edge)}
+.workbench main .btn.primary:hover:not(:disabled,.asking *,dialog *){background:var(--haze)}
 .btn:active:not(:disabled),.send:active:not(:disabled){transform:translateY(1px)}
-.iconButton{height:31px;width:31px;color:var(--soft);border-radius:50%;flex-shrink:0}
+.iconButton{height:28px;width:28px;color:var(--soft);border-radius:50%;flex-shrink:0}
 .iconButton:hover:not(:disabled){background:var(--hover);color:var(--ink)}
 .iconButton.active{color:var(--brand);background:var(--haze)}
-.link{font-size:12.5px;color:var(--brand);font-weight:550;gap:5px}
+.link{font-size:13px;color:var(--brand);font-weight:550;gap:4px}
+/* What is low takes a press around it too, and what stands on it stays in front. */
+.link,summary{position:relative;isolation:isolate}
+.link::after,summary::after{content:"";position:absolute;inset:-5px -4px;z-index:-1}
 .link:hover{text-decoration:underline;text-underline-offset:3px}
-.divider{width:1px;height:20px;background:var(--rule);margin:0 3px}
+.divider{width:1px;height:20px;background:var(--rule);margin:0 4px}
 .wideButton{width:100%}
 .shell{height:100%;display:grid;grid-template-columns:var(--rail) minmax(0,1fr);isolation:isolate}
 .shell.showLeader{grid-template-columns:var(--rail) minmax(0,1fr) min(var(--leader),44vw)}
 /* Both sides stand back behind the page, so no line has to part them. */
 .rail{display:flex;flex-direction:column;background:var(--bg);padding:0 12px;gap:4px;overflow:auto}
-.brand{display:flex;align-items:center;gap:9px;height:var(--bar);padding:0 6px;flex-shrink:0}
-.workspace,.railLink{justify-content:start;text-align:left;gap:9px;padding:0 9px 0 4px;border-radius:19px;font-weight:530;color:var(--text)}
+.brand{display:flex;align-items:center;gap:8px;height:var(--bar);padding:0 4px;flex-shrink:0}
+/* A column for the marks, one for the names and an edge for what stands at the end. */
+.workspace,.railLink,.modeButton{display:grid;grid-template-columns:28px minmax(0,1fr) auto;justify-content:start;justify-items:start;text-align:left;gap:8px;width:100%;padding:0 8px 0 4px;border-radius:18px;font-weight:550;color:var(--text)}
+:is(.workspace,.railLink,.modeButton)>:first-child{justify-self:center}
 .workspace:hover,.railLink.command:hover{background:var(--hover);color:var(--ink)}
-.workspace{max-width:100%;margin-top:2px;min-height:37px;color:var(--soft)}
-.workspace b{font-size:13px;flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-.workspace svg:first-child,.railLink svg:not(kbd svg){box-sizing:content-box;padding:6px;border-radius:50%}
-.railLink.command{color:var(--soft);min-height:37px;margin-bottom:12px}
-.railLink.command kbd{margin-left:auto}
+.workspace{min-height:36px;color:var(--soft)}
+.workspace b{max-width:100%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.railLink.command{color:var(--soft);min-height:36px;margin-bottom:12px}
 /* Only what stands between the places and the tools gives way in a low window. */
 .rail>*{flex-shrink:0}
 /* The places are beads on one thread. The bead with the dye is where you are. It
    goes along the thread, behind the others, when that changes. */
-.navList{--row:36px;--gap:5px;position:relative;isolation:isolate;display:flex;flex-direction:column;gap:var(--gap)}
+.navList{--row:36px;--gap:4px;position:relative;isolation:isolate;display:flex;flex-direction:column;gap:var(--gap)}
 .navList::before,.navList::after{content:"";position:absolute;z-index:-1}
-.navList::before{left:calc(18.5px - var(--thread-width)/2);top:18px;bottom:18px;width:var(--thread-width);background:var(--thread-used)}
-.navList::after{left:4px;top:calc(var(--row)/2 - 14.5px);width:29px;height:29px;border-radius:50%;background:var(--solid);transform:translateY(calc((var(--row) + var(--gap))*var(--at)));transition:transform .3s cubic-bezier(.3,.7,.2,1)}
+.navList::before{left:calc(18px - var(--thread-width)/2);top:18px;bottom:18px;width:var(--thread-width);background:var(--thread-used)}
+.navList::after{left:4px;top:calc(var(--row)/2 - 14px);width:28px;height:28px;border-radius:50%;background:var(--solid);transform:translateY(calc((var(--row) + var(--gap))*var(--at)));transition:transform .3s cubic-bezier(.3,.7,.2,1)}
 .navList:not(:has([aria-current]))::after{opacity:0}
 .navList .railLink{min-height:var(--row)}
-.navList .railLink svg{background:var(--bead);color:var(--soft)}
+.navList .railLink::before{content:"";width:28px;height:28px;border-radius:50%;background:var(--bead)}
+.navList .railLink::before,.navList .railLink>svg{grid-area:1/1}
+.navList .railLink svg{color:var(--soft)}
 .navList .railLink:hover,.navList .railLink:hover svg{color:var(--brand)}
-.navList .railLink[aria-current=page]{color:var(--ink);font-weight:650}
-.navList .railLink[aria-current=page] svg{background:none;color:#fff}
+.navList .railLink[aria-current=page]{color:var(--ink);font-weight:630}
+.navList .railLink[aria-current=page]::before{background:none}
+.navList .railLink[aria-current=page] svg{color:#fff}
 .rail .push{flex:1 0 12px}
-.railTools{display:flex;justify-content:space-between;padding:0 3px}
+.railTools{display:flex;justify-content:space-between;padding:0 4px}
 .railTools button{position:relative}
-.railTools .dot{position:absolute;right:5px;top:5px;box-shadow:0 0 0 2px var(--bg)}
-.railTools button::after{content:attr(aria-label);position:absolute;z-index:9;bottom:calc(100% + 5px);left:50%;transform:translateX(-50%);padding:3px 9px;border-radius:8px;
-  background:var(--ink);color:var(--paper);font-size:11.5px;font-weight:530;white-space:nowrap;pointer-events:none;opacity:0}
+.railTools .dot{position:absolute;right:4px;top:4px;box-shadow:0 0 0 2px var(--bg)}
+.railTools button::after{content:attr(aria-label);position:absolute;z-index:9;bottom:calc(100% + 5px);left:50%;transform:translateX(-50%);padding:4px 8px;border-radius:8px;
+  background:var(--ink);color:var(--paper);font-size:12px;font-weight:430;white-space:nowrap;pointer-events:none;opacity:0}
 .railTools button:first-child::after{left:0;transform:none}
 .railTools button:last-child::after{left:auto;right:0;transform:none}
 .railTools button:hover::after,.railTools button:focus-visible::after{opacity:1;transition:opacity .12s .2s}
-.badge{font-size:12px;color:var(--soft);font-weight:600;margin-left:auto}
-.connection{padding:6px 0 11px}
+.badge{font-size:12px;color:var(--soft);font-weight:550;margin-left:auto}
+.connection{padding:8px 0 12px}
 .workbench{min-width:0;display:flex;flex-direction:column;overflow:hidden;background:var(--paper)}
 /* The line under the bar shows only once something has gone beneath it: a strip of
    paper that moves with the page covers it until then. */
 .workbench main{overflow:auto;flex:1;min-height:0;container-type:inline-size;scrollbar-gutter:stable;
   background:linear-gradient(var(--paper),var(--paper)) 0 0/100% 1px no-repeat local,linear-gradient(var(--rule),var(--rule)) 0 0/100% 1px no-repeat}
-.topbar,.leaderTitle{height:var(--bar);min-height:var(--bar);display:flex;align-items:center;gap:9px}
-.topbar{padding:0 var(--pad)}
+.topbar,.leaderTitle{height:var(--bar);min-height:var(--bar);display:flex;align-items:center;gap:8px}
+/* In a very wide window a page stays readable, and its bar and tabs keep to its edges. */
+.topbar,.tabs,.notices{padding-inline:max(var(--pad),calc((100% - var(--page))/2 + var(--pad)))}
 .topbar h2,.leaderTitle h2{font-size:22px;white-space:nowrap}
-.topbar .systemState{display:flex;align-items:center;color:var(--soft);margin:1px 0 0 6px;gap:7px;font-size:12.5px}
+.topbar .systemState{display:flex;align-items:center;color:var(--soft);margin:1px 0 0 8px;gap:8px;font-size:13px}
 /* The same thread, lying down: one line under all tabs, with the dye where you are. */
-.tabs{position:relative;display:flex;flex:none;gap:22px;padding:0 var(--pad);margin-top:-6px;overflow-x:auto;scrollbar-width:none}
-.tabs button{position:relative;height:38px;color:var(--soft);font-weight:550;white-space:nowrap;border-radius:0}
+.tabs{position:relative;display:flex;flex:none;gap:24px;margin-top:-8px;overflow-x:auto;scrollbar-width:none}
+.tabs button{position:relative;height:40px;color:var(--soft);font-weight:550;white-space:nowrap;border-radius:0}
 .tabs button:hover,.tabs button[aria-current=page]{color:var(--ink)}
-.tabs button::after{content:"";position:absolute;left:-11px;right:-11px;bottom:0;height:var(--thread-width);background:var(--thread-used)}
+.tabs button::after{content:"";position:absolute;left:-12px;right:-12px;bottom:0;height:var(--thread-width);background:var(--thread-used)}
 .tabs button:first-child::after{left:0;border-radius:2px 0 0 2px}
 .tabs button:last-child::after{right:0;border-radius:0 2px 2px 0}
 .tabs button[aria-current=page]::before{content:"";position:absolute;z-index:1;left:0;right:0;bottom:0;height:var(--thread-width);border-radius:2px;background:var(--thread-left)}
 .tabs button:focus-visible{outline-offset:-3px}
 /* The bar and its tabs already name the page. The heading stays for screen readers. */
 .view>h1,.intro:not(.hero) h1{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
-.view{margin:auto;max-width:1420px;padding:24px var(--pad) 60px;display:flex;flex-direction:column;gap:30px}
+.view{margin:auto;max-width:var(--page);padding:24px var(--pad) 64px;display:flex;flex-direction:column;gap:32px}
 .intro{display:flex;align-items:center;justify-content:space-between;gap:12px}
 /* On a tab the text gives way before the buttons do. */
 .intro:not(.hero)>div:first-child{flex:1}
 .intro p{font-size:13px}
-.sectionHead{min-height:24px;gap:13px;margin-bottom:8px}
-.sectionHead h2{font-size:15px}
-.noticeRow{display:flex;justify-content:space-between;background:var(--haze);color:var(--brand);font-weight:500;text-align:left;padding:11px 16px;width:100%;border-radius:12px}
+.sectionHead{min-height:24px;gap:12px;margin-bottom:8px}
+.sectionHead h2{font-size:16px}
+.noticeRow{display:flex;justify-content:space-between;background:var(--haze);color:var(--brand);font-weight:550;text-align:left;padding:12px 16px;width:100%;border-radius:12px}
 .noticeRow.warn{color:var(--warn);background:var(--warn-bg)}
 .noticeRow:hover{text-decoration:underline}
-.segmented{background:var(--hover);display:inline-flex;align-self:flex-start;align-items:stretch;padding:3px;gap:1px;border-radius:11px}
-.segmented button{padding:5px 10px;font-size:12px;line-height:17px;font-weight:550;color:var(--soft);border-radius:8px;gap:6px;white-space:nowrap}
-.segmented button span{color:var(--soft);font-size:11.5px;font-weight:500}
+.segmented{background:var(--hover);display:inline-flex;align-self:flex-start;align-items:stretch;padding:2px;gap:1px;border-radius:10px}
+.segmented button{padding:4px 12px;font-size:12px;line-height:20px;font-weight:550;color:var(--soft);border-radius:8px;gap:8px;white-space:nowrap}
+.segmented button span{color:var(--soft);font-size:12px;font-weight:430}
 .segmented button:hover{color:var(--ink)}
 .segmented button[aria-pressed=true]{color:var(--ink);background:var(--paper)}
+.segmented button[aria-pressed=true] span{color:var(--text)}
 [data-theme=dark] .segmented button[aria-pressed=true]{background:var(--edge)}
-.filterRow{gap:10px;flex-wrap:wrap}
-.search{display:flex;align-items:center;gap:6px;color:var(--soft);border:1px solid var(--edge);background:var(--paper);border-radius:10px;
-  height:33px;min-width:140px;padding:0 10px;font-size:12.5px;width:195px}
-.search input,.search input:focus{padding:0;border:none;outline:none;box-shadow:none;background:none;width:100%}
+.filterRow{gap:12px;flex-wrap:wrap}
+.search{display:flex;align-items:center;gap:8px;color:var(--soft);border:1px solid var(--edge);background:var(--paper);border-radius:10px;
+  height:32px;min-width:140px;padding:0 12px;font-size:13px;width:200px}
+.search input,.search input:focus{height:100%;padding:0;border:none;outline:none;box-shadow:none;background:none;width:100%}
 /* Rows need only a hairline. What a row says starts where the heading above it does,
    so the wash under the pointer reaches a little out. */
 .tableWrap{overflow:auto;max-width:calc(100% + 24px);margin-inline:-12px}
-.tableWrap+.caption{margin-top:10px}
-table{border-collapse:separate;border-spacing:0;width:100%;text-align:left;font-size:13px;line-height:18px;white-space:nowrap;font-variant-numeric:tabular-nums}
-th{font-weight:530;font-size:12px;color:var(--soft)}
-th,td{height:42px;padding:9px 12px}
-th{height:30px;padding-top:4px;padding-bottom:6px}
+.tableWrap+.caption{margin-top:12px}
+table{border-collapse:separate;border-spacing:0;width:100%;text-align:left;font-size:13px;line-height:20px;white-space:nowrap;font-variant-numeric:tabular-nums}
+th{font-weight:430;font-size:12px;color:var(--soft)}
+th,td{height:44px;padding:8px 12px}
+th{height:32px;padding-top:4px}
 td{background:linear-gradient(var(--rule),var(--rule)) 0 0/100% 1px no-repeat;max-width:230px;text-overflow:ellipsis;overflow:hidden}
-td b,td button{font-weight:570}
+td b,td button{font-weight:550}
 td .inlineName{max-width:100%}
 tr:has(.rowButton){cursor:pointer}
 td:first-child{background-position:12px 0;border-radius:10px 0 0 10px}
 td:last-child{background-size:calc(100% - 12px) 1px;border-radius:0 10px 10px 0}
 tr:has(.rowButton):hover td{background-color:var(--float)}
-.rowButton{color:var(--ink);display:inline-block;padding-block:1px;max-width:100%;overflow:hidden;text-overflow:ellipsis;text-align:left;white-space:nowrap;vertical-align:middle}
+.rowButton{color:var(--ink);display:inline-block;margin-block:-4px;padding-block:4px;max-width:100%;overflow:hidden;text-overflow:ellipsis;text-align:left;white-space:nowrap;vertical-align:top}
 .rowButton:focus-visible{outline-offset:0}
 .rowButton:hover{color:var(--brand)}
 /* A long name gives way before its end, where the jobs of a series differ. */
 .jobName{display:inline-flex;align-items:baseline;min-width:0;max-width:100%;white-space:pre;vertical-align:bottom}
 .jobName>span{overflow:hidden;text-overflow:ellipsis}
-.jobName small{color:var(--quiet);font-size:.88em;font-weight:430}
+.jobName small{color:var(--quiet);font-weight:430}
 /* The job takes the room that the short facts leave. */
 .jobs :is(th,td):first-child{width:64%}
 /* A line has only four things, so none is far from the next. */
@@ -242,10 +255,10 @@ tr:has(.rowButton):hover td{background-color:var(--float)}
 .jobs th:nth-last-child(3),.jobs .number{text-align:right}
 .jobs .secondary{font-size:inherit}
 .jobs td:last-child{color:var(--quiet);padding-left:1px}
-.jobs td>small{display:block;color:var(--soft);overflow:hidden;text-overflow:ellipsis;font-size:12px;line-height:17px;font-weight:430}
+.jobs td>small{display:block;color:var(--soft);overflow:hidden;text-overflow:ellipsis;line-height:16px;font-weight:430}
 .jobs td>small:empty{display:none}
 .barCell{display:flex;align-items:center;gap:12px}
-.barCell b{min-width:53px;text-align:right;color:var(--text);font-weight:490}
+.barCell b{min-width:53px;text-align:right;color:var(--text);font-weight:430}
 /* How much is left: the thread as long as that, over the lighter one behind it. */
 .meterBar{height:var(--thread-width);width:100%;min-width:36px;overflow:hidden;background:var(--thread-used);border-radius:2px}
 .meterBar span{display:block;height:100%;background:var(--thread-left);border-radius:inherit;transition:width .3s}
@@ -254,33 +267,31 @@ tr:has(.rowButton):hover td{background-color:var(--float)}
 .meters td:nth-child(2){width:35%;min-width:135px}
 .meters td:last-child{font-size:12px;max-width:162px}
 .meters td:last-child::first-letter{text-transform:uppercase}
-.empty,.loading{min-height:157px;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;gap:9px;color:var(--soft);padding:25px}
+.empty,.loading{min-height:157px;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;gap:8px;color:var(--soft);padding:24px}
 /* An empty place says what to do, where a page would begin. */
-.empty{align-items:flex-start;text-align:left;padding:22px 0}
+.empty{align-items:flex-start;text-align:left;padding:24px 0}
 .empty>svg{display:none}
-.empty strong{font-size:27px}
-.empty .btn{margin-top:6px}
+.empty strong{font-size:28px}
+.empty .btn{margin-top:8px}
 .empty p{max-width:440px;font-size:13px}
 .loading{height:100%}
 .spin{animation:spin .88s linear infinite}
 @keyframes spin{to{transform:rotate(360deg)}}
-@media(min-width:1550px){:root{--leader:360px;--pad:40px}}
-@media(max-width:1300px){:root{--rail:206px;--leader:304px;--pad:26px}.rail{padding:0 10px}}
-@media(max-width:1200px){:root{--pad:22px}}
-.shell.mini{--rail:65px}
-.mini .rail{padding:0 14px}.mini .rail .brand{padding:0;justify-content:center}.mini .modeButton{justify-content:center;padding:8px}
+@media(min-width:1550px){:root{--leader:360px}}
+@media(max-width:1300px){:root{--rail:206px;--leader:304px;--pad:24px}}
+.shell.mini{--rail:60px}
+.mini .rail .brand{padding:0;justify-content:center}.mini :is(.workspace,.railLink,.modeButton){grid-template-columns:28px;padding:0 4px}
 .mini .rail .brand strong,.mini .railLink span,.mini .railLink kbd,.mini .workspace b,.mini .workspace svg:last-child,.mini .modeButton span,.mini .modeButton svg{display:none}
-.mini :is(.workspace,.railLink){padding:0 4px}
 .mini .modeButton .dot{width:8px;height:8px}
-.mini .railLink{position:relative}.mini .railLink .badge{display:block;position:absolute;top:0;right:-3px;min-width:16px;padding:0 4px;border-radius:8px;text-align:center;font-size:10px;line-height:16px;color:var(--brand);background:var(--tint)}
+.mini .railLink{position:relative}.mini .railLink .badge{display:block;position:absolute;top:0;right:-3px;min-width:16px;padding:0 4px;border-radius:8px;text-align:center;font-size:12px;line-height:16px;color:var(--brand);background:var(--tint)}
 .mini .railTools{flex-direction:column;align-items:center}
 .mini .railTools button::after{position:fixed;left:calc(var(--rail) + 2px);right:auto;bottom:auto;transform:none}
 @media(max-width:1139px){.shell.showLeader{grid-template-columns:var(--rail) minmax(0,1fr)}}
 @container(max-width:720px){.intro{align-items:flex-start}.view{gap:24px}.jobs td:first-child{max-width:145px}}
 /* The sheet of a job has what goes here. */
-@container(max-width:450px){.jobs :is(th,td){padding-left:7px;padding-right:7px}.jobs :is(th,td):is(:nth-last-child(3),:nth-last-child(4)){display:none}.filterRow .segmented{overflow:auto;max-width:100%}}
-@media(max-width:680px){:root{--pad:16px;--bar:53px}.shell.mini{--rail:51px}.mini .rail{padding:0 7px}.topbar .railToggle{display:none}.topbar{gap:4px}.topbar .systemState,.topbar .divider{display:none}
-  .topbar .btn{padding:5px 8px}.topbar h2{font-size:19px}.view{padding-top:18px}.btn{font-size:12px}.topbar .iconButton{width:27px}}
-@media(max-width:495px){.topbar h2{display:none}.topbar .btn{gap:3px}.topbar .push{display:none}.topbar{justify-content:space-between}
+@container(max-width:450px){.jobs :is(th,td){padding-left:8px;padding-right:8px}.jobs :is(th,td):is(:nth-last-child(3),:nth-last-child(4)){display:none}.filterRow .segmented{overflow:auto;max-width:100%}}
+@media(max-width:680px){:root{--pad:16px;--bar:52px}.shell.mini{--rail:52px}.mini .rail{padding:0 8px}.topbar .railToggle{display:none}.topbar{gap:4px}.topbar .systemState,.topbar .divider{display:none}
+  .topbar .btn{padding:4px 8px}.topbar h2{font-size:22px}.view{padding-top:16px}.btn{font-size:12px}.topbar .btn{min-height:28px}}
+@media(max-width:495px){.topbar h2{display:none}.topbar .btn{gap:4px}.topbar .push{display:none}.topbar{justify-content:space-between}
   .topbar .btn svg:last-child{display:none}.search{width:100%}.intro{flex-wrap:wrap}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
