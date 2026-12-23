@@ -210,7 +210,7 @@ name the pool with `--pool`.
 | Status | What it means | What to do |
 | --- | --- | --- |
 | `already_passing` | The check passed before anyone started | Write a check that fails without the change |
-| `blocked` with `no_eligible_route` | Nobody may or can take it | Ask for each worker's reason: `spool plan .spool/queue/jobs/ID/mission.json --all-in --live` |
+| `blocked` with `no_eligible_route` | Nobody may or can take it | `spool queue status ID` gives the reason of each worker. Repair that. If you edited `pool.json`, add the job with a new ID. Otherwise do the same as for `paused` |
 | `blocked` with `disk_full` | The computers that could take it have no space left | [See what takes the space](storage.md). It goes on by itself once there is room |
 | `blocked` with `signed_out` | An agent that could take it is signed out | Sign in to it there, then run `spool access --refresh`. A running queue also finds out by itself, after about ten minutes |
 | `paused` | It waits for capacity | With `--for-seconds` it goes on by itself. Otherwise start `queue work` again later |

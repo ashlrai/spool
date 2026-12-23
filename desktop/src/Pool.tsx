@@ -83,7 +83,7 @@ export function Pool({app,state}:{app:App;state:LayoutState}){
 
 function Row({app,a,mini,brief,used,quiet,stop,onStop}:{app:App;a:Account;mini:boolean;brief:boolean;used:boolean;quiet:boolean;stop:boolean;onStop:()=>void}){
   const {now}=app,tight=tightest(a),help=helpFor(a),name=<b>{brief?short(a):a.name}</b>
-  const [word,warn]=a.never_read||brief&&a.state==='unchecked'?[brief?'':help?.[0],false]:news(a,now,brief)
+  const [word,warn]=a.never_read||brief&&(a.state==='unchecked'||a.state==='no_limit')?[brief?'':help?.[0],false]:news(a,now,brief)
   const {on,tip}=useTip(()=><AccountTip s={app.snapshot!} a={a} now={now} used={used}/>,quiet)
   const open=()=>help?help[1](app,a):a.limits.length?app.navigate('usage'):a.workers.length===1?app.open({type:'agent',id:a.workers[0]}):app.navigate('agents')
   return <><button className={'account'+(resting(a)?' resting':'')+(a.never_read?' later':'')} data-thread={a.mark??''} data-account={a.id} aria-label={spoken(a,now,used)+(help?'. '+help[0]:'')}

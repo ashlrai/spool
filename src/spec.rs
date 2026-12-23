@@ -55,12 +55,26 @@ pub(crate) fn windows_component(name: &str) -> bool {
 }
 
 pub(crate) fn source_path(name: &str) -> bool {
+    // Backslash and controls are never a folder here. On Windows they already
+    // fail `windows_component`; on Unix a name with them is still one file,
+    // and later joins must not treat it as a path of another system.
+    if name.is_empty() || name.contains('\\') || name.chars().any(char::is_control) {
+        return false;
+    }
     #[cfg(windows)]
     if !name.split('/').all(windows_component) {
         return false;
     }
     name.split('/')
         .all(|part| !matches!(part, "" | "." | "..") && !part.eq_ignore_ascii_case(".git"))
+}
+
+/// A mission path may not walk up with `..`. An absolute checker beside the
+/// mission is still allowed: some projects keep one checker for several roots.
+fn no_parent(path: &Path) -> bool {
+    !path
+        .components()
+        .any(|part| matches!(part, std::path::Component::ParentDir))
 }
 
 pub fn identifier(id: &str) -> Result<()> {
@@ -535,6 +549,7 @@ impl Mission {
     pub fn verifier(&self, base: &Path) -> Result<Map<String>> {
         let mut inputs = Map::new();
         for name in &self.verify_files {
+            ensure!(no_parent(name), "path leaves the folder of the mission");
             let path = base.join(name).canonicalize()?;
             let key = path
                 .to_str()
@@ -608,7 +623,12 @@ impl Mission {
                 "writable names {name}, which is not an input file. Add it to files or remove it"
             );
         }
+        ensure!(
+            no_parent(&self.root),
+            "path leaves the folder of the mission"
+        );
         let root = base.join(&self.root).canonicalize()?;
+        ensure!(root.is_dir(), "invalid mission root");
         let mut files = Map::new();
         let mut bytes = 0;
         let mut names = BTreeSet::new();

@@ -89,6 +89,7 @@ test('a message goes to the model, the effort and the speed that a person chose'
   expect(asked(native.root)).toEqual(['claude --model opus --effort max'])
   // An effort is chosen with the arrows too, and fast mode comes after the last one.
   await page.keyboard.press('ControlOrMeta+j')
+  // The list opens with the next frame, and until then the keys go to the message.
   await expect(list(page)).toBeVisible()
   await page.keyboard.type('6.3')
   await expect(row(page,'GPT-6.3-Astra, medium')).toHaveAttribute('aria-selected','true')
@@ -178,8 +179,6 @@ test('who cannot answer says why and when, and leads to what helps',async({page,
   withModels(native.root)
   const {token}=await native.trust(true)
   const s=await native.invoke<Snapshot>({token,request:{op:'snapshot',refresh:true}}),of=(id:string)=>s.accounts!.find(a=>a.workers.includes(id))!
-  // Later than what the app reads by itself until then, or it would keep that.
-  s.as_of+=60
   await native.load(page)
   await expect(who(page)).toBeVisible()
   await page.keyboard.press('ControlOrMeta+j')

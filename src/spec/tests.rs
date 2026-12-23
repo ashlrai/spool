@@ -12,6 +12,9 @@ fn consistent_snapshot_and_export_paths() {
         "a/../b",
         "a/./b",
         "a/.GIT/data",
+        "a\\b",
+        "a/\nb",
+        "a/\0b",
     ] {
         assert!(!source_path(path), "{path}");
     }
