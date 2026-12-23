@@ -1,4 +1,4 @@
-import names from './labels.json'
+import names from './labels.json' with { type:'json' }
 import type { ExecutionTarget, Job, Page, Reading, Snapshot, Worker, Workspace } from './types'
 
 // The item in the menu bar reads the same file, so both use the same names.
@@ -21,15 +21,25 @@ export function named(text:string,s:Snapshot){
 export function meterName(id:string){return Object.hasOwn(labels,id)?labels[id]:id}
 export function displayName(ws:Workspace){return ws.name==='pool'?'My factory': /-\d{16,}$/.test(ws.name)?'Practice factory':ws.name}
 export function shortId(id:string){return id.replace(/([a-f0-9]{8})[a-f0-9]{25,}/g,'$1…')}
-export function jobName(id:string){return id.startsWith('find-')?'Repair '+id.slice(5,13):id.startsWith('community-')?'Community · '+id.slice(10):shortId(id)}
+const plainName=(id:string)=>id.startsWith('find-')?'Repair '+id.slice(5,13):id.startsWith('community-')?'Community · '+id.slice(10):shortId(id)
+/** A job of the improvement loop has an ID of its kind, the loop, the area and a number. The usual loop
+ * is called main, which says nothing. A new kind of job goes in front. */
+const ownJob=/^(improve|judge)-(?:main-)?(.+?)-(\d+(?:-r\d+)?)$/
+/** What a person calls a job. The number that tells it from the last one of its kind stands beside that. */
+export function jobName(id:string){const own=ownJob.exec(id);return own?pretty(own[1]+' '+own[2]):plainName(id)}
+export const jobNumber=(id:string)=>ownJob.exec(id)?.[3]??''
+/** Both, where a line of text is all there is. */
+export const jobTitle=(id:string)=>(jobName(id)+' '+jobNumber(id)).trim()
 /** A free name for the job that makes this change again, such as parser-42-r2. */
 export function revisionId(id:string,jobs:Job[]){
-  const name=jobName(id).toLowerCase().replace(/[^a-z0-9_]+/g,'-').replace(/(-r\d+|-)$/,'').slice(0,88)
+  const name=plainName(id).toLowerCase().replace(/[^a-z0-9_]+/g,'-').replace(/(-r\d+|-)$/,'').slice(0,88)
   let n=2
   while(jobs.some(j=>j.id===name+'-r'+n))n++
   return name+'-r'+n
 }
-export function runName(run:string){return run.startsWith('q-')?jobName(run.slice(2)):run.startsWith('lead')?'Leader chat':run}
+/** The job of a run, or what the run is if it has none. */
+export const runJob=(run:string)=>run.startsWith('q-')?run.slice(2):run.startsWith('lead')?'Leader chat':run
+export const runName=(run:string)=>jobTitle(runJob(run))
 export function formatNum(n:number){return n.toLocaleString('en-US')}
 export function count(n:number,noun:string,many=noun+'s'){return formatNum(n)+' '+(n===1?noun:many)}
 export function duration(seconds:number):string{
@@ -83,6 +93,8 @@ export function jobsOf(s:Snapshot,id:string){
     j.writer===id||(!j.writer&&j.action&&s.actions[j.action]?.writer===id)))
 }
 export function recent(rows:Job[]){return [...rows].sort((a,b)=>b.updated_at-a.updated_at||b.submitted_ns-a.submitted_ns)}
+/** Jobs in these states came to an end and have a result. */
+export const ended=['verified','failed','already_passing','abandoned']
 /** Jobs in these states go on by themselves while the queue runs. */
 export const waits=['queued','blocked','paused','uncertain','interrupted']
 export function jobState(state:string){
@@ -195,6 +207,8 @@ export function needsYou(s:Snapshot){
   return {jobs:(c.held??0)+unreadable+other_pool_pending,
     signIn:Object.keys(s.workers).filter(id=>workerState(s,id,s.workers[id])==='Needs sign-in')}
 }
+/** What is going on, in a few words. What needs a person comes first. */
+export const headline=(agents:number,needs:number,atWork:number)=>!agents?'No agents yet':needs?formatNum(needs)+(needs===1?' needs you':' need you'):atWork?formatNum(atWork)+' at work':'All at rest'
 /** Jobs that start or go on once the queue gets to them. */
 export const waitingJobs=(s:Snapshot)=>waits.reduce((n,state)=>n+(s.queue.counts[state]??0),0)
 export function soloWriters(s:Snapshot){

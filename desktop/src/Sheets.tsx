@@ -3,12 +3,12 @@ import { ArrowRight, Check, ChevronRight, Clipboard, Copy, Download, FileDiff, G
 import { Brand } from './brands'
 import { inventory, isCredit, kinds, linksOf, nodeStates, ownLimit, readAt, ties, why } from './inventory'
 import { numbered, placeOf, places } from './layout'
-import { absolute, count, currentJobs, duration, elapsed, formatNum, jobName, jobSays, jobsOf, lastUsed, meterName, modelName, named, otherCapabilities, outdated, percent, plain, pretty, readingValid, recent, runName, shortId, targetLabel, targetReady, tones, until, views, waits, workerName, workerState } from './model'
+import { absolute, count, currentJobs, duration, elapsed, formatNum, jobSays, jobTitle, jobsOf, lastUsed, meterName, modelName, named, otherCapabilities, outdated, percent, plain, pretty, readingValid, recent, runName, shortId, targetLabel, targetReady, tones, until, views, waits, workerName, workerState } from './model'
 import { hostIn, hostName, loginOf } from './names'
 import { KeySheet } from './Keys'
 import { RowMark } from './Resources'
 import { AddJob, LeaderOrder, NewFactory, Review, Settings, SetupGuide, WorkControls } from './Factory'
-import { CheckRow, Detail, Dot, Empty, Host, Kbd, Modal, Spin, State, Status, Switch, WorkerLabel, WorkerMark, WorkerNames, ResourceName } from './ui'
+import { CheckRow, Detail, Dot, Empty, Host, JobName, Kbd, Modal, Spin, State, Status, Switch, WorkerLabel, WorkerMark, WorkerNames, ResourceName } from './ui'
 import { PhoneAccess } from './Phone'
 import { NoteBar, NoteList, ReviseBar, takesNotes, useNotes } from './Notes'
 import { TraceView } from './Trace'
@@ -62,7 +62,7 @@ function AgentDetail({app,id,report}:{app:App;id:string;report?:TopologyReport|n
       <div className="between"><span className="inlineName"><WorkerMark id={id} size={22}/>{kinds[row.kind]} on {hostIn(row.host!)}</span><span className="inlineName"><State id={id} s={s}/><Switch name={workerName(id)} on={!w.off} run={on=>void app.turn(id,on)}/></span></div>
       {w.off?<p className="hint">Turned off on this computer. It finishes what it is doing and gets no new work.</p>:
         row.mode==='signin'?<SignIn app={app} provider={w.provider} host={w.peer}/>:reason&&<p className="hint">{reason}. {help}</p>}
-      {now.length>0&&<Detail label="Works on"><span className="resourceNames">{now.map(j=><button className="link" key={j.id} onClick={()=>{if(app.requireTrust())app.open({type:'job',id:j.id})}}>{jobName(j.id)}</button>)}</span></Detail>}
+      {now.length>0&&<Detail label="Works on"><span className="resourceNames">{now.map(j=><button className="link" key={j.id} title={j.id} onClick={()=>{if(app.requireTrust())app.open({type:'job',id:j.id})}}><JobName id={j.id}/></button>)}</span></Detail>}
       {w.target&&<><Detail label="Launch host"><Host name={w.peer}/></Detail><Detail label="Execution target">{targetLabel(w.target)}</Detail></>}
       {w.target?.accelerator&&<Detail label="Hardware request">{w.target.accelerator} · {targetReady(s,w)?'Matched by probe':'Unconfirmed'}</Detail>}
       {(w.model||w.channel)&&<Detail label="Model">{w.model?<code title={w.model}>{modelName(w.model)}</code>:'None has passed a check yet'}{w.channel&&(w.channel==='default'?', follows the default model':', follows '+w.channel)}</Detail>}
@@ -131,7 +131,7 @@ function JobSheet({app,job:j,diff,focus}:{app:App;job:Job;diff:boolean;focus?:st
   })
   const community=details?.family==='community-pace'||j.id.startsWith('community-')
   const s=app.snapshot!, says=jobSays(s,j), why=named(j.why??'',s)
-  return <Modal app={app} own title={jobName(j.id)} wide>
+  return <Modal app={app} own title={jobTitle(j.id)} wide>
     <div className="body">
       <div className="jobMeta"><Status state={j.status}/>
         {j.calling?<><WorkerNames ids={j.calling.workers}/><span>{j.calling.role==='reader'?'reviewing':'writing'}, attempt {j.calling.step}, {duration(app.now-j.calling.at)}</span></>:
@@ -254,7 +254,7 @@ function CommandMenu({app}:{app:App}){
     {name:'Refresh usage and probes',key:'R',run:()=>{app.close();void app.pull(true)}},
     {name:'Message the leader',key:'L',run:()=>{app.close();app.setPanel(true);requestAnimationFrame(()=>document.getElementById('leader-message')?.focus())}},
     ...Object.keys(app.snapshot?.workers??{}).map(id=>({worker:id,name:workerName(id)+' · '+id,key:'',run:()=>app.open({type:'agent',id})})),
-    ...recent(app.snapshot?.queue.jobs??[]).map(j=>({job:true,name:jobName(j.id)+' · '+shortId(j.id)+' · '+j.status,key:'',run:()=>{if(app.requireTrust())app.open({type:'job',id:j.id})}}))
+    ...recent(app.snapshot?.queue.jobs??[]).map(j=>({job:true,name:jobTitle(j.id),note:[shortId(j.id),pretty(j.status).toLowerCase()].filter(x=>x!==jobTitle(j.id)).join(', '),key:'',run:()=>{if(app.requireTrust())app.open({type:'job',id:j.id})}}))
   ].filter((a:Command)=>{const text=[a.name,a.note,a.also].join(' ').toLowerCase();return value.toLowerCase().split(/\s+/).every(word=>text.includes(word))}).slice(0,60) as Command[]
   return <Modal app={app} title="Search and commands">
     <div className="body">

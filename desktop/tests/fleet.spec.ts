@@ -1,7 +1,7 @@
 import { expect, type Page } from '@playwright/test'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { soon, visit } from './app'
+import { home, soon, visit } from './app'
 import { createFleet, test } from './native'
 
 function button(page:Page,name:string){
@@ -25,7 +25,7 @@ test('first launch to an independently replayed, exportable patch without an acc
   await capture(page,'community')
   await page.getByText('← Back to Spool').click()
   await button(page,'Try offline').click()
-  await expect(page.getByRole('heading',{name:'Fleet',exact:true})).toBeVisible()
+  await expect(home(page)).toBeVisible()
   await visit(page,'Changes')
   await page.locator('table.jobs button').first().click()
   const dialog=page.getByRole('dialog')
@@ -45,7 +45,7 @@ test('first launch to an independently replayed, exportable patch without an acc
   await page.keyboard.press('Escape')
   await expect(page.getByRole('dialog')).toHaveCount(0)
   await page.reload()
-  await expect(page.getByRole('heading',{name:'Fleet',exact:true})).toBeVisible()
+  await expect(home(page)).toBeVisible()
 })
 
 test('trust, two checks, queue and verified leader suggestion through the production IPC',async({page,native})=>{
@@ -60,7 +60,7 @@ test('trust, two checks, queue and verified leader suggestion through the produc
   await dialog.getByText('Trust this pool').click()
   await dialog.getByText('All-in mode',{exact:true}).click()
   await button(page,'Save access').click()
-  await expect(page.getByRole('heading',{name:'Fleet',exact:true})).toBeVisible()
+  await expect(home(page)).toBeVisible()
   await button(page,'Refresh usage and probes').click()
   await expect(page.getByRole('list',{name:'Allowance left by provider'})).toContainText('7.5% left')
   await page.getByRole('banner').getByRole('button',{name:'New job'}).click()
@@ -88,7 +88,7 @@ test('trust, two checks, queue and verified leader suggestion through the produc
   await page.getByLabel('Message the leader').fill('Who should pick up the next job?')
   await button(page,'Send message').click()
   await expect(page.getByText(/The local worker can take/)).toBeVisible()
-  await expect(page.getByRole('heading',{name:'Fleet',exact:true})).toBeVisible()
+  await expect(home(page)).toBeVisible()
   await page.locator('.suggestedAction').click()
   await expect(nav(page,'Work')).toHaveAttribute('aria-current','page')
   await nav(page,'Home').click()
@@ -158,7 +158,7 @@ test('compact app keeps navigation, dialogs and leader keyboard access',async({p
   await native.trust(true)
   await page.setViewportSize({width:790,height:580})
   await native.load(page)
-  await expect(page.getByRole('heading',{name:'Fleet',exact:true})).toBeVisible()
+  await expect(home(page)).toBeVisible()
   for(const [name,...tabs] of [['Live'],['Work','Queue','Changes'],['Resources','Everything','Usage','Models','Compute','Connections'],['Insights','Analytics','Improve']]){
     await nav(page,name).click()
     for(const tab of tabs)await page.getByRole('navigation',{name}).getByRole('button',{name:tab,exact:true}).click()

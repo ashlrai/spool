@@ -2,9 +2,9 @@ import { expect } from '@playwright/test'
 import { existsSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Page } from '@playwright/test'
-import { soon } from './app'
+import { home, soon } from './app'
 import { answer, createFleet, test } from './native'
-import type { Activity, ActivityCall, ActivityRun } from '../src/types'
+import type { Activity, ActivityCall, ActivityRun, Snapshot } from '../src/types'
 
 const shot=(page:Page,name:string)=>process.env.SPOOL_TEST_SHOTS?
   page.screenshot({path:join(process.env.SPOOL_TEST_SHOTS,name+'.png')}):Promise.resolve()
@@ -116,7 +116,7 @@ test('Overview shows who is working only while work runs',async({page,native})=>
   const {token}=await native.trust()
   await page.clock.install()
   await native.load(page)
-  await expect(page.getByRole('heading',{name:'Fleet',level:1})).toBeVisible()
+  await expect(home(page)).toBeVisible()
   await expect(page.getByLabel('Working now')).toHaveCount(0)
   const work=native.invoke({token,request:{op:'work',jobs:1,seconds:0}})
   await soon(page,expect=>expect(page.getByLabel('Working now')).toContainText('held-job'))
@@ -140,7 +140,7 @@ test('forty agents at work stand in the timeline, each beside its own bar',async
   // However long the name, its end stays, as jobs of a series differ there.
   const name=names.getByTitle(long+'-7')
   await expect(name).toBeVisible()
-  const [box,end]=await Promise.all([name,name.locator('.nowName')].map(l=>l.evaluate(el=>el.getBoundingClientRect().right)))
+  const [box,end]=await Promise.all([name,name.locator('.jobName')].map(l=>l.evaluate(el=>el.getBoundingClientRect().right)))
   expect(end).toBeLessThan(box)
   const one=await top()
   await show(page,[...work(40),run('short','local',now()-20,now()-10)])
@@ -191,16 +191,20 @@ test('Home lists the six longest calls, keeps their places for a while and leads
   const {token}=await native.trust()
   await native.load(page)
   const work=native.invoke({token,request:{op:'work',jobs:1,seconds:0}})
-  const calls=(open:number)=>Array.from({length:9},(_,i)=>run('job-'+i,'local',now()-100-i*60,i<open?null:now()-5))
-  await show(page,calls(9))
+  const calls=async(open:number)=>{
+    const s=await native.invoke<Snapshot>({token,request:{op:'snapshot',refresh:false}})
+    await answer(page,'snapshot',{...s,as_of:now(),queue:{...s.queue,consumer_active:true,jobs:Array.from({length:open},(_,i)=>
+      ({...s.queue.jobs[0],id:'job-'+i,run:'q-job-'+i,status:'running',calling:{workers:['local'],role:'writer',step:1,at:now()-100-i*60}}))}})
+  }
+  await calls(9)
   const list=page.getByRole('region',{name:'Working now'}), rows=list.getByRole('listitem')
   await expect(rows).toHaveCount(6,{timeout:15_000})
   await expect(rows.first()).toContainText('job-8')
-  await expect(list).toContainText('9 agents')
-  // What an agent has right now is not repeated under Recent work.
-  await expect(page.locator('table.jobs')).toHaveCount(0)
+  await expect(list).toContainText('6 of 9')
+  // What an agent has right now is no result yet.
+  await expect(page.getByRole('table',{name:'Recent work'})).toHaveCount(0)
   const height=async()=>(await list.boundingBox())!.height, before=await height()
-  await show(page,calls(2))
+  await calls(2)
   await expect(rows).toHaveCount(2,{timeout:15_000})
   expect(await height()).toBe(before)
   await list.getByRole('button',{name:'View all'}).click()
