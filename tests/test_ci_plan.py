@@ -39,15 +39,26 @@ class CiPlanTests(unittest.TestCase):
         self.assertEqual(ci_plan.needed_windows_parts({1: True, 2: False, 3: True, 4: False}), [2, 4])
         self.assertEqual(ci_plan.needed_windows_parts({}), [1, 2, 3, 4])
 
-    def test_main_does_not_repeat_what_passed_in_the_merge_queue(self):
-        def seen(conclusion, app="github-actions"):
-            check = {"conclusion": conclusion, "app": {"slug": app}}
-            return ci_plan.queue_verified("ashlrai/spool", "mainsha", "tok", fetch=lambda _path, _token: {"check_runs": [check]})
+    def test_each_event_starts_only_what_it_is_for(self):
+        def plan(event, same_tree=False):
+            with tempfile.TemporaryDirectory() as tmp:
+                out = Path(tmp) / "out"
+                env = {"GITHUB_EVENT_NAME": event, "GITHUB_REF": "refs/heads/main", "GITHUB_OUTPUT": str(out), "SPOOL_MEMORY": tmp}
+                everything = list(ci_plan.LINUX_SHARDS)
+                with patch.dict(ci_plan.os.environ, env), \
+                        patch.object(ci_plan, "needed_linux_shards", return_value=everything), \
+                        patch.object(ci_plan, "same_tree_verified", return_value=same_tree):
+                    ci_plan.main()
+                told = dict(line.split("=", 1) for line in out.read_text(encoding="utf-8").splitlines())
+            return [s["name"] for s in json.loads(told["check_matrix"])], json.loads(told["windows_matrix"])
 
-        self.assertTrue(seen("success"))
-        self.assertFalse(seen("failure"))
-        self.assertFalse(seen(None))
-        self.assertFalse(seen("success", app="somebody-else"))
+        names = [s["name"] for s in ci_plan.LINUX_SHARDS]
+        self.assertEqual(plan("pull_request"), (names, []))
+        # Requests that are green alone can break the build together.
+        self.assertEqual(plan("merge_group"), (["Linux 1"], []))
+        self.assertEqual(plan("push"), (names, [1, 2, 3, 4]))
+        # No request ran on Windows, so the same files are no reason to skip it.
+        self.assertEqual(plan("push", same_tree=True), ([], [1, 2, 3, 4]))
 
     def test_same_tree_verified_accepts_green_same_repo_pr_with_exact_tree(self):
         def fake_fetch(path, _token):
