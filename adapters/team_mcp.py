@@ -413,7 +413,7 @@ class Server:
         try:
             self.stream.write(encode(packet) + b"\n")
             self.stream.flush()
-        except OSError:
+        except (OSError, ValueError):
             self.disconnected = True
             for event in self.pending.values():
                 event.set()
