@@ -58,17 +58,10 @@ twilio typescript-lsp vercel vscode webflow zapier zoom
 ALIASES = {label: label for label in LABELS}
 ALIASES.update(
     {
-        "googlecalendar": "google-calendar",
         "gcal": "google-calendar",
-        "googlecontacts": "google-contacts",
         "googlemail": "gmail",
         "google-mail": "gmail",
-        "googledocs": "google-docs",
-        "googledrive": "google-drive",
         "gdrive": "google-drive",
-        "googlesheets": "google-sheets",
-        "googleslides": "google-slides",
-        "googleworkspace": "google-workspace",
         "hugging-face": "huggingface",
         "postgresql": "postgres",
         "openai-developer-docs": "openai-docs",
@@ -85,6 +78,10 @@ ALIASES.update(
         "phantom-secrets-mcp": "phantom-secrets",
         "lexicon-mcp": "lexicon",
     }
+)
+ALIASES.update(
+    ("google" + name, "google-" + name)
+    for name in "calendar contacts docs drive sheets slides workspace".split()
 )
 PYTHON = {
     "anthropic": "anthropic",
