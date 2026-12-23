@@ -160,6 +160,10 @@ def main(argv=None):
             result["next"] = ("The reviewed values were not confirmed, so this run sent nothing. "
                               "Run preview again, then pass its expect digest as --expect "
                               "and its target as --confirm.")
+        if str(reason) == "preview_changed":
+            result["next"] = ("The queued message no longer matches --expect, so this run wrote "
+                              "no claim and sent nothing. Run preview again, review the current "
+                              "message, and submit with the new expect digest.")
         if str(reason) == "shortcuts_unavailable":
             result["next"] = ("The Shortcut could not be verified before claiming, so no claim was "
                               "written and nothing was sent. This bridge requires macOS. Confirm "
