@@ -147,6 +147,11 @@ fn check(
         "{} is not a regular file. Pass the pool file with --pool",
         path.display()
     );
+    ensure!(
+        meta.len() <= 1024 * 1024,
+        "{} is too large to be a pool file. Pass the pool file with --pool",
+        path.display()
+    );
     let raw = fs::read(path).with_context(cannot_open)?;
     ensure!(
         !raw.iter().all(u8::is_ascii_whitespace),

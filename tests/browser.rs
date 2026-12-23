@@ -1189,6 +1189,29 @@ fn access_treats_a_whitespace_pool_file_as_empty() {
     assert!(error.contains("--pool"), "{error}");
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn access_rejects_an_oversized_pool_file() {
+    let f = Reader::new();
+    let path = f.root.join("pool.json");
+    fs::File::create(&path)
+        .unwrap()
+        .set_len(1024 * 1024 + 1)
+        .unwrap();
+    let out = f
+        .command(Path::new(env!("CARGO_BIN_EXE_spool")))
+        .args(["browser", "access"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(out.stdout.is_empty());
+    let body: Value = serde_json::from_slice(&out.stderr).unwrap();
+    let error = body["error"].as_str().unwrap();
+    assert!(error.contains("is too large"), "{error}");
+    assert!(error.contains("pool.json"), "{error}");
+    assert!(error.contains("--pool"), "{error}");
+}
+
 #[test]
 fn grok_review_is_offline_and_pins_a_private_mapping_and_the_pool() {
     let r = Reader::new();
