@@ -3,6 +3,47 @@
 What is new in each version of Spool, the newest first. In a terminal,
 `spool changelog` shows what came since the version you had before.
 
+## v0.1.18 (2026-12-23)
+
+What changed since v0.1.13, in the words of those who did it.
+
+### Changed
+
+- `Start contribute and cloud workers with the version before`
+- `Reuse occupancy snapshot in queue standstill check (#125)`
+- `Propose repairs again when baseline or fix changes`
+- `Show what was achieved and the leader's decisions on calm Home`
+- `Name the project and the app of an agent that runs in Conductor and its like`
+- `build: ship one static Linux CLI per architecture`
+- `Put every page of the app into what a release is built from`
+- `Propose tested npm repairs from improve.json`
+- `Find out by lot which parts of a request help`
+- `Let every agent that works in a copy use desktop apps`
+- `Say what we want now, in order`
+- `Record why a proposal was rejected and pass it to the next attempt`
+- `Let the leader answer what agents ask, and pass decisions to the person`
+- `Document Linux .deb apt install and link from download (#107)`
+- `Keep npm repair patches usable and isolated`
+- `Track persistent-teammate handoff claims in spool improve (#367 part 5)`
+- `Probe a resting worker before giving it jobs again`
+- `Show the thinking level that really applies`
+- `Settle a leftover SSH call once its shift is gone`
+- `Try a branch on Windows before it lands`
+- `Scan Pipfile.lock for known vulnerabilities`
+- `Repair two tests that only Windows runs into`
+- `Let an older Spool leave the scripts of a newer factory alone`
+- `Repair what keeps main from being green`
+- `Answer from the map when Auto has no eligible model (#364 part 1)`
+- `Keep lost calls in the same job attempt`
+- `Let a stop count that comes while the loop changes programs`
+- `Test one npm repair per vulnerable pin in one run`
+- `Repair main: two Windows-only test failures`
+- `Test one npm security repair before proposing it`
+
+[Every change](https://github.com/ashlrai/spool/compare/v0.1.13...v0.1.18)
+
+Spool made 192 of the changes since v0.1.13 by itself.
+
 ## v0.1.17 (2026-12-23)
 
 What changed since v0.1.13, in the words of those who did it.
