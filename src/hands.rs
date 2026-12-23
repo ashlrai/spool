@@ -1138,12 +1138,11 @@ fn peer_status(pool: &Path, host: &str) -> Result<Value> {
 
 fn peer_stop(pool: &Path, host: &str) -> Result<Value> {
     let reply = peer_call(&read(pool)?, host, PeerCommand::Stop)?;
-    let receipt: StopReceipt = transport::object(&reply)
-        .with_context(|| format!("Could not confirm that Hands stopped on {host}"))?;
-    ensure!(
-        receipt.version == 1 && receipt.stopped,
-        "Could not confirm that Hands stopped on {host}"
+    let unconfirmed = format!(
+        "Could not confirm that Hands stopped on {host}. Check it with spool hands status --host {host}."
     );
+    let receipt: StopReceipt = transport::object(&reply).with_context(|| unconfirmed.clone())?;
+    ensure!(receipt.version == 1 && receipt.stopped, "{unconfirmed}");
     Ok(json!({"version":receipt.version,"host":host,"stopped":receipt.stopped}))
 }
 

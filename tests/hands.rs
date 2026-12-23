@@ -441,7 +441,10 @@ exec env -i "HOME=$PWD" "PATH=$PATH" /bin/sh -c "$1"
     assert_eq!(fs::read_to_string(marker).unwrap(), "existing marker");
     for reply in ["", r#"{"version":1,"stopped":false}"#] {
         fs::write(root.join("reply"), reply).unwrap();
-        denied(&stop, "Could not confirm that Hands stopped");
+        denied(
+            &stop,
+            "Could not confirm that Hands stopped on desk.invalid. Check it with spool hands status --host desk.invalid.",
+        );
     }
     fs::write(root.join("unavailable"), "").unwrap();
     denied(&stop, "Could not confirm that Hands stopped");
