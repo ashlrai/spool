@@ -9,6 +9,7 @@ mod browser;
 mod checks;
 mod community;
 mod compute;
+mod contribute;
 mod cores;
 mod docs;
 mod engine;
@@ -224,6 +225,8 @@ enum Command {
         #[command(subcommand)]
         command: community::Command,
     },
+    /// Lend your agents to an open project that has jobs for them.
+    Contribute(contribute::Options),
     /// Print the JSON Schema of a pool, a mission or another file.
     Schema {
         #[arg(value_parser=["pool","mission","plan","discovery","request","reply","experiment","cycle","policy","batch","observation","browser","improvement","checks"])]
@@ -576,6 +579,7 @@ fn app(cli: Cli) -> Result<Value> {
         | Command::Batch(_)
         | Command::Experiment { .. }
         | Command::Cycle { .. }
+        | Command::Contribute(_)
         | Command::Resume { .. } => true,
         _ => false,
     };
@@ -611,6 +615,7 @@ fn app(cli: Cli) -> Result<Value> {
             | Command::Batch(_)
             | Command::Experiment { .. }
             | Command::Cycle { .. }
+            | Command::Contribute(_)
             | Command::Resume { .. }
             // A sleeping computer would drop off the phone's network.
             | Command::Remote {
@@ -681,6 +686,9 @@ fn app(cli: Cli) -> Result<Value> {
     }
     if let Command::Improve { action } = cmd {
         return queue::improve::run(&pool, state, action);
+    }
+    if let Command::Contribute(options) = cmd {
+        return contribute::run(&options, &pool, state);
     }
     let forecast = matches!(cmd, Command::Plan { forecast: true, .. });
     let refresh = matches!(cmd, Command::Run { refresh: true, .. });

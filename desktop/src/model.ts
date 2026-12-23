@@ -190,7 +190,7 @@ function waitsFor(s:Snapshot,j:Job):Omit<Wait,'jobs'>{
   }
   if(s.queue.paused||!running(s))return {says:s.queue.paused?'until you allow new work':'until the queue runs'}
   const [,id,text,n,unit]=/^Waits for ([\w-]+), .*? in about ((\d+) (\w+))/.exec(j.why??'')??[], worker=s.actions[id]?.writer??id
-  return id?{says:'for '+workerName(worker),worker,first:{text,seconds:unit==='min'?+n*60:unit==='s'?+n:0}}:{says:j.why?.startsWith('Everyone')?'for a free agent':'in line'}
+  return id?{says:'for '+workerName(worker),worker,first:{text,seconds:unit==='min'?+n*60:unit==='s'?+n:0}}:{says:j.why?.startsWith('Everyone')?'for an agent with room':'in line'}
 }
 /** The jobs that go on by themselves, by what they wait for: the most first, and among each the next one first. */
 export function waiting(s:Snapshot,jobs:Job[]):Wait[]{

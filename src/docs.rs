@@ -880,7 +880,7 @@ mod tests {
             more: more.into(),
         };
         let every = [
-            one("spool queue work", "Give jobs to who is free", "End after"),
+            one("spool queue work", "Give jobs to who has room", "End after"),
             one("spool service start", "Keep it going", "Stop it with"),
             one("spool account add", "Add an account", ""),
             one("spool storage", "Show what fills a disk", ""),

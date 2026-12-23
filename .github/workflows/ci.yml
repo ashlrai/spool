@@ -15,7 +15,7 @@ env:
   CARGO_TERM_COLOR: never
 
 # `checks.json` lists every check, here and on your own computer. Pull requests
-# start three Linux runners in parallel (no planner wave) and report one required
+# start four balanced Linux runners in parallel (no planner wave) and report one required
 # `Verified` check. The merge queue runs only `Linux 1` to compile everything
 # together. Macs and Windows check `main` after merge; a red `main` opens an issue.
 jobs:
@@ -27,7 +27,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {name: Linux 1, os: ubuntu-latest, build: engine, part: 1/1, groups: --except app --except ui --except page --except types --except bridge}
+          - {name: Linux 1, os: ubuntu-latest, build: engine, part: 1/2, groups: &linux --except app --except ui --except page --except types --except bridge}
     steps: &steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -76,8 +76,9 @@ jobs:
           cp "$built/debug/spool" target/debug/spool
       - run: |
           set -o pipefail
+          part="${{ github.event_name == 'merge_group' && '1/1' || matrix.part }}"
           groups="${{ github.event_name == 'merge_group' && '--only style --only lint' || matrix.groups }}"
-          target/debug/spool check --jobs 6 --memory "$RUNNER_TEMP/checks" --part ${{ matrix.part }} $groups | tee "$RUNNER_TEMP/check-report-${{ matrix.name }}.json"
+          target/debug/spool check --jobs 6 --memory "$RUNNER_TEMP/checks" --part $part $groups | tee "$RUNNER_TEMP/check-report-${{ matrix.name }}.json"
         env:
           SPOOL_TEST_CHROME: ${{ runner.os == 'Linux' && '/usr/bin/google-chrome' || '' }}
       - if: failure()
@@ -115,6 +116,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - {name: Linux 2, os: ubuntu-latest, build: engine, part: 2/2, groups: *linux}
           - {name: Interface 1, os: ubuntu-latest, build: ui, part: 1/2, groups: &interface --only ui --only page --only types --only bridge}
           - {name: Interface 2, os: ubuntu-latest, build: ui, part: 2/2, groups: *interface}
     steps: *steps

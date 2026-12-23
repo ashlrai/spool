@@ -19,13 +19,14 @@ test('a first day says what came out, without a chart that repeats it',async({pa
   await native.load(page)
   await visit(page,'Analytics')
   const passed=page.locator('.anResults section',{hasText:'Jobs that passed'}), costs=page.locator('.anResults section',{hasText:'What one of them costs'})
-  await expect(passed.locator('b').first()).toHaveText('100%')
-  await expect(passed).toContainText(/1 of 1 job passed the check\. There is nothing before \w+ \d+ in this period to compare it with\./)
-  await expect(costs.locator('b').first()).toHaveText('1 unit')
+  await expect(page.locator('.lead')).toHaveText('100% of the jobs passed')
+  await expect(passed.locator('.figure')).toHaveText('1of 1')
+  await expect(page.locator('.intro')).toContainText(/There is nothing before \w+ \d+ in this period to compare it with\./)
+  await expect(costs.locator('.figure')).toHaveText('1unit')
   await expect(page.getByRole('slider')).toHaveCount(0)
   await expect(page.locator('.anCompare')).toContainText('Local model brought 1 of 1 job through the check.')
   await page.getByLabel('Period').selectOption('1')
-  await expect(passed).toContainText('Choose a longer period to see whether it gets better.')
+  await expect(page.locator('.intro')).toContainText('Choose a longer period to see whether it gets better.')
 })
 
 test('it says who delivers, what a job costs and whether both get better',async({page,native})=>{
@@ -41,8 +42,9 @@ test('it says who delivers, what a job costs and whether both get better',async(
   })
   await visit(page,'Analytics')
   const [passed,costs]=[page.locator('.anResults section').first(),page.locator('.anResults section').last()]
-  await expect(passed).toContainText('70%') // From here on the first day is known.
-  await expect(passed).toContainText('70%42 of 60 jobs passed the check. Since '+day(first+4*DAY)+' it is 90%, before that it was 50%.')
+  await expect(page.locator('.lead')).toHaveText('70% of the jobs passed') // From here on the first day is known.
+  await expect(page.locator('.intro')).toContainText('Since '+day(first+4*DAY)+' it is 90%, before that it was 50%.')
+  await expect(passed.locator('.figure')).toHaveText('42of 60')
   await expect(costs).toContainText('Since '+day(first+4*DAY)+' it is 1.3, before that it was 4.')
   await expect(page.locator('.anCompare')).toContainText('Antigravity brought 25 of 42 jobs through the check. Claude passed most often, with 83% of its jobs.')
   // Every number of a chart is there for a keyboard and a screen reader.

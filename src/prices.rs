@@ -96,7 +96,7 @@ impl Bill {
             used.model = used.model.or_else(|| self.model.clone());
             cost(&used, at).ok()
         });
-        // A computer of your own takes no money for a token.
+        // Nobody sends a bill for a token of your own computer. It takes memory, power and time.
         let paid = self.billing.as_deref().filter(|who| *who != "local");
         self.micro_usd = paid.and_then(|_| costs.sum());
     }
@@ -157,7 +157,7 @@ static TABLE: LazyLock<BTreeMap<(String, bool), Known>> = LazyLock::new(|| {
 });
 
 /// The number of a day such as 2027-01-12, counted from 1970.
-fn day(date: &str) -> u64 {
+pub(crate) fn day(date: &str) -> u64 {
     let mut parts = date.split('-').map(|n| n.parse::<u64>().expect("a day"));
     let [y, m, d] = std::array::from_fn(|_| parts.next().expect("a day"));
     // Years begin in March here, so that a leap day is the last of its year.
