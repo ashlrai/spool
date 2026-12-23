@@ -604,3 +604,30 @@ fn stale_submit_tells_caller_to_preview_again() {
     assert!(!r.root().join("count").exists());
     assert!(!r.root().join(".spool").exists());
 }
+
+#[test]
+fn repair_pin_outside_root_is_refused_before_checking() {
+    let r = Repo::new();
+    let outside = r.0.path().join("outside.txt");
+    fs::write(&outside, "PRIVATE_OUTSIDE").unwrap();
+    for pin in ["../outside.txt", outside.to_str().unwrap()] {
+        let refused = r.repair(&["--pin", pin], 2);
+        let error = refused["error"].as_str().unwrap();
+        assert!(
+            error.contains("inside the repair root") && error.contains(pin),
+            "{error}"
+        );
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&outside, r.root().join("escape.txt")).unwrap();
+        let refused = r.repair(&["--pin", "escape.txt"], 2);
+        let error = refused["error"].as_str().unwrap();
+        assert!(
+            error.contains("inside the repair root") && error.contains("escape.txt"),
+            "{error}"
+        );
+    }
+    assert!(!r.root().join("count").exists());
+    assert!(!r.root().join(".spool").exists());
+}
