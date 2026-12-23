@@ -773,42 +773,47 @@ class Installer:
             return
         require(regular(self.record).st_size <= 16384, "invalid_state")
         data = parse(self.record.read_bytes())
-        require(data.keys() == self.state.keys() and data["version"] == 1
+        require(isinstance(data, dict) and data.keys() == self.state.keys() and data["version"] == 1
                 and data["kind"] == self.kind, "invalid_state")
-        for key in SLOTS:
-            row = data[key]
-            if row is None:
-                continue
-            tag_version(row["tag"])
-            adopted = row.get("adopted", False)
-            source = row.get("source", False)
-            require(type(adopted) is bool and type(source) is bool
-                    and re.fullmatch("[0-9a-f]{32}", row["slot"])
-                    and type(row["asset_size"]) is int and 0 < row["asset_size"] <= 192 * MIB
-                    and re.fullmatch("[0-9a-f]{64}", row["asset"])
-                    and (key == "staged" or re.fullmatch("[0-9a-f]{64}", row["payload"])),
-                    "invalid_state")
-            if self.kind == "desktop" and key != "staged":
-                require(all(re.fullmatch("[0-9a-f]{64}", row[f])
-                            for f in ("engine_sha256", "desktop_sha256")), "invalid_state")
-            if adopted:
-                require(not source and key != "staged" and self.destination and row["local"] == row["asset"]
-                        and "sha" not in row and "bundle" not in row, "invalid_state")
-                continue
-            require(re.fullmatch("[0-9a-f]{40}", row["sha"])
-                    and type(row["bundle_size"]) is int and 0 < row["bundle_size"] <= 2 * MIB
-                    and re.fullmatch("[0-9a-f]{64}", row["bundle"]), "invalid_state")
-            if source:
-                require(self.kind == "desktop" and self.target == MAC
-                        and re.fullmatch("[0-9a-f]{64}", row["local"]), "invalid_state")
-        pending = data["pending"]
-        if pending is not None:
-            require(self.destination and re.fullmatch("[0-9a-f]{32}", pending["slot"])
-                    and re.fullmatch("[0-9a-f]{64}", pending["payload"]), "invalid_state")
-            if "local_slot" in pending:
-                require((not data["installed"] or data["installed"].get("adopted"))
-                        and re.fullmatch("[0-9a-f]{32}", pending["local_slot"])
-                        and re.fullmatch("[0-9a-f]{64}", pending["local_asset"]), "invalid_state")
+        try:
+            for key in SLOTS:
+                row = data[key]
+                if row is None:
+                    continue
+                require(isinstance(row, dict), "invalid_state")
+                tag_version(row["tag"])
+                adopted = row.get("adopted", False)
+                source = row.get("source", False)
+                require(type(adopted) is bool and type(source) is bool
+                        and re.fullmatch("[0-9a-f]{32}", row["slot"])
+                        and type(row["asset_size"]) is int and 0 < row["asset_size"] <= 192 * MIB
+                        and re.fullmatch("[0-9a-f]{64}", row["asset"])
+                        and (key == "staged" or re.fullmatch("[0-9a-f]{64}", row["payload"])),
+                        "invalid_state")
+                if self.kind == "desktop" and key != "staged":
+                    require(all(re.fullmatch("[0-9a-f]{64}", row[f])
+                                for f in ("engine_sha256", "desktop_sha256")), "invalid_state")
+                if adopted:
+                    require(not source and key != "staged" and self.destination and row["local"] == row["asset"]
+                            and "sha" not in row and "bundle" not in row, "invalid_state")
+                    continue
+                require(re.fullmatch("[0-9a-f]{40}", row["sha"])
+                        and type(row["bundle_size"]) is int and 0 < row["bundle_size"] <= 2 * MIB
+                        and re.fullmatch("[0-9a-f]{64}", row["bundle"]), "invalid_state")
+                if source:
+                    require(self.kind == "desktop" and self.target == MAC
+                            and re.fullmatch("[0-9a-f]{64}", row["local"]), "invalid_state")
+            pending = data["pending"]
+            if pending is not None:
+                require(isinstance(pending, dict) and self.destination
+                        and re.fullmatch("[0-9a-f]{32}", pending["slot"])
+                        and re.fullmatch("[0-9a-f]{64}", pending["payload"]), "invalid_state")
+                if "local_slot" in pending:
+                    require((not data["installed"] or data["installed"].get("adopted"))
+                            and re.fullmatch("[0-9a-f]{32}", pending["local_slot"])
+                            and re.fullmatch("[0-9a-f]{64}", pending["local_asset"]), "invalid_state")
+        except (KeyError, TypeError) as error:
+            raise Stop("invalid_state") from error
         require(data["target"] == self.target, "other_computer")
         self.state = data
         active = data["installed"]

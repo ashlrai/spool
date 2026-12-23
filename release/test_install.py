@@ -332,6 +332,21 @@ class UpdateTests(unittest.TestCase):
         with self.assertRaisesRegex(updater.Stop, "invalid_state"):
             self.app().run("status", None)
 
+    def test_malformed_state_records_report_invalid_state(self):
+        self.install("v1.0.0")
+        app = self.app()
+        valid = json.loads(app.record.read_bytes())
+        missing = json.loads(json.dumps(valid))
+        del missing["installed"]["slot"]
+        wrong_type = json.loads(json.dumps(valid))
+        wrong_type["installed"]["asset"] = 123
+        bad_pending = {**valid, "pending": {}}
+        for broken in ([], {**valid, "installed": []}, missing, wrong_type, bad_pending):
+            with self.subTest(broken=broken):
+                app.record.write_text(json.dumps(broken), encoding="utf-8")
+                with self.assertRaisesRegex(updater.Stop, "invalid_state"):
+                    self.app().run("status", None)
+
     def test_standalone_and_embedded_status_match_with_no_writes(self):
         module = Path(updater.__file__).resolve()
         code = module.with_name("source_build.py").read_bytes() + b"\n" + module.read_bytes()
