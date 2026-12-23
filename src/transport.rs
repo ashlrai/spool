@@ -19,9 +19,37 @@ pub(crate) use windows::{ended, wait_stdio};
 // commands supplied by operators, including SSH argv, are never rewritten.
 pub const PYTHON: &str = if cfg!(windows) { "python" } else { "python3" };
 
+/// Helpers every adapter can share. Stdin copies get them in front, marked READY.
+pub(crate) const RUNTIME: &str = include_str!("../adapters/runtime.py");
+
+/// Put shared helpers in front of an adapter. Future imports stay first.
+pub(crate) fn with_runtime(script: &str) -> String {
+    let mut futures = String::new();
+    let mut body = String::new();
+    for line in script.split_inclusive('\n') {
+        if line.trim_start().starts_with("from __future__ import ") {
+            futures.push_str(line);
+        } else {
+            body.push_str(line);
+        }
+    }
+    let mut out = String::with_capacity(futures.len() + RUNTIME.len() + body.len() + 1);
+    out.push_str(&futures);
+    out.push_str(RUNTIME);
+    if !RUNTIME.ends_with('\n') {
+        out.push('\n');
+    }
+    out.push_str(&body);
+    out
+}
+
+pub(crate) fn with_runtime_bytes(script: &[u8]) -> Vec<u8> {
+    with_runtime(std::str::from_utf8(script).expect("adapter utf-8")).into_bytes()
+}
+
 // Do not look in the caller's working directory, honor shell aliases, or
 // resolve an implicit Windows command extension such as .cmd or .bat.
-pub(crate) fn isolated_python(script: &'static str) -> Option<Command> {
+pub(crate) fn isolated_python(script: &str) -> Option<Command> {
     use std::env;
     let name = format!("{}{}", PYTHON, env::consts::EXE_SUFFIX);
     for dir in env::split_paths(&env::var_os("PATH")?).filter(|d| d.is_absolute()) {
