@@ -328,3 +328,27 @@ test("an old OpenAI grant row allows fixed no-expiry words only when inactive", 
     assert.equal(run("openai", [button(), table([["Oct 1, 2030", "Expired", "$0 / $10", bad], credit])]), null);
   }
 });
+
+test("hidden subtrees and visible ancestors are checked once per read", () => {
+  let styles = 0;
+  const hidden = Array.from({ length: 60 }, (_, i) => {
+    const b = button("Item " + i);
+    Object.defineProperty(b, "css", { get() { styles++; return {}; } });
+    return b;
+  });
+  const drawer = element("div", {}, hidden);
+  Object.defineProperty(drawer, "css", { get() { styles++; return { display: "none" }; } });
+  assert.deepEqual(run("openai", [button(), drawer, table()]), [credit]);
+  assert.equal(styles, 1);
+
+  const rows = Array.from({ length: 32 }, (_, i) => [String(i), ...promo.slice(1)]);
+  const t = table(rows, true);
+  let checks = 0;
+  const orig = t.matches;
+  t.matches = function (selector) {
+    if (selector.includes("[hidden]")) checks++;
+    return orig.call(this, selector);
+  };
+  assert.deepEqual(run("anthropic", [button(), t], { labels: [] }), rows);
+  assert.equal(checks, 1);
+});

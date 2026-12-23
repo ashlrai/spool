@@ -9,21 +9,31 @@ function readDashboard(source, account, labels, offers) {
   const valid = text => !!text && text.length <= 256 && !/\p{C}/u.test(text);
   const text = el => clean(el.innerText);
 
-  // The page cannot change during one synchronous read. Look at each style once.
-  const visible = new Set();
+  // The page cannot change during one synchronous read. Check each node once,
+  // caching both visible and hidden subtrees from the top down.
+  const hidden = '[hidden],[inert],[aria-hidden="true"],[contenteditable]';
+  const visible = new Map();
 
   // A dedicated tab can be inactive or scrolled. Still require rendered elements.
   function rendered(el) {
-    if (el.closest('[hidden],[inert],[aria-hidden="true"],[contenteditable]')) return false;
     const path = [];
-    for (let p = el; p && !visible.has(p); p = p.parentElement) {
-      const css = getComputedStyle(p);
-      if (css.visibility !== "visible" || css.display === "none" ||
-          css.contentVisibility === "hidden" || Number(css.opacity) === 0) return false;
-      path.push(p);
+    let p = el;
+    for (; p && !visible.has(p); p = p.parentElement) path.push(p);
+    let ok = !p || visible.get(p);
+    for (let i = path.length - 1; i >= 0; i--) {
+      const node = path[i];
+      if (ok) {
+        if (node.matches(hidden)) {
+          ok = false;
+        } else {
+          const css = getComputedStyle(node);
+          ok = css.visibility === "visible" && css.display !== "none" &&
+            css.contentVisibility !== "hidden" && Number(css.opacity) !== 0;
+        }
+      }
+      visible.set(node, ok);
     }
-    // Only now is every ancestor known to be visible too.
-    for (const p of path) visible.add(p);
+    if (!ok) return false;
     const r = el.getBoundingClientRect();
     return r.width > 0 && r.height > 0;
   }
