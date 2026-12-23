@@ -497,13 +497,20 @@ if openAI {
 for node in [area,main,button,table,active,money,money.items[0]] { invalid(node,kAXElementBusyAttribute,["busy"]) }
 precondition(grantField(kCFBooleanTrue,kAXElementBusyAttribute) == "busy")
 precondition(grantField(kCFBooleanFalse,kAXElementBusyAttribute) == nil)
+let prev = Node("AXButton")
+prev.fields["AXDescription"] = " Prev "
 for extra in [table,button,Node("AXButton",[],"Next page"),Node("AXLink",[],"Show more"),
               Node("AXLandmarkNavigation",[],"Pagination"),Node("AXPopUpButton",[],"Filters"),
-              Node("AXButton",[],"Show 5 more"),Node("AXDialog")] {
+              Node("AXButton",[],"Show 5 more"),Node("AXButton",[]," Next "),
+              Node("AXButton",[],"Next\npage"),Node("AXLink",[],"Show  5\u{00A0}more"),
+              Node("AXLandmarkNavigation",[],"\tPage  2\n"),prev,Node("AXDialog")] {
     main.items.append(extra)
     precondition(capture() == nil)
     main.items.removeLast()
 }
+main.items.append(Node("AXButton",[]," Export  CSV "))
+precondition(capture() == expected)
+main.items.removeLast()
 for extra in [Node("AXTextField"),Node("AXButton"),Node("AXProgressIndicator"),leaf("extra")] {
     active.items[0].items.append(extra)
     precondition(capture() == nil)

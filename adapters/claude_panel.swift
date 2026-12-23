@@ -407,7 +407,9 @@ func grantRows<Element: Equatable>(
                 accounts += 1
             } else {
                 for name in [title,description] where !name.isEmpty {
-                    try check(name.utf8.count <= 1024 && !matches(name.lowercased(),
+                    try check(name.utf8.count <= 1024)
+                    let normalized = name.split(whereSeparator:{ $0.isWhitespace }).joined(separator:" ").lowercased()
+                    try check(!matches(normalized,
                         #"\b(?:pagination|filters?|filtered|(?:next|previous|prev|first|last) page|page [0-9]+|rows per page|(?:show|load|view) (?:[0-9]+ )?more)\b|^(?:next|previous|prev)$"#))
                 }
             }
