@@ -1614,7 +1614,11 @@ class Keeper:
         latest = self.data.get("latest")
         if latest and version(latest) > version(row["version"]):
             same = old if old.get("to") == latest else {}
-            row.update(to=latest, since=same.get("since", now), tries=same.get("tries", 0))
+            since = same.get("since", now)
+            tries = same.get("tries", 0)
+            if tries >= 2 and now - since >= 86400:
+                since, tries = now, 0
+            row.update(to=latest, since=since, tries=tries)
 
     def exact(self, app, path, found):
         """Whether a release brought this, so that the next one may replace it."""

@@ -1491,6 +1491,32 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(reply["status"], "error")
         self.assertNotIn("PRIVATE_RAW_DATA", json.dumps(reply))
 
+    def test_a_failed_update_is_retried_after_a_day_without_manual_intervention(self):
+        self.release("v1.1.0")
+        folder = self.home / ".local/bin"
+        folder.mkdir(parents=True)
+        path = folder / "spool"
+        path.write_bytes(native_binary(self.target, b"spool 1.0.0\n"))
+        path.chmod(0o700)
+        keeper = updater.Keeper(self.home, self.target)
+        keeper.load()
+        keeper.ends = 0
+        keeper.asked = False
+        keeper.data["latest"] = "1.1.0"
+        app = updater.Installer(self.home, "cli", self.target, "1.0.0", path)
+        updater.tree(self.home, app.base, create=True)
+        now = 100000 + 86400
+        old = {"version": "1.0.0", "to": "1.1.0", "since": 100000, "tries": 2,
+               "state": "failed", "reason": "interrupted"}
+        row = {"kind": "cli", "version": "1.0.0"}
+        keeper.plan(row, old, now)
+        with ExitStack() as patches:
+            patches.enter_context(patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.home / "config")}))
+            patches.enter_context(patch.object(keeper, "exact", return_value=True))
+            patches.enter_context(patch.object(app, "activate", return_value={"status": "installed"}))
+            result = keeper.renew(app, path, row, old, now)
+        self.assertEqual((result["state"], result["version"]), ("current", "1.1.0"))
+
     def test_look_checks_factory_locks_at_most_once_across_places(self):
         for folder in (self.home / ".local/share/spool/bin", self.home / ".local/bin"):
             folder.mkdir(parents=True)
