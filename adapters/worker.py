@@ -2414,7 +2414,7 @@ def grok_signed_out(args):
 
 
 def console_signed_out(args):
-    """Claude Code says for free who is signed in to a folder. A plan is no organization."""
+    """Without a paid call, Claude Code says who is signed in to a folder. A plan is no organization."""
     result = subprocess.run(
         cli_argv(["claude", "auth", "status"]),
         env={"HOME": key("HOME"), "PATH": key("PATH"), "LC_ALL": "en_US.UTF-8", **claude_env(args)},
