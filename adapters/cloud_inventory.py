@@ -109,16 +109,19 @@ def computer_use():
 
 
 
+def system_root():
+    root = Path(os.environ.get("SystemRoot", ""))
+    return root if root.is_absolute() and re.fullmatch(r"[A-Za-z]:", root.drive) else None
+
+
 def environment(folder):
     home = str(folder)
     clean = {key: home for key in (
         "HOME", "USERPROFILE", "TMPDIR", "TMP", "TEMP", "APPDATA", "LOCALAPPDATA",
         "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR",
     )}
-    if WINDOWS:
-        root = Path(os.environ.get("SystemRoot", ""))
-        if root.is_absolute() and re.fullmatch(r"[A-Za-z]:", root.drive):
-            clean["SystemRoot"] = os.environ["SystemRoot"]
+    if WINDOWS and system_root():
+        clean["SystemRoot"] = os.environ["SystemRoot"]
     clean.update(PATH=search_path(SEARCH), LANG="C", CI="true", NO_COLOR="1",
                  DISABLE_AUTOUPDATER="1", DISABLE_UPDATES="1", DISABLE_TELEMETRY="1",
                  CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1")
@@ -165,10 +168,7 @@ def run(exe, args, cwd, deadline, *, limit=MAX_HELP, profile=None, wait=4):
             try:
                 if WINDOWS:
                     # kill() alone ends a shim's cmd.exe but not its node child.
-                    root = Path(os.environ.get("SystemRoot", ""))
-                    if not (root.is_absolute() and re.fullmatch(r"[A-Za-z]:", root.drive)):
-                        root = Path(r"C:\Windows")
-                    taskkill = root / "System32/taskkill.exe"
+                    taskkill = (system_root() or Path(r"C:\Windows")) / "System32/taskkill.exe"
                     try:
                         subprocess.run([str(taskkill), "/T", "/F", "/PID", str(child.pid)],
                                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
