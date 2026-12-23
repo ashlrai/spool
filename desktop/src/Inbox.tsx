@@ -35,7 +35,7 @@ const brief=(seconds:number)=>duration(seconds).split(' ')[0]
 const alike=(a:Entry,b:Entry)=>a.kind===b.kind&&a.ask===b.ask&&a.answers.map(x=>x.label).join()===b.answers.map(x=>x.label).join()
 
 /** Where a person does what Spool cannot. */
-function go(app:App,{job,provider,host}:Entry,to:string){
+function go(app:App,{job,provider,host,account:of}:Entry,to:string){
   const {navigate,open,snapshot,session}=app
   if(to==='pool')return session?.changed?void app.allow():open({type:'access'})
   // The app opens no browser.
@@ -47,6 +47,10 @@ function go(app:App,{job,provider,host}:Entry,to:string){
     case 'signin':{
       const id=Object.keys(snapshot!.workers).find(id=>{const w=snapshot!.workers[id];return w.provider===provider&&(w.peer??'local')===host})
       return id?open({type:'agent',id}):navigate('agents')
+    }
+    case 'credit':{
+      const account=snapshot!.accounts?.find(a=>a.id===of)
+      return account?open({type:'credit',account}):navigate('usage')
     }
     case 'queue':case 'improve':case 'updates':return navigate(to)
     default:navigate(({disk:'compute',proposal:'memory',outbox:'network'} as const)[to]??'overview')
