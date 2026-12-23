@@ -154,14 +154,17 @@ def publish(folder, name, payload, previous, guard):
 def works():
     """Whether an agent is at work here. It reads its files as it goes."""
     name = os.fsencode(f"{FOLDER}/{WORKER}")
-    if sys.platform != "linux":
-        return name in subprocess.run(["/bin/ps", "-ax", "-o", "args="], stdin=subprocess.DEVNULL,
-                                      capture_output=True, timeout=20, check=True).stdout
-    # A small Linux has no ps.
-    for number in filter(str.isdecimal, os.listdir("/proc")):
-        with suppress(OSError), open(f"/proc/{number}/cmdline", "rb") as called:
-            if name in called.read():
-                return True
+    try:
+        if sys.platform != "linux":
+            return name in subprocess.run(["/bin/ps", "-ax", "-o", "args="], stdin=subprocess.DEVNULL,
+                                          capture_output=True, timeout=20, check=True).stdout
+        # A small Linux has no ps.
+        for number in filter(str.isdecimal, os.listdir("/proc")):
+            with suppress(OSError), open(f"/proc/{number}/cmdline", "rb") as called:
+                if name in called.read():
+                    return True
+    except FileNotFoundError:
+        raise ValueError()
     return False
 
 

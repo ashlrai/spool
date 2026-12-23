@@ -175,6 +175,16 @@ class PeerSetupTests(unittest.TestCase):
             finally:
                 child.communicate(b"\n")
 
+    def test_missing_process_table_is_unsafe_not_changed(self):
+        with patch.object(peer, "works", self.works):
+            with patch.object(peer.sys, "platform", "linux"), \
+                    patch.object(peer.os, "listdir", side_effect=FileNotFoundError):
+                self.call("unsafe", "absent", PAYLOAD)
+            with patch.object(peer.sys, "platform", "darwin"), \
+                    patch.object(peer.subprocess, "run", side_effect=FileNotFoundError):
+                self.call("unsafe", "absent", PAYLOAD)
+        self.assertFalse(self.folder.exists())
+
     def test_malformed_requests_never_create_directories(self):
         for expected, payload in (("absent", None), (None, PAYLOAD), ("absent", OLD.hex()),
                                   ("absent", "00 11"), ("absent", "xyz"), ("absent", ""),
