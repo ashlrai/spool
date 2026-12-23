@@ -249,7 +249,6 @@ tr:has(.rowButton):hover td{background-color:var(--float)}
 .rowButton:focus-visible{outline-offset:0}
 .rowButton:hover{color:var(--brand)}
 /* A long name gives way before its end, where the jobs of a series differ. */
-.resourceNames{display:inline-flex;align-items:center;flex-wrap:wrap;gap:4px 12px;white-space:normal}
 .jobName{display:inline-flex;align-items:baseline;min-width:0;max-width:100%;white-space:pre;vertical-align:bottom}
 .jobName>span{overflow:hidden;text-overflow:ellipsis}
 .jobName small{color:var(--quiet);font-weight:430}

@@ -17,29 +17,24 @@
 .imDelivery>div.bad{border-color:var(--bad)}
 .imDelivery dt{font-size:11.5px;color:var(--soft)}
 .imDelivery dd{margin:2px 0 0;color:var(--ink);font-size:13.5px;overflow-wrap:anywhere}
-.imDelivery a{display:inline-block}
 .imDelivery a::first-letter{text-transform:uppercase}
 .improve .sectionHead{margin-bottom:3px}
 .improve section>.caption{margin-bottom:12px;max-width:80ch}
-.improve a:not(.btn){color:var(--brand);font-weight:540}
+.improve a:not(.btn){display:inline-block;color:var(--brand);font-weight:540}
 .improve a:not(.btn):hover{text-decoration:underline}
 .improve a.btn{display:inline-flex;align-items:center;text-decoration:none}
 .imList{margin:0;padding:0;list-style:none}
 .imList li+li{border-top:1px solid var(--rule)}
-.imList summary{display:grid;grid-template-columns:14px minmax(0,1fr) max-content;gap:2px 8px;align-items:baseline;padding:8px 0;cursor:pointer;list-style:none}
+.imList summary{display:grid;grid-template-columns:14px minmax(0,1fr) max-content;gap:2px 9px;align-items:baseline;padding:9px 0;cursor:pointer;list-style:none}
 .imList summary::-webkit-details-marker{display:none}
 .imList summary:hover b{color:var(--brand)}
 .imList summary>svg{align-self:start;margin-top:3px;color:var(--quiet)}
 .imList details[open] summary>svg{transform:rotate(90deg)}
 .imList b{font-weight:540;font-size:13.5px;line-height:1.4;overflow-wrap:anywhere}
-.imList time,.imList small{font-size:12px;color:var(--soft);font-variant-numeric:tabular-nums}
-.imList summary>span{grid-column:2/-1;display:flex;flex-wrap:wrap;gap:4px 12px;font-size:12px;color:var(--soft)}
-.imList summary>span>span{display:inline-flex;align-items:center;gap:4px;min-width:0}
-.imList .imStands{flex-wrap:nowrap}
-.imStands>.inlineName{flex:none}
-.imStands>:last-child{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.imList details[open] svg~.imStands>.inlineName+span{display:none}
-.imList p{max-width:80ch;padding:0 0 12px 22px;font-size:12.5px;color:var(--text);overflow-wrap:anywhere}
+.imList time{font-size:12px;color:var(--soft);font-variant-numeric:tabular-nums}
+.imList summary>span{grid-column:2/-1;display:flex;flex-wrap:wrap;gap:3px 12px;font-size:12px;color:var(--soft)}
+.imList summary>span>span{display:inline-flex;align-items:center;gap:5px;min-width:0}
+.imList p{max-width:80ch;padding:0 0 13px 23px;font-size:12.5px;color:var(--text);overflow-wrap:anywhere}
 .imRates{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));gap:4px 28px;margin:0;padding:0;list-style:none;font-size:12.5px}
 .imRates li{display:grid;grid-template-columns:minmax(0,1fr) 52px 66px;align-items:center;gap:10px;min-height:28px}
 .imRates li>:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ink)}

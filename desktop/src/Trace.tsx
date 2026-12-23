@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useId, useState, type KeyboardEvent } from 'react'
 import { AppWindow, Brain, ChevronRight, FileText, FlaskConical, Hourglass, MessageSquareText, Pencil, Search, SquareTerminal, Undo2, X, type LucideIcon } from 'lucide-react'
-import { absolute, allWork, duration, formatNum, ms, pretty, time as clock, usd } from './model'
+import { absolute, duration, formatNum, ms, pretty, time as clock, usd } from './model'
 import { spent } from './Spend'
 import { Spin, Validator, WorkerLabel, WorkerNames } from './ui'
 import './trace.css'
@@ -43,13 +43,10 @@ export function Target({text}:{text:string}){
 
 type CallAt=Pick<ActivityCall,'worker'|'step'|'start'>
 const callKey=(c:CallAt)=>c.worker+'-'+c.step+'-'+c.start
-const jobOf=(app:App,run:string)=>app.snapshot&&allWork(app.snapshot).find(j=>j.run===run)
-/** What opens then. The steps of a session are only known where it runs. */
-export const traceSays=(app:App,run:string)=>jobOf(app,run)?.away?'Show how it stands':'Show its steps'
 /** A run opens as its job while the queue still knows it. */
 export function openTrace(app:App,run:string,c?:CallAt){
   const id=run.replace(/^q-/,''), call=c?callKey(c):''
-  if(app.requireTrust())app.open(jobOf(app,run)?{type:'job',id,call}:{type:'trace',run,call})
+  if(app.requireTrust())app.open(app.snapshot?.queue.jobs.some(j=>j.run===run)?{type:'job',id,call}:{type:'trace',run,call})
 }
 
 // A call at work lasts until now. Its first step can come before the next tick.

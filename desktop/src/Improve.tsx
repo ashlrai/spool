@@ -5,7 +5,7 @@ import { useLasting } from './lasting'
 import { Bars, type Bar } from './Bars'
 import { count, elapsed, formatNum } from './model'
 import { Phrase } from './Reading'
-import type { Issue, Operation } from './types'
+import type { Operation } from './types'
 import { useReport, type Report } from './useReport'
 import type { App } from './useSpool'
 import { Empty, MetricBar, Spin, useMore, WorkerLabel } from './ui'
@@ -15,7 +15,7 @@ type Change={job:string;area:string;angle:string;at:number;state:string;title?:s
 type Area={id:string;landed:number;closed:number;resting:boolean;missing?:string|null}
 type Worker={id:string;landed:number;closed:number}
 type Delivery={stage?:string;commit?:string;number?:number;url?:string;why?:string;merged?:number;then?:string;due?:string[];released?:string;waits?:string[];last?:{titles:string[];at:number}}
-type Issues={why?:string|null;open:Issue[]}
+type Issues={why?:string|null;open:{id:number;title:string;status:string}[]}
 type Loop=Report&{
   as_of:number;paused:boolean;running:boolean;waiting:number;noted?:string;branch?:string|null
   landed:number;refused:number;nothing:number;broke:number;overtaken:number;granted_units:number;lines:number
@@ -208,11 +208,8 @@ export function Improve({app}:{app:App}){
       {shown.refusals.length>0&&<Changes label="Refused" says="The reason goes into the next request, so that the same idea does not come back." rows={shown.refusals} now={app.now} refused/>}
       {shown.issues&&<section aria-label="Issues"><div className="sectionHead"><h2>Issues</h2><span className="secondary">{shown.issues.open.length}</span></div>
         {shown.issues.why&&<p className="caption warnText">{shown.issues.why}</p>}
-        <ul className="imList">{shown.issues.open.map(item=><li key={item.id}><details>
-          <summary>{item.session||item.pull?<ChevronRight size={14}/>:<i/>}<b>{item.title}</b><small>#{item.id}</small>
-            <span className="imStands">{item.by&&<WorkerLabel id={item.by}/>}<span title={item.status}>{item.status}</span></span></summary>
-          {(item.session||item.pull)&&<p>{item.status} <Phrase app={app} text={[item.session&&'[session]('+item.session+')',
-            item.pull&&'[pull request '+item.pull.split('/').pop()+']('+item.pull+')'].filter(Boolean).join(', ')}/></p>}</details></li>)}</ul>
+        {shown.issues.open.length>0&&<div className="tableWrap"><table aria-label="Issues"><thead><tr><th>Issue</th><th>Title</th><th>State</th></tr></thead>
+          <tbody>{shown.issues.open.map(item=><tr key={item.id}><td>{'#'+item.id}</td><td title={item.title}>{item.title}</td><td>{item.status}</td></tr>)}</tbody></table></div>}
       </section>}
     </>}
     {shown&&<form className="imForm" onSubmit={send}>

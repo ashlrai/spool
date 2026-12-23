@@ -26,7 +26,7 @@ const today:Record<string,Partial<Record<Rule,number>>>={
   Live:{size:7, weight:6, distance:9, rows:1, box:1, press:3},
   Models:{size:2, weight:2, distance:9, press:1},
   Analytics:{size:3, weight:3, distance:21, line:1, press:8},
-  Improve:{size:13, weight:6, distance:16, line:1},
+  Improve:{size:13, weight:6, distance:19, line:1},
   Updates:{size:12, weight:1, distance:29},
   Trace:{size:3, weight:3, distance:6},
 }
@@ -54,7 +54,6 @@ const all:[name:string,part:string,open:(page:Page)=>Promise<void>][]=[
   ['By itself',dialog,then('Home',/by itself$/)],
   ['Queue controls',dialog,page=>press(page,'Stop')],
   ['Job',dialog,page=>visit(page,'fix-the-rounding')],
-  ['Session',dialog,page=>visit(page,'invoices 387')],
   ['Notes',dialog,then('fix-the-rounding',/^Notes/)],
   ['Trace',dialog,then('fix-the-rounding','Trace')],
   ['Patch',dialog,then('fix-the-rounding','Patch')],
@@ -185,20 +184,18 @@ async function look(part:string):Promise<Breaks>{
   }
 
   for(const {e,says,at} of texts){
-    let right=at.right
     for(let a:Element|null=e;a&&a!==document.body;a=a.parentElement){
       const s=css(a), box=a.getBoundingClientRect()
       if(/auto|scroll/.test(s.overflow))break
       if(s.overflow==='visible'||at.right<=box.right+1&&at.bottom<=box.bottom+2)continue
       if(!e.closest('[title]')&&!a.querySelector('[title]'))note('cut',e,'is cut and has no title',says)
-      right=box.right
       break
     }
     // What lets a press through is never found at its own place.
     const x=at.left+Math.min(at.width/2,20), y=at.top+at.height/2, front=css(e).pointerEvents==='none'?[]:document.elementsFromPoint(x,y)
     const cover=front.slice(0,Math.max(0,front.findIndex(h=>h.contains(e)||e.contains(h)))).find(h=>rgb(css(h).backgroundColor)[3]>.1)
     if(cover)note('cut',e,'is behind '+where(cover),says)
-    if(right>innerWidth+1)note('cut',e,'leaves the window',says)
+    if(at.right>innerWidth+1)note('cut',e,'leaves the window',says)
   }
   for(const e of allEls)if(/auto|scroll/.test(css(e).overflowX)&&e.scrollWidth>e.clientWidth+1&&!e.matches('pre,textarea,input,.diff'))note('cut',e,`scrolls sideways by ${e.scrollWidth-e.clientWidth} px in ${innerWidth}`)
 

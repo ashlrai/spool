@@ -119,7 +119,7 @@ test('launch hosts, execution targets and shared slots stay distinct on the map 
   await page.setViewportSize({width:840,height:650})
   await page.clock.install()
   const {calls,errors,spot,sheet,row,open,close}=await boot(page)
-  await expect(page.getByText('2 agents on 1 computer and 1 agent in the cloud. 3 ready.')).toBeVisible()
+  await expect(page.getByText(/3 agents on 2 computers\. 3 ready\./)).toBeVisible()
   await expect(spot(/^This computer, 2 agents/)).toBeVisible()
   await expect(spot(/^Studio, 1 agent/)).toBeVisible()
   await expect(spot(/^Hosted session · Example, on Studio, Ready/)).toBeVisible()
