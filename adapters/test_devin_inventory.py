@@ -322,6 +322,28 @@ class DevinCatalogTests(unittest.TestCase):
             self.assertEqual(devin.newest(report, "swe-high"), "swe-100-high")
             self.assertEqual(calls, 100)
 
+    def test_eligible_skips_catalog_scan_for_ineligible_plan_or_model(self):
+        class CountingList(list):
+            def __init__(self, items):
+                super().__init__(items)
+                self.scans = 0
+
+            def __iter__(self):
+                self.scans += 1
+                return super().__iter__()
+
+        models = [model(f"swe-{i}-high") for i in range(1, 51)]
+        report = devin.project(payload(family("swe", *models)), "free")
+        report["families"] = CountingList(report["families"])
+        self.assertFalse(devin.eligible(report, "swe-1-high", None))
+        report["plan"] = "max"
+        self.assertFalse(devin.eligible(report, "gpt-6.2", None))
+        self.assertFalse(devin.eligible(report, "glm-5.3", "glm-5.4"))
+        self.assertFalse(devin.eligible(report, "glm-latest", "glm-latest"))
+        self.assertEqual(report["families"].scans, 0)
+        self.assertTrue(devin.eligible(report, "swe-1-high", None))
+        self.assertEqual(report["families"].scans, 1)
+
 
 class DevinCommandTests(unittest.TestCase):
     def setUp(self):

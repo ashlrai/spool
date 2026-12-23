@@ -120,6 +120,11 @@ def preview_uid(uid):
 
 
 def eligible(report, uid, preview):
+    if preview is None:
+        if not included(report["plan"], uid, "free"):
+            return False
+    elif uid != preview or not preview_uid(uid) or report["plan"] not in INCLUDED_PLANS:
+        return False
     matches = [
         (family["id"], tier)
         for family in report["families"]
@@ -128,14 +133,7 @@ def eligible(report, uid, preview):
     ]
     if len(matches) != 1 or matches[0][1] != "free":
         return False
-    if preview is None:
-        return included(report["plan"], uid, "free")
-    return (
-        uid == preview
-        and preview_uid(uid)
-        and report["plan"] in INCLUDED_PLANS
-        and not re.match(r"swe(?:$|[._-])", matches[0][0])
-    )
+    return preview is None or not re.match(r"swe(?:$|[._-])", matches[0][0])
 
 
 def inventory(included_only=False):
