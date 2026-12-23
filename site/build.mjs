@@ -117,7 +117,7 @@ function toHtml(file) {
         : `<h${block.level} id="${name}"><a href="#${name}">${line(block.text)}</a></h${block.level}>`
     }
     if (block.type === 'paragraph') return `<p>${line(block.text)}</p>`
-    if (block.type === 'code') return `<div class="${!block.info || block.info === 'sh' ? 'copy' : 'code'}"><pre><code>${safe(block.text)}</code></pre></div>`
+    if (block.type === 'code') return `<div class="${!block.info || block.info === 'sh' ? 'copy"><pre' : 'code"><pre tabindex="0"'}><code>${safe(block.text)}</code></pre></div>`
     if (block.type === 'quote') return `<blockquote>${html(block.blocks)}</blockquote>`
     if (block.type === 'table') return `<div class="scroll"><table><thead>${row(block.rows[0], 'th scope="col"')}</thead><tbody>${block.rows.slice(1).map(cells => row(cells, 'td')).join('')}</tbody></table></div>`
     if (block.type === 'list') {

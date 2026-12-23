@@ -104,7 +104,8 @@ Who can do the work, and whose account pays. `spool init`
 - A **group** is one account. `billing` is `local`, `subscription`, `credit` or
   `api`. `slots` says how many calls may run at once and `limit` how many units
   it may spend in all. The limit does not start over with a new week. `windows`
-  names the [limits that do](usage.md#limits-of-your-own). `expires_at` ends it.
+  names the [limits that do](usage.md#limits-of-your-own). `expires_at` ends it. With
+  `"spare": false`, a local model gets jobs [like a plan](all-in.md#models-of-your-own).
 - A **resource** is one worker. It gets `PATH`, [a temp folder of its
   own](storage.md#what-no-longer-piles-up) and the variables that `env` lists by name. All
   others are withheld. `host` runs it on [another computer](three-macs.md). `apps`
@@ -126,7 +127,8 @@ Who gets a job? `--action ID` names it. `--policy FILE` picks by family,
 until `pool.json` changes. `--planner` asks the program under `planner` in the pool,
 which reads `family` and `goal` and answers `{"action": "ID"}`. None of these goes
 with `--all-in`. Otherwise Spool takes the plan whose limit starts over first,
-then the default, then the cheapest. A choice you made is never replaced.
+then the default, then the cheapest. A [local model](all-in.md#models-of-your-own) only
+gets small jobs and what no plan can take. A choice you made is never replaced.
 
 ## Settle an uncertain call
 
