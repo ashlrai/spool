@@ -220,6 +220,20 @@ class SourceTests(unittest.TestCase):
             Builder.copy_cache(cached, self.output / "cached.tar")
         self.assertFalse((self.output / "cached.tar").exists())
 
+    @unittest.skipUnless(os.name == "posix", "symlinks")
+    def test_a_cache_reached_through_a_linked_folder_is_still_copied(self):
+        home, disk = self.root / "operator", self.root / "disk"
+        disk.mkdir()
+        (disk / "cached.tar").write_bytes(b"cache")
+        home.symlink_to(disk, target_is_directory=True)
+        Builder.copy_cache(home / "cached.tar", self.output / "cached.tar")
+        self.assertEqual((self.output / "cached.tar").read_bytes(), b"cache")
+        Builder.copy_cache(home / "missing.tar", self.output / "missing.tar")
+        self.assertFalse((self.output / "missing.tar").exists())
+        (disk / "loop.tar").symlink_to(disk / "loop.tar")
+        with self.assertRaisesRegex(Stop, "unsafe_dependency_cache"):
+            Builder.copy_cache(home / "loop.tar", self.output / "loop.tar")
+
     def test_copy_cache_stats_each_source_file_once(self):
         home = self.root / "operator"
         home.mkdir()
