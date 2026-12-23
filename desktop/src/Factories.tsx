@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Boxes, Check, ChevronRight, FolderOpen, Layers3, Pencil, X } from 'lucide-react'
 import { count, displayName, elapsed, meterName, workerName } from './model'
 import { Dot, IconButton, Mark, Modal, RadioItem, Spin } from './ui'
+import { UpdateFor } from './Renewal'
 import { Wordmark } from './Spools'
 import type { App } from './useSpool'
 import type { Barred, Changed, FactoryRow } from './types'
@@ -54,6 +55,7 @@ export function Notices({app}:{app:App}){
     {barred&&<div className="notice warn" role="status"><p><b>{reason(barred)[0]}.</b> {reason(barred)[1]}</p>
       <PrivacySettings app={app}/><IconButton icon={X} text="Dismiss" run={app.forgetBarred}/></div>}
     {readError&&<button className="noticeRow warn" onClick={app.choose}>{readError} Choose pool<ChevronRight size={16}/></button>}
+    <UpdateFor app={app} why={readError}/>
     {changed&&<div className="notice warn" role="status">
       <p title={session?.file}><b>The pool file changed since you allowed it, so you can only look for now.</b> {differences(changed)}</p>
       <button className="btn" disabled={app.pendingOp} onClick={app.allow}>Allow this version</button></div>}
