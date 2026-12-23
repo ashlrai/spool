@@ -25,6 +25,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 import time
@@ -72,6 +73,14 @@ ERRORS = {
 def require(ok):
     if not ok:
         raise ValueError()
+
+
+def regular_file(path):
+    # lstat so a symlink cannot pass as a regular file beside this adapter.
+    try:
+        return stat.S_ISREG(path.lstat().st_mode)
+    except OSError:
+        return False
 
 
 def read_rows():
@@ -206,7 +215,7 @@ def main(argv):
                 message = "No reading. The mode is not one listed in --help."
                 raise ValueError()
         else:
-            if sys.platform != "darwin" or HELPER.is_symlink() or not HELPER.is_file():
+            if sys.platform != "darwin" or not regular_file(HELPER):
                 message = "No display reading. It needs macOS and desktop.swift beside this adapter. See --help."
                 raise ValueError()
             message = "No display reading. Check Devin's focused Usage & limits panel and --help."

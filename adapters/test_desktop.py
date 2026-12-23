@@ -289,6 +289,30 @@ class DesktopTests(unittest.TestCase):
         self.tools.assert_not_called()
         self.launch.assert_not_called()
 
+    def test_panel_reads_helper_status_once(self):
+        reads = []
+        real_stat, real_lstat = Path.stat, Path.lstat
+        depth = {"n": 0}
+
+        def note(kind, real, path, args, kwargs):
+            if os.fspath(path) == os.fspath(desktop.HELPER) and depth["n"] == 0:
+                reads.append(kind)
+            depth["n"] += 1
+            try:
+                return real(path, *args, **kwargs)
+            finally:
+                depth["n"] -= 1
+
+        weekly = {"remaining_bps": 6300, "reset_hint": "Resets in 4 days"}
+        with patch.object(
+            Path, "stat", lambda path, *args, **kwargs: note("stat", real_stat, path, args, kwargs)
+        ), patch.object(
+            Path, "lstat", lambda path, *args, **kwargs: note("lstat", real_lstat, path, args, kwargs)
+        ):
+            self.display([WEEK], {"weekly": weekly})
+            self.display([WEEK], {"weekly": weekly})
+        self.assertEqual(reads, ["lstat", "lstat"])
+
     def test_help_flags_print_usage_without_launching(self):
         for argv in (["--help"], ["-h"], ["devin", "--help"], ["devin", "-h"]):
             out, err = io.StringIO(), io.StringIO()
