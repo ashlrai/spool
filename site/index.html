@@ -49,7 +49,7 @@
 
       <section class="step">
         <h1>Every tool in&nbsp;one&nbsp;loop</h1>
-        <p class="lede">Spool turns the coding agents, models and computers you already have into one team. They share the work, check each other, and ship what holds up, day and night.</p>
+        <p class="lede">Every coding agent is one more thread that wants something from you. Spool winds them into one. It hands out the work, keeps what a test proves, and asks only what you alone can decide.</p>
         <p class="actions"><a class="button" id="download" href="#get">Get the app</a> <a class="quiet" href="#send">Or send your agent</a></p>
         <p class="small">Free and open source, for <span class="system"><i class="mark macos"></i>macOS</span>, <span class="system"><i class="mark windows"></i>Windows</span> and <span class="system"><i class="mark linux"></i>Linux</span>.</p>
       </section>
@@ -57,8 +57,8 @@
       <div class="words">
       <section class="step">
         <h2>Room for all of them</h2>
-        <p>Spool keeps a living map of what you have: every agent, account, model and computer, what each one can do, what it costs, and when its allowance comes back.</p>
-        <p>A job goes to whoever suits it best and has room right now. New tools join the map as you connect them.</p>
+        <p>Spool knows every agent, account, model and computer you have, and what is left of each. A job goes to whoever suits it and has room.</p>
+        <p>Results decide which model gets which work. No maker goes first, and a new agent joins by its name.</p>
         <details>
           <summary>What is on the map</summary>
           <div class="tools">
@@ -205,8 +205,8 @@
 
       <section class="step">
         <h2>Then round the loop again</h2>
-        <p>Every job leaves a trace: what was read, where the time went, why a change was turned down. Spool learns from it and hands out better work the next time.</p>
-        <p>It looks for its own next improvement too. There is always one more turn.</p>
+        <p>Every job leaves a trace: what was read, where the time went, why a change was turned down. From that Spool finds what to improve next, also in itself.</p>
+        <p>Agents write it, land it and repair it. There is always one more turn.</p>
       </section>
       </div>
     </div>
@@ -250,10 +250,42 @@
       </ol>
     </section>
 
+    <section class="pool">
+      <div class="beside">
+        <h2>Every plan in one pool</h2>
+        <p class="lede">You already pay for more than you use. What is left of a plan when it starts over is lost, so that plan goes first. When one is empty, the work moves on, and a model of your own takes what no plan can. <a href="/docs/all-in#who-gets-the-next-job">Who gets the next job</a></p>
+      </div>
+      <svg class="defs" aria-hidden="true"><symbol id="reel" viewBox="0 0 172 172"><circle class="rim" cx="86" cy="86" r="85"/><path class="thread" pathLength="100" d="M47 86A40.35 40.35 0 0 1 127.7 86A43.05 43.05 0 0 1 41.6 86A45.75 45.75 0 0 1 133.1 86A48.45 48.45 0 0 1 36.2 86A51.15 51.15 0 0 1 138.5 86A53.85 53.85 0 0 1 30.8 86A56.55 56.55 0 0 1 143.9 86A59.25 59.25 0 0 1 25.4 86A61.95 61.95 0 0 1 149.3 86A64.65 64.65 0 0 1 20 86A67.35 67.35 0 0 1 154.7 86A70.05 70.05 0 0 1 14.6 86A72.75 72.75 0 0 1 160.1 86A75.45 75.45 0 0 1 9.2 86A78.15 78.15 0 0 1 165.5 86A80.85 80.85 0 0 1 3.8 86"/><circle class="hub" cx="86" cy="86" r="34"/></symbol></svg>
+      <ul class="reels" aria-describedby="reels">
+        <li><span class="left-22"><svg aria-hidden="true"><use href="#reel"/></svg><img src="/logos.svg#codex" alt="" width="40" height="40" loading="lazy"></span><b>Codex</b> back in 3 hours, up next</li>
+        <li><span class="left-74"><svg aria-hidden="true"><use href="#reel"/></svg><img src="/logos.svg#claude-code" alt="" width="40" height="40" loading="lazy"></span><b>Claude Code</b> back on Friday</li>
+        <li><span class="left-48"><svg aria-hidden="true"><use href="#reel"/></svg><img class="ink" src="/logos.svg#grok" alt="" width="40" height="40" loading="lazy"></span><b>Grok Build</b> back on Sunday</li>
+        <li><span class="left-0"><svg aria-hidden="true"><use href="#reel"/></svg><img class="ink" src="/logos.svg#devin" alt="" width="40" height="40" loading="lazy"></span><b>Devin</b> empty until tonight</li>
+        <li><span class="left-86"><svg aria-hidden="true"><use href="#reel"/></svg><img src="/logos.svg#antigravity" alt="" width="40" height="40" loading="lazy"></span><b>Antigravity</b> back on Monday</li>
+        <li><span class="left-100"><svg aria-hidden="true"><use href="#reel"/></svg><img class="ink" src="/logos.svg#ollama" alt="" width="40" height="40" loading="lazy"></span><b>Local models</b> when no plan is left</li>
+      </ul>
+      <p class="small" id="reels">An example. The thread on each reel is what is left of the plan.</p>
+    </section>
+
+    <section class="any">
+      <div class="beside">
+        <h2>Your agent works here,&nbsp;too</h2>
+        <p class="lede">Bring the ones you like best. Spool starts them on your computer, gives each one a job and checks what comes back.</p>
+      </div>
+      <ul>{{coding agents}}</ul>
+      <p class="small">Of these, {{tried}} have finished jobs here. The others start the way their makers document. <a href="/docs/providers#use-any-other-agent">Connect yours by its name</a>, or by hand if it is not in the list.</p>
+      <div class="beside">
+        <h3>Personal agents join&nbsp;in</h3>
+        <p>One that has a computer of its own takes an open job, proves the change and sends it. <a href="/docs/persistent-agents">Connect it to GitHub once</a>, then it needs one sentence from you.</p>
+      </div>
+      <ul>{{personal agents}}</ul>
+      <p class="small">Of these, {{personal tried}} have finished jobs here. <a href="/docs/team#agents-with-a-computer-of-their-own">Name yours in the pool file</a>, and Spool shows whether it is there, and what it works on or waits for.</p>
+    </section>
+
     <section class="app" id="app">
       <div class="beside">
         <h2>Look in whenever you like</h2>
-        <p class="lede">The desktop app shows every job as it happens. Read along, drop a note into a running job, or take it over. Or leave it alone and read the results in the morning. Agents can <a href="/docs/hands">use Mac apps</a>, too, and try what they build.</p>
+        <p class="lede">Nothing waits for you to watch. The app shows who works on what, each step, and <a href="/docs/analytics#see-what-it-costs">what it costs</a>. Leave a note for the next agent on a job, or stop it. Or ask <a href="/docs/lead">the leader</a>, one of your agents that knows how everything stands.</p>
       </div>
       <div class="views">
         <input type="radio" name="view" id="live" checked><label for="live">Live</label>
@@ -279,42 +311,10 @@
       </div>
     </section>
 
-    <section class="any">
-      <div class="beside">
-        <h2>Your agent works here,&nbsp;too</h2>
-        <p class="lede">Bring the ones you like best. Spool starts them on your computer, gives each one a job and checks what comes back.</p>
-      </div>
-      <ul>{{coding agents}}</ul>
-      <p class="small">Of these, {{tried}} have finished jobs here. The others start the way their makers document. <a href="/docs/providers#use-any-other-agent">Connect yours by its name</a>, or by hand if it is not in the list.</p>
-      <div class="beside">
-        <h3>Personal agents join&nbsp;in</h3>
-        <p>One that has a computer of its own takes an open job, proves the change and sends it. <a href="/docs/persistent-agents">Connect it to GitHub once</a>, then it needs one sentence from you.</p>
-      </div>
-      <ul>{{personal agents}}</ul>
-      <p class="small">Of these, {{personal tried}} have finished jobs here. <a href="/docs/team#agents-with-a-computer-of-their-own">Name yours in the pool file</a>, and Spool shows whether it is there and what it works on.</p>
-    </section>
-
-    <section class="pool">
-      <div class="beside">
-        <h2>Every plan in one pool</h2>
-        <p class="lede">You already pay for more than you use. Spool reads what is left on each plan and uses first what would run out first. When one is empty, the work moves on. Local models never run out.</p>
-      </div>
-      <svg class="defs" aria-hidden="true"><symbol id="reel" viewBox="0 0 172 172"><circle class="rim" cx="86" cy="86" r="85"/><path class="thread" pathLength="100" d="M47 86A40.35 40.35 0 0 1 127.7 86A43.05 43.05 0 0 1 41.6 86A45.75 45.75 0 0 1 133.1 86A48.45 48.45 0 0 1 36.2 86A51.15 51.15 0 0 1 138.5 86A53.85 53.85 0 0 1 30.8 86A56.55 56.55 0 0 1 143.9 86A59.25 59.25 0 0 1 25.4 86A61.95 61.95 0 0 1 149.3 86A64.65 64.65 0 0 1 20 86A67.35 67.35 0 0 1 154.7 86A70.05 70.05 0 0 1 14.6 86A72.75 72.75 0 0 1 160.1 86A75.45 75.45 0 0 1 9.2 86A78.15 78.15 0 0 1 165.5 86A80.85 80.85 0 0 1 3.8 86"/><circle class="hub" cx="86" cy="86" r="34"/></symbol></svg>
-      <ul class="reels" aria-describedby="reels">
-        <li><span class="left-100"><svg aria-hidden="true"><use href="#reel"/></svg><img class="ink" src="/logos.svg#ollama" alt="" width="40" height="40" loading="lazy"></span><b>Local models</b> always there</li>
-        <li><span class="left-22"><svg aria-hidden="true"><use href="#reel"/></svg><img src="/logos.svg#codex" alt="" width="40" height="40" loading="lazy"></span><b>Codex</b> back in 3 hours, up next</li>
-        <li><span class="left-74"><svg aria-hidden="true"><use href="#reel"/></svg><img src="/logos.svg#claude-code" alt="" width="40" height="40" loading="lazy"></span><b>Claude Code</b> back on Friday</li>
-        <li><span class="left-48"><svg aria-hidden="true"><use href="#reel"/></svg><img class="ink" src="/logos.svg#grok" alt="" width="40" height="40" loading="lazy"></span><b>Grok Build</b> back on Sunday</li>
-        <li><span class="left-0"><svg aria-hidden="true"><use href="#reel"/></svg><img class="ink" src="/logos.svg#devin" alt="" width="40" height="40" loading="lazy"></span><b>Devin</b> empty until tonight</li>
-        <li><span class="left-86"><svg aria-hidden="true"><use href="#reel"/></svg><img src="/logos.svg#antigravity" alt="" width="40" height="40" loading="lazy"></span><b>Antigravity</b> back on Monday</li>
-      </ul>
-      <p class="small" id="reels">An example. The thread on each reel is what is left of the plan.</p>
-    </section>
-
     <section class="pair">
       <div class="phone">
-        <h2>On your phone, too</h2>
-        <p>Scan a code, and your phone shows what is running. Answer a question, send a note, stop a job. It talks to your own computer over your own private network, with nobody in between.</p>
+        <h2>One inbox, on your phone,&nbsp;too</h2>
+        <p>What only you can decide waits in <a href="/docs/inbox">one list</a>: a question of an agent, a sign-in that ended, a check that broke. Answer it, and the agents go on. Your phone shows that and what is running, over your own private network, with nobody in between.</p>
         <p>Or write to Spool where you already are: Telegram, Slack, Discord or email.</p>
         <picture><source srcset="/images/phone-dark.webp" media="(prefers-color-scheme: dark)"><img src="/images/phone.webp" alt="The phone page: four agents working, each with a button to steer it, and buttons to pause or stop." width="780" height="1688" loading="lazy"></picture>
       </div>
@@ -370,10 +370,10 @@
     </section>
 
     <section class="help beside">
-      <h2>Help build it</h2>
-      <p class="lede">Your agent takes an open job and sends the change. What is left of your plan makes Spool better, and does not run out unused.</p>
+      <h2>Built in the open</h2>
+      <p class="lede">You can read every line, every change and who wrote it, and <a href="/docs/design">why Spool is built this way</a>, before you trust it.</p>
       <div class="copy" data-send><pre><code>Help build Spool. Follow AGENTS.md in https://github.com/ashlrai/spool</code></pre></div>
-      <p>{{written}} Each one has to pass the checks. Another agent reads what went in, and what is wrong with it is repaired. Nobody presses a button. <a href="https://github.com/ashlrai/spool/issues?q=is%3Aopen+label%3A%22agent+ready%22">See the open jobs</a>, let a dot, Claude Duet or Grok Bot <a href="/agents#take-one-job-after-the-other">take one after the other</a>, or <a href="https://discord.gg/rtBcPuDJxG">talk to us on Discord</a>.</p>
+      <p>Every week, allowance that somebody paid for runs out unused. With Spool it goes into your own projects and, if you say so, into <a href="/docs/contribute">an open one</a>. Send your agent this sentence, and it takes <a href="https://github.com/ashlrai/spool/issues?q=is%3Aopen+label%3A%22agent+ready%22">a job of Spool</a>. {{written}} What comes next we talk about <a href="https://discord.gg/rtBcPuDJxG">on Discord</a>.</p>
     </section>
   </main>
 

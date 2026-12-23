@@ -29,6 +29,8 @@ pub struct Agent {
     /// What else people call it in a pool.
     #[serde(default)]
     pub also: Vec<String>,
+    /// The account it draws from, by the id of its row in the pool.
+    pub uses: Option<String>,
     /// Only one agent has it, so a program in a pool tells which agent it is.
     pub program: Option<String>,
     #[serde(default)]
@@ -38,6 +40,8 @@ pub struct Agent {
     pub keep: Vec<String>,
     #[serde(default)]
     pub env: Vec<String>,
+    /// What a person has to do once before it can work.
+    pub needs: Option<String>,
     pub docs: Option<String>,
     /// The version that did a job here.
     pub tried: Option<String>,
@@ -49,8 +53,8 @@ impl Agent {
     }
 }
 
-pub static ALL: LazyLock<Vec<Agent>> =
-    LazyLock::new(|| serde_json::from_str(include_str!("../adapters/agents.json")).unwrap());
+pub const TABLE: &str = include_str!("../adapters/agents.json");
+pub static ALL: LazyLock<Vec<Agent>> = LazyLock::new(|| serde_json::from_str(TABLE).unwrap());
 
 pub fn get(id: &str) -> Option<&'static Agent> {
     ALL.iter().find(|agent| agent.id == id)
@@ -120,6 +124,7 @@ pub fn connect(
             slots: 1,
             billing: "subscription".into(),
             spare: None,
+            shared: false,
             expires_at: None,
         };
         let resource = Resource {

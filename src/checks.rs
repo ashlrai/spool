@@ -24,13 +24,18 @@ use std::{
 
 mod away;
 mod draft;
-pub(crate) use away::serve;
+pub(crate) use away::{elsewhere, serve};
 
 pub(crate) const FILE: &str = "checks.json";
 const DAY: u64 = 86_400;
 /// Seconds for one of many tests in a quick look.
 const BRIEF: u64 = if cfg!(test) { 1 } else { 15 };
 const NAME: &str = "{name}";
+/// Written into what `first` made: what it was made from.
+const NOTE: &str = ".spool-first";
+/// These can be used in another folder than the one they were installed in. A
+/// Python environment, for one, cannot.
+const PACKAGES: &str = "node_modules";
 
 #[derive(clap::Args)]
 pub struct Options {
@@ -149,6 +154,11 @@ struct Group {
     /// A build the whole group shares. It runs once, before the checks.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     first: Vec<String>,
+    /// The files that `first` is made from, such as the lock file of a package
+    /// manager. As long as these and the `tools` stay the same, what is in `keep`
+    /// is used again and `first` does not run.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    first_needs: Vec<String>,
     /// Build output to keep between runs, such as `target`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     keep: Vec<String>,
@@ -228,6 +238,7 @@ impl Group {
     fn shares(&self, other: &Self) -> bool {
         self.built()
             && self.first == other.first
+            && self.first_needs == other.first_needs
             && self.keep == other.keep
             && self.needs == other.needs
     }
@@ -274,6 +285,11 @@ impl Plan {
                     && g.keep.iter().all(|k| source_path(k))
                     && g.each.as_ref().is_none_or(|e| e.matches(NAME).count() == 1),
                 "group {} needs a command, the files it uses, and one {NAME} in `each`",
+                g.id
+            );
+            ensure!(
+                g.first_needs.is_empty() || !g.first.is_empty() && !g.keep.is_empty(),
+                "group {} names files in `first_needs`, so it needs a command in `first` and what that makes in `keep`",
                 g.id
             );
             ensure!(
@@ -367,6 +383,28 @@ impl Source<'_> {
         Ok(missing.map(str::to_owned).collect())
     }
 
+    /// These files of a commit with others in place of some of them. Each has its
+    /// name in the project and the place where it lies now.
+    pub(crate) fn with(&self, files: &Files, own: &BTreeMap<String, PathBuf>) -> Result<Files> {
+        fs::create_dir_all(self.memory.join("objects"))?;
+        let mut paths = String::new();
+        for (name, at) in own {
+            ensure!(source_path(name), "unsupported file name: {name}");
+            let at = transport::for_git(at);
+            paths += at.to_str().context("expected a UTF-8 path")?;
+            paths.push('\n');
+        }
+        let args = ["hash-object", "-w", "--no-filters", "--stdin-paths"];
+        let ids = String::from_utf8(self.git(&args, paths.as_bytes(), 1 << 20)?)?;
+        ensure!(ids.lines().count() == own.len(), "unsupported file name");
+        let mut all = files.clone();
+        for (name, id) in own.keys().zip(ids.lines()) {
+            let file = all.entry(name.clone());
+            file.or_insert((String::new(), "100644".into())).0 = id.into();
+        }
+        Ok(all)
+    }
+
     /// Contents on their way to another computer, as Git sends them.
     fn pack(&self, ids: &[String]) -> Result<Vec<u8>> {
         if ids.is_empty() {
@@ -410,13 +448,7 @@ impl Source<'_> {
 
     /// Make a folder hold exactly these files. Files already right are left
     /// alone, so a build tool sees only what really changed.
-    fn lay(
-        &self,
-        dir: &Path,
-        was: &Files,
-        files: &Files,
-        own: &BTreeMap<String, Vec<u8>>,
-    ) -> Result<()> {
+    fn lay(&self, dir: &Path, was: &Files, files: &Files) -> Result<()> {
         for path in was.keys().filter(|p| !files.contains_key(*p)) {
             let _ = fs::remove_file(dir.join(path));
         }
@@ -424,14 +456,13 @@ impl Source<'_> {
             .iter()
             .filter(|(path, id)| was.get(*path) != Some(id))
             .collect();
-        let stored = changed.iter().filter(|(path, _)| !own.contains_key(*path));
-        let bodies = self.contents(stored.map(|(_, id)| id.0.as_str()).collect())?;
+        let bodies = self.contents(changed.iter().map(|(_, id)| id.0.as_str()).collect())?;
         for (path, (id, mode)) in changed {
             ensure!(source_path(path), "unsupported file name: {path}");
             let to = dir.join(path);
             fs::create_dir_all(to.parent().context("missing parent")?)?;
             let _ = fs::remove_file(&to);
-            let body = own.get(path).unwrap_or_else(|| &bodies[id]);
+            let body = &bodies[id];
             #[cfg(unix)]
             if mode == "120000" {
                 use std::os::unix::ffi::OsStrExt;
@@ -487,7 +518,9 @@ fn stays_inside(root: &Path, link: &Path, target: &Path) -> bool {
 
 /// The files each file names. A name counts where it is written in full, or on
 /// a line that imports it. Missing one is safe: the check fails in its small
-/// folder and gets the whole set instead.
+/// folder and gets the whole set instead. A pattern such as `*.py` is different: a
+/// test that looks at all it finds passes without the file that is missing. So it
+/// names every file with that ending.
 type Links<'a> = HashMap<&'a str, BTreeSet<&'a str>>;
 
 pub(crate) fn links<'a>(among: &'a Files, text: &BTreeMap<String, Vec<u8>>) -> Links<'a> {
@@ -527,6 +560,13 @@ pub(crate) fn links<'a>(among: &'a Files, text: &BTreeMap<String, Vec<u8>>) -> L
             }
         }
         for line in String::from_utf8_lossy(body).lines() {
+            for end in line.split('*').skip(1) {
+                let end = end.split(|c| !part(c)).next().unwrap_or_default();
+                if end.starts_with('.') && end.ends_with(char::is_alphanumeric) {
+                    let found = among.keys().filter(|path| path.ends_with(end));
+                    near.extend(found.map(String::as_str));
+                }
+            }
             let start = line.trim_start();
             let import = ["import ", "from ", "mod ", "use ", "export ", "require"]
                 .iter()
@@ -666,7 +706,8 @@ fn reason(text: &str, most: usize) -> String {
 struct Room<'a> {
     source: Source<'a>,
     memory: &'a Path,
-    tools: Vec<String>,
+    /// Each tool that the plan names, and its version.
+    tools: Vec<(String, String)>,
 }
 
 /// The same folder or file in two places.
@@ -693,7 +734,8 @@ fn link(there: &Path, here: &Path) -> Result<()> {
 
 impl Room<'_> {
     fn key(&self, check: &Check, files: &Files) -> Result<String> {
-        self.key_of(&self.tools, check, files)
+        let tools: Vec<_> = self.tools.iter().map(|(_, said)| said.clone()).collect();
+        self.key_of(&tools, check, files)
     }
 
     /// The name of a pass that was earned with these tools, here or on another
@@ -752,12 +794,69 @@ impl Room<'_> {
         Ok(out.unwrap_or(false))
     }
 
-    /// What the group builds before its checks run.
-    fn first(&self, group: &Group, dir: &Path, own: &[&Check]) -> Result<bool> {
-        let (argv, env) = (&group.first, &group.env);
-        if argv.is_empty() {
+    /// What the group builds before its checks run. If it is still there, or
+    /// another folder of this project has it, nothing runs.
+    fn first(&self, group: &Group, files: &Files, dir: &Path, own: &[&Check]) -> Result<bool> {
+        if group.first.is_empty() {
             return Ok(true);
         }
+        let Some(made) = self.made(group, files)? else {
+            return self.build(group, dir, own);
+        };
+        let note = dir.join(&group.keep[0]).join(NOTE);
+        if fs::read_to_string(&note).is_ok_and(|was| was == made) {
+            return Ok(true);
+        }
+        // Whoever comes second waits here, and does not install the same again.
+        let shelf = Shelf::open(self.memory, group, &made)?;
+        if !shelf.as_ref().is_some_and(|shelf| shelf.fill(group, dir)) {
+            if !self.build(group, dir, own)? {
+                return Ok(false);
+            }
+            return self.hold(group, &made, dir, shelf).map(|()| true);
+        }
+        fs::write(&note, &made)?;
+        Ok(true)
+    }
+
+    /// What `first` just made in this folder is good until its files change.
+    fn hold(&self, group: &Group, made: &str, dir: &Path, shelf: Option<Shelf>) -> Result<()> {
+        if let Some(shelf) = shelf {
+            shelf.take(group, dir)?;
+        }
+        // Without anything to install there may be no folder.
+        let at = dir.join(&group.keep[0]);
+        fs::create_dir_all(&at)?;
+        Ok(fs::write(at.join(NOTE), made)?)
+    }
+
+    /// A name for what `first` makes of these files. Nothing if it has to run each time.
+    fn made(&self, group: &Group, files: &Files) -> Result<Option<String>> {
+        let from = select(files, &group.first_needs);
+        if from.is_empty() {
+            return Ok(None);
+        }
+        let place = (std::env::consts::OS, std::env::consts::ARCH);
+        let uses = |name: &String| name == "node" || *name == group.first[0];
+        let tools: Vec<_> = self.tools.iter().filter(|(name, _)| uses(name)).collect();
+        let how = (&group.first, &group.keep, &group.env);
+        hash(&("first-v1", place, tools, how, from)).map(Some)
+    }
+
+    /// A check failed. That can come from what `first` made, so it is made anew.
+    fn forget(&self, check: &Check, kept: Option<&Kept>) {
+        let (Some(keep), Some(kept)) = (check.build.and_then(|b| b.keep.first()), kept) else {
+            return;
+        };
+        let note = kept.dir.join(keep).join(NOTE);
+        if let Ok(made) = fs::read_to_string(&note) {
+            let _ = fs::remove_file(note);
+            let _ = fs::remove_file(Shelf::at(self.memory, &made).with_extension("json"));
+        }
+    }
+
+    fn build(&self, group: &Group, dir: &Path, own: &[&Check]) -> Result<bool> {
+        let (argv, env) = (&group.first, &group.env);
         let ids = own
             .iter()
             .map(|c| c.id.as_str())
@@ -776,7 +875,7 @@ impl Room<'_> {
     /// How much disk a group's build takes, as far as this computer knows.
     fn size(&self, group: &Group) -> u64 {
         let known = self.memory.join("built").join(&group.id).join("0.size");
-        read(&known).unwrap_or(3 << 30)
+        read(&known).unwrap_or(away::BUILD)
     }
 
     /// Where its group was built, or in a fresh folder with a few files and what
@@ -790,8 +889,7 @@ impl Room<'_> {
         let dir = crate::storage::Folder::new()?;
         // Without links on the way, as a real checkout would be.
         let path = dir.path().canonicalize()?;
-        self.source
-            .lay(&path, &Files::new(), files, &BTreeMap::new())?;
+        self.source.lay(&path, &Files::new(), files)?;
         if let (Some(kept), Some(build)) = (kept, check.build) {
             for name in build.keep.iter().filter(|n| kept.dir.join(n).exists()) {
                 link(&kept.dir.join(name), &path.join(name))?;
@@ -813,6 +911,77 @@ impl Room<'_> {
             .collect();
         self.memory.join("logs").join(name + ".log")
     }
+}
+
+/// Installed packages that every folder of this project can have. To install them
+/// takes a minute on a busy computer, and a copy of all of them a second.
+struct Shelf {
+    at: PathBuf,
+    _guard: File,
+}
+
+impl Shelf {
+    /// It looks like any other build, so it goes when nobody used it for two days.
+    fn at(memory: &Path, made: &str) -> PathBuf {
+        let name = format!("first-{}", &made[..made.len().min(16)]);
+        memory.join("built").join(name).join("0")
+    }
+
+    fn open(memory: &Path, group: &Group, made: &str) -> Result<Option<Self>> {
+        let moves = |k: &String| Path::new(k).ends_with(PACKAGES);
+        // Elsewhere a copy is no faster than to install them.
+        if !cfg!(target_os = "macos") || !group.keep.iter().all(moves) {
+            return Ok(None);
+        }
+        let at = Self::at(memory, made);
+        fs::create_dir_all(at.parent().context("missing parent")?)?;
+        let _guard = wait(&at.with_extension("lock"))?;
+        Ok(Some(Self { at, _guard }))
+    }
+
+    /// Put what is here into a folder. False if it has to be installed.
+    fn fill(&self, group: &Group, dir: &Path) -> bool {
+        // The list is written last, so what has one is whole. It also tells when this
+        // was last of use.
+        let list = self.at.with_extension("json");
+        list.exists()
+            && group.keep.iter().enumerate().all(|(n, name)| {
+                let (from, to) = (self.at.join(n.to_string()), dir.join(name));
+                (!to.exists() || fs::remove_dir_all(&to).is_ok())
+                    && to.parent().is_some_and(|at| fs::create_dir_all(at).is_ok())
+                    && twin(&from, &to)
+            })
+            && save(&list, &group.first).is_ok()
+    }
+
+    /// Keep what was just installed in a folder.
+    fn take(&self, group: &Group, dir: &Path) -> Result<()> {
+        // What is there may be from before a check failed with it.
+        let _ = Kept::remove(&self.at);
+        fs::create_dir_all(&self.at)?;
+        let mut all = group.keep.iter().enumerate();
+        if all.all(|(n, name)| twin(&dir.join(name), &self.at.join(n.to_string()))) {
+            save(&self.at.with_extension("json"), &group.first)?;
+        }
+        Ok(())
+    }
+}
+
+/// A folder once more, with all it holds. It is one step and takes no room until
+/// one of the two changes. False where the disk cannot do that.
+#[cfg(target_os = "macos")]
+fn twin(from: &Path, to: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let path = |path: &Path| std::ffi::CString::new(path.as_os_str().as_bytes());
+    let (Ok(from), Ok(to)) = (path(from), path(to)) else {
+        return false;
+    };
+    // SAFETY: both are texts that end with a zero and live until it returns.
+    unsafe { libc::clonefile(from.as_ptr(), to.as_ptr(), 0) == 0 }
+}
+#[cfg(not(target_os = "macos"))]
+fn twin(_: &Path, _: &Path) -> bool {
+    false
 }
 
 /// Bytes of all files in a folder and below.
@@ -924,29 +1093,14 @@ impl Kept {
         Ok(fs::remove_dir_all(dir)?)
     }
 
-    /// Hold these files, with the caller's own in place of some of them.
-    pub(crate) fn lay(
-        &mut self,
-        source: &Source,
-        files: &Files,
-        own: &BTreeMap<String, Vec<u8>>,
-    ) -> Result<()> {
+    pub(crate) fn lay(&mut self, source: &Source, files: &Files) -> Result<()> {
         // Interrupted halfway, the folder is laid out again from nothing.
         let _ = fs::remove_file(&self.list);
-        let mut now = files.clone();
-        for (path, body) in own {
-            ensure!(source_path(path), "unsupported file name: {path}");
-            let mode = files
-                .get(path)
-                .map_or_else(|| "100644".into(), |f| f.1.clone());
-            // Never mistaken for one of Git's own names.
-            now.insert(path.clone(), (format!("own-{}", hash(body)?), mode));
-        }
-        source.lay(&self.dir, &self.was, &now, own)?;
-        let stamps = now.keys().map(|p| (p, stamp(&self.dir.join(p))));
+        source.lay(&self.dir, &self.was, files)?;
+        let stamps = files.keys().map(|p| (p, stamp(&self.dir.join(p))));
         let laid: BTreeMap<_, _> = stamps.collect();
-        save(&self.list, &(&now, laid))?;
-        self.was = now;
+        save(&self.list, &(files, laid))?;
+        self.was = files.clone();
         Ok(())
     }
 
@@ -1222,12 +1376,16 @@ fn run_on(
     });
     let (mut tools, mut missing) = (vec![], BTreeSet::new());
     for tool in &plan.tools {
-        match version(tool, &source.repo) {
-            Some(said) => tools.push(said),
+        let said = match version(tool, &source.repo) {
+            Some(said) => said,
             // The other computer knows that, and wants what works without it.
-            None if hear.is_some() => tools.push(String::new()),
-            None => _ = missing.insert(lacks(tool)),
-        }
+            None if hear.is_some() => String::new(),
+            None => {
+                missing.insert(lacks(tool));
+                continue;
+            }
+        };
+        tools.push((tool[0].clone(), said));
     }
     if !choice.list {
         let first = chosen.iter().filter_map(|g| Some(&plan.builder(g)?.first));
@@ -1441,6 +1599,9 @@ fn run_on(
                     let done: Result<(Vec<Outcome>, Vec<Task>)> = match task {
                         Task::Check(check, kept) => one(check, kept.as_deref()).map(|o| {
                             if o.passed || hear.is_some() {
+                                if !o.passed {
+                                    room.forget(check, kept.as_deref());
+                                }
                                 (vec![o], vec![])
                             } else if light && o.late {
                                 (vec![], vec![])
@@ -1448,7 +1609,10 @@ fn run_on(
                                 (vec![], vec![Task::Again(check, kept, o)])
                             }
                         }),
-                        Task::Again(_, _, outcome) if many => Ok((vec![outcome], vec![])),
+                        Task::Again(check, kept, outcome) if many => {
+                            room.forget(check, kept.as_deref());
+                            Ok((vec![outcome], vec![]))
+                        }
                         Task::Again(check, kept, mut outcome) => (|| {
                             outcome.first = Some(tail(&outcome.log));
                             let all = check.all.as_ref().unwrap_or(&check.files);
@@ -1459,6 +1623,9 @@ fn run_on(
                             };
                             (outcome.passed, outcome.late) =
                                 run(check, all, kept.as_deref(), limit)?;
+                            if !outcome.passed {
+                                room.forget(check, kept.as_deref());
+                            }
                             let counts = !(light && outcome.late);
                             Ok((counts.then_some(outcome).into_iter().collect(), vec![]))
                         })(),
@@ -1469,8 +1636,8 @@ fn run_on(
                                 files.extend(check.base.as_ref().unwrap_or(&check.files).clone());
                             }
                             let mut kept = Kept::take(memory, &group.id, &group.keep)?;
-                            kept.lay(&room.source, &files, &BTreeMap::new())?;
-                            if room.first(group, &kept.dir, &own)? {
+                            kept.lay(&room.source, &files)?;
+                            if room.first(group, &files, &kept.dir, &own)? {
                                 let seconds = began.elapsed().as_secs();
                                 let row = json!({"id":group.id,"seconds":seconds});
                                 builds.lock().expect("builds").push(row);
@@ -1962,6 +2129,8 @@ mod tests {
             ("kit/__init__.py", ""),
             ("kit/part.py", ""),
             ("kit/other.py", ""),
+            ("test_e.py", "ALL = HERE.glob('*.sh')\nTEXT = r'(.*?)*.'\n"),
+            ("new.sh", ""),
         ];
         let files: Files = body
             .map(|(p, _)| (p.into(), (p.into(), String::new())))
@@ -1983,6 +2152,9 @@ mod tests {
         // A package goes by its folder.
         let own = ["conftest.py", "kit/__init__.py", "kit/part.py", "test_d.py"];
         assert_eq!(found("test_d.py"), own);
+        // Nobody names `new.sh`, and without it that test would pass.
+        let own = ["conftest.py", "deep.py", "new.sh", "test_e.py", "tool.sh"];
+        assert_eq!(found("test_e.py"), own);
     }
 
     #[test]

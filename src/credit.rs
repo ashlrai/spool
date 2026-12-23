@@ -96,7 +96,16 @@ impl Credit {
 
     /// Of ten thousand.
     pub(crate) fn share(&self) -> u16 {
-        (u128::from(self.left) * 10_000 / u128::from(self.of.max(1))) as u16
+        self.part(self.left)
+    }
+
+    /// The same with what calls hold that still run. Most of that comes back.
+    pub(crate) fn unspent(&self) -> u16 {
+        self.part(self.left + self.held)
+    }
+
+    fn part(&self, n: u64) -> u16 {
+        (u128::from(n) * 10_000 / u128::from(self.of.max(1))).min(10_000) as u16
     }
 
     /// Takes the most that the next call can cost. What it did not need comes back.

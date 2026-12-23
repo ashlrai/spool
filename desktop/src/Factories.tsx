@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Boxes, Check, ChevronRight, FolderOpen, Layers3, Pencil, X } from 'lucide-react'
 import { count, displayName, elapsed, meterName, workerName } from './model'
 import { Dot, IconButton, Mark, Modal, RadioItem, Spin } from './ui'
+import { UpdateFor } from './Renewal'
 import { Wordmark } from './Spools'
 import type { App } from './useSpool'
 import type { Barred, Changed, FactoryRow } from './types'
@@ -54,6 +55,7 @@ export function Notices({app}:{app:App}){
     {barred&&<div className="notice warn" role="status"><p><b>{reason(barred)[0]}.</b> {reason(barred)[1]}</p>
       <PrivacySettings app={app}/><IconButton icon={X} text="Dismiss" run={app.forgetBarred}/></div>}
     {readError&&<button className="noticeRow warn" onClick={app.choose}>{readError} Choose pool<ChevronRight size={16}/></button>}
+    <UpdateFor app={app} why={readError}/>
     {changed&&<div className="notice warn" role="status">
       <p title={session?.file}><b>The pool file changed since you allowed it, so you can only look for now.</b> {differences(changed)}</p>
       <button className="btn" disabled={app.pendingOp} onClick={app.allow}>Allow this version</button></div>}
@@ -78,7 +80,7 @@ function doing({state,running,waiting,finished_at}:FactoryRow,now:number){
 function Row({app,row,rename}:{app:App;row:FactoryRow;rename:()=>void}){
   const name=displayName(row),Icon=row.open?Check:ChevronRight
   return <div className="radioItem factoryRow">
-    <Layers3 size={21}/>
+    <Layers3 size={20}/>
     <button title={row.pool} aria-current={row.open||undefined} disabled={app.pendingOp} onClick={()=>row.open?app.close():app.openFactory(row.id)}>
       <strong>{name}</strong><small><Dot tone={row.state==='working'?'good':/^(resting|unread)$/.test(row.state)?'dim':'warn'}/>{doing(row,app.now)}</small><small>{place(row.pool)}</small></button>
     <span><Icon size={16}/><IconButton icon={Pencil} text={'Rename '+name} run={rename}/></span>

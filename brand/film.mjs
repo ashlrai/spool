@@ -1,7 +1,6 @@
 // The page's scroll story as one moving picture for the README. It asks the page
 // for its four shapes and writes them down as an SVG, so it stays sharp at any
-// size, and a still for people who asked for less motion. The still is also what
-// shows where somebody shares a link to the site.
+// size, and a still for people who asked for less motion.
 // First run node site/build.mjs and serve site/out/, then: node brand/film.mjs http://127.0.0.1:4173/
 import { createRequire } from 'node:module'
 import { readFileSync, writeFileSync } from 'node:fs'
@@ -168,7 +167,4 @@ for (const [name, at] of [['story', 0], ['story-still', AT.loop[0] + 1]]) {
   writeFileSync(file(`docs/images/${name}.svg`), picture(false, at))
   writeFileSync(file(`docs/images/${name}-dark.svg`), picture(true, at))
 }
-await page.setContent(`<body style="margin:0">${picture(false, AT.loop[0] + 1)}</body>`)
-await page.waitForTimeout(600)
-await page.screenshot({ path: file('site/og.png').pathname })
 await browser.close()

@@ -185,6 +185,16 @@ pub(crate) fn again(state: &Path, place: &str) -> Result<()> {
     })
 }
 
+/// Whether nobody wants to hear anything at this time.
+pub(crate) fn silent(state: &Path) -> bool {
+    Book::load(state).is_ok_and(|book| book.tell.silent(now()))
+}
+
+/// The notice for all that waits, for somebody who asks for it.
+pub(crate) fn all(inbox: &Value) -> Value {
+    notice(&Tell::default().wanted(&rows(inbox, "entries")))
+}
+
 /// The notice for whatever waits right now, also when that is nothing any more.
 pub(crate) fn waits(state: &Path, inbox: &Value) -> Result<Value> {
     let entries = rows(inbox, "entries");
@@ -261,6 +271,7 @@ fn called(kind: &str) -> (&'static str, &'static str) {
         "credit" => ("a new credit", "new credits"),
         "page" => ("a page to read", "pages to read"),
         "disk" => ("a full disk", "full disks"),
+        "ends" => ("something that ends soon", "things that end soon"),
         "policy" => ("updates to approve", "updates to approve"),
         "install" => ("a new version of Spool", "new versions of Spool"),
         "pool" => ("a new pool file", "new pool files"),
@@ -340,23 +351,33 @@ fn notice(wanted: &[&Value]) -> Value {
         [] => "You hear of it here when something does.".into(),
         _ => format!("{body}. {held}").trim_end().into(),
     };
-    // One answer for all of them, as in the list.
-    let quick = |e: &Value| {
-        let all = rows(e, "answers");
-        let quick = |a: &&Value| a["away"] == true && QUICK.contains(&said(a, "id"));
-        let mut quick = all.iter().filter(quick);
-        quick
-            .next()
-            .map(|a| (said(a, "id").to_owned(), said(a, "label").to_owned()))
-    };
-    let answer = wanted.first().and_then(|e| quick(e));
-    let answer = answer.filter(|answer| wanted.iter().all(|e| quick(e).as_ref() == Some(answer)));
-    let answer = answer.map(|(id, label)| match wanted.len() {
-        1 => json!({"id":id,"label":label}),
-        all => json!({"id":id,"label":format!("{label}, all {all}")}),
+    // One answer for all that it lets go on, as in the list.
+    let mut quick: Vec<(String, String, Vec<&str>)> = vec![];
+    for entry in wanted {
+        let answers = rows(entry, "answers");
+        let mut fits = answers
+            .iter()
+            .filter(|a| a["away"] == true && QUICK.contains(&said(a, "id")));
+        let Some(answer) = fits.next() else { continue };
+        let (id, label) = (said(answer, "id"), said(answer, "label"));
+        match quick.iter_mut().find(|q| (&*q.0, &*q.1) == (id, label)) {
+            Some((.., ids)) => ids.push(said(entry, "id")),
+            None => quick.push((id.into(), label.into(), vec![said(entry, "id")])),
+        }
+    }
+    let answers = quick.iter().map(|(id, label, ids)| {
+        let label = match ids.len() {
+            1 => label.clone(),
+            all => format!("{label}, all {all}"),
+        };
+        json!({"id":id,"label":label,"ids":ids.join(",")})
     });
+    let answers: Vec<_> = answers.collect();
     let ids: Vec<_> = wanted.iter().map(|e| said(e, "id")).collect();
-    json!({"title":title,"body":body,"count":wanted.len(),"ids":ids.join(","),"answer":answer})
+    let ids = ids.join(",");
+    // A notification has one button, and that is for everything in it.
+    let answer = answers.first().filter(|answer| answer["ids"] == ids);
+    json!({"title":title,"body":body,"count":wanted.len(),"ids":ids,"answer":answer,"answers":answers})
 }
 
 #[cfg(test)]
@@ -420,6 +441,15 @@ mod tests {
         ] {
             assert_eq!(says(&entries), words);
         }
+        // A chat has room for each of several answers.
+        let mixed = [held(0), ask("leader", 0), ask("leader", 1)];
+        let notice = notice(&mixed.iter().collect::<Vec<_>>());
+        let answers = [
+            json!({"id":"retry","label":"Do retry","ids":"held-0"}),
+            json!({"id":"yourself","label":"Do yourself, all 2","ids":"question-0,question-1"}),
+        ];
+        assert_eq!(notice["answers"], json!(answers));
+        assert_eq!(notice["answer"], Value::Null);
     }
 
     #[test]

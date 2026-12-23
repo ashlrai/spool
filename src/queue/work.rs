@@ -26,7 +26,7 @@ use std::{
         mpsc,
     },
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 #[derive(clap::Args)]
@@ -252,7 +252,7 @@ impl Task {
         Ok(group.cloned())
     }
 
-    fn execute(self, queue: &Queue, pool: &Pool, options: &Options) -> Entry {
+    fn execute(self, queue: &Queue, pool: &Pool, options: &Options, limits: Map<u64>) -> Entry {
         let Self {
             mut mission,
             files,
@@ -265,7 +265,7 @@ impl Task {
         if !matches!(mission.family.split('-').next(), Some("improve" | "review")) {
             mission.last_time = crate::trace::last_time(queue.state, &entry.run, &mission, &files);
         }
-        mission.limits = outcomes::limits(queue.state, pool, &mission.family);
+        mission.limits = limits;
         let engine = Engine {
             state: queue.state,
             pool,
@@ -386,6 +386,9 @@ impl Queue<'_> {
             || current.units != new.units
         {
             save(&self.receipt(&old.id), new)?;
+            if new.status.finished() {
+                self.forget_active(&old.id)?;
+            }
         }
         Ok(true)
     }
@@ -586,6 +589,7 @@ fn prepare(
         let Ok(mut choice) = choose(ledger) else {
             let mut roomy = ledger.clone();
             roomy.pending.clear();
+            roomy.sessions.clear();
             if let Err(nobody) = choose(&roomy) {
                 roomy.full.clear();
                 let may = |id: &String| !ledger.off.contains(id) && engine.allowed(id).is_ok();
@@ -843,6 +847,7 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
         // concurrent with startup is ordered by the same admission lock.
         let _edit = queue.edit()?;
         let guard = lock(&queue.dir.join("worker.lock"))?;
+        queue.init_active()?;
         if queue.stopping()? {
             fs::remove_file(queue.dir.join("stop"))?;
         }
@@ -955,20 +960,65 @@ const OTHER_POOL: &str = "Some jobs are skipped, because the pool changed after 
 const POOL_CHANGED: &str =
     "pool changed, restart the queue. For jobs added before, undo the edit or use new IDs";
 
-// An editor can leave the file missing or cut off for a moment while it saves.
-fn check_pool(path: &Path, digest: &str) -> Result<()> {
-    let mut tries = 0;
-    let pool = loop {
-        match read::<Pool>(path) {
-            Err(_) if tries < 50 => {
-                tries += 1;
-                thread::sleep(Duration::from_millis(100));
+#[derive(PartialEq, Eq)]
+struct PoolStamp {
+    len: u64,
+    modified: SystemTime,
+    #[cfg(unix)]
+    identity: (u64, u64, i64, i64),
+}
+
+impl PoolStamp {
+    fn read(path: &Path) -> Option<Self> {
+        let meta = fs::metadata(path).ok()?;
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        Some(Self {
+            len: meta.len(),
+            modified: meta.modified().ok()?,
+            #[cfg(unix)]
+            identity: (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec()),
+        })
+    }
+}
+
+#[derive(Default)]
+struct PoolCheck(Option<PoolStamp>);
+
+impl PoolCheck {
+    fn check(&mut self, path: &Path, digest: &str) -> Result<()> {
+        let mut tries = 0;
+        loop {
+            let before = PoolStamp::read(path);
+            if before.is_some() && before == self.0 {
+                return Ok(());
             }
-            last => break last.context("cannot read the pool, repair it and restart the queue")?,
+            let read = read::<Pool>(path).and_then(|pool| {
+                let after = PoolStamp::read(path);
+                ensure!(
+                    before.is_none() || before == after,
+                    "pool changed while it was read"
+                );
+                Ok(pool)
+            });
+            match read {
+                Ok(pool) => {
+                    ensure!(hash(&pool)? == digest, POOL_CHANGED);
+                    self.0 = before;
+                    return Ok(());
+                }
+                // An editor can leave the file missing or cut off for a moment.
+                Err(_) if tries < 50 => {
+                    tries += 1;
+                    thread::sleep(Duration::from_millis(100));
+                }
+                Err(error) => {
+                    return Err(error)
+                        .context("cannot read the pool, repair it and restart the queue");
+                }
+            }
         }
-    };
-    ensure!(hash(&pool)? == digest, POOL_CHANGED);
-    Ok(())
+    }
 }
 
 /// How many agents could take a job now and have none.
@@ -1005,14 +1055,13 @@ fn look(
     (active, full): (&[Slot], bool),
     cache: &Checks,
     signals: &Signals,
-    terminal: &BTreeSet<String>,
 ) -> Result<Vec<(String, &'static str, u64)>> {
     let mut ledger = Ledger::load(queue.state)?;
     for slot in active {
         reserve_projection(queue, &mut ledger, pool, &slot.entry, now());
     }
     ledger.full = signals.disks.full();
-    let mut waiting = queue.entries(terminal)?.0;
+    let mut waiting = queue.active_entries()?;
     waiting.retain(|e| {
         matches!(e.status, Status::Queued | Status::Blocked | Status::Paused)
             && !active.iter().any(|slot| slot.entry.id == e.id)
@@ -1081,14 +1130,13 @@ fn consume(
     let (mut stopping, mut pause) = (false, false);
     // Held together with other shifts, and let go while new jobs wait for an update.
     let mut tools = take_tools(queue.state)?;
-    // Terminal IDs are immutable. Avoid reopening and decoding their
-    // receipts twice a second throughout a long-running shift.
-    let mut terminal = BTreeSet::new();
     let digest = hash(pool)?;
+    let mut pool_check = PoolCheck::default();
     let timed = opts.for_seconds != 0;
     let watching = timed && (opts.discover.is_some() || !opts.feed.is_empty());
     let mut meter_keys = Map::new();
     let mut cache = Checks::default();
+    let mut timeouts = outcomes::History::default();
     let mut checked = Map::<Wait>::new();
     let mut paused = BTreeSet::new();
     // During a single drain, resume a contended handoff only after a
@@ -1099,7 +1147,7 @@ fn consume(
     let mut skipped = Map::<String>::new();
     let mut next_scan = Instant::now();
     let watched = [
-        "queue/jobs",
+        "queue/active",
         "queue/registered",
         "queue/storage.json",
         "capacity.json",
@@ -1271,15 +1319,16 @@ fn consume(
                 // Skip incompatible work before any provider account is polled.
                 let mut jobs = Vec::new();
                 let calls = Ledger::load(queue.state)?;
-                for mut e in queue.entries(&terminal)?.0 {
+                let entries = queue.active_entries()?;
+                let ids: BTreeSet<_> = entries.iter().map(|e| e.id.as_str()).collect();
+                meter_keys.retain(|id, _| ids.contains(id.as_str()));
+                cache.blocked.retain(|id, _| ids.contains(id.as_str()));
+                checked.retain(|id, _| ids.contains(id.as_str()));
+                paused.retain(|id| ids.contains(id.as_str()));
+                for mut e in entries {
                     if !e.resumable() {
                         meter_keys.remove(&e.id);
                         cache.blocked.remove(&e.id);
-                        if e.status != Status::Held {
-                            terminal.insert(e.id.clone());
-                            checked.remove(&e.id);
-                            paused.remove(&e.id);
-                        }
                         continue;
                     }
                     if (!timed && paused.contains(&e.id))
@@ -1331,7 +1380,7 @@ fn consume(
                 left = !jobs.is_empty();
                 // A job skipped for its pool can mean that ours is the old one.
                 if left || skipped.values().any(|why| why == "pool_changed") {
-                    check_pool(pool_path, &digest)?;
+                    pool_check.check(pool_path, &digest)?;
                 }
                 if left {
                     // Poll on admission. A slow collector needed only by later work
@@ -1342,10 +1391,14 @@ fn consume(
                     let mut seen = BTreeSet::new();
                     let mut observed = Ledger::load(queue.state)?;
                     let mut actual = hash(&observed)?;
-                    let early = if opts.permissions.all_in {
-                        crate::leftover::early(pool, queue.state, &observed, now())
+                    let (early, given) = if opts.permissions.all_in {
+                        let at = now();
+                        (
+                            crate::leftover::early(pool, queue.state, &observed, at),
+                            crate::leftover::given(pool, queue.state, &observed, at),
+                        )
                     } else {
-                        BTreeSet::new()
+                        Default::default()
                     };
                     let project = |observed: &Ledger, slots: &[Slot<'_>]| {
                         let mut ledger = observed.clone();
@@ -1355,6 +1408,7 @@ fn consume(
                         // After the jobs that already run, which may finish.
                         ledger.full = signals.disks.full();
                         ledger.early = early.clone();
+                        ledger.given = given.clone();
                         ledger
                     };
                     let mut ledger = project(&observed, &active);
@@ -1480,7 +1534,7 @@ fn consume(
                             checked.remove(&e.id);
                             continue;
                         }
-                        check_pool(pool_path, &digest)?;
+                        pool_check.check(pool_path, &digest)?;
                         if cancelled.load(Ordering::Acquire) || (timed && Instant::now() >= end) {
                             break;
                         }
@@ -1491,6 +1545,16 @@ fn consume(
                         meter_keys.remove(&e.id);
                         reserve_projection(queue, &mut ledger, pool, &task.entry, now());
                         let planned = engine::planned(pool, &ledger, queue.state, &task.entry.run);
+                        let history = if opts.learn {
+                            &mut cache.history
+                        } else {
+                            &mut timeouts
+                        };
+                        let limits = if history.refresh(queue.state).is_ok() {
+                            history.limits(&planned, &task.mission.family)
+                        } else {
+                            Map::new()
+                        };
                         let mut ways = outcomes::ways(&planned, &ledger);
                         active.push(Slot {
                             entry: task.entry.clone(),
@@ -1500,7 +1564,7 @@ fn consume(
                             resume_group,
                             handle: scope.spawn(move || {
                                 let _notice = Completion(signal);
-                                task.execute(queue, &planned, opts)
+                                task.execute(queue, &planned, opts, limits)
                             }),
                         });
                         started = true;
@@ -1531,7 +1595,7 @@ fn consume(
             if record.due() || started {
                 // A look that fails now must not end the shift.
                 let jobs = (&active[..], room(&active) == 0);
-                let seen = look(queue, pool, opts, jobs, &cache, signals, &terminal);
+                let seen = look(queue, pool, opts, jobs, &cache, signals);
                 record.turn(seen.unwrap_or_default());
             }
             // A drain without an end waits only for room that is being made.

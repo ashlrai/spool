@@ -167,7 +167,8 @@ fn note(levels: &mut Vec<Level>, new: Level) {
 }
 
 /// Keeps a day in steps of ten minutes, the week before it by the hour, and of what
-/// is older only how each period ended. What stayed the same needs two readings.
+/// is older only how each period ended. What stayed the same needs two readings. The first
+/// one stays, or what was used in the ten minutes after it would be unknown.
 fn thin(levels: &mut Vec<Level>, now: u64) {
     let step = |l: &Level| match now - l.at {
         ..DAY => l.at / (10 * MINUTE) * (10 * MINUTE),
@@ -183,7 +184,7 @@ fn thin(levels: &mut Vec<Level>, now: u64) {
         if let Some(last) = kept.last()
             && last.ended_at.is_none()
             && (now - last.at > 8 * DAY
-                || step(last) == step(&level)
+                || kept.len() > 1 && step(last) == step(&level)
                 || matches!(&kept[..], [.., first, last] if unchanged(first, last, &level)))
         {
             kept.pop();
@@ -481,6 +482,12 @@ impl<'a> View<'a> {
             if let Some(level) = current(window, &data["windows"][id], at).filter(newer) {
                 note(levels, level);
             }
+            // Spool counts a credit itself, so what it knew last still holds.
+            if data["windows"][id]["credit"].is_object()
+                && let Some(last) = levels.last().filter(|l| l.ends_at > at).cloned()
+            {
+                note(levels, Level { at, ..last });
+            }
             let begun = begun(levels);
             match levels.last_mut() {
                 Some(last) if last.ends_at <= at && begun => last.ended_at = Some(last.ends_at),
@@ -570,6 +577,21 @@ impl<'a> View<'a> {
         forecast(levels, holdings::length(self.pool, id), held)
     }
 
+    fn given(&self) -> BTreeSet<String> {
+        let gave = |id: &String| {
+            let levels = &self.all[id];
+            let last = levels.last().filter(|l| l.ends_at > l.at);
+            last.is_some_and(|l| {
+                let days = (l.ends_at - l.at) as f64 / DAY as f64;
+                used(levels, DAY as f64).0 >= l.left_bps as f64 / days
+            })
+        };
+        let gave = |id: &String| holdings::is_credit(self.pool, id) && gave(id);
+        let groups = self.pool.groups.iter();
+        let given = groups.filter(|(_, g)| g.billing == "credit" && g.windows.iter().any(gave));
+        given.map(|(id, _)| id.clone()).collect()
+    }
+
     fn unused(&self) -> BTreeMap<String, u64> {
         let end = |id: &String| {
             // Shorter limits lose nothing that the longest one does not have in the end.
@@ -599,6 +621,13 @@ pub(crate) fn early(pool: &Pool, state: &Path, ledger: &Ledger, at: u64) -> BTre
     early.map(|(id, _)| id.clone()).collect()
 }
 
+/// The accounts whose credit gave its share of the last 24 hours, which is what is left of
+/// it divided by the days until it ends. Nothing else keeps one busy hour from taking all.
+pub(crate) fn given(pool: &Pool, state: &Path, ledger: &Ledger, at: u64) -> BTreeSet<String> {
+    let data = json!({"windows":ledger.balances(pool, at)});
+    View::new(pool, load(state), &data, at).given()
+}
+
 /// The accounts whose plan will not be used up, if it goes on like this, and when what
 /// is left expires.
 pub(crate) fn unused(pool: &Pool, state: &Path, ledger: &Ledger, at: u64) -> BTreeMap<String, u64> {
@@ -620,7 +649,7 @@ fn report(pool: &Pool, all: History, data: &mut Value, wall: fn(u64) -> u64) {
         .filter_map(|id| Some((id, view.forecast(id)?)))
         .collect();
     let say = |then, about| moment(wall(then), wall(at), about);
-    let (mut lost, mut silent) = (vec![], vec![]);
+    let (given, mut lost, mut silent) = (view.given(), vec![], vec![]);
     for (id, window) in &pool.windows {
         let (levels, limit) = (&view.all[id], called(pool, id));
         let (read_at, end) = levels.last().map_or((0, 0), |l| (l.at, l.ends_at));
@@ -687,6 +716,12 @@ fn report(pool: &Pool, all: History, data: &mut Value, wall: fn(u64) -> u64) {
                 ));
             }
         }
+        let mut givers = given.iter().map(|group| &pool.groups[group]);
+        let gave = givers.any(|g| g.windows.contains(id));
+        if gave {
+            text.push("It gave its share for today, so other plans go first.".into());
+        }
+        row["gave_share"] = json!(gave);
         let ended = levels.iter().rev().filter(|l| l.ended_at.is_some());
         let ended: Vec<_> = ended.take(SHOWN).collect();
         let early = |l: &Level| l.ended_at < Some(l.ends_at);

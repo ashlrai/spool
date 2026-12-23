@@ -34,7 +34,7 @@ const accounts:Account[]=([['claude','Claude subscription','Anthropic','claude-c
 for(const a of accounts)if(a.maker)for(const id of a.workers)Object.assign(workers[id],{account:a.name,provider:{'claude-code':'claude',antigravity:'agy',zai:'glm'}[a.mark!]??a.mark})
 // Three that no worker belongs to: an old reading, one that was never read, and one without a limit.
 accounts.push({id:'claude-duet',name:'Claude Duet',kind:'Persistent agent',maker:'Anthropic',mark:'claude-duet',state:'old',groups:[],workers:[],limits:[{id:'duet-week',name:'Weekly credit',state:'old',percent_left:74,resets_at:now+2*day,read_at:now-21*hour,tightest:true}]},
-  {id:'openai',name:'OpenAI organization',kind:'API credit',maker:'OpenAI',mark:'openai',state:'unread',never_read:true,fix:'page',groups:[],workers:[],limits:[{id:'openai-grant',name:'Credit',state:'unread',tightest:true}]},
+  {id:'openai',name:'OpenAI organization',kind:'Organization',maker:'OpenAI',mark:'openai',state:'unread',fix:'page',groups:[],workers:[],limits:[{id:'openai-grant',name:'Credit',state:'unread',tightest:true}]},
   {id:'chatgpt-dot',name:'OpenAI Dot',kind:'Persistent agent',maker:'OpenAI',mark:'chatgpt-dot',state:'no_limit',groups:[],workers:[],limits:[]})
 
 const areas=['csv-import','date-parser','search','invoices','login','export','tax-rules','printer','undo','shortcuts','backup','calendar','attachments-of-old-messages','themes','units']
@@ -191,9 +191,9 @@ function answer(r:Operation):unknown{
 
 /** The same factory while nothing in it needs a person. */
 export const calm={snapshot:{...snapshot,inbox:{...inbox,entries:[]}}}
-/** Opens the app in this factory. Some answers can be others. */
-export async function demo(page:Page,others:Record<string,unknown>={}){
-  await page.clock.setFixedTime(now*1000)
+/** Opens the app in this factory. Some answers can be others, and so can the time. */
+export async function demo(page:Page,others:Record<string,unknown>={},at=now){
+  await page.clock.setFixedTime(at*1000)
   await page.exposeFunction('demoFactory',({request:r}:{request:Operation})=>r.op in others?others[r.op]:answer(r))
   await page.addInitScript(()=>{
     const shell=window as unknown as {demoFactory:(frame:unknown)=>Promise<unknown>}

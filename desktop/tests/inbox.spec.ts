@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { expect, home, soon } from './app'
 import { answer, createFleet, nativeBridge, test } from './native'
 import { ask, hopeless, hour, kinds, minute, now, older, several } from './waiting'
-import type { Entry, Inbox, Job, Snapshot } from '../src/types'
+import type { Account, Entry, Inbox, Job, Snapshot } from '../src/types'
 
 type Native=ReturnType<typeof nativeBridge>
 async function shots(page:Page,name:string){
@@ -29,8 +29,8 @@ function busy(said:Snapshot,entries:Entry[],more:Partial<Inbox>={}){
 async function show(page:Page,native:Native,entries:Entry[],more?:Partial<Inbox>){
   createFleet(native.root)
   await native.trust(true)
-  const list={entries,more}
-  await native.load(page,async(request,said)=>request.op==='snapshot'?busy(said as Snapshot,list.entries,list.more):said)
+  const list:{entries:Entry[];more?:Partial<Inbox>;accounts?:Account[]}={entries,more}
+  await native.load(page,async(request,said)=>request.op==='snapshot'?{...busy(said as Snapshot,list.entries,list.more),...list.accounts&&{accounts:list.accounts}}:said)
   await expect(home(page)).toBeVisible()
   return list
 }
@@ -204,6 +204,18 @@ test('what only a person can do is one press away and waits until it is done',as
   await expect(title(page)).toHaveText('This is a build of your own')
   await place(page,'Home').click()
   await expect(title(page)).toHaveText('Sign in to Codex on this computer.')
+})
+
+test('a credit that ends unused leads to the key it lacks',async({page,native})=>{
+  const list=await show(page,native,[]),lacks:Account={id:'glm',name:'GLM Lite',kind:'Subscription',mark:'zai',state:'needs_key',needs_key:'ZAI_CODING_PLAN_KEY',fix:'key',groups:[],workers:[],limits:[]}
+  list.accounts=[lacks]
+  list.entries=[{id:'ends-glm-credit-1',kind:'ends',ask:'Use the credit of GLM Lite before it ends?',why:'80% of it is left, and no agent can use it before it is connected.',account:'glm',provider:'zai',waiting:0,due:now+50*hour,
+    answers:[{id:'open',label:'Connect it',open:'key',away:false},{id:'go',label:'Let it end',away:true}]}]
+  await page.getByRole('button',{name:'Refresh usage and probes'}).click()
+  await expect(title(page)).toHaveText('Use the credit of GLM Lite before it ends?')
+  await shots(page,'ends')
+  await button(page,'Connect it').click()
+  await expect(page.getByRole('dialog',{name:'Connect GLM Lite'}).getByLabel('Paste it here')).toBeFocused()
 })
 
 test('beside every other page it is one question, and whoever types goes on typing',async({page,native})=>{
