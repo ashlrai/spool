@@ -85,11 +85,28 @@ impl Score {
     }
 }
 
+fn contained(base: &Path, path: &Path) -> Result<PathBuf> {
+    let joined = base.join(path);
+    let resolved = joined
+        .canonicalize()
+        .with_context(|| format!("resolve {}", joined.display()))?;
+    let root = base
+        .join(".")
+        .canonicalize()
+        .with_context(|| format!("resolve {}", base.display()))?;
+    ensure!(
+        resolved.starts_with(root),
+        "{} escapes its specification directory",
+        path.display()
+    );
+    Ok(resolved)
+}
+
 fn load(base: &Path, paths: &[PathBuf], seen: &mut BTreeSet<String>) -> Result<Vec<Task>> {
     paths
         .iter()
         .map(|p| {
-            let path = base.join(p);
+            let path = contained(base, p)?;
             let mission: Mission = read(&path)?;
             let files = mission.snapshot(path.parent().unwrap())?;
             let verifier = mission.verifier(path.parent().unwrap())?;
@@ -756,7 +773,7 @@ pub fn cycle(
     let mut rounds = Vec::new();
     let mut seen = BTreeSet::new();
     for name in &spec.rounds {
-        let round = load_round(pool, &parent.join(name), &mut seen)?;
+        let round = load_round(pool, &contained(parent, name)?, &mut seen)?;
         for task in round.train.iter().chain(&round.test) {
             check_panel(pool, state, permissions, task)?;
         }
