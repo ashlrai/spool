@@ -263,6 +263,9 @@ enum Command {
         /// Git repository it works in, in a copy of it.
         #[arg(long, requires = "connect", value_name = "PATH")]
         project: Option<PathBuf>,
+        /// Read what is left of its plan, and give it work only then. Repeat for more.
+        #[arg(long, requires = "connect", value_delimiter = ',', value_parser = ["muse"])]
+        track: Vec<String>,
     },
     /// See which workers can take work now, and why others cannot.
     Doctor {
@@ -562,8 +565,8 @@ fn app(cli: Cli) -> Result<Value> {
         Command::Topology(opts) => opts.refresh,
         Command::Offers(opts) => opts.refresh,
         Command::Status(opts) => opts.online(),
-        Command::Lead(_)
-        | Command::Plan { .. }
+        Command::Lead(opts) => !opts.history,
+        Command::Plan { .. }
         | Command::Doctor { .. }
         | Command::Run { .. }
         | Command::Batch(_)
@@ -587,7 +590,7 @@ fn app(cli: Cli) -> Result<Value> {
             command: queue::Command::Advance(_)
                 | queue::Command::Discover(_)
                 | queue::Command::Repair(_)
-        } | Command::Lead(_)
+        } | Command::Lead(lead::Options { history: false, .. })
             | Command::Run { .. }
             | Command::Batch(_)
             | Command::Experiment { .. }
@@ -737,9 +740,10 @@ fn app(cli: Cli) -> Result<Value> {
             on,
             connect,
             project,
+            track,
         } => {
             if let Some(project) = project {
-                return agents::add(&path, &connect, &project);
+                return agents::add(&path, &connect, &project, &track);
             }
             if !off.is_empty() || !on.is_empty() {
                 for id in off.iter().chain(&on) {
