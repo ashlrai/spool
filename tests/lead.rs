@@ -2004,6 +2004,73 @@ if mode == 'stop':"#;
 }
 
 #[test]
+fn a_waiting_reply_reads_a_busy_mailbox_once() {
+    use std::{
+        thread,
+        time::Duration,
+    };
+    let f = Fixture::new();
+    let init = f.cli(&["team", "init", "--share-all"], "", 0);
+    let scope = init["pool_sha256"].as_str().unwrap();
+    let mailbox = format!(".spool/team/{}/state.json", scope);
+    let team_lock = f
+        .dir
+        .path()
+        .join(format!(".spool/team/{}/team.lock", scope));
+    f.send("busy", "operator", "primary", None, "A busy mailbox.");
+    let code = r#"for _ in range(1000):
+    if (root/'release').exists():
+        break
+    time.sleep(0.01)
+if mode == 'stop':"#;
+    f.write(
+        "PRIVATE_COMMAND.py",
+        &WORKER.replace("if mode == 'stop':", code),
+    );
+    let wait = |ready: &dyn Fn() -> bool| {
+        for _ in 0..1000 {
+            if ready() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        panic!("worker made no progress");
+    };
+    let root = f.dir.path();
+    thread::scope(|s| {
+        let args = ["team", "respond", "--id", "busy", "--live", "--all-in"];
+        let f = &f;
+        let turn = s.spawn(move || f.cli(&args, "", 0));
+        wait(&|| root.join("primary.input").exists());
+        let held = fs::File::options()
+            .read(true)
+            .write(true)
+            .open(&team_lock)
+            .unwrap();
+        held.try_lock().unwrap();
+        f.write("release", "");
+        wait(&|| {
+            fs::read_dir(root.join(".spool/runs"))
+                .unwrap()
+                .flatten()
+                .any(|run| run.path().join("lead-completion.json").exists())
+        });
+        thread::sleep(Duration::from_millis(500));
+        let saved = fs::read_to_string(root.join(&mailbox)).unwrap();
+        f.write(&mailbox, "{");
+        thread::sleep(Duration::from_millis(250));
+        f.write(&mailbox, &saved);
+        drop(held);
+        let result = turn.join().unwrap();
+        assert_eq!(result["status"], "verified");
+    });
+    let inbox = f.cli(&["team", "inbox", "--agent", "operator"], "", 0);
+    assert_eq!(inbox["total"], 1);
+    assert_eq!(inbox["messages"][0]["reply_to"], "busy");
+    assert_eq!(f.calls().lines().filter(|k| *k == "primary").count(), 1);
+}
+
+#[test]
 fn revoking_sharing_withholds_a_paused_brief_until_authorized_again() {
     let f = Fixture::new();
     f.cli(&["team", "init", "--share-all"], "", 0);
