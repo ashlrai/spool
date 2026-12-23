@@ -192,6 +192,8 @@ def classify(tool, code, text):
         said = re.findall(r"(?m)^You are (not authenticated|using XAI_API_KEY|logged in with [^\r\n]{1,512})\.$", text)
         require(code == 0 and len(said) == 1)
         signed_in = said != ["not authenticated"]
+        # An error can be why it found no sign-in.
+        require(signed_in or not re.search(r"\b(?:error|failed)\b", text, re.I))
     else:
         # Devin can exit successfully even when it reports no login.
         require(tool == "devin")

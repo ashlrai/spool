@@ -121,6 +121,7 @@ class Readiness(unittest.TestCase):
             ("devin", 2, "Not logged in."), ("devin", 0, ""),
             ("grok", 1, "You are logged in with PRIVATE."), ("grok", 0, "Default model: PRIVATE"),
             ("grok", 0, "You are not authenticated.\nYou are logged in with PRIVATE."),
+            ("grok", 0, "2026-12-23T02:41:31Z ERROR name=PRIVATE\nYou are not authenticated."),
         ]:
             with self.assertRaises((access.Unavailable, ValueError)):
                 access.classify(tool, code, text)
