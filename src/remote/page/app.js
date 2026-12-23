@@ -243,6 +243,7 @@ function drawNow() {
     const facts = [done && count(done, 'verified change'), waiting && waiting + ' waiting'].filter(Boolean).join(', ') || (live.length || data.jobs.length ? 'No verified changes yet' : 'Add a job from your computer to begin')
     return h('section', { class: 'hero' }, h('h1', null, title), h('p', null, facts), controls())
   })
+  section('elsewhere', data.elsewhere, () => data.elsewhere && h('p', { class: 'soft' }, data.elsewhere + ' Open it in Spool on your computer.'))
   const disks = Object.values(q.storage ?? {}).map(hold => hold.words)
   section('storage', disks, () => disks.length > 0 && h('p', { class: 'notice' }, disks.join(' ')))
   section('live', live.map(({ run, call }) => [run.run, call.worker, call.step, call.role]), () => live.length > 0 && h('section', { class: 'cards', 'aria-label': 'Working now' }, live.map(({ run, call }) =>

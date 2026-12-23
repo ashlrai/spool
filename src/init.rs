@@ -1,4 +1,5 @@
 //! Generate an offline starter kit. Enable only explicitly selected workers.
+use crate::factories;
 use crate::kit;
 use crate::spec::{Action, Group, Map, Mission, Pool, Resource, digest, find, hash};
 use crate::store::save;
@@ -902,6 +903,7 @@ pub fn init(options: Options) -> Result<Value> {
     save(&root.join("mission.json"), &mission)?;
     save(&root.join("pool.json"), &pool)?;
     cleanup.armed = false;
+    factories::remember(&root.join("pool.json"), &pool);
     let peer_info: Vec<_> = team
         .iter()
         .flat_map(|a| &a.readers)

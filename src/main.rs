@@ -9,6 +9,7 @@ mod checks;
 mod community;
 mod compute;
 mod engine;
+mod factories;
 mod feedback;
 mod fleet;
 mod hands;
@@ -328,6 +329,8 @@ enum Command {
     },
     /// List workers, jobs and what is left of each plan.
     Status(overview::Options),
+    /// List the factories of this computer, the one at work first.
+    Factories(factories::Options),
     /// Ask a worker you choose about this factory. Reads JSON on stdin.
     Lead(lead::Options),
     /// Teach Spool names, so they come out right when you dictate.
@@ -392,6 +395,7 @@ fn app(cli: Cli) -> Result<Value> {
         Command::Vault { action } => return vault::run(action),
         Command::Account { action } => return accounts::run(action),
         Command::As(options) => return accounts::act(options),
+        Command::Factories(options) => return factories::run(options, &cli.pool),
         other => other,
     };
     if matches!(cmd, Command::CheckVerdict) {
@@ -448,7 +452,8 @@ fn app(cli: Cli) -> Result<Value> {
     let path = cli.pool.canonicalize().with_context(|| {
         let name = cli.pool.display();
         format!(
-            "cannot open {name}. Make a factory with `spool init FOLDER`, or name yours with --pool"
+            "cannot open {name}. Make a factory with `spool init FOLDER`, or name yours with \
+             --pool. `spool factories` lists the ones you have"
         )
     })?;
     ensure!(path.is_file(), "expected a pool file");

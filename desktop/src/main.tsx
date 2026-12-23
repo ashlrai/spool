@@ -12,6 +12,7 @@ import { Leader } from './Leader'
 import { Live } from './Live'
 import { Improve } from './Improve'
 import { Sheets } from './Sheets'
+import { Notices } from './Factories'
 import { Customize } from './Customize'
 import { numbered, placeOf, places, tabsOf, useLayout, type LayoutState, type Place } from './layout'
 import { Mode } from './Mode'
@@ -23,6 +24,7 @@ import './analytics.css'
 import './bus.css'
 import './compute.css'
 import './connections.css'
+import './factories.css'
 import './models.css'
 import './proposals.css'
 import './providers.css'
@@ -44,7 +46,7 @@ function Navigation({app,state,customize}:{app:App;state:LayoutState;customize:(
   ]
   return <nav className="rail" aria-label="Factory">
     <div className="brand"><Mark size={28}/><strong><Wordmark working={!!q?.consumer_active&&!!q.counts.running}/></strong></div>
-    <button className="workspace" onClick={()=>app.open({type:'factory'})} aria-label="Switch factory" title={app.session?.file}>
+    <button className="workspace" onClick={()=>app.open({type:'switch'})} aria-label="Switch factory" title={app.session?.file}>
       <Layers3 size={17}/><b>{app.session?displayName(app.session):'Open factory'}</b><ChevronsUpDown size={14}/></button>
     <button className="railLink command" aria-label="Search and commands" title="Search and commands" onClick={()=>app.open({type:'command'})}><Search size={17}/><span>Search</span><Kbd command>K</Kbd></button>
     <div className="navList">
@@ -171,8 +173,9 @@ function Desktop(){
   // A row of the item in the menu bar opens its place here.
   useEffect(()=>{
     function go(e:Event){
-      const {page,sheet}=(e as CustomEvent<{page?:Page;sheet?:Sheet}>).detail
-      if(page)app.navigate(page)
+      const {page,sheet,factory}=(e as CustomEvent<{page?:Page;sheet?:Sheet;factory?:string}>).detail
+      if(factory)void app.openFactory(factory)
+      else if(page)app.navigate(page)
       else if(sheet&&(sheet.type!=='job'||app.requireTrust()))app.open(sheet)
     }
     window.addEventListener('spool-open',go);return()=>window.removeEventListener('spool-open',go)
@@ -185,7 +188,7 @@ function Desktop(){
         style={state.layout.leader?{'--leader':state.layout.leader+'px'} as CSSProperties:undefined}>
         <Navigation app={app} state={state} customize={customize}/>
         <div className="workbench"><Topbar app={app} state={state} leader={app.panel?hideLeader:showLeader}/>
-          {app.readError&&<button className="noticeRow warn" onClick={app.choose}>{app.readError} Choose pool <ArrowRight size={15}/></button>}
+          <Notices app={app}/>
           <Tabs app={app} state={state}/>
           <main ref={main}><Content app={app} state={state} left={left} customize={customize}/></main>
         </div>

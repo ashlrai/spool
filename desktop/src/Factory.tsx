@@ -35,7 +35,7 @@ export function Settings({app}:{app:App}){
       {!!s?.updates&&<button className="noticeRow" onClick={()=>app.navigate('updates')}>{s.updates===1?'1 update waits':s.updates+' updates wait'} for you.<ArrowRight size={15}/></button>}
       <div className="miniHeader"><Layers3 size={19}/><b>{displayName(ws)}</b></div>
       <code className="wrap">{ws.file}</code>
-      <p>A pool file names the programs that Spool runs. Trust it only if you control the file and those programs. When it changes, you are asked again.</p>
+      <p>A pool file names the programs that Spool runs. Trust it only if you control the file and those programs. When it changes, you are asked again, unless only limits went down.</p>
       <CheckRow title="Trust this pool" detail="Lets Spool run its agents and checks, read usage and show the details of jobs." checked={trusted} onChange={setTrust}/>
       <CheckRow title="All-in mode" checked={trusted&&allIn} disabled={!trusted} onChange={setAllIn}
         detail="Also uses your subscriptions, credits and other computers. Each job keeps its limits. An API that charges for each call stays out."/>
@@ -126,7 +126,7 @@ export function NewFactory({app,starter}:{app:App; starter?:StarterProvider}){
       openaiModel:selected('openai'),anthropicModel:selected('anthropic'),devinModel:metered?selected('devin'):''})
   }
   const hasWorker=enabled||!!model.trim()
-  return <Modal app={app} title={app.session&&!starter?'Switch factory':'Create a factory'} wide>
+  return <Modal app={app} title="Create a factory" wide>
     <form onSubmit={e=>{e.preventDefault();submit()}}>
       <div className="body">
         {starter?<p>Your current factory and team stay as they are.</p>:

@@ -1,0 +1,292 @@
+//! Which factories this computer has. A queue that starts to work, `spool init`
+//! and the app write down where their pool is, so that whoever looks for a
+//! factory finds the one at work. Each has a small file of its own, which makes
+//! it safe for several to do this at once. It holds a path and the name
+//! somebody gave, and nothing about jobs.
+use crate::{
+    community, overview,
+    queue::{self, Queue},
+    show::hides,
+    spec::{Pool, digest, hash, read},
+    store::{Ledger, home, save},
+};
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    cmp::Reverse,
+    env, fs,
+    path::{Path, PathBuf},
+};
+
+#[derive(clap::Args)]
+pub struct Options {
+    /// Call the factory of this pool so. An empty name takes it back.
+    #[arg(long)]
+    name: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Factory {
+    pool: PathBuf,
+    name: Option<String>,
+}
+
+/// Lists the factories, the one at work first. The one of `pool` is among them
+/// and known from then on.
+pub fn run(options: Options, pool: &Path) -> Result<Value> {
+    let here = pool.canonicalize();
+    if let Some(name) = options.name {
+        let path = here.as_ref().ok().context("name its pool with --pool")?;
+        let name = name.trim();
+        ensure!(
+            name.chars().count() <= 60 && !name.contains(|c: char| c.is_control() || hides(c)),
+            "use a name of at most 60 letters"
+        );
+        let file = record(path, &read(path)?)?;
+        write(&file, path, Some(name.to_owned()).filter(|n| !n.is_empty()))?;
+    } else if let Ok(path) = &here
+        && let Ok(pool) = read(path)
+    {
+        remember(path, &pool);
+    }
+    let all = known(here.ok().as_deref());
+    let mut rows: Vec<_> = all.iter().map(|one| one.row(&all)).collect();
+    rows.sort_by_key(|row| {
+        let finished = Reverse(row["finished_at"].as_u64());
+        (row["state"] != "working", finished)
+    });
+    Ok(json!({"version":1,"factories":rows}))
+}
+
+/// Writes a factory down. Work never waits for this and never fails with it.
+pub(crate) fn remember(path: &Path, pool: &Pool) {
+    if let Ok(file) = record(path, pool)
+        && !file.exists()
+    {
+        let _ = write(&file, path, None);
+    }
+}
+
+fn write(file: &Path, pool: &Path, name: Option<String>) -> Result<()> {
+    fs::create_dir_all(file.parent().unwrap())?;
+    let pool = pool.to_owned();
+    save(file, &Factory { pool, name })
+}
+
+/// The file about this factory. Demos and practice pools come and go, so there
+/// is none for them.
+fn record(path: &Path, pool: &Pool) -> Result<PathBuf> {
+    let dir = home()?.join("factories");
+    ensure!(
+        !temporary(path, &dir) && !community::practice(pool),
+        "Spool does not keep a name for a practice pool or one in a temporary folder"
+    );
+    let id = digest(path.as_os_str().as_encoded_bytes());
+    Ok(dir.join(format!("{}.json", &id[..16])))
+}
+
+/// Tests keep Spool's own folder in a temporary one as well. There these count.
+fn temporary(pool: &Path, home: &Path) -> bool {
+    let places = [env::temp_dir(), "/tmp".into()];
+    let within = |path: &Path| {
+        let is = |dir: &PathBuf| {
+            path.starts_with(dir) || dir.canonicalize().is_ok_and(|dir| path.starts_with(dir))
+        };
+        places.iter().any(is)
+    };
+    within(pool) && !within(home)
+}
+
+/// Every factory that is still there, and the one of `here` in any case.
+pub(crate) fn known(here: Option<&Path>) -> Vec<Factory> {
+    let files = home().and_then(|dir| Ok(fs::read_dir(dir.join("factories"))?));
+    let mut all: Vec<Factory> = files
+        .into_iter()
+        .flatten()
+        .filter_map(|file| {
+            let file = file.ok()?.path();
+            let one: Factory = read(&file).ok()?;
+            // Only what is surely gone. A disk can say no for a while.
+            if one.pool.try_exists().is_ok_and(|there| !there) {
+                let _ = fs::remove_file(file);
+                return None;
+            }
+            Some(one)
+        })
+        .collect();
+    if let Some(pool) = here
+        && !all.iter().any(|one| one.pool == pool)
+    {
+        let pool = pool.to_owned();
+        all.push(Factory { pool, name: None });
+    }
+    all.sort_by(|a, b| a.pool.cmp(&b.pool));
+    all
+}
+
+/// What this factory is called, and what another one does while it rests.
+pub(crate) fn beside(pool: &Path) -> (String, Option<String>) {
+    let all = known(Some(pool));
+    let this = all.iter().find(|one| one.pool == pool);
+    let this = this.expect("it is always among them");
+    let other = all.iter().find(|one| one.works() && !this.works());
+    let says = other.map(|one| one.row(&all)["says"].as_str().map(str::to_owned));
+    (this.label(&all).0, says.flatten())
+}
+
+impl Factory {
+    fn state(&self) -> PathBuf {
+        self.pool.with_file_name(".spool")
+    }
+
+    fn works(&self) -> bool {
+        let state = self.state();
+        Queue::new(&state).consumer_active().unwrap_or(false)
+    }
+
+    /// Its folder, or its file if that has a name of its own.
+    fn place(&self) -> PathBuf {
+        if self.pool.ends_with("pool.json") {
+            self.pool.with_file_name("")
+        } else {
+            self.pool.with_extension("")
+        }
+    }
+
+    /// The end of that path.
+    fn tail(&self, parts: usize) -> String {
+        let place = self.place();
+        let skip = place.components().count().saturating_sub(parts);
+        let tail: PathBuf = place.components().skip(skip).collect();
+        tail.display().to_string()
+    }
+
+    /// What to call it, and whether that is a name and not a place. Folders of
+    /// one name get as much of their path as tells them apart.
+    fn label(&self, all: &[Self]) -> (String, bool) {
+        if let Some(name) = &self.name {
+            return (name.clone(), true);
+        }
+        let taken = |parts: &usize| {
+            let label = self.tail(*parts);
+            let others = all.iter().filter(|one| one.pool != self.pool);
+            let mut names = others.map(|one| one.name.clone().unwrap_or_else(|| one.tail(*parts)));
+            names.any(|name| name == label)
+        };
+        let most = self.place().components().count();
+        let label = self.tail((1..most).find(|parts| !taken(parts)).unwrap_or(most));
+        match label.as_str() {
+            // The app makes its first one there.
+            "pool" => ("My factory".into(), true),
+            _ => (label, false),
+        }
+    }
+
+    fn row(&self, all: &[Self]) -> Value {
+        let state = self.state();
+        let jobs = || -> Result<Value> {
+            let pool: Pool = read(&self.pool)?;
+            queue::activity(&state, &Ledger::load(&state)?, &hash(&pool)?, false)
+        };
+        // A newer Spool can work with a pool that this one cannot read. Then
+        // nobody here knows its jobs.
+        let jobs = jobs().ok();
+        let counts = jobs.as_ref().map(|jobs| {
+            let [(running, _), (queued, _), (waits, _), ..] = overview::jobs(jobs);
+            (running, queued + waits)
+        });
+        let working = self.works();
+        let says = match &jobs {
+            _ if working => "working",
+            Some(_) => "resting",
+            None => "unreadable",
+        };
+        let (label, named) = self.label(all);
+        let mut row = json!({
+            "name":label, "state":says, "pool":self.pool.display().to_string(),
+            "running":counts.map(|(running, _)| running), "waiting":counts.map(|(_, waiting)| waiting),
+            "finished_at":jobs.map(|jobs| jobs["last_finished_at"].clone()),
+        });
+        if working {
+            let who = if named {
+                label
+            } else {
+                format!("The factory in {label}")
+            };
+            let jobs = match counts {
+                None => String::new(),
+                Some((0, 0)) => ": no job waits".into(),
+                Some((0, 1)) => ": 1 job waits".into(),
+                Some((0, n)) => format!(": {n} jobs wait"),
+                Some((1, _)) => ": 1 job running".into(),
+                Some((n, _)) => format!(": {n} jobs running"),
+            };
+            row["says"] = json!(format!("{who} is working{jobs}."));
+        }
+        row
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_lives_in_a_temporary_folder_is_no_factory_unless_all_of_spool_does() {
+        let temp = env::temp_dir();
+        let home = Path::new("/home/someone");
+        let real = temp.canonicalize().unwrap();
+        for dir in [&temp, &real, &PathBuf::from("/tmp")] {
+            assert!(temporary(&dir.join("demo/pool.json"), home));
+            assert!(!temporary(
+                &dir.join("demo/pool.json"),
+                &temp.join("config")
+            ));
+        }
+        assert!(!temporary(&home.join("factory/pool.json"), home));
+        assert!(!temporary(&home.join("tmp/pool.json"), &temp));
+    }
+
+    #[test]
+    fn two_factories_of_one_name_are_told_apart_by_their_path() {
+        let all = [
+            ("/a/one/build/pool.json", None),
+            ("/a/two/build/pool.json", None),
+            ("/a/two/night.json", None),
+            ("/a/pool/pool.json", None),
+            ("/b/shift/pool.json", None),
+            ("/b/other/pool.json", Some("shift")),
+        ]
+        .map(|(pool, name)| Factory {
+            pool: pool.into(),
+            name: name.map(str::to_owned),
+        });
+        let labels = all.each_ref().map(|one| one.label(&all));
+        let place = |name: &str| {
+            (
+                PathBuf::from_iter(name.split('/')).display().to_string(),
+                false,
+            )
+        };
+        let name = |name: &str| (name.to_owned(), true);
+        assert_eq!(
+            labels,
+            [
+                place("one/build"),
+                place("two/build"),
+                place("night"),
+                name("My factory"),
+                place("b/shift"),
+                name("shift"),
+            ]
+        );
+
+        // With another folder called pool, neither is the one and only.
+        let two = ["/a/pool/pool.json", "/b/pool/pool.json"].map(|pool| Factory {
+            pool: pool.into(),
+            name: None,
+        });
+        assert_eq!(two[0].label(&two), place("a/pool"));
+    }
+}

@@ -48,8 +48,9 @@ The computer decides which workers and accounts count, how many jobs run at once
 you open a job, it gets the goal and your notes.
 
 In the app, all this is for the pool as you reviewed it. Once the pool changes, a phone
-can watch, write notes and pause, but starts nothing. Review the pool and turn phone
-access on again.
+can watch, write notes and pause, but starts nothing until you allow the new version in
+the app. If only limits went down, it goes on as before. When this factory rests while
+another one on the computer works, the first page says so.
 
 ## How it stays private
 

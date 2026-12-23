@@ -1,5 +1,5 @@
 import names from './labels.json'
-import type { ExecutionTarget, Job, Page, Reading, Snapshot, Worker, Workspace } from './types'
+import type { ExecutionTarget, Job, Page, Reading, Snapshot, Worker } from './types'
 
 // The item in the menu bar reads the same file, so both use the same names.
 const {workers:providers,meters:labels}: Record<string,Record<string,string>> = names
@@ -19,7 +19,7 @@ export function named(text:string,s:Snapshot){
   return text.replace(/[\w-]+/g,id=>Object.hasOwn(s.workers,id)||Object.hasOwn(s.actions,id)?workerName(id):id)
 }
 export function meterName(id:string){return Object.hasOwn(labels,id)?labels[id]:id}
-export function displayName(ws:Workspace){return ws.name==='pool'?'My factory': /-\d{16,}$/.test(ws.name)?'Practice factory':ws.name}
+export function displayName({name}:{name:string}){return name==='pool'?'My factory': /-\d{16,}$/.test(name)?'Practice factory':name}
 export function shortId(id:string){return id.replace(/([a-f0-9]{8})[a-f0-9]{25,}/g,'$1…')}
 export function jobName(id:string){return id.startsWith('find-')?'Repair '+id.slice(5,13):id.startsWith('community-')?'Community · '+id.slice(10):shortId(id)}
 /** A free name for the job that makes this change again, such as parser-42-r2. */

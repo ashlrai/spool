@@ -1,5 +1,5 @@
 use super::*;
-use crate::requests::CaseFormat;
+use crate::{requests::CaseFormat, session::keep};
 use std::fs;
 
 fn request(data: Value) -> Request {
@@ -20,6 +20,9 @@ fn requests_do_not_accept_paths_or_commands() {
         json!({"op":"keyImport","clean":true,"file":"/untrusted/.env"}),
         json!({"op":"accountAdd","name":"work","owners":["acme"],"email":"","sshKey":"/untrusted"}),
         json!({"op":"settings","access":{"trusted":true,"autoRefresh":true,"allIn":true,"rolling":[],"allow":["api"]}}),
+        json!({"op":"allow","access":{"trusted":true,"autoRefresh":true,"allIn":true,"rolling":[]}}),
+        json!({"op":"openFactory","id":"a","pool":"/untrusted/pool.json"}),
+        json!({"op":"nameFactory","id":"a","name":"b","pool":"/untrusted/pool.json"}),
     ] {
         assert!(
             serde_json::from_value::<Request>(data.clone()).is_err(),
@@ -260,7 +263,10 @@ fn keys_and_accounts_stay_closed_until_the_pool_is_reviewed() -> Result<()> {
         let refused = app.handle(&ws.token, request(data.clone())).unwrap_err();
         assert!(refused.to_string().contains("Review this pool"), "{data}");
     }
-    assert!(!root.path().join("config").exists());
+    // This person's folder knows where the factory is, and nothing else.
+    let mut kept = fs::read_dir(root.path().join("config/spool"))?;
+    assert_eq!(kept.next().unwrap()?.file_name(), "factories");
+    assert!(kept.next().is_none());
     Ok(())
 }
 
@@ -352,6 +358,422 @@ fn a_pool_that_moved_while_it_was_open_asks_for_its_file_again() -> Result<()> {
         let why = app.handle(&ws.token, op).unwrap_err().to_string();
         assert_eq!(why, "Could not open this pool. Choose its pool.json again.");
     }
+    Ok(())
+}
+
+/// Another factory of the same person, which is not open.
+fn neighbour(app: &Bridge, name: &str) -> Result<(PathBuf, String)> {
+    let dir = app.default_pool.with_file_name(name);
+    fs::create_dir(&dir)?;
+    let pool = dir.canonicalize()?.join("pool.json");
+    fs::copy(&app.default_pool, &pool)?;
+    let all = app.engine.json(Some(&pool), &["factories"], None)?;
+    assert_eq!(all["factories"].as_array().unwrap().len(), 2);
+    app.look_again();
+    let rows = app.factories()?;
+    let row = rows.iter().find(|row| row["pool"] == json!(pool)).unwrap();
+    Ok((pool, row["id"].as_str().unwrap().into()))
+}
+/// It works as long as this is held.
+fn work(pool: &Path) -> Result<fs::File> {
+    let queue = pool.with_file_name(".spool").join("queue");
+    fs::create_dir_all(&queue)?;
+    let lock = fs::File::create(queue.join("worker.lock"))?;
+    lock.lock()?;
+    Ok(lock)
+}
+/// Change the pool file, which nobody announces to the app.
+fn rewrite(file: &Path, change: impl Fn(&mut Value)) -> Result<()> {
+    let mut pool = serde_json::from_slice(&fs::read(file)?)?;
+    change(&mut pool);
+    Ok(fs::write(file, serde_json::to_vec_pretty(&pool)?)?)
+}
+fn pause() -> Request {
+    request(json!({"op":"control","action":"pause","id":null}))
+}
+fn all_in() -> Access {
+    Access {
+        trusted: true,
+        all_in: true,
+        ..Access::default()
+    }
+}
+
+#[test]
+fn each_factory_keeps_the_access_that_was_given_to_it() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let app = setup(root.path())?;
+    let ws = local_workspace(root.path(), &app)?;
+    let open = |app: &Bridge, id: &str| {
+        let id = id.into();
+        app.handle("", Request::OpenFactory { id })
+    };
+    let settings = |view: &Value, access| {
+        app.handle(
+            view["token"].as_str().unwrap(),
+            Request::Settings { access },
+        )
+    };
+    let (pool, other) = neighbour(&app, "other")?;
+    // Only the list says what may open, and it has no path to give.
+    for id in ["", "other", pool.to_str().unwrap()] {
+        assert!(open(&app, id).is_err());
+    }
+    let list = app.handle("", Request::Factories {})?;
+    let first = list.as_array().unwrap();
+    let first = first.iter().find(|row| row["open"] == true).unwrap();
+    assert_eq!(first["pool"], json!(ws.file));
+    let first = first["id"].as_str().unwrap();
+
+    // Nobody allowed it yet, and it says so. To look at it is fine.
+    let seen = open(&app, &other)?;
+    assert_eq!(seen["access"]["trusted"], false);
+    assert_eq!(
+        (&seen["name"], &seen["changed"]),
+        (&json!("other"), &Value::Null)
+    );
+    assert_eq!(settings(&seen, all_in())?["access"]["allIn"], true);
+    let back = open(&app, first)?;
+    assert_eq!(back["access"], json!(ws.access));
+    assert_eq!(open(&app, &other)?["access"]["allIn"], true);
+    // The copy has the same words, but access counts for one file.
+    assert_ne!(back["token"], seen["token"]);
+
+    // Taken back, it stays so after another one was open.
+    settings(&seen, Access::default())?;
+    assert_eq!(open(&app, first)?["access"]["trusted"], true);
+    assert_eq!(open(&app, &other)?, seen);
+    // The last choice opens first after a restart.
+    let again = setup(root.path())?;
+    assert_eq!(again.handle("", Request::Bootstrap {})?, seen);
+    assert_eq!(open(&again, first)?["access"]["trusted"], true);
+    Ok(())
+}
+
+#[test]
+fn what_an_earlier_spool_saved_about_access_still_counts() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let start = || setup(root.path())?.handle("", Request::Bootstrap {});
+    let app = setup(root.path())?;
+    let mut ws = local_workspace(root.path(), &app)?;
+    ws.configure(all_in())?;
+    let earlier = |ws: &Workspace| {
+        fs::remove_dir_all(app.data.join("access"))?;
+        keep(&app.data, "workspace.json", ws)
+    };
+    earlier(&ws)?;
+    assert_eq!(start()?["access"], json!(ws.access));
+    // It is kept from now on, and what that Spool takes back is gone.
+    assert_eq!(fs::read_dir(app.data.join("access"))?.count(), 1);
+    let mut revoked = ws.clone();
+    revoked.configure(Access::default())?;
+    keep(&app.data, "workspace.json", &revoked)?;
+    assert_eq!(start()?["access"]["trusted"], false);
+
+    // It did not keep what the pool said, so nobody can tell what is different.
+    earlier(&ws)?;
+    rewrite(&ws.file, |pool| pool["groups"]["cpu"]["limit"] = json!(1))?;
+    let changed = start()?;
+    assert_eq!(changed["access"]["trusted"], false);
+    assert_eq!(changed["changed"], json!({}));
+    Ok(())
+}
+
+#[test]
+fn a_changed_pool_says_what_is_different_and_takes_one_answer() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let app = setup(root.path())?;
+    let ws = local_workspace(root.path(), &app)?;
+    let agent = |word: &str| json!({"group":"cpu","command":[word],"units":1,"context_bytes":8192});
+    rewrite(&ws.file, |pool| {
+        for id in ["stays", "goes", "rests"] {
+            pool["resources"][id] = agent("made-up-key");
+        }
+        pool["groups"]["gone"] = pool["groups"]["cpu"].clone();
+        pool["windows"] = json!({"week":{"kind":"monthly","limit":5}});
+    })?;
+    let bootstrap = |app: &Bridge| app.handle("", Request::Bootstrap {});
+    let token = |view: &Value| view["token"].as_str().unwrap().to_owned();
+    let seen = bootstrap(&app)?;
+    let access = all_in();
+    let allowed = app.handle(&token(&seen), Request::Settings { access })?;
+    // No word of the file is kept, because one can be a key.
+    for file in fs::read_dir(app.data.join("access"))? {
+        assert!(!fs::read_to_string(file?.path())?.contains("made-up-key"));
+    }
+
+    rewrite(&ws.file, |pool| {
+        let resources = pool["resources"].as_object_mut().unwrap();
+        resources.remove("goes");
+        resources["rests"]["disabled"] = json!(true);
+        resources["stays"]["env"] = json!(["ANOTHER_KEY"]);
+        resources["local"]["units"] = json!(2);
+        resources.insert("comes".into(), agent("unused"));
+        pool["groups"]["cpu"] = json!({"billing":"local","slots":2,"limit":1});
+        pool["groups"].as_object_mut().unwrap().remove("gone");
+        pool["windows"]["week"]["limit"] = json!(6);
+        pool["check_inside"] = json!(["unused"]);
+        pool["storage"] = json!({"local":{"leftovers":true}});
+    })?;
+    assert!(app.selected().is_err());
+    let changed = bootstrap(&app)?;
+    assert_eq!(changed["access"], json!(Access::default()));
+    assert_eq!(
+        changed["changed"],
+        json!({
+            "added":["comes"], "removed":["goes","rests"], "commands":["stays"],
+            "higher":["cpu","week"], "other":["check_inside","groups","resources","storage"],
+        })
+    );
+    // It can be looked at, and does nothing.
+    let now = token(&changed);
+    app.handle(&now, Request::Snapshot { refresh: false })?;
+    assert!(app.handle(&now, pause()).is_err());
+    // The answer is for the version that was shown.
+    assert!(app.handle(&token(&allowed), Request::Allow {}).is_err());
+    let answer = app.handle(&now, Request::Allow {})?;
+    assert_eq!(answer["access"], allowed["access"]);
+    assert_eq!(answer["changed"], Value::Null);
+    assert_eq!(bootstrap(&setup(root.path())?)?, answer);
+    Ok(())
+}
+
+#[test]
+fn less_of_the_same_needs_no_new_answer() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let app = setup(root.path())?;
+    let ws = local_workspace(root.path(), &app)?;
+    let limit = |to: u64| rewrite(&ws.file, |pool| pool["groups"]["cpu"]["limit"] = json!(to));
+    let bootstrap = || app.handle("", Request::Bootstrap {});
+    // The same settings in another layout, and then a lower limit.
+    for to in [3, 2] {
+        limit(to)?;
+        let view = bootstrap()?;
+        assert_eq!(view["access"], json!(ws.access));
+        assert_eq!(view["token"], app.selected()?.unwrap().token);
+    }
+    // What was lower once is what this person allowed last.
+    limit(3)?;
+    let view = bootstrap()?;
+    assert_eq!(view["access"]["trusted"], false);
+    assert_eq!(view["changed"], json!({"higher":["cpu"]}));
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_phone_watches_a_changed_pool_and_acts_once_it_is_allowed() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut app = setup(root.path())?;
+    let file = local_workspace(root.path(), &app)?.file;
+    let (_, other) = neighbour(&app, "other")?;
+    let first = app.handle("", Request::Factories {})?;
+    let first = first
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["open"] == true);
+    let first = first.unwrap()["id"].as_str().unwrap().to_owned();
+    wrap(
+        root.path(),
+        &mut app,
+        r#"case "$*" in *"remote serve"*) echo >> servers; set -- "$@" --port 0;; esac"#,
+    )?;
+    let ask = |request| -> Result<Value> {
+        let token = app.current()?.pool.clone().unwrap().token;
+        app.handle(&token, request)
+    };
+    // How many servers there were, and whether the last one runs and may act.
+    let phone = || -> Result<_> {
+        ask(Request::Bootstrap {})?;
+        let status = app.phone_status(&app.selected()?.unwrap())?;
+        let servers = fs::read_to_string(root.path().join("servers"))?.len();
+        Ok((
+            servers,
+            status["running"] == true,
+            status["policy"]["start"] == true,
+        ))
+    };
+    let policy = json!({"start":true,"leaders":[]});
+    ask(request(json!({"op":"phoneAccess","policy":policy})))?;
+    assert_eq!(phone()?, (1, true, true));
+    let limit = |to: u64| rewrite(&file, |pool| pool["groups"]["cpu"]["limit"] = json!(to));
+    // The next one has read the new version.
+    limit(2)?;
+    assert_eq!(phone()?, (2, true, true));
+    limit(4)?;
+    assert_eq!(phone()?, (2, true, false));
+    ask(Request::Allow {})?;
+    assert_eq!(phone()?, (3, true, true));
+
+    // It ends with another factory, and with the access of its own.
+    limit(5)?;
+    assert_eq!(phone()?, (3, true, false));
+    ask(Request::OpenFactory { id: other })?;
+    assert_eq!(phone()?, (3, false, false));
+    ask(Request::OpenFactory { id: first })?;
+    assert_eq!(phone()?, (3, false, false));
+    ask(Request::Allow {})?;
+    assert_eq!(phone()?, (4, true, true));
+    let access = Access::default();
+    ask(Request::Settings { access })?;
+    assert_eq!(phone()?, (4, false, false));
+    Ok(())
+}
+
+#[test]
+fn a_shift_stops_neither_a_look_at_a_new_version_nor_the_answer() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let app = setup(root.path())?;
+    let ws = local_workspace(root.path(), &app)?;
+    let shift = (app.session.read().unwrap(), app.worker.lock().unwrap());
+    rewrite(&ws.file, |pool| pool["groups"]["cpu"]["slots"] = json!(2))?;
+    let changed = app.handle(&ws.token, Request::Bootstrap {})?;
+    assert_eq!(changed["access"]["trusted"], false);
+    let now = changed["token"].as_str().unwrap();
+    // Without access, nobody could stop the shift.
+    assert!(app.handle(now, pause()).is_err());
+    let answer = app.handle(now, Request::Allow {})?;
+    assert_eq!(answer["access"]["trusted"], true);
+    app.handle(now, pause())?;
+    drop(shift);
+    Ok(())
+}
+
+#[test]
+fn without_a_choice_the_factory_at_work_opens() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let app = setup(root.path())?;
+    let first = local_workspace(root.path(), &app)?.file;
+    let (second, _) = neighbour(&app, "other")?;
+    let start = || -> Result<(Bridge, Value)> {
+        let app = setup(root.path())?;
+        let view = app.handle("", Request::Bootstrap {})?;
+        Ok((app, view))
+    };
+    let forget = || fs::remove_file(app.data.join("workspace.json"));
+    forget()?;
+    for pool in [&second, &first] {
+        let shift = work(pool)?;
+        assert_eq!(start()?.1["file"], json!(pool));
+        // That was no choice, so the next time another one may open.
+        assert!(!app.data.join("workspace.json").exists());
+        drop(shift);
+    }
+    // One that only a newer Spool can read stays where it is.
+    let shift = work(&second)?;
+    rewrite(&second, |pool| pool["newer"] = json!(1))?;
+    assert_eq!(start()?.1["file"], json!(first));
+    rewrite(&second, |pool| {
+        pool.as_object_mut().unwrap().remove("newer");
+    })?;
+    drop(shift);
+
+    // An answer about its access is one, also when it is taken back.
+    let shift = work(&second)?;
+    let (opened, view) = start()?;
+    let token = view["token"].as_str().unwrap();
+    for access in [all_in(), Access::default()] {
+        opened.handle(token, Request::Settings { access })?;
+    }
+    drop(shift);
+    let shift = work(&first)?;
+    assert_eq!(start()?.1, view);
+    // A choice that is gone does not keep the app from what works.
+    fs::rename(&second, second.with_extension("moved"))?;
+    assert_eq!(start()?.1["file"], json!(first));
+    fs::rename(second.with_extension("moved"), &second)?;
+    assert_eq!(start()?.1, view);
+    drop(shift);
+    Ok(())
+}
+
+#[test]
+fn another_factory_at_work_is_told_until_this_person_dismisses_it() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let app = setup(root.path())?;
+    let ws = local_workspace(root.path(), &app)?;
+    let (pool, id) = neighbour(&app, "other")?;
+    // The window says it, and the second row of the menu bar with the same words.
+    let told = |app: &Bridge| -> Result<_> {
+        app.look_again();
+        let report = app.handle(&ws.token, Request::Snapshot { refresh: false })?;
+        let row = app.glance().unwrap().rows.swap_remove(1);
+        Ok((report["elsewhere"].clone(), row.id, row.text))
+    };
+    let nothing = (Value::Null, String::new(), String::new());
+    assert_eq!(told(&app)?, nothing);
+    let shift = work(&pool)?;
+    let (other, opens, text) = told(&app)?;
+    let says = "The factory in other is working: no job waits.";
+    assert_eq!((&other["id"], &other["says"]), (&json!(id), &json!(says)));
+    assert_eq!(text, format!("{says} Open it"));
+    assert_eq!(opens, json!({"factory":id}).to_string());
+
+    // Nobody needs to know while the open one works too.
+    let busy = work(&ws.file)?;
+    assert_eq!(told(&app)?, nothing);
+    drop(busy);
+
+    let dismiss = |id: &str| app.handle("", Request::DismissFactory { id: id.into() });
+    assert!(dismiss("../a").is_err());
+    let list = dismiss(&id)?;
+    assert_eq!(
+        (&list[0]["id"], &list[0]["state"]),
+        (&json!(id), &json!("working"))
+    );
+    assert_eq!(told(&app)?, nothing);
+    let again = setup(root.path())?;
+    again.handle("", Request::Bootstrap {})?;
+    assert_eq!(told(&again)?, nothing);
+    drop(shift);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_factory_that_does_not_answer_keeps_nobody_waiting() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut app = setup(root.path())?;
+    let ws = local_workspace(root.path(), &app)?;
+    let name = app.handle("", Request::Bootstrap {})?["name"].clone();
+    wrap(
+        root.path(),
+        &mut app,
+        r#"case "$*" in *factories) echo >> asked; until [ -e go ]; do sleep 0.02; done;; esac"#,
+    )?;
+    app.known = factories::Known::default();
+    let started = Instant::now();
+    app.handle("", Request::Bootstrap {})?;
+    app.handle(&ws.token, Request::Snapshot { refresh: false })?;
+    assert!(started.elapsed() < Duration::from_secs(20));
+    // It is asked once, however often somebody wants to know.
+    assert_eq!(fs::read_to_string(root.path().join("asked"))?.len(), 1);
+    fs::write(root.path().join("go"), "")?;
+    assert_eq!(app.handle("", Request::Bootstrap {})?["name"], name);
+    Ok(())
+}
+
+#[test]
+fn a_factory_keeps_the_name_that_this_person_gives_it() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let app = setup(root.path())?;
+    let ws = local_workspace(root.path(), &app)?;
+    let contents = fs::read(&ws.file)?;
+    let list = app.handle("", Request::Factories {})?;
+    let id = list[0]["id"].as_str().unwrap();
+    let call = |name: &str| {
+        let (id, name) = (id.into(), name.into());
+        app.handle("", Request::NameFactory { id, name })?;
+        anyhow::Ok(app.handle("", Request::Bootstrap {})?["name"].clone())
+    };
+    let folder = call("")?;
+    assert_eq!(call("Night shift")?, "Night shift");
+    // It is a name, whatever it looks like.
+    assert_eq!(call("--name=x")?, "--name=x");
+    assert!(call(&"a".repeat(61)).is_err());
+    assert_eq!(call("")?, folder);
+    assert_eq!(fs::read(&ws.file)?, contents);
     Ok(())
 }
 

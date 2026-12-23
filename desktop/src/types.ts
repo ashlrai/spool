@@ -11,7 +11,11 @@ export type Page = 'overview'|'live'|'queue'|'changes'|'agents'|'usage'|'models'
 export type Access = {trusted:boolean; allIn:boolean; autoRefresh:boolean; monitorCompute?:boolean; monitorOffers?:boolean; redeemFree?:boolean; rolling:string[]}
 export type GrantSource = 'anthropic'|'openai'
 export type Workspace = {name:string; file:string; token:string; access: Access; maintenance?:string|null;
-  grokBinding?:string|null; grantBindings?:Partial<Record<GrantSource,string>>}
+  grokBinding?:string|null; grantBindings?:Partial<Record<GrantSource,string>>; changed?:Changed}
+/** What is different in a pool file since this person allowed it: agents, accounts and plans by their ID. */
+export type Changed = Partial<Record<'added'|'removed'|'commands'|'higher'|'other',string[]>>
+/** The numbers are null if this Spool cannot read the pool, also while a newer one works with it. */
+export type FactoryRow = {id:string; name:string; pool:string; open:boolean; state:'working'|'resting'|'unreadable'; running:number|null; waiting:number|null; finished_at:number|null; says?:string}
 export type NativeUsage<S extends 'grok'|GrantSource> = {
   version:1; source:S; pool_sha256:string; binding_sha256:string; window:string; native:boolean
   status:'ready'|'observed'|'unavailable'|'not_due'|(S extends GrantSource?'inactive':never)
@@ -49,6 +53,8 @@ export type Snapshot = {
   queue:{counts:Counts; all_counts:Counts; units:number; consumer_active:boolean; stopping:boolean; paused:boolean; other_pool_pending:number; unreadable:number; ready_plans:number; last_verified_at:number|null; jobs:Job[]; awake?:Awake
     // Computers whose disk holds new jobs back.
     storage?:Record<string,{status:'cleaning'|'full';words:string}>}
+  // Another factory that works while this one rests.
+  elsewhere?:FactoryRow|null
 }
 export type PhonePolicy = {start:boolean;leaders:string[]}
 export type PhoneStatus = {policy:PhonePolicy|null;running:boolean;error:string|null;address:string|null;pairing_expires_at:number|null
@@ -101,7 +107,7 @@ export type StarterProvider = 'codex'|'claude'|'devin'|'agy'
 export type Setup = {workspace:Workspace;enabled:string[];tracking:boolean;steps:{id:string;why:string;command:string;contacts:string[]}[]}
 export type Factory = {name:string;model:string;port:number|null;peers:string[];track:string[];connect:string[];glmModel:string;devinModel?:string;openaiModel?:string;anthropicModel?:string;allIn:boolean;followModels?:boolean}
 export type Sheet =
-  | {type:'access'|'work'|'add'|'command'|'route'|'phone'}
+  | {type:'access'|'work'|'add'|'command'|'route'|'phone'|'switch'}
   | {type:'factory';starter?:StarterProvider}
   | {type:'agent'; id:string; report?:TopologyReport|null}
   | {type:'node'; id:string; report:TopologyReport}
@@ -120,7 +126,9 @@ export type DeviceLink =
 export type InboxThread = {root:string; agent:string; pool:string; session:string; draftId?:string}
 
 export type Operation =
-  | {op:'bootstrap'|'catalog'|'choose'|'history'|'chooseMission'|'firstMission'|'checkCase'}
+  | {op:'bootstrap'|'catalog'|'choose'|'history'|'chooseMission'|'firstMission'|'checkCase'|'allow'|'factories'}
+  | {op:'openFactory'|'dismissFactory';id:string}
+  | {op:'nameFactory';id:string;name:string}
   | {op:'snapshot';refresh:boolean}
   | {op:'menuBar';on?:boolean}
   | {op:'switch';worker:string;on:boolean}

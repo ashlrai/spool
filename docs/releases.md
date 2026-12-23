@@ -160,7 +160,7 @@ them, `spool vault remove NAME` forgets one. If Spool reads usage in Chrome,
 | What it updated itself | `~/.local/share/spool` | `~/.local/share/spool` | `%USERPROFILE%\.local\share\spool` |
 | The app | `Spool.app` | `sudo apt remove spool` | **Settings → Apps** |
 | Its pool and settings | `Spool` and `ai.ashlr.spool` in `~/Library/Application Support` | The same two in `~/.local/share` | The same two in `%APPDATA%` |
-| Accounts, key names, words | `~/.config/spool` | `~/.config/spool` | `%APPDATA%\spool` |
+| Accounts, key names, words, list of factories | `~/.config/spool` | `~/.config/spool` | `%APPDATA%\spool` |
 | Checks that passed | `~/Library/Caches/spool` | `~/.cache/spool` | `%LOCALAPPDATA%\spool` |
 
 The jobs and results of a pool of your own are in `.spool`, beside its `pool.json`. Nothing

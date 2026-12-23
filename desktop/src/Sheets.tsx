@@ -8,6 +8,7 @@ import { hostIn, hostName, loginOf } from './names'
 import { KeySheet } from './Keys'
 import { RowMark } from './Resources'
 import { AddJob, LeaderOrder, NewFactory, Review, Settings, SetupGuide, WorkControls } from './Factory'
+import { SwitchFactory } from './Factories'
 import { CheckRow, Detail, Dot, Empty, Host, Kbd, Modal, Spin, State, Status, Switch, WorkerLabel, WorkerMark, WorkerNames, ResourceName } from './ui'
 import { PhoneAccess } from './Phone'
 import { NoteBar, NoteList, ReviseBar, takesNotes, useNotes } from './Notes'
@@ -249,6 +250,7 @@ function CommandMenu({app}:{app:App}){
       return {name:views[page],note:place&&places[place]!==views[page]?places[place]:'',also:before[page],key:at<0?'':String((at+1)%10),run:()=>app.navigate(page)}}),
     {name:'New job',key:'N',run:()=>{if(app.requireTrust())app.open({type:'add'})}},
     {name:'Settings',key:',',run:()=>app.open({type:'access'})},
+    {name:'Switch factory',key:'',run:()=>app.open({type:'switch'})},
     {name:'Phone access',key:'',run:()=>{if(app.requireTrust())app.open({type:'phone'})}},
     {name:'Leader order',key:'',run:()=>app.open({type:'route'})},
     {name:'Refresh usage and probes',key:'R',run:()=>{app.close();void app.pull(true)}},
@@ -279,6 +281,7 @@ function CommandMenu({app}:{app:App}){
 export function Sheets({app,sheet}:{app:App;sheet:Sheet}){
   switch(sheet.type){
     case 'factory':return <NewFactory app={app} starter={sheet.starter}/>
+    case 'switch':return <SwitchFactory app={app}/>
     case 'access':return <Settings app={app}/>
     case 'route':return <LeaderOrder app={app}/>
     case 'phone':return <PhoneAccess app={app}/>
