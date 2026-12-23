@@ -662,6 +662,22 @@ class ChatTests(unittest.TestCase):
                 bot.open()
         self.assertEqual(len(wire.sent), 3)
 
+    def test_call_reuses_https_connection_across_requests(self):
+        class CountingWire(Wire):
+            opens = 0
+
+            def __call__(self, host, port, timeout, context):
+                self.opens += 1
+                return super().__call__(host, port, timeout, context)
+
+        wire = CountingWire(*[(200, dict(ok=True))] * 20)
+        with patch.object(chat.http.client, "HTTPSConnection", wire):
+            for _ in range(20):
+                self.assertEqual(chat.call("discord.com", "GET", "/api/v10/users/@me", {}),
+                                 (200, dict(ok=True)))
+        self.assertEqual(wire.opens, 1)
+        self.assertEqual(len(wire.sent), 20)
+
 
 if __name__ == "__main__":
     unittest.main()

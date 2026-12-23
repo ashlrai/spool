@@ -59,22 +59,47 @@ def say(**row):
 
 
 
+_POOL = threading.local()
+
+
 def call(host, method, path, headers, body=None, timeout=20):
     """One request to a fixed HTTPS host. Redirects are never followed."""
-    conn = http.client.HTTPSConnection(host, 443, timeout=timeout, context=trust())
-    try:
-        payload = None
-        if body is not None:
-            payload = json.dumps(body).encode()
-            headers = dict(headers, **{"Content-Type": "application/json; charset=utf-8"})
-        conn.request(method, path, payload, headers)
-        response = conn.getresponse()
-        raw = response.read(LIMIT + 1)
-        status, retry = response.status, response.getheader("Retry-After")
-    except (OSError, http.client.HTTPException):
-        raise Trouble("offline") from None
-    finally:
-        conn.close()
+    factory = http.client.HTTPSConnection
+    pool = getattr(_POOL, "conns", None)
+    if pool is None:
+        pool = _POOL.conns = {}
+    payload = None
+    if body is not None:
+        payload = json.dumps(body).encode()
+        headers = dict(headers, **{"Content-Type": "application/json; charset=utf-8"})
+    for _ in range(2):
+        entry = pool.get(host)
+        if entry is not None and entry[0] is factory:
+            conn, reused = entry[1], True
+            conn.timeout = timeout
+            sock = getattr(conn, "sock", None)
+            if sock is not None:
+                sock.settimeout(timeout)
+        else:
+            conn, reused = factory(host, 443, timeout=timeout, context=trust()), False
+        try:
+            conn.request(method, path, payload, headers)
+            response = conn.getresponse()
+            raw = response.read(LIMIT + 1)
+            status, retry = response.status, response.getheader("Retry-After")
+            keep = not getattr(response, "will_close", False) and len(raw) <= LIMIT and status < 500
+        except (OSError, http.client.HTTPException):
+            pool.pop(host, None)
+            conn.close()
+            if reused and method == "GET":
+                continue
+            raise Trouble("offline") from None
+        if keep:
+            pool[host] = (factory, conn)
+        else:
+            pool.pop(host, None)
+            conn.close()
+        break
     if status == 429:
         try:
             wait = min(300, max(1, float(retry or 30)))
