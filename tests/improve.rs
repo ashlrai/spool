@@ -1905,6 +1905,24 @@ fn what_a_tool_can_repair_is_nobodys_fault() {
     assert!(mending.join("c.py").exists() && !mending.join("kept").exists());
 }
 
+#[test]
+fn a_repair_goes_before_an_idea_for_another_area() {
+    let f = four_parts("import a, b, c, d");
+    f.lands_first();
+    f.turns(1);
+    let wrong = "It gives one, but the total then counts twice.";
+    f.reads("", json!([["case_of_b", "Any call.", wrong]]));
+    f.turns(1);
+    f.json(&["improve", "idea", "a", "Give two."]);
+    let program = fs::read(f.root().join("improve.json")).unwrap();
+    let areas = serde_json::from_slice::<Value>(&program).unwrap()["areas"].take();
+    f.program(json!({"areas":areas,"backlog":1,"judge":"after"}));
+    let done = f.pass();
+    assert_eq!(done["faults"]["open"], 1);
+    let open = done["open"].as_array().unwrap();
+    assert_eq!((open.len(), &open[0]["area"]), (1, &json!("b")), "{done}");
+}
+
 /// How many landed, wait to land and broke something.
 #[cfg(unix)]
 fn count(done: &Value) -> [usize; 3] {
