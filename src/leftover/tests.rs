@@ -659,6 +659,13 @@ fn only_what_counts_now_has_a_forecast() {
         // What a rolling limit gives back comes bit by bit, so nothing of it ends at once.
         (&rolling, read(0, None), false, false),
         (&credit(end), ends(end, 5000, false), true, false),
+        // A row with an error says 0, and that is not what is left.
+        (
+            &credit(end),
+            json!({"error":"unexpected rolling history","remaining":0,"expires_at":end}),
+            false,
+            false,
+        ),
         (&credit(NOW), ends(NOW, 0, true), false, false),
         (&credit(u64::MAX), ends(u64::MAX, 5000, false), false, false),
     ] {
