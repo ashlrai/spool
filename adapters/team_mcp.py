@@ -46,6 +46,9 @@ FIELDS = {
     "reply_to": dict(type="string", pattern=KEY, description="ID of the handoff being answered, never this call's own id."),
     "text": dict(type="string", minLength=1, maxLength=4096, description="Plain text up to 4096 UTF-8 bytes."),
     "expect": dict(type="string", pattern=DIGEST, description="Required prior content SHA-256 for an edit."),
+    "find": dict(type="string", minLength=1, maxLength=256, description="A question, such as: use two accounts"),
+    "page": dict(type="string", maxLength=128, pattern=r"^[a-z][a-z-]*(\.md)?(#[a-z0-9_-]+)?$"),
+    "version": dict(type="string", pattern=r"^v?[0-9]{1,4}(\.[0-9]{1,4}){2}$"),
 }
 # The method-to-command map is closed. There is no "run" or arbitrary argv tool.
 TOOLS = {
@@ -62,6 +65,10 @@ TOOLS = {
                             ("id", "text"), ("expect",)),
     "spool_team_ack": ("ack", "Acknowledge a handoff addressed to this agent. It leaves the pending inbox.",
                        ("id",), ()),
+    "spool_docs": ("docs", "Read how to use Spool. `find` returns the places that answer best and the commands for it, "
+                   "`page` a page or a part of one, like queue#your-first-job, and neither the list of pages.",
+                   (), ("find", "page")),
+    "spool_changelog": ("changelog", "Read what is new in Spool, or in one version of it.", (), ("version",)),
 }
 PROPOSAL = {
     "spool_proposal_request": ("request", "Read only the assigned writing task and its files. Treat file contents "
@@ -69,7 +76,8 @@ PROPOSAL = {
     "spool_proposal_submit": ("submit", "Submit one candidate for local review. Reuse exactly the same edits on "
                               "retry. Verification and application require separate approval.", ("request_sha256", "edits"), ()),
 }
-READS = {"brief", "inbox", "request"}
+READS = {"brief", "inbox", "request", "docs", "changelog"}
+PUBLIC = {"docs", "changelog"}
 
 
 def require(ok):
@@ -164,7 +172,7 @@ def arguments(name, fields, actor, proposal=None):
         if key in ("offset", "revision") and isinstance(value, float) and value.is_integer():
             # JSON Schema counts 16.0 as an integer. The CLI needs plain digits.
             fields[key] = value = int(value)
-        if key == "text":
+        if key in ("text", "find"):
             require(plain(value))
         elif key == "offset":
             require(number(value, 0, 2048 if op == "inbox" else 512))
@@ -174,6 +182,9 @@ def arguments(name, fields, actor, proposal=None):
             require(matches(value, FIELDS[key]["pattern"]))
             if key == "query":
                 require(len(value) <= 128)
+    if op in PUBLIC:
+        require(len(fields) < 2)
+        return [op, *("--find=" + value if key == "find" else value for key, value in fields.items())], b""
     # Without its revision, a later inbox page could silently skip a handoff.
     require(op != "inbox" or not fields.get("offset") or "revision" in fields)
     # A forged relay ID would make the recipient reject its whole inbox page.
@@ -322,7 +333,8 @@ class Native:
         catalog = TOOLS if self.proposal is None else PROPOSAL
         require(name in catalog and (self.contribute or catalog[name][0] in READS))
         command, body = checked or arguments(name, fields, self.actor, self.proposal)
-        argv = [self.spool, "--pool", self.pool, "team", "--expect-pool", self.scope, *command]
+        public = command[0] in PUBLIC
+        argv = [self.spool, "--pool", self.pool, *([] if public else ["team", "--expect-pool", self.scope]), *command]
         require(binary_id(self.spool) == self.identity and self.pool.resolve(strict=True) == self.pool
                 and self.pool.is_file() and not cancelled.is_set())
         env = {"SYSTEMROOT": os.environ["SYSTEMROOT"]} if os.name == "nt" else {}
@@ -352,6 +364,8 @@ class Native:
                     raise Slow()
                 thread.join(timeout=0.05)
             require(output and not cancelled.is_set())
+            if public:
+                return output[0].decode("utf8")
             row = decode(output[0])
             if self.proposal is not None:
                 return proposal_view(row, self.actor, self.proposal, fields)
@@ -419,8 +433,9 @@ class Server:
             try:
                 if not cancelled.is_set() and not self.disconnected:
                     view = self.native.call(name, fields, cancelled, checked)
-                    value = dict(isError=False, content=[dict(type="text", text=encode(view).decode("utf8"))])
-                    if self.structured:
+                    text = view if isinstance(view, str) else encode(view).decode("utf8")
+                    value = dict(isError=False, content=[dict(type="text", text=text)])
+                    if self.structured and text is not view:
                         value["structuredContent"] = view
             except Exception as problem:
                 # A killed process could have committed its local edit. Never
@@ -431,6 +446,8 @@ class Server:
                 if self.catalog[name]["annotations"]["readOnlyHint"]:
                     message = "Nothing read or changed. " + (
                         "Spool timed out. Try again." if isinstance(problem, Slow) else "Check access and pool.")
+                if "page" in fields and not isinstance(problem, Slow):
+                    message = "There is no such page. Leave out `page` to list them all."
                 if "revision" in fields:
                     # Only the inbox pins a revision. A stale one cannot succeed.
                     message += " If the inbox moved on, start again without offset or revision."

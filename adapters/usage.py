@@ -357,14 +357,30 @@ def read_codex(child):
         # the settings of its user, so it takes the default of this list. The
         # limits count without it.
         with suppress(Exception):
-            send({"method": "model/list", "id": 3, "params": {}})
-            for row in receive(3)["data"]:
+            # Spool's worker always goes to OpenAI, whatever the settings name.
+            send({"method": "model/list", "id": 3, "params": {"modelProvider": "openai"}})
+            for place, row in enumerate(receive(3)["data"]):
                 fast = row.get("defaultServiceTier") in ("fast", "priority")
-                uses = {"model": row["model"], "effort": row["defaultReasoningEffort"], "fast": fast}
+                uses = {"model": row["model"], "effort": row["defaultReasoningEffort"], "fast": fast, "place": place}
+                levels = [level["reasoningEffort"] for level in row.get("supportedReasoningEfforts") or ()]
+                # Ultra is max with helpers, and Spool's worker lets Codex start none.
+                # Persistent works on for hours.
+                uses["efforts"] = [level for level in levels if level not in ("ultra", "persistent")]
+                uses["faster"] = not fast and any(tier["id"] == "priority" for tier in row.get("serviceTiers") or ())
                 models[row["model"]] = uses
                 if row["isDefault"] is True:
                     models["default"] = uses
     return limits, models
+
+
+def agy_models(binary, cwd, env):
+    """The models in the group that Spool reads the limits of. Others of Antigravity
+    draw from a group of their own. The effort is a part of each name."""
+    said = subprocess.run([binary, "models"], cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10).stdout
+    names = re.findall(r"(?m)^[ \t]*(gemini-[a-z0-9-]{1,80})[ \t]+\S", said[:MAX_BYTES].decode())
+    names = [name for name in names if "orchestrator" not in name]
+    return {name: {"model": name, "place": place} for place, name in enumerate(names)}
 
 
 def deadline(*_):
@@ -465,9 +481,12 @@ def fetch(provider, timeout):
         try:
             if provider == "codex":
                 return read_codex(child)
-            result = decode(child.stdout.read(MAX_BYTES + 1))
+            result, models = decode(child.stdout.read(MAX_BYTES + 1)), {}
             require(child.wait() == 0)
-            return result, {}
+            if os.environ.get("SPOOL_MODELS"):
+                with suppress(Exception):  # The limits count without it.
+                    models = agy_models(command[0], cwd, env)
+            return result, models
         except TimeoutError:
             raise
         except Exception:

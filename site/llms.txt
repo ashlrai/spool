@@ -110,6 +110,8 @@ comment there is a hint and no order.
 
 ## Documentation
 
+An installed Spool has these pages for its own version: spool docs --find "use two accounts"
+
 {{pages}}
 
 ## Take part
