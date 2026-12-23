@@ -2,7 +2,7 @@ import { memo, useMemo, useState, type KeyboardEvent } from 'react'
 import { Box, ChevronsDownUp, ChevronsUpDown, CircleAlert, Cpu, Laptop, Server } from 'lucide-react'
 import { Brand, brandKey } from './brands'
 import { bestMode, inventory, stateOf, tally, type Row } from './inventory'
-import { currentJobs, duration, jobName, modes, nextStatus, tones, type Mode } from './model'
+import { duration, jobName, jobsOf, modes, nextStatus, tones, type Mode } from './model'
 import type { Snapshot } from './types'
 import { Dot, IconButton, Mark, useWidth, WorkerMark } from './ui'
 import './topology.css'
@@ -92,7 +92,7 @@ export const FleetMap=memo(function FleetMap({s,query='',shown,onPick,onQueue}:P
   /** The state that matters most, what else needs a look, and what is going on. */
   function say({column,more,rows}:Spot){
     const [row]=rows,mode=bestMode(rows),same=rows.filter(r=>r.mode===mode),all=same.length===rows.length
-    const jobs=currentJobs(s).filter(j=>rows.some(r=>j.calling?.workers.includes(r.worker!)))
+    const jobs=[...new Set(rows.flatMap(r=>jobsOf(s,r.worker!)))].filter(j=>j.calling)
     if(column===2)return {mode,state:'',brief:'',text:more??''}
     const state=!column&&mode!=='working'?'':all?stateOf(row):same.length+' of '+rows.length+' '+same[0].state.toLowerCase()
     // Two numbers do not fit on a card of a narrow map.
