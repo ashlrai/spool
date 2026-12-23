@@ -292,7 +292,12 @@ export async function collect(query, options, config) {
   } finally {
     clearTimeout(timer);
     approve(false);
-    stream.close();
+    try {
+      stream.close();
+    } catch {
+      // A client can already be closed. That says nothing about the reading,
+      // and must not hide why there is none.
+    }
   }
 }
 

@@ -383,6 +383,22 @@ test("a client that never answers is late, which is no bad report", async (t) =>
   assert.deepEqual(state, { closed: true });
 });
 
+test("a client that fails as it closes still returns the reading", async () => {
+  const state = {};
+  const query = mock([builtin], events(), state);
+  const sample = await collect((spec) => {
+    const stream = query(spec);
+    stream.close = () => {
+      state.closed = true;
+      throw new Error("PRIVATE");
+    };
+    return stream;
+  }, {}, {});
+  assert.equal(sample.windows["claude-week"].remaining_bps, 3998);
+  assert.equal(state.closed, true);
+  assert.ok(!JSON.stringify(sample).includes("PRIVATE"));
+});
+
 test("limits that could not be fetched are late too, a paid or missing plan is not", async () => {
   const ends = async (edit) => {
     const data = events();
