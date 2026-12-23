@@ -20,10 +20,10 @@ macro_rules! pages {
     ($($name:literal)*) => { [$(($name, include_str!(concat!("../docs/", $name, ".md")))),*] };
 }
 /// In the order of the index. A test fails when one is missing here or there.
-const PAGES: [(&str, &str); 32] = pages!(
+const PAGES: [(&str, &str); 33] = pages!(
     "start" "releases" "about" "providers" "usage" "browser" "three-macs" "hands" "integrations"
     "queue" "discovery" "advance" "improve" "checks" "news" "live" "analytics" "phone" "chat" "lead"
-    "vault" "all-in" "sandbox" "storage" "protocol" "assistants" "team" "proposals" "bus" "hosted"
+    "vault" "all-in" "sandbox" "attacks" "storage" "protocol" "assistants" "team" "proposals" "bus" "hosted"
     "signing" "design"
 );
 const INDEX: &str = include_str!("../docs/README.md");
