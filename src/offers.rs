@@ -12,6 +12,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{fs, io::Read, path::Path};
 
+mod table;
+pub(crate) use table::look;
+
 const VALID: u64 = 900;
 const FINAL_WINDOW: u64 = 1800;
 const WEEK: &str = "claude-week";
@@ -586,7 +589,7 @@ pub fn run(pool: &Pool, state: &Path, options: Options) -> Result<Value> {
     Ok(
         json!({"version":1,"as_of":at,"pool_sha256":key,"supported":account(pool),
         "native":cfg!(target_os="macos"),"state":evidence.as_ref().map_or("unknown",|e|e.state(at)),
-        "offer":evidence}),
+        "offer":evidence,"more":table::rows(pool, state, at)}),
     )
 }
 

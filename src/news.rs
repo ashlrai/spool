@@ -5,7 +5,7 @@
 use crate::{
     Permissions,
     engine::Engine,
-    lead, meter,
+    lead, meter, offers,
     queue::Queue,
     spec::{Map, Mission, Pool, digest, hash},
     store::{Ledger, lock, now, run_dir, save},
@@ -446,6 +446,7 @@ fn check(pool: &Pool, state: &Path, source: Vec<String>, all: bool) -> Result<Va
         "unknown source, choose from {}",
         SOURCES.iter().map(|s| s.id).collect::<Vec<_>>().join(", ")
     );
+    let chosen = !source.is_empty();
     let ids: Vec<String> = if all {
         SOURCES.iter().map(|s| s.id.into()).collect()
     } else if source.is_empty() {
@@ -469,6 +470,11 @@ fn check(pool: &Pool, state: &Path, source: Vec<String>, all: bool) -> Result<Va
     save(&state.join("news.json"), &news)?;
     let mut view = news.view(pool);
     view["status"] = json!("checked");
+    if !chosen {
+        // The changelogs were read, whatever happens to these pages.
+        view["offers"] =
+            offers::look(pool, state).unwrap_or_else(|error| json!({"error":error.to_string()}));
+    }
     Ok(view)
 }
 
@@ -640,7 +646,8 @@ fn read(pool: &Pool, state: &Path, by: &[String], permissions: &Permissions) -> 
             "Spool runs coding agents headless and in parallel, and routes work by usage left. \
              changes.json holds new entries from official changelogs. factory.json says how Spool \
              uses each tool. Pick the few changes that matter to that use: something will break or \
-             be retired, a limit or price moved, a better model or a feature worth adopting arrived. \
+             be retired, a limit or price moved, an offer gives more usage or credit, a better model \
+             or a feature worth adopting arrived. \
              Skip interface polish and anything unrelated. Fill findings.json with one field, \
              findings: a list of 0–12 objects, most important first. Each has exactly: change (its \
              number), kind (one of {}), summary (what changed, 1–300 characters), advice (what the \
