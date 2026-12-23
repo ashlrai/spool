@@ -505,6 +505,22 @@ class IncludedTests(unittest.TestCase):
             desktop.unique(pairs())
         self.assertEqual(seen, 2)
 
+    def test_demo_reuses_normalized_example(self):
+        calls = []
+        real_normalize = desktop.normalize
+
+        def note(*args, **kwargs):
+            calls.append(args[1])
+            return real_normalize(*args, **kwargs)
+
+        with patch.dict(desktop.DEMOS, {}, clear=True), patch("desktop.normalize", side_effect=note):
+            first = desktop.demo("pro")
+            second = desktop.demo("pro")
+            desktop.demo("max")
+            desktop.demo("max")
+        self.assertEqual(first, second)
+        self.assertEqual(calls, ["pro", "max"])
+
     def test_oversized_stdin_is_named(self):
         message = (
             f"No reading. The input is larger than {desktop.MAX_BYTES} bytes. "

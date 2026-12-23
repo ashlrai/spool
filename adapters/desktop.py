@@ -195,7 +195,13 @@ def normalize(data, plan, now):
     return {"version": 1, "observed_at": observed, "windows": windows}
 
 
+DEMOS = {}
+
+
 def demo(plan):
+    cached = DEMOS.get(plan)
+    if cached is not None:
+        return cached
     # Use a fixed historical clock and an envelope rejected by spool observe.
     now = 1_700_000_000
     example = {
@@ -206,7 +212,9 @@ def demo(plan):
     }
     if plan == "pro":
         example["included"]["daily"] = {"remaining_bps": 8750, "reset_at": now + 3600}
-    return {"demo": True, "input": example, "output": normalize(example, plan, now)}
+    result = {"demo": True, "input": example, "output": normalize(example, plan, now)}
+    DEMOS[plan] = result
+    return result
 
 
 def main(argv):
