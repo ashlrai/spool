@@ -47,7 +47,7 @@ test('places, tabs, Home panels, prompts and color can be rearranged and reset',
   await panel.getByRole('button',{name:'Move Resources up',exact:true}).click()
   await panel.getByRole('button',{name:'Hide Insights',exact:true}).click()
   await panel.getByRole('button',{name:'Move Usage up',exact:true}).click()
-  await panel.getByRole('button',{name:'Hide Models',exact:true}).click()
+  await panel.getByRole('button',{name:'Hide Compute',exact:true}).click()
   await expect(panel.getByRole('button',{name:'Hide Home',exact:true})).toBeDisabled()
   await expect.poll(()=>names(page)).toEqual(['Home','Live','Resources','Work'])
   // What came out stands first, the map of all agents last.
@@ -69,7 +69,7 @@ test('places, tabs, Home panels, prompts and color can be rearranged and reset',
   await expect.poll(()=>headings(page)).toEqual(['Resource pool','Recent work'])
   await expect(page.locator('html')).toHaveAttribute('data-shade','dim')
   await visit(page,'Everything')
-  await expect(page.locator('.tabs button')).toHaveText(['Usage','Everything','Compute','Connections'])
+  await expect(page.locator('.tabs button')).toHaveText(['Usage','Everything','Connections'])
   await visit(page,'Analytics')
   await expect(rail(page).getByRole('button',{name:'Insights',exact:true})).toHaveAttribute('aria-current','page')
   await button(page,'Customize').click()

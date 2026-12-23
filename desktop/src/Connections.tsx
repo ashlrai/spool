@@ -6,7 +6,9 @@ import {
 } from 'lucide-react'
 import { Brand, brandKey } from './brands'
 import { hostName, nameOf } from './names'
-import { absolute, elapsed, pretty } from './model'
+import { readable } from './MacAccess'
+import { absolute, elapsed, pretty, workerName } from './model'
+import { Providers, type ProviderReport } from './Providers'
 import type { Snapshot } from './types'
 import { Detail, Dot, Empty, Host, IconButton, State, WorkerLabel, openDialog } from './ui'
 import { useReport } from './useReport'
@@ -329,7 +331,10 @@ function Inspector({row,rows,snapshot,select,close,onWorker}:InspectorProps) {
 }
 
 export function Connections({app,data,snapshot,busy,onRefresh,onWorker,onUpdates}:Props & {app:App}) {
-  const [tab,setTab]=useState<'tools'|'access'>('tools')
+  const [tab,setTab]=useState<'tools'|'access'|'models'>('tools')
+  // These two tell their own tools what they offer, and what it costs.
+  const makers=['devin','grok'].filter(id=>[...Object.values(snapshot.workers),...Object.values(snapshot.disabled_workers)].some(w=>w.provider===id))
+  const lists=useReport<ProviderReport>(app,tab==='models'?{op:'providers',refresh:false}:null)
   const access=useReport<AccessReport>(app,tab==='access'?{op:'accessReport',refresh:false}:null,30000)
   const nodes=useMemo(()=>data?inventory(data):[],[data])
   const check=(name:string,busy:boolean,run:()=>void,title:string)=><button className="btn" onClick={run} disabled={busy} aria-busy={busy} title={title}>
@@ -339,14 +344,21 @@ export function Connections({app,data,snapshot,busy,onRefresh,onWorker,onUpdates
       <div><h1>Connections</h1><div className="segmented" role="group" aria-label="Views of connections">
         <button aria-pressed={tab==='tools'} onClick={()=>setTab('tools')}>Tools</button>
         <button aria-pressed={tab==='access'} onClick={()=>setTab('access')}>Sign-ins</button>
+        {makers.length>0&&<button aria-pressed={tab==='models'} onClick={()=>setTab('models')}>{makers.map(workerName).join(' and ')}</button>}
       </div></div>
       {tab==='tools'?<div className="cnActions">
         <button className="btn" onClick={onUpdates}><Download size={15}/>Updates</button>
         {check('Check tools',busy,onRefresh,starts)}
-      </div>:check('Check sign-ins',access.busy,()=>void access.load({op:'accessReport',refresh:true}),
+      </div>:tab==='models'?check('Check models',lists.busy,()=>void lists.load({op:'providers',refresh:true,cloud:false}),'Asks which models there are. No model runs.'):
+        check('Check sign-ins',access.busy,()=>void access.load({op:'accessReport',refresh:true}),
         'Antigravity may contact Google to answer. No model runs, and no sign-in leaves its computer.')}
     </div>
-    {tab==='access'?<AccessMatrix app={app} report={access}/>:
+    {tab==='access'?<AccessMatrix app={app} report={access}/>:tab==='models'?<>
+      {lists.error&&<div className="fleetError" role="alert">{lists.error}</div>}
+      <Providers data={lists.data} snapshot={snapshot} busy={lists.busy} allIn={!!app.session?.access.allIn}
+        onCloud={()=>void lists.load({op:'providers',refresh:true,cloud:true})} onWorker={onWorker} onSettings={()=>app.open({type:'access'})}
+        onGrok={readable(app).grok?()=>app.navigate('usage','Grok'):undefined} onCopy={app.copy}/>
+    </>:
       data&&nodes.some(n=>n.connectors||n.issues.length)?<Listings nodes={nodes} data={data} snapshot={snapshot} onWorker={onWorker}/>:
       <Empty icon={Plug} title={busy?'Checking…':'No tools were read yet'} body={'Check tools lists the apps, plugins and MCP servers your agents can use. Program versions are on Updates. '+starts}/>}
   </div>

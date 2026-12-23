@@ -189,6 +189,16 @@ pub fn way(worker: &str, used: &Value) -> String {
     parts.into_iter().flatten().collect::<Vec<_>>().join(" ")
 }
 
+/// What `way` wrote, for a person: the worker, and what it worked with in words.
+pub fn told(way: &str) -> (&str, Option<String>) {
+    let mut parts = way.split(' ');
+    let (worker, model) = (parts.next().unwrap_or_default(), parts.next());
+    let (fast, effort): (Vec<_>, Vec<_>) = parts.partition(|part| *part == "fast");
+    let used = json!({"model":model, "effort":effort.first(), "fast":fast.first().map(|_| true)});
+    let words = noted(&used).and_then(|row| row["words"].as_str().map(str::to_owned));
+    (worker, words)
+}
+
 /// What `note` wrote down, in words. Who said it is not in the record.
 pub fn noted(detail: &Value) -> Option<Value> {
     let text = |part: &str| detail[part].as_str().map(str::to_owned);

@@ -248,6 +248,27 @@ impl Way<'_> {
     }
 }
 
+/// The models that the tool of each account lists now, a row for each.
+pub(super) fn offered(pool: &Pool, ledger: &Ledger) -> Vec<Value> {
+    let ways = ways(pool, ledger);
+    let mut rows: Vec<(&str, &str, Vec<&str>)> = vec![];
+    for way in &ways {
+        let (account, effort) = (&pool.resources[way.worker].group, way.effort.as_deref());
+        let same = |(of, name, _): &&mut (&str, &str, _)| *of == account && *name == way.name;
+        if rows.iter_mut().find(same).is_none() {
+            rows.push((account, &way.name, vec![]));
+        }
+        let efforts = rows.iter_mut().find(same).map(|(.., efforts)| efforts);
+        if let (Some(efforts), Some(effort)) = (efforts, effort.map(level))
+            && !efforts.contains(&effort)
+        {
+            efforts.push(effort);
+        }
+    }
+    let row = |(account, name, efforts)| json!({"account":account, "model":name, "efforts":efforts});
+    rows.into_iter().map(row).collect()
+}
+
 /// Put beside each account what it offers: a row for each model, with every way to
 /// ask for it.
 pub fn offer(pool: &Pool, ledger: &Ledger, accounts: &mut Value) {

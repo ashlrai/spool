@@ -35,7 +35,7 @@ async function factory(page:Page,options:{status?:Row['status'];trusted?:boolean
   const sample=options.verifiedSample
   const snapshot:Snapshot={
     pool_sha256:poolSha256,as_of:now,all_in:false,live:false,status:'ok',message:'',next:'',pending_reservations:0,
-    model_sources:[],recovery_windows:[],windows:{},collectors:{},disabled_workers:{},mix:{calls:{}},
+    recovery_windows:[],windows:{},collectors:{},disabled_workers:{},mix:{calls:{}},
     workers:{},actions:{},eligible_actions:{},groups:{},
     queue:{counts:{},all_counts:{},units:0,consumer_active:false,stopping:false,paused:false,
       other_pool_pending:0,unreadable:0,ready_plans:0,last_verified_at:null,jobs:[]},

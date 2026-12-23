@@ -247,5 +247,5 @@ export function nextStatus(s:Snapshot){
   const q=s.queue
   return q.stopping?'Draining':q.paused?'Paused':failing(s)?'Failing':running(s)?(q.counts.running?'Working':'Listening'):'Idle'
 }
-export const views:Record<Page,string> = { overview:'Home', live:'Live', queue:'Queue', changes:'Changes', agents:'Everything', usage:'Usage', models:'Models', compute:'Compute', integrations:'Connections',
+export const views:Record<Page,string> = { overview:'Home', live:'Live', queue:'Queue', changes:'Changes', agents:'Everything', usage:'Usage', compute:'Compute', integrations:'Connections',
   routes:'Routes', memory:'Shared memory', network:'Network', analytics:'Analytics', improve:'Improve', updates:'Updates', community:'Contribute' }

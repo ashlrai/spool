@@ -159,6 +159,8 @@ enum Command {
     Topology(topology::Options),
     /// See the plans, meters and models of each provider.
     Providers(providers::Options),
+    /// See the models of each account, and which of them does what best.
+    Models,
     /// See offers, and watch for a free Claude reset.
     Offers(offers::Options),
     /// Update Spool and your agents while nothing runs.
@@ -631,6 +633,7 @@ fn app(cli: Cli) -> Result<Value> {
         Command::Integrations(options) => return integrations::run(&pool, state, options),
         Command::Topology(options) => return topology::run(&pool, state, options),
         Command::Providers(options) => return providers::run(&pool, state, options),
+        Command::Models => return models::run(&pool, state),
         Command::Offers(options) => return offers::run(&pool, state, options),
         Command::Status(options) => return overview::run(&pool, state, options),
         Command::Lead(options) => return lead::run(&pool, state, options),

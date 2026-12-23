@@ -3,7 +3,10 @@
 //! a call.
 use crate::{
     engine::{Engine, SLOW, called, workers},
-    models::{name, pick::Way},
+    models::{
+        name,
+        pick::{self, Way},
+    },
     spec::{Map, Pool, digest, hash},
     store::{Ledger, Record, now},
     trace::long,
@@ -13,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     borrow::Cow,
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::File,
     io::{Read, Seek, SeekFrom, Write},
     path::Path,
@@ -528,6 +531,35 @@ impl History {
             called(&tried, action, ledger)
         );
         Some((action.clone(), tried, why))
+    }
+
+    /// How the agents lately did each kind of job alone, a row for each model and effort
+    /// they did it with: the one they go on with, those they try and those they left.
+    pub(crate) fn work(&self, pool: &Pool, ledger: &Ledger, at: u64) -> Vec<Value> {
+        let open = pick::open(pool, ledger, at);
+        let kinds: BTreeSet<_> = self.tries.keys().map(|(kind, _)| kind).collect();
+        let mut rows = vec![];
+        for kind in kinds {
+            let fleet = name::fleet(&self.picked(pool, &open, ledger, kind, at), ledger);
+            for (_, way) in self.tries.keys().filter(|(of, _)| of == kind) {
+                let sum = self.recent(kind, way, at);
+                let (worker, with) = name::told(way);
+                let (Some(now), Some(usual_ms)) = (fleet.get(worker), sum.ms.checked_div(sum.jobs))
+                else {
+                    continue;
+                };
+                let state = match name::way(worker, now) == *way {
+                    true => "used",
+                    false if sum.jobs < TRIED && open.iter().any(|new| new.id() == *way) => "tried",
+                    false => "left",
+                };
+                rows.push(json!({
+                    "kind":kind, "worker":worker, "model":with, "state":state,
+                    "jobs":sum.jobs, "succeeded":sum.passed, "usual_ms":usual_ms,
+                }));
+            }
+        }
+        rows
     }
 
     /// Why somebody does not work as the pool has it, for a person.

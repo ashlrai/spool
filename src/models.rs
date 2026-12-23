@@ -2,8 +2,14 @@
 pub(crate) mod name;
 pub(crate) mod pick;
 
-use crate::spec::{Map, Pool, Resource};
+use crate::{
+    outcomes::History,
+    spec::{Map, Pool, Resource, hash},
+    store::{Ledger, now},
+};
+use anyhow::Result;
 use serde_json::{Value, json};
+use std::path::Path;
 
 pub(crate) fn clean_id(id: &str) -> bool {
     id.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
@@ -32,6 +38,17 @@ pub fn command(r: &Resource) -> Vec<String> {
     }
     argv.extend(pick.uses.fast.map(|_| "--fast".to_owned()));
     argv
+}
+
+/// Which models each tool lists, and with which of them the agents did their latest jobs.
+pub fn run(pool: &Pool, state: &Path) -> Result<Value> {
+    let (ledger, at) = (Ledger::load(state)?, now());
+    let mut history = History::default();
+    history.refresh(state)?;
+    Ok(json!({
+        "version":1, "as_of":at, "pool_sha256":hash(pool)?,
+        "offered":pick::offered(pool, &ledger), "work":history.work(pool, &ledger, at),
+    }))
 }
 
 pub fn annotate<'a>(pool: &Pool, keys: impl Iterator<Item = &'a String>, value: &mut Value) {

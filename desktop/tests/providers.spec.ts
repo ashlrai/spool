@@ -10,9 +10,9 @@ async function resources(page:Page,allIn=true,tools=['devin','grok']){
   const settings={grok_build:{configured:true}}
   const snapshot:Snapshot={
     pool_sha256:hash,as_of:now,all_in:allIn,live:false,status:'ok',message:'',next:'',pending_reservations:0,
-    model_sources:[],recovery_windows:[],windows:{},collectors:{},mix:{calls:{}},
+    recovery_windows:[],windows:{},collectors:{},mix:{calls:{}},
     disabled_workers:Object.fromEntries(tools.map(id=>[id,{billing:'subscription',group:id,remote:false,windows:[],provider:id}])),
-    workers:{helper:{billing:'subscription',group:'devin',remote:false,windows:[],provider:'devin',peer:null,state:'ready',blocked:null,probe:true,model:'glm-5.2',channel:null,
+    workers:{helper:{billing:'subscription',group:'devin',remote:false,windows:[],provider:'devin',peer:null,state:'ready',blocked:null,probe:true,model:'glm-5.2',
       capabilities:[],units:1,context_bytes:16_384,slot_limit:1,observation:null,
       funding:{free_slots:1,funded:7,paused:false,spend_by:null,next_hour:null,limiting_groups:[],limiting_windows:[]}}},
     actions:{},eligible_actions:{},groups:{},
@@ -31,8 +31,7 @@ async function resources(page:Page,allIn=true,tools=['devin','grok']){
     if(frame.token!==token)errors.push('Wrong factory')
     if(r.op==='history')return {turns:[],unreadable:0}
     if(r.op==='snapshot')return snapshot
-    if(r.op==='models')return {version:1,as_of:now,pool_sha256:hash,sources:{},tracks:{},releases:null,release_failed:false,release_checked_at:0,release_fresh:false,checks:{}}
-    if(r.op==='grokUsage')return null
+    if(r.op==='grokUsage'||r.op==='integrations')return null
     if(r.op!=='providers'){errors.push(r.op);return null}
     calls.push(r)
     const stamp=r.refresh?now-8:now-80
@@ -58,7 +57,7 @@ async function resources(page:Page,allIn=true,tools=['devin','grok']){
     }}})
   })
   await page.goto('/')
-  await visit(page,'Models')
+  await visit(page,'Connections')
   await page.getByRole('button',{name:tools.length>1?'Devin and Grok':'Devin',exact:true}).click()
   const machine=page.getByLabel('Computer',{exact:true})
   await expect(machine).toBeVisible()
@@ -76,7 +75,7 @@ test('provider catalogs expose only fresh, exact preview setup and keep cloud di
   await expect(page.getByText(/Its price was low/)).toBeVisible()
   await button('Copy preview command').click()
   await expect.poll(()=>copies.length).toBe(1)
-  expect(copies[0]).toBe('spool init devin-preview --track devin-max --all-in --connect devin --devin-workspace "TRUSTED_EMPTY_FOLDER" --follow-models --devin-preview glm-5.3')
+  expect(copies[0]).toBe('spool init devin-preview --track devin-max --all-in --connect devin --devin-workspace "TRUSTED_EMPTY_FOLDER" --devin-preview glm-5.3')
   await button('glm-5.4 Free').click()
   await expect(page.getByText(/New since/)).toBeVisible()
   await machine.selectOption('peer')

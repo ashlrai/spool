@@ -30,7 +30,6 @@ const today:Record<string,Partial<Record<Rule,number>>>={
   Changes:{size:4, weight:2, distance:11, press:1},
   Everything:{size:15, weight:3, contrast:2, distance:18, press:6},
   Usage:{size:5, weight:7, distance:15, press:2},
-  Models:{size:10, weight:3, distance:16, press:2},
   Compute:{size:22, weight:12, distance:23, press:1},
   Connections:{size:8, weight:6, contrast:0, distance:16, press:1},
   Routes:{size:1, weight:4, distance:9, press:1},

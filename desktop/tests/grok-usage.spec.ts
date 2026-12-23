@@ -23,7 +23,7 @@ async function factory(page:Page,options:{mac?:boolean;trusted?:boolean;watch?:b
   const grants={anthropic:grant('anthropic','project-alpha',4116),openai:grant('openai','beta-allocation',8920)}
   const snapshot:Snapshot={
     pool_sha256:poolSha256,as_of:now,all_in:trusted,live:false,status:'ok',message:'',next:'',pending_reservations:0,
-    model_sources:[],recovery_windows:[],windows:{'weekly-custom':weekly,
+    recovery_windows:[],windows:{'weekly-custom':weekly,
       ...Object.fromEntries(Object.values(grants).map(g=>[g.window,g.row]))},collectors:{},disabled_workers:{},mix:{calls:{}},
     workers:{},actions:{},eligible_actions:{},groups:{},
     queue:{counts:{},all_counts:{},units:0,consumer_active:false,stopping:false,paused:false,

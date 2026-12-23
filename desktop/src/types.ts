@@ -7,7 +7,7 @@ export type TopologyNode = {
 export type TopologyEdge = {from:string; to:string; relation:string}
 export type TopologyReport = {version:1; as_of:number; pool_sha256:string; nodes:TopologyNode[]; edges:TopologyEdge[]}
 
-export type Page = 'overview'|'live'|'queue'|'changes'|'agents'|'usage'|'models'|'compute'|'integrations'|'routes'|'memory'|'network'|'analytics'|'improve'|'updates'|'community'
+export type Page = 'overview'|'live'|'queue'|'changes'|'agents'|'usage'|'compute'|'integrations'|'routes'|'memory'|'network'|'analytics'|'improve'|'updates'|'community'
 export type Access = {trusted:boolean; allIn:boolean; autoRefresh:boolean; monitorCompute?:boolean; monitorOffers?:boolean; redeemFree?:boolean; rolling:string[]}
 export type GrantSource = 'anthropic'|'openai'
 export type Workspace = {name:string; file:string; token:string; access: Access; maintenance?:string|null;
@@ -22,7 +22,7 @@ export type NativeUsage<S extends 'grok'|GrantSource> = {
   interval_seconds:number; as_of:number; next_at:number; observed_at:number|null
   available:boolean; remaining_bps:number|null; reset_at:number|null
 }
-export type Maintenance = {fleet:boolean; tools:string[]; models:boolean; qualify:boolean; integrations:boolean; cleanup?:boolean; news?:boolean; newsReaders?:string[]; keepImprove?:boolean; spoolCli:boolean; spoolDesktop:boolean; source:boolean; intervalHours:number}
+export type Maintenance = {fleet:boolean; tools:string[]; integrations:boolean; cleanup?:boolean; news?:boolean; newsReaders?:string[]; keepImprove?:boolean; spoolCli:boolean; spoolDesktop:boolean; source:boolean; intervalHours:number}
 export type Grant = {free_slots:number; funded:number; paused:boolean; spend_by:number|null; next_hour:number|null;limiting_windows:string[]; limiting_groups:string[]}
 export type GrantCheck = {binding_sha256:string; checked_at:number; status:'observed'|'inactive'|'unavailable'; interval_seconds:number}
 export type Reading = {kind:string; limit:number; seconds?:number; used:number|null; remaining:number; observed_at:number|null; observed_remaining_bps:number|null; reset_at:number|null; expires_at:number|null; expired:boolean; error:string|null; valid_until:number|null;
@@ -49,10 +49,12 @@ export type Asked = {worker:string; pick?:{model:string;effort?:string;fast?:boo
 /** A model of an account, with every way to ask for it. The engine takes only these. */
 export type Model = {name:string; mark?:string; window?:string; ways:Way[]}
 export type Way = Asked & {effort?:string; fast?:boolean; usual?:boolean}
+/** How often one agent did one kind of job with one model lately. It goes on with it, tries it, or left it. */
+export type Did = {kind:string; worker:string; model?:string|null; state:'used'|'tried'|'left'; jobs:number; succeeded:number; usual_ms:number}
 export type ExecutionTarget = {kind:'hosted_session'|'vm'|'serverless'|'computer'; provider:string; accelerator?:string}
 export type Worker = WorkerInfo & {
   target?:ExecutionTarget|null
-  state: 'eligible'|'ready'|'blocked'; peer: string|null; blocked:string|null; probe:boolean; off?:boolean; signed_out?:boolean; model:string|null; channel:string|null; capabilities:string[]; context_bytes:number; slot_limit:number; units:number;
+  state: 'eligible'|'ready'|'blocked'; peer: string|null; blocked:string|null; probe:boolean; off?:boolean; signed_out?:boolean; model:string|null; capabilities:string[]; context_bytes:number; slot_limit:number; units:number;
   observation: null | {state:string; evidence:string; checked_at:number}; funding:Grant
 }
 export type Job = {
@@ -66,7 +68,7 @@ export type Job = {
 export type Counts = Record<string,number|undefined>
 export type Snapshot = {
   as_of:number; all_in:boolean; pool_sha256:string; live:boolean; status:string; message:string; next:string; pending_reservations:number; updates?:number;
-  accounts?:Account[]; model_sources:string[]; recovery_windows:string[]; windows:Record<string,Reading>; collectors:Record<string,boolean>; groups:Record<string,{active:number;slots:number;used:number;limit:number;billing:string;windows:string[];expires_at:number|null;paused_until:number|null}>;
+  accounts?:Account[]; recovery_windows:string[]; windows:Record<string,Reading>; collectors:Record<string,boolean>; groups:Record<string,{active:number;slots:number;used:number;limit:number;billing:string;windows:string[];expires_at:number|null;paused_until:number|null}>;
   workers:Record<string,Worker>; disabled_workers:Record<string,WorkerInfo>;
   actions:Record<string,{readers:string[];writer:string}>; eligible_actions:Record<string,Grant>;
   mix:{calls:Record<string,number>};
@@ -129,7 +131,7 @@ export type Turn = {id:string;uses?:Omit<Uses,'from'>;focus?:{id:string;from:str
 export type History = {turns:Turn[];unreadable:number}
 export type StarterProvider = 'codex'|'claude'|'devin'|'agy'
 export type Setup = {workspace:Workspace;enabled:string[];tracking:boolean;steps:{id:string;why:string;command:string;contacts:string[]}[]}
-export type Factory = {name:string;model:string;port:number|null;peers:string[];track:string[];connect:string[];glmModel:string;devinModel?:string;openaiModel?:string;anthropicModel?:string;allIn:boolean;followModels?:boolean}
+export type Factory = {name:string;model:string;port:number|null;peers:string[];track:string[];connect:string[];glmModel:string;devinModel?:string;openaiModel?:string;anthropicModel?:string;allIn:boolean}
 export type Sheet =
   | {type:'access'|'work'|'add'|'command'|'route'|'phone'|'switch'}
   | {type:'factory';starter?:StarterProvider}
@@ -208,7 +210,7 @@ export type Operation =
   | {op:'grantUsage';source:GrantSource;poolSha256:string;bindingSha256?:string;openUsage?:boolean}
   | {op:'grantMonitor';source:GrantSource;poolSha256:string;bindingSha256:string|null}
   | {op:'storage';host?:string;free?:boolean}
-  | {op:'models';refresh:boolean;qualify:boolean;resource?:string;expectModel?:string}
+  | {op:'models'}
   | {op:'maintenance';policy:Maintenance|null}
   | {op:'maintain';ifDue:boolean}
   | {op:'create';factory:Factory}

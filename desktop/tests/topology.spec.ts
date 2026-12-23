@@ -36,7 +36,7 @@ function graph(now:number,refreshed:boolean){
   edge('worker:devin','host:local','launched_from')
   edge('worker:reviewer','host:Studio','runs_on')
   edge('worker:devin','tool:local:devin','uses')
-  edge('worker:devin','model:swe','qualified_for')
+  edge('worker:devin','model:swe','uses')
   edge('worker:devin','account:shared','draws_from')
   edge('account:shared','window:week','limited_by')
   edge('account:shared','window:past','limited_by')
@@ -50,7 +50,7 @@ function graph(now:number,refreshed:boolean){
 function fleet(s:Snapshot){
   const funding={free_slots:1,funded:2,paused:false,spend_by:null,next_hour:null,limiting_groups:[],limiting_windows:[]}
   const worker:Worker={group:'shared',billing:'subscription',peer:null,remote:false,windows:[],probe:true,
-    state:'ready',blocked:null,model:null,channel:null,capabilities:[],slot_limit:2,units:1,context_bytes:4096,
+    state:'ready',blocked:null,model:null,capabilities:[],slot_limit:2,units:1,context_bytes:4096,
     observation:{state:'available',evidence:'worker_ready',checked_at:s.as_of-1},funding}
   s.live=true
   s.all_in=true
@@ -70,7 +70,7 @@ async function boot(page:Page,prepare:(s:Snapshot)=>void=fleet,trusted=true){
   const now=Math.floor(Date.now()/1000)
   const snapshot:Snapshot={
     pool_sha256:hash,as_of:now,all_in:false,live:false,status:'ok',message:'',next:'',pending_reservations:0,
-    model_sources:[],recovery_windows:[],windows:{},collectors:{},disabled_workers:{},mix:{calls:{}},
+    recovery_windows:[],windows:{},collectors:{},disabled_workers:{},mix:{calls:{}},
     workers:{},actions:{},eligible_actions:{},groups:{},
     queue:{counts:{},all_counts:{},units:0,consumer_active:false,stopping:false,paused:false,
       other_pool_pending:0,unreadable:0,ready_plans:0,last_verified_at:null,jobs:[]},

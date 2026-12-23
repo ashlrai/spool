@@ -257,7 +257,10 @@ fn historical_revisions_keep_original_attribution_and_window_boundaries() {
                 json!({"step":1,"role":"writer","workers":["a"],"units":7,
             "groups":{"a":"pre_move"},"worker_units":{"a":7}}),
             ),
-            ("unknown", json!({"step":1,"worker":"a","elapsed_ms":890,"model":"past-v2"})),
+            (
+                "unknown",
+                json!({"step":1,"worker":"a","elapsed_ms":890,"model":"past-v2"}),
+            ),
             ("held", json!({"step":1})),
         ],
     );

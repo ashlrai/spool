@@ -26,7 +26,7 @@ async function signs(page:Page,allIn=true,trusted=true,starter?:StarterProvider)
   const now=Math.floor(Date.now()/1000)
   const snapshot:Snapshot={
     pool_sha256:hash,as_of:now,all_in:allIn,live:false,status:'ok',message:'',next:'',pending_reservations:0,
-    model_sources:[],recovery_windows:[],windows:{},collectors:{},disabled_workers:{},mix:{calls:{}},
+    recovery_windows:[],windows:{},collectors:{},disabled_workers:{},mix:{calls:{}},
     workers:{},actions:{},eligible_actions:{},groups:{},
     queue:{counts:{},all_counts:{},units:0,consumer_active:false,stopping:false,paused:false,
       other_pool_pending:0,unreadable:0,ready_plans:0,last_verified_at:null,jobs:[]},
@@ -34,7 +34,7 @@ async function signs(page:Page,allIn=true,trusted=true,starter?:StarterProvider)
   const worker=(peer:string|null)=>{
     const funding={free_slots:1,funded:7,paused:false,spend_by:null,next_hour:null,limiting_groups:[],limiting_windows:[]}
     return {billing:'subscription',remote:!!peer,group:'test',windows:[],state:'ready' as const,peer,
-      blocked:null,probe:true,model:null,channel:null,capabilities:[],units:3,context_bytes:16_384,
+      blocked:null,probe:true,model:null,capabilities:[],units:3,context_bytes:16_384,
       slot_limit:1,observation:null,funding}
   }
   snapshot.workers={codex:worker(null),'devin-cedar':worker('Cedar'),'devin-studio':worker('Studio'),'peer-mismatch':worker(null)}
@@ -329,7 +329,7 @@ for(const [id,label,profile] of [
     await choose.click()
     await expect(choose).toBeEnabled()
     expect(calls.at(-1)).toMatchObject({op:'create',factory:{
-      track:[profile],connect:[],model:'',allIn:false,followModels:false,anthropicModel:'',openaiModel:'',
+      track:[profile],connect:[],model:'',allIn:false,anthropicModel:'',openaiModel:'',
     }})
     if(id==='codex'){
       await allIn.check()

@@ -11,7 +11,7 @@ const reading=(bps:number,seconds:number,reset:number)=>({kind:'observed',limit:
   reset_at:now+reset,expires_at:null,valid_until:now+800,expired:false,error:null}) as Reading
 const funding={free_slots:1,funded:9,paused:false,spend_by:null,next_hour:null,limiting_groups:[],limiting_windows:[]}
 const agent=(group:string,windows:string[],more:Partial<Worker>={}):Worker=>({group,billing:'subscription',kind:'cli',peer:null,remote:false,windows,probe:true,state:'ready',blocked:null,model:null,
-  channel:null,capabilities:['code'],slot_limit:4,units:1,context_bytes:200_000,observation:{state:'available',evidence:'worker_ready',checked_at:now-20},funding,...more})
+  capabilities:['code'],slot_limit:4,units:1,context_bytes:200_000,observation:{state:'available',evidence:'worker_ready',checked_at:now-20},funding,...more})
 const workers:Record<string,Worker>={
   opus:agent('claude',['claude-week','claude-short']),sonnet:agent('claude',['claude-week','claude-short']),codex:agent('openai',['codex-primary'],{state:'blocked',blocked:'quota exhausted in window codex-primary'}),
   grok:agent('xai',['grok-week']),agy:agent('google',['google-week','google-short']),devin:agent('cognition',['devin-pro-week'],{target:{kind:'vm',provider:'devin'}}),
@@ -31,7 +31,7 @@ const over=Array.from({length:70},(_,i)=>job(20+i,i%11===4?'failed':'verified',9
 const jobs=[...running,...waiting,job(16,'held',400,{writer:'agy',units:2,reason:'execution_error'}),{...job(17,'verified',700,{writer:'opus',units:2,notes:2}),id:'fix-the-rounding-of-totals'},...over]
 const solo=Object.fromEntries(Object.keys(workers).map(writer=>[writer,{readers:[],writer}]))
 const slots=(billing:string,used:number,limit:number,windows:string[]=[])=>({active:1,slots:4,used,limit,billing,windows,expires_at:null,paused_until:null})
-const snapshot:Snapshot={...head,all_in:true,live:true,status:'ok',message:'',next:'',pending_reservations:0,updates:2,model_sources:['codex','claude'],recovery_windows:[],collectors:{},
+const snapshot:Snapshot={...head,all_in:true,live:true,status:'ok',message:'',next:'',pending_reservations:0,updates:2,recovery_windows:[],collectors:{},
   windows:{'claude-week':reading(5400,7*day,2*day+4000),'claude-short':reading(8100,5*hour,2*hour),'codex-primary':reading(0,7*day,3*day),'grok-week':reading(3100,7*day,4*day),
     'google-week':reading(7700,7*day,6*day),'google-short':reading(600,5*hour,hour),'devin-pro-week':reading(9200,7*day,5*day),'glm-week':reading(10000,7*day,6*day)},
   groups:{claude:slots('subscription',420,9000,['claude-week','claude-short']),openai:slots('subscription',610,9000,['codex-primary']),xai:slots('subscription',120,9000,['grok-week']),
@@ -88,7 +88,7 @@ const models={...head,checks:{},release_checked_at:now-7200,release_fresh:true,r
   releases:{version:1,observed_at:now-7200,providers:Object.fromEntries(['codex','agy','claude','glm','grok'].map(id=>[id,{ids:[id+'-next',id+'-small'],ok:true}]))},
   sources:{codex:{fresh:true,failed:false,attempted_at:now-60,observed_at:now-3600,models:[{id:'gpt-made-up-1',channels:[]},{id:'gpt-made-up-2',channels:['default']}]},
     claude:{fresh:true,failed:false,attempted_at:now-60,observed_at:now-3600,models:[{id:'claude-made-up-5',channels:['default']}]}},
-  tracks:Object.fromEntries([['codex','gpt-made-up-1','gpt-made-up-2'],['claude','claude-made-up-5',null]].map(([source,model,candidate])=>[source==='claude'?'opus':source,{source,channel:'default',disabled:false,model,candidate,pending:!!candidate,
+  tracks:Object.fromEntries([['codex','gpt-made-up-1','gpt-made-up-2'],['claude','claude-made-up-5',null]].map(([source,model,candidate])=>[source==='claude'?'opus':source,{source,disabled:false,model,candidate,pending:!!candidate,
     verified_run:'model-'+sha(3),valid_until:now+20*hour,last_check:{at:now-2000,status:'verified',run:'model-'+sha(3),model}}]))}
 const providers={...head,settings:{grok_build:{configured:true}},machines:each(host=>host?null:{version:1,observed_at:now-600,cloud:null,grok:{version:1,observed_at:now-600,cli:'ok',cli_version:'0.9.1',usage:'missing',used_percent:null,reset_at:null,cloud_key:false,billing:'unknown'},
     devin:{version:1,observed_at:now-600,plan:'Pro',other:0,families:[{id:'made-up',tiers:{low:['made-up-small'],high:['made-up-large','made-up-larger']}}]}}),

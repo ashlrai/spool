@@ -484,7 +484,6 @@ spool pool --on codex
 spool providers
 spool providers --refresh --fleet
 spool models
-spool models --refresh
 spool integrations
 spool integrations --refresh --fleet
 spool offers

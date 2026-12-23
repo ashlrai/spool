@@ -13,7 +13,7 @@ type Tool = {
 type Machine = {observed_at:number; platform:string; tools:Record<string,Tool>; scan_failed?:false}
 type Inventory = Machine|{scan_failed:true; previous?:Machine|null}|null
 type Policy = {
-  hosts:string[]; tools:string[]; models:boolean; qualify:boolean; integrations:boolean; cleanup?:boolean
+  hosts:string[]; tools:string[]; integrations:boolean; cleanup?:boolean
   news?:boolean; news_readers?:string[]; improve?:{with:{mission:string}}
   spool_cli:boolean; spool_desktop:boolean; source:boolean; interval_hours:number
 }
@@ -67,7 +67,7 @@ function hostsOf(report:Report){return ['local',...Object.keys(report.machines).
 function prior(item:Inventory){return item?.scan_failed?item.previous:item}
 function hostName(host:string){return host==='local'?'This computer':host}
 function scopeSummary(p:Policy){
-  return [p.tools.length?count(p.tools.length,'tool'):'',p.models?p.qualify?'Model checks':'Model catalog':'',
+  return [p.tools.length?count(p.tools.length,'tool'):'',
     p.news?p.improve?'Changelogs and improvements':p.news_readers?.length?'Changelog reading':'Changelogs':'',p.integrations?'Integrations':'',p.cleanup?'Cleanup':'',p.spool_desktop?'Spool CLI + Desktop':p.spool_cli?'Spool CLI':''].filter(Boolean).join(' · ')
 }
 function interval(hours:number){return hours===1?'Every hour':'Every '+hours+' hours'}
@@ -78,7 +78,7 @@ function draftFor(report:Report,allIn:boolean):Maintenance{
   const p=report.policy, hosts=hostsOf(report)
   const fleet=allIn&&hosts.length>1&&hosts.length===p?.hosts.length&&hosts.every(h=>p.hosts.includes(h))
   const spoolDesktop=report.source_supported&&!!p?.spool_desktop
-  return {fleet,tools:p?.tools??[],intervalHours:p?.interval_hours??6,models:!!p?.models,qualify:allIn&&!!p?.qualify,
+  return {fleet,tools:p?.tools??[],intervalHours:p?.interval_hours??6,
     integrations:!!p?.integrations,cleanup:!!p?.cleanup,news:!!p?.news,newsReaders:p?.news_readers??[],keepImprove:!!p?.improve,spoolCli:!!p?.spool_cli,spoolDesktop,source:spoolDesktop&&!!p?.source}
 }
 
@@ -88,7 +88,7 @@ function Editor({app,report,allIn,busy,cancel,save}:{app:App;report:Report;allIn
   const hosts=hostsOf(report)
   const targets=draft.fleet?hosts:['local']
   const detected=report.tools.filter(id=>targets.some(h=>prior(report.machines[h])?.tools[id]?.current))
-  const enabled=draft.tools.length>0||draft.models||draft.integrations||draft.spoolCli||draft.cleanup||draft.news
+  const enabled=draft.tools.length>0||draft.integrations||draft.spoolCli||draft.cleanup||draft.news
   const differentHosts=report.policy&&(targets.length!==report.policy.hosts.length||targets.some(h=>!report.policy!.hosts.includes(h)))
   return <div className="upEditor">
     <div className="upSchedule">
@@ -101,10 +101,6 @@ function Editor({app,report,allIn,busy,cancel,save}:{app:App;report:Report;allIn
     <div className="upChoices">
       <div className="upGroup">
         <h3>On approved machines</h3>
-        <CheckRow title="Model catalog" detail="Refresh provider catalogs and release notes." checked={draft.models}
-          onChange={models=>patch({models,qualify:models&&draft.qualify})}/>
-        <CheckRow title="Qualify new models" detail={allIn?'Run verified repairs using live provider capacity.':'Requires all-in access and the model catalog.'}
-          disabled={!allIn||!draft.models} checked={draft.qualify} onChange={qualify=>patch({qualify})}/>
         <CheckRow title="Changelogs" detail="Follow the official changelogs of the tools your workers use." checked={!!draft.news}
           onChange={news=>patch({news,newsReaders:news?draft.newsReaders:[]})}/>
         {draft.news&&<Reader app={app} value={draft.newsReaders??[]} set={newsReaders=>patch({newsReaders})}/>}
@@ -202,7 +198,7 @@ function Schedule({app,report,now,allIn,busy,running,onSave,onRun}:Administratio
       </div>
     </div>:<p>Choose the tools and machines Spool can maintain when the factory is idle.</p>}
     {p&&!active&&<p className="upAttention">Saved, but not yet allowed on this computer. Review the scope to let it run here.</p>}
-    {active&&<p className="caption">Runs while Spool is open and the factory is idle.{p.qualify?' Model qualification uses live provider capacity.':''}{p.source?' Desktop builds use attested source.':''}</p>}
+    {active&&<p className="caption">Runs while Spool is open and the factory is idle.{p.source?' Desktop builds use attested source.':''}</p>}
     {last?.retry&&<p className="upAttention">Part of the last run was unavailable. Spool schedules another attempt after 15 minutes.</p>}
     {last&&<Receipt last={last}/>}
     {view==='edit'?<Editor app={app} report={report} allIn={allIn} busy={busy} cancel={close} save={onSave}/>:

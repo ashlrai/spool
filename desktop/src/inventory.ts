@@ -67,9 +67,9 @@ function workers(s:Snapshot):Row[]{
     const on=Object.hasOwn(s.workers,id)?s.workers[id]:null
     const kind=kindOf(w),mark=workerMarks(id,w.provider??w.tool,w.model).tool??id,tool=toolOf(id,w)
     const uses=w.uses??undefined,model=uses?.words??(w.model&&modelName(w.model)),state=on?workerState(s,id,on):'Off',owner=w.billing==='local'||kind==='local'?'local':makers[identityMark(w.provider,id)??'']??'other'
-    return {key:'worker:'+id,name:workerName(id),kind,owner,mark,tool,host:hostName(w.peer),model,uses,account:w.account??undefined,detail:model??(on?.channel?'Awaiting qualification':on?.target?targetLabel(on.target):null),
+    return {key:'worker:'+id,name:workerName(id),kind,owner,mark,tool,host:hostName(w.peer),model,uses,account:w.account??undefined,detail:model??(on?.target?targetLabel(on.target):null),
       mode:modeOf(state),state,until:on&&state==='Limited'?limitedUntil(s,on):null,why:on?why(s,id,on)[0]:'In the pool file',left:leftOf(s,w),worker:id,disabled:!on,
-      words:[id,w.group,w.account??'',w.model??'',uses?.model??'',...on?otherCapabilities(on):[],on?.target?.accelerator??'',on?.channel??'']}
+      words:[id,w.group,w.account??'',w.model??'',uses?.model??'',...on?otherCapabilities(on):[],on?.target?.accelerator??'']}
   })
 }
 
@@ -86,7 +86,6 @@ const reasons:[RegExp,string,string?][]=[
   [/disk is full/,'Its disk is full','Compute shows what can go.'],
   [/--allow api$/,'Each call costs money','All-in leaves it out. spool queue work --allow api uses it for one shift.'],
   [/--allow/,'Turn on all-in to use it'],
-  [/^model requires/,'Its model needs a check','Open Models to check it.'],
   [/server_unreachable/,'Its server does not answer','Start it, then choose Check now.'],
   [/cli_missing/,'It is not installed','Install it, then choose Check now.'],
   [/model_missing/,'Its model was not found','Load it, or name another one in the pool file.'],
@@ -130,7 +129,7 @@ function noteOf(node:TopologyNode,host:string|null,now:number){
 
 /** What one node is to another, read from either end. */
 export const ties:Record<string,[string,string]>={runs_on:['Runs on','Runs'],launched_from:['Started from','Starts'],draws_from:['Draws from','Pays for'],limited_by:['Limited by','Limits'],
-  executes_in:['Works in','Gives a place to'],provided_by:['Provided by','Provides'],uses:['Uses','Used by'],qualified_for:['Qualified for','Qualified'],reserves:['Reserves from','Reserved by'],
+  executes_in:['Works in','Gives a place to'],provided_by:['Provided by','Provides'],uses:['Uses','Used by'],reserves:['Reserves from','Reserved by'],
   installed_on:['Installed on','Has'],local_cli_on:['Installed on','Has'],possible_on:['Possible on','Could run'],available_on:['Available on','Has'],exposes:['Brings','Comes with'],
   operates:['Works through','Operated by'],reports_to:['Reports to','Leads'],member_of:['Member of','Has member'],awaiting_receipt:['Waits for','Awaited by'],
   advertises:['Offers','Offered by'],supports_handoff:['Can hand over to','Can take over from'],reported_access:['Reported access to','Reported by'],
