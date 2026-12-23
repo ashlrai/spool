@@ -188,6 +188,9 @@ class PypiRepairTests(unittest.TestCase):
         if command == ["lock"]:
             lock = json.loads((root / "Pipfile.lock").read_bytes())
             lock["_meta"]["hash"]["sha256"] = "1" * 64
+            for category in ("default", "develop"):
+                for entry in lock[category].values():
+                    entry.pop("top_level.txt", None)
             lock["default"][name].update(version="==1.1", hashes=["sha256:" + "b" * 64])
             if self.drift == "lock":
                 lock["default"]["transitive"]["version"] = "==2.1"
@@ -262,12 +265,15 @@ class PypiRepairTests(unittest.TestCase):
 
     def test_pypi_uses_top_level_names_only_from_the_lock(self):
         self.lock["default"]["good-pkg"]["top_level.txt"] = "different_module\n"
+        self.lock["default"]["broken"]["top_level.txt"] = "other_module\n"
         self.write_lock(self.root, self.lock)
         (self.root / "app.py").write_text("import good_pkg\nimport different_module\n", encoding="utf-8")
         self.commit()
         result = self.single()
         self.assertEqual(result["reachability_location"], {"file": "app.py", "line": 2})
         self.assertIn("top_level.txt from Pipfile.lock", result["reachability_method"])
+        self.assertEqual(result["status"], "tested")
+        self.assertNotIn('+      "top_level.txt"', result["patch"])
 
     def test_pypi_rejects_other_lock_changes_and_requires_a_passing_test(self):
         for self.drift, message in (("lock", "selected locked package"), ("sync", "installation changed"),

@@ -1665,6 +1665,13 @@ def pipenv_test_pin(clone, relative, name, fixed):
         raise ValueError("expected a locked PyPI repair for the selected pin")
     lock[group][key] = {**lock[group][key], "version": f"=={fixed}", "hashes": hashes}
     lock["_meta"]["hash"] = lock_hash
+    for category, entries in lock.items():
+        if category == "_meta" or not isinstance(updated.get(category), dict):
+            continue
+        for package, before in entries.items():
+            after_entry = updated[category].get(package)
+            if isinstance(before, dict) and isinstance(after_entry, dict) and "top_level.txt" not in after_entry:
+                before.pop("top_level.txt", None)
     if updated != lock:
         raise ValueError("Pipenv changed more than the selected locked package")
     diff = REPAIR_DIFF
