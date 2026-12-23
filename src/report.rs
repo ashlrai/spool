@@ -169,16 +169,14 @@ pub fn table(report: &Value) -> String {
     let sum = report["leftover"]["summary"].as_str();
     let sum = sum.map_or(String::new(), |sum| show::wrap(sum) + "\n");
     let mut sentences = String::new();
-    for (id, row) in &rows {
-        if let Some(summary) = row["summary"].as_str() {
-            write!(sentences, "\n{id:width$}  {summary}").unwrap();
-        }
-    }
     let mut text = format!(
         "{sum}{:width$}  {:>8}  {:>8}  {:>10}  {:>10}  {}",
         "Window", "Used", "Left", "Units left", "Reset/end", "Reading"
     );
     for (id, row) in rows {
+        if let Some(summary) = row["summary"].as_str() {
+            write!(sentences, "\n{id:width$}  {summary}").unwrap();
+        }
         let error = row["error"].as_str();
         let expired = row["expired"] == true;
         let valid = error.is_none() && !expired;
@@ -295,12 +293,11 @@ pub fn table(report: &Value) -> String {
         }
     }
     // What a job takes, where somebody knows it.
-    let accounts = report["accounts"].as_array().into_iter().flatten();
-    let known = accounts.filter(|a| a["cost"]["jobs"].is_u64());
-    let known = known.filter_map(|a| Some((a["name"].as_str()?, a["cost"]["says"].as_str()?)));
-    let known: Vec<_> = known.collect();
-    let width = known.iter().map(|(name, _)| name.chars().count()).max();
-    let width = width.unwrap_or(0);
+    let known: Vec<_> = report["accounts"].as_array().into_iter().flatten()
+        .filter(|a| a["cost"]["jobs"].is_u64())
+        .filter_map(|a| Some((a["name"].as_str()?, a["cost"]["says"].as_str()?)))
+        .collect();
+    let width = known.iter().map(|(name, _)| name.chars().count()).max().unwrap_or(0);
     let mut takes = String::new();
     for (name, says) in known {
         write!(takes, "\n{name:width$}  {says}").unwrap();
