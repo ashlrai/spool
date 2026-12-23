@@ -927,9 +927,9 @@ pub(super) fn write(repo: &Path, memory: &Path, jobs: usize, list: bool) -> Resu
     let mut found = std::mem::take(&mut project.found);
     if list {
         let rows = found.iter_mut().map(|d| {
-            let mut row = json!({"id":d.group.id,"runs":d.group.run.join(" "),"from":d.from});
             // What it installs can run something too.
             project.prepare(&mut d.group);
+            let mut row = json!({"id":d.group.id,"runs":d.group.run.join(" "),"from":d.from});
             if !d.group.first.is_empty() {
                 row["first"] = json!(d.group.first.join(" "));
             }

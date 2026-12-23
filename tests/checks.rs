@@ -1438,6 +1438,20 @@ fn a_first_plan_knows_code_whose_name_only_contains_the_word_test() {
     assert_eq!(ids(&said), ["pytest"]);
 }
 
+#[test]
+fn a_first_plan_list_shows_the_prepared_pytest_command() {
+    let repo = Repo::plain(&[
+        ("pyproject.toml", "[tool.pytest.ini_options]\n"),
+        ("src/words/__init__.py", ""),
+    ]);
+    let (ok, said) = repo.check(&["--write", "--list"]);
+    assert!(ok, "{said}");
+    assert_eq!(
+        said["checks"][0]["runs"],
+        "python3 -m pytest -o pythonpath=src"
+    );
+}
+
 fn holding(repo: &Repo) {
     repo.write("hold.sh", &repo.hold());
 }
