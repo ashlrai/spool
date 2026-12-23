@@ -29,6 +29,8 @@ pub struct Agent {
     /// What else people call it in a pool.
     #[serde(default)]
     pub also: Vec<String>,
+    /// The account it draws from, by the id of its row in the pool.
+    pub uses: Option<String>,
     /// Only one agent has it, so a program in a pool tells which agent it is.
     pub program: Option<String>,
     #[serde(default)]
@@ -38,6 +40,8 @@ pub struct Agent {
     pub keep: Vec<String>,
     #[serde(default)]
     pub env: Vec<String>,
+    /// What a person has to do once before it can work.
+    pub needs: Option<String>,
     pub docs: Option<String>,
     /// The version that did a job here.
     pub tried: Option<String>,
