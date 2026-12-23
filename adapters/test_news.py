@@ -225,6 +225,16 @@ class AdvisoryTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, error):
                     news.osv_batch(queries)
 
+    def test_advisories_requires_one_lockfile_path(self):
+        for args in (["--advisories"], ["--advisory-fixes"], ["--advisories", "a.json", "b.json"]):
+            with self.subTest(args), patch.object(news, "advisories") as scan, patch("builtins.print") as shown:
+                self.assertEqual(news.main(args), 2)
+                scan.assert_not_called()
+                self.assertEqual(
+                    shown.call_args.args[0],
+                    f"{args[0]} takes one npm lockfile path, such as package-lock.json.",
+                )
+
 
 class NewsTests(unittest.TestCase):
     def setUp(self):
