@@ -187,6 +187,7 @@ impl Look<'_> {
                 },
             ));
         }
+        let running = all.len();
         for path in folders(app)
             .iter()
             .flat_map(|dir| folders(dir))
@@ -246,13 +247,27 @@ impl Look<'_> {
                 },
             ));
         }
-        let finish = |(path, mut s): (PathBuf, Session)| {
+        let finish = |(n, (path, mut s)): (usize, (PathBuf, Session))| {
             s.tool = "Claude Code";
             s.mark = "claude-code";
-            s.seen = s.seen.max(changed(&path));
-            if s.asked.is_none() && self.fresh(s.seen, HOUR) {
-                s.asked = end(&path, TAIL).iter().rev().find_map(typed);
-            }
+            // The desktop app also touches old transcripts when it starts. So of a session
+            // that has ended only what happened in it counts.
+            let runs = n < running;
+            let lines = if runs && s.asked.is_some() {
+                vec![]
+            } else {
+                end(&path, TAIL)
+            };
+            let last = if runs {
+                Some(changed(&path))
+            } else {
+                lines
+                    .iter()
+                    .rev()
+                    .find_map(|line| seconds(&line["timestamp"]))
+            };
+            s.seen = s.seen.max(last.unwrap_or_default());
+            s.asked = s.asked.or_else(|| lines.iter().rev().find_map(typed));
             let own = path.with_extension("").join("subagents");
             let flows = folders(&own.join("workflows"));
             s.agents = flows
@@ -263,7 +278,7 @@ impl Look<'_> {
             s.working |= s.agents > 0;
             s
         };
-        all.into_iter().map(finish).collect()
+        all.into_iter().enumerate().map(finish).collect()
     }
 
     /// Each helper of Claude Code has a transcript of its own. It has ended when the last

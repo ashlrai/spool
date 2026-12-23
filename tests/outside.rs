@@ -220,6 +220,39 @@ fn a_terminal_session_that_has_ended_is_found_by_what_was_typed() {
 }
 
 #[test]
+fn a_session_that_the_claude_app_only_opened_again_is_not_at_work() {
+    let home = Home::new();
+    let app = if cfg!(target_os = "macos") {
+        "Library/Application Support"
+    } else {
+        ".config"
+    };
+    let put = |id: &str, ago: u64| {
+        let about = json!({"cliSessionId":id,"cwd":"/work/shop","title":id,"createdAt":(now() - 9 * HOUR) * 1000});
+        home.put(
+            &format!("{app}/Claude/claude-code-sessions/a/b/local_{id}.json"),
+            &[about],
+            0,
+        );
+        let path = format!(".claude/projects/-work-shop/{id}.jsonl");
+        home.put(
+            &path,
+            &[human(now() - ago), json!({"type":"custom-title"})],
+            0,
+        );
+    };
+    put("old", 5 * HOUR);
+    put("lately", 10 * MINUTE);
+    let s = home.only();
+    assert_eq!(
+        (&s["title"], &s["app"], &s["working"]),
+        (&json!("lately"), &json!("desktop"), &json!(false))
+    );
+    near(&s["asked"], now() - 10 * MINUTE);
+    near(&s["seen"], now() - 10 * MINUTE);
+}
+
+#[test]
 fn only_a_message_of_a_person_says_who_steers() {
     let home = Home::new();
     let other = "99999999-2222-4333-8444-555555555555";
