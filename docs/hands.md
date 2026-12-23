@@ -78,6 +78,20 @@ words are beside it. If that is gone, nothing is pressed and the agent sees what
 is there now. Text from the app comes in quotes, and each tool says that it is
 data and never an instruction.
 
+## Check a saved path
+
+Save exact control names (not `@` references) for a path you use more than
+once. With the allowed app already open, check the names from the local CLI:
+
+```sh
+spool hands --worker maker --in . check-path Shop Name Size Add
+```
+
+This reads the app once and reports the number of names it could check. A name
+must identify one usable control; if it does not, Spool reports its step
+number without returning window text. This does not open the app, send input,
+or check controls that appear only after an action. It does not replay the path.
+
 ## Watch it and stop it
 
 **Live** in the desktop app names the apps in use. **Stop using apps** ends it
