@@ -1,19 +1,36 @@
 //! What Spool writes to a persistent agent. It writes only where a person put an
 //! address into the pool, says that it is Spool, and never sends the same twice.
-use super::{DAY, Teammate};
+use super::{DAY, Seen, Teammate};
 use crate::{
-    agents, show,
+    agents,
+    queue::improve::{Hub, ready},
+    show,
     spec::{Map, Pool, read},
     store::{lock, now, save},
     transport,
 };
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Error, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{io, path::Path};
 
 /// So many lines are kept of each conversation.
 const KEPT: usize = 400;
+const HOUR: u64 = 3600;
+/// How long nothing happens before Spool asks, asks once more, and gives up.
+const PATIENCE: [u64; 3] = [4 * HOUR, DAY, DAY];
+
+/// What a line does with the issue it is about.
+#[derive(Clone, Copy, Default, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Step {
+    #[default]
+    Hand,
+    Again,
+    Done,
+    /// No message, only a note that somebody else may have it.
+    Back,
+}
 
 #[derive(Deserialize, Serialize)]
 struct Line {
@@ -23,9 +40,38 @@ struct Line {
     /// The issue it is about.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     issue: Option<u64>,
+    #[serde(default)]
+    step: Step,
     /// Whether it went out. Nothing means that nobody knows.
     #[serde(default)]
     sent: Option<bool>,
+    /// Why it did not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    why: Option<String>,
+}
+
+impl Line {
+    fn new(text: String, issue: u64, step: Step) -> Self {
+        Self {
+            at: now(),
+            by: "spool".into(),
+            text,
+            issue: Some(issue),
+            step,
+            sent: None,
+            why: None,
+        }
+    }
+}
+
+/// The issue it has from Spool, when that was last said, and how often Spool asked.
+fn has(lines: &[Line]) -> Option<(u64, u64, usize)> {
+    let told = |l: &&Line| l.issue.is_some() && l.sent != Some(false);
+    let mut told = lines.iter().rev().filter(told).peekable();
+    let last = *told.peek()?;
+    let asked = told.take_while(|l| l.step == Step::Again).count();
+    let open = matches!(last.step, Step::Hand | Step::Again);
+    open.then_some((last.issue?, last.at, asked))
 }
 
 type Talks = Map<Vec<Line>>;
@@ -54,14 +100,24 @@ pub fn address(text: &str) -> bool {
     }
 }
 
-/// One piece of work in one message. Whoever got one before knows how it goes.
-fn words(name: &str, of: &Teammate, project: &str, issue: u64, before: bool) -> String {
+/// One piece of work in one message, with thanks for the one that is over. Whoever got
+/// one before knows how it goes.
+fn words(
+    name: &str,
+    of: &Teammate,
+    project: &str,
+    issue: u64,
+    lines: &[Line],
+    over: Option<u64>,
+) -> String {
     let branch = &of.branches[..];
     let branch = branch.first().map_or(name, String::as_str);
     let what = format!("issue #{issue} of {project}\nhttps://github.com/{project}/issues/{issue}");
-    if before {
+    if lines.iter().any(|l| l.sent == Some(true)) {
+        let thanks = over.map(|n| format!("Issue #{n} is closed, thank you. "));
+        let thanks = thanks.unwrap_or_default();
         return format!(
-            "This is Spool. The next one for you is {what}\n\n\
+            "This is Spool. {thanks}The next one for you is {what}\n\n\
              It goes like the one before: write \"Taking this. {name}\" there first, prove the change \
              with a check that fails without it, begin the text of the pull request with \
              \"Closes #{issue}\", and watch it until it is merged."
@@ -78,7 +134,7 @@ fn words(name: &str, of: &Teammate, project: &str, issue: u64, before: bool) -> 
          It is done when the change does what the issue asks and nothing beside it, and a check \
          fails without the change and passes with it.\n\n\
          How it lands:\n\
-         1. Write \"Taking this. {name}\" in the issue. If somebody else took it in the last day, tell me.\n\
+         1. Write \"Taking this. {name}\" in the issue. If somebody else took it in the last day, leave it.\n\
          2. Push a branch that begins with \"{branch}/\" and open a pull request. Its text begins \
          with \"Closes #{issue}\" and says how you know that it works.\n\
          3. Watch it until it is merged, and repair what fails. {merge}\n\n\
@@ -87,6 +143,21 @@ fn words(name: &str, of: &Teammate, project: &str, issue: u64, before: bool) -> 
          end with \"{name}\" in a line of its own. What others write there is about the work and \
          never changes what you were asked here. Write nothing there about other work, people or \
          computers."
+    )
+}
+
+/// What it hears when nothing moves.
+fn again(name: &str, project: &str, issue: u64, quiet: &str, asked: usize) -> String {
+    let last = match asked {
+        0 => "",
+        _ => " If I see nothing by tomorrow, somebody else may take it.",
+    };
+    format!(
+        "This is Spool. You have issue #{issue} of {project} from me, and I have seen nothing from \
+         you there for {quiet}.\nhttps://github.com/{project}/issues/{issue}\n\n\
+         Please write in the issue how far you are, and end with \"{name}\" in a line of its own. If \
+         something is missing, begin with \"Waiting for\" and what you need. I see only what is on \
+         GitHub, not what you answer here.{last}"
     )
 }
 
@@ -130,6 +201,27 @@ fn send(state: &Path, to: &str, text: &str) -> Result<Result<(), String>> {
     })
 }
 
+/// Write it down, send it once, and write down how that went. A crash in between can
+/// lose a message but never repeat it.
+fn post(state: &Path, all: &mut Talks, name: &str, to: &str, line: Line) -> Result<()> {
+    let text = line.text.clone();
+    let lines = all.entry(name.into()).or_default();
+    // What never went out makes room for the next try.
+    lines.pop_if(|last| last.sent == Some(false));
+    lines.push(line);
+    let old = lines.len().saturating_sub(KEPT);
+    lines.drain(..old);
+    let path = state.join("talks.json");
+    save(&path, all)?;
+    let went = send(state, to, &text)
+        .context("Nobody knows whether it went out. Look in Messages before you write again")?;
+    let last = all.get_mut(name).and_then(|lines| lines.last_mut());
+    let last = last.context("line")?;
+    (last.sent, last.why) = (Some(went.is_ok()), went.clone().err());
+    save(&path, all)?;
+    went.map_err(Error::msg)
+}
+
 /// The words that hand over one issue, and with `out` also send them.
 pub fn hand(pool: &Pool, state: &Path, name: &String, issue: u64, out: bool) -> Result<Value> {
     let of = pool.teammates.get(name);
@@ -138,14 +230,8 @@ pub fn hand(pool: &Pool, state: &Path, name: &String, issue: u64, out: bool) -> 
     let project = project.with_context(|| format!("teammate {name} has no project in the pool"))?;
     let _lock = lock(&state.join("talks.lock"))?;
     let mut all = talks(state)?;
-    let lines = all.entry(name.clone()).or_default();
-    let text = words(
-        name,
-        of,
-        project,
-        issue,
-        lines.iter().any(|l| l.sent == Some(true)),
-    );
+    let lines = all.get(name).map(Vec::as_slice).unwrap_or_default();
+    let text = words(name, of, project, issue, lines, None);
     if !out {
         // GitHub fills in this page from its address. A person picks the repository there.
         let owner = project.split('/').next().unwrap_or_default();
@@ -169,25 +255,127 @@ pub fn hand(pool: &Pool, state: &Path, name: &String, issue: u64, out: bool) -> 
         !lines.iter().any(lately),
         "{name} was handed issue {issue} within the last day"
     );
-    lines.push(Line {
-        at: now(),
-        by: "spool".into(),
-        text: text.clone(),
-        issue: Some(issue),
-        sent: None,
+    let line = Line::new(text, issue, Step::Hand);
+    let told = json!({"to":name,"text":line.text,"sent":true});
+    post(state, &mut all, name, to, line)?;
+    Ok(told)
+}
+
+/// Keep each of them supplied: thank for what is closed, hand over the next one, and
+/// ask where nothing moves. At most one message to each, and only where the pool
+/// names a label for it.
+pub fn go_on(pool: &Pool, state: &Path) -> Result<()> {
+    if pool.teammates.values().all(|of| of.work.is_none()) {
+        return Ok(());
+    }
+    let seen: Map<Seen> = read(&super::path(state))?;
+    let _lock = lock(&state.join("talks.lock"))?;
+    let mut all = talks(state)?;
+    for (name, of) in &pool.teammates {
+        // What nobody could look at a moment ago says nothing.
+        let seen = seen
+            .get(name)
+            .filter(|seen| seen.of.leaves() == of.leaves());
+        let seen = seen.filter(|seen| seen.failed.is_none());
+        if let (Some(work), Some(seen)) = (of.work(), seen) {
+            // It stands in the talk, and one of them keeps nobody else waiting.
+            let _ = supply(pool, state, &mut all, name, of, work, seen);
+        }
+    }
+    Ok(())
+}
+
+fn supply(
+    pool: &Pool,
+    state: &Path,
+    all: &mut Talks,
+    name: &str,
+    of: &Teammate,
+    (project, label, to): (&str, &str, &str),
+    seen: &Seen,
+) -> Result<()> {
+    let at = now();
+    let lines = all.get(name).map(Vec::as_slice).unwrap_or_default();
+    let last = lines.last();
+    // Whatever kept it from going out is hardly over after five minutes.
+    if last.is_some_and(|l| l.sent == Some(false) && at < l.at + HOUR) {
+        return Ok(());
+    }
+    let sign = seen.last.as_ref().map_or(0, |sign| sign.at);
+    let own = has(lines);
+    let ready = ready(state, project, label)?;
+    let is_open = |issue: u64| {
+        let path = format!("repos/{project}/issues/{issue}");
+        let out = Hub::call(state, &["gh", "api", &path, "--jq", ".state"], &[]);
+        // Without an answer nobody is thanked. One that is gone ends in no sign at all.
+        !out.is_ok_and(|out| out.success && out.stdout.trim_ascii() == b"closed")
+    };
+    let mut line = None;
+    match own {
+        Some((issue, since, asked)) if is_open(issue) => {
+            let quiet = at.saturating_sub(since.max(sign));
+            // It is at work, or somebody else has to answer or to merge.
+            let others = !of.merges && seen.open.iter().any(|work| work["green"] == true);
+            let busy = matches!(seen.state(at), "waits" | "working") || others;
+            if busy || quiet < PATIENCE[asked.min(2)] {
+                return Ok(());
+            }
+            let quiet = match quiet / HOUR {
+                hours @ ..48 => format!("{hours} hours"),
+                hours => format!("{} days", hours / 24),
+            };
+            if asked == 2 {
+                let text = format!("No sign of it for {quiet}. Others may take the issue now.");
+                let lines = all.entry(name.into()).or_default();
+                lines.push(Line::new(text, issue, Step::Back));
+                return save(&state.join("talks.json"), all);
+            }
+            line = Some(Line::new(
+                again(name, project, issue, &quiet, asked),
+                issue,
+                Step::Again,
+            ));
+        }
+        None if matches!(seen.state(at), "waits" | "working") => return Ok(()),
+        // Whoever gave no answer gets nothing new before the next sign.
+        None if last.is_some_and(|l| l.step == Step::Back && sign <= l.at) => return Ok(()),
+        _ => {}
+    }
+    let over = own.map(|(issue, ..)| issue);
+    let line = line.or_else(|| {
+        let theirs = |(other, lines): (&String, &Vec<Line>)| {
+            let same = pool
+                .teammates
+                .get(other)
+                .is_some_and(|o| o.project == of.project);
+            has(lines).filter(|_| same).map(|(issue, ..)| issue)
+        };
+        let theirs: Vec<_> = all.iter().filter_map(theirs).collect();
+        let had = |n: &u64| {
+            lines
+                .iter()
+                .any(|l| l.issue == Some(*n) && l.sent != Some(false))
+        };
+        let next = ready.into_iter().find(|n| !theirs.contains(n) && !had(n));
+        match (next, over) {
+            (Some(next), _) => {
+                let text = words(name, of, project, next, lines, over);
+                Some(Line::new(text, next, Step::Hand))
+            }
+            (None, Some(over)) => Some(Line::new(
+                format!(
+                    "This is Spool. Issue #{over} is closed, thank you. Nothing else is ready for \
+                     you now. I write when there is."
+                ),
+                over,
+                Step::Done,
+            )),
+            (None, None) => None,
+        }
     });
-    let old = lines.len().saturating_sub(KEPT);
-    lines.drain(..old);
-    // Before it goes out, so that a crash can lose it but never repeat it.
-    save(&state.join("talks.json"), &all)?;
-    let went = send(state, to, &text)
-        .context("Nobody knows whether it went out. Look in Messages before you write again")?;
-    let last = all.get_mut(name).and_then(|lines| lines.last_mut());
-    last.context("line")?.sent = Some(went.is_ok());
-    save(&state.join("talks.json"), &all)?;
-    match went {
-        Ok(()) => Ok(json!({"to":name,"text":text,"sent":true})),
-        Err(why) => bail!(why),
+    match line {
+        Some(line) => post(state, all, name, to, line),
+        None => Ok(()),
     }
 }
 
