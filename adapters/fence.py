@@ -24,7 +24,6 @@ import argparse
 from contextlib import suppress
 import ctypes
 import json
-import math
 import os
 from pathlib import Path
 import re
@@ -232,12 +231,12 @@ class Call:
 
     def stop(self):
         os.kill(self.pid, signal.SIGKILL)
-        self.ends = math.inf
+        self.ends = float("inf")
 
     def result(self):
         os.close(self.output)
         code = os.waitstatus_to_exitcode(os.waitpid(self.pid, 0)[1])
-        text, late = f"Exit code {code if code >= 0 else 128 - code}.", self.ends == math.inf
+        text, late = f"Exit code {code if code >= 0 else 128 - code}.", self.ends == float("inf")
         if late:
             text = f"Stopped after {self.seconds:g} seconds, with all that it started."
         if self.size > KEPT:
