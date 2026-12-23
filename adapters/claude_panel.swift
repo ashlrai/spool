@@ -303,13 +303,17 @@ func grokRows<Element>(
                 next = .weekly
             }
         case "AXButton", "AXPopUpButton":
-            if scope == .navigation && hasName(node,account) { accounts += 1 }
+            if scope == .navigation && hasName(node,account) {
+                try check(field(node,kAXElementBusyAttribute) == nil)
+                accounts += 1
+            }
             continue
         case "AXLevelIndicator", "AXProgressIndicator":
             if scope == .weekly { bars.append(node) }
             continue
         case "AXStaticText":
             if scope == .weekly, let line = field(node,"AXValue"), line.hasPrefix("Resets") {
+                try check(field(node,kAXElementBusyAttribute) == nil)
                 resets.append(line)
             }
             continue
@@ -391,7 +395,7 @@ func grantRows<Element: Equatable>(
         if control || ["AXLandmarkNavigation","AXLandmarkRegion","AXToolbar"].contains(kind) {
             let title = field(node,"AXTitle") ?? "", description = field(node,"AXDescription") ?? ""
             if role == "AXPopUpButton" && title.utf8.elementsEqual(account.utf8) {
-                try check(description.isEmpty || description == title)
+                try check(field(node,kAXElementBusyAttribute) == nil && (description.isEmpty || description == title))
                 accounts += 1
             } else {
                 for name in [title,description] where !name.isEmpty {

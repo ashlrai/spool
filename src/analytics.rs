@@ -700,6 +700,7 @@ pub(crate) fn last_day(pool: &Pool, state: &Path) -> Result<String> {
 pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     let mut report = Report::new(pool, opts.days)?;
     scan(&mut report, pool, state)?;
+    let truncated = report.coverage.truncated;
     let spend = std::mem::take(&mut report.spend).report(state, opts.all);
     let mut report = report.finalize()?;
     report["spend"] = spend;
@@ -710,14 +711,15 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     if let Some(does) = longest.and_then(|part| crate::queue::improve::does(state, part)) {
         way["does"] = does.into();
     }
+    let note = truncated.then_some("Report was truncated; narrow --days for complete counts.");
     let says = [
-        &way["says"],
-        &way["does"],
-        &requests["says"],
-        &places["says"],
+        way["says"].as_str(),
+        way["does"].as_str(),
+        requests["says"].as_str(),
+        places["says"].as_str(),
+        note,
     ];
-    let says = says.into_iter().filter_map(Value::as_str);
-    let says = says.collect::<Vec<_>>().join(" ");
+    let says = says.into_iter().flatten().collect::<Vec<_>>().join(" ");
     if !says.is_empty() {
         report["says"] = says.into();
     }
