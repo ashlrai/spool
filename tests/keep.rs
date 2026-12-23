@@ -656,6 +656,13 @@ fn any_command_brings_the_next_release_and_nobody_waits_for_it() {
         "two commands start one pass"
     );
     assert_eq!(fs::read_dir(tool.parent().unwrap()).unwrap().count(), 1);
+    // At its end, a pass writes when it is time for the next one, six hours on.
+    wait("the end of the pass", || {
+        let record = fs::read(computer.record()).unwrap();
+        let record: Value = serde_json::from_slice(&record).unwrap();
+        let hour = SystemTime::UNIX_EPOCH.elapsed().unwrap().as_secs() + 3600;
+        record["next_at"].as_u64() > Some(hour)
+    });
 
     // Somebody may never run anything but this.
     computer.later();
