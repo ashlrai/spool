@@ -773,6 +773,25 @@ class WatchTests(unittest.TestCase):
             self.assertEqual(self.once(code=2), [dict(version=1, event="refused")])
         self.assertFalse(self.calls.exists())
 
+    def test_posix_open_flags_are_optional(self):
+        real_os = watch.os
+
+        class MissingFlags:
+            def __getattr__(self, name):
+                if name in ("O_NOFOLLOW", "O_NONBLOCK"):
+                    raise AttributeError(name)
+                return getattr(real_os, name)
+
+        output = io.StringIO()
+        with patch.object(sys, "argv", self.command("--once")), contextlib.redirect_stdout(
+            output
+        ):
+            with patch.object(watch, "os", MissingFlags()):
+                self.assertEqual(watch.main(), 0)
+        self.assertEqual(
+            [json.loads(x)["event"] for x in output.getvalue().splitlines()], ["queued"]
+        )
+
     def test_mission_swap_after_pinning_cannot_read_another_file(self):
         outside = self.root / "outside.json"
         outside.write_bytes(self.mission.read_bytes())

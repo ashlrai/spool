@@ -74,11 +74,15 @@ def stamp(path):
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
+def open_flags():
+    return os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+
+
 def fingerprint(path):
     digest = hashlib.sha256()
     before = stamp(path)
     # A rename between lstat and open must not redirect us to a link or block on a FIFO.
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    fd = os.open(path, open_flags())
     with os.fdopen(fd, "rb") as stream:
         info = os.fstat(fd)
         require(stat.S_ISREG(info.st_mode) and (info.st_dev, info.st_ino) == before[:2])
@@ -131,7 +135,7 @@ class Mission:
     def __init__(self, path, pins, seen):
         self.path = pins.pin(path, "mission")
         before = pins.files[path][1]
-        fd = os.open(self.path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        fd = os.open(self.path, open_flags())
         with os.fdopen(fd, "rb") as stream:
             info = os.fstat(fd)
             require(stat.S_ISREG(info.st_mode) and (info.st_dev, info.st_ino) == before[:2])
