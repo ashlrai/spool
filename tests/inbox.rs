@@ -977,6 +977,65 @@ fn a_tool_without_a_sign_in_is_one_entry_for_all_its_agents() {
 }
 
 #[test]
+fn a_tool_spool_no_longer_understands_is_one_entry_per_computer_until_it_works() {
+    let f = Factory::new(&["a", "b", "c", "d"]);
+    f.change("pool.json", |pool| {
+        for name in ["b", "c", "d"] {
+            pool["resources"][name]["command"] = json!(["python3", "worker.py", "claude"]);
+        }
+        pool["resources"]["d"]["host"] = json!("other");
+    });
+    f.add("one", json!({"allow_resources":["b","c"]}));
+    f.add("two", json!({"allow_resources":["c"]}));
+    f.add("unrelated", json!({"allow_resources":["a"]}));
+    for job in ["one", "two", "unrelated"] {
+        f.became(job, "blocked", "no_eligible_route");
+    }
+    let entries = || {
+        f.inbox()
+            .into_iter()
+            .filter(|entry| entry["kind"] == "outgrown")
+            .collect::<Vec<_>>()
+    };
+    assert!(entries().is_empty());
+    f.json(&["pool", "--off", "a"]);
+    f.json(&["pool", "--on", "a"]);
+    let rehearse = |rehearsed: Value| {
+        f.change(".spool/capacity.json", |ledger| {
+            ledger["rehearsed"] = rehearsed;
+        });
+    };
+    let local = json!({"version":"1.2.3","misread":{"b":"output","c":"output"}});
+    let remote = json!({"version":"1.2.4","misread":{"d":"output"}});
+    rehearse(json!({"local":{"claude":local},"other":{"claude":remote}}));
+    let [here, there] = &entries()[..] else {
+        panic!("Expected one entry on each computer: {:?}", entries());
+    };
+    assert_eq!(here["id"], "outgrown-claude-local");
+    assert_eq!(here["provider"], "claude");
+    assert_eq!(here["host"], "local");
+    assert_eq!(here["waiting"], 2);
+    assert_eq!(here["ask"], "Claude Code is too new on this computer.");
+    assert!(here["why"].as_str().unwrap().contains("Update Spool"));
+    assert_eq!(here["answers"][0]["run"], json!(["upkeep", "status"]));
+    assert_eq!(there["id"], "outgrown-claude-other");
+    assert_eq!(there["waiting"], 0);
+
+    let mut fallback = local;
+    fallback["fits"] = json!({"b":"1.2.2","c":"1.2.2"});
+    rehearse(json!({"local":{"claude":fallback},"other":{"claude":remote}}));
+    assert_eq!(f.entry("outgrown")["id"], "outgrown-claude-other");
+    f.json(&["pool", "--off", "d"]);
+    assert!(entries().is_empty());
+    f.json(&["pool", "--on", "d"]);
+    assert_eq!(entries().len(), 1);
+    rehearse(
+        json!({"local":{"claude":{"version":"1.2.3"}},"other":{"claude":{"version":"1.2.4"}}}),
+    );
+    assert!(entries().is_empty());
+}
+
+#[test]
 fn a_key_that_was_refused_is_replaced_and_no_answer_claims_that_it_works() {
     let f = Factory::new(&["a", "b"]);
     f.change("pool.json", |pool| {

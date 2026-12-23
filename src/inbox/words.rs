@@ -398,6 +398,11 @@ pub(super) const WORDS: &[Words] = &[
         nothing: "If you do nothing, your changes wait as long as now." },
 
     // Programs on this computer.
+    Words { of: "outgrown", several: "",
+        ask: "", why: "",
+        answers: &[way("open", "", "See what can be updated.", "")],
+        best: "",
+        nothing: "If you do nothing, the affected agents wait." },
     Words { of: "install", several: "",
         ask: "", why: "",
         answers: &[way("install", "", "It starts once nobody needs the old one.", "")],
