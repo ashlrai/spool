@@ -267,7 +267,10 @@ decides who gets the next one:
   twice as long as the best goes after the others. An agent without such a job counts
   like the best, to get a chance. So does one with a failure among fewer than five jobs.
 - **A job can wait for a busy agent** that should still deliver before the free one. If
-  that agent takes much longer than usual, the free one gets the job after all.
+  that agent takes much longer than usual, the free one gets the job after all. What a
+  [loop of improvements](improve.md) writes does not wait for a quicker one, because
+  nobody waits for it. A free plan or credit takes it at once, if at least half of its
+  lately finished jobs of this kind went well.
 - **What failed its check goes to the best.** In all-in mode, whoever does best at such
   jobs alone gets the next attempt, if a call costs no more than one of the first agent.
 - **An agent goes on with the model that did best.** This holds for one whose command names
