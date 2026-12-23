@@ -1,5 +1,5 @@
-//! A loop that improves Spool goes on as its own newest version, and back. The build is a
-//! copy of the program under test, so nothing is compiled here.
+//! The shift and the loop at work together, while both go on as the newest version and back.
+//! The build is a copy of the program under test, so nothing is compiled here.
 #![cfg(unix)]
 use serde_json::{Value, json};
 use std::{

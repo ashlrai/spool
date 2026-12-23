@@ -260,9 +260,9 @@ This is for a loop whose project is Spool itself. Its changes land in `main`, an
 It needs `ship`. At most this often the loop takes the newest commit whose checks have all
 passed, if one since then changed `src`, `adapters`, `Cargo.toml` or `Cargo.lock`:
 
-1. It builds the commit beside its other work, in a clean copy. `build` is
-   `cargo build --release --locked --bin spool` and `program` is `target/release/spool`,
-   unless you say otherwise.
+1. It builds the commit beside its other work, in a clean copy. If that makes the program that
+   already runs, nothing changes. Unless you say otherwise, `build` is
+   `cargo build --release --locked --bin spool` and `program` is `target/release/spool`.
 2. It tries the program on a copy of what Spool wrote down, without the jobs at work: it has
    to read all that the version of now reads, and that version has to read what the new one
    writes. Then the new one does the small example of `spool up`.
@@ -272,17 +272,17 @@ passed, if one since then changed `src`, `adapters`, `Cargo.toml` or `Cargo.lock
    good enough, the loop follows, and the same is asked once more.
 
 Both go back to the former version when the new one ends without being told to in that time,
-when an hour lands less than half of what the one before did, or when half of its calls break
-off and that was not so before. An hour does not count when the queue was paused, when most
-accounts were used up, or when something outside stood still, such as the checks on GitHub.
-Then the next one is compared. A version that was not good enough is left out from then on,
+or when an hour is much worse. That is when it lands less than half of at least four changes,
+or when half of at least eight calls break off and less than a quarter did before. An hour
+does not count when the queue was paused, when most accounts were used up, or when something
+outside stood still, such as the checks on GitHub. Then the next one is compared. A version that was not good enough is left out from then on,
 and its cause becomes the next idea of the loop.
 
-`spool improve status` has it under `newest`: the commit, since when, both hours, why it went
-back and why the last one was refused. The programs are in `.spool/newest`, the one of now and
-the one before. The scripts beside the pool are those of the version that works. Nothing else
-changes: not the installed Spool and not the app, and workers on other computers get new
-scripts only with a release.
+`spool improve status` begins with it: which commit runs, when the shift and the loop changed,
+what both hours gave, why it went back and why the last one was not taken. The programs are
+in `.spool/newest`, the one of now and the one before. The scripts beside the pool are those
+of the version that works. Nothing else changes: not the installed Spool and not the app, and
+workers on other computers get new scripts only with a release.
 
 To turn it off, take `newest` out and start the loop again. Both then go back to the former
 version. With `spool upkeep self off` nothing new is built either. On Windows it does nothing.
