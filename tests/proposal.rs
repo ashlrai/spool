@@ -290,6 +290,32 @@ fn a_missing_answer_file_is_named() {
 }
 
 #[test]
+fn a_mission_file_that_cannot_be_read_is_named() {
+    let t = Lab::new();
+    let named = |err: &Value| {
+        let text = err.as_str().unwrap();
+        assert!(text.contains("cannot read the mission file"), "{text}");
+    };
+    let err = t.proposal(
+        &["offer", "absent.json", "--id", "sample", "--agent", "peer"],
+        None,
+        2,
+    );
+    named(&err);
+    assert!(t.get(&["list"])["proposals"].as_array().unwrap().is_empty());
+    let review = t.stage("CASE_CORRECT\n");
+    let pin = review["review_sha256"].as_str().unwrap();
+    let mission = fs::read(t.path("mission.json")).unwrap();
+    fs::remove_file(t.path("mission.json")).unwrap();
+    named(&t.proposal(REVIEW, None, 2));
+    named(&t.with_pin("verify", pin, 2));
+    // A step that could not read the mission uses up no check.
+    fs::write(t.path("mission.json"), mission).unwrap();
+    assert_eq!(t.with_pin("verify", pin, 0)["status"], "verified");
+    t.clean();
+}
+
+#[test]
 fn a_refused_answer_says_what_to_correct() {
     let t = Lab::new();
     let answer = t.candidate("CASE_CORRECT\n");

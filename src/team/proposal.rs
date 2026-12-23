@@ -265,7 +265,8 @@ impl Offer {
             key(&id) && !team.proposals.contains_key(&id),
             "choose a new proposal ID"
         );
-        let raw = regular(mission, spec::MAX)?;
+        let raw = regular(mission, spec::MAX)
+            .with_context(|| format!("cannot read the mission file {}", mission.display()))?;
         let mission_path = mission.canonicalize()?;
         let snapshot = Snapshot::capture(&mission_path, pool)?;
         ensure!(

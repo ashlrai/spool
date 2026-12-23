@@ -19,9 +19,11 @@ pub(super) struct Review {
 }
 
 fn check_mission(path: &Path, offer: &Offer) -> Result<()> {
+    // A deleted or moved mission file is named, not reported as a bare OS error.
+    let raw = regular(path, spec::MAX)
+        .with_context(|| format!("cannot read the mission file {}", path.display()))?;
     ensure!(
-        path.canonicalize()? == offer.mission_path
-            && digest(&regular(path, spec::MAX)?) == offer.mission_sha256,
+        path.canonicalize()? == offer.mission_path && digest(&raw) == offer.mission_sha256,
         "the reviewed mission file changed"
     );
     Ok(())
