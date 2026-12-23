@@ -9,7 +9,9 @@ import type { App } from './useSpool'
 export type Renewal={
   answer:string; on:boolean|null; version:string; latest:string|null; notes:string[]
   /** `works` if agents are at work, so what is `ready` has to wait for them. */
-  ready:string|null; works:boolean; failed:string|null; registered:boolean
+  ready:string|null; works:boolean
+  /** macOS will ask what a new version may read, so it only comes once a person said yes. */
+  asks:boolean; agreed:boolean; failed:string|null; registered:boolean
   computers:{id:string;has:string;waits:string|null}[]
 }
 
@@ -47,15 +49,24 @@ export function useRenewal(loading:boolean,settled:boolean,tell:(text:string)=>v
     going.current=false
     if(!may)report(error)
   },[tell,report])
+  const install=useCallback(async()=>{
+    tell('Spool installs its update.')
+    try{
+      const next=await dispatch<Renewal>('',{op:'updateItself'})
+      hear(next)
+      if(next.ready&&!next.works)void restart()
+    }catch(e){report(e)}
+  },[tell,hear,restart,report])
   useEffect(()=>{
     const here=()=>{touched.current=Date.now()}
-    const rests=()=>Date.now()-touched.current>=(document.hidden?MINUTE:5*MINUTE)&&!document.querySelector('dialog[open]')&&!unsaved()
+    const rests=(soon:boolean)=>Date.now()-touched.current>=(soon||document.hidden?MINUTE:5*MINUTE)&&!document.querySelector('dialog[open]')&&!unsaved()
     const news=(e:Event)=>{
       const next=(e as CustomEvent<Renewal>).detail
       hear(next)
-      // If the last restart brought nothing, the next one has time.
+      // If the last restart brought nothing, the next one has time. Whoever said
+      // yes has to answer macOS, and is still near after a minute.
       const early=restarted&&Date.now()-opened<60*MINUTE
-      if(next.ready&&!next.works&&!early&&rests())void restart(rests)
+      if(next.ready&&!next.works&&!early&&rests(next.agreed))void restart(()=>rests(next.agreed))
     }
     signs.forEach(e=>window.addEventListener(e,here,true));window.addEventListener('spool-update',news)
     return()=>{signs.forEach(e=>window.removeEventListener(e,here,true));window.removeEventListener('spool-update',news)}
@@ -74,10 +85,11 @@ export function useRenewal(loading:boolean,settled:boolean,tell:(text:string)=>v
     },100)
     return()=>clearInterval(timer)
   },[settled])
-  return {spool,hear,restart,renewed,seeRenewed:()=>setRenewed(false)}
+  return {spool,hear,restart,install,renewed,seeRenewed:()=>setRenewed(false)}
 }
 
-const RestartNow=({app,spool,kind}:{app:App;spool:Renewal;kind:string})=>spool.ready&&!spool.works?
+const RestartNow=({app,spool,kind}:{app:App;spool:Renewal;kind:string})=>spool.asks?
+  <button className={kind} onClick={()=>void app.install()}>Install now</button>:spool.ready&&!spool.works?
   <button className={kind} onClick={()=>void app.restart()}>Restart now</button>:null
 
 /** Above every page but Updates, which says more. */

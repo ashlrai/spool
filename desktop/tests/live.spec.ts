@@ -30,7 +30,7 @@ test('the live view shows a call as it happens, how it ended, and opens the job'
 
   const card=page.getByLabel('Working now').getByRole('listitem')
   await soon(page,expect=>expect(card).toContainText('held-job'))
-  await expect(page.getByRole('status').first()).toContainText('1 agent is working now')
+  await expect(page.getByRole('status').first()).toHaveText('1 agent at work')
   // The window gets every field of every call, not the short report for agents.
   const feed=()=>native.invoke<Activity>({token,request:{op:'activity',minutes:60}})
   expect((await feed()).runs[0].calls[0]).toMatchObject({end:null,elapsed_ms:null})
@@ -67,11 +67,12 @@ test('the live view shows a call as it happens, how it ended, and opens the job'
   const [failed,passed]=await Promise.all(['failed','passed'].map(k=>page.locator('.lanePlot .call.'+k).boundingBox()))
   expect(failed!.y+failed!.height<=passed!.y||failed!.x+failed!.width<=passed!.x).toBe(true)
   const story=page.locator('.story')
-  await expect(story.locator('li').first()).toContainText('held-job passed its checks')
-  await expect(story).toContainText('held-job failed its checks on attempt 1')
+  await expect(story.locator('li').first()).toContainText(/held-job.*Passed its checks/)
+  await expect(story).toContainText(/held-job.*Failed its checks on attempt 1/)
   // Each result says whose work it was, and no line repeats it.
   await expect(story.locator('li',{hasText:'Local model'})).toHaveCount(2)
   await expect(story.locator('li')).toHaveCount(2)
+  await expect(page.locator('.liveView .intro')).toContainText('2 calls in the last hour. 1 passed the checks, 1 failed.')
   await shot(page,'live-done')
   // The feed carries what happened, never what was said.
   const [run]=(await feed()).runs
@@ -94,14 +95,14 @@ test('Live adds up what the calls cost, also while an agent works',async({page,n
   await expect(card('tells-tokens').locator('small')).toHaveText('1,200 tokens')
   await expect(card('silent').locator('small')).toHaveCount(0)
   // What a plan includes and what a key paid stay apart. An open call may still tell more, so it is not missing.
-  const sum=page.locator('.sectionHead',{hasText:'Agents'})
-  await expect(sum).toContainText('6 calls, 600K tokens, about $3.25, included in your plans and $0.40 paid with keys')
+  const sum=page.locator('.liveView .intro')
+  await expect(sum).toContainText('6 calls in the last hour. They took 600K tokens, about $3.25, included in your plans and $0.40 paid with keys')
   await page.locator('.lanePlot .call.replied').first().hover()
   await expect(page.getByRole('tooltip')).toContainText('408.8K tokens, about $2.00, included in your plans')
   // Once a call ended without a price, the sum is not all of it.
   await show(page,[...done,run('no-price','local',at,at+200,plan)])
   await page.getByRole('button',{name:'1 day'}).click()
-  await expect(sum).toContainText('4 calls, 508.8K tokens, at least $2.00, included in your plans and $0.40 paid with keys')
+  await expect(sum).toContainText('4 calls in the last day. They took 508.8K tokens, at least $2.00, included in your plans and $0.40 paid with keys')
 })
 
 test('Live names the app that agents use, and one press stops them all',async({page,native})=>{

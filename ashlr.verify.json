@@ -188,6 +188,7 @@
     "tests/bus.rs",
     "tests/chromium_bridge.py",
     "tests/community.rs",
+    "tests/contribute.rs",
     "tests/cores.rs",
     "tests/corpus.rs",
     "tests/declined.rs",

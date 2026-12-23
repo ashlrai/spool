@@ -42,7 +42,7 @@ function factory(){
     codex:{manager:'npm',current,available:'1.2.4',state:current==='1.2.4'?'current':'available',detail:'newer_release',observed_at:now},
     gemini:{manager:'none',current:null,available:null,state:'missing',detail:'not_found',observed_at:now}}})
   const spool:Renewal={answer:'Everything is current. Checked 5m ago.',on:true,version:'0.1.0',latest:'0.1.0',notes:['Jobs start twice as fast'],
-    ready:null,works:false,failed:null,registered:false,computers:[{id:'local',has:'App 0.1.0, command line 0.1.0',waits:null},
+    ready:null,works:false,asks:false,agreed:false,failed:null,registered:false,computers:[{id:'local',has:'App 0.1.0, command line 0.1.0',waits:null},
       {id:'studio',has:'Worker 0.1.0',waits:null}]}
   const tools=['codex','gemini']
   const machines={local:inventory('1.2.3'),studio:inventory('1.2.4')}
@@ -94,7 +94,7 @@ function factory(){
             spool_desktop:p.spoolDesktop,source:p.source,interval_hours:p.intervalHours},
           checked:req.refresh?{...header,machines}:undefined}
       }
-      case 'updateItself':return state.spool={...state.spool,on:req.on,answer:req.on?'Everything is current. Checked 1s ago.':'Spool does not update itself. You turned that off.'}
+      case 'updateItself':return state.spool=req.on===undefined?{...state.spool,asks:false,agreed:true,ready:state.spool.latest}:{...state.spool,on:req.on,answer:req.on?'Everything is current. Checked 1s ago.':'Spool does not update itself. You turned that off.'}
       case 'restart':
         if(state.halfDone)throw Error('Spool restarts once it has done what it is doing')
         return null
@@ -153,7 +153,8 @@ const test=base.extend<{fixture:ReturnType<typeof factory>['state']}>({
       return route.abort()
     })
     await page.exposeFunction('fixtureDispatch',({token,request}:Frame)=>{
-      if(token!==(['bootstrap','catalog','choose','restart','resumed'].includes(request.op)?'':state.workspace.token))violations.push('Wrong workspace')
+      // Spool itself needs no factory, so it takes any token.
+      if(request.op!=='updateItself'&&token!==(['bootstrap','catalog','choose','restart','resumed'].includes(request.op)?'':state.workspace.token))violations.push('Wrong workspace')
       try{return invoke(request)}catch(e){
         if(!state.lost&&!state.halfDone&&(!state.changed||request.op!=='models'||!request.qualify))violations.push(String(e))
         throw e
@@ -298,7 +299,7 @@ test('saved policy needs local approval before idle maintenance, and approval ca
   expect(fixture.calls.filter(c=>c.op==='maintenance').at(-1)).toEqual({op:'maintenance',policy:null})
 })
 
-test('changelogs are collected free, read by one worker and shown as short advice',async({page,fixture})=>{
+test('changelogs are collected without a model, read by one worker and shown as short advice',async({page,fixture})=>{
   await page.goto('/')
   await visit(page,'Updates')
   const news=page.getByRole('region',{name:'What’s new'})
@@ -439,6 +440,41 @@ test('Restart now does not wait for rest, only for what is half done',async({pag
   fixture.halfDone=false
   await button(page,'Restart now').click()
   await expect.poll(restarts).toBe(tried+1)
+})
+
+test('an update that macOS asks about comes with a click, and soon if agents worked then',async({page,fixture})=>{
+  const restarts=()=>fixture.calls.filter(c=>c.op==='restart').length
+  const waits='The app needs you for 0.2.0. macOS asks once more what Spool may read, so install it when you can answer'
+  const asks={...fixture.spool,latest:'0.2.0',asks:true,answer:waits+'.'}
+  fixture.spool={...asks,works:true}
+  await page.clock.install()
+  await page.goto('/')
+  await tell(page,asks)
+  // The inbox says it, so no line above each page does.
+  await expect(page.locator('.renewal')).toHaveCount(0)
+  await minutes(page,10)
+  await tell(page,asks)
+  await page.waitForTimeout(1500)
+  expect(restarts()).toBe(0)
+  await visit(page,'Updates')
+  await tell(page,fixture.spool)
+  await expect(page.getByRole('heading',{name:'The app needs you for 0.2.0',exact:true})).toBeVisible()
+  await shot(page,'desk-updates-asks')
+  await button(page,'Install now').click()
+  await expect(button(page,'Install now')).toHaveCount(0)
+  expect(fixture.calls.filter(c=>c.op==='updateItself')).toEqual([{op:'updateItself'}])
+  await page.waitForTimeout(1500)
+  expect(restarts()).toBe(0)
+  await minutes(page,2)
+  await tell(page,{...fixture.spool,works:false})
+  await expect.poll(restarts).toBe(1)
+  // Nobody has to wait for a pause that is there.
+  fixture.spool=asks
+  await page.reload()
+  await visit(page,'Updates')
+  await tell(page,asks)
+  await button(page,'Install now').click()
+  await expect.poll(restarts).toBe(2)
 })
 
 const stood=(page:Page,kept:Record<string,unknown>,scroll=0)=>page.addInitScript(([kept,scroll])=>{
@@ -647,7 +683,7 @@ test('each state of a job says what it means and what to do',async({page,fixture
   const {snapshot:s,snapshot:{queue}}=fixture
   const job=(id:string,status:string,more:Partial<Job>={}):Job=>({id,run:'q-'+id,priority:0,status,action:null,writer:null,handoffs:0,units:0,
     submitted_ns:0,updated_at:s.as_of,pending:false,binding:null,candidate_sha256:null,evidence_recorded:false,learned:false,reason:null,pool_sha256:pool,...more})
-  queue.jobs=[job('next','queued'),job('later','queued',{why:'studio gets this job, and it should be free in about 4 minutes.'}),
+  queue.jobs=[job('next','queued'),job('later','queued',{why:'studio gets this job, and it should have room in about 4 minutes.'}),
     job('no-room','paused',{reason:'waiting_for_capacity'}),job('nobody','blocked',{reason:'no_eligible_route',why:'Nobody can take this job now.\n  local: no free slots'}),job('no-space','blocked',{reason:'disk_full'}),
     job('no-sign-in','blocked',{reason:'signed_out'}),
     job('odd-check','held',{reason:'execution_error'}),job('cut-off','interrupted'),job('no-luck','failed'),job('done','verified',{why:'Only local can start this job now.'}),

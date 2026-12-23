@@ -38,6 +38,11 @@ shell is a terminal: add --json.
 
    spool init spool-home --all-in --track claude-cli,codex --connect claude,codex
 
+   Any other agent, such as Muse Code, Cursor, GitHub Copilot, Gemini CLI or OpenCode,
+   needs no --track, but the project it works in. `spool docs providers` has the names:
+
+   spool pool --pool spool-home/pool.json --connect muse --project /absolute/path/to/project
+
    Run the commands under "steps", in that order. The last table shows what is left
    of each plan. If a row says "unavailable", the lines below the table say why and
    what to do. Step 6 needs two accounts, or one and a model in Ollama: add

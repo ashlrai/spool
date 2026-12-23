@@ -950,12 +950,13 @@ impl Server {
     fn collect(&self) -> Result<Value> {
         let pool: Pool = spec::read(&self.pool)?;
         pool.validate()?;
-        let report = overview::run(&pool, &self.state, overview::Options::offline())?;
         let hour = activity::Options {
             minutes: 60,
             all: true,
         };
+        // The calls first. So the job of each one that works already names it.
         let live = activity::run(&self.state, &hour)?;
+        let report = overview::run(&pool, &self.state, overview::Options::offline())?;
         let queue = &report["queue"];
         let known = self.reviewed.as_deref();
         let reviewed = known.is_none_or(|known| report["pool_sha256"] == known);
@@ -1051,7 +1052,7 @@ impl Server {
         let (name, elsewhere) = factories::beside(&self.pool);
         Ok(json!({
             "version":1, "as_of":report["as_of"], "name":name, "elsewhere":elsewhere,
-            "queue":pick(queue, &["counts","units","paused","stopping","consumer_active","awake","storage"]),
+            "queue":pick(queue, &["counts","units","paused","stopping","consumer_active","awake","storage","hold"]),
             "inbox":inbox::away(&self.state, &report["inbox"], reviewed),
             "jobs":jobs, "allowances":allowances, "runs":live["runs"],
             "workers":rows("workers", &["group","billing","kind","provider","windows","peer","signed_out"]),

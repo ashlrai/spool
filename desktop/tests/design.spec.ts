@@ -23,15 +23,12 @@ type Breaks=Record<string,{rule:Rule;where:string;say:string}>
 // How often a view breaks a rule today. A number may only go down: whoever repairs something writes the lower one here.
 // A new view begins with what the parts it uses still break.
 const today:Record<string,Partial<Record<Rule,number>>>={
-  Live:{size:7, weight:6, distance:9, rows:1, box:1, press:3},
   Models:{size:2, weight:2, distance:9, press:1},
-  Analytics:{size:3, weight:3, distance:21, line:1, press:8},
-  Improve:{size:13, weight:6, distance:19, line:1},
   Updates:{size:12, weight:1, distance:29},
-  Trace:{size:3, weight:3, distance:6},
 }
 /** What the factory says otherwise in a view. */
-const others:Record<string,Record<string,unknown>>={Welcome:{bootstrap:null},'Nothing waits':calm,'Choose who answers':{snapshot:offered}}
+const others:Record<string,Record<string,unknown>>={Welcome:{bootstrap:null},'Nothing waits':calm,'Choose who answers':{snapshot:offered},
+  'Folder not read':{bootstrap:{barred:{id:'a'.repeat(16),name:'workshop',folder:'Documents',denied:true}}}}
 
 /** A folder for a picture of every view, so before and after can be compared. */
 const pictures=process.env.SPOOL_PICTURES
@@ -64,6 +61,7 @@ const all:[name:string,part:string,open:(page:Page)=>Promise<void>][]=[
   ['Resource pool','.poolMenu',page=>press(page,'Arrange the resource pool')],
   ['Account','.tip',async page=>{await page.mouse.move(0,0);await page.locator('.pool .account').first().hover()}],
   ['Welcome','main',async()=>{}],
+  ['Folder not read','main',async()=>{}],
 ]
 
 for(const [name,part,open] of all)test(name,async({page})=>{
@@ -103,6 +101,30 @@ test('each rule finds what breaks it, and only that',async({page})=>{
   const found=Object.values(await page.evaluate(look,'main'))
   expect(found.map(b=>b.where.split(/[. ]/)[1])).toEqual(found.map(b=>b.rule))
   expect(found.map(b=>b.rule).sort()).toEqual(Object.keys(rules).sort())
+})
+
+test('a mark says what the name beside it names: an account its tool, a model its maker',async({page})=>{
+  const marks:[name:RegExp,mark:string][]=[[/^Claude subscription/,'claude-code'],[/^(Opus|Sonnet|Haiku|Fable) \d/,'claude'],
+    [/^Codex subscription/,'codex'],[/^GPT-/,'openai'],[/^Antigravity/,'antigravity'],[/^Gemini \d/,'gemini']]
+  await demo(page)
+  const seen=new Set<string>()
+  for(const view of ['Home','Live','Work','Everything','Usage','Analytics','Spend']){
+    await visit(page,view)
+    await expect(page.locator('main img[data-brand]').first()).toBeVisible()
+    // The name is the text after the mark. A mark that stands alone says it in its title.
+    const pairs=await page.locator('main img[data-brand],.leader img[data-brand],.rail img[data-brand]').evaluateAll(all=>all.map(img=>{
+      let e:Element|null=img
+      while(e&&!e.nextElementSibling?.textContent?.trim())e=e.parentElement?.matches('button,li,td,tr')?null:e.parentElement
+      return [e?.nextElementSibling?.textContent??img.closest('[title]')?.getAttribute('title')??'',(img as HTMLElement).dataset.brand!]
+    }))
+    for(const [name,mark] of pairs){
+      const rule=marks.find(([is])=>is.test(name.trim()))
+      if(!rule)continue
+      expect(mark,name.trim()+' in '+view).toBe(rule[1])
+      seen.add(mark)
+    }
+  }
+  expect([...seen].sort()).toEqual(marks.map(([,mark])=>mark).sort())
 })
 
 /** Runs in the page, so it can use nothing from outside. */

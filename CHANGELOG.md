@@ -89,7 +89,7 @@ This is the first public release. The agents, models and computers you already h
 ### What it does
 
 - **Everything you have on one page.** Claude Code, Codex, Grok Build, Devin, Antigravity, models by key, models on your own computers, and every computer you reach over SSH, with what each plan has left and when it comes back.
-- **It hands out the work.** A job goes to whoever suits it and is free. When a plan runs dry or a computer freezes, the next one takes over with everything found so far.
+- **It hands out the work.** A job goes to whoever suits it and has room. When a plan runs dry or a computer freezes, the next one takes over with everything found so far.
 - **It checks before it keeps.** A change needs a test that fails without it. An agent on another account judges it, and your own checks have the last word.
 - **It improves itself.** The loop looks for its own next improvement, day and night. Dozens of the commits in this repository are its own. Their author is Spool.
 - **You can watch, or not.** Follow every call live and leave a note for an agent at work, in the app, on your phone, or from Telegram, Slack, Discord or email.
