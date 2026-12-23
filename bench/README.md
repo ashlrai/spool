@@ -105,6 +105,15 @@ python3 -B bench/hands.py target/debug/spool /path/to/Demo.app
 The six jobs in `hands-shop.json` are smoke cases, not the twenty-job target.
 They check the empty order, the size popup, the embedded page, finding the
 last item beyond the short view, and adding and replacing an order summary.
+The opt-in native test also checks that the Shop's second window shows
+updates from the main window, that cancelling in the Shop's confirmation
+sheet leaves the summary unchanged, and that confirming updates it.
+Run it on a Mac with Hands allowed:
+
+```sh
+cargo test --locked --test hands -- --ignored a_real_app_is_read_and_used_out_of_sight
+```
+
 Use `--workload FILE` for another fixture and write a JSON list of jobs with
 unique IDs. Each step names `see`, `press`, `type` or `wait`, then its arguments
 without the app name, and lists the text that must appear in the answer. Use
@@ -116,14 +125,6 @@ The JSON report says which jobs passed and which steps took strictly less
 than 500 ms. Step times include starting the Spool command but exclude the
 separate app launch and close. A failed command or missing observation fails
 the job, even if it was fast. The report does not include window text.
-
-The opt-in native test also checks that cancelling an order in the Shop's
-app-owned sheet leaves the summary unchanged and confirming updates it.
-On a Mac with Hands allowed, run:
-
-```sh
-cargo test --locked --test hands -- --ignored a_real_app_is_read_and_used_out_of_sight
-```
 
 ## A Windows window fixture for Hands
 
