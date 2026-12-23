@@ -451,6 +451,13 @@ class VaultTests(unittest.TestCase):
         self.assertIn(self.host, error)
         self.assertIn("api.other.dev", error)
 
+    def test_a_key_sent_to_the_wrong_host_names_its_allowed_hosts(self):
+        reply = self.ask("/api.other.dev/", Authorization=TICKET)
+        error = json.loads(reply.read())["error"]
+        self.assertEqual(reply.status, 403)
+        self.assertIn("KEY", error)
+        self.assertIn(self.host, error)
+
     def test_it_ends_with_the_program_that_started_it(self):
         path = Path(vault.__file__)
         with subprocess.Popen(

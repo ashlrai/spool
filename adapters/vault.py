@@ -105,7 +105,9 @@ def unlock(keys, host, headers):
         for k in keys:
             if k["ticket"] in text:
                 if host not in k["hosts"]:
-                    raise Refused(403, f"{k['name']} may not go to {host}")
+                    allowed = ", ".join(sorted(k["hosts"]))
+                    why = f"{k['name']} may only go to {allowed}, not {host}" if allowed else f"{k['name']} has no allowed hosts"
+                    raise Refused(403, why)
                 text = text.replace(k["ticket"], k["secret"])
                 used.append(k)
         return text
