@@ -435,6 +435,23 @@ class Import(unittest.TestCase):
                     self.convert(*args)
                 self.assertEqual(self.run_adapter(args, ok=False)["reason"], "source_path")
 
+    def test_malformed_chatgpt_conversation_reports_refused_reason(self):
+        args = self.args("chatgpt", self.chat, *SCOPE)
+        for mutate, reason in (
+            (lambda row: row.pop("mapping"), "unsupported_format"),
+            (lambda row: row.pop("current_node"), "unsupported_format"),
+            (lambda row: row["mapping"][MESSAGE].pop("parent"), "unsupported_format"),
+            (lambda row: row["mapping"][MESSAGE]["message"].pop("author"), "visible_text_only"),
+            (lambda row: row["mapping"][MESSAGE]["message"].update(content=None), "visible_text_only"),
+        ):
+            row = conversation()
+            mutate(row)
+            self.chat.write_bytes(converter.encode([row]))
+            with self.subTest(reason=reason):
+                with self.assertRaisesRegex(converter.Refused, reason):
+                    self.convert(*args)
+                self.assertEqual(self.run_adapter(args, ok=False)["reason"], reason)
+
     @unittest.skipUnless(ENGINE, "set SPOOL_BIN for native team import verification")
     def test_real_spool_import_requires_second_review_and_keeps_local_only(self):
         exe = Path(ENGINE).resolve(strict=True)

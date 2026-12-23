@@ -178,20 +178,21 @@ def chatgpt(raw, args):
         require(project in (None, gizmo), "project_mismatch")
         project = gizmo
     require(project == args.project and (project is None or REFERENCE.fullmatch(project)), "project_mismatch")
-    nodes = row["mapping"]
-    require(isinstance(nodes, dict) and 0 < len(nodes) <= 16384)
+    nodes = row.get("mapping")
+    require(isinstance(nodes, dict) and 0 < len(nodes) <= 16384 and "current_node" in row)
     seen, selected = set(), None
     current = row["current_node"]
     while current is not None:
         require(isinstance(current, str) and current in nodes and current not in seen, "invalid_branch")
         seen.add(current)
         node = nodes[current]
-        require(node["id"] == current)
+        require(isinstance(node, dict) and node.get("id") == current and "parent" in node)
         if current == args.message:
             selected = node.get("message")
         current = node["parent"]
-    require(isinstance(selected, dict) and selected["id"] == args.message, "select_active_message")
-    role = selected["author"]["role"]
+    require(isinstance(selected, dict) and selected.get("id") == args.message, "select_active_message")
+    author = selected.get("author")
+    role = author.get("role") if isinstance(author, dict) else None
     meta = selected.get("metadata", {})
     require(role in ("user", "assistant") and selected.get("recipient") == "all"
             and selected.get("status") == "finished_successfully" and selected.get("channel") in (None, "final")
@@ -200,9 +201,9 @@ def chatgpt(raw, args):
                     for flag in ("is_visually_hidden_from_conversation", "is_hidden", "is_redacted",
                                  "is_user_system_message"))
             and not meta.get("attachments") and not meta.get("tool_calls"), "visible_text_only")
-    content = selected["content"]
-    pieces = content.get("parts")
-    require(content.get("content_type") == "text" and isinstance(pieces, list)
+    content = selected.get("content")
+    pieces = content.get("parts") if isinstance(content, dict) else None
+    require(isinstance(content, dict) and content.get("content_type") == "text" and isinstance(pieces, list)
             and 1 <= len(pieces) <= 64 and all(isinstance(p, str) for p in pieces), "visible_text_only")
     return "chatgpt-" + role, "\n".join(pieces)
 
