@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod bridge;
+mod companion;
 mod dialog;
 mod engine;
 mod factory;
@@ -119,13 +120,8 @@ fn notified(app: &tauri::AppHandle, ids: String, answer: Option<String>) {
     });
 }
 
-#[tauri::command]
-async fn dispatch(
-    webview: tauri::WebviewWindow,
-    bridge: tauri::State<'_, Arc<Bridge>>,
-    token: String,
-    request: Request,
-) -> Result<Value, String> {
+/// Whether a window still shows a page of this app.
+fn local(webview: &tauri::WebviewWindow) -> Result<bool, String> {
     let url = webview.url().map_err(|e| e.to_string())?;
     let packaged = matches!(
         (url.scheme(), url.host_str()),
@@ -135,7 +131,17 @@ async fn dispatch(
         && url.scheme() == "http"
         && url.host_str() == Some("127.0.0.1")
         && url.port() == Some(1420);
-    if webview.label() != "main" || !(packaged || dev) {
+    Ok(packaged || dev)
+}
+
+#[tauri::command]
+async fn dispatch(
+    webview: tauri::WebviewWindow,
+    bridge: tauri::State<'_, Arc<Bridge>>,
+    token: String,
+    request: Request,
+) -> Result<Value, String> {
+    if webview.label() != "main" || !local(&webview)? {
         return Err("Only available in the local Spool window".into());
     }
     let bridge = bridge.inner().clone();
@@ -147,6 +153,11 @@ async fn dispatch(
             .set_zoom(f64::from(percent.clamp(80, 150)) / 100.0)
             .map(|()| Value::Null)
             .map_err(Into::into),
+        Request::Companion { on } => {
+            let on = bridge.switch_companion(on)?;
+            companion::follow(webview.app_handle())?;
+            Ok(on)
+        }
         request => bridge.handle(&token, request),
     })
     .await
@@ -189,16 +200,18 @@ fn main() {
             restart::open(app)?;
             restart::watch(app.handle())?;
             menubar::start(app.handle())?;
+            companion::follow(app.handle())?;
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![dispatch])
+        .invoke_handler(tauri::generate_handler![dispatch, companion::companion])
         .build(tauri::generate_context!())
         .expect("could not start Spool")
         .run(|app, event| match event {
             RunEvent::WindowEvent {
+                label,
                 event: WindowEvent::CloseRequested { api, .. },
                 ..
-            } => menubar::close(app, &api),
+            } if label == "main" => menubar::close(app, &api),
             // Its icon in the Dock was chosen.
             #[cfg(target_os = "macos")]
             RunEvent::Reopen { .. } => menubar::open(app, ""),

@@ -396,6 +396,7 @@ impl Bridge {
             | Request::NameFactory { .. }
             | Request::DismissFactory { .. }
             | Request::MenuBar { .. }
+            | Request::Companion { .. }
             | Request::PrivacySettings {}
             | Request::OpenPage { .. }
             | Request::TextSize { .. }
@@ -428,6 +429,7 @@ impl Bridge {
             // The window does it, see main.rs. Without one there is nothing to enlarge.
             Request::TextSize { .. } => return Ok(Value::Null),
             Request::MenuBar { on } => return self.switch_menu_bar(on),
+            Request::Companion { on } => return self.switch_companion(on),
             Request::Factories {}
             | Request::OpenFactory { .. }
             | Request::NameFactory { .. }
