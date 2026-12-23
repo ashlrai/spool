@@ -366,9 +366,14 @@ fn process(
     };
     let outcome = invoke(&report, true);
     report.held("unconfirmed");
-    if let Ok(receipt) = outcome
-        && receipt.version == 1
-    {
+    let receipt = match outcome {
+        Ok(receipt) => receipt,
+        Err(error) => {
+            eprintln!("spool: no usable answer from {}: {error:#}", report.host);
+            return Ok(json!(report));
+        }
+    };
+    if receipt.version == 1 {
         match (
             receipt.status.as_str(),
             receipt.installed_sha256.as_deref(),
