@@ -290,6 +290,10 @@ class _ExpiredReset(ValueError):
     pass
 
 
+class _ResetOutOfRange(ValueError):
+    pass
+
+
 class _ReadFailed(ValueError):
     pass
 
@@ -427,7 +431,8 @@ def observe(argv):
     require(args.label == args.label.strip())
     require(args.limit_cents is None or 1 <= args.limit_cents <= 10**14)
     now = int(time.time())
-    require(args.reset_at <= 253402300799)
+    if args.reset_at > 253402300799:
+        raise _ResetOutOfRange()
     if now >= args.reset_at:
         raise _ExpiredReset()
     bps = remaining(read_visible(args.browser, args.url, args.label), args)
@@ -447,6 +452,9 @@ def main(argv):
     except _ExpiredReset:
         problem = ("The reset time has passed. Set --reset-at to a future Unix timestamp "
                    "and retry.")
+    except _ResetOutOfRange:
+        problem = ("The reset time is out of range. Set --reset-at to a future Unix "
+                   "timestamp in seconds and retry.")
     except Exception as error:
         problem = _problem(error, "--url page",
                            "No observation. Check the focused usage page, label and options.")

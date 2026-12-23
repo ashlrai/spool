@@ -544,6 +544,12 @@ class VisibleTests(unittest.TestCase):
         self.observe(error=EXPIRED_RESET)
         self.spawn.assert_not_called()
 
+    def test_out_of_range_reset_time_says_to_use_unix_seconds(self):
+        self.args[9] = str(RESET * 1000)
+        self.observe(error="The reset time is out of range. Set --reset-at to a future Unix "
+                           "timestamp in seconds and retry.\n")
+        self.spawn.assert_not_called()
+
     def test_non_macos_platform_reports_unsupported_os(self):
         self.mock("visible.sys.platform", "linux")
         self.observe(error="Reading the browser directly is only supported on macOS.\n")
