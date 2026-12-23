@@ -66,6 +66,136 @@ LAYOUTS = {
 }
 
 
+class CargoRepairTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name) / "crate"
+        self.root.mkdir()
+        self.manifest = ("[package]\nname = \"fixture\"\nversion = \"0.1.0\"\n\n[dependencies]\n"
+                         "good = \"=1.0.0\" # preserve this\nbroken = \"=1.0.0\"\nunfixed = \"=1.0.0\"\n"
+                         "local = { path = \"local\" }\ngitdep = { git = \"https://example.invalid/repo\" }\n")
+        self.registry = "registry+https://github.com/rust-lang/crates.io-index"
+        self.lock = ("version = 4\n\n"
+                     + "".join(self.section(name, "1.0.0", self.registry) for name in ("good", "broken", "unfixed"))
+                     + self.section("local", "1.0.0", None)
+                     + self.section("gitdep", "1.0.0", "git+https://example.invalid/repo#abc"))
+        (self.root / "Cargo.toml").write_text(self.manifest, encoding="utf-8")
+        (self.root / "Cargo.lock").write_text(self.lock, encoding="utf-8")
+        (self.root / "project.rs").write_text("// tests\n", encoding="utf-8")
+        self.command = news.repair_command
+        self.commit(self.root.parent, ["Cargo.toml", "Cargo.lock", "project.rs"], init=True)
+        self.drift, self.tested = None, []
+        for mock in (
+            patch.object(news, "repair_command", side_effect=self.commands),
+            patch.object(news, "osv_matches", side_effect=self.matches),
+            patch.object(news, "osv_fixes", side_effect=self.fixes),
+        ):
+            mock.start()
+            self.addCleanup(mock.stop)
+
+    def commit(self, repo, files, init=False):
+        if init:
+            self.command(repo, ["git", "init", "-q"])
+        self.command(self.root, ["git", "add", "--", *files])
+        self.command(repo, ["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                            "commit", "-qm", "Fixture"])
+
+    def section(self, name, version, source):
+        return (f'[[package]]\nname = "{name}"\nversion = "{version}"\n'
+                + (f'source = "{source}"\n' if source else "") + "\n")
+
+    def commands(self, root, args, **options):
+        if args[0] != "cargo":
+            return self.command(root, args, **options)
+        self.assertNotEqual(root, self.root)
+        self.assertEqual(root.name, self.root.name)
+        for key in ("CARGO_HOME", "CARGO_TARGET_DIR"):
+            self.assertEqual(Path(options["env"][key]).parent, root.parents[1])
+        manifest = (root / "Cargo.toml").read_text(encoding="utf-8")
+        command = args[1:]
+        if command == ["metadata", "--locked", "--offline", "--no-deps", "--format-version", "1"]:
+            deps = [dict(name=name, req="=1.0.0", source=self.registry) for name in ("good", "broken", "unfixed")]
+            deps += [dict(name="local", req="=1.0.0", path="local", source=None),
+                     dict(name="gitdep", req="=1.0.0", source="git+https://example.invalid/repo")]
+            out = json.dumps({"workspace_root": str(root), "packages": [{
+                "manifest_path": str(root / "Cargo.toml"), "dependencies": deps,
+            }]}).encode()
+        elif command[:2] == ["update", "--package"]:
+            name, flag, version = command[2:]
+            self.assertEqual(flag, "--precise")
+            self.assertIn(f'{name} = "={version}"', manifest)
+            lock = (root / "Cargo.lock").read_text(encoding="utf-8")
+            lock = lock.replace(self.section(name, "1.0.0", self.registry), self.section(name, version, self.registry))
+            if self.drift == "lock":
+                lock = lock.replace(self.section("local", "1.0.0", None), self.section("local", "1.0.1", None))
+            (root / "Cargo.lock").write_text(lock, encoding="utf-8")
+            out = None
+        else:
+            self.assertEqual(command, ["test", "--locked", "--color", "never"])
+            name, = [line.split()[0] for line in manifest.splitlines() if '"=1.0.1"' in line]
+            self.tested.append(name)
+            if self.drift == "source":
+                (root / "project.rs").write_text("// drift\n", encoding="utf-8")
+            if self.drift == "empty":
+                return subprocess.CompletedProcess(args, 0, b"test result: ok. 0 passed; 0 failed;\n")
+            if name == "broken":
+                return subprocess.CompletedProcess(args, 101, b"test result: FAILED. 0 passed; 1 failed;\n")
+            out = b"test result: ok. 1 passed; 0 failed;\n"
+        return subprocess.CompletedProcess(args, 0, out)
+
+    def matches(self, versions, ecosystem):
+        self.assertEqual(ecosystem, "crates.io")
+        self.assertTrue(set(dict(versions)).issubset({"good", "broken", "unfixed"}))
+        return [{"RUSTSEC-2026-0001"} if version == "1.0.0" else set() for _, version in versions]
+
+    def fixes(self, advisory, names, ecosystem):
+        self.assertEqual((advisory, ecosystem), ("RUSTSEC-2026-0001", "crates.io"))
+        return {name: [] if name == "unfixed" else ["1.0.1"] for name in names}
+
+    def single(self, name="good"):
+        return news.cargo_repair(self.root, name, "RUSTSEC-2026-0001", "1.0.1")
+
+    def test_cargo_repairs_only_tested_public_direct_pins(self):
+        single = self.single()
+        self.assertEqual(single["reachability"], "unknown")
+        self.assertIn('+good = "=1.0.1" # preserve this', single["patch"])
+        self.assertIn('+version = "1.0.1"', single["patch"])
+        failed = self.single("broken")
+        self.assertEqual(failed["status"], "tests_failed")
+        self.assertNotIn("patch", failed)
+        self.assertIn("Remove or replace", self.single("unfixed")["mitigation"])
+        for name in ("local", "gitdep"):
+            with self.assertRaisesRegex(ValueError, "exact direct crates.io pin"):
+                self.single(name)
+        batch = news.cargo_repair_all(self.root)
+        self.assertEqual((batch["checked"], batch["skipped"], batch["tested_repairs"]), (3, 2, 1))
+        rows = {row["package"]: row for row in batch["repairs"]}
+        self.assertEqual(rows["good"]["patch"], single["patch"])
+        self.assertEqual(rows["broken"]["attempts"], [
+            {"fixed": "1.0.1", "status": "tests_failed", "test_exit": 101},
+        ])
+        self.assertNotIn("patch", rows["broken"])
+        self.assertEqual(rows["unfixed"]["status"], "no_fixed_version_listed")
+        self.assertIn("Remove or replace", rows["unfixed"]["fixes"][0]["mitigation"])
+        subprocess.run(["git", "apply", "--check", "-"], cwd=self.root.parent, input=single["patch"].encode(), check=True)
+        self.assertEqual(self.command(self.root, ["git", "status", "--porcelain"], capture=True).stdout, b"")
+
+    def test_cargo_refuses_unrelated_changes_empty_test_runs_and_vendoring(self):
+        for self.drift, message in (("lock", "selected locked crate"), ("source", "changed the repair diff"),
+                                    ("empty", "passing project test")):
+            with self.subTest(drift=self.drift), self.assertRaisesRegex(ValueError, message):
+                self.single()
+        self.assertEqual(self.tested, ["good", "good"])
+        config = self.root / ".cargo"
+        config.mkdir()
+        (config / "config.toml").write_text('[source.crates-io]\nreplace-with = "local"\n', encoding="utf-8")
+        self.commit(self.root.parent, [".cargo/config.toml"])
+        for repair in (self.single, lambda: news.cargo_repair_all(self.root)):
+            with self.assertRaisesRegex(ValueError, "vendored"):
+                repair()
+
+
 class GoRepairTests(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()

@@ -3,9 +3,15 @@ use crate::news::RepairEcosystem;
 
 const NPM_FILES: &[&str] = &["package-lock.json", "package.json"];
 const GO_FILES: &[&str] = &["go.mod", "go.sum"];
-const ECOSYSTEMS: [RepairEcosystem; 2] = [RepairEcosystem::Npm, RepairEcosystem::Go];
+const ECOSYSTEMS: [Ecosystem; 2] = [Ecosystem::Npm, Ecosystem::Go];
 
-impl RepairEcosystem {
+#[derive(Clone, Copy)]
+enum Ecosystem {
+    Npm,
+    Go,
+}
+
+impl Ecosystem {
     fn name(self) -> &'static str {
         match self {
             Self::Npm => "npm",
@@ -109,10 +115,18 @@ fn reachability(repair: &Value) -> String {
 }
 
 pub(crate) fn run(path: &Path) -> Result<Value> {
-    prepare(path, crate::news::repair_batch)
+    prepare(path, |repo, ecosystem| {
+        crate::news::repair_batch(
+            repo,
+            match ecosystem {
+                Ecosystem::Npm => RepairEcosystem::Npm,
+                Ecosystem::Go => RepairEcosystem::Go,
+            },
+        )
+    })
 }
 
-fn prepare(path: &Path, scan: impl Fn(&Path, RepairEcosystem) -> Result<Value>) -> Result<Value> {
+fn prepare(path: &Path, scan: impl Fn(&Path, Ecosystem) -> Result<Value>) -> Result<Value> {
     let (program, repo) = Program::project(path)?;
     let mut reports = Vec::new();
     for ecosystem in ECOSYSTEMS {
@@ -158,7 +172,7 @@ fn combine(reports: Vec<(&str, Result<Value>)>) -> Value {
 
 fn finish(
     repo: &Path,
-    ecosystem: RepairEcosystem,
+    ecosystem: Ecosystem,
     area: &str,
     into: Option<&str>,
     mut report: Value,
@@ -193,7 +207,7 @@ fn finish(
 
 fn propose(
     repo: &Path,
-    ecosystem: RepairEcosystem,
+    ecosystem: Ecosystem,
     area: &str,
     into: Option<&str>,
     report: &Value,
@@ -241,7 +255,7 @@ fn propose(
 fn proposal(
     tree: &Tree,
     base: &str,
-    ecosystem: RepairEcosystem,
+    ecosystem: Ecosystem,
     area: &str,
     repair: &Value,
     delivery: Option<(&ship::Hub<'_>, &str)>,
@@ -312,10 +326,8 @@ fn proposal(
             "missing repair test evidence"
         );
         let reached = match ecosystem {
-            RepairEcosystem::Npm => reachability(repair),
-            RepairEcosystem::Go => {
-                "Reached: unknown. No Go reachability analysis was performed.".into()
-            }
+            Ecosystem::Npm => reachability(repair),
+            Ecosystem::Go => "Reached: unknown. No Go reachability analysis was performed.".into(),
         };
         let body = format!(
             "OSV advisories: {}\n\nFixed version: `{fixed}` (was `{version}`).\n\nTest: `{}` passed (exit 0) on the isolated repair.\n\n{reached}",
@@ -340,7 +352,7 @@ mod tests {
 
     fn prepare(path: &Path, scan: impl Fn(&Path) -> Result<Value>) -> Result<Value> {
         super::prepare(path, |repo, ecosystem| {
-            assert!(matches!(ecosystem, RepairEcosystem::Npm));
+            assert!(matches!(ecosystem, Ecosystem::Npm));
             scan(repo)
         })
     }
@@ -615,7 +627,7 @@ esac
         fs::write(root.join("go.sum"), go_sum)?;
         let second_go = go_patch("b")?;
         let go_scan = |_: &Path, ecosystem| {
-            assert!(matches!(ecosystem, RepairEcosystem::Go));
+            assert!(matches!(ecosystem, Ecosystem::Go));
             Ok(json!({"base":go_base,"repairs":[
                 {"status":"tested","package":"example.org/a","version":"1.0.0","fixed":"1.0.1","patch":first_go,
                  "advisories":["GO-2026-0001"],"test_exit":0,"reachability":"unknown"},
@@ -694,8 +706,8 @@ esac
         config["npm_repairs"] = json!("deps");
         save(&program, &config)?;
         let combined = super::prepare(&program, |repo, ecosystem| match ecosystem {
-            RepairEcosystem::Npm => anyhow::bail!("npm scan failed"),
-            RepairEcosystem::Go => go_scan(repo, ecosystem),
+            Ecosystem::Npm => anyhow::bail!("npm scan failed"),
+            Ecosystem::Go => go_scan(repo, ecosystem),
         })?;
         assert_eq!(combined["status"], "error");
         assert_eq!(combined["ecosystems"]["npm"]["reason"], "npm scan failed");
