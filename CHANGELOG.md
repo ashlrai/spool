@@ -3,6 +3,47 @@
 What is new in each version of Spool, the newest first. In a terminal,
 `spool changelog` shows what came since the version you had before.
 
+## v0.1.17 (2026-12-23)
+
+What changed since v0.1.13, in the words of those who did it.
+
+### Changed
+
+- `Show the thinking level that really applies`
+- `Settle a leftover SSH call once its shift is gone`
+- `Try a branch on Windows before it lands`
+- `Scan Pipfile.lock for known vulnerabilities`
+- `Repair two tests that only Windows runs into`
+- `Let an older Spool leave the scripts of a newer factory alone`
+- `Repair what keeps main from being green`
+- `Answer from the map when Auto has no eligible model (#364 part 1)`
+- `Keep lost calls in the same job attempt`
+- `Let a stop count that comes while the loop changes programs`
+- `Test one npm repair per vulnerable pin in one run`
+- `Repair main: two Windows-only test failures`
+- `Test one npm security repair before proposing it`
+- `Judge a new version from both sides and let it be turned off`
+- `Say what each answer on Home does, and what happens without one`
+- `Compile everything Windows checks before a change lands`
+- `Pass failed loop reasons to the next try and wake the leader on repeats`
+- `Record nine more real agent sessions for replay tests`
+- `Account for reader trial debits in leftover-only writer checks (#125)`
+- `Retry failing spool prove test command once (#308 part 4)`
+- `Land what the factory finished since 01:43`
+- `Show what Spool may use of each account in the pool`
+- `Let new models find their work without a source, a channel or a qualification`
+- `Keep what the OpenAI billing page looks like in a test (#346 part 5)`
+- `Skip same-process run-lock liveness probes under capacity.lock (#125)`
+- `Precompute pending reservation occupancy once per routing pass (#125)`
+- `Stop silent local calls early based on worker history`
+- `Undo an answer on Home and refresh inbox pictures`
+- `Let rows slide to their new places`
+- `Let the loop that improves Spool run its own newest version`
+
+[Every change](https://github.com/ashlrai/spool/compare/v0.1.13...v0.1.17)
+
+Spool made 192 of the changes since v0.1.13 by itself.
+
 ## v0.1.16 (2026-12-23)
 
 What changed since v0.1.13, in the words of those who did it.

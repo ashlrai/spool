@@ -301,9 +301,9 @@ exit "$RESULT"
         self.assertEqual({target: (os, arch, kind) for os, target, arch, kind, _ in rows}, runners)
         for _, target, _, kind, engine in rows:
             exe = ".exe" if kind == "nsis" else ""
-            expected = ("../target/desktop-engine/x86_64-apple-darwin/release/spool"
-                        if target == "x86_64-apple-darwin"
-                        else "../target/desktop-engine/release/spool" + exe)
+            expected = (f"../target/linux-cli/{target.replace('-gnu', '-musl')}/release/spool"
+                        if kind == "deb" else "../target/desktop-engine/x86_64-apple-darwin/release/spool"
+                        if target == "x86_64-apple-darwin" else "../target/desktop-engine/release/spool" + exe)
             self.assertEqual(engine, expected)
             self.assertEqual(release.PLATFORMS[target], (kind, updater.DESKTOP[target]))
             self.assertEqual(release.names(TAG, target), tuple(
@@ -381,9 +381,10 @@ exit "$RESULT"
                 with patch.object(sys, "argv", ["spool_release.py", "stage", triple]):
                     release.main()
                 exe = "spool.exe" if kind == "nsis" else "spool"
+                engine = (checkout / "target/linux-cli" / triple.replace("-gnu", "-musl") / "release/spool"
+                          if kind == "deb" else checkout / "target/desktop-engine/release" / exe)
                 stage.assert_called_with(TAG, triple, checkout / "desktop/src-tauri/target/release",
-                                         checkout / "target/desktop-engine/release" / exe,
-                                         target / "release-assets")
+                                         engine, target / "release-assets")
             intel = checkout / "target/desktop-engine/x86_64-apple-darwin/release/spool"
             intel.parent.mkdir(parents=True)
             intel.write_bytes(b"intel")

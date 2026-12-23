@@ -487,6 +487,7 @@ spool teammates
 spool teammates --refresh
 spool teammates --hand dot --issue 12
 spool outside
+spool outside --brief ID
 spool outside --off
 spool team proposal offer mission.json --agent desk --id slots
 spool team proposal list
@@ -541,6 +542,7 @@ spool hands stop
 spool hands resume
 spool hands serve --worker maker --in .
 spool improve run improve.json --plan
+spool improve repairs improve.json
 spool improve status
 spool improve idea parser "Read each file once"
 spool improve run improve.json --for-seconds 21600
