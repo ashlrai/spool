@@ -174,8 +174,13 @@ fn people_and_agents_hear_what_would_expire() {
     assert!(left.abs_diff(expected) <= 60, "{left} {expected}");
     assert_eq!(week["forecast"]["sure"], true);
     assert_eq!(usage["leftover"]["would_expire"], json!(["claude-week"]));
-    // The app reads the same in the overview.
+    // The app reads the same in the overview, and both name it in the list of accounts.
     let status = plan.cli(&["status"]);
+    for report in [&usage, &status] {
+        let limit = &report["accounts"][0]["limits"][0];
+        assert_eq!(limit["id"], "claude-week");
+        assert_eq!(limit["lasts_until_reset"], true, "{limit}");
+    }
     assert_eq!(status["leftover"]["would_expire"], json!(["claude-week"]));
     assert!(status["windows"]["claude-week"]["forecast"]["left_bps"].is_u64());
 
