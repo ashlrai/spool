@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     iter::once,
+    path::Path,
     thread::{JoinHandle, spawn},
 };
 
@@ -212,7 +213,7 @@ fn start(p: &mut Round, watch: &mut issues::Watch) -> Result<Option<u64>> {
             }
             return Ok(None);
         }
-        if let Err(error) = ready(pool, &id) {
+        if let Err(error) = ready(pool, state, &id) {
             let why = (now() + REST, line(&error.to_string(), 300));
             p.progress.tracker.offers.resting.insert(id, why);
             continue;
@@ -243,7 +244,7 @@ fn start(p: &mut Round, watch: &mut issues::Watch) -> Result<Option<u64>> {
 
 /// Whether a session can be started. That its name is in the program is the
 /// operator's permission.
-fn ready(pool: &Pool, id: &String) -> Result<()> {
+fn ready(pool: &Pool, state: &Path, id: &String) -> Result<()> {
     let billing = pool.groups[&pool.resources[id].group].billing.clone();
     let may = Permissions {
         all_in: false,
@@ -251,7 +252,11 @@ fn ready(pool: &Pool, id: &String) -> Result<()> {
         live: true,
     };
     health::authorize(pool, &may, id)?;
-    health::require(&health::inspect(pool, &may, once(id)), &may, once(id))
+    health::require(
+        &health::inspect(pool, state, &may, once(id)),
+        &may,
+        once(id),
+    )
 }
 
 fn send(p: &Round, hub: &Hub, number: u64, action: &'static str) -> Result<Errand> {

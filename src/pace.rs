@@ -122,12 +122,7 @@ fn demand(pool: &Pool, readers: &[String], writer: &str) -> (Map<Demand>, Map<u6
         group.readers += u64::from(reader);
         // A scope repeated at account and model level charges the worker
         // once. Two distinct workers sharing it each owe their own units.
-        for id in pool.groups[&r.group]
-            .windows
-            .iter()
-            .chain(&r.windows)
-            .collect::<BTreeSet<_>>()
-        {
+        for id in pool.limits(r).collect::<BTreeSet<_>>() {
             *windows.entry(id.clone()).or_default() += u64::from(r.units);
         }
     }

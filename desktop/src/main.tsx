@@ -8,7 +8,7 @@ import { Wordmark } from './Spools'
 import { FleetView, UsageView } from './FleetView'
 import { Community, Home, Work } from './Overview'
 import { Resources, Routes, Together } from './Resources'
-import { Leader } from './Leader'
+import { Leader, whoAnswers } from './Leader'
 import { Live } from './Live'
 import { Improve } from './Improve'
 import { Sheets } from './Sheets'
@@ -164,6 +164,7 @@ function Desktop(){
       if(!(e.ctrlKey||e.metaKey)||e.altKey||app.sheet||!app.session)return
       if(key==='k'){e.preventDefault();app.open({type:'command'})}
       else if(key==='l'){e.preventDefault();showLeader()}
+      else if(key==='j'){e.preventDefault();whoAnswers(app)}
       else if(key==='b'){e.preventDefault();state.toggleRail()}
       else if(key==='n'){e.preventDefault();if(app.requireTrust())app.open({type:'add'})}
       else if(key===','){e.preventDefault();app.open({type:'access'})}
