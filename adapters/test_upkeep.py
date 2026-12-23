@@ -567,6 +567,25 @@ class UpkeepTests(unittest.TestCase):
         os.utime(order, (1000, 1000))
         self.assertEqual(u.downloaded(u.mac_app("grok-bot")), ("1.15.0", 1000))
 
+    @unittest.skipIf(os.name == "nt", "POSIX symlinks")
+    def test_downloaded_rejects_staged_updates_linking_outside_cache(self):
+        outside = self.bundle(self.root / "outside/Grok Bot.app", "grok-bot", "1.15.0")
+        bot = self.bundle(u.MAC_APPS / "Grok Bot.app", "grok-bot", "1.14.0")
+        order = self.home / "Library/Caches/com.anysphere.sand.ShipIt/ShipItState.plist"
+        staged = order.parent / "update.x1/Grok Bot.app"
+        staged.mkdir(parents=True)
+        (staged / "Contents").symlink_to(outside / "Contents")
+        said = {"targetBundleURL": bot.as_uri() + "/", "updateBundleURL": staged.as_uri() + "/"}
+        order.write_text(json.dumps(said))
+        self.assertIsNone(u.downloaded(u.mac_app("grok-bot")))
+
+        duet_out = self.bundle(self.root / "outside/Aibo.app", "claude-duet", "1.261220")
+        self.bundle(u.MAC_APPS / "Claude Duet.app", "claude-duet", "1.261214")
+        sparkle = self.home / "Library/Caches/com.anthropic.aibo.macOS/org.sparkle-project.Sparkle/Installation/a/b"
+        sparkle.mkdir(parents=True)
+        (sparkle / "Aibo.app").symlink_to(duet_out)
+        self.assertIsNone(u.downloaded(u.mac_app("claude-duet")))
+
     def test_an_app_restarts_for_its_update_only_while_nothing_works_in_it(self):
         bot = self.bundle(u.MAC_APPS / "Grok Bot.app", "grok-bot", "1.14.0")
         order = self.home / "Library/Caches/com.anysphere.sand.ShipIt/ShipItState.plist"

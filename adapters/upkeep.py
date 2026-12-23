@@ -294,9 +294,9 @@ def downloaded(install):
     bundle = APPS[install.tool][1]
     caches = HOME / "Library/Caches"
     order = caches / (bundle + ".ShipIt") / "ShipItState.plist"
+    sparkle = caches / bundle / "org.sparkle-project.Sparkle/Installation"
     # Sparkle unpacks the app. Squirrel also writes down which one it replaces.
-    apps = [(app, app.parent) for app in
-            (caches / bundle / "org.sparkle-project.Sparkle/Installation").glob("*/*/*.app")]
+    apps = [(app, app.parent, sparkle) for app in sparkle.glob("*/*/*.app")]
     with suppress(Exception):
         raw = bounded(order)
         said = decode(raw) if raw.lstrip().startswith(b"{") else plistlib.loads(raw)
@@ -306,12 +306,14 @@ def downloaded(install):
         )
         app, goal = (Path(unquote(urlsplit(said[key]).path)) for key in ("updateBundleURL", "targetBundleURL"))
         if goal == install.path and app.resolve(strict=True).is_relative_to(order.parent.resolve(strict=True)):
-            apps.append((app, order))
+            apps.append((app, order, order.parent))
     ready = []
-    for app, mark in apps:
+    for app, mark, root in apps:
         # What an earlier update left behind is not newer, and one that comes in can be half there.
         with suppress(Exception):
-            info = plistlib.loads(bounded(app / "Contents/Info.plist"))
+            plist = app / "Contents/Info.plist"
+            require(plist.resolve(strict=True).is_relative_to(root.resolve(strict=True)))
+            info = plistlib.loads(bounded(plist))
             require(info.get("CFBundleIdentifier") == bundle)
             new = version(install.tool, info.get("CFBundleShortVersionString"))
             if number(new) > number(install.current):
