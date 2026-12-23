@@ -339,6 +339,7 @@ def serve(folders, room):
     for call in calls:
         while call.read():
             pass
+        call.result()
 
 
 def main():

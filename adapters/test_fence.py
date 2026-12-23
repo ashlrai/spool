@@ -402,6 +402,17 @@ class CommandTests(unittest.TestCase):
             fence.aside(lambda: None)
         waitpid.assert_called_once_with(42, 0)
 
+    def test_ending_the_server_closes_and_reaps_running_calls(self):
+        call = dict(id=1, method="tools/call", params=dict(name="run", arguments=dict(command="sleep 60")))
+        line = json.dumps(call).encode() + b"\n"
+        running = Mock(request=1, ends=float("inf"), read=Mock(return_value=b""))
+        with patch("fence.Call", return_value=running), patch("select.select", return_value=([0], [], [])), \
+                patch("os.read", side_effect=[line, b""]), redirect_stdout(io.StringIO()):
+            fence.serve({}, 0)
+        running.stop.assert_called_once_with()
+        running.read.assert_called_once_with()
+        running.result.assert_called_once_with()
+
 
 @unittest.skipUnless(fence_starts(), "no fence starts here: it needs bubblewrap on Linux, and none starts inside another")
 class FenceTests(unittest.TestCase):
