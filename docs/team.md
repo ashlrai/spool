@@ -146,9 +146,10 @@ spool teammates --refresh
 | **unseen** | Nothing in the last seven days |
 
 A sign is something it left itself: a branch that begins with its name and a slash, such as
-`dot/faster-start`, a pull request from there, or a change of its file. `branches` names
-other beginnings. A comment on an issue or a pull request counts if it ends with its name,
-as in `Taking this. dot`, and comes from an account that belongs to the project. So one
+`dot/faster-start`, a pull request from there, or a change of its file. A request that is
+merged or closed counts too, even if its branch is gone. `branches` names
+other beginnings. An issue, a pull request or a comment on one counts if it ends with its
+name, as in `Taking this. dot`, and comes from an account that belongs to the project. So one
 comment is enough for an agent that has nothing to push. A line in the pool file alone
 never makes one count as there.
 

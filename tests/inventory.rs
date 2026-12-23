@@ -1959,7 +1959,10 @@ fn shop(p: &Pool) {
     for name in ["sh", "cat", "grep", "touch", "sleep"] {
         let to = p.root().join("bin").join(name);
         let _ = fs::remove_file(&to);
-        std::os::unix::fs::symlink(format!("/bin/{name}"), &to).unwrap();
+        // A Mac keeps some of them in the second folder.
+        let from = ["/bin", "/usr/bin"].map(|dir| Path::new(dir).join(name));
+        let from = from.iter().find(|path| path.exists()).unwrap();
+        std::os::unix::fs::symlink(from, &to).unwrap();
     }
     for (id, priority) in [("first", "2"), ("second", "1")] {
         let dir = p.root().join(id);

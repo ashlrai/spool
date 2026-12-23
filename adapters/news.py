@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-"""Read the public changelogs of the tools Spool works with, and look up which
-npm packages of a project have a known vulnerability.
+"""Read public changelogs and look up known vulnerabilities in lockfiles.
 
   python3 -I -S news.py codex claude-code
   python3 -I -S news.py --advisories package-lock.json
@@ -13,6 +12,7 @@ is reduced to plain visible characters and must never be run or obeyed.
 from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
+from pathlib import Path
 import hashlib
 import html
 import http.client
@@ -25,7 +25,6 @@ from urllib.parse import unquote, urljoin, urlsplit
 
 if not globals().get("READY"):
     import runpy
-    from pathlib import Path
 
     _runtime = runpy.run_path(str(Path(__file__).resolve().with_name("runtime.py")))
     globals().update((key, _runtime[key]) for key in _runtime if not key.startswith("_"))
@@ -37,6 +36,10 @@ TIMEOUT = 25
 ENTRIES, TEXT, TITLE = 8, 6000, 160
 NPM_NAME = re.compile(r"(?:@[a-zA-Z0-9_.-]+/)?[a-zA-Z0-9_.-]+")
 NPM_VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9.-]+)?(?:\+[a-zA-Z0-9.-]+)?")
+GEM_VERSION = re.compile(r"[0-9]+(?:\.[a-zA-Z0-9]+)*")
+GEM_SPEC = re.compile(rf"    ([a-zA-Z0-9_.-]+) \(({GEM_VERSION.pattern})(?:-[a-zA-Z0-9_.-]+)?\)")
+GEM_FIX_VERSION = re.compile(rf"{GEM_VERSION.pattern}(?:-[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*)?")
+VERSION_PATTERN = {"npm": NPM_VERSION, "RubyGems": GEM_FIX_VERSION}
 ADVISORY_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}")
 SOURCES = {
     "claude-code": "https://code.claude.com/docs/en/changelog.md",
@@ -134,8 +137,8 @@ def osv_batch(queries):
     return osv_json("POST", "/v1/querybatch", json.dumps({"queries": queries}))
 
 
-def osv_matches(versions):
-    pending = [(i, {"package": {"ecosystem": "npm", "name": name}, "version": version})
+def osv_matches(versions, ecosystem):
+    pending = [(i, {"package": {"ecosystem": ecosystem, "name": name}, "version": version})
                for i, (name, version) in enumerate(versions)]
     matches = [set() for _ in versions]
     tokens = set()
@@ -164,7 +167,7 @@ def osv_matches(versions):
     return matches
 
 
-def fixed_versions(record, id_, name):
+def fixed_versions(record, id_, name, ecosystem):
     if not isinstance(record, dict) or record.get("id") != id_ or record.get("withdrawn"):
         return None
     affected = record.get("affected")
@@ -174,7 +177,7 @@ def fixed_versions(record, id_, name):
     matched = False
     for entry in affected:
         package = entry.get("package") if isinstance(entry, dict) else None
-        if not isinstance(package, dict) or package.get("ecosystem") != "npm" or package.get("name") != name:
+        if not isinstance(package, dict) or package.get("ecosystem") != ecosystem or package.get("name") != name:
             continue
         matched = True
         ranges = entry.get("ranges", [])
@@ -193,21 +196,21 @@ def fixed_versions(record, id_, name):
                     return None
                 if "fixed" in event:
                     version = event["fixed"]
-                    if not isinstance(version, str) or not NPM_VERSION.fullmatch(version):
+                    if not isinstance(version, str) or not VERSION_PATTERN[ecosystem].fullmatch(version):
                         return None
                     versions.add(version)
     return sorted(versions) if matched else None
 
 
-def osv_fixes(id_, names):
+def osv_fixes(id_, names, ecosystem):
     try:
         record = osv_json("GET", f"/v1/vulns/{id_}")
     except (ValueError, OSError, http.client.HTTPException):
         return {}
-    return {name: fixed_versions(record, id_, name) for name in names}
+    return {name: fixed_versions(record, id_, name, ecosystem) for name in names}
 
 
-def add_fix_evidence(findings):
+def add_fix_evidence(findings, ecosystem):
     names = {}
     for finding in findings:
         for id_ in finding["advisories"]:
@@ -215,7 +218,7 @@ def add_fix_evidence(findings):
     if not names:
         return
     with ThreadPoolExecutor(max_workers=8) as threads:
-        details = {id_: threads.submit(osv_fixes, id_, packages) for id_, packages in names.items()}
+        details = {id_: threads.submit(osv_fixes, id_, packages, ecosystem) for id_, packages in names.items()}
         for finding in findings:
             fixes = []
             for id_ in finding["advisories"]:
@@ -231,15 +234,7 @@ def add_fix_evidence(findings):
             finding["fixes"] = fixes
 
 
-def advisories(path, fixes=False):
-    limit = 32 * 1024 * 1024
-    try:
-        with open(path, "rb") as lockfile:
-            raw = lockfile.read(limit + 1)
-    except OSError:
-        raise ValueError("cannot read the npm lockfile") from None
-    if len(raw) > limit:
-        raise ValueError("npm lockfile is too large")
+def npm_versions(raw):
     try:
         lock = json.loads(raw)
     except (ValueError, RecursionError):
@@ -268,16 +263,58 @@ def advisories(path, fixes=False):
             skipped += 1
             continue
         versions.add((name, version))
+    return versions, skipped
+
+
+def gem_versions(raw):
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeError:
+        raise ValueError("invalid Bundler lockfile text") from None
+    versions, skipped = set(), 0
+    sections = [section.splitlines() for section in re.split(r"(?m)^(?=\S)", text) if section]
+    sources = [lines for lines in sections if lines[0] in ("GEM", "GIT", "PATH", "PLUGIN SOURCE")]
+    if not sources or not any(lines[0] == "DEPENDENCIES" for lines in sections):
+        raise ValueError("expected a Bundler lockfile")
+    for kind, *lines in sources:
+        if "  specs:" not in lines:
+            raise ValueError("expected specs in the Bundler lockfile")
+        index = lines.index("  specs:")
+        remotes = [line.removeprefix("  remote: ") for line in lines[:index] if line.startswith("  remote: ")]
+        public = kind == "GEM" and remotes in (["https://rubygems.org/"], ["https://rubygems.org"])
+        for line in lines[index + 1:]:
+            if not line.startswith("    ") or line.startswith("     "):
+                continue
+            spec = GEM_SPEC.fullmatch(line)
+            if public and spec:
+                versions.add(spec.groups())
+            else:
+                skipped += 1
+    return versions, skipped
+
+
+def advisories(path, fixes=False):
+    ruby = Path(path).name in ("Gemfile.lock", "gems.locked")
+    kind, ecosystem = ("Bundler", "RubyGems") if ruby else ("npm", "npm")
+    limit = 32 * 1024 * 1024
+    try:
+        with open(path, "rb") as lockfile:
+            raw = lockfile.read(limit + 1)
+    except OSError:
+        raise ValueError(f"cannot read the {kind} lockfile") from None
+    if len(raw) > limit:
+        raise ValueError(f"{kind} lockfile is too large")
+    versions, skipped = (gem_versions if ruby else npm_versions)(raw)
     versions = sorted(versions)
     findings = []
     for offset in range(0, len(versions), 100):
         batch = versions[offset:offset + 100]
-        for (name, version), ids in zip(batch, osv_matches(batch)):
+        for (name, version), ids in zip(batch, osv_matches(batch, ecosystem)):
             if ids:
                 findings.append({"package": name, "version": version, "advisories": sorted(ids),
                                  "reachability": "unknown"})
     if fixes:
-        add_fix_evidence(findings)
+        add_fix_evidence(findings, ecosystem)
     return {"version": 1, "source": "osv", "checked": len(versions), "skipped": skipped,
             "findings": findings}
 
