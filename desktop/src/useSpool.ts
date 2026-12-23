@@ -311,8 +311,8 @@ export function useSpool(){
   })
   const control=(action:Control,id?:string)=>perform(async()=>{
     if(!requireTrust())return
-    await call({op:'control',action,id});await pull();close()
-    tell(({pause:'New work is paused. Jobs at work go on.',resume:'New work may start again.',checkpoint:'The queue stops once the agents have answered.',drain:'The queue stops once the jobs at work are done.',retry:'The job is in the queue again.',cancel:'Job cancelled.',
+    const told=await call<{cancels?:string}|null>({op:'control',action,id});await pull();close()
+    tell(({pause:'New work is paused. Jobs at work go on.',resume:'New work may start again.',checkpoint:'The queue stops once the agents have answered.',drain:'The queue stops once the jobs at work are done.',retry:'The job is in the queue again.',cancel:told?.cancels?'The job is cancelled once its agent has ended.':'Job cancelled.',
       handsStop:'Agents can no longer use apps.',handsResume:'Agents may use their apps again.'})[action])
   })
   const turn=(id:string,on:boolean)=>perform(async()=>{

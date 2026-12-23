@@ -1,6 +1,6 @@
 import { type Page } from '@playwright/test'
 import { expect, home, test, visit } from './app'
-import { demo } from './demo'
+import { demo, stuck } from './demo'
 import { headline, jobName, jobNumber, jobSays, jobTitle, nextStatus, revisionId, toReview, waits } from '../src/model'
 import type { Job, Operation, Reading, Snapshot, Worker } from '../src/types'
 
@@ -133,6 +133,35 @@ test('the loop moves only while agents work and somebody can see it',async({page
   await expect.poll(()=>moves(page)).toBe(false)
 })
 
+test('Home begins with what stands still, and a press leads to where its cause is',async({page})=>{
+  await boot(page,s=>{s.still=[...stuck]})
+  const line=page.getByRole('main').getByRole('status').first()
+  // It is the first thing on the page, in the words of the engine, the most expensive one first.
+  await expect(page.locator('.view>*').first()).toHaveText(stuck[0].says+'See the loop'+stuck[1].says+'See the agent')
+  await expect(line.locator('b')).toHaveText('Nothing landed for 40 minutes')
+  await line.getByRole('button',{name:'See the loop'}).click()
+  await expect(page.getByRole('heading',{level:1,name:'Improve'})).toBeAttached()
+})
+
+test('an agent that gives no answer leads to it',async({page})=>{
+  await boot(page,s=>{s.still=[{...stuck[1],key:'grok'}]})
+  await page.getByRole('main').getByRole('button',{name:'See the agent'}).click()
+  await expect(page.getByRole('searchbox').first()).toHaveValue('grok')
+})
+
+test('a job can be cancelled while its agent works, and says so until that has ended',async({page})=>{
+  const {snapshot,asked}=await boot(page)
+  await visit(page,'Work')
+  const row=page.getByRole('row').filter({hasText:'first'}).getByRole('button').first(),sheet=page.getByRole('dialog')
+  await row.click()
+  snapshot.queue.jobs[0].cancels=true
+  await sheet.getByRole('button',{name:'Cancel job'}).click()
+  await expect(sheet).toHaveCount(0)
+  expect(asked.filter(r=>r.op==='control')).toEqual([{op:'control',action:'cancel',id:'first'}])
+  await row.click()
+  await expect(sheet.locator('.hint')).toHaveText('It is cancelled once its agent has ended.')
+  await expect(sheet.getByRole('button',{name:'Cancel job'})).toHaveCount(0)
+})
 test('the loop stands still once the queue has stopped',async({page})=>{
   await page.emulateMedia({reducedMotion:'no-preference'})
   await boot(page,s=>{s.queue.consumer_active=false})

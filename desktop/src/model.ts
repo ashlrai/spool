@@ -168,6 +168,7 @@ const answers:Record<string,string>={
 /** What the state of a job means and what to do about it. */
 export function jobSays(s:Snapshot,j:Job){
   if(j.away)return j.away.status
+  if(j.cancels)return 'It is cancelled once its agent has ended.'
   if(outdated(s,j))return 'The pool changed after it was added, so nobody takes it.'+(j.pending?'':' Cancel it, and add it again if you still want it.')
   const {paused,hold}=s.queue,on=running(s)
   const again=paused?'It goes on when you allow new work.':on?'It goes on by itself.':'It goes on when you run the queue.'
