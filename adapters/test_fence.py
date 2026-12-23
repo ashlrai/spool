@@ -180,6 +180,16 @@ class CommandTests(unittest.TestCase):
         with patch("subprocess.run", return_value=nothing), patch("fence.aside"), self.assertRaises(OSError):
             fence.on_mac({}, ["true"], True)
 
+    def test_macos_closes_no_port_when_no_other_server_runs(self):
+        only_ours = subprocess.CompletedProcess([], 0, b"tcp4 127.0.0.1:5000<->*:*,Listen,\n")
+        with patch("socket.create_server") as server, patch("subprocess.run", return_value=only_ours), \
+                patch("os.open", side_effect=OSError), patch("fence.aside"):
+            server.return_value.__enter__.return_value.getsockname.return_value = ("127.0.0.1", 5000)
+            argv = fence.on_mac({}, ["true"], True)
+        rules = argv[argv.index("-p") + 1]
+        self.assertIn('(allow network-outbound (remote tcp4 "localhost:*")', rules)
+        self.assertNotIn("(deny network-outbound )", rules)
+
     def test_macos_ends_options_before_the_program(self):
         with patch("os.open", side_effect=OSError), patch("fence.aside"):
             argv = fence.on_mac({}, ["-p", "(version 1)(allow default)", "true"])

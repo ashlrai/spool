@@ -59,7 +59,7 @@ RULES = """(version 1)
 LOCAL = """(deny network-outbound mach-lookup mach-register)
 (deny network-outbound (remote unix-socket))
 (allow network-outbound (remote tcp4 "localhost:*") (remote tcp6 "localhost:*") (remote udp4 "localhost:*") (remote udp6 "localhost:*"))
-(deny network-outbound {})
+{}
 (allow mach-lookup mach-register (global-name-regex #"[.]MachPortRendezvousServer[.][0-9]+$"))
 (allow mach-lookup (global-name "com.apple.FSEvents") (global-name "com.apple.system.opendirectoryd.libinfo")
   (global-name (string-append (param "NAME") "-")))
@@ -144,7 +144,8 @@ def on_mac(folders, program, local=False):
         taken = {*re.findall(r"^(tcp|udp).*[.:](\d+)<->[*]", listed.decode(errors="replace"), re.M)}
         if own not in taken:
             raise OSError("macOS does not say which servers run on this computer")
-        rules += LOCAL.format(" ".join(f'(remote {kind}{ip} "localhost:{port}")' for kind, port in taken - {own} for ip in "46"))
+        others = " ".join(f'(remote {kind}{ip} "localhost:{port}")' for kind, port in taken - {own} for ip in "46")
+        rules += LOCAL.format(others and f"(deny network-outbound {others})")  # Without a port, it would refuse all.
     for number, folder in enumerate(folders):
         rules += FOLDER.format(f"FOLDER{number}")
         settings += ["-D", f"FOLDER{number}={folder}"]
