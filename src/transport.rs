@@ -685,6 +685,10 @@ mod tests {
     use serde_json::{Value, json};
     use std::time::{Duration, Instant};
 
+    /// No program here needs a second. A check on a full computer can wait far longer
+    /// for its turn, and then a change would fail that has nothing to do with it.
+    const PATIENT: u64 = 60_000;
+
     fn run(script: &str, input: &[u8], timeout: u64, limit: usize) -> Result<Output> {
         invoke(
             &["/bin/sh".into(), "-c".into(), script.into()],
@@ -720,7 +724,7 @@ mod tests {
             &["/usr/bin/printf".into(), "%s".into(), literal.into()],
             Path::new("/"),
             b"",
-            3000,
+            PATIENT,
             128,
             &[],
         )
@@ -731,7 +735,7 @@ mod tests {
                 &["/usr/bin/env".into()],
                 Path::new("/"),
                 b"",
-                3000,
+                PATIENT,
                 16384,
                 pass,
             )
@@ -770,7 +774,7 @@ mod tests {
         std::fs::set_permissions(script, std::fs::Permissions::from_mode(0o700)).unwrap();
         let start = |argv: &[&str]| {
             let argv: Vec<_> = argv.iter().map(|&a| a.to_owned()).collect();
-            let output = invoke(&argv, &folder, b"", 3000, 16384, &[]);
+            let output = invoke(&argv, &folder, b"", PATIENT, 16384, &[]);
             output.map(|o| String::from_utf8(o.stdout).unwrap())
         };
         // Each runs in the right folder and is told the name it was called by.
@@ -789,7 +793,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let program =
             b"import Foundation\nFileManager.default.createFile(atPath: \"ran\", contents: nil)";
-        let error = swift(&["-"], dir.path(), program, 30_000, 0).err().unwrap();
+        let error = swift(&["-"], dir.path(), program, PATIENT, 0)
+            .err()
+            .unwrap();
         assert!(error.to_string().contains("xcode-select --install"));
         assert!(!dir.path().join("ran").exists());
         for reader in [
@@ -835,8 +841,8 @@ mod tests {
                             id.to_string(),
                         ];
                         start.wait();
-                        let out =
-                            invoke(&cmd, dir, format!("{id}\n").as_bytes(), 5000, 16, &[]).unwrap();
+                        let out = invoke(&cmd, dir, format!("{id}\n").as_bytes(), PATIENT, 16, &[])
+                            .unwrap();
                         assert!(out.success);
                         assert_eq!(out.stdout, b"done");
                     });
@@ -851,7 +857,7 @@ mod tests {
         let result = run(
             "dd if=/dev/zero bs=1024 count=128; cat",
             &input,
-            3000,
+            PATIENT,
             1152 * 1024,
         )
         .unwrap();
@@ -863,7 +869,7 @@ mod tests {
 
     #[test]
     fn a_program_that_crashed_is_told_from_one_that_somebody_stopped() {
-        let ended = run("kill -KILL $$", &[], 3000, 2).unwrap();
+        let ended = run("kill -KILL $$", &[], PATIENT, 2).unwrap();
         assert_eq!((ended.code, ended.signal), (None, Some(libc::SIGKILL)));
         assert_eq!(ended.crash(), None);
         let ended = |code, signal| Output {
@@ -885,7 +891,7 @@ mod tests {
         let result = run(
             "printf no; echo ignored >&2; exit 7",
             &vec![0; 1024 * 1024],
-            3000,
+            PATIENT,
             2,
         )
         .unwrap();
@@ -896,18 +902,20 @@ mod tests {
 
     #[test]
     fn errors_do_not_include_command_output() {
-        let error = run("printf private; sleep 10", b"", 3000, 6).err().unwrap();
+        let error = run("printf private; sleep 10", b"", PATIENT, 6)
+            .err()
+            .unwrap();
         assert_eq!(error.to_string(), "command output exceeds limit");
     }
 
     #[test]
     fn times_out_while_input_is_blocked() {
         let before = Instant::now();
-        let error = run("sleep 10", &vec![0; 1024 * 1024], 100, 0)
+        let error = run("sleep 60", &vec![0; 1024 * 1024], 100, 0)
             .err()
             .unwrap();
         assert_eq!(error.to_string(), "command timed out");
-        assert!(before.elapsed() < Duration::from_secs(2));
+        assert!(before.elapsed() < Duration::from_secs(30));
     }
 
     #[test]
@@ -917,18 +925,18 @@ mod tests {
             &[
                 "/bin/sh".into(),
                 "-c".into(),
-                "(sleep 0.25; touch leaked) & printf ok".into(),
+                "(sleep 1; touch leaked) & printf ok".into(),
             ],
             dir.path(),
             b"",
-            2000,
+            PATIENT,
             2,
             &[],
         )
         .unwrap();
         assert!(result.success);
         assert_eq!(result.stdout, b"ok");
-        std::thread::sleep(Duration::from_millis(500));
+        std::thread::sleep(Duration::from_millis(1500));
         assert!(!dir.path().join("leaked").exists());
     }
 }

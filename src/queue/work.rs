@@ -867,6 +867,10 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
     };
     let (seconds, most) = (opts.for_seconds, opts.at_most);
     crate::again::begin(queue.state, crate::again::SHIFT, seconds, most, stops);
+    // Whoever runs a newer Spool beside this one can write what it wants.
+    let speaks = queue.dir.join("worker.json");
+    save(&speaks, &json!({"version":env!("CARGO_PKG_VERSION")}))?;
+    crate::store::patient(opts.for_seconds);
     factories::remember(pool_path, pool);
     if opts.for_seconds != 0 && std::io::stderr().is_terminal() {
         eprintln!(
@@ -922,6 +926,7 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
         Ok((report?, scanned))
     })?;
     drop(awake);
+    let _ = fs::remove_file(speaks);
     drop(consumer);
     let mut summary = queue.summary(false)?;
     summary["skipped"] = json!(report.skipped);
