@@ -2981,6 +2981,30 @@ fn a_failed_revision_names_the_verified_job_to_send_back_again() {
 }
 
 #[test]
+fn a_dropped_or_uncertain_job_says_where_its_comment_can_go() {
+    let q = Queue::new();
+    q.add("good", &["a"], 0);
+    q.json(&["work"]);
+    q.revise("good", "dropped", "PRIVATE_COMMENT", 0);
+    q.invoke(&["cancel", "dropped"], 0);
+    q.add("lost", &["a", "b"], 0);
+    q.json(&["work"]);
+    q.status("lost", "uncertain", 1);
+    for (job, status, next) in [
+        ("dropped", "cancelled", "`spool queue revise good --id "),
+        ("lost", "uncertain", "`spool queue note lost`"),
+    ] {
+        let sent = q.revise(job, "next", "PRIVATE_COMMENT", 2);
+        let said = sent["error"].as_str().unwrap();
+        assert!(said.contains(&format!("{job} is {status}")), "{said}");
+        assert!(said.contains(next), "{said}");
+    }
+    // Both ways are open.
+    q.revise("good", "next", "PRIVATE_COMMENT", 0);
+    q.note("lost", "PRIVATE_NOTE", 0);
+}
+
+#[test]
 fn a_verified_change_without_its_receipt_says_how_to_send_it_back() {
     let q = Queue::new();
     q.add("done", &["a"], 0);
