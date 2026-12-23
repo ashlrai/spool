@@ -65,7 +65,8 @@ export function Pool({app,state}:{app:App;state:LayoutState}){
       const next=first(key)
       if(!next)return null
       const {a,l,at}=next,when=' in '+roughly(at-app.now),all=why+': '+a.name+', '+l.name+','+when
-      return <button key={key} title={all} aria-label={all} onClick={()=>find(`[data-account="${CSS.escape(a.id)}"]`).focus()}>
+      // Safari on a Mac goes past a button that does not say it is a stop.
+      return <button key={key} tabIndex={0} title={all} aria-label={all} onClick={()=>find(`[data-account="${CSS.escape(a.id)}"]`).focus()}>
         <Brand id={a.mark??'local'} size={17}/><span>{l.name}</span><span className={key==='runs_out_at'?'warn':undefined}>{what+when}</span></button>})}</div>}
     <div className={'poolList'+(pool.brief?' brief':'')} onKeyDown={keys} ref={list}>{groups.map(({name,accounts})=>{
       const rows=accounts.filter(a=>shown.includes(a.id))

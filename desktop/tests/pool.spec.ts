@@ -181,12 +181,14 @@ test('a tooltip beside the sidebar says all there is to know',async({page})=>{
 })
 
 test('the keyboard and a finger open the same tooltip',async({page})=>{
-  await page.setViewportSize({width:1280,height:1000})
+  await page.setViewportSize({width:1280,height:860})
   const {pool,account,tip}=await open(page)
-  // One stop for all accounts. The arrows go from one to the next.
+  // From top to bottom: what comes first, then one stop for all accounts. The arrows go from one to the next.
   await pool.getByRole('button',{name:'Arrange the resource pool'}).focus()
-  await page.keyboard.press('Tab')
-  await expect(account('Claude subscription')).toBeFocused()
+  for(const next of [...['Runs out first','Resets next'].map(name=>pool.getByRole('button',{name:new RegExp('^'+name)})),account('Claude subscription')]){
+    await page.keyboard.press('Tab')
+    await expect(next).toBeFocused()
+  }
   await expect(tip).toContainText('Claude subscription')
   await page.keyboard.press('ArrowDown')
   await expect(account('Codex subscription')).toBeFocused()
