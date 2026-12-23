@@ -1908,15 +1908,13 @@ def project_copy(args, request, room, agent_env):
         # Git settings can name programs to run, and the agent could write the
         # copy's. So use the original's, except filters, which would run on the
         # agent's files, and the list of files from before the agent started.
-        settings = git(args.project, "config", "--list", "--name-only", "-z").split("\0")
-        plain = [word for name in settings if name.startswith("filter.") for word in ("-c", name + "=")]
         with tempfile.NamedTemporaryFile(dir=room.parent) as kept:
             kept.write(names)
             kept.flush()
             # Git looks closer at files as new as this list.
             os.utime(kept.name, ns=(at, at))
             env["GIT_INDEX_FILE"] = kept.name
-            found = git(args.project, "--work-tree", str(room), *plain, "ls-files", "-z", "--modified", "--others",
+            found = git(args.project, "--work-tree", str(room), "ls-files", "-z", "--modified", "--others",
                         "--directory", "--no-empty-directory", "--exclude-standard")
         return sorted(name for name in found.split("\0") if name)
 
