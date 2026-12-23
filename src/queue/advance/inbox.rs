@@ -61,6 +61,10 @@ fn ticket(q: &Queue, id: &str) -> Result<Ticket> {
 }
 
 impl Ticket {
+    fn closed(&self) -> bool {
+        matches!(self.progress.status, State::Cancelled | State::Invalid)
+    }
+
     fn report(&self) -> Value {
         let p = &self.progress;
         json!({
@@ -174,14 +178,9 @@ pub(in crate::queue) fn cancel(q: &Queue, id: &str) -> Result<Value> {
         }
         Err(e) => return Err(e),
     };
-    ensure!(
-        matches!(
-            t.progress.status,
-            State::Queued | State::Waiting | State::Stopped | State::Cancelled | State::Invalid
-        ),
-        "plan is already terminal"
-    );
-    if !matches!(t.progress.status, State::Cancelled | State::Invalid) {
+    let cancellable = matches!(t.progress.status, State::Queued | State::Waiting | State::Stopped);
+    ensure!(cancellable || t.closed(), "plan is already terminal");
+    if cancellable {
         t.progress.status = State::Cancelled;
         save(&path(q, id)?, &t)?;
     }
@@ -272,7 +271,7 @@ impl Inbox {
                 State::Queued | State::Waiting | State::Stopped
             ) {
                 // A crash can close a plan before its children. Finish that once.
-                if matches!(t.progress.status, State::Cancelled | State::Invalid) {
+                if t.closed() {
                     ready.push(id.clone());
                 }
                 self.done.insert(id);
@@ -296,7 +295,7 @@ pub(in crate::queue) fn step(
     cancelled: &AtomicBool,
 ) -> Result<()> {
     let mut t = ticket(q, id)?;
-    if matches!(t.progress.status, State::Cancelled | State::Invalid) {
+    if t.closed() {
         let _edit = q.edit()?;
         return cancel_children(q, id, t.checks);
     }
@@ -367,7 +366,7 @@ pub(in crate::queue) fn claimable(q: &Queue, e: &Entry, pool: &Pool) -> Result<b
         }
         return Ok(begun);
     };
-    if matches!(t.progress.status, State::Cancelled | State::Invalid) {
+    if t.closed() {
         cancel_child(q, e)?;
         return Ok(false);
     }
