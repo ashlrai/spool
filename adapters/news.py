@@ -964,6 +964,9 @@ def go_selected(root, workspace):
 
 def go_direct(clone, relative):
     root = clone / relative
+    vendor = root / "vendor" / "modules.txt"
+    if vendor.exists() or vendor.is_symlink():
+        raise ValueError("vendored modules not supported yet")
     manifest, sums = go_repair_files(root)
     mod = json.loads(go_repair_command(root, clone.parent, ["mod", "edit", "-json"], capture=True).stdout)
     if mod.get("Replace"):

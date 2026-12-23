@@ -187,6 +187,22 @@ class GoRepairTests(unittest.TestCase):
                 self.single()
         self.assertEqual(self.tested, ["example.org/good", "example.org/good"])
 
+    def test_go_repair_refuses_a_committed_vendor_tree_without_a_patch(self):
+        vendor = self.root / "vendor"
+        vendor.mkdir()
+        (vendor / "modules.txt").write_text("# example.org/good v1.0.0\n", encoding="utf-8")
+        for args in (["add", "module/vendor/modules.txt"],
+                     ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                      "commit", "-qm", "Vendor modules"]):
+            self.command(self.repo, ["git", *args])
+        for args in (["--go-repair", str(self.root), "example.org/good", "GO-2026-1234", "v1.0.1"],
+                     ["--go-repair-all", str(self.root)]):
+            out = io.StringIO()
+            with patch("sys.stdout", out):
+                news.main(args)
+            self.assertEqual(json.loads(out.getvalue()), {"error": "vendored modules not supported yet"})
+        self.assertEqual(self.tested, [])
+
 
 class NpmRepairTests(unittest.TestCase):
     def setUp(self):

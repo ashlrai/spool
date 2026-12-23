@@ -127,7 +127,7 @@ spool news repair path/to/module --ecosystem go --all
 ```
 
 Use Git and Go on Linux or macOS. Start with committed `go.mod` and `go.sum`
-files in a standalone module without replacements. Spool checks exact direct
+files in a standalone module without replacements or a vendor tree. Spool checks exact direct
 requirements that match Go's selected versions. It accepts an OSV-listed fix
 only if the new module version leaves the rest of the selected module graph
 unchanged. It edits only that requirement and allows new checksums only for
