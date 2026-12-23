@@ -152,23 +152,23 @@ For a standalone Go module at the repository root, use `"go_repairs":
 "dependencies"` and let that area edit both `go.mod` and `go.sum`. Add
 `"go_repair_prs": "main"` to push and open Go repair pull requests. The same
 command and delivery rules apply; Go PRs record the project's passing
-`go test` result and say Go reachability is unknown.
+`go test` result and its static import evidence.
 
 For a standalone Cargo package at the repository root, use `"cargo_repairs":
 "dependencies"` and let that area edit both `Cargo.toml` and `Cargo.lock`.
 Add `"cargo_repair_prs": "main"` to push and open Cargo repair pull
-requests. Cargo PRs record the passing `cargo test --locked` result and say
-Cargo reachability is unknown.
+requests. Cargo PRs record the passing `cargo test --locked` result and its
+static import evidence.
 
 For a Pipenv project at the root, use `"pypi_repairs": "dependencies"` with an
 area that allows both `Pipfile` and `Pipfile.lock`. Add
 `"pypi_repair_prs": "main"` to open PRs. They record the passing pytest run
-and say PyPI reachability is unknown.
+and the static import evidence, including whether the module name is a guess.
 
 For a Bundler project at the root, use `"rubygems_repairs": "dependencies"`
 with an area that allows both `Gemfile` and `Gemfile.lock`. Add
 `"rubygems_repair_prs": "main"` to open PRs. They record the passing
-`bundle exec rake test` run and say RubyGems reachability is unknown.
+`bundle exec rake test` run and the static import evidence.
 
 Enable each ecosystem independently. When more than one is enabled, the report
 gives totals and a separate report for each under `ecosystems`.

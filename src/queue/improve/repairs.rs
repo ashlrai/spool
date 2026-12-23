@@ -341,19 +341,7 @@ fn proposal(
             !ids.is_empty() && repair["test_exit"] == 0,
             "missing repair test evidence"
         );
-        let reached = match ecosystem {
-            Ecosystem::Npm => reachability(repair),
-            Ecosystem::Go => "Reached: unknown. No Go reachability analysis was performed.".into(),
-            Ecosystem::Cargo => {
-                "Reached: unknown. No Cargo reachability analysis was performed.".into()
-            }
-            Ecosystem::Pypi => {
-                "Reached: unknown. No PyPI reachability analysis was performed.".into()
-            }
-            Ecosystem::Rubygems => {
-                "Reached: unknown. No RubyGems reachability analysis was performed.".into()
-            }
-        };
+        let reached = reachability(repair);
         let body = format!(
             "OSV advisories: {}\n\nFixed version: `{fixed}` (was `{version}`).\n\nTest: `{}` passed (exit 0) on the isolated repair.\n\n{reached}",
             ids.iter()
@@ -655,9 +643,11 @@ esac
             assert!(matches!(ecosystem, Ecosystem::Go));
             Ok(json!({"base":go_base,"repairs":[
                 {"status":"tested","package":"example.org/a","version":"1.0.0","fixed":"1.0.1","patch":first_go,
-                 "advisories":["GO-2026-0001"],"test_exit":0,"reachability":"unknown"},
+                 "advisories":["GO-2026-0001"],"test_exit":0,"reached":"imported",
+                 "reachability_location":{"file":"main.go","line":3},"reachability_method":"Static scan of committed Go source"},
                 {"status":"tested","package":"example.org/b","version":"1.0.0","fixed":"1.0.1","patch":second_go,
-                 "advisories":["GO-2026-0002"],"test_exit":0,"reachability":"unknown"},
+                 "advisories":["GO-2026-0002"],"test_exit":0,"reached":"unknown",
+                 "reachability_method":"Static scan of committed Go source"},
                 {"status":"tests_failed","package":"example.org/c"}
             ]}))
         };
@@ -720,7 +710,12 @@ esac
                 advisory,
                 "Fixed version: `1.0.1`",
                 "go test -mod=readonly -count=1 -json ./...` passed",
-                "Reached: unknown. No Go reachability analysis was performed.",
+                if advisory == "GO-2026-0001" {
+                    "Reached: imported (`main.go:3`)"
+                } else {
+                    "Reached: unknown."
+                },
+                "Method: Static scan of committed Go source",
             ] {
                 assert!(body.contains(evidence), "{body}");
             }
@@ -777,9 +772,11 @@ esac
             assert!(matches!(ecosystem, Ecosystem::Cargo));
             Ok(json!({"base":cargo_base,"repairs":[
                 {"status":"tested","package":"alpha","version":"1.0.0","fixed":"1.0.1","patch":first_cargo,
-                 "advisories":["RUSTSEC-2026-0001"],"test_exit":0,"reachability":"unknown"},
+                 "advisories":["RUSTSEC-2026-0001"],"test_exit":0,"reached":"imported",
+                 "reachability_location":{"file":"src/lib.rs","line":1},"reachability_method":"Static scan of committed Rust use declarations"},
                 {"status":"tested","package":"beta","version":"1.0.0","fixed":"1.0.1","patch":second_cargo,
-                 "advisories":["RUSTSEC-2026-0002"],"test_exit":0,"reachability":"unknown"},
+                 "advisories":["RUSTSEC-2026-0002"],"test_exit":0,"reached":"not imported",
+                 "reachability_method":"Static scan of committed Rust use declarations"},
                 {"status":"tests_failed","package":"gamma"}
             ]}))
         };
@@ -839,7 +836,12 @@ esac
                 advisory,
                 "Fixed version: `1.0.1`",
                 "cargo test --locked --color never` passed",
-                "Reached: unknown. No Cargo reachability analysis was performed.",
+                if name == "alpha" {
+                    "Reached: imported (`src/lib.rs:1`)"
+                } else {
+                    "Reached: not imported."
+                },
+                "Method: Static scan of committed Rust use declarations",
             ] {
                 assert!(body.contains(evidence), "{body}");
             }
@@ -856,7 +858,8 @@ esac
                     "{\"default\":{\"python-a\":{\"version\":\"==FIRST\"},\"python-b\":{\"version\":\"==SECOND\"}}}\n",
                 ],
                 "pipenv run python -m pytest",
-                "PyPI",
+                "app.py",
+                "Static scan of committed Python imports using the normalized distribution name as a guess",
             ),
             (
                 Ecosystem::Rubygems,
@@ -866,7 +869,8 @@ esac
                     "GEM\n  specs:\n    ruby-a (FIRST)\n    ruby-b (SECOND)\n",
                 ],
                 "bundle exec rake test",
-                "RubyGems",
+                "app.rb",
+                "Static scan of committed Ruby source for literal require calls",
             ),
         ];
         let write = |eco: Ecosystem, templates: [&str; 2], versions: [&str; 2]| -> Result<()> {
@@ -879,7 +883,7 @@ esac
             }
             Ok(())
         };
-        for (eco, _, templates, _, _) in fixtures {
+        for (eco, _, templates, _, _, _) in fixtures {
             write(eco, templates, ["1.0.0", "1.0.0"])?;
             let [manifest, lock] = eco.files() else {
                 unreachable!()
@@ -901,7 +905,7 @@ esac
                 &format!("refs/heads/spool/{name}-repair-prs/*"),
             ])
         };
-        for (eco, packages, templates, test, _) in fixtures {
+        for (eco, packages, templates, test, file, method) in fixtures {
             let name = eco.name();
             let area_key = format!("{name}_repairs");
             let target_key = format!("{name}_repair_prs");
@@ -938,7 +942,8 @@ esac
                     lock,
                 ])?;
                 repairs.push(json!({"status":"tested","package":package,"version":"1.0.0","fixed":"1.0.1",
-                    "patch":patch,"advisories":[format!("OSV-{package}")],"test_exit":0,"reachability":"unknown"}));
+                    "patch":patch,"advisories":[format!("OSV-{package}")],"test_exit":0,"reached":"imported",
+                    "reachability_location":{"file":file,"line":7},"reachability_method":method}));
             }
             scans.insert(name.to_owned(), json!({"base":base,"repairs":repairs}));
         }
@@ -947,7 +952,7 @@ esac
         let local = super::prepare(&program, scan)?;
         assert_eq!(local["proposed"], 4);
         assert!(local.get("opened").is_none());
-        for (eco, _, _, _, _) in fixtures {
+        for (eco, _, _, _, _, _) in fixtures {
             let name = eco.name();
             assert_eq!(local["ecosystems"][name]["proposed"], 2);
             assert!(refs(name)?.is_empty());
@@ -956,7 +961,7 @@ esac
         save(&program, &config)?;
         let delivered = super::prepare(&program, scan)?;
         assert_eq!(delivered["opened"], 4);
-        for (eco, packages, templates, test, label) in fixtures {
+        for (eco, packages, templates, test, file, method) in fixtures {
             let name = eco.name();
             let report = &delivered["ecosystems"][name];
             assert_eq!(report["opened"], 2, "{report}");
@@ -985,7 +990,9 @@ esac
                     format!("OSV-{package}"),
                     "Fixed version: `1.0.1`".into(),
                     format!("`{test}` passed (exit 0)"),
-                    format!("Reached: unknown. No {label} reachability analysis was performed."),
+                    format!("Reached: imported (`{file}:7`)"),
+                    format!("Method: {method}"),
+                    "not proof that the vulnerable code runs".into(),
                 ] {
                     assert!(body.contains(&evidence), "{body}");
                 }
