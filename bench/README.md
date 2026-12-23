@@ -213,7 +213,9 @@ python -B -m unittest discover -s bench -p test_hands_windows.py
 ```
 
 On an interactive Windows test desktop, opt into the separate UI Automation
-check. It displays Shop and uses only that process's windows. It invokes
+check. It displays Shop and uses only that process's windows. It writes
+Unicode text in the **Name** field, replaces it, then clears the field and
+reads back each value. It invokes
 **Load preview** through UI Automation and checks that **Preview ready**
 appears without changing the order status, then invokes **Show details** and
 **Add order** and checks that both windows show **Enter a name** for an empty
