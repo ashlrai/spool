@@ -124,6 +124,30 @@ test('compare CLI status and inspect only workers bound to a matching signed-in 
   expect(errors).toEqual([])
 })
 
+test('a sign-in that ends within a week says when, and still counts until then',async({page})=>{
+  const {report,errors,view,button,details}=await signs(page)
+  const tool=(state:'signed_in'|'signed_out',days?:number)=>({state,evidence:'status' as const,workers:['codex'],
+    ...days===undefined?{}:{ends_at:report.as_of+days*86400}})
+  Object.assign(report.machines.local.providers,{claude:tool('signed_in',3),codex:tool('signed_in',8),grok:tool('signed_out')})
+  await button('Check sign-ins').click()
+  const day=await page.evaluate(at=>new Date(at*1000).toLocaleDateString([],{month:'short',day:'numeric'}),report.as_of+3*86400)
+  await button('Claude Code · This computer · Ends '+day).click()
+  await expect(details).toContainText('can end from '+day+' on. Sign in again before that.')
+  await expect(button('Inspect codex on This computer')).toBeVisible()
+  await expect(details).not.toContainText('Already signed in')
+  await button('Sign-in steps').click()
+  await expect(details.locator('.amCommand code')).toHaveText('claude auth login')
+  await expect(button('Codex · This computer · Signed in')).toBeVisible()
+  await button('Grok Build · This computer · Signed out').click()
+  await expect(details).toContainText('Asked with grok models')
+  report.machines.local.providers.claude.ends_at=report.as_of-60
+  await button('Check sign-ins').click()
+  await button('Claude Code · This computer · Ends soon').click()
+  await expect(details).toContainText('can end at any time now')
+  await expect(view).not.toContainText('Invalid Date')
+  expect(errors).toEqual([])
+})
+
 test('failed, stale and ambiguous data do not qualify a route even if a cached worker says signed in',async({page})=>{
   const {report,calls,errors,button,details,view}=await signs(page)
   await button('Devin · This computer · Signed out').click()
@@ -204,7 +228,7 @@ test('copy only the provider command for the selected host and keep interactive 
       await button(label+' · '+host+' · '+(unverified?'Unknown':'Signed out')).click()
       await expect(details).toContainText(label+' on '+(host==='Cedar'?host:'this computer'))
       if(unverified)await expect(details).toContainText('Check with the provider.')
-      if(id==='agy')await expect(details).toContainText('Source · agy login --status')
+      if(id==='agy')await expect(details).toContainText('Asked with agy login --status')
       const steps=button('Sign-in steps')
       if(await steps.getAttribute('aria-expanded')==='false')await steps.click()
       await expect(details).toContainText('Run in a terminal on '+(host==='Cedar'?host:'this computer'))
@@ -250,23 +274,23 @@ test('an existing worker is separate from remote sign-in and copy failure leaves
 
 test('presence-only tools cannot qualify a route and arbitrary report text never becomes a command',async({page})=>{
   const {report,button,details,view,errors,clipboard}=await signs(page)
-  const peer=report.machines.Studio
-  peer.providers.grok={state:'signed_in',evidence:'status',workers:['devin-studio']}
+  const peer=report.machines.Cedar
+  peer.providers.gemini={state:'signed_in',evidence:'status',workers:['devin-cedar']}
   report.machines.local.providers.grok={state:'signed_in',evidence:'status',workers:[]}
   report.machines.local.providers.gemini={state:'signed_in',evidence:'status',workers:[]}
-  Object.assign(peer.providers.grok,{login:'private-instruction',account:'private-identity'})
+  Object.assign(peer.providers.gemini,{login:'private-instruction',account:'private-identity'})
   await button('Check sign-ins').click()
   await expect(button('Check sign-ins')).toBeEnabled()
-  await button('Grok Build · Studio · Unknown').click()
+  await button('Gemini CLI · Cedar · Unknown').click()
   await expect(details.getByRole('button',{name:/^Inspect /})).toHaveCount(0)
   await expect(details).toContainText('Check with the provider.')
   await button('Sign-in steps').click()
   await button('Copy command').click()
   await expect(button('Copied')).toBeVisible()
-  expect(clipboard.copies).toEqual(['grok login --device-auth'])
+  expect(clipboard.copies).toEqual(['gemini'])
   await expect(view).not.toContainText('private-')
-  for(const label of ['Grok Build','Gemini CLI']){
-    await button(label+' · This computer · Unknown').click()
+  for(const name of ['Grok Build · This computer · Signed in','Gemini CLI · This computer · Unknown']){
+    await button(name).click()
     await expect(details.getByRole('button',{name:/Create factory/})).toHaveCount(0)
   }
   await button('Gemini CLI · Studio · Not found').click()
@@ -323,6 +347,9 @@ for(const [id,label,profile] of [
 test('a suggested factory requires current local sign-in evidence without an existing worker',async({page})=>{
   const {report,calls,errors,button,details,creation}=await signs(page,true,true,'codex')
   const action=details.getByRole('button',{name:/Create factory/})
+  // What needs somebody is open at first. The rest is one press away.
+  await expect(details).toContainText('is not signed in')
+  await button('Codex · This computer · Signed in').click()
   await expect(action).toBeVisible()
   await button('Codex · Studio · Signed in').click()
   await expect(action).toHaveCount(0)
@@ -372,6 +399,7 @@ for(const mode of ['empty','tracking','local'] as const){
         {id:'install-claude',why:'Install what reads Claude’s usage',command:'npm ci',contacts:['npm']}],
     }
     const dialog=page.getByRole('dialog')
+    await button('Codex · This computer · Signed in').click()
     await button('Create factory with Codex').click()
     if(mode==='empty')await dialog.getByRole('checkbox',{name:/^Codex /}).first().uncheck()
     if(mode==='local')await dialog.getByLabel('Model ID',{exact:true}).fill('test-model')

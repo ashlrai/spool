@@ -27,6 +27,13 @@ CODEX_INVENTORY = ("codex", "--inventory", "--limit-id", "codex")
 GOOGLE = ("antigravity", "--map", "bucket=short")
 AGY = ("agy", "--group", "Gemini Models", "--map", "5h=short")
 INVENTORY = ("agy", "--inventory")
+LATE = "The CLI did not answer before the deadline. Check that it is online and signed in."
+NO_READING = ("The CLI stopped or sent no usable reading. Check that it is signed in and up "
+              "to date.")
+TWO_LIMITS = ("Your plan has a second limit. Start over in a new folder with codex-dual in "
+              "place of codex.")
+ONE_LIMIT = ("Your plan has only one limit. Start over in a new folder with codex in place "
+             "of codex-dual.")
 # usage.py prints this and exits when main() raises. Kept here so a direct call
 # still produces the same stderr the process would.
 OBSERVATION = "No observation. Check the snapshot, mappings and reset times with --help."
@@ -88,6 +95,8 @@ class UsageTests(unittest.TestCase):
             ):
                 try:
                     usage.main()
+                except usage.Reason as why:
+                    code = usage.refuse(why)
                 except Exception:
                     print(OBSERVATION, file=sys.stderr)
                     code = 1
@@ -110,12 +119,16 @@ class UsageTests(unittest.TestCase):
         windows = {k: {"remaining_bps": v, "reset_at": RESET} for k, v in bps.items()}
         self.assertEqual(output, {"version": 1, "windows": windows})
 
-    def reject(self, data, *args):
+    def reject(self, data, *args, why=None):
         result = self.invoke(data, *args)
         self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(result.stdout, b"")
+        if why is None:
+            self.assertEqual(result.stdout, b"")
+        else:
+            self.assertEqual(json.loads(result.stdout), {"version": 1, "reason": why})
         self.assertNotIn(PRIVATE.encode(), result.stderr)
         self.assertNotIn(b"Traceback", result.stderr)
+        return result.returncode
 
     def fake_cli(self, name, code):
         temp = tempfile.TemporaryDirectory()
@@ -209,6 +222,32 @@ if asked:
         self.env["SPOOL_MODELS"] = "1"
         self.check(*args, short=4500)
 
+    def test_what_is_left_of_metas_plan_is_asked_for_without_a_prompt(self):
+        # The frames follow the protocol that Meta publishes. Nobody here has an account.
+        used = {"observedAtMs": int(time.time()) * 1000 + 900, "tier": PRIVATE,
+                "window": {"usedPercent": 37, "resetsAtMs": RESET * 1000 + 5, "windowDurationMins": 300},
+                "weekly": {"usedPercent": 104, "resetsAtMs": RESET * 1000}}
+        answer = """
+assert sys.argv[1:] == ["serve"]
+hello = json.loads(input())
+assert hello == {"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+    "clientInfo":{"name":"spool","version":"1"},"capabilities":{"experimentalApi":True}}}
+print(json.dumps({"jsonrpc":"2.0","id":1,"result":{"museHome":"PRIVATE_PROVIDER_VALUE"}}), flush=True)
+assert json.loads(input()) == {"jsonrpc":"2.0","method":"initialized"}
+assert json.loads(input()) == {"jsonrpc":"2.0","id":2,"method":"usage/refresh","params":{}}
+print(json.dumps({"jsonrpc":"2.0","method":"usage/changed","params":{}}))
+print(json.dumps({"jsonrpc":"2.0","id":2,**%r}), flush=True)
+"""
+        args = (PRIVATE, "muse", "--map", "window=short", "--map", "weekly=week", "--fetch")
+        self.fake_cli("muse", answer % {"result": {"usage": used, "tierName": PRIVATE}})
+        self.check(*args, short=6300, week=0)
+        for silent in ({"result": {}}, {"error": {"code": -32081, "message": PRIVATE}}):
+            self.fake_cli("muse", answer % silent)
+            self.reject(*args, why=NO_READING if "error" in silent else None)
+        # An old count says so itself, and Spool then waits for a newer one.
+        self.fake_cli("muse", answer % {"result": {"usage": {**used, "observedAtMs": 1_700_000_000_000}}})
+        self.assertEqual(json.loads(self.invoke(*args).stdout)["observed_at"], 1_700_000_000)
+
     def test_fetch_agy_fixed_argv_and_empty_stdin(self):
         home = self.fake_cli(
             "agy",
@@ -283,9 +322,9 @@ print(json.dumps(%r))
             {"id": 1, "method": "auth", "params": PRIVATE},
         ):
             self.fake_cli("codex", f"input()\nprint(json.dumps({frame!r}), flush=True)")
-            self.reject({}, *CODEX, "--fetch")
+            self.reject({}, *CODEX, "--fetch", why=NO_READING)
         self.fake_cli("agy", f"print(json.dumps({agy()!r}))\nraise SystemExit(1)")
-        self.reject({}, *AGY, "--fetch")
+        self.reject({}, *AGY, "--fetch", why=NO_READING)
 
     def test_fetch_orphaned_pipe_holders_are_killed(self):
         home = self.fake_cli(
@@ -298,7 +337,7 @@ child = subprocess.Popen([sys.executable, "-I", "-S", "-c", "import time;time.sl
 Path(os.environ["HOME"], "helper").write_text(str(child.pid))
 """,
         )
-        self.reject({}, *AGY, "--fetch", "--timeout", "1")
+        self.reject({}, *AGY, "--fetch", "--timeout", "1", why=LATE)
         ps = ["ps", "-o", "stat=", "-p", (home / "helper").read_text()]
         end = time.monotonic() + 5
         while (state := subprocess.run(ps, capture_output=True, text=True).stdout.strip()[:1]) not in ("", "Z"):
@@ -316,7 +355,7 @@ Path(os.environ["HOME"], "helper").write_text(str(child.pid))
 
     def test_fetch_limits_total_output_and_elapsed_time(self):
         self.fake_cli("agy", f"print(' ' * (2 * 1024 * 1024) + json.dumps({agy()!r}))")
-        self.reject({}, *AGY, "--fetch")
+        self.reject({}, *AGY, "--fetch", why=NO_READING)
         self.fake_cli(
             "codex",
             """
@@ -326,21 +365,32 @@ for _ in range(8):
 time.sleep(10)
 """,
         )
-        self.reject({}, *CODEX, "--fetch")
+        self.reject({}, *CODEX, "--fetch", why=NO_READING)
         home = self.fake_cli("agy", "time.sleep(10)")
-        self.reject({}, *AGY, "--fetch", "--timeout", "1")
+        self.reject({}, *AGY, "--fetch", "--timeout", "1", why=LATE)
         self.assertFalse(Path((home / "called").read_text()).exists())
 
     def test_fetch_timeout_says_what_happened_and_what_to_do(self):
         self.fake_cli("agy", "time.sleep(10)")
-        result = self.invoke({}, *AGY, "--fetch", "--timeout", "1")
-        self.assertEqual(result.returncode, 75)
-        self.assertEqual(result.stdout, b"")
-        self.assertEqual(
-            result.stderr.strip(),
-            b"No observation. The CLI did not answer before the deadline. Check that it is "
-            b"online and signed in.",
-        )
+        self.assertEqual(self.reject({}, *AGY, "--fetch", "--timeout", "1", why=LATE), 75)
+
+    def test_a_signed_out_codex_says_how_to_sign_in(self):
+        # What Codex 0.179 answers without a sign-in, and with an API key.
+        for who in ("codex account", "chatgpt"):
+            refused = {"code": -32600, "message": who + " authentication required to read rate limits"}
+            self.fake_cli(
+                "codex",
+                """
+input()
+print(json.dumps({"id":1, "result":{}}), flush=True)
+input(), input()
+print(json.dumps({"id":2, "error":%r}), flush=True)
+"""
+                % refused,
+            )
+            why = "Codex is signed out, or signed in with an API key. Sign in to your plan with codex login."
+            for args in (CODEX, CODEX_INVENTORY):
+                self.assertEqual(self.reject({}, *args, "--fetch", why=why), 1)
 
     def test_fetch_says_when_the_cli_gives_no_usable_reading(self):
         refusal = {"id": 1, "error": {"message": PRIVATE}}
@@ -352,18 +402,10 @@ time.sleep(10)
         ):
             with self.subTest(name=name, code=code):
                 self.fake_cli(name, code)
-                result = self.invoke({}, *args, "--fetch")
-                self.assertEqual(result.returncode, 1)
-                self.assertEqual(result.stdout, b"")
-                self.assertEqual(
-                    result.stderr.strip(),
-                    b"No observation. The CLI stopped or sent no usable reading. Check that it "
-                    b"is signed in and up to date.",
-                )
+                self.assertEqual(self.reject({}, *args, "--fetch", why=NO_READING), 1)
 
     def test_fetch_says_when_the_cli_cannot_be_started(self):
-        message = ("No observation. The CLI could not be started. Check that it is installed "
-                   "and on PATH.")
+        message = "Could not start %s. Check that it is installed and on PATH."
         shim = self.fake_cli("agy", "") / "agy"
         for spoil in (
             lambda: self.env.pop("PATH", None),
@@ -372,10 +414,7 @@ time.sleep(10)
             shim.unlink,
         ):
             spoil()
-            result = self.invoke({}, *AGY, "--fetch")
-            self.assertEqual(result.returncode, 1)
-            self.assertEqual(result.stdout, b"")
-            self.assertEqual(result.stderr.decode().strip(), message)
+            self.assertEqual(self.reject({}, *AGY, "--fetch", why=message % "agy"), 1)
         env = dict(HOME="home", PATH="path", SYSTEMROOT="root", USERPROFILE="home")
         with _DIRECT, patch.multiple(
             usage,
@@ -383,9 +422,9 @@ time.sleep(10)
             os=Mock(environ=env, path=usage.os.path),
             shutil=Mock(which=Mock(return_value=None)),
         ):
-            with self.assertRaises(SystemExit) as stopped:
+            with self.assertRaises(usage.Reason) as stopped:
                 usage.fetch("codex", 1)
-        self.assertEqual(stopped.exception.code, message)
+        self.assertEqual(str(stopped.exception), message % "codex")
 
     def test_claude_only_selected_fields_and_exact_rounding(self):
         data = {
@@ -467,13 +506,14 @@ time.sleep(10)
                 "recommended_track": "codex",
                 "primary": {"remaining_bps": 8500, "reset_at": RESET, "duration_minutes": 10080},
             })
-            self.reject(data, *strict, "--map", "secondary=week")
+            self.reject(data, *strict, "--map", "secondary=week", why=ONE_LIMIT)
 
         for secondary in ({"usedPercent": 100, "resetsAt": RESET}, primary, False, {}, PRIVATE):
             dual = dict(single, secondary=secondary)
             for default, named in ((dual, single), (single, dual), (dual, dual)):
                 data = {"rateLimits": default, "rateLimitsByLimitId": {"codex": named}}
-                self.reject(data, *strict)
+                # Two views that differ say nothing about the plan.
+                self.reject(data, *strict, why=TWO_LIMITS if default is named else None)
                 self.check(data, *CODEX, "--limit-id", "codex", short=8500)
         # A different bucket can neither add a constraint nor supply a missing one.
         data = {"rateLimits": dict(dual, limitId="other"), "rateLimitsByLimitId": {"codex": single}}

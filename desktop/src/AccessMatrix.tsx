@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react'
 import { ArrowUpRight, Check, ChevronDown, ChevronLeft, ChevronRight, Copy, Laptop, Server, Terminal } from 'lucide-react'
+import { useLasting } from './lasting'
 import { Brand } from './brands'
 import { PeerSetup } from './PeerSetup'
 import { absolute, elapsed, workerName, workerState } from './model'
@@ -9,13 +10,15 @@ import { Dot, Empty, IconButton, Spin, useWidth } from './ui'
 import type { useReport } from './useReport'
 import type { App } from './useSpool'
 
-type SignIn={state:'signed_in'|'signed_out'|'unknown'|'missing';evidence:'status'|'unsupported'|'unavailable'|'missing';workers:string[]}
+type SignIn={state:'signed_in'|'signed_out'|'unknown'|'missing';evidence:'status'|'unsupported'|'unavailable'|'missing';ends_at?:number;workers:string[]}
 type HostReport={scan_failed:boolean;fresh:boolean;observed_at?:number;platform?:string;providers:Record<string,SignIn>}
 export type AccessReport={version:1;pool_sha256:string;as_of:number;machines:Record<string,HostReport>}
 
+type Outcome={name:string;tone:string;detail:string;works?:boolean}
+
 const systems=new Map([['linux','Linux'],['macos','macOS'],['windows','Windows']])
 const status={
-  yes:{name:'Signed in',tone:'good',detail:'The tool says that it is signed in.'},
+  yes:{name:'Signed in',tone:'good',detail:'The tool says that it is signed in.',works:true},
   no:{name:'Signed out',tone:'warn',detail:'The tool says that it is not signed in.'},
   missing:{name:'Not found',tone:'dim',detail:'Spool did not find it on this computer.'},
   unsupported:{name:'Unknown',tone:'dim',detail:'It is installed, but cannot tell whether it is signed in. Check with the provider.'},
@@ -26,14 +29,19 @@ const status={
 }
 
 // Match src/access.rs between 30-second metadata reads, including wake from sleep.
-function result(host:HostReport,service:Service,now:number){
+function result(host:HostReport,service:Service,now:number):Outcome{
   const entry=host.providers[service.id]
   if(host.scan_failed)return status.failed
   if(!host.observed_at)return status.unchecked
   if(!host.fresh||host.observed_at>now||now-host.observed_at>=900)return status.stale
   if(!entry)return status.unknown
   if(service.source&&entry.evidence==='status'){
-    if(entry.state==='signed_in')return status.yes
+    if(entry.state==='signed_in'){
+      if(!entry.ends_at||entry.ends_at-now>7*86400)return status.yes
+      const day=new Date(entry.ends_at*1000).toLocaleDateString([],{month:'short',day:'numeric'})
+      const [name,from]=entry.ends_at>now?['Ends '+day,'from '+day+' on. Sign in again before that.']:['Ends soon','at any time now. Sign in again.']
+      return {name,tone:'warn',detail:'It is signed in, but that can end '+from,works:true}
+    }
     if(entry.state==='signed_out')return status.no
   }
   if(entry.evidence==='missing'&&entry.state==='missing')return status.missing
@@ -43,7 +51,7 @@ function result(host:HostReport,service:Service,now:number){
 function linkedWorkers(hosts:[string,HostReport][],service:Service,s:Snapshot,now:number){
   return hosts.flatMap(([host,m])=>{
     const entry=m.providers[service.id]
-    if(result(m,service,now)!==status.yes)return []
+    if(!result(m,service,now).works)return []
     return [...new Set(entry.workers)].flatMap(id=>{
       if(!Object.hasOwn(s.workers,id))return []
       const w=s.workers[id]
@@ -95,6 +103,31 @@ function SignInSteps({service,host,show,canCheck}:{
   </div>
 }
 
+/** The computers this session may ask, this one first. */
+function hosts(app:App,data:AccessReport|null){
+  return Object.entries(data?.machines??{}).filter(([id])=>app.session!.access.allIn||id==='local')
+    .sort(([a],[b])=>Number(b==='local')-Number(a==='local')||a.localeCompare(b))
+}
+/** The sign-ins somebody has to renew, tool by tool. */
+function ended(machines:[string,HostReport][],now:number){
+  return services.flatMap(service=>machines.flatMap(([host,m])=>{
+    const found=result(m,service,now)
+    return found===status.no||found.works&&found!==status.yes?[{service,host}]:[]
+  }))
+}
+export function signInsAnswer(app:App,data:AccessReport|null){
+  const machines=hosts(app,data), due=ended(machines,app.now)
+  if(!machines.some(([,m])=>m.observed_at||m.scan_failed))return null
+  if(!due.length)return services.some(s=>machines.some(([,m])=>result(m,s,app.now).works))
+    ?{lead:'No sign-in needs you',text:'Every tool that can tell says that it is signed in.'}
+    :{lead:'No sign-in is known now',text:'Check sign-ins asks each tool whether it is signed in.'}
+  const places=services.flatMap(service=>{
+    const at=due.filter(d=>d.service===service).map(d=>d.host==='local'?'this computer':d.host)
+    return at.length?[service.label+' on '+at.join(at.length===2?' and ':', ')]:[]
+  })
+  return {lead:due.length+(due.length===1?' sign-in needs you':' sign-ins need you'),text:places.join(', ')+'.'}
+}
+
 type Props={app:App;report:ReturnType<typeof useReport<AccessReport>>}
 
 export function AccessMatrix(props:Props){
@@ -103,12 +136,13 @@ export function AccessMatrix(props:Props){
 }
 
 function SignIns({app,report:{data,error,busy}}:Props){
-  const [service,setService]=useState(services[0])
-  const [host,setHost]=useState('local')
+  const [picked,pick]=useLasting<{service:Service;host:string}|null>('access.picked',null)
   const [frame,width]=useWidth<HTMLElement>(0)
   const fleet=app.session!.access.allIn
-  const machines=Object.entries(data?.machines??{}).filter(([id])=>fleet||id==='local')
-    .sort(([a],[b])=>Number(b==='local')-Number(a==='local')||a.localeCompare(b))
+  const machines=hosts(app,data)
+  // What needs somebody is open at first.
+  const {service,host}=picked??ended(machines,app.now)[0]??{service:services[0],host:'local'}
+  const setHost=(host:string)=>pick({service,host})
   const index=Math.max(0,machines.findIndex(([id])=>id===host))
   const columns=Math.min(4,Math.max(1,Math.floor((width-148)/135)))
   const start=Math.floor(index/columns)*columns
@@ -118,10 +152,10 @@ function SignIns({app,report:{data,error,busy}}:Props){
   const routes=error?[]:linkedWorkers(machines,service,app.snapshot!,app.now)
   const alternatives=routes.filter(route=>route.host!==current?.[0])
   const other=alternatives.find(r=>r.state==='Ready')??alternatives[0]
-  const command=(outcome===status.yes||outcome===status.no)&&service.source
+  const command=(outcome?.works||outcome===status.no)&&service.source
   // A sign-in can suggest a local tracking profile. It never identifies
   // a plan, authorizes spending or turns a peer login into a local one.
-  const starter=current?.[0]==='local'&&outcome===status.yes&&!error&&!app.readError&&!busy&&
+  const starter=current?.[0]==='local'&&outcome.works&&!error&&!app.readError&&!busy&&
     !routes.length&&current[1].providers[service.id]?.workers.length===0&&
     service.id!=='grok'&&service.id!=='gemini'?service.id:null
 
@@ -144,20 +178,20 @@ function SignIns({app,report:{data,error,busy}}:Props){
               {visible.map(([id,m])=>{
                 const Icon=id==='local'?Laptop:Server
                 return <th key={id} scope="col">
-                  <div className="amName"><Icon size={15}/><b title={hostName(id)}>{hostName(id)}</b></div>
+                  <div className="amName"><Icon size={16}/><b title={hostName(id)}>{hostName(id)}</b></div>
                   <small title={absolute(m.observed_at??null)}>
                     {[systems.get(m.platform??''),m.observed_at?elapsed(m.observed_at,app.now):'Not checked'].filter(Boolean).join(', ')}</small>
                 </th>
               })}
             </tr></thead>
             <tbody>{services.map(s=><tr key={s.id}>
-              <th scope="row"><div className="amName"><Brand id={s.mark} size={22}/><b>{s.label}</b></div></th>
+              <th scope="row"><div className="amName"><Brand id={s.mark} size={20}/><b>{s.label}</b></div></th>
               {visible.map(([id,m])=>{
                 const value=result(m,s,app.now)
                 return <td key={id}>
-                  <button className={'amCell '+value.tone} aria-pressed={s===service&&current[0]===id}
+                  <button className={'amCell '+value.tone} aria-pressed={s.id===service.id&&current[0]===id}
                     aria-label={s.label+' · '+hostName(id)+' · '+value.name} title={value.detail}
-                    onClick={()=>{setService(s);setHost(id)}}>
+                    onClick={()=>pick({service:s,host:id})}>
                     <Dot tone={value.tone}/>{value.name}
                   </button>
                 </td>
@@ -167,38 +201,39 @@ function SignIns({app,report:{data,error,busy}}:Props){
         </div>
         <div className="amDetails" role="region" aria-label="Sign-in details">
           <div>
-            <div className="amName"><Brand id={service.mark} size={23}/>
+            <div className="amName"><Brand id={service.mark} size={20}/>
               <h3>{service.label} on {current[0]==='local'?'this computer':current[0]}</h3>
             </div>
             <p>{outcome.detail}</p>
-            {command&&<small>Source · <code>{command}</code></small>}
+            {command&&<small>Asked with <code>{command}</code></small>}
             {outcome!==status.yes&&outcome!==status.missing&&<SignInSteps
               key={JSON.stringify([service.id,current[0],outcome.name])} service={service} host={current[0]}
               show={outcome===status.no&&!other} canCheck={!!service.source&&outcome!==status.unsupported}/>}
           </div>
           <div>
             <h3>Agents with this sign-in</h3>
-            {other&&outcome!==status.yes&&<p className="amAlternative">
-              <Brand id={service.mark} size={19}/>
+            {other&&!outcome.works&&<p className="amAlternative">
+              <Brand id={service.mark} size={20}/>
               <span>Already signed in on <b>{other.host==='local'?'this computer':other.host}</b>. That may be enough.</span>
             </p>}
             {routes.length?routes.map(route=>
               <button key={route.id} className="amRoute" aria-label={'Inspect '+route.id+' on '+hostName(route.host)}
                 onClick={()=>app.open({type:'agent',id:route.id})}>
-                <span><b>{route.label}</b>{!route.label.endsWith(' · '+hostName(route.host))&&' · '+hostName(route.host)}</span>
+                <span><b>{route.label}</b>{!route.label.endsWith(' · '+hostName(route.host))&&<small>{hostName(route.host)}</small>}</span>
                 <small>{route.state}</small><ArrowUpRight size={14}/>
               </button>):starter?<div className="amStarter">
                 <p>No agent here uses it. A new factory can start with this account.</p>
                 <button className="btn" disabled={app.pendingOp||app.working} title={app.working?'Finish the active queue before switching factories.':undefined}
                   onClick={()=>app.open({type:'factory',starter})}>
-                  <Brand id={service.mark} size={19}/>Create factory with {service.label}<ArrowUpRight size={14}/>
+                  <Brand id={service.mark} size={20}/>Create factory with {service.label}<ArrowUpRight size={14}/>
                 </button>
-              </div>:<p>{outcome===status.yes?'No agent here uses it.':'None is known to be signed in.'}</p>}
+              </div>:<p>{outcome.works?'No agent here uses it.':'None is known to be signed in.'}</p>}
           </div>
         </div>
         {!fleet&&<p className="caption">Without all-in, only this computer is asked.</p>}
       </>}
-    {current&&fleet&&app.snapshot!.all_in&&<PeerSetup app={app} host={current[0]} select={setHost}
+    {/* This part can write on another computer, so only a person chooses it. */}
+    {current&&fleet&&app.snapshot!.all_in&&<PeerSetup app={app} host={picked?current[0]:'local'} select={setHost}
       machines={machines} disabled={busy} stale={!!error||!!app.readError}/>}
   </section>
 }

@@ -1,6 +1,7 @@
 //! A non-secret view of sign-in readiness on approved machines. This report
 //! cannot authorize a call or transfer a user's provider identity.
 use crate::{
+    agents,
     fleet::{self, LOCAL, Scope, Snapshot},
     integrations,
     spec::{Map, Pool, hash, unique_map},
@@ -9,28 +10,8 @@ use crate::{
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{collections::BTreeSet, fs, path::Path};
+use std::{fs, path::Path, time::UNIX_EPOCH};
 
-/// Each is also the name of its program. Cursor's is `cursor-agent`.
-pub(crate) const PROVIDERS: [&str; 17] = [
-    "codex",
-    "claude",
-    "devin",
-    "grok",
-    "agy",
-    "gemini",
-    "cursor-cli",
-    "opencode",
-    "copilot",
-    "goose",
-    "qwen",
-    "kimi",
-    "kiro-cli",
-    "cline",
-    "droid",
-    "pi",
-    "aider",
-];
 const FRESH_FOR: u64 = 900;
 const SCRIPT: &[u8] = include_bytes!("../adapters/access.py");
 
@@ -47,6 +28,12 @@ pub struct Options {
 struct Indicator {
     state: String,
     evidence: String,
+    /// From here on it can end at any moment. Only Claude Code tells.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ends_at: Option<u64>,
+    /// Of the tool that said so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    version: Option<String>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -67,17 +54,17 @@ impl Snapshot for Access {
             self.version == 1
                 && self.observed_at > 0
                 && matches!(self.platform.as_str(), "linux" | "macos" | "windows")
-                && self.providers.len() == PROVIDERS.len()
-                && self
-                    .providers
-                    .iter()
-                    .all(|(id, s)| PROVIDERS.contains(&id.as_str())
-                        && matches!(
-                            (s.state.as_str(), s.evidence.as_str()),
-                            ("signed_in" | "signed_out", "status")
-                                | ("unknown", "unsupported" | "unavailable")
-                                | ("missing", "missing")
-                        )),
+                && self.providers.values().all(|s| matches!(
+                    (s.state.as_str(), s.evidence.as_str(), s.ends_at, &s.version),
+                    ("signed_in", "status", _, _)
+                        | ("signed_out", "status", None, _)
+                        | ("unknown", "unsupported" | "unavailable", None, None)
+                        | ("missing", "missing", None, None)
+                ) && s
+                    .version
+                    .as_ref()
+                    .is_none_or(|version| version.len() <= 20
+                        && version.bytes().all(|b| b.is_ascii_digit() || b == b'.'))),
             "invalid sign-in report"
         );
         Ok(())
@@ -100,7 +87,10 @@ fn refresh_host(pool: &Pool, state: &Path, host: &str) -> Result<(Access, Option
         Err(_) => u64::MAX,
     };
     save(&failed, &previous)?;
-    let row = fleet::invoke_script::<Access>(pool, host, SCRIPT, &[], 25_000)?;
+    let programs: Vec<_> = agents::programs()
+        .map(|(_, name)| name.to_owned())
+        .collect();
+    let row = fleet::invoke_script::<Access>(pool, host, SCRIPT, &programs, 25_000)?;
     let cache_error = match row.store(state, pool, host) {
         Ok(()) => None,
         Err(error) => {
@@ -133,6 +123,14 @@ fn modified_after(file: &Path, marker: &Path) -> bool {
         (stamped(file), stamped(marker)),
         (Some(written), Some(marked)) if written > marked
     )
+}
+
+/// When Spool last asked the tools of a computer, even if it got no answer.
+pub(crate) fn asked(pool: &Pool, state: &Path, host: &str) -> Option<u64> {
+    let path = Access::path(state, pool, host).ok()?;
+    let at = |path: &Path| fs::metadata(path).and_then(|meta| meta.modified()).ok();
+    let last = at(&path).max(at(&path.with_extension("failed")))?;
+    Some(last.duration_since(UNIX_EPOCH).ok()?.as_secs())
 }
 
 pub(crate) fn scan(pool: &Pool, state: &Path, hosts: &[String], refresh: bool) -> Map<Value> {
@@ -199,42 +197,29 @@ pub(crate) fn scan(pool: &Pool, state: &Path, hosts: &[String], refresh: bool) -
                     && at.saturating_sub(row.observed_at) < FRESH_FOR
             );
         }
-        for p in PROVIDERS {
+        for (id, program) in agents::programs() {
             let workers: Vec<_> = pool
                 .resources
                 .iter()
-                .filter_map(|(id, w)| {
+                .filter_map(|(worker, w)| {
                     let provider = integrations::adapter(w, &pool.groups[&w.group].billing);
                     (!w.disabled
                         && w.target.is_none()
                         && w.host.as_deref().unwrap_or(LOCAL) == host
-                        && provider == ("cli", Some(p)))
-                        .then_some(id)
+                        && provider == ("cli", Some(id)))
+                        .then_some(worker)
                 })
                 .collect();
             let mut info = view
                 .as_ref()
-                .map(|v| json!(v.providers[p]))
+                .and_then(|v| v.providers.get(program))
+                .map(|row| json!(row))
                 .unwrap_or_else(|| json!({"state":"unknown","evidence":"unavailable"}));
             info["workers"] = json!(workers);
-            out["providers"][p] = info;
+            out["providers"][id] = info;
         }
         out
     })
-}
-
-/// Workers whose tool said a moment ago that nobody is signed in to it.
-pub(crate) fn signed_out(pool: &Pool, state: &Path) -> BTreeSet<String> {
-    let mut out = BTreeSet::new();
-    for row in scan(pool, state, &fleet::machines(pool), false).values() {
-        for tool in row["providers"].as_object().into_iter().flatten() {
-            if row["fresh"] == true && tool.1["state"] == "signed_out" {
-                let ids = tool.1["workers"].as_array().into_iter().flatten();
-                out.extend(ids.filter_map(Value::as_str).map(str::to_owned));
-            }
-        }
-    }
-    out
 }
 
 pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {

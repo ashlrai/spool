@@ -76,8 +76,32 @@ test('the live view shows a call as it happens, how it ended, and opens the job'
   // The feed carries what happened, never what was said.
   const [run]=(await feed()).runs
   expect(run).toMatchObject({job:'held-job',status:'verified'})
-  expect(Object.keys(run.calls[0]).sort()).toEqual(['elapsed_ms','end','notes','outcome','role','start','step','worker'])
+  expect(Object.keys(run.calls[0]).sort()).toEqual(['billing','elapsed_ms','end','notes','outcome','role','start','step','worker'])
   await expect(native.invoke({token,request:{op:'activity',minutes:0}})).rejects.toThrow()
+})
+
+test('Live adds up what the calls cost, also while an agent works',async({page,native})=>{
+  createFleet(native.root)
+  await native.trust()
+  const at=now()-600, plan={billing:'subscription'}
+  const open=[run('writes','local',at,null,{...plan,tokens:90_000,micro_usd:1_250_000}),run('tells-tokens','local',at,null,{...plan,tokens:1200}),run('silent','local',at,null,plan)]
+  const done=[run('done','local',at-2400,at-2200,{...plan,tokens:408_800,micro_usd:2_000_000}),run('with-key','local',at-1600,at-1400,{billing:'api',tokens:100_000,micro_usd:400_000}),run('own','local',at-800,at-600,{billing:'local'})]
+  await native.load(page)
+  await show(page,[...open,...done])
+  await live(page).click()
+  const card=(name:string)=>page.getByLabel('Working now').getByRole('listitem').filter({hasText:name})
+  await expect(card('writes').locator('small')).toHaveText('$1.25')
+  await expect(card('tells-tokens').locator('small')).toHaveText('1,200 tokens')
+  await expect(card('silent').locator('small')).toHaveCount(0)
+  // What a plan includes and what a key paid stay apart. An open call may still tell more, so it is not missing.
+  const sum=page.locator('.sectionHead',{hasText:'Agents'})
+  await expect(sum).toContainText('6 calls, 600K tokens, about $3.25, included in your plans and $0.40 paid with keys')
+  await page.locator('.lanePlot .call.replied').first().hover()
+  await expect(page.getByRole('tooltip')).toContainText('408.8K tokens, about $2.00, included in your plans')
+  // Once a call ended without a price, the sum is not all of it.
+  await show(page,[...done,run('no-price','local',at,at+200,plan)])
+  await page.getByRole('button',{name:'1 day'}).click()
+  await expect(sum).toContainText('4 calls, 508.8K tokens, at least $2.00, included in your plans and $0.40 paid with keys')
 })
 
 test('Live names the app that agents use, and one press stops them all',async({page,native})=>{
@@ -89,7 +113,7 @@ test('Live names the app that agents use, and one press stops them all',async({p
   await live(page).click()
   const work=native.invoke({token,request:{op:'work',jobs:1,seconds:0}})
   await expect(page.getByLabel('Working now').getByRole('listitem')).toContainText('held-job',{timeout:20_000})
-  const line=page.locator('.handsNow'), state=join(native.root,'.spool')
+  const line=page.locator('.markLine'), state=join(native.root,'.spool')
   const stop=join(native.root,'..','config','spool','hands.stop')
   await expect(line).toHaveCount(0)
   const [run]=readdirSync(join(state,'runs'))
@@ -151,7 +175,7 @@ test('forty agents at work stand in the timeline, each beside its own bar',async
   labels.forEach((y,i)=>expect(Math.abs(y-bars[i]),'call '+i).toBeLessThan(3))
   // What has ended covers none of them.
   expect(bars).not.toContain(short)
-  await expect(page.locator('.handsNow')).toContainText('with Demo and Numbers.')
+  await expect(page.locator('.markLine')).toContainText('with Demo and Numbers.')
   // A reading that fails leaves the last one in its place.
   await answer(page,'activity','The runs could not be read.',true)
   await expect(page.getByRole('alert')).toHaveText('The runs could not be read. Spool keeps trying. Below is the last reading.',{timeout:15_000})
@@ -193,8 +217,7 @@ test('Home lists the six longest calls, keeps their places for a while and leads
   const work=native.invoke({token,request:{op:'work',jobs:1,seconds:0}})
   const calls=async(open:number)=>{
     const s=await native.invoke<Snapshot>({token,request:{op:'snapshot',refresh:false}})
-    // A true answer may still be on its way, and the page keeps the newer one.
-    await answer(page,'snapshot',{...s,as_of:now()+9,queue:{...s.queue,consumer_active:true,jobs:Array.from({length:open},(_,i)=>
+    await answer(page,'snapshot',{...s,queue:{...s.queue,consumer_active:true,jobs:Array.from({length:open},(_,i)=>
       ({...s.queue.jobs[0],id:'job-'+i,run:'q-job-'+i,status:'running',calling:{workers:['local'],role:'writer',step:1,at:now()-100-i*60}}))}})
   }
   await calls(9)

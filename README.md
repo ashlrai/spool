@@ -21,11 +21,14 @@ curl -fsSL https://spool.ashlr.ai/install.sh | sh
 spool up spool-demo
 ```
 
-The first line puts [one program](site/install.sh) on your computer, and updates
-it when you run it again. It says what to do if your shell does not find `spool`.
+The first line puts [one program](site/install.sh) on your computer, which [keeps
+itself up to date](docs/releases.md#keep-spool-up-to-date). It says what to do if
+your shell does not find `spool`. With Homebrew on a Mac or Linux:
+`brew tap ashlrai/spool https://github.com/ashlrai/spool && brew install ashlrai/spool/spool`.
 On Windows, use `irm https://spool.ashlr.ai/install.ps1 | iex`. On macOS and Linux,
 the installer needs curl, trusted CA certificates and a SHA-256 checksum tool.
-Spool also needs Git and Python 3.9 or newer. End the line with `| sh -s -- --app` to get the
+Spool also needs Git and Python 3.9 or newer, and GitHub's [`gh`](https://cli.github.com)
+for its updates. End the line with `| sh -s -- --app` to get the
 [app](https://spool.ashlr.ai/#get), too, [on Windows a little differently](docs/releases.md).
 To build it yourself with Rust 1.89:
 `cargo install --locked --git https://github.com/ashlrai/spool.git ashlr-spool`
@@ -46,7 +49,7 @@ It kept the second way and used it on a new bug. The test passed:
 +    return max((t for t in times if t >= 0), default=0)
 ```
 
-In a terminal, every command prints text for you. In a pipe, most print JSON for
+In a terminal, most commands print text for you. In a pipe, most print JSON for
 your agents.
 
 An agent can also do all of it for you. Tell yours:
@@ -55,7 +58,8 @@ An agent can also do all of it for you. Tell yours:
 
 ## Connect what you have
 
-Spool uses the tools you are already signed in to. Name yours:
+Spool uses the tools you are already signed in to. Name yours. `spool` alone prints
+the first line with those it finds:
 
 ```sh
 spool init factory --all-in --track claude-cli,codex,agy --connect claude,codex,agy
@@ -67,9 +71,9 @@ spool usage --refresh
 
 The first command contacts nobody. `npm`, from Node.js 22, installs what reads
 Claude's usage. The last two show who is signed in, how much each plan has left
-and when it comes back. If a plan also has a limit for a few hours, name it
-`claude-cli-dual` or `codex-dual`. To begin with a model on your own computer,
-use `spool init factory --model NAME`.
+and when it comes back, or what is missing. If a plan also has a limit for a few
+hours, name it `claude-cli-dual` or `codex-dual`. To begin with a model on your own
+computer, use `spool init factory --model NAME`.
 
 No agent has started yet. Read [what all-in may spend](docs/all-in.md) before
 you give it work. [Start](docs/start.md) shows the whole way to a first proven
@@ -88,12 +92,16 @@ map, with what it can do, what it costs and [what is left of it](docs/usage.md).
 **It hands out the work.** A job goes to whoever suits it and is free. When a
 plan runs dry or an agent gives up, [the next one takes
 over](docs/all-in.md#what-a-handoff-preserves) with what was found so far. It can
-[go on until you say stop](docs/queue.md#keep-it-running), also after a restart.
+[go on until you say stop](docs/queue.md#keep-it-running), also after a restart. Four
+guides show it step by step: [Claude Code and Codex
+together](docs/claude-code-and-codex.md), [a weekly limit before it
+resets](docs/weekly-limit.md), [work overnight](docs/overnight.md), and [a strong or a cheap
+model](docs/strong-or-cheap.md).
 
 **It checks before it keeps.** Agents work on copies, and
 [your own checks](docs/checks.md) have the last word. When Spool improves a project
-by itself, a fix also needs a test that fails without it, and an agent on another
-account judges every change.
+by itself, a fix also needs a test that fails without it. An agent on another
+account then reads what landed, and what is wrong with it is repaired.
 
 **It gets better.** Every job leaves a trace. With
 [`--learn`](docs/queue.md#learn-from-results), whoever delivers sooner goes first.
@@ -117,8 +125,8 @@ times there was nothing worth changing. They are in this repository, by the auth
 
 | | |
 | --- | --- |
-| Agents | Claude Code, Codex, Grok Build, Devin, Antigravity, and [any agent that speaks the Agent Client Protocol](docs/providers.md#use-any-other-agent), such as Cursor |
-| Models by key | OpenAI, Anthropic, xAI and Z.ai's coding plan |
+| Agents | Claude Code, Codex, Grok Build, Devin and Antigravity. [By their name](docs/providers.md#use-any-other-agent) also Muse Code, Cursor, GitHub Copilot, OpenCode, Goose and many more, and any that speaks the Agent Client Protocol |
+| Models by key | OpenAI, Anthropic, xAI, Meta and Z.ai's coding plan |
 | Models at home | Ollama, and anything that speaks the OpenAI protocol, such as LM Studio or vLLM |
 | Computers | macOS, Linux and Windows, and every other Mac or Linux computer you reach [over SSH](docs/three-macs.md) |
 | Mac apps | [The ones you list](docs/hands.md). An agent reads their windows as text and uses them in the background |

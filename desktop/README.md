@@ -67,8 +67,8 @@ The window offers these until you open a pool.
 
 The sidebar has five places.
 
-- **Home** says what came out since you left, what needs you and who works now, with a
-  map of the fleet below.
+- **Home** begins with [what waits for you](../docs/inbox.md), one question at a time. Then
+  it says who works now and what came out since you left, with a map of the fleet below.
 - **Live** follows the work while it runs.
 - **Work** holds the queue and the changes that came out of it.
 - **Resources** holds every account, its usage, models, computers and connections.
@@ -76,7 +76,8 @@ The sidebar has five places.
 
 `Cmd+K`, or `Ctrl+K` on Windows and Linux, finds any page, agent or job by
 name. Settings also leads to **Updates** and **Contribute**. A dot on its icon
-means an update waits.
+means that a tool has an update. Spool [updates itself](../docs/releases.md#keep-spool-up-to-date).
+For that it restarts once nobody uses it, and stands where you left it.
 
 **Resources** opens on every subscription, CLI, API key, local model, SDK and
 persistent agent that Spool knows, grouped by provider. A row shows the

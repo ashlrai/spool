@@ -37,7 +37,8 @@ fn read(ledger: &mut Ledger, pool: &Pool, id: &str, left: u16, resets_at: u64, a
 }
 
 fn accounts(pool: &Pool, ledger: &Ledger, at: u64) -> Value {
-    let usage = meter::snapshot(pool, ledger, at, Default::default()).unwrap();
+    let mut usage = meter::snapshot(pool, ledger, at, Default::default()).unwrap();
+    crate::leftover::add_report(pool, "no history".as_ref(), &mut usage);
     list(
         pool,
         ledger,
@@ -293,8 +294,8 @@ fn a_limit_says_what_is_left_and_whether_it_lasts() {
             .contains("usage page")
     );
 
-    // An hour later nothing was read again, and then the periods end.
-    let old = accounts(&p, &l, NOW + HOUR);
+    // Ten minutes later nothing was read again, and then the periods end.
+    let old = accounts(&p, &l, NOW + 600);
     let codex = limit(one(&old, "Codex subscription"), "Weekly");
     assert_eq!(
         (&codex["state"], &codex["percent_left"]),
@@ -326,7 +327,11 @@ fn what_is_used_up_stays_so_until_it_starts_over() {
     let claude = &list[0];
     // The plan goes on when one model has nothing left.
     assert_eq!(claude["state"], "ready");
-    assert_eq!(limit(claude, "Fable weekly")["state"], "used_up");
+    let fable = limit(claude, "Fable weekly");
+    assert_eq!(
+        (&fable["state"], &fable["runs_out_at"]),
+        (&json!("used_up"), &Value::Null)
+    );
     assert_eq!(limit(claude, "Weekly")["tightest"], true);
     read(&mut l, &p, "claude-week", 0, NOW + 2 * DAY, NOW + 120);
     for (at, state) in [
@@ -411,6 +416,40 @@ fn the_credit_of_duet_is_an_account_of_its_own() {
             .unwrap()
             .contains("promotional")
     );
+}
+
+#[test]
+fn a_dot_has_no_limit_to_read_and_says_what_counts_instead() {
+    let of = |group: &str, resources: Value| {
+        let plan = json!({"billing":"subscription"});
+        let p = pool(json!({"groups":{group:plan},"resources":resources}));
+        accounts(&p, &Ledger::default(), NOW)
+    };
+    // Nobody here has to work through it. The person who has one can still list it.
+    for group in ["dot", "openai-dot", "chatgpt-dot"] {
+        let list = of(group, json!({}));
+        let dot = one(&list, "OpenAI Dot");
+        assert_eq!(
+            labels(&list),
+            ["OpenAI Dot | Persistent agent | - | OpenAI | chatgpt-dot | "]
+        );
+        assert_eq!(dot["state"], "no_limit");
+        // It waits for no reading, so it does not stand among those that do.
+        for nothing in ["never_read", "note", "fix"] {
+            assert!(dot[nothing].is_null(), "{nothing}: {dot:#}");
+        }
+        let about = dot["about"].as_str().unwrap();
+        for part in ["Codex or ChatGPT Work", "in a day", "OpenAI chooses"] {
+            assert!(about.contains(part), "{about}");
+        }
+        assert!(!about.contains("Duet"), "{about}");
+    }
+    let work = json!({"group":"dot","command":["bridge"],"units":1,"context_bytes":4096});
+    let mut off = work.clone();
+    off["disabled"] = json!(true);
+    let state = |r: Value| one(&of("dot", json!({"helper":r})), "OpenAI Dot")["state"].clone();
+    assert_eq!(state(work), "no_limit");
+    assert_eq!(state(off), "off");
 }
 
 #[test]
@@ -603,7 +642,7 @@ fn what_was_never_read_comes_last_and_says_what_helps() {
         "Grok subscription | unread | page | -",
     ];
     let others = [
-        "Kimi | unread | program | -",
+        "Kimi Code | unread | program | -",
         "Claude Duet | unread | offers | -",
         "OpenAI organization | unread | page | -",
     ];

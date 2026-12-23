@@ -10,39 +10,32 @@
 [data-thread=devin] {--thread:#20b195}
 :is([data-thread=grok],[data-thread=xai],[data-thread=zai],[data-thread=ollama]) {--thread:var(--soft)}
 
-.rack {margin:4px 0 26px}
-.rack ul {list-style:none;margin:0;padding:0}
-.shelves {display:flex;flex-wrap:wrap;gap:30px 26px}
-.shelf>ul {display:flex;flex-wrap:wrap;row-gap:22px}
+.rack {margin:4px 0 24px}
+.shelves {display:flex;flex-wrap:wrap;gap:32px 24px}
+.shelf>ul {display:flex;flex-wrap:wrap;row-gap:24px}
 /* One width for all, so they stand in columns. The last one leaves the gap to the next shelf. */
-.shelf>ul>li {display:grid;grid-template-columns:76px 1fr;grid-template-rows:repeat(3,auto) 1fr;column-gap:14px;width:264px;padding-left:10px;border-bottom:3px solid var(--edge)}
-.shelf>ul>li:last-child {width:238px}
+.shelf>ul>li {display:grid;grid-template-columns:76px 1fr;grid-template-rows:repeat(3,auto) 1fr;column-gap:16px;width:264px;padding-left:8px;border-bottom:3px solid var(--edge)}
+.shelf>ul>li:last-child {width:240px}
 .shelf .spoolGauge {grid-row:1 / span 4;width:76px;margin-bottom:-1px}
-.shelf strong {font-size:21px;letter-spacing:-.6px;font-weight:650;line-height:1.15;color:var(--ink);font-variant-numeric:tabular-nums}
-.shelf strong span {font-size:13px;letter-spacing:0;font-weight:500;color:var(--soft)}
-.shelf strong.warn {color:var(--warn)}
+.shelf strong {font-size:22px;letter-spacing:-.6px;font-weight:630;line-height:1.1;color:var(--ink);font-variant-numeric:tabular-nums}
+.shelf strong span {font-size:13px;letter-spacing:0;font-weight:430;color:var(--soft)}
 .shelf .old strong {color:var(--soft)}
-.shelf li b {font-size:13px;font-weight:600;color:var(--text)}
+.shelf li b {font-size:13px;color:var(--text)}
 .shelf li small {font-size:12px;line-height:1.45;color:var(--soft);white-space:nowrap}
-.shelf li small.warn {color:var(--warn)}
-.shelf h3 {margin:9px 10px 0;font-size:13px;font-weight:600;color:var(--text)}
+.shelf h3 {margin:8px 8px 0;font-weight:550;color:var(--text)}
 
 .view .mixList>div {grid-template-columns:minmax(150px,30%) 1fr 132px}
 .mixList .rowButton {display:flex;justify-content:flex-start}
-.mixList .rowButton span {overflow:hidden;text-overflow:ellipsis}
-.mixList b {font-weight:540}
 
 .spoolGauge {display:block;flex:none;overflow:visible}
 .spoolCore {fill:var(--rule)}
 .spoolFlange {fill:var(--faint)}
 .spoolThread rect {fill:var(--thread);transition:x .45s cubic-bezier(.2,.7,.2,1),width .45s cubic-bezier(.2,.7,.2,1)}
 .spoolThread rect:nth-child(even) {fill:var(--second,var(--thread));opacity:.8}
-.spoolGauge.old {opacity:.45}
 .spoolGauge.unread .spoolCore {fill:none;stroke:var(--faint);stroke-dasharray:3 3}
-.unreadNote {display:flex;align-items:center;gap:11px;margin:20px 0 0;font-size:12.5px;line-height:1.5;color:var(--soft)}
-.unreadNote+.unreadNote {margin-top:10px}
+.unreadNote {display:flex;align-items:center;gap:12px;margin:16px 0 0;line-height:1.5;color:var(--soft)}
 .unreadNote .spoolGauge {width:21px}
-.unreadNote b {font-weight:600;color:var(--text)}
+.unreadNote b {color:var(--text)}
 
 .wordmark {display:block;width:auto;overflow:visible;fill:none;stroke:var(--ink);stroke-width:26}
 .wordmark {--threadBack:var(--link-strong);--threadRun:var(--tint-edge)}
@@ -54,4 +47,4 @@
 .wordmark .run.front {--at:0px}
 @keyframes threadRun {from {stroke-dashoffset:var(--at)} to {stroke-dashoffset:calc(var(--at) - 595px)}}
 @media (prefers-reduced-motion:reduce) {.wordmark .run {display:none}}
-@media(prefers-reduced-motion:reduce){.spoolThread rect{transition:none}}
+@media(prefers-reduced-motion:reduce){}

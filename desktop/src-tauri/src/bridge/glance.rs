@@ -18,7 +18,18 @@ const MOST: usize = 5;
 
 type Names = HashMap<String, HashMap<String, String>>;
 static NAMES: LazyLock<Names> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("../../../src/labels.json")).expect("a table of names")
+    let mut names: Names =
+        serde_json::from_str(include_str!("../../../src/labels.json")).expect("a table of names");
+    let agents: Vec<Value> =
+        serde_json::from_str(include_str!("../../../../adapters/agents.json")).expect("agents");
+    // The window adds the same ones in model.ts.
+    let agents = agents.iter().filter(|agent| agent["kind"].is_string());
+    let text = |agent: &Value, key: &str| agent[key].as_str().unwrap_or_default().to_owned();
+    names
+        .entry("workers".into())
+        .or_default()
+        .extend(agents.map(|agent| (text(agent, "id"), text(agent, "name"))));
+    names
 });
 
 /// A line of the menu. `id` says what choosing it does: an action, or as JSON
@@ -330,8 +341,10 @@ impl Bridge {
                 selected = self.selected();
             }
             if let Ok(Some(ws)) = &selected {
-                // The answer comes through `tell`, whoever asked.
-                let _ = self.handle(&ws.token, Request::Snapshot { refresh: false });
+                // The answer comes through `tell`, whoever asked. Jobs that are over
+                // do not show here.
+                let (refresh, since) = (false, u64::MAX);
+                let _ = self.handle(&ws.token, Request::Snapshot { refresh, since });
             }
             look = self.look.lock().unwrap();
             look.alone = true;

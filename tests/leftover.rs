@@ -1,0 +1,348 @@
+//! What was left of each limit over time, and what will be. All readings are made up.
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::Write,
+    process::{Command, Stdio},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+const HOUR: u64 = 3600;
+const DAY: u64 = 24 * HOUR;
+
+const DOUBLE: &str = r#"
+import json, sys, time
+from pathlib import Path
+here = Path(__file__).parent
+if sys.argv[1] == "read":
+    left, end = json.loads((here / "left").read_text())
+    week = {"remaining_bps": left, "reset_at": end}
+    print(json.dumps({"version": 1, "observed_at": int(time.time()), "windows": {"claude-week": week}}))
+elif sys.argv[1] == "work":
+    json.load(sys.stdin)
+    print(json.dumps({"brief": "fixed", "edits": {"code": "fixed"}}))
+else:
+    sys.exit(Path("code").read_text() != "fixed")
+"#;
+
+struct Plan(tempfile::TempDir);
+
+fn now() -> u64 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    since.as_secs()
+}
+
+impl Plan {
+    fn new() -> Self {
+        let plan = Self(tempfile::tempdir().unwrap());
+        let double = |role| json!(["python3", "-I", "-S", plan.0.path().join("double.py"), role]);
+        let pool = json!({
+            "version":1,"default":"opus",
+            "windows":{
+                "claude-week":{"kind":"observed","limit":10_000,"max_age_seconds":300},
+                "own":{"kind":"periodic","limit":4,"seconds":3,"anchor":0}
+            },
+            "collectors":{"claude":{"command":double("read"),"windows":["claude-week"]}},
+            "groups":{
+                "claude":{"billing":"subscription","slots":1,"limit":100,"windows":["claude-week"]},
+                "machine":{"billing":"local","slots":1,"limit":100,"windows":["own"]}
+            },
+            "resources":{
+                "opus":{"command":double("work"),"group":"claude","units":1,"context_bytes":8192},
+                "local":{"command":double("work"),"group":"machine","units":1,"context_bytes":8192}
+            },
+            "actions":{"opus":{"writer":"opus"},"local":{"writer":"local"}}
+        });
+        let mission = json!({"version":1,"family":"fix","goal":"repair","root":".",
+            "files":["code"],"writable":["code"],"timeout_ms":10000,"budget":1,"verify":double("check")});
+        plan.write("double.py", DOUBLE);
+        plan.write("pool.json", &pool.to_string());
+        plan.write("mission.json", &mission.to_string());
+        plan.write("code", "broken");
+        plan
+    }
+
+    fn write(&self, name: &str, text: &str) {
+        fs::write(self.0.path().join(name), text).unwrap();
+    }
+
+    /// What was read, one line for each time.
+    fn history(&self) -> String {
+        fs::read_to_string(self.0.path().join(".spool/usage.jsonl")).unwrap_or_default()
+    }
+
+    fn text(&self, args: &[&str], zone: &str, ok: bool) -> String {
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(self.0.path())
+            .env("TZ", zone)
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(out.status.success(), ok, "{args:?} {out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    }
+
+    fn cli(&self, args: &[&str]) -> Value {
+        serde_json::from_str(&self.text(args, "UTC0", true)).unwrap()
+    }
+
+    /// Lets the pretend account say this, and reads it.
+    fn read(&self, left_bps: u64, ends_at: u64, ok: bool) {
+        self.write("left", &json!([left_bps, ends_at]).to_string());
+        self.text(&["usage", "--refresh"], "UTC0", ok);
+    }
+
+    /// A day in which every hour took so much of the week.
+    fn day(&self, per_hour: u64, left_bps: u64, ends_at: u64) {
+        fs::create_dir(self.0.path().join(".spool")).unwrap();
+        let mut file = fs::File::create(self.0.path().join(".spool/usage.jsonl")).unwrap();
+        for ago in (1..=24).rev() {
+            let level = json!({"window":"claude-week","at":now() - ago * HOUR,
+                "left_bps":left_bps + ago * per_hour,"ends_at":ends_at});
+            writeln!(file, "{level}").unwrap();
+        }
+    }
+}
+
+#[test]
+fn every_reading_is_kept_and_only_a_new_one_writes() {
+    let plan = Plan::new();
+    let end = now() + 2 * DAY;
+    plan.read(4500, end, true);
+    let first = plan.history();
+    let line: Value = serde_json::from_str(first.trim()).unwrap();
+    assert_eq!(line["window"], "claude-week");
+    assert_eq!(
+        (&line["left_bps"], &line["ends_at"]),
+        (&json!(4500), &json!(end))
+    );
+    plan.cli(&["usage"]);
+    plan.cli(&["status"]);
+    assert_eq!(plan.history(), first);
+}
+
+#[test]
+fn an_early_reset_is_known_even_while_the_ledger_refuses_it() {
+    let plan = Plan::new();
+    plan.read(4500, now() + 2 * DAY, true);
+    plan.read(10_000, now() + 7 * DAY, false);
+    let week = &plan.cli(&["usage"])["windows"]["claude-week"];
+    assert_eq!(week["error"], "collector unavailable");
+    assert_eq!(week["past"][0]["left_bps"], 4500);
+    assert_eq!(week["past"][0]["early"], true);
+    let text = week["summary"].as_str().unwrap();
+    // The five days before it tell the pace.
+    let start = "At this pace 23% of Claude's week is left in 7 days. It started over early, ";
+    assert!(text.starts_with(start), "{text}");
+    assert!(
+        text.contains(" with 45% left. Until its old end, on "),
+        "{text}"
+    );
+    assert!(text.ends_with(", it gives no work."), "{text}");
+}
+
+#[test]
+fn a_limit_that_spool_counts_itself_has_a_history_too() {
+    let plan = Plan::new();
+    let run = plan.cli(&["run", "mission.json", "--id", "one"]);
+    assert_eq!(run["action"], "local", "{run}");
+    let start = Instant::now();
+    let past = loop {
+        let past = plan.cli(&["usage"])["windows"]["own"]["past"].clone();
+        if past != json!([]) {
+            break past;
+        }
+        assert!(start.elapsed() < Duration::from_secs(20));
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    assert_eq!(past[0]["left_bps"], 7500);
+    assert_eq!(past[0]["early"], false);
+}
+
+#[test]
+fn people_and_agents_hear_what_would_expire() {
+    let plan = Plan::new();
+    // Six in the evening in London, and eleven five hours further east.
+    let end = (now() / DAY + 3) * DAY + 18 * HOUR;
+    plan.day(50, 8500, end);
+    plan.read(8500, end, true);
+    let usage = plan.cli(&["usage"]);
+    let week = &usage["windows"]["claude-week"];
+    let left = week["forecast"]["left_bps"].as_u64().unwrap();
+    let expected = 8500 - 50 * (end - now()) / HOUR;
+    assert!(left.abs_diff(expected) <= 60, "{left} {expected}");
+    assert_eq!(week["forecast"]["sure"], true);
+    assert_eq!(usage["leftover"]["would_expire"], json!(["claude-week"]));
+    // The app reads the same in the overview, and both name it in the list of accounts.
+    let status = plan.cli(&["status"]);
+    for report in [&usage, &status] {
+        let limit = &report["accounts"][0]["limits"][0];
+        assert_eq!(limit["id"], "claude-week");
+        assert_eq!(limit["lasts_until_reset"], true, "{limit}");
+    }
+    assert_eq!(status["leftover"]["would_expire"], json!(["claude-week"]));
+    assert!(status["windows"]["claude-week"]["forecast"]["left_bps"].is_u64());
+
+    let table = plan.text(&["usage", "--table"], "UTC0", true);
+    let (first, rest) = table.split_once("\n\n").unwrap();
+    assert!(first.starts_with("At this pace "), "{table}");
+    assert!(
+        first.contains("% of Claude's week would expire on "),
+        "{table}"
+    );
+    assert!(first.ends_with(" at 6 PM."), "{table}");
+    assert!(rest.starts_with("Window "), "{table}");
+    assert!(rest.contains("\nclaude-week   At this pace "), "{table}");
+    let table = plan.text(&["usage", "--table"], "EAST-5", true);
+    assert!(
+        table.lines().next().unwrap().ends_with(" at 11 PM."),
+        "{table}"
+    );
+}
+
+/// What is left of a plan, how much an hour takes, and in how many days it resets.
+type Week = (u64, u64, u64);
+
+const LASTS: Week = (5000, 50, 2);
+const GONE: Week = (3000, 200, 2);
+
+/// Opus with this week and grok, whose week maybe nobody knows.
+fn two_plans(claude: Week, grok: Option<Week>) -> Plan {
+    let plan = Plan::new();
+    let path = plan.0.path().join("pool.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    pool["collectors"] = json!({});
+    pool["groups"]["machine"]["windows"] = json!([]);
+    pool["windows"]["grok-week"] = pool["windows"]["claude-week"].clone();
+    pool["groups"]["grok"] = json!({"billing":"subscription","slots":1,"limit":100});
+    pool["resources"]["grok"] = pool["resources"]["opus"].clone();
+    pool["resources"]["grok"]["group"] = json!("grok");
+    pool["actions"]["grok"] = json!({"writer":"grok"});
+    if grok.is_some() {
+        pool["groups"]["grok"]["windows"] = json!(["grok-week"]);
+    }
+    fs::write(&path, pool.to_string()).unwrap();
+    fs::create_dir(plan.0.path().join(".spool")).unwrap();
+    let (mut lines, mut windows) = (String::new(), json!({}));
+    let grok = grok.map(|grok| ("grok-week", grok));
+    for (id, (left, per_hour, days)) in [("claude-week", claude)].into_iter().chain(grok) {
+        let end = now() + days * DAY;
+        for ago in (1..=24).rev() {
+            let level = json!({"window":id,"at":now() - ago * HOUR,
+                "left_bps":left + ago * per_hour,"ends_at":end});
+            lines += &format!("{level}\n");
+        }
+        windows[id] = json!({"remaining_bps":left,"reset_at":end});
+    }
+    plan.write(".spool/usage.jsonl", &lines);
+    let sample = json!({"version":1,"observed_at":now(),"windows":windows});
+    let mut child = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(plan.0.path())
+        .arg("observe")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    input.write_all(sample.to_string().as_bytes()).unwrap();
+    drop(input);
+    assert!(child.wait().unwrap().success());
+    plan
+}
+
+#[test]
+fn what_would_be_lost_goes_before_what_is_used_up_early_anyway() {
+    let first = |claude, grok| {
+        let plan = two_plans(claude, grok);
+        let choice = plan.cli(&["plan", "mission.json", "--all-in"]);
+        let text = |key: &str| choice[key].as_str().unwrap().to_owned();
+        // The queue decides the same.
+        plan.cli(&["queue", "add", "mission.json", "--id", "one"]);
+        let work = plan.cli(&["queue", "work", "--all-in"]);
+        assert_eq!(work["jobs"][0]["writer"], choice["action"], "{work}");
+        (text("action"), text("why"))
+    };
+    // Both have something left in the end. The next reset decides.
+    assert_eq!(first(LASTS, Some((7000, 10, 4))).0, "opus");
+    // One is used up long before its reset, so the other goes first.
+    let (action, why) = first(GONE, Some((7000, 10, 4)));
+    assert_eq!(action, "grok");
+    assert_eq!(
+        why,
+        "grok goes first because the plan of opus is used up before its reset anyway."
+    );
+    // Nobody has a number for the other one. It still spares what runs out.
+    assert_eq!(first(GONE, None).0, "grok");
+    assert_eq!(first(LASTS, None).0, "opus");
+    // If both are used up, the next reset decides again. This computer comes last.
+    assert_eq!(first(GONE, Some((3000, 200, 4))).0, "opus");
+}
+
+#[test]
+fn work_that_nobody_waits_for_saves_a_quick_plan_that_runs_out() {
+    // Opus is quick, grok is slow, and devin is slow and mostly fails.
+    let job = |claude, grok, family: &str, priority: &str, good: usize, mode: &str| {
+        let plan = two_plans(claude, grok);
+        let edit = |name: &str, changes: &[(&str, &str)]| {
+            let path = plan.0.path().join(name);
+            let text = fs::read_to_string(&path).unwrap();
+            let edited = changes
+                .iter()
+                .fold(text, |t, (old, new)| t.replace(old, new));
+            fs::write(path, edited).unwrap();
+        };
+        let third = (r#""billing":"local""#, r#""billing":"subscription""#);
+        edit("pool.json", &[third, (r#""local""#, r#""devin""#)]);
+        let of_family = format!(r#""family":"{family}""#);
+        edit("mission.json", &[(r#""family":"fix""#, &of_family)]);
+        let mut lines = String::new();
+        for (way, seconds, good) in [("opus", 10, 6), ("grok", 600, good), ("devin", 700, 1)] {
+            for n in 0..6 {
+                let line = json!({"job":format!("{way}-{n}"),"family":family,"way":way,
+                    "at":now(),"ms":seconds * 1000,"passed":n < good});
+                lines += &format!("{line}\n");
+            }
+        }
+        fs::create_dir_all(plan.0.path().join(".spool/queue")).unwrap();
+        plan.write(".spool/queue/results.jsonl", &lines);
+        let add = ["queue", "add", "mission.json", "--id", "one", "--priority"];
+        plan.cli(&[&add[..], &[priority]].concat());
+        plan.cli(&["queue", "work", "--learn", "--allow", "subscription", mode]);
+        plan.cli(&["queue", "status", "one"])
+    };
+    let writer = |claude, grok, family, priority, good, mode| {
+        let job = job(claude, grok, family, priority, good, mode);
+        job["writer"].as_str().unwrap().to_owned()
+    };
+    let later = Some((7000, 10, 4));
+    let saved = job(GONE, later, "improve-rs", "0", 6, "--all-in");
+    assert_eq!(saved["writer"], "grok");
+    let why = "grok goes first because the plan of opus is used up before its reset anyway.";
+    assert_eq!(saved["why"], why);
+    // Nobody has a number for grok or devin. Who mostly fails does not save anything.
+    assert_eq!(writer(GONE, None, "improve-rs", "0", 3, "--all-in"), "grok");
+    assert_eq!(writer(GONE, None, "improve-rs", "0", 2, "--all-in"), "opus");
+    // The quick one has something left as well, so it stays with it.
+    let sooner = Some((7000, 10, 1));
+    assert_eq!(
+        writer(LASTS, sooner, "improve-rs", "0", 6, "--all-in"),
+        "opus"
+    );
+    let gone_too = Some((3000, 200, 1));
+    assert_eq!(
+        writer(GONE, gone_too, "improve-rs", "0", 6, "--all-in"),
+        "opus"
+    );
+    // Somebody waits for these.
+    assert_eq!(writer(GONE, later, "fix", "0", 6, "--all-in"), "opus");
+    assert_eq!(
+        writer(GONE, later, "improve-rs", "1", 6, "--all-in"),
+        "opus"
+    );
+    // Without all-in nobody asked to use every plan up.
+    assert_eq!(
+        writer(GONE, later, "improve-rs", "0", 6, "--refresh"),
+        "opus"
+    );
+}

@@ -1,3 +1,4 @@
+import { useLasting } from './lasting'
 import { Brand, brandKey, workerMarks } from './brands'
 import { createContext, useContext, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
@@ -47,7 +48,7 @@ export function WorkerNames({ids}:{ids:string[]}){
   return <span className="resourceNames">{ids.map(id=><WorkerLabel id={id} key={id}/>)}</span>
 }
 export function WorkerLabel({id}:{id:string|null|undefined}){
-  return id?<span className="inlineName"><WorkerMark id={id} size={19}/><span>{workerName(id)}</span></span>:<span className="secondary">Unassigned</span>
+  return id?<span className="inlineName" title={workerName(id)}><WorkerMark id={id} size={19}/><span>{workerName(id)}</span></span>:<span className="secondary">Unassigned</span>
 }
 /** Who works and with what: the account first, then the model it runs just now. */
 export function AgentLabel({id}:{id:string}){
@@ -84,7 +85,7 @@ export function Mark({size=26}:{size?:number}){
 /** How much of a long list to show, and the button for more, right after the list.
  * It starts over when `of` changes, such as a filter. */
 export function useMore(first:number,step=first,of=''){
-  const [at,setAt]=useState({of,shown:first}), shown=at.of===of?at.shown:first
+  const [at,setAt]=useLasting('more/'+first+of,{of,shown:first}), shown=at.of===of&&at.shown||first
   const more=(total:number)=>total>shown&&<button type="button" className="btn more" onClick={e=>{
     const list=e.currentTarget.previousElementSibling, rows=(list?.querySelector('tbody')??list)?.children, inside='button,summary,a'
     flushSync(()=>setAt({of,shown:shown+step}))
@@ -149,6 +150,7 @@ export function Host({name}:{name?:string|null}){
   const Icon=name?Network:Monitor
   return <span className="inlineName"><Icon size={14}/><span>{name||'This computer'}</span></span>
 }
+export const patchTone=(line:string)=>line.startsWith('diff ')||line.startsWith('@@')?'hunk':line.startsWith('+')?'insert':line.startsWith('-')?'remove':''
 export function Validator({passed}:{passed:boolean}){
   return <span className={'status '+(passed?'good':'bad')}>{passed?<Check size={14}/>:<X size={14}/>}{passed?'Passed':'Failed'}</span>
 }

@@ -1,16 +1,20 @@
 import { useEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { ArrowUp, Check, ChevronDown, CircleAlert, ListRestart, LoaderCircle, MessageSquareText, RefreshCw, X } from 'lucide-react'
-import { count, pretty, time, workerName } from './model'
+import { count, ownName, pretty, time, workerName } from './model'
 import type { Action, Turn } from './types'
 import type { App } from './useSpool'
 import { leaderRange, type LayoutState } from './layout'
+import { useLasting } from './lasting'
 import { Empty, IconButton, Mark, WorkerMark } from './ui'
 import { manner, obstacle, Picker, useAsked, Who } from './Picker'
 import { Markdown } from './Reading'
+import { Inbox } from './Inbox'
 
+/** Opens the leader and gives this part of it, at once, so what is typed next goes there. */
+export function leaderPart(app:App,id:'leader-message'|'leader-model'){flushSync(()=>app.setPanel(true));return document.getElementById(id)}
 /** Opens the list of who can answer, from anywhere. */
-export function whoAnswers(app:App){app.setPanel(true);requestAnimationFrame(()=>document.getElementById('leader-model')?.click())}
+export const whoAnswers=(app:App)=>leaderPart(app,'leader-model')?.click()
 
 const actions:Record<Exclude<Action,'none'>,string>={
   status:'Open Home',queue:'Open the queue',usage:'Inspect usage',agents:'See every agent',changes:'Review changes',
@@ -30,7 +34,7 @@ function Reply({app,turn}:{app:App;turn:Turn}){
   }
   const known=action&&action!=='none'&&Object.hasOwn(actions,action),{uses}=turn
   return <div className="turn">
-    {turn.focus&&<div className="turnMeta" title={turn.focus.id}><MessageSquareText size={13}/>With a message from {turn.focus.from==='operator'?'you':workerName(turn.focus.from)}</div>}
+    {turn.focus&&<div className="turnMeta" title={turn.focus.id}><MessageSquareText size={13}/>With a message from {turn.focus.from==='operator'?'you':ownName(turn.focus.from)}</div>}
     {turn.message&&<div className="question">{turn.message}</div>}
     <div className="speaker">{uses?<Who mark={uses.mark} name={uses.name} way={uses} size={19}/>:
       <>{turn.writer?<WorkerMark id={turn.writer} size={20}/>:<Mark size={16}/>}<b>{turn.writer?workerName(turn.writer):'Leader'}</b></>}<small>{time(turn.at)}</small></div>
@@ -44,7 +48,7 @@ function Reply({app,turn}:{app:App;turn:Turn}){
     <div className="turnMeta">
       {turn.status==='verified'&&<><Check size={13}/>Checked, </>}{count(turn.units,'unit')}{turn.handoffs>0&&', '+count(turn.handoffs,'handoff')}
     </div>
-    {turn.status==='verified'&&known&&<button className="suggestedAction" disabled={app.pendingOp} onClick={()=>run(action)}>{actions[action]}</button>}
+    {turn.status==='verified'&&known&&<button className="link" disabled={app.pendingOp} onClick={()=>run(action)}>{actions[action]}</button>}
   </div>
 }
 
@@ -77,9 +81,9 @@ function Resize({state}:{state:LayoutState}){
     }}/>
 }
 export function Leader({app,state,close}:{app:App;state:LayoutState;close:()=>void}){
-  const [input,setInput]=useState('')
-  const [useContext,setContext]=useState(false)
-  const [all,setAll]=useState(false)
+  const [input,setInput]=useLasting('leader.text','')
+  const [useContext,setContext]=useLasting('leader.context',false)
+  const [all,setAll]=useLasting('leader.all',false)
   const ref=useRef<HTMLDivElement>(null)
   const box=useRef<HTMLTextAreaElement>(null)
   const asked=useAsked(app),who=asked.now,[picking,setPicking]=useState<HTMLElement|null>(null)
@@ -106,6 +110,7 @@ export function Leader({app,state,close}:{app:App;state:LayoutState;close:()=>vo
       <IconButton text="Reload conversation" icon={RefreshCw} run={()=>app.pullHistory().catch(app.report)} disabled={!app.session?.access.trusted}/>
       <IconButton text="Close leader" icon={X} run={close}/>
     </div>
+    <Inbox app={app} first/>
     <div className="thread" ref={ref}>
       {app.history.unreadable>0&&<p className="caption warn">{app.history.unreadable===1?'1 answer':app.history.unreadable+' answers'} could not be read.</p>}
       {shown.length>0&&app.history.turns.length>4&&<button className="link" onClick={()=>setAll(!all)}>{all?'Show only recent questions':'Show earlier questions'}</button>}
@@ -114,7 +119,7 @@ export function Leader({app,state,close}:{app:App;state:LayoutState;close:()=>vo
       {shown.map(t=><Reply app={app} key={t.id} turn={t}/>)}
       {app.pending&&<><div className="question">{app.pending.message}</div><div className="thinking" role="status"><LoaderCircle size={15} className="spin"/>Waiting for a checked reply…</div></>}
     </div>
-    <div className="composeArea">
+    {app.session?.access.trusted&&<div className="composeArea">
       {ready&&!app.sending&&!input&&prompts.length>0&&<div className="suggestions">{prompts.map(t=><button key={t} onClick={()=>{setInput(t);box.current?.focus()}}>{t}</button>)}</div>}
       {ready&&shown.length>0&&<label className="inlineCheck"><input type="checkbox" checked={useContext} onChange={e=>setContext(e.target.checked)}/>Include up to 4 recent questions and answers{app.history.turns.some(t=>t.focus)&&' (excludes message reviews)'}</label>}
       {asked.gone&&<p className="caption">{asked.gone} is no longer offered, so {who?who.m.name+' answers':'Spool picks'}.</p>}
@@ -131,7 +136,7 @@ export function Leader({app,state,close}:{app:App;state:LayoutState;close:()=>vo
           <button className="send" aria-label="Send message" onClick={send} disabled={!input.trim()||app.sending}><ArrowUp size={18}/></button>
         </div>
         {picking&&<Picker app={app} state={state} asked={asked} near={picking} close={picked}/>}
-      </div>:<button className="btn wideButton" onClick={pickRoute}><ListRestart size={16}/>{app.session?.access.trusted?'Set up a leader':'Review access'}</button>}
+      </div>:<button className="btn wideButton" onClick={pickRoute}><ListRestart size={16}/>Set up a leader</button>}
       {ready&&<details className="disclosure">
         <summary>Goes to {names[0]}{names.length>1&&' or its stand-ins'}, with data on your fleet and any notes you share with a team. <span className="link">Details</span></summary>
         {who&&<p>Nobody else gets it, even if {names[0]} cannot answer.</p>}
@@ -139,6 +144,6 @@ export function Leader({app,state,close}:{app:App;state:LayoutState;close:()=>vo
         <p>Fleet data is how many jobs are in which state, your agents and accounts by name, who can work now, what is left of each limit and what is new in your tools.</p>
         <p>Team sharing may add project notes, pending leader handoffs and a network summary.</p>
         <p>No code, goals, commands, paths or computer names are in it, unless your notes say them.</p></details>}
-    </div>
+    </div>}
   </aside>
 }

@@ -1,12 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Theme } from './layout'
-import { invoke } from '@tauri-apps/api/core'
-import type { Access, Asked, Catalog, Control, Draft, Factory, FactoryRow, History, LeadFocus, Maintenance, Operation, Page, Setup, Sheet, Snapshot, Turn, Workspace } from './types'
-import { leaderRouting, learnNames, workerName } from './model'
+import { dispatch } from './dispatch'
+import { forget, stood, useLasting } from './lasting'
+import { useRenewal } from './Renewal'
+import type { Access, Asked, Catalog, Control, Draft, Factory, FactoryRow, History, Job, LeadFocus, Maintenance, Operation, Page, Setup, Sheet, Snapshot, Turn, Workspace } from './types'
+import { leaderRouting, learnNames, ownName, workerName } from './model'
 
-function dispatch<T>(token:string,request:Operation){
-  return invoke<T>('dispatch',{token,request})
-}
 const seconds=()=>Math.floor(Date.now()/1000)
 /** The time, every second. Only what counts seconds asks for it, as all of it is drawn again each time. */
 export function useSeconds(every=1000){
@@ -22,6 +21,41 @@ export function useSeconds(every=1000){
 const same=(a:unknown,b:unknown):boolean=>a===b||!!a&&!!b&&typeof a==='object'&&typeof b==='object'&&Object.keys(a).length===Object.keys(b).length&&
   Object.entries(a).every(([key,value])=>same(value,(b as Record<string,unknown>)[key]))
 const errorText=(e:unknown)=>e instanceof Error ? e.message : String(e)
+/** Jobs whose receipts stay as they are. */
+const closed=['verified','failed','already_passing','cancelled']
+/** The jobs that came, among those that were here. One that is not over comes each time, so one that did not is gone. */
+function merge(old:Job[],news:Job[]){
+  const came=new Map(news.map(j=>[j.id,j]))
+  const jobs=old.map(j=>{const now=came.get(j.id);came.delete(j.id);return now??(closed.includes(j.status)&&!j.pending?j:[])}).flat()
+  return [...jobs,...came.values()]
+}
+/** How many jobs the engine counts, listed or not. */
+const total=(queue:Snapshot['queue'])=>Object.values(queue.all_counts).reduce<number>((n,m)=>n+(m??0),0)
+type Last={session:Workspace;snapshot:Snapshot}
+const lastKey='spool.last'
+/** The factory as it stood here last. It is there at once, while the engine still starts. Another version of Spool may read it
+    differently, and one that broke the start may not do so again, so each is used once and only by the version that kept it. */
+function takeLast():Last|null{
+  try{
+    const {of,...last}=JSON.parse(localStorage.getItem(lastKey)??'') as Last&{of:string}
+    return of===import.meta.url?last:null
+  }catch{return null}finally{localStorage.removeItem(lastKey)}
+}
+function keepLast(session:Workspace,snapshot:Snapshot){
+  // Of what is over only what a list shows, so that ten thousand jobs have room. Without the counts all is asked for again.
+  const jobs=snapshot.queue.jobs.map(j=>{
+    const {id,status,writer,units,notes,reason,updated_at,submitted_ns,pool_sha256}=j
+    return closed.includes(status)?{id,status,writer,units,notes,reason,updated_at,submitted_ns,pool_sha256}:j
+  })
+  try{localStorage.setItem(lastKey,JSON.stringify({of:import.meta.url,session,snapshot:{...snapshot,queue:{...snapshot.queue,all_counts:{},jobs}}}))}catch{/* Too much, or no room. The next start waits for the engine. */}
+}
+/** The order of leaders that this person chose for a factory. */
+function routeOf(token:string):string[]|null{
+  try{
+    const list=JSON.parse(localStorage.getItem('route:'+token)??'null')
+    return Array.isArray(list)&&list.every(x=>typeof x==='string')?list:null
+  }catch{return null}
+}
 const emptyHistory: History = {turns:[],unreadable:0}
 
 // An offline snapshot can update the queue while a live probe is in progress.
@@ -41,15 +75,18 @@ function retainProbes(now: Snapshot, prev: Snapshot|null) {
 }
 
 export function useSpool(){
-  const [session,setSession]=useState<Workspace|null>(null)
-  const [loading,setLoading]=useState(true)
+  const [last]=useState(takeLast)
+  // It opens the factory of last time, so everything else waits for its answer.
+  const [opened]=useState(()=>dispatch<Workspace|null>('',{op:'bootstrap'}))
+  const [session,setSession]=useState(last?.session??null)
+  const [loading,setLoading]=useState(!last)
   const [catalog,setCatalog]=useState<Catalog|null>(null)
-  const [snapshot,setSnapshot]=useState<Snapshot|null>(null)
+  const [snapshot,setSnapshot]=useState(last?.snapshot??null)
   learnNames(snapshot)
   const [history,setHistory]=useState<History>(emptyHistory)
   const [sheet,setSheet]=useState<Sheet|null>(null)
-  const [page,setPage]=useState<Page>('overview')
-  const [panel,setPanel]=useState(window.innerWidth>=1140)
+  const [page,setPage]=useLasting<Page>('page','overview')
+  const [panel,setPanel]=useLasting('panel',window.innerWidth>=1140)
   const [theme,setTheme]=useState<Theme>(()=>{
     const saved=localStorage.getItem('theme')
     if(saved==='light'||saved==='dim'||saved==='dark')return saved
@@ -61,23 +98,26 @@ export function useSpool(){
   const now=useSeconds(10_000)
   const [working,setWorking]=useState(false)
   const [refreshing,setRefreshing]=useState(false)
-  const [chosen,setChosen]=useState<string[]|null>(null)
+  const [chosen,setChosen]=useState(()=>last&&routeOf(last.session.token))
   const [pending,setPending]=useState<{id:string;message:string}|null>(null)
   const [sending,setSending]=useState(false)
-  const [query,setQuery]=useState('')
+  const [query,setQuery]=useLasting('query','')
   const [pendingOp,setPendingOp]=useState(false)
-  const active=useRef('')
+  const active=useRef(last?.session.token??'')
   const epoch=useRef(0)
   const inAction=useRef(false)
   const refreshingRef=useRef(false)
   const workingRef=useRef(false)
   const asking=useRef(false)
   const lastLive=useRef(0)
+  const latest=useRef(snapshot)
+  useEffect(()=>{latest.current=snapshot},[snapshot])
   const token=session?.token??''
-  const leaders=snapshot?leaderRouting(snapshot,chosen):[]
-  const call=useCallback(<T,>(request:Operation)=>dispatch<T>(token,request),[token])
+  const leaders=useMemo(()=>snapshot?leaderRouting(snapshot,chosen):[],[snapshot,chosen])
+  const call=useCallback(async<T,>(request:Operation)=>{await opened.catch(()=>null);return dispatch<T>(token,request)},[opened,token])
   const report=useCallback((e:unknown)=>{setNotice('');setError(errorText(e))},[])
   const tell=useCallback((txt:string)=>{setError('');setNotice(txt)},[])
+  const renewal=useRenewal(loading,!loading&&(!session||!!snapshot||!!readError),tell,report)
   const navigate=useCallback((p:Page,text='')=>{setPage(p);setSheet(null);setQuery(text)},[])
   const close=useCallback(()=>{setSheet(null)},[])
   const open=useCallback((value:Sheet)=>{setError('');setSheet(value)},[])
@@ -95,21 +135,27 @@ export function useSpool(){
     active.current=ws.token
     setSession(ws)
     setError('');setReadError('');setNotice('')
-    setSheet(null);setSnapshot(null);setHistory(emptyHistory);setChosen(null)
+    setSheet(null);setSnapshot(null);setHistory(emptyHistory);setChosen(routeOf(ws.token))
     lastLive.current=0
-    if(reset)navigate('overview')
-    try {
-      const list=JSON.parse(localStorage.getItem('route:'+ws.token)??'null')
-      if(Array.isArray(list)&&list.every(x=>typeof x==='string'))setChosen(list)
-    } catch { /* Use the operator's default order. */ }
+    if(reset){forget();navigate('overview')}
   },[navigate])
   useEffect(()=>{
     let mounted=true
-    dispatch<Catalog>('' ,{op:'catalog'}).then(c=>{if(mounted)setCatalog(c)}).catch(report)
-    dispatch<Workspace|null>('',{op:'bootstrap'}).then(ws=>{if(mounted&&ws)select(ws)})
-      .catch(report).finally(()=>{if(mounted)setLoading(false)})
+    opened.then(ws=>{
+      if(!mounted)return
+      if(ws&&ws.token!==last?.session.token)select(ws,!stood)
+      else setSession(was=>same(was,ws)?was:ws)
+    }).catch(report).finally(()=>{if(mounted)setLoading(false)})
     return()=>{mounted=false}
-  },[select,report])
+  },[last,opened,select,report])
+  // Little shows the public cases, so they are read only for that.
+  const cases=!catalog&&(page==='community'||sheet?.type==='case'||!loading&&!session)
+  useEffect(()=>{if(cases)dispatch<Catalog>('',{op:'catalog'}).then(setCatalog).catch(report)},[cases,report])
+  const kept=useRef(0)
+  useEffect(()=>{
+    if(!session||!snapshot||seconds()-kept.current<60)return
+    kept.current=seconds();keepLast(session,snapshot)
+  },[session,snapshot])
 
   const pullHistory=useCallback(async()=>{
     if(!session?.access.trusted)return
@@ -128,18 +174,21 @@ export function useSpool(){
       lastLive.current=seconds()
     }
     try{
-      const result=await call<Snapshot>({op:'snapshot',refresh})
+      // Only what changed since the last answer, and a minute more for a receipt that was just being written.
+      const had=latest.current,since=had&&total(had.queue)===had.queue.jobs.length+(had.queue.older??0)?Math.max(0,had.as_of-60):0
+      const result=await call<Snapshot>({op:'snapshot',refresh,since})
       if(generation!==epoch.current)return
       setSnapshot(prev=>{
         if(prev&&prev.as_of>result.as_of)return prev
-        const next=retainProbes(result,prev)
+        const queue=since&&prev?{...result.queue,...prev.queue.older&&{older:prev.queue.older},jobs:merge(prev.queue.jobs,result.queue.jobs)}:result.queue
+        const next=retainProbes({...result,queue},prev)
         // Most readings say what the last one did, and nothing is drawn for those.
         if(!prev||!same({...prev,as_of:0},{...next,as_of:0}))return next
         prev.as_of=next.as_of
         return prev
       })
       setReadError('')
-      return result.queue.jobs.length
+      return total(result.queue)
     }catch(e){
       if(generation!==epoch.current)return
       if(refresh){if(asked)report(e);return}
@@ -167,8 +216,8 @@ export function useSpool(){
         if(!done && session?.access.autoRefresh && !workingRef.current && seconds()-lastLive.current>=60)void pull(true,false)
       }
       checking=false
-      // A reading opens every job there is. Where they are thousands, it comes less often.
-      if(!done)timer=setTimeout(tick,Math.min(30_000,Math.max(workingRef.current||asking.current?1300:3500,jobs*6)))
+      // The engine still looks at every job there is. This keeps it at a twentieth of one processor core.
+      if(!done)timer=setTimeout(tick,Math.min(30_000,Math.max(workingRef.current||asking.current?1300:3500,jobs/4)))
     }
     const visible=()=>{if(!document.hidden)void tick()}
     void tick()
@@ -220,7 +269,7 @@ export function useSpool(){
     const ws=await call<Workspace>(request)
     if(active.current!==token||ws.token!==token)return
     setSession(ws)
-    const meter=request.op==='grokMonitor'?'Grok':workerName(request.source)+' grant'
+    const meter=request.op==='grokMonitor'?'Grok':ownName(request.source)+' grant'
     tell(request.bindingSha256?'Watching the reviewed '+meter+' meter on this Mac.':meter+' monitoring stopped.')
   })
   const preview=(op:Extract<Operation,{op:'prepare'|'chooseTeamMission'}>|{op:'firstMission'|'chooseMission'},onReady?:()=>void)=>perform(async()=>{
@@ -289,6 +338,6 @@ export function useSpool(){
   return {session,loading,catalog,snapshot,history,page,panel,setPanel,theme,setTheme,notice,error,readError,now,
     sheet,open,close,refreshing,working,pendingOp,leaders,pending,sending,query,setQuery,navigate,
     /** When the last live check began. */
-    checked:()=>lastLive.current,call,report,tell,pull,pullHistory,perform,requireTrust,choose,openFactory,nameFactory,dismissFactory,allow,practice,create,settings,configureMaintenance,monitorUsage,preview,submit,control,turn,work,saveRouting,leadFirst,ask,copy}
+    checked:()=>lastLive.current,call,report,tell,pull,pullHistory,perform,requireTrust,choose,openFactory,nameFactory,dismissFactory,allow,practice,create,settings,configureMaintenance,monitorUsage,preview,submit,control,turn,work,saveRouting,leadFirst,ask,copy,...renewal}
 }
 export type App=ReturnType<typeof useSpool>

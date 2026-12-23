@@ -56,6 +56,7 @@ with patch("http.client.HTTPSConnection") as remote, patch("http.client.HTTPConn
     if status == 0:
         conn.getresponse.side_effect = TimeoutError("PRIVATE_STDERR")
     response.status = status
+    response.headers = json.loads(os.environ.get("HEADERS", "{}"))
     response.read.return_value = os.environ["BODY"].encode()
     try:
         runpy.run_path(sys.argv[0], run_name="__main__")
@@ -211,9 +212,8 @@ def claude_shape_cases():
     init, reply, result = claude_completed("PRIVATE_STDERR")
     message = reply["message"]
     yield "event_shape", [init, {}, reply, result]
-    yield "event_kind", [init, dict(type="PRIVATE_KIND"), reply, result]
-    yield "event_system_status", [init, dict(type="system", subtype="status"), reply, result]
-    yield "event_system_other", [init, dict(type="system", subtype="PRIVATE_SUBTYPE"), reply, result]
+    yield "event_kind", [init, dict(type="user", message="PRIVATE_KIND"), reply, result]
+    yield "event_system_other", [init, dict(init), reply, result]
     yield "event_retry", [init, reply, dict(type="system", subtype="api_retry"), result]
     yield "event_rate_status", [
         init, dict(type="rate_limit_event", rate_limit_info=dict(status="PRIVATE_STATUS")), reply, result
@@ -276,8 +276,9 @@ class AdapterTests(unittest.TestCase):
         end = b',"stage":"%s"}' % stage.encode() if stage else b"}"
         self.expect_end(result, 68, b'{"version":1,"status":"worker_stopped"' + end)
 
-    def expect_pause(self, result):
-        self.expect_end(result, 75, QUOTA_RECEIPT)
+    def expect_pause(self, result, until=None):
+        end = b',"resets_at":%d}' % until if until else b"}"
+        self.expect_end(result, 75, QUOTA_RECEIPT[:-1] + end)
 
     def fake_cli(self, name, code):
         path = self.home / name
@@ -336,7 +337,7 @@ class AdapterTests(unittest.TestCase):
                 (self.home / "called").unlink()
         # What a tool does not know, or could read as more than one word, never reaches it.
         for name, *extra in [
-            ("agy", "--model", "gemini-test", "--effort", "high"),
+            ("agy", "--model", "gemini-4-test", "--effort", "high"),
             ("claude", "--fast"),
             ("codex", "--effort", 'high" x="'),
             ("codex", "--effort", ""),
@@ -476,7 +477,7 @@ assert "command(*)" in cfg["permissions"]["deny"]
 assert "GEMINI_API_KEY" not in os.environ
 Path.home().joinpath("init").touch()
 print(json.dumps(dict(event="init",conversation_id="c",init=dict(
-    cwd=os.getcwd(), model="gemini-test", permission_mode="auto"))), flush=True)
+    cwd=os.getcwd(), model="gemini-4-test", permission_mode="auto"))), flush=True)
 if sys.stdin.readline():
     Path.home().joinpath("leaked").touch()
 """)
@@ -485,11 +486,36 @@ if sys.stdin.readline():
             self.expect_failure(self.invoke("agy", "--allow-remote", *flag))
         self.assertFalse((self.home / "init").exists())
         self.observe("subscription", "available", "cli_present",
-                     "agy", "--allow-remote", "--model", "gemini-test")
+                     "agy", "--allow-remote", "--model", "gemini-4-test")
         self.assertFalse((self.home / "init").exists())
-        self.expect_failure(self.invoke("agy", "--allow-remote", "--model", "gemini-test"))
+        self.expect_failure(self.invoke("agy", "--allow-remote", "--model", "gemini-4-test"))
         self.assertTrue((self.home / "init").exists())
         self.assertFalse((self.home / "leaked").exists())
+
+    def test_agy_takes_the_newest_model_of_a_family(self):
+        self.fake_cli("agy", """
+import json, os, sys
+from pathlib import Path
+if sys.argv[1:] == ["models"]:
+    print("Models\\n  gemini-neon-high\\tOld\\n  gemini-4-neon-high\\tNeon (High)\\n  gemini-4-neon-low\\tNeon (Low)\\n"
+          "  gemini-5-neon-orchestrator\\tNot this\\n  gemini-10-helium-low\\tHelium (Low)\\nclaude-neon-99\\tOther")
+    sys.exit()
+Path.home().joinpath("asked").write_text(sys.argv[sys.argv.index("--model") + 1])
+""")
+        self.env["LC_SPOOL_TRACE"] = "1"
+        for name, newest in [
+            ("gemini-neon", "gemini-4-neon-high"),
+            ("gemini-neon-low", "gemini-4-neon-low"),
+            ("gemini-low", "gemini-10-helium-low"),
+            ("gemini-neon-high", "gemini-neon-high"),
+            ("gemini-9-any", "gemini-9-any"),
+        ]:
+            said = self.invoke("agy", "--allow-remote", "--model", name).stderr
+            self.assertEqual((self.home / "asked").read_text(), newest)
+            self.assertIn(json.dumps({"from": "tool", "model": newest}, separators=(",", ":")).encode(), said)
+        (self.home / "asked").unlink()
+        self.expect_failure(self.invoke("agy", "--allow-remote", "--model", "gemini-pro"))
+        self.assertFalse((self.home / "asked").exists())
 
     def test_agy_accepts_only_one_clean_turn_for_the_acknowledged_session(self):
         import io
@@ -504,6 +530,11 @@ if sys.stdin.readline():
                     response=json.dumps(ANSWER), usage=dict(total_tokens=123))
         final = dict(event="result", result=data)
         self.assertEqual(parse([user, done, final]), (data["response"], 123))
+        # Its total leaves out what came from the cache.
+        usage = dict(input_tokens=100, output_tokens=23, cache_read_tokens=877, total_tokens=123)
+        self.assertEqual(parse([user, done, dict(event="result", result=dict(data, usage=usage))])[1], 1000)
+        display = dict(event="PRIVATE_KIND")
+        self.assertEqual(parse([display, user, display, done, display, final]), (data["response"], 123))
         for bad in (
             [user, done], [user, final], [done, final], [user, user, done, final],
             [user, done, final, final], [user, done, final, done],
@@ -521,8 +552,9 @@ if sys.stdin.readline():
     def test_agy_replacements_after_strict_handshake(self):
         self.fake_cli("agy", """
 import json, os, sys
+print(json.dumps(dict(event="redraw")), flush=True)
 print(json.dumps(dict(event="init",conversation_id="c",init=dict(
-    cwd=os.getcwd(), model="gemini-test", permission_mode="strict"))), flush=True)
+    cwd=os.getcwd(), model="gemini-4-test", permission_mode="strict"))), flush=True)
 prompt = json.loads(sys.stdin.readline())["message"]["content"]
 assert '"replacements":' in prompt and '"edits":' not in prompt
 for kind in ["user_input", "agent_response"]:
@@ -533,7 +565,7 @@ print(json.dumps(dict(event="result", result=dict(
     response=%r, usage=dict(total_tokens=11)))))
 """ % json.dumps(REPLACEMENT))
         self.expect_ok(
-            self.invoke("agy", "--allow-remote", "--model", "gemini-test", "--replace"),
+            self.invoke("agy", "--allow-remote", "--model", "gemini-4-test", "--replace"),
             tokens=11,
         )
 
@@ -587,6 +619,17 @@ print(json.dumps(dict(event="result", result=dict(
         )
         self.assertEqual(len(result["brief"].encode()), 4095)
         self.assertNotIn("tokens", result)
+
+    def test_a_question_to_the_operator_needs_no_change_and_is_never_cut_off(self):
+        ask = "Ask the operator: Which name? I would take quiet."
+        for role in ("reader", "writer"):
+            self.assertIn('"Ask the operator:"', worker.instructions(role))
+        for replace in (False, True):
+            reply = dict(brief="☃" * 2000 + "\n" + ask, **({"replacements": []} if replace else {"edits": {}}))
+            result = worker.proposal(REQUEST, json.dumps(reply), None, replace=replace)
+            self.assertEqual(result["edits"], {})
+            self.assertTrue(result["brief"].endswith("☃\n\n" + ask), result["brief"][-60:])
+            self.assertLessEqual(len(result["brief"].encode()), 4096)
 
     def test_replacements_are_simultaneous_literal_splices_of_original_files(self):
         files = {"x.py": "🧰 αβ+\r\nEND", "a b.py": 'cost = "$1.00"\n', "guide": "read-only"}
@@ -733,7 +776,7 @@ print(json.dumps(dict(event="result", result=dict(
             self.expect_failure(self.invoke("claude", "--allow-remote"))
 
     def invoke_claude_stream(
-        self, events, code=1, provider="claude", replace=False, request=REQUEST
+        self, events, code=1, provider="claude", replace=False, request=REQUEST, quota=True
     ):
         raw = "".join(
             (
@@ -761,8 +804,8 @@ sys.stdout.buffer.write({raw.encode()!r})
 sys.exit({code})
 """,
         )
-        flags = ["--replace"] if replace else []
-        return self.invoke(provider, "--allow-remote", "--quota-events", *flags, request=request)
+        flags = ["--replace"] * replace + ["--quota-events"] * quota
+        return self.invoke(provider, "--allow-remote", *flags, request=request)
 
     def test_pools_that_still_ask_how_a_call_ended_are_understood(self):
         self.fake_cli("codex", FAKE_CLI)
@@ -835,7 +878,6 @@ sys.exit({code})
             ("init_policy", [dict(init, mcp_servers=["x"]), reply, result]),
             *claude_shape_cases(),
             ("event_shape", [init, "null", reply, result]),
-            ("event_kind", [init, dict(type="user"), reply, result]),
             ("event_kind", [init, reply, result, result]),
             ("event_parent", [init, dict(reply, agent_id="PRIVATE_AGENT"), result]),
             ("event_error_flags", [init, dict(reply, message=dict(message, is_error=True)), result]),
@@ -933,10 +975,25 @@ sys.exit({code})
         for progress in (claude_progress(), claude_progress(1, 0, 0)):
             self.expect_stopped(self.invoke_claude_stream([init, progress, *rest]), "terminal")
 
-    def test_an_unknown_event_is_no_pause_even_before_a_quota_refusal(self):
+    def test_lines_for_a_display_cost_no_answer_and_no_pause(self):
+        # Claude Code 2.1.355 writes the first two of these, the first one before "init".
+        redraw = dict(type="system", subtype="ui_invalidate", event="ui.render")
+        status = dict(type="system", subtype="status", status="requesting")
+        unknown = dict(type="system", subtype="PRIVATE_SUBTYPE"), dict(type="PRIVATE_KIND")
+        init, reply, result = claude_completed(json.dumps(REPLACEMENT))
+        for stream in (
+            [redraw, init, reply, result], [redraw, redraw, init, status, reply, redraw, result, redraw],
+            [*unknown, init, *unknown, reply, *unknown, result, *unknown], [init, *[claude_progress()] * 400, reply, result],
+        ):
+            self.expect_ok(self.invoke_claude_stream(stream, code=0, replace=True), tokens=21)
+        self.expect_stopped(self.invoke_claude_stream([redraw, dict(init, tools=["x"]), reply, result], code=0), "init_policy")
+        self.expect_stopped(self.invoke_claude_stream([redraw, reply, result], code=0), "init_policy")
+        self.expect_stopped(self.invoke_claude_stream([redraw, status], code=0), "stream_decode")
+        # A refusal at the limit is a pause only while nothing says that more happened.
         init, *rest = claude_refusal()
-        unknown = dict(type="system", subtype="PRIVATE_SUBTYPE")
-        self.expect_stopped(self.invoke_claude_stream([init, unknown, *rest], code=1), "event_system_other")
+        self.expect_pause(self.invoke_claude_stream([redraw, init, status, *rest]))
+        for line in unknown:
+            self.expect_stopped(self.invoke_claude_stream([redraw, init, line, *rest]), "terminal")
 
     def test_a_missing_agent_a_deadline_and_too_much_output_say_so(self):
         args = ("claude", "--allow-remote", "--quota-events")
@@ -1005,6 +1062,38 @@ sys.exit({code})
         self.expect_failure(
             self.invoke_claude_stream([init, limit, forged, dict(ok, result=spoof)], code=0)
         )
+
+    def test_why_claude_code_failed_is_told_where_only_a_person_or_time_helps(self):
+        init, limit, assistant, result = claude_refusal()
+        self.env["ZAI_CODING_PLAN_KEY"] = "KEY_STUB"
+        gone, end = dict(result, api_error_status=None), 1_800_000_000
+        until = lambda at, kind="five_hour": dict(
+            limit, rate_limit_info=dict(status="rejected", rateLimitType=kind, resetsAt=at))
+        # The last word counts. What a model wrote does not.
+        words = dict(assistant["message"], content=[dict(type="text", text="authentication_failed")])
+        said = dict(assistant, error=None, message=words)
+        for provider, events, stage in (
+            ("claude", [dict(assistant, error="authentication_failed")], "signed_out"),
+            ("glm", [dict(assistant, error="oauth_org_not_allowed")], "signed_out"),
+            ("claude", [dict(assistant, error="authentication_failed"), said], "terminal"),
+            ("claude", [dict(assistant, error="server_error")], "terminal"),
+        ):
+            with self.subTest(events=events):
+                self.expect_stopped(self.invoke_claude_stream([init, *events, gone], provider=provider), stage)
+        # A limit of one model says nothing about the others of the account.
+        for last, told in ((until(end), end), (until(end, "seven_day_opus"), 1), (until("PRIVATE"), None), (until(None), None)):
+            with self.subTest(last=last):
+                self.expect_pause(self.invoke_claude_stream([init, until(1), last, assistant, result]), told)
+        # Work on a whole project ends the same way, without the strict reading above.
+        for error, ended in (
+            ("rate_limit", lambda call: self.expect_pause(call, end)),
+            ("authentication_failed", lambda call: self.expect_stopped(call, "signed_out")),
+            ("overloaded", lambda call: self.expect_stopped(call, "transport")),
+        ):
+            lines = "\n".join(map(json.dumps, [init, until(end), dict(assistant, error=error), result]))
+            self.fake_cli("claude", f"import sys\nprint({lines!r})\nsys.exit(1)")
+            with self.subTest(error=error):
+                ended(self.invoke("claude", "--allow-remote"))
 
     def test_claude_concrete_model_pin_matches_all_stream_evidence(self):
         model = "claude-opus-5-6"
@@ -1145,10 +1234,11 @@ sys.exit({code})
             self.assertIn(b"invalid quota mode", process.stderr)
         self.fake_cli("claude", FAKE_CLI)
         self.expect_ok(self.invoke("claude", "--allow-remote"))
-        _, argv = json.loads((self.home / "called").read_text())
-        self.assertNotIn("--verbose", argv)
-        self.assertNotIn("--output-format", argv)
         self.expect_failure(self.invoke("claude", "--allow-remote", "--quota-events"))
+        # A refusal and what an answer used are told without it too.
+        self.expect_pause(self.invoke_claude_stream(claude_refusal(), quota=False))
+        done = self.invoke_claude_stream(claude_completed(json.dumps(ANSWER)), code=0, quota=False)
+        self.expect_ok(done, tokens=21)
 
     def test_worker_deadline(self):
         self.fake_cli("claude", "import time;time.sleep(30)")
@@ -1480,7 +1570,7 @@ print("You are not authenticated.")
             patch("http.client.HTTPConnection") as http,
             patch("signal.signal"),
         ):
-            for name in ("openai", "anthropic", "xai"):
+            for name in ("openai", "anthropic", "xai", "meta"):
                 for present, evidence in ((False, "settings_missing"), (True, "settings_present")):
                     if present:
                         os.environ[name.upper() + "_API_KEY"] = "KEY_STUB"
@@ -1771,8 +1861,8 @@ print("You are not authenticated.")
             self.expect_failure(self.invoke("local", "--model", "test", "--port", port))
             self.assertEqual(len(requests), 1)
 
-    def invoke_mock_http(self, provider, status, body, *flags):
-        env = dict(self.env, STATUS=str(status), BODY=json.dumps(body))
+    def invoke_mock_http(self, provider, status, body, *flags, **headers):
+        env = dict(self.env, STATUS=str(status), BODY=json.dumps(body), HEADERS=json.dumps(headers))
         env[provider.upper() + "_API_KEY"] = "KEY_STUB"
         return subprocess.run(
             [
@@ -1834,9 +1924,16 @@ print("You are not authenticated.")
         self.expect_pause(self.invoke_mock_http("openai", 429, response, "--replace"))
 
     def test_provider_429_pauses_once_without_output_leaks(self):
-        for name in ("anthropic", "openai", "xai"):
+        for name in ("anthropic", "openai", "xai", "meta"):
             with self.subTest(provider=name):
                 self.expect_pause(self.invoke_mock_http(name, 429, {"error": "PRIVATE_STDERR"}))
+                before = int(time.time())
+                ended = self.invoke_mock_http(name, 429, {}, **{"retry-after": "30"})
+                self.assertTrue(31 <= json.loads(ended.stdout)["resets_at"] - before <= 36, ended.stdout)
+                self.expect_pause(self.invoke_mock_http(name, 429, {}, **{"retry-after": "PRIVATE"}))
+                self.expect_stopped(self.invoke_mock_http(name, 401, {"error": "PRIVATE_STDERR"}), "signed_out")
+        # A server on this computer has no keys.
+        self.expect_stopped(self.invoke_mock_http("local", 401, {}), "transport")
 
     def test_other_responses_cannot_authorize_a_quota_pause(self):
         fake_error = {"error": {"code": 429, "message": "quota_paused PRIVATE_STDERR"}}
@@ -1855,6 +1952,7 @@ print("You are not authenticated.")
             "OPENAI_API_KEY": "k1",
             "ANTHROPIC_API_KEY": "k2",
             "XAI_API_KEY": "k3",
+            "META_API_KEY": "k4",
             "OPENAI_ORGANIZATION_ID": "org",
             "OPENAI_PROJECT_ID": "proj",
             "ANTHROPIC_WORKSPACE_ID": "ws",
@@ -1891,6 +1989,7 @@ print("You are not authenticated.")
                 CHAT,
             ),
             ("xai", "api.grok.com", "/v1/chat/completions", {"Authorization": "Bearer k3"}, CHAT),
+            ("meta", "api.meta.ai", "/v1/chat/completions", {"Authorization": "Bearer k4"}, CHAT),
         ]:
             with patch("http.client.HTTPSConnection") as factory:
                 http = factory.return_value
@@ -1898,7 +1997,7 @@ print("You are not authenticated.")
                 result.status = 200
                 result.read.return_value = json.dumps({**response, "model": "exact"}).encode()
                 args = worker.argparse.Namespace(
-                    provider=name, model="test", timeout=3, max_tokens=123, replace=False, steps=Mock()
+                    provider=name, model="test", timeout=3, max_tokens=123, replace=False, steps=Mock(spent={})
                 )
                 content, usage = worker.api_request(args, "data", "writer")
                 args.steps.tell.assert_called_once_with(model="exact")
@@ -1909,10 +2008,48 @@ print("You are not authenticated.")
                 method, url, raw, headers = http.request.call_args.args
                 self.assertEqual((method, url), ("POST", path))
                 self.assertEqual(headers, {"Content-Type": "application/json", **auth_headers})
-                token_key = "max_completion_tokens" if name in ("openai", "xai") else "max_tokens"
+                token_key = "max_completion_tokens" if name in ("openai", "xai", "meta") else "max_tokens"
                 self.assertEqual(json.loads(raw)[token_key], 123)
                 self.assertNotIn("tools", json.loads(raw))
                 http.close.assert_called_once()
+
+    def test_an_api_tells_what_its_answer_used_even_when_that_is_useless(self):
+        self.env["LC_SPOOL_TRACE"] = "1"
+        openai = dict(prompt_tokens=100, completion_tokens=7,
+                      prompt_tokens_details=dict(cached_tokens=60, cache_write_tokens=30),
+                      completion_tokens_details=dict(reasoning_tokens=5))
+        xai = dict(prompt_tokens=32, completion_tokens=9, total_tokens=135,
+                   prompt_tokens_details=dict(cached_tokens=6), completion_tokens_details=dict(reasoning_tokens=94))
+        claude = dict(input_tokens=10, output_tokens=1, cache_creation_input_tokens=20, cache_read_input_tokens=30,
+                      cache_creation=dict(ephemeral_5m_input_tokens=15, ephemeral_1h_input_tokens=5), service_tier="priority")
+        cut = dict(finish_reason="length", message=dict(content="{"))
+        for provider, body, used in (
+            ("openai", dict(choices=[cut], usage=dict(openai, total_tokens=107), service_tier="priority"),
+             dict(fast=True, input=10, cached=60, written=30, output=7, thinking=5)),
+            ("openai", dict(choices=[cut], usage=openai, service_tier="fast"),
+             dict(fast=True, input=10, cached=60, written=30, output=7, thinking=5)),
+            ("openai", dict(choices=[cut], usage=openai, service_tier="default"),
+             dict(input=10, cached=60, written=30, output=7, thinking=5)),
+            # Its `completion_tokens` leave the thinking out.
+            ("xai", dict(choices=[cut], usage=xai, service_tier="default"), dict(input=26, cached=6, output=103, thinking=94)),
+            # This tier is a contract with Anthropic. It is not the fast mode.
+            ("anthropic", dict(stop_reason="max_tokens", content=[], usage=claude),
+             dict(input=10, cached=30, written=20, written_long=5, output=1)),
+            ("ollama", dict(done=True, done_reason="length", prompt_eval_count=9, eval_count=2), dict(input=9, output=2)),
+            ("ollama", dict(done=True, done_reason="length", eval_count=2, model=["odd"]), dict(output=2)),
+            ("openai", dict(choices=[cut], usage=dict(total_tokens=107)), None),
+        ):
+            with self.subTest(provider, used=used):
+                done = self.invoke_mock_http(provider, 200, dict(dict(model="exact-1"), **body))
+                self.assertEqual(done.returncode, 68, done.stderr)
+                rows = [json.loads(line) for line in done.stderr.splitlines() if line.startswith(b"{")]
+                said = [row["used"] for row in rows if "used" in row]
+                model = {} if "model" in body else dict(model="exact-1")
+                self.assertEqual(said, [[dict(used, requests=1, **model)]] if used else [])
+        # An odd count costs no answer.
+        for usage in (None, dict(total_tokens=11, prompt_tokens="9"), dict(total_tokens=11, prompt_tokens=9.5)):
+            done = self.invoke_mock_http("openai", 200, dict(CHAT, usage=usage))
+            self.assertEqual((done.returncode, b"used" in done.stderr), (0, False), done.stderr)
 
     def test_anthropic_cache_tokens_count_toward_usage(self):
         usage = dict(
@@ -2083,6 +2220,7 @@ def load_tests(loader, tests, pattern):
         tests,
         alone=(
             "test_what_cannot_be_ended_holds_a_call_for_seconds_only",
+            "test_a_second_message_to_devin_gets_only_the_time_that_is_left",
             "test_only_macos_claude_uses_the_effective_os_username",
             "test_invalid_macos_username_is_private_and_stops_before_dispatch",
             "test_api_probe_reports_presence_only",

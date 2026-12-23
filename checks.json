@@ -11,7 +11,8 @@
     {
       "id": "lint",
       "run": ["cargo", "clippy", "--all-targets", "--locked", "--", "-D", "warnings"],
-      "needs": ["Cargo.*", "src/**", "tests/**", "adapters/**", "!adapters/test_*", "brand/**", "release/**", "!release/test_*", "examples/**", "bench/**", "desktop/public/**", "desktop/src/markdown.mjs", "docs/*.md", "CHANGELOG.md"],
+      "fix": ["cargo", "clippy", "--all-targets", "--locked", "--fix", "--allow-dirty", "--allow-staged"],
+      "needs": ["Cargo.*", "src/**", "tests/*.rs", "tests/support/**", "tests/team_work/**", "tests/rust.py", "adapters/**", "!adapters/test_*", "brand/**", "release/**", "!release/test_*", "examples/**", "bench/**", "desktop/public/**", "desktop/src/markdown.mjs", "docs/*.md", "CHANGELOG.md"],
       "keep": ["target"],
       "cores": 6
     },
@@ -26,7 +27,7 @@
       "id": "engine",
       "each": "tests/{name}.rs",
       "run": ["python3", "-B", "tests/rust.py", "run", "{name}"],
-      "needs": ["Cargo.*", "src/**", "tests/**", "adapters/**", "!adapters/test_*", "brand/**", "release/**", "!release/test_*", "examples/**", "bench/**", "desktop/public/**", "desktop/src/markdown.mjs", "docs/*.md", "CHANGELOG.md"],
+      "needs": ["Cargo.*", "src/**", "tests/*.rs", "tests/support/**", "tests/team_work/**", "tests/rust.py", "adapters/**", "!adapters/test_*", "brand/**", "release/**", "!release/test_*", "examples/**", "bench/**", "desktop/public/**", "desktop/src/markdown.mjs", "docs/*.md", "CHANGELOG.md"],
       "first": ["python3", "-B", "tests/rust.py", "build"],
       "keep": ["target"],
       "cores": 3
@@ -40,8 +41,13 @@
     {
       "id": "docs",
       "run": ["python3", "-B", "tests/docs.py", "target/debug/spool"],
-      "needs": ["tests/*.py", "**/*.md", "*.json", "LICENSE", ".github/workflows/*", "docs/images/*", "site/images/*", "site/llms.txt", "site/install.*", "desktop/tests/design.spec.ts", "desktop/src-tauri/*.plist", "src/**", "adapters/**", "!adapters/test_*", "release/**", "!release/test_*", "examples/**", "bench/**"],
+      "needs": ["tests/*.py", "**/*.md", "*.json", "LICENSE", ".github/workflows/*", "docs/images/*", "site/images/*", "site/llms.txt", "site/install.*", "desktop/tests/design.spec.ts", "desktop/src-tauri/*.plist", "src/**", "adapters/**", "!adapters/test_*", "release/**", "!release/test_*", "examples/**", "bench/**", "action.yml", "action/**", "desktop/public/brands/NOTICE.txt"],
       "from": "engine"
+    },
+    {
+      "id": "action",
+      "run": ["python3", "-B", "-m", "unittest", "discover", "-s", "action"],
+      "needs": ["action/**", "action.yml", "examples/checks/**", ".github/workflows/example.yml"]
     },
     {
       "id": "smoke",
@@ -63,6 +69,12 @@
       "cores": 3
     },
     {
+      "id": "changelog",
+      "run": ["sh", "-c", "SPOOL_BIN=target/debug/spool python3 -B release/test_changelog.py EngineTests"],
+      "needs": ["release/**", "docs/*.md", "CHANGELOG.md"],
+      "from": "engine"
+    },
+    {
       "id": "adapters",
       "each": "adapters/test_{name}.py",
       "run": ["python3", "-B", "-m", "unittest", "discover", "-s", "adapters", "-p", "test_{name}.py"],
@@ -72,7 +84,7 @@
       "id": "installer",
       "each": "release/test_{name}.py",
       "run": ["python3", "-I", "-S", "-O", "-m", "unittest", "discover", "-s", "release", "-p", "test_{name}.py"],
-      "needs": ["LICENSE", "release/**", "site/install.*", "docs/releases.md", "docs/signing.md", "adapters/**", "src/**", "tests/*.py", "Cargo.*", ".github/**", "desktop/*.*", "desktop/scripts/**", "desktop/src-tauri/**"]
+      "needs": ["LICENSE", "release/**", "Formula/**", "site/install.*", "docs/*.md", "CHANGELOG.md", "adapters/**", "src/**", "tests/*.py", "Cargo.*", ".github/**", "desktop/*.*", "desktop/scripts/**", "desktop/src-tauri/**"]
     },
     {
       "id": "bundle",
@@ -103,17 +115,17 @@
     {
       "id": "brands",
       "run": ["node", "--experimental-strip-types", "--test", "desktop/src/brands/catalog.test.mjs"],
-      "needs": ["desktop/src/brands/**", "desktop/src/Spools.tsx", "desktop/src/spools.css", "desktop/public/**", "brand/**", "src/remote.rs", "src/remote/page/app.css"]
+      "needs": ["desktop/src/brands/**", "desktop/src/Spools.tsx", "desktop/src/spools.css", "desktop/public/**", "brand/**", "src/remote.rs", "src/remote/page/app.css", "adapters/agents.json"]
     },
     {
       "id": "site",
       "run": ["python3", "-B", "-m", "unittest", "discover", "-s", "brand"],
-      "needs": ["site/**", "brand/*.py", "brand/spool-wordmark.svg", "docs/**", "desktop/public/brands/**", "desktop/public/fonts/**", "desktop/src/Loop.tsx", "desktop/src/markdown.mjs", "skills/spool/**", "release/newcomer.py", "*.md"]
+      "needs": ["site/**", "brand/*.py", "brand/spool-wordmark.svg", "docs/**", "adapters/agents.json", "desktop/public/brands/**", "desktop/public/fonts/**", "desktop/src/Loop.tsx", "desktop/src/markdown.mjs", "skills/spool/**", "release/newcomer.py", "*.md"]
     },
     {
       "id": "page",
       "run": ["node", "--test", "site/page.test.mjs"],
-      "needs": ["site/**", "docs/**", "desktop/src/markdown.mjs", "desktop/public/fonts/*.woff2", "desktop/package.json", "skills/spool/**", "README.md"],
+      "needs": ["site/**", "docs/**", "adapters/agents.json", "desktop/public/brands/**", "desktop/src/markdown.mjs", "desktop/public/fonts/*.woff2", "desktop/package.json", "skills/spool/**", "README.md", "CHANGELOG.md"],
       "from": "types",
       "env": ["SPOOL_TEST_CHROME"],
       "cores": 2
@@ -141,7 +153,7 @@
     {
       "id": "types",
       "run": ["sh", "-c", "cd desktop && npx tsc --noEmit"],
-      "needs": ["desktop/package.json", "desktop/package-lock.json", "desktop/tsconfig.json", "desktop/vite.config.ts", "desktop/playwright.config.ts", "desktop/src/**", "desktop/tests/**"],
+      "needs": ["adapters/agents.json", "desktop/package.json", "desktop/package-lock.json", "desktop/tsconfig.json", "desktop/vite.config.ts", "desktop/playwright.config.ts", "desktop/src/**", "desktop/tests/**"],
       "first": ["sh", "-c", "cd desktop && (cmp -s package-lock.json node_modules/.spool-lock || (npm ci --ignore-scripts --no-audit --no-fund && cp package-lock.json node_modules/.spool-lock))"],
       "keep": ["desktop/node_modules"],
       "env": ["HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy", "NODE_EXTRA_CA_CERTS"]

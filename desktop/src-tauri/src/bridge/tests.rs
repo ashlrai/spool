@@ -158,7 +158,13 @@ fn new_factory_reports_only_enabled_workers_and_leaves_the_previous_team_untouch
     assert_eq!(preview["id"], "first-repair");
     assert_eq!(preview["writable"], json!(["slots.py"]));
     assert_eq!(
-        app.handle(token, Request::Snapshot { refresh: false })?["queue"]["jobs"],
+        app.handle(
+            token,
+            Request::Snapshot {
+                refresh: false,
+                since: 0
+            }
+        )?["queue"]["jobs"],
         json!([])
     );
     let local = create("offline", "example", &["codex"], &[])?;
@@ -306,8 +312,14 @@ fn dispatch_and_access_changes_are_mutually_exclusive() -> Result<()> {
     let switching = app.session.write().unwrap();
     assert!(app.handle(&ws.token, Request::History {}).is_err());
     assert!(
-        app.handle(&ws.token, Request::Snapshot { refresh: true })
-            .is_err()
+        app.handle(
+            &ws.token,
+            Request::Snapshot {
+                refresh: true,
+                since: 0
+            }
+        )
+        .is_err()
     );
     assert!(
         app.handle(
@@ -320,7 +332,13 @@ fn dispatch_and_access_changes_are_mutually_exclusive() -> Result<()> {
         .is_err()
     );
     assert_eq!(
-        app.handle(&ws.token, Request::Snapshot { refresh: false })?["queue"]["paused"],
+        app.handle(
+            &ws.token,
+            Request::Snapshot {
+                refresh: false,
+                since: 0
+            }
+        )?["queue"]["paused"],
         false
     );
     drop(switching);
@@ -358,7 +376,13 @@ fn a_pool_that_moved_while_it_was_open_asks_for_its_file_again() -> Result<()> {
     let app = setup(root.path())?;
     let ws = local_workspace(root.path(), &app)?;
     fs::rename(&ws.file, root.path().join("moved.json"))?;
-    for op in [Request::Snapshot { refresh: false }, Request::Bootstrap {}] {
+    for op in [
+        Request::Snapshot {
+            refresh: false,
+            since: 0,
+        },
+        Request::Bootstrap {},
+    ] {
         let why = app.handle(&ws.token, op).unwrap_err().to_string();
         assert_eq!(why, "Could not open this pool. Choose its pool.json again.");
     }
@@ -531,7 +555,13 @@ fn a_changed_pool_says_what_is_different_and_takes_one_answer() -> Result<()> {
     );
     // It can be looked at, and does nothing.
     let now = token(&changed);
-    app.handle(&now, Request::Snapshot { refresh: false })?;
+    app.handle(
+        &now,
+        Request::Snapshot {
+            refresh: false,
+            since: 0,
+        },
+    )?;
     assert!(app.handle(&now, pause()).is_err());
     // The answer is for the version that was shown.
     assert!(app.handle(&token(&allowed), Request::Allow {}).is_err());
@@ -701,7 +731,13 @@ fn another_factory_at_work_is_told_until_this_person_dismisses_it() -> Result<()
     // The window says it, and the second row of the menu bar with the same words.
     let told = |app: &Bridge| -> Result<_> {
         app.look_again();
-        let report = app.handle(&ws.token, Request::Snapshot { refresh: false })?;
+        let report = app.handle(
+            &ws.token,
+            Request::Snapshot {
+                refresh: false,
+                since: 0,
+            },
+        )?;
         let row = app.glance().unwrap().rows.swap_remove(1);
         Ok((report["elsewhere"].clone(), row.id, row.text))
     };
@@ -749,7 +785,13 @@ fn a_factory_that_does_not_answer_keeps_nobody_waiting() -> Result<()> {
     app.known = factories::Known::default();
     let started = Instant::now();
     app.handle("", Request::Bootstrap {})?;
-    app.handle(&ws.token, Request::Snapshot { refresh: false })?;
+    app.handle(
+        &ws.token,
+        Request::Snapshot {
+            refresh: false,
+            since: 0,
+        },
+    )?;
     assert!(started.elapsed() < Duration::from_secs(20));
     // It is asked once, however often somebody wants to know.
     assert_eq!(fs::read_to_string(root.path().join("asked"))?.len(), 1);
@@ -983,7 +1025,13 @@ fn offline_challenge_and_relaunch_use_the_same_checked_evidence() -> Result<()> 
         },
     )?;
     let token = ws["token"].as_str().unwrap();
-    let result = app.handle(token, Request::Snapshot { refresh: true })?;
+    let result = app.handle(
+        token,
+        Request::Snapshot {
+            refresh: true,
+            since: 0,
+        },
+    )?;
     assert_eq!(result["queue"]["counts"]["verified"], 1);
     let job = &result["queue"]["jobs"][0];
     let id = job["id"].as_str().unwrap().to_owned();
@@ -1067,8 +1115,14 @@ fn a_changed_preview_cannot_publish_and_an_untrusted_pool_cannot_execute() -> Re
         .is_err()
     );
     assert!(
-        app.handle(token, Request::Snapshot { refresh: true })
-            .is_err()
+        app.handle(
+            token,
+            Request::Snapshot {
+                refresh: true,
+                since: 0
+            }
+        )
+        .is_err()
     );
     assert!(app.handle(token, Request::FirstMission {}).is_err());
     app.handle(token,request(json!({"op":"settings","access":{"trusted":true,"allIn":false,"autoRefresh":false,"rolling":[]}})))?;
@@ -1088,7 +1142,13 @@ fn a_changed_preview_cannot_publish_and_an_untrusted_pool_cannot_execute() -> Re
     fs::write(&path, b"changed\n")?;
     assert!(submit().is_err());
     assert_eq!(
-        app.handle(token, Request::Snapshot { refresh: false })?["queue"]["jobs"],
+        app.handle(
+            token,
+            Request::Snapshot {
+                refresh: false,
+                since: 0
+            }
+        )?["queue"]["jobs"],
         json!([])
     );
     fs::write(&path, before)?;
@@ -1107,9 +1167,38 @@ fn a_changed_preview_cannot_publish_and_an_untrusted_pool_cannot_execute() -> Re
     );
     fs::write(kit.join("pool.json"), "{}")?;
     assert!(
-        app.handle(token, Request::Snapshot { refresh: false })
-            .is_err()
+        app.handle(
+            token,
+            Request::Snapshot {
+                refresh: false,
+                since: 0
+            }
+        )
+        .is_err()
     );
+    Ok(())
+}
+
+#[test]
+fn a_person_sets_how_many_cores_checks_and_builds_may_use() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let app = setup(root.path())?;
+    let ws = local_workspace(root.path(), &app)?;
+    let allowed = |more: Value| -> Result<Value> {
+        let mut data = json!({"op":"compute","refresh":false});
+        data.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        let report = app.handle(&ws.token, request(data))?;
+        Ok(report["spool"]["cores_allowed"].clone())
+    };
+    let usual = allowed(json!({}))?;
+    // More than there are means all of them.
+    let all = json!(std::thread::available_parallelism()?.get());
+    for (cores, now) in [(1, json!(1)), (65_535, all), (0, usual)] {
+        assert_eq!(allowed(json!({"cores":cores}))?, now);
+        assert_eq!(allowed(json!({}))?, now);
+    }
     Ok(())
 }
 
@@ -1145,6 +1234,85 @@ esac"#,
     );
     let failed = start(r#"{"status":"failed","error":"no space left"}"#);
     assert!(failed.unwrap_err().to_string().contains("no space left"));
+    Ok(())
+}
+
+#[test]
+fn what_waits_is_answered_with_a_button_or_words_once_the_pool_is_trusted() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let app = setup(root.path())?;
+    let mut ws = local_workspace(root.path(), &app)?;
+    let file = ws.file.clone();
+    let ask = |args: &[&str]| {
+        let args = [&["ask"], args].concat();
+        app.engine.json(Some(&file), &args, None).unwrap()
+    };
+    let (which, what) = (
+        ["Which?", "--choice", "one", "--choice", "two"],
+        ["What now?"],
+    );
+    let (first, second) = (ask(&which)["id"].clone(), ask(&what)["id"].clone());
+    let token = ws.token.clone();
+    let send = |data: Value| app.handle(&token, request(data));
+    let entries = || {
+        let snapshot = send(json!({"op":"snapshot","refresh":false})).unwrap();
+        snapshot["inbox"]["entries"].as_array().unwrap().len()
+    };
+    assert_eq!(entries(), 2);
+    send(json!({"op":"answer","ids":first,"answer":"2"}))?;
+    send(json!({"op":"answer","ids":second,"text":"--help is fine"}))?;
+    assert_eq!(entries(), 0);
+    // Asked again, the same question has its answer.
+    assert_eq!(ask(&which)["answer"], "two");
+    assert_eq!(ask(&what)["answer"], "--help is fine");
+    // One of them, and not both.
+    for data in [
+        json!({"op":"answer","ids":first}),
+        json!({"op":"answer","ids":first,"answer":"1","text":"both"}),
+    ] {
+        assert!(send(data).is_err());
+    }
+    let on = |on| send(json!({"op":"always","kind":"held","on":on})).unwrap()["always"][0].clone();
+    assert_eq!(on(true)["on"], true);
+    assert_eq!(on(false)["on"], false);
+
+    ws.access.trusted = false;
+    app.select(ws.clone())?;
+    for data in [
+        json!({"op":"answer","ids":first,"answer":"1"}),
+        json!({"op":"always","kind":"held","on":true}),
+    ] {
+        let refused = send(data).unwrap_err();
+        assert!(refused.to_string().contains("Review this pool"));
+    }
+    Ok(())
+}
+
+#[test]
+fn maintenance_approved_again_from_the_inbox_goes_on_in_the_app() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let app = setup(root.path())?;
+    let ws = local_workspace(root.path(), &app)?;
+    app.handle(
+        &ws.token,
+        request(
+            json!({"op":"maintenance","policy":{"fleet":false,"tools":[],"models":true,
+            "qualify":false,"integrations":false,"spoolCli":false,"spoolDesktop":false,
+            "source":false,"intervalHours":24}}),
+        ),
+    )?;
+    // Less of the same needs no new answer, but a policy belongs to one version.
+    rewrite(&ws.file, |pool| pool["groups"]["cpu"]["limit"] = json!(2))?;
+    let ws = app.handle("", request(json!({"op":"bootstrap"})))?;
+    let token = ws["token"].as_str().unwrap();
+    let send = |data: Value| app.handle(token, request(data));
+    let authorized = || send(json!({"op":"upkeep","refresh":false})).unwrap()["authorized"].clone();
+    assert_eq!(authorized(), false);
+    let snapshot = send(json!({"op":"snapshot","refresh":false}))?;
+    let entry = &snapshot["inbox"]["entries"][0];
+    assert_eq!(entry["kind"], "policy");
+    send(json!({"op":"answer","ids":entry["id"],"answer":"approve"}))?;
+    assert_eq!(authorized(), true);
     Ok(())
 }
 
@@ -1202,10 +1370,12 @@ fn the_window_and_the_menu_bar_answer_while_a_job_is_added() -> Result<()> {
     fs::write(root.path().join("mission.json"), mission.to_string())?;
     let draft = app.handle(&ws.token, Request::FirstMission {})?;
     let draft = draft["token"].as_str().unwrap();
+    // It gives up by itself. A test that is stopped cannot always take it along.
     wrap(
         root.path(),
         &mut app,
-        r#"case "$*" in *"queue add"*) touch adding; until [ -e go ]; do sleep 0.02; done;; esac"#,
+        r#"case "$*" in *"queue add"*) touch adding
+            until [ -e go ] || [ $((n += 1)) -gt 1500 ]; do sleep 0.02; done;; esac"#,
     )?;
     let app = &app;
     let add = || app.submit(&ws, draft, "job", 0);
@@ -1280,7 +1450,13 @@ fn a_team_mission_uses_the_selected_file_and_pinned_queue_path_only() -> Result<
     assert!(prepare().is_err());
     let linked = app.handle(&ws.token, Request::Team {})?;
     assert_eq!(linked["messages"][0]["job"], job);
-    let queue = app.handle(&ws.token, Request::Snapshot { refresh: false })?;
+    let queue = app.handle(
+        &ws.token,
+        Request::Snapshot {
+            refresh: false,
+            since: 0,
+        },
+    )?;
     assert_eq!(queue["queue"]["jobs"][0]["id"], job);
     assert_eq!(queue["queue"]["jobs"][0]["status"], "queued");
     // Recreate a stop between queue publication and the mailbox commit.
@@ -1293,7 +1469,13 @@ fn a_team_mission_uses_the_selected_file_and_pinned_queue_path_only() -> Result<
     reopened.handle("", Request::Bootstrap {})?;
     let recovered = reopened.handle(&ws.token, Request::Team {})?;
     assert_eq!(recovered["messages"][0]["job"], job);
-    let queue = reopened.handle(&ws.token, Request::Snapshot { refresh: false })?;
+    let queue = reopened.handle(
+        &ws.token,
+        Request::Snapshot {
+            refresh: false,
+            since: 0,
+        },
+    )?;
     assert_eq!(queue["queue"]["jobs"].as_array().unwrap().len(), 1);
     assert_eq!(queue["queue"]["jobs"][0]["status"], "queued");
     assert!(
@@ -1752,6 +1934,32 @@ fn proposal_bridge_requires_native_files_and_an_exact_single_review() -> Result<
     Ok(())
 }
 
+/// Thousands of jobs that ended are most of a report.
+#[cfg(unix)]
+#[test]
+fn only_the_window_gets_jobs_that_are_over_and_only_those_it_lacks() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut app = setup(root.path())?;
+    let ws = local_workspace(root.path(), &app)?;
+    wrap(root.path(), &mut app, r#"echo "$*" >> asked"#)?;
+    let window = |frame: Value| -> Result<_> {
+        Ok(app.handle(&ws.token, serde_json::from_value(frame)?)?["queue"]["jobs"].take())
+    };
+    assert_eq!(window(json!({"op":"snapshot","refresh":false}))?, json!([]));
+    window(json!({"op":"snapshot","refresh":false,"since":70}))?;
+    app.look.lock().unwrap().asked = Instant::now().checked_sub(glance::EVERY).unwrap();
+    assert!(app.glance().is_some());
+    let asked = fs::read_to_string(root.path().join("asked"))?;
+    let since = asked
+        .lines()
+        .filter_map(|l| l.split_once("--since ")?.1.split(' ').next());
+    assert_eq!(
+        since.collect::<Vec<_>>(),
+        ["0", "70", &u64::MAX.to_string()]
+    );
+    Ok(())
+}
+
 #[test]
 fn the_menu_bar_lives_on_what_the_window_reads_and_reads_only_without_it() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -1764,7 +1972,13 @@ fn the_menu_bar_lives_on_what_the_window_reads_and_reads_only_without_it() -> Re
     let ws = local_workspace(root.path(), &app)?;
     app.item.set(thread::current()).unwrap();
     later(&app);
-    app.handle(&ws.token, Request::Snapshot { refresh: false })?;
+    app.handle(
+        &ws.token,
+        Request::Snapshot {
+            refresh: false,
+            since: 0,
+        },
+    )?;
     // The thread that draws need not wait for its next look.
     let started = Instant::now();
     thread::park_timeout(Duration::from_secs(60));

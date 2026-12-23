@@ -1,7 +1,7 @@
-# Several computers
+# Use your coding agents on several computers
 
 One computer gives out the work. It can use models and agents on any other Mac
-or Linux computer that you reach over SSH. Those need Python 3.9 and one file.
+or Linux computer that you reach over SSH. Those need Python 3.9 and two files.
 Spool itself, your pool and your project stay on the first computer.
 
 <picture>
@@ -36,12 +36,36 @@ stands for exactly this change on this computer:
 spool peer --host spool-mini --install --expect REVIEW_SHA256
 ```
 
-This writes `~/spool-home/worker.py`, and keeps the old one beside it. A file that
-Spool did not publish is `unmanaged` and stays as it is. No pool, key or sign-in
-is sent. Installing is refused while `queue work` runs or an agent may still be at
-work. Check again until the status is `current`. After `changed` or `unconfirmed`,
-always check before you install once more. A newer Spool can bring a newer worker, so
-check again after an update.
+This writes `worker.py` and `fence.py` into `~/spool-home`, and keeps the old worker
+beside them. A worker that Spool did not publish is `unmanaged` and stays as it is. No
+pool, key or sign-in is sent. Installing is refused while `queue work` runs or an agent
+may still be at work. Check again until the status is `current`. After `changed` or
+`unconfirmed`, always check before you install once more. A worker from a Spool that
+you built between two releases is `unmanaged` for the next one. Delete it there, and check
+again.
+
+## Keep them up to date
+
+They follow by themselves. Once this computer has the
+[newest version](releases.md#keep-spool-up-to-date), it looks at each computer in your
+pool and renews what Spool put there: the worker with its fence, and Spool itself, if you
+installed it there in one of [these ways](releases.md). This computer gets the files,
+checks them and sends them over SSH. So the others need only Python, and no sign-in.
+
+```sh
+spool upkeep status
+```
+
+This has a line for each computer, and so does the page **Updates**. Only a release does
+this, not a build of your own. In the app it takes a factory that you trust, with all-in
+access.
+
+- A file that you changed stays, and no computer gets a worker that had none.
+- Nothing changes there while an agent works. Such a computer, and one that does not
+  answer, has its turn later.
+- If all workers on a computer are `disabled`, Spool does not contact it.
+- If Spool is installed there, `spool upkeep self off` on that computer keeps all of this
+  away from it.
 
 ## Let them work together
 
@@ -63,12 +87,17 @@ computers. `--all-in` includes it, but then Spool chooses and `--action` is refu
 Sign in to the agent on that computer. Every pool from `spool init` holds
 switched-off examples, such as `mini-codex` and `studio-claude`. In `pool.json`, set
 `host` to your name for the computer and `disabled` to `false`, and check the worker
-file as above. `spool access --fleet --refresh` shows who is signed in. The worker
+as above. `spool access --fleet --refresh` shows who is signed in. The worker
 gets jobs with `--all-in`, or with `--allow subscription,ssh`. If Spool does not read
 the limits of its account, it stops after five calls.
 
-Workers that use the same account belong in the same `group`, wherever they run.
-Its limits then count once. Give a different account a group of its own.
+### One plan on several computers
+
+Sign in to the same account on each of your computers, and keep one pool on the one that gives
+out the work. Workers that use the same account belong in the same `group`, wherever they
+run. `codex` and `mini-codex` already do, so the plan counts once. `slots` of the group says how
+many calls the plan may have at once, on all computers together. Give a different account a
+group of its own.
 
 A worker that needs a key reads it from the environment of its own computer, as a
 command over SSH finds it there. Spool sends no key with a job.
@@ -100,8 +129,9 @@ When two local models suit a job equally well, Spool takes the computer with
 less pressure, or with processors 15 points less busy. It uses samples of the last
 45 seconds and takes none itself while planning.
 
-The sampler sends nothing about names, files, programs or accounts. Clocks have
-to agree within 15 seconds.
+The sampler says whether the computer runs on its battery, and names the model servers it
+knows, such as Ollama, if they hold at least 1 GiB. It sends nothing else about programs,
+and nothing about files or accounts. Clocks have to agree within 15 seconds.
 
 ## When a connection breaks
 

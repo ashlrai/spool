@@ -142,7 +142,8 @@ fn control(app: &AppHandle, action: Control) {
             let token = ws.context("Open a factory first")?.token;
             bridge.handle(&token, Request::Control { action, id: None })?;
             // The menu says so when it opens again.
-            let _ = bridge.handle(&token, Request::Snapshot { refresh: false });
+            let (refresh, since) = (false, u64::MAX);
+            let _ = bridge.handle(&token, Request::Snapshot { refresh, since });
             Ok(())
         });
         if let Err(error) = done

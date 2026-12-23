@@ -19,6 +19,13 @@ import sys
 import tempfile
 import time
 
+
+if not globals().get("READY"):
+    import runpy
+
+    _runtime = runpy.run_path(str(Path(__file__).resolve().with_name("runtime.py")))
+    globals().update((key, _runtime[key]) for key in _runtime if not key.startswith("_"))
+
 LIMIT = 8 * 1024 * 1024
 NAME = re.compile(r"(?!.*\.\.)[a-z0-9][a-z0-9._-]{0,126}")
 PRICE = {"Free": "free", "Low cost": "low", "Med cost": "medium", "High cost": "high"}
@@ -37,9 +44,7 @@ def require(ok):
 
 
 def unique(pairs):
-    data = dict(pairs)
-    require(len(data) == len(pairs))
-    return data
+    return unique_pairs(pairs, lambda: require(False))
 
 
 def parse_plan(text):
@@ -212,10 +217,20 @@ def inventory(included_only=False):
         return report, modern
 
 
+def newest(report, name):
+    """The newest free model of a family. A name without a version is one, such as swe-high."""
+    free = (uid for family in report["families"] for uid in family["tiers"].get("free", []))
+    swe = filter(None, map(SWE.fullmatch, free))
+    same = [m for m in swe if re.sub(r"(-\d{1,3}){1,2}", "", m[0], count=1) == name]
+    return max(same, key=lambda m: (int(m[1]), int(m[2] or 0)))[0] if same else name
+
+
 def permit(uid, preview=None):
+    """The model that may be used now, and how this version of the CLI is started."""
     report, modern = inventory(included_only=True)
+    uid = newest(report, uid)
     require(eligible(report, uid, preview))
-    return modern
+    return uid, modern
 
 
 if __name__ == "__main__":

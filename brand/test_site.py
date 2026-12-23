@@ -12,12 +12,14 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zlib
 from datetime import datetime
 from html.parser import HTMLParser
 from pathlib import Path
 from xml.etree import ElementTree
 
 import logos
+import type as letters
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "release"))
@@ -51,11 +53,30 @@ def git(folder, day, *words):
 ROOM = tempfile.TemporaryDirectory()
 unittest.addModuleCleanup(ROOM.cleanup)
 REPO = Path(ROOM.name).resolve() / "repo"
-for part in ("site", "docs", "skills/spool"):
+for part in ("site", "docs", "skills/spool", "desktop/public/brands"):
     shutil.copytree(ROOT / part, REPO / part, ignore=shutil.ignore_patterns("out"))
-for part in ("README.md", "desktop/src/markdown.mjs"):
+for part in ("README.md", "desktop/src/markdown.mjs", "adapters/agents.json"):
     (REPO / part).parent.mkdir(parents=True, exist_ok=True)
     shutil.copy(ROOT / part, REPO / part)
+RELEASE = json.loads((SITE / "release.json").read_text())
+# One version is not out yet, and there were many before.
+LOG = f"""# Changelog
+
+What is new in each version.
+
+## v99.0.0 (2030-01-01)
+
+Not yet.
+
+## v{RELEASE["version"]} (2026-01-02)
+
+It is better.
+
+### New
+
+- **More.** [How to connect a phone]({CODE.replace("main", "v" + RELEASE["version"])}docs/phone.md)
+""" + "".join(f"\n## v0.0.{n} (2025-01-01)\n\n[Gone]({CODE.replace('main', f'v0.0.{n}')}docs/gone.md).\n" for n in range(40, 0, -1))
+(REPO / "CHANGELOG.md").write_text(LOG)
 
 
 def change(day, name, more, title):
@@ -72,8 +93,8 @@ change(2, "docs/phone.md", "\nOne more line.\n", "Say more")
 git(REPO, 3, "switch", "--quiet", "main")
 git(REPO, 3, "merge", "--quiet", "--no-ff", "--no-edit", "other")
 change(4, "docs/live.md", "\n## Again\n\nFirst.\n\n## Again\n\n[Second](#again-1).\n", "Say it twice\n\nWritten-By: codex")
+DAYS = {"/docs/phone": "2026-01-02", "/docs/live": "2026-01-04"}
 OUT = build(REPO)
-RELEASE = json.loads((SITE / "release.json").read_text())
 
 
 class Page(HTMLParser):
@@ -136,7 +157,9 @@ class Site(unittest.TestCase):
                     self.leads_somewhere(attrs["content"], page)
 
     def test_every_page_says_what_it_is(self):
-        self.assertEqual(len(LISTED), len(list((ROOT / "docs").glob("*.md"))) + 2)
+        # A page of `docs` is here as soon as the index lists it, and `tests/docs.py` asks for that.
+        listed = set(re.findall(r"\]\(([\w-]+)\.md", (ROOT / "docs/README.md").read_text()))
+        self.assertEqual(LISTED.keys(), {"/", "/agents", "/changelog", "/docs", *(f"/docs/{name}" for name in listed)})
         for words in ("title", "about"):
             found = {}
             for address, page in LISTED.items():
@@ -155,6 +178,35 @@ class Site(unittest.TestCase):
         for address, page in LISTED.items():
             self.assertEqual(page.link("canonical"), OURS + address)
 
+    def test_a_link_to_a_page_has_a_picture_with_its_title(self):
+        seen = {}
+        for address, page in LISTED.items():
+            told = {a["property"]: a["content"] for a in page.all("meta") if "property" in a}
+            data = (OUT / told["og:image"].removeprefix(OURS + "/")).read_bytes()
+            self.assertNotIn(data, seen, f"{address} has the picture of {seen.get(data)}")
+            seen[data] = address
+            size = tuple(int.from_bytes(data[at:at + 4], "big") for at in (16, 20))
+            self.assertEqual(size, (int(told["og:image:width"]), int(told["og:image:height"])), address)
+            if address == "/":
+                continue
+            self.assertIn(told["og:image:alt"].partition(", in Spool’s letters")[0].split(" 0.")[0], [
+                *("".join(page.text).split("\n")), "New in Spool"])
+            rest, packed = data[8:], b""
+            while rest:
+                end = 12 + int.from_bytes(rest[:4], "big")
+                packed += rest[8:end - 4] if rest[4:8] == b"IDAT" else b""
+                rest = rest[end:]
+            # One byte for each point: paper, then 85 steps to ink. The title keeps clear of the edges.
+            rows = zlib.decompress(packed)
+            rows = [rows[at + 1:at + 1281] for at in range(0, len(rows), 1281)]
+            inked = [[0 < point <= 85 for point in row] for row in rows]
+            self.assertGreater(sum(map(sum, inked[:430])), 15_000, address)
+            self.assertFalse(any(any(row[:60]) or any(row[1220:]) for row in inked), address)
+            self.assertFalse(any(map(any, [*inked[:50], *inked[430:510]])), address)
+
+    def test_the_pictures_have_the_letters_of_the_font(self):
+        self.assertEqual((SITE / "letters.json").read_text(), letters.sheet())
+
     def test_agents_get_every_page_as_markdown(self):
         lists = (OUT / "llms.txt").read_text()
         full = (OUT / "llms-full.txt").read_text()
@@ -163,7 +215,8 @@ class Site(unittest.TestCase):
             self.assertEqual(twin, "/index.md" if address == "/" else f"{address}.md")
             text = (OUT / twin[1:]).read_text()
             self.assertTrue(text.startswith(f"> Every page of Spool: {OURS}/llms.txt\n\n"), twin)
-            self.assertIn(text.split("\n\n", 1)[1], full)
+            # What was new once is no help with what is there now.
+            self.assertEqual(text.split("\n\n", 1)[1] in full, address != "/changelog", twin)
             if address not in ("/", "/docs"):
                 self.assertIn(f"]({OURS}{twin})", lists)
             self.assertNotIn("<picture>", text)
@@ -184,6 +237,29 @@ class Site(unittest.TestCase):
         for link in re.findall(r"https://[^\s)>\"'`]+", lists):
             self.leads_somewhere(link.rstrip(".,"), HOME)
 
+    def test_the_changelog_has_the_versions_that_are_out(self):
+        page, feed = PAGES["/changelog"], ElementTree.parse(OUT / "changelog.atom").getroot()
+        out = re.findall(r"^## (v[\d.]+) \((.*)\)$", LOG, re.M)
+        while out[0][0] != f"v{RELEASE['version']}":
+            out.pop(0)
+        out = out[:30]
+        self.assertEqual([name for name in page.ids if name[0] == "v"], [version for version, _ in out])
+        self.assertEqual(page.times, [(day, f"{datetime.fromisoformat(day):%B %-d, %Y}") for _, day in out])
+        self.assertIn('<h3>New</h3>', page.source)
+        # A link leads to the page as it is today, or to where it was.
+        self.assertIn('<a href="/docs/phone">How to connect a phone</a>', page.source)
+        self.assertIn(f'<a href="{HUB}/blob/v0.0.40/docs/gone.md">Gone</a>', page.source)
+        name = "{http://www.w3.org/2005/Atom}"
+        rows = [[row.find(name + part) for part in ("id", "title", "updated", "link", "content")] for row in feed.iter(f"{name}entry")]
+        self.assertEqual([(at.text, title.text, updated.text) for at, title, updated, _, _ in rows],
+                         [(f"{OURS}/changelog#{version}", f"Spool {version}", f"{day}T00:00:00Z") for version, day in out])
+        for at, _, _, link, text in rows:
+            self.assertEqual((link.get("href"), text.get("type")), (at.text, "html"))
+            self.assertRegex(text.text, "^\\s*<p>")
+            self.assertNotIn('href="/', text.text)
+        self.assertEqual(feed.find(name + "updated").text, rows[0][2].text)
+        self.assertEqual([a["href"] for a in page.all("link") if a.get("type") == "application/atom+xml"], ["/changelog.atom"])
+
     def test_agents_find_the_skill(self):
         folder = OUT / ".well-known/agent-skills"
         (skill,) = json.loads((folder / "index.json").read_text())["skills"]
@@ -197,8 +273,7 @@ class Site(unittest.TestCase):
         rows = ElementTree.parse(OUT / "sitemap.xml").getroot()
         days = {row[0].text.replace(OURS, ""): row[1].text for row in rows}
         self.assertEqual(days.keys(), LISTED.keys())
-        self.assertEqual({at: day for at, day in days.items() if day != "2026-01-01"},
-                         {"/docs/phone": "2026-01-02", "/docs/live": "2026-01-04"})
+        self.assertEqual({at: day for at, day in days.items() if day != "2026-01-01"}, DAYS)
 
     def test_what_search_engines_read_is_true(self):
         for address, page in LISTED.items():
@@ -208,6 +283,11 @@ class Site(unittest.TestCase):
                 steps = graph["BreadcrumbList"]["itemListElement"]
                 self.assertEqual([step["position"] for step in steps], list(range(1, len(steps) + 1)))
                 self.assertEqual(steps[-1]["item"], OURS + address)
+                article = graph.get("TechArticle")
+                self.assertEqual(article is None, address in ("/docs", "/changelog"), address)
+                if article:
+                    self.assertEqual((article["url"], article["headline"]), (OURS + address, steps[-1]["name"]))
+                    self.assertEqual(article["dateModified"], DAYS.get(address, "2026-01-01"))
                 continue
             app = graph["SoftwareApplication"]
             self.assertEqual((app["softwareVersion"], app["dateModified"]), (RELEASE["version"], RELEASE["date"]))
@@ -234,7 +314,7 @@ class Site(unittest.TestCase):
             self.assertIn(f"  {logo}.svg ", (SITE / "systems/NOTICE.txt").read_text())
         sizes = [round(file["size"] / 1e6) for file in RELEASE["apps"].values()]
         day = datetime.fromisoformat(RELEASE["date"])
-        self.assertIn(f"Version {RELEASE['version']}, {day:%B} {day.day}, {day.year}, {min(sizes)} to {max(sizes)} MB.", text)
+        self.assertIn(f">Version {RELEASE['version']}</a>, {day:%B} {day.day}, {day.year}, {min(sizes)} to {max(sizes)} MB.", text)
 
     def test_the_first_start_is_told_as_it_is(self):
         self.assertIn("then <a href=\"https://support.apple.com/en-us/102445\">Open Anyway</a>", HOME.source)
@@ -307,7 +387,7 @@ class Site(unittest.TestCase):
             done = subprocess.run(["sh", "-c", config["ignoreCommand"]], cwd=REPO / "site", stderr=subprocess.DEVNULL,
                                   env=ENV | {"VERCEL_GIT_PREVIOUS_SHA": before}, check=False)
             self.assertEqual(done.returncode, 0 if skips else 1, before)
-        for name in ("README.md", "docs", "skills", "desktop/src/markdown.mjs"):
+        for name in ("README.md", "CHANGELOG.md", "docs", "skills", "desktop/src/markdown.mjs"):
             self.assertIn(f" ../{name}", config["ignoreCommand"])
 
     def test_nothing_comes_from_another_server(self):
@@ -334,6 +414,19 @@ class Site(unittest.TestCase):
         thread = {a["data-mark"]: a.get("data-thread") for _, a in HOME.tags if "data-mark" in a}
         self.assertEqual(thread["claude"], thread["claude-code"], "Claude is orange, as an agent and as a model")
 
+    def test_every_agent_that_can_join_is_on_the_front_page(self):
+        part = re.search('<section class="any">(.*?)</section>', (OUT / "index.html").read_text(), re.S)[1]
+        rows = re.findall('src="/(marks/[^"]+)"[^>]*>([^<]+)</li>', part)
+        table = [row for row in json.loads((REPO / "adapters/agents.json").read_text()) if row.get("program")]
+        names = {row["program"]: row["name"] for row in reversed(table)}
+        coding = rows[:len(names)]
+        self.assertEqual({name for _, name in coding}, set(names.values()))
+        self.assertEqual(len({mark for mark, _ in coding}), len(names), "two agents have the same mark")
+        for mark, name in rows:
+            self.assertTrue((OUT / mark).is_file(), name)
+        known = {row["program"] for row in table if "kind" not in row or "tried" in row}
+        self.assertIn(f"Of these, {len(known)} have", part)
+
     def test_the_night_says_the_times_it_draws(self):
         times = HOME.times
         self.assertGreater(len(times), 50)
@@ -343,7 +436,8 @@ class Site(unittest.TestCase):
     def test_the_words_are_plain(self):
         for name, text in [(p.name, "".join(p.text)) for p in PAGES.values()] + [("llms.txt", (OUT / "llms.txt").read_text())]:
             # The documentation shows with an arrow where a menu leads.
-            self.assertEqual(re.findall("[\u2013\u2014\u00b7]" if "docs" in name else "[\u2013\u2014\u00b7\u2192]", text), [], name)
+            self.assertEqual(re.findall("[\u2013\u2014\u00b7]" if "docs" in name else "[\u2013\u2014\u00b7\u2192]", text), [],
+                             f"{name}: write a full stop, a comma or a new sentence in place of these")
 
     def test_every_page_installs_it_with_a_line_that_is_tried_everywhere(self):
         tried = {line for system in (newcomer.UNIX, newcomer.WINDOWS) for line in system if "https://" in line}

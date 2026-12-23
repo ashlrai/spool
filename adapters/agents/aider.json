@@ -1,0 +1,23 @@
+{
+  "agent": "aider",
+  "version": "0.86.2",
+  "argv": [
+    "aider",
+    "--model",
+    "openai/qwen2.5-coder-1.5b-instruct",
+    "--message",
+    "Reply with exactly OK",
+    "--yes-always",
+    "--no-git",
+    "--no-auto-commits",
+    "--no-analytics",
+    "--no-show-model-warnings",
+    "--no-check-update"
+  ],
+  "stdout": "Detected dumb terminal, disabling fancy input and pretty output.\n\nAider v0.86.2\nModel: openai/qwen2.5-coder-1.5b-instruct with whole edit format\nGit repo: none\nRepo-map: disabled\n\nOK\nTokens: 595 sent, 1 received.\n",
+  "expect": {
+    "model": "openai/qwen2.5-coder-1.5b-instruct",
+    "said": null,
+    "tokens": null
+  }
+}

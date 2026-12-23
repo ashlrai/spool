@@ -39,7 +39,7 @@ function Kept({host,row,now,busy,disabled,free}:{host:string;row:Machine;now:num
       <div><Host name={host==='local'?null:host}/>
         <small title={absolute(look.observed_at)}>{freed>0?bytes(freed)+' freed':'Measured'} {elapsed(look.observed_at,now).toLowerCase()}</small></div>
       {more>0&&<button className="btn" disabled={disabled} onClick={free}>
-        {busy?<LoaderCircle size={15} className="spin"/>:<BrushCleaning size={15}/>}{busy?'Freeing…':'Free '+bytes(more)}</button>}
+        {busy?<LoaderCircle size={16} className="spin"/>:<BrushCleaning size={16}/>}{busy?'Freeing…':'Free '+bytes(more)}</button>}
     </div>
     {rows.length>0&&<table aria-label={'Storage of '+hostName(host)}>
       <thead><tr><th>What</th><th>Size</th><th>Can go</th><th title={absolute(since??null)}>{since&&'Since '+elapsed(since,now)}</th></tr></thead>
@@ -72,12 +72,12 @@ export function Storage({app,poolHash}:{app:App;poolHash:string}){
     <div className="sectionHead">
       <h2>Storage</h2>
       {trusted?<button className="btn" disabled={!!busy} onClick={()=>void run()}>
-        {busy==='all'?<LoaderCircle className="spin" size={15}/>:<ScanSearch size={15}/>}
+        {busy==='all'?<LoaderCircle className="spin" size={16}/>:<ScanSearch size={16}/>}
         {busy==='all'?'Measuring…':machines?'Measure again':'Measure storage'}
       </button>:<button className="btn" onClick={app.requireTrust}>Review access</button>}
     </div>
     <p className="caption">What nobody needs any more and what can be made again. A shift frees it by itself when space gets short.</p>
-    {error&&<p className="computeWarning" role="alert"><AlertCircle size={15}/>{error}</p>}
+    {error&&<p className="computeWarning" role="alert"><AlertCircle size={16}/>{error}</p>}
     {trusted&&machines&&<div className="storageMachines" aria-live="polite">
       {Object.entries(machines).sort(([a],[b])=>a==='local'?-1:b==='local'?1:a.localeCompare(b)).map(([host,row])=>
         <Kept key={host} host={host} row={row} now={app.now} busy={busy===host} disabled={!!busy} free={()=>void run(host)}/>)}

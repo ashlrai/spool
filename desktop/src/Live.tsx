@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
-import { ArrowRight, Check, CircleSlash, Coffee, MessageSquarePlus, MessageSquareText, Pause, Radio, Unplug, X } from 'lucide-react'
-import { absolute, duration, jobName, runJob, runName, time, workerName } from './model'
+import { AppWindow, ArrowRight, Check, CircleSlash, Coffee, MessageSquarePlus, MessageSquareText, Pause, Radio, Unplug, X } from 'lucide-react'
+import { absolute, duration, jobName, runJob, runName, time, usd, workerName } from './model'
+import { useLasting } from './lasting'
 import type { AtWork } from './inventory'
+import { short, spent } from './Spend'
 import { openTrace } from './Trace'
 import { AgentLabel, Empty, JobName, Spin, useWidth, WorkerLabel } from './ui'
 import './live.css'
@@ -92,13 +94,17 @@ const clock=(seconds:number)=>{
   const n=Math.max(0,Math.floor(seconds)), two=(n:number)=>String(n).padStart(2,'0'), m=Math.floor(n/60)
   return (m<60?m:Math.floor(m/60)+':'+two(m%60))+':'+two(n%60)
 }
+/** What its tool told until now. */
+const sum=(c?:Partial<ActivityCall>|null)=>c?.micro_usd?usd(c.micro_usd):c?.tokens?short(c.tokens)+' tokens':''
 const took=(c:ActivityCall)=>c.elapsed_ms!=null&&c.elapsed_ms<60_000?(c.elapsed_ms/1000).toFixed(1)+'s':duration((c.end??c.start)-c.start)
 
+/** What the agents of a job do. Between two calls its checks run. */
+export const doing=(call?:Pick<ActivityCall,'role'>|null)=>!call?'checks':call.role==='reader'?'reviews':'writes'
 /** An agent at work: on what and for how long. It opens the steps, and beside it is the way to steer.
  * Between two calls the checks of its job run. */
-function NowCall({app,run,worker,call,since,took,children}:{app:App;run:Pick<ActivityRun,'run'|'job'>;worker:string;call?:Pick<ActivityCall,'role'|'step'>;since:number;took:string;children?:React.ReactNode}){
+function NowCall({app,run,worker,call,since,took,children}:{app:App;run:Pick<ActivityRun,'run'|'job'>;worker:string;call?:Pick<ActivityCall,'role'|'step'>&Partial<ActivityCall>;since:number;took:string;children?:React.ReactNode}){
   const id=runJob(run.run), name=jobName(id), attempt=call&&call.step>1?', attempt '+call.step:''
-  const does=!call?'checks':call.role==='reader'?'reviews':children?'writes':''
+  const does=[children||call?.role!=='writer'?doing(call):'',sum(call)].filter(Boolean).join(', ')
   return <><button className="nowCall" title={id+attempt} aria-label={[workerName(worker),name+attempt,does,took].filter(Boolean).join(', ')+'. Show its steps'}
       onClick={()=>openTrace(app,run.run,call&&{worker,step:call.step,start:since})}>
       {children}<span className="nowJob"><JobName id={id}/>{does&&<small>{does}</small>}</span><time>{took}</time></button>
@@ -111,8 +117,8 @@ function Hands({app,data}:{app:App;data:Activity}){
   const stopped=data.hands_stopped
   const used=new Set(data.runs.filter(r=>r.calls.some(c=>c.outcome==='working'&&c.start<=(r.hands?.at??0))).map(r=>r.hands!.app))
   if(!stopped&&!used.size)return null
-  return <p className="handsNow">{stopped?'Agents can’t use apps, because you stopped it.':'Working in the background with '+new Intl.ListFormat('en').format(used)+'.'}
-    <button className="btn" onClick={()=>void app.control(stopped?'handsResume':'handsStop')}>{stopped?'Allow apps again':'Stop using apps'}</button></p>
+  return <p className="markLine"><AppWindow size={16}/><span>{stopped?'Agents can’t use apps, because you stopped it.':'Working in the background with '+new Intl.ListFormat('en').format(used)+'.'}</span>
+    <span className="push"/><button className="btn" onClick={()=>void app.control(stopped?'handsResume':'handsStop')}>{stopped?'Allow apps again':'Stop using apps'}</button></p>
 }
 
 const FEW=6
@@ -124,12 +130,12 @@ export function WorkingNow({app,all}:{app:App;all:AtWork}){
   const used=useRef<number[]>([]).current, open=all.slice(0,FEW)
   open.forEach((_,i)=>{used[i]=app.now})
   const places=used.filter(at=>at>app.now-120).length
-  return <>{data&&<Hands app={app} data={data}/>}
-    <section aria-label="Working now"><div className="sectionHead"><h2>Working now</h2>{all.length>FEW&&<span className="secondary">{FEW} of {all.length}</span>}<span className="push"/>
+  return <section aria-label="Working now"><div className="sectionHead"><h2>Working now</h2>{all.length>FEW&&<span className="secondary">{FEW} of {all.length}</span>}<span className="push"/>
       <button className="link" aria-label="View all in Live" onClick={()=>app.navigate('live')}>View all</button></div>
       <ul className="nowList">{open.map(({key,row,job,since})=><li key={key}><NowCall app={app} run={{run:job.run,job:job.id}} worker={row.worker!} call={job.calling} since={since} took={duration(app.now-since)}><AgentLabel id={row.worker!}/></NowCall></li>)}
         {Array.from({length:Math.max(0,places-open.length)},(_,i)=><li key={i} aria-hidden/>)}</ul>
-      {!places&&<p className="caption">No agent has a call right now.</p>}</section></>
+      {!places&&<p className="caption">No agent has a call right now.</p>}
+      {data&&<Hands app={app} data={data}/>}</section>
 }
 
 function Lanes({app,data,minutes}:{app:App;data:Activity;minutes:number}){
@@ -190,6 +196,7 @@ function Lanes({app,data,minutes}:{app:App;data:Activity;minutes:number}){
         <b>{tip.item.end==null?clock(now-tip.item.start):took(tip.item)}</b> {kinds[tip.item.kind].label}
         <span>{workerName(tip.item.worker)} {tip.item.role==='reader'?'reviewing':'writing'} {nameOf(tip.item.run)}, attempt {tip.item.step}</span>
         <span>{time(tip.item.start)}{tip.item.notes>0&&', with '+(tip.item.notes===1?'your note':tip.item.notes+' notes')}</span>
+        {spent([tip.item])&&<span>{spent([tip.item])}</span>}
       </div>}
     </div>
     <ul className="laneNow" aria-label="Working now">{open.map(({item,top})=><li key={keyOf(item)} style={{top}}><NowCall app={app} run={item.run} worker={item.worker} call={item} since={item.start} took={clock(now-item.start)}/></li>)}</ul></div>
@@ -245,12 +252,12 @@ function AwakeChip({awake}:{awake?:Awake}){
 }
 
 export function Live({app}:{app:App}){
-  const [minutes,setMinutes]=useState<number>(60)
-  const [more,setMore]=useState(false)
+  const [minutes,setMinutes]=useLasting<number>('live.minutes',60)
+  const [more,setMore]=useLasting('live.more',false)
   const {data,failure}=useActivity(app,minutes)
   const lines=useMemo(()=>data?story(data):[],[data])
   const working=data?data.runs.reduce((n,r)=>n+r.calls.filter(c=>c.outcome==='working').length,0):0
-  const calls=data?data.runs.reduce((n,r)=>n+r.calls.length,0):0
+  const all=data?data.runs.flatMap(r=>r.calls):[], calls=all.length, cost=spent(all)
   return <div className="view liveView">
     <div className="intro"><div><h1>Live</h1><p role="status">{!data?failure?'No reading yet.':'Reading recent work…':working?(working===1?'1 agent is':working+' agents are')+' working now':
       app.snapshot?.queue.consumer_active?'The queue is open. No agent has a call right now.':'Nothing is running.'}</p></div>
@@ -258,7 +265,7 @@ export function Live({app}:{app:App}){
     {failure&&<div className="errorBox" role="alert">{failure} Spool keeps trying.{data&&' Below is the last reading.'}</div>}
     {!data?!failure&&<Spin text="Reading recent work…"/>:<>
       <Hands app={app} data={data}/>
-      <section><div className="sectionHead"><h2>Agents</h2><span className="secondary">{calls===1?'1 call':calls+' calls'}</span><span className="push"/>
+      <section><div className="sectionHead"><h2>Agents</h2><span className="secondary">{calls===1?'1 call':calls+' calls'}{cost&&', '+cost}</span><span className="push"/>
         <div className="segmented" role="group" aria-label="Time range">{spans.map(m=><button key={m} aria-pressed={minutes===m} onClick={()=>setMinutes(m)}>{spanName(m)}</button>)}</div></div>
         {calls?<div className="lanePanel"><Lanes key={minutes} app={app} data={data} minutes={minutes}/><Legend data={data}/></div>:
           <Empty icon={Radio} title={'No agent calls in '+inLast(minutes)} body="Run the queue and every call appears here as it happens. Open one to steer it."/>}

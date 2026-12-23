@@ -98,7 +98,9 @@ FIX = 'pathlib.Path("sum.py").write_text("a + b\\n")\n'
 
 
 @unittest.skipIf(os.name == "nt" or MAC and not FENCE, "needs macOS or Linux, and no fence starts inside another")
-class AnyAgentTests(unittest.TestCase):
+class Desk(unittest.TestCase):
+    """A home, a project and two agents, for the tests here and in test_agents.py."""
+
     def setUp(self):
         room = tempfile.TemporaryDirectory(dir="/var/tmp")  # Bubblewrap gives a program a /tmp of its own.
         self.addCleanup(room.cleanup)
@@ -127,13 +129,16 @@ class AnyAgentTests(unittest.TestCase):
             input=json.dumps({**BASE, "goal": f"Fix it. DO:{do}\nEND", **request}), env=env, capture_output=True, text=True,
             timeout=150, start_new_session=True)
 
-    def work(self, do, **more):
-        done = self.worker(do=do, **more)
-        self.steps = [json.loads(line) for line in done.stderr.splitlines() if line.startswith("{")]
+    def work(self, do, words=(), **more):
+        done = self.worker(*words, do=do, **more)
+        rows = [json.loads(line) for line in done.stderr.splitlines() if line.startswith("{")]
+        self.steps, self.used = [row for row in rows if "n" in row], [row["used"] for row in rows if "used" in row]
         seen = self.kept / "seen.json"
         self.seen = json.loads(seen.read_text()) if seen.exists() else None
         return done.returncode, json.loads(done.stdout)
 
+
+class AnyAgentTests(Desk):
     def test_from_the_request_to_a_proposal(self):
         code, reply = self.work(FIX + """
 pathlib.Path("tool.py").write_text("x")
@@ -145,7 +150,8 @@ update("something_new", more=1)
         self.assertEqual((code, reply), (0, {"brief": brief, "edits": {"sum.py": "a + b\n"}}))
         start, session, turn = self.seen["heard"][:3]
         self.assertEqual(start["params"]["protocolVersion"], 1)
-        self.assertEqual(start["params"]["clientCapabilities"], {"fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False})
+        self.assertEqual(start["params"]["clientCapabilities"], {
+            "fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False, "session": {"tokenUsage": {}}})
         # The agent works in the copy, and Spool gives it no connectors.
         self.assertEqual(session["params"], {"cwd": self.seen["cwd"], "mcpServers": []})
         self.assertIn("- sum.py", turn["params"]["prompt"][0]["text"])
@@ -225,6 +231,21 @@ update("tool_call", toolCallId="6", title="PRIVATE", kind="think", rawInput="PRI
         self.assertTrue(all("end" in step for step in last.values()))
         self.assertLess(last[2]["at"] - last[1]["end"], 200)  # It waited until the first thought.
 
+    def test_it_tells_what_each_of_its_answers_used(self):
+        first = dict(totalTokens=21000, inputTokens=18000, outputTokens=3000, cachedReadTokens=12000, thoughtTokens=500)
+        answers = f"""
+update("token_usage", model="model-1", usage={first})
+update("token_usage", model="model-1", usage=dict(inputTokens=1000, outputTokens=10, cachedReadTokens=600, cachedWriteTokens=300))
+update("token_usage", model="model-2", usage=dict(inputTokens=5, cachedReadTokens=9, outputTokens=5))
+update("token_usage", model="model-3", usage="much")
+"""
+        one = dict(model="model-1", input=6100, cached=12600, written=300, output=3010, thinking=500)
+        code, reply = self.work(answers + FIX)
+        self.assertEqual((code, reply["tokens"], self.used[-1]), (0, 22024, [one, dict(model="model-2", input=0, cached=9, output=5)]))
+        # It is as much when the agent gives up afterwards.
+        code, reply = self.work(answers + "sys.exit()")
+        self.assertEqual((code, self.used[-1][0]), (68, one))
+
     def test_every_ending_is_told_and_leaves_nothing(self):
         cases = {
             "signed out": ("", "the agent is not signed in"),
@@ -242,7 +263,7 @@ update("tool_call", toolCallId="6", title="PRIVATE", kind="think", rawInput="PRI
                 # An agent that has ended must not be waited for until the time is up.
                 done = copy.worker("--timeout", "4" if name == "no answer" else "120", do="leave()\n" + do, program=("agent", name))
                 said = "".join(line for line in done.stderr.splitlines() if not line.startswith("{"))
-                stage = "deadline" if name == "no answer" else "transport"
+                stage = {"no answer": "deadline", "signed out": "signed_out"}.get(name, "transport")
                 copy.assertEqual((done.returncode, json.loads(done.stdout), said),
                                  (68, {"version": 1, "status": "worker_stopped", "stage": stage}, reason))
                 if FENCE and name != "newer":
@@ -312,7 +333,8 @@ update("tool_call", toolCallId="6", title="PRIVATE", kind="think", rawInput="PRI
             (["acp"], "need the agent after --"),
             (["codex", "--", "agent"], "need the agent after --"),
             (["codex", "--keep", ".agent"], "--keep needs"),
-            (["acp", "--model", "m", "--", "agent"], "the agent's own words"),
+            (["acp", "--model", "m", "--", "agent"], "from its own words"),
+            (["acp", "--effort", "high", "--", "agent"], "needs an agent that takes one"),
             (["acp", "--keep", ".", "--", "agent"], "not the home folder"),
         ):
             with self.subTest(words):

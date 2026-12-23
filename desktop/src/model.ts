@@ -1,8 +1,12 @@
+import agents from '../../adapters/agents.json' with { type:'json' }
 import names from './labels.json' with { type:'json' }
 import type { ExecutionTarget, Job, Page, Reading, Snapshot, Uses, Worker } from './types'
 
-// The item in the menu bar reads the same file, so both use the same names.
-const {workers:providers,meters:labels}: Record<string,Record<string,string>> = names
+// The item in the menu bar reads the same files, so both use the same names.
+/** What the agents are called that `--connect` takes with nothing but a project. */
+export const connectable=Object.fromEntries(agents.flatMap(a=>'kind' in a?[[a.id,a.name]]:[])) as Record<string,string>
+const {meters:labels,...own}: Record<string,Record<string,string>> = names
+const providers={...own.workers,...connectable}
 // Characters that turn the text direction can make a line read as something else.
 export function plain(text:string){return text.replace(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g,'\ufffd')}
 /** The exact arguments, with quotes where the parts would not be clear. */
@@ -22,7 +26,7 @@ export function worksWith(id:string,account?:string|null){
   const uses=usesOf(id),own=workerName(id)
   return uses?.title??(!uses?own:account?.startsWith(own)?uses.name:own+', model not known yet')
 }
-/** The name of an agent in its pool. Several of one kind say which they are: "devin-air" is Devin · Air, and "studio-qwen" is Qwen · Studio. */
+/** The name of a tool, a maker or a group, and of an agent in its pool. Several of one kind say which they are: "devin-air" is Devin · Air, and "studio-qwen" is Qwen · Studio. */
 export function ownName(id:string){
   if(Object.hasOwn(providers,id))return providers[id]
   const words=id.split('-'),of=(kind:string,own:string[])=>own.join('')&&Object.hasOwn(providers,kind)&&providers[kind]+' · '+pretty(own.join('-'))
@@ -58,6 +62,11 @@ export const runJob=(run:string)=>run.startsWith('q-')?run.slice(2):run.startsWi
 export const runName=(run:string)=>jobTitle(runJob(run))
 export function formatNum(n:number){return n.toLocaleString('en-US')}
 export function count(n:number,noun:string,many=noun+'s'){return formatNum(n)+' '+(n===1?noun:many)}
+/** Dollars, with cents only where they matter. The engine counts in millionths. */
+export function usd(micro:number){
+  const n=micro/1e6, digits=n>=100||!n?0:2
+  return n>0&&n<.01?'<$0.01':'$'+n.toLocaleString('en-US',{minimumFractionDigits:digits,maximumFractionDigits:digits})
+}
 export function duration(seconds:number):string{
   const n=Math.max(0,Math.floor(seconds))
   if(n>=86400)return Math.floor(n/86400)+'d '+Math.floor(n%86400/3600)+'h'
@@ -75,7 +84,12 @@ export function ms(n:number|null){
 }
 export function elapsed(at:number,now:number){return now-at<5?'Just now':duration(now-at)+' ago'}
 export function absolute(at:number|null){return at ? new Date(at*1000).toLocaleString():'Unknown'}
-export function time(at:number){return new Date(at*1000).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})}
+/** Says many times of day. Making this takes as long as using it a hundred times. */
+export function clock(){
+  const {format}=new Intl.DateTimeFormat([],{hour:'2-digit',minute:'2-digit'})
+  return (at:number)=>format(at*1000)
+}
+export const time=(at:number)=>clock()(at)
 export function until(at:number|null,now:number){return at==null?'—':at<=now?'Due':duration(at-now)}
 export function readingValid(r:Reading,now:number){
   return !r.error&&!r.expired&&[r.valid_until,r.reset_at,r.expires_at].every(t=>t==null || t>now)
@@ -102,11 +116,18 @@ export function sortedWindows(s:Snapshot,now:number){
 export function currentJobs(s:Snapshot){
   return s.queue.jobs.filter(j=>j.pool_sha256===s.pool_sha256)
 }
+const found=new WeakMap<Snapshot,Job[]>()
+/** Every agent asks for them, so thousands of jobs are looked through once for each snapshot. */
+function runningJobs(s:Snapshot){
+  const jobs=found.get(s)??currentJobs(s).filter(j=>j.status==='running')
+  found.set(s,jobs)
+  return jobs
+}
 /** The jobs an agent works on. An open call names its agents. Between calls, while checks run,
  * a job still belongs to its last writer, or to the one its route starts with. */
 export function jobsOf(s:Snapshot,id:string){
-  return currentJobs(s).filter(j=>j.status==='running'&&(j.calling?j.calling.workers.includes(id):
-    j.writer===id||(!j.writer&&j.action&&s.actions[j.action]?.writer===id)))
+  return runningJobs(s).filter(j=>j.calling?j.calling.workers.includes(id):
+    j.writer===id||(!j.writer&&j.action&&s.actions[j.action]?.writer===id))
 }
 export function recent(rows:Job[]){return [...rows].sort((a,b)=>b.updated_at-a.updated_at||b.submitted_ns-a.submitted_ns)}
 /** Jobs in these states came to an end and have a result. */
@@ -126,7 +147,7 @@ export const running=(s:Snapshot)=>s.queue.consumer_active||!!s.queue.kept
 export const failing=({queue:q}:Snapshot)=>q.consumer_active?null:q.kept?.error
 /** Nobody takes a job whose pool changed after it was added. */
 export const outdated=(s:Snapshot,j:Job)=>j.pool_sha256!==s.pool_sha256&&[...waits,'held'].includes(j.status)
-/** Whether a person has to settle this job, as needsYou counts them. */
+/** Whether a person has to settle this job. */
 export const toReview=(s:Snapshot,j:Job)=>j.status==='held'||outdated(s,j)
 const answers:Record<string,string>={
   no_new_change:'The last answer was the earlier change again, or none.',
@@ -138,11 +159,14 @@ export function jobSays(s:Snapshot,j:Job){
   const {paused}=s.queue,on=running(s)
   const again=paused?'It goes on when you allow new work.':on?'It goes on by itself.':'It goes on when you run the queue.'
   switch(j.status){
-    case 'queued':return j.why?named(j.why,s):paused?'It starts when you allow new work.':on?'It waits for its turn.':'It starts when you run the queue.'
+    case 'queued':return paused?'It starts when you allow new work.':!on?'It starts when you run the queue.':j.why?named(j.why,s):'It waits for its turn.'
     case 'paused':return (j.reason==='checkpoint_requested'?'You stopped the queue. ':'No account has room for it now. ')+again
     case 'blocked':return j.reason==='disk_full'?'The computers that could take it have no space left. It goes on once there is room.'
+      :j.reason==='no_agent_allowed'?'Nobody who is on may do it. Home says what would help.'
+      :j.reason==='signed_out'?'An agent that could take it is signed out. Sign in to it again under Connections.'
       :'No agent may or can take it now. Resources says what each one waits for.'
-    case 'held':return j.reason==='input_changed'?'A file it names changed after it was added. Put it back and try again, or cancel this job and add it anew.'
+    case 'held':return j.reason==='asked'?'Its agent asked you something. Answer on Home, and it goes on.'
+      :j.reason==='input_changed'?'A file it names changed after it was added. Put it back and try again, or cancel this job and add it anew.'
       :'The check itself broke. Repair it, then try again.'
     case 'uncertain':return 'An agent call broke off'+(j.pending?', and the agent may still work. ':'. ')+(j.pending&&!j.until?'':
       on&&!paused&&(j.until??0)>s.as_of?'It goes on by itself in '+until(j.until!,s.as_of)+' at the latest.':again)
@@ -155,9 +179,28 @@ export function jobSays(s:Snapshot,j:Job){
   }
   return ''
 }
-/** Why it does not go on, for a list. */
-export function jobWaits(s:Snapshot,j:Job){
-  return toReview(s,j)||waits.includes(j.status)&&(j.status!=='queued'||j.why)?jobSays(s,j).replace(/\. .*/,'.'):''
+/** Why jobs wait, as it follows "3 wait". For the one agent they wait for it also says when that should have the first one done. */
+export type Wait={says:string;worker?:string;first?:{seconds:number;text:string};jobs:Job[]}
+function waitsFor(s:Snapshot,j:Job):Omit<Wait,'jobs'>{
+  switch(j.status){
+    case 'paused':return {says:j.reason==='checkpoint_requested'?'since you stopped the queue':'for room on an account'}
+    case 'blocked':return {says:j.reason==='disk_full'?'for space on a computer':j.reason==='signed_out'?'for you to sign in':'for an agent that may do this work'}
+    case 'uncertain':return {says:'since a call broke off'}
+    case 'interrupted':return {says:'since the queue stopped in the middle'}
+  }
+  if(s.queue.paused||!running(s))return {says:s.queue.paused?'until you allow new work':'until the queue runs'}
+  const [,id,text,n,unit]=/^Waits for ([\w-]+), .*? in about ((\d+) (\w+))/.exec(j.why??'')??[], worker=s.actions[id]?.writer??id
+  return id?{says:'for '+workerName(worker),worker,first:{text,seconds:unit==='min'?+n*60:unit==='s'?+n:0}}:{says:j.why?.startsWith('Everyone')?'for a free agent':'in line'}
+}
+/** The jobs that go on by themselves, by what they wait for: the most first, and among each the next one first. */
+export function waiting(s:Snapshot,jobs:Job[]):Wait[]{
+  const all=new Map<string,Wait>()
+  for(const j of jobs.filter(j=>waits.includes(j.status)&&!toReview(s,j)).sort((a,b)=>b.priority-a.priority||a.submitted_ns-b.submitted_ns)){
+    const why=waitsFor(s,j),wait=all.get(why.says)??{...why,jobs:[]}
+    if(why.first&&why.first.seconds<wait.first!.seconds)wait.first=why.first
+    wait.jobs.push(j);all.set(wait.says,wait)
+  }
+  return [...all.values()].sort((a,b)=>b.jobs.length-a.jobs.length)
 }
 /** The name of a model. One that is a folder on this computer is called like that folder. */
 export function modelName(id:string){
@@ -220,15 +263,8 @@ export const tones:Record<Mode,string>={working:'blue',ready:'good',busy:'dim',u
 const states:Record<string,Mode>={Working:'working',Busy:'busy',Ready:'ready','Not checked':'unread',Limited:'limited','Needs sign-in':'signin',Configured:'idle','Needs all-in':'off','Not allowed':'off',Disabled:'off',Off:'off'}
 export const modeOf=(state:string):Mode=>states[state]??'look'
 export const agentColor=(state:string)=>tones[modeOf(state)]
-/** What only a person can settle: jobs to review and tools to sign in to. A job
- * whose call broke off is not among them, as it goes on by itself. */
-export function needsYou(s:Snapshot){
-  const {counts:c,unreadable,other_pool_pending}=s.queue
-  return {jobs:(c.held??0)+unreadable+other_pool_pending,
-    signIn:Object.keys(s.workers).filter(id=>workerState(s,id,s.workers[id])==='Needs sign-in')}
-}
-/** What is going on, in a few words. What needs a person comes first. */
-export const headline=(agents:number,needs:number,atWork:number)=>!agents?'No agents yet':needs?formatNum(needs)+(needs===1?' needs you':' need you'):atWork?formatNum(atWork)+' at work':'All at rest'
+/** What is going on, in a few words. */
+export const headline=(agents:number,atWork:number)=>!agents?'No agents yet':atWork?formatNum(atWork)+' at work':'All at rest'
 /** Jobs that start or go on once the queue gets to them. */
 export const waitingJobs=(s:Snapshot)=>waits.reduce((n,state)=>n+(s.queue.counts[state]??0),0)
 export function soloWriters(s:Snapshot){
@@ -248,4 +284,4 @@ export function nextStatus(s:Snapshot){
   return q.stopping?'Draining':q.paused?'Paused':failing(s)?'Failing':running(s)?(q.counts.running?'Working':'Listening'):'Idle'
 }
 export const views:Record<Page,string> = { overview:'Home', live:'Live', queue:'Queue', changes:'Changes', agents:'Everything', usage:'Usage', models:'Models', compute:'Compute', integrations:'Connections',
-  routes:'Routes', memory:'Shared memory', network:'Network', analytics:'Analytics', improve:'Improve', updates:'Updates', community:'Contribute' }
+  routes:'Routes', memory:'Shared memory', network:'Network', analytics:'Analytics', spend:'Spend', improve:'Improve', updates:'Updates', community:'Contribute' }

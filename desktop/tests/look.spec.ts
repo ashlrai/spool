@@ -1,5 +1,6 @@
 import { type Page } from '@playwright/test'
 import { expect, home, test, visit } from './app'
+import { demo } from './demo'
 import { headline, jobName, jobNumber, jobTitle, revisionId } from '../src/model'
 import type { Job, Operation, Reading, Snapshot, Worker } from '../src/types'
 
@@ -14,9 +15,17 @@ const reading=(bps:number)=>({kind:'observed',limit:10000,remaining:bps,used:100
 const job=(id:string,worker:string,calling=true)=>({id,run:'q-'+id,pool_sha256:'b'.repeat(64),status:'running',writer:worker,units:1,handoffs:0,priority:0,updated_at:now-60,submitted_ns:0,
   calling:calling?{workers:[worker],role:'writer',step:2,at:now-60}:null}) as unknown as Job
 
+/** How often a list was drawn, as it asks for dates each time. */
+async function countDates(page:Page){
+  await page.addInitScript(()=>{
+    const w=window as unknown as {drawn:number},say=Date.prototype.toLocaleString
+    w.drawn=0;Date.prototype.toLocaleString=function(...how:[]){w.drawn++;return say.apply(this,how)}
+  })
+  return ()=>page.evaluate(()=>(window as unknown as {drawn:number}).drawn)
+}
 /** Starts the app on this fleet. What it returns is what the page asked so far. */
 async function boot(page:Page,change:(s:Snapshot)=>void=()=>{},theme='light'){
-  const asked:string[]=[]
+  const asked:Operation[]=[]
   const snapshot={pool_sha256:'b'.repeat(64),as_of:now,all_in:true,live:false,status:'ok',message:'',next:'',pending_reservations:0,
     model_sources:[],recovery_windows:[],collectors:{},disabled_workers:{},mix:{calls:{}},actions:{},eligible_actions:{},groups:{},
     windows:{'claude-week':reading(5400),'codex-primary':reading(0)},
@@ -26,12 +35,12 @@ async function boot(page:Page,change:(s:Snapshot)=>void=()=>{},theme='light'){
   change(snapshot)
   await page.exposeFunction('lookFixture',(frame:{request:Operation})=>{
     const r=frame.request
-    asked.push(r.op)
+    asked.push(r)
     if(r.op==='bootstrap')return {name:'Demo factory',file:'/test/pool.json',token:'a'.repeat(64),access:{trusted:true,allIn:true,autoRefresh:false,rolling:[]}}
     if(r.op==='catalog')return {open:0,covered:0,challenges:[]}
     if(r.op==='history')return {turns:[],unreadable:0}
     if(r.op==='activity')return {as_of:now,since:0,runs:[],unreadable:0,truncated:false,hands_stopped:false}
-    if(r.op==='snapshot')return snapshot
+    if(r.op==='snapshot')return {...snapshot,queue:{...snapshot.queue,jobs:snapshot.queue.jobs.filter(j=>!['verified','failed'].includes(j.status)||j.updated_at>=(r.since??0))}}
     if(r.op==='trace')return []
     return null
   })
@@ -42,7 +51,7 @@ async function boot(page:Page,change:(s:Snapshot)=>void=()=>{},theme='light'){
   },theme)
   await page.goto('/')
   await expect(home(page)).toBeVisible()
-  return {snapshot,times:(op:string)=>asked.filter(x=>x===op).length}
+  return {snapshot,asked,times:(op:string)=>asked.filter(x=>x.op===op).length}
 }
 const beads=(page:Page)=>home(page).getByRole('button')
 const beside=(page:Page)=>page.getByRole('list',{name:'Agents beside it'}).getByRole('button')
@@ -155,30 +164,43 @@ test('the thread has the dye of the name by day, and at night it is darker than 
   for(const shade of ['','dim'])expect(await dye('dark',shade)).toEqual(['rgb(90, 104, 221) 1','rgb(90, 104, 221) 0.42','rgb(90, 104, 221) 1'])
 })
 
-test('more agents than the loop has room for are counted, and the rest are in Live',async({page})=>{
-  await boot(page,s=>{s.queue.jobs=Array.from({length:30},(_,i)=>job('job-'+i,['claude','grok','codex'][i%3]))})
-  await expect(beads(page)).toHaveCount(17)
-  const boxes=await beads(page).evaluateAll(all=>all.map(b=>b.getBoundingClientRect()).map(r=>[r.x+r.width/2,r.y+r.height/2,r.width]))
+test('jobs that can be told apart are a bead each, and more are one bead for each mark with their number',async({page})=>{
+  const jobs=(n:number,of=['claude','grok','codex'])=>Array.from({length:n},(_,i)=>job('job-'+i,of[i%of.length]))
+  const {snapshot:s}=await boot(page,s=>{s.queue.jobs=jobs(11)})
+  const next=async(all:Job[])=>{s.queue.jobs=all;await page.getByRole('button',{name:'Refresh usage and probes'}).click()}
+  await expect(beads(page)).toHaveCount(11)
   // No two of them cover each other.
+  const boxes=await beads(page).evaluateAll(all=>all.map(b=>b.getBoundingClientRect()).map(r=>[r.x+r.width/2,r.y+r.height/2,r.width]))
   for(const [i,[x,y,wide]] of boxes.entries())for(const [u,v] of boxes.slice(i+1))expect(Math.hypot(x-u,y-v)).toBeGreaterThan(wide*.8)
-  await page.getByRole('button',{name:'+14',exact:true}).click()
+  await next(jobs(13))
+  await expect(beads(page)).toHaveText(['5','4','4'])
+  await expect(beads(page).first()).toHaveAccessibleName('Claude: 5 jobs. Show them in Live')
+  // A few less do not split them again at once.
+  await next(jobs(8))
+  await expect(beads(page)).toHaveText(['3','3','2'])
+  await next(jobs(7))
+  await expect(beads(page)).toHaveCount(7)
+  // Where even the marks are too many, the last bead counts the rest.
+  const many=Array.from({length:14},(_,i)=>'server-'+i)
+  for(const id of many)s.workers[id]=agent(id)
+  await next(jobs(14,many))
+  await expect(beads(page)).toHaveCount(11)
+  await page.getByRole('button',{name:'+4',exact:true}).click()
   await expect(page.getByRole('heading',{name:'Live',exact:true,level:1})).toBeVisible()
 })
 
-test('the headline says what goes on, and what needs a person comes first and leads there',async({page})=>{
-  expect([headline(0,3,2),headline(9,1,2),headline(9,3,2),headline(9,0,12),headline(9,0,0)]).toEqual(['No agents yet','1 needs you','3 need you','12 at work','All at rest'])
+test('the headline says what goes on, and gives its place to what needs a person',async({page})=>{
+  expect([headline(0,2),headline(9,12),headline(9,0)]).toEqual(['No agents yet','12 at work','All at rest'])
   const {snapshot:s}=await boot(page), title=page.getByRole('heading',{level:1})
   await expect(title).toHaveText('3 at work')
   // One agent has two of the three jobs.
   await expect(page.getByText('4 agents on 1 computer. 2 working on 3 jobs, 2 ready.')).toBeVisible()
-  await expect(title.getByRole('button')).toHaveCount(0)
-  s.queue.jobs.push({...job('odd-check','claude',false),status:'held'})
-  s.queue.counts.held=1
-  s.workers.codex.signed_out=true
+  await expect(page.getByText('Nothing needs you.')).toBeVisible()
+  s.inbox={done:[],always:[],entries:[{id:'held-odd-check',kind:'held',job:'odd-check',ask:'Try this job again?',why:'The check itself broke.',waiting:1,
+    answers:[{id:'retry',label:'Try again',away:true}]}]}
   await page.getByRole('button',{name:'Refresh usage and probes'}).click()
-  await expect(title).toHaveText('2 need you')
-  await title.getByRole('button').click()
-  await expect(page.locator('table.jobs tbody tr')).toHaveText([/^odd-check/])
+  await expect(title).toHaveText('Try this job again?')
+  await expect(page.getByText('Nothing needs you.')).toHaveCount(0)
 })
 
 test('a job of the loop reads as its kind and its area, and its ID stays in reach',async({page})=>{
@@ -208,6 +230,22 @@ test('a job of the loop reads as its kind and its area, and its ID stays in reac
   await expect(page.getByRole('dialog',{name:'Judge work 1950'})).toBeVisible()
 })
 
+test('only a worker goes by its model, and a tool or a member of the team by its own name',async({page})=>{
+  await demo(page)
+  // This factory has a worker called codex, and one called devin.
+  const main=page.locator('main'),models=/GPT|SWE|Gemini 4|GLM 5|Grok 4/
+  await visit(page,'Models')
+  await expect(page.getByRole('button',{name:'Devin and Grok'})).toBeVisible()
+  const offered=main.locator('.modelSources summary .inlineName')
+  await expect(offered).toHaveText(['Codex','Claude','Codex','Antigravity','Claude','GLM','Grok'])
+  for(const view of ['Network','Shared memory']){
+    await visit(page,view)
+    if(view==='Shared memory')await main.getByRole('button',{name:/^Members/}).click()
+    await expect(main).toContainText('Devin')
+    await expect(main).not.toContainText(models)
+  }
+})
+
 test('recent work is what came out, the latest first and a line each',async({page})=>{
   const row=(id:string,status:string,ago:number):Job=>({...job(id,'grok',false),status,updated_at:now-ago*60})
   await boot(page,s=>{s.queue.jobs=[job('at-work','claude'),row('waits','queued',0),row('stuck','held',0),row('given-up','cancelled',0),row('parser','verified',9),row('lexer','failed',3),
@@ -217,26 +255,43 @@ test('recent work is what came out, the latest first and a line each',async({pag
   expect(new Set(await results.evaluateAll(all=>all.map(r=>Math.round(r.getBoundingClientRect().height)))).size).toBe(1)
 })
 
-test('why a job waits is one line in a list, and all of it is a word away',async({page})=>{
-  const why='studio usually delivers this kind of job sooner than all others that may do it, and it should be free in about 4 minutes.', more=' Then it starts by itself.'
-  await page.setViewportSize({width:800,height:700})
-  await boot(page,s=>{s.queue.jobs=[{...job('later','grok',false),status:'queued',why:why+more}]})
-  await page.getByRole('navigation',{name:'Factory'}).getByRole('button',{name:'Work',exact:true}).click()
-  const line=page.locator('table.jobs small')
-  await expect(line).toHaveText(why)
-  await expect(line).toHaveAttribute('title',why+more)
-  expect(await line.evaluate(el=>[el.scrollWidth>el.clientWidth,el.getBoundingClientRect().height<20])).toEqual([true,true])
+test('jobs that wait for the same are one line, and the next one stands first below it',async({page})=>{
+  const why=(time:string)=>`Waits for claude, which is busy but should deliver in about ${time}, sooner than grok, which is free: 4 of 5 such jobs succeeded at about 9 min each.`
+  const row=(id:string,added:number,more:Partial<Job>={}):Job=>({...job(id,'grok',false),status:'queued',writer:null,units:0,submitted_ns:(now-added*60)*1e9,...more})
+  const {snapshot:s}=await boot(page,s=>{s.queue.counts={running:1,queued:6,held:1,verified:1};s.queue.jobs=[job('at-work','claude'),row('second',30,{why:why('3 min')}),row('third',5,{why:why('90 s')}),
+    row('first',1,{priority:9,why:why('4 min')}),row('any',7,{why:'Everyone who may do it is busy.'}),row('fresh',2),row('no-room',9,{status:'paused',reason:'waiting_for_capacity'}),
+    row('stuck',9,{status:'held',writer:'grok',units:2}),row('over',50,{status:'verified',writer:'grok',units:1})]})
+  const lines=page.locator('.markLine'),says=['3 wait for Claude, and the first should be done in about 90 s','1 waits for room on an account','1 waits for a free agent','1 waits in line']
+  await expect(page.getByRole('region',{name:'Waiting',exact:true}).locator(lines)).toHaveText(says)
+  await page.getByRole('navigation',{name:'Factory'}).getByRole('button',{name:/^Work/}).click()
+  await expect(page.locator('.lead')).toHaveText('1 at work, 6 wait')
+  await expect(lines).toHaveText(says)
+  // What needs a person is on top, and what is over comes last.
+  await expect(page.locator('main h2')).toHaveText(['Needs your review','Working now','Waiting','Last 24 hours','Done'])
+  const rows=page.getByRole('table',{name:'Waiting for Claude'}).getByRole('row')
+  // Nobody works on them and nothing was spent, so neither is said.
+  await expect(rows).toHaveText(['first1m ago','second30m ago','third5m ago'])
+  await expect(rows.first()).toHaveAttribute('title',why('4 min').replace('claude','Claude').replace('grok','Grok'))
+  const high=await page.locator('table.jobs[aria-label^=Waiting] tr').evaluateAll(all=>all.map(r=>Math.round(r.getBoundingClientRect().height)))
+  expect(new Set(high).size).toBe(1)
+  // Nobody is waited for once the queue has stopped.
+  s.queue.consumer_active=false
+  await page.getByRole('button',{name:'Refresh usage and probes'}).click()
+  await expect(lines).toHaveText(['5 wait until the queue runs','1 waits for room on an account'])
+  // A long line of them shows the next few, and the rest on request.
+  s.queue.jobs=Array.from({length:12},(_,i)=>row('job-'+i,60-i))
+  await visit(page,'Changes')
+  await page.getByRole('button',{name:'Refresh usage and probes'}).click()
+  await visit(page,'Queue')
+  await expect(page.locator('table.jobs tr')).toHaveCount(5)
+  await page.getByRole('button',{name:'Show 7 more'}).click()
+  await expect(page.locator('table.jobs tr')).toHaveCount(12)
 })
 
 test('Home asks little while agents work, and draws only what changed',async({page})=>{
   await page.clock.install()
-  // Lists ask for dates each time they are drawn.
-  await page.addInitScript(()=>{
-    const w=window as unknown as {drawn:number},say=Date.prototype.toLocaleString
-    w.drawn=0;Date.prototype.toLocaleString=function(...how:[]){w.drawn++;return say.apply(this,how)}
-  })
+  const drawn=await countDates(page)
   const {snapshot:s,times}=await boot(page,s=>{s.queue.jobs.push({...job('parser','grok',false),status:'verified'})})
-  const drawn=()=>page.evaluate(()=>(window as unknown as {drawn:number}).drawn)
   await expect(page.getByRole('table',{name:'Recent work'})).toContainText('parser')
   const [once,asked]=[await drawn(),times('snapshot')]
   // It is asked for eight times. Only the words for how long ago change, every ten seconds.
@@ -250,14 +305,121 @@ test('Home asks little while agents work, and draws only what changed',async({pa
   s.queue.jobs[3].status='failed'
   await page.clock.runFor(3600)
   await expect(page.getByRole('table',{name:'Recent work'})).toContainText('Failed')
-  // Each reading opens every job, so thousands of them are read less often.
-  s.queue.jobs.push(...Array.from({length:2000},(_,i)=>({...job('old-'+i,'grok',false),status:'verified',updated_at:1})))
-  await page.clock.runFor(3600)
+  // Thousands of jobs do not make it rarer. Only with very many the engine gets more time between two readings.
+  const next=async()=>{const many=times('snapshot');await page.clock.runFor(3600);await expect.poll(()=>times('snapshot')).toBe(many+1)}
+  s.queue.all_counts={verified:3000}
+  await next();await next()
+  s.queue.all_counts={verified:20_000}
+  await next()
   const many=times('snapshot')
-  await page.clock.runFor(11_000)
+  await page.clock.runFor(4000)
   expect(times('snapshot')).toBe(many)
   await page.clock.runFor(2000)
   await expect.poll(()=>times('snapshot')).toBe(many+1)
+})
+
+test('a dialog, the leader and the theme do not draw the page again',async({page})=>{
+  await page.clock.install()
+  const drawn=await countDates(page)
+  await boot(page)
+  const place=(name:string)=>page.getByRole('navigation',{name:'Factory'}).getByRole('button',{name,exact:true}).click()
+  await place('Work')
+  await expect(page.locator('table.jobs')).toContainText('first')
+  // Nothing ticks from here on.
+  await page.clock.pauseAt(Date.now()+60_000)
+  const once=await drawn()
+  expect(once).toBeGreaterThan(0)
+  await page.getByRole('button',{name:'Search and commands'}).click()
+  await expect(page.getByRole('dialog')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await page.locator('table.jobs').getByText('first').click()
+  await expect(page.getByRole('dialog',{name:'first'})).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await page.getByRole('button',{name:/^(Hide|Show) leader/}).click()
+  await page.getByRole('button',{name:/^(Hide|Show) leader/}).click()
+  await page.getByRole('button',{name:'Switch theme'}).click()
+  await expect(page.locator('html')).toHaveAttribute('data-shade','dim')
+  expect(await drawn()).toBe(once)
+  await place('Home');await place('Work')
+  expect(await drawn()).toBeGreaterThan(once)
+})
+
+test('the last state is there at once, while the engine still starts',async({page})=>{
+  const {snapshot:s,asked,times}=await boot(page,s=>{s.queue.jobs[1].status='verified'})
+  // Little shows the public cases, so nobody asks for them here.
+  expect(times('catalog')).toBe(0)
+  const work=page.getByRole('table',{name:'Recent work'}), kept=()=>page.evaluate(()=>localStorage.getItem('spool.last'))
+  await expect(work).toContainText('second')
+  await expect.poll(kept).toContain('second')
+  // From here on the engine starts only when it is told to.
+  let start=()=>{}, begun:string[]=[]
+  await page.exposeFunction('engineStarts',(op:string)=>{begun.push(op);return new Promise<void>(done=>{const last=start;start=()=>{last();done()}})})
+  await page.addInitScript(()=>{
+    const w=window as unknown as {engineStarts:(op:string)=>Promise<void>;__TAURI_INTERNALS__:{invoke:(name:string,frame:{request:Operation})=>Promise<unknown>}},shell=w.__TAURI_INTERNALS__,ask=shell.invoke
+    let first=true
+    shell.invoke=async(name,frame)=>{if(first||frame.request.op==='bootstrap'){first=false;await w.engineStarts(frame.request.op)}return ask(name,frame)}
+  })
+  s.queue.jobs[1].id='another'
+  const before=asked.length
+  await page.reload()
+  await expect(work).toContainText('second')
+  // Whatever else the page wants waits until the factory is open.
+  await page.waitForTimeout(300)
+  expect([begun,asked.length]).toEqual([['bootstrap'],before])
+  start()
+  await expect(work).toContainText('another')
+  await expect(work).not.toContainText('second')
+  // How old it is shows only when that matters.
+  await expect(page.getByText(/, read .* ago/)).toHaveCount(0)
+  begun=[]
+  await page.evaluate(()=>{const last=JSON.parse(localStorage.getItem('spool.last')!);last.snapshot.as_of-=780;localStorage.setItem('spool.last',JSON.stringify(last))})
+  await page.reload()
+  await expect(page.getByText(', read 13m ago')).toBeVisible()
+  start()
+  await expect(page.getByText(', read 13m ago')).toHaveCount(0)
+  // The state of another version is not looked at.
+  await page.evaluate(()=>localStorage.setItem('spool.last',localStorage.getItem('spool.last')!.replace(/"of":"[^"]*"/,'"of":"another version"').replaceAll('another','stale')))
+  begun=[]
+  await page.reload()
+  await expect.poll(()=>begun).toEqual(['bootstrap'])
+  await expect(page.getByText('stale')).toHaveCount(0)
+  await expect(work).toHaveCount(0)
+  start()
+  await expect(work).toContainText('another')
+})
+
+test('only jobs that changed come again, and all of them when some are missing',async({page})=>{
+  await page.clock.install()
+  const old={...job('old','grok',false),status:'verified',updated_at:now-7200}
+  const {snapshot:s,asked,times}=await boot(page,s=>{s.queue.jobs.push(old);s.queue.all_counts={running:3,verified:1}})
+  const work=page.getByRole('table',{name:'Recent work'}), since=()=>asked.flatMap(r=>r.op==='snapshot'?[r.since]:[]).at(-1)
+  const next=async()=>{const before=times('snapshot');await page.clock.runFor(3600);await expect.poll(()=>times('snapshot')).toBe(before+1)}
+  await expect(work).toContainText('old')
+  expect(since()).toBe(0)
+  Object.assign(s.queue.jobs[1],{status:'failed',updated_at:now})
+  s.queue.all_counts={running:2,failed:1,verified:1}
+  await next()
+  expect(since()).toBe(now-60)
+  await expect(work).toContainText('Failed')
+  // At once, as the next reading would bring back what this one had lost.
+  expect(await work.innerText()).toContain('old')
+  // One more ended long ago, which no answer has brought.
+  s.queue.jobs.push({...old,id:'forgotten'});s.queue.all_counts.verified=2
+  await next()
+  await expect(work).not.toContainText('forgotten')
+  await next()
+  expect(since()).toBe(0)
+  await expect(work).toContainText('forgotten')
+  // Of very many the engine leaves out the oldest and says so.
+  s.queue.older=4000;s.queue.all_counts.verified=4002
+  await page.getByRole('navigation',{name:'Factory'}).getByRole('button',{name:'Work',exact:true}).click()
+  await expect(page.getByText('4,000 older jobs are not in this list.')).toHaveCount(0)
+  await next()
+  await next()
+  await expect(page.getByText('4,000 older jobs are not in this list.')).toBeVisible()
+  await next()
+  expect(since()).toBe(now-60)
 })
 
 test('the letters and the text face come with the app, and figures stand in columns',async({page})=>{

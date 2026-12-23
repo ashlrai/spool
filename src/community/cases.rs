@@ -3,7 +3,7 @@
 use crate::{
     Permissions, checks,
     engine::Engine,
-    outcomes::History,
+    outcomes::{self, History},
     pace,
     quota::Usage,
     spec::{Map, Pool},
@@ -594,7 +594,7 @@ fn starts([a, b, c, s]: Numbers, changed: bool) -> Result<[u64; 2]> {
         ensure!(calls <= limit, "the account never runs out");
     }
     let stop = calls * every;
-    ledger.pause_group(&pool, "b", stop);
+    ledger.pause_group(&pool, "b", None, stop);
     ensure!(
         ledger.paused_until("both", stop).is_some(),
         "the account is not paused"
@@ -647,15 +647,16 @@ fn job([a, b, c, d]: Numbers, changed: bool) -> Result<[u64; 2]> {
         ("a", minutes(u64::from(a) + u64::from(changed)), c),
         ("b", minutes(b.into()), d),
     ];
-    let history = History::passed(&pool, "job", 0, tries);
-    let costs = history.costs(&pool, "job", 0).context("no recent try")?;
     let ledger = Ledger::default();
+    let ways = outcomes::ways(&pool, &ledger);
+    let history = History::passed(&ways, "job", 0, tries);
+    let costs = history.costs(&ways, "job", 0).context("no recent try")?;
     let mut choice = engine.choose_on(None, None, false, &ledger, &mut Map::new(), 0)?;
     ensure!(
         choice.action == "a",
         "the plan that ends first is not used first"
     );
-    engine.rank_queue_choice(&mut choice, &costs, &ledger, 0)?;
+    engine.rank_queue_choice(&mut choice, &costs, false, &ledger, 0)?;
     match choice.action.as_str() {
         "a" => Ok([1, 0]),
         "b" => Ok([0, 1]),

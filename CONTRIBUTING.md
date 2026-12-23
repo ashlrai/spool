@@ -65,8 +65,10 @@ cargo build --locked
 This runs every check in [`checks.json`](checks.json) that your change can
 affect, several at once, and remembers what passed. The first run takes all of
 them. `--list` shows what would run and `--only ID` runs one. A pull request
-runs the same checks on Linux, except `app`, which needs a Mac, some of them on
-macOS, and [`tests/windows.py`](tests/windows.py) on Windows.
+runs the same checks on Linux, except `app`, which needs a Mac, and
+[`tests/windows.py`](tests/windows.py) on Windows. What differs on a Mac runs after
+the merge. If that fails, an issue says so until `main` is repaired, and nothing is
+released before.
 
 Some tests are left out, because they need a download: training with the
 [weights](training/README.md), SSH to test servers on your own computer with
@@ -102,6 +104,7 @@ the files that decide whether a change is right.
 | Dependent repairs | `src/queue/advance.rs`, `tests/advance.rs` |
 | Verified Git patches | `src/patch.rs`, `tests/patch.rs` |
 | Reservations and recovery | `src/store.rs` |
+| Quick reports with thousands of jobs | `src/queue/copies.rs`, `src/store.rs`, `tests/history.rs` |
 | Commands that are kept going | `src/service.rs`, `src/service/entry.rs`, `tests/service.rs` |
 | Process limits and cleanup | `src/transport.rs` |
 | Learning and comparison | `src/lab.rs`, `training/` |
