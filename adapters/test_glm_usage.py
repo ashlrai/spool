@@ -152,6 +152,15 @@ class GlmTests(unittest.TestCase):
             },
         )
 
+    def test_default_display_shows_reported_window_beside_a_disabled_one(self):
+        short = {"remaining_bps": 8765, "reset_at": NOW + 600}
+        week = {"remaining_bps": 0, "reset_at": NOW + 4 * 86400}
+        no_short = dict(SHORT, disabled=True)
+        no_week = dict(WEEK, disabled=True)
+        self.invoke(envelope(no_short, WEEK), expected={"weekly": week})
+        self.invoke(envelope(SHORT, no_week), expected={"5h": short})
+        self.invoke(envelope(no_short, no_week), reason="disabled")
+
     def test_summary_diagnoses_resets_without_creating_an_observation(self):
         for reset, state in (
             (None, "reset_missing"),
@@ -356,6 +365,25 @@ class GlmTests(unittest.TestCase):
         self.invoke(envelope(SHORT), "--fetch")
         self.assertEqual(self.connection.close.call_count, 8)
 
+    def test_connection_closed_mid_response_says_it_was_cut_short(self):
+        data = envelope(SHORT, WEEK)
+        self.response.length = len(json.dumps(data).encode()) + 1
+        for windows in (False, True):
+            with self.subTest(windows=windows), patch.object(glm_usage, "WINDOWS", windows):
+                self.invoke(data, "--fetch", *MAPS, reason="cut short")
+        self.assertEqual(self.connection.request.call_count, 2)
+        self.assertEqual(self.connection.close.call_count, 2)
+
+    def test_numbers_are_not_scanned_again_after_json_parsing(self):
+        details = [{"modelCode": "search", "usage": count} for count in range(100)]
+        row = dict(MCP, usageDetails=details)
+        raw = json.dumps(envelope(row, SHORT)).encode()
+        fullmatch = glm_usage.re.fullmatch
+        with patch.object(glm_usage.re, "fullmatch", wraps=fullmatch) as scan:
+            rows = glm_usage.limits(raw)
+        self.assertEqual(rows[0], row)
+        self.assertEqual(scan.call_count, 0)
+
     def test_isolated_cli_stdin_display(self):
         snapshot = envelope(dict(SHORT, nextResetTime=None))
         child = subprocess.run(
@@ -374,6 +402,13 @@ class GlmTests(unittest.TestCase):
                 "5h": {"remaining_bps": 8765, "reset_at": None},
             },
         )
+
+    def test_empty_stdin_says_nothing_arrived_and_offers_fetch(self):
+        for args in ((), ("--summary",), MAPS):
+            with self.subTest(args=args):
+                self.invoke(b"", *args, reason="arrived on stdin")
+                self.invoke(b"", *args, reason="--fetch")
+        self.https.assert_not_called()
 
     def test_unrecognized_model_unit_is_not_spent_or_called_missing(self):
         extra = {

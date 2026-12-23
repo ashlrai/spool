@@ -131,7 +131,11 @@ class SlackTests(unittest.TestCase):
 
     def test_unusable_tokens_hold_as_invalid_auth_and_unknown_errors_stay_generic(self):
         for code, state in [("token_expired", "invalid_auth"), ("account_inactive", "invalid_auth"),
-                            ("not_authed", "invalid_auth"), ("PRIVATE_ERROR", "service_declined")]:
+                            ("not_authed", "invalid_auth"), ("ratelimited", "rate_limited"),
+                            ("internal_error", "service_unavailable"), ("fatal_error", "service_unavailable"),
+                            ("service_unavailable", "service_unavailable"),
+                            ("request_timeout", "service_unavailable"),
+                            ("PRIVATE_ERROR", "service_declined")]:
             with self.subTest(code=code), patch.object(bus.http.client, "HTTPSConnection") as http:
                 response = http.return_value.getresponse.return_value
                 response.status = 200
@@ -192,6 +196,19 @@ class SlackTests(unittest.TestCase):
                       dict(attachments=[{}]), dict(text="altered"), dict(thread_ts="1700000000.000002")]:
             with self.assertRaises(bus.Hold):
                 bus.proof(dict(ROUTE, text=BODY), dict(dict(ts="1700000000.000001", text=BODY), **extra))
+
+    def test_reconcile_falls_back_to_submitted_when_service_time_is_null(self):
+        packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", text=BODY, expect="2" * 64,
+                      submitted=1700000000, service_time=None, thread=None)
+        sent = dict(ts="1700000001.000000", user=USER, text=BODY)
+        local = SimpleNamespace(call=lambda action, msg, digest=None, data=None:
+                                data if action == "deliver" else packet)
+        with patch.object(bus, "pending_sender", return_value=USER), \
+                patch.object(bus, "api", return_value={"messages": [sent]}):
+            receipt = bus.reconcile(local, TOKEN, "issue", packet["expect"], sent["ts"], USER)
+            self.assertEqual(receipt["external_id"], sent["ts"])
+            with self.assertRaisesRegex(bus.Hold, "different_sender_or_time"):
+                bus.reconcile(local, TOKEN, "issue", packet["expect"], "1699999999.999999", USER)
 
 
 @unittest.skipUnless(BIN.is_file(), "build the engine before the Slack receipt tests")

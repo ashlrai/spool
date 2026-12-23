@@ -154,6 +154,25 @@ fn preview_and_apply_preserve_money_and_never_dispatch() {
 }
 
 #[test]
+fn a_stray_file_among_the_jobs_does_not_block_them() {
+    let tmp = fixture();
+    let root = tmp.path();
+    let jobs = root.join(".spool/queue/jobs");
+    let full = cli(root, INSPECT, 0);
+    assert_eq!(full["accepted_jobs"], 2);
+    fs::write(jobs.join(".DS_Store"), "PRIVATE").unwrap();
+    assert_eq!(cli(root, INSPECT, 0), full);
+    #[cfg(unix)]
+    {
+        let link = jobs.join("link");
+        std::os::unix::fs::symlink(root.join("value"), &link).unwrap();
+        cli(root, INSPECT, 2);
+        fs::remove_file(&link).unwrap();
+        assert_eq!(cli(root, INSPECT, 0), full);
+    }
+}
+
+#[test]
 fn a_deleted_run_is_not_credited_and_does_not_block_the_others() {
     let tmp = fixture();
     let root = tmp.path();
@@ -184,7 +203,7 @@ fn deleted_job_inputs_are_not_credited_and_do_not_block_the_others() {
     let job = root.join(".spool/queue/jobs/good");
     let moved = job.join("moved");
     let full = cli(root, INSPECT, 0);
-    for name in ["source", "mission.json"] {
+    for name in ["source", "source/value", "mission.json"] {
         fs::rename(job.join(name), &moved).unwrap();
         let report = cli(root, INSPECT, 0);
         assert_eq!(report["accepted_jobs"], 1, "{name}");

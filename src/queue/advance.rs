@@ -65,7 +65,10 @@ impl Suite {
         let mut verifier = Map::new();
         let mut files = Map::new();
         for name in &plan.missions {
-            let path = base.join(name).canonicalize()?;
+            let path = base
+                .join(name)
+                .canonicalize()
+                .with_context(|| format!("missing mission file {}", name.display()))?;
             let parent = path.parent().context("missing mission directory")?;
             let mut m: Mission = read(&path)?;
             m.root = parent
@@ -296,6 +299,38 @@ impl Producer<'_> {
         Ok(())
     }
 
+    fn recorded(&self) -> Result<Option<History>> {
+        if !self.checkpoint.try_exists()? {
+            return Ok(None);
+        }
+        match read(&self.checkpoint) {
+            Ok(history) => Ok(Some(history)),
+            Err(err) => {
+                let torn = fs::read(&self.checkpoint)
+                    .ok()
+                    .is_some_and(|data| serde_json::from_slice::<Value>(&data).is_err());
+                if torn {
+                    Err(err).context(format!(
+                        "interrupted plan checkpoint {}",
+                        self.checkpoint.display()
+                    ))
+                } else {
+                    Err(err)
+                }
+            }
+        }
+    }
+
+    // A crash may leave the temp file. The previous checkpoint stays in place.
+    fn persist(&self, history: &History) -> Result<()> {
+        let tmp = self.checkpoint.with_extension("part");
+        save(&tmp, history)?;
+        fs::rename(&tmp, &self.checkpoint).with_context(|| {
+            format!("interrupted plan checkpoint {}", self.checkpoint.display())
+        })?;
+        Ok(())
+    }
+
     fn advance(&self, deadline: Option<Instant>) -> Result<Value> {
         let _lock = lock(&self.checkpoint.with_extension("lock"))?;
         ensure!(
@@ -315,8 +350,8 @@ impl Producer<'_> {
         };
         let deferred = || json!({"status":"ready"});
         let mut checked = false;
-        let mut history: History = if self.checkpoint.try_exists()? {
-            read(&self.checkpoint)?
+        let mut history: History = if let Some(history) = self.recorded()? {
+            history
         } else {
             ensure!(!opts.patch, "no completed plan");
             let Some(baseline) = classify(&suite.files)? else {
@@ -330,12 +365,12 @@ impl Producer<'_> {
                 pending: None,
             };
             self.unchanged()?;
-            save(&self.checkpoint, &history)?;
+            self.persist(&history)?;
             history
         };
         ensure!(
             history.fingerprint == suite.fingerprint,
-            "plan, source, verifier or pool changed"
+            "plan, source, verifier or pool changed; restore it or start over with a new --id"
         );
         let (mut files, mut spent) = restore(queue, suite, &opts.id, &history)?;
         if let Some(id) = &history.pending {
@@ -375,7 +410,7 @@ impl Producer<'_> {
                     passing,
                 });
                 history.pending = None;
-                save(&self.checkpoint, &history)?;
+                self.persist(&history)?;
                 spent += e.units;
                 files = after;
                 checked = true;
@@ -407,7 +442,14 @@ impl Producer<'_> {
             let limit = u64::from(suite.missions[t].budget).min(budget - spent);
             spent == budget || minimum.is_none_or(|units| units > limit)
         });
-        if !checked && history.pending.is_none() && !blocked {
+        // A paused or stopping queue cannot accept a repair, so defer its checks.
+        let held = !checked
+            && !opts.enqueue
+            && history.pending.is_none()
+            && target.is_some()
+            && !blocked
+            && !self.admission(deadline)?;
+        if !checked && history.pending.is_none() && !blocked && !held {
             let Some(passing) = classify(&files)? else {
                 return Ok(deferred());
             };
@@ -437,6 +479,10 @@ impl Producer<'_> {
         result["target"] = json!(target + 1);
         if spent == budget {
             result["status"] = json!("budget_exhausted");
+            return Ok(result);
+        }
+        if held {
+            result["status"] = json!("ready");
             return Ok(result);
         }
         let id = key(&opts.id, history.promotions.len());
@@ -474,7 +520,7 @@ impl Producer<'_> {
                 return Ok(result);
             }
             history.pending = Some(id.clone());
-            save(&self.checkpoint, &history)?;
+            self.persist(&history)?;
         }
         let e = queue.get(&id)?;
         let view = queue.view(&e, &Ledger::load(queue.state)?, queue.consumer_active()?)?;

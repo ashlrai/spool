@@ -211,9 +211,23 @@ pub fn observe(pool: &Pool, state: &Path, hosts: &[String], refresh: bool) -> Re
             (software, scan.join().expect("connector inventory"))
         });
         let failed = connectors.is_err();
-        let (connectors, unsaved) = connectors
-            .unwrap_or_else(|_| (Inventory::cached(state, pool, host).ok().flatten(), None));
+        let (connectors, unsaved) = connectors.unwrap_or_else(|_| {
+            // Without a refresh, the saved reading is what just failed.
+            let saved = refresh.then(|| Inventory::cached(state, pool, host).ok().flatten());
+            (saved.flatten(), None)
+        });
         let mut machine = json!({"scan_failed":failed,"connectors":connectors,"software":software});
+        if failed {
+            let problem = if refresh {
+                "The connector scan failed; any connectors shown were saved earlier. \
+                 Check that this machine is online and has python3, then"
+            } else {
+                "The saved connector reading could not be read. To replace it,"
+            };
+            machine["scan_error"] = json!(format!(
+                "{problem} run integrations --host {host} --refresh"
+            ));
+        }
         if let Some(error) = unsaved {
             machine["cache_error"] = json!(error);
         }

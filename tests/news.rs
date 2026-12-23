@@ -316,6 +316,9 @@ mod transport {
         pub success: bool,
         pub code: Option<i32>,
     }
+    thread_local! {
+        pub static BROKEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
     /// A newer release is staged, and an install always succeeds.
     pub fn invoke(
         argv: &[String],
@@ -325,6 +328,7 @@ mod transport {
         _: usize,
         _: &[String],
     ) -> anyhow::Result<Output> {
+        anyhow::ensure!(!BROKEN.get(), "python3 did not start");
         let status = match argv[4].as_str() {
             "install" => "installed",
             _ => "ready",
@@ -387,6 +391,46 @@ fn disabled_updates_stop_only_the_automatic_update_of_spool() {
     let done = self_update::run(manual.options).unwrap();
     assert_eq!(done["status"], "installed");
     assert!(done.get("reason").is_none());
+}
+
+#[test]
+fn nobody_stops_working_for_a_pair_that_cannot_match() {
+    let mut rests = 0;
+    for finish in [false, true] {
+        for _ in 0..3 {
+            // The staged desktop is a download, but a source build is wanted.
+            let report = self_update::maintain(true, true, finish, || {
+                rests += 1;
+                Ok(tempfile::tempfile()?)
+            });
+            assert_eq!(report["deferred"], "waiting_for_matching_pair", "{report}");
+        }
+    }
+    assert_eq!(rests, 0);
+    // A matching pair still asks for rest, once.
+    self_update::maintain(true, false, true, || {
+        rests += 1;
+        Ok(tempfile::tempfile()?)
+    });
+    assert_eq!(rests, 1);
+}
+
+#[test]
+fn an_updater_that_cannot_run_says_why_and_what_to_do_next() {
+    transport::BROKEN.set(true);
+    let status = self_update::inspect(false);
+    let pass = self_update::maintain(true, false, false, || anyhow::bail!("nothing to replace"));
+    transport::BROKEN.set(false);
+    for report in [status, pass] {
+        for kind in ["cli", "desktop"] {
+            let half = &report[kind];
+            assert_eq!(half["reason"], "installer_unavailable", "{report}");
+            assert_eq!(half["detail"], "python3 did not start", "{report}");
+            let next = half["next"].as_str().unwrap();
+            let command = format!("spool upkeep self status --kind {kind}");
+            assert!(next.contains(&command), "{report}");
+        }
+    }
 }
 
 #[test]
@@ -474,6 +518,91 @@ fn a_failed_update_hold_clears_even_when_a_newer_release_is_available() {
         apply(&f, "updated", "1.12.0", "1.12.0", "1.10.0", "1.12.0"),
         "updated"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_held_update_is_checked_once_in_each_maintenance_pass() {
+    let f = Factory::new();
+    let page = |state: &str, installed: &str, available: &str| {
+        let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+        json!({"version":1,"observed_at":now,"platform":"linux","tools":{"claude":{
+            "current":installed,"available":available,"manager":"npm","state":state,"detail":"checked"}}})
+        .to_string()
+    };
+    let upkeep = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(f.root())
+            .env("PATH", f.root())
+            .arg("upkeep")
+            .args(args)
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        serde_json::from_slice::<Value>(&out.stdout).expect(&err)
+    };
+    f.json(&["upkeep", "configure", "--tool", "claude"]);
+    serve_changelog(f.root(), &page("failed", "1.9.0", "1.9.0"));
+    let failed = upkeep(&[
+        "apply",
+        "--tool",
+        "claude",
+        "--expect-current",
+        "1.9.0",
+        "--expect-available",
+        "1.10.0",
+    ]);
+    assert_eq!(failed["status"], "failed", "{failed}");
+
+    // From here on every run of the adapter leaves a line.
+    let runs = f.root().join("runs");
+    let pass = |page: &str| {
+        let script = format!(
+            "#!/bin/sh\necho run >> '{}'\necho '{page}'\n",
+            runs.display()
+        );
+        fs::write(f.root().join("python3"), script).unwrap();
+        let done = upkeep(&["maintain"]);
+        assert_eq!(done["status"], "complete", "{done}");
+        let count = fs::read_to_string(&runs).unwrap().lines().count();
+        let action = &done["last"]["updates"]["local"]["actions"][0];
+        (action["status"].clone(), count)
+    };
+    for n in 1..=3 {
+        let held = pass(&page("available", "1.9.0", "1.10.0"));
+        assert_eq!(held, (json!("held"), n));
+    }
+    // The same single check is enough to see that somebody repaired it.
+    let repaired = pass(&page("available", "1.10.0", "1.12.0"));
+    assert_eq!(repaired, (json!("observed"), 4));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_held_update_says_what_releases_it() {
+    let f = Factory::new();
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+    let page = json!({"version":1,"observed_at":now,"platform":"linux","tools":{"claude":{
+        "current":"1.9.0","available":"1.9.0","manager":"npm","state":"failed","detail":"checked"}}});
+    serve_changelog(f.root(), &page.to_string());
+    let apply = || {
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(f.root())
+            .env("PATH", f.root())
+            .args(["upkeep", "apply", "--tool", "claude"])
+            .args(["--expect-current", "1.9.0", "--expect-available", "1.10.0"])
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        serde_json::from_slice::<Value>(&out.stdout).expect(&err)
+    };
+    assert_eq!(apply()["status"], "failed");
+    let held = apply();
+    assert_eq!(held["status"], "held", "{held}");
+    let next = held["next"].as_str().unwrap_or_default();
+    for part in ["claude to 1.10.0", "newer one on local by hand"] {
+        assert!(next.contains(part), "{held}");
+    }
 }
 
 #[test]
@@ -578,6 +707,60 @@ fn maintenance_pins_the_approved_mission_and_readers() {
     // Older policies keep the same fields and digest.
     let plain = f.json(&["upkeep", "configure", "--models"])["policy"].clone();
     assert!(plain.get("news").is_none() && plain.get("improve").is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_targeted_check_keeps_tools_observed_later() {
+    let f = Factory::new();
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+    let recent = now;
+    let older = now - 120;
+    let page = |at: u64, tools: Value| {
+        json!({"version":1,"observed_at":at,"platform":"linux","tools":tools}).to_string()
+    };
+    let row = |version: &str| json!({"current":version,"available":version,"manager":"npm","state":"current","detail":"checked"});
+    let check = |tools: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_spool"));
+        command
+            .current_dir(f.root())
+            .env("PATH", f.root())
+            .args(["upkeep", "check"]);
+        for tool in tools {
+            command.args(["--tool", tool]);
+        }
+        let out = command.output().unwrap();
+        assert!(
+            out.status.success(),
+            "{tools:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    serve_changelog(
+        f.root(),
+        &page(
+            recent,
+            json!({"claude": row("9.0.0"), "codex": row("2.0.0")}),
+        ),
+    );
+    check(&["claude", "codex"]);
+    serve_changelog(f.root(), &page(older, json!({"claude": row("1.0.0")})));
+    check(&["claude"]);
+    let status = f.json(&["upkeep", "status"]);
+    let tools = status["machines"]
+        .as_object()
+        .and_then(|machines| {
+            machines.values().find_map(|machine| {
+                machine
+                    .get("tools")
+                    .filter(|tools| tools.get("codex").is_some())
+            })
+        })
+        .unwrap_or_else(|| panic!("no inventory in {status}"));
+    assert_eq!(tools["claude"]["current"], "1.0.0", "{status}");
+    assert_eq!(tools["claude"]["observed_at"], json!(older), "{status}");
+    assert_eq!(tools["codex"]["current"], "2.0.0", "{status}");
+    assert_eq!(tools["codex"]["observed_at"], json!(recent), "{status}");
 }
 
 /// The fetch is a shell stand-in, so these checks never open a network connection.
@@ -709,5 +892,92 @@ fn reverting_an_edit_does_not_make_a_read_entry_unread() {
             .is_some_and(|e| e.get("text").is_none()),
         "a is readable again: {:?}",
         news["entries"]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn an_edit_further_down_an_undated_page_is_not_its_newest_entry() {
+    let f = Factory::new();
+    let latest = |rows: &[(&str, &str)]| {
+        let mut page: Value = serde_json::from_str(&changelog(rows)).unwrap();
+        for entry in page["sources"]["ollama"]["entries"].as_array_mut().unwrap() {
+            entry["at"] = Value::Null;
+        }
+        serve_changelog(f.root(), &page.to_string());
+        let view = check_news(&f);
+        let rows = view["sources"].as_array().unwrap();
+        let ollama = rows.iter().find(|s| s["id"] == "ollama").unwrap();
+        ollama["latest"]["title"].clone()
+    };
+    assert_eq!(latest(&[("c", "2.3"), ("b", "2.2"), ("a", "2.1")]), "2.3");
+    // The first check was long ago.
+    let mut news = saved_news(&f);
+    for id in ["a", "b", "c"] {
+        news["entries"][id]["found_at"] = json!(1);
+    }
+    fs::write(f.root().join(".spool/news.json"), news.to_string()).unwrap();
+    // Somebody corrected the second entry, which gives it a new id.
+    assert_eq!(latest(&[("c", "2.3"), ("d", "2.2"), ("a", "2.1")]), "2.3");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_entry_published_during_a_long_gap_between_checks_is_still_new() {
+    let f = Factory::new();
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+    let ago = |days: u64| json!(now - days * 86_400);
+    let check = |rows: &[(&str, &str)], days: &[u64]| {
+        let mut page: Value = serde_json::from_str(&changelog(rows)).unwrap();
+        for (n, d) in days.iter().enumerate() {
+            page["sources"]["ollama"]["entries"][n]["at"] = ago(*d);
+        }
+        serve_changelog(f.root(), &page.to_string());
+        check_news(&f)["unread"].clone()
+    };
+    // The first check goes back two weeks only.
+    assert_eq!(check(&[("a", "v1")], &[60]), 0);
+    let mut news = saved_news(&f);
+    news["sources"]["ollama"]["read_at"] = ago(40);
+    fs::write(f.root().join(".spool/news.json"), news.to_string()).unwrap();
+    // One entry came out since then. The other is an edit of the old one.
+    assert_eq!(check(&[("b", "v2"), ("c", "v1")], &[20, 60]), 1);
+    let news = saved_news(&f);
+    assert!(news["entries"]["b"]["text"].is_string(), "{news}");
+}
+
+#[test]
+fn an_unknown_finding_is_named_before_the_first_check() {
+    let improve = [
+        "news",
+        "improve",
+        "none",
+        "--mission",
+        "improve.json",
+        "--test-file",
+        "check.py",
+    ];
+    for args in [&["news", "dismiss", "none"][..], &improve[..]] {
+        // Each command has to meet a factory that has never run anything.
+        let f = Factory::new();
+        assert!(!f.root().join(".spool").exists());
+        let out = f.run(args);
+        assert!(!out.status.success());
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("finding not found"), "{args:?}: {err}");
+    }
+}
+
+#[test]
+fn a_reading_with_an_uppercase_web_link_is_refused() {
+    let f = Factory::new();
+    f.arrive(&[("ollama", "v0.40", "A flag.")]);
+    f.answer(json!([{"change":0,"kind":"fix","summary":"See WWW.evil.example","advice":"Go.","spool":false}]));
+    let out = f.run(&["news", "read", "--resource", "solo", "--live"]);
+    assert!(!out.status.success());
+    let status = f.json(&["news", "status"]);
+    assert_eq!(
+        (&status["unread"], &status["findings"]),
+        (&json!(1), &json!([]))
     );
 }

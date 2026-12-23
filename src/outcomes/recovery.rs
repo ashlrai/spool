@@ -9,8 +9,10 @@ fn hint_set(ids: &[String]) -> BTreeSet<&str> {
     ids.iter().map(String::as_str).collect()
 }
 
+// A linked history folder could read or replace another project's outcomes.
 fn eligible(engine: &Engine<'_>, rec: &Record) -> bool {
-    rec.batch_sha256.is_some()
+    !engine.state.join("recovery").is_symlink()
+        && rec.batch_sha256.is_some()
         && rec.all_in()
         && engine.permissions.all_in
         && rec.live == engine.permissions.live
@@ -171,14 +173,13 @@ pub(crate) fn recommend(engine: &Engine<'_>, rec: &Record) -> Result<Option<Valu
     if rows.len() < MIN_TASKS as usize || rows.iter().any(|r| !r.verified) {
         return Ok(None);
     }
-    let mut wins = Map::<usize>::new();
-    for row in &rows {
-        if row.task != current {
-            *wins.entry(row.action.clone()).or_default() += 1;
-        }
-    }
+    // Only one clear successor, proven on other tasks, can be recommended.
     let mut qualified = engine.pool.actions.iter().filter_map(|(name, action)| {
-        let n = *wins.get(&digest(name.as_bytes()))?;
+        let target = digest(name.as_bytes());
+        let n = rows
+            .iter()
+            .filter(|r| r.task != current && r.action == target)
+            .count();
         (n >= MIN_TASKS as usize
             && action.readers.is_empty()
             && action.writer != initial.writer
@@ -188,12 +189,9 @@ pub(crate) fn recommend(engine: &Engine<'_>, rec: &Record) -> Result<Option<Valu
             && engine.allowed(&action.writer).is_ok())
         .then_some((name, n))
     });
-    let Some((action, n)) = qualified.next() else {
+    let (Some((action, n)), None) = (qualified.next(), qualified.next()) else {
         return Ok(None);
     };
-    if qualified.next().is_some() {
-        return Ok(None);
-    }
     Ok(Some(
         json!({"action":action, "recoveries":n, "history_sha256":hash(&rows)?}),
     ))

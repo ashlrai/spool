@@ -396,6 +396,52 @@ fn a_missing_source_defers_only_its_own_feed_until_it_returns() {
 }
 
 #[test]
+fn an_unreadable_source_defers_only_its_own_feed_until_it_is_text_again() {
+    let d = Fixture::new();
+    d.profile("one", &["a"], 2);
+    d.profile("two", &["b"], 2);
+    d.write("a", "good");
+    d.write("b", "good");
+    thread::scope(|scope| {
+        let handle = scope.spawn(|| {
+            d.queue(&[
+                "work",
+                "--for-seconds",
+                "30",
+                "--interval-seconds",
+                "3600",
+                "--feed",
+                "torn=one",
+                "--feed",
+                "good=two",
+            ])
+        });
+        let both = |v: &Value, status: &str| {
+            v["feeds"]["torn"]["status"] == status && v["feeds"]["good"]["status"] == status
+        };
+        d.wait(|v| both(v, "idle"));
+        // The first byte of a two-byte character, as a cut-off write leaves.
+        fs::write(d.0.path().join("a"), b"caf\xc3").unwrap();
+        d.queue(&["pause"]);
+        d.wait(|v| both(v, "paused"));
+        d.write("b", "PRIVATE_INPUT");
+        d.queue(&["resume"]);
+        d.wait(|v| v["counts"]["verified"] == 1 && v["feeds"]["torn"]["status"] == "check_error");
+
+        d.write("a", "PRIVATE_INPUT");
+        d.queue(&["pause"]);
+        d.wait(|v| v["feeds"]["torn"]["status"] == "paused");
+        d.queue(&["resume"]);
+        d.wait(|v| v["counts"]["verified"] == 2);
+        d.queue(&["stop"]);
+        let result = handle.join().unwrap();
+        assert_eq!(result["finished"], 2);
+        assert_eq!(result["feeds"]["torn"]["jobs"], 1);
+        assert_eq!(result["feeds"]["good"]["jobs"], 1);
+    });
+}
+
+#[test]
 fn a_stale_blocked_job_releases_its_path_before_the_next_interval() {
     let d = Fixture::new();
     d.profile("old", &["a"], 1);

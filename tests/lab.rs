@@ -89,6 +89,37 @@ fn a_task_that_already_passes_is_rejected_before_training_is_charged() {
 }
 
 #[test]
+fn a_used_output_directory_is_refused_before_any_check_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    assert!(run(root, false, 20, false).status.success());
+    let ledger = root.join(".spool/capacity.json");
+    let before = fs::read(&ledger).unwrap();
+    let log = root.join("checks");
+    let script = format!("echo x >> '{}'; grep -qx pass answer", log.display());
+    for name in ["train.json", "test.json"] {
+        let mut mission: Value =
+            serde_json::from_slice(&fs::read(root.join(name)).unwrap()).unwrap();
+        mission["verify"] = json!(["sh", "-c", script]);
+        fs::write(root.join(name), mission.to_string()).unwrap();
+    }
+    let cycle = json!({"version":1,"rounds":["spec.json"],"work":["train.json"]});
+    fs::write(root.join("cycle.json"), cycle.to_string()).unwrap();
+    for (command, spec) in [("experiment", "spec.json"), ("cycle", "cycle.json")] {
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(root)
+            .args([command, spec, "--out", "result"])
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("result is already there"), "{err}");
+        assert!(!log.exists(), "{command} ran a check first");
+        assert_eq!(fs::read(&ledger).unwrap(), before);
+    }
+}
+
+#[test]
 fn paired_report_accounts_for_training_and_confirmation() {
     let root = tempfile::tempdir().unwrap();
     let out = run(root.path(), false, 4, false);
@@ -107,6 +138,38 @@ fn paired_report_accounts_for_training_and_confirmation() {
     assert_eq!(report["losses"], 0);
     assert_eq!(report["by_family"]["words"]["challenger"]["verified"], 1);
     assert_eq!(report["promoted"], true);
+}
+
+#[test]
+fn an_unchanged_route_is_confirmed_with_one_run_instead_of_two() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    // Too little quota, so this only writes the files.
+    assert!(!run(root, false, 3, false).status.success());
+    let mut pool: Value =
+        serde_json::from_slice(&fs::read(root.join("pool.json")).unwrap()).unwrap();
+    pool["default"] = json!("b");
+    pool["groups"]["cpu"]["limit"] = json!(4);
+    fs::write(root.join("pool.json"), pool.to_string()).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(root)
+        .args(["experiment", "spec.json", "--out", "result"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let pair = &report["pairs"][0];
+    assert_eq!(pair["control"], pair["challenger"]);
+    assert_eq!(pair["control"]["status"], "verified");
+    assert_eq!(report["ties"], 1);
+    assert_eq!(report["promoted"], false);
+    let ledger: Value =
+        serde_json::from_slice(&fs::read(root.join(".spool/capacity.json")).unwrap()).unwrap();
+    assert_eq!(ledger["spent"], json!({"cpu":3}));
 }
 
 #[test]

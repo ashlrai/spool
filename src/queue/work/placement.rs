@@ -5,6 +5,7 @@ use crate::pace::{self, Limit};
 use std::collections::BTreeMap;
 
 const LOOKAHEAD: usize = 8;
+const MAX_PEERS: usize = 64;
 const MAX_STATES: usize = 256;
 const MAX_COLUMNS: usize = 512;
 
@@ -171,17 +172,15 @@ impl Lookahead<'_> {
             return Ok(());
         }
         // A damaged job is held at its turn, so the one behind it is next.
-        let damaged = self
+        let mut peers = self
             .entries
             .iter()
-            .take(LOOKAHEAD)
-            .take_while(|peer| Task::load(queue, (*peer).clone()).is_err())
-            .count();
-        let entries = &self.entries[damaged..self.entries.len().min(LOOKAHEAD)];
-        if entries.is_empty() {
+            .take(MAX_PEERS)
+            .skip_while(|peer| Task::load(queue, (*peer).clone()).is_err())
+            .map(|peer| candidates(queue, peer, pool, engine.permissions, ledger));
+        let Some(first) = peers.next() else {
             return Ok(());
-        }
-        let first = candidates(queue, &entries[0], pool, engine.permissions, ledger);
+        };
         // A later deadline can serve the flexible head only if the very
         // next job can consume exactly the earlier account AND model
         // allowances now. A shared account alone does not prove that.
@@ -223,21 +222,18 @@ impl Lookahead<'_> {
         let mut fit = 1;
         let mut examined = 0;
         let mut limited = false;
-        let peers = std::iter::once(first).chain(
-            entries
-                .iter()
-                .skip(1)
-                .take(LOOKAHEAD - 1)
-                .map(|peer| candidates(queue, peer, pool, engine.permissions, ledger)),
-        );
-        for (position, actions) in peers.enumerate() {
+        for (position, actions) in std::iter::once(first).chain(peers).enumerate() {
             if position == 1 && fit == 1 && heads.len() > same {
                 // A failed capacity test or expired probe on the immediate
                 // peer cannot justify moving to a later deadline.
                 states.retain(|_, rank| *rank < same);
             }
             let first_rank = states.values().next();
-            if fit == self.slots || states.values().all(|rank| Some(rank) == first_rank) {
+            // Only peers that could start now count, not those behind a used-up plan.
+            if fit == self.slots
+                || examined == LOOKAHEAD
+                || states.values().all(|rank| Some(rank) == first_rank)
+            {
                 break;
             }
             let Some(actions) = actions else { continue };

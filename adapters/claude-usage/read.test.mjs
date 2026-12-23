@@ -76,7 +76,7 @@ test("resolve symlinked kits, including mixed argument failures, with a local SD
     }
   `);
   const win = process.platform === "win32";
-  const env = { PATH: root, HOME: root };
+  const env = { PATH: root, HOME: root, TMPDIR: root, TEMP: root };
   if (win) Object.assign(env, { USERPROFILE: root, SYSTEMROOT: process.env.SYSTEMROOT });
   writeFileSync(join(root, win ? "claude.exe" : "claude"), "", { mode: 0o700 });
   const run = (...flags) => spawnSync(process.execPath, [join(link, "read.mjs"), ...flags], {
@@ -90,6 +90,16 @@ test("resolve symlinked kits, including mixed argument failures, with a local SD
   const invalid = run("--models", "--dual");
   assert.equal(invalid.status, 1);
   assert.equal(invalid.stdout, "");
+  // A temporary folder that is still in use does not spoil a good reading.
+  writeFileSync(join(sdk, "read.mjs"), `
+    import fs from "node:fs";
+    import { syncBuiltinESMExports } from "node:module";
+    fs.rmSync = () => { throw Object.assign(new Error("busy"), { code: "EBUSY" }) };
+    syncBuiltinESMExports();
+  `, { flag: "a" });
+  const busy = run("--models");
+  assert.equal(busy.status, 0, busy.stderr);
+  assert.deepEqual(JSON.parse(busy.stdout).models, JSON.parse(sample.stdout).models);
 });
 
 test("Windows lookup skips cmd, bat, directories and links to non-exe files", (t) => {
@@ -195,6 +205,20 @@ test("send only the negotiated built-in command and retain just mapped limits", 
   assert.equal(sample.windows.fable.remaining_bps, 9000);
   assert.equal(sample.windows.fable.reset_at, Date.parse(reset) / 1000);
   assert.ok(!JSON.stringify(sample).includes("PRIVATE"));
+});
+
+test("a late result does not make the usage report look newer", async (t) => {
+  let clock = 1893456000000;
+  t.mock.method(Date, "now", () => clock);
+  const [init, usage, result] = events();
+  function* data() {
+    yield init;
+    yield usage;
+    clock += 10000;
+    yield result;
+  }
+  const sample = await collect(mock([builtin], data(), {}), {}, {});
+  assert.equal(sample.observed_at, 1893456000);
 });
 
 test("2.1.354 adds two built-ins, both still require an exact builtin source", async () => {

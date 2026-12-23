@@ -49,6 +49,10 @@ used up, it waits for the next one to start over. Meanwhile it [keeps computers
 awake](#keep-computers-awake) and [frees disk space](storage.md). After the time is
 up, it finishes what it began.
 
+While the answer of an agent is checked, that agent already works on the next job. So
+`--jobs` can be higher than the number of calls your accounts allow at once, as far as
+your computer has room for the checks.
+
 Whoever can write to the queue decides which programs run as checks and which files
 leave this computer. Keep the pool to yourself. Read [what all-in may
 spend](all-in.md) first.

@@ -555,6 +555,12 @@ fn a_read_only_member_can_finish_a_busy_inbox_without_acknowledging_messages() {
     assert_eq!(second["messages"].as_array().unwrap().len(), 2);
     assert_eq!(second["next_offset"], Value::Null);
     assert_eq!(second["revision"], first["revision"]);
+    // Some clients store every JSON number as floating point.
+    let revision = first["revision"].as_f64().unwrap();
+    let float = server.call(7, "inbox", json!({"offset":16.0,"revision":revision}));
+    assert_eq!(float["result"]["structuredContent"], second, "{float}");
+    let fraction = server.call(8, "inbox", json!({"offset":16.5,"revision":revision}));
+    assert_eq!(fraction["result"]["isError"], true, "{fraction}");
     let ids = [&first, &second]
         .into_iter()
         .flat_map(|p| p["messages"].as_array().unwrap())

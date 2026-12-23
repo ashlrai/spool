@@ -170,15 +170,17 @@ fn call(
     Ok(v)
 }
 
-fn failed(kind: &str) -> Value {
-    json!({"version":1,"kind":kind,"status":"error","reason":"installer_unavailable"})
+fn failed(kind: &str, error: impl std::fmt::Display) -> Value {
+    let detail: String = format!("{error:#}").chars().take(300).collect();
+    json!({"version":1,"kind":kind,"status":"error","reason":"installer_unavailable","detail":detail,
+        "next":format!("Fix the cause in detail, then run: spool upkeep self status --kind {kind}")})
 }
 fn safe_call(action: &str, kind: &str, tag: Option<&str>, source: bool) -> Value {
-    call(action, kind, tag, source, None, None).unwrap_or_else(|_| failed(kind))
+    call(action, kind, tag, source, None, None).unwrap_or_else(|e| failed(kind, e))
 }
 
 fn pinned(action: &str, kind: &str, tag: &str, source: bool, sha: &str) -> Value {
-    call(action, kind, Some(tag), source, Some(sha), None).unwrap_or_else(|_| failed(kind))
+    call(action, kind, Some(tag), source, Some(sha), None).unwrap_or_else(|e| failed(kind, e))
 }
 
 pub fn inspect(check: bool) -> Value {
@@ -196,7 +198,7 @@ fn stage(kind: &str, source: bool) -> Value {
         return check;
     }
     let (Some(tag), Some(sha)) = (check["tag"].as_str(), check["sha"].as_str()) else {
-        return failed(kind);
+        return failed(kind, "the release check named no tag or commit");
     };
     if status["staged"] == check["latest"] && status["staged_sha"] != sha {
         return json!({"version":1,"kind":kind,"status":"error","reason":"revision_changed"});
@@ -242,6 +244,11 @@ fn target(v: &Value, source: bool) -> Option<(&str, &str)> {
     .then_some((version, sha))
 }
 
+/// The one release both halves can reach, if there is one.
+fn pair<'a>(binary: &'a Value, app: &Value, source: bool) -> Option<(&'a str, &'a str)> {
+    target(binary, false).filter(|t| Some(*t) == target(app, source))
+}
+
 fn finish_pair(
     mut binary: Value,
     mut app: Value,
@@ -251,8 +258,7 @@ fn finish_pair(
     let cli_staged = binary["staged"].is_string();
     let app_staged = app["staged"].is_string();
     if cli_staged || app_staged {
-        let Some(destination) = target(&binary, false).filter(|t| Some(*t) == target(&app, source))
-        else {
+        let Some(destination) = pair(&binary, &app, source) else {
             return json!({"cli":binary,"desktop":app,"deferred":"waiting_for_matching_pair"});
         };
         let (version, commit) = destination;
@@ -307,8 +313,15 @@ pub fn maintain(
     } else {
         Value::Null
     };
-    if disabled || !(binary["staged"].is_string() || app["staged"].is_string()) {
+    if disabled
+        || !(binary["staged"].is_string() || app["staged"].is_string())
+        || (!desktop && target(&binary, false).is_none())
+    {
         return json!({"cli":binary,"desktop":app});
+    }
+    // Nobody has to stop for a pair that cannot be exchanged yet.
+    if desktop && pair(&binary, &app, source).is_none() {
+        return json!({"cli":binary,"desktop":app,"deferred":"waiting_for_matching_pair"});
     }
     let Ok(_rest) = rest() else {
         return json!({"cli":binary,"desktop":app,"deferred":"busy"});

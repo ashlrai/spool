@@ -556,6 +556,34 @@ fn history_lists_a_finished_turn_whose_completion_proof_was_never_saved() {
 }
 
 #[test]
+fn history_builds_no_receipt_for_turns_older_than_the_limit() {
+    let f = Fixture::new();
+    for id in ["first", "second", "third"] {
+        let args = [
+            "lead",
+            "--id",
+            id,
+            "--resource",
+            "primary",
+            "--all-in",
+            "--live",
+        ];
+        f.cli(&args, TURN, 0);
+    }
+    // Each receipt built from a damaged reply adds one to the unreadable count.
+    for id in ["first", "second"] {
+        f.write(&format!(".spool/runs/{id}/candidate/answer.json"), "{}");
+    }
+    let page = f.cli(&[HISTORY, &["--limit", "1"]].concat(), "", 0);
+    assert_eq!(page["turns"].as_array().unwrap().len(), 1);
+    assert_eq!(page["turns"][0]["id"], "third");
+    assert_eq!(page["unreadable"], 0, "built receipts for omitted turns");
+    let all = f.cli(HISTORY, "", 0);
+    assert_eq!(all["turns"], page["turns"]);
+    assert_eq!(all["unreadable"], 2);
+}
+
+#[test]
 fn history_rejects_dispatch_flags_and_out_of_range_limits() {
     let f = Fixture::new();
     for flags in [
@@ -1136,6 +1164,29 @@ fn worker_messages_cannot_spend_and_uncertain_answers_stay_pending() {
             .len(),
         1
     );
+}
+
+#[test]
+fn a_claimed_response_says_how_to_continue_without_a_new_call() {
+    let f = Fixture::new();
+    f.cli(&["team", "init", "--share-all"], "", 0);
+    f.write("primary", "lost");
+    f.send("again", "operator", "primary", None, "Please review.");
+    let args = ["team", "respond", "--id", "again", "--all-in", "--live"];
+    let first = f.cli(&args, "", 1);
+    let calls = f.calls();
+    let err = f.cli(&args, "", 2);
+    let message = err["error"].as_str().unwrap();
+    assert!(message.contains("with --resume"), "{message}");
+    f.cli(&[&args[..], &["--resume"]].concat(), "", 1);
+    // A claim outlives its turn, so --resume cannot help here.
+    let run = format!(".spool/runs/{}", first["id"].as_str().unwrap());
+    fs::remove_dir_all(f.dir.path().join(run)).unwrap();
+    let err = f.cli(&args, "", 2);
+    let message = err["error"].as_str().unwrap();
+    assert!(message.contains("under a new --id"), "{message}");
+    assert!(!message.contains("--resume"), "{message}");
+    assert_eq!(f.calls(), calls);
 }
 
 #[test]
@@ -2103,6 +2154,33 @@ fn focus_fails_closed_on_a_queue_link_even_before_its_mailbox_commit() {
 }
 
 #[test]
+fn focus_refuses_a_linked_reply_without_rereading_its_saved_run() {
+    use sha2::{Digest, Sha256};
+    let f = Fixture::new();
+    f.cli(&["team", "init", "--share-all"], "", 0);
+    f.send("ask", "operator", "primary", None, "Worker request");
+    let response = f.cli(
+        &["team", "respond", "--id", "ask", "--all-in", "--live"],
+        "",
+        0,
+    );
+    let request = f.focus(response["reply_id"].as_str().unwrap());
+    let scope = request["focus"]["pool_sha256"].as_str().unwrap();
+    let digest = Sha256::digest(format!("team-job-v1:{scope}:ask"));
+    let job = format!(".spool/queue/jobs/team-{digest:x}");
+    fs::create_dir_all(f.dir.path().join(job)).unwrap();
+    let calls = f.calls();
+    let refuse = || f.cli(LEAD, &request.to_string(), 2)["error"].clone();
+    let linked = refuse();
+    // Any read of the damaged run would change the reported error.
+    let run = response["id"].as_str().unwrap();
+    f.write(&format!(".spool/runs/{run}/candidate/answer.json"), "{}");
+    let reads = (0..3).filter(|_| refuse() != linked).count();
+    assert_eq!(reads, 0, "a linked reply reread its saved run");
+    assert_eq!(f.calls(), calls);
+}
+
+#[test]
 fn focus_skips_a_small_worker_without_loosening_limits_or_dropping_mail() {
     let mut f = Fixture::new();
     f.pool["resources"]["primary"]["context_bytes"] = json!(4096);
@@ -2169,6 +2247,26 @@ fn focus_names_a_missing_team_lock_before_any_call() {
 }
 
 #[test]
+fn focus_explains_an_acknowledged_message_before_any_call() {
+    let f = Fixture::new();
+    f.cli(&["team", "init", "--share-all"], "", 0);
+    f.send("old", "operator", "leader", None, "Handled request");
+    f.send("new", "operator", "leader", None, "Pending request");
+    f.cli(&["team", "ack", "--agent", "leader", "--id", "old"], "", 0);
+    let err = f.cli(LEAD, &f.focus("old").to_string(), 2);
+    let message = err["error"].as_str().unwrap();
+    assert!(
+        message.contains("message old was already acknowledged"),
+        "{message}"
+    );
+    assert!(message.contains("ask operator to resend"), "{message}");
+    assert!(f.calls().is_empty());
+    assert!(!f.dir.path().join(".spool/runs/turn").exists());
+    let out = f.cli(LEAD, &f.focus("new").to_string(), 0);
+    assert_eq!(out["status"], "verified");
+}
+
+#[test]
 fn an_unknown_leader_resource_is_named_before_any_call() {
     let f = Fixture::new();
     let args = ["lead", "--id", "turn", "--resource", "absent"];
@@ -2190,6 +2288,17 @@ fn a_message_too_long_for_every_writer_is_explained_before_any_call() {
 }
 
 #[test]
+fn a_message_and_fleet_too_long_for_every_writer_never_polls_collectors() {
+    let f = Fixture::new();
+    let request = json!({"version":1,"message":"a".repeat(7000)});
+    let err = f.cli(LEAD, &request.to_string(), 2);
+    let message = err["error"].as_str().unwrap();
+    assert!(message.contains("writers' context"), "{message}");
+    assert!(f.calls().is_empty());
+    assert!(!f.dir.path().join(".spool/runs/turn").exists());
+}
+
+#[test]
 fn resume_reports_a_missing_leader_run_clearly() {
     let f = Fixture::new();
     let err = f.cli(RESUME, "", 2);
@@ -2200,4 +2309,38 @@ fn resume_reports_a_missing_leader_run_clearly() {
             .contains("leader run turn not found")
     );
     assert!(f.calls().is_empty());
+}
+
+#[test]
+fn resume_explains_what_to_do_when_a_crash_left_no_saved_request() {
+    let f = Fixture::new();
+    // Crash between creating the run directory and saving its snapshot.
+    fs::create_dir_all(f.dir.path().join(".spool/runs/turn")).unwrap();
+    let err = f.cli(LEAD, TURN, 2);
+    let message = err["error"].as_str().unwrap();
+    assert!(message.contains("use lead --resume"), "{message}");
+    let err = f.cli(RESUME, "", 2);
+    let message = err["error"].as_str().unwrap();
+    assert!(
+        message.contains("leader run turn has no saved request"),
+        "{message}"
+    );
+    assert!(message.contains("under a new --id"), "{message}");
+    assert!(f.calls().is_empty());
+}
+
+#[test]
+fn resume_explains_what_to_do_when_a_leader_receipt_changed() {
+    let f = Fixture::new();
+    f.cli(LEAD, TURN, 0);
+    let calls = f.calls();
+    f.write(
+        ".spool/runs/turn/lead-completion.json",
+        r#"{"version":1,"sha256":"changed"}"#,
+    );
+    let err = f.cli(RESUME, "", 2);
+    let message = err["error"].as_str().unwrap();
+    assert!(message.contains("leader receipt changed"), "{message}");
+    assert!(message.contains("under a new --id"), "{message}");
+    assert_eq!(f.calls(), calls);
 }

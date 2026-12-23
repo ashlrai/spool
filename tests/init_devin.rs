@@ -173,13 +173,11 @@ fn invalid_flags_and_unusable_workspaces_leave_no_kit() {
     #[cfg(unix)]
     {
         std::os::unix::fs::symlink(&empty, root.join("link")).unwrap();
-        reject(
-            &[
-                &flags[..],
-                &["--devin-workspace", root.join("link").to_str().unwrap()],
-            ]
-            .concat(),
-        );
+        for name in ["link", "link/", "link/."] {
+            let path = root.join(name);
+            let path = path.to_str().unwrap();
+            reject(&[&flags[..], &["--devin-workspace", path]].concat());
+        }
     }
     let setup = [&flags[..], &["--devin-workspace", valid]].concat();
     for (i, bad) in [
@@ -338,6 +336,40 @@ fn printed_cd_enters_a_kit_whose_name_starts_with_a_dash() {
         String::from_utf8(out.stdout).unwrap().trim(),
         home.join("-kit").to_str().unwrap()
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_to_a_missing_folder_is_reported_as_already_there() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::os::unix::fs::symlink(root.join("unplugged"), root.join("kit")).unwrap();
+    for name in ["kit", "kit/"] {
+        let err = invoke(root, &["init", name], 2);
+        let text = err.as_str().unwrap();
+        assert!(text.contains("is already there. Delete it"), "{text}");
+        assert!(root.join("kit").is_symlink());
+        assert!(!root.join("unplugged").exists());
+    }
+}
+
+#[test]
+fn a_port_does_not_make_a_cloud_model_local() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let base = ["init", "kit", "--port", "11434", "--model"];
+    for extra in [
+        &["gpt-oss:120b-cloud"][..],
+        &["glm-5:Cloud"],
+        &["writer", "--peer", "cedar@11434=gpt-oss:120b-cloud"],
+    ] {
+        let err = invoke(root, &[&base[..], extra].concat(), 2);
+        let text = err.as_str().unwrap();
+        assert!(text.contains("choose a local Ollama model"), "{text}");
+        assert!(!root.join("kit").exists());
+    }
+    let kit = invoke(root, &[&base[..], &["/models/my-cloud"]].concat(), 0);
+    assert_eq!(kit["enabled"], json!(["local"]));
 }
 
 #[test]

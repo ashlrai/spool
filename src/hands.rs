@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use std::{
     collections::{BTreeSet, HashMap},
     fs::{self, File},
-    io::Write,
+    io::{Read as _, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, OnceLock,
@@ -145,6 +145,7 @@ enum Verb {
         app: String,
         /// Show only what contains this text and what is beside it, in full. This also finds
         /// menu items.
+        #[arg(allow_hyphen_values = true)]
         find: Option<String>,
     },
     /// Press a button, link, tab, checkbox, row or menu item.
@@ -475,10 +476,17 @@ impl Hands {
         }
         let line = json!({"at":now(),"event":"hands","detail":detail});
         let mut file = File::options()
+            .read(true)
             .append(true)
             .create(true)
             .open(&self.record)?;
-        Ok(file.write_all(format!("{line}\n").as_bytes())?)
+        // An interrupted write leaves half a line. This one must not become part of it.
+        let mut last = *b"\n";
+        if file.seek(SeekFrom::End(-1)).is_ok() {
+            file.read_exact(&mut last)?;
+        }
+        let start = if last == *b"\n" { "" } else { "\n" };
+        Ok(file.write_all(format!("{start}{line}\n").as_bytes())?)
     }
 
     /// All an agent can do passes through here.
@@ -894,7 +902,9 @@ pub fn stopped(shared: &Path) -> Result<bool> {
 
 /// What agents did with apps in one run, oldest first.
 pub fn record(run: &Path) -> Vec<Value> {
-    let text = fs::read_to_string(run.join("hands.jsonl")).unwrap_or_default();
+    let text = fs::read(run.join("hands.jsonl")).unwrap_or_default();
+    // Half a character in a torn line must not hide the other lines.
+    let text = String::from_utf8_lossy(&text);
     text.lines()
         .filter_map(|l| serde_json::from_str(l).ok())
         .collect()

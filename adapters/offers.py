@@ -8,7 +8,7 @@ import re
 import runpy
 import sys
 import time
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -17,11 +17,17 @@ METER = runpy.run_path(str(ROOT / "dashboard.py"))
 require = METER["require"]
 
 
+def plain_spaces(text):
+    """Browsers may show a no-break space, such as before AM or PM."""
+    return re.sub("[\u00a0\u202f]", " ", text)
+
+
 def end_time(label, zone, now, *, pacific=False):
     """Resolve a yearless, minute-granularity promotional deadline."""
     require(isinstance(label, str) and 8 <= len(label) <= 40)
     parts = re.fullmatch(
-        r"([A-Z][a-z]{2} [1-9][0-9]?), ([0-9]{1,2})(:[0-9]{2})? ([AP]M) (\S+)", label
+        r"([A-Z][a-z]{2} [1-9][0-9]?), ([0-9]{1,2})(:[0-9]{2})? ([AP]M) (\S+)",
+        plain_spaces(label)
     )
     require(parts)
     day, hour, minutes, am_pm, tz = parts.groups()
@@ -45,7 +51,7 @@ def end_time(label, zone, now, *, pacific=False):
             end = METER["timestamp"](local, zone)
         except ValueError:
             continue  # A clock change in one year must not reject the other.
-        if now < end <= now + int(timedelta(days=100).total_seconds()):
+        if now < end <= now + 100 * 86400:
             matches.append(end)
     require(len(matches) == 1)
     return matches[0]
@@ -61,32 +67,33 @@ def parse(panel, now):
     keys = {}
     for row in rows:
         require(isinstance(row, list) and len(row) == 3)
-        require(all(type(v) is str and len(v) <= 85 and v.isprintable() for v in row))
+        require(all(type(v) is str and len(v) <= 85 for v in row))
+        row = [plain_spaces(v) for v in row]
+        require(all(v.isprintable() for v in row))
         require(row[0] in {"This week", "Claude Duet credit", "24-hour limit", "Fable", "Claude Fable"})
         require(row[0] not in keys)
-        # A blank Duet cell must not hide the separate weekly meter.
-        require(all(row) or row[0] in {"Claude Duet credit", "24-hour limit"})
+        # A blank Duet or Fable cell must not hide the separate weekly meter.
+        require(all(row) or row[0] != "This week")
         keys[row[0]] = row
     weekly = keys["This week"]
     require(weekly[1].endswith("% used"))
     bps = METER["claude_meter"](weekly[1])
     reset = METER["next_reset"](weekly[2], zone, now)
-    for k in ["weekly_reset", "boost_until", "claim_by"]:
-        require(type(panel[k]) is str)
+    require(all(type(panel[k]) is str for k in ["weekly_reset", "boost_until", "claim_by"]))
     expires = end_time(panel["weekly_reset"], zone, now) if panel["weekly_reset"] else None
     boost = deadline = None
     if panel["boost_until"] or panel["claim_by"]:
         boost = end_time(panel["boost_until"], zone, now, pacific=True)
         deadline = end_time(panel["claim_by"], zone, now)
         require(deadline <= boost)
-        if expires is not None:
-            require(deadline == expires)
+        require(expires in (None, deadline))
     # Both Duet windows are required. They are separate from the account's
     # weekly subscription, and never provide evidence for a reset.
     duet = {}
-    if {"Claude Duet credit", "24-hour limit"} <= set(keys) and all(map(all, rows)):
+    shown = [row for row in keys.values() if all(row)]
+    if {"Claude Duet credit", "24-hour limit"} <= {row[0] for row in shown}:
         try:
-            duet = METER["normalize"]("claude", rows, zone, now,
+            duet = METER["normalize"]("claude", shown, zone, now,
                                        ["Claude Duet credit=duet-week", "24-hour limit=duet-day"])["windows"]
         except (KeyError, ValueError, TypeError, OverflowError):
             pass

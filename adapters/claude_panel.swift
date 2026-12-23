@@ -76,8 +76,8 @@ func descendants(_ root: AXUIElement, findDialogs: Bool = false) throws -> [AXUI
         guard let n = todo.popLast() else { return out }
         let r = role(n)
         if r == "AXGroup" && ["AXApplicationDialog","AXApplicationAlertDialog","AXDialog"].contains(text(n, "AXSubrole")) {
-            if findDialogs {out.append(n)}
-            continue
+            // A confirmation can be inside the dialog that it covers.
+            if findDialogs {out.append(n)} else {continue}
         }
         if !findDialogs {out.append(n)}
         if ["AXGroup","AXList","AXScrollArea","AXTabGroup","AXSplitGroup","AXLandmarkRegion"].contains(r) {
@@ -151,8 +151,16 @@ struct View {
         self.area=area
         self.panel=panel
         // A page that says it is loading can show 0% before the real number.
-        try check(!([panel]+nodes).contains{attr($0,kAXElementBusyAttribute) as? Bool==true})
-        let bars=nodes.filter{role($0)=="AXLevelIndicator" && text($0,"AXSubrole")=="AXMeter"}
+        var around=[panel]
+        while let p=around.last, !CFEqual(p,area) {
+            try check(around.count <= 40)
+            around.append(try parent(p))
+        }
+        try check(!(around+nodes).contains{attr($0,kAXElementBusyAttribute) as? Bool==true})
+        // Each role is a call to Chrome. Ask once for all the searches below.
+        let roles=Dictionary(grouping:nodes,by:role)
+        let bars=roles["AXLevelIndicator",default:[]].filter{text($0,"AXSubrole")=="AXMeter"}
+        let sections=roles["AXGroup",default:[]].filter{text($0,"AXSubrole")=="AXApplicationGroup"}
         try check(bars.count <= 32)
         var rows=[[String]]()
         for b in bars {
@@ -160,7 +168,7 @@ struct View {
         }
         try check(rows.filter{$0[0]=="This week"}.count==1)
         self.rows=rows
-        let groups=nodes.filter{role($0)=="AXGroup" && text($0,"AXSubrole")=="AXApplicationGroup" && named($0,"Weekly reset")}
+        let groups=sections.filter{named($0,"Weekly reset")}
         var until="", controls=[AXUIElement]()
         if !groups.isEmpty {
             let items=try descendants(try only(groups))
@@ -177,7 +185,7 @@ struct View {
         }
         buttons=controls
         expiration=until
-        let promo = nodes.filter{role($0)=="AXGroup" && text($0,"AXSubrole")=="AXApplicationGroup" && named($0,"2x usage and a free reset")}
+        let promo = sections.filter{named($0,"2x usage and a free reset")}
         var bonus="", claimBy=""
         if promo.count==1 {
             let texts=try descendants(promo[0]).filter{role($0)=="AXStaticText"}.map{text($0,"AXValue")}
@@ -353,7 +361,7 @@ func grantRows<Element: Equatable>(
             } else {
                 for name in [title,description] where !name.isEmpty {
                     try check(name.utf8.count <= 1024 && !matches(name.lowercased(),
-                        #"\b(?:pagination|filters?|filtered|(?:next|previous|prev|first|last) page|page [0-9]+|rows per page|(?:show|load|view) more)\b|^(?:next|previous|prev)$"#))
+                        #"\b(?:pagination|filters?|filtered|(?:next|previous|prev|first|last) page|page [0-9]+|rows per page|(?:show|load|view) (?:[0-9]+ )?more)\b|^(?:next|previous|prev)$"#))
                 }
             }
             if control { continue }
