@@ -991,14 +991,12 @@ fn app(cli: Cli) -> Result<Value> {
     let choice = route
         .map(|r| {
             let policy: Option<Policy> = r.policy.as_deref().map(read).transpose()?;
-            if let Some((ledger, at)) = &snapshot {
-                e.choose_on(
+            if id.is_none() {
+                e.preview(
                     r.action.as_deref(),
                     policy.as_ref(),
                     r.planner,
-                    ledger,
-                    &mut Map::new(),
-                    *at,
+                    snapshot.as_ref().map(|(ledger, at)| (ledger, *at)),
                 )
             } else {
                 e.choose(r.action.as_deref(), policy.as_ref(), r.planner)

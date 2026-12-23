@@ -766,9 +766,15 @@ impl Blocked {
         let pool = engine.pool;
         let mut groups = Map::new();
         let mut windows = Map::new();
+        let mut latest = latest;
         for (key, resource) in &pool.resources {
             if engine.allowed(key).is_err() {
                 continue;
+            }
+            if resource.probe
+                && let Some(rest) = crate::rests::until(ledger, key, at)
+            {
+                latest = latest.min(rest.until);
             }
             let id = &resource.group;
             groups
