@@ -53,12 +53,27 @@ unittest.addModuleCleanup(ROOM.cleanup)
 REPO = Path(ROOM.name).resolve() / "repo"
 for part in ("site", "docs", "skills/spool"):
     shutil.copytree(ROOT / part, REPO / part, ignore=shutil.ignore_patterns("out"))
-for part in ("README.md", "CHANGELOG.md", "desktop/src/markdown.mjs"):
+for part in ("README.md", "desktop/src/markdown.mjs"):
     (REPO / part).parent.mkdir(parents=True, exist_ok=True)
     shutil.copy(ROOT / part, REPO / part)
+RELEASE = json.loads((SITE / "release.json").read_text())
 # One version is not out yet, and there were many before.
-LOG = (ROOT / "CHANGELOG.md").read_text().replace("\n## v", "\n## v99.0.0 (2030-01-01)\n\nNot yet.\n\n## v", 1) + "".join(
-    f"\n## v0.0.{n} (2025-01-01)\n\n[Gone](https://github.com/ashlrai/spool/blob/v0.0.{n}/docs/gone.md).\n" for n in range(40, 0, -1))
+LOG = f"""# Changelog
+
+What is new in each version.
+
+## v99.0.0 (2030-01-01)
+
+Not yet.
+
+## v{RELEASE["version"]} (2026-01-02)
+
+It is better.
+
+### New
+
+- **More.** [How to connect a phone]({CODE.replace("main", "v" + RELEASE["version"])}docs/phone.md)
+""" + "".join(f"\n## v0.0.{n} (2025-01-01)\n\n[Gone]({CODE.replace('main', f'v0.0.{n}')}docs/gone.md).\n" for n in range(40, 0, -1))
 (REPO / "CHANGELOG.md").write_text(LOG)
 
 
@@ -77,7 +92,6 @@ git(REPO, 3, "switch", "--quiet", "main")
 git(REPO, 3, "merge", "--quiet", "--no-ff", "--no-edit", "other")
 change(4, "docs/live.md", "\n## Again\n\nFirst.\n\n## Again\n\n[Second](#again-1).\n", "Say it twice\n\nWritten-By: codex")
 OUT = build(REPO)
-RELEASE = json.loads((SITE / "release.json").read_text())
 
 
 class Page(HTMLParser):

@@ -28,12 +28,15 @@ class PublishTests(unittest.TestCase):
         room = tempfile.TemporaryDirectory()
         self.addCleanup(room.cleanup)
         self.root = Path(room.name)
-        for name in (*publish.VERSIONED, publish.CHANGELOG):
+        for name in publish.VERSIONED:
             (self.root / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(publish.ROOT / name, self.root / name)
         (self.root / publish.SITE).parent.mkdir()
         (self.root / publish.SITE).write_text("{}", encoding="utf-8")
         self.now = publish.version(self.root)
+        # The real one can have an entry for the next version already.
+        (self.root / publish.CHANGELOG).write_text(
+            f"# Changelog\n\n## v{self.now} (2026-01-02)\n\nNew.\n\n## v0.0.1 (2026-01-01)\n\nOld.\n", encoding="utf-8")
         self.did, self.tags, self.head = [], {}, NEW
         self.local_tags = {}
         self.rows, self.merges, self.out, self.building = [], [], [], None
