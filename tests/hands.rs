@@ -854,8 +854,8 @@ fn target_only_quotes_the_name_on_error() {
     assert_eq!(team::proposal::CHECKS.with(|n| n.get()), 0);
 }
 
-/// A window with a field, a password, a popup, a button, a text, a page and a list
-/// that is longer than what one look reads.
+/// A shop with a field, a password, a popup, a button, a text, a page, a list
+/// that is longer than what one look reads, and a second window.
 #[cfg(target_os = "macos")]
 const APP: &str = r#"
 import WebKit
@@ -863,6 +863,10 @@ final class Shop: NSObject, NSApplicationDelegate, NSTableViewDataSource, NSTabl
     let name = NSTextField(), secret = NSSecureTextField(), size = NSPopUpButton()
     let count = NSTextField(labelWithString: "Empty"), window = NSWindow(), page = WKWebView()
     let items = NSTableView(), menu = NSMenu()
+    let details = NSTextField(labelWithString: "Details: Empty")
+    let detailWindow = NSWindow(
+        contentRect: NSRect(x: 0, y: 0, width: 240, height: 100),
+        styleMask: [.titled, .closable], backing: .buffered, defer: false)
     func applicationDidFinishLaunching(_: Notification) {
         name.placeholderString = "Name"
         secret.placeholderString = "Password"
@@ -870,22 +874,31 @@ final class Shop: NSObject, NSApplicationDelegate, NSTableViewDataSource, NSTabl
         size.addItems(withTitles: ["Small", "Large"])
         size.setAccessibilityLabel("Size")
         let add = NSButton(title: "Add", target: self, action: #selector(sum))
+        let show = NSButton(title: "Show details", target: self, action: #selector(showDetails))
         page.loadHTMLString("<button>Order</button>", baseURL: nil)
         page.heightAnchor.constraint(equalToConstant: 99).isActive = true
         menu.addItem(withTitle: "Drop", action: #selector(drop), keyEquivalent: "").target = self
         items.addTableColumn(NSTableColumn())
         (items.dataSource, items.delegate, items.menu) = (self, self, menu)
         window.styleMask = [.titled, .closable]
-        window.contentView = NSStackView(views: [name, secret, size, add, count, page, items])
+        window.contentView = NSStackView(views: [name, secret, size, add, count, show, page, items])
         window.title = "Shop"
+        detailWindow.title = "Order details"
+        detailWindow.isReleasedWhenClosed = false
+        detailWindow.contentView = NSStackView(views: [details])
         window.orderBack(nil)
     }
-    @objc func sum() { count.stringValue = "\(size.titleOfSelectedItem!) for \(name.stringValue)" }
+    func status(_ value: String) {
+        count.stringValue = value
+        details.stringValue = "Details: \(value)"
+    }
+    @objc func sum() { status("\(size.titleOfSelectedItem!) for \(name.stringValue)") }
+    @objc func showDetails() { detailWindow.orderBack(nil) }
     func numberOfRows(in _: NSTableView) -> Int { 60 }
     func tableView(_: NSTableView, viewFor _: NSTableColumn?, row: Int) -> NSView? {
         NSTextField(labelWithString: "Item \(row)")
     }
-    @objc func drop() { count.stringValue = "Dropped \(items.selectedRow)" }
+    @objc func drop() { status("Dropped \(items.selectedRow)") }
 }
 let shop = Shop()
 NSApplication.shared.setActivationPolicy(.accessory)
@@ -978,6 +991,21 @@ fn a_real_app_is_read_and_used_out_of_sight() {
     let row = view.lines().find(|l| l.contains("row \"Item 7\"")).unwrap();
     let row = row.rsplit(' ').next().unwrap();
     assert!(done(&["press", "Demo", row, "Drop"]).contains("text \"Dropped 7\""));
+    assert!(!view.contains("window \"Order details\""), "{view}");
+    done(&["press", "Demo", "Show details"]);
+    let details = done(&["wait", "Demo", "Details: Dropped 7"]);
+    assert!(
+        details.contains("window \"Order details\"")
+            && details.contains("text \"Details: Dropped 7\""),
+        "{details}"
+    );
+    done(&["press", "Demo", "Add"]);
+    let details = done(&["wait", "Demo", "Details: Small for Lee"]);
+    assert!(
+        details.contains("window \"Order details\"")
+            && details.contains("text \"Details: Small for Lee\""),
+        "{details}"
+    );
     assert!(
         hands(&["type", "Demo", "Password", "x"])
             .2
