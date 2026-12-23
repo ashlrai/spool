@@ -253,6 +253,30 @@ fn a_request_that_stays_open_and_a_release_that_fails_say_so() {
 }
 
 #[test]
+fn agents_that_fail_since_the_pool_changed_are_one_event_at_once() {
+    let factory = Factory::new();
+    let since = now() - 5 * MINUTE;
+    let rest = json!({"calls":3,"since":since,"family":"fix","others":false,"lately":[3,900]});
+    let calls = json!({"pool":"new","before":"old","changed_at":since,"answered":{}});
+    let ledger = json!({"spent":{},"pending":{},"rests":{"a":rest,"b":rest},"calls":calls});
+    fs::write(factory.state().join("capacity.json"), ledger.to_string()).unwrap();
+    let found = factory.finds();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(
+        says(&found[0]),
+        "a and b gave no answer for 5 minutes: all 6 calls since the pool changed broke off \
+         within 1 second. Look at what the last change of the pool did to them."
+    );
+    assert_eq!(
+        (&found[0]["key"], &found[0]["turn"]),
+        (&json!("pool"), &json!(false))
+    );
+    // What helps one worker is no command for the pool.
+    let helps = found[0]["helps"].as_array().unwrap();
+    assert!(helps.iter().all(|help| help["run"].is_null()));
+}
+
+#[test]
 fn a_shift_that_hangs_itself_is_noticed_by_whoever_asks() {
     let factory = Factory::new();
     fs::create_dir_all(factory.state().join("queue")).unwrap();
@@ -283,4 +307,123 @@ fn a_person_reads_it_before_everything_else() {
     let table = String::from_utf8(factory.cli(&["status", "--table"]).stdout).unwrap();
     let first = "Nothing landed for 40 minutes: a check fails. Spool set it aside.\n\nSpool  ·";
     assert!(table.starts_with(first), "{table}");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_crash_that_the_system_wrote_down_is_told_and_becomes_a_defect_once() {
+    let factory = Factory::new();
+    let reports = factory.dir.path().join("Library/Logs/DiagnosticReports");
+    fs::create_dir_all(&reports).unwrap();
+    let crash = |name: &str, program: &str, seconds: i64| {
+        let frame = |symbol: &str| json!({"symbol":symbol});
+        let data = json!({"procName":program, "parentProc":"launchd",
+            "procPath":"/Users/somebody/spool", "exception":{"signal":"SIGSEGV"},
+            "faultingThread":0, "threads":[{"frames":[frame("_platform_memmove"),
+                frame("_RNvNtCscHMvH7jFKnv_5spool5queue4work")]}]});
+        let path = reports.join(name);
+        fs::write(&path, format!("{}\n{data}", json!({"app_name":program}))).unwrap();
+        let file = File::options().write(true).open(path).unwrap();
+        let by = Duration::from_secs(seconds.unsigned_abs());
+        let now = SystemTime::now();
+        file.set_modified(if seconds < 0 { now - by } else { now + by })
+            .unwrap();
+    };
+    // One from before the shift is no news, and neither is that of a stranger.
+    crash("old.ips", "spool", -600);
+    crash("other.ips", "Mail", 5);
+    assert_eq!(factory.finds(), [] as [Value; 0]);
+    crash("new.ips", "spool", 5);
+    let found = factory.finds();
+    let says = says(&found[0]);
+    let line = " ago: SIGSEGV at spool::queue::work. Spool goes on without it.";
+    assert!(
+        says.starts_with("A process of Spool crashed ") && says.ends_with(line),
+        "{says}"
+    );
+    assert_eq!((found.len(), &found[0]["turn"]), (1, &json!(true)));
+    let defect = factory.state().join("defects/still-crash-queue.json");
+    let idea: (String, String) = serde_json::from_slice(&fs::read(&defect).unwrap()).unwrap();
+    assert_eq!(idea.0, "src/queue.rs");
+    assert!(
+        idea.1.contains("SIGSEGV") && !idea.1.contains("somebody"),
+        "{}",
+        idea.1
+    );
+    fs::remove_file(&defect).unwrap();
+    factory.finds();
+    assert!(!defect.exists());
+}
+
+#[test]
+fn nothing_new_starts_while_macos_cannot_look_at_new_programs() {
+    // It crashed twice within nine seconds and was held back. Every new program hung, and
+    // after some minutes macOS ended the session, with all that worked in it.
+    let factory = Factory::new();
+    let root = factory.dir.path();
+    fs::write(root.join("code"), "old").unwrap();
+    let mission = json!({"version":1,"root":".","files":["code"],"writable":["code"],
+        "family":"test","goal":"repair","timeout_ms":9000,"budget":1,"attempts":1,
+        "verify":["false"]});
+    fs::write(root.join("m.json"), mission.to_string()).unwrap();
+    assert!(
+        factory
+            .cli(&["queue", "add", "m.json", "--id", "next"])
+            .status
+            .success()
+    );
+    let reports = root.join("reports");
+    fs::create_dir(&reports).unwrap();
+    let data = json!({"procName":"syspolicyd","procLaunch":"2026-12-23 02:07:49.9 -0500",
+        "captureTime":"2026-12-23 02:07:58.6 -0500","throttleTimeout":15});
+    let path = reports.join("syspolicyd-2026-12-23-020759.ips");
+    fs::write(&path, format!("{{}}\n{data}")).unwrap();
+    // It is back 67 seconds after that crash, which is 10 seconds from now.
+    let file = File::options().write(true).open(path).unwrap();
+    file.set_modified(SystemTime::now() - Duration::from_secs(57))
+        .unwrap();
+
+    let spool = |args: &[&str]| {
+        let mut spool = Command::new(env!("CARGO_BIN_EXE_spool"));
+        spool.current_dir(root).args(args);
+        spool.env("HOME", root).env("SPOOL_TEST_REPORTS", &reports);
+        spool
+    };
+    // A check starts programs as well, whoever asked for it.
+    let app = root.join("app");
+    fs::create_dir(&app).unwrap();
+    let ran = root.join("ran");
+    let checks = json!({"version":1,"groups":[{"id":"one","run":["touch",ran],"needs":["*"]}]});
+    fs::write(app.join("checks.json"), checks.to_string()).unwrap();
+    let init = Command::new("git").arg("-C").arg(&app).arg("init").output();
+    assert!(init.unwrap().status.success());
+    let mut check = spool(&["check"]);
+    let check = check.current_dir(&app).stdin(Stdio::null());
+    let mut check = check.stdout(Stdio::null()).spawn().unwrap();
+    let status = || {
+        let out = spool(&["queue", "status"]).output().unwrap();
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let mut shift = spool(&["queue", "work", "--for-seconds", "60"]);
+    let mut shift = shift.stdout(Stdio::null()).spawn().unwrap();
+    thread::sleep(Duration::from_secs(3));
+    let now = status();
+    assert_eq!(now["consumer_active"], true);
+    assert_eq!(now["jobs"][0]["status"], "queued");
+    assert!(!ran.exists());
+    assert_eq!(
+        says(&now["still"][0]),
+        "macOS could start no new program for 1 minute: the part of macOS that looks at each \
+         of them has crashed. What runs goes on, and Spool starts nothing new for 1 minute."
+    );
+    // Nobody has to do anything for it to go on.
+    let end = SystemTime::now() + Duration::from_secs(40);
+    while status()["jobs"][0]["status"] == "queued" {
+        assert!(SystemTime::now() < end, "it goes on");
+        thread::sleep(Duration::from_millis(100));
+    }
+    assert!(status()["still"].is_null());
+    assert!(check.wait().unwrap().success() && ran.exists());
+    factory.cli(&["queue", "stop"]);
+    assert!(shift.wait().unwrap().success());
 }

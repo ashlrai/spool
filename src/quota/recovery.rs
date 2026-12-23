@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 const CONFIRM_SECONDS: u64 = 30;
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
-#[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(tag = "state", rename_all = "snake_case")]
 pub(super) enum Receipt {
     Pending {
         pool: [u8; 32],
@@ -51,7 +51,6 @@ impl Receipt {
 /// Only an explicit rolling policy may confirm a second return. The normal
 /// receipt remains the last completed return across failed or passive polls.
 #[derive(Default, Clone, Copy, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(super) struct Rolling {
     repeats: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -767,6 +766,7 @@ mod tests {
                         role: "writer".into(),
                         total_units: 3,
                         until: None,
+                        first: false,
                     },
                 );
             }

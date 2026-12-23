@@ -8,6 +8,7 @@ use std::fs;
 use std::{
     fs::File,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -240,6 +241,8 @@ pub fn past_run(state: &Path, id: &str) -> Result<PathBuf> {
     Ok(dir)
 }
 
+/// Another version of Spool can work with the same ledger. So none of its types may
+/// refuse a field that it does not know. `keep` saves those for the other one.
 #[derive(Default, Serialize, Deserialize, Clone)]
 pub struct Ledger {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -292,6 +295,9 @@ pub struct Ledger {
     /// Computers without room on their disk. Only a running shift knows them.
     #[serde(skip)]
     pub full: std::collections::BTreeSet<String>,
+    /// Computers that have no room for more work at this moment.
+    #[serde(skip)]
+    pub crowded: std::collections::BTreeSet<String>,
     /// Accounts whose plan is used up before it starts over anyway. Others go first, or
     /// what they have left would be lost.
     #[serde(skip)]
@@ -304,6 +310,10 @@ pub struct Ledger {
     /// into the history of each window.
     #[serde(skip)]
     pub heard: Vec<(String, crate::leftover::Level)>,
+    /// The leader asks, and a person waits for it. It never waits for a job, and an
+    /// agent that gets no jobs may still answer.
+    #[serde(skip)]
+    pub first: bool,
     pub spent: Map<u64>,
     pub pending: Map<Reservation>,
     /// Sessions on a maker's own computers by the job they do, with their
@@ -347,6 +357,9 @@ pub struct Reservation {
     /// Up to version 0.1.8 this was not written down.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub until: Option<u64>,
+    /// Whether the leader asks. It takes no place away from the jobs.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub first: bool,
 }
 
 /// A month and some days. A provider that names a later time is not believed.
@@ -549,7 +562,16 @@ impl Ledger {
         rows
     }
     pub fn load(state: &Path) -> Result<Self> {
-        let path = state.join("capacity.json");
+        loop {
+            match Self::look(state) {
+                Err(err) if waits(state, &err) => {}
+                done => return done,
+            }
+        }
+    }
+
+    fn look(state: &Path) -> Result<Self> {
+        let path = state.join(LEDGER);
         let mut ledger = if path.try_exists()? {
             read(&path)?
         } else {
@@ -561,6 +583,31 @@ impl Ledger {
         ledger.pending.retain(|run, call| call.holds(state, run));
         ledger.sessions.retain(|_, (_, until)| *until > now());
         Ok(ledger)
+    }
+
+    /// Whether another version wrote something that this one does not know.
+    pub fn newer(state: &Path) -> bool {
+        let known = || {
+            let all: Value = read(&state.join(LEDGER)).ok()?;
+            let known = json!(Self::deserialize(&all).ok()?);
+            Some(keep(&all, &known, &mut known.clone()))
+        };
+        known().unwrap_or(false)
+    }
+
+    fn save(&self, state: &Path) -> Result<()> {
+        let path = state.join(LEDGER);
+        if path.try_exists()? {
+            let raw = fs::read(&path)?;
+            crate::io_counts::read(raw.len());
+            let before: Self = serde_json::from_slice(&raw)?;
+            if serde_json::to_vec_pretty(&before)? != raw {
+                let mut new = json!(self);
+                keep(&serde_json::from_slice(&raw)?, &json!(before), &mut new);
+                return save(&path, &new);
+            }
+        }
+        save(&path, self)
     }
 
     /// The account of each place that is taken.
@@ -600,17 +647,28 @@ impl Ledger {
         Ok(true)
     }
 
+    /// How many places of this account stand in the way of who asks. The leader has one of
+    /// its own, but not on a computer of one's own, which has room for so many models only.
+    pub(crate) fn busy(&self, pool: &Pool, group: &str) -> usize {
+        let leads =
+            |p: &&Reservation| p.first && !self.first && p.groups.iter().any(|g| g == group);
+        let beside = match pool.groups[group].billing.as_str() {
+            "local" => 0,
+            _ => self.pending.values().filter(leads).count(),
+        };
+        self.taken().filter(|g| *g == group).count() - beside
+    }
+
     pub fn stage_at(&mut self, pool: &Pool, keys: &[String], at: u64) -> Result<Vec<String>> {
-        let mut active = Map::<u32>::new();
+        let mut others = Map::<u32>::new();
         for key in self.taken() {
-            *active.entry(key.clone()).or_default() += 1;
+            *others.entry(key.clone()).or_default() += 1;
         }
-        let others = active.clone();
         let mut groups = vec![];
         for key in keys {
             let r = &pool.resources[key];
             let g = &pool.groups[&r.group];
-            ensure!(!self.off.contains(key), "{key} is turned off");
+            ensure!(self.first || !self.off.contains(key), "{key} is turned off");
             self.may_use(pool, key, at)?;
             if let Some(why) = crate::rehearsal::outgrown(self, pool, key) {
                 anyhow::bail!(why);
@@ -644,9 +702,13 @@ impl Ledger {
                 !pool.waits(key, &others),
                 "another model works on the computer of {key}"
             );
-            let count = active.entry(r.group.clone()).or_default();
-            ensure!(*count < g.slots, "no free slots in {}", r.group);
-            *count += 1;
+            let here = groups.iter().filter(|g| **g == r.group).count();
+            let places = g.slots + u32::from(self.first && g.billing != "local");
+            ensure!(
+                self.busy(pool, &r.group) + here < places as usize,
+                "no free slots in {}",
+                r.group
+            );
             let used = self.spent.get(&r.group).copied().unwrap_or(0);
             ensure!(
                 g.limit.saturating_sub(used) >= u64::from(r.units),
@@ -670,6 +732,55 @@ impl Ledger {
     }
 }
 
+const LEDGER: &str = "capacity.json";
+
+/// Put into `new` what stands in `all` and not in `known`, which is as much of it as
+/// this version understands. True if that is more than an empty field.
+fn keep(all: &Value, known: &Value, new: &mut Value) -> bool {
+    let (Some(all), Some(new)) = (all.as_object(), new.as_object_mut()) else {
+        return false;
+    };
+    let mut found = false;
+    for (key, value) in all {
+        if known.get(key).is_some() {
+            found |= new
+                .get_mut(key)
+                .is_some_and(|new| keep(value, &known[key], new));
+        } else {
+            // A known field without anything in it is not written, either.
+            found |= ![json!(null), json!(false), json!(0), json!([]), json!({})].contains(value);
+            new.entry(key).or_insert_with(|| value.clone());
+        }
+    }
+    found
+}
+
+/// Until when this process waits for a ledger that it cannot read.
+static PATIENT: AtomicU64 = AtomicU64::new(0);
+
+/// A shift goes on with what it has until then. One file that another version wrote
+/// would otherwise end it, with all the calls that it waits for.
+pub(crate) fn patient(seconds: u64) {
+    PATIENT.fetch_max(now().saturating_add(seconds), Ordering::AcqRel);
+}
+
+fn waits(state: &Path, err: &anyhow::Error) -> bool {
+    static SAID: AtomicU64 = AtomicU64::new(0);
+    let queue = state.join("queue");
+    if now() >= PATIENT.load(Ordering::Acquire)
+        || crate::queue::ENDED.load(Ordering::Acquire) > 0
+        || queue.join("stop").exists()
+    {
+        return false;
+    }
+    // Every thread comes here every few seconds.
+    if SAID.fetch_max(now() + 60, Ordering::AcqRel) < now() {
+        eprintln!("spool: {err:#}. Everything waits here until that works again");
+    }
+    std::thread::sleep(Duration::from_secs(2));
+    true
+}
+
 pub fn change(state: &Path, f: impl FnOnce(&mut Ledger) -> Result<()>) -> Result<()> {
     change_authorized(state, None, f)
 }
@@ -687,29 +798,50 @@ pub(crate) fn change_authorized(
         .create(true)
         .truncate(false)
         .open(state.join("capacity.lock"))?;
-    let _sharing = if let Some(check) = authorize {
-        // Team before capacity. Do not block an operator revoking sharing
-        // while the ledger is busy. Wait alone, then recheck in order.
-        loop {
-            let sharing = check()?;
-            match guard.try_lock() {
-                Ok(()) => break Some(sharing),
-                Err(fs::TryLockError::WouldBlock) => {
-                    drop(sharing);
-                    guard.lock()?;
-                    guard.unlock()?;
+    let (_sharing, mut ledger) = loop {
+        let sharing = if let Some(check) = authorize {
+            // Team before capacity. Do not block an operator revoking sharing
+            // while the ledger is busy. Wait alone, then recheck in order.
+            loop {
+                let sharing = check()?;
+                match guard.try_lock() {
+                    Ok(()) => break Some(sharing),
+                    Err(fs::TryLockError::WouldBlock) => {
+                        drop(sharing);
+                        guard.lock()?;
+                        guard.unlock()?;
+                    }
+                    Err(fs::TryLockError::Error(e)) => return Err(e.into()),
                 }
-                Err(fs::TryLockError::Error(e)) => return Err(e.into()),
+            }
+        } else {
+            guard.lock()?;
+            None
+        };
+        match Ledger::look(state) {
+            Ok(ledger) => break (sharing, ledger),
+            Err(err) => {
+                // Whoever can repair it needs the lock.
+                guard.unlock()?;
+                drop(sharing);
+                if !waits(state, &err) {
+                    return Err(err);
+                }
             }
         }
-    } else {
-        guard.lock()?;
-        None
     };
     crate::io_counts::locked();
-    let mut ledger = Ledger::load(state)?;
+    let known = ledger.usage.credited();
     f(&mut ledger)?;
-    save(&state.join("capacity.json"), &ledger)?;
+    // A shift of 0.1.12 or older refuses the whole file for one new field, and ends.
+    // It leaves no `worker.json`.
+    let queue = crate::queue::Queue::new(state);
+    ensure!(
+        known || !ledger.usage.credited() || queue.speaks() || !queue.consumer_active()?,
+        "the shift that runs here is from another version of Spool, and what this writes could \
+         end it. Stop it with `spool queue stop`, start it again with this version, then repeat this"
+    );
+    ledger.save(state)?;
     // Work can go on without knowing how it was before.
     let _ = crate::leftover::keep(state, &ledger);
     Ok(())
@@ -1262,6 +1394,45 @@ mod tests {
         })).unwrap();
         pool.validate().unwrap();
         pool
+    }
+
+    #[test]
+    fn a_leader_has_a_place_beside_the_jobs_and_takes_none_from_them() {
+        let (pool, call) = (pool(), |first| Reservation {
+            groups: vec!["account".into(), "other".into()],
+            step: 1,
+            role: "writer".into(),
+            total_units: 1,
+            until: None,
+            first,
+        });
+        let fits = |running: &[bool], first: bool, key: &str| {
+            let mut ledger = Ledger {
+                first,
+                ..Ledger::default()
+            };
+            for (n, first) in running.iter().enumerate() {
+                ledger.pending.insert(n.to_string(), call(*first));
+            }
+            ledger.off.insert("alias".into());
+            ledger.stage_at(&pool, &[key.to_owned()], 1).is_ok()
+        };
+        // It never waits for a job, also where jobs get no work. One question at a time.
+        assert!(fits(&[false], true, "alias"));
+        assert!(!fits(&[], false, "alias"));
+        assert!(!fits(&[false, true], true, "alias"));
+        // A job finds its place free, although the leader works there.
+        let mut roomy = pool.clone();
+        roomy.resources.get_mut("primary").unwrap().windows.clear();
+        let mut ledger = Ledger::default();
+        ledger.pending.insert("lead".into(), call(true));
+        let keys = ["primary".to_owned()];
+        assert!(ledger.clone().stage_at(&roomy, &keys, 1).is_ok());
+        ledger.pending.insert("job".into(), call(false));
+        assert!(ledger.stage_at(&roomy, &keys, 1).is_err());
+        // A computer of one's own only has room for so many models.
+        assert!(!fits(&[false], true, "backup"));
+        assert!(!fits(&[true], false, "backup"));
     }
 
     #[test]

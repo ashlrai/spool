@@ -15,6 +15,13 @@ source, for macOS, Linux and Windows.
 You can [install it](#install), [get the app](https://spool.ashlr.ai/#get),
 [read the docs](docs) or [talk to us on Discord](https://discord.gg/rtBcPuDJxG).
 
+<a href="https://spool.ashlr.ai/numbers">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/ashlrai/spool/numbers/numbers-dark.svg">
+  <img src="https://raw.githubusercontent.com/ashlrai/spool/numbers/numbers.svg" alt="How many changes of Spool are verified, and since when. The page behind this picture says how to count them yourself.">
+</picture>
+</a>
+
 ## What it is made of
 
 | Piece | What it does | See it | Code |
@@ -96,17 +103,28 @@ change.
 ## Then let it work
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/live-dark.webp">
-  <img src="docs/images/live.webp" alt="The Live page of the app. Three agents are working. A chart shows the last hour of every agent, with jobs handed from one Devin to another and from Grok to Antigravity.">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/map-dark.svg">
+  <img src="docs/images/map.svg" alt="A map of the factory that builds Spool. Threads lead from Spool to each computer, from there to accounts and tools such as Antigravity, Devin and Ollama, and on to the models they call. A light runs along each thread that works. A dashed one leads to an account whose limit is used up.">
 </picture>
 
-A job goes to whoever suits it and has room. When a plan runs dry or an agent gives up,
+This is the factory that builds Spool, drawn by the app. A job goes to whoever suits it
+and has room, on any of your computers. [Results decide](docs/queue.md#learn-from-results)
+which model gets which kind of work. When a plan runs dry or an agent gives up,
 [the next one takes over](docs/all-in.md#what-a-handoff-preserves) with what was found so
 far. It can [go on until you say stop](docs/queue.md#keep-it-running), also after a restart.
 Four guides show it step by step: [Claude Code and Codex
 together](docs/claude-code-and-codex.md), [a weekly limit before it
 resets](docs/weekly-limit.md), [work overnight](docs/overnight.md), and [a strong or a cheap
 model](docs/strong-or-cheap.md).
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/spools-dark.svg">
+  <img src="docs/images/spools.svg" alt="Spools of thread, one for each limit of the plans and credits in the factory that builds Spool. A full spool has all of its limit left, a thin one little, and an empty one shows its bare core. Beside each stands what is left, when it starts over and whether it lasts until then.">
+</picture>
+
+What is left of a plan when it starts over is lost. So a plan that would keep some goes
+first, one that runs out anyway waits, and a model of your own takes what no plan can.
+[Who gets the next job](docs/all-in.md#who-gets-the-next-job) has the whole order.
 
 You can watch, or not. Follow every call as it happens and
 [leave a note](docs/queue.md#steer-a-job-with-a-note) for the next agent on a job.
@@ -125,8 +143,9 @@ times there was nothing worth changing. They are in this repository, by the auth
 
 | | |
 | --- | --- |
-| Agents | Claude Code, Codex, Grok Build, Devin and Antigravity. [By their name](docs/providers.md#use-any-other-agent) also Muse Code, Cursor, GitHub Copilot, OpenCode, Goose and many more, and any that speaks the Agent Client Protocol |
-| Persistent agents | OpenAI's dot, Claude Duet, Instinct, Grok Bot and Devin Bot. They can [take jobs from one list](docs/persistent-agents.md) and so work on a project together |
+| Agents | Claude Code, Codex, Grok Build, Devin and Antigravity. [By their name](docs/providers.md#use-any-other-agent) also Muse Code, Cursor, GitHub Copilot, OpenCode, Goose, OpenClaw and many more, and any that speaks the Agent Client Protocol |
+| Persistent agents | OpenAI's dot, Claude Duet, Instinct, Grok Bot, Devin Bot and Meta Muse. They can [take jobs from one list](docs/persistent-agents.md) and so work on a project together. Nobody has seen Meta Muse do a job here yet |
+| Apps for many agents | Conductor, Paradev, Emdash and T3 Code. Spool [goes on from their workspaces](docs/providers.md#go-on-from-another-app) |
 | Models by key | OpenAI, Anthropic, xAI, Meta and Z.ai's coding plan |
 | Models at home | Ollama, and anything that speaks the OpenAI protocol, such as LM Studio or vLLM |
 | Computers | macOS, Linux and Windows, and every other Mac or Linux computer you reach [over SSH](docs/three-macs.md) |

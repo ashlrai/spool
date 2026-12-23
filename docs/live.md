@@ -5,8 +5,18 @@ each agent did in the last hour, and how it ended.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/live-dark.webp">
-  <img src="images/live.webp" alt="The Live page of the app. Three agents are working. A chart shows the last hour of every agent, with jobs handed from one Devin to another and from Grok to Antigravity.">
+  <img src="images/live.webp" alt="The Live page of the app with a made-up factory. Six agents are at work. Each has a row in a chart of the last hour, with a bar for each call, and at its right end the job it is on now, with a timer.">
 </picture>
+
+**Home** shows the same as a loop:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/loop-dark.svg">
+  <img src="images/loop.svg" width="420" alt="The endless loop of Spool with a bead for each model at work, with its mark and how many jobs it has. Below it stand the agents that wait. The ring around each is as long as what is left of its limit.">
+</picture>
+
+A thread runs through it while somebody works. Beside it stand those who wait, each in a
+ring as long as what is left of its limit.
 
 - **The timeline** has a row for each agent and reaches back up to a day. A solid bar
   passed its check, a hatched one failed it, a pale one ended without a change. A line
@@ -49,14 +59,53 @@ keeps what the model says and thinks.
 
 What it adds up to is under [Where the time goes](analytics.md#see-where-the-time-goes).
 
+## On your desktop
+
+The companion is a small spool that stays above your other windows. Turn it on in the
+app under Settings, This app, or in Spool's menu in the menu bar. It is off until then.
+
+- Each job at work is a thread in the color of its agent's maker. A bead runs along it.
+- A change that passed its checks ends in a knot, one that failed in a frayed end. Both
+  stay for ten minutes.
+- `(!)` says that something waits for you.
+- When no agent works, nothing moves. If your computer reduces motion, nothing ever does.
+
+Point at it to read the same in words. Drag it where you like, and pull its edge for
+another size. A click opens Spool, on what waits for you if there is something.
+
+How it looks is one function in a file of its own under `desktop/src/looks`. It gets the
+jobs and the time, and draws.
+
 ## From the command line
 
 ```sh
-spool activity --minutes 60
+spool activity
 ```
 
-This lists every call that is still open, and the last 20 that ended in that time.
-`--all` lists every one, and `--minutes 10080` reaches back a week.
+In a terminal this shows your factory as a picture made of characters, and it goes on
+while agents work:
+
+- **At the left** stand your accounts, each with a spool of its own. The thread on it is
+  as thick as what is left of its tightest limit.
+- **Each job at work is a thread** in the color of its account. It runs to the spool in
+  the middle and is wound up, more of it the longer the job takes. A bright spot on it is
+  a step its agent just began. While the checks of a job run, its thread is thin and still.
+- **At the right** goes the main thread, with now at the spool and an hour ago at the
+  edge. A job that passed its checks is a knot in it, one that failed a frayed end.
+
+Nothing in it moves unless an agent works. It is six seconds behind, and `--minutes 240`
+lets it reach back four hours. `q` leaves it and lists the same as words, Ctrl-C only
+leaves. `--still` prints one picture, also into a file.
+
+It takes the colors your terminal has, and none with `NO_COLOR`. An agent, a pipe and a
+terminal that can only print get the list at once, and so do you with `--all`:
+
+```sh
+spool activity --minutes 60 --all
+```
+
+The list has every call that is still open and every one that ended in that time. Without
+`--all` it has the last 20 that ended. `--minutes 10080` reaches back a week.
 
 | Outcome | What happened |
 | --- | --- |

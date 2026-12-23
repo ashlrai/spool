@@ -5,6 +5,8 @@ import { count, ms, named, ownName, pretty, time, usesOf, workerName } from './m
 import type { Action, Trace, TraceCall, Turn } from './types'
 import { useSeconds, type App } from './useSpool'
 import { leaderRange, type LayoutState } from './layout'
+import { Corner, Head } from './LeaderPlace'
+import { Resize } from './Resize'
 import { useLasting } from './lasting'
 import { Empty, IconButton, Mark, WorkerMark } from './ui'
 import { find, manner, obstacle, order, Picker, useAsked, Who } from './Picker'
@@ -122,34 +124,6 @@ function Reply({app,turn}:{app:App;turn:Turn}){
   </div>
 }
 
-function Resize({state}:{state:LayoutState}){
-  const [moving,setMoving]=useState(false)
-  const width=useRef(0)
-  const side=state.layout.side
-  const clamp=(n:number)=>Math.round(Math.min(leaderRange[1],innerWidth*.44,Math.max(leaderRange[0],n)))
-  const now=()=>document.querySelector('.leader')!.getBoundingClientRect().width
-  // Move the CSS variable while dragging so no view renders until release.
-  function drag(e:React.PointerEvent<HTMLDivElement>){
-    if(e.button!==0)return
-    e.preventDefault()
-    const handle=e.currentTarget,start=e.clientX,from=now(),shell=handle.closest<HTMLElement>('.shell')!
-    width.current=from;handle.setPointerCapture(e.pointerId);setMoving(true);document.body.classList.add('resizing')
-    const slide=(m:PointerEvent)=>{width.current=clamp(from+(m.clientX-start)*(side==='left'?1:-1));shell.style.setProperty('--leader',width.current+'px')}
-    const stop=()=>{
-      handle.removeEventListener('pointermove',slide);handle.removeEventListener('lostpointercapture',stop)
-      document.body.classList.remove('resizing')
-      // Saved before anything else can happen, such as closing the window.
-      flushSync(()=>{setMoving(false);state.change({leader:width.current})})
-    }
-    handle.addEventListener('pointermove',slide);handle.addEventListener('lostpointercapture',stop)
-  }
-  return <div className={'leaderSize'+(moving?' moving':'')} role="separator" aria-orientation="vertical" aria-label="Resize leader" tabIndex={0}
-    aria-valuemin={leaderRange[0]} aria-valuemax={leaderRange[1]} aria-valuenow={state.layout.leader??324} title="Drag to resize. Double-click to reset."
-    onPointerDown={drag} onDoubleClick={()=>state.change({leader:null})} onKeyDown={e=>{
-      const step=e.key==='ArrowLeft'?-16:e.key==='ArrowRight'?16:0
-      if(step){e.preventDefault();state.change({leader:clamp(now()+(side==='left'?step:-step))})}
-    }}/>
-}
 export function Leader({app,state,close}:{app:App;state:LayoutState;close:()=>void}){
   const [input,setInput]=useLasting('leader.text','')
   const [useContext,setContext]=useLasting('leader.context',false)
@@ -158,7 +132,7 @@ export function Leader({app,state,close}:{app:App;state:LayoutState;close:()=>vo
   const box=useRef<HTMLTextAreaElement>(null)
   const asked=useAsked(app),who=asked.now,[picking,setPicking]=useState<HTMLElement|null>(null)
   const ready=app.session?.access.trusted&&(!!app.leaders.length||!!who)
-  const {next,passed}=who||!app.snapshot?{next:who?[who.m.name]:[],passed:[]}:order(app.snapshot,app.leaders,app.now),held=who&&obstacle(app.snapshot!,who,app.now)
+  const {next,passed,back}=who||!app.snapshot?{next:who?[who.m.name]:[],passed:[],back:''}:order(app.snapshot,app.leaders,app.now),held=who&&obstacle(app.snapshot!,who,app.now)
   const prompts=state.layout.prompts.filter(x=>x.trim())
   const shown=app.history.turns.slice(0,all?40:4).reverse()
   const latest=app.history.turns[0]?.id
@@ -183,11 +157,14 @@ export function Leader({app,state,close}:{app:App;state:LayoutState;close:()=>vo
   }
   const pickRoute=()=>{if(app.requireTrust())app.open({type:'route'})}
   const picked=()=>{flushSync(()=>setPicking(null));box.current?.focus()}
-  return <aside className="leader" aria-label="Leader"><Resize state={state}/>
-    <div className="leaderTitle"><h2>Leader</h2><span className="push"/>
+  const {side,leader:width}=state.layout
+  return <aside className="leader" aria-label="Leader">{side==='bottom'||side==='float'?<Corner state={state}/>:
+      <Resize name="Resize leader" of=".leader" variable="--leader" range={leaderRange} most={.44} usual={324}
+        width={width} grows={side==='left'?1:-1} save={leader=>state.change({leader})}/>}
+    <Head state={state}>
       <IconButton text="Reload conversation" icon={RefreshCw} run={()=>app.pullHistory().catch(app.report)} disabled={!app.session?.access.trusted}/>
       <IconButton text="Close leader" icon={X} run={close}/>
-    </div>
+    </Head>
     <Inbox app={app} first/>
     <div className="thread" ref={ref} onScroll={e=>{follows.current=Math.abs(e.currentTarget.scrollTop-place())<32}}>
       {app.history.unreadable>0&&<p className="caption warn">{app.history.unreadable===1?'1 answer':app.history.unreadable+' answers'} could not be read.</p>}
@@ -216,7 +193,7 @@ export function Leader({app,state,close}:{app:App;state:LayoutState;close:()=>vo
         {picking&&<Picker app={app} state={state} asked={asked} near={picking} close={picked}/>}
       </div>:<button className="btn wideButton" onClick={pickRoute}><ListRestart size={16}/>Set up a leader</button>}
       {ready&&<details className="disclosure">
-        <summary>{next.length?next[0]+' answers.':'Nobody can answer now.'}{next[1]&&' Then '+next[1]+'.'} Data on your fleet and any notes you share with a team go along. <span className="link">Details</span></summary>
+        <summary>{next.length?next[0]+' answers.':'Nobody can answer now. '+back}{next[1]&&' Then '+next[1]+'.'} Data on your fleet and any notes you share with a team go along. <span className="link">Details</span></summary>
         {who&&<p>Nobody else gets it, even if {next[0]} cannot answer.</p>}
         {next.length>1&&<p>If one can’t, the next one gets the same: {next.join(', ')}.</p>}
         {passed.length>0&&<p>Passed over for now. {passed.map(x=>x.name+': '+x.why+'.').join(' ')}</p>}

@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type DragEvent } from 'react'
-import { ArrowDown, ArrowUp, Eye, EyeOff, GripVertical, PanelLeft, PanelRight, Plus, Trash2, X } from 'lucide-react'
+import { ArrowDown, ArrowUp, Eye, EyeOff, GripVertical, Plus, Trash2, X } from 'lucide-react'
 import { arranged } from './accounts'
 import { accents, groupings, owners, pagesOf, panelNames, places, promptLimit, sorted, type Accent, type LayoutState, type Owner, type Panel, type Place, type Theme } from './layout'
+import { Sides } from './LeaderPlace'
 import { views } from './model'
 import type { Page } from './types'
 import { IconButton } from './ui'
@@ -50,6 +51,7 @@ function Choice<T extends string>({name,options,value,run}:{name:string;options:
 export function PoolSettings({app,state}:{app:App;state:LayoutState}){
   const {pool}=state.layout,{rows,ids,groupOf,set}=arranged(app,state)
   return <><section><h3>Resource pool</h3>
+    <Choice name="Shows" options={{full:'All limits',line:'One line',shut:'Closed'}} value={pool.shut?'shut':pool.full?'full':'line'} run={v=>set({shut:v==='shut',...v!=='shut'&&{full:v==='full'}})}/>
     <Choice name="Groups" options={groupings} value={pool.by} run={by=>set({by})}/>
     <Choice name="Order" options={{own:'As below',soon:'Ends first'}} value={pool.soon?'soon':'own'} run={v=>set({soon:v==='soon'})}/>
     <Choice name="Percent" options={{left:'Left',used:'Used'}} value={pool.used?'used':'left'} run={v=>set({used:v==='used'})}/></section>
@@ -78,9 +80,7 @@ export function Customize({app,state,close}:{app:App;state:LayoutState;close:()=
         <div className="choice"><span>Sidebar</span><div className="segmented" role="group" aria-label="Sidebar">
           <button aria-pressed={!mini} onClick={()=>change({rail:'open'})}>Names</button>
           <button aria-pressed={mini} onClick={()=>change({rail:'mini'})}>Icons</button></div></div>
-        <div className="choice"><span>Leader</span><div className="segmented" role="group" aria-label="Leader position">
-          <button aria-pressed={layout.side==='left'} onClick={()=>change({side:'left'})}><PanelLeft size={14}/>Left</button>
-          <button aria-pressed={layout.side==='right'} onClick={()=>change({side:'right'})}><PanelRight size={14}/>Right</button></div></div>
+        <div className="choice"><span>Leader</span></div><Sides state={state}/>
       </section>
       <section><h3>Quick prompts</h3>
         <div className="promptList">{layout.prompts.map((text,i)=><div key={i}>

@@ -43,6 +43,10 @@ shell is a terminal: add --json.
 
    spool pool --pool spool-home/pool.json --connect muse --project /absolute/path/to/project
 
+   Spool cannot see who pays for such an agent. Ask the person whether it may work
+   although that can cost money. Only after a yes, add --may-cost-money. Without it,
+   the agent works only where --allow api is given.
+
    Run the commands under "steps", in that order. The last table shows what is left
    of each plan. If a row says "unavailable", the lines below the table say why and
    what to do. Step 6 needs two accounts, or one and a model in Ollama: add
@@ -129,4 +133,5 @@ An installed Spool has these pages for its own version: spool docs --find "use t
 ## Optional
 
 - [Changelog](https://spool.ashlr.ai/changelog.md): What is new in each version, also as a [feed](https://spool.ashlr.ai/changelog.atom).
+- [What is proven](https://spool.ashlr.ai/numbers.md): How many changes of Spool had passed a check before they landed, and how to count that yourself, also for your own project.
 - [Every page in one file](https://spool.ashlr.ai/llms-full.txt): {{size}}.

@@ -18,7 +18,7 @@ function fill(node, props, kids) {
 // As in `h('p.soft', { id }, 'Text')`.
 const make = space => (name, ...kids) => {
   const [tag, ...kinds] = name.split('.'), props = kids[0]?.constructor === Object && kids.shift()
-  return fill(document.createElementNS(space, tag), { class: kinds.join(' ') || null, ...props }, kids)
+  return fill(document.createElementNS(space, tag), { ...props, class: [...kinds, props?.class].filter(Boolean).join(' ') || null }, kids)
 }
 const h = make('http://www.w3.org/1999/xhtml'), s = make('http://www.w3.org/2000/svg')
 
@@ -347,6 +347,12 @@ function drawInbox() {
       h('li', { key: x.id }, h('button.line', { key: x.id, onclick: pick(x.id) }, about(x)[0],
         h('span.flow', h('b', parts(x)[0]), h('small', more.length ? more.length + 1 + ' of them' : x.job ? jobName(x.job) : x.since && ago(x.since)))))))), own, told]
 }
+/** What goes on for it. A sign-in with a code says on which page to enter that. */
+function going({ says }) {
+  const page = says.match(/https:\/\/\S+/)?.[0]
+  return [h('p.told', { role: 'status' }, h('i.thinking'), page ? says.replace(page, new URL(page).host) : says),
+    page && h('div.row', h('a.button', { class: 'primary', href: page, target: '_blank', rel: 'noopener noreferrer' }, 'Open the page'))]
+}
 function question(e, same, own) {
   const [ask, rest] = parts(e), [picture, name] = about(e), all = same.map(x => x.id).join()
   // A second tap was meant for the question before. What comes next is the answer to a tap, so nothing covers it.
@@ -365,7 +371,7 @@ function question(e, same, own) {
   return h('section.ask', { key: e.id, 'aria-label': 'Needs you' }, h('h1', { class: rest != null && 'theirs' }, ask), rest && h('p.rest', rest), h('p.soft', e.why),
     h('p.facts', facts.map(x => x && (typeof x === 'string' ? h('span', x) : x))),
     e.failed && h('p.bad', { role: 'alert' }, 'That did not work: ' + e.failed),
-    e.doing ? h('p.told', { role: 'status' }, h('i.thinking'), e.doing.says) : [
+    e.doing ? going(e.doing) : [
       h('div.row', words && write, can.map((a, n) => [press(a, !n && !words && 'primary'),
         a === first && same.length > 1 && h('button', { key: 'all', onclick: give(all, a.id) }, '“' + a.label + '” for all ' + same.length)]), !words && write),
       far && h('p.soft', 'Only at your computer: ' + far + '.'),
@@ -469,6 +475,7 @@ function drawNow() {
   // Once Spool cannot help itself, it is in the inbox.
   const disks = !data.inbox.entries.some(e => e.kind === 'disk') && Object.values(q.storage ?? {}).map(hold => hold.words).join(' ')
   return [
+    data.still?.length > 0 && h('p.notice', { key: 'still' }, data.still.map(row => row.says).join(' ')),
     h('section.hero', h('h1', title), h('p', facts), controls()),
     data.elsewhere && h('p.soft', { key: 'elsewhere' }, data.elsewhere + ' Open it in Spool on your computer.'),
     disks && h('p.notice', { key: 'disks' }, disks),
@@ -607,15 +614,16 @@ function job(e, id) {
     note.node.hidden = !open && !note.box.value
     put(about,
       row && h('p.status.' + tone(row.status), h('i'), pretty(row.status), row.calling && ', ' + workerName(row.calling.workers[0]) + ' is on it'),
-      leftOff && h('p.soft', leftOff + (data.queue.consumer_active ? '. The queue goes on' : '. Start work to go on') + ' with this job' + (row.until > now() ? ' in ' + duration(row.until - now()) + ' at the latest.' : '.')),
+      row?.cancels && h('p.soft', 'It is canceled once its agent has ended.'),
+      leftOff && !row.cancels && h('p.soft', leftOff + (data.queue.consumer_active ? '. The queue goes on' : '. Start work to go on') + ' with this job' + (row.until > now() ? ' in ' + duration(row.until - now()) + ' at the latest.' : '.')),
       found ? [h('p.goal', found.goal), h('p.soft', count(found.files, 'file') + ' in scope')] : h('p.soft', words),
       notes.length > 0 && h('ul.notes', notes.map(n => h('li', h('p', n.text),
         h('small', n.state === 'sent' ? 'Read by ' + [...new Set(n.recipients.map(r => workerName(r.worker)))].join(', ') : noteState[n.state])))))
     put(more,
       open && h('p.soft', 'Agents see a note at their next call, not in the middle of one.'),
       row?.status === 'held' && !row.pending && h('button.wide', { key: 'retry', onclick: e => act(e, 'queue', { action: 'retry', id }, 'Back in the queue', () => dialog.close()) }, 'Try again'),
-      row && !row.pending && groups.Waiting.includes(row.status) && twice('cancel', 'Cancel job', 'Tap again to cancel this job', 'wide bad',
-        e => act(e, 'queue', { action: 'cancel', id }, 'Job canceled', () => dialog.close())))
+      row && !row.cancels && (row.status === 'running' || !row.pending && groups.Waiting.includes(row.status)) && twice('cancel', 'Cancel job', 'Tap again to cancel this job', 'wide bad',
+        e => act(e, 'queue', { action: 'cancel', id }, row.status === 'running' ? 'It is canceled once its agent has ended' : 'Job canceled', () => dialog.close())))
   }
   note.button.onclick = e => {
     const text = note.box.value
@@ -675,7 +683,7 @@ function own(id, g, users) {
   return {
     name: users.length > 1 ? meter(id).name : workerName(users[0].id), share: none ? undefined : g.remaining * 100 / g.limit,
     value: none ? 'No limit set' : number(g.remaining), rest: !none && ' of ' + number(g.limit) + ' left',
-    when: !none && 'Spool’s own limit' + (g.expires_at ? ', ends in ' + duration(g.expires_at - now()) : ''),
+    when: !none && 'Your limit for Spool' + (g.expires_at ? ', ends in ' + duration(g.expires_at - now()) : ''),
     why: users[0].billing !== 'local' && 'Nothing reads the plan itself yet.',
   }
 }

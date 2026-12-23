@@ -35,13 +35,13 @@ const CAN: [Can; 10] = [
     Can { what: "stop", of: "", text: false, run: &["queue", "stop"], back: None,
         does: "end the shift once the jobs that run are done", says: ["End the shift after the jobs that run", "The shift ends after the jobs that run"] },
     Can { what: "off", of: "agent", text: false, run: &["pool", "--off", TO], back: Some("on"),
-        does: "give this agent no new calls", says: ["Turn TO off", "Turned TO off"] },
+        does: "give this agent no new jobs", says: ["Turn TO off", "Turned TO off"] },
     Can { what: "on", of: "agent", text: false, run: &["pool", "--on", TO], back: Some("off"),
-        does: "give this agent calls again", says: ["Turn TO on", "Turned TO on"] },
+        does: "give this agent jobs again", says: ["Turn TO on", "Turned TO on"] },
     Can { what: "retry", of: "job", text: false, run: &["queue", "retry", TO], back: None,
         does: "put a held job back in line, or a cancelled one that had not begun", says: ["Put TO back in line", "Put TO back in line"] },
     Can { what: "cancel", of: "job", text: false, run: &["queue", "cancel", TO], back: Some("retry"),
-        does: "cancel a job that does not run", says: ["Cancel TO", "Cancelled TO"] },
+        does: "cancel a job, also while its agent works", says: ["Cancel TO", "Cancelled TO"] },
     Can { what: "note", of: "job", text: true, run: &["queue", "note", TO], back: None,
         does: "send text to an unfinished job, all its later calls get it", says: ["Tell TO", "Told TO"] },
     Can { what: "idea", of: "area", text: true, run: &["improve", "idea", TO], back: None,
@@ -156,6 +156,30 @@ pub(crate) struct Row {
     /// Whether it can be taken back.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     undo: bool,
+}
+
+impl Row {
+    pub(crate) fn map_facts(&self) -> Value {
+        let said = json!({"text":self.step.text,"why":self.step.why,"expect":self.step.expect});
+        let mut facts = json!({
+            "at":self.at,"state":self.state,"action":can(&self.step.what).map(|c| c.what),
+            "failed":self.failed,
+        });
+        if self.quoted {
+            facts["said"] = said;
+        } else {
+            facts
+                .as_object_mut()
+                .expect("facts")
+                .extend(said.as_object().expect("words").clone());
+        }
+        facts
+    }
+
+    pub(crate) fn map_target(&self) -> Option<(&'static str, &str)> {
+        let kind = can(&self.step.what)?.of;
+        matches!(kind, "agent" | "job").then_some((kind, self.step.to.as_str()))
+    }
 }
 
 fn file(state: &Path) -> PathBuf {

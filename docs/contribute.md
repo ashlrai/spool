@@ -97,7 +97,8 @@ and writing, but do not hide your files.
 
 The check runs once without the change, before anybody hears of it, and once with it. For Spool
 it is [`spool check`](checks.md). Elsewhere it is `cargo test --locked`, `go test ./...`,
-`npm test`, `pytest` or `make test`, whichever fits first, or what you write after `--`. It has
+`npm test`, `python3 -m pytest` or `make test`, whichever the
+project has first, or what you write after `--`. It has
 no network and 30 minutes.
 
 `status` says how it ended and `why` says it in a sentence. A project that says in `AGENTS.md`

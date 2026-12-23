@@ -300,6 +300,23 @@ test('a phone pairs from a link, steers a running job and stops the shift',async
   await close();await server.stop()
 })
 
+test('the first page begins with what stands still, and says nothing of it while all goes on',async({browser,native})=>{
+  createFleet(native.root)
+  const server=await serve(native.root),{page,close}=await phone(browser)
+  await paired(page,server.address,native)
+  await expect(page.getByRole('heading',{name:'Nothing running'})).toBeVisible()
+  await expect(page.locator('main .notice')).toHaveCount(0)
+  const says='Nothing landed for 40 minutes: a change failed a check with the others. Spool set that change aside and goes on with the others.'
+  await page.route('**/api/state',async route=>{
+    const response=await route.fetch(),all=await response.json()
+    expect(all.still).toEqual([])
+    await route.fulfill({response,json:{...all,still:[{id:'landing-main-1',kind:'landing',since:minute,what:'Nothing landed for 40 minutes',says}]}})
+  })
+  await soon(page,expect=>expect(page.locator('main>*').first()).toHaveText(says))
+  await shot(page,'phone-still')
+  await close();await server.stop()
+})
+
 test('the first page says that another factory works while this one rests',async({browser,native})=>{
   createFleet(native.root)
   const server=await serve(native.root),{page,close}=await phone(browser)
@@ -438,6 +455,15 @@ test('what only the computer can do says so, and what cannot be taken back asks 
   list.entries=[{...several[0],doing:{says:'Checking…',since:0}}]
   await soon(page,expect=>expect(inbox.getByRole('status')).toHaveText('Checking…'))
   await expect(inbox.getByRole('region',{name:'Needs you'}).getByRole('button')).toHaveCount(0)
+  // A sign-in with a code goes on where its page is.
+  list.entries=[{...several[0],doing:{says:'Enter AB12-CD34 on https://example.test/device and Spool goes on when you are done.',since:0}}]
+  await soon(page,expect=>expect(inbox.getByRole('status')).toHaveText('Enter AB12-CD34 on example.test and Spool goes on when you are done.'))
+  const there=inbox.getByRole('link',{name:'Open the page'})
+  await expect(there).toHaveAttribute('href','https://example.test/device')
+  // It looks like the buttons in its place.
+  await expect(there).toHaveCSS('text-decoration-line','none')
+  await expect(there).toHaveCSS('justify-content','center')
+  await pictures('code')
   list.entries=[{...several[0],failed:'it still does not work'}]
   await soon(page,expect=>expect(inbox.getByRole('alert')).toHaveText('That did not work: it still does not work'))
   await expect(button('I signed in')).toBeVisible()
@@ -940,7 +966,7 @@ test('usage lists every plan and computer by maker, and says why a reading is mi
   await expect(row('Claude weekly')).toContainText('28% leftResets in 1d')
   await expect(row('OpenAI Plan of the whole team')).toContainText('No reading yetSpool reads it when agents work')
   await expect(row('GLM weekly')).toContainText('No reading yetIt needs a usage reader')
-  await expect(row('Grok')).toContainText('400 of 400 leftSpool’s own limitNothing reads the plan itself yet.')
+  await expect(row('Grok')).toContainText('400 of 400 leftYour limit for SpoolNothing reads the plan itself yet.')
   await expect(row('Devin, Air')).toContainText('No limit set')
   await expect(row('Main computer')).toContainText('9 agents')
   await expect(row('studio-in-the-back-room')).toContainText('1 agentNot checked yet.')

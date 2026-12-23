@@ -35,14 +35,17 @@ pub(super) fn out(rec: &Record, key: &str, step: u8, role: &str) -> bool {
 }
 
 // The mission and pool are pinned, so a route the plan did not exclude can
-// only lose its authority when a resume omits a permission.
+// only lose its authority when a resume omits a permission. A queued job can
+// come to a new pool, but never to a shift with other permissions.
 fn was_planned(rec: &Record, name: &str) -> bool {
-    rec.events.iter().any(|e| {
-        e["event"] == "plan"
-            && e["detail"]["excluded"]
-                .as_object()
-                .is_some_and(|excluded| !excluded.contains_key(name))
-    })
+    let moved = rec.events.iter().any(|e| e["event"] == "pool_changed");
+    !moved
+        && rec.events.iter().any(|e| {
+            e["event"] == "plan"
+                && e["detail"]["excluded"]
+                    .as_object()
+                    .is_some_and(|excluded| !excluded.contains_key(name))
+        })
 }
 
 fn saved_writer(rec: &Record, step: u8) -> Result<Option<(&str, &Reply)>> {
@@ -105,7 +108,7 @@ fn repeated_snapshot(rec: &Record, step: u8) -> Result<Option<RepeatedSnapshot<'
 impl Engine<'_> {
     /// Whether a writer could take a call if only nobody else kept it busy.
     fn busy(&self, writer: &[String]) -> Result<bool> {
-        let mut ledger = Ledger::load(self.state)?;
+        let mut ledger = self.books()?;
         let full = ledger.clone().stage_at(self.pool, writer, now()).is_err();
         ledger.pending.clear();
         Ok(full && ledger.stage_at(self.pool, writer, now()).is_ok())
@@ -276,7 +279,7 @@ impl Engine<'_> {
                 }
                 // Skip known unfunded alternatives before probing. The real
                 // reservation still checks the whole team at one fresh instant.
-                let mut projected = Ledger::load(self.state)?;
+                let mut projected = self.books()?;
                 let at = now();
                 let readers_fit = !flexible
                     || (missing.iter().all(|id| self.allowed(id).is_ok())
@@ -400,10 +403,7 @@ impl Engine<'_> {
                 !(best == Some(id.as_str()) && cost(key) <= cost(&initial.writer)
                     || unproven && a.readers.is_empty() && !self.paid(a) && !tried(key)),
                 *id != &rec.action,
-                self.early(a, &ledger),
-                pace.spend_by.is_none(),
-                pace.spend_by.unwrap_or(u64::MAX),
-                !included,
+                self.priority(a, &ledger, at),
                 cost(key),
                 std::cmp::Reverse(included.then_some((pace.next_hour, pace.expiring_windows))),
             )
@@ -491,7 +491,7 @@ impl Engine<'_> {
             // Outside of a queue nobody would bring it back.
             if spare(action)
                 && attempt.queue.is_some()
-                && (plan_busy || self.crowded(action, now()))
+                && (plan_busy || self.crowded(action, &self.ledger(now())?))
             {
                 pending.push(vec![key]);
                 continue;
@@ -506,11 +506,7 @@ impl Engine<'_> {
             });
             let (paid, until) = (rec.units, Instant::now() + attempt.patience(rec, key));
             loop {
-                if !flexible
-                    || Ledger::load(self.state)?
-                        .stage_at(pool, keys, now())
-                        .is_ok()
-                {
+                if !flexible || self.books()?.stage_at(pool, keys, now()).is_ok() {
                     let handoff = handoff.clone();
                     let how = Dispatch::Writer { handoff };
                     let input = (&request[..], &delivery);
@@ -575,7 +571,7 @@ impl Engine<'_> {
         };
         // Re-read after this attempt's charges. A failed dispatch still
         // consumes its account's cumulative limit and any one-time grant.
-        let ledger = Ledger::load(self.state)?;
+        let ledger = self.books()?;
         let mut idle = ledger.clone();
         idle.pending.clear();
         let at = now();

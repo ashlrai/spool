@@ -30,7 +30,7 @@ export function Shares({app,s}:{app:App;s:Snapshot}){
           <option value="leftover">Only leftovers</option>
         </select>
         {use.own&&use.how==='share'?<Percent key={use.percent} value={use.percent!} label={'Percent of '+a.name} onChange={percent=>set(''+percent)}/>:
-          <span>{use.how==='share'?'The last '+(100-use.percent!)+'% stays yours.':use.how==='leftover'?use.lost_until?'Something would be lost, so it is in use.':'Nothing would be lost now.':''}</span>}
+          <span>{use.how==='share'?'The last '+(100-use.percent!)+'% stays yours.':use.how==='leftover'?use.lost_until?'Something would be lost, so it is in use.':'Spool knows of nothing that would be lost.':''}</span>}
       </div>})}</div>
     <p className="caption">Leftovers are what would be lost when a plan starts over. Spool takes them only while nobody else seems to need them. The choice for the whole pool is in the mode at the bottom left.</p></section>
 }

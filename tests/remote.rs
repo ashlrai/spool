@@ -329,8 +329,9 @@ fn a_phone_sees_what_waits_and_answers_it() {
     assert!(refused("/api/always", always("held", true)).contains("Review it"));
     assert!(refused("/api/inbox", start("go")).contains("Review it"));
     let inbox = inbox();
-    let kinds: Vec<_> = (0..3).map(|n| &inbox["entries"][n]["kind"]).collect();
-    assert_eq!(kinds, ["pool", "stale", "question"]);
+    let entries = inbox["entries"].as_array().unwrap().iter();
+    let kinds: Vec<_> = entries.map(|entry| &entry["kind"]).collect();
+    assert_eq!(kinds, ["pool", "question"]);
     let text = inbox.to_string();
     assert!(
         !text.contains("\"away\":true") && !text.contains("\"text\""),
@@ -959,6 +960,16 @@ fn a_problem_on_the_computer_names_no_path_to_a_phone() {
 }
 
 #[test]
+fn a_shift_from_a_phone_uses_only_a_pool_that_the_app_allowed() {
+    let factory = Factory::new(&["--start", "--allowed-pool", "nobody-allowed-it.json"]);
+    let token = factory.join();
+    let (status, said) = factory.post("/api/start", &token, json!({"hours":0}));
+    assert_eq!(status, 409, "{said}");
+    let why = said["error"].as_str().unwrap();
+    assert!(why.contains("Allow the new version in the app"), "{said}");
+}
+
+#[test]
 fn an_unknown_leader_is_refused_with_the_workers_there_are() {
     let factory = Factory::new(&[]);
     let refused = |workers: &str| {
@@ -1581,7 +1592,26 @@ fn a_linked_chat_steers_asks_and_hears_back_and_strangers_do_nothing() {
     let holds = json!({"studio":{"status":"full","words":words}});
     fs::write(&full, holds.to_string()).unwrap();
     assert!(chat.ask("status").contains(words));
+    // A standstill is told once it is a long one, without the words of a check, which can
+    // name private files. An agent that rests holds up nobody.
+    let before = chat.replies().len();
+    factory.json(&["inbox", "tell", "--quiet", "none"]);
+    let event = |kind: &str, key: &str, minutes: u64| {
+        json!({"id":format!("{kind}-{key}"), "kind":kind, "key":key, "places":1,
+            "since":Chat::now() - minutes * 60, "why":"a change failed a check with the others",
+            "does":"It is out.", "said":{"by":"a check","text":"see private/plans.txt"}})
+    };
+    let still = json!({"as_of":Chat::now(), "began":0, "events":[event("landing", "main", 40),
+        event("landing", "docs", 20), event("worker", "solo", 40)]});
+    factory.until("standstill", || {
+        // The shift looks too, and finds nothing.
+        fs::write(factory.root().join(".spool/still.json"), still.to_string()).unwrap();
+        chat.replies().len() > before
+    });
+    let says = "Nothing landed for 40 minutes: a change failed a check with the others. It is out.";
+    assert_eq!(chat.replies()[before].1, says);
     // The shift ends in quiet hours. That is told after them.
+    hush(&factory);
     let before = chat.replies().len();
     fs::remove_file(factory.root().join("hold")).unwrap();
     let status = || factory.json(&["queue", "status"]);

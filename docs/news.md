@@ -26,6 +26,9 @@ it knows:
 entry. `check --source lm-studio,codex` reads exactly those, this once. Name the program
 behind a `local` worker that way, because the pool does not say which one it is.
 
+It also looks, at most once a day, whether the pages of the [offers](offers.md) that fit your
+accounts still name the same amounts.
+
 The first check goes back two weeks, or two entries where a page has no dates. Later ones
 show only what is new. Betas, nightly builds and release candidates are left out.
 
@@ -35,11 +38,14 @@ show only what is new. Betas, nightly builds and release candidates are left out
 spool news advisories path/to/package-lock.json
 spool news advisories path/to/Gemfile.lock
 spool news advisories path/to/Cargo.lock
+spool news advisories path/to/go.mod
+spool news advisories path/to/go.sum --fixes
 ```
 
 This sends registry dependency names and exact locked versions to [OSV](https://osv.dev/).
 It supports npm lockfiles (versions 2 and 3), Bundler lockfiles (`Gemfile.lock`
-or `gems.locked`), and Cargo-generated `Cargo.lock` files (versions 3 and 4).
+or `gems.locked`), Cargo-generated `Cargo.lock` files (versions 3 and 4), and Go
+module files (`go.mod` and `go.sum`).
 It needs no account, pool or worker and does not install
 dependencies or run project code. Only scan projects whose dependency names and
 versions you are allowed to share.
@@ -51,6 +57,12 @@ are skipped because the lockfile does not say which registry supplied each gem.
 Platform builds of the same gem version are checked once.
 Cargo entries are checked only if the lockfile records a crates.io source;
 local, Git and alternate registry entries are skipped.
+Go checks each file on its own. A `go.mod` scan checks exact requirements and
+versioned replacements, skipping local replacements and excluded versions.
+`go.sum` checks module archive entries, not metadata-only `/go.mod` checksums, and
+can include versions no longer in use. Neither scan resolves the selected build
+list, reads `go.work`, or checks the Go toolchain or standard library. Go versions
+are reported without the leading `v`, as used in OSV.
 A match means the version is affected, not that your code reaches the vulnerable
 behavior. The command does not change files or queue a repair.
 

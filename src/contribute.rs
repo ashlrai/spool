@@ -542,6 +542,7 @@ fn ask(
                 role: "writer".into(),
                 total_units: u64::from(resource.units),
                 until: Some(at + CALL_MS / 1000 + 60),
+                first: false,
             };
             booked = ledger.pending.insert(run.clone(), call).is_none();
         }
@@ -616,11 +617,52 @@ struct Check {
     argv: Vec<String>,
 }
 
+fn npm_has_test(clone: &Path) -> bool {
+    spec::read::<Value>(&clone.join("package.json")).is_ok_and(|manifest| {
+        manifest["scripts"]["test"].as_str().is_some_and(|script| {
+            !script.trim().is_empty() && !script.contains("Error: no test specified")
+        })
+    })
+}
+
+fn make_has_test(clone: &Path) -> bool {
+    fs::read_to_string(clone.join("Makefile")).is_ok_and(|makefile| {
+        makefile.lines().any(|line| {
+            if line.starts_with('\t') {
+                return false;
+            }
+            let line = line.split_once('#').map_or(line, |(before, _)| before);
+            line.split_once(':').is_some_and(|(targets, rest)| {
+                !targets.contains('=')
+                    && !rest.trim_start_matches(':').starts_with('=')
+                    && targets
+                        .split_ascii_whitespace()
+                        .any(|target| target == "test")
+            })
+        })
+    })
+}
+
+fn pytest_in_pyproject(clone: &Path) -> bool {
+    fs::read_to_string(clone.join("pyproject.toml")).is_ok_and(|text| {
+        text.lines().any(|line| {
+            line.trim_start()
+                .strip_prefix('[')
+                .and_then(|line| line.split_once(']'))
+                .is_some_and(|(table, _)| {
+                    let table = table.trim();
+                    table == "tool.pytest" || table.starts_with("tool.pytest.")
+                })
+        })
+    })
+}
+
 fn check(options: &Options, repo: &str, clone: &Path) -> Result<Check> {
     let new = |label, argv: &[&str]| Check {
         label,
         argv: argv.iter().map(|&arg| arg.to_owned()).collect(),
     };
+    let pytest = || new("python3 -m pytest", &["python3", "-m", "pytest"]);
     let has = |name| clone.join(name).is_file();
     Ok(if !options.check.is_empty() {
         Check {
@@ -638,12 +680,14 @@ fn check(options: &Options, repo: &str, clone: &Path) -> Result<Check> {
         new("cargo test", &["cargo", "test", "--locked"])
     } else if has("go.mod") {
         new("go test", &["go", "test", "./..."])
-    } else if has("package.json") {
+    } else if npm_has_test(clone) {
         new("npm test", &["npm", "test"])
-    } else if has("pyproject.toml") || has("pytest.ini") {
-        new("pytest", &["pytest"])
-    } else if has("Makefile") {
+    } else if has("pytest.ini") || pytest_in_pyproject(clone) {
+        pytest()
+    } else if make_has_test(clone) {
         new("make test", &["make", "test"])
+    } else if has("pyproject.toml") {
+        pytest()
     } else {
         bail!("nothing here says how this project is checked. Name the command after `--`")
     })

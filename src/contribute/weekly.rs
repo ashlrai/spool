@@ -165,7 +165,7 @@ pub(super) fn stop(
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
         _ => {}
     }
-    if service::keeps(state, NAME) {
+    if service::knows(state, NAME) {
         keep(service::Action::Stop {
             name: Some(NAME.into()),
         })?;

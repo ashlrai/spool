@@ -30,7 +30,7 @@
 .spoolGauge {display:block;flex:none;overflow:visible}
 .spoolCore {fill:var(--rule)}
 .spoolFlange {fill:var(--faint)}
-.spoolThread rect {fill:var(--thread);transition:x .45s cubic-bezier(.2,.7,.2,1),width .45s cubic-bezier(.2,.7,.2,1)}
+.spoolThread rect {fill:var(--thread);transition:x var(--slow) var(--ease),width var(--slow) var(--ease)}
 .spoolThread rect:nth-child(even) {fill:var(--second,var(--thread));opacity:.8}
 .spoolGauge.unread .spoolCore {fill:none;stroke:var(--faint);stroke-dasharray:3 3}
 .unreadNote {display:flex;align-items:center;gap:12px;margin:16px 0 0;line-height:1.5;color:var(--soft)}
@@ -50,11 +50,13 @@
 @media(prefers-reduced-motion:reduce){}
 
 .shares>div {display:grid;grid-template-columns:20px minmax(120px,240px) 220px minmax(0,1fr);align-items:center;gap:4px 12px;min-height:48px;padding:4px 0;border-bottom:1px solid var(--line)}
+.shares+.caption {margin-top:12px}
 .shares b {font-weight:550;overflow-wrap:anywhere}
 .shares>div>span,.percent span {font-size:12px;color:var(--soft)}
 .percent {display:flex;align-items:center;flex-wrap:wrap;gap:4px 12px}
 .percent label {display:flex;align-items:center;gap:8px;white-space:nowrap}
 .percent input {width:48px;padding:4px 8px;text-align:right}
+.leftovers>p {margin-bottom:12px}
 .given {list-style:none;margin:16px 0 0;padding:0}
 .given li {display:grid;grid-template-columns:72px minmax(0,1fr);gap:12px;padding:8px 0;border-top:1px solid var(--line)}
 .given b {font-weight:550}

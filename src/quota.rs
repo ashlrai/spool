@@ -202,7 +202,6 @@ pub(crate) fn estimates(pool: &Pool, id: &str) -> bool {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Counter {
     window: Window,
     last_at: u64,
@@ -220,7 +219,6 @@ struct Counter {
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Observation {
     observed_at: u64,
     reset_at: u64,
@@ -249,6 +247,12 @@ struct Observation {
 #[serde(transparent)]
 pub struct Usage(Map<Counter>);
 
+impl Usage {
+    pub(crate) fn credited(&self) -> bool {
+        self.0.values().any(|counter| counter.credit.is_some())
+    }
+}
+
 struct Balance {
     used: u64,
     remaining: u64,
@@ -274,7 +278,7 @@ impl Usage {
         self.0.is_empty()
     }
 
-    fn credit(&self, id: &str) -> Option<&Credit> {
+    pub(crate) fn credit(&self, id: &str) -> Option<&Credit> {
         self.0.get(id)?.credit.as_ref()
     }
 

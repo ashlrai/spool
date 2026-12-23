@@ -32,6 +32,8 @@ ANY = ("acp", "command")
 CLI = ("agy", "codex", "claude", "glm", "grok", "devin", *ANY)
 WINDOWS = os.name == "nt"
 KEYS = re.compile(r"(KEY|TOKEN|SECRET|PASSWORD)$")
+# A pool can name a link to the newest folder. A call that runs keeps the files it began with.
+HERE = Path(__file__).resolve()
 
 
 def instructions(role, replace=False):
@@ -300,7 +302,8 @@ class Steps:
         self.spent, self.said = {}, []
         self.start, self.room = time.monotonic(), os.sep
         self.count, self.open, self.changed, self.edits, self.calls, self.model = 0, {}, [], set(), {}, None
-        self.begin("model", "waiting")
+        # The first line also says that this worker ends once nobody waits, see watch().
+        self.begin("model", "waiting", ends=not WINDOWS)
         self.flush()
 
     def begin(self, key, kind, target=None, **more):
@@ -799,7 +802,7 @@ def wake(args):
     # In a session of its own it outlives this call, unless that is stopped. On Windows
     # it always ends with it.
     subprocess.Popen(
-        [sys.executable, "-I", os.path.abspath(__file__), *sys.argv[1:], "--serve"], cwd=key("HOME"),
+        [sys.executable, "-I", str(HERE), *sys.argv[1:], "--serve"], cwd=key("HOME"),
         start_new_session=not WINDOWS, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
     end = time.monotonic() + 30
@@ -1001,7 +1004,7 @@ def empty_workspace(path):
 
 
 def devin_companion():
-    script = Path(__file__).resolve().with_name("devin_inventory.py")
+    script = HERE.with_name("devin_inventory.py")
     return script if script.is_file() and not script.is_symlink() else None
 
 
@@ -1754,6 +1757,10 @@ def run_cli(args, argv, prompt, cwd, env, tmp, errors=subprocess.DEVNULL):
     if args.provider == "grok":
         # Its windows can share a background service, which goes on without this call.
         env = {**env, "GROK_SHARED_DAEMON": "0"}
+    if args.release:
+        # The installer clears old ones away. Then the one of today has to do.
+        old = Path(key("HOME"), ".local/share/claude/versions", args.release)
+        argv = [str(old), *argv[1:]] if os.access(old, os.X_OK) else argv
     # Stay in Spool's process group so the supervisor can terminate descendants.
     with tempfile.TemporaryFile(dir=tmp) as output:
         with args.steps.follow(output, cwd):
@@ -2061,7 +2068,7 @@ def fenced(args, *folders):
     home = Path(key("HOME")).resolve()
     kept = [(home / Path(name).expanduser()).resolve() for name in args.keep]
     require(not {home, *home.parents} & {*kept}, "--keep takes a settings folder, not the home folder or one above it")
-    fence = [sys.executable, "-I", str(Path(__file__).resolve().with_name("fence.py"))]
+    fence = [sys.executable, "-I", str(HERE.with_name("fence.py"))]
     fence += [word for folder in (*folders, *kept) for word in ("--write", str(folder))]
     fence += ["--local"] if args.shell else []
     # Only a program that ran gives this code.
@@ -2318,6 +2325,7 @@ def options():
         "Spool's own fence holds it, so the agent's settings, such as folders it must not read, do not count in there",
     )
     parser.add_argument("--timeout", type=int, default=3600, help="seconds, 1 to 3600, never longer than the job allows")
+    parser.add_argument("--release", metavar="VERSION", help="an earlier Claude Code that its installer kept. Spool sets this itself")
     parser.add_argument("--max-tokens", type=int, help="output token cap for HTTP, default 4096, and for --console, default 32768")
     parser.add_argument(
         "--keep", action="append", default=[], metavar="FOLDER",
@@ -2362,6 +2370,8 @@ def options():
         "--effort needs an agent that takes one, and one of its words",
     )
     require(not args.fast or args.provider == "codex", "--fast needs Codex")
+    require(args.release is None or args.provider in ("claude", "glm") and re.fullmatch(r"\d+\.\d+\.\d+", args.release),
+            "--release needs Claude Code and a version")
     require(not args.require_account or args.provider in ("openai", "anthropic"), "invalid grant scope")
     if args.console is not None:
         args.console = re.sub("^~(?=/)", lambda _: key("HOME"), args.console)

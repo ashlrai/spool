@@ -129,6 +129,7 @@ impl Page {
 pub enum Control {
     Pause,
     Resume,
+    Again,
     Checkpoint,
     Drain,
     Cancel,
@@ -214,6 +215,10 @@ pub enum Request {
     OpenPage {
         page: Page,
     },
+    /// Show the page of an offer that `spool offers` names.
+    OpenOffer {
+        name: String,
+    },
     /// What a person read on the billing page of an organization, in dollars.
     Credit {
         window: String,
@@ -229,6 +234,10 @@ pub enum Request {
     PrivacySettings {},
     /// Whether Spool shows in the menu bar. Without `on` it only asks.
     MenuBar {
+        on: Option<bool>,
+    },
+    /// Whether the companion stands on the desktop. Without `on` it only asks.
+    Companion {
         on: Option<bool>,
     },
     /// End, and open again where the page and the window stand now. `seen` says

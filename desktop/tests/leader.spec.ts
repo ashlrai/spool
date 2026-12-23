@@ -201,6 +201,12 @@ test('what the leader does stands below its answer with the reason, and a person
   await expect(step('Cancelled old')).toBeVisible()
   // It says what it does. One more button for the same would be one too many.
   await expect(turn.getByRole('button',{name:'Open the queue'})).toHaveCount(0)
+  // Dragging the leader away marks nothing of what it said, also where the pointer runs ahead of it.
+  const head=(await panel(page).getByRole('heading',{name:'Leader'}).boundingBox())!
+  await page.mouse.move(head.x+20,head.y+10);await page.mouse.down()
+  for(const y of [300,page.viewportSize()!.height-30])await page.mouse.move(600,y,{steps:4})
+  expect(await page.evaluate(()=>String(getSelection()))).toBe('')
+  await page.mouse.up()
 })
 
 test('a long answer is read from its start, and who scrolls away stays there',async({page,native})=>{
@@ -305,13 +311,22 @@ test('Auto names who would answer now, and that is who answers',async({page,nati
   await page.keyboard.press('Enter')
   await answered(page,1)
   await expect(panel(page).locator('.speaker')).toContainText('Fable 5.2')
-  // One that works has room for no more questions than its slots.
+  // Jobs keep all of them busy, and one gets no jobs at all. The leader has a place of its own.
   const s=await native.invoke<Snapshot>({token,request:{op:'snapshot',refresh:false}})
   for(const id of ['fable','claude','agy'])s.workers[id].blocked='no free slots'
+  Object.assign(s.workers.fable,{off:true,blocked:'fable is turned off'})
   await checked(page)
   await answer(page,'snapshot',s)
-  await expect(line.locator('summary')).toHaveText(/^Nobody can answer now\. Data on/)
-  await expect(line).toContainText(/Fable 5\.2: (Its slot is|All \d slots are) in use\./)
+  await expect(line.locator('summary')).toHaveText(/^Fable 5\.2 answers\. Then Opus 5\.6\. Data on/)
+  // Only when nothing is left anywhere, nobody does. Then it says who is back first.
+  const pause=(id:string,hours:number)=>{const w=s.workers[id];w.leader_blocked=w.blocked=`group ${w.group} paused until later`;s.groups[w.group].paused_until=s.as_of+hours*3600+60}
+  pause('fable',4);pause('claude',4);pause('agy',2)
+  await answer(page,'snapshot',s)
+  await expect(line.locator('summary')).toHaveText(/^Local model answers\. Data on/)
+  pause('local',5)
+  await answer(page,'snapshot',s)
+  await expect(line.locator('summary')).toHaveText(/^Nobody can answer now\. Antigravity is back in 2h\. Data on/)
+  await expect(line).toContainText('Opus 5.6: used up, back in 4h.')
 })
 
 test('who cannot answer says why and when, and leads to what helps',async({page,native})=>{
@@ -334,7 +349,9 @@ test('who cannot answer says why and when, and leads to what helps',async({page,
   await answer(page,'snapshot',s)
   await who(page).click()
   await expect(row(page,'Fable 5.2, used up, back in 3d')).toBeVisible()
-  await named(list(page).getByRole('group',{name:'Cannot answer now'}).getByRole('option'),['Codex subscription, used up, back in 3h','Antigravity, turned off'])
+  await named(list(page).getByRole('group',{name:'Cannot answer now'}).getByRole('option'),['Codex subscription, used up, back in 3h'])
+  // It gets no jobs, and still answers the leader's questions.
+  await expect(list(page).getByRole('group',{name:'Antigravity'}).getByRole('option').first()).toBeVisible()
   await page.keyboard.press('Escape')
   s.workers.claude.signed_out=true
   of('claude').state='signed_out'

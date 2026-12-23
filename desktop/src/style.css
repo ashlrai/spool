@@ -25,8 +25,8 @@
      A provider's own dye goes into --thread-left. */
   --thread-width:4px;--thread-left:var(--brand);--thread-used:var(--tint-edge);--thread-low:#c9770c;
   /* How things move. An answer to a press or a hover, a thing that goes somewhere, and one that opens. */
-  --fast:.12s;--move:.18s;--slow:.24s;--ease:cubic-bezier(.2,.8,.2,1);
-  --rail:210px;--leader:324px;--bar:60px;--pad:32px;--page:1420px;
+  --fast:.12s;--move:.18s;--slow:.24s;--ease:cubic-bezier(.2,.8,.2,1);--land:cubic-bezier(.3,1.5,.5,1);
+  --wide:210px;--leader:324px;--tall:600px;--low:320px;--bar:60px;--pad:32px;--page:1420px;
   accent-color:var(--solid);
   text-rendering:optimizeLegibility;-webkit-font-smoothing:antialiased;
 }
@@ -52,7 +52,7 @@ html,body,#root{height:100%;width:100%;overflow:hidden}
 *::selection{color:var(--ink);background:var(--tint)}
 button,input,textarea,select{color:inherit;font:inherit;letter-spacing:inherit}
 button{display:inline-flex;align-items:center;justify-content:center;gap:8px;cursor:pointer;background:none;appearance:none;
-  border:none;padding:0;border-radius:6px;transition:background-color .14s ease,border-color .14s ease,color .14s ease,box-shadow .14s ease}
+  border:none;padding:0;border-radius:6px}
 button:disabled{opacity:.48;cursor:default}
 button:focus-visible,summary:focus-visible,[tabindex]:focus-visible{outline:2px solid var(--brand);outline-offset:3px}
 button svg{pointer-events:none}
@@ -134,7 +134,6 @@ textarea{resize:vertical}
 /* One button of the window is filled: New job, or the answer that a question waits for. What else a page offers has an outline. */
 .workbench main .btn.primary:not(.asking *,dialog *){color:var(--brand);background:none;border-color:var(--tint-edge)}
 .workbench main .btn.primary:hover:not(:disabled,.asking *,dialog *){background:var(--haze)}
-.btn:active:not(:disabled),.send:active:not(:disabled){transform:translateY(1px)}
 .iconButton{height:28px;width:28px;color:var(--soft);border-radius:50%;flex-shrink:0}
 .iconButton:hover:not(:disabled){background:var(--hover);color:var(--ink)}
 .iconButton.active{color:var(--brand);background:var(--haze)}
@@ -145,7 +144,7 @@ textarea{resize:vertical}
 .link:hover{text-decoration:underline;text-underline-offset:3px}
 .divider{width:1px;height:20px;background:var(--rule);margin:0 4px}
 .wideButton{width:100%}
-.shell{height:100%;display:grid;grid-template-columns:var(--rail) minmax(0,1fr);isolation:isolate}
+.shell{--rail:min(var(--wide),30vw);height:100%;display:grid;grid-template-columns:var(--rail) minmax(0,1fr);isolation:isolate}
 .shell.showLeader{grid-template-columns:var(--rail) minmax(0,1fr) min(var(--leader),44vw)}
 /* Both sides stand back behind the page, so no line has to part them. */
 .rail{display:flex;flex-direction:column;background:var(--bg);padding:0 12px;gap:4px;overflow:auto}
@@ -159,25 +158,29 @@ textarea{resize:vertical}
 .railLink.command{color:var(--soft);min-height:36px;margin-bottom:12px}
 /* Only what stands between the places and the tools gives way in a low window. */
 .rail>*{flex-shrink:0}
-/* The places are beads on one thread. The bead with the dye is where you are. It
-   goes along the thread, behind the others, when that changes. */
-.navList{--row:36px;--gap:4px;position:relative;isolation:isolate;display:flex;flex-direction:column;gap:var(--gap)}
-.navList::before,.navList::after{content:"";position:absolute;z-index:-1;pointer-events:none}
-.navList::before{left:calc(18px - var(--thread-width)/2);top:18px;bottom:18px;width:var(--thread-width);background:var(--thread-used)}
-.navList::after{left:4px;top:calc(var(--row)/2 - 14px);width:28px;height:28px;border-radius:50%;background:var(--solid);transform:translateY(calc((var(--row) + var(--gap))*var(--at)));transition:transform .3s cubic-bezier(.3,.7,.2,1)}
-.navList:not(:has([aria-current]))::after{opacity:0}
-.navList .railLink{min-height:var(--row)}
-.navList .railLink::before{content:"";width:28px;height:28px;border-radius:50%;background:var(--bead)}
-.navList .railLink::before,.navList .railLink>svg{grid-area:1/1}
+/* The place you are in opens into the page: its plate has the page's color and no
+   edge toward it. It goes along the page's side when that changes. */
+.navList{--row:36px;--turn:8px;position:relative;isolation:isolate;display:flex;flex-direction:column;margin-right:-12px;padding-right:12px}
+.navList::before,.navList::after{content:"";position:absolute;z-index:-1;right:0;pointer-events:none;transform:translateY(calc(var(--row)*var(--at)));transition:transform var(--slow) var(--ease)}
+.navList::after{left:0;top:0;height:var(--row);border-radius:18px 0 0 18px;background:var(--paper)}
+/* The two round corners between the plate and the page. */
+.navList::before{width:var(--turn);top:calc(0px - var(--turn));height:calc(var(--row) + 2*var(--turn));
+  --turned:transparent calc(var(--turn) - .5px),var(--paper) var(--turn);
+  background:radial-gradient(circle at 0 0,var(--turned)) top/100% var(--turn) no-repeat,radial-gradient(circle at 0 100%,var(--turned)) bottom/100% var(--turn) no-repeat}
+.navList:not(:has([aria-current]))::before,.navList:not(:has([aria-current]))::after{opacity:0}
+.navList .railLink{grid-template-columns:28px max-content minmax(0,1fr);min-height:var(--row);font-size:16px;line-height:24px;color:var(--ink)}
 .navList .railLink svg{color:var(--soft)}
 .navList .railLink:hover,.navList .railLink:hover svg{color:var(--brand)}
-.navList .railLink[aria-current=page]{color:var(--ink);font-weight:630}
-.navList .railLink[aria-current=page]::before{background:none}
-.navList .railLink[aria-current=page] svg{color:#fff}
+.navList .railLink[aria-current=page],.navList .railLink[aria-current=page] :is(svg,.badge,b){color:var(--brand)}
+.navList .railLink[aria-current=page]{font-weight:630}
+/* Where there is no room for its word, a number stands alone. */
+.navList .badge{justify-self:end;height:24px;overflow:hidden;text-align:right}
+.navList .badge b{font-weight:630;color:var(--ink)}
+.navList .badge.asks b{color:var(--brand)}
 .rail .push{flex:1 0 12px}
 /* In a usual window every account of the pool is in sight, so the places stand closer. */
 @media(max-height:920px){
-  .navList{--row:32px;--gap:0px}
+  .navList{--row:32px}
   .workspace,.railLink.command{min-height:32px}
   .railLink.command{margin-bottom:8px}
   .rail .push{flex-basis:4px}
@@ -188,7 +191,7 @@ textarea{resize:vertical}
 .railTools{display:flex;justify-content:space-between;padding:0 4px}
 .railTools button{position:relative}
 .railTools .dot{position:absolute;right:4px;top:4px;box-shadow:0 0 0 2px var(--bg)}
-.badge{font-size:12px;color:var(--soft);font-weight:550;margin-left:auto}
+.badge{font-size:12px;color:var(--soft);font-weight:430}
 .connection{padding:8px 0 12px}
 .workbench{min-width:0;display:flex;flex-direction:column;overflow:hidden;background:var(--paper)}
 /* The line under the bar shows only once something has gone beneath it: a strip of
@@ -226,12 +229,13 @@ textarea{resize:vertical}
 .noticeRow.warn{color:var(--warn);background:var(--warn-bg)}
 .noticeRow:hover{text-decoration:underline}
 .segmented{background:var(--hover);display:inline-flex;align-self:flex-start;align-items:stretch;padding:2px;gap:1px;border-radius:10px}
-.segmented button{padding:4px 12px;font-size:12px;line-height:20px;font-weight:550;color:var(--soft);border-radius:8px;gap:8px;white-space:nowrap}
+.segmented button{position:relative;padding:4px 12px;font-size:12px;line-height:20px;font-weight:550;color:var(--soft);border-radius:8px;gap:8px;white-space:nowrap}
 .segmented button span{color:var(--soft);font-size:12px;font-weight:430}
 .segmented button:hover{color:var(--ink)}
-.segmented button[aria-pressed=true]{color:var(--ink);background:var(--paper)}
+.segmented button[aria-pressed=true]{color:var(--ink)}
+.segmented button[aria-pressed=true]::before{content:"";position:absolute;z-index:-1;inset:0;border-radius:inherit;background:var(--paper)}
 .segmented button[aria-pressed=true] span{color:var(--text)}
-[data-theme=dark] .segmented button[aria-pressed=true]{background:var(--edge)}
+[data-theme=dark] .segmented button[aria-pressed=true]::before{background:var(--edge)}
 .filterRow{gap:8px;flex-wrap:wrap}
 .filterRow select{height:32px;min-height:0;padding-block:0}
 /* The search gives way before anything needs a second line. */
@@ -258,6 +262,7 @@ tr:has(.rowButton):hover td{background-color:var(--float)}
 .rowButton:focus-visible{outline-offset:0}
 .rowButton:hover{color:var(--brand)}
 /* A long name gives way before its end, where the jobs of a series differ. */
+.resourceNames{display:inline-flex;align-items:center;flex-wrap:wrap;gap:4px 12px;white-space:normal}
 .jobName{display:inline-flex;align-items:baseline;min-width:0;max-width:100%;white-space:pre;vertical-align:bottom}
 .jobName>span{overflow:hidden;text-overflow:ellipsis}
 .jobName small{color:var(--quiet);font-weight:430}
@@ -284,7 +289,7 @@ tr:has(.rowButton):hover td{background-color:var(--float)}
 .waits .more{margin:4px 0 0 28px}
 /* How much is left: the thread as long as that, over the lighter one behind it. */
 .meterBar{height:var(--thread-width);width:100%;min-width:36px;overflow:hidden;background:var(--thread-used);border-radius:2px}
-.meterBar span{display:block;height:100%;background:var(--thread-left);border-radius:inherit;transition:width .3s}
+.meterBar span{display:block;height:100%;background:var(--thread-left);border-radius:inherit;transition:width var(--slow) var(--ease)}
 .meterBar:is(.tight,.urgent) span{background:var(--thread-low)}
 .meterBar.unknown{background:repeating-linear-gradient(90deg,var(--thread-used),var(--thread-used) 5px,var(--clear) 5px,var(--clear) 9px)}
 .empty,.loading{min-height:157px;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;gap:8px;color:var(--soft);padding:24px}
@@ -303,7 +308,8 @@ tr:has(.rowButton):hover td{background-color:var(--float)}
 .mini .rail .brand{padding:0;justify-content:center}.mini :is(.workspace,.railLink,.modeButton){grid-template-columns:28px;padding:0 4px}
 .mini .rail .brand strong,.mini .railLink span,.mini .railLink kbd,.mini .workspace b,.mini .workspace svg:last-child,.mini .modeButton span,.mini .modeButton svg{display:none}
 .mini .modeButton .dot{width:8px;height:8px}
-.mini .railLink{position:relative}.mini .railLink .badge{display:block;position:absolute;top:0;right:-3px;min-width:16px;padding:0 4px;border-radius:8px;text-align:center;font-size:12px;line-height:16px;color:var(--brand);background:var(--tint)}
+.mini .navList{--turn:6px}.mini .railLink .count{display:inline-block}.mini .railLink{position:relative}
+.mini .navList .badge{display:block;position:absolute;top:0;left:22px;height:16px;min-width:16px;padding:0 4px;border-radius:8px;text-align:center;line-height:16px;background:var(--tint)}.mini .navList .badge b{color:var(--brand)}
 .mini .railTools{flex-direction:column;align-items:center}
 @media(max-width:1139px){.shell.showLeader{grid-template-columns:var(--rail) minmax(0,1fr)}}
 @container(max-width:720px){.intro{align-items:flex-start}.view{gap:24px}}

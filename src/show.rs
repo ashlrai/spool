@@ -1,6 +1,6 @@
 //! What a person sees in a terminal. A pipe gets the same result as JSON, and
 //! what a short report leaves out is left out of both.
-use crate::{report::countdown, store::now};
+use crate::{report::countdown, store::now, terminal};
 use serde_json::{Map, Value};
 use std::{collections::BTreeSet, fmt::Write};
 
@@ -10,7 +10,7 @@ const ROWS: usize = 40;
 pub const CELL: usize = 48;
 
 /// How much of what ended a report has when nobody asks for all of it.
-const LATEST: usize = 20;
+pub(crate) const LATEST: usize = 20;
 
 /// Keeps what goes on and the latest of what ended, in the order they have.
 /// Returns how many older ones that leaves out.
@@ -45,16 +45,7 @@ pub fn trim(value: &mut Value) {
 
 /// The width of the terminal that standard output goes to.
 pub fn width() -> usize {
-    #[cfg(unix)]
-    {
-        // SAFETY: the kernel fills a struct that lives here.
-        let mut size: libc::winsize = unsafe { std::mem::zeroed() };
-        let told = unsafe { libc::ioctl(1, libc::TIOCGWINSZ, &raw mut size) };
-        if told == 0 && size.ws_col > 0 {
-            return size.ws_col.into();
-        }
-    }
-    100
+    terminal::size().map_or(100, |(columns, _)| columns)
 }
 
 /// A result can say what matters in `summary`. Any other is laid out: short

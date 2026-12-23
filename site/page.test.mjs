@@ -8,16 +8,24 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { gzipSync } from 'node:zlib'
 
 const { expect, ...engines } = createRequire(new URL('../desktop/', import.meta.url))('@playwright/test')
 const at = name => fileURLToPath(new URL(name, import.meta.url))
 const out = mkdtempSync(join(tmpdir(), 'spool-site-'))
-execFileSync('node', [at('build.mjs'), out])
+// Numbers as large as they may get, one moment for each week of two years.
+const rows = Array.from({ length: 105 }, (_, week) => [new Date(Date.UTC(2026, 0, 5) + week * 7 * 864e5).toISOString(), week * 900, week * 850, week * 90])
+writeFileSync(join(out, 'counted.json'), JSON.stringify({
+  repository: 'ashlrai/spool', commit: 'c'.repeat(40), started_at: rows[0][0], read_at: rows.at(-1)[0], changes: 93600, verified: 88400, verified_since: rows[1][0],
+  written_by_loop: 70000, last_7_days: { changes: 900, verified: 850 }, minutes_to_land: 38, releases: 120, stars: 9360, projects_with_topic: 3, people: ['somebody'], people_without_account: 0,
+  agents: [{ id: 'claude', name: 'Claude Code', changes: 60000 }, { id: 'agy', name: 'Antigravity', changes: 30 }], lent: [], history: { step: 'week', rows },
+}))
+execFileSync('node', [at('build.mjs'), out, join(out, 'counted.json')])
 // Every system has a text face of its own, and a wide one leaves less room. The
 // tests bring one along, so that they find the same everywhere.
 const text = readFileSync(at('../desktop/src/fonts.css'), 'utf8').match(/"Hanken Grotesk".*?base64,([^)]+)/)[1]
 writeFileSync(join(out, 'text.woff2'), text, 'base64')
-for (const name of ['site.css', 'docs.css']) {
+for (const name of readdirSync(out).filter(name => name.endsWith('.css'))) {
   const css = readFileSync(join(out, name), 'utf8').replaceAll('system-ui', 'Text')
   writeFileSync(join(out, name), `@font-face {font-family: Text; font-weight: 100 900; src: url(/text.woff2)}\n${css}`)
 }
@@ -32,13 +40,14 @@ after(async () => {
 })
 
 /** Open the first page from disk, with the server's security policy. */
-async function withPage(options, fn, first = '') {
+async function withPage({ missing, ...options }, fn, first = '') {
   const context = await browser.newContext({ baseURL: 'https://spool.ashlr.ai', ...options })
   const wrong = []
   try {
     await context.addInitScript(first)
     await context.route('**', route => {
       const { pathname } = new URL(route.request().url())
+      if (missing?.test(pathname)) return route.abort()
       const name = pathname === '/' ? 'index.html' : pathname.includes('.') ? pathname : `${pathname}.html`
       return route.fulfill({ path: join(out, name), headers: { [policy.key]: policy.value } })
     })
@@ -47,7 +56,7 @@ async function withPage(options, fn, first = '') {
     page.on('console', line => line.type() === 'error' && wrong.push(line.text()))
     await page.goto('/')
     await fn(page)
-    assert.deepEqual(wrong, [])
+    assert.deepEqual(wrong.filter(text => !missing || !/load resource|loading/i.test(text)), [])
   } finally {
     await context.close()
   }
@@ -56,26 +65,25 @@ async function withPage(options, fn, first = '') {
 const says = architecture => `Object.defineProperty(navigator, 'userAgentData', {value:
   ${architecture && `{getHighEntropyValues: async () => ({architecture: '${architecture}'})}`}})`
 
-/** The way through the story, step by step, each time after the words have changed: which are there, where, and
-    whether the picture keeps clear of them. */
-const walk = page => page.evaluate(async () => {
-  const [story, stage, canvas, first] = ['.story', '.stage', '.stage canvas', '.story > .step'].map(name => document.querySelector(name))
-  const parts = [...document.querySelectorAll('.words .step')], end = story.offsetHeight - stage.offsetHeight, places = []
-  for (let i = 1; i < 32; i++) {
-    scrollTo({ top: first.offsetHeight + (end - first.offsetHeight) * i / 32, behavior: 'instant' })
-    await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))
-    await Promise.all(story.getAnimations({ subtree: true }).map(change => change.finished.catch(() => {})))
-    const shown = parts.filter(part => getComputedStyle(part).opacity > 0), words = shown[0]?.getBoundingClientRect()
-    const scale = canvas.width / innerWidth, beside = words?.right < innerWidth * .7
-    const painted = (x, y, w, h) => canvas.getContext('2d').getImageData(x * scale, y * scale, w * scale, h * scale).data.some(Boolean)
-    places.push({
-      still: Math.abs(stage.getBoundingClientRect().top) < 1, part: shown.map(part => parts.indexOf(part)).join(), top: Math.round(words?.top),
-      whole: words?.top >= 0 && Math.max(...[...shown[0].children].map(el => el.getBoundingClientRect().bottom)) <= innerHeight,
-      clear: beside ? !painted(0, 0, words.right, innerHeight) : !painted(0, words?.top, innerWidth, innerHeight - words?.top),
-      drawn: beside ? painted(words.right, 0, innerWidth - words.right, innerHeight) : painted(0, 0, innerWidth, words?.top),
-    })
+const wait = ms => new Promise(done => setTimeout(done, ms))
+const phone = { viewport: { width: 390, height: 664 } }
+
+/** Goes down the story like a thumb that rests now and then: which of its four pictures move while they are there. */
+const moving = page => page.evaluate(async () => {
+  const story = document.querySelector('.story'), moved = [false, false, false, false]
+  const look = () => [...story.querySelectorAll('.hole canvas')].map(el => {
+    const { top, bottom } = el.getBoundingClientRect()
+    return bottom > 40 && top < innerHeight - 40 ? el.toDataURL() : undefined
+  })
+  const wait = ms => new Promise(done => setTimeout(done, ms))
+  for (let i = 0; i < 12; i++) {
+    scrollTo({ top: story.offsetHeight * i / 12, behavior: 'instant' })
+    await wait(500)
+    const before = look()
+    await wait(300)
+    look().forEach((picture, k) => { moved[k] ||= Boolean(before[k] && picture && picture !== before[k]) })
   }
-  return places
+  return moved
 })
 
 describe('site pages', { concurrency: 6 }, () => {
@@ -111,43 +119,127 @@ describe('site pages', { concurrency: 6 }, () => {
     }
   })
 
-  for (const [width, height] of [[320, 568], [360, 640], [390, 780], [430, 932], [844, 390], [820, 1180]]) {
-    test(`On a screen of ${width} by ${height} the words stay with their picture`, () => withPage({ viewport: { width, height } }, async page => {
-      await expect(page.locator('.pinned')).toBeAttached()
-      const places = await walk(page), [{ top }] = places
-      for (const place of places) assert.ok(place.still && place.whole && Math.abs(place.top - top) < 2, JSON.stringify(place))
-      // One text at a time, one after the other. Each has a moment when its picture is done and clear of it.
-      assert.deepEqual([...new Set(places.map(place => place.part))], ['0', '1', '2'])
-      for (const part of '012') assert.ok(places.some(place => place.part === part && place.clear && place.drawn), `the picture runs into part ${part}`)
+  for (const [width, height] of [[320, 568], [375, 548], [390, 664], [430, 932], [844, 390], [820, 1180]]) {
+    test(`On a screen of ${width} by ${height} each part has its whole picture beside or above its words`, () => withPage({ viewport: { width, height }, reducedMotion: 'reduce' }, async page => {
+      await expect(page.locator('.hole.live')).toHaveCount(4)
+      await expect(page.locator('#download')).toBeInViewport({ ratio: 1 }) // What to do first is there from the start.
+      await page.waitForTimeout(700) // The marks come a few at a time.
+      const parts = await page.evaluate(() => [...document.querySelectorAll('.step')].map(step => {
+        const hole = step.querySelector('.hole'), el = hole.querySelector('canvas'), [box, ...others] = [hole, ...[...step.children].filter(child => child !== hole)].map(one => one.getBoundingClientRect())
+        const dots = (x, y, w, h) => el.getContext('2d').getImageData(x, y, w, h).data.some(Boolean), { width: w, height: h } = el
+        return {
+          drawn: dots(0, 0, w, h), cut: dots(0, 0, w, 2) || dots(0, h - 2, w, 2) || dots(0, 0, 2, h) || dots(w - 2, 0, 2, h),
+          inside: box.left >= 0 && box.right <= innerWidth && box.height <= innerHeight,
+          clear: others.every(one => !one.height || one.bottom <= box.top || one.top >= box.bottom || one.right <= box.left),
+        }
+      }))
+      assert.deepEqual(parts, Array(4).fill({ drawn: true, cut: false, inside: true, clear: true }))
     }))
   }
 
-  test('Without room, motion or a script each part follows the last', async () => {
-    for (const [options, pictures] of [
-      [{ viewport: { width: 240, height: 420 } }, 4], // as with very large letters
-      [{ viewport: { width: 390, height: 780 }, reducedMotion: 'reduce' }, 4],
-      [{ viewport: { width: 390, height: 780 }, javaScriptEnabled: false }, 0],
-    ]) {
-      await withPage(options, async page => {
-        await expect(page.locator('.story canvas:visible')).toHaveCount(pictures)
-        const parts = await page.locator('.step').all(), boxes = []
-        for (const part of parts) {
-          await expect(part).toHaveCSS('opacity', '1')
-          boxes.push(await part.boundingBox())
-        }
-        boxes.slice(1).forEach((box, i) => assert.ok(box.y >= boxes[i].y + boxes[i].height, `part ${i + 1} lies on the one before`))
-        if (!pictures) assert.ok(boxes[1].y - boxes[0].y - boxes[0].height < 100, 'an empty place where the picture would be')
-        else assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('.story canvas')].map(el => (
-          el.getContext('2d').getImageData(0, 0, el.width, el.height).data.some(Boolean)))), Array(4).fill(true))
-      })
+  test('With very large letters the name keeps clear of the button', () => withPage({ viewport: { width: 250, height: 440 } }, async page => {
+    const name = await page.locator('.top .name').evaluate(el => {
+      const words = document.createRange()
+      words.selectNodeContents(el)
+      return words.getBoundingClientRect().right
+    })
+    assert.ok(name < (await page.locator('.top .button').boundingBox()).x)
+  }))
+
+  test('The thumb puts a picture in order, and where it rests that is finished', () => withPage(phone, async page => {
+    await expect(page.locator('.hole.live')).toHaveCount(4)
+    // The middle of the map is covered by Spool's mark once all threads lead there.
+    const map = page.locator('.map canvas'), ordered = () => map.evaluate(el => {
+      const { data } = el.getContext('2d').getImageData(el.width / 2 - 20, el.height / 2 - 20, 40, 40)
+      return data.every((value, i) => i % 4 < 3 || value === 255)
+    })
+    assert.ok(await ordered(), 'a picture is finished before anybody comes')
+    const hold = (share, ms) => page.evaluate(async ([share, ms]) => {
+      const top = document.querySelector('.map').getBoundingClientRect().top + scrollY - innerHeight * (1 - share), until = performance.now() + ms
+      while (performance.now() < until) {
+        scrollTo({ top: top + Math.random() * 2, behavior: 'instant' })
+        await new Promise(requestAnimationFrame)
+      }
+    }, [share, ms])
+    await hold(.3, 800)
+    assert.ok(!await ordered(), 'the thumb is on its way')
+    await hold(.75, 800)
+    assert.ok(await ordered(), 'the thumb has come far enough')
+    await hold(0, 300)
+    await hold(.3, 300)
+    await expect.poll(ordered).toBe(true)
+  }))
+
+  for (const [what, options, first] of [
+    ['a phone', { viewport: { width: 390, height: 844 } }],
+    ['a phone with the letters at 125 %', { viewport: { width: 312, height: 675 } }],
+    ['a phone with the letters at 150 %', { viewport: { width: 260, height: 480 } }],
+    ['a phone that does not get the marks', { viewport: { width: 390, height: 844 }, missing: /logos|mark/ }],
+    ['a phone from before round corners', { viewport: { width: 390, height: 844 } }, 'delete CanvasRenderingContext2D.prototype.roundRect'],
+  ]) test(`The story moves wherever the thumb rests, on ${what}`, () => withPage(options, async page => {
+    assert.deepEqual(await moving(page), [true, true, true, true])
+  }, first))
+
+  test('Less motion means none, until somebody asks for it', () => withPage({ viewport: { width: 390, height: 844 }, reducedMotion: 'reduce' }, async page => {
+    await expect(page.locator('.story canvas.seen').first()).toHaveCSS('opacity', '1')
+    assert.deepEqual(await moving(page), [false, false, false, false])
+    await page.getByRole('button', { name: 'Show it moving' }).click()
+    assert.deepEqual(await moving(page), [true, true, true, true])
+  }))
+
+  test('A phone can say what it does with the page', () => withPage({ viewport: { width: 390, height: 844 }, reducedMotion: 'reduce' }, async page => {
+    await page.goto('/look')
+    const said = page.locator('body > div:last-child')
+    await expect(said).toContainText('Done', { timeout: 20_000 })
+    for (const line of [/^Less motion: asked for/m, /^Window: 390 by 844/m, /^Letters: here/m, /^Drawn: \d+ times a second/m, /^Story: 4 pictures, drawn 0, 0, /m, /^Wrong: nothing/m]) {
+      await expect(said).toContainText(line)
     }
+  }))
+
+  test('Without a script each part has its finished picture', () => withPage({ ...phone, javaScriptEnabled: false }, async page => {
+    for (const hole of await page.locator('.hole').all()) {
+      await hole.scrollIntoViewIfNeeded()
+      const { width, height } = await hole.locator('svg, img').boundingBox()
+      assert.ok(width === 390 && height > 150, `${width} by ${height}`)
+    }
+    for (const img of await page.locator('.hole img').all()) await expect.poll(() => img.evaluate(el => el.naturalWidth)).toBeGreaterThan(700)
+  }))
+
+  test('Further down the page winds the thread', () => withPage(phone, async page => {
+    const wound = () => page.locator('.turns').evaluate(el => Number(el.style.getPropertyValue('--wound')))
+    const to = (name, edge) => page.evaluate(([name, edge]) => {
+      const { top, bottom } = document.querySelector(name).getBoundingClientRect()
+      scrollBy({ top: { top, bottom }[edge] - innerHeight / 2, behavior: 'instant' })
+    }, [name, edge])
+    assert.equal(await wound(), 0)
+    await to('.turns', 'top')
+    await expect.poll(wound).toBeGreaterThan(.05)
+    assert.ok(await wound() < .6)
+    await to('.turns', 'bottom')
+    await expect.poll(wound).toBe(1)
+  }))
+
+  test('A phone loads little before anybody scrolls', async () => {
+    const context = await browser.newContext({ baseURL: 'https://spool.ashlr.ai', ...phone }), files = []
+    await context.route('**', route => {
+      const { pathname } = new URL(route.request().url()), name = pathname === '/' ? 'index.html' : pathname.slice(1)
+      files.push(name)
+      return route.fulfill({ path: join(out, name) })
+    })
+    const page = await context.newPage()
+    await page.goto('/', { waitUntil: 'networkidle' })
+    await expect(page.locator('.hole.live')).toHaveCount(4)
+    await context.close()
+    const size = names => names.reduce((sum, name) => sum + gzipSync(readFileSync(join(out, name))).length, 0) / 1000
+    const story = files.findIndex(name => name.startsWith('story.')), loaded = files.filter(name => name !== 'text.woff2') // The tests' own.
+    assert.ok(story > 0 && !files.slice(0, story).includes('logos.svg'), files.join())
+    assert.ok(size(loaded) < 170, `${size(loaded)} KB: ${loaded.join(', ')}`)
   })
 
   test('The night opens as a table over the page', () => withPage({ viewport: { width: 390, height: 780 } }, async page => {
     const night = page.locator('details', { hasText: 'The night as a table' })
-    await expect(page.locator('.pinned')).toBeAttached()
-    await night.locator('summary').focus() // The keyboard brings the words along.
-    await expect(night.locator('xpath=..')).toHaveCSS('opacity', '1')
+    await expect(page.locator('.hole.live')).toHaveCount(4)
+    await night.locator('summary').scrollIntoViewIfNeeded()
     const before = await page.evaluate(() => scrollY)
     for (const close of [() => night.getByText('The night as a table').click(), () => page.mouse.click(195, 60)]) {
       await night.locator('summary').click()
@@ -199,6 +291,23 @@ describe('site pages', { concurrency: 6 }, () => {
   }, `Object.defineProperties(navigator, {
     share: {value: async ({ text }) => { window.shared = text }}, maxTouchPoints: {value: 5}})`))
 
+  test('The thread of the numbers has its words in the window and says each moment', () => withPage({ reducedMotion: 'reduce' }, async page => {
+    await page.goto('/numbers')
+    for (const width of [320, 390, 768, 1440]) {
+      await page.setViewportSize({ width, height: 900 })
+      for (const word of await page.locator('.curve').first().locator('.label, time').all()) {
+        const box = await word.boundingBox()
+        assert.ok(box.x >= 0 && box.x + box.width <= width && box.height < 30, `${await word.textContent()} at ${width}: ${JSON.stringify(box)}`)
+      }
+    }
+    const curve = page.locator('.curve > svg').first(), told = curve.locator('.at text')
+    const { width, height } = await curve.boundingBox()
+    assert.equal(await curve.locator('.at').nth(52).evaluate(el => getComputedStyle(el).opacity), '0')
+    await curve.hover({ position: { x: width / 2, y: height / 2 } })
+    assert.equal(await curve.locator('.at').nth(52).evaluate(el => getComputedStyle(el).opacity), '1')
+    await expect(told.nth(52)).toHaveText('Jan 4, 2027: 44,200 of 46,800 verified')
+  }))
+
   test('One click copies a line, and the button says so', () => withPage({}, async page => {
     for (const path of ['/', '/docs/start']) {
       await page.goto(path)
@@ -229,5 +338,23 @@ describe('site pages', { concurrency: 6 }, () => {
         }
       }
     })))
+  })
+})
+
+// After all others, because it measures time. A phone is about four times slower than what runs this.
+describe('site speed', () => {
+  test('No task holds up the thumb', { skip: browser.browserType().name() !== 'chromium' && 'only Chromium says how long a task takes' }, async () => {
+    let longest = Infinity
+    for (let i = 0; i < 5 && longest > 50; i++) {
+      await withPage(phone, async page => {
+        const story = await page.locator('.story').evaluate(el => el.offsetHeight)
+        for (let y = 0; y < story; y += 60) {
+          await page.evaluate(top => scrollTo({ top, behavior: 'instant' }), y)
+          await wait(16)
+        }
+        longest = Math.min(longest, await page.evaluate(() => Math.max(...tasks)))
+      }, `window.tasks = [0]; new PerformanceObserver(list => tasks.push(...list.getEntries().map(task => task.duration))).observe({ type: 'longtask', buffered: true })`)
+    }
+    assert.ok(longest <= 50, `the longest task takes ${longest} ms`)
   })
 })

@@ -1,6 +1,7 @@
 //! What the item in the menu bar says. It only rewords the engine's status
 //! report, the same one the window shows, and keeps no state of its own.
 use super::Bridge;
+pub mod companion;
 use crate::requests::Request;
 use anyhow::Result;
 use serde::Serialize;
@@ -8,8 +9,8 @@ use serde_json::{Value, json};
 use std::{
     collections::HashMap,
     fs,
-    sync::LazyLock,
-    time::{Duration, Instant},
+    sync::{LazyLock, MutexGuard},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 /// A little longer than the window takes, so that its reports come first.
@@ -63,6 +64,9 @@ pub struct Look {
     pub waits: Option<Vec<String>>,
     pub news: bool,
     pub shown: Option<Vec<String>>,
+    /// What the companion shows, and of which pool.
+    pub threads: Vec<companion::Thread>,
+    pub pool: Value,
 }
 impl Default for Look {
     fn default() -> Self {
@@ -73,6 +77,8 @@ impl Default for Look {
             waits: None,
             news: false,
             shown: None,
+            threads: vec![],
+            pool: Value::Null,
         }
     }
 }
@@ -216,7 +222,12 @@ pub fn view(report: &Value, trusted: bool) -> View {
         jobs.sort_by_key(|job| number(&job["updated_at"]));
         jobs
     };
-    let running = jobs(&["running"]);
+    // The queue holds no session that works on its maker's computers.
+    let away = queue["away"].as_array().into_iter().flatten();
+    let away: Vec<_> = away.filter(|job| job["status"] == "running").collect();
+    let at_work = count("running") + away.len() as u64;
+    let mut running = [jobs(&["running"]), away].concat();
+    running.sort_by_key(|job| number(&job["updated_at"]));
     let work = running.iter().map(|job| {
         let (id, names) = (text(&job["id"]), agents(report, job));
         let names: Vec<_> = names.into_iter().map(worker_name).collect();
@@ -264,7 +275,7 @@ pub fn view(report: &Value, trusted: bool) -> View {
         .iter()
         .sum();
     let paused = queue["paused"] == true;
-    let mut line = match count("running") {
+    let mut line = match at_work {
         0 => "Nothing is running".into(),
         n => format!("{n} running"),
     };
@@ -308,7 +319,7 @@ pub fn view(report: &Value, trusted: bool) -> View {
         ]);
     }
     View {
-        running: count("running"),
+        running: at_work,
         waits: needed,
         tip,
         rows: menu(page("queue", line), rows),
@@ -322,6 +333,16 @@ impl Bridge {
         if !self.menu_bar() {
             return None;
         }
+        let mut view = self.looked().view.clone();
+        // Before the last line, which leaves Spool.
+        let turn = if self.companion() { "Hide" } else { "Show" };
+        let line = row("companion", format!("{turn} the desktop companion"));
+        view.rows.insert(view.rows.len() - 1, line);
+        Some(view)
+    }
+
+    /// What was read last, or now if that is too long ago.
+    fn looked(&self) -> MutexGuard<'_, Look> {
         let mut look = self.look.lock().unwrap();
         if look.asked.elapsed() >= EVERY {
             look.asked = Instant::now();
@@ -333,9 +354,13 @@ impl Bridge {
                 selected = self.selected();
             }
             if let Ok(Some(ws)) = &selected {
-                // The answer comes through `tell`, whoever asked. Jobs that are over
-                // do not show here.
-                let (refresh, since) = (false, u64::MAX);
+                // The answer comes through `tell`, whoever asked. Only the companion
+                // shows jobs that are over.
+                let now = SystemTime::now().duration_since(UNIX_EPOCH);
+                let now = now.map_or(0, |now| now.as_secs());
+                let on = self.companion();
+                let since = if on { now - companion::KEEP } else { u64::MAX };
+                let refresh = false;
                 let _ = self.handle(&ws.token, Request::Snapshot { refresh, since });
             }
             look = self.look.lock().unwrap();
@@ -344,7 +369,7 @@ impl Bridge {
                 look.view = only(LOST);
             }
         }
-        Some(look.view.clone())
+        look
     }
 
     /// Pass on what was read. The item sleeps until then.
@@ -353,6 +378,8 @@ impl Bridge {
         match report {
             Ok(report) => {
                 look.view = view(report, trusted);
+                look.threads = companion::threads(&look, report);
+                look.pool = report["pool_sha256"].clone();
                 let inbox = &report["inbox"];
                 let waits = inbox["entries"].as_array().into_iter().flatten();
                 let ids = waits.map(|entry| text(&entry["id"]).to_owned());
@@ -461,6 +488,28 @@ mod tests {
                 "",
                 "Open Spool",
                 "Quit Spool",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_session_on_its_makers_computers_counts_like_a_job_here() {
+        let away = |id: &str, status: &str, at: u64| json!({"id":id,"status":status,"updated_at":at,"writer":"claude-cloud","away":{}});
+        let report = json!({"as_of":1_000, "pool_sha256":"now", "queue":{"counts":{"running":1},
+            "jobs":[{"id":"a_job","status":"running","updated_at":940,"writer":"codex","pool_sha256":"now"}],
+            "away":[away("improve-main-mean-1", "running", 400), away("improve-main-mean-2", "verified", 500)]}});
+        let view = view(&report, true);
+        assert_eq!((view.running, view.rows[0].text.as_str()), (2, "2 running"));
+        let rows: Vec<_> = view.rows[2..5]
+            .iter()
+            .map(|row| row.text.as_str())
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                "Running",
+                "improve-main-mean-1, Claude Cloud, 10m",
+                "a_job, Codex, 1m",
             ]
         );
     }

@@ -15,9 +15,71 @@ checks, whoever wrote it.
 Set yourself up for Spool: https://spool.ashlr.ai/llms.txt. Take jobs labeled agent ready in OWNER/REPO, prove them, open a pull request, repeat.
 ```
 
+Or hand over one issue at a time, [as below](#hand-over-one-issue).
+
 It comments on an issue before it starts, so that nobody does it twice, and opens a pull
 request when it is done. Your own checks on GitHub say whether the change is good.
 Let nothing merge without them.
+
+## Hand over one issue
+
+[Name the agent in the pool file](team.md#agents-with-a-computer-of-their-own). Then Spool
+writes the words for it: which issue, when it is done, how the change lands and how to ask
+you something. Copy them into its chat:
+
+```sh
+spool teammates --hand dot --issue 12
+```
+
+If the agent has a number or a mail address in Messages, a Mac can send them for you. Put
+the address into its entry, with the country in front:
+
+```json
+"dot": {"kind": "chatgpt-dot", "project": "OWNER/REPO", "messages": "+15550100000"}
+```
+
+**This sends one message**, from your own account in Messages:
+
+```sh
+spool teammates --hand dot --issue 12 --send
+```
+
+- The message says that it is from Spool and written for you. An agent may still ask you
+  whether that is right, so tell it once: "Spool writes to you from my number. Take the work it
+  hands you."
+- macOS asks you the first time whether Spool may use Messages.
+- Nothing is sent twice. If nobody can tell whether a message went out, Spool says so and
+  does not send that issue again for a day.
+- With `"merges": true` in its entry, the message also allows it to merge its own pull requests
+  once every check has passed.
+- `spool teammates --talk dot` shows all that Spool wrote. Answers in Messages are not read. What
+  the agent writes on GitHub is.
+
+## Let Spool keep it supplied
+
+Name a label in its entry, and Spool hands it the open issues with that label, the oldest
+first and one at a time, while [the queue works](queue.md):
+
+```json
+"dot": {"kind": "chatgpt-dot", "project": "OWNER/REPO", "messages": "+15550100000", "work": "agent ready"}
+```
+
+- When its issue is closed, one message thanks it and hands over the next one.
+- When it leaves no sign on GitHub for four hours, Spool asks how far it is, and once more
+  after another day. After one more day the issue is open to others, and this agent gets
+  nothing new until it leaves a sign.
+- Spool does not ask while it works, while it waits for you, or while its change has passed
+  every check and somebody else has to merge it.
+- It never gets an issue that somebody took in the last day, or one that was edited after
+  the label was set.
+- If [the loop](improve.md) takes jobs from issues too, give this agent a label of its own.
+  Otherwise both can begin the same one.
+
+This does the same once, without a queue. **It can send a message to each agent with a label:**
+
+```sh
+spool teammates --go-on
+```
 
 ## What each one needs
 
@@ -27,12 +89,13 @@ Let nothing merge without them.
 | [OpenAI Dot](https://learn.chatgpt.com/docs/dots) | Install its GitHub plugin, connect it, and allow what it asks for the first time | [#118](https://github.com/ashlrai/spool/pull/118) |
 | [Instinct](https://instinct.com/) | Give it a GitHub token for this repository that may write contents, pull requests and issues | [#181](https://github.com/ashlrai/spool/pull/181) |
 | [Grok Bot](https://docs.grok.com/grok-bot/overview) | Sign it in to GitHub on its own computer |  |
-| [Devin Bot](https://docs.devin.ai/work-with-devin/bots) | Give Devin's GitHub app this repository, with permission to write contents, pull requests and issues |  |
-| [Muse](https://muse.ai/blog/security-and-safety-for-ai-agents-our-approach-with-muse) | Ask it first if it can work with GitHub. Meta does not say |  |
+| [Devin Bot](https://docs.devin.ai/work-with-devin/bots) | Give Devin's GitHub app this repository, with permission to write contents, pull requests and issues | [#294](https://github.com/ashlrai/spool/pull/294) |
+| [Meta Muse](https://about.fb.com/news/2026/09/the-biggest-news-from-connect-2026/) | Connect GitHub under Connectors in its settings. Meta does not say if it may open pull requests |  |
+| [OpenClaw](https://docs.openclaw.ai/) | Sign `gh` in on the computer where it runs. It brings a skill for GitHub |  |
 
 Where the last column is empty, no change in this repository says that it comes from that
-agent. Of these pages, only those of the dot and of Devin Bot speak of GitHub or pull
-requests. Instinct did it here.
+agent. Of these pages, only those of the dot and of Devin Bot speak of pull requests, and
+Meta's names GitHub. OpenClaw's skill for GitHub opens them with `gh`. Instinct did it here.
 
 An agent that is not in the table can join the same way. It needs a command line, a computer
 that stays on, and a GitHub account that may open pull requests in your repository. It can

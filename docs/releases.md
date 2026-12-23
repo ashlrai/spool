@@ -54,8 +54,8 @@ version `vX.Y.Z`.
 
 | Computer | Command line | App |
 | --- | --- | --- |
-| Mac with an Apple chip | `spool-vX.Y.Z-aarch64-apple-darwin` | `Spool-vX.Y.Z-aarch64-apple-darwin.app.zip` |
-| Mac with an Intel chip | `spool-vX.Y.Z-x86_64-apple-darwin` | `Spool-vX.Y.Z-x86_64-apple-darwin.app.zip` |
+| Mac with an Apple chip | `spool-vX.Y.Z-aarch64-apple-darwin` | `Spool-vX.Y.Z-aarch64-apple-darwin.dmg` |
+| Mac with an Intel chip | `spool-vX.Y.Z-x86_64-apple-darwin` | `Spool-vX.Y.Z-x86_64-apple-darwin.dmg` |
 | Linux, x64 | `spool-vX.Y.Z-x86_64-unknown-linux-gnu` and its `.gz` copy | `Spool-vX.Y.Z-x86_64-unknown-linux-gnu.deb` |
 | Linux, Arm | `spool-vX.Y.Z-aarch64-unknown-linux-gnu` and its `.gz` copy | `Spool-vX.Y.Z-aarch64-unknown-linux-gnu.deb` |
 | Windows, x64 | `spool-vX.Y.Z-x86_64-pc-windows-msvc.exe` | `Spool-vX.Y.Z-x86_64-pc-windows-msvc-setup.exe` |
@@ -64,6 +64,8 @@ version `vX.Y.Z`.
 The Linux command-line release also has a gzip-compressed `.gz` copy. The installer uses it
 when `gzip` is available, verifies the compressed download and the unpacked command line,
 and falls back to the uncompressed file otherwise.
+
+Each Mac also has an `.app.zip` with the same app. Spool updates itself from that one.
 
 **About This Mac** names the chip. On Windows, look under **Settings → System → About**, on
 Linux run `uname -m`. The app has the command line inside. On a Mac it needs macOS 12.3. On
@@ -101,7 +103,7 @@ GitHub notes for each file which workflow built it from which commit. Download o
 example is for a Mac with an Apple chip. The table above has the names of the other files:
 
 ```sh
-tag=v0.1.13
+tag=v0.1.15
 file="spool-$tag-aarch64-apple-darwin"
 curl -fLO "https://github.com/ashlrai/spool/releases/download/$tag/$file"
 ```
@@ -130,7 +132,7 @@ only exit code 0 tells. Stop if it fails or a file is missing. `commit` comes fr
 repository, not from the page you are checking. If it is empty, `:?` stops, because the
 check would pass without it.
 
-In PowerShell, write `curl.exe`, `$tag = 'v0.1.13'` and `$file = "..."`, put the first word
+In PowerShell, write `curl.exe`, `$tag = 'v0.1.15'` and `$file = "..."`, put the first word
 that `git ls-remote` prints in place of `"${commit:?}"`, and each command on one line.
 
 Then make a downloaded file executable with `chmod +x`, except on Windows. Rename it to
@@ -181,6 +183,11 @@ starts with `DISABLE_UPDATES=1` in its environment, that counts as `off` too.
   It lies in your [inbox](inbox.md) until you select **Install it**. That is so for every app
   that is not signed with a [certificate](signing.md), and for the command line while a
   [kept job](queue.md#keep-it-running) needs it.
+- **Two versions at once** can work with the same pool. Each reads what it knows of the
+  ledger, the file that counts what your calls used, and leaves the rest as it is. `spool
+  status` says if a newer one wrote there. If a shift cannot read the ledger at all, it
+  starts no new call and looks again every two seconds. It goes on once it can read it, and
+  ends if you stop it or its time is over.
 - **The command line** changes together with the app, or after a day if the app stays in use.
 - **If it fails,** the old version stays or comes back. For an app that does not open, that
   takes about two minutes, also while agents work. If its window stays empty, close it, and
@@ -222,7 +229,7 @@ To choose the moment for each version, turn the rest `off` and run this. Next to
 `pool.json`, `install` is refused while agents work there.
 
 ```sh
-tag=v0.1.13
+tag=v0.1.15
 spool upkeep self check
 spool upkeep self stage --tag "$tag"
 spool upkeep self install --tag "$tag"

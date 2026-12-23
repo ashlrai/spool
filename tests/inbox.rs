@@ -564,7 +564,7 @@ fn a_kind_can_be_left_to_spool_and_taken_back() {
 
     // Money, sign-ins and what others may do stay with a person.
     for kind in [
-        "signin", "allow", "off", "policy", "outbox", "proposal", "start",
+        "signin", "credit", "allow", "off", "policy", "outbox", "proposal", "start",
     ] {
         let why = f.refused(&["inbox", "always", kind]);
         assert!(
@@ -683,8 +683,14 @@ fn what_stopped_the_queue_itself_is_there_too() {
     f.answer(&entry, "resume");
     assert_eq!(f.kinds(), ["start"]);
 
-    // Nobody takes what was added for another pool.
+    // A job outlives an edit of the pool. A step of a plan was approved for the one before.
     f.change("pool.json", |pool| pool["groups"]["a"]["limit"] = json!(29));
+    assert_eq!(f.kinds(), ["start"]);
+    for id in ["one", "two"] {
+        f.change(&format!(".spool/queue/jobs/{id}/receipt.json"), |receipt| {
+            receipt["plan"] = json!("steps");
+        });
+    }
     assert_eq!(f.kinds(), ["stale"; 2]);
     f.json(&["inbox", "answer", "stale-one,stale-two", "cancel"]);
     assert_eq!(f.job("two")["status"], "cancelled");
@@ -831,6 +837,13 @@ fn a_key_that_was_refused_is_replaced_and_no_answer_claims_that_it_works() {
             &json!("The next call shows whether OpenAI works on this computer.")
         )
     );
+    // This plan works in Claude Code, and still with a key.
+    f.change("pool.json", |pool| {
+        pool["resources"]["b"]["command"] = json!(["python3", "worker.py", "glm"]);
+    });
+    signed_out(&f, "glm", false);
+    let ask = f.entry("signin")["ask"].take();
+    assert_eq!(ask, "Replace the key of Z.ai on this computer.");
 }
 
 /// A stand-in for the tool itself. It answers while no file `wait` is there.

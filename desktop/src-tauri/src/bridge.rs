@@ -396,6 +396,7 @@ impl Bridge {
             | Request::NameFactory { .. }
             | Request::DismissFactory { .. }
             | Request::MenuBar { .. }
+            | Request::Companion { .. }
             | Request::PrivacySettings {}
             | Request::OpenPage { .. }
             | Request::Restart { .. }
@@ -425,6 +426,7 @@ impl Bridge {
                 return Ok(Value::Null);
             }
             Request::MenuBar { on } => return self.switch_menu_bar(on),
+            Request::Companion { on } => return self.switch_companion(on),
             Request::Factories {}
             | Request::OpenFactory { .. }
             | Request::NameFactory { .. }
@@ -1065,6 +1067,16 @@ impl Bridge {
                     .context("Already checking usage access")?;
                 usage_access::check(&pool_sha256, request.as_deref(), call)
             }
+            Request::OpenOffer { name } => {
+                ws.trusted()?;
+                let known = call(&["offers"])?;
+                let mut offers = known["more"].as_array().into_iter().flatten();
+                let page = offers.find(|offer| offer["name"] == *name);
+                let url = page.and_then(|offer| offer["page"].as_str());
+                let url = url.context("This offer has ended, or does not fit your accounts")?;
+                ensure!(dialog::page(url), "Open {url} yourself");
+                Ok(Value::Null)
+            }
             Request::Offers {
                 refresh,
                 open_usage,
@@ -1384,6 +1396,7 @@ impl Bridge {
                 );
                 let count = jobs.to_string();
                 let duration = seconds.to_string();
+                let allowed = self.access(&ws.file);
                 let mut args = vec![
                     "queue",
                     "work",
@@ -1393,11 +1406,16 @@ impl Bridge {
                     &duration,
                     "--live",
                     "--learn",
+                    "--allowed-pool",
+                    path_str(&allowed)?,
                 ];
                 ws.flags(&mut args);
                 ws.rolling(&mut args);
                 if keep {
                     args.splice(..0, ["service", "start"]);
+                } else {
+                    // This app can end before the shift does.
+                    args.extend(["--background", "--wait"]);
                 }
                 let report = call(&args)?;
                 if keep && let Some(error) = report["error"].as_str() {
@@ -1411,6 +1429,7 @@ impl Bridge {
                 match action {
                     Control::Pause => call(&["queue", "pause"]),
                     Control::Resume => call(&["queue", "resume"]),
+                    Control::Again => call(&["queue", "again"]),
                     Control::Checkpoint => call(&["queue", "stop", "--checkpoint"]),
                     Control::Drain => call(&["queue", "stop"]),
                     Control::Cancel => call(&["queue", "cancel", job()?]),

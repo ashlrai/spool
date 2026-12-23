@@ -6,7 +6,7 @@ says how to start the worker, which account pays and how much may be used.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/agents-dark.webp">
-  <img src="images/agents.webp" alt="The Agents page of the app. Six workers, each with the computer it runs on, what pays for it and whether it is busy.">
+  <img src="images/agents.webp" alt="The page Everything of the app with a made-up factory. The agents stand below their makers, each with its account, what is left of it, whether it works, and a switch to turn it off.">
 </picture>
 
 ```sh
@@ -50,14 +50,14 @@ profiles `grok`, with [a reader for the usage page](browser.md), and `devin-max`
 read [what all-in may spend](all-in.md) first. Without both, workers for plans and
 keys stay off, and each account is limited to five calls until you edit the pool.
 
-To give one worker no new calls for a while, and to let it go on later:
+To give one worker no new jobs for a while, and to let it go on later:
 
 ```sh
 spool pool --off codex
 spool pool --on codex
 ```
 
-A call that already runs finishes.
+A call that already runs finishes. The [leader](lead.md#who-answers) may still ask it.
 
 ## See who is signed in
 
@@ -95,6 +95,10 @@ spool access --sign-in codex --host studio
 This needs macOS, or a Linux with `xdg-terminal-exec`. Elsewhere Spool says which command
 to run yourself.
 
+Codex and Grok can also sign in from [your phone](phone.md). There **Sign in** opens no
+window. The entry shows a code from the tool and opens the page of the provider, and you enter
+the code there yourself. With `--code` the command does the same.
+
 Claude Code also tells when its sign-in ends, however much you use it. `ends_at` is the
 moment from which that can happen. Seven days before, there is an entry for it too.
 
@@ -117,6 +121,10 @@ every ten minutes while `queue work` runs, and after each `spool access --refres
 goes on by itself once a new version of the tool or of Spool fits. An
 [`improve`](improve.md) program with `adapters/worker.py` in one of its areas gets the
 defect as its next idea.
+
+The installer of Claude Code keeps the version before for a while. If Spool understands
+that one, its own jobs go on with it until a new version fits, and the agent does not rest.
+The `claude` that you start yourself stays the newest.
 
 This covers Claude Code, also with Z.ai, Codex and Grok Build, on macOS and Linux.
 Antigravity and Devin cannot be led to a stand-in. How a tool behaves on a whole project,
@@ -206,7 +214,7 @@ usage for the same plan. [Choose its model](#choose-its-model) in `pool.json`.
 With `--track muse` in the same command, Spool reads what is left of the plan for these hours
 and for the week, and gives Muse Code work only while there is something. It asks
 `muse serve`, which costs no prompt. Meta calls that part of its protocol experimental. Without
-`--track` it gets 20 calls.
+`--track`, Spool [asks who pays](#use-any-other-agent).
 
 All of this follows [Meta's documentation](https://dev.meta.ai/docs/muse-code) and the
 [protocol it publishes](https://github.com/meta-models/muse-code-sdk). It was tried with a
@@ -445,11 +453,27 @@ spool pool --connect opencode --project /absolute/path/to/repository
 | [GitLab Duo](https://docs.gitlab.com/user/gitlab_duo_cli/) | `duo` |  |
 | [Continue](https://docs.continue.dev/cli/headless-mode) | `continue` |  |
 | [Warp](https://docs.warp.dev/reference/cli/) | `warp` |  |
+| [OpenClaw](https://docs.openclaw.ai/cli/agent) | `openclaw` |  |
+| [Crush](https://github.com/charmbracelet/crush) | `crush` |  |
+| [Qoder](https://docs.qoder.com/cli/acp) | `qoder` |  |
+| [CodeBuddy](https://www.workbuddy.ai/docs/cli/acp) | `codebuddy` |  |
+| [IBM Bob](https://bob.ibm.com/docs/shell/features/acp) | `ibm-bob` |  |
+| [Poolside](https://github.com/poolsideai/pool) | `poolside` |  |
+| [Stakpak](https://github.com/stakpak/agent) | `stakpak` |  |
 
-This contacts nobody. If the program or its settings are missing, it says what to do. Spool
-cannot see what is left of these plans, so each agent gets 20 calls. Then raise its `limit`
-in `pool.json`. The agent's own settings decide who pays. `--project` needs macOS or Linux,
-or [WSL2](#on-windows).
+This contacts nobody. If the program or its settings are missing, it says what to do.
+`--project` needs macOS or Linux, or [WSL2](#on-windows).
+
+The agent's own settings decide who pays, and Spool cannot see that. It can be a plan that
+stops by itself, a plan that goes on for money when it is used up, or a key that is paid by
+use. So a terminal asks you once whether Spool may give it work although that can cost money:
+
+- **Yes**, or `--may-cost-money`: it works like a plan, until its provider refuses it. Say
+  this also if you know that its plan stops by itself.
+- **No**, or nobody there to ask: it only works where you [allow](all-in.md#what-you-allow)
+  `api`. Its `billing` in `pool.json` says so, and `subscription` there means yes.
+
+Spool sets no number of calls. Would you like one? Write a `limit` for its group.
 
 An agent that was not tried is started the way its maker documents, and nobody here has seen
 it finish a job. [Hand in its first run](#hand-in-a-first-run) if it works for you.
@@ -468,27 +492,29 @@ also take one from the pool. Put it before `--` in the worker's `command` in `po
 ### Connect one by hand
 
 An agent that is not in the table works too. For one that speaks the
-[Agent Client Protocol](https://agentclientprotocol.com), such as Crush, add these three parts
+[Agent Client Protocol](https://agentclientprotocol.com), add these three parts
 to `pool.json`:
 
 ```json
 {
-  "groups": {"crush": {"billing": "subscription", "slots": 1, "limit": 20}},
+  "groups": {"my-agent": {"billing": "api", "slots": 1, "limit": 20}},
   "resources": {
-    "crush": {
-      "group": "crush", "units": 1, "context_bytes": 65536, "probe": true, "env": ["HOME"],
+    "my-agent": {
+      "group": "my-agent", "units": 1, "context_bytes": 65536, "probe": true, "env": ["HOME"],
       "command": ["python3", "-I", "/absolute/path/to/worker.py", "acp", "--allow-remote",
                   "--project", "/absolute/path/to/repository",
-                  "--keep", "~/.config/crush", "--keep", "~/.local/share/crush",
-                  "--", "crush", "acp"]
+                  "--keep", "~/.config/my-agent",
+                  "--", "my-agent", "acp"]
     }
   },
-  "actions": {"crush": {"writer": "crush"}}
+  "actions": {"my-agent": {"writer": "my-agent"}}
 }
 ```
 
-What follows `--` is the agent with its own arguments, such as a model. The limit allows 20
-calls in all. [Others](usage.md#limits-of-your-own) start over each week or month.
+What follows `--` is the agent with its own arguments, such as a model. With `api` it only
+works where you allow that, because a key can cost money. If a plan pays that stops by
+itself, write `subscription`. The `limit` allows 20 calls in all, and you can leave it out.
+[Others](usage.md#limits-of-your-own) start over each week or month.
 
 An agent without the protocol works too, if it takes a task and does it in the current
 folder. Write `command` in place of `acp`. It gets the task on standard input, or where one
@@ -543,6 +569,21 @@ an account.
 An agent that is missing is one more line in `adapters/agents.json`: how it is started, the
 folders with its settings, its documentation and [its mark](../desktop/public/brands/NOTICE.txt).
 Do not go around a sign-in, a limit or anybody's terms for it.
+
+### Go on from another app
+
+These apps give every task a Git worktree of its own. For Spool that is a project like any
+other. Connect an agent with the folder of a workspace, and it starts from the commits there.
+
+| App | Where its workspaces are |
+| --- | --- |
+| [Conductor](https://www.conductor.build/docs/concepts/git-worktrees) | `~/conductor/workspaces` |
+| [Paradev](https://docs.paradev.com/migrate-from-conductor) | `~/.paradev/worktrees` |
+| [Emdash](https://github.com/generalaction/emdash) | `~/emdash/worktrees` |
+| [T3 Code](https://github.com/pingdotgg/t3code) | `~/.t3/worktrees` |
+
+Changes that are not committed stay where they are. A folder that you chose yourself in the
+app's settings works as well.
 
 ### Agents that cannot be used this way
 

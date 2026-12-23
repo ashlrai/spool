@@ -22,7 +22,7 @@ const GROUPS: [(&str, &str); 9] = [
     ("Work", "queue service run plan patch batch resume settle"),
     (
         "Watch",
-        "status map inbox activity factories trace analytics numbers remote",
+        "status map inbox activity outside factories trace analytics numbers remote",
     ),
     ("Talk", "lead team teammates ask words"),
     (
@@ -411,6 +411,7 @@ spool queue reconcile google-week
 spool queue pause
 spool queue stop
 spool queue resume
+spool queue again
 spool queue cancel first
 spool queue cancel-plan bounds
 spool queue retry first
@@ -447,6 +448,7 @@ spool inbox always held --off
 spool inbox tell --about stops --quiet 22:00-07:00
 spool activity
 spool activity --minutes 60
+spool activity --still
 spool factories
 spool factories --name "Night shift"
 spool trace first
@@ -484,6 +486,9 @@ spool team sync --grok-bot
 spool team --expect-pool=DIGEST promote --id ask --mission mission.json --revision 1
 spool teammates
 spool teammates --refresh
+spool teammates --hand dot --issue 12
+spool outside
+spool outside --off
 spool team proposal offer mission.json --agent desk --id slots
 spool team proposal list
 spool team proposal review --id slots

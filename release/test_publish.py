@@ -350,9 +350,9 @@ class PublishTests(unittest.TestCase):
         site = self.site()
         self.assertEqual((site["version"], site["date"], site["notarized"]),
                          (new, self.rows[0]["published_at"][:10], False))
-        self.assertEqual(list(site["apps"]), list(publish.PLATFORMS))
-        for target, app in site["apps"].items():
-            self.assertIn(f"/v{new}/Spool-v{new}-{target}", app["url"])
+        self.assertEqual({target: app["url"] for target, app in site["apps"].items()},
+                         {target: f"https://example.com/v{new}/{publish.app_name(f'v{new}', target)}"
+                          for target in publish.PLATFORMS})
         # Last of all, on the newest main, and under a name that the list of changes leaves out.
         self.assertEqual([d for d in self.did if d.startswith(("git fetch --quiet --tags", "git commit", "git push"))][-5:],
                          ["git fetch --quiet --tags origin main",
@@ -478,7 +478,7 @@ class PublishTests(unittest.TestCase):
         self.assertIn(f"\n\n## New\n\n- **More.** [See]({link})\n\n", self.page)
         self.assertTrue(self.page.endswith("\n\n---\n\nBuilt."))
         for target in publish.PLATFORMS:
-            for name in publish.names(new, target):
+            for name in (publish.app_name(new, target), publish.names(new, target)[0]):
                 self.assertIn(f"](https://github.com/ashlrai/spool/releases/download/{new}/{name})", self.page)
 
     def test_an_entry_by_hand_and_own_words_need_no_agent(self):

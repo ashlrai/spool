@@ -81,7 +81,14 @@ impl Attempt<'_> {
     }
 
     fn checkpoint_requested(&self) -> Result<bool> {
-        self.queue.map_or(Ok(false), Queue::checkpoint_requested)
+        let Some(queue) = self.queue else {
+            return Ok(false);
+        };
+        let run = self.dir.file_name().and_then(|name| name.to_str());
+        let dropped = run
+            .and_then(|run| queue.wish(run))
+            .is_some_and(|w| w.exists());
+        Ok(dropped || queue.checkpoint_requested()?)
     }
 
     /// How long to wait for a writer that has no place just now. Another job
@@ -185,6 +192,8 @@ fn goal<'a>(mission: &'a Mission, last_time: &str, extra: Extra) -> Cow<'a, str>
 }
 
 const UNCHANGED: &str = "it changes nothing, or a file it may not change";
+/// How long a worker may take to end all that it started, in seconds.
+const LAST_WORDS: u64 = 60;
 
 enum Outcome {
     /// What it did, and maybe a question with what it wrote before that.
@@ -322,6 +331,11 @@ pub(crate) struct Desk {
     pub(crate) waiting: Map<u64>,
 }
 
+/// What `Engine::order` compares, the smallest first: what a plan would lose, whether the
+/// computer is full, when the plan starts over and whether it costs extra. Then whether it
+/// is another than the default, its units, and the time such work took there.
+type Order = ((u8, bool, u64, bool), bool, u64, u64);
+
 /// A job that waits for this account: the milliseconds of work it adds to it,
 /// when to decide again at the latest, and why.
 pub(crate) struct Waits {
@@ -334,7 +348,6 @@ pub(crate) struct Waits {
 pub struct Choice {
     /// Why this action, in one sentence for the person who asks.
     pub why: String,
-    pub compute: Option<serde_json::Value>,
     pub learning: Option<serde_json::Value>,
     pub placement: Option<serde_json::Value>,
     /// Who does best at this kind of job alone. Each try after a failed check goes
@@ -585,8 +598,10 @@ impl Engine<'_> {
     }
 
     /// With all plans in use, first what would be lost at a reset, then plans that nobody
-    /// has a number for, and then what is used up before its reset anyway.
-    fn priority(&self, action: &Action, ledger: &Ledger, at: u64) -> (u8, u64, bool) {
+    /// has a number for, and then what is used up before its reset anyway. Among those of
+    /// one kind a computer that has room goes first, except before what is lost within the
+    /// hour. A paid API counts as full then, so that it takes no work off a plan.
+    fn priority(&self, action: &Action, ledger: &Ledger, at: u64) -> (u8, bool, u64, bool) {
         let deadline = if self.permissions.all_in {
             pace::action(self.pool, ledger, at, action).spend_by
         } else {
@@ -600,12 +615,24 @@ impl Engine<'_> {
             None if all_in && included => 1,
             None => 3,
         };
-        (rank, deadline.unwrap_or(u64::MAX), all_in && !included)
+        let deadline = deadline.unwrap_or(u64::MAX);
+        let soon = rank == 0 && deadline <= at + 3600;
+        let paid = self.paid(action) && !ledger.crowded.is_empty();
+        let full = !soon && (paid || self.crowded(action, ledger));
+        (rank, full, deadline, all_in && !included)
+    }
+
+    /// The ledger, as it stands for who asks here.
+    pub(crate) fn books(&self) -> Result<Ledger> {
+        let mut ledger = Ledger::load(self.state)?;
+        ledger.first = self.leads();
+        Ok(ledger)
     }
 
     /// The ledger and, when all plans are to be used up, which of them end too early.
     fn ledger(&self, at: u64) -> Result<Ledger> {
-        let mut ledger = Ledger::load(self.state)?;
+        let mut ledger = self.books()?;
+        ledger.crowded = crate::compute::History::all_crowded(self.state, self.pool, at);
         if self.permissions.all_in {
             ledger.early = crate::leftover::early(self.pool, self.state, &ledger, at);
             ledger.given = crate::leftover::given(self.pool, self.state, &ledger, at);
@@ -662,25 +689,38 @@ impl Engine<'_> {
         !self.paid(action) && self.spare(&self.pool.actions[from]) == self.spare(action)
     }
 
-    // Among otherwise eligible routes, draw down the earliest expiring
-    // allowance first. A pin always outranks this heuristic.
-    fn order(&self, id: &String, ledger: &Ledger, at: u64) -> ((u8, u64, bool), bool, u64) {
+    // The one place that says who goes first among those that can take a job. The time is
+    // what such work took there before, once that is known. A pin outranks all of it.
+    fn order(&self, id: &String, costs: Option<&Costs>, ledger: &Ledger, at: u64) -> Order {
         let a = &self.pool.actions[id];
         let other = *id != self.pool.default;
-        (self.priority(a, ledger, at), other, a.units(self.pool))
+        let ms = costs.map_or(0, |costs| costs.ms[id]);
+        (self.priority(a, ledger, at), other, a.units(self.pool), ms)
     }
 
-    fn next(&self, excluded: &Map<String>, ledger: &Ledger, at: u64) -> Option<&String> {
+    fn next(
+        &self,
+        excluded: &Map<String>,
+        costs: Option<&Costs>,
+        ledger: &Ledger,
+        at: u64,
+    ) -> Option<&String> {
         let planned = self.planned(excluded);
         let free = self.pool.actions.iter();
         let free = free
-            .filter(|(id, a)| !excluded.contains_key(*id) && !(planned && self.spare(a)))
-            .min_by_key(|(id, _)| self.order(id, ledger, at));
+            .filter(|(id, a)| !(excluded.contains_key(*id) || planned && self.spare(a)))
+            .min_by_key(|(id, _)| self.order(id, costs, ledger, at));
         free.map(|(id, _)| id)
     }
 
-    fn first(&self, excluded: &Map<String>, ledger: &Ledger, at: u64) -> &String {
-        let id = self.next(excluded, ledger, at);
+    fn first(
+        &self,
+        excluded: &Map<String>,
+        costs: Option<&Costs>,
+        ledger: &Ledger,
+        at: u64,
+    ) -> &String {
+        let id = self.next(excluded, costs, ledger, at);
         self.pace_tie(id.unwrap_or(&self.pool.default), excluded, ledger, at)
     }
 
@@ -691,24 +731,30 @@ impl Engine<'_> {
         if spare(id) {
             return format!("{who} steps in because no plan can take this job now.");
         }
-        if let Some(first) = self.next(excluded, ledger, at).filter(|first| *first != id) {
+        let first = self.next(excluded, None, ledger, at);
+        if let Some(first) = first.filter(|first| *first != id) {
             let first = called(self.pool, first, ledger);
             return format!("{who} has more allowance to use up soon than {first}.");
         }
         let mut others = excluded.clone();
         others.insert(id.clone(), String::new());
-        let Some(next) = self.next(&others, ledger, at) else {
+        let Some(next) = self.next(&others, None, ledger, at) else {
             return format!("Only {who} can start this job now.");
         };
-        let ((rank, end, extra), other, units) = self.order(id, ledger, at);
-        let ((next_rank, next_end, next_extra), _, next_units) = self.order(next, ledger, at);
+        let ((rank, full, end, extra), other, units, _) = self.order(id, None, ledger, at);
+        let ((next_rank, next_full, next_end, next_extra), _, next_units, _) =
+            self.order(next, None, ledger, at);
         let spare = spare(next);
+        let room = |id: &String| !self.crowded(&self.pool.actions[id], ledger);
+        let moved = full != next_full && room(id) && !room(next);
         let (id, next) = (who, called(self.pool, next, ledger));
         if rank < 2 && next_rank == 2 {
             goes_before(&id, &next)
-        } else if end != next_end && !spare {
+        } else if rank == next_rank && moved {
+            format!("{id} goes first because its computer has room, and that of {next} is busy.")
+        } else if end < next_end && !spare {
             format!("{id} goes first because its allowance resets soonest.")
-        } else if extra != next_extra || spare {
+        } else if extra != next_extra || spare || end > next_end {
             format!("{id} draws on a plan that is already paid for, {next} does not.")
         } else if !other {
             format!("{id} is the usual first choice.")
@@ -772,13 +818,15 @@ impl Engine<'_> {
             }
             slow.retain(|id| !saves(id));
         }
-        let Some(slowest) = slow.iter().max_by_key(|id| (costs.ms[**id], **id)) else {
-            return Ok(());
-        };
+        let slowest = slow.iter().max_by_key(|id| (costs.ms[**id], **id));
         out.extend(slow.iter().map(|id| ((*id).clone(), String::new())));
-        let id = self.first(&out, ledger, at).clone();
+        let id = self.first(&out, Some(costs), ledger, at).clone();
         let usual = choice.action.clone();
-        let other = if usual == id { *slowest } else { &usual };
+        let other = match slowest {
+            _ if usual != id => &usual,
+            Some(slowest) => slowest,
+            None => return Ok(()),
+        };
         let ((good, quick), (other_good, slow)) = (costs.told(&id), costs.told(other));
         let (who, other) = (called(pool, &id, ledger), called(pool, other, ledger));
         choice.why = if costs.delivers(&id) {
@@ -881,7 +929,7 @@ impl Engine<'_> {
         let busy = |id: &String| !can(id, ledger) && can(id, &idle);
         let plans = pool.actions.iter();
         let plans = plans.filter(|(id, a)| self.plan(a) && busy(id));
-        if let Some((plan, a)) = plans.min_by_key(|(id, _)| self.order(id, ledger, at)) {
+        if let Some((plan, a)) = plans.min_by_key(|(id, _)| self.order(id, costs, ledger, at)) {
             let work = costs.map_or(0, |costs| costs.ms[plan]);
             let why = format!(
                 "Waits for {}, which is only busy. {who} steps in when no plan can take it.",
@@ -889,21 +937,17 @@ impl Engine<'_> {
             );
             return waits(&a.writer, work, why);
         }
-        if self.crowded(own, at) {
+        if self.crowded(own, ledger) {
             let why = format!("Waits until the computer of {who} has room for it.");
             return waits(&own.writer, 0, why);
         }
         Ok(None)
     }
 
-    /// Whether a computer that would run its models has no room for them.
-    fn crowded(&self, action: &Action, at: u64) -> bool {
-        let history = crate::compute::History::for_route(self.state, self.pool);
-        workers(action).any(|key| {
-            let host = self.pool.resources[key].computer();
-            let seen = host.zip(history.as_ref());
-            seen.is_some_and(|(host, history)| history.crowded(host, at))
-        })
+    /// Whether a computer that it works on has no room for more.
+    fn crowded(&self, action: &Action, ledger: &Ledger) -> bool {
+        let mut hosts = workers(action).filter_map(|key| self.pool.resources[key].computer());
+        hosts.any(|host| ledger.crowded.contains(host))
     }
 
     // Within the same billing class, effective deadline and cost, put
@@ -932,9 +976,10 @@ impl Engine<'_> {
             return default;
         }
         let start = pace::action(pool, ledger, at, first);
-        let Some(end) = start.spend_by else {
+        if start.spend_by.is_none() {
             return default;
-        };
+        }
+        let same = self.priority(first, ledger, at);
         let mut best = default;
         let mut score = (start.next_hour, start.expiring_windows);
         for (id, a) in &pool.actions {
@@ -949,7 +994,7 @@ impl Engine<'_> {
             }
             let candidate = pace::action(pool, ledger, at, a);
             let other = (candidate.next_hour, candidate.expiring_windows);
-            if candidate.spend_by == Some(end) && other > score {
+            if self.priority(a, ledger, at) == same && other > score {
                 score = other;
                 best = id;
             }
@@ -1055,44 +1100,16 @@ impl Engine<'_> {
             (.., Some(_)) => Some("is where the policy sends this kind of job"),
             _ => None,
         };
-        let mut compute = None;
         let (name, revision) = if let Some(selection) = pinned {
             selection
         } else {
-            let mut id = self.first(&excluded, ledger, at);
-            // Prefer a less loaded machine only for otherwise equivalent
-            // solo local routes. Explicit pins, expiring plans, learned
-            // preferences, job scope and peer scarcity all take precedence.
-            let selected = &pool.actions[id];
-            let local = |a: &Action| a.readers.is_empty() && billing(pool, &a.writer) == "local";
-            if !excluded.contains_key(id)
-                && local(selected)
-                && let Some(h) = crate::compute::History::for_route(self.state, pool)
-            {
-                let deadline = self.priority(selected, ledger, at);
-                let peers = pool
-                    .actions
-                    .iter()
-                    .filter(|(name, a)| {
-                        !excluded.contains_key(*name)
-                            && local(a)
-                            && self.spare(a) == self.spare(selected)
-                            && a.units(pool) == selected.units(pool)
-                            && a.attempts(self.mission) == selected.attempts(self.mission)
-                            && self.priority(a, ledger, at) == deadline
-                    })
-                    .map(|(name, _)| name);
-                if let Some((preferred, trace)) = h.prefer(id, peers, pool, at) {
-                    id = preferred;
-                    compute = Some(trace);
-                }
-            }
+            let id = self.first(&excluded, None, ledger, at);
             (
                 id.clone(),
                 hash(&if self.permissions.all_in {
-                    "all-in-v3"
+                    "all-in-v4"
                 } else {
-                    "earliest-reset-v1"
+                    "earliest-reset-v2"
                 })?,
             )
         };
@@ -1102,20 +1119,11 @@ impl Engine<'_> {
             bail!(nobody(pool, self.mission, excluded));
         }
         Ok(Choice {
-            why: match (pin, &compute) {
-                (Some(pin), _) => format!("{name} {pin}."),
-                (_, Some(_)) => format!(
-                    "{} runs on the least busy computer.",
-                    called(pool, &name, ledger)
-                ),
-                _ => self.reason(&name, &excluded, ledger, at),
+            why: match pin {
+                Some(pin) => format!("{name} {pin}."),
+                None => self.reason(&name, &excluded, ledger, at),
             },
-            policy: if let Some(evidence) = &compute {
-                hash(&("compute-v1", &revision, evidence))?
-            } else {
-                revision
-            },
-            compute,
+            policy: revision,
             placement: None,
             learning: None,
             best: None,
@@ -1138,14 +1146,15 @@ impl Engine<'_> {
         id: &str,
         request: (&[u8], u64),
         role: &str,
-        path: crate::PathBuf,
-        hear: crate::trace::Hear,
+        ear: crate::trace::Ear,
     ) -> Outcome {
-        let r = &self.pool.resources[id];
-        let words = self.leads();
-        let ear = crate::trace::Ear { path, hear, words };
+        let mut r = self.pool.resources[id].clone();
+        let ledger = Ledger::load(self.state).ok();
+        if let Some(old) = ledger.and_then(|all| crate::rehearsal::fits(&all, self.pool, id)) {
+            r.command.extend(["--release".into(), old]);
+        }
         let out = hands::offer(self.pool, id, run)
-            .and_then(|hands| worker(r, Some(request), Some(ear), hands));
+            .and_then(|hands| worker(&r, Some(request), Some(ear), hands));
         // A worker here has ended by now, and all it started with it. One
         // elsewhere has if its own exit code arrived. ssh says 255 when the
         // connection broke, a shell more than 128 when somebody killed the worker,
@@ -1321,7 +1330,7 @@ impl Engine<'_> {
             // A probe starts a program, maybe on another computer. Do not ask
             // a worker whose account cannot take the call anyway.
             if !waits {
-                let mut ledger = Ledger::load(self.state)?;
+                let mut ledger = self.books()?;
                 stage_dispatch(&mut ledger, self.pool, keys, projected_writer, now())?;
             }
         }
@@ -1354,6 +1363,7 @@ impl Engine<'_> {
             // Stage against a clone so a declined handoff cannot commit
             // half a reader group or bill a worker that never started.
             let mut trial = l.clone();
+            trial.first = self.leads();
             let admission = health::require(checked, self.permissions, required())
                 .and_then(|_| stage_dispatch(&mut trial, self.pool, keys, projected_writer, now()));
             let groups = match admission {
@@ -1375,6 +1385,7 @@ impl Engine<'_> {
                     role: role.to_string(),
                     total_units: rec.units + units,
                     until: Some(until),
+                    first: self.leads(),
                 },
             );
             Ok(())
@@ -1434,6 +1445,7 @@ impl Engine<'_> {
         let start = Instant::now();
         let run = &rec.id;
         let request = (input, self.most(keys));
+        let wish = queue.and_then(|queue| queue.wish(run));
         let results = thread::scope(|scope| {
             let jobs: Vec<_> = keys
                 .iter()
@@ -1441,10 +1453,14 @@ impl Engine<'_> {
                     scope.spawn(|| {
                         // Time each call separately, including parallel readers.
                         let started = Instant::now();
-                        let steps = crate::trace::path(dir, event, key);
                         let said = Arc::default();
-                        let hear = self.hear(key, &said);
-                        let result = self.call(run, key, request, role, steps, hear);
+                        let ear = crate::trace::Ear {
+                            path: crate::trace::path(dir, event, key),
+                            hear: self.hear(key, &said),
+                            words: self.leads(),
+                            wish: wish.clone(),
+                        };
+                        let result = self.call(run, key, request, role, ear);
                         let said = said.lock().unwrap_or_else(PoisonError::into_inner).clone();
                         (result, started.elapsed().as_millis(), said)
                     })
@@ -1454,6 +1470,9 @@ impl Engine<'_> {
                 .map(|h| h.join().expect("worker thread"))
                 .collect::<Vec<_>>()
         });
+        // Somebody dropped the job meanwhile, so how it ended says nothing about
+        // its worker.
+        let dropped = wish.is_some_and(|wish| wish.exists());
         let (mut lost, mut asked) = (None, false);
         let job = queue.and(run.strip_prefix("q-")).map(str::to_owned);
         let (mut told, mut unexplained, mut costs) = (vec![], vec![], vec![]);
@@ -1461,8 +1480,10 @@ impl Engine<'_> {
         let ledger = Ledger::load(self.state)?;
         for ((id, key), (result, elapsed_ms, said)) in ids.iter().zip(keys).zip(results) {
             told.extend(result.signed_in().map(|works| (key, works)));
-            unexplained.extend(result.unexplained().then_some(key));
-            heard.push((key, result.answered(), elapsed_ms as u64));
+            if !dropped {
+                unexplained.extend(result.unexplained().then_some(key));
+                heard.push((key, result.answered(), elapsed_ms as u64));
+            }
             // However it ended, it cost something, and the price needs the model.
             let used = |mut detail: serde_json::Value| {
                 name::note(&mut detail, &self.pool.resources[key], &said, &ledger);
@@ -1484,7 +1505,10 @@ impl Engine<'_> {
                     };
                     rec.event(dir, kind, used(detail))?;
                 }
-                Outcome::Rejected(kind, how) => {
+                Outcome::Rejected(kind, mut how) => {
+                    if dropped && kind == "worker_stopped" {
+                        how = Some(("stage", "dropped".into()));
+                    }
                     // No usable proposal, including a confirmed preflight stop.
                     // Keep the local attempt charge without pausing an account.
                     let mut detail = json!({"worker":key,"step":step,"role":role});
@@ -1540,8 +1564,17 @@ impl Engine<'_> {
         if let Some(why) = lost {
             rec.status = "uncertain".into();
             rec.event(dir, "held", json!({"step":step}))?;
+            // Spool closed the connection itself, and such a worker ends without it.
+            let ends = |key: &String| {
+                let here = self.pool.resources[key].computer() == Some(crate::fleet::LOCAL);
+                here || crate::trace::ends(&crate::trace::path(dir, event, key))
+            };
+            let soon = dropped && keys.iter().all(ends);
             change(self.state, |l| {
                 hear(l);
+                if soon && let Some(call) = l.pending.get_mut(&rec.id) {
+                    call.until = call.until.map(|until| until.min(now() + LAST_WORDS));
+                }
                 Ok(())
             })?;
             let call = Ledger::load(self.state)?.pending.remove(&rec.id);
@@ -1801,9 +1834,6 @@ impl Engine<'_> {
         }
         if let Some(placement) = c.placement {
             plan["placement"] = placement;
-        }
-        if let Some(hint) = c.compute {
-            plan["compute"] = hint;
         }
         if let Some(best) = c.best {
             plan["best"] = json!(best);

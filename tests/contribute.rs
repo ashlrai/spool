@@ -88,7 +88,7 @@ else:
 "#;
 
 const FENCE: &str = r#"
-import os, subprocess, sys
+import json, os, subprocess, sys
 from pathlib import Path
 
 folder, seconds, command = sys.argv[1], int(sys.argv[2]), sys.argv[3:]
@@ -103,6 +103,10 @@ if Path(check[0]).name == "spool" and check[1] == "check":
     assert Path(".git").is_dir()
 else:
     assert not Path(".git").exists()
+if command[:2] == ["python3", "-m"]:
+    with Path(__file__).with_name("detected").open("a") as log:
+        print(json.dumps(command), file=log)
+    sys.exit(0)
 sys.exit(subprocess.run(command).returncode)
 "#;
 
@@ -546,31 +550,88 @@ fn spool_itself_is_checked_with_spool_check() {
 
 #[test]
 fn detected_checks_run_in_manifest_order_unless_overridden() {
+    let python = &["python3", "-m", "pytest"][..];
+    let make = ("Makefile", "test:\n", "make test", &["make", "test"][..]);
     let manifests = [
         (
             "Cargo.toml",
+            "",
             "cargo test",
             &["cargo", "test", "--locked"][..],
         ),
-        ("go.mod", "go test", &["go", "test", "./..."][..]),
-        ("package.json", "npm test", &["npm", "test"][..]),
-        ("pyproject.toml", "pytest", &["pytest"][..]),
-        ("Makefile", "make test", &["make", "test"][..]),
+        ("go.mod", "", "go test", &["go", "test", "./..."][..]),
+        (
+            "package.json",
+            r#"{"scripts":{"test":"node --test"}}"#,
+            "npm test",
+            &["npm", "test"][..],
+        ),
+        (
+            "pyproject.toml",
+            "[tool.pytest.ini_options]\n",
+            "python3 -m pytest",
+            python,
+        ),
+        make,
     ];
-    let pytest_ini = [("pytest.ini", "pytest", &["pytest"][..])];
+    let packaging = (
+        "pyproject.toml",
+        "[project]\nname = 'example'\n[tool.pytest_helpers]\n",
+        "python3 -m pytest",
+        python,
+    );
+    let pytest_ini = [
+        ("pytest.ini", "", "python3 -m pytest", python),
+        make,
+        packaging,
+    ];
+    let packaging_and_make = [make, packaging];
+    let packaging_alone = [packaging];
+    let lint_only = [
+        packaging,
+        (
+            "Makefile",
+            "# test: lint\ntest := lint\ntest ::= lint\ntest += a:b\ntest ?= a:b\nlint:\n\ttest: lint\n",
+            "",
+            &[][..],
+        ),
+    ];
+    let package = |content| ("package.json", content, "", &[][..]);
+    let tooling = [packaging, package(r#"{"scripts":{"lint":"eslint ."}}"#)];
+    let npm_placeholder = [
+        ("Makefile", "check test::\n", make.2, make.3),
+        package(r#"{"scripts":{"test":"echo Error: no test specified && exit 1"}}"#),
+    ];
+    let broken_json = [make, package("{")];
+    let empty_script = [make, package(r#"{"scripts":{"test":"  "}}"#)];
+    let non_string_script = [make, package(r#"{"scripts":{"test":true}}"#)];
     let cases = (0..manifests.len())
         .map(|index| (&manifests[index..], false))
-        .chain([(&pytest_ini[..], false), (&manifests[..], true)]);
+        .chain([
+            (&pytest_ini[..], false),
+            (&packaging_and_make[..], false),
+            (&packaging_alone[..], false),
+            (&lint_only[..], false),
+            (&tooling[..], false),
+            (&npm_placeholder[..], false),
+            (&broken_json[..], false),
+            (&empty_script[..], false),
+            (&non_string_script[..], false),
+            (&manifests[..], true),
+        ]);
     for (project, override_check) in cases {
         let lab = Lab::new();
-        let names: Vec<_> = project.iter().map(|(name, _, _)| *name).collect();
+        let names: Vec<_> = project.iter().map(|(name, ..)| *name).collect();
         let source = lab.dir().join("source");
-        for name in &names {
-            fs::write(source.join(name), "").unwrap();
+        for (name, content, ..) in project {
+            fs::write(source.join(name), content).unwrap();
         }
         git(&source, &["add", "--all"]);
         lab.rules("Run the detected check.\n");
-        for (_, _, command) in manifests {
+        for (_, _, _, command) in manifests {
+            if command[0] == "python3" {
+                continue;
+            }
             let stub = lab.dir().join(command[0]);
             fs::write(
                 &stub,
@@ -600,7 +661,7 @@ with (root / "detected").open("a") as log:
             assert_eq!(lab.records("checks"), ["before", "with a change"]);
             assert!(body(&sent[0]).contains("Checks: a command of their own"));
         } else {
-            let (_, label, command) = project[0];
+            let (_, _, label, command) = project[0];
             let calls: Vec<Value> = lab
                 .records("detected")
                 .iter()

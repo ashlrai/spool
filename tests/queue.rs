@@ -119,6 +119,13 @@ impl Queue {
         self.0.path()
     }
 
+    fn edit_pool(&self, change: impl FnOnce(&mut Value)) {
+        let path = self.root().join("fleet.json");
+        let mut pool: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        change(&mut pool);
+        fs::write(path, pool.to_string()).unwrap();
+    }
+
     fn command(&self, args: &[&str]) -> Command {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_spool"));
         cmd.current_dir(self.root())
@@ -257,7 +264,11 @@ impl Queue {
 
     /// A first proposal that fails its check, so the job makes a second call.
     fn add_retry(&self) {
-        self.define("checkpoint-retry", &["a"]);
+        self.add_retry_by(&["a"]);
+    }
+
+    fn add_retry_by(&self, workers: &[&str]) {
+        self.define("checkpoint-retry", workers);
         let path = self.root().join("checkpoint-retry/m.json");
         let mut m: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         m["attempts"] = json!(2);
@@ -1106,7 +1117,6 @@ fn a_live_consumer_accepts_late_work_while_an_independent_worker_is_busy() {
         assert_eq!(live["pending"], true);
         assert_eq!(live["units"], 1);
         q.invoke(&["work"], 2);
-        q.invoke(&["cancel", "hold"], 2);
         q.add("late", &["b"], 1);
         q.wait("late.finished");
         assert!(!q.root().join("hold.finished").exists());
@@ -1127,6 +1137,88 @@ fn a_live_consumer_accepts_late_work_while_an_independent_worker_is_busy() {
     q.json(&["work"]);
     q.status("later", "verified", 1);
     assert_eq!(q.calls(), "hold a\nlate b\nlater a\n");
+}
+
+#[test]
+fn what_a_newer_spool_wrote_into_the_ledger_stays_there() {
+    let q = Queue::new();
+    let path = q.root().join("fleet.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    pool["windows"] = json!({"month":{"kind":"rolling","seconds":600,"limit":9}});
+    pool["groups"]["a"]["windows"] = json!(["month"]);
+    fs::write(path, pool.to_string()).unwrap();
+    let path = q.root().join(".spool/capacity.json");
+    let ledger = || -> Value { serde_json::from_slice(&fs::read(&path).unwrap()).unwrap() };
+    let newer = || {
+        let args = ["--pool", "fleet.json", "status"];
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_spool"));
+        let out = cmd.current_dir(q.root()).args(args).output().unwrap();
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()["newer"].take()
+    };
+    q.add("one", &["a"], 0);
+    q.json(&["work"]);
+    assert_eq!(newer(), Value::Null);
+    let mut from = ledger();
+    // Older versions write an empty field, too.
+    from["cooldowns"] = json!({});
+    fs::write(&path, from.to_string()).unwrap();
+    assert_eq!(newer(), Value::Null);
+    from["later"] = json!({"any":[1]});
+    from["usage"]["month"]["later"] = json!({"left":7});
+    fs::write(&path, from.to_string()).unwrap();
+    assert_eq!(newer(), true);
+    q.add("two", &["a"], 0);
+    q.json(&["work"]);
+    q.status("two", "verified", 1);
+    let to = ledger();
+    assert_eq!(to["later"], from["later"]);
+    assert_eq!(to["usage"]["month"]["later"], json!({"left":7}));
+    assert_eq!(to["usage"]["month"]["used"], 2);
+    assert_eq!((&to["spent"]["a"], &to["pending"]), (&json!(2), &json!({})));
+    assert_eq!(newer(), true);
+}
+
+#[test]
+fn a_shift_waits_for_a_ledger_that_it_cannot_read() {
+    let q = Queue::new();
+    let path = q.root().join(".spool/capacity.json");
+    let shift = ["work", "--jobs", "2", "--for-seconds", "60"];
+    q.add("hold", &["a"], 0);
+    thread::scope(|scope| {
+        let running = scope.spawn(|| q.command(&shift).output().unwrap());
+        q.wait("hold.started");
+        let ledger = fs::read(&path).unwrap();
+        q.json(&["pause"]);
+        q.add("late", &["b"], 1);
+        fs::write(&path, r#"{"spent":"in another way"}"#).unwrap();
+        q.json(&["resume"]);
+        fs::write(q.root().join("release"), "").unwrap();
+        q.wait("hold.finished");
+        thread::sleep(Duration::from_secs(3));
+        assert!(!q.root().join("late.started").exists());
+        assert!(!running.is_finished());
+        fs::write(&path, ledger).unwrap();
+        q.wait("late.finished");
+        q.json(&["stop"]);
+        let out = running.join().unwrap();
+        let err = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(out.status.code(), Some(0), "{err}");
+        assert_eq!(err.matches("Everything waits here").count(), 1, "{err}");
+    });
+    // The answer that came meanwhile counts.
+    q.status("hold", "verified", 1);
+    q.status("late", "verified", 1);
+    assert_eq!(q.calls(), "hold a\nlate b\n");
+
+    // Somebody who stops it is not told to wait.
+    thread::scope(|scope| {
+        let running = scope.spawn(|| q.command(&shift).output().unwrap());
+        q.wait(".spool/queue/worker.json");
+        fs::write(&path, "{").unwrap();
+        thread::sleep(Duration::from_secs(1));
+        q.json(&["stop"]);
+        assert_eq!(running.join().unwrap().status.code(), Some(2));
+    });
 }
 
 #[test]
@@ -1240,14 +1332,11 @@ print(json.dumps(dict(version=1,observed_at=now,windows=dict(week=dict(remaining
     assert!(!marker.exists());
     pool["groups"]["a"]["limit"] = json!(31);
     fs::write(path, pool.to_string()).unwrap();
-    let changed_pool = q.json(&["work", "--all-in"]);
-    assert_eq!(changed_pool["skipped"]["quota"], "pool_changed");
-    // Whoever has just repaired the pool hears how the job goes on.
-    let note = changed_pool["note"].as_str().unwrap();
-    assert!(note.contains("Add them again\nwith new IDs"), "{note}");
+    // An edit of the pool gives nobody more rights, and makes no other job of it.
+    let changed_pool = q.json(&["work", "--refresh"]);
+    assert_eq!(changed_pool["skipped"]["quota"], "requires_original_mode");
     let add = ["add", "quota/m.json", "--id", "quota", "--priority", "1"];
-    let refused = String::from_utf8(q.command(&add).output().unwrap().stderr).unwrap();
-    assert!(refused.contains("Use a new ID"), "{refused}");
+    assert_eq!(q.json(&add)["duplicate"], true);
     assert!(!marker.exists());
     q.add("fresh", &["t"], 0);
     q.json(&["work", "--all-in"]);
@@ -1896,7 +1985,7 @@ fn a_job_whose_shift_died_before_its_first_call_can_be_cancelled() {
     // Whoever has it now decides.
     let shift = fs::File::create(q.root().join(".spool/queue/worker.lock")).unwrap();
     shift.lock().unwrap();
-    q.invoke(&["cancel", "taken"], 2);
+    assert!(q.json(&["cancel", "taken"])["cancels"].is_string());
     drop(shift);
     q.invoke(&["cancel", "taken"], 0);
     q.status("taken", "cancelled", 0);
@@ -2244,6 +2333,111 @@ fn checkpoint_stop_persists_verifier_feedback_while_plain_stop_finishes_the_retr
         assert_eq!(q.json(&work)["finished"], 0);
         assert_eq!(q.calls(), "checkpoint-retry a\ncheckpoint-retry a\n");
     }
+}
+
+#[test]
+fn an_edit_of_the_pool_throws_no_job_out() {
+    type Edit = fn(&Path, &mut Value);
+    let edits: [(&str, Edit); 3] = [
+        ("the worker moved", |root, pool| {
+            fs::rename(root.join("worker.py"), root.join("kit.py")).unwrap();
+            for worker in pool["resources"].as_object_mut().unwrap().values_mut() {
+                worker["command"][3] = json!(root.join("kit.py"));
+            }
+        }),
+        ("more places", |_, pool| {
+            pool["groups"]["a"]["slots"] = json!(3)
+        }),
+        ("one more account", |_, pool| {
+            for part in ["resources", "groups", "actions"] {
+                pool[part]["new"] = pool[part]["b"].clone();
+            }
+            pool["resources"]["new"]["group"] = json!("new");
+            pool["actions"]["new"]["writer"] = json!("new");
+        }),
+    ];
+    let work = ["work", "--all-in", "--live", "--learn"];
+    for (what, edit) in edits {
+        let q = Queue::new();
+        q.add_retry();
+        q.stop_at(&work, "checkpoint-retry.started", true);
+        q.add("next", &["a"], 0);
+        q.edit_pool(|pool| edit(q.root(), pool));
+        let done = q.json(&work);
+        assert_eq!(done["skipped"], json!({}), "{what}");
+        assert_eq!(done["counts"], json!({"verified":2}), "{what}");
+        // The first try of the one under way is still worth something.
+        q.status("checkpoint-retry", "verified", 2);
+        q.status("next", "verified", 1);
+        let mut calls: Vec<_> = q.calls().lines().map(str::to_owned).collect();
+        calls.sort();
+        assert_eq!(
+            calls,
+            ["checkpoint-retry a", "checkpoint-retry a", "next a"],
+            "{what}"
+        );
+        let events = q.events("checkpoint-retry");
+        let moved = events.iter().filter(|e| e["event"] == "pool_changed");
+        assert_eq!(moved.count(), 1, "{what}");
+    }
+}
+
+#[test]
+fn a_job_whose_agent_left_the_pool_goes_to_another_or_says_that_nobody_may() {
+    let work = ["work", "--all-in", "--live", "--learn"];
+    for (may, others) in [(&["a", "b"][..], true), (&["a"], false)] {
+        let q = Queue::new();
+        q.add_retry_by(may);
+        q.stop_at(&work, "checkpoint-retry.started", true);
+        q.add("next", may, 0);
+        let before = fs::read(q.root().join("fleet.json")).unwrap();
+        q.edit_pool(|pool| {
+            for part in ["resources", "groups", "actions"] {
+                pool[part].as_object_mut().unwrap().remove("a");
+            }
+            pool["default"] = json!("t");
+        });
+        let done = q.json(&work);
+        if others {
+            q.status("checkpoint-retry", "verified", 2);
+            q.status("next", "verified", 1);
+            assert_eq!(q.json(&["status", "checkpoint-retry"])["action"], "b");
+            // What the first agent did does not count for the second.
+            let results = fs::read_to_string(q.root().join(".spool/queue/results.jsonl"));
+            assert!(!results.unwrap().contains("checkpoint-retry"));
+            continue;
+        }
+        assert_eq!(done["counts"], json!({"blocked":2}));
+        for (id, units) in [("checkpoint-retry", 1), ("next", 0)] {
+            q.status(id, "blocked", units);
+            assert_eq!(q.json(&["status", id])["reason"], "no_agent_allowed");
+        }
+        // It comes back, and so does the job.
+        fs::write(q.root().join("fleet.json"), before).unwrap();
+        q.json(&work);
+        q.status("checkpoint-retry", "verified", 2);
+        q.status("next", "verified", 1);
+    }
+}
+
+#[test]
+fn a_crash_while_a_job_comes_to_a_new_pool_costs_nothing() {
+    let q = Queue::new();
+    q.add("quota", &["s"], 0);
+    let work = ["work", "--all-in"];
+    q.json(&work);
+    q.status("quota", "paused", 1);
+    let receipt = q.root().join(".spool/queue/jobs/quota/receipt.json");
+    let before = fs::read(&receipt).unwrap();
+    q.edit_pool(|pool| pool["groups"]["a"]["slots"] = json!(3));
+    q.json(&work);
+    // The record was written, and then the power went out.
+    fs::write(&receipt, before).unwrap();
+    q.json(&work);
+    q.status("quota", "paused", 1);
+    let events = q.events("quota");
+    let moved = events.iter().filter(|e| e["event"] == "pool_changed");
+    assert_eq!(moved.count(), 1);
 }
 
 #[test]

@@ -1,17 +1,20 @@
 mod access;
 mod accounts;
 mod activity;
+mod again;
 mod agents;
 mod analytics;
 mod awake;
 mod batch;
 mod browser;
+mod characters;
 mod checks;
 mod community;
 mod compute;
 mod contribute;
 mod cores;
 mod cost;
+mod crashes;
 mod credit;
 mod docs;
 mod engine;
@@ -31,6 +34,7 @@ mod kit;
 mod lab;
 mod lead;
 mod leftover;
+mod live;
 mod map;
 mod mcp;
 mod meter;
@@ -41,6 +45,7 @@ mod numbers;
 mod odd;
 mod offers;
 mod outcomes;
+mod outside;
 mod overview;
 mod pace;
 mod patch;
@@ -65,6 +70,7 @@ mod storage;
 mod store;
 mod team;
 mod teammates;
+mod terminal;
 mod topology;
 mod trace;
 mod transport;
@@ -168,6 +174,8 @@ enum Command {
     Team(team::Options),
     /// See the agents that work on their own, and their last sign.
     Teammates(teammates::Options),
+    /// See the sessions you have with agents outside Spool.
+    Outside(outside::Options),
     /// Connect an MCP client to the team of this factory.
     Mcp(mcp::Options),
     /// Let agents use the apps you list, in the background.
@@ -178,7 +186,7 @@ enum Command {
     Topology(topology::Options),
     /// See the plans, meters and models of each provider.
     Providers(providers::Options),
-    /// See offers, and watch for a free Claude reset.
+    /// See what makers offer you, and watch for a free Claude reset.
     Offers(offers::Options),
     /// Keep Spool and your agents up to date.
     Upkeep {
@@ -267,7 +275,7 @@ enum Command {
     },
     /// See workers and their limits, or switch one off and on.
     Pool {
-        /// Give this worker no new calls. One that already runs finishes. Repeat for more.
+        /// Give this worker no new jobs. The leader may still ask it. Repeat for more.
         #[arg(long, value_name = "WORKER", value_delimiter = ',')]
         off: Vec<String>,
         /// Give this worker calls again. Repeat for more.
@@ -286,6 +294,9 @@ enum Command {
         /// Git repository it works in, in a copy of it.
         #[arg(long, requires = "connect", value_name = "PATH")]
         project: Option<PathBuf>,
+        /// Let it work although it may cost money, where Spool cannot see who pays. Without it, a terminal asks.
+        #[arg(long, requires = "connect")]
+        may_cost_money: bool,
         /// Read what is left of its plan, and give it work only then. Repeat for more.
         #[arg(long, requires = "connect", value_delimiter = ',', value_parser = ["muse"])]
         track: Vec<String>,
@@ -520,6 +531,9 @@ fn app(cli: Cli) -> Result<Value> {
     if let Command::Browser { command } = cmd {
         return browser::run(command, &cli.pool);
     }
+    if let Command::Outside(options) = cmd {
+        return outside::run(&options);
+    }
     if let Command::Mcp(options) = cmd {
         return mcp::run(&cli.pool, options);
     }
@@ -662,6 +676,7 @@ fn app(cli: Cli) -> Result<Value> {
         let report = queue::run(command, state, &path)?;
         if let Some(rest) = report.get("goes_on") {
             drop(lease);
+            again::pause();
             return upkeep::go_on(&path, &serde_json::from_value::<Vec<_>>(rest.clone())?);
         }
         return Ok(report);
@@ -673,6 +688,14 @@ fn app(cli: Cli) -> Result<Value> {
         return service::run(action, state, &path, cli.allow_sleep);
     }
     if let Command::Activity(options) = cmd {
+        if options.still {
+            live::still(state, &path, options.minutes)?;
+            return Ok(Value::Null);
+        }
+        // Whoever leaves the picture finds the list of it below the command.
+        if !options.all && !cli.json && live::watched() {
+            live::watch(state, &path, options.minutes);
+        }
         let mut report = activity::run(state, &options)?;
         report["hands_stopped"] = json!(hands::stopped(&home()?)?);
         return Ok(report);
@@ -820,10 +843,11 @@ fn app(cli: Cli) -> Result<Value> {
             until,
             connect,
             project,
+            may_cost_money,
             track,
         } => {
             if let Some(project) = project {
-                return agents::add(&path, &connect, &project, &track);
+                return agents::add(&path, &connect, &project, &track, may_cost_money);
             }
             let chose = !uses.is_empty();
             if !off.is_empty() || !on.is_empty() || chose {
@@ -988,9 +1012,6 @@ fn app(cli: Cli) -> Result<Value> {
         if let Some(pace) = &c.pace {
             report["pace"] = json!(pace);
         }
-        if let Some(load) = &c.compute {
-            report["compute"] = load.clone();
-        }
         if let Some((ledger, at)) = snapshot {
             report["forecast"] = queue::forecast(&e, &c, &ledger, at)?;
         }
@@ -1119,6 +1140,7 @@ fn serve() -> std::process::ExitCode {
         Some(Command::Map(_)) if person => Some(map::text),
         Some(Command::Upkeep { command }) if person && command.tells() => Some(upkeep::text),
         Some(Command::Inbox(_)) if person => Some(inbox::text),
+        Some(Command::Teammates(o)) if person && o.hand.is_some() => Some(teammates::text),
         Some(Command::Numbers(_)) if person => Some(numbers::text),
         // These go into a file as they are.
         Some(Command::Schema { .. } | Command::Mcp(_)) if person => Some(|out| format!("{out:#}")),
@@ -1131,7 +1153,9 @@ fn serve() -> std::process::ExitCode {
         _ => None,
     };
     let text = text.or(person.then_some(show::text));
-    match app(cli) {
+    let result = app(cli);
+    again::end(&result);
+    match result {
         Ok(result) => {
             if !result.is_null() {
                 // Make all of it first. Printed piece by piece, a long report

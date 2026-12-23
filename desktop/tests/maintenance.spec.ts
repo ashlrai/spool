@@ -78,6 +78,7 @@ function factory(){
       case 'choose':return workspace
       case 'catalog':return {open:0,covered:0,challenges:[]}
       case 'menuBar':return true
+      case 'companion':return false
       case 'history':return {turns:[],unreadable:0}
       case 'snapshot':
         if(state.lost&&req.refresh)throw Error('Connection lost')
@@ -738,18 +739,18 @@ test('each state of a job says what it means and what to do',async({page,fixture
   const {snapshot:s,snapshot:{queue}}=fixture
   const job=(id:string,status:string,more:Partial<Job>={}):Job=>({id,run:'q-'+id,priority:0,status,action:null,writer:null,handoffs:0,units:0,
     submitted_ns:0,updated_at:s.as_of,pending:false,binding:null,candidate_sha256:null,evidence_recorded:false,learned:false,reason:null,pool_sha256:pool,...more})
-  queue.jobs=[job('next','queued'),job('later','queued',{why:'studio gets this job, and it should have room in about 4 minutes.'}),
+  queue.jobs=[job('next','queued',{pool_sha256:'9'.repeat(64)}),job('later','queued',{why:'studio gets this job, and it should have room in about 4 minutes.'}),
     job('no-room','paused',{reason:'waiting_for_capacity'}),job('nobody','blocked',{reason:'no_eligible_route',why:'Nobody can take this job now.\n  local: no free slots'}),job('no-space','blocked',{reason:'disk_full'}),
     job('no-sign-in','blocked',{reason:'signed_out'}),
     job('odd-check','held',{reason:'execution_error'}),job('cut-off','interrupted'),job('no-luck','failed'),job('done','verified',{why:'Only local can start this job now.'}),
-    job('left','queued',{pool_sha256:'9'.repeat(64)}),job('old','verified',{pool_sha256:'9'.repeat(64)})]
+    job('left','queued',{pool_sha256:'9'.repeat(64),plan:'steps'}),job('old','verified',{pool_sha256:'9'.repeat(64)})]
   queue.counts={queued:2,paused:1,blocked:3,held:1,interrupted:1,failed:1,verified:1}
   queue.other_pool_pending=1
   await page.goto('/')
   await visit(page,'Work queue')
   const rows=page.locator('table.jobs tbody tr'), row=(id:string)=>rows.filter({has:page.getByRole('button',{name:id,exact:true})})
   await expect(page.locator('.intro p')).toHaveText(['The queue is not running','7 jobs wait for it.'])
-  for(const [id,why] of [['odd-check','The check itself broke. Repair it, then try again.'],['left','The pool changed after it was added, so nobody takes it.']])await expect(row(id)).toContainText(why)
+  for(const [id,why] of [['odd-check','The check itself broke. Repair it, then try again.'],['left','It was approved for the pool as it was, so nobody takes it.']])await expect(row(id)).toContainText(why)
   // Those that wait stand under what they wait for, and all of it is a word away.
   for(const [id,on,why] of [['next','until the queue runs','It starts when you run the queue.'],['later','until the queue runs','It starts when you run the queue.'],['no-room','for room on an account','No account has room for it now.'],
     ['nobody','for an agent that may do this work','No agent may or can take it now.'],['no-space','for space on a computer','The computers that could take it have no space left.'],
@@ -770,7 +771,7 @@ test('each state of a job says what it means and what to do',async({page,fixture
   // The sheet also says what to do, and offers it.
   const sheet=page.getByRole('dialog')
   for(const [id,then,...offers] of [['next','It starts when you run the queue.','Cancel job','Run queue'],['no-room','It goes on when you run the queue.','Cancel job','Run queue'],
-    ['odd-check','Repair it, then try again.','Try again','Cancel job'],['left','Cancel it, and add it again if you still want it.','Cancel job'],
+    ['odd-check','Repair it, then try again.','Try again','Cancel job'],['left','Cancel it, and approve it again if you still want it.','Cancel job'],
     ['no-luck','Read its trace, then add it again with a clearer goal or a larger budget.']]){
     await row(id).getByRole('button').click()
     await expect(sheet.locator('.hint')).toContainText(then)

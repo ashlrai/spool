@@ -74,11 +74,12 @@ pub struct Options {
     #[arg(long, value_name = "K/N", value_parser = share)]
     part: Option<(usize, usize)>,
     /// Processor cores to use, whatever else runs here. Without this, checks that nobody
-    /// watches in a terminal take turns with the other Spool programs here.
+    /// watches in a terminal take turns with the other Spool programs here. With it, and
+    /// without `--pool`, none goes to another computer.
     #[arg(long, value_parser = clap::value_parser!(u16).range(1..=256))]
     jobs: Option<u16>,
     /// Leave all that the computers under `checks` in the pool can do to them, also
-    /// when there is room here. Needs `--pool`.
+    /// when there is room here.
     #[arg(long)]
     away: bool,
     /// Where passes, logs and build output are kept.
@@ -1881,12 +1882,17 @@ fn run_now(opts: Options, pool: &Path) -> Result<Value> {
         eprintln!("{said}");
     }
     // A pool that only lies in the folder can belong to a project of somebody else.
-    let named = pool != Path::new("pool.json");
-    ensure!(named || !opts.away, "name the pool with --pool");
-    let hosts = if named {
+    let hosts = if pool != Path::new("pool.json") {
         let pool: crate::spec::Pool = read(pool)?;
         pool.validate()?;
         crate::fleet::checkers(&pool)
+    } else if opts.away || opts.jobs.is_none() {
+        let hosts = crate::factories::checkers(&repo);
+        ensure!(
+            !opts.away || !hosts.is_empty(),
+            "no other computer may check this: `spool docs checks#use-another-computer` says when one does"
+        );
+        hosts
     } else {
         vec![]
     };

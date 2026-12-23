@@ -3,6 +3,7 @@
 mod advance;
 mod attribution;
 mod copies;
+mod counts;
 mod discover;
 mod forecast;
 pub(crate) mod improve;
@@ -79,7 +80,9 @@ pub enum Command {
     },
     /// Allow new jobs again. Starts no shift.
     Resume,
-    /// Cancel a job that does not run. What it spent stays spent.
+    /// Start a shift or an improvement loop again that ended without being told to.
+    Again,
+    /// Cancel a job. An agent that works on it is ended. What it spent stays spent.
     Cancel { id: String },
     /// Cancel a plan and its waiting job. A job that runs goes on.
     CancelPlan { id: String },
@@ -241,6 +244,12 @@ impl Entry {
             self.status,
             Status::Queued | Status::Blocked | Status::Running | Status::Paused | Status::Uncertain
         )
+    }
+
+    /// Whether it was approved for one version of the pool: a step of a plan, a find or
+    /// a message of a team. Any other job outlives an edit of the pool.
+    fn pinned(&self) -> bool {
+        self.plan.is_some() || self.grant_sha256.is_some() || self.identity.team_sha256.is_some()
     }
 
     /// Whether something can still become of it.
@@ -473,13 +482,17 @@ impl Queue<'_> {
         Ok(Some(json!({"reason":"update","until":until})))
     }
     pub(crate) fn holding(&self) -> Result<bool> {
-        Ok(self.hold()?.is_some())
+        Ok(crate::crashes::closed() || self.hold()?.is_some())
     }
     fn tell_hold(&self, report: &mut Value) -> Result<()> {
         if let Some(hold) = self.hold()? {
             report["hold"] = hold;
         }
         Ok(())
+    }
+    /// Whether the shift keeps what a newer Spool writes. It says so while it runs.
+    pub(crate) fn speaks(&self) -> bool {
+        self.dir.join("worker.json").exists()
     }
     fn stopping(&self) -> Result<bool> {
         self.dir.join("stop").try_exists().map_err(Into::into)
@@ -657,13 +670,17 @@ impl Queue<'_> {
         if self.has_active_dir()? {
             return Ok(());
         }
-        let stage = tempfile::tempdir_in(&self.dir)?;
         let (jobs, unreadable) = self.entries()?;
+        self.publish_active(&jobs, &unreadable)
+    }
+
+    fn publish_active(&self, jobs: &[Entry], unreadable: &[String]) -> Result<()> {
+        let stage = tempfile::tempdir_in(&self.dir)?;
         for id in jobs
             .iter()
             .filter(|e| e.open())
             .map(|e| &e.id)
-            .chain(&unreadable)
+            .chain(unreadable)
         {
             Self::mark_active(stage.path(), id)?;
         }
@@ -689,11 +706,11 @@ impl Queue<'_> {
         }
     }
 
-    fn active_entries(&self) -> Result<Vec<Entry>> {
+    fn active_ids(&self, scheduling: bool) -> Result<Vec<String>> {
         let mut ids = Vec::new();
         for item in fs::read_dir(self.active_dir())? {
             let item = item?;
-            crate::io_counts::entry(true, false);
+            crate::io_counts::entry(scheduling, false);
             if let Ok(id) = item.file_name().into_string()
                 && validate_id(&id).is_ok()
                 && item.file_type()?.is_file()
@@ -701,6 +718,11 @@ impl Queue<'_> {
                 ids.push(id);
             }
         }
+        Ok(ids)
+    }
+
+    fn active_entries(&self) -> Result<Vec<Entry>> {
+        let ids = self.active_ids(true)?;
         let found = spread(&ids, |id| self.get(id));
         let mut entries = Vec::new();
         let mut stale = Vec::new();
@@ -716,6 +738,9 @@ impl Queue<'_> {
             for id in stale {
                 let receipt = self.get(&id);
                 if self.stale_active(&id, &receipt) {
+                    if receipt.is_ok() {
+                        self.invalidate_counts()?;
+                    }
                     self.forget_active(&id)?;
                 } else if let Ok(entry) = receipt {
                     entries.push(entry);
@@ -772,6 +797,9 @@ impl Queue<'_> {
         if let Some(call) = call {
             view["units"] = json!(call.total_units);
         }
+        if e.in_hand(ledger) && self.wish(&e.run).is_some_and(|wish| wish.exists()) {
+            view["cancels"] = json!(true);
+        }
         if active && e.status == Status::Running {
             if let Some(calling) = record.as_ref().and_then(Record::open_call) {
                 view["calling"] = calling;
@@ -796,10 +824,20 @@ impl Queue<'_> {
     }
     /// Every job with every field, or what somebody needs for the next step.
     fn summary(&self, all: bool) -> Result<Value> {
+        let edit = if !all && self.dir.is_dir() {
+            self.edit().ok()
+        } else {
+            None
+        };
         let ledger = Ledger::load(self.state)?;
-        let (entries, unreadable) = self.entries_at(Some(&ledger))?;
         let active = self.consumer_active()?;
-        let mut counts = Map::<usize>::new();
+        let (entries, unreadable, index) = if edit.is_some() {
+            self.compact_entries(&ledger)?
+        } else {
+            let (entries, unreadable) = self.entries_at(Some(&ledger))?;
+            (entries, unreadable, None)
+        };
+        let mut counts = Map::new();
         let mut jobs = Vec::new();
         let mut units = 0u64;
         for view in spread(&entries, |e| self.bare_view(e, &ledger, active)) {
@@ -811,13 +849,24 @@ impl Queue<'_> {
                 .context("unit overflow")?;
             jobs.push(view);
         }
+        let mut omitted = 0;
+        if let Some(index) = index {
+            omitted = index.add_omitted(&mut counts, &mut units)?;
+        }
+        drop(edit);
         let mut report = json!({"version":1,"paused":self.paused()?,"consumer_active":active,"stopping":active && self.stopping()?,"counts":counts,
             "units":units,"unreadable":unreadable});
         self.tell_hold(&mut report)?;
         report["jobs"] = Value::Array(jobs);
-        advance::inbox::summarize(self, &mut report)?;
+        advance::inbox::summarize(self, &mut report, |id| {
+            (!all)
+                .then(|| self.get_at(id, Some(&ledger)).ok())
+                .flatten()
+                .map(|entry| self.bare_view(&entry, &ledger, active))
+                .transpose()
+        })?;
         if !all {
-            brief(&mut report);
+            brief(&mut report, omitted);
         }
         if let Some(still) = crate::still::told(self.state) {
             report["still"] = still;
@@ -842,9 +891,13 @@ impl Queue<'_> {
     }
     fn duplicate(&self, id: &str, identity: &Identity, priority: u8) -> Result<Value> {
         let existing = self.get(id)?;
+        let mut known = existing.identity.clone();
+        if !existing.pinned() {
+            known.pool_sha256.clone_from(&identity.pool_sha256);
+        }
         ensure!(
-            &existing.identity == identity && existing.priority == priority,
-            "ID belongs to a different submission, with another mission, pool or priority. \
+            &known == identity && existing.priority == priority,
+            "ID belongs to a different submission, with another mission or priority. \
              Use a new ID"
         );
         // A crash can leave the receipt behind its run and reservation.
@@ -1081,15 +1134,16 @@ impl Queue<'_> {
         if let Some(revision) = &snapshot.mission.revision {
             save(&stage.path().join("revision.json"), revision)?;
         }
+        let run = format!("q-{id}");
+        // This can wait in a shift, and `queue stop` needs the lock.
+        let pending = Ledger::load(self.state)?.pending.contains_key(&run);
         // A concurrent producer can win publication while we stage.
         let _lock = self.edit()?;
         if self.path(&id).try_exists()? {
             return self.duplicate(&id, &identity, priority).map(Some);
         }
-        let run = format!("q-{id}");
         ensure!(
-            !run_dir(self.state, &run)?.try_exists()?
-                && !Ledger::load(self.state)?.pending.contains_key(&run),
+            !pending && !run_dir(self.state, &run)?.try_exists()?,
             "run ID already in use"
         );
         if !admit()? {
@@ -1129,8 +1183,12 @@ impl Queue<'_> {
             Self::mark_active(&active, &id)?;
             sync_directory(&active)?;
         }
+        let index = self.read_counts();
         rename(stage.path(), &self.path(&id))?;
         sync_directory(&self.dir.join("jobs"))?;
+        if let Some(index) = index {
+            self.save_counts(index)?;
+        }
         let mut result = serde_json::to_value(e)?;
         result["duplicate"] = json!(false);
         result["accepted"] = json!(true);
@@ -1164,9 +1222,17 @@ impl Queue<'_> {
                  that waits goes on with spool queue work, one that has ended needs a new ID"
             );
         } else {
-            ensure!(e.open(), "only a job that waits can be cancelled");
+            ensure!(e.open(), "only a job that has not ended can be cancelled");
         }
-        ensure!(self.idle(&e)?, "its agent may still work");
+        if !self.idle(&e)? {
+            ensure!(!retry, "its agent may still work");
+            let asked = self.wish(&e.run).is_some_and(|wish| wish.exists());
+            ensure!(
+                asked || self.consumer_active()?,
+                "its agent may still work, and no shift runs that could end it"
+            );
+            return self.drop_soon(&e);
+        }
         // A shift can die between the end of a run and its receipt.
         ensure!(
             retry || e.status != Status::Running || self.record(&e).is_none_or(|rec| rec.open()),
@@ -1175,9 +1241,62 @@ impl Queue<'_> {
         if !retry {
             return Ok(serde_json::to_value(self.give_up(&e, None)?)?);
         }
+        // Whoever wanted to drop it earlier has changed their mind.
+        let _ = self.wish(&e.run).map(fs::remove_file);
+        let old = e.clone();
         e.set(Status::Queued, None);
-        save(&self.receipt(id), &e)?;
+        self.save_receipt(&old, &e)?;
         Ok(serde_json::to_value(e)?)
+    }
+
+    /// The file that drops a job as soon as nobody works on it. The agent that
+    /// works on it is ended for that.
+    pub(crate) fn wish(&self, run: &str) -> Option<PathBuf> {
+        let receipt = self.receipt(run.strip_prefix("q-")?);
+        Some(receipt.with_file_name("cancel"))
+    }
+
+    fn drop_soon(&self, e: &Entry) -> Result<Value> {
+        fs::write(self.wish(&e.run).context("not a run of a job")?, b"")?;
+        let works = e.status == Status::Running && self.consumer_active()?;
+        let lost = Ledger::load(self.state)?.pending.remove(&e.run);
+        let left = lost.filter(|_| !works).map(|call| {
+            let end = self.record(e).map(|rec| call.end(&rec));
+            end.or(call.until).unwrap_or(0).saturating_sub(now())
+        });
+        let when = match left.map(|seconds| seconds.div_ceil(60)) {
+            Some(minutes) => format!(
+                "Nobody can tell whether its agent still works. The job is cancelled once that \
+                 has surely ended, in {} at the latest",
+                crate::trace::many(minutes.max(1), "minute")
+            ),
+            None => "Its agent ends within a few seconds, and then the job is cancelled. On \
+                     another computer that can take a minute, or with a worker of an older \
+                     version as long as the call may take. Tests that run just now finish first"
+                .into(),
+        };
+        let mut told = serde_json::to_value(e)?;
+        told["cancels"] = json!(when);
+        Ok(told)
+    }
+
+    /// Cancel a job that somebody dropped while its agent worked, now that nobody
+    /// works on it. A result that came first stays.
+    fn dropped(&self, e: Entry) -> Result<Entry> {
+        let Some(wish) = self.wish(&e.run).filter(|wish| wish.exists()) else {
+            return Ok(e);
+        };
+        if e.status == Status::Uncertain {
+            return Ok(e);
+        }
+        let e = if e.open() {
+            let _lock = self.edit()?;
+            self.give_up(&e, None)?
+        } else {
+            e
+        };
+        fs::remove_file(wish)?;
+        Ok(e)
     }
 
     /// Whether surely nobody works on a job. A shift that died has left it at
@@ -1189,6 +1308,7 @@ impl Queue<'_> {
 
     /// Cancel such a job and the run it has begun. The caller holds the edit lock.
     fn give_up(&self, e: &Entry, why: Option<&str>) -> Result<Entry> {
+        let old = e;
         let mut e = e.clone();
         if e.status != Status::Running {
             // What it waited for. Only the reason for an agent that began stays.
@@ -1205,22 +1325,21 @@ impl Queue<'_> {
             }
         }
         e.set(Status::Cancelled, why);
-        save(&self.receipt(&e.id), &e)?;
-        self.forget_active(&e.id)?;
+        self.save_receipt(old, &e)?;
         Ok(e)
     }
 }
 
 /// Leaves every job that is not finished and the latest that are, each with what
 /// tells what to do about it.
-fn brief(report: &mut Value) {
+fn brief(report: &mut Value, omitted: usize) {
     let Value::Array(mut jobs) = report["jobs"].take() else {
         return;
     };
     let finished =
         |job: &Value| serde_json::from_value(job["status"].clone()).is_ok_and(Status::finished);
     let ended = |job: &Value| finished(job).then(|| job["updated_at"].as_u64().unwrap_or(0));
-    let older = show::latest(&mut jobs, ended);
+    let older = omitted + show::latest(&mut jobs, ended);
     if older > 0 {
         report["older"] = json!(older);
         report["more"] = json!("spool queue status --all");
@@ -1358,7 +1477,8 @@ pub(crate) fn activity(
         }
         let status = row["status"].as_str().context("invalid receipt status")?;
         *all_counts.entry(status.into()).or_default() += 1;
-        if e.identity.pool_sha256 == pool_hash {
+        // The next shift takes the others along to its pool.
+        if e.identity.pool_sha256 == pool_hash || e.open() && !e.pinned() {
             *counts.entry(status.into()).or_default() += 1;
             units = units
                 .checked_add(row["units"].as_u64().context("invalid units")?)
@@ -1429,6 +1549,10 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
                 _ => "The queue ends after the jobs that run.",
             });
             Ok(result)
+        }
+        Command::Again => crate::again::all(state),
+        Command::Work(opts) if opts.background => {
+            crate::again::background(state, crate::again::SHIFT, opts.for_seconds, opts.wait)
         }
         Command::Pause | Command::Resume => {
             let pause = matches!(command, Command::Pause);
