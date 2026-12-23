@@ -229,9 +229,8 @@ impl Feedback {
                 if !omitted.is_empty() {
                     fuller["earlier_edits_omitted"] = json!(omitted);
                     if fuller.get("message").is_none() {
-                        fuller["message"] = json!(
-                            "Earlier edits were too long to include. Try a different edit."
-                        );
+                        fuller["message"] =
+                            json!("Earlier edits were too long to include. Try a different edit.");
                     }
                 }
                 fuller.to_string()
