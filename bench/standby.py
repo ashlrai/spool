@@ -18,16 +18,19 @@ TARGET_SECONDS = 30
 JOBS = ("interrupted", "standby", "returned")
 
 WORKER = """
+import time
+
+started = time.monotonic_ns()
+
 import json
 from pathlib import Path
 import sys
-import time
 
 root = Path(__file__).parent
 job = json.load(sys.stdin)["goal"].splitlines()[0]
 mark = root / (job + ".started")
 staging = root / (job + ".starting")
-staging.write_text(str(time.monotonic_ns()), encoding="ascii")
+staging.write_text(str(started), encoding="ascii")
 staging.replace(mark)
 if job == "interrupted":
     deadline = time.monotonic() + 120
@@ -151,6 +154,7 @@ def measure(spool, control=False):
         duplicates = sum(max(0, row["dispatches"] - 1) for row in jobs.values())
         return {
             "version": 1, "mode": "control" if control else "local_rehearsal", "target_seconds": TARGET_SECONDS,
+            "timing": "worker_start_upper_bound",
             "failover_seconds": failover, "handback_seconds": handback, "jobs": jobs,
             "missing_jobs": missing, "unfinished_jobs": unfinished, "duplicate_dispatches": duplicates,
             "completed_local_rehearsal": (not missing and not unfinished and not duplicates

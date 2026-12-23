@@ -110,12 +110,15 @@ python3 -B bench/standby.py --spool target/debug/spool --control
 
 The stopwatch kills the primary with a call in progress, starts a replacement
 shift against the same queue, then starts a returning shift with another job
-waiting. It times the transitions to the first dispatches. The report counts
+waiting for the primary writer. The engine records dispatch in whole seconds,
+so the stopwatch instead takes a timestamp as soon as the fake worker starts,
+before it reads the request. These times are upper bounds on time to dispatch:
+they include worker startup. The report counts
 dispatches from the saved run records and reads job receipts and outstanding
 reservations. The interrupted call stays uncertain instead of being repeated,
 so the rehearsal does not count it as completed. In the control, a single
 contender tries while the primary is still alive and gets the busy lock. With
-no retry, the runner watches for a dispatch for 30 seconds and does not
+no retry, the runner watches for a worker to start for 30 seconds and does not
 attempt handback. A transition not observed is reported as `null`.
 
 This measures local crash recovery with a harness starting each shift. It
