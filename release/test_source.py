@@ -201,6 +201,34 @@ class SourceTests(unittest.TestCase):
         for path, data in paths.items():
             self.assertEqual((self.output / path).read_bytes(), data)
 
+    @unittest.skipIf(sys.version_info < (3, 11), "development builds require Python 3.11")
+    def test_rust_index_cache_is_checked_once_per_crate_name(self):
+        home = self.root / "operator"
+        registry = Path(".cargo/registry")
+        index = "index.crates.io-1949cf8c6b5b557f"
+        checksum = hashlib.sha256(b"crate").hexdigest()
+        meta = registry / "index" / index / ".cache/se/rd/serde"
+        (home / meta).parent.mkdir(parents=True)
+        (home / meta).write_bytes(b"index")
+        for version in ("1.0.0", "2.0.0"):
+            crate = home / registry / "cache" / index / f"serde-{version}.crate"
+            crate.parent.mkdir(parents=True, exist_ok=True)
+            crate.write_bytes(b"crate")
+        entries = [
+            f'[[package]]\nname = "{name}"\nversion = "{version}"\n'
+            f'source = "registry+https://github.com/rust-lang/crates.io-index"\n'
+            f'checksum = "{checksum}"\n'
+            for name in ("serde", "win") for version in ("1.0.0", "2.0.0")
+        ]
+        (self.root / "Cargo.lock").write_text("version = 4\n\n" + "\n".join(entries))
+        tauri = self.root / "desktop/src-tauri"
+        tauri.mkdir(parents=True)
+        (tauri / "Cargo.lock").write_text("version = 4\npackage = []\n")
+        with patch.object(Builder, "copy_cache", wraps=Builder.copy_cache) as copy:
+            Builder.rust_cache(self.root, home, self.output)
+        self.assertEqual(copy.call_count, 6)
+        self.assertEqual((self.output / meta).read_bytes(), b"index")
+
     def test_npm_packages_cannot_be_placed_outside_node_modules(self):
         spec = {"resolved": "https://registry.npmjs.org/x/-/x.tgz",
                 "integrity": "sha512-" + base64.b64encode(hashlib.sha512(b"pinned").digest()).decode()}

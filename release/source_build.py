@@ -196,15 +196,18 @@ class SourceBuild:
         settings = fresh / registry / "index" / index / "config.json"
         settings.parent.mkdir(parents=True)
         settings.write_text('{"dl":"https://static.crates.io/crates","api":"https://crates.io"}')
+        copied = set()
         for (name, version), checksum in crates.items():
             file = registry / "cache" / index / f"{name}-{version}.crate"
             cls.copy_cache(home / file, fresh / file, checksum)
             key = name.lower()
+            if key in copied:
+                continue
+            copied.add(key)
             prefix = (str(len(key)) if len(key) <= 2 else f"3/{key[0]}" if len(key) == 3
                       else f"{key[:2]}/{key[2:4]}")
             meta = registry / "index" / index / ".cache" / prefix / key
-            if not (fresh / meta).exists():
-                cls.copy_cache(home / meta, fresh / meta)
+            cls.copy_cache(home / meta, fresh / meta)
 
     @staticmethod
     def run(root, env, args, reason, timeout=120):
