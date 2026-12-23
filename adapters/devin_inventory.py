@@ -147,7 +147,9 @@ def inventory(included_only=False):
         if entry and Path(entry).is_absolute()
     ]
     if os.name != "nt":
-        entries = [*entries, str(Path(home) / ".local/bin"), "/opt/homebrew/bin", "/usr/local/bin"]
+        if os.pathsep not in home:
+            entries.append(str(Path(home) / ".local/bin"))
+        entries.extend(("/opt/homebrew/bin", "/usr/local/bin"))
     path = os.pathsep.join(entries)
     env = {"HOME": home, "PATH": path, "LC_ALL": "en_US.UTF-8", "NO_COLOR": "1"}
     if os.name == "nt":

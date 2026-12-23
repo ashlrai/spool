@@ -807,6 +807,25 @@ class DevinCommandTests(unittest.TestCase):
             self.assertIn(str(self.home), entries)
             self.assertEqual(entries[0], str(self.home))
 
+    def test_inventory_omits_home_bin_from_path_when_home_contains_pathsep(self):
+        seen = []
+        original = self.command
+
+        def capture(argv, **options):
+            seen.append(options["env"]["PATH"].split(os.pathsep))
+            return original(argv, **options)
+
+        dirty_home = f"{self.home}{os.pathsep}relative"
+        with (
+            patch.object(devin.os, "name", "posix"),
+            patch.dict(os.environ, {"HOME": dirty_home}),
+            patch("subprocess.run", side_effect=capture),
+        ):
+            devin.inventory()
+        self.assertEqual(len(seen), 3)
+        for entries in seen:
+            self.assertEqual(entries, [str(self.home), "/opt/homebrew/bin", "/usr/local/bin"])
+
     def test_inventory_rejects_missing_or_relative_systemroot_on_windows(self):
         for bad in ({}, {"SYSTEMROOT": ""}, {"SYSTEMROOT": "relative"}):
             env = {k: v for k, v in self.ambient.items() if k != "SYSTEMROOT"}
