@@ -104,7 +104,12 @@ impl Ticket {
 }
 
 pub(super) fn authorized(p: &Producer) -> Result<bool> {
-    if !p.opts.enqueue && path(p.queue, &p.opts.id)?.symlink_metadata().is_err() {
+    // Only an absent registration leaves the work unowned. An unreadable one fails below.
+    if !p.opts.enqueue
+        && path(p.queue, &p.opts.id)?
+            .symlink_metadata()
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+    {
         return Ok(true);
     }
     let t = ticket(p.queue, &p.opts.id)?;

@@ -897,6 +897,30 @@ fn rebuilding_the_open_index_clears_a_leftover_staging_directory() {
 }
 
 #[test]
+fn an_unreadable_registration_does_not_authorize_a_manual_producer() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = Shift::new(&["fix"]);
+    d.enqueue("fix", false);
+    verified(&d.run(&["work"]), "fix");
+    // The registration is there, but its directory can no longer be searched.
+    let registered = d.root().join(".spool/queue/registered");
+    let mode = fs::metadata(&registered).unwrap().permissions();
+    fs::set_permissions(&registered, fs::Permissions::from_mode(0o600)).unwrap();
+    // Root is not held back by a missing permission.
+    if registered.join("fix.json").symlink_metadata().is_ok() {
+        fs::set_permissions(&registered, mode).unwrap();
+        return;
+    }
+    // The producer stops with the error instead of acting on an unread plan.
+    d.invoke(&["advance", "fix/plan.json", "--id", "fix", "--patch"], 2);
+    fs::set_permissions(&registered, mode).unwrap();
+    assert_eq!(d.calls(), 2);
+    // Once readable, the same producer is allowed as before.
+    let patch = d.invoke(&["advance", "fix/plan.json", "--id", "fix", "--patch"], 0);
+    assert!(patch.contains("+    return sum(costs) <= limit"));
+}
+
+#[test]
 fn work_removes_an_orphan_marker_left_by_an_interrupted_registration() {
     let d = Shift::new(&["fix"]);
     d.enqueue("fix", false);
