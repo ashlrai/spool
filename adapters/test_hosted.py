@@ -189,6 +189,42 @@ class CodexTests(unittest.TestCase):
         self.assertEqual(said["id"], "0199-synthetic")
         self.assertEqual(sum(read), path.stat().st_size)
 
+    def test_a_refused_codex_start_reads_a_long_log_once_in_chunks(self):
+        path = hosted.codex_log(self.job)
+        args = hosted.argparse.Namespace(environment=ENVIRONMENT, model=None, seconds=10)
+        read, real = [], Path.open
+        body = (b"x" * 1000 + b"\n") * 1000 + b"The model does not exist.\n"
+
+        def opened(target, *open_args, **options):
+            file = real(target, *open_args, **options)
+            if target == path and "r" in (open_args[0] if open_args else "r"):
+                inner = file.read
+
+                def counted(*most):
+                    data = inner(*most)
+                    read.append(len(data))
+                    return data
+
+                file.read = counted
+            return file
+
+        class FakeRun:
+            stdin = io.BytesIO()
+            poll = staticmethod(lambda: 1)
+
+        def start(argv, stdout, **options):
+            stdout.write(body)
+            stdout.flush()
+            return FakeRun()
+
+        with patch.object(hosted.subprocess, "Popen", start), patch.object(Path, "open", opened), \
+                self.assertRaises(hosted.Refused) as raised:
+            hosted.codex_start(args, self.job)
+        self.assertIn("It said: The model does not exist.", str(raised.exception))
+        self.assertFalse(path.exists())
+        self.assertEqual(sum(read), len(body))
+        self.assertLessEqual(max(read), 1 << 16)
+
     def test_codex_rejects_a_job_id_that_escapes_its_folder(self):
         (self.root / "cloud").mkdir()
         (self.root / "outside.jsonl").write_text('{"type": "turn.completed"}\n')

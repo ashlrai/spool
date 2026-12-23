@@ -76,26 +76,34 @@ def codex_start(args, job):
     except BrokenPipeError:
         pass  # It has ended, and says why below.
     end = time.monotonic() + args.seconds
-    over, pending = False, b""
+    over, pending, signed_out, last = False, b"", False, "nothing"
     with path.open("rb") as log:
         while time.monotonic() < end:
             over = run.poll() is not None
-            chunk = log.read()
-            if chunk or (over and pending):
+            while True:
+                chunk = log.read(1 << 16)
+                if not chunk and not (over and pending):
+                    break
                 pending += chunk
                 lines = pending.splitlines(True)
-                pending = b"" if over or lines[-1].endswith(b"\n") else lines.pop()
+                pending = b"" if over and not chunk or lines[-1].endswith(b"\n") else lines.pop()
+                if not signed_out and any(b"Not logged in" in line for line in lines):
+                    signed_out = True
+                for line in reversed(lines):
+                    if line.strip():
+                        last = line.decode("utf-8", "replace").strip()
+                        break
                 for event in codex_events(lines):
                     if event.get("type") == "thread.started":
                         return dict(state="started", id=identity(event["thread_id"]), url=PAGES["codex"])
+                if not chunk:
+                    break
             if over:
                 break
             time.sleep(0.2)
     if over:
-        said = path.read_text(encoding="utf-8", errors="replace")
         path.unlink()
-        last = next((line.strip() for line in reversed(said.splitlines()) if line.strip()), "nothing")
-        raise Refused("Codex is not signed in. Run `codex login`." if "Not logged in" in said else
+        raise Refused("Codex is not signed in. Run `codex login`." if signed_out else
                       f"Codex started no session. It said: {last.rstrip('.')[:200]}. Its environment has to be "
                       "published, with this project in it: https://chatgpt.com/codex/settings/environments")
     raise TimeoutError
