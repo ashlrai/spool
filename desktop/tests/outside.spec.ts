@@ -119,7 +119,10 @@ test('the fleet map shows what the person does with an account beside what Spool
 
 test('a session without a sign of life leaves the account on the map as it is',async({page})=>{
   await demo(page,{outside:beside})
-  await expect(page.locator('.tpSpot small').filter({hasText:'You'})).toHaveCount(1)
+  const card=(name:string)=>page.locator('.tpSpot').filter({has:page.locator('b',{hasText:name})})
+  // Claude still has a sign of life, so every card of that account says so. Codex has none.
+  await expect(card('Claude').locator('small').filter({hasText:'You'})).not.toHaveCount(0)
+  await expect(card('Codex').locator('small')).not.toContainText('You')
   await expect(page.locator('.tpMap .tpYou')).toHaveCount(0)
 })
 
