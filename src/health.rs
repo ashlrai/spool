@@ -267,16 +267,22 @@ pub fn doctor(pool: &Pool, state: &Path, permissions: &Permissions) -> Result<Va
     // A damaged ledger must fail before any probe is spent. Load it again
     // afterwards to include reservations made while the probes ran.
     let ledger = Ledger::load(state)?;
-    // No answer can unblock a worker whose group has no free slots, has
+    // No answer can unblock a worker that is turned off, or whose group has no free slots, has
     // expired, or has too few units left. Never hand its secrets to a command after that.
-    let windows = json!(ledger.balances(pool, now()));
+    let at = now();
+    let windows = json!(ledger.balances(pool, at));
     let ids = pool.resources.keys().filter(|&id| {
         let r = &pool.resources[id];
         let g = &pool.groups[&r.group];
         let (busy, remaining) = room(&ledger, pool, &r.group);
-        busy < g.slots as usize
+        let off = ledger
+            .clone()
+            .stage_at(pool, std::slice::from_ref(id), at)
+            .is_err_and(|e| e.to_string() == format!("{id} is turned off"));
+        !off
+            && busy < g.slots as usize
             && remaining as u128 >= r.units as u128
-            && g.expires_at.is_none_or(|t| t > now())
+            && g.expires_at.is_none_or(|t| t > at)
             && g.windows.iter().chain(&r.windows).all(|w| {
                 // A missing or stale reading proves nothing about what is left.
                 let left = windows[w]["remaining"].as_u64();

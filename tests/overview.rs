@@ -1018,6 +1018,23 @@ fn doctor_never_probes_workers_whose_saved_window_is_exhausted() {
 }
 
 #[test]
+fn doctor_never_probes_a_worker_that_is_turned_off() {
+    let f = Fleet::new();
+    f.cli(&["pool", "--off", "cpu"]);
+    let report = f.cli(&["doctor", "--live"]);
+    assert!(!f.root().join("cpu.probe").exists());
+    let worker = &report["resources"]["cpu"];
+    assert_eq!(worker["blocked"], "cpu is turned off");
+    assert!(worker["observation"].is_null());
+    // Turning the worker back on makes the probe useful again.
+    f.cli(&["pool", "--on", "cpu"]);
+    let report = f.cli(&["doctor", "--live"]);
+    assert!(f.root().join("cpu.probe").exists());
+    assert!(report["resources"]["cpu"]["blocked"].is_null());
+    assert!(report["resources"]["cpu"]["observation"].is_object());
+}
+
+#[test]
 fn live_status_never_probes_workers_whose_group_has_spent_its_limit() {
     let mut f = Fleet::new();
     f.pool["groups"]["shared"]["billing"] = json!("local");
