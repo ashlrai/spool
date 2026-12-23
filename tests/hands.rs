@@ -553,7 +553,10 @@ fn a_missing_in_folder_says_what_was_not_found() {
         "Demo",
     ]);
     assert_eq!((code, answer.as_str()), (2, ""));
-    assert!(why.contains("Cannot find --in folder missing-copy"), "{why}");
+    assert!(
+        why.contains("Cannot find --in folder missing-copy"),
+        "{why}"
+    );
 }
 
 #[test]
