@@ -264,6 +264,10 @@ pub struct Ledger {
     /// Computers without room on their disk. Only a running shift knows them.
     #[serde(skip)]
     pub full: std::collections::BTreeSet<String>,
+    /// Accounts whose plan is used up before it starts over anyway. Others go first, or
+    /// what they have left would be lost.
+    #[serde(skip)]
+    pub early: std::collections::BTreeSet<String>,
     /// What providers just said, also what the rest of this does not count. It goes
     /// into the history of each window.
     #[serde(skip)]
@@ -747,7 +751,8 @@ impl Record {
             .map(str::to_owned)
             .collect();
         for id in silent {
-            let detail = json!({"worker":id,"step":sent["step"],"role":sent["role"]});
+            let mut detail = json!({"worker":id,"step":sent["step"],"role":sent["role"]});
+            crate::trace::note_used(&mut detail, dir, call, &id);
             self.event(dir, "unknown", detail)?;
         }
         self.event(
