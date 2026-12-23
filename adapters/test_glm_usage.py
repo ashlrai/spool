@@ -513,6 +513,13 @@ class GlmTests(unittest.TestCase):
                 self.invoke(b"", *args, reason="--fetch")
         self.https.assert_not_called()
 
+    def test_stdin_read_error_does_not_blame_connection_or_tls(self):
+        self.stdin.buffer.read.side_effect = OSError(PRIVATE)
+        for args in ((), ("--summary",), MAPS):
+            with self.subTest(args=args):
+                self.invoke(b"", *args, reason="standard input")
+        self.https.assert_not_called()
+
     def test_unrecognized_model_unit_is_not_spent_or_called_missing(self):
         extra = {
             "type": "TOKENS_LIMIT",
