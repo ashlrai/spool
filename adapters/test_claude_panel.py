@@ -540,6 +540,7 @@ FileHandle.standardOutput.write(result)
 CLAUDE_FIXTURE = r"""
 var fields = [AXUIElement:[String:Any]](), page = AXUIElementCreateApplication(900_000), extraPages = [AXUIElement]()
 var reads = [AXUIElement:Int](), childReads = [AXUIElement:Int](), valueReads = [AXUIElement:Int](), pressed = [AXUIElement](), modal = page
+var attrReads = 0, areaCalls = 0
 func press(_ b: AXUIElement, _ area: AXUIElement) throws {
     pressed.append(b)
     if pressed.count > 1 { return }
@@ -548,12 +549,13 @@ func press(_ b: AXUIElement, _ area: AXUIElement) throws {
     fields[modal]!["AXParent"] = area
 }
 func attr(_ node: AXUIElement, _ key: String) -> CFTypeRef? {
+    attrReads += 1
     if key == "AXRole" { reads[node,default:0] += 1 }
     if key == "AXChildren" { childReads[node,default:0] += 1 }
     if key == "AXValue" { valueReads[node,default:0] += 1 }
     return fields[node]?[key] as CFTypeRef?
 }
-func areas(_ site: UsageSite = .claude) throws -> [AXUIElement] { [page] + extraPages }
+func areas(_ site: UsageSite = .claude) throws -> [AXUIElement] { areaCalls += 1; return [page] + extraPages }
 
 func node(_ role: String, _ values: [String:Any] = [:], _ items: [AXUIElement] = []) -> AXUIElement {
     let me = AXUIElementCreateApplication(900_001 + pid_t(fields.count))
@@ -703,6 +705,85 @@ precondition(!confirms([node("AXHeading",[:],[node("AXRadioGroup",[:],[node("AXR
 precondition(!confirms([node("AXHeading",[:],[node("AXGroup",["AXSubrole":"AXSheet"])])]))
 precondition(confirms([node("AXHeading",[:],[node("AXStaticText",["AXValue":"Confirm reset"])]),
                        node("AXButton",["AXTitle":"Cancel"],[node("AXStaticText",["AXValue":"Cancel"])])]))
+// Refresh polling skips walking an unchanged document before Chrome swaps it.
+func claudePage(_ used: String, _ count: Int) -> AXUIElement {
+    let extra = (0..<count).map { _ in node("AXStaticText",["AXValue":"Spare"]) }
+    let dialog = node("AXGroup",["AXSubrole":"AXApplicationDialog"],[
+        node("AXHeading",["AXTitle":"Usage"]),
+        node("AXGroup",[:],[card("This week",used,week[2])])] + extra)
+    let main = node("AXGroup",["AXSubrole":"AXLandmarkMain"],[dialog])
+    return node("AXWebArea",["AXURL":URL(string:UsageSite.claude.urls[0])!],[main])
+}
+let claudeURL = UsageSite.claude.urls[0]
+let staleClaude = claudePage("70% used", 40)
+let freshClaude = claudePage("80% used", 40)
+let claudeTab = try UsageTab(window:"21",tab:"31",url:claudeURL,loading:false)
+page = staleClaude
+extraPages = []
+var priorArea: AXUIElement?
+var poll = 0, staleReads = 0, staleRoleReads = 0
+let refreshedClaude = try refreshed(selected:{ claudeTab }, prior:{ url in
+    let old = try usage(at:url)
+    priorArea = old.area
+    return Render(area:old.area,panel:old.panel)
+}, reload:{ _ in
+    attrReads = 0
+    reads = [:]
+    return true
+}, read:{ url in
+    defer { poll += 1 }
+    if poll == 10 {
+        staleReads = attrReads
+        staleRoleReads = reads.values.reduce(0, +)
+        page = freshClaude
+    }
+    guard let view = try? View(at:url,replacing:priorArea), let data = try? panelData(view.payload()) else { return nil }
+    return Render(area:view.area,panel:view.panel,data:data)
+}, pause:{ poll < 16 })
+precondition(poll == 12 && staleRoleReads == 0 && staleReads == 10)
+precondition(String(data:refreshedClaude,encoding:.utf8)?.contains("80% used") == true)
+let siblingBlank = node("AXWebArea",["AXURL":URL(string:"https://claude.ai/new")!])
+page = staleClaude
+extraPages = [siblingBlank]
+precondition((try? usage(at:nil,replacing:staleClaude)) == nil)
+extraPages = []
+func grokPage(_ used: String, _ count: Int) -> AXUIElement {
+    let extra = (0..<count).map { _ in node("AXStaticText",["AXValue":"Note"]) }
+    let account = node("AXPopUpButton",["AXTitle":"Example Plan"])
+    let nav = node("AXGroup",["AXSubrole":"AXLandmarkNavigation"],[account])
+    let bar = node("AXLevelIndicator",["AXSubrole":"AXMeter","AXDescription":"Weekly included usage",
+                                       "AXValue":used,"AXValueDescription":used])
+    let reset = node("AXStaticText",["AXValue":"Resets Dec 28, 2026 (UTC)"])
+    let panel = node("AXGroup",["AXSubrole":"AXLandmarkRegion","AXDescription":"Weekly included usage"],[bar,reset])
+    let main = node("AXGroup",["AXSubrole":"AXLandmarkMain"],[panel] + extra)
+    return node("AXWebArea",["AXURL":URL(string:UsageSite.grok.urls[0])!],[nav,main])
+}
+let staleGrok = grokPage("1% used", 40)
+let freshGrok = grokPage("2% used", 40)
+let grokTab = try UsageTab(window:"22",tab:"37",url:UsageSite.grok.urls[0],loading:false,site:.grok)
+page = staleGrok
+priorArea = nil
+poll = 0
+var staleGrokReads = 0, staleGrokAreas = 0
+let refreshedGrok = try refreshed(selected:{ grokTab }, prior:{ _ in
+    let old = try accountReading(.grok,"Example Plan")
+    priorArea = old.area
+    return old
+}, reload:{ _ in
+    attrReads = 0
+    areaCalls = 0
+    return true
+}, read:{ _ in
+    defer { poll += 1 }
+    if poll == 10 {
+        staleGrokReads = attrReads
+        staleGrokAreas = areaCalls
+        page = freshGrok
+    }
+    return try? accountReading(.grok,"Example Plan",replacing:priorArea)
+}, pause:{ poll < 16 })
+precondition(poll == 12 && staleGrokReads == 0 && staleGrokAreas == 10)
+precondition(String(data:refreshedGrok,encoding:.utf8) == #"[["weekly","2% used","Resets Dec 28, 2026 (UTC)"]]"#)
 _ = rows([week,credit,unused])
 FileHandle.standardOutput.write(try panelData(View().payload()))
 """

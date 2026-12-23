@@ -105,7 +105,7 @@ func descendants(_ root: AXUIElement, findDialogs: Bool = false) throws -> [AXUI
     }
     throw PanelError.unavailable
 }
-func usage(at url: String? = nil) throws -> (area:AXUIElement, panel:AXUIElement, nodes:[AXUIElement]) {
+func usage(at url: String? = nil, replacing prior: AXUIElement? = nil) throws -> (area:AXUIElement, panel:AXUIElement, nodes:[AXUIElement]) {
     // A previous reading must not answer this one.
     knownRoles.removeAll()
     knownParents.removeAll()
@@ -113,6 +113,7 @@ func usage(at url: String? = nil) throws -> (area:AXUIElement, panel:AXUIElement
     // A refresh must be unambiguous even when another dialog (for example a
     // confirmation) covers Usage. Do not dismiss it or reload underneath it.
     if url != nil { try check(candidates.count == 1) }
+    if let prior, candidates.count == 1, CFEqual(candidates[0], prior) { throw PanelError.unavailable }
     var dialogs = [(AXUIElement, AXUIElement)]()
     for area in candidates {
         let found = try descendants(area,findDialogs:true)
@@ -132,6 +133,7 @@ func usage(at url: String? = nil) throws -> (area:AXUIElement, panel:AXUIElement
     }
     let match = try only(matches)
     if let url { try check(address(match.0) == url) }
+    if let prior { try check(!CFEqual(match.0, prior)) }
     return match
 }
 
@@ -183,8 +185,8 @@ struct View {
     let expiration: String
     let boost: String
     let deadline: String
-    init(at url: String? = nil) throws {
-        let (area,panel,nodes) = try usage(at:url)
+    init(at url: String? = nil, replacing prior: AXUIElement? = nil) throws {
+        let (area,panel,nodes) = try usage(at:url,replacing:prior)
         self.area=area
         self.panel=panel
         // A page that says it is loading can show 0% before the real number.
@@ -754,8 +756,9 @@ func grantField(_ raw: CFTypeRef?, _ key: String) -> String? {
     }
 }
 
-private func accountReading(_ site: UsageSite, _ account: String) throws -> Render {
+private func accountReading(_ site: UsageSite, _ account: String, replacing prior: AXUIElement? = nil) throws -> Render {
     let area = try only(areas(site))
+    if let prior, CFEqual(area, prior) { throw PanelError.unavailable }
     try check(permitted(area,site:site))
     func field(_ node: AXUIElement, _ key: String) -> String? { grantField(attr(node,key),key) }
     let view: (panel:AXUIElement,rows:[[String]])
@@ -794,10 +797,10 @@ func reloadUsage(focusIfNeeded: Bool = false, behind: Bool = false, site: UsageS
         let prior = try NSWorkspace.shared.frontmostApplication.unwrap()
         if prior.processIdentifier != chrome.app.processIdentifier { restore = prior }
     }
-    func capture(_ url: String) throws -> Render {
+    func capture(_ url: String, replacing prior: AXUIElement? = nil) throws -> Render {
         try check(site.urls.contains(url))
-        if let account { return try accountReading(site,account) }
-        let view = try View(at:url)
+        if let account { return try accountReading(site,account,replacing:prior) }
+        let view = try View(at:url,replacing:prior)
         return Render(area:view.area,panel:view.panel,data:try panelData(view.payload()))
     }
     guard let target = try chrome.lookup() else {
@@ -814,18 +817,24 @@ func reloadUsage(focusIfNeeded: Bool = false, behind: Bool = false, site: UsageS
         try rememberApp()
         try chrome.bringForward(target)
     }
+    var priorArea: AXUIElement?
     let end = ProcessInfo.processInfo.systemUptime + 16
     return try refreshed(selected:{
         let selected = try chrome.selected()
         try check(target.matches(selected))
         return selected
     }, prior:{ url in
-        if let account { return try accountReading(site,account) }
-        let old = try usage(at:url)
-        return Render(area:old.area,panel:old.panel)
+        let old: Render
+        if let account { old = try accountReading(site,account) }
+        else {
+            let found = try usage(at:url)
+            old = Render(area:found.area,panel:found.panel)
+        }
+        priorArea = old.area
+        return old
     }, reload:{ tab in
         try chrome.execute(tab.reloadScript(dedicated:chrome.dedicated)).booleanValue
-    }, read:{ try? capture($0) }, pause:{
+    }, read:{ try? capture($0,replacing:priorArea) }, pause:{
         guard ProcessInfo.processInfo.systemUptime < end else { return false }
         Thread.sleep(forTimeInterval:0.25)
         return true
