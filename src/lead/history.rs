@@ -68,27 +68,17 @@ fn idle(dir: &Path) -> Result<bool> {
     }
 }
 
-fn status(dir: &Path, r: &Record, ledger: &Ledger) -> Result<(&'static str, u64)> {
+fn status<'a>(dir: &Path, r: &'a Record, ledger: &Ledger) -> Result<(&'a str, u64)> {
     let hold = ledger.pending.get(&r.id);
     let units = hold.map_or(r.units, |h| h.total_units);
     let status = match r.status.as_str() {
-        "verified" if hold.is_none() => "verified",
-        "failed" if hold.is_none() => "failed",
-        "abandoned" if hold.is_none() => "abandoned",
-        "held" if hold.is_none() => "held",
-        "uncertain" if hold.is_some() => {
-            if idle(dir)? {
-                "uncertain"
-            } else {
-                "running"
-            }
-        }
-        "running" | "paused" | "uncertain" if r.status == "running" || hold.is_none() => {
+        s @ ("verified" | "failed" | "abandoned" | "held") if hold.is_none() => s,
+        s @ ("running" | "paused" | "uncertain") if s != "paused" || hold.is_none() => {
             if !idle(dir)? {
                 "running"
-            } else if hold.is_some() && r.unclear() {
+            } else if hold.is_some() && (s == "uncertain" || r.unclear()) {
                 "uncertain"
-            } else if r.status == "paused" {
+            } else if s == "paused" {
                 "paused"
             } else {
                 "interrupted"
