@@ -5,6 +5,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
+    sync::OnceLock,
 };
 
 mod names;
@@ -373,16 +374,61 @@ pub struct Mission {
     /// reason, and because it is private.
     #[serde(skip)]
     pub(crate) revision: Option<crate::queue::revise::Revision>,
+    /// Where GitHub is asked whether `public` is still true.
+    #[serde(skip)]
+    pub(crate) source: Source,
+}
+
+/// The repository of a public mission, and what GitHub last said about it.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Source {
+    pub(crate) dir: PathBuf,
+    pub(crate) origin: Option<String>,
+    /// Asked once, right before an account that is shared may get the job.
+    open: OnceLock<bool>,
+}
+
+impl Source {
+    pub(crate) fn closed(&self) -> bool {
+        self.open.get() == Some(&false)
+    }
+
+    /// GitHub said so already.
+    pub(crate) fn close(&self) {
+        let _ = self.open.set(false);
+    }
 }
 
 impl Mission {
     /// Its word alone does not open files to an account that is shared.
     pub(crate) fn check_public(&self, base: &Path) -> Result<()> {
-        ensure!(
-            !self.public || crate::contribute::public(&base.join(&self.root)),
-            "GitHub does not say that this repository is public. Leave `public` out of the mission"
-        );
+        if self.public {
+            let dir = base.join(&self.root);
+            let origin = crate::contribute::origin(&dir);
+            let open = origin.is_some_and(|origin| crate::contribute::public(&dir, &origin));
+            ensure!(
+                open,
+                "GitHub does not say that this repository is public. Leave `public` out of the mission"
+            );
+            let _ = self.source.open.set(open);
+        }
         Ok(())
+    }
+
+    /// Whether an account that is shared may see it. What the operator said of an earlier
+    /// change is not public, even if the files are.
+    pub(crate) fn shareable(&self) -> bool {
+        self.public && self.revision.is_none() && !self.source.closed()
+    }
+
+    /// The same, but with an answer from GitHub that is not older than this run.
+    pub(crate) fn shareable_now(&self) -> bool {
+        let Source { dir, origin, open } = &self.source;
+        let ask = || {
+            let origin = origin.as_ref();
+            origin.is_some_and(|origin| crate::contribute::public(dir, origin))
+        };
+        self.shareable() && *open.get_or_init(ask)
     }
 
     /// The goal, and what the operator says of an earlier change to it.

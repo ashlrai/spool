@@ -147,6 +147,7 @@ impl Options {
             last_time: String::new(),
             limits: Map::new(),
             revision: None,
+            source: Default::default(),
         })
     }
 }

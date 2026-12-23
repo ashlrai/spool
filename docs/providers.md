@@ -283,8 +283,10 @@ It then gets a job only if both are true:
 - The [mission](protocol.md#the-mission) says `"public": true`. The [loop of
   improvements](improve.md) says so by itself for a public repository.
 - GitHub answers that everybody can read the repository that `origin` names. Spool asks
-  with your `gh` when you add or start the job. No answer means no.
+  with your `gh` when you add or start the job, and once more right before such an account
+  gets a job that waited in the queue. No answer means no.
 
+If the repository became private meanwhile, `spool queue status` with the ID of a job says so.
 Everything else goes to other accounts or waits: private repositories, folders without
 one, talks with your [leader](lead.md), and a change that you sent back with a remark.
 What you have not pushed yet goes along with a public job, and so do a

@@ -185,6 +185,9 @@ pub(crate) struct Identity {
     // In a trial of second tries, whether this job has one as it was before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     as_before: Option<bool>,
+    // Which repository was public when the job came.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    origin: Option<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -285,6 +288,8 @@ pub(crate) struct Queue<'a> {
     reviewing: std::sync::Mutex<Map<String>>,
     // Runs whose last answer is only checked here just now.
     checking: std::sync::Mutex<BTreeSet<String>>,
+    // Runs whose repository is not public anymore. GitHub is not asked again.
+    closed: std::sync::Mutex<BTreeSet<String>>,
 }
 
 impl<'a> Queue<'a> {
@@ -294,6 +299,7 @@ impl<'a> Queue<'a> {
             dir: state.join("queue"),
             reviewing: Default::default(),
             checking: Default::default(),
+            closed: Default::default(),
         }
     }
 
@@ -332,6 +338,12 @@ pub(crate) struct Snapshot {
     root: PathBuf,
 }
 
+/// Where GitHub is asked about it before an account that is shared gets it.
+fn origin(mission: &Mission, root: &Path) -> Option<String> {
+    let named = mission.public.then(|| crate::contribute::origin(root));
+    named.flatten()
+}
+
 impl Snapshot {
     fn team_binding(&self, proof: &str) -> Result<String> {
         hash(&("team-job-v1", proof, &self.mission, &self.files))
@@ -360,6 +372,7 @@ impl Snapshot {
             input_sha256: hash(&(&mission, &files, &verifier))?,
             definition_sha256,
             pool_sha256: hash(pool)?,
+            origin: origin(&mission, &root),
             ..Identity::default()
         };
         Ok(Self {
