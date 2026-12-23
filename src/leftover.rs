@@ -384,7 +384,7 @@ fn moment(then: u64, now: u64, about: bool) -> String {
 
 /// The clock on the wall at that time, in seconds as if it stood in UTC.
 #[cfg(unix)]
-fn wall(at: u64) -> u64 {
+pub(crate) fn wall(at: u64) -> u64 {
     // SAFETY: the system fills a struct that lives here.
     let mut there: libc::tm = unsafe { std::mem::zeroed() };
     let time = at as libc::time_t;
@@ -393,7 +393,7 @@ fn wall(at: u64) -> u64 {
 }
 
 #[cfg(windows)]
-fn wall(at: u64) -> u64 {
+pub(crate) fn wall(at: u64) -> u64 {
     use windows_sys::Win32::{Foundation::FILETIME, Storage::FileSystem::FileTimeToLocalFileTime};
     // Windows counts tenths of a microsecond, from 1601 on.
     const SECOND: u64 = 10_000_000;

@@ -142,6 +142,8 @@ fn a_call_is_kept_step_by_step_without_secrets_or_noise() {
         json!("sleep 0.3"),
         step(1, "thinking", 0, 100, json!({"tokens":40})),
         json!("Traceback: SECRET is not JSON"),
+        json!({"text":"said aloud"}),
+        json!({"thought":"said to itself"}),
         json!({"n":2,"kind":"singing","at":100}),
         json!({"n":3,"kind":"reading","at":100,"target":"a\nb","said":"SECRET"}),
         step(

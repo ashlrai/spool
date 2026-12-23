@@ -37,6 +37,10 @@ fn read(ledger: &mut Ledger, pool: &Pool, id: &str, left: u16, resets_at: u64, a
 }
 
 fn accounts(pool: &Pool, ledger: &Ledger, at: u64) -> Value {
+    accounts_with(pool, ledger, at, true)
+}
+
+fn accounts_with(pool: &Pool, ledger: &Ledger, at: u64, keys: bool) -> Value {
     let mut usage = meter::snapshot(pool, ledger, at, Default::default()).unwrap();
     crate::leftover::add_report(pool, "no history".as_ref(), &mut usage);
     list(
@@ -45,7 +49,7 @@ fn accounts(pool: &Pool, ledger: &Ledger, at: u64) -> Value {
         &usage,
         &Default::default(),
         &Value::Null,
-        &|_| true,
+        &|_| keys,
     )
 }
 
@@ -310,6 +314,68 @@ fn a_limit_says_what_is_left_and_whether_it_lasts() {
         (&json!("started_over"), &Value::Null)
     );
     assert_eq!(one(&over, "OpenAI organization")["state"], "ended");
+}
+
+#[test]
+fn a_credit_that_somebody_entered_shows_its_dollars() {
+    let window = "anthropic-grant";
+    let mut p = pool(json!({"windows":observed(&[window]),
+        "groups":{"mac":{"billing":"local"}},"resources":{"mac":worker("mac","local")}}));
+    let row = |p: &Pool, credit: Value, at: u64, keys: bool| {
+        let mut l = Ledger::default();
+        let credit = serde_json::from_value(credit).unwrap();
+        l.usage.enter(p, window, credit, NOW).unwrap();
+        one(&accounts_with(p, &l, at, keys), "Anthropic organization").clone()
+    };
+    let end = NOW + 28 * DAY;
+    let credit =
+        json!({"left":150_000_000,"of":200_000_000,"ends_at":end,"said_at":NOW,"monthly":true});
+    let mut blocked = credit.clone();
+    blocked["blocked"] = json!([NOW + 9 * DAY, "its own spending limit"]);
+
+    let fine = row(&p, credit.clone(), NOW + 600, false);
+    let limit = &fine["limits"][0];
+    assert_eq!(
+        (&limit["dollars_left"], &limit["dollars"], &limit["ends_at"]),
+        (&json!(150.0), &json!(200.0), &json!(end))
+    );
+    // It does not grow old. Its key is missing, and that is the next step.
+    assert_eq!(
+        (&limit["state"], &limit["read_at"]),
+        (&json!("current"), &json!(NOW))
+    );
+    assert_eq!(
+        (&fine["state"], &fine["fix"]),
+        (&json!("needs_key"), &json!("key"))
+    );
+    assert!(fine["never_read"].is_null() && limit["estimated"].is_null());
+
+    let shut = row(&p, blocked.clone(), NOW + 600, true);
+    let limit = &shut["limits"][0];
+    assert_eq!(
+        (&limit["state"], &limit["resets_at"], &limit["note"]),
+        (
+            &json!("blocked"),
+            &json!(NOW + 9 * DAY),
+            &json!("What blocks it: its own spending limit.")
+        )
+    );
+    let open = row(&p, blocked, NOW + 10 * DAY, true);
+    assert_eq!(open["limits"][0]["state"], "current");
+    assert_eq!(open["note"], "No agent of this pool uses it.");
+    let over = row(&p, credit.clone(), end, true);
+    assert_eq!(over["limits"][0]["state"], "ended");
+    let note = over["limits"][0]["note"].as_str().unwrap();
+    assert!(note.starts_with("The next one has come."), "{note}");
+
+    let group = json!({"billing":"credit","slots":1,"limit":u32::MAX,"windows":[window]});
+    p.groups
+        .insert("anthropic".into(), serde_json::from_value(group).unwrap());
+    p.resources.insert(
+        "api".into(),
+        serde_json::from_value(worker("anthropic", "anthropic")).unwrap(),
+    );
+    assert_eq!(row(&p, credit, NOW + 600, true)["state"], "ready");
 }
 
 #[test]
