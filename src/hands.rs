@@ -910,16 +910,14 @@ pub fn offer(pool: &Pool, worker: &str, run: &str) -> Result<Option<String>> {
         return Ok(None);
     };
     let (spool, shared) = (std::env::current_exe()?, home()?);
+    let (spool, path, shared) = (
+        spool.to_string_lossy(),
+        path.to_string_lossy(),
+        shared.to_string_lossy(),
+    );
     let words = [
-        spool.as_os_str(),
-        "--pool".as_ref(),
-        path.as_os_str(),
-        "hands".as_ref(),
-        "--shared".as_ref(),
-        shared.as_os_str(),
+        &*spool, "--pool", &path, "hands", "--shared", &shared, "--worker", worker, "--run", run,
     ];
-    let mut words = words.map(|w| w.to_string_lossy()).to_vec();
-    words.extend(["--worker", worker, "--run", run].map(Into::into));
     Ok(Some(json!(words).to_string()))
 }
 
