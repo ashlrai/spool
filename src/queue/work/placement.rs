@@ -93,8 +93,7 @@ fn candidates<'a>(
         return None;
     }
     let task = Task::load(queue, peer.clone()).ok()?;
-    let actions = task.candidates(pool, permissions).ok()?;
-    (!actions.is_empty()).then_some(actions)
+    task.candidates(pool, permissions).ok()
 }
 
 fn head_options<'a>(
@@ -175,7 +174,7 @@ impl Lookahead<'_> {
             return Ok(());
         }
         // A damaged job is held at its turn, so the one behind it is next.
-        // The same goes for a job that has only used-up plans.
+        // The same goes for a job with no usable plan in this shift.
         let mut peers = self
             .entries
             .iter()
