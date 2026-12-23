@@ -380,8 +380,12 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
             !opts.local_only || due.model_sources.values().all(|s| s.host.is_none()),
             "Remote catalogs require fleet access"
         );
+        let before = json!(cache);
         cache.refresh(&due, &opts)?;
-        cache.save(state)?;
+        // A supervisor asks often, and mostly nothing is due.
+        if json!(cache) != before {
+            cache.save(state)?;
+        }
     }
     let mut checks = Map::new();
     if let Some(expected) = &opts.expect_model {
