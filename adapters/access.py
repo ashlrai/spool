@@ -180,11 +180,10 @@ def classify(tool, code, text):
         require(signed_in == (code == 0))
         require(not signed_in or data.get("authMethod") != "none")
     elif tool == "codex":
-        lines = text.splitlines()
         # Read-only installations can warn when PATH setup is skipped.
-        require(all(re.fullmatch(r"WARNING: .+could not create PATH .+", line) for line in lines[:-1]))
-        signed_in = bool(re.fullmatch(r"Logged in using [^\r\n]{1,512}", lines[-1]))
-        require((signed_in and code == 0) or (lines[-1] == "Not logged in" and code == 1))
+        warnings = r"(?:WARNING: [^\r\n]+could not create PATH [^\r\n]+\n)*"
+        signed_in = code == 0 and bool(re.fullmatch(warnings + r"Logged in using [^\r\n]{1,512}", text))
+        require(signed_in or (code == 1 and bool(re.fullmatch(warnings + r"Not logged in", text))))
     elif tool == "grok":
         said = re.findall(r"(?m)^You are (not authenticated|using XAI_API_KEY|logged in with [^\r\n]{1,512})\.$", text)
         require(code == 0 and len(said) == 1)

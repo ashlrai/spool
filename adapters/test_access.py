@@ -234,6 +234,20 @@ class Readiness(unittest.TestCase):
             self.assertEqual(access.classify("devin", 0, "\n".join(lines)), IN)
         self.assertEqual(len(fullmatches), 0)
 
+    def test_codex_status_checks_warnings_in_one_pass(self):
+        lines = [*[f"WARNING: {i} could not create PATH PRIVATE" for i in range(40)],
+                 "Logged in using ChatGPT"]
+        fullmatches = []
+        real = access.re.fullmatch
+
+        def fullmatch(pattern, string, flags=0):
+            fullmatches.append(pattern)
+            return real(pattern, string, flags=flags)
+
+        with patch.object(access.re, "fullmatch", side_effect=fullmatch):
+            self.assertEqual(access.classify("codex", 0, "\n".join(lines)), IN)
+        self.assertEqual(len(fullmatches), 1)
+
     def test_each_probe_starts_in_an_empty_folder(self):
         self.stub("codex")
         steps = iter([VERSIONS["codex"], "Usage: codex\nCommands:\n  login  Sign in",
