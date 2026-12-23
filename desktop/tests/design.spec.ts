@@ -12,6 +12,7 @@ const rules={
   distance:'Padding, margins and gaps are 4, 8, 12, 16, 24, 32, 48 or 64 px. 1 or 2 may correct what the eye sees.',
   rows:'All rows of a list are equally high, and their text begins at one edge.',
   cut:'No text is cut or covered. If a name can be too long, it ends in … and its title says all of it. Nothing scrolls sideways.',
+  icon:'An icon is 16 px and a mark 20, or 24 beside a dialog\'s name. In small text both may be 12 or 16.',
   apart:'Two texts in one line never touch. There are 4 px between them, or a space. No dot stands between two facts: a comma, a column or room does.',
   line:'A line of text has at most 72 letters.',
   box:'No box stands in a box. Space or a line is enough.',
@@ -25,6 +26,8 @@ type Breaks=Record<string,{rule:Rule;where:string;say:string}>
 // How often a view breaks a rule today. A number may only go down: whoever repairs something writes the lower one here.
 // A new view begins with what the parts it uses still break.
 const today:Record<string,Partial<Record<Rule,number>>>={
+  // What the pool at the left and the list of who answers are drawn with.
+  Frame:{icon:1}, Account:{icon:1}, 'Choose who answers':{icon:1},
   Models:{size:2, weight:2, distance:9, press:1},
   Updates:{size:9, weight:1, distance:25, apart:4},
 }
@@ -105,7 +108,7 @@ for(const [name,part,open] of all)test(name,async({page})=>{
 test('each rule finds what breaks it, and only that',async({page})=>{
   await page.setContent(`<style>:root{--solid:#3f4bd1;font:430 13px/1.5 sans-serif}*{margin:0}ul{padding:0}main{background:linear-gradient(#fff,#fff)}button{height:32px;border:0;padding:0 12px;font:inherit}</style><main class="page">
     <p class="size" style="font-size:14px">Text</p><p class="weight" style="font-weight:700">Text</p><p class="contrast" style="color:#888">Text</p><p class="distance" style="padding:7px 8px">Text</p>
-    <ul class="rows"><li>Row<li>Row<li style="height:40px">Row</ul><p class="cut" style="width:30px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${'A long name. '.repeat(8)}</p><p class="apart"><b style="font-weight:550">Name</b><span>Next</span></p><p class="line" style="width:900px">${'Some words to read. '.repeat(20)}</p>
+    <ul class="rows"><li>Row<li>Row<li style="height:40px">Row</ul><p class="cut" style="width:30px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${'A long name. '.repeat(8)}</p><svg class="icon lucide" width="17" height="17"></svg><p class="apart"><b style="font-weight:550">Name</b><span>Next</span></p><p class="line" style="width:900px">${'Some words to read. '.repeat(20)}</p>
     <div class="outer" style="border:1px solid"><p class="box" style="border:1px solid">Text</p></div><button style="background:var(--solid);color:#fff">First</button>
     <button class="filled" style="background:var(--solid);color:#fff">Second</button><button class="press" style="height:20px">Small</button></main>`)
   const found=Object.values(await page.evaluate(look,'main'))
@@ -150,6 +153,11 @@ async function look(part:string):Promise<Breaks>{
   const where=(e:Element)=>{const at=e.closest('[class]:not([class=""])')!;return at.localName+'.'+at.classList[0]+(at===e?'':' '+e.localName)}
   const note=(rule:Rule,e:Element,say:string,text='')=>{
     out[rule+where(e)+say.split(/\d/)[0]]??={rule,where:where(e),say:say+(text&&' “'+text.trim().replace(/\s+/g,' ').slice(0,40)+'”')}
+  }
+  // The marks on the loop are as large as there is room for.
+  for(const e of within('svg.lucide,img[data-brand]'))if(!e.closest('.loop,.loopTrack')){
+    const w=e.getBoundingClientRect().width
+    if(![12,16,20,24].some(n=>Math.abs(n-w)<.3)&&w<28)note('icon',e,`is ${Math.round(w*10)/10} px`)
   }
   /** The next smaller and larger step. */
   const either=(list:number[],n:number)=>[...new Set([Math.max(...list.filter(s=>s<=n),list[0]),Math.min(...list.filter(s=>s>=n),list[list.length-1])])].join(' or ')

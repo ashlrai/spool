@@ -612,6 +612,7 @@ impl Engine<'_> {
         let mut ledger = Ledger::load(self.state)?;
         if self.permissions.all_in {
             ledger.early = crate::leftover::early(self.pool, self.state, &ledger, at);
+            ledger.given = crate::leftover::given(self.pool, self.state, &ledger, at);
         }
         Ok(ledger)
     }
@@ -1366,7 +1367,7 @@ impl Engine<'_> {
             };
             *l = trial;
             let until = now() + self.longest(keys) + 60;
-            rests::sent(l, keys, until);
+            rests::sent(l, &rec.pool_sha256, keys, until);
             l.pending.insert(
                 rec.id.clone(),
                 Reservation {
@@ -1544,9 +1545,10 @@ impl Engine<'_> {
             }
             costs.push((key, rec.events.last().and_then(credit::spent)));
         }
+        let with = rec.pool_sha256.clone();
         let hear = |l: &mut Ledger| {
             for (key, answered, ms) in heard {
-                rests::heard(l, key, &self.mission.family, answered, ms);
+                rests::heard(l, &with, key, &self.mission.family, answered, ms);
             }
         };
         if let Some(why) = lost {

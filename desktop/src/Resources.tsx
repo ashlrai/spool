@@ -27,7 +27,7 @@ export function RowMark({row,size=20}:{row:Pick<Row,'kind'|'mark'|'host'|'key'|'
   if(row.worker&&!row.account)return <WorkerMark id={row.worker} of="model" size={size}/>
   if(row.kind!=='computer'&&row.mark)return <Brand id={row.mark} size={size}/>
   const Icon=row.kind==='agent'?Bot:row.key==='host:local'?Laptop:Server
-  return <Icon className="rsIcon" size={size-3}/>
+  return <Icon className="rsIcon" size={size}/>
 }
 
 function Account({row:r,app,report,grid,leads}:{row:Row;app:App;report:TopologyReport|null;grid:boolean;leads:boolean}){
