@@ -838,6 +838,14 @@ class StorageTests(unittest.TestCase):
         self.assertEqual([row["name"] for row in report["models"]], ["Chat-4bit"])
         self.assertEqual(report["refused"], {"~/.ollama": "keeps its models in a way that Spool does not know"})
 
+    def test_missing_sqlite3_hides_no_omlx_models(self):
+        self.file(self.home / ".omlx/models/own/model.safetensors")
+        self.file(self.home / ".omlx/usage.sqlite3", b"")
+        with patch.dict(sys.modules, {"sqlite3": None}):
+            report = self.sweep("--free", 0)
+        self.assertEqual([row["name"] for row in report["models"]], ["own"])
+        self.assertEqual(report["refused"], {})
+
     def test_a_server_of_ollama_is_asked_and_one_that_is_gone_says_nothing(self):
         with socket.socket() as free:
             free.bind(("127.0.0.1", 0))

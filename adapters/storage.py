@@ -338,12 +338,12 @@ class Models:
                 self.add(item.path, item.name[8:].replace("--", "/"), "Hugging Face", weigh(item.path))
 
     def omlx(self, base):
-        import sqlite3  # Not every Python has it.
-
         settings, last, usage = told(os.path.join(base, "settings.json")), {}, os.path.join(base, "usage.sqlite3")
         if os.path.exists(usage):
-            with contextlib.closing(sqlite3.connect(f"file:{quote(usage)}?mode=ro", uri=True, timeout=5)) as db:
-                last = dict(db.execute("select model_id, max(timestamp_hour) from model_usage_hourly group by 1"))
+            with contextlib.suppress(ImportError):
+                import sqlite3  # Not every Python has it.
+                with contextlib.closing(sqlite3.connect(f"file:{quote(usage)}?mode=ro", uri=True, timeout=5)) as db:
+                    last = dict(db.execute("select model_id, max(timestamp_hour) from model_usage_hourly group by 1"))
         for root in settings.get("model", {}).get("model_dirs") or [os.path.join(base, "models")]:
             for name in sorted(os.listdir(root)) if os.path.isdir(root) else []:
                 path = os.path.realpath(os.path.join(root, name)) + os.sep
