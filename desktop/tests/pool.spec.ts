@@ -223,6 +223,17 @@ test('a row has the thread of the limit to watch, and below it that of one more 
   expect(await threads('OpenAI Dot')).toEqual([])
 })
 
+test('a count of the sidebar has its word, and in a narrow one stands alone',async({page})=>{
+  const {rail}=await open(page,{busy:'claude'})
+  const live=rail.getByRole('button',{name:'Live',exact:true}),badge=live.locator('.badge')
+  await expect(badge).toHaveText(/^\d+ at work$/)
+  const seen=()=>badge.evaluate(b=>{const r=b.getBoundingClientRect(),[n,word]=[...b.children].map(e=>[...e.getClientRects()].at(-1)!)
+    return [n.top>=r.top-1&&n.right<=r.right+1,word.top<r.bottom-2]})
+  expect(await seen()).toEqual([true,true])
+  await page.evaluate(()=>document.querySelector<HTMLElement>('.shell')!.style.setProperty('--rail','150px'))
+  expect(await seen()).toEqual([true,false])
+})
+
 test('a tooltip beside the sidebar says all there is to know',async({page})=>{
   await page.setViewportSize({width:1280,height:1000})
   const {rail,account,tip}=await open(page,{busy:'claude'})
