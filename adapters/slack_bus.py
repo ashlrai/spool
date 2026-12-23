@@ -29,6 +29,7 @@ LIMIT = 512 * 1024
 STAMP = r"[0-9]{10,12}\.[0-9]{6}"
 SCOPE = r"[0-9a-f]{64}"
 NAME = r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}"
+_TRUST = None
 
 
 class Hold(Exception):
@@ -70,12 +71,19 @@ def service_time(header):
 
 
 
+def _context():
+    global _TRUST
+    if _TRUST is None:
+        _TRUST = trust()
+    return _TRUST
+
+
 def api(token, method, params):
     """The origin and method set are fixed. Redirects and retries are disabled."""
     check(method in ("auth.test", "conversations.info", "chat.postMessage",
                      "conversations.history", "conversations.replies"))
     check(token and token.isascii() and token.isprintable() and len(token) < 2048, "missing_oauth")
-    conn = http.client.HTTPSConnection(ORIGIN, 443, timeout=15, context=trust())
+    conn = http.client.HTTPSConnection(ORIGIN, 443, timeout=15, context=_context())
     try:
         headers = {"Authorization": "Bearer " + token, "Accept": "application/json"}
         path = "/api/" + method

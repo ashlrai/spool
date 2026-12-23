@@ -428,6 +428,20 @@ class SlackTests(unittest.TestCase):
         expected = bus.sender_key(packet, USER)
         self.assertEqual([row["sender_sha256"] for row in pages[0]["rows"]], [expected] * 15)
 
+    def test_api_reuses_one_tls_context_across_requests(self):
+        with patch.object(bus, "_TRUST", None, create=True), \
+                patch.object(bus, "trust", wraps=bus.trust) as load_trust, \
+                patch.object(bus.http.client, "HTTPSConnection") as http:
+            response = http.return_value.getresponse.return_value
+            response.status = 200
+            response.read.return_value = b'{"ok":true}'
+            response.getheader.return_value = None
+            bus.api(TOKEN, "auth.test", {})
+            bus.api(TOKEN, "conversations.info", {"channel": ROUTE["target"]})
+        self.assertEqual(load_trust.call_count, 1)
+        self.assertIs(http.call_args_list[0].kwargs["context"],
+                      http.call_args_list[1].kwargs["context"])
+
 
 @unittest.skipUnless(BIN.is_file(), "build the engine before the Slack receipt tests")
 class BridgeTests(unittest.TestCase):
