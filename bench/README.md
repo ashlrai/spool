@@ -54,3 +54,27 @@ python3 -B -m unittest discover -s bench -p test_reply_clock.py
 ```
 
 Fixtures are synthetic, use no account and make no network requests. Weekly collection, human review and posting are not automated by this command.
+
+## Time steps in a Hands fixture
+
+[Issue #349](https://github.com/ashlrai/spool/issues/349) asks how often a
+window job finishes, and how long each step takes besides the model. On a Mac
+with [Hands allowed](../docs/hands.md#allow-it), pass a built, disposable copy
+of the Shop test app from `tests/hands.rs`:
+
+```sh
+python3 -B bench/hands.py target/debug/spool /path/to/Demo.app
+```
+
+The three jobs in `hands-shop.json` are smoke cases, not the twenty-job target.
+Use `--workload FILE` for another fixture and write a JSON list of jobs with
+unique IDs. Each step names `see`, `press`, `type` or `wait`, then its arguments
+without the app name, and lists the text that must appear in the answer. Use
+only a local test app with fake data. The runner does not use a model or an
+existing pool. It opens and closes the app for each job but never removes the
+bundle. The normal Hands stop setting still applies.
+
+The JSON report says which jobs passed and which steps took strictly less
+than 500 ms. Step times include starting the Spool command but exclude the
+separate app launch and close. A failed command or missing observation fails
+the job, even if it was fast. The report does not include window text.
