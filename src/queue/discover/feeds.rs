@@ -246,8 +246,12 @@ pub(in crate::queue) fn follow(
     }
     let mut wake = Instant::now();
     let mut refill = false;
+    let mut clean = BTreeSet::new();
     loop {
         rotate(&mut feeds)?;
+        for feed in &feeds {
+            clean.extend(feed.scanner.clean.values().cloned());
+        }
         for feed in feeds.iter_mut().filter(|feed| feed.ready) {
             let scanner = &feed.scanner;
             let mut result = scanner.finish(&feed.template, std::mem::take(&mut feed.items))?;
@@ -331,6 +335,15 @@ pub(in crate::queue) fn follow(
                     Err(error) => return Err(error),
                 };
                 feed.cap = Capacity::load(feed.scanner.q, &feed.template, &feed.scanner.opts.id)?;
+                if !clean.is_empty() {
+                    for target in 0..feed.template.targets.len() {
+                        let job =
+                            format!("find-{}", hash(&feed.template.snapshot(target)?.identity)?);
+                        if clean.contains(&job) {
+                            feed.scanner.clean.insert(target, job);
+                        }
+                    }
+                }
             }
         }
     }
