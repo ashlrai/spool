@@ -195,7 +195,7 @@ def main(argv):
                 except (UnicodeDecodeError, json.JSONDecodeError):
                     message = "No reading. The input is not one UTF-8 JSON document. Compare it with --demo."
                     raise
-                result = normalize(data, plan, int(time.time()))
+                result = normalize(data, plan, time.time())
             elif argv[3] == "--unavailable":
                 result = {
                     "version": 1,

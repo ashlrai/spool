@@ -338,12 +338,12 @@ class DesktopTests(unittest.TestCase):
 
 
 class IncludedTests(unittest.TestCase):
-    def read(self, payload, plan="pro", valid=False, error=None):
+    def read(self, payload, plan="pro", valid=False, error=None, now=NOW):
         raw = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
         out, err = io.StringIO(), io.StringIO()
         with (
             patch("desktop.sys.stdin", io.TextIOWrapper(io.BytesIO(raw))),
-            patch("desktop.time.time", return_value=NOW),
+            patch("desktop.time.time", return_value=now),
             patch("desktop.read_rows") as panel,
             redirect_stdout(out),
             redirect_stderr(err),
@@ -377,6 +377,12 @@ class IncludedTests(unittest.TestCase):
             self.read(example, plan, error=message)
             for observed in (NOW - 31, NOW + 1, NOW * 1000):
                 self.read(dict(example, observed_at=observed), plan, error=message)
+            included = {
+                period: dict(remaining_bps=0, reset_at=NOW + 3600)
+                for period in desktop.PLANS[plan]
+            }
+            reading = dict(example, observed_at=NOW - 30, included=included)
+            self.read(reading, plan, now=NOW + 0.9, error=message)
         general = "No reading. Check the plan and fresh included limits against --demo."
         self.read(dict(example, observed_at=str(NOW)), plan, error=general)
 
