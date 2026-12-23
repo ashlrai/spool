@@ -1,11 +1,8 @@
 {
   "workers": {
     "codex": "Codex", "claude": "Claude", "opus": "Claude Opus", "sonnet": "Claude Sonnet",
-    "haiku": "Claude Haiku", "fable": "Claude Fable", "agy": "Antigravity", "gemini": "Gemini",
-    "grok": "Grok", "glm": "GLM", "openai": "OpenAI", "anthropic": "Anthropic", "devin": "Devin",
-    "cursor": "Cursor", "qwen": "Qwen", "local": "Local model", "ollama": "Ollama", "search": "Search worker",
-    "opencode": "OpenCode", "copilot": "GitHub Copilot", "kimi": "Kimi", "kiro": "Kiro", "cline": "Cline",
-    "goose": "Goose", "droid": "Droid", "auggie": "Auggie", "xai": "xAI", "groq": "Groq", "openrouter": "OpenRouter"
+    "haiku": "Claude Haiku", "fable": "Claude Fable", "agy": "Antigravity",
+    "grok": "Grok", "glm": "GLM", "openai": "OpenAI", "anthropic": "Anthropic", "devin": "Devin", "qwen": "Qwen", "local": "Local model", "ollama": "Ollama", "search": "Search worker", "xai": "xAI", "groq": "Groq", "openrouter": "OpenRouter"
   },
   "meters": {
     "google-week": "Google · weekly", "google-short": "Google · 5 hours",
