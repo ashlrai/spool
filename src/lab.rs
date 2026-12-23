@@ -417,6 +417,13 @@ fn load_round(pool: &Pool, path: &Path, seen: &mut BTreeSet<String>) -> Result<R
 
 // Checks and probes can be slow, so refuse a used directory before them.
 fn check_fresh(out: &Path) -> Result<()> {
+    let raw = out.as_os_str().as_encoded_bytes();
+    let trimmed = &raw[..raw.iter().rposition(|&b| b != b'/').map_or(0, |i| i + 1)];
+    ensure!(
+        !trimmed.ends_with(b"/."),
+        "{} is not a valid output directory. Name another output directory.",
+        out.display()
+    );
     let path: PathBuf = out.components().collect();
     ensure!(
         path.symlink_metadata().is_err(),
