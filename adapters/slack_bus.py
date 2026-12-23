@@ -370,7 +370,7 @@ def drain(local, token, msg):
             if str(err) != "rate_limited":
                 raise
             break
-        total.update(more=page["more"], after=page["after"] or total["after"],
+        total.update(more=page["more"], after=page["after"],
                      matched=total["matched"] + page["matched"],
                      imported=total["imported"] + page["imported"])
     return total
