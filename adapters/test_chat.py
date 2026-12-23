@@ -233,6 +233,14 @@ class ChatTests(unittest.TestCase):
         both.add_alternative("<p>run</p>", subtype="html")
         self.assertEqual(box.parse(bytes(both))["text"], "jobs")
 
+    def test_html_mail_with_no_head_end_still_keeps_the_words(self):
+        box = chat.Email(EMAIL)
+        for page in ("<html><head><title>unlink</title><body><p>status</p></body></html>",
+                     "<html><head><title>unlink</title><div>status</div></html>"):
+            text = box.parse(self.html(box, page))["text"]
+            self.assertEqual(text, "status", page)
+            self.assertNotIn("unlink", text)
+
     def html(self, box, html):
         m = EmailMessage()
         m["From"], m["To"] = "Me <me@gmail.com>", box.tagged
