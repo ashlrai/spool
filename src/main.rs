@@ -1101,6 +1101,9 @@ fn serve() -> std::process::ExitCode {
             options.table.then_some(overview::table)
         }
         Some(Command::Activity(_)) if person => Some(activity::table),
+        Some(Command::Improve {
+            action: queue::improve::Action::Status { .. },
+        }) if person => Some(queue::improve::newest::text),
         Some(Command::Map(_)) if person => Some(map::text),
         Some(Command::Upkeep { command }) if person && command.tells() => Some(upkeep::text),
         Some(Command::Inbox(_)) if person => Some(inbox::text),

@@ -128,7 +128,7 @@ impl Hour {
                 "{now} changes landed in an hour, and {then} before"
             ));
         }
-        (self.calls >= 8 && share(self) >= 50 && share(before) < 25).then(|| {
+        (share(self) >= 50 && share(before) < 50).then(|| {
             let (now, then) = (share(self), share(before));
             format!("{now} % of the calls of an hour broke off, and {then} % before")
         })
@@ -141,6 +141,12 @@ struct Record {
     stage: Stage,
     /// When this stage began.
     since: u64,
+    /// When to compare again, if something else spoiled the last hour.
+    not_before: u64,
+    /// When the shift began to run the new program.
+    shift_since: u64,
+    /// When the loop began to run it as well.
+    loop_since: u64,
     /// When somebody last looked for a newer commit.
     looked: u64,
     /// What the newest program was built from.
@@ -149,8 +155,10 @@ struct Record {
     /// The programs whose place it takes, and when each file was last changed. A release
     /// that somebody put there since is another one. It goes back to the last of them.
     former: Vec<(PathBuf, u64)>,
+    former_commit: String,
     before: Hour,
     after: Hour,
+    measured: bool,
     why: Option<String>,
     /// Commits that were not good enough.
     bad: BTreeSet<String>,
@@ -185,6 +193,12 @@ fn change<T>(state: &Path, change: impl FnOnce(&mut Record) -> T) -> Result<T> {
 impl Record {
     fn turn(&mut self, stage: Stage) {
         (self.stage, self.since) = (stage, now());
+        self.not_before = 0;
+        match stage {
+            Stage::Shift => self.shift_since = self.since,
+            Stage::Loop => self.loop_since = self.since,
+            _ => {}
+        }
     }
 
     fn back(&mut self, why: String) {
@@ -269,7 +283,7 @@ pub(crate) fn look(pool: &Pool, state: &Path) -> Result<()> {
         Stage::Loop => Stage::Kept,
         _ => return Ok(()),
     };
-    if record.since + PROOF > now() {
+    if (record.since + PROOF).max(record.not_before) > now() {
         return Ok(());
     }
     let after = Hour::now(pool, state)?;
@@ -277,9 +291,10 @@ pub(crate) fn look(pool: &Pool, state: &Path) -> Result<()> {
     let excused = worse.is_some() && excused(state, &record.before, &after);
     change(state, |record| {
         record.after = after;
+        record.measured = true;
         match worse {
             // The next hour says more.
-            Some(_) if excused => record.since += HOUR,
+            Some(_) if excused => record.not_before = now() + HOUR,
             Some(why) => record.back(why),
             None => record.turn(next),
         }
@@ -312,8 +327,77 @@ pub(super) fn view(state: &Path) -> Option<Value> {
     (record.looked > 0).then(|| {
         json!({"stage":record.stage, "since":record.since, "looked":record.looked,
             "commit":record.commit, "before":record.before, "after":record.after,
-            "why":record.why})
+            "why":record.why, "measured":record.measured, "former_commit":record.former_commit,
+            "shift_since":record.shift_since, "loop_since":record.loop_since})
     })
+}
+
+pub(crate) fn text(report: &Value) -> String {
+    let mut rest = report.clone();
+    let Some(record) = rest.as_object_mut().and_then(|row| row.remove("newest")) else {
+        return crate::show::text(report);
+    };
+    let commit = record["commit"].as_str().unwrap_or_default();
+    let former = match record["former_commit"].as_str() {
+        Some(commit) if !commit.is_empty() => format!("commit {commit}"),
+        _ => "the former program".into(),
+    };
+    let since = |key: &str| {
+        let at = record[key].as_u64().filter(|&at| at > 0);
+        let at = at.or_else(|| record["since"].as_u64()).unwrap_or_default();
+        let seconds = now().saturating_sub(at);
+        match seconds {
+            0..60 => "less than a minute ago".into(),
+            _ => format!("{} ago", crate::report::countdown(seconds)),
+        }
+    };
+    let stage = record["stage"].as_str();
+    let mut out = match stage {
+        Some("ready") => {
+            format!("Commit {commit} is ready. The shift and loop still run {former}.")
+        }
+        Some("shift") => format!(
+            "The shift began running commit {commit} {}. The loop still runs {former}.",
+            since("shift_since")
+        ),
+        Some("loop" | "kept") => format!(
+            "The shift began running commit {commit} {}. The loop joined it {}.",
+            since("shift_since"),
+            since("loop_since")
+        ),
+        Some("back") => format!(
+            "Spool went back from commit {commit} to {former} {}.",
+            since("since")
+        ),
+        _ if !commit.is_empty() => format!("Spool runs commit {commit}. The build was the same."),
+        _ => "Spool found no new program to run.".into(),
+    };
+    if let Some(why) = record["why"].as_str() {
+        out += &format!("\nReason: {why}.");
+    }
+    let hour = |key: &str| {
+        let count = |name| record[key][name].as_u64().unwrap_or_default();
+        let (landed, calls, failed) = (count("landed"), count("calls"), count("failed"));
+        format!(
+            "{} landed, {} ended and {} failed.",
+            crate::trace::many(landed, "change"),
+            crate::trace::many(calls, "call"),
+            crate::trace::many(failed, "call")
+        )
+    };
+    if matches!(stage, Some("ready" | "shift" | "loop" | "kept" | "back")) {
+        out += &format!("\nHour before: {}", hour("before"));
+        if record["measured"] == true || matches!(stage, Some("loop" | "kept")) {
+            out += &format!("\nHour after: {}", hour("after"));
+        } else {
+            out += "\nHour after: Not measured yet.";
+        }
+    }
+    format!(
+        "{}\n\n{}",
+        crate::show::wrap(&out).trim_end(),
+        crate::show::text(&rest)
+    )
 }
 
 /// The build that runs beside the loop, and its commit.
@@ -394,7 +478,14 @@ impl Record {
                 self.former
                     .retain(|(path, time)| *path != own && stamp(path) == *time);
                 self.former.push((own.clone(), stamp(&own)));
+                if own == self.to {
+                    self.former_commit.clone_from(&self.commit);
+                } else if self.stage != Stage::Back {
+                    self.former_commit.clear();
+                }
                 (self.commit, self.to, self.before) = (commit, to, before);
+                (self.after, self.measured) = (Hour::default(), false);
+                (self.shift_since, self.loop_since) = (0, 0);
                 self.why = None;
                 self.turn(Stage::Ready);
             }
@@ -537,4 +628,22 @@ fn copy(state: &Path, to: &Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Hour;
+
+    #[test]
+    fn half_the_calls_fail_where_they_did_not_before() {
+        let hour = |calls, failed| Hour {
+            calls,
+            failed,
+            ..Hour::default()
+        };
+        assert!(hour(6, 3).worse(&hour(6, 2)).is_some());
+        assert!(hour(6, 3).worse(&hour(6, 3)).is_none());
+        assert!(hour(6, 2).worse(&hour(6, 0)).is_none());
+        assert!(hour(0, 0).worse(&hour(6, 0)).is_none());
+    }
 }

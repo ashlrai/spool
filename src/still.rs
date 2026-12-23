@@ -505,6 +505,11 @@ impl Look {
                 .and_then(Path::file_stem);
             let place = place.map(|stem| format!("-{}", stem.to_string_lossy()));
             let name = event.kind.clone() + &place.unwrap_or_default();
+            let name = if event.kind == NEWEST {
+                format!("{name}-{}", event.key)
+            } else {
+                name
+            };
             if self
                 .ideas
                 .get(&name)
@@ -515,6 +520,7 @@ impl Look {
             let (what, why, does) = (event.what(at), &event.why, &event.does);
             let mut text = match event.kind.as_str() {
                 CRASH => format!("{what} while a factory worked. Find the cause and repair it."),
+                NEWEST => format!("{what}: {why}. {does} Find the cause and repair it."),
                 _ => format!(
                     "A factory stood still, and what Spool does about that did not end it. \
                      {what}: {why}. {does} {} could have worked meanwhile. Find out how that \
@@ -630,6 +636,7 @@ pub(crate) fn events(state: &Path) -> Vec<Event> {
     // Perhaps nobody is left who looks, so this is always as it is now.
     let mut all = again::events(state);
     all.extend(crashes::guard());
+    all.extend(improve::newest::event(state));
     for event in &mut all {
         event.counts(0, now());
     }
@@ -637,7 +644,7 @@ pub(crate) fn events(state: &Path) -> Vec<Event> {
         return all;
     };
     last.events
-        .retain(|event| ![ENDED, CLOSED].contains(&event.kind.as_str()));
+        .retain(|event| ![ENDED, CLOSED, NEWEST].contains(&event.kind.as_str()));
     let shift = Queue::new(state).consumer_active().unwrap_or(false);
     let late = last.as_of + LATE <= now();
     // Nobody works, so nobody waits. A loop alone can rest longer between two looks.
