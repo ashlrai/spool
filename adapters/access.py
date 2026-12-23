@@ -278,7 +278,7 @@ def inspect(tool, deadline):
 
 def observe(names=COMMANDS):
     end = time.monotonic() + DEADLINE
-    probes = {name: background(inspect, name, end) for name in names}
+    probes = {name: background(inspect, name, end) for name in dict.fromkeys(names)}
     providers = {}
     for name, probe in probes.items():
         try:

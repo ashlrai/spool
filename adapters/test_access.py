@@ -228,6 +228,12 @@ class Readiness(unittest.TestCase):
         for name, row in report["providers"].items():
             self.assertEqual(row, IN if name == "codex" else UNKNOWN)
 
+    def test_duplicate_provider_names_are_probed_once(self):
+        with patch.object(access, "inspect", return_value=IN) as inspect:
+            report = access.observe(["codex", "codex"])
+        self.assertEqual(report["providers"], {"codex": IN})
+        self.assertEqual(inspect.call_count, 1)
+
     def test_thread_limit_only_hides_the_provider_that_could_not_start(self):
         real, threads = access.Thread, []
 
