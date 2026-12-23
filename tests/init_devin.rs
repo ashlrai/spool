@@ -658,3 +658,31 @@ fn preview_is_exact_and_a_failed_refresh_cannot_retain_a_paid_variant() {
         "glm-5.3\nglm-5.3\n"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn a_removed_subdirectory_does_not_block_script_renewal() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    starter(home, "devin-max", &[]);
+    install_devin_double(home);
+    let kit = home.join("kit");
+    let reader = kit.join("claude-usage/read.mjs");
+    fs::create_dir(reader.parent().unwrap()).unwrap();
+    fs::write(&reader, include_bytes!("../adapters/claude-usage/read.mjs")).unwrap();
+    invoke(
+        &kit,
+        &["run", "mission.json", "--live", "--all-in", "--id", "first"],
+        0,
+    );
+    fs::remove_dir_all(reader.parent().unwrap()).unwrap();
+    invoke(
+        &kit,
+        &["run", "mission.json", "--live", "--all-in", "--id", "second"],
+        0,
+    );
+    assert_eq!(
+        fs::read(&reader).unwrap(),
+        include_bytes!("../adapters/claude-usage/read.mjs")
+    );
+}
