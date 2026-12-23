@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react'
-import { ArrowRight, CheckCircle2, CircleAlert, LoaderCircle, Search, ServerCog } from 'lucide-react'
+import { CheckCircle2, CircleAlert, LoaderCircle, Search, ServerCog } from 'lucide-react'
 import type { App } from './useSpool'
 
 type Status='custom'|'missing'|'current'|'update'|'unmanaged'|'unsafe'|'unavailable'|
@@ -134,7 +134,7 @@ export function PeerSetup({app,host,select,machines,disabled,stale}:Props){
           <div className="amPeerActions">
             <button className="btn" onClick={()=>setReport(null)}>Cancel</button>
             <button className="btn primary" disabled={blocked||active} onClick={()=>void request(review)}>
-              {review.status==='missing'?'Continue to install':'Continue to update'}<ArrowRight size={14}/>
+              {review.status==='missing'?'Continue to install':'Continue to update'}
             </button>
           </div>
         </>}

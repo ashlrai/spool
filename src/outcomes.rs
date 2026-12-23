@@ -373,12 +373,6 @@ impl Costs {
         self.sums.get(action).is_some_and(|sum| sum.passed > 0)
     }
 
-    /// Whether it had none, although it did enough jobs to tell.
-    pub(crate) fn fails(&self, action: &str) -> bool {
-        let failed = |sum: &Sum| sum.jobs >= ENOUGH && sum.passed == 0;
-        self.sums.get(action).is_some_and(failed)
-    }
-
     /// Whether at least half of its results of this kind were good lately. One without
     /// any gets the chance.
     pub(crate) fn mostly_good(&self, action: &str) -> bool {
