@@ -136,4 +136,30 @@ foreach ($choice in 'Cancel', 'Confirm') {
     if ($status.Current.Name -ne $expected) { throw "Shop did not show '$expected' after $choice." }
 }
 
+if ($null -eq (Find-Control $order $text $details)) { throw "Order details did not show '$order' before reset." }
+$menuItem = [Windows.Automation.ControlType]::MenuItem
+$orderMenu = Find-Control 'Order' $menuItem
+if ($null -eq $orderMenu) { throw 'Shop does not expose the Order menu.' }
+$expand = $orderMenu.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern)
+$expand.Expand()
+
+$clock.Restart()
+do {
+    $reset = Find-Control 'Reset summary' $menuItem $orderMenu
+    if ($null -ne $reset) { break }
+    Start-Sleep -Milliseconds 50
+} while ($clock.Elapsed.TotalSeconds -lt 5)
+if ($null -eq $reset) { throw 'The Order menu did not expose Reset summary.' }
+$invoke = $reset.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern)
+$invoke.Invoke()
+
+$clock.Restart()
+do {
+    $updated = $status.Current.Name -eq 'No order' -and
+        $null -ne (Find-Control 'No order' $text $details)
+    if ($updated) { break }
+    Start-Sleep -Milliseconds 50
+} while ($clock.Elapsed.TotalSeconds -lt 5)
+if (-not $updated) { throw 'Reset summary did not clear the order in both windows.' }
+
 'Windows Shop UI Automation: OK'

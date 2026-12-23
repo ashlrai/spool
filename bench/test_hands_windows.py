@@ -67,7 +67,7 @@ class ShopTests(unittest.TestCase):
 
     @unittest.skipUnless(os.name == "nt" and os.environ.get("SPOOL_TEST_UIA") == "1",
                          "requires an isolated interactive Windows desktop")
-    def test_external_uia_client_checks_preview_details_and_confirmation(self):
+    def test_external_uia_client_checks_preview_details_confirmation_and_reset(self):
         shop_script = FIXTURE.with_suffix(".ps1").resolve()
         probe_script = FIXTURE.with_name("test-hands-uia.ps1").resolve()
         with tempfile.TemporaryDirectory() as scratch, subprocess.Popen(
@@ -78,7 +78,7 @@ class ShopTests(unittest.TestCase):
             try:
                 reply = subprocess.run(
                     [*POWERSHELL, str(probe_script), "-ShopProcessId", str(shop.pid)],
-                    cwd=scratch, capture_output=True, text=True, timeout=50, check=False,
+                    cwd=scratch, capture_output=True, text=True, timeout=60, check=False,
                 )
                 self.assertEqual(reply.returncode, 0, reply.stdout + reply.stderr)
                 self.assertIn("Windows Shop UI Automation: OK", reply.stdout)
