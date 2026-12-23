@@ -1296,3 +1296,16 @@ esac
         assert!(Path::new(home).is_absolute(), "not absolute: {home}");
     }
 }
+
+#[test]
+fn a_queue_action_without_a_job_never_logs_an_unvalidated_id() {
+    let factory = Factory::new(&[]);
+    let token = factory.join();
+    let pause = json!({"action":"pause","id":"../secret-note"});
+    assert_eq!(factory.post("/api/queue", &token, pause).0, 200);
+    let log = fs::read_to_string(factory.root().join(".spool/remote.log")).unwrap();
+    assert!(
+        log.contains("\"action\":\"pause\"") && !log.contains("secret-note"),
+        "{log}"
+    );
+}
