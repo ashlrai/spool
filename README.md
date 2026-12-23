@@ -23,6 +23,8 @@ spool up spool-demo
 
 The first line puts [one program](site/install.sh) on your computer, and updates
 it when you run it again. It says what to do if your shell does not find `spool`.
+With Homebrew on a Mac or Linux:
+`brew tap ashlrai/spool https://github.com/ashlrai/spool && brew install ashlrai/spool/spool`.
 On Windows, use `irm https://spool.ashlr.ai/install.ps1 | iex`. On macOS and Linux,
 the installer needs curl, trusted CA certificates and a SHA-256 checksum tool.
 Spool also needs Git and Python 3.9 or newer. End the line with `| sh -s -- --app` to get the
@@ -122,7 +124,7 @@ times there was nothing worth changing. They are in this repository, by the auth
 
 | | |
 | --- | --- |
-| Agents | Claude Code, Codex, Grok Build, Devin, Antigravity, and [any agent that speaks the Agent Client Protocol](docs/providers.md#use-any-other-agent), such as Cursor |
+| Agents | Claude Code, Codex, Grok Build, Devin and Antigravity. [By their name](docs/providers.md#use-any-other-agent) also Muse Code, Cursor, GitHub Copilot, OpenCode, Goose and many more, and any that speaks the Agent Client Protocol |
 | Models by key | OpenAI, Anthropic, xAI and Z.ai's coding plan |
 | Models at home | Ollama, and anything that speaks the OpenAI protocol, such as LM Studio or vLLM |
 | Computers | macOS, Linux and Windows, and every other Mac or Linux computer you reach [over SSH](docs/three-macs.md) |

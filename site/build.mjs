@@ -184,6 +184,19 @@ const data = [
 ]
 const graph = nodes => JSON.stringify({ '@context': 'https://schema.org', '@graph': nodes }).replace(/</g, '\\u003c')
 
+/* Every coding agent that Spool can start, from the table it starts them by. Those without
+   a `kind` have an adapter of their own, and `tried` says that another one did a job. */
+const agents = JSON.parse(read('adapters/agents.json')).filter(({ program }, i, all) => program && i === all.findIndex(one => one.program === program))
+const row = ({ mark, name }) => {
+  const picture = read(`desktop/public/brands/${mark}.svg`)
+  write(`marks/${mark}.svg`, picture)
+  return `<li><img${picture.includes('currentColor') ? ' class="ink"' : ''} src="/marks/${mark}.svg" alt="" width="28" height="28" loading="lazy">${safe(name)}</li>`
+}
+Object.assign(facts, {
+  'coding agents': agents.map(row).join(''), tried: agents.filter(({ kind, tried }) => !kind || tried).length,
+  'personal agents': [['chatgpt-dot', 'ChatGPT dot'], ['claude-duet', 'Claude Duet'], ['grokbot', 'Grok Bot'], ['devin', 'Devin Bot']].map(([mark, name]) => row({ mark, name })).join(''),
+})
+
 /** Writes a page, its Markdown and the picture that stands beside a link to it.
     The first page, without its middle, is the frame of all others. */
 const frame = read('site/index.html'), map = []

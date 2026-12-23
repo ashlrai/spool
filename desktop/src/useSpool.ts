@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Theme } from './layout'
 import { invoke } from '@tauri-apps/api/core'
-import type { Access, Asked, Catalog, Control, Draft, Factory, FactoryRow, History, LeadFocus, Maintenance, Operation, Page, Setup, Sheet, Snapshot, Turn, Workspace } from './types'
+import type { Access, Asked, Catalog, Control, Draft, Factory, FactoryRow, History, Job, LeadFocus, Maintenance, Operation, Page, Setup, Sheet, Snapshot, Turn, Workspace } from './types'
 import { leaderRouting, learnNames, ownName, workerName } from './model'
 
 function dispatch<T>(token:string,request:Operation){
@@ -24,6 +24,14 @@ const same=(a:unknown,b:unknown):boolean=>a===b||!!a&&!!b&&typeof a==='object'&&
 const errorText=(e:unknown)=>e instanceof Error ? e.message : String(e)
 /** Jobs whose receipts stay as they are. */
 const closed=['verified','failed','already_passing','cancelled']
+/** The jobs that came, among those that were here. One that is not over comes each time, so one that did not is gone. */
+function merge(old:Job[],news:Job[]){
+  const came=new Map(news.map(j=>[j.id,j]))
+  const jobs=old.map(j=>{const now=came.get(j.id);came.delete(j.id);return now??(closed.includes(j.status)&&!j.pending?j:[])}).flat()
+  return [...jobs,...came.values()]
+}
+/** How many jobs the engine counts, listed or not. */
+const total=(queue:Snapshot['queue'])=>Object.values(queue.all_counts).reduce<number>((n,m)=>n+(m??0),0)
 type Last={session:Workspace;snapshot:Snapshot}
 const lastKey='spool.last'
 /** The factory as it stood here last. It is there at once, while the engine still starts. Another version of Spool may read it
@@ -35,12 +43,12 @@ function takeLast():Last|null{
   }catch{return null}finally{localStorage.removeItem(lastKey)}
 }
 function keepLast(session:Workspace,snapshot:Snapshot){
-  // Of what is over only what a list shows, so that ten thousand jobs have room.
+  // Of what is over only what a list shows, so that ten thousand jobs have room. Without the counts all is asked for again.
   const jobs=snapshot.queue.jobs.map(j=>{
     const {id,status,writer,units,notes,reason,updated_at,submitted_ns,pool_sha256}=j
     return closed.includes(status)?{id,status,writer,units,notes,reason,updated_at,submitted_ns,pool_sha256}:j
   })
-  try{localStorage.setItem(lastKey,JSON.stringify({of:import.meta.url,session,snapshot:{...snapshot,queue:{...snapshot.queue,jobs}}}))}catch{/* Too much, or no room. The next start waits for the engine. */}
+  try{localStorage.setItem(lastKey,JSON.stringify({of:import.meta.url,session,snapshot:{...snapshot,queue:{...snapshot.queue,all_counts:{},jobs}}}))}catch{/* Too much, or no room. The next start waits for the engine. */}
 }
 /** The order of leaders that this person chose for a factory. */
 function routeOf(token:string):string[]|null{
@@ -103,6 +111,8 @@ export function useSpool(){
   const workingRef=useRef(false)
   const asking=useRef(false)
   const lastLive=useRef(0)
+  const latest=useRef(snapshot)
+  useEffect(()=>{latest.current=snapshot},[snapshot])
   const token=session?.token??''
   const leaders=useMemo(()=>snapshot?leaderRouting(snapshot,chosen):[],[snapshot,chosen])
   const call=useCallback(async<T,>(request:Operation)=>{await opened.catch(()=>null);return dispatch<T>(token,request)},[opened,token])
@@ -164,18 +174,21 @@ export function useSpool(){
       lastLive.current=seconds()
     }
     try{
-      const result=await call<Snapshot>({op:'snapshot',refresh})
+      // Only what changed since the last answer, and a minute more for a receipt that was just being written.
+      const had=latest.current,since=had&&total(had.queue)===had.queue.jobs.length+(had.queue.older??0)?Math.max(0,had.as_of-60):0
+      const result=await call<Snapshot>({op:'snapshot',refresh,since})
       if(generation!==epoch.current)return
       setSnapshot(prev=>{
         if(prev&&prev.as_of>result.as_of)return prev
-        const next=retainProbes(result,prev)
+        const queue=since&&prev?{...result.queue,...prev.queue.older&&{older:prev.queue.older},jobs:merge(prev.queue.jobs,result.queue.jobs)}:result.queue
+        const next=retainProbes({...result,queue},prev)
         // Most readings say what the last one did, and nothing is drawn for those.
         if(!prev||!same({...prev,as_of:0},{...next,as_of:0}))return next
         prev.as_of=next.as_of
         return prev
       })
       setReadError('')
-      return result.queue.jobs.length
+      return total(result.queue)
     }catch(e){
       if(generation!==epoch.current)return
       if(refresh){if(asked)report(e);return}
@@ -203,8 +216,8 @@ export function useSpool(){
         if(!done && session?.access.autoRefresh && !workingRef.current && seconds()-lastLive.current>=60)void pull(true,false)
       }
       checking=false
-      // A reading opens every job there is. Where they are thousands, it comes less often.
-      if(!done)timer=setTimeout(tick,Math.min(30_000,Math.max(workingRef.current||asking.current?1300:3500,jobs*6)))
+      // The engine still looks at every job there is. This keeps it at a twentieth of one processor core.
+      if(!done)timer=setTimeout(tick,Math.min(30_000,Math.max(workingRef.current||asking.current?1300:3500,jobs/4)))
     }
     const visible=()=>{if(!document.hidden)void tick()}
     void tick()

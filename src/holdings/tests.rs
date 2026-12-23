@@ -642,7 +642,7 @@ fn what_was_never_read_keeps_its_place_and_says_what_helps() {
             "Grok subscription | unread | page | -",
             "Antigravity | unread | refresh | -",
             "GLM Lite | needs_key | key | ZAI_CODING_PLAN_KEY",
-            "Kimi | unread | program | -",
+            "Kimi Code | unread | program | -",
             "Claude Duet | unread | offers | -",
             "OpenAI organization | unread | page | -",
             "Anthropic organization | needs_key | key | ANTHROPIC_API_KEY",

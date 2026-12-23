@@ -51,11 +51,11 @@ export function roughly(seconds:number){
 }
 /** The share of a limit that is left or used. */
 export const share=(l:Limit,used:boolean)=>l.percent_left==null?'':about(used?100-l.percent_left:l.percent_left)
-const states:Record<string,string>={signed_out:'signed out',unread:'not read yet',unchecked:'not checked yet',needs_key:'needs a key',no_limit:'no limit for conversations'}
+const states:Record<string,string>={signed_out:'signed out',too_new:'too new for this Spool',unread:'not read yet',unchecked:'not checked yet',needs_key:'needs a key',no_limit:'no limit for conversations'}
 /** What stands in place of a number: nothing where the limits say it all. */
 export function stateOf(a:Account,now:number){
   if(a.state==='paused')return 'paused'+(a.paused_until?', '+until(a.paused_until,now):'')
-  return a.limits.length&&a.state!=='signed_out'?'':states[a.state]??a.state.replace(/_/g,' ')
+  return a.limits.length&&!['signed_out','too_new'].includes(a.state)?'':states[a.state]??a.state.replace(/_/g,' ')
 }
 /** What else has to be said of an account, the most urgent first. */
 function news(a:Account,now:number){
@@ -75,6 +75,7 @@ export function drawn(a:Account){
 export function glance(a:Account,now:number,used:boolean,busy:number):{known?:string;word?:string;number?:string;time?:number}{
   const l=tightest(a),works=busy?busy+' busy':'',help=helpFor(a)
   if(help)return {known:works||(l?share(l,used):''),word:help[0]}
+  if(a.state==='too_new')return {word:'too new'}
   if(a.state==='paused')return {word:'paused'+(a.paused_until?' '+roughly(a.paused_until-now):'')}
   // Its name says it all until somebody checks or uses it.
   if(!l)return {word:works||(['unchecked','no_limit','no_reading'].includes(a.state)?'':stateOf(a,now))}
@@ -86,7 +87,7 @@ export function glance(a:Account,now:number,used:boolean,busy:number):{known?:st
   return {number:share(l,used),time:end?end-now:undefined}
 }
 /** Whether nothing can be had from it now. */
-export const resting=(a:Account)=>['used_up','paused','ended','signed_out','offline'].includes(a.state)
+export const resting=(a:Account)=>['used_up','paused','ended','signed_out','too_new','offline'].includes(a.state)
 /** "54% left", or the word for why there is no number. */
 export const said=(l:Limit,used:boolean)=>words[l.state]??share(l,used)+(used?' used':' left')
 /** "used up, back in 3h", where anything says when. */
