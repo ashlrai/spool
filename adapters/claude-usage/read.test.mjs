@@ -269,6 +269,43 @@ test("what the aliases stand for comes along when Spool asks, and never costs th
   }
 });
 
+test("alias effort lookup indexes model rows once instead of rescanning per entry", async () => {
+  let reads = 0;
+  const row = (value, fields) => ({
+    get value() {
+      reads++;
+      return value;
+    },
+    ...fields,
+  });
+  const rows = [
+    row("opus", { resolvedModel: "claude-opus-5-6", supportedEffortLevels: ["low", "max"] }),
+    row("opus", { resolvedModel: "claude-opus-5-6", supportedEffortLevels: ["high"] }),
+    row("default", { resolvedModel: "claude-opus-5-6" }),
+    row("default", { resolvedModel: "claude-opus-5-6", supportedEffortLevels: ["high"] }),
+    ...Array.from({ length: 50 }, (_, i) =>
+      row(`claude-sonnet-5-${i}`, { supportedEffortLevels: ["high"] }),
+    ),
+  ];
+  const sample = await collect(mock([builtin], events(), {}, rows), { names: true }, {});
+  assert.deepEqual(sample.models.claude.opus, {
+    model: "claude-opus-5-6",
+    place: 0,
+    efforts: ["low", "max"],
+  });
+  assert.deepEqual(sample.models.claude.default, {
+    model: "claude-opus-5-6",
+    place: 0,
+    efforts: undefined,
+  });
+  assert.deepEqual(sample.models.claude["claude-sonnet-5-49"], {
+    model: "claude-sonnet-5-49",
+    place: 50,
+    efforts: ["high"],
+  });
+  assert.ok(reads <= rows.length * 2, `expected linear scans, got ${reads} for ${rows.length}`);
+});
+
 test("a late result does not make the usage report look newer", async (t) => {
   let clock = 1893456000000;
   t.mock.method(Date, "now", () => clock);

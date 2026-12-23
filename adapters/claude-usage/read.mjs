@@ -161,12 +161,16 @@ function inventory(rows, now) {
 async function aliases(stream) {
   try {
     const rows = await stream.supportedModels();
-    const efforts = (name) => rows.find((row) => row.value === name)?.supportedEffortLevels;
+    const { models } = inventory(rows, 0);
+    const efforts = new Map();
+    for (const { value, supportedEffortLevels } of rows) {
+      if (!efforts.has(value)) efforts.set(value, supportedEffortLevels);
+    }
     return Object.fromEntries(
-      inventory(rows, 0).models.flatMap(({ id, channels }, place) =>
+      models.flatMap(({ id, channels }, place) =>
         (channels.length ? channels : [id]).map((name) => [
           name,
-          { model: id, place, efforts: efforts(name) },
+          { model: id, place, efforts: efforts.get(name) },
         ]),
       ),
     );
