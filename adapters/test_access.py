@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -20,12 +21,20 @@ VERSIONS = {
     "claude": "2.1.354 (Claude Code)",
     "devin": "devin 3000.17.27 (42de450d5a72)",
     "agy": "1.6.1",
+    "grok": "grok 1.0.116 (d45bc0d81417) [stable]",
 }
+STATUS = {"codex": ("login", "status"), "claude": ("auth", "status"), "devin": ("auth", "status"),
+          "agy": ("login", "--status"), "grok": ("models",)}
 IN = {"state": "signed_in", "evidence": "status"}
 OUT = {"state": "signed_out", "evidence": "status"}
 UNKNOWN = {"state": "unknown", "evidence": "unavailable"}
 UNSUPPORTED = {"state": "unknown", "evidence": "unsupported"}
 MISSING = {"state": "missing", "evidence": "missing"}
+
+
+def told(tool, state):
+    """The report of a tool that answered. It names the version, without the rest of that line."""
+    return {**state, "version": re.search(r"[0-9.]+", VERSIONS[tool]).group()}
 
 
 class Readiness(unittest.TestCase):
@@ -60,8 +69,30 @@ class Readiness(unittest.TestCase):
              "\nLogged in (via Devin).", IN),
             ("devin", 0, "Not logged in.\n  Credentials path: PRIVATE\nRun an interactive login.", OUT),
             ("devin", 1, "Not logged in", OUT),
+            ("grok", 0, "You are logged in with PRIVATE.\n\nDefault model: PRIVATE", IN),
+            ("grok", 0, "2026-12-23T02:41:31Z ERROR name=PRIVATE\nYou are using XAI_API_KEY.\n", IN),
+            ("grok", 0, "You are not authenticated.\n\nDefault model: PRIVATE", OUT),
         ]:
             self.assertEqual(access.classify(tool, code, text), expected)
+
+    def test_a_sign_in_in_a_keychain_that_is_locked_over_ssh_counts_as_none(self):
+        text = ("W1222 21:43:25.198329       1 storage.go:905] Failed to load stored token from keyring, falling back to file: "
+                "exit status 36\nError: not signed in; run 'agy login' to sign in")
+        with patch.object(access, "SSH", True):
+            self.assertEqual(access.classify("agy", 1, text), OUT)
+            for other in (text.replace("status 36", "status 1"), "PRIVATE\n" + text):
+                with self.assertRaises(access.Unavailable):
+                    access.classify("agy", 1, other)
+        # Here it can be locked for a moment only.
+        with patch.object(access, "SSH", False), self.assertRaises(access.Unavailable):
+            access.classify("agy", 1, text)
+
+    def test_a_sign_in_tells_from_when_on_it_can_end(self):
+        said = '{"loggedIn":true,"loginExpiresAt":%s}'
+        # The maker asks for a new one three days before the last moment.
+        self.assertEqual(access.classify("claude", 0, said % '"2027-01-07T13:58:05.095Z"'), {**IN, "ends_at": 1799071085})
+        for unknown in ("null", '"soon"', "7", '"2027-01-07"'):
+            self.assertEqual(access.classify("claude", 0, said % unknown), IN)
 
     def test_ambiguous_malformed_or_unsuccessful_status_never_claims_a_sign_in(self):
         for tool, code, text in [
@@ -87,13 +118,15 @@ class Readiness(unittest.TestCase):
             ("devin", 0, "Logged in (via Devin).\nFailed to fetch from server: Invalid token"),
             ("devin", 0, "Authentication failed"), ("devin", 1, "Logged in"),
             ("devin", 2, "Not logged in."), ("devin", 0, ""),
+            ("grok", 1, "You are logged in with PRIVATE."), ("grok", 0, "Default model: PRIVATE"),
+            ("grok", 0, "You are not authenticated.\nYou are logged in with PRIVATE."),
         ]:
             with self.assertRaises((access.Unavailable, ValueError)):
                 access.classify(tool, code, text)
 
     def test_probe_checks_both_help_levels_before_the_only_permitted_status_command(self):
-        for tool, (group, _) in access.COMMANDS.items():
-            exe = self.stub(tool)
+        for tool, last in STATUS.items():
+            group, exe = last[0], self.stub(tool)
             heading = "Setup" if tool == "devin" else "Commands"
             help_text = f"Usage: {tool} [OPTIONS]\n{heading}:\n  {group}  Sign in"
             sub_help = f"Usage: {tool} {group} [OPTIONS]\nCommands:\n  status [options]  Show status"
@@ -101,7 +134,8 @@ class Readiness(unittest.TestCase):
                 help_text = "Usage of agy:\nAvailable subcommands:\n  login           Sign in to your account"
                 sub_help = "Usage: agy login [flags]\nFlags:\n  --status      Check current authentication status"
             status = {"codex": "Logged in using ChatGPT", "claude": '{"loggedIn":true}',
-                      "devin": "Logged in as PRIVATE", "agy": "Signed in as PRIVATE"}[tool]
+                      "devin": "Logged in as PRIVATE", "agy": "Signed in as PRIVATE",
+                      "grok": "You are logged in with PRIVATE."}[tool]
             results = [(0, value) for value in (VERSIONS[tool], help_text, sub_help, status)]
             for stop in range(4):
                 responses = results.copy()
@@ -112,11 +146,29 @@ class Readiness(unittest.TestCase):
                         with self.assertRaises(access.Unavailable):
                             access.inspect(tool, 100)
                     else:
-                        self.assertEqual(access.inspect(tool, 100), IN if stop == 3 else UNSUPPORTED)
-                    last = (group, "--status" if tool == "agy" else "status")
+                        self.assertEqual(access.inspect(tool, 100), told(tool, IN) if stop == 3 else UNSUPPORTED)
                     self.assertEqual([call.args[2] for call in run.call_args_list],
                                      [("--version",), ("--help",), (group, "--help"), last][:stop+1])
                     self.assertTrue(all(call.args[0] == exe for call in run.call_args_list))
+
+    def test_help_pages_as_devin_and_antigravity_write_them_today(self):
+        page = ("A fast and minimal agent.\n\n  USAGE\n      devin [--flags] [path]... [command]\n\n  SESSIONS\n"
+                "      list, ls        List sessions\n\n  SETUP\n      setup           Interactive setup wizard\n"
+                "      auth            Authentication related commands\n\n  FLAGS\n      -h --help       Print help")
+        below = ("Authentication related commands\n\n  USAGE\n      devin auth [--flags] <command>\n\n  COMMANDS\n"
+                 "      login     Log in to Devin\n      status    Check authentication status")
+        long = ("Usage of antigravity:\n  --add-dir  Add\n\nAvailable subcommands:\n  login           Sign in to your account",
+                "Usage: antigravity login [flags]\n\nFlags:\n  --status      Check current authentication status",
+                "Error: not signed in; run 'antigravity login' to sign in")
+        for tool, code, pages in (("devin", 0, (page, below, "Not logged in.")), ("agy", 1, long)):
+            self.stub(tool)
+            steps = [(0, VERSIONS[tool]), (0, pages[0]), (0, pages[1]), (code, pages[2])]
+            with patch.object(access, "run", side_effect=steps):
+                self.assertEqual(access.inspect(tool, 100), told(tool, OUT))
+        # Under another heading the same word is no command.
+        for wrong in (page.replace("  SETUP\n", "  EXAMPLES\n"), page.replace("USAGE", "ABOUT")):
+            with patch.object(access, "run", side_effect=[(0, VERSIONS["devin"]), (0, wrong)]):
+                self.assertEqual(access.inspect("devin", 100), UNSUPPORTED)
 
     def test_each_probe_starts_in_an_empty_folder(self):
         self.stub("codex")
@@ -130,20 +182,21 @@ class Readiness(unittest.TestCase):
             return 0, next(steps)
 
         with patch.object(access, "run", side_effect=fake):
-            self.assertEqual(access.inspect("codex", 100), IN)
+            self.assertEqual(access.inspect("codex", 100), told("codex", IN))
         self.assertEqual(seen, [[], [], [], []])
 
     def test_missing_and_unverified_providers_never_start_a_prompt(self):
         with patch.object(access, "run") as run:
-            self.assertEqual(access.observe()["providers"], {tool: MISSING for tool in access.PROVIDERS})
-            for name in ("gemini", "grok", "cursor-agent"):
+            tools = [*access.COMMANDS, "gemini", "goose", "cursor-agent"]
+            self.assertEqual(access.observe(tools)["providers"], {tool: MISSING for tool in tools})
+            for name in ("gemini", "cursor-agent"):
                 self.stub(name)
-            report = access.observe()
+            report = access.observe(tools)
             self.assertEqual(set(report), {"version", "platform", "observed_at", "providers"})
             self.assertEqual(report["version"], 1)
             self.assertIn(report["platform"], ("windows", "macos", "linux"))
             for name, row in report["providers"].items():
-                self.assertEqual(row, UNSUPPORTED if name in ("gemini", "grok", "cursor-cli") else MISSING)
+                self.assertEqual(row, UNSUPPORTED if name in ("gemini", "cursor-agent") else MISSING)
             run.assert_not_called()
 
     def test_antigravity_only_uses_an_advertised_status_flag(self):
@@ -171,7 +224,7 @@ class Readiness(unittest.TestCase):
         with patch.object(access, "inspect", side_effect=fake):
             report = access.observe()
         self.assertNotIn("PRIVATE", json.dumps(report))
-        self.assertEqual(set(report["providers"]), set(access.PROVIDERS))
+        self.assertEqual(set(report["providers"]), set(access.COMMANDS))
         for name, row in report["providers"].items():
             self.assertEqual(row, IN if name == "codex" else UNKNOWN)
 
@@ -187,7 +240,7 @@ class Readiness(unittest.TestCase):
 
         with patch.object(access, "Thread", side_effect=limited):
             report = access.observe()
-        self.assertEqual(report["providers"], {**dict.fromkeys(access.PROVIDERS, MISSING), "codex": UNKNOWN})
+        self.assertEqual(report["providers"], {**dict.fromkeys(access.COMMANDS, MISSING), "codex": UNKNOWN})
 
     def test_clean_environment_and_blocked_arbitrary_commands(self):
         sensitive = ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "DEVIN_API_KEY",
@@ -201,9 +254,10 @@ class Readiness(unittest.TestCase):
                 if status and not access.WINDOWS:
                     self.assertEqual(env["USER"], env["LOGNAME"])
         with patch.object(access.subprocess, "Popen") as start:
-            for args in (("login",), ("auth", "login"), ("status", "--token"), ("exec",), ()):
+            for tool, args in (("codex", ("login",)), ("codex", ("auth", "login")), ("codex", ("status", "--token")),
+                               ("codex", ("exec",)), ("codex", ()), ("grok", ("login",)), ("grok", ("models", "status"))):
                 with self.assertRaises(access.Unavailable):
-                    access.run(self.root, "codex", args, folder, time.monotonic()+2)
+                    access.run(self.root, tool, args, folder, time.monotonic()+2)
             start.assert_not_called()
 
     def test_unreadable_path_entry_does_not_hide_later_executables(self):
@@ -270,7 +324,7 @@ class Readiness(unittest.TestCase):
     def test_windows_help_can_name_the_native_executable(self):
         with patch.object(access, "WINDOWS", True):
             self.stub("devin")
-            for name, expected in (("devin.exe", IN), ("other.exe", UNSUPPORTED)):
+            for name, expected in (("devin.exe", told("devin", IN)), ("other.exe", UNSUPPORTED)):
                 steps = [(0, VERSIONS["devin"]),
                          (0, f"Usage: {name} [OPTIONS]\nCommands:\n  auth  Sign in"),
                          (0, f"Usage: {name} auth <COMMAND>\nCommands:\n  status  Show status"),
@@ -289,10 +343,27 @@ class Readiness(unittest.TestCase):
             self.assertEqual(start.call_args.kwargs["stdin"], subprocess.DEVNULL)
             self.assertEqual(start.call_args.kwargs["stderr"], subprocess.STDOUT)
 
+    def test_extra_arguments_explain_how_to_get_the_report(self):
+        proc = subprocess.run([sys.executable, "-I", "-S", access.__file__, "PRIVATE"],
+                              stdin=subprocess.DEVNULL, capture_output=True, timeout=16)
+        self.assertEqual(proc.returncode, 2)
+        self.assertEqual(proc.stdout, b"")
+        self.assertIn(b"takes names of programs", proc.stderr)
+        self.assertNotIn(b"PRIVATE", proc.stderr)
+
     @unittest.skipIf(access.WINDOWS, "POSIX fake executable")
     def test_stdin_reader_runs_synthetic_commands_and_never_forwards_identity_or_rows(self):
         for tool, version in VERSIONS.items():
-            group = access.COMMANDS[tool][0]
+            group = STATUS[tool][0]
+            if tool == "grok":
+                self.stub(tool).write_text(f"""#!/bin/sh
+if [ "$1" = --version ]; then echo '{version}'
+elif [ "$1" = --help ]; then printf 'Usage: grok\\nCommands:\\n  models  List\\n'
+elif [ "$1" = models ] && [ "$2" = --help ]; then printf 'List\\n\\nUsage: grok models [OPTIONS]\\n'
+elif [ "$1" = models ] && [ "$#" = 1 ]; then echo 'You are not authenticated.'
+else exit 5; fi
+""")
+                continue
             if tool == "agy":
                 self.stub(tool).write_text(f"""#!/bin/sh
 if [ "$1" = --version ]; then echo '{version}'
@@ -322,5 +393,6 @@ elif [ "$1" = {group} ] && [ "$2" = status ] && [ "$#" = 2 ]; then
         self.assertNotIn(b"PRIVATE", proc.stdout)
         self.assertLess(len(proc.stdout), 2048)
         self.assertEqual(json.loads(proc.stdout)["providers"], {
-            **dict.fromkeys(access.PROVIDERS, MISSING), "codex": IN, "claude": IN, "devin": OUT, "agy": IN
+            **dict.fromkeys(access.COMMANDS, MISSING),
+            **{tool: told(tool, OUT if tool in ("devin", "grok") else IN) for tool in VERSIONS}
         })

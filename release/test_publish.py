@@ -1,6 +1,7 @@
 """A release states one version everywhere, and never the same one twice."""
 
 from datetime import datetime, timedelta, timezone
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -12,9 +13,15 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import changelog  # noqa: E402
 import publish  # noqa: E402
 
 OLD, NEW = "a" * 40, "b" * 40
+
+
+def git(repo, *argv, who="a"):
+    return subprocess.run(["git", "-c", f"user.name={who}", "-c", "user.email=a@localhost", *argv], cwd=repo,
+                          check=True, stdout=subprocess.PIPE, encoding="utf-8").stdout
 
 
 class PublishTests(unittest.TestCase):
@@ -22,20 +29,51 @@ class PublishTests(unittest.TestCase):
         room = tempfile.TemporaryDirectory()
         self.addCleanup(room.cleanup)
         self.root = Path(room.name)
-        for name in publish.VERSIONED:
+        for name in (*publish.VERSIONED, publish.WORKERS):
             (self.root / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(publish.ROOT / name, self.root / name)
+        # One that is on the list, unless a test says something else.
+        (self.root / "adapters").mkdir()
+        for name in publish.SENT:
+            self.work("print(1)", name)
         (self.root / publish.SITE).parent.mkdir()
         (self.root / publish.SITE).write_text("{}", encoding="utf-8")
+        (self.root / publish.FORMULA).parent.mkdir()
         self.now = publish.version(self.root)
+        # The real one can have an entry for the next version already.
+        (self.root / publish.CHANGELOG).write_text(
+            f"# Changelog\n\n## v{self.now} (2026-01-02)\n\nNew.\n\n## v0.0.1 (2026-01-01)\n\nOld.\n", encoding="utf-8")
         self.did, self.tags, self.head = [], {}, NEW
         self.local_tags = {}
         self.rows, self.merges, self.out, self.building = [], [], [], None
         self.stop = self.refused = None
+        self.missed = False
         self.since = "src/main.rs"
-        # The website knows the last release, unless a test says something else.
-        with patch.multiple(publish, ROOT=self.root, commit=lambda title, files, change: change()):
+        # The website and Homebrew know the last release, unless a test says something else.
+        with patch.multiple(publish, ROOT=self.root, commit=lambda title, files, change: change(),
+                            checksums=self.sums):
             publish.website(self.draft(f"v{self.now}", False))
+            publish.formula(self.draft(f"v{self.now}", False))
+            publish.state(f"v{self.now}", "")
+
+    def sums(self, tag):
+        found = {}
+        for target in publish.PLATFORMS:
+            for name in publish.names(tag, target):
+                found[name] = hashlib.sha256(name.encode()).hexdigest()
+        found["SHA256SUMS"] = hashlib.sha256(tag.encode()).hexdigest()
+        return found
+
+    def brew(self):
+        return (self.root / publish.FORMULA).read_text(encoding="utf-8")
+
+    def work(self, text, name="PREVIOUS"):
+        (self.root / publish.SENT[name]).write_text(f"{text}  # {name}", encoding="utf-8")
+
+    def workers(self, name="PREVIOUS"):
+        """The newest on the list of those that Spool replaces on other computers."""
+        lines = (self.root / publish.WORKERS).read_text(encoding="utf-8").splitlines()
+        return lines[lines.index(f"const {name}: &[&str] = &[") + 1:][:3]
 
     def test_one_version_is_written_everywhere(self):
         kept = {n: (self.root / n).read_text().splitlines() for n in publish.VERSIONED}
@@ -58,7 +96,10 @@ class PublishTests(unittest.TestCase):
     def site(self):
         return json.loads((self.root / publish.SITE).read_text(encoding="utf-8"))
 
-    def run_all(self, checks="success", every=0):
+    def changelog(self, tag):
+        return changelog.find((self.root / publish.CHANGELOG).read_text(encoding="utf-8"), tag)
+
+    def run_all(self, checks="success", every=0, given=None):
         def run(*argv, timeout=60):
             self.did.append(" ".join(argv))
             if argv[1] == "rev-parse" and argv[-1].endswith("^{commit}"):
@@ -100,19 +141,26 @@ class PublishTests(unittest.TestCase):
             if route.startswith("/releases"):
                 return self.rows
             begun = any("workflow run" in d for d in self.did)
+            if "status=completed" in route:
+                stopped = dict(conclusion="cancelled", html_url="u")
+                return dict(workflow_runs=[stopped, dict(conclusion=checks, html_url="u")])
+            if begun and self.missed:
+                return dict(workflow_runs=[])
             if self.building and OLD in route:
                 return dict(workflow_runs=[dict(id=1 + begun, html_url="u", **self.building)])
             made = "ci.yml" in route or begun
             return dict(workflow_runs=[dict(id=1 + made, status="completed", conclusion=checks, html_url="u")] if made else [])
 
-        def edit(argv, **_):
+        def edit(argv, input, **_):
+            self.page = input.decode()
             self.out.append(argv[3])
             row = next(r for r in self.rows if r["tag_name"] == argv[3])
             row.update(draft=False, published_at=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
 
-        with patch.multiple(publish, ROOT=self.root, run=run, api=api, say=lambda _: None), \
+        with patch.multiple(publish, ROOT=self.root, run=run, api=api, say=lambda _: None,
+                            checksums=self.sums), \
                 patch.object(publish.subprocess, "run", side_effect=edit) as edited:
-            publish.publish(None, every)
+            publish.publish(given, every)
         return edited.call_args[0][0] if edited.called else None
 
     def test_a_new_version_is_checked_tagged_built_and_published(self):
@@ -123,10 +171,45 @@ class PublishTests(unittest.TestCase):
                  for part in ("git tag", "git push", "gh workflow run")]
         self.assertEqual(order, sorted(order))
 
-    def test_a_merge_while_the_checks_run_is_taken_along(self):
+    def test_a_build_begins_before_the_checks_have_ended(self):
+        with patch.object(publish, "wait", side_effect=publish.ReleaseError("the packages and the checks ended")) as wait:
+            with self.assertRaisesRegex(publish.ReleaseError, "ended"):
+                self.run_all()
+        self.assertEqual(wait.call_count, 1)
+        self.assertTrue(any("gh workflow run" in d for d in self.did))
+
+    def test_a_build_that_github_began_from_a_newer_commit_is_not_waited_for(self):
+        self.missed = True
+        with patch.object(publish.time, "sleep"), self.assertRaisesRegex(publish.ReleaseError, "Run this again"):
+            self.run_all()
+        self.assertEqual(self.out, [])
+
+    def test_a_merge_before_the_tag_is_taken_along(self):
         self.merges = [NEW, OLD]
         self.assertEqual(self.run_all()[3], f"v{self.now}")
         self.assertEqual([d for d in self.did if "git tag -m" in d], [f"git tag -m Spool v{self.now} v{self.now} {OLD}"])
+
+    def test_a_release_lists_its_worker_and_its_fence_once(self):
+        """Later versions replace them on other computers, and no change in between has to say so."""
+        self.rows, self.tags = [self.draft(f"v{self.now}", False)], {f"v{self.now}": OLD}
+        after, now = f"v{publish.successor(self.now)}", {}
+        for name in publish.SENT:
+            two = hashlib.sha256(f"print(2)  # {name}".encode()).hexdigest()
+            now[name] = [f'    "{two}", // {after}', *self.workers(name)[:2]]
+            self.work("print(2)", name)
+        self.assertEqual(self.run_all()[3], after)
+        self.assertEqual({name: self.workers(name) for name in now}, now)
+        self.assertTrue(any(d.startswith("git commit") and publish.WORKERS in d for d in self.did))
+        with patch.object(publish, "ROOT", self.root):
+            publish.state(after, "")
+        self.assertEqual({name: self.workers(name) for name in now}, now)
+
+    def test_a_worker_that_came_in_before_the_tag_is_listed_too(self):
+        said = self.changelog(f"v{self.now}")
+        self.work("print(2)")
+        self.assertEqual(self.run_all()[3], f"v{self.now}")
+        self.assertIn(hashlib.sha256(b"print(2)  # PREVIOUS").hexdigest(), self.workers()[0])
+        self.assertEqual(self.changelog(f"v{self.now}"), said)
 
     def test_a_version_that_is_taken_moves_on(self):
         self.rows, self.tags = [self.draft(f"v{self.now}", False)], {f"v{self.now}": OLD}
@@ -153,8 +236,9 @@ class PublishTests(unittest.TestCase):
         self.assertIsNone(self.run_all())
         self.assertFalse([d for d in self.did if "push" in d or "workflow" in d])
         self.rows, self.tags = [], {}
-        with self.assertRaisesRegex(publish.ReleaseError, "the checks on main ended with failure"):
+        with self.assertRaisesRegex(publish.ReleaseError, "main is red: u"):
             self.run_all("failure")
+        self.assertIsNone(self.run_all("failure", every=24))
         self.assertFalse([d for d in self.did if "git tag" in d])
 
     def test_the_list_of_releases_is_read_once_when_nothing_is_new(self):
@@ -170,19 +254,21 @@ class PublishTests(unittest.TestCase):
             self.rows[0]["published_at"] = out.strftime("%Y-%m-%dT%H:%M:%SZ")
             self.assertEqual(self.run_all(every=24) is not None, published)
 
-    def test_a_release_by_another_run_during_the_checks_is_not_followed_at_once(self):
+    def test_a_release_by_another_run_meanwhile_is_not_followed_at_once(self):
         tag, after = f"v{self.now}", f"v{publish.successor(self.now)}"
         self.rows, self.tags = [self.draft(tag, False)], {tag: OLD}
         now = datetime.now(timezone.utc)
         self.rows[0]["published_at"] = (now - timedelta(hours=25)).strftime("%Y-%m-%dT%H:%M:%SZ")
-        self.merges = [NEW, "d" * 40]
+        self.merges = [NEW, NEW, "d" * 40]
+        commit = publish.commit
 
-        def wait(*_):
+        def meanwhile(*args):
             self.tags[after] = "c" * 40
             self.rows.insert(0, self.draft(after, False))
             self.rows[0]["published_at"] = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+            return commit(*args)
 
-        with patch.object(publish, "wait", wait):
+        with patch.object(publish, "commit", meanwhile):
             self.run_all(every=24)
         self.assertEqual(self.out, [])
         self.assertFalse([d for d in self.did if "git tag" in d or "gh workflow run" in d])
@@ -220,7 +306,7 @@ class PublishTests(unittest.TestCase):
         self.assertFalse([d for d in self.did if "workflow" in d or "git tag" in d])
 
     def test_a_stop_before_the_commit_puts_every_version_back(self):
-        original = {name: (self.root / name).read_bytes() for name in publish.VERSIONED}
+        original = {name: (self.root / name).read_bytes() for name in (*publish.VERSIONED, publish.CHANGELOG)}
         self.rows, self.tags = [self.draft(f"v{self.now}", False)], {f"v{self.now}": OLD}
         for self.stop in (publish.ReleaseError("git commit failed"), KeyboardInterrupt()):
             with self.assertRaises(type(self.stop)):
@@ -253,10 +339,18 @@ class PublishTests(unittest.TestCase):
                          {target: f"https://example.com/v{new}/{publish.names(f'v{new}', target)[1]}"
                           for target in publish.PLATFORMS})
         # Last of all, on the newest main, and under a name that the list of changes leaves out.
-        self.assertEqual([d for d in self.did if d.startswith(("git fetch --quiet --tags", "git commit", "git push"))][-3:],
+        self.assertEqual([d for d in self.did if d.startswith(("git fetch --quiet --tags", "git commit", "git push"))][-5:],
                          ["git fetch --quiet --tags origin main",
                           f"git commit --quiet -m Spool v{new} on the website -- {publish.SITE}",
+                          "git push --quiet origin HEAD:main",
+                          f"git commit --quiet -m Spool v{new} in Homebrew -- {publish.FORMULA}",
                           "git push --quiet origin HEAD:main"])
+        text = self.brew()
+        self.assertIn(f"v{new}", text)
+        for target in (t for _, _, t in publish.BREW):
+            name = publish.names(f"v{new}", target)[0]
+            self.assertIn(self.sums(f"v{new}")[name], text)
+            self.assertIn(name, text)
 
     def test_a_website_that_was_cut_off_is_finished_by_the_next_run(self):
         new = publish.successor(self.now)
@@ -272,33 +366,33 @@ class PublishTests(unittest.TestCase):
             self.did.clear()
             self.assertIsNone(self.run_all(every=24))
             self.assertEqual(self.site()["version"], new)
-            self.assertEqual(len([d for d in self.did if "git commit" in d]), commits)
+            self.assertEqual(self.brew(), publish.formula_text(f"v{new}", self.sums(f"v{new}")))
+            self.assertEqual(len([d for d in self.did if "git commit" in d]), commits * 2)
 
     def test_the_new_website_alone_is_not_released(self):
         self.rows, self.tags, self.since = [self.draft(f"v{self.now}", False)], {f"v{self.now}": OLD}, ""
         self.assertIsNone(self.run_all())
         looked = next(d for d in self.did if d.startswith("git diff")).replace(NEW, "HEAD").split()
+        self.assertIn(f":!{publish.FORMULA}", looked)
         repo = self.root / "repo"
-
-        def git(*argv):
-            return subprocess.run(["git", "-c", "user.name=a", "-c", "user.email=a@localhost", *argv], cwd=repo,
-                                  check=True, stdout=subprocess.PIPE, encoding="utf-8").stdout
-
         (repo / publish.SITE).parent.mkdir(parents=True)
-        git("init", "--quiet")
+        git(repo, "init", "--quiet")
         for name, found in (("README.md", None), (publish.SITE, ""), ("site/index.html", "site/index.html\n")):
             (repo / name).write_text("new")
-            git("add", ".")
-            git("commit", "--quiet", "-m", name)
+            git(repo, "add", ".")
+            git(repo, "commit", "--quiet", "-m", name)
             if found is None:
-                git("tag", f"v{self.now}")
+                git(repo, "tag", f"v{self.now}")
             else:
-                self.assertEqual(git(*looked[1:]), found)
+                self.assertEqual(git(repo, *looked[1:]), found)
 
     def test_a_release_without_every_package_leaves_the_website_as_it_is(self):
         before = self.site()
         self.rows, self.tags = [self.draft("v9.8.7", False)], {"v9.8.7": NEW}
         self.rows[0]["assets"].pop(1)
+        with patch.multiple(publish, ROOT=self.root, commit=lambda title, files, change: change(),
+                            checksums=self.sums):
+            publish.formula(self.draft("v9.8.7", False))
         self.assertIsNone(self.run_all())
         self.assertEqual(self.site(), before)
 
@@ -327,22 +421,176 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(self.run_all()[3], f"v{self.now}")
         self.assertEqual(self.local_tags, {f"v{self.now}": OLD})
 
-    def test_a_tag_that_another_run_pushed_during_the_checks_is_not_replaced(self):
+    def test_a_tag_that_another_run_pushed_meanwhile_is_not_replaced(self):
         tag = f"v{self.now}"
-        self.local_tags = {tag: OLD}
-        with patch.object(publish, "wait", lambda *_: self.tags.update({tag: OLD})):
+        self.local_tags, red = {tag: OLD}, publish.red
+        with patch.object(publish, "red", lambda: self.tags.update({tag: OLD}) or red()):
             with self.assertRaisesRegex(publish.ReleaseError, "Another run put"):
                 self.run_all()
         self.assertFalse([d for d in self.did if "git tag -m" in d or "git push" in d])
 
-    def test_a_commit_title_is_only_text_on_the_release_page(self):
-        log = "Thank `@someone` ![x](https://example.com/x.png)\nSpool v1.0.0\nFix a typo"
-        with patch.object(publish, "run", return_value=log):
-            self.assertEqual(publish.notes("v1.0.1", "v1.0.0", None).splitlines()[2:],
-                             ["- `Thank '@someone' ![x](https://example.com/x.png)`", "- `Fix a typo`"])
-        # One that is cut off at the limit is still closed.
-        with patch.object(publish, "run", return_value="a" * 19990 + "\n@someone did this"):
-            self.assertEqual(publish.notes("v1.0.1", "v1.0.0", None).splitlines()[-1], "- `@someone `")
+    def test_what_is_new_is_in_the_source_before_the_tag_and_then_on_the_page(self):
+        self.rows, self.tags = [self.draft(f"v{self.now}", False)], {f"v{self.now}": OLD}
+        new = f"v{publish.successor(self.now)}"
+        text = "It is better.\n\n### New\n\n- **More.** [See](docs/queue.md) [aaaaaaaa]\n"
+        with patch.object(publish, "written", return_value=text):
+            self.run_all()
+        link = f"https://github.com/ashlrai/spool/blob/{new}/docs/queue.md"
+        self.assertEqual(self.changelog(new), f"It is better.\n\n### New\n\n- **More.** [See]({link})")
+        # The commit keeps what each point rests on, and up to where the entry goes.
+        made = next(d for d in self.did if d.startswith("git commit"))
+        self.assertIn(f"-m Spool {new}\n\n{text}\nChanges-Until: {NEW} -- Cargo.toml ", made)
+        self.assertTrue(made.endswith(f" {publish.CHANGELOG}"))
+        self.assertLess(self.did.index(made), next(i for i, d in enumerate(self.did) if d.startswith("git tag -m")))
+        self.assertIn(f" into one team. It is better.\n\n## Get it\n", self.page)
+        self.assertIn(f"\n\n## New\n\n- **More.** [See]({link})\n\n", self.page)
+        self.assertTrue(self.page.endswith("\n\n---\n\nBuilt."))
+        for target in publish.PLATFORMS:
+            for name in publish.names(new, target):
+                self.assertIn(f"](https://github.com/ashlrai/spool/releases/download/{new}/{name})", self.page)
+
+    def test_an_entry_by_hand_and_own_words_need_no_agent(self):
+        tag, path = f"v{publish.successor(self.now)}", self.root / publish.CHANGELOG
+        original = path.read_text(encoding="utf-8")
+        with patch.object(publish, "written", side_effect=AssertionError("asked an agent")):
+            for before, given, after in ((changelog.add(original, tag, "2030-01-01", "By hand."), "Not this.", "By hand."),
+                                         (original, "See [this](docs/queue.md).",
+                                          f"See [this](https://github.com/ashlrai/spool/blob/{tag}/docs/queue.md).")):
+                path.write_text(before, encoding="utf-8")
+                self.head, self.did, self.local_tags = NEW, [], {}
+                self.rows, self.tags = [self.draft(f"v{self.now}", False)], {f"v{self.now}": OLD}
+                for name in publish.VERSIONED:
+                    shutil.copy(publish.ROOT / name, self.root / name)
+                self.run_all(given=given)
+                self.assertEqual(self.changelog(tag), after)
+                self.assertEqual(path.read_text(encoding="utf-8").count(f"## {tag} ("), 1)
+                self.assertEqual(publish.version(self.root), tag[1:])
+
+    def test_a_version_that_somebody_raised_gets_its_entry_too(self):
+        path = self.root / publish.CHANGELOG
+        head, _, older = path.read_text(encoding="utf-8").split("\n## v", 2)
+        path.write_text(f"{head}\n## v{older}", encoding="utf-8")
+        self.rows = [self.draft("v0.0.1", False)]
+        self.run_all()
+        self.assertTrue(self.changelog(f"v{self.now}").startswith("What changed since v0.0.1, in the words of those who"))
+        self.assertEqual(publish.version(self.root), self.now)
+        self.assertEqual(self.out, [f"v{self.now}"])
+        # Now it is there, and nothing has to be committed.
+        self.rows, self.tags, self.local_tags, self.did = [self.draft("v0.0.1", False)], {}, {}, []
+        self.run_all()
+        self.assertFalse([d for d in self.did if f"-m Spool v{self.now}\n" in d])
+
+    def test_a_pull_request_is_one_change_and_each_of_the_loop_too(self):
+        repo, pulls = self.root / "repo", []
+        repo.mkdir()
+        git(repo, "init", "--quiet", "-b", "main")
+
+        def commit(message, who="a"):
+            git(repo, "commit", "--quiet", "--allow-empty", "-m", message, who=who)
+            return git(repo, "rev-parse", "HEAD").strip()
+
+        def merge(title, body, *commits, stranger=False):
+            git(repo, "checkout", "--quiet", "-b", "branch")
+            made = [commit(*one) for one in commits]
+            git(repo, "checkout", "--quiet", "main")
+            git(repo, "merge", "--quiet", "--no-ff", "-m", "Merge pull request", "-m", title, "branch")
+            git(repo, "branch", "--quiet", "-D", "branch")
+            sha = git(repo, "rev-parse", "HEAD").strip()
+            pulls.append(dict(mergeCommit=dict(oid=sha), title=title, body=body, isCrossRepository=stranger))
+            return sha[:8], [one[:8] for one in made]
+
+        def run(*argv, **_):
+            return json.dumps(pulls) if argv[0] == "gh" else git(repo, *argv[1:]).strip()
+
+        commit("Before")
+        git(repo, "tag", "v0.1.0")
+        old, _ = merge("Old", "It is old.", ("WIP old",))
+        one, _ = merge("Show it", "People see it.\n\n\U0001f916 Made with a tool", ("WIP a",), ("WIP b",))
+        loop, (first, second, repair) = merge(
+            "Fix it and 1 more", "Both.\n\n<!-- added by a tool -->", ("Fix it\n\nIt broke.\n\nReviewed by b: good", "Spool"),
+            ("Fix that\n\nSpool-Job: 1", "Spool"), ("Repair a test",))
+        _, (theirs,) = merge("Look here", "Changed after the merge.", ("Add a line\n\nAs it was.",), stranger=True)
+        direct = commit("Go straight to main")[:8]
+        commit("Spool v0.1.1 on the website")
+        with patch.object(publish, "run", run):
+            sent, own = publish.merged("v0.1.0")
+            self.assertEqual([tuple(change.values()) for change in sent], [
+                (direct, "Go straight to main", ""), (theirs, "Add a line", "As it was."),
+                (loop, "Fix it and 1 more", "Both."), (one, "Show it", "People see it."), (old, "Old", "It is old.")])
+            self.assertEqual([tuple(change.values()) for change in own],
+                             [(second, "Fix that", ""), (first, "Fix it", "It broke.")])
+            # What was released after its entry was written stands in the next one.
+            (repo / publish.CHANGELOG).write_text("## v0.1.0 (2026-01-01)\n")
+            git(repo, "add", ".")
+            git(repo, "commit", "--quiet", "-m", f"Spool v0.1.0\n\nIt works.\n\nChanges-Until: {old}")
+            with patch.object(publish, "written", return_value=None) as asked:
+                text = publish.entry("v0.1.1", "v0.1.0")
+            self.assertEqual([change["title"] for change in asked.call_args[0][1]],
+                             [change["title"] for change in sent[:-1] + own])
+            self.assertIn("### Changed\n\n- `Go straight to main`\n", text)
+            self.assertTrue(text.endswith("\n\nSpool made 2 of the changes since v0.1.0 by itself."))
+
+    def test_a_release_waits_a_few_minutes_for_an_agent_and_no_longer(self):
+        asked, states = [], []
+
+        def run(*argv, **_):
+            asked.append(argv)
+            if argv[1] == "factories":
+                return json.dumps({"factories": self.factories})
+            if "add" in argv:
+                room = Path(argv[5]).parent
+                self.files = {path.name: path.read_text(encoding="utf-8") for path in room.iterdir()}
+            if "patch" in argv:
+                return '{"edits": {"entry.md": "Better."}}'
+            return json.dumps({"status": states.pop(0) if len(states) > 1 else states[0]} if states else {})
+
+        def written(*then, factories=(("/one", "resting"), ("/two", "working")),
+                    changes=({"commit": "1" * 8, "title": "One", "text": ""},)):
+            self.factories = [dict(pool=f"{folder}/pool.json", state=state) for folder, state in factories]
+            asked.clear()
+            states[:] = then
+            now = iter(range(0, 10_000, 30))
+            with patch.object(publish, "run", run), patch.object(publish, "say"), \
+                    patch.object(publish.time, "sleep"), patch.object(publish.time, "monotonic", lambda: next(now)):
+                return publish.written("v0.1.0", list(changes))
+
+        self.assertEqual(written({}, "queued", "running", "paused", "verified"), "Better.")
+        # The factory at work gets it, ahead of all others.
+        self.assertEqual({argv[2] for argv in asked[1:]}, {"/two/pool.json"})
+        self.assertIn(("--priority", "255"), [argv[-2:] for argv in asked])
+        mission = json.loads(self.files.pop("mission.json"))
+        self.assertEqual(set(mission["files"]), set(self.files))
+        self.assertEqual((mission["writable"], self.files["entry.md"]), (["entry.md"], ""))
+        self.assertIn('"title": "One"', self.files["changes.json"])
+        self.assertEqual(self.files["before.md"].count("\n## v"), 2)
+        self.assertIn("queue", json.loads(self.files["pages.json"]))
+        # Many changes say less each, so that one request holds them.
+        self.assertEqual(written({}, "verified", changes=[{"commit": "1" * 8, "title": "One", "text": "a" * 1500}] * 3000), "Better.")
+        self.assertTrue(80_000 < len(self.files["changes.json"]) < 120_000, len(self.files["changes.json"]))
+        for states_ in ({}, "failed"), ({}, "running", "held"), ({}, "blocked"):
+            self.assertIsNone(written(*states_))
+            self.assertFalse([argv for argv in asked if "cancel" in argv])
+        self.assertIsNone(written({}, "queued"))
+        self.assertIn("cancel", asked[-1])
+        self.assertLess(len(asked), 2 * publish.PATIENCE + 5)
+        self.assertIsNone(written(factories=[("/one", "resting")]))
+        self.assertEqual(len(asked), 1)
+        # If several work, it is the one that this checkout belongs to.
+        around = str(publish.ROOT.parent)
+        self.assertEqual(written({}, "verified", factories=[(name, "working") for name in ("/one", around, "/two")]), "Better.")
+        self.assertEqual({argv[2] for argv in asked[1:]}, {f"{around}/pool.json"})
+
+    def test_a_lost_answer_does_not_end_the_wait_but_many_in_a_row_do(self):
+        row = dict(status="completed", conclusion="success", html_url="u")
+        lost = publish.ReleaseError("gh api failed")
+        with patch.object(publish, "say"), patch.object(publish.time, "sleep"), \
+                patch.object(publish, "newest", side_effect=[lost, None, row]) as look:
+            self.assertEqual(publish.wait("the checks", look, 90), row)
+            look.reset_mock()
+            look.side_effect = lost
+            with self.assertRaisesRegex(publish.ReleaseError, "gh api failed"):
+                publish.wait("the checks", look, 90)
+            self.assertEqual(look.call_count, 15)
 
     def test_a_write_that_stops_puts_every_version_back(self):
         original = {name: (self.root / name).read_text(encoding="utf-8") for name in publish.VERSIONED}
@@ -361,6 +609,42 @@ class PublishTests(unittest.TestCase):
                 publish.bump(self.root, "9.8.7")
         for name, text in original.items():
             self.assertEqual((self.root / name).read_text(encoding="utf-8"), text, name)
+
+    def test_homebrew_gets_the_version_and_four_checksums_after_the_release(self):
+        before = self.brew()
+        self.assertIn(f"v{self.now}", before)
+        self.rows, self.tags = [self.draft(f"v{self.now}", False)], {f"v{self.now}": OLD}
+        done = self.run_all()
+        tag = done[3]
+        self.assertNotEqual(self.brew(), before)
+        self.assertEqual(self.brew(), publish.formula_text(tag, self.sums(tag)))
+        # The checksums are read only after the packages exist.
+        published = next(i for i, d in enumerate(self.did) if "git commit" in d and "Homebrew" in d)
+        drafted = next(i for i, d in enumerate(self.did) if "gh workflow run" in d)
+        self.assertLess(drafted, published)
+
+    def test_a_formula_that_was_cut_off_is_finished_by_the_next_run(self):
+        new = publish.successor(self.now)
+        self.rows, self.tags = [self.draft(f"v{new}", False)], {f"v{new}": NEW}
+        with patch.multiple(publish, ROOT=self.root, commit=lambda title, files, change: change(),
+                            checksums=self.sums):
+            publish.website(self.rows[0])
+        self.refused = publish.ReleaseError("git push failed")
+        with self.assertRaisesRegex(publish.ReleaseError, "git push failed"):
+            self.run_all(every=24)
+        self.assertEqual(self.head, NEW)
+        (self.root / publish.FORMULA).write_text("class Spool < Formula\nend\n", encoding="utf-8")
+        self.refused, self.since = None, ""
+        for commits in (1, 0):
+            self.did.clear()
+            self.assertIsNone(self.run_all(every=24))
+            self.assertEqual(self.brew(), publish.formula_text(f"v{new}", self.sums(f"v{new}")))
+            self.assertEqual(len([d for d in self.did if "git commit" in d and "Homebrew" in d]), commits)
+
+    def test_raising_the_version_leaves_the_formula_until_the_packages_exist(self):
+        kept = self.brew()
+        publish.bump(self.root, "9.8.7")
+        self.assertEqual(self.brew(), kept)
 
 
 if __name__ == "__main__":

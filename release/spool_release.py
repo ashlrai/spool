@@ -1,6 +1,7 @@
 """Build and verify Spool release assets. Only 'draft' can create a GitHub draft."""
 
 import argparse
+import gzip
 import hashlib
 import io
 import json
@@ -12,6 +13,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import tomllib
 import zipfile
 
@@ -36,8 +38,8 @@ PLATFORMS = {
     "aarch64-pc-windows-msvc": ("nsis", "-setup.exe"),
 }
 # Keep these names aligned with ci.yml. A successful workflow may contain skipped jobs.
-REQUIRED_CI = {"macOS"} | {f"{where} {part}" for where, parts in (("Linux", 4), ("Interface", 5), ("Windows", 3))
-                          for part in range(1, parts + 1)}
+REQUIRED_CI = {f"{where} {part}" for where, parts in (("Linux", 4), ("macOS", 2), ("Interface", 5), ("Windows", 4))
+               for part in range(1, parts + 1)}
 # Named as Tauri reads them, except the last one, which Tauri wants as a file.
 # docs/signing.md says where each comes from.
 SECRETS = ("APPLE_CERTIFICATE", "APPLE_CERTIFICATE_PASSWORD", "APPLE_API_ISSUER", "APPLE_API_KEY",
@@ -45,6 +47,10 @@ SECRETS = ("APPLE_CERTIFICATE", "APPLE_CERTIFICATE_PASSWORD", "APPLE_API_ISSUER"
 
 
 class ReleaseError(Exception):
+    pass
+
+
+class Unfinished(ReleaseError):
     pass
 
 
@@ -135,8 +141,8 @@ def check_ci(sha):
             and latest["head_repository"]["id"] == REPO_ID and latest["head_branch"] == "main"
             and latest["head_sha"] == sha,
             f"No matching Verify main push run found for {sha}.")
-    require(latest["status"] == "completed",
-            f"Wait for the latest Verify main push run to finish on {sha}.")
+    if latest["status"] != "completed":
+        raise Unfinished(f"The latest Verify main push run on {sha} has not finished.")
     require(latest["conclusion"] == "success",
             f"The latest Verify main push run on {sha} ended with {latest['conclusion']}. "
             "Fix or rerun it before retrying.")
@@ -147,9 +153,29 @@ def check_ci(sha):
             "Incomplete or ambiguous Verify job list.")
     passed = {j["name"] for j in jobs["jobs"]
               if j["head_sha"] == sha and j["status"] == "completed" and j["conclusion"] == "success"}
-    missing = REQUIRED_CI - passed
-    require(not missing, "Missing successful checks: " + ", ".join(sorted(missing)))
+    bad = [j["name"] for j in jobs["jobs"]
+           if j["head_sha"] == sha and (j["status"] != "completed" or j["conclusion"] not in ("success", "skipped"))]
+    if "Verified" in job_names:
+        require("Verified" in passed and not bad,
+                "Missing successful checks: " + ", ".join(sorted({"Verified"} - passed) + sorted(bad)))
+        mac_missing = {name for name in REQUIRED_CI if name.startswith("macOS ")} - passed
+        require(not mac_missing, "Missing successful checks: " + ", ".join(sorted(mac_missing)))
+    else:
+        missing = REQUIRED_CI - passed
+        require(not missing, "Missing successful checks: " + ", ".join(sorted(missing)))
     print(f"Verified CI run {latest['id']} for {sha}")
+
+
+def wait_ci(sha, minutes=40):
+    """The packages are built while the checks run. Without all of them green there is no draft."""
+    end = time.monotonic() + minutes * 60
+    while True:
+        try:
+            return check_ci(sha)
+        except Unfinished:
+            if time.monotonic() > end:
+                raise
+        time.sleep(20)
 
 
 def release_ids(tag):
@@ -164,7 +190,6 @@ def gate(tag, sha):
     repo = api()
     require(repo["id"] == REPO_ID and repo["full_name"] == REPO and not repo["private"]
             and repo["default_branch"] == "main", "Unexpected repository or default branch.")
-    check_ci(sha)
     check_tag(tag, sha)
     require(not release_ids(tag), f"A release or draft already exists for {tag}. Review it in GitHub.")
 
@@ -174,6 +199,18 @@ def names(tag, target):
     kind, suffix = PLATFORMS[target]
     exe = ".exe" if kind == "nsis" else ""
     return f"spool-{tag}-{target}{exe}", f"Spool-{tag}-{target}{suffix}"
+
+
+def compressed_name(tag, target):
+    if target.endswith("-unknown-linux-gnu"):
+        return names(tag, target)[0] + ".gz"
+    return None
+
+
+def asset_names(tag, target):
+    cli, desktop = names(tag, target)
+    compressed = compressed_name(tag, target)
+    return (cli, desktop, compressed) if compressed else (cli, desktop)
 
 
 def source_name(tag):
@@ -294,6 +331,15 @@ def stage(tag, target, native, engine, output):
     require(run(binary, "--version") == f"spool {version_for(tag)}", "Standalone CLI version mismatch.")
     run(sys.executable, "-I", "-S", "-O", ROOT / "tests/platform_smoke.py", binary, timeout=300)
     require(digest(binary) == original, "Standalone CLI changed during the smoke test.")
+    compressed = compressed_name(tag, target)
+    if compressed:
+        packed = output / compressed
+        with packed.open("wb") as stream:
+            with gzip.GzipFile(fileobj=stream, mode="wb", filename="", mtime=0, compresslevel=1) as archive:
+                with binary.open("rb") as source:
+                    shutil.copyfileobj(source, archive)
+        require(hashlib.sha256(gzip.decompress(packed.read_bytes())).hexdigest() == original,
+                "Compressed standalone CLI changed while staging.")
     print(f"Checked {cli} and {desktop}")
 
 
@@ -305,7 +351,7 @@ def assemble(tag, sha, platforms, output):
     checks = {}
     for target in [*PLATFORMS, "source"]:
         folder = platforms / f"spool-release-{target}"
-        expected = (source_name(tag),) if target == "source" else names(tag, target)
+        expected = (source_name(tag),) if target == "source" else asset_names(tag, target)
         require(folder.is_dir() and not folder.is_symlink()
                 and {p.name for p in folder.iterdir()} == set(expected),
                 f"Unexpected or missing {target} assets.")
@@ -366,6 +412,7 @@ def draft(tag, sha, target):
     # Use only the current run's bundle. No indexing delay or fallback to older attestations.
     for asset in assets:
         verify_asset(asset, bundle, sha, expected[asset.name])
+    wait_ci(sha)
     gate(tag, sha)
     require(all(digest(output / name) == checksum for name, checksum in expected.items()),
             "Staged bytes changed after verification.")

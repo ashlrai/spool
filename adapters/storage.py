@@ -168,6 +168,16 @@ def hold(path):
     return handle
 
 
+def patiently(act, *paths):
+    """Windows refuses while a virus scanner reads a new file in there, which is over in a moment."""
+    for pause in (0.1, 0.4, 1) if WINDOWS else ():
+        try:
+            return act(*paths)
+        except PermissionError:
+            time.sleep(pause)
+    return act(*paths)
+
+
 def clear(top):
     if not os.path.isdir(top):
         return os.unlink(top)
@@ -188,7 +198,7 @@ def clear(top):
                 inner[:] = [name for name in inner if ours(os.lstat(os.path.join(path, name)))]
                 for name in files if WINDOWS else ():
                     os.chmod(os.path.join(path, name), 0o600)
-            shutil.rmtree(item.path)
+            patiently(shutil.rmtree, item.path)
     os.rmdir(top)
 
 
@@ -218,7 +228,8 @@ class Storage:
         top = os.lstat(path)
         if not ours(top):
             raise PermissionError(path)
-        row.key, row.locks = key(top), []
+        # A lock is kept as what follows the folder's own path, which changes when it moves.
+        row.key, row.locks = key(top), [".lock"] * row.build
         row.bytes = top.st_size if WINDOWS else top.st_blocks * 512
         # Moving it changes this time of its own entry, and of no other.
         row.used = top.st_mtime if moved else max(top.st_mtime, top.st_ctime)
@@ -238,7 +249,7 @@ class Storage:
                     if folder and ours(s):
                         stack.append(item.path)
                     if not folder and LOCK.fullmatch(item.name):
-                        row.locks.append(os.path.relpath(item.path, path))
+                        row.locks.append(item.path[len(path):])
                     if row.kind == "caches":
                         # Somebody works in a checkout there, and that is no cache.
                         row.active = row.active or item.name == ".git"
@@ -261,17 +272,13 @@ class Storage:
             return None
         except OSError:
             return None
-        for path in [] if row.active or row.stays else self.locks(row, row.path):
+        for lock in [] if row.active or row.stays else row.locks:
             try:
-                os.close(hold(path))
+                os.close(hold(row.path + lock))
             except OSError:
                 row.active = True
         row.idle = not row.stays and not row.active and time.time() - row.used >= row.quiet
         return row
-
-    @staticmethod
-    def locks(row, path):
-        return [path + ".lock"] * row.build + [os.path.join(path, name) for name in row.locks]
 
     def work(self):
         """Folders made for one program. The lock of one is free when its maker is gone."""
@@ -388,13 +395,13 @@ class Storage:
                 return 0
             if key(os.lstat(name)) != row.key:
                 return 0
-            for path in self.locks(row, name):
-                held.append(hold(path))
+            for lock in row.locks:
+                held.append(hold(name + lock))
             while WINDOWS and len(held) > row.build:
                 os.close(held.pop())  # It moves no folder with an open file in it.
             if row.build and os.path.lexists(name + ".json"):
                 os.unlink(name + ".json")
-            os.rename(name, aside)
+            patiently(os.rename, name, aside)
             try:
                 self.measure(row, aside, opened(), moved=True)
                 if row.active or row.key != was[0] or row.used > was[1] or not row.fits(aside):

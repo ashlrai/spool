@@ -5,7 +5,9 @@ and Anthropic. Spool can read those pages in the Chrome where you are signed in.
 takes the numbers on the page and leaves passwords, cookies, messages and network
 traffic alone.
 
-Say what to read in `browser.json`, next to `pool.json`:
+Say what to read in `browser.json`, next to `pool.json`. The following is a new-pool
+example; if you already made a pool, use its folder and its configured window names
+instead of creating it again:
 
 ```sh
 spool init my-pool --track grok,openai,anthropic

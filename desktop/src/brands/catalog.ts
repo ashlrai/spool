@@ -1,11 +1,15 @@
+import agents from '../../../adapters/agents.json' with { type: 'json' }
+
 // Asset filenames come exclusively from this catalog, never from a pool or model string.
 export const brandTones = {
   spool: 'color',
   freefall: 'color',
   openai: 'mono',
   codex: 'color',
+  'chatgpt-dot': 'mono',
   claude: 'color',
   'claude-code': 'color',
+  'claude-duet': 'color',
   anthropic: 'mono',
   gemini: 'color',
   'gemini-cli': 'color',
@@ -123,6 +127,18 @@ export const brandTones = {
   upstash: 'color',
   webflow: 'color',
   whatsapp: 'color',
+  aider: 'mono',
+  amp: 'color',
+  auggie: 'mono',
+  continue: 'mono',
+  droid: 'mono',
+  goose: 'mono',
+  hermes: 'mono',
+  junie: 'color',
+  muse: 'color',
+  openhands: 'mono',
+  pi: 'mono',
+  warp: 'mono',
 } as const
 
 type Key = keyof typeof brandTones
@@ -133,7 +149,8 @@ const aliases: Record<string, Key> = {
   'openai-codex': 'codex', 'open-ai-codex': 'codex', 'chatgpt-codex': 'codex',
   'anthropic-claude': 'claude', 'anthropic-claude-code': 'claude-code',
   'claude-cli': 'claude-code', claudecode: 'claude-code',
-  duet: 'claude', claudeduet: 'claude', 'anthropic-duet': 'claude',
+  duet: 'claude-duet', claudeduet: 'claude-duet', 'anthropic-duet': 'claude-duet',
+  'open-ai-dot': 'chatgpt-dot', 'openai-dot': 'chatgpt-dot',
   fable: 'claude', opus: 'claude', sonnet: 'claude', haiku: 'claude',
   agy: 'antigravity', 'google-antigravity': 'antigravity',
   'google-ai-ultra-antigravity': 'antigravity', 'google-ultra-antigravity': 'antigravity',
@@ -176,6 +193,7 @@ export function workerMarks(id: string, provider?: string | null, model?: string
 // Match whole names before prefixes, so Claude Code and GitHub Copilot keep
 // their own marks. The extra suffixes cover profiles, quotas and model IDs.
 const names = new Map<string, Key>(Object.entries(aliases))
+for (const agent of agents) if (!names.has(agent.id)) names.set(agent.id, agent.mark as Key)
 for (const key of Object.keys(brandTones) as Key[]) names.set(key, key)
 
 // Display only. An agent's name is never evidence about its provider. When
@@ -194,7 +212,7 @@ export function brandKey(id: string): Key | null {
   if (label === 'google') return 'gemini'
   // Match these product names exactly. Generic dot-prefixed services do
   // not establish a relationship with ChatGPT.
-  if (label === 'dot' || label === 'dots') return 'openai'
+  if (label === 'dot' || label === 'dots') return 'chatgpt-dot'
   if (/^mini-max(?:-|$)/.test(label)) return 'minimax'
   const value = label.replace(/^(?:mini|studio|here|peer-\d+|mlx-community)-/, '')
   if (/^swe-[0-9]/.test(value)) return 'devin'

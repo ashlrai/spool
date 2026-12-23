@@ -1,6 +1,7 @@
 mod access;
 mod accounts;
 mod activity;
+mod agents;
 mod analytics;
 mod awake;
 mod batch;
@@ -9,6 +10,7 @@ mod checks;
 mod community;
 mod compute;
 mod cores;
+mod docs;
 mod engine;
 mod factories;
 mod feedback;
@@ -16,11 +18,14 @@ mod fleet;
 mod hands;
 mod health;
 mod help;
+mod holdings;
+mod inbox;
 mod init;
 mod integrations;
 mod kit;
 mod lab;
 mod lead;
+mod leftover;
 mod mcp;
 mod meter;
 mod models;
@@ -33,19 +38,23 @@ mod overview;
 mod pace;
 mod patch;
 mod peer;
+mod prices;
 mod prove;
 mod providers;
 mod queue;
 mod quota;
+mod rehearsal;
 mod remote;
 mod report;
 mod sandbox;
 mod service;
 mod show;
+mod sign_ins;
 mod spec;
 mod storage;
 mod store;
 mod team;
+mod teammates;
 mod topology;
 mod trace;
 mod transport;
@@ -76,7 +85,7 @@ struct Cli {
     /// Let computers sleep while agents work.
     #[arg(long, global = true)]
     allow_sleep: bool,
-    /// Print JSON in a terminal too. A pipe always gets it.
+    /// Print JSON, also in a terminal.
     #[arg(long, global = true)]
     json: bool,
     /// For `spool service`. Finish what runs and end once stdin closes.
@@ -137,6 +146,8 @@ enum Command {
     Compute(compute::Options),
     /// See what fills the disk of each computer, and free space.
     Storage(storage::Options),
+    /// Read how to do something. Works offline and fits this version.
+    Docs(docs::Options),
     /// See on which computers your agents are signed in.
     Access(access::Options),
     /// Check or set up the worker on a computer you reach by SSH.
@@ -145,6 +156,8 @@ enum Command {
     Integrations(integrations::Options),
     /// Share messages and context between agents.
     Team(team::Options),
+    /// See the agents that work on their own, and their last sign.
+    Teammates(teammates::Options),
     /// Connect an MCP client to the team of this factory.
     Mcp(mcp::Options),
     /// Let agents use the apps you list, in the background.
@@ -157,11 +170,13 @@ enum Command {
     Providers(providers::Options),
     /// See offers, and watch for a free Claude reset.
     Offers(offers::Options),
-    /// Update Spool and your agents while nothing runs.
+    /// Keep Spool and your agents up to date.
     Upkeep {
         #[command(subcommand)]
         command: upkeep::Action,
     },
+    /// See what is new in Spool since the version you had before.
+    Changelog(docs::Changes),
     /// Follow the changelogs of your tools and act on what matters.
     News {
         #[command(subcommand)]
@@ -195,6 +210,10 @@ enum Command {
     },
     /// Run a program as the right account for this repository.
     As(accounts::As),
+    /// See what waits for you, and answer it.
+    Inbox(inbox::Options),
+    /// Ask whoever runs this factory, and go on meanwhile.
+    Ask(inbox::Asked),
     /// See what every agent is doing and how its recent calls ended.
     Activity(activity::Options),
     /// See new models and try them before they get work.
@@ -238,6 +257,15 @@ enum Command {
         /// Give this worker calls again. Repeat for more.
         #[arg(long, value_name = "WORKER", value_delimiter = ',')]
         on: Vec<String>,
+        /// Connect one more agent. Repeat for more.
+        #[arg(long, requires = "project", value_delimiter = ',', value_parser = agents::names(), conflicts_with_all = ["off", "on"])]
+        connect: Vec<String>,
+        /// Git repository it works in, in a copy of it.
+        #[arg(long, requires = "connect", value_name = "PATH")]
+        project: Option<PathBuf>,
+        /// Read what is left of its plan, and give it work only then. Repeat for more.
+        #[arg(long, requires = "connect", value_delimiter = ',', value_parser = ["muse"])]
+        track: Vec<String>,
     },
     /// See which workers can take work now, and why others cannot.
     Doctor {
@@ -406,6 +434,8 @@ fn app(cli: Cli) -> Result<Value> {
         Command::Account { action } => return accounts::run(action),
         Command::As(options) => return accounts::act(options),
         Command::Factories(options) => return factories::run(options, &cli.pool),
+        Command::Docs(options) => return docs::run(&options, cli.json),
+        Command::Changelog(options) => return docs::changes(&options, cli.json),
         other => other,
     };
     if matches!(cmd, Command::CheckVerdict) {
@@ -453,12 +483,12 @@ fn app(cli: Cli) -> Result<Value> {
     if let Command::Mcp(options) = cmd {
         return mcp::run(&cli.pool, options);
     }
-    if let Command::Upkeep {
-        command: upkeep::Action::SelfUpdate(opts),
-    } = cmd
-    {
-        return upkeep::standalone(opts, &cli.pool);
-    }
+    let cmd = match cmd {
+        Command::Upkeep { command } if command.alone(&cli.pool) => {
+            return upkeep::standalone(command, &cli.pool);
+        }
+        other => other,
+    };
     let wakes = matches!(
         cmd,
         Command::Service {
@@ -547,7 +577,7 @@ fn app(cli: Cli) -> Result<Value> {
     };
     // Previews and rejected admissions must leave a fresh checkout untouched.
     // Execution also takes a lease at the dispatch boundary on a new pool.
-    let _lease = if uses_tools {
+    let lease = if uses_tools {
         kit::renew(path.parent().unwrap(), state);
         upkeep::existing_lease(state)?
     } else {
@@ -573,7 +603,12 @@ fn app(cli: Cli) -> Result<Value> {
     )
     .then(awake::Awake::here);
     if let Command::Queue { command } = cmd {
-        return queue::run(command, state, &path);
+        let report = queue::run(command, state, &path)?;
+        if let Some(rest) = report.get("goes_on") {
+            drop(lease);
+            return upkeep::go_on(&path, &serde_json::from_value::<Vec<_>>(rest.clone())?);
+        }
+        return Ok(report);
     }
     if let Command::Remote { action } = cmd {
         return remote::run(action, state, &path);
@@ -589,6 +624,9 @@ fn app(cli: Cli) -> Result<Value> {
     if let Command::Words { action } = cmd {
         return words::run(action, state);
     }
+    if let Command::Ask(asked) = cmd {
+        return inbox::ask(state, asked);
+    }
     let mut pool: Pool = read(&path)?;
     pool.validate()?;
     if let Command::Bus(options) = cmd {
@@ -603,6 +641,9 @@ fn app(cli: Cli) -> Result<Value> {
     if let Command::Trace(options) = cmd {
         return trace::summary(&pool, state, &options);
     }
+    if let Command::Teammates(options) = cmd {
+        return teammates::run(&pool, state, &options);
+    }
     if let Command::Compute(options) = cmd {
         return compute::run(&pool, state, options);
     }
@@ -616,6 +657,9 @@ fn app(cli: Cli) -> Result<Value> {
         return models::run(&pool, state, options);
     }
     models::attach(&mut pool, state)?;
+    if let Command::Inbox(options) = cmd {
+        return inbox::run(&pool, state, &path, options);
+    }
     if let Command::News { action } = cmd {
         return news::run(&pool, state, action);
     }
@@ -625,7 +669,7 @@ fn app(cli: Cli) -> Result<Value> {
     let forecast = matches!(cmd, Command::Plan { forecast: true, .. });
     let refresh = matches!(cmd, Command::Run { refresh: true, .. });
     let (path, route, permissions, id) = match cmd {
-        Command::Access(options) => return access::run(&pool, state, options),
+        Command::Access(options) => return sign_ins::run(&pool, state, options),
         Command::Peer(options) => return peer::run(&pool, &path, state, options),
         Command::Integrations(options) => return integrations::run(&pool, state, options),
         Command::Topology(options) => return topology::run(&pool, state, options),
@@ -691,7 +735,16 @@ fn app(cli: Cli) -> Result<Value> {
                 meter::observe(&pool, state, withdraw_on_conflict)
             };
         }
-        Command::Pool { off, on } => {
+        Command::Pool {
+            off,
+            on,
+            connect,
+            project,
+            track,
+        } => {
+            if let Some(project) = project {
+                return agents::add(&path, &connect, &project, &track);
+            }
             if !off.is_empty() || !on.is_empty() {
                 for id in off.iter().chain(&on) {
                     let r = pool
@@ -828,7 +881,7 @@ fn app(cli: Cli) -> Result<Value> {
             attempts * action.units(&pool)
         };
         let mut report = json!({"action":c.action,"why":c.why,"all_in":permissions.all_in,"next_reset":c.next_reset,"policy_sha256":c.policy,"pool_sha256":hash(&pool)?,
-            "resources":action,"max_attempts":attempts,"max_units":ceiling,"excluded":c.excluded,"observations":c.observations,"live":permissions.live,"dispatched":false});
+            "resources":action,"max_attempts":attempts,"max_units":ceiling,"excluded":engine::left_out(&pool, &m, c.excluded.clone()),"observations":c.observations,"live":permissions.live,"dispatched":false});
         models::annotate(
             &pool,
             action.readers.iter().chain([&action.writer]),
@@ -849,6 +902,24 @@ fn app(cli: Cli) -> Result<Value> {
 
 #[cfg(unix)]
 static UMASK: std::sync::OnceLock<libc::mode_t> = std::sync::OnceLock::new();
+
+impl Command {
+    /// Whether an agent or a check may have started this, and no person, or it
+    /// is a step of an update itself.
+    fn inner(&self) -> bool {
+        match self {
+            Self::Upkeep { command } => !matches!(command, upkeep::Action::Status(_)),
+            other => matches!(
+                other,
+                Self::Prove(_)
+                    | Self::CheckLead
+                    | Self::CheckReading
+                    | Self::CheckVerdict
+                    | Self::Hands(_)
+            ),
+        }
+    }
+}
 
 /// How this person's own programs create files.
 #[cfg(unix)]
@@ -919,6 +990,9 @@ fn serve() -> std::process::ExitCode {
         )
     );
     cores::begin(shift, work);
+    if cli.command.as_ref().is_some_and(|command| !command.inner()) {
+        upkeep::begin(&cli.pool);
+    }
     let bus = matches!(cli.command, Some(Command::Bus(_)));
     let queue = matches!(cli.command, Some(Command::Queue { .. }));
     // A paused improvement pass finished on purpose. It is not a failed job.
@@ -937,6 +1011,8 @@ fn serve() -> std::process::ExitCode {
             options.table.then_some(overview::table)
         }
         Some(Command::Activity(_)) if person => Some(activity::table),
+        Some(Command::Upkeep { command }) if person && command.tells() => Some(upkeep::text),
+        Some(Command::Inbox(_)) if person => Some(inbox::text),
         // These go into a file as they are.
         Some(Command::Schema { .. } | Command::Mcp(_)) if person => Some(|out| format!("{out:#}")),
         Some(Command::Community {
@@ -991,10 +1067,12 @@ fn serve() -> std::process::ExitCode {
         }
         Err(err) if person => {
             use std::io::Write;
+            let more = help::after_error().map(|page| format!("\nMore with {page}"));
             let _ = writeln!(
                 std::io::stderr().lock(),
-                "spool: {}",
-                show::plain(&format!("{err:#}"))
+                "spool: {}{}",
+                show::plain(&format!("{err:#}")),
+                more.unwrap_or_default()
             );
             2.into()
         }
@@ -1004,7 +1082,7 @@ fn serve() -> std::process::ExitCode {
             let why = if hands {
                 why.trim_end().into()
             } else {
-                json!({"error":why}).to_string()
+                json!({"error":why,"docs":help::after_error()}).to_string()
             };
             // Only stdout may be a pipe. JSON leaves some hidden characters as they are.
             let why = if std::io::IsTerminal::is_terminal(&std::io::stderr()) {

@@ -12,7 +12,7 @@ inventory uses the current local installation. Public catalogs are hints
 only. A listed model does not establish account access or a usable quota.
 """
 
-from concurrent.futures import Future, wait
+from concurrent.futures import wait
 from contextlib import suppress
 import http.client
 import json
@@ -20,14 +20,20 @@ import os
 import re
 import shutil
 import signal
-import ssl
 import subprocess
 import sys
 import tempfile
-from threading import Thread
 import time
 from urllib.parse import urlsplit
 
+
+
+if not globals().get("READY"):
+    import runpy
+    from pathlib import Path
+
+    _runtime = runpy.run_path(str(Path(__file__).resolve().with_name("runtime.py")))
+    globals().update((key, _runtime[key]) for key in _runtime if not key.startswith("_"))
 
 LIMIT = 2 * 1024 * 1024
 MAX_MODELS = 256
@@ -39,7 +45,6 @@ SOURCES = {
     "grok": "https://docs.grok.com/developers/models.md",
     "glm": "https://docs.z.ai/api-reference/llm/chat-completion.md",
 }
-WINDOWS = os.name == "nt"
 
 
 def require(value):
@@ -47,41 +52,23 @@ def require(value):
         raise ValueError()
 
 
-def unique(pairs):
-    obj = dict(pairs)
-    require(len(obj) == len(pairs))
-    return obj
-
-
 def decode(raw):
     def number(value):
         require(len(value) <= 32)
         return int(value)
 
-    def invalid(_):
+    def invalid():
         raise ValueError()
 
-    require(len(raw) <= LIMIT)
-    obj = json.loads(
-        raw.decode("utf-8"), object_pairs_hook=unique, parse_int=number, parse_constant=invalid
-    )
-    require(isinstance(obj, dict) and "error" not in obj)
+    obj = decode_object(raw, LIMIT, invalid, empty=True, parse_int=number)
+    require("error" not in obj)
     return obj
 
 
 def task(fn, *args):
     # A socket timeout alone cannot bound DNS or a slowly trickling response.
     # Daemon workers never keep a finished one-shot adapter alive.
-    future = Future()
-
-    def run():
-        try:
-            future.set_result(fn(*args))
-        except Exception as exc:
-            future.set_exception(exc)
-
-    Thread(target=run, daemon=True).start()
-    return future
+    return background(fn, *args)
 
 
 def inventory(rows):
@@ -97,26 +84,10 @@ def inventory(rows):
 
 
 def codex(child):
-    budget = LIMIT
+    def encode(value):
+        return json.dumps(value).encode()
 
-    def send(method, **fields):
-        child.stdin.write(json.dumps(dict(method=method, **fields)).encode() + b"\n")
-        child.stdin.flush()
-
-    def request(method, index, params):
-        nonlocal budget
-        send(method, id=index, params=params)
-        while True:
-            raw = child.stdout.readline(budget + 1)
-            budget -= len(raw)
-            require(budget >= 0 and raw.endswith(b"\n"))
-            frame = decode(raw)
-            if "id" not in frame and isinstance(frame.get("method"), str):
-                continue
-            require(type(frame.get("id")) is int and frame["id"] == index)
-            require("method" not in frame and isinstance(frame.get("result"), dict))
-            return frame["result"]
-
+    send, request = rpc_client(child, LIMIT, decode, require, encode)
     client = {"name": "spool", "title": "Spool", "version": "1"}
     request("initialize", 1, {"clientInfo": client})
     send("initialized")
@@ -230,7 +201,7 @@ def cli(source):
     # environment as the installed usage collectors. Never launch a shell.
     home = os.environ.get("HOME") or (os.environ.get("USERPROFILE") if WINDOWS else None)
     require(home and os.path.isabs(home))
-    entries = [entry for entry in os.environ["PATH"].split(os.pathsep) if os.path.isabs(entry)]
+    entries = [entry for entry in os.environ.get("PATH", "").split(os.pathsep) if os.path.isabs(entry)]
     env = {"HOME": home, "PATH": os.pathsep.join(entries)}
     if WINDOWS:
         env.update(USERPROFILE=home, SYSTEMROOT=os.environ["SYSTEMROOT"])
@@ -358,20 +329,6 @@ def candidates(source, text):
         require(len(ids) <= MAX_MODELS)
     return [row["id"] for row in inventory([(name, []) for name in ids])]
 
-
-def trust():
-    """Verify every certificate, without SSLKEYLOGFILE."""
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-    context.load_default_certs()
-    # Python from python.org comes to a Mac with no root certificates. Use the
-    # set that macOS itself maintains, so a fresh computer can connect.
-    if (
-        sys.platform == "darwin"
-        and not context.cert_store_stats()["x509_ca"]
-        and not ssl.get_default_verify_paths().capath
-    ):
-        context.load_verify_locations("/etc/ssl/cert.pem")
-    return context
 
 
 def catalog(source):

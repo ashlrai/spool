@@ -529,6 +529,14 @@ fn apply(
                 changed: false,
             });
         }
+        // Everybody shares one mailbox. Text from outside must not take the
+        // last places from the operator and the other members.
+        ensure!(
+            t.messages.len() < state::MAX_MESSAGES - state::MAX_MESSAGES / 8,
+            // Bridges know a full mailbox by its type.
+            anyhow::Error::new(state::MailboxFull)
+                .context("mailbox almost full, the rest is reserved for local messages")
+        );
         local_id = inbound_id(&d.digest, &data.external_id)?;
         ensure!(
             !t.messages.contains_key(&local_id),

@@ -1,16 +1,19 @@
 //! Read-only summaries of dispatches. The private reply map, source trees,
 //! mission text, command arguments and conversation history are never decoded.
+mod spend;
+
 use crate::{
-    init, queue,
+    init,
+    prices::Used,
     spec::{Map, Pool, hash, identifier, unique_map},
-    store::now,
+    store::{now, record_head, spread},
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
+    collections::BTreeMap,
     fs,
-    io::Read,
     path::Path,
     time::{Duration, SystemTime},
 };
@@ -19,7 +22,6 @@ const DAY: u64 = 86_400;
 const DIRECTORY_LIMIT: usize = 65_536;
 const RECORD_LIMIT: usize = 10_000;
 const MAX_BODY: u64 = 8 * 1024 * 1024;
-const MAX_SCAN: u64 = 128 * 1024 * 1024;
 const MAX_CALLS: u64 = 100_000;
 const MAX_SERIES: usize = 1024;
 
@@ -47,7 +49,7 @@ struct Receipt {
     events: Vec<Event>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct Event {
     seq: usize,
     run: String,
@@ -56,7 +58,7 @@ struct Event {
     detail: Detail,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 #[serde(default)]
 struct Detail {
     pool_sha256: Option<String>,
@@ -72,9 +74,17 @@ struct Detail {
     elapsed_ms: Option<u32>,
     passed: Option<bool>,
     changed: Option<bool>,
+    added: Option<u64>,
+    removed: Option<u64>,
     snapshot_sha256: Option<String>,
+    used: Vec<Used>,
+    model: Option<String>,
+    effort: Option<String>,
+    fast: bool,
     #[serde(deserialize_with = "unique_map")]
     groups: Map<String>,
+    #[serde(deserialize_with = "unique_map")]
+    billing: Map<String>,
     #[serde(deserialize_with = "unique_map")]
     models: Map<String>,
     #[serde(deserialize_with = "unique_map")]
@@ -89,11 +99,15 @@ fn digest(s: &str) -> bool {
 struct Route {
     worker: String,
     group: Option<String>,
+    billing: Option<String>,
     model: Option<String>,
 }
 
 struct Call {
     route: Route,
+    family: Option<String>,
+    ended: Option<Event>,
+    check: Option<Detail>,
     at: u64,
     writer: bool,
     units: Option<u64>,
@@ -105,7 +119,6 @@ struct Call {
     outcome: Option<Outcome>,
     tokens: Option<u32>,
     elapsed: Option<u32>,
-    checked: bool,
     verified: bool,
 }
 
@@ -123,9 +136,11 @@ impl Detail {
         ensure!((1..=16).contains(&count) && (1..=8).contains(&self.step));
         ensure!(self.role == "reader" || (self.role == "writer" && count == 1));
         ensure!((count as u64..=count as u64 * u64::from(u32::MAX)).contains(&self.units));
+        self.family.as_deref().map_or(Ok(()), identifier)?;
         for key in self
             .groups
             .keys()
+            .chain(self.billing.keys())
             .chain(self.models.keys())
             .chain(self.worker_units.keys())
         {
@@ -147,6 +162,7 @@ impl Detail {
                 identifier(group)?;
                 ensure!(current.is_none_or(|r| r.group == *group));
             }
+            let paid = pool.and_then(|p| Some(&p.groups.get(group?)?.billing));
             let model = self.models.get(worker);
             ensure!(model.is_none_or(|id| crate::models::clean_id(id)));
             let units = if !self.worker_units.is_empty() {
@@ -165,6 +181,7 @@ impl Detail {
                 Route {
                     worker: worker.clone(),
                     group: group.cloned(),
+                    billing: self.billing.get(worker).or(paid).cloned(),
                     model: model.cloned(),
                 },
                 units,
@@ -185,7 +202,12 @@ impl Receipt {
             return false;
         };
         let d = &dispatch.detail;
-        dispatches.next().is_none()
+        // A quota stop can be followed by a retry of the same dispatch.
+        let repeated = dispatches.all(|e| {
+            let r = &e.detail;
+            (r.step, &r.role, &r.models, &r.family) == (d.step, &d.role, &d.models, &d.family)
+        });
+        repeated
             && d.role == "writer"
             && d.models.len() == 1
             && match &d.family {
@@ -259,6 +281,7 @@ impl Receipt {
                                             group: pool
                                                 .and_then(|p| p.resources.get(original))
                                                 .map(|r| r.group.clone()),
+                                            billing: None,
                                             model: None,
                                         });
                                     }
@@ -272,6 +295,9 @@ impl Receipt {
                         }
                         calls.push(Call {
                             route,
+                            family: d.family.clone(),
+                            ended: None,
+                            check: None,
                             at: event.at,
                             writer: is_writer,
                             units,
@@ -285,13 +311,12 @@ impl Receipt {
                             outcome: None,
                             tokens: None,
                             elapsed: None,
-                            checked: false,
                             verified: false,
                         });
                     }
                 }
                 "reply" | "quota_paused" | "unknown" | "edit_rejected" | "proposal_rejected"
-                | "worker_stopped" | "dispatch_declined" => {
+                | "worker_stopped" | "dispatch_declined" | "asked" => {
                     let (start, dispatch) = batch.context("missing dispatch")?;
                     ensure!(
                         d.step == dispatch.step
@@ -303,6 +328,7 @@ impl Receipt {
                         .find(|c| c.route.worker == d.worker)
                         .context("unexpected worker")?;
                     ensure!(call.outcome.is_none());
+                    call.ended = Some(event.clone());
                     call.outcome = Some(match event.event.as_str() {
                         "reply" => {
                             call.tokens = d.tokens;
@@ -332,7 +358,7 @@ impl Receipt {
                     let (index, step) = writer.take().context("unbound check")?;
                     ensure!(step == d.step);
                     let call = &mut calls[index];
-                    call.checked = true;
+                    call.check = Some(d.clone());
                     verified = d.passed.context("invalid check")?;
                     if verified {
                         ensure!(
@@ -407,7 +433,7 @@ impl Stats {
             self.units += c.unsplit;
             self.handoffs_out += u64::from(c.source.is_some());
         }
-        self.checks += u64::from(c.checked);
+        self.checks += u64::from(c.check.is_some());
         self.verified += u64::from(c.verified);
         self.handoffs += u64::from(c.handoff);
         self.handoffs_in += u64::from(c.handoff);
@@ -470,6 +496,19 @@ struct Report {
     models: Map<Stats>,
     trend: Vec<Day>,
     coverage: Coverage,
+    #[serde(skip)]
+    spend: spend::Spend,
+}
+
+/// A row of a table, unless the table is full.
+fn row<'a, K: Ord, T: Default>(
+    table: &'a mut BTreeMap<K, T>,
+    key: K,
+    full: &mut bool,
+) -> Option<&'a mut T> {
+    let room = table.len() < MAX_SERIES || table.contains_key(&key);
+    *full |= !room;
+    room.then(|| table.entry(key).or_default())
 }
 
 impl Report {
@@ -499,11 +538,7 @@ impl Report {
             (&mut self.models, route.model.as_ref()),
         ] {
             let Some(id) = id else { continue };
-            if map.len() >= MAX_SERIES && !map.contains_key(id) {
-                self.coverage.truncated = true;
-                continue;
-            }
-            f(map.entry(id.clone()).or_default());
+            row(map, id.clone(), &mut self.coverage.truncated).map(&mut f);
         }
     }
 
@@ -521,6 +556,7 @@ impl Report {
         }
         self.coverage.records += 1;
         let serial = self.coverage.records;
+        self.spend.add(&calls, &mut self.coverage.truncated);
         for c in &calls {
             if lead {
                 self.lead.add(serial, c, previous, true);
@@ -593,79 +629,74 @@ fn scan(report: &mut Report, pool: &Pool, state: &Path) -> Result<()> {
     // A run is saved after each of its calls, so one last saved before the window
     // has no call in it. The extra day is for a clock that was set back.
     let floor = SystemTime::UNIX_EPOCH + Duration::from_secs(report.since.saturating_sub(DAY));
-    let mut paths = Vec::new();
     let entries = fs::read_dir(&runs).with_context(|| {
         format!(
             "could not read {}. Check its permissions, then retry",
             runs.display()
         )
     })?;
-    for (i, entry) in entries.enumerate() {
-        if i == DIRECTORY_LIMIT {
-            report.coverage.truncated = true;
-            break;
+    let mut entries: Vec<_> = entries.take(DIRECTORY_LIMIT + 1).collect();
+    report.coverage.truncated = entries.len() > DIRECTORY_LIMIT;
+    entries.truncate(DIRECTORY_LIMIT);
+    let found = spread(&entries, |entry| -> Result<_> {
+        let entry = entry.as_ref().ok().context("entry")?;
+        let id = entry.file_name().into_string().ok().context("invalid id")?;
+        identifier(&id)?;
+        ensure!(entry.file_type()?.is_dir());
+        let meta = entry.path().join("record.json").symlink_metadata()?;
+        ensure!(meta.is_file());
+        let saved = meta.modified()?;
+        if saved < floor {
+            return Ok(None);
         }
-        let candidate = (|| -> Result<_> {
-            let entry = entry?;
-            let id = entry.file_name().into_string().ok().context("invalid id")?;
-            identifier(&id)?;
-            ensure!(entry.file_type()?.is_dir());
-            let meta = entry.path().join("record.json").symlink_metadata()?;
-            ensure!(meta.is_file());
-            let saved = meta.modified()?;
-            if saved < floor {
-                return Ok(None);
-            }
-            ensure!(meta.len() <= MAX_BODY);
-            Ok(Some((std::cmp::Reverse(saved), id, meta.len())))
-        })();
-        match candidate {
-            Ok(row) => paths.extend(row),
+        ensure!(meta.len() <= MAX_BODY);
+        Ok(Some((std::cmp::Reverse(saved), id)))
+    });
+    let mut records = Vec::new();
+    for row in found {
+        match row {
+            Ok(row) => records.extend(row),
             Err(_) => report.coverage.unreadable += 1,
         }
     }
-    paths.sort_unstable();
+    records.sort_unstable();
+    report.coverage.truncated |= records.len() > RECORD_LIMIT;
+    records.truncate(RECORD_LIMIT);
     let control = hash(&Map::from([(
         "slots.py".to_owned(),
         init::SOURCE.to_owned(),
     )]))?;
-    let mut bytes = Vec::new();
-    let mut left = MAX_SCAN;
-    for (i, (_, id, size)) in paths.into_iter().enumerate() {
-        if i == RECORD_LIMIT || size + 1 > left {
-            report.coverage.truncated = true;
-            break;
-        }
-        // Don't leak parse diagnostics, raw identifiers or filesystem paths.
-        let result = (|| -> Result<bool> {
-            let dir = runs.join(&id);
-            ensure!(dir.symlink_metadata()?.is_dir());
-            let file = queue::open_receipt(&dir.join("record.json"))?;
-            bytes.clear();
-            left -= size + 1;
-            file.take(size + 1).read_to_end(&mut bytes)?;
-            ensure!(bytes.len() as u64 == size);
-            let receipt: Receipt = serde_json::from_slice(&bytes)?;
-            let previous = receipt.pool_sha256 != report.pool_sha256;
-            let mut calls = receipt.calls(&id, (!previous).then_some(pool))?;
-            calls.retain(|c| (report.since..=report.as_of).contains(&c.at));
-            let qualification = receipt.qualification(&control);
-            // The marker only decides where calls in the window are counted.
-            // The receipt alone already decides that for a qualification.
-            let lead = !calls.is_empty()
-                && !qualification
-                && match dir.join("lead.json").symlink_metadata() {
-                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
-                    meta => {
-                        ensure!(meta?.is_file());
-                        true
-                    }
-                };
-            Ok(report.include(calls, previous, lead, qualification))
-        })();
-        match result {
-            Ok(true) => {}
-            Ok(false) => break,
+    let (since, as_of) = (report.since, report.as_of);
+    let revision = report.pool_sha256.clone();
+    // Don't leak parse diagnostics, raw identifiers or filesystem paths.
+    let read = spread(&records, |(_, id)| -> Result<_> {
+        let dir = runs.join(id);
+        ensure!(dir.symlink_metadata()?.is_dir());
+        let receipt: Receipt = record_head(&dir.join("record.json"), MAX_BODY)?;
+        let previous = receipt.pool_sha256 != revision;
+        let mut calls = receipt.calls(id, (!previous).then_some(pool))?;
+        calls.retain(|c| (since..=as_of).contains(&c.at));
+        let qualification = receipt.qualification(&control);
+        // The marker only decides where calls in the window are counted.
+        // The receipt alone already decides that for a qualification.
+        let lead = !calls.is_empty()
+            && !qualification
+            && match dir.join("lead.json").symlink_metadata() {
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
+                meta => {
+                    ensure!(meta?.is_file());
+                    true
+                }
+            };
+        Ok((calls, previous, lead, qualification))
+    });
+    for row in read {
+        match row {
+            Ok((calls, previous, lead, qualification)) => {
+                if !report.include(calls, previous, lead, qualification) {
+                    break;
+                }
+            }
             Err(_) => report.coverage.unreadable += 1,
         }
     }
@@ -675,7 +706,9 @@ fn scan(report: &mut Report, pool: &Pool, state: &Path) -> Result<()> {
 pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     let mut report = Report::new(pool, opts.days)?;
     scan(&mut report, pool, state)?;
+    let spend = std::mem::take(&mut report.spend).report(state, opts.all);
     let mut report = report.finalize()?;
+    report["spend"] = spend;
     if !opts.all {
         report.as_object_mut().map(|row| row.remove("trend"));
         report["more"] = "trend with --all".into();

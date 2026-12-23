@@ -2,61 +2,45 @@
 .md{position:relative;min-width:0;max-width:100%;white-space:normal;overflow-wrap:anywhere;line-height:1.62;-webkit-user-select:text;user-select:text}
 span.md{line-height:inherit}
 .md p,.md th,.md td{font-size:inherit;line-height:inherit;color:inherit}
-.md>*+*,.md li>*+*,.md blockquote>*+*{margin-top:.75em}
-.md :is(h3,h4,h5,h6){margin:0;color:var(--ink);font-size:1em;font-weight:620;line-height:1.32;letter-spacing:-.01em}
-.md h3{font-size:1.22em}
-.md h4{font-size:1.1em}
-.md h6{color:var(--soft)}
-.md *+:is(h3,h4,h5,h6){margin-top:1.35em}
-.md :is(h3,h4,h5,h6)+*{margin-top:.5em}
-.md :is(ul,ol){margin-bottom:0;padding-left:1.55em}
-.md>:is(ul,ol):first-child,.md li>:first-child{margin-top:0}
-.md li+li{margin-top:.32em}
-.md li>:is(ul,ol){margin-top:.32em}
+.md :is(h3,h4,h5,h6){margin:0;color:var(--ink);font-size:1em;font-weight:630;line-height:1.32;letter-spacing:-.01em}
+.md h3{font-size:1.23em}
+.md :is(ul,ol){margin-bottom:0;padding-left:24px}
 .md li::marker{color:var(--quiet);font-variant-numeric:tabular-nums}
 .md .mdTask{position:relative;list-style:none}
 .md .mdTask>svg{position:absolute;left:-1.5em;top:.31em;width:1.05em;height:1.05em;margin:0;color:var(--quiet)}
-.md .mdTask>svg[aria-label=Done]{color:var(--brand)}
 .md .mdTask>svg+*{margin-top:0}
-.md blockquote{margin-inline:0;margin-bottom:0;padding-left:1em;border-left:3px solid var(--tint-edge);color:var(--soft)}
-.md hr{width:100%;height:1px;margin-block:1.5em;border:0;background:var(--rule)}
-.md :not(pre)>code{padding:.14em .38em;border-radius:5px;background:var(--hover);color:var(--ink);font-size:.88em;-webkit-box-decoration-break:clone;box-decoration-break:clone}
-.md a{color:var(--brand);font-weight:500;cursor:pointer;text-decoration:underline;text-decoration-color:var(--tint-edge);text-underline-offset:.2em;border-radius:3px}
+.md blockquote{margin-inline:0;margin-bottom:0;padding-left:12px;border-left:3px solid var(--tint-edge);color:var(--soft)}
+.md hr{width:100%;height:1px;margin-block:16px;border:0;background:var(--rule)}
+.md :not(pre)>code{padding:1px 4px;border-radius:6px;background:var(--hover);color:var(--ink);font-size:.92em;-webkit-box-decoration-break:clone;box-decoration-break:clone}
+.md a{color:var(--brand);font-weight:550;cursor:pointer;text-decoration:underline;text-decoration-color:var(--tint-edge);text-underline-offset:.2em;border-radius:3px}
 .md a:hover{text-decoration-color:currentColor}
-.md a svg{display:inline-block;margin-left:.22em;vertical-align:-.1em;opacity:.75}
+.md a svg{display:inline-block;margin-left:2px;vertical-align:-.1em;opacity:.75}
 .mdPath{border-bottom:1px dotted var(--faint)}
 .md figure{margin-inline:0;margin-bottom:0;border:1px solid var(--rule);border-radius:10px;background:var(--float);overflow:hidden}
-.md figcaption{display:flex;align-items:center;justify-content:space-between;gap:9px;padding:2px 4px 2px 13px;border-bottom:1px solid var(--rule);color:var(--soft);font-size:11.5px}
-.md figcaption span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-.md figcaption .iconButton{width:28px;height:26px}
+.md figcaption{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:2px 4px 2px 12px;border-bottom:1px solid var(--rule);color:var(--soft);font-size:12px}
 .md figcaption svg{width:14px;height:14px}
-.md pre{max-height:360px;padding:11px 14px;overflow:auto;color:var(--ink);font-size:.88em;line-height:1.6;tab-size:4}
+.md pre{max-height:360px;padding:12px 16px;overflow:auto;color:var(--ink);font-size:.92em;line-height:1.6;tab-size:4}
 .md pre code{font-size:inherit;overflow-wrap:normal}
-.md pre:focus-visible{outline-offset:-3px}
-.md table{font-size:.94em}
 .md thead{-webkit-user-select:text;user-select:text}
-.md th,.md td{height:auto;min-width:6.5em;max-width:none;padding:.5em .95em;vertical-align:top;white-space:normal;overflow-wrap:break-word}
-.md th{color:var(--ink);font-weight:570}
+.md th,.md td{height:auto;min-width:6.5em;max-width:none;padding:8px 12px;vertical-align:top;white-space:normal;overflow-wrap:break-word}
+.md th{color:var(--ink);font-weight:550}
 .mdSaid{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
-.md+.link{margin-top:9px}
 
 dialog:has(.reading){width:min(640px,95vw)}
 dialog:has(.reading>nav){width:min(810px,95vw)}
 /* It has focus from the start, so the arrow keys scroll. A ring would only frame the page. */
-.modalContent .body.reading{padding:34px 22px 60px;font-size:16px;outline:none}
+.modalContent .body.reading{padding:32px 24px 64px;font-size:16px;outline:none}
 /* About 70 characters of the system font. */
 .reading>.md{width:100%;max-width:31em;margin:0 auto;line-height:1.7}
-.reading .md h3{font-size:1.62em;letter-spacing:-.022em}
-.reading .md h4{font-size:1.28em;letter-spacing:-.015em}
-.reading .md h5{font-size:1.06em}
-.reading .md *+:is(h3,h4){margin-top:1.55em}
+.reading .md h3{font-size:1.75em;letter-spacing:-.022em}
+.reading .md h4{font-size:1.375em;letter-spacing:-.015em}
+.reading .md :is(code,pre){font-size:.82em}
+.reading .md *+:is(h3,h4){margin-top:24px}
 .reading .md pre{max-height:none}
 .reading:has(>nav){display:grid;grid-template-columns:minmax(0,1fr) 31em;align-items:start;gap:48px}
 .reading>nav{position:sticky;top:0;margin-top:4px;display:grid;max-height:calc(min(90vh,940px) - 190px);overflow:auto;border-left:1px solid var(--rule)}
-.reading>nav button{display:block;margin-left:-1px;padding-block:5px;border-left:2px solid transparent;border-radius:0;color:var(--soft);font-size:12.5px;line-height:1.4;text-align:left;overflow-wrap:anywhere}
-.reading>nav button:hover{color:var(--ink)}
-.reading>nav button[aria-current]{border-color:var(--brand);color:var(--brand);font-weight:560}
-.reading>nav button:focus-visible{outline-offset:-2px}
-@media(max-width:820px){.modalContent .body.reading{padding-block:24px 44px}
+.reading>nav button{display:block;margin-left:-1px;padding-block:4px;border-left:2px solid transparent;border-radius:0;color:var(--soft);font-size:13px;line-height:1.4;text-align:left;overflow-wrap:anywhere}
+.reading>nav button[aria-current]{border-color:var(--brand);color:var(--brand);font-weight:550}
+@media(max-width:820px){.modalContent .body.reading{padding-block:24px 48px}
   .reading:has(>nav){display:block}
-  .reading>nav{position:static;max-width:31em;max-height:27vh;margin:0 auto 28px}}
+  .reading>nav{position:static;max-width:31em;max-height:27vh;margin:0 auto 32px}}

@@ -186,7 +186,7 @@ fn news() -> Result<Releases> {
             "releases".into(),
         ],
         dir.path(),
-        include_bytes!("../../adapters/models.py"),
+        &transport::with_runtime_bytes(include_bytes!("../../adapters/models.py")),
         25_000,
         LIMIT,
         &[],

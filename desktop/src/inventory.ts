@@ -1,14 +1,16 @@
 import { identityMark, workerMarks } from './brands/catalog'
 import { owners, type Owner } from './layout'
-import { about, blockedBy, elapsed, formatNum, lastUsed, jobsOf, limitedUntil, meterName, modelName, modeOf, modes, otherCapabilities, percent, pretty, readingValid, targetLabel, time, workerName, workerState, type Mode } from './model'
+import { about, blockedBy, elapsed, formatNum, jobsOf, lastUsed, limitedUntil, meterName, modelName, modeOf, modes, otherCapabilities, ownName, percent, pretty, readingValid, targetLabel, time, workerName, workerState, type Mode } from './model'
 import { hostName, loginOf, nameOf } from './names'
-import type { Reading, Snapshot, TopologyNode, TopologyReport, Worker, WorkerInfo } from './types'
+import type { Reading, Snapshot, TopologyNode, TopologyReport, Uses, Worker, WorkerInfo } from './types'
 
 // One list of all that can do work here: the workers jobs are sent to, and
 // what was only found on a computer. The fleet map draws from the same rows.
 export const kinds={subscription:'Subscription',cli:'CLI',api:'API key',local:'Local model',sdk:'SDK',agent:'Persistent agent',computer:'Computer'} as const
 export type Kind=keyof typeof kinds
 export type Left={share:number|null;text:string;at:number|null;ends?:boolean;title?:string;exact?:string
+  /** Only Spool counts it. It says nothing of what the account has left. */
+  own?:boolean
   /** How old the reading is, where it is too old to go by. */
   old?:string}
 export type Row={
@@ -16,12 +18,14 @@ export type Row={
   mode:Mode;state:string;until?:number|null;left?:Left
   /** What keeps it from working, or what helps, in a few words. */
   why?:string
+  /** Who pays for it, and what it works with now. */
+  account?:string;uses?:Uses
   /** A worker of this pool. Anything else is a node of the topology report. */
   worker?:string;node?:TopologyNode;disabled?:boolean;words:string[]
 }
 
-const makers:Record<string,Owner>={anthropic:'anthropic',claude:'anthropic','claude-code':'anthropic',openai:'openai',codex:'openai',
-  gemini:'google','gemini-cli':'google',antigravity:'google',grok:'xai',grokbot:'xai',xai:'xai',devin:'cognition',zai:'zai'}
+const makers:Record<string,Owner>={anthropic:'anthropic',claude:'anthropic','claude-code':'anthropic','claude-duet':'anthropic',openai:'openai',codex:'openai','chatgpt-dot':'openai',
+  gemini:'google','gemini-cli':'google',antigravity:'google',grok:'xai',grokbot:'xai',xai:'xai',devin:'cognition',zai:'zai',meta:'meta',muse:'meta'}
 
 function kindOf(w:WorkerInfo):Kind{
   if(w.kind==='local_api'||(!w.kind&&w.billing==='local'))return 'local'
@@ -29,10 +33,10 @@ function kindOf(w:WorkerInfo):Kind{
   return w.kind==='api'||w.billing==='api'||w.billing==='credit'?'api':'cli'
 }
 /** The program a worker drives. Two workers of one tool on one computer share it. */
-function toolOf(id:string,w:WorkerInfo&Partial<Worker>){
+export function toolOf(id:string,w:WorkerInfo&Partial<Worker>){
   if(w.target)return targetLabel(w.target)
   if(w.provider)return w.provider==='claude'?'Claude Code':nameOf(w.provider)
-  return w.kind==='local_api'?'Local server':workerName(id)
+  return w.kind==='local_api'?'Local server':ownName(id)
 }
 /** A credit is gone when its window ends. A plan starts over. */
 export const isCredit=(id:string,r:Reading)=>!r.reset_at||!!r.grant_check||id.endsWith('-grant')
@@ -55,17 +59,17 @@ function leftOf(s:Snapshot,w:WorkerInfo):Left|undefined{
   if(read)return {share:read.left,text:about(read.left),exact:percent(read.left),at:read.old?null:read.at,ends:read.ends,old:read.old,title:meterName(read.id)}
   if(w.windows.length)return {share:null,text:'No reading yet',at:null,old:'Never read'}
   const g=s.groups[w.group],own=ownLimit(g)
-  return own&&{...own,at:g.expires_at,ends:true,title:'Spool’s own limit'}
+  return own&&{...own,own:true,at:g.expires_at,ends:true,title:'Spool’s own limit'}
 }
 
 function workers(s:Snapshot):Row[]{
   return [...Object.entries(s.workers),...Object.entries(s.disabled_workers)].map(([id,w])=>{
     const on=Object.hasOwn(s.workers,id)?s.workers[id]:null
     const kind=kindOf(w),mark=workerMarks(id,w.provider??w.tool,w.model).tool??id,tool=toolOf(id,w)
-    const model=w.model&&modelName(w.model),state=on?workerState(s,id,on):'Off',owner=w.billing==='local'||kind==='local'?'local':makers[identityMark(w.provider,id)??'']??'other'
-    return {key:'worker:'+id,name:workerName(id),kind,owner,mark,tool,host:hostName(w.peer),model,detail:model??(on?.channel?'Awaiting qualification':on?.target?targetLabel(on.target):null),
+    const uses=w.uses??undefined,model=uses?.words??(w.model&&modelName(w.model)),state=on?workerState(s,id,on):'Off',owner=w.billing==='local'||kind==='local'?'local':makers[identityMark(w.provider,id)??'']??'other'
+    return {key:'worker:'+id,name:workerName(id),kind,owner,mark,tool,host:hostName(w.peer),model,uses,account:w.account??undefined,detail:model??(on?.channel?'Awaiting qualification':on?.target?targetLabel(on.target):null),
       mode:modeOf(state),state,until:on&&state==='Limited'?limitedUntil(s,on):null,why:on?why(s,id,on)[0]:'In the pool file',left:leftOf(s,w),worker:id,disabled:!on,
-      words:[id,w.group,...on?otherCapabilities(on):[],on?.target?.accelerator??'',on?.channel??'']}
+      words:[id,w.group,w.account??'',w.model??'',uses?.model??'',...on?otherCapabilities(on):[],on?.target?.accelerator??'',on?.channel??'']}
   })
 }
 
@@ -93,6 +97,7 @@ const reasons:[RegExp,string,string?][]=[
   [/billing_mismatch/,'Its billing does not match','Correct the billing of its group in the pool file.'],
   [/target_unconfirmed|--live/,'Its computer is not confirmed','Check now asks it.'],
   [/probe_unsupported/,'It has no check'],
+  [/does not understand$/,'','It goes on by itself once a new version of one of the two fits.'],
   [/inventory_unknown/,'Its models could not be listed'],
   [/probe_failed|invalid_probe/,'The last check failed','Choose Check now to try again.'],
 ]
@@ -109,7 +114,7 @@ export function why(s:Snapshot,id:string,w:Worker):[string?,string?]{
 }
 function reasonOf(said:string):[string?,string?]{
   const [,text,help]=reasons.find(([sign])=>sign.test(said))??[,said?pretty(said):undefined]
-  return [text,help]
+  return [text||said,help]
 }
 /** Why an allowance has no number now. */
 export const unread=(r:Reading)=>reasonOf(r.error??(r.expired?'expired':'stale observation'))[0]!
@@ -153,7 +158,7 @@ function found(s:Snapshot,report:TopologyReport):Row[]{
   const home=(n:TopologyNode,deep=true):string|null=>{
     const all=links.get(n.id)!,host=all.find(l=>l.node.kind==='host')
     const parent=deep&&all.find(l=>l.relation==='exposes'&&!l.out)
-    return host?host.node.label:parent?home(parent.node,false):null
+    return host?hostName(host.node.label):parent?home(parent.node,false):null
   }
   return report.nodes.flatMap((node):Row[]=>{
     const {surface,provider=''}=node,tied=links.get(node.id)!,hosted=node.id.startsWith('computer:agent:')
@@ -163,15 +168,15 @@ function found(s:Snapshot,report:TopologyReport):Row[]{
     if(!kind||tied.some(l=>l.relation==='uses'&&l.node.kind==='worker')||
       (kind==='local'&&Object.values(s.workers).some(w=>w.provider===provider&&hostName(w.peer)===host)))return []
     const channel=tied.find(l=>l.node.kind==='channel')?.node.label
-    // What an agent is called says nothing about who made it. Its provider
-    // does, or the one worker it works through.
+    // What an agent is called says nothing about who made it. The channel of a dot
+    // or of Duet does, its provider, or the one worker it works through.
     const works=tied.filter(l=>l.out&&l.relation==='operates'&&l.node.kind==='worker')
-    const maker=identityMark(provider)??(works.length===1?identityMark(works[0].node.provider,works[0].node.id.slice(7)):null)
+    const maker=(channel==='dot'||channel==='duet'?identityMark(channel):identityMark(provider))??(works.length===1?identityMark(works[0].node.provider,works[0].node.id.slice(7)):null)
     const mark=kind==='agent'?maker??'':(kind==='sdk'?null:workerMarks('',provider).tool)??(provider||node.label)
     const [mode,state]=nodeStates[node.state]??['idle',kind==='agent'?'Registered':'Not in use']
     return [{key:node.id,node,kind,mode,state,why:noteOf(node,host,s.as_of),mark,host,tool:'',owner:kind==='local'?'local':hosted?'computers':makers[maker??'']??'other',
       name:kind==='api'?nameOf(provider)+' key':kind==='sdk'?nameOf(node.label)+' SDK':node.kind==='agent'||hosted?node.label:nameOf(node.label),
-      detail:kind==='api'?node.label:kind==='sdk'?(node.evidence[0]?.startsWith('python')?'Python':'Node.js'):channel?nameOf(channel):null,
+      detail:kind==='api'?node.label:kind==='sdk'?(node.evidence[0]?.startsWith('python')?'Python':'Node.js'):mark==='chatgpt-dot'?'Model chosen by OpenAI':channel?nameOf(channel):null,
       words:[node.label,provider,...node.evidence]}]
   })
 }
@@ -184,7 +189,7 @@ function computers(s:Snapshot,report:TopologyReport|null):Row[]{
     const [mode,state]:[Mode,string]=here.some(([k,w])=>workerState(s,k,w)==='Working')?['working','Working']:
       id==='local'?['ready','Ready']:nodeStates[node?.state??'']??['idle','Not checked']
     const [load,threads]=node?.evidence.find(line=>line.includes('CPU'))?.split(' · ')??[]
-    return {key:'host:'+id,name:node?.label??hostName(id),kind:'computer',owner:'computers',mark:'',tool:'',host:null,mode,state,why:node&&noteOf(node,null,s.as_of),node,
+    return {key:'host:'+id,name:hostName(node?.label??id),kind:'computer',owner:'computers',mark:'',tool:'',host:null,mode,state,why:node&&noteOf(node,null,s.as_of),node,
       detail:here.length===1?'1 agent':here.length+' agents',left:load?{share:null,text:load,title:threads,at:null}:undefined,words:[]}
   })
 }

@@ -79,8 +79,8 @@ impl Fixture {
         let command = |name: &str| json!([py, "-B", "-I", "-S", path, name]);
         let worker = |name: &str, group: &str| json!({"group":group,"units":1,"context_bytes":65536,"probe":true,"command":command(name)});
         let pool = json!({"version":1,"default":"a",
-            "groups":{"l":{"billing":"local","limit":20,"slots":1},
-                      "r":{"billing":"local","limit":20,"slots":1},
+            "groups":{"l":{"billing":"local","spare":false,"limit":20,"slots":1},
+                      "r":{"billing":"local","spare":false,"limit":20,"slots":1},
                       "plan":{"billing":"subscription","limit":10,"slots":1,"windows":["week"]},
                       "cash":{"billing":"api","limit":10,"slots":1}},
             "windows":{"week":{"kind":"observed","limit":10,"max_age_seconds":120}},
@@ -423,6 +423,26 @@ fn bounded_passes_use_an_open_group_while_respecting_a_shared_account_slot() {
     assert_eq!(out["verified"], 2);
     assert_eq!(f.ok(&args)["verified"], 1);
     assert_eq!(f.events("calls"), ["a", "b", "c"]);
+}
+
+#[test]
+fn spare_models_of_one_computer_answer_one_after_the_other() {
+    let mut f = Fixture::new();
+    for group in ["l", "r"] {
+        f.pool["groups"][group]
+            .as_object_mut()
+            .unwrap()
+            .remove("spare");
+    }
+    f.init();
+    f.send("one", "operator", "a", None);
+    f.send("two", "operator", "b", None);
+    f.write("barrier", "");
+    let pass = f.child(WORK, None);
+    f.wait_for("a.started");
+    f.write("release", "");
+    let out = Fixture::result(pass.wait_with_output().unwrap(), true);
+    assert_eq!((&out["verified"], &out["held"]), (&json!(2), &json!(0)));
 }
 
 #[test]
@@ -1116,6 +1136,32 @@ fn project_import_skips_blank_chunks_between_sections() {
 }
 
 #[test]
+fn project_import_never_cuts_a_word_of_a_long_line_in_two() {
+    let f = Fixture::new();
+    f.init();
+    fs::create_dir(f.path("docs")).unwrap();
+    let body = "keep changes small ".repeat(400);
+    f.write("docs/AGENTS.md", &body);
+    let preview = f.ok(&["project", "docs"]);
+    f.ok(&[
+        "project",
+        "docs",
+        "--expect",
+        preview["preview_sha256"].as_str().unwrap(),
+    ]);
+    let saved: Value = serde_json::from_slice(&fs::read(f.state()).unwrap()).unwrap();
+    let mut joined = String::new();
+    for id in ["project-agents-01", "project-agents-02"] {
+        let text = saved["memories"][id]["text"].as_str().unwrap();
+        for word in text.split_whitespace() {
+            assert!(["keep", "changes", "small"].contains(&word), "{word}");
+        }
+        joined.push_str(text);
+    }
+    assert_eq!(joined, body.trim());
+}
+
+#[test]
 fn project_import_ignores_a_byte_order_mark() {
     let f = Fixture::new();
     f.init();
@@ -1140,8 +1186,8 @@ fn project_import_refuses_a_linked_folder_however_its_path_ends() {
     for path in ["linked", "linked/", "linked/."] {
         f.error(&["project", path]);
     }
-    let plain = f.ok(&["project", "outside"]);
-    assert_eq!(f.ok(&["project", "outside/"]), plain);
+    let digest = |path| f.ok(&["project", path])["preview_sha256"].clone();
+    assert_eq!(digest("outside/"), digest("outside"));
 }
 
 #[test]
@@ -1363,6 +1409,7 @@ fn stale_team_revision_reports_current_revision_and_status_command() {
     for args in [
         vec!["sharing", "local", "--revision", &stale],
         vec!["add-client", "--id", "desk", "--revision", &stale],
+        vec!["work", "--agent", "a", "--live", "--revision", &stale],
     ] {
         let out = f.child(&args, None).wait_with_output().unwrap();
         let message = String::from_utf8_lossy(&out.stderr).into_owned();

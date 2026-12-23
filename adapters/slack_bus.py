@@ -13,11 +13,16 @@ import json
 import os
 from pathlib import Path
 import re
-import ssl
 import subprocess
 import sys
 import time
 from urllib.parse import urlencode
+
+
+if not globals().get("READY"):
+    import runpy
+    _runtime = runpy.run_path(str(Path(__file__).resolve().with_name("runtime.py")))
+    globals().update((key, _runtime[key]) for key in _runtime if not key.startswith("_"))
 
 ORIGIN = "slack.com"
 LIMIT = 512 * 1024
@@ -42,16 +47,13 @@ def check(ok, why="invalid_receipt"):
 
 
 def decode(body):
-    def unique(items):
-        data = dict(items)
-        check(len(data) == len(items))
-        return data
-    check(len(body) <= LIMIT)
+    def invalid():
+        raise Hold("invalid_receipt")
+
     try:
-        result = json.loads(body.decode("utf-8"), object_pairs_hook=unique)
+        result = decode_object(body, LIMIT, invalid, empty=True, parse_constant=False)
     except (UnicodeDecodeError, ValueError):
         raise Hold("invalid_receipt")
-    check(isinstance(result, dict))
     return result
 
 
@@ -66,20 +68,6 @@ def service_time(header):
             pass
     return None
 
-
-def trust():
-    """Verify every certificate, without SSLKEYLOGFILE."""
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-    context.load_default_certs()
-    # Python from python.org comes to a Mac with no root certificates. Use the
-    # set that macOS itself maintains, so a fresh computer can connect.
-    if (
-        sys.platform == "darwin"
-        and not context.cert_store_stats()["x509_ca"]
-        and not ssl.get_default_verify_paths().capath
-    ):
-        context.load_verify_locations("/etc/ssl/cert.pem")
-    return context
 
 
 def api(token, method, params):
@@ -339,7 +327,8 @@ def receive(local, token, msg, after=None, replay=False):
     for index, row in enumerate(rows):
         check(isinstance(row, dict))
         if row.get("ts") == thread:
-            check(index == 0 and not row.get("edited")
+            # Only our own post must stay unedited. Another author may edit theirs.
+            check(index == 0 and not (thread == root and row.get("edited"))
                   and row.get("thread_ts") in (None, thread))
             continue
         item = proof(packet, row, True)

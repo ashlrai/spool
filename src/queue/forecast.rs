@@ -188,12 +188,21 @@ pub(crate) fn forecast(
         .collect();
     let mut result = json!({"as_of":at, "minimum_verified":MIN_VERIFIED, "lookback":LOOKBACK,
               "unreadable":unreadable.len() + damaged.len(), "actions":actions});
-    if !damaged.is_empty() {
-        result["next"] = json!(format!(
-            "No usable times for saved jobs: {}. Inspect each with spool queue status ID. \
-             The forecast leaves them out. New verified repairs will replace them.",
-            damaged.join(", ")
-        ));
+    if !damaged.is_empty() || !unreadable.is_empty() {
+        let mut next = String::new();
+        if !damaged.is_empty() {
+            next.push_str(&format!(
+                "No usable times for saved jobs: {}. Inspect each with spool queue status ID. ",
+                damaged.join(", ")
+            ));
+        }
+        if !unreadable.is_empty() {
+            next.push_str(
+                "Some saved queue entries could not be read. Inspect with spool queue status --all. ",
+            );
+        }
+        next.push_str("The forecast leaves them out. New verified repairs will replace them.");
+        result["next"] = json!(next);
     }
     if engine.permissions.all_in {
         result["handoff"] = standby::project(engine, choice, ledger, at)?;

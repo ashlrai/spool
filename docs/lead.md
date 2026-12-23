@@ -32,6 +32,29 @@ question. With `--all-in` another one takes over when a plan is used up. A quest
 costs one call, and `--budget` limits what it may cost with all handoffs. A call
 stops after three minutes, or sooner if the worker has less time.
 
+## Choose a model
+
+In the app, press the name below your message or ⌘J. **Auto** asks the first in your
+order that can answer. Or choose one model of an account, how hard it thinks and, where
+its tool has one, the fast mode. Then nobody else gets the question. Who cannot answer
+now stands at the end, with the reason and, where it is known, when that ends.
+
+The list comes from your tools whenever Spool reads their limits or checks their agents,
+so a new model needs no new Spool. If the one you chose is no longer in it, the first of
+its family answers, and the app says so.
+
+On the command line, `--model`, `--effort` and `--fast` choose for one question to one
+worker. Your `pool.json` stays as it is:
+
+```sh
+printf '%s\n' '{"version": 1, "message": "Plan the next release."}' |
+  spool lead --id lead-4 --resource opus --model opus --effort max --all-in --live
+```
+
+Spool takes only what the tool lists for this account, and otherwise says what there
+is. `spool status --json` has it all under `accounts`, in `models`. A model with a limit
+of its own, such as Fable, counts on that limit too.
+
 ## Keep a conversation
 
 Each question needs a new `--id`. The app, a phone and a chat pass on what was said
@@ -63,6 +86,11 @@ nobody. A question that had to wait for capacity goes on with `spool lead --id I
 Unless your notes say them, it sees no code, goals, commands, paths or host names.
 Names of workers and accounts are in it, so choose workers that may know them.
 Questions and answers stay in `.spool/runs`.
+
+## When it asks you
+
+What only you can decide, the leader puts into [your inbox](inbox.md#let-an-agent-ask). It
+reads your answer the next time you ask it something.
 
 ## Ask about a teammate's message
 

@@ -67,35 +67,32 @@ struct RepeatedSnapshot<'a> {
 // or a reply waiting for verification has no failed check and cannot count.
 // An attempt without a usable answer has none either and hides no earlier one.
 fn repeated_snapshot(rec: &Record, step: u8) -> Result<Option<RepeatedSnapshot<'_>>> {
-    if step < 3 {
-        return Ok(None);
-    }
-    let failed = |n: u8| {
+    let mut failed = (1..step).rev().filter_map(|n| {
         rec.events.iter().rev().find_map(|event| {
             let detail = &event["detail"];
             if event["event"] == "check" && detail["step"] == n && detail["passed"] == false {
-                detail["snapshot_sha256"].as_str()
+                detail["snapshot_sha256"].as_str().map(|digest| (n, digest))
             } else {
                 None
             }
         })
-    };
-    let Some(last) = (1..step).rev().find(|&n| failed(n).is_some()) else {
+    });
+    let Some((last, digest)) = failed.next() else {
         return Ok(None);
     };
-    let previous = (1..last).rev().find(|&n| failed(n).is_some());
-    let (Some(digest), Some((latest, _))) = (failed(last), saved_writer(rec, last)?) else {
+    let Some((latest, _)) = saved_writer(rec, last)? else {
         return Ok(None);
     };
     let mut writers = BTreeSet::from([latest]);
     let mut repeated = false;
     let mut consecutive = false;
-    for n in 1..last {
-        if failed(n) == Some(digest)
+    // The first one left is the failure right before the latest.
+    for (i, (n, snapshot)) in failed.enumerate() {
+        if snapshot == digest
             && let Some((writer, _)) = saved_writer(rec, n)?
         {
             repeated |= !writers.insert(writer);
-            consecutive |= Some(n) == previous && writer == latest;
+            consecutive |= i == 0 && writer == latest;
         }
     }
     Ok(repeated.then_some(RepeatedSnapshot {
@@ -364,10 +361,18 @@ impl Engine<'_> {
         } else {
             None
         };
-        // After a failed check it goes to whoever does best at this kind of job.
-        let plan = rec.events.first();
+        let missed = |key: &str| misses(rec, key, step, "writer").1 > 0;
+        // After a failed check it goes to whoever does best at this kind of job. While
+        // nobody is known to be good at it, to somebody who had no try yet.
+        let plan = rec.events.first().filter(|_| initial.readers.is_empty());
         let best = plan.and_then(|plan| plan["detail"]["best"].as_str());
-        let best = best.filter(|_| initial.readers.is_empty());
+        let unproven = plan.is_some_and(|plan| plan["detail"]["unproven"] == true);
+        let tried = |key: &str| {
+            rec.events.iter().any(|e| {
+                let d = &e["detail"];
+                e["event"] == "dispatch" && d["role"] == "writer" && d["workers"][0] == key
+            })
+        };
         routes.sort_by_cached_key(|(id, a)| {
             let key = &a.writer;
             let resource = &pool.resources[key];
@@ -386,11 +391,12 @@ impl Engine<'_> {
                     )
                 });
             (
-                misses(rec, key, step, "writer").1 > 0,
+                missed(key),
                 !fresh,
                 !alternative,
                 step == 1 && *id != &rec.action,
-                !(best == Some(id.as_str()) && cost(key) <= cost(&initial.writer)),
+                !(best == Some(id.as_str()) && cost(key) <= cost(&initial.writer)
+                    || unproven && a.readers.is_empty() && !self.paid(a) && !tried(key)),
                 *id != &rec.action,
                 pace.spend_by.is_none(),
                 pace.spend_by.unwrap_or(u64::MAX),
@@ -399,9 +405,18 @@ impl Engine<'_> {
                 std::cmp::Reverse(included.then_some((pace.next_hour, pace.expiring_windows))),
             )
         });
+        // A model that is spare comes after the last plan that may still answer,
+        // unless the job began with it and it has not failed yet.
+        let spare =
+            |a: &Action| flexible && self.spare(a) && (step > 1 || a.writer != initial.writer);
+        let plans = routes
+            .iter()
+            .rposition(|(_, a)| self.plan(a) && !missed(&a.writer));
+        routes[..plans.map_or(0, |last| last + 1)].sort_by_key(|(_, a)| spare(a));
 
         let mut pending: Vec<Vec<&str>> = Vec::new();
         let mut had_rejection = false;
+        let mut plan_busy = false;
         let mut unaffordable: Option<u64> = None;
         let mut seen = BTreeSet::new();
         let mut cheapest = teams
@@ -469,6 +484,15 @@ impl Engine<'_> {
                 pending.push(vec![key]);
                 continue;
             }
+            // The job comes back once a plan has a place or the computer has room.
+            // Outside of a queue nobody would bring it back.
+            if spare(action)
+                && attempt.queue.is_some()
+                && (plan_busy || self.crowded(action, now()))
+            {
+                pending.push(vec![key]);
+                continue;
+            }
             let handoff = (name != &rec.action).then(|| {
                 json!({
                     "step":step, "initial_action":rec.action, "action":name, "writer":key,
@@ -506,6 +530,7 @@ impl Engine<'_> {
             if rejected(rec, key) {
                 had_rejection = true;
             } else {
+                plan_busy |= self.plan(action) && self.busy(keys)?;
                 // A preflight decline or quota pause might clear later.
                 pending.push(vec![key]);
             }

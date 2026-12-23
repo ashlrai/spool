@@ -1,6 +1,6 @@
 {
   "name": "spool-desktop",
-  "version": "0.1.10",
+  "version": "0.1.11",
   "private": true,
   "type": "module",
   "license": "MIT",
@@ -15,7 +15,7 @@
     "desktop": "tauri dev",
     "package": "tauri build",
     "test": "playwright test",
-    "pretest": "npm run prepare:engine -- --debug && vite build && npm run prepare:bridge",
+    "pretest": "node -e \"import('node:child_process').then(({spawn})=>Promise.all([['npm',['run','prepare:engine','--','--debug']],['npx',['vite','build']],['npm',['run','prepare:bridge']]].map(([c,a])=>new Promise((ok,no)=>spawn(c,a,{stdio:'inherit',shell:process.platform==='win32'}).on('exit',k=>k?no(k):ok())))).catch(k=>process.exit(k||1)))\"",
     "prepare:bridge": "cargo build --manifest-path src-tauri/Cargo.toml --locked --no-default-features --example desktop_test"
   },
   "dependencies": {

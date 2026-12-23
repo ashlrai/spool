@@ -178,7 +178,12 @@ fn only_the_reviewed_public_worker_is_sent_and_a_lost_receipt_cannot_repeat_a_wr
             fs::read(home.join("spool-home/worker.py")).unwrap(),
             include_bytes!("../adapters/worker.py")
         );
-        assert_eq!(fs::read_dir(home.join("spool-home")).unwrap().count(), 1);
+        // The worker needs it for agents that have no sandbox of their own.
+        assert_eq!(
+            fs::read(home.join("spool-home/fence.py")).unwrap(),
+            include_bytes!("../adapters/fence.py")
+        );
+        assert_eq!(fs::read_dir(home.join("spool-home")).unwrap().count(), 2);
     }
 }
 
@@ -463,4 +468,28 @@ fn malformed_expect_pool_is_reported_as_invalid_digest() {
         .unwrap();
     assert!(!changed.status.success());
     assert!(String::from_utf8_lossy(&changed.stderr).contains("pool changed"));
+}
+
+#[test]
+fn malformed_expect_tells_the_caller_how_to_get_a_review_digest() {
+    let tmp = fixture();
+    let root = tmp.path();
+    let bad = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(root)
+        .args([
+            "--pool",
+            "kit/pool.json",
+            "peer",
+            "--host",
+            ALIAS,
+            "--install",
+            "--expect",
+            "bad",
+        ])
+        .output()
+        .unwrap();
+    assert!(!bad.status.success());
+    let stderr = String::from_utf8_lossy(&bad.stderr);
+    assert!(stderr.contains("invalid peer review"));
+    assert!(stderr.contains("review_sha256 from --check"));
 }

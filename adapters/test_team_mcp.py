@@ -62,7 +62,8 @@ class Wire(unittest.TestCase):
         self.assertEqual(discover["result"]["supportedVersions"][0], "2026-07-28")
         self.assertEqual(discover["result"]["capabilities"], {"tools": {}})
         catalog = listing["result"]["tools"]
-        self.assertEqual([t["name"] for t in catalog], ["spool_team_brief", "spool_team_inbox"])
+        self.assertEqual([t["name"] for t in catalog],
+                         ["spool_team_brief", "spool_team_inbox", "spool_docs", "spool_changelog"])
         for tool in catalog:
             self.assertTrue(tool["annotations"]["readOnlyHint"])
             self.assertFalse(tool["annotations"]["openWorldHint"])
@@ -241,9 +242,10 @@ print(json.dumps(packet))
         child.stdin.write.assert_called_with(m.encode(dict(version=1, **fields)))
 
     def test_embedded_python_fits_a_windows_command_line(self):
-        # Include quoting overhead and leave room for canonical executable and pool paths.
+        # With its quotes. Windows takes 32,767 letters, so this leaves 3,000 for the paths
+        # of Python, Spool and the pool, and for the options.
         script = Path(m.__file__).read_text(encoding="utf-8")
-        self.assertLess(len(subprocess.list2cmdline([script]).encode("utf-16-le")) // 2, 28000)
+        self.assertLess(len(subprocess.list2cmdline([script]).encode("utf-16-le")) // 2, 29500)
 
     def test_legacy_requires_completed_initialization(self):
         for version in m.LEGACY:
@@ -297,6 +299,19 @@ print(json.dumps(packet))
                                request("alive", "ping"))
         self.assertEqual([r["id"] for r in result], ["alive"])
 
+    def test_a_page_is_named_and_a_question_cannot_become_an_option(self):
+        ask = lambda name, **fields: m.arguments("spool_" + name, fields, "alice")[0]
+        self.assertEqual(ask("docs"), ["docs"])
+        self.assertEqual(ask("docs", page="queue#your-first-job"), ["docs", "queue#your-first-job"])
+        self.assertEqual(ask("docs", find="--pool other"), ["docs", "--find=--pool other"])
+        self.assertEqual(ask("changelog", version="0.1.10"), ["changelog", "0.1.10"])
+        wrong = [dict(page="--find"), dict(page="../secret"), dict(find=""), dict(find="a\x1b[2J"),
+                 dict(find="a", page="queue"), dict(version="--all")]
+        replies = self.exchange(*(request(i, "tools/call", name="spool_" + ("changelog" if "version" in fields else "docs"),
+                                          arguments=fields) for i, fields in enumerate(wrong)))
+        self.assertTrue(all(packet["result"]["isError"] for packet in replies))
+        self.native.call.assert_not_called()
+
     def test_untrusted_tool_input_stays_outside_native_args(self):
         self.native.contribute = True
         bad = [
@@ -332,6 +347,7 @@ print(json.dumps(packet))
         self.native.call.assert_not_called()
         [send] = [t for t in listing["result"]["tools"] if t["name"] == "spool_team_send"]
         self.assertIn("reserved", send["description"])
+        self.assertIn("send operator 'Ask the operator:'", send["description"])
         allowed = self.exchange(call(3, "ack", id=relay),
                                 call(4, "send", id="answer", to="bob", reply_to=relay, text="hi"))
         self.assertEqual([p["result"]["isError"] for p in allowed], [False] * 2)
@@ -510,7 +526,7 @@ print(json.dumps(packet))
                 m.Native(SimpleNamespace(**dict(fields, **change)))
 
     @unittest.skipIf(os.name == "nt", "POSIX executable fixtures")
-    def test_native_timeout_output_cap_and_binary_replacement(self):
+    def test_native_timeout_output_cap_and_a_newer_program(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td).resolve()
             exe = root / "spool"
@@ -523,10 +539,13 @@ print(json.dumps(packet))
                 native = m.Native(args)
                 with patch.object(m, "TIMEOUT", 0.35), self.assertRaises(ValueError):
                     native.call("spool_team_inbox", {}, threading.Event())
-            exe.write_text("replaced")
-            with patch.object(subprocess, "Popen") as run, self.assertRaises(ValueError):
-                native.call("spool_team_inbox", {}, threading.Event())
-            run.assert_not_called()
+            for mode, calls in ((0o700, 1), (0o600, 0)):
+                exe.unlink()
+                exe.write_text("newer")
+                exe.chmod(mode)
+                with patch.object(subprocess, "Popen", side_effect=ValueError) as run, self.assertRaises(ValueError):
+                    native.call("spool_team_inbox", {}, threading.Event())
+                self.assertEqual(run.call_count, calls)
 
 @unittest.skipUnless(ENGINE, "set SPOOL_BIN to run with a native Spool CLI")
 class Native(unittest.TestCase):
@@ -599,6 +618,17 @@ class Native(unittest.TestCase):
                               call(3, "send", to="bob", id="late", text="PRIVATE"), contribute=True)
         self.assertTrue(all(r["isError"] for r in blocked))
         self.assertNotIn("PRIVATE", str(blocked))
+
+    def test_native_docs_are_text_and_say_what_to_do_about_a_wrong_page(self):
+        self.command("init", "--share-all")
+        ask = lambda index, name, **fields: request(index, "tools/call", name="spool_" + name, arguments=fields)
+        found, page, gone, news = self.bridge("alice", ask(1, "docs", find="free claude reset"), ask(2, "docs", page="vault"),
+                                              ask(3, "docs", page="nothing"), ask(4, "changelog"))
+        for reply, has in ((found, "From `spool docs "), (page, "# "), (news, "## v")):
+            self.assertIn(has, reply["content"][0]["text"])
+            self.assertNotIn("structuredContent", reply)
+        self.assertTrue(gone["isError"])
+        self.assertIn("Leave out `page`", gone["content"][0]["text"])
 
     def test_native_local_only_and_stale_pool(self):
         status = self.command("init")

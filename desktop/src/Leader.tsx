@@ -1,12 +1,20 @@
 import { useEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { ArrowUp, Check, ChevronDown, CircleAlert, ListRestart, LoaderCircle, MessageSquareText, RefreshCw, X } from 'lucide-react'
-import { count, pretty, time, workerName } from './model'
+import { count, ownName, pretty, time, workerName } from './model'
 import type { Action, Turn } from './types'
 import type { App } from './useSpool'
 import { leaderRange, type LayoutState } from './layout'
+import { useLasting } from './lasting'
 import { Empty, IconButton, Mark, WorkerMark } from './ui'
+import { manner, obstacle, Picker, useAsked, Who } from './Picker'
 import { Markdown } from './Reading'
+import { Inbox } from './Inbox'
+
+/** Opens the leader and gives this part of it, at once, so what is typed next goes there. */
+export function leaderPart(app:App,id:'leader-message'|'leader-model'){flushSync(()=>app.setPanel(true));return document.getElementById(id)}
+/** Opens the list of who can answer, from anywhere. */
+export const whoAnswers=(app:App)=>leaderPart(app,'leader-model')?.click()
 
 const actions:Record<Exclude<Action,'none'>,string>={
   status:'Open Home',queue:'Open the queue',usage:'Inspect usage',agents:'See every agent',changes:'Review changes',
@@ -24,23 +32,23 @@ function Reply({app,turn}:{app:App;turn:Turn}){
       default:return app.navigate(action)
     }
   }
-  const known=action&&action!=='none'&&Object.hasOwn(actions,action)
+  const known=action&&action!=='none'&&Object.hasOwn(actions,action),{uses}=turn
   return <div className="turn">
-    {turn.focus&&<div className="turnMeta" title={turn.focus.id}><MessageSquareText size={13}/>With a message from {turn.focus.from==='operator'?'you':workerName(turn.focus.from)}</div>}
+    {turn.focus&&<div className="turnMeta" title={turn.focus.id}><MessageSquareText size={13}/>With a message from {turn.focus.from==='operator'?'you':ownName(turn.focus.from)}</div>}
     {turn.message&&<div className="question">{turn.message}</div>}
-    <div className="speaker">{turn.writer?<WorkerMark id={turn.writer} size={20}/>:<Mark size={16}/>}
-      <b>{turn.writer?workerName(turn.writer):'Leader'}</b><small>{time(turn.at)}</small></div>
-    {turn.status==='verified'&&turn.answer?<div className="answer"><Markdown app={app} text={turn.answer} title={'Reply from '+(turn.writer?workerName(turn.writer):'the leader')}/></div>:<div className="held">
+    <div className="speaker">{uses?<Who mark={uses.mark} name={uses.name} way={uses} size={19}/>:
+      <>{turn.writer?<WorkerMark id={turn.writer} size={20}/>:<Mark size={16}/>}<b>{turn.writer?workerName(turn.writer):'Leader'}</b></>}<small>{time(turn.at)}</small></div>
+    {turn.status==='verified'&&turn.answer?<div className="answer"><Markdown app={app} text={turn.answer} title={'Reply from '+(uses?.name??(turn.writer?workerName(turn.writer):'the leader'))}/></div>:<div className="held">
       <CircleAlert size={16}/><div><strong>{pretty(turn.status)}</strong>
         <p>{turn.status==='uncertain'?'The call broke off, and its agent may still work. You can resume this turn once it has ended.':'There is no checked reply for this turn.'}</p>
         {['paused','interrupted'].includes(turn.status)&&(turn.resume?.live&&turn.resume.allIn===app.session?.access.allIn?
-          <button className="link" onClick={()=>app.ask(turn.message,false,turn.id)} disabled={app.sending}>Resume turn</button>:
+          <button className="link" onClick={()=>app.ask(turn.message,false,{resume:turn.id})} disabled={app.sending}>Resume turn</button>:
           <p>Review the original access and resume with <code>spool lead --id {turn.id} --resume</code> using the original flags.</p>)}</div>
     </div>}
     <div className="turnMeta">
       {turn.status==='verified'&&<><Check size={13}/>Checked, </>}{count(turn.units,'unit')}{turn.handoffs>0&&', '+count(turn.handoffs,'handoff')}
     </div>
-    {turn.status==='verified'&&known&&<button className="suggestedAction" disabled={app.pendingOp} onClick={()=>run(action)}>{actions[action]}</button>}
+    {turn.status==='verified'&&known&&<button className="link" disabled={app.pendingOp} onClick={()=>run(action)}>{actions[action]}</button>}
   </div>
 }
 
@@ -73,13 +81,14 @@ function Resize({state}:{state:LayoutState}){
     }}/>
 }
 export function Leader({app,state,close}:{app:App;state:LayoutState;close:()=>void}){
-  const [input,setInput]=useState('')
-  const [useContext,setContext]=useState(false)
-  const [all,setAll]=useState(false)
+  const [input,setInput]=useLasting('leader.text','')
+  const [useContext,setContext]=useLasting('leader.context',false)
+  const [all,setAll]=useLasting('leader.all',false)
   const ref=useRef<HTMLDivElement>(null)
   const box=useRef<HTMLTextAreaElement>(null)
-  const ready=app.session?.access.trusted&&!!app.leaders.length
-  const names=app.leaders.map(workerName)
+  const asked=useAsked(app),who=asked.now,[picking,setPicking]=useState<HTMLElement|null>(null)
+  const ready=app.session?.access.trusted&&(!!app.leaders.length||!!who)
+  const names=who?[who.m.name]:app.leaders.map(workerName),held=who&&obstacle(app.snapshot!,who,app.now)
   const prompts=state.layout.prompts.filter(x=>x.trim())
   const shown=app.history.turns.slice(0,all?40:4).reverse()
   const latest=app.history.turns[0]?.id
@@ -88,17 +97,20 @@ export function Leader({app,state,close}:{app:App;state:LayoutState;close:()=>vo
     if(app.sending||!input.trim())return
     const message=input.trim()
     setInput('')
-    const ok=await app.ask(message,useContext)
+    if(asked.gone)asked.choose(who)
+    const ok=await app.ask(message,useContext,{of:who?.way})
     if(!ok)setInput(message)
     else setContext(true)
     box.current?.focus()
   }
   const pickRoute=()=>{if(app.requireTrust())app.open({type:'route'})}
+  const picked=()=>{flushSync(()=>setPicking(null));box.current?.focus()}
   return <aside className="leader" aria-label="Leader"><Resize state={state}/>
     <div className="leaderTitle"><h2>Leader</h2><span className="push"/>
       <IconButton text="Reload conversation" icon={RefreshCw} run={()=>app.pullHistory().catch(app.report)} disabled={!app.session?.access.trusted}/>
       <IconButton text="Close leader" icon={X} run={close}/>
     </div>
+    <Inbox app={app} first/>
     <div className="thread" ref={ref}>
       {app.history.unreadable>0&&<p className="caption warn">{app.history.unreadable===1?'1 answer':app.history.unreadable+' answers'} could not be read.</p>}
       {shown.length>0&&app.history.turns.length>4&&<button className="link" onClick={()=>setAll(!all)}>{all?'Show only recent questions':'Show earlier questions'}</button>}
@@ -107,28 +119,31 @@ export function Leader({app,state,close}:{app:App;state:LayoutState;close:()=>vo
       {shown.map(t=><Reply app={app} key={t.id} turn={t}/>)}
       {app.pending&&<><div className="question">{app.pending.message}</div><div className="thinking" role="status"><LoaderCircle size={15} className="spin"/>Waiting for a checked reply…</div></>}
     </div>
-    <div className="composeArea">
+    {app.session?.access.trusted&&<div className="composeArea">
       {ready&&!app.sending&&!input&&prompts.length>0&&<div className="suggestions">{prompts.map(t=><button key={t} onClick={()=>{setInput(t);box.current?.focus()}}>{t}</button>)}</div>}
       {ready&&shown.length>0&&<label className="inlineCheck"><input type="checkbox" checked={useContext} onChange={e=>setContext(e.target.checked)}/>Include up to 4 recent questions and answers{app.history.turns.some(t=>t.focus)&&' (excludes message reviews)'}</label>}
+      {asked.gone&&<p className="caption">{asked.gone} is no longer offered, so {who?who.m.name+' answers':'Spool picks'}.</p>}
+      {held&&<p className="caption warn">{names[0]} cannot answer now: {held}. <button className="link" onClick={()=>asked.choose()}>Let Spool pick</button></p>}
       {ready?<div className="composer">
         <textarea id="leader-message" ref={box} placeholder="Message the leader…" aria-label="Message the leader" rows={3} value={input}
           disabled={app.sending} onChange={e=>setInput(e.target.value)} onKeyDown={e=>{
             if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();void send()}
           }}/>
         <div className="between">
-          <button className="routeButton" title={'Leader order: '+names.join(', ')} onClick={pickRoute}>
-            <WorkerMark id={app.leaders[0]} size={20}/><b>{names[0]}</b>
-            {names.length>1&&<span>+{names.length-1}</span>}<ChevronDown size={13}/>
+          <button className="whoButton" id="leader-model" title="Who answers" aria-label={'Who answers: '+(who?[who.m.name,manner(who.way)].filter(Boolean).join(', '):'Auto')} aria-haspopup="dialog" aria-expanded={!!picking} aria-keyshortcuts="Meta+J Control+J" onClick={e=>setPicking(e.currentTarget)}>
+            {who?<Who mark={who.m.mark} name={who.m.name} way={who.way} size={18}/>:<><Mark size={18}/><b>Auto</b></>}<ChevronDown size={13}/>
           </button>
           <button className="send" aria-label="Send message" onClick={send} disabled={!input.trim()||app.sending}><ArrowUp size={18}/></button>
         </div>
-      </div>:<button className="btn wideButton" onClick={pickRoute}><ListRestart size={16}/>{app.session?.access.trusted?'Set up a leader':'Review access'}</button>}
+        {picking&&<Picker app={app} state={state} asked={asked} near={picking} close={picked}/>}
+      </div>:<button className="btn wideButton" onClick={pickRoute}><ListRestart size={16}/>Set up a leader</button>}
       {ready&&<details className="disclosure">
         <summary>Goes to {names[0]}{names.length>1&&' or its stand-ins'}, with data on your fleet and any notes you share with a team. <span className="link">Details</span></summary>
-        {names.length>1&&<p>{names[0]} answers first. If it can’t, the next one gets the same: {names.slice(1).join(', ')}.</p>}
+        {who&&<p>Nobody else gets it, even if {names[0]} cannot answer.</p>}
+        {names.length>1&&<p>{names[0]} answers first. If it can’t, the next one gets the same: {names.slice(1).join(', ')}. <button className="link" onClick={pickRoute}>Change the order</button></p>}
         <p>Fleet data is how many jobs are in which state, your agents and accounts by name, who can work now, what is left of each limit and what is new in your tools.</p>
         <p>Team sharing may add project notes, pending leader handoffs and a network summary.</p>
         <p>No code, goals, commands, paths or computer names are in it, unless your notes say them.</p></details>}
-    </div>
+    </div>}
   </aside>
 }

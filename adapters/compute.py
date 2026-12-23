@@ -7,7 +7,9 @@ import ctypes as c
 import json
 import math
 import os
+import re
 import shutil
+import subprocess
 from pathlib import Path
 import sys
 import time
@@ -16,11 +18,18 @@ SAMPLE_SECONDS = 0.25
 GIB = 1024**3
 UINT, U64, SIZE = c.c_uint32, c.c_uint64, c.c_size_t
 
+# Programs that keep models in memory for others, by how their command starts.
+SERVERS = {"ollama": "Ollama", "omlx": "oMLX", "llama-server": "llama-server", "mlx_lm": "MLX LM",
+           "vllm": "vLLM", "lm studio": "LM Studio", ".lmstudio": "LM Studio"}
+SERVER = re.compile(r"(?:\S*/)?(?:python[\d.]* (?:-\S+ )*(?:\S*/)?)?(ollama|omlx|llama-server|mlx_lm|vllm)"
+                    r"(?:[-.:][\w:.-]*)?(?: |$)|(?:\S*/)?(lm studio)\.(?:app/|exe$)|\S*/(\.lmstudio)/", re.I)
+
 
 def optional(fn, *args):
     try:
         return fn(*args)
-    except (OSError, LookupError, TypeError, ValueError, ArithmeticError, AttributeError, RuntimeError, c.ArgumentError):
+    except (OSError, LookupError, TypeError, ValueError, ArithmeticError, AttributeError, RuntimeError, StopIteration,
+            c.ArgumentError, subprocess.SubprocessError):
         return None
 
 
@@ -114,6 +123,34 @@ def pressure(memory, cpu, load, threads):
     return memory if cpu is not None else "unknown"
 
 
+def model_servers(programs):
+    # Only names from the list above leave this computer, never a command. One
+    # that holds little is not worth a word.
+    found = {}
+    for memory, seconds, command in programs:
+        match = SERVER.match(command)
+        if match:
+            row = found.setdefault(SERVERS[match[match.lastindex].lower()], [0, 0])
+            row[0] += memory
+            row[1] += round(seconds * 1000)
+    return [dict(name=name, memory_bytes=memory, cpu_ms=ms)
+            for name, (memory, ms) in sorted(found.items()) if memory >= GIB]
+
+
+def running():
+    # Memory in KiB, and the time as [days-][hours:]minutes:seconds.
+    command = ["ps", "-A", "-o", "rss=", "-o", "time=", "-o", "args="]
+    out = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                         stderr=subprocess.DEVNULL, timeout=5, check=True).stdout
+    for line in out.decode("utf-8", "replace").splitlines():
+        memory, clock, command = (line.split(None, 2) + ["", ""])[:3]
+        days, _, clock = clock.rpartition("-")
+        seconds = 0
+        for part in clock.split(":"):
+            seconds = seconds * 60 + float(part)
+        yield int(memory) * 1024, int(days or 0) * 86400 + seconds, command
+
+
 def proc(name):
     with (Path("/proc") / name).open("rb") as file:
         data = file.read(1024 * 1024 + 1)
@@ -181,6 +218,7 @@ def linux_stalls(raw):
 
 class Linux:
     platform = "linux"
+    supplies = Path("/sys/class/power_supply")
 
     def __init__(self):
         cpus = optional(lambda: os.sched_getaffinity(0))
@@ -199,6 +237,13 @@ class Linux:
         stalls = optional(lambda: linux_stalls(proc("pressure/memory")))
         values["memory_pressure"] = strongest(signal, stalls or "unknown")
         return values
+
+    def on_battery(self):
+        def told(supply, name):
+            return optional(lambda: (supply / name).read_text().strip())
+        # The battery of a mouse has the scope Device.
+        return any(told(supply, "type") == "Battery" and told(supply, "status") == "Discharging"
+                   and told(supply, "scope") != "Device" for supply in self.supplies.iterdir())
 
 
 class MachVM(c.Structure):
@@ -270,12 +315,22 @@ class Mac:
         return mac_memory(total.value if total is not None else None, self.vm, self.page, swap,
                           level.value if level is not None else None)
 
+    def on_battery(self):
+        lib = c.CDLL("/System/Library/Frameworks/IOKit.framework/IOKit")
+        lib.IOPSGetTimeRemainingEstimate.restype = c.c_double
+        return lib.IOPSGetTimeRemainingEstimate() != -2  # kIOPSTimeRemainingUnlimited
+
 
 class Performance(c.Structure):
     # psapi.h PERFORMANCE_INFORMATION. All memory counts are in pages.
     _fields_ = [("cb", UINT), ("committed", SIZE), ("limit", SIZE), ("peak", SIZE),
                 ("physical", SIZE), ("available", SIZE), ("cache", SIZE), ("kernel", SIZE),
                 ("paged", SIZE), ("nonpaged", SIZE), ("page_size", SIZE), ("other", UINT * 3)]
+
+
+class ProcessMemory(c.Structure):
+    # psapi.h PROCESS_MEMORY_COUNTERS.
+    _fields_ = [("cb", UINT), ("faults", UINT), ("peak", SIZE), ("used", SIZE), ("other", SIZE * 6)]
 
 
 class PageFile(c.Structure):
@@ -355,6 +410,32 @@ class Windows:
                     swap_total_bytes=None, swap_used_bytes=None,
                     memory_pressure=memory_signal(fallback.physical, fallback.available))
 
+    def on_battery(self):
+        status = (c.c_ubyte * 12)()  # SYSTEM_POWER_STATUS starts with ACLineStatus.
+        known = self.kernel.GetSystemPowerStatus(status) and status[0] in (0, 1)
+        return status[0] == 0 if known else None
+
+    def running(self):
+        ids, size, handle = (UINT * 16384)(), UINT(), c.c_void_p
+        self.kernel.OpenProcess.restype = handle
+        if not self.kernel.K32EnumProcesses(ids, UINT(c.sizeof(ids)), c.byref(size)):
+            return
+        for pid in ids[:size.value // c.sizeof(UINT)]:
+            # PROCESS_QUERY_LIMITED_INFORMATION. Those of others stay closed.
+            program = handle(self.kernel.OpenProcess(UINT(0x1000), 0, UINT(pid)))
+            if not program:
+                continue
+            path, length, memory = c.create_unicode_buffer(1024), UINT(1024), ProcessMemory()
+            memory.cb = c.sizeof(memory)
+            made, ended, kernel, user = U64(), U64(), U64(), U64()
+            if self.kernel.QueryFullProcessImageNameW(program, UINT(0), path, c.byref(length)) \
+                    and self.kernel.K32GetProcessMemoryInfo(program, c.byref(memory), memory.cb) \
+                    and self.kernel.GetProcessTimes(program, *map(c.byref, (made, ended, kernel, user))):
+                folder, _, name = path.value.rpartition("\\")
+                yield (memory.used, (kernel.value + user.value) / 1e7,
+                       "/.lmstudio/" if "\\.lmstudio" in folder.lower() else name)
+            self.kernel.CloseHandle(program)
+
     def disk(self, path):
         # shutil reports the free bytes of the whole volume. A quota can
         # leave this user less, so ask for what the caller may write.
@@ -382,6 +463,8 @@ def sample(machine):
     available = memory.get("ram_available_bytes")
     if available is not None and not 0 <= available <= total:
         memory["ram_available_bytes"] = None
+    if memory.get("memory_pressure") == "unknown":
+        memory["memory_pressure"] = memory_signal(total, memory.get("ram_available_bytes"))
     used, swap = memory.get("swap_used_bytes"), memory.get("swap_total_bytes")
     if used is not None and (swap is None or not 0 <= used <= swap):
         memory["swap_used_bytes"] = None
@@ -402,6 +485,8 @@ def sample(machine):
     if storage == "unknown":
         size = free = room = None
     host = pressure(memory["memory_pressure"], cpu, load, machine.threads)
+    # Windows has no ps.
+    programs = getattr(machine, "running", running)
     return {
         "version": 1, "platform": machine.platform, "observed_at": int(time.time()),
         "sample_ms": round(elapsed * 1000), "cpu_threads": machine.threads, "cpu_busy_bps": cpu,
@@ -410,7 +495,9 @@ def sample(machine):
         "swap_in_bytes_per_sec": rate(before[1], after[1], elapsed) if timely else None,
         "swap_out_bytes_per_sec": rate(before[2], after[2], elapsed) if timely else None,
         "disk_total_bytes": size, "disk_free_bytes": free, "disk_available_bytes": room, "disk_pressure": storage,
-        "pressure": strongest(host, storage) if storage in ("critical", "elevated") else host, **memory,
+        "pressure": strongest(host, storage) if storage in ("critical", "elevated") else host,
+        "model_servers": optional(lambda: model_servers(programs())) or [],
+        "on_battery": optional(lambda: machine.on_battery()), **memory,
     }
 
 
@@ -433,9 +520,15 @@ def collect():
             optional(machine.close)
 
 
+def spool():
+    # What Spool's own updater wrote down about the command line here.
+    record = json.loads((Path.home() / ".local/share/spool/updates/auto.json").read_bytes())
+    return {"spool": next(place["version"] for place in record["places"].values() if place["kind"] == "cli")}
+
+
 def main():
     try:
-        report = collect()
+        report = {**collect(), **(optional(spool) or {})}
         payload = json.dumps(report, separators=(",", ":"), allow_nan=False)
     except Exception:
         print('{"version":1,"error":"compute_unavailable"}')

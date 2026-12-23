@@ -1,9 +1,10 @@
+import { useLasting } from './lasting'
 import { Brand, brandKey, workerMarks } from './brands'
 import { createContext, useContext, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import { Check, ChevronRight, CircleDot, Command, LoaderCircle, Monitor, Network, Search, X, type LucideIcon } from 'lucide-react'
-import { why } from './inventory'
-import { agentColor, jobName, jobNumber, jobState, pretty, workerName, workerState } from './model'
+import { toolOf, why } from './inventory'
+import { agentColor, jobName, jobNumber, jobState, pretty, usesOf, workerName, workerState, worksWith } from './model'
 import type { Snapshot } from './types'
 import type { App } from './useSpool'
 
@@ -47,7 +48,22 @@ export function WorkerNames({ids}:{ids:string[]}){
   return <span className="resourceNames">{ids.map(id=><WorkerLabel id={id} key={id}/>)}</span>
 }
 export function WorkerLabel({id}:{id:string|null|undefined}){
-  return id?<span className="inlineName"><WorkerMark id={id} size={19}/><span>{workerName(id)}</span></span>:<span className="secondary">Unassigned</span>
+  return id?<span className="inlineName" title={workerName(id)}><WorkerMark id={id} size={19}/><span>{workerName(id)}</span></span>:<span className="secondary">Unassigned</span>
+}
+/** Who works and with what: the account first, then the model it runs just now. */
+export function AgentLabel({id}:{id:string}){
+  const workers=useContext(Workers),worker=Object.hasOwn(workers,id)?workers[id]:undefined
+  return <span className="agentLabel"><WorkerMark id={id} size={20}/><span><b>{worker?worker.account??toolOf(id,worker):workerName(id)}</b>{usesOf(id)&&<ModelLine id={id}/>}</span></span>
+}
+/** The model of an agent has the mark of the model, and the exact ID for who points at it. */
+export function ModelLine({id}:{id:string}){
+  const uses=usesOf(id),workers=useContext(Workers)
+  return <small className="modelLine" title={uses?.model??undefined}>{uses?.mark&&<Brand id={uses.mark} size={12}/>}<span>{worksWith(id,Object.hasOwn(workers,id)?workers[id].account:null)}</span></small>
+}
+/** The thread around a mark is as long as what is left. Without a number there are only the stitches. */
+export function RingThread({left,twin}:{left?:number|null;twin?:boolean}){
+  return <svg className="ringThread" viewBox="0 0 36 36" aria-hidden="true">{(twin?[17,14]:[16]).map(r=><g key={r}><circle className={left==null?'unread':''} cx="18" cy="18" r={r}/>
+    {!!left&&<circle className="left" cx="18" cy="18" r={r} pathLength="100" strokeDasharray={left+' 100'}/>}</g>)}</svg>
 }
 /** What a job is called. Those of a series differ in how they end, so a long name gives way before that. */
 export function JobName({id}:{id:string}){
@@ -69,7 +85,7 @@ export function Mark({size=26}:{size?:number}){
 /** How much of a long list to show, and the button for more, right after the list.
  * It starts over when `of` changes, such as a filter. */
 export function useMore(first:number,step=first,of=''){
-  const [at,setAt]=useState({of,shown:first}), shown=at.of===of?at.shown:first
+  const [at,setAt]=useLasting('more/'+first+of,{of,shown:first}), shown=at.of===of&&at.shown||first
   const more=(total:number)=>total>shown&&<button type="button" className="btn more" onClick={e=>{
     const list=e.currentTarget.previousElementSibling, rows=(list?.querySelector('tbody')??list)?.children, inside='button,summary,a'
     flushSync(()=>setAt({of,shown:shown+step}))
@@ -134,6 +150,7 @@ export function Host({name}:{name?:string|null}){
   const Icon=name?Network:Monitor
   return <span className="inlineName"><Icon size={14}/><span>{name||'This computer'}</span></span>
 }
+export const patchTone=(line:string)=>line.startsWith('diff ')||line.startsWith('@@')?'hunk':line.startsWith('+')?'insert':line.startsWith('-')?'remove':''
 export function Validator({passed}:{passed:boolean}){
   return <span className={'status '+(passed?'good':'bad')}>{passed?<Check size={14}/>:<X size={14}/>}{passed?'Passed':'Failed'}</span>
 }

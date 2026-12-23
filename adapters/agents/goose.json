@@ -1,0 +1,19 @@
+{
+  "agent": "goose",
+  "version": "1.64.0",
+  "argv": [
+    "goose",
+    "run",
+    "--no-session",
+    "--stats",
+    "-q",
+    "-t",
+    "Reply with exactly OK"
+  ],
+  "stdout": "OK\n",
+  "expect": {
+    "model": null,
+    "said": null,
+    "tokens": null
+  }
+}

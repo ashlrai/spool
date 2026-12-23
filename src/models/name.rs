@@ -1,0 +1,657 @@
+//! What an agent thinks with, in words. This is the only place that turns the ID
+//! of a model into a name, so the app, the phone and the terminal say the same.
+//! Nothing is guessed: an ID nobody knows stays as it is, and an alias such as
+//! `opus` says that its version is not known.
+use crate::{
+    spec::{Map, Pool, Resource, is_false},
+    store::Ledger,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+/// The model of a call, how hard it thinks, and whether it runs in fast mode.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Use {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fast: Option<bool>,
+}
+
+/// Who said so. The first one counts most.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum From {
+    /// The tool, during the call.
+    #[default]
+    Tool,
+    /// The worker's command in the pool file.
+    Command,
+    /// The tool's own settings, where the call reads them.
+    Settings,
+    /// The tool's list of models, as last read with its usage.
+    List,
+}
+
+/// One line of a worker about its model.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Said {
+    #[serde(default)]
+    pub from: From,
+    #[serde(flatten)]
+    pub what: Use,
+}
+
+/// What a worker last said, and what its command asked for at that time.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Last {
+    pub at: u64,
+    pub asked: Use,
+    pub said: Vec<Said>,
+}
+
+/// What a tool's list says each alias stands for, and `default` without one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Listed {
+    pub at: u64,
+    pub models: Map<Offer>,
+}
+
+/// A model of such a list: what it does by itself, and what else one can ask of it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Offer {
+    #[serde(flatten)]
+    pub usual: Use,
+    /// How hard it can think, in the words of its tool.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub efforts: Vec<String>,
+    /// Whether it has a fast mode that is not on by itself.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub faster: bool,
+    /// Its place in the list, which starts with what the tool likes best.
+    #[serde(default)]
+    pub place: u32,
+}
+
+impl Offer {
+    /// Without what a person could not read or a command would not take.
+    pub fn shown(self, plain: impl Fn(&str) -> Option<String>) -> Self {
+        let word =
+            |s: &String| (1..=16).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_lowercase());
+        Self {
+            usual: self.usual.shown(plain),
+            efforts: self.efforts.into_iter().filter(word).take(16).collect(),
+            ..self
+        }
+    }
+}
+
+impl Use {
+    /// Without what a person could not read.
+    pub fn shown(self, plain: impl Fn(&str) -> Option<String>) -> Self {
+        Self {
+            model: self.model.and_then(|text| plain(&text)),
+            effort: self.effort.and_then(|text| plain(&text)),
+            fast: self.fast,
+        }
+    }
+}
+
+/// What a worker's own command asks for, or what somebody picked for one call
+/// instead. All after `--` belongs to another program and stays private.
+pub fn asked(r: &Resource) -> Use {
+    if let Some(pick) = &r.pick {
+        return pick.uses.clone();
+    }
+    let own = |flag: &str| r.argument(|a| a == flag).map(str::to_owned);
+    // A followed model takes the place of the one in the command.
+    let active = r.follow.as_ref().and_then(|t| t.active.as_ref());
+    Use {
+        model: active.map(|a| a.model.clone()).or_else(|| own("--model")),
+        effort: own("--effort"),
+        fast: r.own().iter().any(|a| a == "--fast").then_some(true),
+    }
+}
+
+/// What every worker of a pool works with, and a name of one line for it that no
+/// other one has.
+pub fn fleet(pool: &Pool, ledger: &Ledger) -> Map<Value> {
+    let mut all: Map<Value> = pool
+        .resources
+        .iter()
+        .map(|(id, r)| {
+            // Another command makes what was said before worthless.
+            let asked = asked(r);
+            let last = ledger.models.get(id).filter(|last| last.asked == asked);
+            let said = last.map_or(&[][..], |last| &last.said);
+            let mut row = describe(&asked, said, listed(r, ledger));
+            row["title"] = match &row["model"] {
+                Value::Null => Value::Null,
+                _ => row["words"].clone(),
+            };
+            (id.clone(), row)
+        })
+        .collect();
+    // First the computer tells them apart, then their own names in the pool. One that
+    // is off never makes the name of another one longer.
+    let off = |id: &str| pool.resources[id].disabled;
+    let host = |id: &str| pool.resources[id].host.as_ref().map(|h| format!(" on {h}"));
+    let own = |id: &str| Some(format!(" ({id})"));
+    for more in [&host as &dyn Fn(&str) -> Option<String>, &own] {
+        let titles: Vec<_> = all
+            .iter()
+            .map(|(id, row)| (off(id), row["title"].clone()))
+            .collect();
+        for (id, row) in &mut all {
+            let same = titles
+                .iter()
+                .filter(|(other, title)| *title == row["title"] && (off(id) || !other));
+            let title = row["title"].as_str().filter(|_| same.count() > 1);
+            if let (Some(title), Some(more)) = (title, more(id)) {
+                row["title"] = json!(title.to_owned() + &more);
+            }
+        }
+    }
+    all
+}
+
+/// Which tool's list holds for a worker. It was read on this computer, and only a
+/// bundled worker is sure to use the account it belongs to.
+pub fn tool(r: &Resource) -> Option<&str> {
+    r.tool().filter(|_| r.host.is_none())
+}
+
+pub(super) fn listed<'a>(r: &Resource, ledger: &'a Ledger) -> Option<&'a Listed> {
+    ledger.listed.get(tool(r)?)
+}
+
+/// Write down with a call what it worked with.
+pub fn note(detail: &mut Value, r: &Resource, said: &[Said], ledger: &Ledger) {
+    let used = describe(&asked(r), said, listed(r, ledger));
+    for part in ["model", "effort", "fast"] {
+        if !used[part].is_null() && used[part] != false {
+            detail[part] = used[part].clone();
+        }
+    }
+}
+
+/// One name for a worker together with what it works with, such as `opus
+/// claude-opus-5-6 high fast`. By it a result counts for the same in the chat, in the
+/// queue and in what was learned. What nobody knows is left out.
+pub fn way(worker: &str, used: &Value) -> String {
+    let fast = (used["fast"] == true).then_some("fast");
+    let parts = [
+        Some(worker),
+        used["model"].as_str().map(bare),
+        used["effort"].as_str(),
+        fast,
+    ];
+    parts.into_iter().flatten().collect::<Vec<_>>().join(" ")
+}
+
+/// What `note` wrote down, in words. Who said it is not in the record.
+pub fn noted(detail: &Value) -> Option<Value> {
+    let text = |part: &str| detail[part].as_str().map(str::to_owned);
+    let used = Use {
+        model: Some(text("model")?),
+        effort: text("effort"),
+        fast: detail["fast"].as_bool(),
+    };
+    let mut row = describe(&used, &[], None);
+    row.as_object_mut()?.remove("from");
+    Some(row)
+}
+
+/// The best of what is known about each part, in words for people and with the
+/// exact ID for agents.
+fn describe(asked: &Use, said: &[Said], list: Option<&Listed>) -> Value {
+    let mut all: Vec<(From, &Use)> = said.iter().map(|s| (s.from, &s.what)).collect();
+    all.push((From::Command, asked));
+    // What was said last replaces what was said before by the same.
+    all.reverse();
+    all.sort_by_key(|(from, _)| *from);
+    let named = all
+        .iter()
+        .find_map(|(from, u)| Some((*from, u.model.as_deref()?)));
+    // An alias stands for a model of the list, and a model has a usual effort.
+    let key = named.map_or("default", |(_, id)| id);
+    let found = list
+        .and_then(|list| list.models.get(key).or_else(|| list.models.get(bare(key))))
+        .map(|offer| &offer.usual);
+    all.extend(found.map(|found| (From::List, found)));
+    let model = named
+        .filter(|(_, id)| read(id).exact)
+        .or_else(|| Some((From::List, found?.model.as_deref()?)))
+        .or(named);
+    let mut name = model.map(|(_, id)| read(id)).unwrap_or_default();
+    // What the list names as a model is one, even without a version.
+    name.exact |= found.is_some_and(|found| found.model.as_deref() == model.map(|(_, id)| id));
+    let effort = all
+        .iter()
+        .find_map(|(from, u)| Some((*from, u.effort.as_deref()?)))
+        .or_else(|| Some((model?.0, name.effort.as_deref()?)));
+    let fast = all
+        .iter()
+        .find_map(|(from, u)| Some((*from, u.fast?)))
+        .filter(|(_, fast)| *fast || !name.fast)
+        .or_else(|| Some((model?.0, name.fast)));
+    let mut more = vec![];
+    let text = match (model, name.mark) {
+        (None, _) => "Model not known yet".to_owned(),
+        // What a server calls a model says nothing about it.
+        (_, None) if !name.exact => format!("Model \"{}\"", name.text),
+        _ => name.text,
+    };
+    if model.is_some() && !name.exact && name.mark.is_some() {
+        more.push("version not known yet");
+    }
+    more.extend(effort.map(|(_, effort)| level(effort)));
+    more.extend(fast.filter(|(_, fast)| *fast).map(|_| "fast"));
+    let more = more.join(", ");
+    let words = match (more.is_empty(), name.exact) {
+        (true, _) => text.clone(),
+        (_, true) => format!("{text} {more}"),
+        _ => format!("{text}, {more}"),
+    };
+    json!({
+        "words":words,"name":text,"more":Some(more).filter(|more| !more.is_empty()),
+        "exact":name.exact,"mark":name.mark,
+        "model":model.map(|m| m.1),"effort":effort.map(|e| e.1),"fast":fast.is_some_and(|f| f.1),
+        "from":{"model":model.map(|m| m.0),"effort":effort.map(|e| e.0),"fast":fast.map(|f| f.0)},
+    })
+}
+
+/// The makers' own words for how hard a model thinks.
+pub(super) fn level(effort: &str) -> &str {
+    match effort {
+        "xhigh" | "extra_high" | "extra-high" => "extra high",
+        "none" => "without thinking",
+        other => other,
+    }
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct Name {
+    pub text: String,
+    /// Whose mark it gets in the app.
+    pub mark: Option<&'static str>,
+    pub effort: Option<String>,
+    pub fast: bool,
+    /// Not just an alias, which stands for another model tomorrow.
+    pub exact: bool,
+}
+
+/// An ID without its folder, the size of its context and the day it was made.
+pub(super) fn bare(id: &str) -> &str {
+    let id = id.strip_suffix("[1m]").unwrap_or(id);
+    let id = id
+        .rsplit_once('-')
+        .filter(|(_, day)| is_day(day))
+        .map_or(id, |(id, _)| id);
+    // Hugging Face keeps each version in a folder that only has the name of a commit.
+    let folder = id
+        .split(['/', '\\'])
+        .find_map(|part| part.strip_prefix("models--"));
+    let last = || id.split(['/', '\\']).rfind(|part| !part.is_empty());
+    let named = folder.map(|name| name.rsplit("--").next().unwrap_or(name));
+    named.or_else(last).unwrap_or(id)
+}
+
+/// What all ways to write the ID of one model have in common, and whether it is the
+/// model's fast mode.
+pub fn key(id: &str) -> (String, bool) {
+    let name = read(id);
+    (name.text.replace(" Preview", ""), name.fast)
+}
+
+fn is_day(part: &str) -> bool {
+    part.len() == 8 && part.starts_with("20") && part.bytes().all(|b| b.is_ascii_digit())
+}
+
+const CLAUDE: &[&str] = &["opus", "sonnet", "haiku", "fable"];
+pub(super) const EFFORTS: &[&str] = &["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+pub(super) fn read(id: &str) -> Name {
+    let id = bare(id);
+    let lower = id.to_ascii_lowercase();
+    let mut parts: Vec<&str> = lower
+        .split(['-', '_', ' ', ':', '(', ')', ','])
+        .filter(|part| !part.is_empty() && *part != "latest")
+        .collect();
+    let as_is = |exact| Name {
+        text: id.to_owned(),
+        exact,
+        ..Name::default()
+    };
+    // Some write the version right behind the name.
+    let first = parts.first().copied().unwrap_or_default();
+    let letters = first.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+    if letters.len() < first.len() && matches!(letters, "qwen" | "glm" | "gemini" | "grok") {
+        parts.splice(..1, [letters, &first[letters.len()..]]);
+    }
+    let (family, mark) = match parts.first().copied().unwrap_or_default() {
+        "claude" => ("", "claude"),
+        name if CLAUDE.contains(&name) => ("", "claude"),
+        "gpt" => ("GPT", "openai"),
+        "gemini" => ("Gemini", "gemini"),
+        "grok" => ("Grok", "grok"),
+        "muse" => ("Muse", "muse"),
+        "swe" => ("SWE", "devin"),
+        "glm" => ("GLM", "zai"),
+        "qwen" => ("Qwen", "qwen"),
+        // A server may call its models whatever it likes.
+        _ => return as_is(id.contains(|c: char| c.is_ascii_digit())),
+    };
+    let claude = mark == "claude";
+    if !(claude && parts[0] != "claude") {
+        parts.remove(0);
+    }
+
+    // In these families an ID can end with how hard and how fast the model
+    // thinks. Elsewhere such a word belongs to the name, as in Qwen Max.
+    let mut name = Name {
+        mark: Some(mark),
+        ..Name::default()
+    };
+    if !matches!(mark, "qwen" | "zai") {
+        while let Some(last) = parts.last().copied() {
+            if last == "fast" && !name.fast {
+                name.fast = true;
+            } else if EFFORTS.contains(&last) && name.effort.is_none() {
+                name.effort = Some(last.to_owned());
+            } else {
+                break;
+            }
+            parts.pop();
+        }
+    }
+    // Grok Build is the tool. Its fast mode is a model of its own with that name.
+    if mark == "grok" && parts.len() > 1 && parts.last() == Some(&"build") {
+        parts.pop();
+    }
+
+    // `5-6` is version 5.6. The day an ID was made says nothing to people.
+    if let [.., year, month, day] = parts[..]
+        && year.starts_with("20")
+        && [year, month, day].map(str::len) == [4, 2, 2]
+    {
+        parts.truncate(parts.len() - 3);
+    }
+    let number = |part: &&str| part.starts_with(|c: char| c.is_ascii_digit());
+    let small = |part: &&str| part.len() < 3 && part.bytes().all(|b| b.is_ascii_digit());
+    let mut words: Vec<String> = Vec::new();
+    let mut joins = false;
+    for part in &parts {
+        if is_day(part) {
+            continue;
+        }
+        let version = small(part);
+        match words.last_mut() {
+            Some(last) if version && joins => *last += &format!(".{part}"),
+            _ => words.push(part.to_string()),
+        }
+        joins = version;
+    }
+    name.exact = words.iter().any(|word| number(&word.as_str()));
+    let title = |word: &String| {
+        let mut letters = word.chars();
+        match letters.next() {
+            // 27b is a size.
+            Some(c) if c.is_ascii_digit() => word
+                .strip_suffix('b')
+                .map_or(word.clone(), |n| format!("{n}B")),
+            Some(c) => c.to_ascii_uppercase().to_string() + letters.as_str(),
+            None => String::new(),
+        }
+    };
+    if claude {
+        // Older IDs have the version first.
+        let tier = words
+            .iter()
+            .position(|word| CLAUDE.contains(&word.as_str()));
+        match tier {
+            Some(at) => {
+                let tier = words.remove(at);
+                words.insert(0, tier);
+            }
+            None => words.insert(0, "claude".into()),
+        }
+    }
+    let words: Vec<String> = words.iter().map(title).collect();
+    name.text = match (family, mark) {
+        ("", _) => words.join(" "),
+        // OpenAI writes GPT-6.3-Astra, but GPT-6.1 Terra.
+        ("GPT", _) => [&["GPT".to_owned()][..], &words]
+            .concat()
+            .join("-")
+            .replace("-Terra", " Terra"),
+        _ => [&[family.to_owned()][..], &words].concat().join(" "),
+    };
+    name
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn words(id: &str) -> String {
+        let used = Use {
+            model: Some(id.into()),
+            ..Use::default()
+        };
+        describe(&used, &[], None)["words"].as_str().unwrap().into()
+    }
+
+    #[test]
+    fn a_model_has_its_full_name_with_version_effort_and_speed() {
+        for (id, text) in [
+            ("claude-opus-5-6", "Opus 5.6"),
+            ("claude-opus-5-6[1m]", "Opus 5.6"),
+            ("claude-sonnet-5", "Sonnet 5"),
+            ("claude-fable-5-2", "Fable 5.2"),
+            ("claude-haiku-4-5-20251001", "Haiku 4.5"),
+            ("claude-3-5-sonnet-20241022", "Sonnet 3.5"),
+            ("anthropic/claude-opus-5.6", "Opus 5.6"),
+            ("claude-opus-5-6-high", "Opus 5.6 high"),
+            ("gpt-6.3-astra", "GPT-6.3-Astra"),
+            ("gpt-6-3-astra-xhigh-fast", "GPT-6.3-Astra extra high, fast"),
+            ("gpt-5.5-2026-04-23", "GPT-5.5"),
+            ("gpt-6.1-terra", "GPT-6.1 Terra"),
+            ("gemini-4-neon-low", "Gemini 4 Neon low"),
+            ("gemini-3.1-pro", "Gemini 3.1 Pro"),
+            ("grok-4.7", "Grok 4.7"),
+            ("muse-spark-1.3", "Muse Spark 1.3"),
+            ("grok-4.7-fast", "Grok 4.7 fast"),
+            ("Grok 4.7 Fast", "Grok 4.7 fast"),
+            ("grok-4.7-build-fast", "Grok 4.7 fast"),
+            ("grok-build", "Grok Build, version not known yet"),
+            ("swe-2-1-max", "SWE 2.1 max"),
+            ("swe-2-1-flash-high", "SWE 2.1 Flash high"),
+            ("glm-5.4", "GLM 5.4"),
+            ("glm-5.4-air", "GLM 5.4 Air"),
+            ("qwen3.8:27b", "Qwen 3.8 27B"),
+            ("mlx-community/Qwen3.8-27B-4bit", "Qwen 3.8 27B 4bit"),
+            ("/models/models--Qwen--Qwen3-8B/snapshots/0a1b", "Qwen 3 8B"),
+            ("qwen3-max", "Qwen 3 Max"),
+            // These end in three words like the day above.
+            ("qwen3-20b-a3b-it", "Qwen 3 20B A3b It"),
+            ("qwen2.5-math-7b-it", "Qwen 2.5 Math 7B It"),
+            // Nobody here knows these, so they stay as they are.
+            ("o4-mini", "o4-mini"),
+            ("deepseek-v3.2", "deepseek-v3.2"),
+            ("org/Model_7b:q4", "Model_7b:q4"),
+        ] {
+            assert_eq!(words(id), text, "{id}");
+        }
+    }
+
+    #[test]
+    fn one_model_has_one_key_however_its_id_is_written() {
+        for (id, other) in [
+            ("claude-opus-5-6[1m]", "anthropic/Claude-Opus-5.6-high"),
+            ("gpt-6-3-astra-xhigh-fast", "gpt-6.3-astra-fast"),
+            ("gemini-3.1-pro-preview", "gemini-3.1-pro"),
+        ] {
+            assert_eq!(key(id), key(other));
+        }
+        assert_ne!(key("gpt-6.3-astra-fast"), key("gpt-6.3-astra"));
+        assert_ne!(key("gpt-5.4-mini"), key("gpt-5.4"));
+    }
+
+    #[test]
+    fn a_way_names_the_worker_and_what_is_known_of_its_model() {
+        for (used, name) in [
+            (
+                json!({"model":"claude-opus-5-6[1m]","effort":"high","fast":true}),
+                "opus claude-opus-5-6 high fast",
+            ),
+            (
+                json!({"model":"claude-opus-5-6","fast":false}),
+                "opus claude-opus-5-6",
+            ),
+            // The tool says the day of a model, its list may not.
+            (
+                json!({"model":"claude-haiku-4-5-20251001"}),
+                "opus claude-haiku-4-5",
+            ),
+            (json!({"effort":"max"}), "opus max"),
+            (Value::Null, "opus"),
+        ] {
+            assert_eq!(way("opus", &used), name);
+        }
+    }
+
+    #[test]
+    fn an_alias_alone_never_passes_for_a_model() {
+        for (id, text) in [
+            ("opus", "Opus, version not known yet"),
+            ("sonnet[1m]", "Sonnet, version not known yet"),
+            ("fast", "Model \"fast\""),
+        ] {
+            assert_eq!(words(id), text);
+        }
+        let nothing = describe(&Use::default(), &[], None);
+        assert_eq!(nothing["words"], "Model not known yet");
+        assert_eq!(
+            (&nothing["model"], &nothing["exact"]),
+            (&Value::Null, &json!(false))
+        );
+    }
+
+    #[test]
+    fn what_the_tool_says_counts_before_its_command_settings_and_list() {
+        let used = |model: &str, effort: &str, fast| Use {
+            model: (!model.is_empty()).then(|| model.into()),
+            effort: (!effort.is_empty()).then(|| effort.into()),
+            fast,
+        };
+        let said = |from, what| Said { from, what };
+        let offer = |usual| Offer {
+            usual,
+            ..Offer::default()
+        };
+        let list = Listed {
+            at: 1,
+            models: Map::from([
+                (
+                    "default".into(),
+                    offer(used("gpt-6.3-astra", "medium", None)),
+                ),
+                ("opus".into(), offer(used("claude-opus-5-5", "", None))),
+                (
+                    "gemini-helium-low".into(),
+                    offer(used("gemini-helium-low", "", None)),
+                ),
+            ]),
+        };
+        let show = |asked: &Use, said: &[Said]| {
+            let row = describe(asked, said, Some(&list));
+            (
+                row["words"].as_str().unwrap().to_owned(),
+                row["from"]["model"].clone(),
+            )
+        };
+        let (opus, none) = (used("opus", "", None), Use::default());
+        assert_eq!(show(&opus, &[]), ("Opus 5.5".into(), json!("list")));
+        assert_eq!(
+            show(&none, &[]),
+            ("GPT-6.3-Astra medium".into(), json!("list"))
+        );
+        // A model without a version is no alias if the tool lists it like this.
+        let helium = used("gemini-helium-low", "", None);
+        assert_eq!(
+            show(&helium, &[]),
+            ("Gemini Helium low".into(), json!("list"))
+        );
+        let settings = said(From::Settings, used("", "high", Some(true)));
+        let tool = said(From::Tool, used("claude-opus-5-6", "", Some(false)));
+        assert_eq!(
+            show(&opus, &[settings.clone(), tool.clone()]),
+            ("Opus 5.6 high".into(), json!("tool"))
+        );
+        // The model can change during a call. What was said last is true now.
+        let later = said(From::Tool, used("claude-sonnet-5-6", "", None));
+        assert_eq!(
+            show(&opus, &[settings, tool, later]),
+            ("Sonnet 5.6 high".into(), json!("tool"))
+        );
+        // The command asks for less than the list, but it counts more.
+        let asked = used("gpt-6.3-astra", "xhigh", Some(true));
+        assert_eq!(
+            show(&asked, &[]),
+            ("GPT-6.3-Astra extra high, fast".into(), json!("command"))
+        );
+    }
+
+    #[test]
+    fn every_agent_of_a_pool_has_a_name_of_its_own() {
+        let worker = |model: &str, host: Option<&str>| json!({"group":"g","units":1,"context_bytes":1024,"command":["worker.py","claude","--model",model],"host":host});
+        let pool: Pool = serde_json::from_value(json!({
+            "version":1,"default":"opus","groups":{"g":{"billing":"subscription","limit":9,"slots":1}},
+            "resources":{
+                "opus":worker("claude-opus-5-6", None),"deep":{"group":"g","units":1,"context_bytes":1024,
+                    "command":["worker.py","claude","--model","claude-opus-5-6","--effort","max"]},
+                "rest":{"group":"g","units":1,"context_bytes":1024,"disabled":true,
+                    "command":["worker.py","claude","--model","claude-opus-5-6","--effort","max"]},"far":worker("claude-opus-5-6", Some("studio")),
+                "one":worker("claude-sonnet-5-6", None),"two":worker("claude-sonnet-5-6", None),
+                "old":{"group":"g","units":1,"context_bytes":1024,"command":["worker.py","codex"]}
+            },"actions":{}
+        }))
+        .unwrap();
+        let mut ledger = Ledger::default();
+        let title = |ledger: &Ledger, id: &str| fleet(&pool, ledger)[id]["title"].clone();
+        for (id, name) in [
+            ("opus", json!("Opus 5.6")),
+            ("deep", json!("Opus 5.6 max")),
+            ("rest", json!("Opus 5.6 max (rest)")),
+            ("far", json!("Opus 5.6 on studio")),
+            ("one", json!("Sonnet 5.6 (one)")),
+            ("two", json!("Sonnet 5.6 (two)")),
+            ("old", Value::Null),
+        ] {
+            assert_eq!(title(&ledger, id), name, "{id}");
+        }
+        // What it said counts for as long as its command asks for the same.
+        let last = |asked: &str| Last {
+            at: 1,
+            asked: Use {
+                model: Some(asked.into()),
+                ..Use::default()
+            },
+            said: vec![Said {
+                from: From::Tool,
+                what: Use {
+                    model: Some("claude-opus-5-7".into()),
+                    effort: Some("high".into()),
+                    fast: None,
+                },
+            }],
+        };
+        ledger.models.insert("opus".into(), last("claude-opus-5-6"));
+        assert_eq!(title(&ledger, "opus"), "Opus 5.7 high");
+        ledger.models.insert("opus".into(), last("claude-opus-5-5"));
+        assert_eq!(title(&ledger, "opus"), "Opus 5.6");
+    }
+}

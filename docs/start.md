@@ -1,10 +1,11 @@
 # From nothing to a first proven change
 
 Install Spool, see it work without an account, connect the agents you already
-use, and let them make one change that a test and a second agent have checked.
+use, and let them make one change that a test has proven and a second agent has read.
 
-You need Git and Python 3.9 or newer. From step 3 on you need two agents you are
-signed in to, or one and a model on your own computer, and Node.js 22 with npm if
+You need Git and Python 3.9 or newer, plus curl, trusted CA certificates
+and a SHA-256 checksum tool for the installer. From step 3 on you need two agents
+you are signed in to, or one and a model on your own computer, and Node.js 22 with npm if
 one of them is Claude. An agent can do all of this for you: give it
 [these instructions](../site/llms.txt). The commands are for macOS and Linux.
 [On Windows](providers.md#on-windows) a few things differ.
@@ -79,21 +80,21 @@ codex-primary    31.00%    69.00%        6900      4d 14h  0s ago
 Percentages come from providers. Units include local reservations.
 ```
 
-Does a row say `unavailable`? Then that reading failed. Check that you are signed
-in and that paid extra usage is off. If so, your plan may have other limits than
-you named. If it also has one for a few hours, delete `spool-home` and make it again
-with `claude-cli-dual` or `codex-dual`. [Accounts and models](providers.md) has every
-other choice.
+Does a row say `unavailable`? Then that reading failed, and the lines below the
+table say why and what to do. To start over, delete `spool-home` and make it again.
+[Accounts and models](providers.md) has every other choice.
 
 ## 4. Take a project
 
 Any Git repository with a test will do. This makes a small one next to
-`spool-home`:
+`spool-home`, with an example commit identity local to that repository:
 
 ```sh
 cd ..
 git init -b main my-project
 cd my-project
+git config user.name "Spool demo"
+git config user.email "spool-demo@example.invalid"
 cat > mean.py <<'PY'
 def mean(rows):
     return sum(rows) / len(rows)
@@ -158,9 +159,10 @@ spool queue work --all-in --live --for-seconds 3600 > work.log &
 spool improve run improve.json --for-seconds 3600
 ```
 
-One agent writes a change with a test. The other one judges it. Spool runs your
-checks on the result and commits it to a branch of its own. With the budget used
-up, the loop ends. Stop the workers and read what they made:
+One agent writes a change with a test. Spool runs your checks on the result and
+commits it to a branch of its own. The other agent then reads it and looks for
+faults. With the budget used up, the loop ends. Stop the workers and read what they
+made:
 
 ```sh
 spool queue stop
@@ -172,9 +174,6 @@ git -C ../my-project log -p main..spool/improve
 
     Return 0 for an empty list. Dividing by a length of zero raised ZeroDivisionError.
 
-    Reviewed by codex: An empty list raised ZeroDivisionError before. It now returns
-    0, other lists are unchanged, and the new test covers it.
-
     Spool-Job: improve-main-mean-1
     Written-By: claude
 
@@ -184,11 +183,16 @@ git -C ../my-project log -p main..spool/improve
      return sum(rows) / len(rows)
 ```
 
-The agents here were stand-ins with fixed answers. Yours will find something else,
-or refuse a change. `spool improve status` says what landed, what was refused and
-why. If nothing moves, see [when a job does not get done](queue.md#when-a-job-does-not-get-done).
+The agents here were stand-ins with fixed answers. Yours will find something else.
+`spool improve status` says what landed, what is wrong with it and what came to
+nothing. If nothing moves, see [when a job does not get done](queue.md#when-a-job-does-not-get-done).
 
 ## 6. Keep going
+
+These pages follow the code on `main`, which can be ahead of the latest
+release. Run `spool --help` to see which commands your version has. If an
+optional command such as `factories` or `service` is not listed, skip that step
+until you update.
 
 - **Take the change.** In `my-project`, run `git merge spool/improve`. Spool can
   also [merge and release by itself](improve.md#give-it-full-authority).
@@ -207,6 +211,7 @@ why. If nothing moves, see [when a job does not get done](queue.md#when-a-job-do
   an account that costs money.
 
 To undo everything, run `spool service stop` in `spool-home` if you keep something
-running. Then delete the three folders, `~/.local/bin/spool`,
+running. Then delete the three folders, `~/.local/bin/spool`, `~/.local/share/spool`,
 `~/.config/spool/factories` and `~/Library/Caches/spool`, or `~/.cache/spool` on Linux.
-The last two hold the list of your factories and what `spool check` remembers.
+The last three hold what updates need, the list of your factories and what
+`spool check` remembers.

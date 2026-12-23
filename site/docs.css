@@ -6,12 +6,16 @@
 .doc h3 {margin-top: 38px; font-size: 20px; letter-spacing: 0}
 .doc h2 a, .doc h3 a {text-decoration: none}
 .doc h2 a:hover, .doc h3 a:hover {text-decoration: underline; text-decoration-thickness: 2px; text-decoration-color: var(--behind)}
+/* A version stands farther from the next than its own parts from each other. */
+.doc h2 ~ h2:has(time) {margin-top: 96px}
+.doc time {margin-left: .4em; color: var(--soft); font-size: 17px; font-weight: 400; letter-spacing: 0}
 .doc p, .doc article li {max-width: none}
 .doc article > p, .doc li > p, .doc blockquote > p {margin: 0 0 16px}
 .doc article ul, .doc article ol {margin: 0 0 16px; padding-left: 1.4em}
 .doc article li {margin-bottom: 7px}
 .doc blockquote {margin: 0 0 16px; padding-left: 20px; border-left: 3px solid var(--behind)}
-/* A command moves to the next line as one, and breaks only if a whole line cannot hold it. */
+/* A command or option moves to the next line as one, and breaks only if a whole line cannot hold it. */
+.doc pre span {display: inline-block; max-width: 100%}
 .doc code {display: inline-block; max-width: 100%; padding: 0 .34em; border-radius: 5px; background: var(--wash); font-size: .87em; line-height: 1.55; overflow-wrap: anywhere}
 .doc pre code {display: inline; padding: 0; background: none; font-size: 14.5px; line-height: inherit}
 .doc pre {padding: 15px 18px}
@@ -47,11 +51,16 @@
 @media (max-width: 900px) {
   .doc {display: block; padding-top: 104px; font-size: 16.5px}
   .doc h2 {margin-top: 44px; font-size: 24px}
-  .doc dl {grid-template-columns: 1fr; gap: 4px}
-  .doc dd {margin-bottom: 14px}
-  .pages {position: static; max-height: none; margin-top: 56px; columns: 2 150px}
-  .pages li li {display: none}
-  .pages p {break-after: avoid}
+  .doc dl {grid-template-columns: 1fr; gap: 0; margin-bottom: 24px}
+  .doc dt a {display: inline-block; padding: 12px 0 6px}
+  .doc dd {margin-bottom: 8px}
+  /* What a program prints keeps its columns. It moves to the side instead. */
+  .doc .code pre {white-space: pre; overflow-wrap: normal}
+  /* Below a page stand the others of its subject. "All pages" leads to the rest. */
+  .pages {position: static; max-height: none; margin-top: 56px; padding-bottom: 0}
+  .pages li li, .pages ul:not(:first-child):not(:has([aria-current])), .pages p:not(:has(+ ul [aria-current])) {display: none}
+  .pages a {padding: 12px 0 12px 16px}
+  .pages [aria-current]::before {top: 16px}
 }
 @media (max-width: 600px) {
   .doc .copy pre {padding-right: 18px}

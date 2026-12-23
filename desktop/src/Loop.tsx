@@ -4,7 +4,7 @@ import { Brand } from './brands'
 import type { AtWork, Row } from './inventory'
 import { jobName } from './model'
 import { openTrace } from './Trace'
-import { useWidth } from './ui'
+import { RingThread, useWidth } from './ui'
 import type { App } from './useSpool'
 import './loop.css'
 
@@ -27,34 +27,43 @@ function spot(share:number):[number,number]{
   return [side*(R*cos(a)+HALF),R*sin(a)]
 }
 
-/** Seats around the loop. A bead keeps its own while others come and go, and a new one takes
- * the freest. Their number is odd, so where the thread crosses itself they pass in turn, and
- * a bead is just small enough for that. */
+/** Seats around the loop. Their number is odd, so where the thread crosses itself they pass in
+ * turn, and a bead is just small enough for that. */
+const SEATS=11
+/** A bead keeps its seat while others come and go, and a new one takes the freest. */
 function useSeats(keys:string[]){
-  const kept=useRef({of:11,by:new Map<string,number>()}).current
-  if(keys.length>kept.of)kept.of=17
-  for(const key of [...kept.by.keys()])if(!keys.includes(key))kept.by.delete(key)
-  for(const key of keys)if(!kept.by.has(key)){
-    const room=(seat:number)=>Math.min(kept.of,...[...kept.by.values()].map(other=>{const d=Math.abs(seat-other);return Math.min(d,kept.of-d)}))
-    kept.by.set(key,Array.from({length:kept.of},(_,seat)=>seat).reduce((a,b)=>room(b)>room(a)?b:a))
+  const by=useRef(new Map<string,number>()).current
+  for(const key of [...by.keys()])if(!keys.includes(key))by.delete(key)
+  for(const key of keys)if(!by.has(key)){
+    // Like magnets that push each other away: whoever is near counts most.
+    const push=(seat:number)=>[...by.values()].reduce((sum,other)=>{const d=Math.abs(seat-other);return sum+1/Math.min(d,SEATS-d)**2},0)
+    by.set(key,Array.from({length:SEATS},(_,seat)=>seat).reduce((a,b)=>push(b)<push(a)?b:a))
   }
-  return kept
+  return by
+}
+/** A bead for each job at work. More than there are seats would be too small to tell apart, so then all
+ * with the same mark are one, with their number. It stays so until there are clearly fewer again. */
+function useBeads(all:AtWork){
+  const many=useRef(false), beads=new Map<string,AtWork>()
+  many.current=all.length>(many.current?SEATS-4:SEATS)
+  for(const work of all){const key=many.current?work.row.mark:work.key;beads.set(key,[...beads.get(key)??[],work])}
+  const shown=[...beads].slice(0,beads.size>SEATS?SEATS-1:SEATS)
+  return {beads:shown,more:all.length-shown.reduce((n,[,work])=>n+work.length,0)}
 }
 
 /** Who works now, as beads on the thread, and beside it who could. The thread moves only
  * along itself, and only while agents work and somebody can see it. */
 export function Loop({app,agents,all}:{app:App;agents:Row[];all:AtWork}){
   const s=app.snapshot!, mask=useId(), [ref,width]=useWidth<HTMLDivElement>(340), scale=width/WIDE
-  const beads=all.length>17?all.slice(0,16):all, more=all.length-beads.length
-  const {of,by}=useSeats([...beads.map(b=>b.key),...more?['more']:[]])
-  const size=(of>11?13:19)*scale, seats=[...by].join()
+  const {beads,more}=useBeads(all), by=useSeats([...beads.map(([key])=>key),...more?['more']:[]])
+  const size=19*scale, seats=[...by].join()
   const moving=all.length>0&&(s.queue.consumer_active||app.working)
   const gone=useRef(0)
   useLayoutEffect(()=>{
     const loop=ref.current!, still=matchMedia('(prefers-reduced-motion:reduce)'), moved=[...loop.querySelectorAll<HTMLElement>('.bead')]
     const put=()=>{for(const bead of moved){
-      const [x,y]=spot((gone.current+Number(bead.dataset.seat)/of)%1)
-      bead.style.transform=`translate(${(WIDE/2+x)*scale}px,${(HIGH/2+y)*scale}px)`}}
+      const [x,y]=spot((gone.current+Number(bead.dataset.seat)/SEATS)%1)
+      bead.style.transform=`translate(-50%,-50%) translate(${(WIDE/2+x)*scale}px,${(HIGH/2+y)*scale}px)`}}
     let seen=true, timer:ReturnType<typeof setInterval>|undefined
     // It waits for a hand or the focus, so a bead is easy to reach.
     const go=()=>{
@@ -73,8 +82,8 @@ export function Loop({app,agents,all}:{app:App;agents:Row[];all:AtWork}){
       for(const name of events)loop.removeEventListener(name,go)
       document.removeEventListener('visibilitychange',go);still.removeEventListener('change',go)
     }
-  },[ref,scale,of,seats,moving])
-  const place={width:size,height:size,margin:-size/2}, mark=Math.round(size*.6)
+  },[ref,scale,seats,moving])
+  const place={width:size,height:size}, mark=Math.round(size*.6)
   // As many in one row as in the next, so none stands alone.
   const rest=agents.filter(row=>!all.some(b=>b.row===row)), rows=Math.ceil(rest.length*39/width)||1
   return <div className="loop">
@@ -82,7 +91,12 @@ export function Loop({app,agents,all}:{app:App;agents:Row[];all:AtWork}){
       <svg viewBox="190 50 198 104" aria-hidden="true"><mask id={mask} maskUnits="userSpaceOnUse" x="190" y="50" width="198" height="104">
         <path fill="#fff" stroke="none" d="M190 50h198v104H190Z"/><path stroke="#000" strokeWidth="35" d={FRONT}/></mask>
         <path className="loopBack" mask={`url(#${mask})`} d={BEHIND}/><path className="loopFront" d={FRONT}/></svg>
-      {beads.map(({key,row,job})=>{
+      {beads.map(([key,[{row,job},...others]])=>{
+        if(others.length){
+          const what=[...new Set([row,...others.map(o=>o.row)])].map(r=>r.name).join(', ')+': '+(others.length+1)+' jobs'
+          return <button key={key} className="bead" data-seat={by.get(key)} style={place} title={what} aria-label={what+'. Show them in Live'} onClick={()=>app.navigate('live')}>
+            <Brand id={row.mark} size={Math.round(size*.46)}/>{others.length+1}</button>
+        }
         const what=row.name+', '+jobName(job.id)+(job.calling?job.calling.role==='reader'?', reviewing':'':', running checks')
         return <button key={key} className="bead" data-seat={by.get(key)} style={place} title={what+'\n'+job.id} aria-label={what+'. Show its steps'}
           onClick={()=>openTrace(app,job.run,job.calling&&{worker:row.worker!,step:job.calling.step,start:job.calling.at})}><Brand id={row.mark} size={mark}/></button>})}
@@ -93,7 +107,6 @@ export function Loop({app,agents,all}:{app:App;agents:Row[];all:AtWork}){
     <ul className="standing" aria-label="Agents beside it" style={{maxWidth:Math.ceil(rest.length/rows)*39}}>{rest.map(row=>{
       const left=row.left, share=left?left.share:100, what=row.name+', '+row.state.toLowerCase()+(left?', '+left.text+(left.share===null?'':' left'):'')
       return <li key={row.key}><button className={'ring'+(row.mode==='ready'||row.mode==='busy'?'':' resting')} title={what} aria-label={what} onClick={()=>app.open({type:'agent',id:row.worker!})}>
-        <svg viewBox="0 0 36 36" aria-hidden="true"><circle className={share===null?'unread':''} cx="18" cy="18" r="16"/>
-          {!!share&&<circle className="left" cx="18" cy="18" r="16" pathLength="100" strokeDasharray={share+' 100'}/>}</svg><Brand id={row.mark} size={17}/></button></li>})}</ul>
+        <RingThread left={share}/><Brand id={row.mark} size={17}/></button></li>})}</ul>
   </div>
 }

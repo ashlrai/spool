@@ -1,7 +1,7 @@
 // Measures every view against the rules in desktop/DESIGN.md, light and dark, in a narrow and a wide window.
 import type { Page } from '@playwright/test'
 import { expect, test, visit } from './app'
-import { demo } from './demo'
+import { calm, demo, offered } from './demo'
 import { views } from '../src/model'
 
 const rules={
@@ -23,45 +23,15 @@ type Breaks=Record<string,{rule:Rule;where:string;say:string}>
 // How often a view breaks a rule today. A number may only go down: whoever repairs something writes the lower one here.
 // A new view begins with what the parts it uses still break.
 const today:Record<string,Partial<Record<Rule,number>>>={
-  Frame:{size:16, weight:9, distance:33, press:2},
-  Home:{size:13, weight:15, distance:30, press:2},
-  Live:{size:9, weight:7, distance:17, rows:1, box:1, press:3},
-  Queue:{size:8, weight:5, contrast:1, distance:19, rows:1, press:1},
-  Changes:{size:4, weight:2, distance:11, press:1},
-  Everything:{size:15, weight:3, contrast:2, distance:18, press:6},
-  Usage:{size:5, weight:7, distance:15, press:2},
-  Models:{size:10, weight:3, distance:16, press:2},
-  Compute:{size:22, weight:12, distance:23, press:1},
-  Connections:{size:8, weight:6, contrast:1, distance:16, press:1},
-  Routes:{size:1, weight:4, distance:9, press:1},
-  'Shared memory':{size:8, weight:5, distance:13, filled:1, press:1},
-  Network:{size:14, weight:4, contrast:1, distance:27, press:2},
-  Analytics:{size:11, weight:13, distance:38, line:1, press:8},
-  Improve:{size:19, weight:10, distance:34, line:1, filled:1},
-  Updates:{size:20, weight:9, contrast:1, distance:44, filled:2, press:3},
-  Contribute:{size:6, weight:2, contrast:1, distance:14, line:1},
-  'Sign-ins':{size:9, weight:5, distance:17},
-  Mailbox:{size:7, weight:5, distance:14, filled:1, press:1},
-  Members:{size:9, weight:4, distance:14, filled:1, press:3},
-  'New job':{size:2, weight:2, distance:10, line:1, press:1},
-  Settings:{size:4, weight:3, contrast:1, distance:16, line:2, press:2},
-  'Phone access':{size:2, weight:2, distance:15, press:1},
-  'Switch factory':{weight:2, distance:12},
-  'Leader order':{size:6, weight:1, distance:14, line:1},
-  Agent:{size:12, weight:2, distance:16, press:2},
-  Search:{size:4, distance:15, cut:1},
-  'Queue controls':{size:1, weight:1, distance:8},
-  Job:{size:6, weight:2, distance:14},
-  Notes:{size:4, weight:2, contrast:1, distance:15},
-  Trace:{size:10, weight:6, distance:26},
-  Patch:{size:3, weight:2, distance:22},
-  Tool:{size:7, weight:2, distance:13},
-  'New key':{size:1, weight:4, distance:18, line:1, press:1},
-  'New factory':{size:3, weight:3, distance:18, press:1},
-  Challenge:{size:6, weight:2, distance:18, press:1},
-  Customize:{size:7, weight:2, distance:14, press:2},
-  Welcome:{size:3, weight:1, distance:10},
+  Live:{size:7, weight:6, distance:9, rows:1, box:1, press:3},
+  Models:{size:2, weight:2, distance:9, press:1},
+  Analytics:{size:3, weight:3, distance:21, line:1, press:8},
+  Improve:{size:13, weight:6, distance:19, line:1},
+  Updates:{size:12, weight:1, distance:29},
+  Trace:{size:3, weight:3, distance:6},
 }
+/** What the factory says otherwise in a view. */
+const others:Record<string,Record<string,unknown>>={Welcome:{bootstrap:null},'Nothing waits':calm,'Choose who answers':{snapshot:offered}}
 
 /** A folder for a picture of every view, so before and after can be compared. */
 const pictures=process.env.SPOOL_PICTURES
@@ -73,12 +43,14 @@ const dialog='dialog[open]'
 const all:[name:string,part:string,open:(page:Page)=>Promise<void>][]=[
   ['Frame','.rail,.topbar,.tabs,.leader',page=>visit(page,'Everything')],
   ...Object.values(views).map(name=>[name,'main',(page:Page)=>visit(page,name)] as typeof all[number]),
+  ['Nothing waits','main',page=>visit(page,'Home')],
   ['Sign-ins','main',then('Connections','Sign-ins')],
   ['Mailbox','main',then('Shared memory',/^Local mailbox/)],
   ['Members','main',then('Shared memory',/^Members/)],
-  ...['New job','Settings','Phone access','Switch factory','Leader order'].map(name=>[name,dialog,(page:Page)=>visit(page,name)] as typeof all[number]),
+  ...['New job','Settings','Phone access','Switch factory','Leader order','Choose who answers'].map(name=>[name,dialog,(page:Page)=>visit(page,name)] as typeof all[number]),
   ['Agent',dialog,page=>visit(page,'opus')],
   ['Search',dialog,page=>press(page,'Search and commands')],
+  ['By itself',dialog,then('Home',/by itself$/)],
   ['Queue controls',dialog,page=>press(page,'Stop')],
   ['Job',dialog,page=>visit(page,'fix-the-rounding')],
   ['Notes',dialog,then('fix-the-rounding',/^Notes/)],
@@ -89,6 +61,8 @@ const all:[name:string,part:string,open:(page:Page)=>Promise<void>][]=[
   ['New factory',dialog,then('Switch factory',/^Create a factory/)],
   ['Challenge',dialog,then('Contribute',/^An empty list/)],
   ['Customize','[aria-label="Customize Spool"]',page=>press(page,'Customize')],
+  ['Resource pool','.poolMenu',page=>press(page,'Arrange the resource pool')],
+  ['Account','.tip',async page=>{await page.mouse.move(0,0);await page.locator('.pool .account').first().hover()}],
   ['Welcome','main',async()=>{}],
 ]
 
@@ -97,11 +71,11 @@ for(const [name,part,open] of all)test(name,async({page})=>{
   for(const width of [1440,900]){
     // So tall that all of a view is in it.
     await page.setViewportSize({width,height:2600})
-    await (width===1440?demo(page,name==='Welcome'?{bootstrap:null}:{}):page.reload())
+    await (width===1440?demo(page,others[name]):page.reload())
     await open(page)
     await page.locator(part).first().waitFor()
     // A page that still loads changes between two looks.
-    for(let last='',now;last!==now;await page.waitForTimeout(150)){
+    for(let last='',now;last!==now;await page.waitForTimeout(50)){
       const breaks=await page.evaluate(look,part)
       last=now??'';now=JSON.stringify(breaks)
       if(last===now)Object.assign(found,breaks)
@@ -123,7 +97,7 @@ for(const [name,part,open] of all)test(name,async({page})=>{
 test('each rule finds what breaks it, and only that',async({page})=>{
   await page.setContent(`<style>:root{--solid:#3f4bd1;font:430 13px/1.5 sans-serif}*{margin:0}ul{padding:0}main{background:linear-gradient(#fff,#fff)}button{height:32px;border:0;padding:0 12px;font:inherit}</style><main class="page">
     <p class="size" style="font-size:14px">Text</p><p class="weight" style="font-weight:700">Text</p><p class="contrast" style="color:#888">Text</p><p class="distance" style="padding:7px 8px">Text</p>
-    <ul class="rows"><li>Row<li>Row<li style="height:40px">Row</ul><p class="cut" style="width:30px;overflow:hidden;white-space:nowrap">A long name</p><p class="line" style="width:900px">${'Some words to read. '.repeat(20)}</p>
+    <ul class="rows"><li>Row<li>Row<li style="height:40px">Row</ul><p class="cut" style="width:30px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${'A long name. '.repeat(8)}</p><p class="line" style="width:900px">${'Some words to read. '.repeat(20)}</p>
     <div class="outer" style="border:1px solid"><p class="box" style="border:1px solid">Text</p></div><button style="background:var(--solid);color:#fff">First</button>
     <button class="filled" style="background:var(--solid);color:#fff">Second</button><button class="press" style="height:20px">Small</button></main>`)
   const found=Object.values(await page.evaluate(look,'main'))
@@ -147,7 +121,8 @@ async function look(part:string):Promise<Breaks>{
   const either=(list:number[],n:number)=>[...new Set([Math.max(...list.filter(s=>s<=n),list[0]),Math.min(...list.filter(s=>s>=n),list[list.length-1])])].join(' or ')
 
   // Every text: its element, what it says, where it stands.
-  const texts=within('*').flatMap(e=>e.matches('option,title,style')?[]:[...e.childNodes].filter(n=>n.nodeType===3&&n.textContent!.trim()).map(n=>{
+  const allEls=within('*')
+  const texts=allEls.flatMap(e=>e.matches('option,title,style')?[]:[...e.childNodes].filter(n=>n.nodeType===3&&n.textContent!.trim()).map(n=>{
     const range=document.createRange();range.selectNodeContents(n)
     return {e,says:n.textContent!,at:range.getBoundingClientRect(),lines:[...range.getClientRects()]}
   }))
@@ -158,7 +133,8 @@ async function look(part:string):Promise<Breaks>{
     if(px<big&&!(own?[22]:sizes).includes(px))note('size',e,px+' px, use '+(own?22:either(sizes,px)),says)
     if(!own&&!weights.includes(+s.fontWeight))note('weight',e,s.fontWeight+', use '+either(weights,+s.fontWeight),says)
     const wide=lines.map(l=>l.width), letters=Math.round(says.length/wide.reduce((a,b)=>a+b,0)*Math.max(...wide))
-    if(lines.length>1&&says.length>80&&letters>76)note('line',e,letters+' letters in a line',says)
+    // Where … cuts a line, it is still one line.
+    if(new Set(lines.map(l=>Math.round(l.top))).size>1&&says.length>80&&letters>76)note('line',e,letters+' letters in a line',says)
   }
 
   // Text on what is behind it, in each scheme. The lines and shadows that the app draws as pictures do not count.
@@ -183,7 +159,7 @@ async function look(part:string):Promise<Breaks>{
   }
   html.dataset.theme=theme;html.dataset.shade=shade
 
-  for(const e of within('*')){
+  for(const e of allEls){
     if(e.closest('svg')?.contains(e.parentElement))continue
     const s=css(e), sides=(name:string)=>['top','right','bottom','left'].map(side=>{
       // What auto makes of a margin is no choice.
@@ -197,8 +173,8 @@ async function look(part:string):Promise<Breaks>{
     }
   }
 
-  for(const list of within('tbody,ul,ol,[role=list],[role=listbox]')){
-    const rows=[...list.children].filter(shown), at=rows.map(r=>r.getBoundingClientRect())
+  for(const list of within('tbody,ul,ol,[role=list],[role=listbox],[role=listbox]>[role=group]')){
+    const rows=[...list.children].filter(e=>shown(e)&&!e.matches('header,[role=group]')), at=rows.map(r=>r.getBoundingClientRect())
     if(rows.length<3||at.some((r,i)=>i&&r.top<at[i-1].bottom-2))continue
     const starts=rows.map((row,i)=>Math.min(...texts.filter(t=>row.contains(t.e)).map(t=>t.at.left-at[i].left))).filter(Number.isFinite)
     for(const [say,n] of [['rows are high',at.map(r=>r.height)],['text begins at',starts]] as [string,number[]][])
@@ -213,15 +189,16 @@ async function look(part:string):Promise<Breaks>{
       if(!e.closest('[title]')&&!a.querySelector('[title]'))note('cut',e,'is cut and has no title',says)
       break
     }
-    const x=at.left+Math.min(at.width/2,20), y=at.top+at.height/2, front=document.elementsFromPoint(x,y)
+    // What lets a press through is never found at its own place.
+    const x=at.left+Math.min(at.width/2,20), y=at.top+at.height/2, front=css(e).pointerEvents==='none'?[]:document.elementsFromPoint(x,y)
     const cover=front.slice(0,Math.max(0,front.findIndex(h=>h.contains(e)||e.contains(h)))).find(h=>rgb(css(h).backgroundColor)[3]>.1)
     if(cover)note('cut',e,'is behind '+where(cover),says)
     if(at.right>innerWidth+1)note('cut',e,'leaves the window',says)
   }
-  for(const e of within('*'))if(/auto|scroll/.test(css(e).overflowX)&&e.scrollWidth>e.clientWidth+1&&!e.matches('pre,textarea,input,.diff'))note('cut',e,`scrolls sideways by ${e.scrollWidth-e.clientWidth} px in ${innerWidth}`)
+  for(const e of allEls)if(/auto|scroll/.test(css(e).overflowX)&&e.scrollWidth>e.clientWidth+1&&!e.matches('pre,textarea,input,.diff'))note('cut',e,`scrolls sideways by ${e.scrollWidth-e.clientWidth} px in ${innerWidth}`)
 
   // A box has an edge or a ground of its own. What you press or fill in is none.
-  const boxes=within('*').filter(e=>{
+  const boxes=allEls.filter(e=>{
     if(e.closest('button,a,input,select,textarea,label,summary,kbd,code,pre,svg,.segmented,.badge')||!(e as HTMLElement).innerText.trim())return false
     const s=css(e), edges=['top','right','bottom','left'].filter(k=>parseFloat(s.getPropertyValue(`border-${k}-width`))&&rgb(s.getPropertyValue(`border-${k}-color`))[3]).length
     return edges>2||rgb(s.backgroundColor)[3]>.02&&parseFloat(s.borderTopLeftRadius)>0
@@ -234,6 +211,8 @@ async function look(part:string):Promise<Breaks>{
   for(const e of filled.slice(1))note('filled',e,`is filled as well as “${filled[0].innerText.trim()}”: “${e.innerText.trim()}”`)
 
   for(const e of within('button,a[href],summary,select,input,[role=button],[role=tab],[role=switch]')){
+    // A link within a sentence is as high as its line.
+    if(e.matches('p a,li a'))continue
     const r=e.getBoundingClientRect(), x=r.left+Math.min(r.width/2,20), y=r.top+r.height/2
     const hit=(y:number)=>{const h=document.elementFromPoint(x,y);return !h||e.contains(h)||h.matches('label')&&h.contains(e)}
     if(r.height<27.5&&!(hit(y-13)&&hit(y+13)))note('press',e,`is ${Math.round(r.height)} px high`,(e as HTMLElement).innerText||e.getAttribute('aria-label')||'')

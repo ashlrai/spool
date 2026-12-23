@@ -820,7 +820,7 @@ fn a_worker_is_described_by_its_tool_and_model() {
     assert_eq!(is("cpu"), (json!("worker"), json!(null)));
     // Without an adapter of its own, the program after `--` says it, if Spool knows that one.
     for (program, known) in [
-        ("/opt/bin/cursor-agent", json!("cursor-cli")),
+        ("/opt/bin/cursor-agent", json!("cursor")),
         ("goose", json!("goose")),
         ("PRIVATE_PROGRAM", json!(null)),
     ] {
@@ -873,6 +873,13 @@ fn doctor_reports_a_damaged_ledger_before_probing_any_worker() {
         "available"
     );
     assert!(f.root().join("cpu.probe").exists());
+}
+
+#[test]
+fn doctor_leaves_out_who_is_not_switched_on() {
+    let report = Fleet::new().cli(&["doctor"]);
+    assert!(report["resources"]["cpu"].is_object(), "{report}");
+    assert!(report["resources"]["off"].is_null(), "{report}");
 }
 
 #[test]
@@ -946,6 +953,30 @@ fn doctor_never_probes_workers_that_cost_more_than_their_group_has_left() {
     spend(1);
     f.cli(&["doctor", "--live"]);
     assert!(f.root().join("api.probe").exists());
+}
+
+#[test]
+fn doctor_never_probes_workers_whose_group_has_no_free_slots() {
+    let f = Fleet::new();
+    fs::create_dir(f.root().join(".spool")).unwrap();
+    f.write(
+        ".spool/capacity.json",
+        &json!({"spent":{},"pending":{"q-busy":{
+            "groups":["desktop"],"step":1,"role":"writer","total_units":1,"until":4102444800u64}}})
+        .to_string(),
+    );
+    let report = f.cli(&["doctor", "--live"]);
+    assert!(!f.root().join("cpu.probe").exists());
+    let worker = &report["resources"]["cpu"];
+    assert_eq!(worker["free_slots"], 0);
+    assert!(worker["blocked"].is_string());
+    assert!(worker["observation"].is_null());
+    // Clearing the reservation frees the slot so the probe is useful again.
+    f.write(".spool/capacity.json", r#"{"spent":{},"pending":{}}"#);
+    let report = f.cli(&["doctor", "--live"]);
+    assert!(f.root().join("cpu.probe").exists());
+    assert_eq!(report["resources"]["cpu"]["free_slots"], 1);
+    assert!(report["resources"]["cpu"]["blocked"].is_null());
 }
 
 #[test]

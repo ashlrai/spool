@@ -35,6 +35,10 @@ class PeerSetupTests(unittest.TestCase):
         env = patch.dict(os.environ, {"HOME": str(self.home)}, clear=True)
         env.start()
         self.addCleanup(env.stop)
+        # The computer that runs the tests can have agents of its own at work.
+        self.works, working = peer.works, patch.object(peer, "works", return_value=False)
+        self.at_work = working.start()
+        self.addCleanup(working.stop)
 
     def call(self, status, expected=None, payload=None, *, current=None, backup=None, sha=AFTER):
         stream = io.StringIO()
@@ -61,7 +65,7 @@ class PeerSetupTests(unittest.TestCase):
 
         self.assertEqual(run(""), "")
         self.assertEqual(list(self.home.iterdir()), [])
-        result = json.loads(run(f"main({sha!r}, 'absent', {data.hex()!r})"))
+        result = json.loads(run(f"works = lambda: False\nmain({sha!r}, 'absent', {data.hex()!r})"))
         self.assertEqual(result, dict(version=1, status="installed", installed_sha256=sha, backup_sha256=None))
         self.assertEqual(self.worker.read_bytes(), data)
         self.assertEqual(stat.S_IMODE(self.folder.stat().st_mode), 0o700)
@@ -87,6 +91,58 @@ class PeerSetupTests(unittest.TestCase):
         for path in (self.worker, self.backup):
             self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
             self.assertEqual(path.stat().st_nlink, 1)
+
+    def fence(self, data=b"", *older):
+        new = b"new fence"
+        pin = hashlib.sha256(new).hexdigest(), [hashlib.sha256(old).hexdigest() for old in (new, *older)], new.hex()
+        setting = patch.object(peer, "FENCE", pin)
+        setting.start()
+        self.addCleanup(setting.stop)
+        if data:
+            (self.folder / "fence.py").write_bytes(data)
+        return self.folder / "fence.py"
+
+    def test_the_fence_comes_with_the_worker_and_before_it(self):
+        fence = self.fence()
+        self.call("missing")
+        with patch.object(peer, "publish", side_effect=peer.publish) as published:
+            self.call("installed", "absent", PAYLOAD, current=AFTER)
+        self.assertEqual([call.args[1] for call in published.call_args_list], ["fence.py", "worker.py"])
+        self.assertEqual((fence.read_bytes(), stat.S_IMODE(fence.stat().st_mode)), (b"new fence", 0o600))
+        self.call("current", current=AFTER)
+        # A worker of today beside no fence, or beside an older one, gets this one.
+        for old in (b"", b"old fence"):
+            fence.unlink()
+            self.fence(old, b"old fence")
+            self.call("fence", current=AFTER)
+            self.call("upgraded", AFTER, PAYLOAD, current=AFTER, backup=AFTER)
+            self.assertEqual((fence.read_bytes(), self.worker.read_bytes()), (b"new fence", NEW))
+            self.call("changed", AFTER, PAYLOAD)
+        self.assertEqual(set(self.folder.iterdir()), {self.worker, fence})
+
+    def test_a_fence_that_a_person_changed_stays(self):
+        self.prior()
+        fence = self.fence(b"mine", b"old fence")
+        self.call("upgraded", BEFORE, PAYLOAD, current=AFTER, backup=BEFORE)
+        self.call("current", current=AFTER)
+        self.assertEqual(fence.read_bytes(), b"mine")
+
+    def test_nothing_changes_while_an_agent_works_there(self):
+        self.prior()
+        self.at_work.return_value = True
+        self.call("different", current=BEFORE)
+        self.call("busy", BEFORE, PAYLOAD)
+        self.assertEqual(self.worker.read_bytes(), OLD)
+        self.assertEqual(list(self.folder.iterdir()), [self.worker])
+        # The real answer comes from the list of processes.
+        name = f"spool-home/worker-{os.getpid()}.py"
+        with patch.object(peer, "WORKER", name.rpartition("/")[2]), patch.dict(os.environ, {"PATH": os.defpath}):
+            self.assertFalse(self.works())
+            child = subprocess.Popen([sys.executable, "-c", "input()", name], stdin=subprocess.PIPE)
+            try:
+                self.assertTrue(self.works())
+            finally:
+                child.communicate(b"\n")
 
     def test_malformed_requests_never_create_directories(self):
         for expected, payload in (("absent", None), (None, PAYLOAD), ("absent", OLD.hex()),
@@ -371,6 +427,17 @@ class PeerSetupTests(unittest.TestCase):
             self.call("upgraded", BEFORE, PAYLOAD, current=AFTER, backup=BEFORE)
         self.assertEqual(synced, [OLD, OLD, NEW])
         self.assertEqual(self.backup.read_bytes(), OLD)
+        self.assertEqual(set(self.folder.iterdir()), {self.worker, self.backup})
+
+    def test_reused_backup_is_made_private(self):
+        self.prior()
+        self.worker.chmod(0o600)
+        self.backup.write_bytes(OLD)
+        self.backup.chmod(0o644)
+        self.call("upgraded", BEFORE, PAYLOAD, current=AFTER, backup=BEFORE)
+        self.assertEqual(stat.S_IMODE(self.backup.stat().st_mode), 0o600)
+        self.assertEqual(self.backup.read_bytes(), OLD)
+        self.assertEqual(self.worker.read_bytes(), NEW)
         self.assertEqual(set(self.folder.iterdir()), {self.worker, self.backup})
 
     def test_stage_write_failure_leaves_old_worker(self):

@@ -5,7 +5,7 @@ This standalone reader is also shipped over stdin to an approved Spool host.
 Only normalized feature IDs, versions and an optional local count leave it.
 """
 
-from concurrent.futures import Future, TimeoutError as FutureTimeout
+from concurrent.futures import TimeoutError as FutureTimeout
 import json
 import os
 from pathlib import Path
@@ -14,10 +14,14 @@ import signal
 import subprocess
 import sys
 import tempfile
-from threading import Thread
 import time
 
-WINDOWS = os.name == "nt"
+
+if not globals().get("READY"):
+    import runpy
+    _runtime = runpy.run_path(str(Path(__file__).resolve().with_name("runtime.py")))
+    globals().update((key, _runtime[key]) for key in _runtime if not key.startswith("_"))
+
 MAC = sys.platform == "darwin"
 DEADLINE = 18
 CLEANUP = 2  # Time kept for a late probe to stop its CLI and still report.
@@ -85,17 +89,6 @@ def computer_use():
     return {"freefall": freefall, "noca": noca, "chatgpt_desktop": chatgpt}
 
 
-def background(fn, *args):
-    result = Future()
-
-    def work():
-        try:
-            result.set_result(fn(*args))
-        except Exception as exc:
-            result.set_exception(exc)
-
-    Thread(target=work, daemon=True).start()
-    return result
 
 
 def environment(folder):
@@ -168,6 +161,13 @@ def run(exe, args, cwd, deadline, *, limit=MAX_HELP, profile=None, wait=4):
             except (OSError, subprocess.TimeoutExpired):
                 pass
         raise
+    finally:
+        if not WINDOWS:
+            # A CLI that already exited can leave a helper in its group.
+            try:
+                os.killpg(child.pid, signal.SIGKILL)
+            except OSError:
+                pass
 
 
 def help_fields(text, usage):
@@ -188,14 +188,11 @@ def help_fields(text, usage):
     return flags, commands
 
 
-def unique(pairs):
-    result = dict(pairs)
-    require(len(result) == len(pairs))
-    return result
-
-
 def active_count(body):
-    rows = json.loads(body, object_pairs_hook=unique, parse_constant=lambda _: require(False))
+    def invalid():
+        raise Invalid()
+
+    rows = decode_object(body.encode("utf-8"), 256 * 1024, invalid, object_only=False)
     require(isinstance(rows, list) and len(rows) <= MAX_SESSIONS)
     seen = set()
     for row in rows:

@@ -4,11 +4,11 @@
   python3 -I -S integrations.py                # standard SDK locations only
   python3 -I -S integrations.py --refresh      # also ask local CLIs for metadata
 
-Single file so the Rust binary can supply it over stdin. Never echo provider
+The engine supplies this over stdin, with the shared runtime in front. Never echo provider
 diagnostics, argv, arbitrary names, server URLs, credentials or tool schemas.
 """
 
-from concurrent.futures import FIRST_COMPLETED, Future, wait
+from concurrent.futures import FIRST_COMPLETED, wait
 from contextlib import suppress
 import json
 import os
@@ -21,11 +21,15 @@ import subprocess
 import sys
 import sysconfig
 import tempfile
-from threading import Thread
 import time
 
 
-WINDOWS = os.name == "nt"
+
+if not globals().get("READY"):
+    import runpy
+    _runtime = runpy.run_path(str(Path(__file__).resolve().with_name("runtime.py")))
+    globals().update((key, _runtime[key]) for key in _runtime if not key.startswith("_"))
+
 LIMIT = 16 * 1024 * 1024
 MAX_ITEMS = 128
 MAX_ROWS = 1024
@@ -118,25 +122,15 @@ def require(value):
         raise ValueError()
 
 
-def unique(pairs):
-    result = dict(pairs)
-    require(len(result) == len(pairs))
-    return result
-
-
-def invalid(_):
-    raise ValueError()
-
-
 def decode(raw):
     def integer(value):
         require(len(value) <= 32)
         return int(value)
 
-    require(len(raw) <= LIMIT)
-    return json.loads(
-        raw.decode("utf-8"), object_pairs_hook=unique, parse_int=integer, parse_constant=invalid
-    )
+    def invalid():
+        raise ValueError()
+
+    return decode_object(raw, LIMIT, invalid, empty=True, parse_int=integer, object_only=False)
 
 
 def label(name):
@@ -347,19 +341,6 @@ def server(child, found):
     raise ValueError()
 
 
-def task(fn, *args):
-    future = Future()
-
-    def run():
-        try:
-            future.set_result(fn(*args))
-        except Exception as exc:
-            future.set_exception(exc)
-
-    Thread(target=run, daemon=True).start()
-    return future
-
-
 def run_cli(command, cwd, env, deadline, found=None):
     require(time.monotonic() < deadline)
     child = subprocess.Popen(
@@ -383,7 +364,7 @@ def run_cli(command, cwd, env, deadline, found=None):
             require(len(raw) <= LIMIT and child.wait(timeout=1) == 0)
             return raw
 
-    job, exited = task(read), task(child.wait)
+    job, exited = background(read), background(child.wait)
     try:
         # A helper can hold the output open after its CLI has answered and exited.
         timeout = max(0, deadline - time.monotonic())
@@ -448,8 +429,8 @@ def inventory(refresh):
     deadline = time.monotonic() + (LIVE_TIMEOUT if refresh else LOCAL_TIMEOUT)
     sources = {}
     jobs = {
-        ("python_sdks",): task(lambda: {"python_sdks": python_sdks()}),
-        ("node_sdks",): task(lambda: {"node_sdks": node_sdks()}),
+        ("python_sdks",): background(lambda: {"python_sdks": python_sdks()}),
+        ("node_sdks",): background(lambda: {"node_sdks": node_sdks()}),
     }
     for cli, keys in (
         ("codex", ("codex_apps", "codex_plugins", "codex_mcp")),
@@ -457,7 +438,7 @@ def inventory(refresh):
     ):
         binary = executable(cli)
         if refresh and binary:
-            jobs[keys] = task(scan, cli, binary, keys, deadline)
+            jobs[keys] = background(scan, cli, binary, keys, deadline)
         else:
             for key in keys:
                 sources[key] = source("offline" if binary else "missing")

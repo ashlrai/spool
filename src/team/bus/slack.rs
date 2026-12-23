@@ -312,7 +312,8 @@ fn invoke(
     token: &str,
 ) -> Option<transport::Output> {
     let exe = env::current_exe().ok()?.canonicalize().ok()?;
-    let mut cmd = transport::isolated_python(SCRIPT)?;
+    let script = transport::with_runtime(SCRIPT);
+    let mut cmd = transport::isolated_python(&script)?;
     cmd.arg("--spool")
         .arg(&exe)
         .arg("--pool")
@@ -330,7 +331,9 @@ fn invoke(
 }
 
 pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) -> Result<Value> {
-    let scope = scope.context("bus --expect-pool is required for Slack")?;
+    let scope = scope.context(
+        "Slack needs --expect-pool SHA between bus and slack; copy pool_sha256 from bus status",
+    )?;
     ensure!(key(&opts.id), "invalid local message ID");
     let args = opts.action.args()?;
     let Some(token) = env::var(TOKEN)

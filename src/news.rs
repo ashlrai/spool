@@ -434,8 +434,9 @@ fn check(pool: &Pool, state: &Path, source: Vec<String>, all: bool) -> Result<Va
         source
     };
     ensure!(!ids.is_empty(), "no followed tools, use --all or --source");
+    let script = transport::with_runtime(SCRIPT);
     let mut child =
-        transport::isolated_python(SCRIPT).context("Python 3.9 or later is required")?;
+        transport::isolated_python(&script).context("Python 3.9 or later is required")?;
     child.args(&ids);
     let out = transport::run(child, b"", 40_000, 4 * 1024 * 1024)?;
     ensure!(out.success, "the changelogs could not be read");
@@ -720,7 +721,9 @@ fn improve(pool: &Pool, state: &Path, id: &str, with: &Template) -> Result<Value
         .findings
         .iter_mut()
         .find(|f| f.id == id)
-        .context("finding not found")?;
+        .with_context(|| {
+            format!("finding not found: {id}; run `spool news status` to see findings")
+        })?;
     let name = known(&f.source).map_or(f.source.as_str(), |s| s.name);
     // JSON strings mark exactly where the outside text starts and ends.
     let note = format!(
@@ -806,7 +809,10 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
             let _guard = lock(&state.join("news.lock")).context("changelogs are being updated")?;
             let mut news = News::load(state)?;
             let f = news.findings.iter_mut().find(|f| f.id == id);
-            f.context("finding not found")?.dismissed = true;
+            f.with_context(|| {
+                format!("finding not found: {id}; run `spool news status` to see findings")
+            })?
+            .dismissed = true;
             save(&state.join("news.json"), &news)?;
             Ok(news.view(pool))
         }

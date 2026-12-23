@@ -92,12 +92,24 @@ main() {
   [ -n "$name" ] || stop "The newest release has no file for $system. $build"
   tag=${name#spool-}
   tag=${tag%"-$system"}
+  asset=$name
+  case $system in
+    *-unknown-linux-gnu)
+      compressed=$name.gz
+      if command -v gzip >/dev/null 2>&1 && grep -qF "  $compressed" SHA256SUMS; then asset=$compressed; fi
+      ;;
+  esac
   if command -v sha256sum >/dev/null; then sum=sha256sum; else sum="shasum -a 256"; fi
   if [ -x "$to/spool" ] && [ "$($sum <"$to/spool")" = "$(sed -n "s/ [ *]$name\$//p" SHA256SUMS)  -" ]; then
     echo "Spool ${tag#v} is already here: $to/spool"
   else
     echo "Downloading Spool ${tag#v}"
-    fetch "$name"
+    fetch "$asset"
+    if [ "$asset" != "$name" ]; then
+      gzip -dc "$asset" > "$name" || stop "The download could not be unpacked. It was not installed."
+      [ "$($sum <"$name")" = "$(sed -n "s/ [ *]$name\$//p" SHA256SUMS)  -" ] ||
+        stop "The unpacked download does not match its checksum. It was not installed."
+    fi
     chmod +x "$name"
     "./$name" --version >/dev/null 2>&1 || stop "This system cannot run the download. $build"
 

@@ -18,7 +18,18 @@ const MOST: usize = 5;
 
 type Names = HashMap<String, HashMap<String, String>>;
 static NAMES: LazyLock<Names> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("../../../src/labels.json")).expect("a table of names")
+    let mut names: Names =
+        serde_json::from_str(include_str!("../../../src/labels.json")).expect("a table of names");
+    let agents: Vec<Value> =
+        serde_json::from_str(include_str!("../../../../adapters/agents.json")).expect("agents");
+    // The window adds the same ones in model.ts.
+    let agents = agents.iter().filter(|agent| agent["kind"].is_string());
+    let text = |agent: &Value, key: &str| agent[key].as_str().unwrap_or_default().to_owned();
+    names
+        .entry("workers".into())
+        .or_default()
+        .extend(agents.map(|agent| (text(agent, "id"), text(agent, "name"))));
+    names
 });
 
 /// A line of the menu. `id` says what choosing it does: an action, or as JSON
@@ -210,8 +221,13 @@ pub fn view(report: &Value, checked: &Value, trusted: bool) -> View {
             || probe["evidence"] == "signed_out" && number(&probe["checked_at"]) + 90 > now;
         let used = worker["off"] != true && !blocked.contains("requires --allow");
         if signed_out && used && !busy.contains(&id.as_str()) {
-            let words = format!("{} needs you to sign in again", worker_name(id));
-            waits.push(sheet("agent", id, words));
+            // Several agents of one account need only one sign-in.
+            let account = worker["account"].as_str().map(str::to_owned);
+            let who = account.unwrap_or_else(|| worker_name(id));
+            let row = sheet("agent", id, format!("{who} needs you to sign in again"));
+            if !waits.iter().any(|other: &Row| other.text == row.text) {
+                waits.push(row);
+            }
         }
     }
     for (_, disk) in entries(&queue["storage"]) {
@@ -325,8 +341,10 @@ impl Bridge {
                 selected = self.selected();
             }
             if let Ok(Some(ws)) = &selected {
-                // The answer comes through `tell`, whoever asked.
-                let _ = self.handle(&ws.token, Request::Snapshot { refresh: false });
+                // The answer comes through `tell`, whoever asked. Jobs that are over
+                // do not show here.
+                let (refresh, since) = (false, u64::MAX);
+                let _ = self.handle(&ws.token, Request::Snapshot { refresh, since });
             }
             look = self.look.lock().unwrap();
             look.alone = true;
@@ -465,6 +483,9 @@ mod tests {
         let sign_in = ["Codex needs you to sign in again"];
         let none = Vec::<String>::new();
         assert_eq!(asks(json!({"signed_out":true}), 0, Value::Null), sign_in);
+        let plan = json!({"signed_out":true,"account":"Codex subscription"});
+        let of_plan = ["Codex subscription needs you to sign in again"];
+        assert_eq!(asks(plan, 0, Value::Null), of_plan);
         // What a live check found holds as long as in the window.
         assert_eq!(asks(json!({}), 911, Value::Null), sign_in);
         assert_eq!(asks(json!({}), 910, Value::Null), none);

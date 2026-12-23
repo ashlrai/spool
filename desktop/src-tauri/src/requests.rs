@@ -1,5 +1,6 @@
 use crate::session::{Access, GrantSource};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 // Only omission can select another operation. An explicit null must not
 // turn a malformed readback request into a publish request.
@@ -65,6 +66,17 @@ pub struct LeadFocus {
     pub pool_sha256: String,
     pub sha256: String,
     pub revision: u64,
+}
+
+/// The model a person chose for one message, in the words of its tool. The engine
+/// takes only what it offers.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Pick {
+    pub model: String,
+    pub effort: Option<String>,
+    #[serde(default)]
+    pub fast: bool,
 }
 
 #[derive(Deserialize)]
@@ -156,10 +168,26 @@ pub enum Request {
     },
     Snapshot {
         refresh: bool,
+        /// Leave out jobs that were over before this Unix time.
+        #[serde(default)]
+        since: u64,
     },
     /// Whether Spool shows in the menu bar. Without `on` it only asks.
     MenuBar {
         on: Option<bool>,
+    },
+    /// End, and open again where the page and the window stand now. `seen` says
+    /// whether anything of the window was in sight.
+    Restart {
+        page: Value,
+        #[allow(dead_code)] // The desktop_test harness has no window.
+        seen: bool,
+    },
+    /// The page stands where it stood before a restart.
+    Resumed {},
+    /// Whether Spool keeps itself up to date on this computer.
+    UpdateItself {
+        on: bool,
     },
     Switch {
         worker: String,
@@ -358,6 +386,17 @@ pub enum Request {
     Notes {
         id: String,
     },
+    /// A button or words for what waits. Several entries are comma-separated.
+    Answer {
+        ids: String,
+        answer: Option<String>,
+        text: Option<String>,
+    },
+    /// Leave a kind of it to Spool, or take that back.
+    Always {
+        kind: String,
+        on: bool,
+    },
     Revise {
         id: String,
         new_id: String,
@@ -444,6 +483,9 @@ pub enum Request {
     },
     Compute {
         refresh: bool,
+        /// How many cores checks and builds may use from now on. 0 is the usual share.
+        #[serde(default)]
+        cores: Option<u16>,
     },
     Storage {
         host: Option<String>,
@@ -471,6 +513,7 @@ pub enum Request {
         message: String,
         history: Vec<Message>,
         resources: Vec<String>,
+        pick: Option<Pick>,
         focus: Option<LeadFocus>,
     },
     ResumeLead {

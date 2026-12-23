@@ -39,6 +39,7 @@ class SourceTests(unittest.TestCase):
     def test_everything_the_code_embeds_is_in_the_archive(self):
         root = Path(__file__).resolve().parents[1]
         embeds = re.compile(r'include_(str|bytes|image)!\(\s*"([^"]+)"')
+        self.assertTrue(Builder.allowed("docs/queue.md"))  # A macro makes the names of the pages.
         names = set()
         for file in [*root.glob("src/**/*.rs"), *root.glob("desktop/src-tauri/src/**/*.rs")]:
             for kind, name in embeds.findall(file.read_text(encoding="utf-8")):
@@ -223,6 +224,23 @@ class SourceTests(unittest.TestCase):
             with self.subTest(file=file.name, body=body), patch.object(Builder, "run"), \
                     self.assertRaisesRegex(Stop, "unsupported_lockfile"):
                 Builder.preflight(self.root, self.root / "operator", self.output, {})
+
+    def test_an_unreadable_dependency_cache_is_reported_as_unsafe(self):
+        home, lock = self.root / "operator", self.root / "desktop/package-lock.json"
+        checksum = hashlib.sha512(b"pinned").digest()
+        key = checksum.hex()
+        file = home / ".npm/_cacache/content-v2/sha512" / key[:2] / key[2:4] / key[4:]
+        file.parent.mkdir(parents=True)
+        file.write_bytes(b"pinned")
+        spec = {"resolved": "https://registry.npmjs.org/x/-/x.tgz",
+                "integrity": "sha512-" + base64.b64encode(checksum).decode()}
+        lock.parent.mkdir()
+        lock.write_text(json.dumps({"packages": {"node_modules/x": spec}}))
+        with patch.object(Builder, "run"), \
+                patch("shutil.copyfile", side_effect=PermissionError("root only")) as copy, \
+                self.assertRaisesRegex(Stop, "unsafe_dependency_cache"):
+            Builder.preflight(self.root, home, self.output, {})
+        copy.assert_called_once()
 
     def test_offline_preflight_uses_no_operator_config_or_unverified_scripts(self):
         home, fresh = self.root / "operator", self.root / "fresh"

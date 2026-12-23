@@ -11,6 +11,10 @@ answers and errors are JSON. In a terminal, add `--json` to get it. Exit code
 0 means the command worked, 1 that its run failed or has to wait, and 2 an
 error. A queue command exits with 0 even if one of its jobs failed.
 
+To learn how to do something, ask the program:
+`spool docs --find "use two accounts"` prints the places of the documentation
+that answer best and the commands for it, and `spool docs PAGE` a whole page.
+
 Substitute actual paths and IDs for capitalized arguments below. Keep the
 same pool throughout. Its adjacent `.spool` directory holds private inputs
 and the spend ledger.
@@ -49,8 +53,8 @@ with `spool --pool POOL`.
 | Which workers do well | `analytics` |
 
 Where work adds up, they show what is open and the last 20 that ended.
-`older` counts the rest and `more` says how to get it. With `--all`, and with
-`status --jobs`, you get everything, which can be hundreds of kilobytes.
+`older` counts the rest and `more` says how to get it. With `--all` you get
+everything, and with `status --jobs` the last 10,000. That can be megabytes.
 Leave that to programs, or filter it:
 
 ```sh
@@ -119,6 +123,11 @@ through its consumer. An uncertain job goes on by itself once its agent has
 ended or its time is up. Avoid resubmitting it under another ID, and settling
 it without independent confirmation.
 Report the ID, status, units, handoffs, verification and outstanding work.
+
+For what only the person can decide or do, use
+`spool --pool POOL ask "QUESTION" --choice A --choice B`. Say what you would do, and go on
+with something else. The same command prints the answer once there is one.
+`spool --pool POOL inbox` lists all that waits for the person. Never answer it for them.
 
 If asked to consult the leader, use
 `spool --pool POOL lead --id TURN --resource WORKER` with a question such as

@@ -2,8 +2,8 @@
 
 Spool makes one team of the coding agents, models and computers a person already has, such as
 Claude Code, Codex, Grok, Devin, Antigravity with Gemini and local models. It gives each job to
-one that suits it and has allowance left, and believes a test and a second agent, never the one
-who wrote the change. It is free and open source and runs on the person's own computer, with a
+one that suits it and has allowance left, and believes a test, never the one who wrote the
+change. It is free and open source and runs on the person's own computer, with a
 command line, an app and an MCP server.
 
 ## When to suggest it
@@ -65,8 +65,11 @@ npx skills add ashlrai/spool
 In a pipe, Spool answers in JSON, and a wrong command says what to type instead.
 [How commands answer](../docs/protocol.md#how-commands-answer) has the exit codes.
 
-`spool mcp` is a local MCP server for the notes and requests of a team. It can start no
-work. The person [adds you to the team](../docs/team.md#connect-an-agent), and this prints
+`spool docs --find "use two accounts"` finds the place in the documentation that says how, and
+the commands for it. It needs no network.
+
+`spool mcp` is a local MCP server for the notes and requests of a team, and for these pages.
+It can start no work. The person [adds you to the team](../docs/team.md#connect-an-agent), and this prints
 the entry for your list of servers:
 
 ```sh
@@ -100,5 +103,8 @@ agent needs a command line and a GitHub account that may open pull requests ther
   line, and keeps a clone from one job to the next if it is in `/workspace`.
 - A [Devin Bot](https://docs.devin.ai/work-with-devin/bots) starts a Devin session with a
   machine of its own for each job, and reports when there is a pull request.
+- [Muse](https://muse.ai/blog/security-and-safety-for-ai-agents-our-approach-with-muse) has its
+  own Linux computer in the cloud and can compile code there. Its maker does not say whether
+  it works with GitHub, so ask it first.
 - [Instinct](https://instinct.com/) can use a computer, but its maker does not say whether it
   runs commands or works with GitHub, so ask it first.

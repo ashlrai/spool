@@ -1,22 +1,14 @@
 .railToggle{margin-left:-8px}
-.modeButton{width:100%;justify-content:flex-start;gap:9px;padding:8px 11px 8px 15px;min-height:34px;border-radius:17px;font-weight:530;color:var(--soft);font-size:12.5px}
-.modeButton:hover,.modeButton[aria-expanded=true]{background:var(--hover);color:var(--ink)}
-.modeButton svg{margin-left:auto}
-.modeMenu{position:fixed;left:12px;bottom:58px;width:292px;z-index:9;display:flex;flex-direction:column;gap:3px;padding:7px;background:var(--paper);border:1px solid var(--edge);border-radius:12px;box-shadow:0 14px 38px #0c12222e}
-.modeMenu button:not(.link){justify-content:flex-start;align-items:flex-start;gap:11px;text-align:left;padding:10px;border-radius:8px;color:var(--soft)}
-.modeMenu button:not(.link):hover:not(:disabled){background:var(--hover)}
-.modeMenu button[aria-pressed=true]{background:var(--tint)}
-.modeMenu button[aria-pressed=true] svg{color:var(--brand)}
-.modeMenu b,.modeMenu small{display:block}
+.modeButton{min-height:36px;color:var(--soft)}
+.modeMenu{position:fixed;left:12px;bottom:60px;width:292px;z-index:9;display:flex;flex-direction:column;gap:4px;padding:8px;background:var(--paper);border:1px solid var(--edge);border-radius:12px;box-shadow:0 14px 38px #0c12222e}
+.modeMenu button:not(.link){justify-content:flex-start;align-items:flex-start;gap:12px;text-align:left;padding:12px;border-radius:8px;color:var(--soft)}
 .modeMenu small{line-height:1.45;margin-top:2px;font-weight:430}
-.modeMenu p{padding:8px 10px;font-size:12px}
-.modeMenu .link{align-self:flex-start;padding:7px 10px 6px}
+.modeMenu p{padding:8px 12px;font-size:12px}
+.modeMenu .link{align-self:flex-start;padding:8px 12px}
 
 .leaderSize{position:absolute;top:0;bottom:0;left:-4px;width:8px;cursor:col-resize;touch-action:none;z-index:2;border-radius:0}
 .leaderSize::after{content:"";position:absolute;top:0;bottom:0;left:3px;width:2px;background:transparent;transition:background-color .14s}
 .leaderSize:hover::after,.leaderSize:focus-visible::after,.leaderSize.moving::after{background:var(--brand)}
-.leaderSize:focus-visible{outline:none}
-.shell .leader{position:relative}
 .shell.showLeader.leaderLeft{grid-template-columns:var(--rail) min(var(--leader),44vw) minmax(0,1fr)}
 .leaderLeft .workbench{order:2}
 .leaderLeft .leader{order:1;border-left:1px solid var(--line)}
@@ -31,39 +23,31 @@
 
 .customize{position:fixed;right:0;top:0;bottom:0;width:min(348px,96vw);z-index:8;display:flex;flex-direction:column;background:var(--paper);border-left:1px solid var(--rule);box-shadow:-14px 0 38px #0c122221;outline:none}
 .leaderLeft .customize{border-left:1px solid var(--rule)}
-.customize:focus-visible{outline:none}
-.customize>header,.customize>footer{display:flex;align-items:center;justify-content:space-between;flex:none;padding:0 14px 0 20px;height:var(--bar)}
-.customize>header{border-bottom:1px solid var(--rule)}
+.customize>header,.customize>footer{display:flex;align-items:center;justify-content:space-between;flex:none;padding:0 16px 0 24px;height:var(--bar)}
 .customize>footer{height:48px;border-top:1px solid var(--rule);font-size:12px;color:var(--soft)}
-.customizeBody{overflow-y:auto;flex:1;min-height:0;padding:20px;display:flex;flex-direction:column;gap:27px}
+.customizeBody{overflow-y:auto;flex:1;min-height:0;padding:24px;display:flex;flex-direction:column;gap:32px}
 .customizeBody section{display:flex;flex-direction:column;align-items:stretch;gap:12px}
-.customizeBody h3{font-size:13px}
 .customizeBody .segmented{align-self:stretch}
 .customizeBody .segmented button{flex:1;justify-content:center}
-.choice{display:flex;align-items:center;justify-content:space-between;gap:14px;font-size:12.5px}
+.choice{display:flex;align-items:center;justify-content:space-between;gap:16px;font-size:13px}
 .choice .segmented{width:196px;align-self:center}
-.dyes{display:flex;align-items:center;gap:9px}
-.dyes button{width:26px;height:26px;border-radius:50%;background:var(--dye);box-shadow:inset 0 0 0 1px #0000001f}
+.dyes button{width:28px;height:28px;border-radius:50%;background:var(--dye);box-shadow:inset 0 0 0 1px #0000001f}
 .dyes button[aria-pressed=true]{box-shadow:0 0 0 2px var(--paper),0 0 0 4px var(--dye)}
-.dyes span{margin-left:auto;font-size:12.5px;color:var(--soft)}
+.dyes span{margin-left:auto;font-size:13px;color:var(--soft)}
 .arrange{list-style:none;margin:0;padding:0;border:1px solid var(--rule);border-radius:10px;overflow:hidden}
-.arrange li{display:flex;align-items:center;gap:2px;min-height:37px;padding:0 6px 0 9px;background:var(--paper);cursor:grab;font-size:12.5px}
-.arrange li+li{border-top:1px solid var(--rule)}
-.arrange li>svg{color:var(--faint);margin-right:7px}
-.arrange li>span{flex:1;color:var(--ink);font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.arrange li{display:flex;align-items:center;gap:2px;min-height:36px;padding:0 8px;background:var(--paper);cursor:grab;font-size:13px}
+.arrange li>svg{color:var(--faint);margin-right:8px}
+.arrange li>span{flex:1;color:var(--ink);font-weight:430;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .arrange li.off>span{color:var(--quiet);text-decoration:line-through}
-.arrange li.dragging{background:var(--tint)}
-.arrange .iconButton{width:27px;height:27px}
-.arrange .iconButton svg{width:15px;height:15px}
-.promptList{display:flex;flex-direction:column;gap:7px}
+.promptList{display:flex;flex-direction:column;gap:8px}
 .promptList div{display:flex;align-items:center;gap:4px}
-.promptList input{flex:1;font-size:12.5px}
+.promptList input{flex:1;font-size:13px}
 
-:root[data-density=compact]{--bar:50px;--pad:clamp(16px,1.6vw,26px)}
-:root[data-density=compact] .view{gap:16px;padding-top:17px}
-:root[data-density=compact] th{height:28px;padding-top:3px;padding-bottom:3px}
-:root[data-density=compact] td{height:32px;padding-top:4px;padding-bottom:4px}
-:root[data-density=compact] .navList{--row:31px;--gap:3px}
-:root[data-density=compact] .shelves{gap:18px 28px}
+:root[data-density=compact]{--bar:48px;--pad:16px}
+:root[data-density=compact] .view{gap:16px;padding-top:16px}
+:root[data-density=compact] th{height:28px;padding-block:4px}
+:root[data-density=compact] td{height:32px;padding-block:4px}
+:root[data-density=compact] .navList{--row:32px}
+:root[data-density=compact] .shelves{gap:16px 32px}
 :root[data-density=compact] .shelf .spoolGauge{width:60px}
-:root[data-density=compact] .thread{gap:14px;padding-top:13px}
+:root[data-density=compact] .thread{gap:16px;padding-top:12px}

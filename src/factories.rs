@@ -4,7 +4,7 @@
 //! it safe for several to do this at once. It holds a path and the name
 //! somebody gave, and nothing about jobs.
 use crate::{
-    community, overview,
+    community, docs, overview,
     queue::{self, Queue},
     show::hides,
     spec::{Pool, digest, hash, read},
@@ -59,12 +59,14 @@ pub fn run(options: Options, pool: &Path) -> Result<Value> {
     Ok(json!({"version":1,"factories":rows}))
 }
 
-/// Writes a factory down. Work never waits for this and never fails with it.
+/// Writes a factory down, and which version of Spool works here. Work never
+/// waits for this and never fails with it.
 pub(crate) fn remember(path: &Path, pool: &Pool) {
-    if let Ok(file) = record(path, pool)
-        && !file.exists()
-    {
-        let _ = write(&file, path, None);
+    if let Ok(file) = record(path, pool) {
+        if !file.exists() {
+            let _ = write(&file, path, None);
+        }
+        docs::seen();
     }
 }
 
@@ -136,7 +138,7 @@ pub(crate) fn beside(pool: &Path) -> (String, Option<String>) {
 }
 
 impl Factory {
-    fn state(&self) -> PathBuf {
+    pub(crate) fn state(&self) -> PathBuf {
         self.pool.with_file_name(".spool")
     }
 
@@ -187,7 +189,8 @@ impl Factory {
         let state = self.state();
         let jobs = || -> Result<Value> {
             let pool: Pool = read(&self.pool)?;
-            queue::activity(&state, &Ledger::load(&state)?, &hash(&pool)?, false)
+            queue::activity(&state, &Ledger::load(&state)?, &hash(&pool)?, None)
+                .map(|(jobs, _)| jobs)
         };
         // A newer Spool can work with a pool that this one cannot read. Then
         // nobody here knows its jobs.

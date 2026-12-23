@@ -55,12 +55,26 @@ pub(crate) fn windows_component(name: &str) -> bool {
 }
 
 pub(crate) fn source_path(name: &str) -> bool {
+    // Backslash and controls are never a folder here. On Windows they already
+    // fail `windows_component`; on Unix a name with them is still one file,
+    // and later joins must not treat it as a path of another system.
+    if name.is_empty() || name.contains('\\') || name.chars().any(char::is_control) {
+        return false;
+    }
     #[cfg(windows)]
     if !name.split('/').all(windows_component) {
         return false;
     }
     name.split('/')
         .all(|part| !matches!(part, "" | "." | "..") && !part.eq_ignore_ascii_case(".git"))
+}
+
+/// A mission path may not walk up with `..`. An absolute checker beside the
+/// mission is still allowed: some projects keep one checker for several roots.
+fn no_parent(path: &Path) -> bool {
+    !path
+        .components()
+        .any(|part| matches!(part, std::path::Component::ParentDir))
 }
 
 pub fn identifier(id: &str) -> Result<()> {
@@ -143,11 +157,21 @@ pub struct Pool {
     #[serde(default, skip_serializing, deserialize_with = "unique_map")]
     #[schemars(extend("propertyNames" = {"pattern":"^[A-Za-z0-9._][A-Za-z0-9._-]*$"}))]
     pub storage: Map<crate::storage::Cleaning>,
+    /// Agents with a computer of their own, by their name in one word.
+    // Spool starts none of them, so the fingerprint leaves them out too.
+    #[serde(default, skip_serializing, deserialize_with = "unique_map")]
+    #[schemars(extend("propertyNames" = {"pattern":"^[A-Za-z0-9_-]{1,96}$"}))]
+    pub teammates: Map<crate::teammates::Teammate>,
 }
 
 #[derive(schemars::JsonSchema, Clone, Deserialize, Serialize, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct Group {
+    /// What people call this account, in place of the name Spool would give it.
+    // No job depends on it, so the fingerprint of a pool leaves it out.
+    #[serde(default, skip_serializing)]
+    #[schemars(length(min = 1, max = 60))]
+    pub name: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub windows: Vec<String>,
     #[schemars(range(min = 1))]
@@ -157,6 +181,12 @@ pub struct Group {
     pub billing: String,
     #[serde(default)]
     pub expires_at: Option<u64>,
+    /// Models of your own take a job when no plan can. With false they get jobs
+    /// like a plan, which suits a computer with GPUs to spare.
+    // It decides only who is next. So the fingerprint of a pool leaves it out, and
+    // the jobs that wait stay valid when it changes.
+    #[serde(default, skip_serializing)]
+    pub spare: Option<bool>,
 }
 
 #[derive(schemars::JsonSchema, Clone, Deserialize, Serialize, Debug)]
@@ -203,6 +233,9 @@ pub struct Resource {
     /// The operator guarantees that appending --probe is a read-only check.
     #[serde(default, skip_serializing_if = "is_false")]
     pub probe: bool,
+    /// The model somebody chose for one call. The pool itself never changes with it.
+    #[serde(skip)]
+    pub pick: Option<crate::models::pick::Pick>,
 }
 
 impl Resource {
@@ -223,12 +256,21 @@ impl Resource {
         (self.target.is_none() && !ssh).then_some(host)
     }
 
-    /// What follows a part of its command, such as the model it names. All after
-    /// `--` belongs to another program.
+    /// The worker's own part of its command. All after `--` belongs to another program.
+    pub fn own(&self) -> &[String] {
+        self.command.split(|a| a == "--").next().unwrap_or_default()
+    }
+
+    /// What follows a part of its own command, such as the model it names.
     pub fn argument(&self, after: impl Fn(&str) -> bool) -> Option<&str> {
-        let own = self.command.split(|a| a == "--").next()?;
-        let at = own.iter().position(|a| after(a))?;
-        own.get(at + 1).map(String::as_str)
+        let at = self.own().iter().position(|a| after(a))?;
+        self.own().get(at + 1).map(String::as_str)
+    }
+
+    /// What Spool's own worker runs. Another program's arguments are private, even if
+    /// its name ends alike.
+    pub fn tool(&self) -> Option<&str> {
+        self.argument(|a| a.rsplit(['/', '\\']).next() == Some("worker.py"))
     }
 }
 
@@ -336,6 +378,15 @@ impl Mission {
             None => (&self.goal).into(),
         }
     }
+
+    /// Whether this worker may write or review it.
+    pub(crate) fn permits(&self, id: &str, r: &Resource) -> bool {
+        (self.allow_resources.is_empty() || self.allow_resources.iter().any(|x| x == id))
+            && self
+                .requires
+                .iter()
+                .all(|need| r.capabilities.contains(need))
+    }
 }
 
 fn once() -> u8 {
@@ -374,6 +425,32 @@ impl Action {
 }
 
 impl Pool {
+    /// Whether the models of this group are one's own and there for what the
+    /// plans leave.
+    pub fn spare(&self, group: &str) -> bool {
+        let plan = |g: &Group| matches!(&*g.billing, "subscription" | "credit");
+        let own = |g: &Group| g.billing == "local" && g.spare != Some(false);
+        self.groups.get(group).is_some_and(own) && self.groups.values().any(plan)
+    }
+
+    /// Whether this worker waits for another spare model on its computer. One that
+    /// has other things to do runs one model at a time.
+    pub fn waits(&self, key: &str, busy: &Map<u32>) -> bool {
+        let own = &self.resources[key];
+        let beside = |r: &Resource| {
+            busy.contains_key(&r.group) && r.computer() == own.computer() && self.spare(&r.group)
+        };
+        own.computer().is_some() && self.spare(&own.group) && self.resources.values().any(beside)
+    }
+
+    /// Every limit that a call of this worker counts on: those of its account, its
+    /// own, and the one of a model that was picked for the call.
+    pub fn limits<'a>(&'a self, r: &'a Resource) -> impl Iterator<Item = &'a String> {
+        let picked = r.pick.iter().flat_map(|pick| &pick.window);
+        let account = &self.groups[&r.group].windows;
+        account.iter().chain(&r.windows).chain(picked)
+    }
+
     pub fn validate(&self) -> Result<()> {
         ensure!(
             self.version == 1 && self.actions.contains_key(&self.default),
@@ -401,6 +478,9 @@ impl Pool {
                 "a cache folder for {host} has to start with / or ~/ and name a folder below it"
             );
         }
+        for (name, teammate) in &self.teammates {
+            teammate.validate(name)?;
+        }
         for (name, g) in &self.groups {
             identifier(name)?;
             ensure!(
@@ -410,6 +490,16 @@ impl Pool {
                         "local" | "subscription" | "credit" | "api"
                     ),
                 "invalid slots or billing for group {name}"
+            );
+            ensure!(
+                g.spare.is_none() || g.billing == "local",
+                "only a local group can say whether it is spare, and {name} is none"
+            );
+            ensure!(
+                g.name.as_deref().is_none_or(|n| !n.trim().is_empty()
+                    && n.chars().count() <= 60
+                    && !n.chars().any(char::is_control)),
+                "the name of group {name} needs 1 to 60 letters on one line"
             );
         }
         for (name, r) in &self.resources {
@@ -476,6 +566,7 @@ impl Mission {
     pub fn verifier(&self, base: &Path) -> Result<Map<String>> {
         let mut inputs = Map::new();
         for name in &self.verify_files {
+            ensure!(no_parent(name), "path leaves the folder of the mission");
             let path = base.join(name).canonicalize()?;
             let key = path
                 .to_str()
@@ -549,7 +640,12 @@ impl Mission {
                 "writable names {name}, which is not an input file. Add it to files or remove it"
             );
         }
+        ensure!(
+            no_parent(&self.root),
+            "path leaves the folder of the mission"
+        );
         let root = base.join(&self.root).canonicalize()?;
+        ensure!(root.is_dir(), "invalid mission root");
         let mut files = Map::new();
         let mut bytes = 0;
         let mut names = BTreeSet::new();

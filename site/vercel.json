@@ -5,7 +5,7 @@
   "buildCommand": "node build.mjs",
   "outputDirectory": "out",
   "git": { "deploymentEnabled": { "main": true, "**": false } },
-  "ignoreCommand": "git diff --quiet \"$VERCEL_GIT_PREVIOUS_SHA\" HEAD -- . ../docs ../README.md ../skills ../desktop/src/markdown.mjs || exit 1",
+  "ignoreCommand": "git diff --quiet \"$VERCEL_GIT_PREVIOUS_SHA\" HEAD -- . ../docs ../README.md ../CHANGELOG.md ../skills ../desktop/src/markdown.mjs ../adapters/agents.json ../desktop/public/brands || exit 1",
   "cleanUrls": true,
   "trailingSlash": false,
   "routes": [

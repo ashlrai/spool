@@ -3,6 +3,8 @@
 use crate::{
     cores,
     fleet::{self, Scope},
+    report::countdown,
+    show::size,
     spec::{Map, Pool, hash, read, unique_map},
     storage::Disk,
     store::{lock, now, save},
@@ -55,6 +57,18 @@ pub(crate) enum Pressure {
     Unknown,
 }
 
+/// A program that keeps models in memory for others.
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Server {
+    name: String,
+    memory_bytes: u64,
+    cpu_ms: u64,
+    /// Since when nobody asked it for anything, as far as the samples tell.
+    #[serde(default)]
+    idle_since: Option<u64>,
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Sample {
@@ -81,6 +95,13 @@ pub(crate) struct Sample {
     /// With what the system would give back when it is needed.
     disk_available_bytes: Option<u64>,
     disk_pressure: Option<Pressure>,
+    /// The version of Spool there. Only a hosted computer says it this way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) spool: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    model_servers: Vec<Server>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    on_battery: Option<bool>,
 }
 impl Sample {
     pub(crate) fn valid(&self) -> bool {
@@ -104,6 +125,12 @@ impl Sample {
             && self.disk_free_bytes.is_some() == self.disk_total_bytes.is_some()
             && pair(self.swap_used_bytes, self.swap_total_bytes)
             && pair(self.commit_used_bytes, self.commit_limit_bytes)
+            && self
+                .spool
+                .as_deref()
+                .is_none_or(|v| v.len() <= 32 && v.bytes().all(|b| b.is_ascii_digit() || b == b'.'))
+            && self.model_servers.len() <= 16
+            && self.model_servers.iter().all(|s| s.name.len() <= 64)
     }
     pub(crate) fn live_metrics(&self, at: u64) -> Option<serde_json::Map<String, Value>> {
         if !self.fresh(at) {
@@ -151,25 +178,57 @@ impl Machine {
             return;
         };
         sample.observed_at = sample.observed_at.min(at);
+        self.scan_failed = false;
+        if self.trend.last().is_some_and(|prev| {
+            prev.platform != sample.platform || prev.observed_at > at || at - prev.observed_at > 900
+        }) {
+            self.trend.clear()
+        }
         if let Some(prev) = self.trend.last() {
-            if prev.platform != sample.platform
-                || prev.observed_at > at
-                || at - prev.observed_at > 900
-            {
-                self.trend.clear()
-            } else if prev.observed_at > sample.observed_at {
+            let Some(seconds) = sample.observed_at.checked_sub(prev.observed_at) else {
                 // Somebody else read it a moment later.
-                self.scan_failed = false;
                 return;
-            } else if prev.observed_at == sample.observed_at {
+            };
+            for server in &mut sample.model_servers {
+                let before = prev.model_servers.iter().find(|s| s.name == server.name);
+                // One that waits takes half a hundredth of a core. An answer takes seconds.
+                let idle = before.filter(|s| {
+                    let used = server.cpu_ms.checked_sub(s.cpu_ms);
+                    used.is_some_and(|ms| ms <= 1000 + seconds * 10)
+                });
+                server.idle_since = idle.map(|s| s.idle_since.unwrap_or(prev.observed_at));
+            }
+            if seconds == 0 {
                 self.trend.pop();
             }
         }
-        self.scan_failed = false;
         self.trend.push(sample);
         if self.trend.len() > HISTORY {
             self.trend.remove(0);
         }
+    }
+    /// Model servers that hold much memory for nobody, and how to get it back.
+    fn idle_models(&self) -> Vec<String> {
+        let Some(last) = self.trend.last() else {
+            return vec![];
+        };
+        let idle = last.model_servers.iter().filter_map(|s| {
+            let past = last.observed_at.checked_sub(s.idle_since?)?;
+            let how = match &*s.name {
+                "Ollama" => "Run ollama ps to see its models and ollama stop to unload one",
+                "LM Studio" => "Run lms unload --all to unload its models",
+                "oMLX" => "With an Idle Timeout in its settings it gives that back by itself",
+                _ => "Quit it to get that back",
+            };
+            (past >= 2 * 3600 && s.memory_bytes >= 2 << 30).then(|| {
+                let (memory, past) = (size(s.memory_bytes), countdown(past));
+                format!(
+                    "{} holds {memory} of memory and has not worked for {past}. {how}.",
+                    s.name
+                )
+            })
+        });
+        idle.collect()
     }
     /// How fast the disk fills and when it would be full, from the oldest to
     /// the newest sample. They have to be a few minutes apart, and what is more
@@ -241,6 +300,17 @@ impl History {
         }
         Self::load(&Self::path(state, pool).ok()?).ok()
     }
+    /// Whether a computer had no room for a model a moment ago: it was busy, short
+    /// of memory or on its battery. A shift takes a sample every minute.
+    pub(crate) fn crowded(&self, host: &str, at: u64) -> bool {
+        let last = self.machines.get(host).and_then(|m| m.trend.last());
+        let last = last.filter(|s| at.saturating_sub(s.observed_at) <= 120);
+        last.is_some_and(|s| {
+            s.cpu_busy_bps.is_some_and(|busy| busy >= 9000)
+                || matches!(s.memory_pressure, Pressure::Elevated | Pressure::Critical)
+                || s.on_battery == Some(true)
+        })
+    }
     fn metric(&self, host: &str, at: u64) -> Option<(Pressure, u16)> {
         let s = self.machines.get(host)?.current(at)?;
         let cpu = s.cpu_busy_bps?;
@@ -299,7 +369,9 @@ type Readings = Map<(Option<Sample>, u64)>;
 fn measure(pool: &Pool, hosts: &[String]) -> Readings {
     fleet::parallel(hosts, |host| {
         let s = fleet::invoke_script::<Sample>(pool, host, SAMPLE, &[], 12_000).ok();
-        (s, now())
+        // `spool upkeep` knows more about these, and an older Spool could not
+        // read it back.
+        (s.map(|s| Sample { spool: None, ..s }), now())
     })
 }
 // The lock is held only here. A shift, the app and a person sample side by side.
@@ -350,7 +422,7 @@ pub fn report(pool: &Pool, state: &Path, hosts: Vec<String>, refresh: bool) -> R
             .map(|(id, _)| id)
             .collect();
         machines.insert(host,json!({"sample":m.trend.last(),"trend":m.trend,"fresh":m.current(at).is_some(),"workers":workers,
-            "scan_failed":m.scan_failed,"disk_forecast":m.forecast()}));
+            "scan_failed":m.scan_failed,"disk_forecast":m.forecast(),"idle_models":m.idle_models()}));
     }
     let mut view = json!({"version":1,"as_of":at,"pool_sha256":hash(pool)?,"machines":machines,
         "spool":cores::report()});

@@ -73,10 +73,9 @@ class GlmTests(unittest.TestCase):
         self.assertNotIn(PRIVATE, out.getvalue() + err.getvalue())
         if expected is None:
             self.assertNotEqual(code, 0)
-            self.assertEqual(out.getvalue(), "")
-            self.assertTrue(err.getvalue().startswith("No GLM quota reading."))
-            if reason:
-                self.assertIn(reason, err.getvalue())
+            told = json.loads(out.getvalue())
+            self.assertEqual(told, {"version": 1, "reason": told["reason"]})
+            self.assertIn(reason or "", told["reason"])
         else:
             self.assertEqual(code, 0, err.getvalue())
             self.assertEqual(err.getvalue(), "")
@@ -128,11 +127,14 @@ class GlmTests(unittest.TestCase):
             "--summary",
             expected={"5h": short, "weekly": {"state": "missing"}},
         )
-        self.invoke(envelope(SHORT), *MAPS, reason="--summary")
+        # Spool passes this on, so it has to name a command that a person can run.
+        look = "python3 -I glm_usage.py --fetch --summary"
+        self.invoke(envelope(SHORT), *MAPS, reason=look)
         # Disabled rows can carry stale numbers. Never return those numbers.
         disabled = envelope(dict(SHORT, disabled=True), WEEK)
         self.invoke(disabled, "--summary", expected={"5h": {"state": "disabled"}, "weekly": week})
-        self.invoke(disabled, *MAPS, reason="disabled")
+        self.invoke(disabled, *MAPS, reason="disabled. " + glm_usage.LOOK)
+        self.assertIn(look, glm_usage.LOOK)
         self.invoke(
             envelope(dict(SHORT, percentage=99.999)),
             "--summary",
@@ -229,6 +231,13 @@ class GlmTests(unittest.TestCase):
             self.invoke(envelope(WEEK), "--fetch", "--summary", reason="timed out")
         del glm_usage.os.environ["ZAI_CODING_PLAN_KEY"]
         self.invoke(envelope(WEEK), "--fetch", "--summary", reason="ZAI_CODING_PLAN_KEY")
+
+    def test_refusal_inside_a_successful_http_reply_names_the_cause(self):
+        for code, reason in ((401, "authorized"), (403, "authorized"), (429, "rate limited")):
+            with self.subTest(code=code):
+                data = {"code": code, "msg": PRIVATE, "success": False}
+                self.invoke(data, "--summary", reason=reason)
+                self.invoke(data, "--fetch", *MAPS, reason=reason)
 
     def test_missing_stale_mistyped_or_implausible_reset_never_admits(self):
         unknown = {"5h": {"remaining_bps": 8765, "reset_at": None}}

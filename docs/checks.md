@@ -42,7 +42,7 @@ Read the result before you commit it. What was left out may only need your help:
 | It needs a shell or values of the workflow | Put the command into a script and run that |
 | It runs in a folder of its own | Name the folder, as in `npm --prefix web test` |
 | It asks for Git | Start with `git init`, as in `["sh", "-c", "git init -q && git add -A && npm test"]` |
-| It fails here, or `npm ci` does | The last lines tell why. It gets no file that Git ignores, and only the variables that `env` names |
+| It fails here, or `npm ci` does | `end` has what it said. It gets no file that Git ignores, and only the variables that `env` names |
 | It passes without opening any of the code here | It may do nothing yet, or use an installed copy |
 | Spool cannot tell that it only checks | If you can, add it yourself |
 
@@ -155,10 +155,33 @@ that it counts as failed.
 
 ## In CI
 
-Run `spool check` there too, and keep the folder that you name with `--memory`
-from one run to the next. Then only what changed runs again. `--part 1/3` gives
-each computer its share. See
-[this project's own workflow](../.github/workflows/ci.yml).
+A workflow can use the action in this repository. It installs the released
+command line, compares the checksum, brings back what passed before, runs
+`spool check` and saves what passed, after a failure too.
+
+```yaml
+on: [push, pull_request]
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ashlrai/spool@main
+```
+
+`part` gives each computer its share, such as `2/3`. `only` and `except` name
+groups. `version` pins a release, such as `v0.1.10`. The newest is the default.
+The run writes a short summary: what ran, what was already known, what failed
+with the end of its log, and the seconds it measured.
+
+A pull request from a fork can restore what `main` saved. It saves under a key
+of its own, and GitHub keeps that cache on the pull request, so another run
+cannot take it for a pass.
+
+The same action runs on [a small example](../examples/checks) in
+[this workflow](../.github/workflows/example.yml), on Linux, macOS and Windows.
+[This project's own workflow](../.github/workflows/ci.yml) still does the same
+by hand.
 
 CI is the place for what your computer cannot do: other systems, and everything
 again now and then with `--all`. What needs a secret, publishes or releases is no

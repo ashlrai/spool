@@ -1,14 +1,16 @@
 //! One operator view. Probe first, then take a single capacity snapshot for
 //! the queue, workers, coupled actions and next-hour estimates.
 use crate::{
-    Permissions, access, health, integrations, meter, pace, queue, report, show,
+    Permissions, health, holdings, inbox, integrations, meter,
+    models::{name, pick},
+    pace, queue, report, show, sign_ins,
     spec::{Map, Pool},
     store::{Ledger, now},
-    upkeep,
+    teammates, upkeep,
 };
 use anyhow::Result;
 use serde_json::{Value, json};
-use std::{fmt::Write, path::Path};
+use std::path::Path;
 
 #[derive(clap::Args)]
 pub struct Options {
@@ -19,6 +21,9 @@ pub struct Options {
     /// Include the queue's job receipts in the same JSON snapshot.
     #[arg(long, conflicts_with = "table")]
     pub jobs: bool,
+    /// Of the jobs that are over, include only those that changed at this Unix time or later.
+    #[arg(long, requires = "jobs", value_name = "SECONDS", default_value_t = 0)]
+    pub since: u64,
     /// Show a compact operator view instead of JSON.
     #[arg(long)]
     pub table: bool,
@@ -59,7 +64,7 @@ fn guidance(
     if q["unreadable"] != 0 || count(q, "held") > 0 {
         (
             "review",
-            "Inspect held or unreadable jobs with spool queue status before retrying.",
+            "Something waits for you. See what with spool inbox.",
         )
     } else if q["stopping"] == true {
         ("stopping", "The consumer is draining its current claims.")
@@ -140,6 +145,7 @@ impl Options {
         Self {
             id: None,
             jobs: true,
+            since: 0,
             table: false,
             refresh: false,
             recover_window: vec![],
@@ -163,6 +169,7 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     };
     let probes = health::inspect(
         pool,
+        state,
         p,
         pool.resources.keys().filter(|key| {
             let r = &pool.resources[*key];
@@ -181,25 +188,53 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
         &opts.rolling_return,
         &[],
     )?;
+    if opts.refresh {
+        // What went wrong there is said with each of them.
+        let _ = teammates::look(pool, state);
+    }
     let ledger = Ledger::load(state)?;
     let at = now();
-    let usage = meter::snapshot(pool, &ledger, at, collectors)?;
+    let mut usage = meter::snapshot(pool, &ledger, at, collectors)?;
+    crate::leftover::add_report(pool, state, &mut usage);
     let doctor = health::diagnose(pool, p, &probes, &ledger, at)?;
-    let queue = queue::activity(
+    let (queue, asking) = queue::activity(
         state,
         &ledger,
         usage["pool_sha256"].as_str().unwrap(),
-        opts.jobs,
+        opts.jobs.then_some(opts.since),
     )?;
     let mut workers = Map::new();
     let mut available = Map::new();
     let mut disabled = Map::new();
-    let signed_out = access::signed_out(pool, state);
+    let signed_out = sign_ins::needed(pool, &ledger);
+    let mut accounts = holdings::list(
+        pool,
+        &ledger,
+        &usage,
+        &signed_out,
+        &doctor["resources"],
+        &crate::vault::has,
+    );
+    pick::offer(pool, &ledger, &mut accounts);
+    let mut uses = name::fleet(pool, &ledger);
+    // A model on a computer of one's own has none.
+    let account = |group: &String| {
+        let own = |a: &&Value| matches!(a["kind"].as_str(), Some("Local model" | "Computer"));
+        let mut all = accounts.as_array().into_iter().flatten();
+        let of = |a: &&Value| {
+            a["groups"]
+                .as_array()
+                .is_some_and(|g| g.contains(&json!(group)))
+        };
+        all.find(of).filter(|a| !own(a)).map(|a| a["name"].clone())
+    };
     for (key, r) in &pool.resources {
         let g = &pool.groups[&r.group];
         let (kind, provider) = integrations::adapter(r, &g.billing);
-        // Another program's arguments are private, even if its name ends alike.
-        let tool = r.argument(|a| a.rsplit(['/', '\\']).next() == Some("worker.py"));
+        // A program that Spool does not know may have no model at all.
+        let thinks = provider.is_some() && r.target.is_none();
+        let uses = uses.remove(key).filter(|u| thinks || !u["model"].is_null());
+        let tool = r.tool();
         let model = r
             .follow
             .as_ref()
@@ -217,7 +252,8 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
             disabled.insert(
                 key.clone(),
                 json!({"group":r.group,"billing":g.billing,"windows":windows,"remote":r.host.is_some(),
-                    "peer":r.host,"kind":kind,"provider":provider,"tool":tool,"model":model}),
+                    "peer":r.host,"kind":kind,"provider":provider,"tool":tool,"model":model,"uses":uses,
+                    "account":account(&r.group)}),
             );
             continue;
         }
@@ -235,8 +271,8 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
                 "observation":row["observation"],"funding":row["funding"],"windows":windows,"remote":r.host.is_some(),
                 "peer":r.host,"target":r.target,"capabilities":r.capabilities,"slot_limit":g.slots,
                 "probe":r.probe,"context_bytes":r.input_limit(),"units":r.units,
-                "kind":kind,"provider":provider,"tool":tool,"model":model,
-                "channel":r.follow.as_ref().map(|t| &t.channel),
+                "kind":kind,"provider":provider,"tool":tool,"model":model,"uses":uses,
+                "account":account(&r.group),"channel":r.follow.as_ref().map(|t| &t.channel),
                 "off":ledger.off.contains(key),"signed_out":signed_out.contains(key)
             }),
         );
@@ -274,19 +310,29 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     let mut snapshot = json!({
         "version":1,"as_of":at,"pool_sha256":usage["pool_sha256"],"status":usage["status"],
         "live":p.live,"all_in":p.all_in,"refreshed":opts.refresh,"dispatched":false,
-        "collectors":usage["collectors"],"windows":usage["windows"],"groups":usage["groups"],
+        "collectors":usage["collectors"],"accounts":accounts,
+        "windows":usage["windows"],"groups":usage["groups"],
         "recovery_windows":crate::quota::recovery::Policy::supported_windows(pool),
         "model_sources":pool.model_sources.keys().collect::<Vec<_>>(),
+        "leftover":usage["leftover"],
         "pending_reservations":ledger.pending.len(),"workers":workers,"disabled_workers":disabled,
         "actions":pool.actions,"eligible_actions":actions,"mix":mix,"next":next,"message":message,
-        "updates":upkeep::tools::waiting(state, pool),
+        "updates":upkeep::tools::waiting(state, pool),"teammates":teammates::view(pool, state, at),
     });
-    for (id, row) in snapshot["windows"].as_object_mut().into_iter().flatten() {
-        // Whether Spool reads it, or waits until another program does.
-        row["reads"] = json!(meter::collected(pool, id));
+    if let Some(failed) = usage.get("failed") {
+        snapshot["failed"] = failed.clone();
     }
     snapshot["queue"] = queue;
-    if !opts.jobs {
+    // The inbox also needs jobs that nobody asked for here.
+    let jobs = snapshot["queue"]["jobs"].as_array_mut().expect("jobs");
+    let listed = jobs.len();
+    jobs.extend(asking);
+    snapshot["inbox"] = inbox::list(pool, state, &snapshot);
+    let jobs = &mut snapshot["queue"]["jobs"];
+    if opts.jobs {
+        jobs.as_array_mut().expect("jobs").truncate(listed);
+    } else {
+        drop(jobs.take());
         show::trim(&mut snapshot);
     }
     Ok(snapshot)
@@ -331,31 +377,32 @@ pub fn table(data: &Value) -> String {
             .map(|(count, state)| format!("{count} {state}"))
             .join("   "),
     );
+    match data["inbox"]["entries"].as_array().map_or(0, Vec::len) {
+        0 => {}
+        1 => out += "\nInbox        1 waits for you, see spool inbox",
+        n => out += &format!("\nInbox        {n} wait for you, see spool inbox"),
+    }
     if q["all_counts"] != q["counts"] {
         let all = &q["all_counts"];
-        write!(
-            out,
+        out += &format!(
             "\nAll revisions    {} verified   {} failed   {} abandoned",
             all["verified"].as_u64().unwrap_or(0),
             all["failed"].as_u64().unwrap_or(0),
             all["abandoned"].as_u64().unwrap_or(0)
-        )
-        .unwrap();
+        );
     }
     if let Some(t) = q["last_verified_at"].as_u64() {
-        write!(
-            out,
+        out += &format!(
             "\nLast verified in this pool {}",
             if at <= t {
                 "just now".into()
             } else {
                 format!("{} ago", report::countdown(at - t))
             }
-        )
-        .unwrap();
+        );
     }
     if !data["windows"].as_object().unwrap().is_empty() {
-        write!(out, "\n\n{}", report::table(data)).unwrap();
+        out += &format!("\n\n{}", report::table(data));
     }
     let width = workers.keys().map(String::len).fold(12, usize::max);
     let mut rows: Vec<_> = workers.iter().collect();
@@ -367,12 +414,10 @@ pub fn table(data: &Value) -> String {
         )
     });
     if !rows.is_empty() {
-        write!(
-            out,
+        out += &format!(
             "\n\n{:width$}  {:>9}  {:>6}  {:>9}  {:>10}  State",
             "Worker", "Funded", "Free", "Next hour", "Spend by"
-        )
-        .unwrap();
+        );
     }
     for (key, row) in rows {
         let cap = &row["funding"];
@@ -387,16 +432,7 @@ pub fn table(data: &Value) -> String {
             .map_or_else(|| "-".into(), |n| n.to_string());
         let calls = cap["funded"].as_u64().unwrap();
         let free = cap["free_slots"].as_u64().unwrap();
-        write!(
-            out,
-            "\n{key:width$}  {calls:>9}  {free:>6}  {target:>9}  {due:>10}  {status}"
-        )
-        .unwrap();
+        out += &format!("\n{key:width$}  {calls:>9}  {free:>6}  {target:>9}  {due:>10}  {status}");
     }
-    write!(
-        out,
-        "\n\n{routes} eligible routes before mission checks. Funded calls can overlap."
-    )
-    .unwrap();
-    out
+    out + &format!("\n\n{routes} eligible routes before mission checks. Funded calls can overlap.")
 }

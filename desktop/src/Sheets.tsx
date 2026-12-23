@@ -9,8 +9,10 @@ import { KeySheet } from './Keys'
 import { RowMark } from './Resources'
 import { AddJob, LeaderOrder, NewFactory, Review, Settings, SetupGuide, WorkControls } from './Factory'
 import { SwitchFactory } from './Factories'
-import { CheckRow, Detail, Dot, Empty, Host, JobName, Kbd, Modal, Spin, State, Status, Switch, WorkerLabel, WorkerMark, WorkerNames, ResourceName } from './ui'
+import { leaderPart, whoAnswers } from './Leader'
+import { CheckRow, Detail, Dot, Empty, Host, JobName, Kbd, Modal, Spin, State, Status, Switch, WorkerLabel, WorkerMark, WorkerNames, ResourceName, patchTone } from './ui'
 import { PhoneAccess } from './Phone'
+import { Alone } from './Inbox'
 import { NoteBar, NoteList, ReviseBar, takesNotes, useNotes } from './Notes'
 import { TraceView } from './Trace'
 import { Markdown } from './Reading'
@@ -98,7 +100,7 @@ function AgentDetail({app,id,report}:{app:App;id:string;report?:TopologyReport|n
 function Diff({patch}:{patch:string}){
   const lines=plain(patch).split('\n')
   return <div className="diff" role="region" aria-label="Verified Git patch" tabIndex={0}>
-    <pre>{lines.slice(0,4000).map((line,i)=><div key={i} className={line.startsWith('diff ')||line.startsWith('@@')?'hunk':line.startsWith('+')?'insert':line.startsWith('-')?'remove':''}>{line||' '}</div>)}</pre>
+    <pre>{lines.slice(0,4000).map((line,i)=><div key={i} className={patchTone(line)}>{line||' '}</div>)}</pre>
     {lines.length>4000&&<p className="caption">Showing 4,000 lines. Save the patch for the complete diff.</p>}
   </div>
 }
@@ -136,8 +138,8 @@ function JobSheet({app,job:j,diff,focus}:{app:App;job:Job;diff:boolean;focus?:st
     <div className="body">
       <div className="jobMeta"><Status state={j.status}/>
         {j.calling?<><WorkerNames ids={j.calling.workers}/><span>{j.calling.role==='reader'?'reviewing':'writing'}, attempt {j.calling.step}, {duration(app.now-j.calling.at)}</span></>:
-          <WorkerLabel id={j.writer}/>}
-        <span>{j.units} {j.units===1?'unit':'units'}</span>{j.handoffs>0&&<span>{j.handoffs} {j.handoffs===1?'handoff':'handoffs'}</span>}</div>
+          j.writer&&<WorkerLabel id={j.writer}/>}
+        {j.units>0&&<span>{count(j.units,'unit')}</span>}{j.handoffs>0&&<span>{j.handoffs} {j.handoffs===1?'handoff':'handoffs'}</span>}</div>
       <div className="segmented">
         <button aria-pressed={tab==='details'} onClick={()=>setTab('details')}>Mission</button>
         {(takesNotes(j)||!!j.notes)&&<button aria-pressed={tab==='notes'} onClick={()=>setTab('notes')}>Notes{!!j.notes&&<span>{j.notes}</span>}</button>}
@@ -153,8 +155,8 @@ function JobSheet({app,job:j,diff,focus}:{app:App;job:Job;diff:boolean;focus?:st
         <Detail label="Kind of work">{details.family}</Detail>
         <Detail label="May change">{details.writable.join(', ')}</Detail>
         <Detail label="Agents">{details.resources?.length?<WorkerNames ids={details.resources}/>:'Any that can do it'}</Detail>
-        {why&&!says.includes(why)&&<Detail label="Why this agent">{why}</Detail>}
-        <Detail label="Budget">{j.units} of {count(details.budget,'unit')} · up to {count(details.attempts,'attempt')}</Detail>
+        {why&&!waits.includes(j.status)&&<Detail label="Why this agent">{why}</Detail>}
+        <Detail label="Budget">{j.units} of {count(details.budget,'unit')}, up to {count(details.attempts,'attempt')}</Detail>
         <Detail label="Updated">{absolute(j.updated_at)}</Detail>
         {j.candidate_sha256&&<Detail label="Hash of the change"><code>{j.candidate_sha256}</code></Detail>}
       </>}
@@ -241,7 +243,7 @@ function CaseDetail({app,item,job}:{app:App;item:Case;job?:string}){
 
 type Command={name:string;note?:string;also?:string;key:string;worker?:string;job?:boolean;run:()=>void}
 // What these pages were called before, or hold, so older words still find them.
-const before:Partial<Record<Page,string>>={overview:'overview fleet topology map',queue:'work queue jobs',changes:'patches',agents:'agents workers accounts keys',integrations:'integrations sign-ins',memory:'agents team',network:'agents',community:'challenges'}
+const before:Partial<Record<Page,string>>={overview:'overview fleet topology map',queue:'work queue jobs',changes:'patches',agents:'agents workers accounts keys',integrations:'integrations sign-ins',memory:'agents team',network:'agents',spend:'costs money tokens prices',community:'challenges'}
 function CommandMenu({app}:{app:App}){
   const [value,setValue]=useState('')
   const [index,setIndex]=useState(0)
@@ -254,7 +256,8 @@ function CommandMenu({app}:{app:App}){
     {name:'Phone access',key:'',run:()=>{if(app.requireTrust())app.open({type:'phone'})}},
     {name:'Leader order',key:'',run:()=>app.open({type:'route'})},
     {name:'Refresh usage and probes',key:'R',run:()=>{app.close();void app.pull(true)}},
-    {name:'Message the leader',key:'L',run:()=>{app.close();app.setPanel(true);requestAnimationFrame(()=>document.getElementById('leader-message')?.focus())}},
+    {name:'Message the leader',key:'L',run:()=>{app.close();leaderPart(app,'leader-message')?.focus()}},
+    {name:'Choose who answers',key:'J',run:()=>{app.close();whoAnswers(app)}},
     ...Object.keys(app.snapshot?.workers??{}).map(id=>({worker:id,name:workerName(id)+' · '+id,key:'',run:()=>app.open({type:'agent',id})})),
     ...recent(app.snapshot?.queue.jobs??[]).map(j=>({job:true,name:jobTitle(j.id),note:[shortId(j.id),pretty(j.status).toLowerCase()].filter(x=>x!==jobTitle(j.id)).join(', '),key:'',run:()=>{if(app.requireTrust())app.open({type:'job',id:j.id})}}))
   ].filter((a:Command)=>{const text=[a.name,a.note,a.also].join(' ').toLowerCase();return value.toLowerCase().split(/\s+/).every(word=>text.includes(word))}).slice(0,60) as Command[]
@@ -271,7 +274,7 @@ function CommandMenu({app}:{app:App}){
           }
         }}/></label>
       <div className="commands" id="commands" role="listbox" aria-label="Results">{list.map((item,i)=><button type="button" role="option" aria-selected={index===i} tabIndex={-1} key={i} id={'option-'+i} className={index===i?'focused':''} onMouseMove={()=>setIndex(i)} onClick={item.run}>
-        {item.worker?<WorkerMark id={item.worker} size={20}/>:item.name==='Settings'?<Settings2 size={15}/>:item.job?<ListTodo size={15}/>:<ArrowRight size={15}/>}<span>{item.name}</span>{item.note&&<small>{item.note}</small>}
+        {item.worker?<WorkerMark id={item.worker} size={20}/>:item.name==='Settings'?<Settings2 size={16}/>:item.job?<ListTodo size={16}/>:<ArrowRight size={16}/>}<span title={item.name}>{item.name}</span>{item.note&&<small>{item.note}</small>}
         {item.key&&<Kbd command>{item.key}</Kbd>}</button>)}</div>
       {!list.length&&<Empty title="No matches" body="Try a worker name or job ID."/>}
     </div>
@@ -289,6 +292,7 @@ export function Sheets({app,sheet}:{app:App;sheet:Sheet}){
     case 'setup':return <SetupGuide app={app} setup={sheet.setup}/>
     case 'keys':return <KeySheet app={app} {...sheet}/>
     case 'work':return <WorkControls app={app}/>
+    case 'alone':return <Alone app={app}/>
     case 'draft':return <Review app={app} draft={sheet.draft}/>
     case 'agent':return <AgentDetail app={app} id={sheet.id} report={sheet.report}/>
     case 'node':return <NodeDetail key={sheet.id} app={app} id={sheet.id} report={sheet.report}/>

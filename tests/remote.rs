@@ -256,6 +256,120 @@ fn a_phone_pairs_once_watches_steers_and_can_be_removed() {
     assert_eq!(factory.get("/api/state", &token).0, 401);
 }
 
+/// What a job was given is no longer what it was, so the next shift holds it.
+fn hold(factory: &Factory, id: &str) {
+    let given = factory.root().join(".spool/queue/jobs").join(id);
+    let mut files = fs::read_dir(given.join("source")).unwrap();
+    fs::write(files.next().unwrap().unwrap().path(), "changed\n").unwrap();
+    factory.json(&["queue", "work"]);
+}
+
+#[test]
+fn a_phone_sees_what_waits_and_answers_it() {
+    let factory = Factory::new(&[]);
+    let token = factory.join();
+    let inbox = || factory.get("/api/state", &token).1["inbox"].clone();
+    let post = |path: &str, body: Value| factory.post(path, &token, body);
+    factory.json(&["queue", "add", "m.json", "--id", "job"]);
+    hold(&factory, "job");
+    let entry = &inbox()["entries"][0];
+    assert_eq!(
+        (&entry["id"], &entry["job"]),
+        (&json!("changed-job"), &json!("job"))
+    );
+    assert_eq!(
+        entry["answers"],
+        json!([{"id":"retry","label":"I put it back","away":true},
+            {"id":"cancel","label":"Cancel it","away":true}])
+    );
+    let retry = json!({"id":"changed-job","answer":"retry"});
+    assert_eq!(post("/api/inbox", retry.clone()).0, 200);
+    let started = &inbox()["entries"][0];
+    assert_eq!(started["kind"], "start");
+    // Nobody is asked twice, and what needs somebody at the computer stays there.
+    let refused = |path: &str, body: Value| {
+        let (status, said) = post(path, body);
+        assert_eq!(status, 409, "{said}");
+        said["error"].as_str().unwrap().to_owned()
+    };
+    assert_eq!(refused("/api/inbox", retry), "this is settled already");
+    let start = |answer| json!({"id":started["id"],"answer":answer});
+    assert!(refused("/api/inbox", start("open")).contains("only you can do this"));
+    refused("/api/inbox", json!({"id":started["id"]}));
+    // What takes longer than a phone waits goes on without it.
+    let lock = fs::File::create(factory.root().join(".spool/inbox.lock")).unwrap();
+    lock.lock().unwrap();
+    let (status, said) = post("/api/inbox", start("go"));
+    assert_eq!((status, &said["answered"]), (200, &json!([])));
+    drop(lock);
+    factory.until("answer", || inbox()["entries"] == json!([]));
+
+    // It leaves a kind to Spool, but no sign-in.
+    let always = |kind, on| json!({"kind":kind,"on":on});
+    let on = |kind: &str| {
+        let inbox = inbox();
+        let mut rows = inbox["always"].as_array().unwrap().iter();
+        rows.find(|row| row["kind"] == kind).unwrap()["on"].clone()
+    };
+    assert_eq!(post("/api/always", always("held", true)).0, 200);
+    assert_eq!(on("held"), true);
+    assert_eq!(post("/api/always", always("held", false)).0, 200);
+    assert_eq!(on("held"), false);
+    refused("/api/always", always("signin", true));
+
+    // Nothing runs for a pool that nobody reviewed.
+    let file = factory.root().join("pool.json");
+    let pool = fs::read_to_string(&file).unwrap();
+    factory.json(&["ask", "What now?"]);
+    fs::write(&file, pool.replace("\"limit\":30", "\"limit\":31")).unwrap();
+    assert!(refused("/api/always", always("held", true)).contains("Review it"));
+    assert!(refused("/api/inbox", start("go")).contains("Review it"));
+    let inbox = inbox();
+    let kinds: Vec<_> = (0..3).map(|n| &inbox["entries"][n]["kind"]).collect();
+    assert_eq!(kinds, ["pool", "stale", "question"]);
+    let text = inbox.to_string();
+    assert!(
+        !text.contains("\"away\":true") && !text.contains("\"text\""),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_question_reaches_a_phone_without_the_names_of_files() {
+    let factory = Factory::new(&[]);
+    let token = factory.join();
+    let ask = [
+        "ask",
+        "May src/parse.rs change too?",
+        "--choice",
+        "Yes, and src/lib.rs",
+        "--choice",
+        "No",
+    ];
+    assert!(factory.json(&ask)["answer"].is_null());
+    let state = factory.get("/api/state", &token).1;
+    let entry = &state["inbox"]["entries"][0];
+    assert_eq!(entry["ask"], "May a file change too?");
+    let labels: Vec<_> = entry["answers"].as_array().unwrap().iter().collect();
+    assert_eq!(labels[0]["label"], "Yes, and a file");
+    assert_eq!(labels[2]["id"], "yourself");
+    assert_eq!(entry["text"]["label"], "Say something else");
+    let text = state.to_string();
+    assert!(!text.contains(".rs") && !text.contains("\"run\""), "{text}");
+
+    // The agent gets the whole answer. The record says only that there was one.
+    let first = json!({"id":entry["id"],"answer":labels[0]["id"]});
+    assert_eq!(factory.post("/api/inbox", &token, first).0, 200);
+    assert_eq!(factory.json(&ask)["answer"], "Yes, and src/lib.rs");
+    let words = ["ask", "And the tests?"];
+    let id = factory.json(&words)["id"].clone();
+    let own = json!({"id":id,"text":"Only the slow ones."});
+    assert_eq!(factory.post("/api/inbox", &token, own).0, 200);
+    assert_eq!(factory.json(&words)["answer"], "Only the slow ones.");
+    let log = fs::read_to_string(factory.root().join(".spool/remote.log")).unwrap();
+    assert!(log.contains("\"action\":\"answer\"") && !log.contains("slow"));
+}
+
 #[test]
 fn a_code_works_once_and_dies_after_five_guesses() {
     let factory = Factory::new(&[]);
@@ -998,6 +1112,31 @@ fn a_chat_hears_when_its_message_could_not_be_recorded() {
 }
 
 #[test]
+fn a_chat_command_that_goes_on_below_is_a_question_and_does_not_act() {
+    let mut factory = Factory::new(&[]);
+    let mut server = factory.server.take().unwrap();
+    drop(server.stdin.take());
+    server.wait().unwrap();
+    fs::write(factory.root().join("chat.py"), CHAT).unwrap();
+    let added = Chat(&factory).add("telegram");
+    assert!(added.status.success());
+    let added: Value = serde_json::from_slice(&added.stdout).unwrap();
+    let code = added["code"].as_str().unwrap();
+    factory.serve(&["--chat-adapter", "chat.py"]);
+    let chat = Chat(&factory);
+    assert!(chat.ask(code).contains("linked to"));
+
+    let said = chat.ask("pause\nonly the auth job, or everything?");
+    assert!(said.contains("leader is turned off"), "{said}");
+    assert!(!chat.ask("status").contains("is paused"));
+
+    // A mail signature below an empty line changes nothing.
+    let said = chat.ask("pause\n\nSent from my phone");
+    assert!(said.contains("Paused"), "{said}");
+    assert!(chat.ask("status").contains("is paused"));
+}
+
+#[test]
 fn a_chat_unlinked_while_the_leader_thinks_never_gets_the_answer() {
     let mut factory = Factory::new(&[]);
     let mut server = factory.server.take().unwrap();
@@ -1270,4 +1409,17 @@ esac
         assert_ne!(*home, fake, "tailscale got overridden HOME: {seen:?}");
         assert!(Path::new(home).is_absolute(), "not absolute: {home}");
     }
+}
+
+#[test]
+fn a_queue_action_without_a_job_never_logs_an_unvalidated_id() {
+    let factory = Factory::new(&[]);
+    let token = factory.join();
+    let pause = json!({"action":"pause","id":"../secret-note"});
+    assert_eq!(factory.post("/api/queue", &token, pause).0, 200);
+    let log = fs::read_to_string(factory.root().join(".spool/remote.log")).unwrap();
+    assert!(
+        log.contains("\"action\":\"pause\"") && !log.contains("secret-note"),
+        "{log}"
+    );
 }

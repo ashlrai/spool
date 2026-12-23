@@ -6,6 +6,8 @@ import { createFleet, nativeBridge, test } from './native'
 import type { Operation, Reading, Snapshot, TopologyReport, Worker } from '../src/types'
 
 const row=(page:Page,name:string)=>page.locator('.rsRow',{has:page.getByRole('button',{name,exact:true})})
+/** One agent of an account. What stands below the account sets it apart. */
+const agent=(page:Page,name:string)=>page.locator('.rsRow',{has:page.locator('.modelLine',{hasText:new RegExp('^'+name+'(,|$)')})})
 const groups=(page:Page)=>page.locator('.rsGroup:not(.rsVault)').evaluateAll(all=>all.map(x=>x.getAttribute('aria-label')))
 const shown=(page:Page)=>page.locator('.rsName').allTextContents()
 async function shot(page:Page,name:string){
@@ -24,11 +26,12 @@ test('each account shows by provider with its kind, computer, model, allowance a
     await desk.trust(true)
     await desk.load(page)
     await visit(page,'Everything')
-    const codex=row(page,'Codex')
-    await expect(codex).toContainText('Subscription')
-    await expect(codex).toContainText('This computer')
-    await expect(codex.locator('.rsWhat')).toContainText('gpt-5.6')
-    await expect(codex.locator('.rsWhat [data-brand=openai]')).toBeVisible()
+    const codex=row(page,'Codex subscription')
+    // Where it runs is only said when that is not this computer.
+    await expect(codex.locator('.rsWhat')).toHaveText('Codex')
+    await expect(page.locator('.lead')).toHaveText('1 agent can work')
+    await expect(codex.locator('.modelLine')).toHaveText('GPT-5.6')
+    await expect(codex.locator('.modelLine [data-brand=openai]')).toBeVisible()
     // With all-in, a shift reads it before it starts the agent.
     await expect(codex.locator('.rsState')).toHaveText('Not checkedChecked before use')
     await codex.getByRole('button',{name:'Check usage'}).click()
@@ -40,9 +43,10 @@ test('each account shows by provider with its kind, computer, model, allowance a
     await expect(row(page,'OpenAI key')).toContainText('Not in use')
     await expect(page.getByText('Check now also finds the other tools, SDKs and agents on your computers. It can start the MCP servers you have set up.')).toBeVisible()
     // What the pool file turns off stays folded, and only that file turns it on.
-    await expect(row(page,'retired')).toHaveCount(0)
+    const retired=agent(page,'GPT-5.6 \\(retired\\)')
+    await expect(retired).toHaveCount(0)
     await page.getByRole('button',{name:'Show it'}).click()
-    await expect(row(page,'retired').getByRole('switch')).toBeDisabled()
+    await expect(retired.getByRole('switch')).toBeDisabled()
     await page.getByRole('button',{name:'Hide them'}).click()
     expect(await page.content()).not.toContain('4711')
     await shot(page,'resources')
@@ -68,7 +72,7 @@ test('an agent is turned off, asked first and opened in place',async({page,nativ
   await native.trust(true)
   await native.load(page)
   await visit(page,'Everything')
-  const claude=row(page,'Claude'),toggle=claude.getByRole('switch',{name:'Claude'}),sheet=page.getByRole('dialog')
+  const claude=agent(page,'Claude'),toggle=claude.getByRole('switch',{name:'Claude'}),sheet=page.getByRole('dialog')
   await expect(toggle).toBeChecked()
   await toggle.click()
   await expect(toggle).not.toBeChecked()
@@ -103,26 +107,27 @@ test('filters, search and the fleet map narrow the same list',async({page,native
   // The first line counts the agents. A computer only takes the state of its own.
   const state=page.getByRole('group',{name:'State'}).getByRole('button')
   await expect(state).toHaveText(['1 ready','4 not checked'])
+  await expect(page.locator('.lead')).toHaveText('1 agent can work')
   await state.first().click()
   await expect.poll(()=>shown(page)).toEqual(['Local model'])
   await expect(state.first()).toHaveAttribute('aria-pressed','true')
   await state.first().click()
   await expect(page.getByRole('button',{name:'Clear filters'})).toHaveCount(0)
   await page.getByRole('searchbox',{name:'Filter accounts'}).fill('anthropic subscription')
-  await expect.poll(()=>shown(page)).toEqual(['Claude','Claude Fable'])
+  await expect.poll(()=>shown(page)).toEqual(['Claude subscription','Claude subscription'])
   await page.getByRole('searchbox',{name:'Filter accounts'}).fill('')
   await page.getByRole('button',{name:'Show the fleet map'}).click()
-  const spot=page.getByRole('group',{name:/^Fleet map/}).getByRole('button',{name:/^Codex, on This computer/})
+  const spot=page.getByRole('group',{name:/^Fleet map/}).getByRole('button',{name:/^Codex subscription, through Codex, on This computer/})
   await spot.click()
   await expect(spot).toHaveAttribute('aria-pressed','true')
-  await expect.poll(()=>shown(page)).toEqual(['Codex'])
+  await expect.poll(()=>shown(page)).toEqual(['Codex subscription'])
   await shot(page,'resources-map')
   await spot.click()
   await expect(page.getByRole('button',{name:'Clear filters'})).toHaveCount(0)
   // The same map on Home leads here, already filtered.
   await page.getByRole('navigation',{name:'Factory'}).getByRole('button',{name:'Home',exact:true}).click()
   await spot.click()
-  await expect.poll(()=>shown(page)).toEqual(['Codex'])
+  await expect.poll(()=>shown(page)).toEqual(['Codex subscription'])
 })
 
 test('groups are moved by keyboard or mouse, hidden and kept, as a list or a grid',async({page,native})=>{
@@ -135,11 +140,11 @@ test('groups are moved by keyboard or mouse, hidden and kept, as a list or a gri
   await page.keyboard.press('ArrowUp')
   const grip=page.getByRole('button',{name:'Move Google, 2 of 5'})
   await expect(grip).toBeFocused()
-  // The card cuts off what stands over its edge, so the ring stays inside.
+  // The page cuts off what stands over its edge, so the ring stays inside.
   await expect(grip).toHaveCSS('outline-style','solid')
   expect(await grip.evaluate(e=>{
     const {outlineWidth,outlineOffset}=getComputedStyle(e)
-    return e.getBoundingClientRect().left-parseFloat(outlineWidth)-parseFloat(outlineOffset)-e.closest('.rsList')!.getBoundingClientRect().left
+    return e.getBoundingClientRect().left-parseFloat(outlineWidth)-parseFloat(outlineOffset)-e.closest('main')!.getBoundingClientRect().left
   })).toBeGreaterThanOrEqual(0)
   await page.keyboard.press('ArrowUp')
   await expect.poll(()=>groups(page)).toEqual(['Google','Anthropic','OpenAI','Local models','Your computers'])
@@ -170,9 +175,9 @@ test('an agent without an adapter of its own shows as the tool it is',async({pag
   await native.trust(true)
   await native.load(page)
   await visit(page,'Everything')
-  await expect(row(page,'helper').locator('[data-brand=opencode]')).toBeVisible()
+  await expect(agent(page,'helper').locator('[data-brand=opencode]')).toBeVisible()
   await page.getByRole('button',{name:'Show the fleet map'}).click()
-  const spot=page.getByRole('group',{name:/^Fleet map/}).getByRole('button',{name:/^OpenCode, on This computer/})
+  const spot=page.getByRole('group',{name:/^Fleet map/}).getByRole('button',{name:/^Codex subscription, through OpenCode, on This computer/})
   await expect(spot.locator('[data-brand=opencode]')).toBeVisible()
 })
 
@@ -220,6 +225,7 @@ test('whatever keeps an agent from work is said beside it in plain words, and on
     ['j',probe('cli_missing'),'OfflineIt is not installed'],
     ['k',probe('probe_failed','unknown'),'UnknownThe last check failed'],
     ['l',make('the disk is full where l works'),'BlockedIts disk is full'],
+    ['s',make('Codex 9.9.9 answers in a way that this Spool does not understand'),'BlockedCodex 9.9.9 answers in a way that this Spool does not understand'],
     ['m',make('probe unavailable: m (signed_out)',{provider:'codex',peer:'studio'}),'Needs sign-inRun codex login --device-auth'],
     ['n',make(null),'Ready'],
     // Between two calls, while its checks run, a job still belongs to its agent.
@@ -254,8 +260,9 @@ test('whatever keeps an agent from work is said beside it in plain words, and on
   await expect(row(page,'agent-q').locator('.rsLeft')).toHaveText('0% leftRead 53m ago')
   await expect(row(page,'agent-r').locator('.rsLeft')).toHaveText(/^0% leftResets in 1h \d+m$/)
   await expect(row(page,'Codex').locator('.rsState')).toHaveText('Not in useSigned in')
+  await expect(row(page,'agent-m').locator('.rsWhat')).toHaveText('On studio')
   await expect(row(page,'studio').locator('.rsState')).toHaveText('Not seen latelyLast seen 2h 1m ago')
-  await expect(page.getByRole('group',{name:'State'})).toHaveText('1 working1 ready1 busy1 not checked5 limited1 needs sign-in6 need a look1 not in use2 off')
+  await expect(page.getByRole('group',{name:'State'})).toHaveText('1 working1 ready1 busy1 not checked5 limited1 needs sign-in7 need a look1 not in use2 off')
   await row(page,'agent-i').locator('.rsName').click()
   await expect(page.getByRole('dialog').locator('.hint')).toHaveText('Its server does not answer. Start it, then choose Check now.')
   await page.keyboard.press('Escape')

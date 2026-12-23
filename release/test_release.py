@@ -1,6 +1,7 @@
 """Offline release policy and byte checks. No GitHub credentials or network calls."""
 
 import contextlib
+import gzip
 import hashlib
 import io
 import json
@@ -76,7 +77,7 @@ class ReleaseTests(unittest.TestCase):
         for target in release.PLATFORMS:
             directory = self.root / "platforms" / f"spool-release-{target}"
             directory.mkdir(parents=True, exist_ok=True)
-            for name in release.names(TAG, target):
+            for name in release.asset_names(TAG, target):
                 self.files[name] = (mac_app(target in notarized) if name.endswith(".app.zip")
                                     else name.encode("ascii") + b"\x00\xff")
                 (directory / name).write_bytes(self.files[name])
@@ -251,18 +252,48 @@ exit "$RESULT"
         self.assertIn("../tests/desktop_launch.py ${{ matrix.bundle }} --hosted-runner", text)
 
     def test_the_gate_waits_for_every_job_that_checks_a_change(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("ci_plan", release.ROOT / "tests/ci_plan.py")
+        ci_plan = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(ci_plan)
         text = (release.ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         rows = re.findall(r"\{name: ([\w ]+), .*part: (\d)/(\d)", text)
-        count = len(re.search(r"part: \[(.*?)\]", text)[1].split(","))
+        for shard in ci_plan.LINUX_SHARDS:
+            k, n = shard["part"].split("/")
+            rows.append((shard["name"], k, n))
+        count = len(ci_plan.WINDOWS_PARTS)
         self.assertIn(f"tests/windows.py ${{{{ matrix.part }}}}/{count}", text)
-        rows += [(f"Windows {k}", k, count) for k in range(1, count + 1)]
+        rows += [(f"Windows {k}", k, count) for k in ci_plan.WINDOWS_PARTS]
         self.assertEqual(release.REQUIRED_CI, {name for name, *_ in rows})
         # No share of the checks is left out.
-        for where in ("Linux", "Interface", "Windows"):
+        for where in ("Linux", "macOS", "Interface", "Windows"):
             shares = [(int(k), int(n)) for name, k, n in rows if name.startswith(where) and n != "1"]
             self.assertEqual(shares, [(k, len(shares)) for k in range(1, len(shares) + 1)])
         for action in re.findall(r"uses: (\S+)", text):
             self.assertRegex(action, r"^actions/[\w-]+(/\w+)?@[0-9a-f]{40}$")
+
+    def test_verified_job_gates_every_check_and_scopes_pr_comment_permission(self):
+        text = (release.ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        head, jobs_body = text.split("\njobs:\n", 1)
+        self.assertNotIn("pull-requests:", head)
+        job_blocks = re.split(r"(?=^  [\w-]+:$)", jobs_body, flags=re.M)
+        jobs = {}
+        for block in job_blocks:
+            match = re.match(r"^  ([\w-]+):$", block, re.M)
+            if match:
+                jobs[match[1]] = block
+        self.assertIn("verified", jobs)
+        verified = jobs["verified"]
+        self.assertIn("    name: Verified\n", verified)
+        self.assertIn("    if: always()\n", verified)
+        needs_match = re.search(r"^    needs: \[(.*?)\]$", verified, re.M)
+        self.assertIsNotNone(needs_match)
+        needs = {name.strip() for name in needs_match[1].split(",") if name.strip()}
+        self.assertEqual(needs, set(jobs) - {"verified"})
+        self.assertIn("      pull-requests: write\n", verified)
+        for name, block in jobs.items():
+            if name != "verified":
+                self.assertNotIn("pull-requests:", block)
 
     def test_stage_selects_only_builds_under_the_extracted_checkout(self):
         target = self.root / "target"
@@ -330,8 +361,11 @@ exit "$RESULT"
                     release.stage(TAG, target, native, engine, output)
                 self.assertEqual(ran, ["bundle", "version", "standalone"])
                 self.assertIn(f"How {target} is signed", self.said.getvalue())
-                self.assertEqual(set(output.iterdir()), {cli, desktop})
+                self.assertEqual(set(output.iterdir()), {output / name for name in release.asset_names(TAG, target)})
                 self.assertEqual(desktop.read_bytes(), b"packaged")
+                compressed = release.compressed_name(TAG, target)
+                if compressed:
+                    self.assertEqual(gzip.decompress((output / compressed).read_bytes()), b"standalone")
 
     def test_wrong_compiler_and_changed_checked_executable_stop_before_launch(self):
         target = "x86_64-apple-darwin"
@@ -430,7 +464,7 @@ exit "$RESULT"
         self.tag_object = {"type": "tag", "sha": MOVED}
         release.draft(TAG, SHA, self.root)
         self.assertEqual(self.uploaded, {**self.files, f"spool-{TAG}.intoto.jsonl": self.provenance.read_bytes()})
-        self.assertEqual(len(self.uploaded), 15)
+        self.assertEqual(len(self.uploaded), 17)
         verified = [c[3].name for c in self.call if c[:3] == ("gh", "attestation", "verify")]
         self.assertEqual(sorted(verified), sorted(self.files))
         self.assertEqual(sum(c[:3] == ("gh", "release", "create") for c in self.call), 1)
@@ -465,24 +499,38 @@ exit "$RESULT"
                            ("head_branch", "fork"), ("event", "pull_request"), ("path", "other.yml")]:
             with self.subTest(key=key), patch.dict(self.workflow, {key: value}):
                 with self.assertRaises(release.ReleaseError):
-                    release.gate(TAG, SHA)
+                    release.check_ci(SHA)
         for job in self.jobs:
             for key, value in [("conclusion", "skipped"), ("head_sha", MOVED), ("status", "queued")]:
                 with self.subTest(name=job["name"], key=key), patch.dict(job, {key: value}):
                     with self.assertRaisesRegex(release.ReleaseError, "Missing successful"):
-                        release.gate(TAG, SHA)
+                        release.check_ci(SHA)
         self.jobs.append(self.jobs[0])
         with self.assertRaisesRegex(release.ReleaseError, "ambiguous"):
-            release.gate(TAG, SHA)
+            release.check_ci(SHA)
         self.assertIsNone(self.uploaded)
 
     def test_a_failed_verify_run_says_to_fix_or_rerun_instead_of_waiting(self):
         with patch.dict(self.workflow, {"conclusion": "failure"}):
             with self.assertRaisesRegex(release.ReleaseError, "ended with failure.*Fix or rerun"):
-                release.gate(TAG, SHA)
+                release.check_ci(SHA)
         with patch.dict(self.workflow, {"status": "in_progress", "conclusion": None}):
-            with self.assertRaisesRegex(release.ReleaseError, "Wait for the latest Verify"):
-                release.gate(TAG, SHA)
+            with self.assertRaisesRegex(release.Unfinished, "has not finished"):
+                release.wait_ci(SHA, minutes=0)
+
+    def test_a_draft_waits_for_the_checks_of_its_commit(self):
+        running = dict(self.workflow, status="in_progress", conclusion=None)
+        done, tries = dict(self.workflow), []
+
+        def sleep(_):
+            tries.append(self.uploaded)
+            self.workflow.update(done)
+
+        self.workflow.update(running)
+        with patch.object(release.time, "sleep", sleep):
+            release.draft(TAG, SHA, self.root)
+        self.assertEqual(tries, [None])
+        self.assertIsNotNone(self.uploaded)
 
     def test_tag_moving_after_build_stops_before_create(self):
         self.tag_object["sha"] = MOVED
@@ -548,7 +596,7 @@ exit "$RESULT"
         self.cut_off = False
         shutil.rmtree(self.root / "release-assets")
         release.draft(TAG, SHA, self.root)
-        self.assertEqual(len(self.uploaded), 15)
+        self.assertEqual(len(self.uploaded), 17)
 
     def test_a_tag_that_moves_during_the_upload_leaves_no_draft_in_the_way_of_a_retry(self):
         def move(*args, **_):
@@ -564,7 +612,7 @@ exit "$RESULT"
         self.tag_object = {"type": "commit", "sha": SHA}
         shutil.rmtree(self.root / "release-assets")
         release.draft(TAG, SHA, self.root)
-        self.assertEqual(len(self.uploaded), 15)
+        self.assertEqual(len(self.uploaded), 17)
 
     def test_an_interrupt_or_a_malformed_reply_leaves_no_draft_in_the_way_of_a_retry(self):
         def interrupt(*args, **_):
@@ -584,7 +632,7 @@ exit "$RESULT"
                 self.assertIsNone(self.uploaded)
                 shutil.rmtree(self.root / "release-assets")
                 release.draft(TAG, SHA, self.root)
-                self.assertEqual(len(self.uploaded), 15)
+                self.assertEqual(len(self.uploaded), 17)
                 self.uploaded = None
                 shutil.rmtree(self.root / "release-assets")
 

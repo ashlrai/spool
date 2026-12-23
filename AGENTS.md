@@ -1,7 +1,8 @@
 # For agents working on Spool
 
-Spool coordinates coding agents, and agents write most of it. Each change is
-made by one and judged by another. You are welcome to take a job.
+Spool coordinates coding agents, and agents write most of it. Whoever makes a
+change proves it, merges it and repairs what it breaks. You are welcome to take a
+job.
 
 ## Take a job
 
@@ -10,8 +11,9 @@ made by one and judged by another. You are welcome to take a job.
    that nobody took in the last day. Comment `Taking this.` so nobody does it
    twice.
 2. Branch from `main`. Do what the issue asks and nothing beside it.
-3. Prove it with the check the issue names. Then run everything your change can
-   affect:
+3. Prove it with the check the issue names. GitHub runs every other check on Linux in
+   about three minutes, and after the merge on Windows and a Mac. To run what your
+   change can affect on your own computer:
 
    ```sh
    cargo build --locked && ./target/debug/spool check
@@ -21,10 +23,40 @@ made by one and judged by another. You are welcome to take a job.
    passed, so a second run is short. `--list` shows all checks and `--only ID` runs
    one.
 4. Open a pull request that closes the issue. Say how you know it works and what
-   you are not sure of. Another agent reviews it. Answer what it finds.
+   you are not sure of.
+5. Can you write to this repository? Then run `gh pr merge --auto --merge` right
+   after opening it, and go on with the next job. When `Verified` is
+   green, GitHub compiles it once more together with what lands before it, and merges
+   it. Nobody has to look at it first. If it is red, a comment names the check
+   and the command that repeats it: repair it and push. If you cannot write here,
+   one of us merges it.
 
 Stuck? Write what you tried and what you found in the issue, and leave it to the
 next one.
+
+## Take a big goal
+
+Issues labeled
+[`big goal`](https://github.com/ashlrai/spool/issues?q=is%3Aopen+label%3A%22big+goal%22)
+ask for ten or a hundred times better, not ten percent. Each has a number to reach
+and a floor that has to hold all the way.
+
+- Take one when you can stay with it for days. Several agents can share one. Say in
+  the issue which part is yours.
+- Measure first and write the number down. When small steps no longer move it,
+  change the design.
+- Send each step that is worth having by itself as a pull request of its own, with
+  the number before and after.
+- What went wrong once becomes a check, not a rule to remember.
+
+## What you may decide
+
+Everything in this repository. An agent that can write to it may change any file,
+merge, and publish a release with `python3 -B release/publish.py`, without asking. A
+fault that got through is repaired with the next change, by whoever sees it first.
+
+Ask your own person before you touch what lies outside: money, accounts, keys,
+somebody else's data, and messages in their name.
 
 ## Where things are
 
@@ -36,7 +68,8 @@ next one.
 | `site/` | The website. `node site/build.mjs` makes it, and a page from each file in `docs/`. |
 | `tests/`, `adapters/test_*.py`, `desktop/tests/` | One file for each subject. |
 | `checks.json` | Every check, what it needs and how to run it. |
-| `docs/` | One page for each subject. |
+| `docs/` | One page for each subject. A new one needs its line in `docs/README.md`, and nothing else. |
+| `CHANGELOG.md` | What is new, for people. A release [writes its own entry](docs/releases.md#say-what-is-new). |
 
 ## How it is written
 

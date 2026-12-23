@@ -100,10 +100,12 @@ impl Queue {
             json!({"group":id,"units":1,"context_bytes":8192,"probe":true,
             "command":["python3","-I","-S",worker,id]})
         };
-        let group = |class| json!({"billing":class,"slots":1,"limit":30});
+        let plan = json!({"billing":"subscription","slots":1,"limit":30});
+        // They work side by side and wait for no plan.
+        let own = json!({"billing":"local","spare":false,"slots":1,"limit":30});
         let pool = json!({"version":1,"default":"a",
             "resources":{"a":resource("a"),"b":resource("b"),"s":resource("s"),"t":resource("t")},
-            "groups":{"a":group("local"),"b":group("local"),"s":group("subscription"),"t":group("subscription")},
+            "groups":{"a":own,"b":own,"s":plan,"t":plan},
             "actions":{"a":{"writer":"a"},"b":{"writer":"b"},"s":{"writer":"s"},"t":{"writer":"t"}}});
         fs::write(q.root().join("fleet.json"), pool.to_string()).unwrap();
         q
@@ -1021,7 +1023,12 @@ fn priority_skips_blocked_work_and_pause_and_cancellation_survive_restart() {
     assert_eq!(q.calls(), "high a\nlow a\n");
     q.status("paid", "blocked", 0);
     q.status("removed", "cancelled", 0);
-    q.invoke(&["retry", "paid"], 2);
+    let refused = q.command(&["retry", "paid"]).output().unwrap();
+    let said = String::from_utf8(refused.stderr).unwrap();
+    assert!(
+        said.contains("One that waits goes on with spool queue work"),
+        "{said}"
+    );
     q.invoke(&["cancel", "high"], 2);
     q.json(&["work", "--allow", "subscription"]);
     q.status("paid", "verified", 1);
@@ -1217,11 +1224,18 @@ print(json.dumps(dict(version=1,observed_at=now,windows=dict(week=dict(remaining
     fs::remove_file(&marker).unwrap();
     let changed_mode = q.json(&["work", "--refresh"]);
     assert_eq!(changed_mode["skipped"]["quota"], "requires_original_mode");
+    assert!(changed_mode["note"].is_null());
     assert!(!marker.exists());
     pool["groups"]["a"]["limit"] = json!(31);
     fs::write(path, pool.to_string()).unwrap();
     let changed_pool = q.json(&["work", "--all-in"]);
     assert_eq!(changed_pool["skipped"]["quota"], "pool_changed");
+    // Whoever has just repaired the pool hears how the job goes on.
+    let note = changed_pool["note"].as_str().unwrap();
+    assert!(note.contains("Add them again\nwith new IDs"), "{note}");
+    let add = ["add", "quota/m.json", "--id", "quota", "--priority", "1"];
+    let refused = String::from_utf8(q.command(&add).output().unwrap().stderr).unwrap();
+    assert!(refused.contains("Use a new ID"), "{refused}");
     assert!(!marker.exists());
     q.add("fresh", &["t"], 0);
     q.json(&["work", "--all-in"]);
@@ -1463,7 +1477,10 @@ fn held_verifier_failure_requires_explicit_retry_and_reuses_the_confirmed_reply(
     q.invoke(&["retry", "repair"], 0);
     q.json(&["work"]);
     q.status("repair", "verified", 1);
-    q.invoke(&["retry", "repair"], 2);
+    let refused = q.command(&["retry", "repair"]).output().unwrap();
+    assert_eq!(refused.status.code(), Some(2));
+    let said = String::from_utf8(refused.stderr).unwrap();
+    assert!(said.contains("one that has ended needs a new ID"), "{said}");
     assert_eq!(q.calls(), "repair a\n");
 }
 
@@ -1631,8 +1648,8 @@ fn uncertain_handoff_preserves_the_last_reply_and_charge_through_settlement() {
     q.define("study-loss", &["a", "b"]);
     let path = q.root().join("study-loss/m.json");
     let mut mission: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    mission["budget"] = json!(3);
-    mission["attempts"] = json!(3);
+    mission["budget"] = json!(2);
+    mission["attempts"] = json!(2);
     fs::write(path, mission.to_string()).unwrap();
     q.json(&["add", "study-loss/m.json", "--id", "study-loss"]);
     let work = ["work", "--all-in", "--learn"];
@@ -1667,7 +1684,7 @@ fn uncertain_handoff_preserves_the_last_reply_and_charge_through_settlement() {
     assert_eq!(held["pending"], true);
     q.invoke(&["retry", "study-loss"], 2);
     assert_eq!(q.json(&work)["finished"], 0);
-    // The synthetic backup has exited. Settlement retains all three debits.
+    // The synthetic backup has exited. Settlement retains both debits.
     raw(&["settle", "q-study-loss", "--workers-stopped"], 0);
     let settled = q.json(&["status", "study-loss"]);
     let final_run = raw(&["status", "q-study-loss"], 1);
@@ -1683,14 +1700,14 @@ fn uncertain_handoff_preserves_the_last_reply_and_charge_through_settlement() {
         assert_eq!(row["pending"], false);
     }
     assert_eq!(q.json(&work)["finished"], 0);
-    assert_eq!(q.calls(), "study-loss a\nstudy-loss a\nstudy-loss b\n");
-    assert_eq!(raw(&["usage"], 0)["spent"], json!({"a":2,"b":1}));
+    assert_eq!(q.calls(), "study-loss a\nstudy-loss b\n");
+    assert_eq!(raw(&["usage"], 0)["spent"], json!({"a":1,"b":1}));
     assert_eq!(running["status"], "running");
     assert_eq!(running["pending"], true);
     for row in [
         &run, &held, &stored, &listed, &final_run, &settled, &recovered, &running,
     ] {
-        assert_eq!(row["units"], 3, "{row}");
+        assert_eq!(row["units"], 2, "{row}");
         assert_eq!(row["handoffs"], 1, "{row}");
         assert_eq!(row["writer"], "a", "{row}");
     }
@@ -2869,7 +2886,7 @@ fn a_comment_is_never_left_out_so_a_job_waits_for_an_agent_with_room() {
 }
 
 #[test]
-fn only_a_verified_job_can_be_sent_back_and_only_under_a_free_id() {
+fn only_a_job_that_ended_can_be_sent_back_and_only_under_a_free_id() {
     let q = Queue::new();
     q.add("good", &["a"], 0);
     q.json(&["work"]);
@@ -2879,11 +2896,10 @@ fn only_a_verified_job_can_be_sent_back_and_only_under_a_free_id() {
         let said = sent["error"].as_str().unwrap();
         assert!(said.contains(why), "{said}");
     };
-    let verified = "only a verified job";
-    refused("bad", "bad-b", "PRIVATE_COMMENT", verified);
+    let ended = "only a verified or failed job";
+    refused("bad", "bad-b", "PRIVATE_COMMENT", ended);
     q.json(&["work"]);
     q.status("bad", "failed", 1);
-    refused("bad", "bad-b", "PRIVATE_COMMENT", verified);
     refused(
         "missing",
         "next",
@@ -2941,9 +2957,26 @@ fn a_job_that_cannot_be_sent_back_says_its_status_and_what_to_do() {
         }
     };
     refused(["bad is queued", "`spool queue note bad`"]);
+    q.json(&["cancel", "bad"]);
+    refused(["bad is cancelled", "again under a new ID"]);
+}
+
+#[test]
+fn a_job_that_failed_is_tried_again_with_what_the_operator_says() {
+    let q = Queue::new();
+    q.add("bad", &["a"], 0);
     q.json(&["work"]);
     q.status("bad", "failed", 1);
-    refused(["bad is failed", "again under a new ID"]);
+    // It left no change to start from, and nobody is told of one.
+    let sent = q.revise("bad", "bad-b", "PRIVATE_COMMENT", 0);
+    assert_eq!(sent["revises"], "bad");
+    q.json(&["work"]);
+    q.status("bad-b", "failed", 1);
+    let run = fs::read_to_string(q.root().join(".spool/runs/q-bad-b/record.json")).unwrap();
+    assert!(!run.contains("earlier_patch"), "{run}");
+    let again = q.revise("bad-b", "bad-c", "PRIVATE_COMMENT", 2);
+    let said = again["error"].as_str().unwrap();
+    assert!(said.contains("`spool queue revise bad --id NEW`"), "{said}");
 }
 
 #[test]
@@ -2962,6 +2995,30 @@ fn a_failed_revision_names_the_verified_job_to_send_back_again() {
     q.revise("good", "next", "PRIVATE_COMMENT", 0);
     q.json(&["work"]);
     q.status("next", "verified", 1);
+}
+
+#[test]
+fn a_dropped_or_uncertain_job_says_where_its_comment_can_go() {
+    let q = Queue::new();
+    q.add("good", &["a"], 0);
+    q.json(&["work"]);
+    q.revise("good", "dropped", "PRIVATE_COMMENT", 0);
+    q.invoke(&["cancel", "dropped"], 0);
+    q.add("lost", &["a", "b"], 0);
+    q.json(&["work"]);
+    q.status("lost", "uncertain", 1);
+    for (job, status, next) in [
+        ("dropped", "cancelled", "`spool queue revise good --id "),
+        ("lost", "uncertain", "`spool queue note lost`"),
+    ] {
+        let sent = q.revise(job, "next", "PRIVATE_COMMENT", 2);
+        let said = sent["error"].as_str().unwrap();
+        assert!(said.contains(&format!("{job} is {status}")), "{said}");
+        assert!(said.contains(next), "{said}");
+    }
+    // Both ways are open.
+    q.revise("good", "next", "PRIVATE_COMMENT", 0);
+    q.note("lost", "PRIVATE_NOTE", 0);
 }
 
 #[test]

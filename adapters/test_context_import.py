@@ -163,6 +163,18 @@ class Import(unittest.TestCase):
         note = self.write(self.args("markdown", self.note, "--heading", "Summary"))
         self.assertEqual(note["text"], chosen)
 
+    def test_heading_closing_marks_are_not_part_of_the_title(self):
+        chosen = "## Summary ##\n" + ANS
+        self.note.write_text(chosen + "\n## Other ##\nPRIVATE_OTHER\n", encoding="utf-8")
+        args = self.args("markdown", self.note, "--heading", "Summary")
+        self.assertEqual(self.write(args)["text"], chosen)
+        self.note.write_text("# Summary\nfirst\n# Summary #\nsecond\n", encoding="utf-8")
+        with self.assertRaisesRegex(converter.Refused, "select_one_heading"):
+            self.convert(*args)
+        self.note.write_text("# Notes on C#\n" + ANS + "\n", encoding="utf-8")
+        result = self.convert(*self.args("markdown", self.note, "--heading", "Notes on C#"))
+        self.assertEqual(result["status"], "preview")
+
     def test_rejects_ambiguous_members_and_special_archive_files(self):
         bundle = self.root / "export.zip"
         link = zipfile.ZipInfo("link.md")

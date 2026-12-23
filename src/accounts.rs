@@ -400,7 +400,12 @@ pub fn run(action: Action) -> Result<Value> {
                 .ssh_key
                 .map(|key| match key.as_str() {
                     "" => Ok(PathBuf::new()),
-                    key => fs::canonicalize(key).with_context(|| format!("cannot find {key}")),
+                    key => {
+                        let path =
+                            fs::canonicalize(key).with_context(|| format!("cannot find {key}"))?;
+                        ensure!(path.is_file(), "expected an SSH key file, not {key}");
+                        Ok(path)
+                    }
                 })
                 .transpose()?;
             ensure!(

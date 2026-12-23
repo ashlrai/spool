@@ -1063,8 +1063,12 @@ fn a_first_plan_leaves_nothing_else_behind_and_never_writes_over_one() {
     assert_eq!(plan(), before);
 
     let repo = Repo::plain(FILES);
-    let (_, said) = repo.check(&["--write"]);
-    assert_eq!(said["status"], "nothing found");
+    for args in [&["--write", "--list"][..], &["--write"]] {
+        let (_, said) = repo.check(args);
+        assert_eq!(said["status"], "nothing found", "{args:?}");
+        let note = said["note"].as_str().unwrap();
+        assert!(note.contains("/docs/checks.md#what-the-file-says"));
+    }
     assert!(!repo.root().join("checks.json").exists());
 
     // Without its packages it is not the check that fails.
@@ -1078,4 +1082,57 @@ fn a_first_plan_leaves_nothing_else_behind_and_never_writes_over_one() {
     let why = "npm install --no-package-lock fails here";
     assert_eq!(left(&said, "npm run test"), why);
     assert_eq!(said["left_out"][0]["end"], "offline");
+}
+
+#[test]
+fn a_first_plan_asks_a_tool_for_its_version_once() {
+    let repo = Repo::plain(&[
+        ("go.mod", "module example.com/sums\n"),
+        ("sums.go", "package sums\n"),
+        (
+            ".github/workflows/ci.yml",
+            "steps:\n  - run: |\n      go vet ./...\n      go test ./...\n",
+        ),
+    ]);
+    let calls = repo.0.path().join("calls");
+    let text = format!(
+        "#!/bin/sh\ncase \"$*\" in\n--version) echo \"$*\" >> '{}'; exit 1 ;;\n\
+         version) echo 'go version go1.22' ;;\n'mod download') exec cat go.mod ;;\n\
+         *) exec cat sums.go go.mod ;;\nesac\n",
+        calls.display()
+    );
+    repo.program("go", &text);
+    let (ok, said) = repo.check(&["--write"]);
+    assert!(ok && said["status"] == "written", "{said}");
+    assert_eq!(ids(&said), ["go-vet", "go-test"]);
+    let calls = fs::read_to_string(&calls).unwrap();
+    assert_eq!(calls.lines().count(), 1, "{calls}");
+}
+
+#[test]
+fn a_first_plan_for_uv_and_poetry_runs_their_workflow_checks() {
+    let repo = Repo::plain(&[
+        ("pyproject.toml", "[tool.pytest.ini_options]\n"),
+        ("src/words.py", "slug = str.lower\n"),
+        ("tests/test_words.py", "assert True\n"),
+        (
+            ".github/workflows/ci.yml",
+            "steps:\n  - run: |\n      uv run ruff check\n      uv run ruff format --check\n      \
+             uv run ruff format\n      poetry run pytest\n",
+        ),
+    ]);
+    for tool in ["uv", "poetry"] {
+        repo.program(
+            tool,
+            "#!/bin/sh\nexec cat src/words.py tests/test_words.py\n",
+        );
+    }
+    let Some(said) = drafted(&repo) else { return };
+    assert_eq!(ids(&said), ["ruff-check", "ruff-format", "pytest"]);
+    assert_eq!(left(&said, "uv run ruff format"), "It can change files");
+    let plan = fs::read_to_string(repo.root().join("checks.json")).unwrap();
+    assert!(
+        plan.contains("\"fix\": [\"uv\", \"run\", \"ruff\", \"format\"]"),
+        "{plan}"
+    );
 }

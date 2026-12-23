@@ -7,6 +7,9 @@ Run it again to update.
 curl -fsSL https://spool.ashlr.ai/install.sh | sh
 ```
 
+With Homebrew on a Mac or Linux:
+`brew tap ashlrai/spool https://github.com/ashlrai/spool && brew install ashlrai/spool/spool`.
+
 For the app, end the line with `| sh -s -- --app`. On Windows the line is
 `irm https://spool.ashlr.ai/install.ps1 | iex`, and with the app
 `$env:SPOOL_APP = 1; irm https://spool.ashlr.ai/install.ps1 | iex`.
@@ -17,11 +20,19 @@ that `spool` starts. It puts `spool` in `~/.local/bin`, on Windows in
 `%LOCALAPPDATA%\Programs\Spool`, or in the folder you name in `SPOOL_INSTALL_DIR`. The Mac
 app goes to `~/Applications`. On Debian and Ubuntu, apt installs the app and asks for your
 password. On Windows, its setup program runs without questions and puts it in the Start
-menu. Quit the app before you update it. When you have the newest version, nothing changes.
+menu. From then on Spool [keeps itself up to date](#keep-spool-up-to-date). You can still
+run the line again, for the app after you quit it. When you have the newest version,
+nothing changes.
 
 If there is no file for your computer, or it does not open, build Spool yourself. The
 [command line](start.md#1-install-it) takes one command, the
 [app](../desktop/README.md#run-from-source) three.
+
+## See what is new
+
+`spool changelog` shows what came since the version that worked on this computer before. If
+Spool does not know that one, it shows the newest changes. `spool changelog 0.1.9` shows one
+version and `--all` every one. They are the same as in [CHANGELOG.md](../CHANGELOG.md).
 
 ## What an update brings to your pool
 
@@ -29,8 +40,7 @@ If there is no file for your computer, or it does not open, build Spool yourself
 first command after an update that needs them replaces them with those of the new version,
 as soon as nothing uses them. A script that you changed stays as it is, and in a terminal
 Spool names it once. Delete it, and the new one takes its place. `pool.json`, limits and
-jobs stay as they are. On [other computers](three-macs.md#put-the-worker-on-each) you renew
-the worker yourself.
+jobs stay as they are. Your [other computers](three-macs.md#keep-them-up-to-date) follow.
 
 ## Choose a download
 
@@ -42,10 +52,14 @@ version `vX.Y.Z`.
 | --- | --- | --- |
 | Mac with an Apple chip | `spool-vX.Y.Z-aarch64-apple-darwin` | `Spool-vX.Y.Z-aarch64-apple-darwin.app.zip` |
 | Mac with an Intel chip | `spool-vX.Y.Z-x86_64-apple-darwin` | `Spool-vX.Y.Z-x86_64-apple-darwin.app.zip` |
-| Linux, x64 | `spool-vX.Y.Z-x86_64-unknown-linux-gnu` | `Spool-vX.Y.Z-x86_64-unknown-linux-gnu.deb` |
-| Linux, Arm | `spool-vX.Y.Z-aarch64-unknown-linux-gnu` | `Spool-vX.Y.Z-aarch64-unknown-linux-gnu.deb` |
+| Linux, x64 | `spool-vX.Y.Z-x86_64-unknown-linux-gnu` and its `.gz` copy | `Spool-vX.Y.Z-x86_64-unknown-linux-gnu.deb` |
+| Linux, Arm | `spool-vX.Y.Z-aarch64-unknown-linux-gnu` and its `.gz` copy | `Spool-vX.Y.Z-aarch64-unknown-linux-gnu.deb` |
 | Windows, x64 | `spool-vX.Y.Z-x86_64-pc-windows-msvc.exe` | `Spool-vX.Y.Z-x86_64-pc-windows-msvc-setup.exe` |
 | Windows, Arm | `spool-vX.Y.Z-aarch64-pc-windows-msvc.exe` | `Spool-vX.Y.Z-aarch64-pc-windows-msvc-setup.exe` |
+
+The Linux command-line release also has a gzip-compressed `.gz` copy. The installer uses it
+when `gzip` is available, verifies the compressed download and the unpacked command line,
+and falls back to the uncompressed file otherwise.
 
 **About This Mac** names the chip. On Windows, look under **Settings → System → About**, on
 Linux run `uname -m`. The app has the command line inside. On a Mac it needs macOS 12.3. On
@@ -80,60 +94,147 @@ check it.
 
 ## Check a download before you run it
 
-GitHub notes for each file which workflow built it from which commit. With
-[GitHub's command line](https://cli.github.com) 2.88.1 or newer, signed in:
+GitHub notes for each file which workflow built it from which commit. Download one. This
+example is for a Mac with an Apple chip. The table above has the names of the other files:
 
 ```sh
-tag=v0.1.10
+tag=v0.1.11
 file="spool-$tag-aarch64-apple-darwin"
-gh release download "$tag" --repo ashlrai/spool \
-  --pattern "$file" --pattern "spool-$tag.intoto.jsonl"
-gh attestation verify "$file" --repo ashlrai/spool \
-  --bundle "spool-$tag.intoto.jsonl" --source-digest COMMIT \
-  --signer-workflow ashlrai/spool/.github/workflows/release.yml \
-  --source-ref refs/heads/main --deny-self-hosted-runners
-chmod +x "$file"
-"./$file" community demo
+curl -fLO "https://github.com/ashlrai/spool/releases/download/$tag/$file"
 ```
 
-COMMIT is the full commit of the tag. Take it from a clone of Spool with
-`git rev-parse "$tag^{commit}"`, not from the page you are checking. Stop if the check
-fails or a file is missing. The last command needs no account and stays on your computer.
-In PowerShell, write `$tag = 'v0.1.10'` and `$file = "..."`, put each command on one line,
-leave out `chmod` and start the last one with `&`.
+Or take the `spool` that the one line installed:
 
-Then rename the file to `spool`, or `spool.exe` on Windows, and move it to a folder on your
-path. [Start](start.md#2-see-it-work) goes on from there.
+```sh
+tag=v$(spool --version | cut -d' ' -f2)
+file=$(command -v spool)
+```
+
+Then check it with [GitHub's command line](https://cli.github.com) 2.88.1 or newer. This
+needs no sign-in:
+
+```sh
+curl -fLO "https://github.com/ashlrai/spool/releases/download/$tag/spool-$tag.intoto.jsonl"
+commit=$(git ls-remote https://github.com/ashlrai/spool "$tag^{}" | cut -f1)
+gh attestation verify "$file" --repo ashlrai/spool \
+  --bundle "spool-$tag.intoto.jsonl" --source-digest "${commit:?}" \
+  --signer-workflow ashlrai/spool/.github/workflows/release.yml \
+  --source-ref refs/heads/main --deny-self-hosted-runners
+```
+
+In a terminal, a pass says **Verification succeeded**. In a pipe it prints nothing, and
+only exit code 0 tells. Stop if it fails or a file is missing. `commit` comes from the
+repository, not from the page you are checking. If it is empty, `:?` stops, because the
+check would pass without it.
+
+In PowerShell, write `curl.exe`, `$tag = 'v0.1.11'` and `$file = "..."`, put the first word
+that `git ls-remote` prints in place of `"${commit:?}"`, and each command on one line.
+
+Then make a downloaded file executable with `chmod +x`, except on Windows. Rename it to
+`spool`, or `spool.exe`, and move it to a folder on your path.
+[Start](start.md#2-see-it-work) goes on from there.
 
 ## Keep Spool up to date
 
-Run the first line of this page again. Or let Spool do it, which also checks who built the
-file and can [go back](#go-back). Run this next to a `pool.json`, because Spool first looks
-there whether agents work. It needs Python 3.9 and GitHub's command line, and no sign-in.
+Spool does this itself. Every six hours, while the app is open or beside a command you run,
+it looks for a newer release, [checks who built it](#check-a-download-before-you-run-it) and
+puts it in the place of the old one. For this it needs Python 3.9 and
+[GitHub's command line](https://cli.github.com) 2.88.1 or newer, but no sign-in. If one of
+them is missing, it installs nothing and says so. It reads GitHub's public pages, also
+beside a command that contacts nobody itself, and sends nothing about you or your work.
 
 ```sh
-tag=v0.1.10
+spool upkeep status
+spool upkeep self update
+spool upkeep self off
+```
+
+`status` says whether everything is current, or what waits and why. The page **Updates** in
+the app begins with the same. `update` looks now, and tries a version again that failed.
+`off` is for good, also for later versions, until you run `spool upkeep self on`. Once Spool
+starts with `DISABLE_UPDATES=1` in its environment, that counts as `off` too.
+
+- **What it replaces.** Only an exact copy of a release, and only with a newer one. It finds
+  those that this page installs, and the one you run. A build of your own stays, and so does
+  a file that belongs to another user. For one that Homebrew brought, `status` tells you to
+  run `brew upgrade spool`. On Windows it knows an app by the `spool.exe` in it.
+- **While agents work** nothing is replaced, because a shift starts its program again for
+  every job. What you [keep running](queue.md#keep-it-running) makes a pause between two
+  rounds. A shift of more than four hours makes one when an update waits. Then it goes on as
+  the new version, with the time it had left. `queue stop` still counts during the pause,
+  and if you start another shift then, the first one ends. On Windows the update waits until
+  the shift is over. A long `run`, `lead` or `queue discover` always holds it up.
+- **The app** has to close for it. That happens once nobody has used it for five minutes, or
+  for one minute while its window is hidden. A dialog, something that is being sent and a
+  text that would be lost hold it up. It opens again behind your other windows, on the same
+  page and with what you had begun to write. **Restart now** does not wait so long. On
+  Windows the checked setup program runs without a window. If the computer goes off in that
+  moment, run it again yourself. On Linux a package needs your password, so **Updates** shows
+  the command for it.
+- **The command line** changes together with the app, or after a day if the app stays in use.
+- **If it fails,** the old version stays or comes back. For an app that does not open, that
+  takes about two minutes, also while agents work. If its window stays empty, close it, and
+  the old one opens. After two tries, Spool waits for the next version.
+- **Apple's check.** A release that Apple has not [notarized](signing.md) only replaces an
+  app that macOS did not approve either. It never replaces an approved one.
+
+### Give it to an agent in the cloud
+
+Some agents have a computer of their own at their maker, and you cannot reach it. Such an
+agent can install Spool itself. Send it this:
+
+> Install Spool on your computer with `curl -fsSL https://spool.ashlr.ai/install.sh | sh`.
+> It also needs Python 3.9 and GitHub's command line, 2.88.1 or newer. Then run
+> `~/.local/bin/spool upkeep self update` once a day and tell me what it says.
+
+Without the app, Spool only looks for a newer version while somebody uses it. That is why
+the agent should do it every day. Spool does not go through a web proxy. If that computer
+has no other way to GitHub, the agent runs the install line again instead. If it works in
+your pool, it can also [say which version it has](bus.md#record-who-works-where), and
+**Updates** shows that.
+
+### Go back
+
+```sh
+spool upkeep self rollback
+```
+
+This brings back the version from before the last update. Spool then waits for one that is
+newer than the one you left. With `--kind desktop` it is about the app, which you quit
+first. Pools, limits and waiting jobs stay as they are.
+
+If the computer went off during an update, the next look settles that. To do it at once, run
+`spool upkeep self recover`, or the same with `--kind desktop`.
+
+### Take each step yourself
+
+To choose the moment for each version, turn the rest `off` and run this. Next to a
+`pool.json`, `install` is refused while agents work there.
+
+```sh
+tag=v0.1.11
 spool upkeep self check
 spool upkeep self stage --tag "$tag"
 spool upkeep self install --tag "$tag"
 ```
 
-`check` names the newest version, the only one `stage` takes. `stage` downloads it and
-checks where it comes from, as above. `install` checks it again and puts it at
+`check` names the newest version, the only one `stage` takes. If it returns
+`network_error`, the check could not finish; do not stage or install a version
+until it succeeds. Check that your computer can reach GitHub. `stage` downloads it and
+checks where it comes from. `install` checks it again and puts it at
 `~/.local/share/spool/bin/spool`, or `%USERPROFILE%\.local\share\spool\bin\spool.exe`. A
 `spool` that you installed in another way stays as it is, so put this folder before it on
-your path. On Windows, run these commands with that other copy, because a running program
+your path. If Homebrew installed this `spool`, it is left alone and the command says
+`brew upgrade spool`. On Windows, run these commands with that other copy, because a running program
 cannot be replaced.
 
 With `--kind desktop` they are about the app. On Windows and Linux you get the path of the
 checked package and open it yourself. On a Mac, quit Spool, and it replaces
 `~/Applications/Spool.app`. An app that you put there yourself has to be
-[registered](#use-a-build-of-your-own) first. One in `/Applications` is left alone. A
-release that Apple has not [notarized](signing.md) only replaces an app that macOS did not
-approve either. It never replaces an approved one and is never the first one.
-
-After `install`, **Signature** says `developer_id` for an app that its maker signed and
-`local` for any other. You can also build the app from its source:
+[registered](#use-a-build-of-your-own) first. One in `/Applications` is left alone. Without
+an app there, it needs a release that Apple has notarized. After `install`, **Signature**
+says `developer_id` for an app that its maker signed and `local` for any other. You can also
+build the app from its source:
 
 ```sh
 spool upkeep self build --kind desktop --tag "$tag"
@@ -145,22 +246,6 @@ in their usual places. It builds without a network, so build the app from a
 [checkout](../desktop/README.md#run-from-source) once before, which fills the caches. On an
 Intel Mac, build from a checkout and register that.
 
-With `--spool-cli` among [what a pass may do](integrations.md#let-it-happen-by-itself),
-Spool updates a command line that you installed or registered as described here. With
-`--spool-desktop` too, it brings such a Mac app to the same version, once you quit the app.
-`--source` builds that app instead of downloading it.
-
-### Go back
-
-```sh
-spool upkeep self rollback
-spool upkeep self recover
-```
-
-`rollback` brings back what was installed before. `recover` settles an install that was cut
-off, and until then only `status` works. Pools, limits and waiting jobs stay as they are.
-Both take `--kind desktop`.
-
 ### Use a build of your own
 
 `spool upkeep self adopt` puts the very program you run at the managed place, if that is
@@ -170,6 +255,10 @@ To replace such a build with one of your own that has a higher version, run the 
 with `upkeep self replace-local --kind cli --expect-installed HASH`. HASH is the
 **Installed sha256** that `upkeep self status` prints. Spool cannot check where these builds
 come from. That is up to you.
+
+Releases do not replace a registered build unless you allow it, with `--spool-cli` among
+[what a pass may do](integrations.md#let-it-happen-by-itself), and with `--spool-desktop`
+too for the app. `--source` then builds that app instead of downloading it.
 
 ## Remove Spool
 
@@ -201,10 +290,11 @@ For maintainers, in a checkout of `main` without changes of its own:
 python3 -B release/publish.py
 ```
 
-It fetches the newest `main` and takes the version in the files, or, if that is taken,
-commits the next one to `main`. It waits for the checks of that commit, tags it, starts the
-[release workflow](../.github/workflows/release.yml), waits for the packages and makes the
-release public. Last it writes the version, the links and the sizes of the apps into
+It fetches the newest `main` and takes the version in the files, or, if that is taken, the
+next one. It commits that to `main`, together with [what is new](#say-what-is-new), tags it
+and starts the [release workflow](../.github/workflows/release.yml). The packages are built
+while the checks of that commit run, and only if all of them are green does it make the
+release public. While `main` is red it begins none. Last it writes the version, the links and the sizes of the apps into
 `site/release.json` and pushes that, and the website shows them.
 Nobody confirms a step. If it stops, run it again. It finishes the release
 it had begun, unless its build failed, and then takes up what came since. An
@@ -215,16 +305,34 @@ a Git sign-in that may push and a `gh` sign-in that may start workflows and publ
   waits for the next one.
 - It raises only the last number. For a bigger step, first change the version in the files
   that `VERSIONED` in `release/publish.py` lists.
-- `--notes FILE` puts your own text at the top of the page instead of the list of changes.
 - A release has 15 files: two for each of six systems, the source, the checksums and the
   proof. If a draft has fewer, the script stops. Delete the draft and run it again.
 - A public release is never changed and a tag never moves.
+- To take a bad one back, run `gh release edit TAG --prerelease`. Then nobody gets it any
+  more, and whoever has it gets the next one. Do not delete it. Spool replaces only what it
+  can compare with the release it came from.
 
 All packages come from one archive of the tagged commit. Each is built and opened on its own
 system by a job that cannot publish. The last job compares everything with the commit
 and the proof before it uploads a draft. After renaming a check in CI, change
 `REQUIRED_CI` in `release/spool_release.py` too. [Sign the Mac app](signing.md) says what
 Apple needs.
+
+### Say what is new
+
+An agent writes it. If a [factory](queue.md) is at work on the computer that publishes, it
+gets one more job, ahead of all others: what was merged since the last release, and the
+last entries of [CHANGELOG.md](../CHANGELOG.md) as an example. `release/changelog.py` holds
+what the agent is asked and checks its answer. Every point has to name the changes it rests
+on, every number has to stand in one of them, and links only lead to the docs. That proves
+the form and not that a point is true.
+
+- The commit of the version keeps the changes behind each point. What people read goes into
+  `CHANGELOG.md`, the program, the release page and the website.
+- After eight minutes, or without a factory, the entry lists the titles of the changes.
+- `--notes FILE` takes your own words. Begin with one paragraph. `### New` and
+  `### Repaired` follow. If `CHANGELOG.md` has an entry for the version already, that stays.
+- `SPOOL_BIN` names the `spool` to use when it is not the one on your path.
 
 ### Try a change of the build
 
@@ -244,8 +352,8 @@ starts it by hand. From another branch it only tries and reports nothing.
 
 To see a release before it is public, take these steps of the script yourself:
 
-1. Raise the version in the files of `VERSIONED`, push that to `main` and wait for its
-   checks.
+1. Raise the version in the files of `VERSIONED`, say in `CHANGELOG.md` what is new, push
+   that to `main` and wait for its checks.
 2. Tag the commit `vX.Y.Z` and push the tag.
 3. Under **Actions → Draft release** choose **Run workflow**, then `main` and the tag. The
    tag has to be on the newest commit of `main`. If a draft for that tag exists, delete it

@@ -20,11 +20,21 @@ import os
 import queue
 import re
 import smtplib
-import ssl
 import sys
+
 import threading
 import time
 from urllib.parse import quote, urlencode
+
+
+if not globals().get("READY"):
+    import runpy
+    from pathlib import Path
+
+    _runtime = runpy.run_path(str(Path(__file__).resolve().with_name("runtime.py")))
+    globals().update((key, _runtime[key]) for key in _runtime if not key.startswith("_"))
+
+trust = lru_cache(maxsize=1)(trust)
 
 LIMIT = 4 * 1024 * 1024
 TEXT = 8192
@@ -47,21 +57,6 @@ class Trouble(Exception):
 def say(**row):
     print(json.dumps(row), flush=True)
 
-
-@lru_cache(maxsize=1)
-def trust():
-    """Verify every certificate, without SSLKEYLOGFILE."""
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-    context.load_default_certs()
-    # Python from python.org comes to a Mac with no root certificates. Use the
-    # set that macOS itself maintains, so a fresh computer can connect.
-    if (
-        sys.platform == "darwin"
-        and not context.cert_store_stats()["x509_ca"]
-        and not ssl.get_default_verify_paths().capath
-    ):
-        context.load_verify_locations("/etc/ssl/cert.pem")
-    return context
 
 
 def call(host, method, path, headers, body=None, timeout=20):
@@ -600,7 +595,12 @@ class Email:
         letter, server = self.letter(chat, text, reply), self.outgoing()
         try:
             server.send_message(letter)
-        except (smtplib.SMTPException, OSError):
+        except (smtplib.SMTPException, OSError) as e:
+            codes = [code for code, _ in getattr(e, "recipients", {}).values()]
+            # A 4xx answer means later, and that the letter was not taken. A
+            # dropped connection has no code, and the letter may have arrived.
+            if all(400 <= code < 500 for code in codes or [getattr(e, "smtp_code", 0)]):
+                raise Trouble("slow_down", 30) from None
             raise Trouble("offline") from None
         finally:
             server.close()

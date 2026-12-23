@@ -181,6 +181,27 @@ class IssueTests(unittest.TestCase):
         self.assertEqual(calls.count("issues/2/comments?per_page=100"), 1)
         self.assertEqual(calls.count("issues/3/comments?per_page=100"), 0)
 
+    def test_threads_of_issues_about_something_else_are_not_read(self):
+        rows = [{"number": number, "body": "A release failed."} for number in (2, 3, 4)]
+        rows.append({"number": 5, "body": "<!-- newcomer {} -->"})
+        read, sent = [], []
+
+        def github(route, *options, **more):
+            if "input" in more:
+                sent.append(route)
+                return ""
+            if route.startswith("issues?"):
+                return "\n".join(map(json.dumps, rows))
+            read.append(route)
+            return ""
+
+        # Without any result, every system counts as failing.
+        with tempfile.TemporaryDirectory() as room, patch.object(newcomer, "github", github), \
+                patch.dict(os.environ, GITHUB_RUN_ID="7"), contextlib.redirect_stdout(io.StringIO()):
+            newcomer.main(["report", room])
+        self.assertEqual(read, ["issues/5/comments?per_page=100"])
+        self.assertEqual(sent, ["issues/5/comments"])
+
 
 @unittest.skipIf(os.name == "nt", "stands in for the tools of a Unix shell")
 class PersonTests(unittest.TestCase):

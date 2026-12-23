@@ -6,7 +6,7 @@ import { copyFileSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFile
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { after, afterEach, test } from 'node:test'
+import { after, describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 const { expect, ...engines } = createRequire(new URL('../desktop/', import.meta.url))('@playwright/test')
@@ -25,61 +25,35 @@ const policy = JSON.parse(readFileSync(at('vercel.json'))).headers[0].headers[0]
 // Safari's engine on a Mac and Chrome's elsewhere, as in the tests of the app.
 const chrome = process.env.SPOOL_TEST_CHROME
 const browser = await engines[chrome || process.platform !== 'darwin' ? 'chromium' : 'webkit'].launch({ executablePath: chrome })
-const wrong = []
-afterEach(() => assert.deepEqual(wrong.splice(0), []))
 after(async () => {
   await browser.close()
   rmSync(out, { recursive: true })
 })
 
 /** Open the first page from disk, with the server's security policy. */
-async function visit(options, first = '') {
+async function withPage(options, fn, first = '') {
   const context = await browser.newContext({ baseURL: 'https://spool.ashlr.ai', ...options })
-  await context.addInitScript(first)
-  await context.route('**', route => {
-    const { pathname } = new URL(route.request().url())
-    const name = pathname === '/' ? 'index.html' : pathname.includes('.') ? pathname : `${pathname}.html`
-    return route.fulfill({ path: join(out, name), headers: { [policy.key]: policy.value } })
-  })
-  const page = await context.newPage()
-  page.on('pageerror', error => wrong.push(error.message))
-  page.on('console', line => line.type() === 'error' && wrong.push(line.text()))
-  await page.goto('/')
-  return page
+  const wrong = []
+  try {
+    await context.addInitScript(first)
+    await context.route('**', route => {
+      const { pathname } = new URL(route.request().url())
+      const name = pathname === '/' ? 'index.html' : pathname.includes('.') ? pathname : `${pathname}.html`
+      return route.fulfill({ path: join(out, name), headers: { [policy.key]: policy.value } })
+    })
+    const page = await context.newPage()
+    page.on('pageerror', error => wrong.push(error.message))
+    page.on('console', line => line.type() === 'error' && wrong.push(line.text()))
+    await page.goto('/')
+    await fn(page)
+    assert.deepEqual(wrong, [])
+  } finally {
+    await context.close()
+  }
 }
 
 const says = architecture => `Object.defineProperty(navigator, 'userAgentData', {value:
   ${architecture && `{getHighEntropyValues: async () => ({architecture: '${architecture}'})}`}})`
-for (const [who, userAgent, architecture, system, target] of [
-  ['A Mac', 'Macintosh; Intel Mac OS X 10_15_7) Safari/605.1.15', undefined, 'macOS', 'aarch64-apple-darwin'],
-  ['A Mac that says Intel', 'Macintosh; Intel Mac OS X 10_15_7) Chrome/140.0.0.0', 'x86', 'macOS', 'x86_64-apple-darwin'],
-  ['Windows', 'Windows NT 10.0; Win64; x64; rv:140.0) Firefox/140.0', undefined, 'Windows', 'x86_64-pc-windows-msvc'],
-  ['Windows that says Arm', 'Windows NT 10.0; Win64; x64) Edg/140.0.0.0', 'arm', 'Windows', 'aarch64-pc-windows-msvc'],
-  ['Ubuntu', 'X11; Ubuntu; Linux x86_64; rv:140.0) Firefox/140.0', undefined, 'Linux', 'x86_64-unknown-linux-gnu'],
-]) test(`${who} gets its file with one click`, async () => {
-  const page = await visit({ userAgent: `Mozilla/5.0 (${userAgent}` }, says(architecture))
-  await expect(page.getByLabel(system)).toBeChecked()
-  await expect(page.locator('#download')).toHaveText(`Download for ${system}`)
-  await expect(page.locator('#download .mark')).toHaveCSS('mask-image', new RegExp(`/systems/${system.toLowerCase()}.svg`))
-  // One button here too. The file for the other processor stays beside it.
-  for (const button of ['#download', '.files .button:visible']) await expect(page.locator(button)).toHaveAttribute('href', apps[target].url)
-  await expect(page.locator('.files a:visible')).toHaveCount(2)
-})
-
-test('A phone and a browser without scripts can choose every file', async () => {
-  for (const options of [{ userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Safari/604.1' }, { javaScriptEnabled: false }]) {
-    const page = await visit(options), found = []
-    await expect(page.locator('#download')).toHaveAttribute('href', '#get')
-    for (const [system, line] of [['Windows', /ps1 \| iex/], ['macOS', /sh \| sh/], ['Linux', /sh \| sh/]]) {
-      await page.locator('.systems label', { hasText: system }).click()
-      const links = page.locator('.files a:visible')
-      await expect(links).toHaveText([new RegExp(`Download for ${system}`), new RegExp(`Download for ${system}`)])
-      await expect(page.locator('.get [data-system].copy:visible code')).toHaveText(line)
-      for (const link of await links.all()) found.push(await link.getAttribute('href'))
-    }
-    assert.deepEqual(found.sort(), Object.values(apps).map(app => app.url).sort())
-  }
-})
 
 /** The way through the story, step by step, each time after the words have changed: which are there, where, and
     whether the picture keeps clear of them. */
@@ -103,99 +77,156 @@ const walk = page => page.evaluate(async () => {
   return places
 })
 
-for (const [width, height] of [[320, 568], [360, 640], [390, 780], [430, 932], [844, 390], [820, 1180]]) {
-  test(`On a screen of ${width} by ${height} the words stay with their picture`, async () => {
-    const page = await visit({ viewport: { width, height } })
-    await expect(page.locator('.pinned')).toBeAttached()
-    const places = await walk(page), [{ top }] = places
-    for (const place of places) assert.ok(place.still && place.whole && Math.abs(place.top - top) < 2, JSON.stringify(place))
-    // One text at a time, one after the other. Each has a moment when its picture is done and clear of it.
-    assert.deepEqual([...new Set(places.map(place => place.part))], ['0', '1', '2'])
-    for (const part of '012') assert.ok(places.some(place => place.part === part && place.clear && place.drawn), `the picture runs into part ${part}`)
-  })
-}
+describe('site pages', { concurrency: 6 }, () => {
+  for (const [who, userAgent, architecture, system, target] of [
+    ['A Mac', 'Macintosh; Intel Mac OS X 10_15_7) Safari/605.1.15', undefined, 'macOS', 'aarch64-apple-darwin'],
+    ['A Mac that says Intel', 'Macintosh; Intel Mac OS X 10_15_7) Chrome/140.0.0.0', 'x86', 'macOS', 'x86_64-apple-darwin'],
+    ['Windows', 'Windows NT 10.0; Win64; x64; rv:140.0) Firefox/140.0', undefined, 'Windows', 'x86_64-pc-windows-msvc'],
+    ['Windows that says Arm', 'Windows NT 10.0; Win64; x64) Edg/140.0.0.0', 'arm', 'Windows', 'aarch64-pc-windows-msvc'],
+    ['Ubuntu', 'X11; Ubuntu; Linux x86_64; rv:140.0) Firefox/140.0', undefined, 'Linux', 'x86_64-unknown-linux-gnu'],
+  ]) test(`${who} gets its file with one click`, () => withPage({ userAgent: `Mozilla/5.0 (${userAgent}` }, async page => {
+    await expect(page.getByLabel(system)).toBeChecked()
+    await expect(page.locator('#download')).toHaveText(`Download for ${system}`)
+    await expect(page.locator('#download .mark')).toHaveCSS('mask-image', new RegExp(`/systems/${system.toLowerCase()}.svg`))
+    // One button here too. The file for the other processor stays beside it.
+    for (const button of ['#download', '.files .button:visible']) await expect(page.locator(button)).toHaveAttribute('href', apps[target].url)
+    await expect(page.locator('.files a:visible')).toHaveCount(2)
+  }, says(architecture)))
 
-test('Without room, motion or a script each part follows the last', async () => {
-  for (const [options, pictures] of [
-    [{ viewport: { width: 240, height: 420 } }, 4], // as with very large letters
-    [{ viewport: { width: 390, height: 780 }, reducedMotion: 'reduce' }, 4],
-    [{ viewport: { width: 390, height: 780 }, javaScriptEnabled: false }, 0],
-  ]) {
-    const page = await visit(options)
-    await expect(page.locator('.story canvas:visible')).toHaveCount(pictures)
-    const parts = await page.locator('.step').all(), boxes = []
-    for (const part of parts) {
-      await expect(part).toHaveCSS('opacity', '1')
-      boxes.push(await part.boundingBox())
-    }
-    boxes.slice(1).forEach((box, i) => assert.ok(box.y >= boxes[i].y + boxes[i].height, `part ${i + 1} lies on the one before`))
-    if (!pictures) assert.ok(boxes[1].y - boxes[0].y - boxes[0].height < 100, 'an empty place where the picture would be')
-    else assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('.story canvas')].map(el => (
-      el.getContext('2d').getImageData(0, 0, el.width, el.height).data.some(Boolean)))), Array(4).fill(true))
-  }
-})
-
-test('The night opens as a table over the page', async () => {
-  const page = await visit({ viewport: { width: 390, height: 780 } }), night = page.locator('details', { hasText: 'The night as a table' })
-  await expect(page.locator('.pinned')).toBeAttached()
-  await night.locator('summary').focus() // The keyboard brings the words along.
-  await expect(night.locator('xpath=..')).toHaveCSS('opacity', '1')
-  const before = await page.evaluate(() => scrollY)
-  for (const close of [() => night.getByText('The night as a table').click(), () => page.mouse.click(195, 60)]) {
-    await night.locator('summary').click()
-    const { y, height } = await night.boundingBox()
-    assert.ok(Math.abs(y - 156) < 2 && Math.abs(y + height - 780) < 2, `the table is at ${y} and ${height} high`)
-    await expect(night.locator('tbody tr').first()).toBeInViewport()
-    await page.mouse.move(195, 60)
-    await page.mouse.wheel(0, 600)
-    await page.waitForTimeout(200)
-    assert.equal(await page.evaluate(() => scrollY), before)
-    await close()
-    await expect(night).not.toHaveAttribute('open')
-  }
-})
-
-test('On a phone there is room for a finger', async () => {
-  const page = await visit({ viewport: { width: 390, height: 780 } })
-  for (const thing of await page.locator('nav a, .actions a, summary, .views label, .systems label, .files a, .copy .button').all()) {
-    if (await thing.isVisible()) assert.ok((await thing.boundingBox()).height >= 44, `${await thing.textContent()} is too low`)
-  }
-})
-
-test('A phone hands the sentence for an agent to another app', async () => {
-  const page = await visit({ hasTouch: true }, `Object.defineProperties(navigator, {
-    share: {value: async ({ text }) => { window.shared = text }}, maxTouchPoints: {value: 5}})`)
-  for (const box of await page.locator('.copy').filter({ has: page.getByRole('button', { name: 'Send' }) }).all()) {
-    await box.getByRole('button', { name: 'Send' }).click()
-    assert.equal(await page.evaluate(() => window.shared), await box.locator('code').textContent())
-  }
-  await expect(page.getByRole('button', { name: 'Send' })).toHaveCount(2)
-})
-
-test('One click copies a line, and the button says so', async () => {
-  const page = await visit({}, `Object.defineProperty(navigator, 'clipboard', {value: {writeText: async text => { window.copied = text }}})`)
-  for (const path of ['/', '/docs/start']) {
-    await page.goto(path)
-    for (const box of await page.locator('.copy:visible').all()) {
-      await box.getByRole('button', { name: 'Copy' }).click()
-      await expect(box.getByRole('button')).toHaveText('Copied')
-      assert.equal(await page.evaluate(() => window.copied), await box.locator('code').textContent())
-    }
-  }
-})
-
-test('Every page fits into the window', async () => {
-  const page = await visit()
-  for (const name of readdirSync(out, { recursive: true }).filter(name => name.endsWith('.html'))) {
-    await page.goto(`/${name}`)
-    for (const width of [320, 390, 820, 1000, 1280, 1920]) {
-      await page.setViewportSize({ width, height: 900 })
-      const [wide, free] = await page.evaluate(() => {
-        const [name, links] = ['.top .name', '.top nav'].map(part => document.querySelector(part)?.getBoundingClientRect())
-        return [document.documentElement.scrollWidth, links ? links.left - name.right : 1]
+  test('A phone and a browser without scripts can choose every file', async () => {
+    for (const options of [{ userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Safari/604.1' }, { javaScriptEnabled: false }]) {
+      await withPage(options, async page => {
+        const found = []
+        await expect(page.locator('#download')).toHaveAttribute('href', '#get')
+        for (const [system, line] of [['Windows', /ps1 \| iex/], ['macOS', /sh \| sh/], ['Linux', /sh \| sh/]]) {
+          await page.locator('.systems label', { hasText: system }).click()
+          const links = page.locator('.files a:visible')
+          await expect(links).toHaveText([new RegExp(`Download for ${system}`), new RegExp(`Download for ${system}`)])
+          await expect(page.locator('.get [data-system].copy:visible code')).toHaveText(line)
+          for (const link of await links.all()) found.push(await link.getAttribute('href'))
+        }
+        assert.deepEqual(found.sort(), Object.values(apps).map(app => app.url).sort())
       })
-      assert.ok(wide <= width, `${name} at ${width} is ${wide} wide`)
-      assert.ok(free > 0, `${name} at ${width}: the links run into the name`)
     }
+  })
+
+  for (const [width, height] of [[320, 568], [360, 640], [390, 780], [430, 932], [844, 390], [820, 1180]]) {
+    test(`On a screen of ${width} by ${height} the words stay with their picture`, () => withPage({ viewport: { width, height } }, async page => {
+      await expect(page.locator('.pinned')).toBeAttached()
+      const places = await walk(page), [{ top }] = places
+      for (const place of places) assert.ok(place.still && place.whole && Math.abs(place.top - top) < 2, JSON.stringify(place))
+      // One text at a time, one after the other. Each has a moment when its picture is done and clear of it.
+      assert.deepEqual([...new Set(places.map(place => place.part))], ['0', '1', '2'])
+      for (const part of '012') assert.ok(places.some(place => place.part === part && place.clear && place.drawn), `the picture runs into part ${part}`)
+    }))
   }
+
+  test('Without room, motion or a script each part follows the last', async () => {
+    for (const [options, pictures] of [
+      [{ viewport: { width: 240, height: 420 } }, 4], // as with very large letters
+      [{ viewport: { width: 390, height: 780 }, reducedMotion: 'reduce' }, 4],
+      [{ viewport: { width: 390, height: 780 }, javaScriptEnabled: false }, 0],
+    ]) {
+      await withPage(options, async page => {
+        await expect(page.locator('.story canvas:visible')).toHaveCount(pictures)
+        const parts = await page.locator('.step').all(), boxes = []
+        for (const part of parts) {
+          await expect(part).toHaveCSS('opacity', '1')
+          boxes.push(await part.boundingBox())
+        }
+        boxes.slice(1).forEach((box, i) => assert.ok(box.y >= boxes[i].y + boxes[i].height, `part ${i + 1} lies on the one before`))
+        if (!pictures) assert.ok(boxes[1].y - boxes[0].y - boxes[0].height < 100, 'an empty place where the picture would be')
+        else assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('.story canvas')].map(el => (
+          el.getContext('2d').getImageData(0, 0, el.width, el.height).data.some(Boolean)))), Array(4).fill(true))
+      })
+    }
+  })
+
+  test('The night opens as a table over the page', () => withPage({ viewport: { width: 390, height: 780 } }, async page => {
+    const night = page.locator('details', { hasText: 'The night as a table' })
+    await expect(page.locator('.pinned')).toBeAttached()
+    await night.locator('summary').focus() // The keyboard brings the words along.
+    await expect(night.locator('xpath=..')).toHaveCSS('opacity', '1')
+    const before = await page.evaluate(() => scrollY)
+    for (const close of [() => night.getByText('The night as a table').click(), () => page.mouse.click(195, 60)]) {
+      await night.locator('summary').click()
+      const { y, height } = await night.boundingBox()
+      assert.ok(Math.abs(y - 156) < 2 && Math.abs(y + height - 780) < 2, `the table is at ${y} and ${height} high`)
+      await expect(night.locator('tbody tr').first()).toBeInViewport()
+      await page.mouse.move(195, 60)
+      await page.mouse.wheel(0, 600)
+      await page.waitForTimeout(200)
+      assert.equal(await page.evaluate(() => scrollY), before)
+      await close()
+      await expect(night).not.toHaveAttribute('open')
+    }
+  }))
+
+  test('On a phone there is room for a finger', () => withPage({ viewport: { width: 390, height: 780 } }, async page => {
+    for (const thing of await page.locator('nav a, .actions a, summary, .views label, .systems label, .files a, .copy .button').all()) {
+      if (await thing.isVisible()) assert.ok((await thing.boundingBox()).height >= 44, `${await thing.textContent()} is too low`)
+    }
+    await page.goto('/docs')
+    for (const thing of await page.locator('dt a, .pages a:visible').all()) {
+      assert.ok((await thing.boundingBox()).height >= 44, `${await thing.textContent()} is too low`)
+    }
+  }))
+
+  test('On a phone a page ends with its own subject, and a table that a program printed stays one', () => withPage({ viewport: { width: 390, height: 780 } }, async page => {
+    await page.goto('/docs')
+    await expect(page.locator('.pages a:visible')).toHaveText(['All pages', 'For agents', 'Changelog'])
+    await page.goto('/docs/usage')
+    await expect(page.locator('.pages p:visible')).toHaveCount(1)
+    await expect(page.locator('.pages p:visible + ul [aria-current]')).toBeVisible()
+    const [wraps, lines] = await page.locator('.code code').first().evaluate(code => {
+      const line = parseFloat(getComputedStyle(code).lineHeight)
+      return [Math.round(code.getBoundingClientRect().height / line), code.textContent.trimEnd().split('\n').length]
+    })
+    assert.equal(wraps, lines)
+    // A command wraps between its words, not inside an option.
+    for (const word of await page.locator('.copy code span').filter({ hasText: /^--/ }).all()) {
+      assert.ok((await word.boundingBox()).height < 30, `${await word.textContent()} is broken in two`)
+    }
+  }))
+
+  test('A phone hands the sentence for an agent to another app', () => withPage({ hasTouch: true }, async page => {
+    for (const box of await page.locator('.copy').filter({ has: page.getByRole('button', { name: 'Send' }) }).all()) {
+      await box.getByRole('button', { name: 'Send' }).click()
+      assert.equal(await page.evaluate(() => window.shared), await box.locator('code').textContent())
+    }
+    await expect(page.getByRole('button', { name: 'Send' })).toHaveCount(2)
+  }, `Object.defineProperties(navigator, {
+    share: {value: async ({ text }) => { window.shared = text }}, maxTouchPoints: {value: 5}})`))
+
+  test('One click copies a line, and the button says so', () => withPage({}, async page => {
+    for (const path of ['/', '/docs/start']) {
+      await page.goto(path)
+      for (const box of await page.locator('.copy:visible').all()) {
+        await box.getByRole('button', { name: 'Copy' }).click()
+        await expect(box.getByRole('button')).toHaveText('Copied')
+        assert.equal(await page.evaluate(() => window.copied), await box.locator('code').textContent())
+      }
+    }
+  }, `Object.defineProperty(navigator, 'clipboard', {value: {writeText: async text => { window.copied = text }}})`))
+
+  test('Every page fits into the window', async () => {
+    const pages = readdirSync(out, { recursive: true }).filter(name => name.endsWith('.html'))
+    const workers = Math.min(4, pages.length)
+    let next = 0
+    await Promise.all(Array.from({ length: workers }, () => withPage({}, async page => {
+      while (next < pages.length) {
+        const name = pages[next++]
+        await page.goto(`/${name}`)
+        for (const width of [320, 390, 820, 1000, 1280, 1920]) {
+          await page.setViewportSize({ width, height: 900 })
+          const [wide, free] = await page.evaluate(() => {
+            const [name, links] = ['.top .name', '.top nav'].map(part => document.querySelector(part)?.getBoundingClientRect())
+            return [document.documentElement.scrollWidth, links ? links.left - name.right : 1]
+          })
+          assert.ok(wide <= width, `${name} at ${width} is ${wide} wide`)
+          assert.ok(free > 0, `${name} at ${width}: the links run into the name`)
+        }
+      }
+    })))
+  })
 })

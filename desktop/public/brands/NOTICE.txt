@@ -25,6 +25,7 @@ These SVG files are copies of the listed package assets. Monochrome
 icons display in black or white according to the application theme.
 
   Spool file              Source file
+  amp.svg                 icons/amp-color.svg
   anthropic.svg           icons/anthropic.svg
   antigravity.svg         icons/antigravity-color.svg
   aws.svg                 icons/aws.svg
@@ -46,9 +47,12 @@ icons display in black or white according to the application theme.
   github.svg              icons/github.svg
   google-services.svg     icons/google-color.svg
   googlecloud.svg         icons/googlecloud-color.svg
+  goose.svg               icons/goose.svg
   grok.svg                icons/grok.svg
   grokbot.svg             icons/grokbot.svg
+  hermes.svg              icons/hermesagent.svg
   huggingface.svg         icons/huggingface-color.svg
+  junie.svg               icons/junie-color.svg
   kilocode.svg            icons/kilocode.svg
   kimi.svg                icons/kimi.svg
   kiro.svg                icons/kiro-color.svg
@@ -58,12 +62,15 @@ icons display in black or white according to the application theme.
   microsoft.svg           icons/microsoft-color.svg
   minimax.svg             icons/minimax-color.svg
   mistral.svg             icons/mistral-color.svg
+  muse.svg                icons/muse-color.svg
   notion.svg              icons/notion.svg
   ollama.svg              icons/ollama.svg
   openai.svg              icons/openai.svg
   opencode.svg            icons/opencode.svg
+  openhands.svg           icons/openhands.svg
   openrouter.svg          icons/openrouter.svg
   perplexity.svg          icons/perplexity-color.svg
+  pi.svg                  icons/pi.svg
   qwen.svg                icons/qwen.svg
   tavily.svg              icons/tavily-color.svg
   vercel.svg              icons/vercel.svg
@@ -169,11 +176,29 @@ package lists. Black ones follow the application theme.
   telegram.svg            icons/telegram.svg
   turso.svg               icons/turso.svg
   upstash.svg             icons/upstash.svg
+  warp.svg                icons/warp.svg
   webflow.svg             icons/webflow.svg
   whatsapp.svg            icons/whatsapp.svg
 
-Drawn from the owner's own icon
+From the makers' own repositories
 
+The shapes are unmodified, scaled to a common size, and follow the
+application theme. Continue's is shown without its round plate. All
+are licensed under Apache-2.0, https://www.apache.org/licenses/LICENSE-2.0
+
+  aider.svg               aider/website/assets/icons/safari-pinned-tab.svg
+                          https://github.com/Aider-AI/aider/tree/5dc9490bb35f9729ef2c95d00a19ccd30c26339c
+  auggie.svg              auggie.svg, which Augment Code gave to the ACP registry
+  droid.svg               factory-droid.svg, which Factory gave to the ACP registry
+                          https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json
+                          https://github.com/agentclientprotocol/registry/tree/8f2a35b913a2a08cfb04d3010efa7fad1ef6d4bd
+  continue.svg            extensions/intellij/src/main/resources/META-INF/pluginIcon.svg
+                          https://github.com/continuedev/continue/tree/5522c6f44ca0ac3528b37244818fbfa39b5af470
+
+Drawn after the owner's own icon
+
+  chatgpt-dot.svg         After the icon of a dot in the ChatGPT app. Owned by OpenAI.
+  claude-duet.svg         After the icon of the Claude Duet app. Owned by Anthropic.
   devin.svg               Traced from the application icon of Devin Desktop 3.17.27
 
 Brand references
@@ -191,10 +216,10 @@ https://vercel.com/geist/brands
 
 Product associations
 
-Some labels use the parent service mark. Examples include ChatGPT,
-Skydive and dots (OpenAI), Duet (Claude), Grok Build (Grok), SWE
-models (Devin) and the Google AI Ultra usage group (Gemini). The
-Antigravity and Grok Bot clients use their separate marks.
+Some labels use the parent service mark. Examples include ChatGPT and
+Skydive (OpenAI), Grok Build (Grok), SWE models (Devin) and the Google
+AI Ultra usage group (Gemini). Claude Duet, the dots of ChatGPT,
+Antigravity and Grok Bot use their separate marks.
 https://openai.com/index/meet-skydive/
 https://openai.com/index/introducing-dots/
 https://claude.com/changelog/claude-duet-out-of-research-preview

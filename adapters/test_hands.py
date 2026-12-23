@@ -28,8 +28,8 @@ seen = dict(argv=argv, said=said, cwd=os.getcwd(), env=dict(os.environ), remotes
             changed=git("status", "--short"), log=git("log", "--format=%s", "-1"), tool=pathlib.Path("tool.py").read_text(),
             files={str(p): p.read_text() for p in pathlib.Path().rglob("*") if p.is_file() and p.parts[0] != ".git"})
 pathlib.Path(os.environ["HOME"], "seen.json").write_text(json.dumps(seen))
-exec(said.split("DO:", 1)[1].split("END", 1)[0])
 text = "Fixed the sum. Ran the tests."
+exec(said.split("DO:", 1)[1].split("END", 1)[0])
 # Claude counts what came from its cache apart. The others include it.
 usage = dict(input_tokens=1, cache_creation_input_tokens=1, cache_read_input_tokens=3) if name == "claude" else dict(input_tokens=5, cached_input_tokens=3)
 usage["output_tokens"] = 2
@@ -142,6 +142,13 @@ class HandsTests(unittest.TestCase):
             # Grok's windows can share a background service, which goes on after the call.
             self.assertEqual(self.seen["env"].get("GROK_SHARED_DAEMON"), "0" if agent == "grok" else None)
 
+    def test_an_effort_for_one_call_counts_more_than_the_one_around_it(self):
+        do, around = "pathlib.Path('new.py').write_text('x')", {"CLAUDE_CODE_EFFORT_LEVEL": "low"}
+        for options, level in ([], "low"), (["--effort", "max"], None):
+            self.assertEqual(self.work(do, "claude", options=options, env=around)[0], 0)
+            self.assertEqual(self.seen["env"].get("CLAUDE_CODE_EFFORT_LEVEL"), level)
+            self.assertEqual(self.seen["argv"][-len(options):] if options else [], options)
+
     def test_an_agent_with_apps_gets_that_one_server_and_no_other(self):
         spool = ["/opt/my spool", "--pool", '/a "b"/pool.json', "hands", "--worker", "w"]
         do = "pathlib.Path('new.py').write_text('x')"
@@ -228,6 +235,19 @@ with subprocess.Popen([server['command'], *server['args']], stdin=subprocess.PIP
         code, reply = self.work("pathlib.Path('sum.py').write_text('mine')", role="reader")
         self.assertEqual((code, reply["edits"], reply["brief"]), (0, {}, "Fixed the sum. Ran the tests."))
         self.assertIn("Change nothing", self.seen["said"])
+
+    def test_an_agent_that_needs_a_person_can_ask_and_leave_all_as_it_is(self):
+        ask = "**Ask the operator:** May it be negative? I would say no.\n- yes\n- no"
+        do = f"text = 'I looked.\\n\\n' + {ask!r}"
+        self.assertEqual(self.work(do), (0, dict(brief="I looked.\n\n" + ask, edits={}, tokens=7)))
+        self.assertIn('end with a line that starts with "Ask the operator:"', self.seen["said"])
+        # No command of its own can answer for the person.
+        self.assertEqual(self.seen["env"]["SPOOL_WORKER"], "1")
+        # Its question stays at the end.
+        do += "; pathlib.Path('sum.py').write_text('x'); pathlib.Path('tool.py').write_text('x')"
+        code, reply = self.work(do)
+        self.assertEqual((code, reply["edits"]), (0, {"sum.py": "x"}))
+        self.assertEqual(reply["brief"], "I looked.\n\nAlso changed, but not kept: tool.py\n\n" + ask)
 
     def test_nothing_the_agent_leaves_for_git_runs(self):
         # It would run without the agent's sandbox, as the person.
