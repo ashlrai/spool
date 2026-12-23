@@ -3,16 +3,14 @@
 use super::{Call, DAY, row};
 use crate::{
     prices::{Used, cost},
-    queue::open_receipt,
+    queue::improve::closed,
     show::usd,
     spec::{Map, identifier},
 };
-use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     cmp::Reverse,
     collections::{BTreeMap, HashMap},
-    fs,
     path::Path,
 };
 
@@ -190,38 +188,20 @@ impl Spend {
     /// What it took to land a change where a project improves itself, with the
     /// reviews and with all that did not land.
     fn landed(&self, state: &Path) -> Option<Sums> {
-        #[derive(Deserialize)]
-        struct Progress {
-            log: Vec<Change>,
-        }
-        #[derive(Deserialize)]
-        struct Change {
-            job: String,
-            judge: Option<String>,
-            state: String,
-        }
         let mut sums = Sums::new();
-        for dir in fs::read_dir(state.join("improve")).ok()?.flatten() {
-            let file = open_receipt(&dir.path().join("progress.json")).ok();
-            let progress = file.and_then(|file| serde_json::from_reader(file).ok());
-            for change in progress.map_or(vec![], |p: Progress| p.log) {
-                // It may still land.
-                if ["writing", "judging", "landing"].contains(&change.state.as_str()) {
-                    continue;
-                }
-                let jobs = [Some(change.job), change.judge].into_iter().flatten();
-                let runs = jobs.map(|job| self.runs.get(&format!("q-{job}")).cloned());
-                let Some(mut runs) = runs.collect::<Option<Vec<_>>>() else {
-                    continue;
-                };
-                // No other lines came into the project.
-                let landed = usize::from(change.state == "landed");
-                for run in &mut runs[landed..] {
-                    run.retain(|name, _| !name.ends_with("_lines"));
-                }
-                runs.push(Sums::from([("landed", landed as u64)]));
-                runs.iter().for_each(|run| add(&mut sums, run));
+        for (landed, jobs) in closed(state) {
+            let runs = jobs
+                .iter()
+                .map(|job| self.runs.get(&format!("q-{job}")).cloned());
+            let Some(mut runs) = runs.collect::<Option<Vec<_>>>() else {
+                continue;
+            };
+            // No other lines came into the project.
+            for run in &mut runs[usize::from(landed)..] {
+                run.retain(|name, _| !name.ends_with("_lines"));
             }
+            runs.push(Sums::from([("landed", landed.into())]));
+            runs.iter().for_each(|run| add(&mut sums, run));
         }
         each(sums, "landed")
     }

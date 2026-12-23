@@ -932,20 +932,21 @@ fn a_call_without_a_price_says_why_and_is_in_no_average() {
 fn a_landed_change_costs_its_reviews_and_what_did_not_land_too() {
     let p = Fleet::new();
     let mut log = vec![];
-    for (n, state, cost, review) in [
-        (1, "landed", 4, Some(1)),
-        (2, "landed", 2, None),
-        (3, "refused", 3, Some(2)),
-        (4, "broke", 1, None),
+    for (n, state, cost, reviews) in [
+        (1, "landed", 4, &[1][..]),
+        (2, "landed", 2, &[]),
+        // One review of this gave no verdict, so there was another.
+        (3, "refused", 3, &[2, 1]),
+        (4, "broke", 1, &[]),
         // These may still land.
-        (5, "writing", 9, None),
-        (6, "judging", 9, Some(9)),
-        (7, "landing", 9, Some(9)),
+        (5, "writing", 9, &[]),
+        (6, "judging", 9, &[9]),
+        (7, "landing", 9, &[9]),
         // The review of this one told nothing, and nobody knows of the last one.
-        (8, "landed", 9, Some(0)),
-        (9, "landed", 0, None),
+        (8, "landed", 9, &[0]),
+        (9, "landed", 0, &[]),
     ] {
-        let (job, judge) = (format!("improve-{n}"), format!("judge-{n}"));
+        let job = format!("improve-{n}");
         let save = |job: &str, kind: &str, n: u64| {
             let used = json!({"used":[{"model":"claude-haiku-4-5","input":n * M}]});
             let ended = ("reply", if n > 0 { used } else { json!({}) });
@@ -958,21 +959,26 @@ fn a_landed_change_costs_its_reviews_and_what_did_not_land_too() {
         if n < 9 {
             save(&job, "improve", cost);
         }
-        review
-            .into_iter()
-            .for_each(|cost| save(&judge, "review", cost));
-        log.push(json!({"job":job,"judge":review.map(|_| judge),"state":state,"why":"PRIVATE"}));
+        let mut change = json!({"job":job,"state":state,"why":"PRIVATE",
+            "area":"a","angle":"b","at":1});
+        for (name, cost) in ["judge", "first_judge"].iter().zip(reviews) {
+            let job = format!("{name}-{n}");
+            save(&job, "review", *cost);
+            change[name] = json!(job);
+        }
+        log.push(change);
     }
     assert!(p.analytics(&[])["spend"]["per_landed_change"].is_null());
     let dir = p.root.path().join(".spool/improve/main");
     fs::create_dir_all(&dir).unwrap();
     let write = |log: &[Value]| {
-        fs::write(dir.join("progress.json"), json!({"log":log}).to_string()).unwrap();
+        let progress = json!({"serial":9,"granted":0,"areas":{},"log":log});
+        fs::write(dir.join("progress.json"), progress.to_string()).unwrap();
         p.analytics(&[])["spend"]["per_landed_change"].take()
     };
     assert!(write(&log[2..4]).is_null());
-    // Two landed for 13 dollars, with 30 lines more and 10 lines less each.
-    let landed = json!({"landed":2,"tokens":13*M/2,"input_tokens":13*M/2,
-        "included_micro_usd":13*M/2,"added_lines":30,"removed_lines":10});
+    // Two landed for 14 dollars, with 30 lines more and 10 lines less each.
+    let landed = json!({"landed":2,"tokens":7*M,"input_tokens":7*M,
+        "included_micro_usd":7*M,"added_lines":30,"removed_lines":10});
     assert_eq!(write(&log), landed);
 }
