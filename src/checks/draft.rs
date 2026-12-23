@@ -702,19 +702,16 @@ impl<'a> Project<'a> {
             room.first(group, files, &kept.dir, &[])?
         };
         let first_seen = known.as_ref().map_or_else(seen, |known| known.seen.clone());
-        if built && reads && known.is_none() && group.keep.iter().any(|k| k == PACKAGES) {
-            self.once(group, &first_seen, &kept.dir)?;
-            if let Some(made) = room.made(group, files)? {
-                let shelf = Shelf::open(room.memory, group, &made)?;
-                room.hold(group, &made, &kept.dir, shelf)?;
+        let packages = reads && group.keep.iter().any(|k| k == PACKAGES);
+        let cache = !group.first.is_empty() && group.keep.is_empty();
+        if built && known.is_none() && (packages || cache) {
+            if packages {
+                self.once(group, &first_seen, &kept.dir)?;
+                if let Some(made) = room.made(group, files)? {
+                    let shelf = Shelf::open(room.memory, group, &made)?;
+                    room.hold(group, &made, &kept.dir, shelf)?;
+                }
             }
-            let known = Installed {
-                seen: first_seen.clone(),
-                first_needs: group.first_needs.clone(),
-                keep: group.keep.clone(),
-            };
-            self.installed.insert(how, known);
-        } else if built && known.is_none() && !group.first.is_empty() && group.keep.is_empty() {
             self.installed.insert(
                 how,
                 Installed {
