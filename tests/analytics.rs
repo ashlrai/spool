@@ -1403,3 +1403,30 @@ fn skips_opening_empty_or_aliased_receipts_before_reading() {
     assert_eq!(r["coverage"]["reads"], 1);
     assert_eq!(r["workload"]["calls"], 1);
 }
+
+#[test]
+fn an_empty_receipt_beyond_the_record_limit_is_not_counted() {
+    let p = Fleet::new();
+    let stamp = |path: PathBuf, at: u64| {
+        let file = fs::File::options()
+            .write(true)
+            .open(path.join("record.json"))
+            .unwrap();
+        file.set_modified(UNIX_EPOCH + Duration::from_secs(at))
+            .unwrap();
+    };
+    let first = p.now - 20_000;
+    for i in 0..10_000 {
+        let id = format!("limited_{i}");
+        let path = p.save(&id, &record(&id, &p.current, p.now, vec![]));
+        stamp(path, first + i);
+    }
+    let empty = p.save("empty", &json!({}));
+    fs::write(empty.join("record.json"), b"").unwrap();
+    stamp(empty, first - 1);
+    let r = p.analytics(&[]);
+    assert_eq!(r["coverage"]["unreadable"], 0);
+    assert_eq!(r["coverage"]["records"], 10_000);
+    assert_eq!(r["coverage"]["reads"], 10_000);
+    assert_eq!(r["coverage"]["truncated"], true);
+}

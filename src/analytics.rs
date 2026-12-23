@@ -625,10 +625,11 @@ fn scan(report: &mut Report, pool: &Pool, state: &Path) -> Result<()> {
         if saved < floor {
             return Ok(None);
         }
-        ensure!((2..=MAX_BODY).contains(&meta.len()));
+        ensure!(meta.len() <= MAX_BODY);
+        let intact = meta.len() >= 2;
         #[cfg(unix)]
-        ensure!(std::os::unix::fs::MetadataExt::nlink(&meta) == 1);
-        Ok(Some((std::cmp::Reverse(saved), id)))
+        let intact = intact && std::os::unix::fs::MetadataExt::nlink(&meta) == 1;
+        Ok(Some((std::cmp::Reverse(saved), id, intact)))
     });
     let mut records = Vec::new();
     for row in found {
@@ -645,10 +646,14 @@ fn scan(report: &mut Report, pool: &Pool, state: &Path) -> Result<()> {
     // Don't leak parse diagnostics, raw identifiers or filesystem paths.
     // Open in priority order. The receipt that crosses the call cap is opened,
     // and every later receipt stays closed.
-    for (_, id) in &records {
+    for (_, id, intact) in &records {
         if report.workload.calls + report.lead.calls >= MAX_CALLS {
             report.coverage.truncated = true;
             break;
+        }
+        if !*intact {
+            report.coverage.unreadable += 1;
+            continue;
         }
         report.coverage.reads += 1;
         let row = (|| -> Result<_> {
