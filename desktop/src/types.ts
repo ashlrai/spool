@@ -25,6 +25,14 @@ export type Reading = {kind:string; limit:number; seconds?:number; used:number|n
   unavailable_at?:number|null; grant_check?:GrantCheck|null; reads?:boolean}
 export type WorkerInfo = {billing:string; group:string; remote:boolean; windows:string[]; peer?:string|null
   kind?:'cli'|'local_api'|'api'|'worker'|'external'; provider?:string|null; tool?:string|null; model?:string|null}
+/** What runs out on an account and starts over, or ends. */
+export type Limit = {id:string; name:string; state:'current'|'used_up'|'old'|'started_over'|'ended'|'unread'; percent_left?:number; units_left?:number; units?:number;
+  resets_at?:number; ends_at?:number; read_at?:number; tried_at?:number; lasts_until_reset?:boolean; runs_out_at?:number; counted_by_spool?:boolean; note?:string; help?:string
+  /** The workers it holds for, where that is not all of them. */
+  only_for?:string[]; tightest?:boolean}
+/** What somebody pays for, was given or owns. The engine names it and its limits. */
+export type Account = {id:string; name:string; kind:string; maker?:string; mark?:string; tool?:string; about?:string; state:string; note?:string; paused_until?:number;
+  free_reset?:{use_by:number;read_at:number}; groups:string[]; workers:string[]; limits:Limit[]}
 export type ExecutionTarget = {kind:'hosted_session'|'vm'|'serverless'|'computer'; provider:string; accelerator?:string}
 export type Worker = WorkerInfo & {
   target?:ExecutionTarget|null
@@ -42,7 +50,7 @@ export type Job = {
 export type Counts = Record<string,number|undefined>
 export type Snapshot = {
   as_of:number; all_in:boolean; pool_sha256:string; live:boolean; status:string; message:string; next:string; pending_reservations:number; updates?:number;
-  model_sources:string[]; recovery_windows:string[]; windows:Record<string,Reading>; collectors:Record<string,boolean>; groups:Record<string,{active:number;slots:number;used:number;limit:number;billing:string;windows:string[];expires_at:number|null;paused_until:number|null}>;
+  accounts?:Account[]; model_sources:string[]; recovery_windows:string[]; windows:Record<string,Reading>; collectors:Record<string,boolean>; groups:Record<string,{active:number;slots:number;used:number;limit:number;billing:string;windows:string[];expires_at:number|null;paused_until:number|null}>;
   workers:Record<string,Worker>; disabled_workers:Record<string,WorkerInfo>;
   actions:Record<string,{readers:string[];writer:string}>; eligible_actions:Record<string,Grant>;
   mix:{calls:Record<string,number>};

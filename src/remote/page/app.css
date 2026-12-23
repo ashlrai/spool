@@ -94,6 +94,7 @@ a{color:var(--brand);font-weight:560;text-underline-offset:.2em}
 /* Each maker keeps one thread color, as in the app. */
 [data-thread]{--thread:var(--brand)}
 [data-thread=claude]{--thread:#d97757}
+[data-thread=claude-duet]{--thread:#d97757;--second:var(--ink)}
 [data-thread=anthropic]{--thread:#b9836b}
 [data-thread=gemini],[data-thread=antigravity]{--thread:#3d86f5}
 [data-thread=codex]{--thread:#7469f2}
@@ -112,7 +113,7 @@ a{color:var(--brand);font-weight:560;text-underline-offset:.2em}
 .spools li>small{grid-column:2/-1}
 .gauge{width:44px;height:48.4px}
 .gauge .core{fill:var(--rule)}.gauge .flange{fill:var(--faint)}
-.gauge .thread{fill:var(--thread)}.gauge .thread rect:nth-child(even){opacity:.8}
+.gauge .thread{fill:var(--thread)}.gauge .thread rect:nth-child(even){fill:var(--second,var(--thread));opacity:.8}
 .gauge.unread .core{fill:none;stroke:var(--faint);stroke-dasharray:3 3}
 .gauge.old{opacity:.45}
 dialog{position:fixed;inset:auto 0 0;width:100%;max-width:640px;max-height:88dvh;margin:0 auto;padding:0;border:0;border-radius:22px 22px 0 0;background:var(--bg);color:inherit;overflow:auto;overscroll-behavior:contain}

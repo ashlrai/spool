@@ -276,6 +276,82 @@ fn an_old_reading_says_its_age_and_asks_for_a_new_one() {
 }
 
 #[test]
+fn what_keeps_duet_from_being_read_is_remembered() {
+    let (p, mut l, view) = fixture();
+    let mut why = |change: &dyn Fn(&mut Panel), current| {
+        let mut view = view.clone();
+        change(&mut view);
+        let e = decide(&p, &mut l, &view, 100, true).unwrap();
+        (e.duet, unread(&view, &e, current))
+    };
+    assert!(why(&|_| (), true).0);
+    for (change, current, part) in [
+        (&|v: &mut Panel| v.duet.clear(), true, "shows no numbers"),
+        (&|v| v.remaining_bps = 1000, true, "different numbers"),
+        (
+            &|v| v.remaining_bps = 1000,
+            false,
+            "Claude Code did not say",
+        ),
+        (
+            &|v| v.duet.get_mut("duet-day").unwrap().reset_at = 8000,
+            true,
+            "do not fit",
+        ),
+    ] as [(&dyn Fn(&mut Panel), _, _); 4]
+    {
+        let (read, said) = why(change, current);
+        assert!(!read && said.contains(part), "{said}");
+    }
+
+    // Unit tests run without the tools that read the page.
+    let dir = tempfile::tempdir().unwrap();
+    let look = |pool: &Pool| {
+        let options = Options {
+            refresh: true,
+            redeem_free: false,
+            open_usage: false,
+            capture: false,
+            pool_sha256: None,
+            all_in: false,
+        };
+        assert!(run(pool, dir.path(), options).is_err());
+        Ledger::load(dir.path()).unwrap().claude_page
+    };
+    let mut other = p.clone();
+    other.windows.remove("duet-day");
+    assert!(look(&other).is_none());
+    let said = look(&p).unwrap().why;
+    let part = if cfg!(target_os = "macos") {
+        "xcode-select --install"
+    } else {
+        "Chrome extension"
+    };
+    assert!(said.contains(part), "{said}");
+}
+
+#[test]
+fn a_free_reset_is_shown_until_it_is_used_or_ends() {
+    let (p, mut l, view) = fixture();
+    let mut e = decide(&p, &mut l, &view, 100, true).unwrap();
+    let sha = hash(&p).unwrap();
+    let shown = Some(json!({"use_by":1200,"read_at":100}));
+    assert_eq!(e.free_reset(&sha, 1199), shown);
+    assert_eq!(e.free_reset(&sha, 1200), None);
+    assert_eq!(e.free_reset("another", 100), None);
+    l.claude_offer = Some(e.clone());
+    let usage = meter::snapshot(&p, &l, 100, Map::new()).unwrap();
+    let list = crate::holdings::list(&p, &l, &usage, &Default::default(), &Value::Null, &|_| true);
+    let rows = list.as_array().unwrap();
+    let with: Vec<_> = rows.iter().filter(|a| !a["free_reset"].is_null()).collect();
+    assert_eq!(with.len(), 1);
+    assert_eq!(with[0]["name"], "Claude subscription");
+    let (_, spent) = claimed();
+    e = spent.claude_offer.unwrap();
+    assert_eq!(e.free_reset(&sha, 131), None);
+}
+
+#[test]
 fn expired_weekly_does_not_hide_an_active_boost() {
     let (p, mut l, mut view) = fixture();
     view.weekly_expires_at = Some(500);

@@ -148,6 +148,11 @@ pub struct Pool {
 #[derive(schemars::JsonSchema, Clone, Deserialize, Serialize, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct Group {
+    /// What people call this account, in place of the name Spool would give it.
+    // No job depends on it, so the fingerprint of a pool leaves it out.
+    #[serde(default, skip_serializing)]
+    #[schemars(length(min = 1, max = 60))]
+    pub name: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub windows: Vec<String>,
     #[schemars(range(min = 1))]
@@ -410,6 +415,12 @@ impl Pool {
                         "local" | "subscription" | "credit" | "api"
                     ),
                 "invalid slots or billing for group {name}"
+            );
+            ensure!(
+                g.name.as_deref().is_none_or(|n| !n.trim().is_empty()
+                    && n.chars().count() <= 60
+                    && !n.chars().any(char::is_control)),
+                "the name of group {name} needs 1 to 60 letters on one line"
             );
         }
         for (name, r) in &self.resources {

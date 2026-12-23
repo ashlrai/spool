@@ -19,6 +19,11 @@ function retainProbes(now: Snapshot, prev: Snapshot|null) {
     const old=prev.workers[id]?.observation
     if(old&&old.checked_at>now.as_of-90)worker.observation=old
   }
+  // What the probe said of an account holds as long as that of its workers.
+  for(const account of now.accounts??[]){
+    const old=prev.accounts?.find(a=>a.id===account.id)
+    if(old&&(account.state==='unchecked'||old.state==='signed_out')&&account.workers.some(id=>now.workers[id]?.observation))account.state=old.state
+  }
   return now
 }
 

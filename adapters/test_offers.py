@@ -83,6 +83,18 @@ class OfferReaderTests(unittest.TestCase):
             with self.subTest(weekly=cell), self.assertRaises(ValueError):
                 D["parse"](panel, START)
 
+    def test_an_unused_day_of_duet_does_not_hide_its_weekly_credit(self):
+        week = D["parse"](labels(), START)["duet"]["duet-week"]
+        for used in ("$0 / $20 USD used", "0% used"):
+            with self.subTest(used=used):
+                panel = labels()
+                panel["rows"][2] = ["24-hour limit", used, ""]
+                self.assertEqual(D["parse"](panel, START)["duet"], {
+                    "duet-week": week, "duet-day": {"remaining_bps": 10000, "reset_at": START + 900}})
+        # The day alone says nothing about the credit.
+        panel["rows"][1][2] = ""
+        self.assertEqual(D["parse"](panel, START)["duet"], {})
+
     def test_blank_fable_label_does_not_hide_other_meters(self):
         expected = D["parse"](labels(), START)
         for name in ("Fable", "Claude Fable"):

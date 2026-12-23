@@ -666,7 +666,18 @@ pub fn usage(
     selected: &[String],
 ) -> Result<Value> {
     let collectors = collect_usage(pool, state, collect, recovery, rolling, selected)?;
-    snapshot(pool, &Ledger::load(state)?, now(), collectors)
+    let ledger = Ledger::load(state)?;
+    let mut usage = snapshot(pool, &ledger, now(), collectors)?;
+    let signed_out = crate::access::signed_out(pool, state);
+    usage["accounts"] = crate::holdings::list(
+        pool,
+        &ledger,
+        &usage,
+        &signed_out,
+        &Value::Null,
+        &crate::vault::has,
+    );
+    Ok(usage)
 }
 
 pub(crate) fn snapshot(

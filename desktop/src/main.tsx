@@ -15,6 +15,7 @@ import { Sheets } from './Sheets'
 import { Customize } from './Customize'
 import { numbered, placeOf, places, tabsOf, useLayout, type LayoutState, type Place } from './layout'
 import { Mode } from './Mode'
+import { Pool } from './Pool'
 import { Dot, IconButton, Kbd, Mark, Spin, Workers } from './ui'
 import './style.css'
 // These views change the base, so they come after it.
@@ -53,7 +54,7 @@ function Navigation({app,state,customize}:{app:App;state:LayoutState;customize:(
         <Icon size={17}/><span>{places[id]}</span>{n>0&&<span className={'badge'+(id==='home'?' warn':'')}>{n}</span>}
       </button>})}
     </div>
-    <div className="push"/>
+    <Pool app={app} state={state}/>
     <div className="railTools">{tools.map(([name,Icon,run],i)=>
       <button key={i} className="iconButton" id={i===2?'customize':undefined} aria-label={name} title={name} onClick={run}><Icon size={17}/>{i===3&&updates>0&&<Dot tone="blue"/>}</button>)}</div>
     <Mode app={app}/>

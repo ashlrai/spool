@@ -1,7 +1,7 @@
 //! One operator view. Probe first, then take a single capacity snapshot for
 //! the queue, workers, coupled actions and next-hour estimates.
 use crate::{
-    Permissions, access, health, integrations, meter, pace, queue, report, show,
+    Permissions, access, health, holdings, integrations, meter, pace, queue, report, show,
     spec::{Map, Pool},
     store::{Ledger, now},
     upkeep,
@@ -183,6 +183,14 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     let mut available = Map::new();
     let mut disabled = Map::new();
     let signed_out = access::signed_out(pool, state);
+    let accounts = holdings::list(
+        pool,
+        &ledger,
+        &usage,
+        &signed_out,
+        &doctor["resources"],
+        &crate::vault::has,
+    );
     for (key, r) in &pool.resources {
         let g = &pool.groups[&r.group];
         let (kind, provider) = integrations::adapter(r, &g.billing);
@@ -260,7 +268,8 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
     let mut snapshot = json!({
         "version":1,"as_of":at,"pool_sha256":usage["pool_sha256"],"status":usage["status"],
         "live":p.live,"all_in":p.all_in,"refreshed":opts.refresh,"dispatched":false,
-        "collectors":usage["collectors"],"windows":usage["windows"],"groups":usage["groups"],
+        "collectors":usage["collectors"],"accounts":accounts,
+        "windows":usage["windows"],"groups":usage["groups"],
         "recovery_windows":crate::quota::recovery::Policy::supported_windows(pool),
         "model_sources":pool.model_sources.keys().collect::<Vec<_>>(),
         "pending_reservations":ledger.pending.len(),"workers":workers,"disabled_workers":disabled,

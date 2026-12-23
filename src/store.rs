@@ -171,6 +171,9 @@ pub fn past_run(state: &Path, id: &str) -> Result<PathBuf> {
 pub struct Ledger {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claude_offer: Option<crate::offers::Evidence>,
+    /// Why the last try did not read the credit of Claude Duet. Only for people to read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claude_page: Option<crate::offers::Missed>,
     #[serde(default, skip_serializing_if = "crate::quota::Usage::is_empty")]
     pub usage: crate::quota::Usage,
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]

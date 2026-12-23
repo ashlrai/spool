@@ -1,0 +1,86 @@
+/* The resource pool fills what the places leave free in the sidebar and scrolls by
+   itself. Its content starts and ends at the same edges in every row, so the eye can
+   compare the threads. */
+.pool{flex:1 1 0;min-height:64px;display:flex;flex-direction:column;margin:12px -4px 4px}
+.poolHead{flex:none;display:flex;align-items:center;justify-content:space-between;height:26px;padding-left:8px}
+.poolHead h2{font-size:12.5px;font-weight:620;letter-spacing:0;white-space:nowrap}
+.poolHead .iconButton{width:26px;height:26px}
+.poolList{flex:1;min-height:0;overflow:hidden auto;overscroll-behavior:contain;padding-bottom:14px;scroll-padding:26px 0 14px;
+  -webkit-mask:linear-gradient(#000 calc(100% - 14px),#0000);mask:linear-gradient(#000 calc(100% - 14px),#0000)}
+.poolList ul{list-style:none;margin:0;padding:0}
+.poolList h3{position:sticky;top:0;z-index:1;padding:5px 6px 2px 8px;background:var(--bg);font-size:11.5px;line-height:16px;font-weight:600;letter-spacing:0;color:var(--soft);white-space:nowrap}
+.poolList h3,.limit{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(43px,auto);column-gap:5px}
+.poolList h3 span{text-align:right;font-weight:430;color:var(--quiet)}
+.poolList li+li .account,.poolList h3+ul .account{margin-top:1px}
+.account{display:block;width:100%;padding:3px 6px 4px 8px;border-radius:9px;text-align:left;font-weight:450;color:var(--soft)}
+.account:hover{background:var(--hover)}
+.account:focus-visible{outline-offset:-2px}
+.account.moving{background:var(--tint)}
+.accountName{display:flex;flex-wrap:wrap;align-items:center;column-gap:8px;min-height:22px}
+.accountName b{flex:0 1 auto;max-width:calc(100% - 25px);font-size:12.5px;font-weight:600;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.accountName small{margin-left:auto;line-height:16px;white-space:nowrap}
+/* Nothing can be had from it now, so its mark steps back. */
+.account.resting .spoolBrand,.account.resting .lucide{opacity:.45}
+.limit{align-items:center;font-size:11.5px;line-height:15px;white-space:nowrap;font-variant-numeric:tabular-nums}
+.limit+.limit{margin-top:1px}
+.limit>span:first-child{overflow:hidden;text-overflow:ellipsis}
+.limit b{font-weight:620;text-align:right}
+.limit time{text-align:right}
+/* One line for each account: its name stands beside its number. */
+.brief h3,.brief .limit{grid-template-columns:minmax(0,1fr) auto minmax(23px,auto)}
+.brief .accountName{flex-wrap:nowrap}
+.limit.old b{font-weight:500;color:var(--soft)}
+.limitThread{grid-column:1/-1;display:flex;align-items:center;gap:7px;height:10px}
+.limitThread small{font-size:11px;line-height:10px}
+
+/* What is left is as long as its share. What is used shows through behind it. */
+.strand{position:relative;flex:1;height:var(--thread-width,4px)}
+.strand::before,.strand i{position:absolute;top:0;bottom:0;left:0;border-radius:3px;background:var(--thread)}
+.strand::before{content:"";right:0;opacity:.24}
+.strand i{width:calc(var(--left)*1%);min-width:var(--thread-width,4px);transition:width .4s cubic-bezier(.2,.7,.2,1)}
+[data-theme=dark] .strand::before{opacity:.32}
+.old .strand i{opacity:.5}
+/* Nobody knows how much there is: only the stitches. */
+.strand.none::before{top:calc(50% - 1px);bottom:calc(50% - 1px);background:repeating-linear-gradient(90deg,var(--faint) 0 4px,var(--clear) 4px 8px);opacity:.75}
+/* Two threads side by side. */
+[data-thread=claude-duet] .strand{height:5px}
+[data-thread=claude-duet] .strand:not(.none)::before,[data-thread=claude-duet] .strand i{border-radius:2px;background:linear-gradient(var(--thread) 2px,var(--clear) 2px 3px,var(--second) 3px)}
+
+.poolList>p{padding:4px 8px;font-size:12px}
+.poolList>p .link{font-size:inherit}
+.pool .poolMenu{position:fixed;z-index:9;left:0;top:0;flex:none;width:300px;max-height:calc(100vh - 16px);gap:18px;padding:16px;
+  border:1px solid var(--edge);border-radius:12px;background:var(--paper);box-shadow:0 14px 38px #0c12222e}
+.poolMenu h3{letter-spacing:0}
+@media(max-width:1300px){.accountName b{font-size:12px;letter-spacing:-.1px}}
+
+/* Folded: the same threads, around the marks. */
+.mini .pool{margin:6px -11px 4px}
+.mini .poolHead{justify-content:center;padding:0}
+.mini .poolList section+section{margin-top:5px}
+.mini .account{width:max-content;margin:0 auto;padding:4px;border-radius:50%}
+.mini .account:focus-visible{outline-offset:-1px}
+.poolRing{position:relative;display:grid;place-items:center;width:36px;height:36px}
+.poolRing svg{position:absolute;top:0;left:0;width:36px;height:36px;transform:rotate(-90deg)}
+.poolRing circle{fill:none;stroke:var(--thread);stroke-width:3.2;opacity:.24}
+[data-theme=dark] .poolRing circle{opacity:.32}
+.poolRing .second circle{stroke:var(--second)}
+.poolRing g:not(:only-child) circle{stroke-width:2}
+.poolRing circle.left{opacity:1;stroke-linecap:round;transition:stroke-dasharray .4s cubic-bezier(.2,.7,.2,1)}
+.poolRing.old circle.left{opacity:.5}
+.poolRing circle.none{stroke:var(--faint);stroke-width:1.5;stroke-dasharray:3 3;opacity:.75}
+.poolRing em{position:absolute;right:-1px;top:-1px;width:14px;height:14px;border-radius:50%;background:var(--warn);color:var(--bg);font-size:10.5px;font-style:normal;font-weight:700;line-height:14px;text-align:center}
+
+/* What the tooltip of an account says. */
+.accountTip{display:flex;flex-direction:column;gap:9px}
+.accountTip header{display:flex;align-items:center;gap:11px;margin-bottom:1px}
+.accountTip header b,.accountTip header small{display:block;line-height:17px}
+.accountTip header b{font-size:13.5px;font-weight:630}
+.accountTip h4{display:flex;justify-content:space-between;gap:14px;margin:0;font-size:12.5px;font-weight:500;color:var(--ink)}
+.accountTip h4 b{font-weight:630;font-variant-numeric:tabular-nums}
+.accountTip .old h4 b{font-weight:500;color:var(--soft)}
+.accountTip h4 b.warn{color:var(--warn)}
+.accountTip .strand{display:block;margin:4px 0 5px}
+.accountTip :is(p,li,small){font-size:12px;line-height:1.5;color:var(--soft)}
+.accountTip p.warn{color:var(--warn)}
+.accountTip ul{list-style:none;margin:0;padding:0}
+.accountTip li b{font-weight:560;color:var(--text)}

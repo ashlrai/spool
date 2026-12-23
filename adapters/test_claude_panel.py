@@ -583,7 +583,9 @@ class ClaudePanel(unittest.TestCase):
         panel = json.loads(output) | {"timezone": "America/New_York"}
         reading = offers["parse"](panel, 1797879600)
         self.assertEqual((reading["remaining_bps"], reading["reset_at"]), (3000, 1798239600))
-        self.assertEqual(reading["duet"], {})
+        self.assertEqual(reading["duet"], {
+            "duet-week": {"remaining_bps": 7680, "reset_at": 1798239600},
+            "duet-day": {"remaining_bps": 10000, "reset_at": 1797879600 + 900}})
 
     def test_grok_only_matches_verified_weekly_usage_in_a_stable_tab(self):
         output = self.run_fixture(GROK_FIXTURE, "--grok", "--reload",

@@ -1,0 +1,603 @@
+use super::*;
+use crate::{meter, offers::Missed};
+
+const NOW: u64 = 1_797_900_000;
+const DAY: u64 = 24 * HOUR;
+
+fn pool(value: Value) -> Pool {
+    let mut all = json!({"version":1,"default":"none","groups":{},"resources":{},"actions":{}});
+    for (key, part) in value.as_object().unwrap() {
+        all[key] = part.clone();
+    }
+    for group in all["groups"].as_object_mut().unwrap().values_mut() {
+        for (key, usual) in [("slots", json!(1)), ("limit", json!(u32::MAX))] {
+            group.as_object_mut().unwrap().entry(key).or_insert(usual);
+        }
+    }
+    let pool: Pool = serde_json::from_value(all).unwrap();
+    pool
+}
+
+fn observed(ids: &[&str]) -> Value {
+    let window = json!({"kind":"observed","limit":100,"max_age_seconds":300});
+    ids.iter()
+        .map(|id| ((*id).to_owned(), window.clone()))
+        .collect()
+}
+
+fn worker(group: &str, provider: &str) -> Value {
+    json!({"group":group,"command":["python3","worker.py",provider],"units":1,"context_bytes":4096})
+}
+
+fn read(ledger: &mut Ledger, pool: &Pool, id: &str, left: u16, resets_at: u64, at: u64) {
+    ledger
+        .usage
+        .observe(pool, id, left * 100, resets_at, at, at)
+        .unwrap();
+}
+
+fn accounts(pool: &Pool, ledger: &Ledger, at: u64) -> Value {
+    let usage = meter::snapshot(pool, ledger, at, Default::default()).unwrap();
+    list(
+        pool,
+        ledger,
+        &usage,
+        &Default::default(),
+        &Value::Null,
+        &|_| true,
+    )
+}
+
+fn one<'a>(list: &'a Value, name: &str) -> &'a Value {
+    let mut found = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|a| a["name"] == name);
+    let first = found
+        .next()
+        .unwrap_or_else(|| panic!("no {name} in {list:#}"));
+    assert!(found.next().is_none(), "two of {name}");
+    first
+}
+
+fn limit<'a>(account: &'a Value, name: &str) -> &'a Value {
+    let mut limits = account["limits"].as_array().unwrap().iter();
+    limits
+        .find(|l| l["name"] == name)
+        .unwrap_or_else(|| panic!("no {name} in {account:#}"))
+}
+
+/// Each account with what it is and what runs out on it.
+fn labels(list: &Value) -> Vec<String> {
+    let text = |value: &Value| value.as_str().unwrap_or("-").to_owned();
+    let rows = list.as_array().unwrap().iter().map(|a| {
+        let limits: Vec<_> = a["limits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| text(&l["name"]))
+            .collect();
+        let of = [&a["name"], &a["kind"], &a["tool"], &a["maker"], &a["mark"]].map(text);
+        format!("{} | {}", of.join(" | "), limits.join(", "))
+    });
+    rows.collect()
+}
+
+#[test]
+fn every_account_and_limit_has_the_name_people_know() {
+    let mut fable = worker("claude", "claude");
+    fable["windows"] = json!(["fable"]);
+    let mut local = worker("here", "ollama");
+    local["command"] = json!(["python3", "worker.py", "ollama", "--model", "small"]);
+    let p = pool(json!({
+        "windows":observed(&["claude-short","claude-week","fable","duet-day","duet-week","codex-primary",
+            "codex-secondary","google-short","google-week","grok-week","glm-short","glm-week",
+            "devin-pro-day","devin-pro-week","anthropic-grant","openai-grant"]),
+        "groups":{
+            "claude":{"billing":"subscription","windows":["claude-week","claude-short"]},
+            "codex":{"billing":"subscription","windows":["codex-primary","codex-secondary"]},
+            "agy":{"billing":"subscription","windows":["google-short","google-week"]},
+            "grok":{"billing":"subscription","windows":["grok-week"]},
+            "devin":{"billing":"subscription","windows":["devin-pro-day","devin-pro-week"]},
+            "glm":{"billing":"subscription","windows":["glm-short","glm-week"]},
+            "anthropic":{"billing":"credit","windows":["anthropic-grant"]},
+            "openai":{"billing":"credit","windows":["openai-grant"]},
+            "xai":{"billing":"api"},"here":{"billing":"local"},"tools":{"billing":"local"}
+        },
+        "resources":{
+            "claude":worker("claude","claude"),"fable":fable,"codex":worker("codex","codex"),
+            "agy":worker("agy","agy"),"grok":worker("grok","grok"),"devin":worker("devin","devin"),
+            "glm":worker("glm","glm"),"anthropic":worker("anthropic","anthropic"),
+            "openai":worker("openai","openai"),"xai":worker("xai","xai"),"local":local,
+            "search":{"group":"tools","command":["search"],"host":"shed","units":1,"context_bytes":4096}
+        }
+    }));
+    let list = accounts(&p, &Ledger::default(), NOW);
+    assert_eq!(
+        labels(&list),
+        [
+            "xAI organization | API key | - | xAI | xai | ",
+            "This computer | Local model | - | - | ollama | ",
+            "shed | Computer | - | - | - | ",
+            // These wait for their first reading.
+            "Claude subscription | Subscription | Claude Code | Anthropic | claude-code | 5 hours, Weekly, Fable weekly",
+            "Codex subscription | Subscription | Codex | OpenAI | codex | 5 hours, Weekly",
+            "Antigravity | Subscription | Antigravity | Google | antigravity | 5 hours, Weekly",
+            "Grok subscription | Subscription | Grok Build | xAI | grok | Weekly",
+            "Devin | Subscription | Devin | Cognition | devin | Daily, Weekly",
+            "GLM Lite | Subscription | Claude Code | Z.ai | zai | 5 hours, Weekly",
+            "Claude Duet | Persistent agent | - | Anthropic | claude-duet | 24-hour credit, Weekly credit",
+            "Anthropic organization | API credit | - | Anthropic | anthropic | Credit",
+            "OpenAI organization | API credit | - | OpenAI | openai | Credit",
+        ]
+    );
+    // Nobody has to know what `fable` means to see that it holds for one worker only.
+    let claude = one(&list, "Claude subscription");
+    assert_eq!(limit(claude, "Fable weekly")["only_for"], json!(["fable"]));
+    assert!(limit(claude, "Weekly")["only_for"].is_null());
+    assert_eq!(claude["workers"], json!(["claude", "fable"]));
+    assert_eq!(claude["groups"], json!(["claude"]));
+}
+
+#[test]
+fn a_second_account_and_one_with_a_name_of_its_own_stay_apart() {
+    let mut value = json!({
+        "windows":observed(&["claude-week","claude-2-week","claude-opus-week","codex-primary",
+            "research-week","acme-tokens","meter"]),
+        "groups":{
+            "claude":{"billing":"subscription","windows":["claude-week","claude-opus-week"]},
+            "claude-2":{"billing":"subscription","windows":["claude-2-week"]},
+            "studio-codex":{"billing":"subscription","windows":["codex-primary"]},
+            "research":{"billing":"subscription","windows":["research-week"]},
+            "acme":{"billing":"api","windows":["acme-tokens"]},
+            "devin":{"billing":"subscription","windows":["meter"]},
+            "devin-included":{"billing":"subscription","windows":["meter"]}
+        },
+        "resources":{
+            "claude":worker("claude","claude"),"second":worker("claude-2","claude"),
+            "codex":worker("studio-codex","codex"),"research":worker("research","claude"),
+            "acme":{"group":"acme","command":["acme"],"units":1,"context_bytes":4096},
+            "devin":worker("devin","devin"),"swe":worker("devin-included","devin")
+        }
+    });
+    let list = accounts(&pool(value.clone()), &Ledger::default(), NOW);
+    let names = |list: &Value| -> Vec<_> {
+        labels(list)
+            .iter()
+            .map(|row| {
+                let (name, _) = row.split_once(" | ").unwrap();
+                format!("{name}: {}", row.rsplit_once(" | ").unwrap().1)
+            })
+            .collect()
+    };
+    assert_eq!(
+        names(&list),
+        [
+            "Claude subscription: Weekly, Opus weekly",
+            "Claude subscription (2): Weekly",
+            "Claude subscription (Research): Weekly",
+            "Codex subscription (Studio): Weekly",
+            "Devin: Meter",
+            "Acme: Tokens",
+        ]
+    );
+    // Two groups with a limit in common are one account.
+    assert_eq!(
+        one(&list, "Devin")["groups"],
+        json!(["devin", "devin-included"])
+    );
+
+    value["groups"]["claude-2"]["name"] = json!("Claude at work");
+    let given = pool(value.clone());
+    assert!(
+        names(&accounts(&given, &Ledger::default(), NOW))
+            .contains(&"Claude at work: Weekly".into())
+    );
+    // Trust and waiting jobs hold on to the fingerprint, and a name changes neither.
+    let hash = |pool: &Pool| crate::spec::hash(pool).unwrap();
+    value["groups"]["claude-2"]
+        .as_object_mut()
+        .unwrap()
+        .remove("name");
+    assert_eq!(hash(&given), hash(&pool(value)));
+}
+
+#[test]
+fn a_limit_says_what_is_left_and_whether_it_lasts() {
+    let p = pool(json!({
+        "windows":observed(&["claude-short","claude-week","codex-primary","grok-week","openai-grant"]),
+        "groups":{
+            "claude":{"billing":"subscription","windows":["claude-week","claude-short"]},
+            "codex":{"billing":"subscription","windows":["codex-primary"]},
+            "grok":{"billing":"subscription","windows":["grok-week"]},
+            "openai":{"billing":"credit","windows":["openai-grant"]}
+        },
+        "resources":{"claude":worker("claude","claude"),"codex":worker("codex","codex"),
+            "grok":worker("grok","grok"),"openai":worker("openai","openai")},
+        "collectors":{"codex":{"command":["read"],"windows":["codex-primary"]}}
+    }));
+    let mut l = Ledger::default();
+    // Half of the week has passed. One will last at this pace, one will not.
+    let end = NOW + 84 * HOUR;
+    read(&mut l, &p, "claude-week", 60, end, NOW);
+    read(&mut l, &p, "claude-short", 90, NOW + 4 * HOUR + 3500, NOW);
+    read(&mut l, &p, "codex-primary", 25, end, NOW);
+    read(&mut l, &p, "openai-grant", 40, NOW + 9 * DAY, NOW);
+    let list = accounts(&p, &l, NOW + 60);
+    let claude = one(&list, "Claude subscription");
+    let week = limit(claude, "Weekly");
+    assert_eq!(
+        (&week["state"], &week["percent_left"]),
+        (&json!("current"), &json!(60.0))
+    );
+    assert_eq!(
+        (&week["resets_at"], &week["read_at"]),
+        (&json!(end), &json!(NOW))
+    );
+    assert_eq!(
+        (&week["lasts_until_reset"], &week["tightest"]),
+        (&json!(true), &json!(true))
+    );
+    assert!(week["runs_out_at"].is_null() && week["help"].is_null());
+    // Two minutes of five hours say nothing about a pace.
+    assert!(limit(claude, "5 hours")["lasts_until_reset"].is_null());
+    let codex = limit(one(&list, "Codex subscription"), "Weekly");
+    assert_eq!(codex["lasts_until_reset"], false);
+    assert_eq!(codex["runs_out_at"], NOW + 28 * HOUR);
+    let credit = limit(one(&list, "OpenAI organization"), "Credit");
+    assert_eq!(
+        (&credit["ends_at"], &credit["resets_at"]),
+        (&json!(NOW + 9 * DAY), &Value::Null)
+    );
+    assert!(credit["lasts_until_reset"].is_null());
+    assert_eq!(one(&list, "Claude subscription")["state"], "ready");
+    let grok = one(&list, "Grok subscription");
+    assert_eq!(
+        (&grok["state"], &grok["limits"][0]["state"]),
+        (&json!("unread"), &json!("unread"))
+    );
+    assert_eq!(grok["limits"][0]["note"], "It was never read.");
+    assert!(
+        grok["limits"][0]["help"]
+            .as_str()
+            .unwrap()
+            .contains("usage page")
+    );
+
+    // An hour later nothing was read again, and then the periods end.
+    let old = accounts(&p, &l, NOW + HOUR);
+    let codex = limit(one(&old, "Codex subscription"), "Weekly");
+    assert_eq!(
+        (&codex["state"], &codex["percent_left"]),
+        (&json!("old"), &json!(25.0))
+    );
+    assert_eq!(codex["help"], "Spool reads it again with the next refresh.");
+    assert!(codex["lasts_until_reset"].is_null());
+    let over = accounts(&p, &l, NOW + 10 * DAY);
+    let codex = one(&over, "Codex subscription");
+    assert_eq!(
+        (&codex["state"], &codex["limits"][0]["percent_left"]),
+        (&json!("started_over"), &Value::Null)
+    );
+    assert_eq!(one(&over, "OpenAI organization")["state"], "ended");
+}
+
+#[test]
+fn what_is_used_up_stays_so_until_it_starts_over() {
+    let p = pool(json!({
+        "windows":observed(&["claude-week","fable"]),
+        "groups":{"claude":{"billing":"subscription","windows":["claude-week"]}},
+        "resources":{"claude":worker("claude","claude"),
+            "fable":{"group":"claude","command":["work"],"windows":["fable"],"units":1,"context_bytes":4096}}
+    }));
+    let mut l = Ledger::default();
+    read(&mut l, &p, "claude-week", 50, NOW + 2 * DAY, NOW);
+    read(&mut l, &p, "fable", 0, NOW + 2 * DAY, NOW);
+    let list = accounts(&p, &l, NOW + 60);
+    let claude = &list[0];
+    // The plan goes on when one model has nothing left.
+    assert_eq!(claude["state"], "ready");
+    assert_eq!(limit(claude, "Fable weekly")["state"], "used_up");
+    assert_eq!(limit(claude, "Weekly")["tightest"], true);
+    read(&mut l, &p, "claude-week", 0, NOW + 2 * DAY, NOW + 120);
+    for (at, state) in [
+        (NOW + 200, "used_up"),
+        (NOW + DAY, "used_up"),
+        (NOW + 2 * DAY, "started_over"),
+    ] {
+        assert_eq!(accounts(&p, &l, at)[0]["state"], state);
+    }
+}
+
+#[test]
+fn the_credit_of_duet_is_an_account_of_its_own() {
+    let p = pool(json!({
+        "windows":observed(&["claude-week","duet-day","duet-week"]),
+        "groups":{"claude":{"billing":"subscription","windows":["claude-week"]}},
+        "resources":{"claude":{"group":"claude","command":["work"],"units":1,"context_bytes":4096,
+            "windows":["duet-day"]}}
+    }));
+    let mut l = Ledger::default();
+    let never = accounts(&p, &l, NOW);
+    let duet = one(&never, "Claude Duet");
+    assert_eq!(
+        (&duet["kind"], &duet["state"]),
+        (&json!("Persistent agent"), &json!("unread"))
+    );
+    assert_eq!(duet["workers"], json!(["claude"]));
+    assert!(
+        limit(duet, "Weekly credit")["help"]
+            .as_str()
+            .unwrap()
+            .contains("Google Chrome")
+    );
+
+    // Before its first use the page shows no end for the 24 hours.
+    read(&mut l, &p, "duet-day", 100, NOW + 900, NOW);
+    read(&mut l, &p, "duet-week", 87, NOW + 3 * DAY, NOW);
+    let list = accounts(&p, &l, NOW + 60);
+    let day = limit(one(&list, "Claude Duet"), "24-hour credit");
+    assert_eq!(
+        (&day["percent_left"], &day["resets_at"]),
+        (&json!(100.0), &Value::Null)
+    );
+    assert_eq!(day["note"], "Its 24 hours start with the first use.");
+    assert!(day["lasts_until_reset"].is_null());
+    assert_eq!(one(&list, "Claude Duet")["state"], "ready");
+    // They have not started over when that reading gets old.
+    let later = accounts(&p, &l, NOW + HOUR);
+    let day = limit(one(&later, "Claude Duet"), "24-hour credit");
+    assert_eq!(
+        (&day["state"], &day["percent_left"]),
+        (&json!("old"), &json!(100.0))
+    );
+    // Then they have one.
+    read(&mut l, &p, "duet-day", 99, NOW + DAY, NOW + 120);
+    let day = accounts(&p, &l, NOW + 130);
+    let day = limit(one(&day, "Claude Duet"), "24-hour credit");
+    assert_eq!(
+        (&day["resets_at"], &day["note"]),
+        (&json!(NOW + DAY), &Value::Null)
+    );
+
+    // What was in the way is said as long as the numbers are old.
+    let why = "Google Chrome is closed.".to_owned();
+    l.claude_page = Some(Missed { at: NOW + 200, why });
+    let list = accounts(&p, &l, NOW + HOUR);
+    let duet = one(&list, "Claude Duet");
+    assert_eq!(
+        limit(duet, "Weekly credit")["help"],
+        "Google Chrome is closed."
+    );
+    assert!(
+        duet["about"]
+            .as_str()
+            .unwrap()
+            .contains("The offer ends on January 8, 2027.")
+    );
+    let after = accounts(&p, &l, DUET_OFFER);
+    assert!(
+        !one(&after, "Claude Duet")["about"]
+            .as_str()
+            .unwrap()
+            .contains("promotional")
+    );
+}
+
+#[test]
+fn a_count_of_spool_is_never_taken_for_what_a_plan_holds() {
+    let p = pool(json!({
+        "windows":{"day":{"kind":"periodic","limit":10,"seconds":DAY,"anchor":0},
+            "slow":{"kind":"rolling","limit":10,"seconds":HOUR},
+            "promo-credit":{"kind":"expires","limit":4,"expires_at":NOW + DAY}},
+        "groups":{
+            "devin":{"billing":"subscription","limit":400},
+            "grok":{"billing":"subscription","windows":["day"],"limit":5},
+            "promo":{"billing":"credit","windows":["promo-credit"]},
+            "acme":{"billing":"api","windows":["slow"]},
+            "free":{"billing":"subscription"},
+            "openai":{"billing":"credit","expires_at":NOW},
+            "here":{"billing":"local","limit":9},"shed":{"billing":"local","limit":0}
+        },
+        "resources":{"devin":worker("devin","devin"),"grok":worker("grok","grok"),
+            "promo":{"group":"promo","command":["work"],"units":1,"context_bytes":4096},
+            "acme":{"group":"acme","command":["work"],"units":1,"context_bytes":4096},
+            "openai":worker("openai","openai"),
+            "free":{"group":"free","command":["work"],"units":1,"context_bytes":4096},
+            "local":{"group":"here","command":["work"],"units":1,"context_bytes":4096},
+            "away":{"group":"shed","command":["work"],"units":1,"context_bytes":4096,"host":"shed"}}
+    }));
+    let mut l = Ledger::default();
+    l.spent.insert("devin".into(), 20);
+    let list = accounts(&p, &l, NOW);
+    let own = &one(&list, "Devin")["limits"][0];
+    assert_eq!(
+        (&own["name"], &own["counted_by_spool"]),
+        (&json!("Spool's own limit"), &json!(true))
+    );
+    assert_eq!(
+        (&own["units_left"], &own["units"], &own["percent_left"]),
+        (&json!(380), &json!(400), &json!(95.0))
+    );
+    // A limit of the plan goes first, until the one of Spool is used up.
+    assert_eq!(
+        limit(one(&list, "Grok subscription"), "Daily")["tightest"],
+        true
+    );
+    l.spent.insert("grok".into(), 5);
+    let grok = accounts(&p, &l, NOW);
+    let grok = one(&grok, "Grok subscription");
+    assert_eq!(
+        (
+            &grok["state"],
+            &limit(grok, "Spool's own limit")["tightest"]
+        ),
+        (&json!("used_up"), &json!(true))
+    );
+    let promo = one(&list, "Promo");
+    assert_eq!(limit(promo, "Credit")["ends_at"], NOW + DAY);
+    assert_eq!(limit(promo, "Credit")["units_left"], 4);
+    assert!(limit(one(&list, "Acme"), "Slow")["resets_at"].is_null());
+    let ended = one(&list, "OpenAI organization");
+    assert_eq!(
+        (&ended["state"], &ended["limits"][0]["ends_at"]),
+        (&json!("ended"), &json!(NOW))
+    );
+    // Nothing is known here, and that is said.
+    let free = one(&list, "Free");
+    assert_eq!(
+        (&free["limits"], &free["state"]),
+        (&json!([]), &json!("no_reading"))
+    );
+    assert!(
+        free["note"]
+            .as_str()
+            .unwrap()
+            .starts_with("Nothing in this pool reads")
+    );
+    // A computer of one's own has a count only when it stops the work.
+    assert_eq!(one(&list, "This computer")["limits"], json!([]));
+    assert_eq!(one(&list, "shed")["state"], "used_up");
+}
+
+#[test]
+fn an_account_nobody_can_use_says_why() {
+    let mut off = worker("grok", "grok");
+    off["disabled"] = json!(true);
+    let mut read_but_off = worker("codex", "codex");
+    read_but_off["disabled"] = json!(true);
+    let p = pool(json!({
+        "windows":observed(&["claude-week","grok-week","codex-primary"]),
+        "groups":{
+            "claude":{"billing":"subscription","windows":["claude-week"]},
+            "grok":{"billing":"subscription","windows":["grok-week"]},
+            "codex":{"billing":"subscription","windows":["codex-primary"]},
+            "here":{"billing":"local"},"shed":{"billing":"local"},"attic":{"billing":"local"}
+        },
+        "resources":{
+            "claude":worker("claude","claude"),"opus":worker("claude","claude"),"grok":off,"codex":read_but_off,
+            "local":worker("here","local"),
+            "shed":{"group":"shed","command":["work"],"host":"shed","units":1,"context_bytes":4096},
+            "attic":{"group":"attic","command":["work"],"host":"attic","units":1,"context_bytes":4096}
+        }
+    }));
+    let mut l = Ledger::default();
+    read(&mut l, &p, "claude-week", 80, NOW + DAY, NOW);
+    read(&mut l, &p, "codex-primary", 70, NOW + DAY, NOW);
+    let usage = meter::snapshot(&p, &l, NOW, Default::default()).unwrap();
+    let seen = json!({
+        "local":{"observation":{"state":"available","evidence":"model_listed"}},
+        "shed":{"observation":{"state":"unavailable","evidence":"server_unreachable"}},
+        "opus":{"observation":{"state":"unavailable","evidence":"signed_out"}}
+    });
+    let states = |out: &[&str]| -> Vec<_> {
+        let out = out.iter().map(|id| (*id).to_owned()).collect();
+        let list = list(&p, &l, &usage, &out, &seen, &|_| true);
+        let rows = list.as_array().unwrap().iter();
+        rows.map(|a| {
+            format!(
+                "{} {}",
+                a["name"].as_str().unwrap(),
+                a["state"].as_str().unwrap()
+            )
+        })
+        .collect()
+    };
+    let rest = [
+        "Codex subscription ready",
+        "This computer ready",
+        "attic unchecked",
+        "shed offline",
+        "Grok subscription off",
+    ];
+    // A worker that is off is small and last, unless its account has a number.
+    assert_eq!(
+        states(&[]),
+        [&["Claude subscription ready"][..], &rest].concat()
+    );
+    assert_eq!(
+        states(&["claude"]),
+        [&["Claude subscription signed_out"][..], &rest].concat()
+    );
+
+    l.cooldowns.insert("claude".into(), NOW + 300);
+    let paused = accounts(&p, &l, NOW);
+    let claude = one(&paused, "Claude subscription");
+    assert_eq!(
+        (&claude["state"], &claude["paused_until"]),
+        (&json!("paused"), &json!(NOW + 300))
+    );
+}
+
+#[test]
+fn what_was_never_read_comes_last_and_says_what_helps() {
+    let mut glm = worker("glm", "glm");
+    glm["env"] = json!(["HOME", "ZAI_CODING_PLAN_KEY"]);
+    glm["disabled"] = json!(true);
+    let mut anthropic = worker("anthropic", "anthropic");
+    anthropic["env"] = json!(["ANTHROPIC_API_KEY"]);
+    let p = pool(json!({
+        "windows":observed(&["codex-primary","google-week","grok-week","duet-week","glm-week",
+            "openai-grant","anthropic-grant","kimi-week"]),
+        "groups":{
+            "codex":{"billing":"subscription","windows":["codex-primary"]},
+            "agy":{"billing":"subscription","windows":["google-week"]},
+            "grok":{"billing":"subscription","limit":50},
+            "glm":{"billing":"subscription","windows":["glm-week"]},
+            "anthropic":{"billing":"credit","windows":["anthropic-grant"]},
+            "here":{"billing":"local"},"attic":{"billing":"local"}
+        },
+        "resources":{"codex":worker("codex","codex"),"agy":worker("agy","agy"),"grok":worker("grok","grok"),
+            "glm":glm,"anthropic":anthropic,"local":worker("here","local"),
+            "old":{"group":"attic","command":["work"],"units":1,"context_bytes":4096,"disabled":true}},
+        "collectors":{"agy":{"command":["read"],"windows":["google-week"]}}
+    }));
+    let mut l = Ledger::default();
+    read(&mut l, &p, "codex-primary", 70, NOW + DAY, NOW);
+    read(&mut l, &p, "anthropic-grant", 60, NOW + DAY, NOW);
+    let usage = meter::snapshot(&p, &l, NOW, Default::default()).unwrap();
+    let rows = |has: &[&str]| -> Vec<String> {
+        let has = |key: &str| has.contains(&key);
+        let list = list(&p, &l, &usage, &Default::default(), &Value::Null, &has);
+        let text = |value: &Value| value.as_str().unwrap_or("-").to_owned();
+        let rows = list.as_array().unwrap().iter();
+        rows.map(|a| {
+            [&a["name"], &a["state"], &a["fix"], &a["needs_key"]]
+                .map(text)
+                .join(" | ")
+        })
+        .collect()
+    };
+    // A count of Spool is no reading of the plan, and a computer that is off is no account.
+    let unread = [
+        "Antigravity | unread | refresh | -",
+        "Grok subscription | unread | page | -",
+    ];
+    let others = [
+        "Kimi | unread | program | -",
+        "Claude Duet | unread | offers | -",
+        "OpenAI organization | unread | page | -",
+    ];
+    assert_eq!(
+        rows(&[]),
+        [
+            &[
+                "Codex subscription | ready | - | -",
+                "Anthropic organization | needs_key | key | ANTHROPIC_API_KEY",
+                "This computer | unchecked | - | -",
+            ][..],
+            &unread,
+            &["GLM Lite | needs_key | key | ZAI_CODING_PLAN_KEY"],
+            &others,
+        ]
+        .concat()
+    );
+    let ready = rows(&["ANTHROPIC_API_KEY", "ZAI_CODING_PLAN_KEY"]);
+    assert_eq!(ready[1], "Anthropic organization | ready | - | -");
+    assert_eq!(ready[5], "GLM Lite | off | turn_on | -");
+    let list = accounts(&p, &l, NOW);
+    let last = |name| &one(&list, name)["never_read"];
+    assert_eq!(last("Grok subscription"), true);
+    assert!(last("Codex subscription").is_null());
+}
