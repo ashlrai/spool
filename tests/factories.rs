@@ -328,7 +328,11 @@ fn a_bad_name_written_down_is_never_said() {
         .unwrap()
         .path();
     let pool = dir.join("pool.json");
-    fs::write(&record, json!({"pool":pool,"name":"a\u{1b}[2Jb"}).to_string()).unwrap();
+    fs::write(
+        &record,
+        json!({"pool":pool,"name":"a\u{1b}[2Jb"}).to_string(),
+    )
+    .unwrap();
     assert_eq!(here.list()[0]["name"], "steady");
 }
 
