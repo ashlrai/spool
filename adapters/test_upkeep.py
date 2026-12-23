@@ -939,6 +939,22 @@ class UpkeepTests(unittest.TestCase):
                     with self.assertRaisesRegex(u.Refusal, "unsupported_package"):
                         u.validate_zip(archive, "Claude.app")
 
+    def test_validate_zip_checks_link_ancestors_without_building_paths(self):
+        import zipfile
+
+        archive = self.root / "payload"
+        with zipfile.ZipFile(archive, "w") as z:
+            link = zipfile.ZipInfo("Claude.app/Contents/link")
+            link.external_attr = 0o120777 << 16
+            z.writestr(link, "inside")
+            for i in range(50):
+                file = zipfile.ZipInfo(f"Claude.app/Contents/Resources/file-{i}")
+                file.external_attr = 0o100644 << 16
+                z.writestr(file, b"data")
+        with patch.object(u, "Path", wraps=Path) as path:
+            u.validate_zip(archive, "Claude.app")
+        self.assertEqual(path.call_count, 0)
+
     def test_grok_dmg_reads_only_its_private_mount_and_always_detaches(self):
         stage = self.root / "stage"
         stage.mkdir()
