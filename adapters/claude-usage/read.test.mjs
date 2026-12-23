@@ -176,6 +176,16 @@ test("without a full HOME or PATH it says what is missing instead of blaming Cla
     assert.match(out.reason, /pool\.json/);
     assert.ok(!out.reason.includes("relative"));
   }
+
+  const fileHome = join(root, "file-home");
+  writeFileSync(fileHome, "");
+  for (const home of [join(root, "missing-home"), fileHome]) {
+    const out = why({ HOME: home, USERPROFILE: undefined });
+    assert.equal(out.version, 1);
+    assert.match(out.reason, /does not name an existing folder/);
+    assert.match(out.reason, /pool\.json/);
+    assert.ok(!out.reason.includes(root));
+  }
   for (const patch of [{ PATH: undefined }, { PATH: "" }]) {
     assert.deepEqual(why(patch), {
       version: 1, reason: "Could not start claude. Check that it is installed and on PATH.",
