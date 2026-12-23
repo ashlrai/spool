@@ -322,6 +322,25 @@ if (root / "fault").read_text() == "uncertain":
     }
 }
 
+#[test]
+fn a_changed_grant_cannot_spend_and_one_from_an_older_spool_still_can() {
+    let d = Example::new();
+    let added = d.run(SCAN)["added"].take();
+    let file =
+        |n: usize, name: &str| format!(".spool/queue/jobs/{}/{name}", added[n].as_str().unwrap());
+    d.edit(&file(0, "grant.json"), |g| {
+        g["target"] = json!("0".repeat(64))
+    });
+    // Its receipt does not know the digest of its grant yet.
+    d.edit(&file(1, "receipt.json"), |r| {
+        r.as_object_mut().unwrap().remove("grant_sha256").unwrap();
+    });
+    let report = d.run(&["work"]);
+    assert_eq!(report["counts"], json!({"held":1,"verified":1}));
+    assert_eq!(report["units"], 1);
+    d.invoke(SCAN, 2);
+}
+
 #[track_caller]
 fn wait_until(ready: impl Fn() -> bool) {
     let start = Instant::now();
