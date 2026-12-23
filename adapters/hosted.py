@@ -50,8 +50,12 @@ def codex_log(job):
     return Path(job["folder"], job["job"] + ".jsonl")
 
 
-def codex_events(path):
-    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+def codex_events(path, most=None):
+    with path.open("rb") as log:
+        if most:
+            log.seek(max(0, os.fstat(log.fileno()).st_size - most))
+        text = log.read().decode("utf-8", "replace")
+    for line in text.splitlines():
         try:
             event = json.loads(line)
         except ValueError:
@@ -92,7 +96,8 @@ def codex_start(args, job):
 
 
 def codex_look(args, job):
-    said = {event.get("type") for event in codex_events(codex_log(job))}
+    # How a turn ended is said last, so a long log need not be read again at every look.
+    said = {event.get("type") for event in codex_events(codex_log(job), 1 << 16)}
     return dict(state="ended" if said & {"turn.completed", "turn.failed"} else "working")
 
 
