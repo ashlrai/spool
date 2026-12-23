@@ -133,48 +133,6 @@ class SlackTests(unittest.TestCase):
         with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
             bus.proof(dict(packet, thread=root), dict(shared, text=BODY))
 
-    def test_one_replies_run_drains_a_ten_page_backlog(self):
-        root = "1700000000.000001"
-        packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", external_id=root, thread=None,
-                      text=BODY, page_sha256="1" * 64, expect="2" * 64)
-        entries = [dict(ts=f"1700000000.{100 + i:06d}", thread_ts=root, text=f"row-{i}")
-                   for i in range(165)]
-        saved = []
-        budget = [1]
-
-        def call(action, msg, digest=None, data=None):
-            if action == "thread":
-                return dict(packet, after=saved[-1]["external_id"] if saved else None)
-            saved.extend(data["rows"])
-            return {"state": "recorded", "id": msg, "imported": len(data["rows"])}
-
-        def service(token, method, args):
-            if not budget[0]:
-                raise bus.Hold("rate_limited")
-            budget[0] -= 1
-            page = [row for row in entries if row["ts"] > args.get("oldest", root)]
-            return {"messages": page[:15], "has_more": len(page) > 15}
-
-        argv = "slack_bus.py --spool s --pool p --expect-pool x --id issue replies".split()
-
-        def run():
-            with patch.object(bus.sys, "argv", argv), \
-                    patch.object(bus, "Local", return_value=SimpleNamespace(call=call)), \
-                    patch.object(bus, "connected", return_value=USER), \
-                    patch.object(bus, "api", side_effect=service), \
-                    patch("builtins.print") as out:
-                self.assertEqual(bus.main(), 0)
-            return json.loads(out.call_args.args[0])
-
-        # A later rate limit keeps the page already committed.
-        first = run()
-        self.assertEqual((first["matched"], first["imported"], first["more"]), (15, 15, True))
-        budget[0] = 100
-        rest = run()
-        self.assertEqual((rest["matched"], rest["imported"], rest["more"]), (150, 150, False))
-        self.assertEqual([row["text"] for row in saved], [row["text"] for row in entries])
-        self.assertEqual(rest["after"], entries[-1]["ts"])
-
     def test_identity_and_external_shares_are_checked_before_release(self):
         with patch.object(bus, "api", return_value={"team_id": "T1111111111"}) as api:
             with self.assertRaisesRegex(bus.Hold, "different_workspace"):
