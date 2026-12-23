@@ -572,6 +572,14 @@ class ChatTests(unittest.TestCase):
             self.trouble("offline", lambda: list(box.read()))
         self.assertEqual(mail.left, 1)
 
+    def test_idle_mail_polls_do_not_search_when_uidnext_has_not_moved(self):
+        box = chat.Email(dict(EMAIL, cursor="8:40"))
+        mail = self.mailbox(8, 41, {})
+        with patch.object(box, "inbox", return_value=mail):
+            for _ in range(3):
+                self.assertEqual(list(box.read()), [])
+        self.assertEqual(len(mail.searches), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

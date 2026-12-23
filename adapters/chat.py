@@ -469,7 +469,7 @@ class Email:
             # everything already in it is in the past.
             self.after = max(0, nxt - 1)
         self.validity = validity
-        return changed
+        return changed, nxt
 
     def fetch(self, box, uid):
         try:
@@ -485,8 +485,11 @@ class Email:
         try:
             # Store the generation even when nothing new arrived, or a later
             # rebuild looks like a cursor that never had one.
-            if self.sync(box):
+            changed, nxt = self.sync(box)
+            if changed:
                 yield dict(event="cursor", cursor=self.position())
+            if not changed and nxt <= self.after + 1:
+                return
             status, found = box.uid(
                 "SEARCH", None, "UID", f"{self.after + 1}:*", "TO", f'"{self.tagged}"'
             )
