@@ -2286,3 +2286,16 @@ fn cached_inventory_never_follows_a_symlink_to_another_file() {
     assert_eq!(local["fresh"], false);
     assert_eq!(local["providers"]["devin"]["state"], "unknown");
 }
+
+#[cfg(unix)]
+#[test]
+fn machine_history_never_follows_a_symlink_to_another_file() {
+    let p = Pool::new();
+    let target = p.root().join("outside.json");
+    let history = json!({"machines":{"local":{"trend":[sample(p.now)],"scan_failed":false}}});
+    write(&target, history.to_string());
+    let path = p.cache("compute", "local");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&target, &path).unwrap();
+    p.reject(&["compute"], "invalid machine history");
+}
