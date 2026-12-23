@@ -1,6 +1,6 @@
-import { useState } from 'react'
 import { ArrowRight, Clock3, Gauge, RotateCw, TicketCheck } from 'lucide-react'
 import { BenefitStat, NeedAccess } from './Benefit'
+import { useLasting } from './lasting'
 import { Analytics, type AnalyticsReport } from './Analytics'
 import { Compute, type ComputeReport } from './Compute'
 import { Connections, type ConnectionReport } from './Connections'
@@ -12,6 +12,7 @@ import { GrokUsage } from './GrokUsage'
 import { GrantUsage } from './GrantUsage'
 import { mac, MacAccess, readable } from './MacAccess'
 import { absolute, duration, elapsed, percent, views } from './model'
+import { Itself } from './Renewal'
 import { ResourceName } from './ui'
 import type { Operation, TraceSummary } from './types'
 import { useReport, type Report } from './useReport'
@@ -25,7 +26,7 @@ function Failure({error}:{error:string}){
 }
 
 export function FleetView({app}:Props){
-  const [days,setDays]=useState(7)
+  const [days,setDays]=useLasting('days',7)
   const {page}=app
   const monitoring=!!app.session?.access.monitorCompute
   const counts=page==='analytics'||page==='spend'
@@ -33,7 +34,8 @@ export function FleetView({app}:Props){
   const report=useReport<AnalyticsReport|ComputeReport|ConnectionReport>(app,op,
     page==='compute'?10000:counts&&app.snapshot?.queue.consumer_active?12000:0)
   const spent=useReport<TraceSummary>(app,page==='analytics'?{op:'traceSummary',days}:null,app.snapshot?.queue.consumer_active?60000:0)
-  if(!app.session?.access.trusted)return <div className="view"><h1>{views[page]}</h1><NeedAccess app={app}/></div>
+  if(!app.session?.access.trusted)return <div className="view">
+    {page==='updates'&&app.spool?<Itself app={app} spool={app.spool}/>:<h1>{views[page]}</h1>}<NeedAccess app={app}/></div>
   const shared={snapshot:app.snapshot!,busy:report.busy,onWorker:(id:string)=>app.open({type:'agent',id}),onSettings:()=>app.open({type:'access'})}
   return <>
     <Failure error={report.error||spent.error}/>
@@ -109,7 +111,7 @@ function Offers({app}:Props){
 }
 
 export function UsageView({app}:Props){
-  const [chosen,setTab]=useState(app.query),{grok,grants}=readable(app)
+  const [chosen,setTab]=useLasting('usage.tab',app.query),{grok,grants}=readable(app)
   const choices=['Allowances',...(app.snapshot!.windows['claude-week']?['Offers']:[]),...(grok?['Grok']:[]),...(grants?['Grants']:[])]
   const tab=choices.includes(chosen)?chosen:'Allowances'
   return <Usage app={app} show={tab==='Allowances'} showRefresh={tab==='Allowances'}>

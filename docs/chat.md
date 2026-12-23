@@ -40,7 +40,7 @@ that you have read](bus.md#send-through-imessage).
 
 | Message | What happens |
 | --- | --- |
-| `status`, `jobs`, `usage`, `news` | Who works on what, the latest jobs, what is left, what is new in your [tools](news.md) |
+| `status`, `jobs`, `usage`, `news` | Who works on what, the latest jobs, what is left and what the last 24 hours [cost](analytics.md#see-what-it-costs), what is new in your [tools](news.md) |
 | `run`, `run 4h` | Work until the queue is empty, or for some hours. Needs `--start` |
 | `pause`, `resume`, `stop` | Start nothing new, go on, or stop after the current step |
 | `note JOB your text` | The next agent on that job reads it |

@@ -29,6 +29,22 @@ behind a `local` worker that way, because the pool does not say which one it is.
 The first check goes back two weeks, or two entries where a page has no dates. Later ones
 show only what is new. Betas, nightly builds and release candidates are left out.
 
+## Check npm dependencies
+
+```sh
+spool news advisories path/to/package-lock.json
+```
+
+This sends the names and exact locked versions of npm registry dependencies in a
+version 2 or 3 lockfile to [OSV](https://osv.dev/). It needs no account, pool or
+worker and does not install dependencies or run project code. Only scan projects
+whose dependency names and versions you are allowed to share.
+
+The report lists matching advisory IDs, the number of distinct versions checked
+and the number of lockfile entries skipped, such as local links or dependencies
+from other registries. A match means the version is affected, not that your code
+reaches the vulnerable behavior. The command does not change files or queue a repair.
+
 ## Have it read for you
 
 ```sh

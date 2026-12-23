@@ -3,6 +3,7 @@ import {
   ArrowUpRight, Cable, ChevronDown, ChevronRight, CircleAlert, CodeXml,
   Download, Layers3, Plug, Puzzle, RefreshCw, Search, X, type LucideIcon,
 } from 'lucide-react'
+import { useLasting } from './lasting'
 import { Brand, brandKey } from './brands'
 import { hostName, nameOf } from './names'
 import { readable } from './MacAccess'
@@ -166,7 +167,7 @@ function Result({row}:{row:Entry}) {
 function Listings({nodes,snapshot,found,filtered,onWorker}:Pick<Props,'snapshot'|'onWorker'> & {
   nodes:Node[]; found:Entry[][]; filtered:boolean
 }) {
-  const [limit,setLimit]=useState(perPage)
+  const [limit,setLimit]=useLasting('connections.limit',perPage)
   const [selected,setSelected]=useState<string|null>(null)
   const rows=useMemo(()=>nodes.flatMap(n=>n.entries),[nodes])
   const current=selected?rows.find(row=>row.key===selected):null
@@ -267,8 +268,8 @@ function Inspector({row,rows,snapshot,select,close,onWorker}:InspectorProps) {
 }
 
 export function Connections({app,data,snapshot,busy,onRefresh,onWorker,onUpdates}:Props & {app:App}) {
-  const [tab,setTab]=useState<'tools'|'access'|'models'>('tools')
-  const [filters,setFilters]=useState<Filters>(initial)
+  const [tab,setTab]=useLasting<'tools'|'access'|'models'>('connections.tab','tools')
+  const [filters,setFilters]=useLasting<Filters>('connections.filters',initial)
   // These two tell their own tools what they offer, and what it costs.
   const makers=['devin','grok'].filter(id=>[...Object.values(snapshot.workers),...Object.values(snapshot.disabled_workers)].some(w=>w.provider===id))
   const lists=useReport<ProviderReport>(app,tab==='models'?{op:'providers',refresh:false}:null)

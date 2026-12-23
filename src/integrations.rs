@@ -75,6 +75,7 @@ fn sdk(id: &str) -> bool {
             | "claude-agent"
             | "gemini"
             | "mcp"
+            | "meta"
             | "ollama"
             | "openai"
             | "openai-agents"
@@ -154,6 +155,7 @@ pub(crate) fn adapter<'a>(r: &'a Resource, billing: &str) -> (&'static str, Opti
         Some("openai") => ("api", Some("openai")),
         Some("anthropic") => ("api", Some("anthropic")),
         Some("xai") => ("api", Some("xai")),
+        Some("meta") => ("api", Some("meta")),
         Some("codex") => ("cli", Some("codex")),
         Some("grok") => ("cli", Some("grok")),
         Some("glm") => ("cli", Some("glm")),

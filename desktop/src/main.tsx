@@ -1,4 +1,4 @@
-import { memo, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
+import { memo, useEffect, useLayoutEffect, useRef, type CSSProperties } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Activity, ArrowRight, Boxes, ChartNoAxesCombined, ChevronDown, ChevronsUpDown, CircleCheck, CircleHelp, FolderOpen, GitFork, House, Layers3, ListTodo, Moon, PanelLeft, PanelRight, Play, Plus, RefreshCw, Search, Settings2, SlidersHorizontal, Smartphone, Square, Sun, X, type LucideIcon } from 'lucide-react'
 import { displayName, elapsed, failing, nextStatus, running, views } from './model'
@@ -17,7 +17,9 @@ import { Customize } from './Customize'
 import { numbered, placeOf, places, tabsOf, useLayout, type LayoutState, type Place } from './layout'
 import { Mode } from './Mode'
 import { asks } from './Inbox'
+import { useLasting, stood } from './lasting'
 import { Pool } from './Pool'
+import { RenewalLine } from './Renewal'
 import { Dot, IconButton, Kbd, Mark, Spin, Workers } from './ui'
 import './style.css'
 // These views change the base, so they come after it.
@@ -151,7 +153,7 @@ function useLeft(now:number){
 function Desktop(){
   const app=useSpool()
   const state=useLayout(),left=useLeft(app.now)
-  const [editing,setEditing]=useState(false)
+  const [editing,setEditing]=useLasting('customize',false)
   const customize=()=>setEditing(true)
   const stopEditing=()=>{setEditing(false);document.getElementById('customize')?.focus()}
   // In a small window it lies over the page, so the focus goes into it and back to its button.
@@ -196,7 +198,7 @@ function Desktop(){
         <div className="workbench"><Topbar app={app} state={state} leader={app.panel?hideLeader:showLeader}/>
           <Notices app={app}/>
           <Tabs app={app} state={state}/>
-          <main ref={main}><View app={app} state={state} left={left} customize={customize}/></main>
+          <main ref={main}><RenewalLine app={app}/><View app={app} state={state} left={left} customize={customize}/></main>
         </div>
         {app.panel&&<><button className="panelBackdrop" aria-label="Dismiss leader" onClick={hideLeader}/><Leader key={app.session.token} app={app} state={state} close={hideLeader}/></>}
         {editing&&<Customize app={app} state={state} close={stopEditing}/>}
@@ -208,4 +210,8 @@ function Desktop(){
   </Workers.Provider>
 }
 
-createRoot(document.getElementById('root')!).render(<Desktop/>)
+createRoot(document.getElementById('root')!,{onUncaughtError:error=>{
+  console.error(error)
+  // What an older version kept may not fit this one. A reload starts without it.
+  if(stood)location.reload()
+}}).render(<Desktop/>)
