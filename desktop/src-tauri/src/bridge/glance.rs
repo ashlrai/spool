@@ -483,8 +483,8 @@ mod tests {
             rows,
             [
                 "Running",
-                "improve-main-mean-1 · Claude · Cloud · 10m",
-                "a_job · Codex · 1m",
+                "improve-main-mean-1, Claude Cloud, 10m",
+                "a_job, Codex, 1m",
             ]
         );
     }
