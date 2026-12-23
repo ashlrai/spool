@@ -28,6 +28,7 @@ REFUSALS = {
     "invalid": "correct its JSON or version, then restart watch",
     "trusted_input_changed": "review or revert the change, then restart watch",
     "invalid_reply": "point --spool at a compatible spool executable, then restart watch",
+    "not_executable": "make it executable or point --spool at a spool executable, then restart watch",
 }
 
 
@@ -293,6 +294,8 @@ def main():
         cli.error("interval")
     pins = Pins()
     app.spool, app.pool = pins.pin(app.spool, "spool"), pins.pin(app.pool, "pool")
+    if not os.access(app.spool, os.X_OK):
+        raise Refused("not_executable", "spool")
     seen = {}
     missions = [Mission(path, pins, seen) for path in app.mission]
     if len({m.path for m in missions}) != len(missions):
