@@ -529,6 +529,21 @@ class SourceTests(unittest.TestCase):
         self.assertFalse(self.output.exists())
         self.assertEqual(list(self.root.glob("output.*.tmp")), [])
 
+    @unittest.skipIf(sys.version_info < (3, 11), "development builds require Python 3.11")
+    def test_a_full_disk_during_checkout_is_reported_as_a_failed_build(self):
+        self.source.write_bytes(Builder.pack(self.files, TAG, SHA))
+        opening = Path.open
+
+        def full_disk(file, *args, **kwargs):
+            if file.name == "main.rs" and "xb" in args:
+                raise OSError(28, "No space left on device")
+            return opening(file, *args, **kwargs)
+
+        with patch.object(source.sys, "platform", "darwin"), patch.object(Path, "open", full_disk), \
+                self.assertRaisesRegex(Stop, "source_build_failed"):
+            Builder.build(self.root, self.source, {"sha": SHA, "tag": TAG}, self.output)
+        self.assertFalse(self.output.exists())
+
     @unittest.skipUnless(os.name == "posix", "process groups")
     def test_an_interrupted_build_does_not_leave_its_command_running(self):
         children = []
