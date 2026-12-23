@@ -75,6 +75,8 @@ img {display: block; max-width: 100%; height: auto}
 .actions {display: flex; flex-wrap: wrap; align-items: center; gap: 14px 26px}
 .actions a {white-space: nowrap}
 .quiet {font-weight: 600; font-size: 17px}
+.proven svg {display: inline-block; margin-right: 10px; vertical-align: -.2em; fill: none; stroke: var(--dye); stroke-width: 3.5; stroke-linecap: round; stroke-linejoin: round}
+.proven circle {fill: var(--dye); stroke: none}
 .key {display: flex; flex-wrap: wrap; gap: 8px 22px; margin: 0; padding: 0; color: var(--soft); font-size: 15px; list-style: none}
 .key li {display: flex; align-items: center; gap: 9px}
 .key i {width: 26px; height: 12px; border: 1.5px solid var(--dye); border-radius: 6px; background: var(--dye)}
