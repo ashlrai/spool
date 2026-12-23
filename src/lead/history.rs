@@ -49,7 +49,10 @@ pub(super) fn verify_completion(r: &Record, dir: &Path, s: &Snapshot) -> Result<
 
 // A leftover lock file alone says nothing about liveness.
 fn idle(dir: &Path) -> Result<bool> {
-    let file = File::open(dir.join("lock"))?;
+    let path = dir.join("lock");
+    // A link would lock, and report on, a file outside this turn.
+    ensure!(path.symlink_metadata()?.is_file(), "invalid leader lock");
+    let file = File::open(path)?;
     match file.try_lock_shared() {
         Err(fs::TryLockError::WouldBlock) => Ok(false),
         Err(fs::TryLockError::Error(err)) => Err(err.into()),

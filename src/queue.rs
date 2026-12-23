@@ -1089,9 +1089,14 @@ pub(crate) fn activity(
     let mut units = 0_u64;
     let mut other_pending = 0;
     let mut last_verified = None;
+    let mut last_finished = None;
     let mut all_counts = Map::<usize>::new();
     let mut jobs = Vec::new();
     for e in entries {
+        // A person cancels a job or gives it up, so that is no work of a factory.
+        if let Status::Verified | Status::AlreadyPassing | Status::Failed = e.status {
+            last_finished = last_finished.max(Some(e.updated_at));
+        }
         let row = if include_jobs || e.in_hand(ledger) {
             q.view(&e, ledger, active)?
         } else {
@@ -1120,6 +1125,7 @@ pub(crate) fn activity(
         "counts":counts, "all_counts":all_counts, "units":units, "paused":q.paused()?, "consumer_active":active,
         "kept":crate::service::kept_queue(state, q.stop_generation()?),
         "stopping":active && q.stopping()?, "ready_plans":plans.len(), "last_verified_at":last_verified,
+        "last_finished_at":last_finished,
         "other_pool_pending":other_pending + skipped.len(), "unreadable":unreadable.len()
     });
     q.computers(active, &mut report);

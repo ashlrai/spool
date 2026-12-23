@@ -598,6 +598,29 @@ fn oversized_feedback_skips_unusable_team_before_spending_or_waiting() {
 }
 
 #[test]
+fn a_job_that_fits_no_agent_says_what_to_change() {
+    let mut f = Fixture::new();
+    f.mission["allow_resources"] = json!(["review", "primary", "backup"]);
+    // The plan fits. The approved hint does not.
+    for writer in ["primary", "backup"] {
+        f.pool["resources"][writer]["context_bytes"] = json!(158);
+    }
+    assert_eq!(f.run(1)["status"], "failed");
+    let detail = event(&f, "live", "context_exhausted");
+    let why = detail["why"].as_str().unwrap();
+    for part in ["no agent left has room", "context_bytes", "new job"] {
+        assert!(why.contains(part), "{why}");
+    }
+
+    // Doing what it says is enough.
+    f.pool["resources"]["backup"]["context_bytes"] = json!(8192);
+    fs::write(f.dir.path().join("backup"), "solo").unwrap();
+    let args = ["run", "mission.json", "--id", "new", "--live", "--all-in"];
+    assert_eq!(f.cli(&args, 0)["status"], "verified");
+    assert_eq!(f.calls(), "backup\n");
+}
+
+#[test]
 fn a_context_compatible_writer_on_cooldown_still_allows_resume() {
     let mut f = Fixture::new();
     f.add_long_review();

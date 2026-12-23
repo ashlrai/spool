@@ -348,6 +348,19 @@ print(commands[tuple(sys.argv[2:])])
             self.output.unlink()
             self.assertTrue(self.invoke(check + ["--out", self.output])["exported"])
 
+    def test_missing_result_directory_is_named_before_any_request(self):
+        _, launch, check = self.params()
+        path = self.root / "results" / "out.json"
+        with patch("grok.exchange", side_effect=self.provider):
+            self.invoke(launch)
+            before = len(self.calls)
+            report = self.invoke(check + ["--out", path], 1)
+            self.assertEqual(report["state"], "output_directory_missing")
+            self.assertEqual(len(self.calls), before)
+            path.parent.mkdir()
+            self.assertTrue(self.invoke(check + ["--out", path])["exported"])
+            self.assertEqual(json.loads(path.read_bytes()), CASE)
+
     def test_result_never_becomes_the_receipt_of_another_job(self):
         _, launch, check = self.params()
         other, launch_other, _ = self.params([*MISSION[:-1], "alias-4"])

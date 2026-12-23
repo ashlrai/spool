@@ -117,6 +117,8 @@ class Mission:
         root = self.path.parent / spec["root"]
         self.root = pins.roots[root] = locate(root, "source_root")
         require(self.root.is_relative_to(self.path.parent))
+        if not self.root.is_dir():
+            raise Missing("source_root")
         checks = spec.get("verify_files", [])
         require(isinstance(checks, list))
         for check in checks:

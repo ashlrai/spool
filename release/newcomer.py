@@ -280,8 +280,12 @@ def main(argv):
     options = parser.parse_args(argv)
     if options.command == "report":
         return report(options.folder)
-    newest = need("gh", "api", f"repos/{REPO}/releases/latest", "--jq", ".tag_name")
-    failed = attempt(Person(*SYSTEMS[options.system]), newest)
+    try:
+        newest = need("gh", "api", f"repos/{REPO}/releases/latest", "--jq", ".tag_name")
+        failed = attempt(Person(*SYSTEMS[options.system]), newest)
+    except RuntimeError as error:
+        # Without this, the issue could not say why there is no result.
+        failed = {"result": str(error)}
     Path("result.json").write_text(json.dumps({"system": options.system, "failed": failed}), encoding="utf-8")
     return "It fails: " + ", ".join(failed) if failed else None
 

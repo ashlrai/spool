@@ -6,7 +6,7 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSyn
 import { join } from 'node:path'
 import { createServer, type AddressInfo } from 'node:net'
 import { soon } from './app'
-import { createFleet, dieDuringCall, engine, nativeBridge, test } from './native'
+import { createFleet, dieDuringCall, engine, nativeBridge, neighbour, test } from './native'
 
 // The page a phone loads is served by the engine itself, so these run against
 // the real server with no desktop app involved.
@@ -14,7 +14,8 @@ const shot=(page:Page,name:string)=>process.env.SPOOL_TEST_SHOTS?
   page.screenshot({path:join(process.env.SPOOL_TEST_SHOTS,name+'.png')}):Promise.resolve()
 
 async function serve(root:string,...flags:string[]){
-  const child:ChildProcess=spawn(engine,['remote','serve','--port','0','--attached',...flags],{cwd:root,stdio:['pipe','pipe','inherit']})
+  const child:ChildProcess=spawn(engine,['remote','serve','--port','0','--attached',...flags],{cwd:root,stdio:['pipe','pipe','inherit'],
+    env:{...process.env,XDG_CONFIG_HOME:join(root,'..','config')}})
   const line=await new Promise<string>((ok,no)=>{createInterface({input:child.stdout!}).once('line',ok);child.once('exit',()=>no(Error('server ended')))})
   return {address:JSON.parse(line).address as string,async stop(){const gone=new Promise(r=>child.once('exit',r));child.stdin!.end();await gone}}
 }
@@ -267,6 +268,20 @@ test('a phone pairs from a link, steers a running job and stops the shift',async
   native.cli('remote','revoke','--all')
   await soon(page,expect=>expect(page.getByRole('heading',{name:'Pair with Spool'})).toBeVisible())
   await expect(page.getByRole('alert')).toContainText('no longer paired')
+  await close();await server.stop()
+})
+
+test('the first page says that another factory works while this one rests',async({browser,native})=>{
+  createFleet(native.root)
+  const server=await serve(native.root),{page,close}=await phone(browser)
+  await paired(page,server.address,native)
+  await expect(page.getByRole('heading',{name:'Nothing running'})).toBeVisible()
+  const done=await neighbour(native,'night').work()
+  const line=page.getByText('The factory in night is working: 1 job running. Open it in Spool on your computer.')
+  await soon(page,expect=>expect(line).toBeVisible())
+  await shot(page,'phone-elsewhere')
+  await done()
+  await soon(page,expect=>expect(line).toHaveCount(0))
   await close();await server.stop()
 })
 

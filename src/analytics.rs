@@ -574,13 +574,15 @@ impl Report {
 // The actual reporting window always uses dispatch times from the events.
 fn scan(report: &mut Report, pool: &Pool, state: &Path) -> Result<()> {
     let runs = state.join("runs");
+    // Looking up runs needs access to the state directory, not to runs itself,
+    // so a failed lookup names the state directory.
     for dir in [state, &runs] {
         match dir.symlink_metadata() {
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             meta => ensure!(
                 meta.with_context(|| format!(
                     "could not read {}. Check its permissions, then retry",
-                    dir.display()
+                    state.display()
                 ))?
                 .is_dir(),
                 "{} is not a directory. Move it, or replace a link with its target, then retry",

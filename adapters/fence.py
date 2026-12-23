@@ -202,7 +202,12 @@ class Call:
         self.request, self.seconds, self.ends = request, seconds, time.monotonic() + seconds
         self.size, self.kept = 0, b""
         self.output, theirs = os.pipe()  # One for all it says, in the order it was said.
-        self.pid = os.fork()
+        try:
+            self.pid = os.fork()
+        except OSError:
+            os.close(self.output)
+            os.close(theirs)
+            raise
         if not self.pid:
             try:
                 for stream, file in enumerate((os.open(os.devnull, os.O_RDONLY), theirs, theirs)):
@@ -266,10 +271,14 @@ def serve(folders, room):
         elif method == "tools/call":
             words = given.get("arguments") or {}
             command, seconds = words.get("command"), words.get("seconds", 120)
+            text = "Follow the schema of the tool."
             if given.get("name") == "run" and isinstance(command, str) and isinstance(seconds, (int, float)) and 1 <= seconds <= LONGEST:
-                calls.append(Call(frame["id"], folders, room, command, seconds))
-                return
-            result = {"content": [{"type": "text", "text": "Follow the schema of the tool."}], "isError": True}
+                try:
+                    calls.append(Call(frame["id"], folders, room, command, seconds))
+                    return
+                except OSError as error:  # No process or open file is left. The other calls go on.
+                    text = f"The command did not start: {error}"
+            result = {"content": [{"type": "text", "text": text}], "isError": True}
         else:
             say(frame["id"], error={"code": -32601, "message": "Method not found"})
             return

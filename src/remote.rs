@@ -9,7 +9,7 @@ mod chat;
 mod http;
 
 use crate::{
-    Permissions, activity, compute, fleet, overview,
+    Permissions, activity, compute, factories, fleet, overview,
     queue::{self, improve},
     show::pick,
     spec::{self, Pool, identifier},
@@ -579,8 +579,12 @@ fn serve(options: Serve, state: &Path, pool: &Path) -> Result<Value> {
     let _one = lock(&state.join("remote-serve.lock")).context("already serving this factory")?;
     // Loopback only. Reaching it from anywhere else takes a private network
     // that the operator set up themself.
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, options.port))
-        .with_context(|| format!("port {} is in use", options.port))?;
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, options.port)).with_context(|| {
+        format!(
+            "port {} is in use. Pass another --port, and the same one to pair and connect",
+            options.port
+        )
+    })?;
     let port = listener.local_addr()?.port();
     let attached = options.attached;
     let server = Arc::new(Server {
@@ -985,13 +989,9 @@ impl Server {
             row["trouble"] = json!(ship["why"].is_string());
             row
         });
-        let name = self
-            .pool
-            .parent()
-            .and_then(Path::file_name)
-            .map(|n| n.to_string_lossy());
+        let (name, elsewhere) = factories::beside(&self.pool);
         Ok(json!({
-            "version":1, "as_of":report["as_of"], "name":name,
+            "version":1, "as_of":report["as_of"], "name":name, "elsewhere":elsewhere,
             "queue":pick(queue, &["counts","units","paused","stopping","consumer_active","awake","storage"]),
             "jobs":jobs, "allowances":allowances, "runs":live["runs"],
             "workers":rows("workers", &["group","billing","kind","provider","windows","peer","signed_out"]),

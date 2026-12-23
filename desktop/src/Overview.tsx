@@ -47,8 +47,9 @@ export function Home({app,left,panels,customize}:{app:App;left:number;panels:Pan
     allowances:<section><div className="sectionHead"><h2>Resource pool</h2><More page="usage" app={app}/></div>
       <SpoolRack s={s} now={app.now}/></section>,
     work:<section><div className="sectionHead"><h2>Recent work</h2><More page="queue" app={app}/></div>
-      {/* What an agent has right now stands above, under Working now. */}
-      <JobList app={app} jobs={recent(currentJobs(s)).filter(j=>!busy||!j.calling).slice(0,5)}/></section>,
+      {/* What an agent has right now stands above, under Working now.
+          What was done stays here when the pool file changes, as the counts above do. */}
+      <JobList app={app} jobs={recent(s.queue.jobs).filter(j=>!busy||!j.calling).slice(0,5)}/></section>,
   }
   return <div className="view">
     <div className="intro hero">
@@ -58,7 +59,7 @@ export function Home({app,left,panels,customize}:{app:App;left:number;panels:Pan
         <Summary app={app} left={left}/></div>
       <Loop app={app} agents={agents}/>
     </div>
-    {!app.session?.access.trusted&&<button className="noticeRow" onClick={()=>app.open({type:'access'})}>These are saved results. Review access to run agents or check usage.</button>}
+    {!app.session?.access.trusted&&!app.session?.changed&&<button className="noticeRow" onClick={()=>app.open({type:'access'})}>You can only look at this factory until you trust its pool file. Review access to run agents or check usage.</button>}
     {needs.length>0&&<div className="needs">{needs.map(([text,go])=><button key={text} className="noticeRow warn" onClick={go}>{text}</button>)}</div>}
     {busy&&<WorkingNow app={app}/>}
     {panels.map(id=><Fragment key={id}>{sections[id]}</Fragment>)}
