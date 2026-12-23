@@ -174,9 +174,29 @@
         "release/**",
         "!release/test_*",
         "examples/**",
-        "bench/**"
+        "bench/**",
+        "action.yml",
+        "action/**"
       ],
       "from": "engine"
+    },
+    {
+      "id": "action",
+      "run": [
+        "python3",
+        "-B",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "action"
+      ],
+      "needs": [
+        "action/**",
+        "action.yml",
+        "examples/checks/**",
+        ".github/workflows/example.yml"
+      ]
     },
     {
       "id": "smoke",
