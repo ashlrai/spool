@@ -85,8 +85,8 @@ impl Score {
     }
 }
 
-fn contained(base: &Path, path: &Path) -> Result<PathBuf> {
-    let joined = base.join(path);
+fn contained(base: &Path, dir: &Path, path: &Path) -> Result<PathBuf> {
+    let joined = dir.join(path);
     let resolved = joined
         .canonicalize()
         .with_context(|| format!("resolve {}", joined.display()))?;
@@ -102,9 +102,10 @@ fn contained(base: &Path, path: &Path) -> Result<PathBuf> {
     Ok(resolved)
 }
 
-fn load_task(path: &Path, label: PathBuf) -> Result<Task> {
+fn load_task(base: &Path, path: &Path, label: PathBuf) -> Result<Task> {
     let mission: Mission = read(path)?;
     let dir = path.parent().unwrap();
+    contained(base, dir, &mission.root)?;
     let files = mission.snapshot(dir)?;
     let verifier = mission.verifier(dir)?;
     let id = hash(&files)?;
@@ -121,7 +122,7 @@ fn load(base: &Path, paths: &[PathBuf], seen: &mut BTreeSet<String>) -> Result<V
     paths
         .iter()
         .map(|p| {
-            let task = load_task(&contained(base, p)?, p.clone())?;
+            let task = load_task(base, &contained(base, base, p)?, p.clone())?;
             // Keep the path-sensitive ID for audit, but compare multisets of
             // contents to catch renames and reorderings between splits.
             let mut contents: Vec<_> = task.files.values().map(|v| digest(v.as_bytes())).collect();
@@ -683,7 +684,7 @@ pub fn up(dir: &Path, model: Option<&str>, port: Option<u16>, probe: bool) -> Re
     ] {
         let task: Value = serde_json::from_str(text)?;
         let path = write_task(&root, &task, live)?;
-        let loaded = load_task(&path, path.clone())?;
+        let loaded = load_task(&root, &path, path.clone())?;
         let e = engine(&pool, &state, &permissions, &loaded);
         for (field, expected) in [("reference", true), ("mutant", false), ("source", false)] {
             let files = Map::from([("solution.py".into(), task[field].as_str().unwrap().into())]);
@@ -708,7 +709,7 @@ pub fn up(dir: &Path, model: Option<&str>, port: Option<u16>, probe: bool) -> Re
         "cases":[{"args":[[]],"expected":0},{"args":[[3,8,5]],"expected":8},{"args":[[-1,5,9]],"expected":9}]}),
         live,
     )?;
-    let loaded = load_task(&next, next.clone())?;
+    let loaded = load_task(&root, &next, next.clone())?;
     let e = engine(&pool, &state, &permissions, &loaded);
     let r = e.execute("next", Some(e.choose(None, Some(&active), false)?))?;
     ensure!(
@@ -803,7 +804,7 @@ pub fn cycle(
     let mut rounds = Vec::new();
     let mut seen = BTreeSet::new();
     for name in &spec.rounds {
-        let round = load_round(pool, &contained(parent, name)?, &mut seen)?;
+        let round = load_round(pool, &contained(parent, parent, name)?, &mut seen)?;
         for task in round.train.iter().chain(&round.test) {
             check_panel(pool, state, permissions, task)?;
         }
