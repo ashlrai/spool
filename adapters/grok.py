@@ -81,16 +81,19 @@ class UsageScan:
         self.found = False
 
     def feed(self, chunk):
+        if self.found:
+            return
         for byte in chunk:
             if byte == 10:
                 if self.plan == 4:
                     self.found = True
+                    return
                 self.state = 0
                 self.at = 0
                 self.plan = 0
                 self.gap = False
                 continue
-            if self.found or self.state == 5:
+            if self.state == 5:
                 continue
             if self.state == 0:
                 self.state = 1 if byte in b" \t" else 5
@@ -122,6 +125,7 @@ class UsageScan:
                 self.plan = plan_step(byte, self.plan)
                 if self.plan == 5:
                     self.found = True
+                    return
 
     def end(self):
         return self.found or self.plan == 4
@@ -138,13 +142,19 @@ class JsonScan:
         self.found = False
 
     def feed(self, chunk):
+        if self.found and self.has_plan:
+            return
         for byte in chunk:
             if not self.has_plan:
                 self.plan = plan_step(byte, self.plan)
                 self.has_plan = self.plan == 5
+                if self.found and self.has_plan:
+                    return
             if byte == 10:
                 if self.state in (3, 4):
                     self.found = True
+                    if self.has_plan:
+                        return
                 self.state = 0
                 self.at = 0
                 continue
@@ -170,6 +180,8 @@ class JsonScan:
             elif self.state == 3:
                 if byte in b" \t":
                     self.found = True
+                    if self.has_plan:
+                        return
                 elif byte == 13:
                     self.state = 4
                 else:

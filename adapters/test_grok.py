@@ -266,6 +266,36 @@ print(commands[tuple(sys.argv[2:])])
             self.assertEqual(self.invoke(["inventory", "--usage"])["usage"], "unsupported")
         self.assertEqual(seen, [("--version",), ("--help",)])
 
+    def test_help_scans_stop_after_finding_a_match(self):
+        class Counted:
+            def __init__(self, data):
+                self.data = data
+                self.steps = 0
+
+            def __iter__(self):
+                for byte in self.data:
+                    self.steps += 1
+                    yield byte
+
+        tail = b"x" * 4096
+        usage_head = Counted(b"  usage    Show the plan\n" + tail)
+        usage_tail = Counted(tail)
+        usage = grok.UsageScan()
+        usage.feed(usage_head)
+        usage.feed(usage_tail)
+        self.assertTrue(usage.end())
+        self.assertLess(usage_head.steps, 32)
+        self.assertEqual(usage_tail.steps, 0)
+
+        json_head = Counted(b"  --json   Print plan JSON\n" + tail)
+        json_tail = Counted(tail)
+        json_scan = grok.JsonScan()
+        json_scan.feed(json_head)
+        json_scan.feed(json_tail)
+        self.assertTrue(json_scan.end())
+        self.assertLess(json_head.steps, 32)
+        self.assertEqual(json_tail.steps, 0)
+
 
 if __name__ == "__main__":
     unittest.main()
