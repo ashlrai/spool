@@ -39,6 +39,7 @@ pub(super) fn all(pool: &Pool, state: &Path, book: &Book, data: &Value) -> Vec<E
     [
         See::ended,
         See::questions,
+        See::decisions,
         See::steps,
         See::queue,
         See::computers,
@@ -235,8 +236,55 @@ impl<'a> See<'a> {
 
     fn questions(&self) -> Vec<Entry> {
         let open = self.book.questions.iter();
-        let open = open.filter(|(_, q)| q.answer.is_none());
+        let open = open.filter(|(_, q)| q.answer.is_none() && q.passed.is_none());
         open.filter_map(|(id, q)| self.question(id, q)).collect()
+    }
+
+    fn decisions(&self) -> Vec<Entry> {
+        let open = self.book.questions.iter();
+        open.filter_map(|(id, q)| self.decision(id, q)).collect()
+    }
+
+    /// A question that the leader passed on, in its own words.
+    fn decision(&self, id: &str, q: &Question) -> Option<Entry> {
+        let passed = q.passed.as_ref()?;
+        if q.answer.is_some() {
+            return None;
+        }
+        let mut entry = self.question(id, q)?;
+        entry.kind = DECISION;
+        entry.case = DECISION;
+        entry.ask = passed.ask.clone();
+        entry.why = passed.why.clone();
+        entry.from = Some(crate::lead::LEADER.into());
+        let field = entry.text.clone().unwrap_or(Field {
+            label: "Say something else",
+            then: "",
+            run: vec![],
+        });
+        let last = entry
+            .answers
+            .last()
+            .cloned()
+            .unwrap_or_else(|| Answer::yourself(&field));
+        let choice = |(at, label): (usize, &String)| Answer {
+            run: field.run.clone(),
+            says: Some(label.clone()),
+            ..Answer::new(&(at + 1).to_string(), label, &[])
+        };
+        entry.answers = passed
+            .choices
+            .iter()
+            .enumerate()
+            .map(choice)
+            .chain([last])
+            .collect();
+        if passed.choices.is_empty()
+            && let Some(text) = &mut entry.text
+        {
+            text.label = "Answer";
+        }
+        Some(entry)
     }
 
     /// None once it is settled another way.
