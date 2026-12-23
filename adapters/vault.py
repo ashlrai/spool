@@ -255,8 +255,13 @@ class Door(BaseHTTPRequestHandler):
                 send(b"%x\r\n%s\r\n" % (len(data), data) if chunked else data)
             if chunked:
                 send(b"0\r\n\r\n")
+            try:
+                answer = upstream.getresponse()
+            except (ConnectionError, http.client.HTTPException):
+                # It was reached, so asking again could repeat work.
+                raise Refused(502, "the service gave no answer, and may still have acted on the request") from None
             # A service may quote any key it knows, not only the one it was sent.
-            self.back(upstream.getresponse(), host, [*self.keys, *pairs])
+            self.back(answer, host, [*self.keys, *pairs])
         finally:
             upstream.close()
 

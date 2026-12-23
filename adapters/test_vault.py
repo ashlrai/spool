@@ -30,6 +30,10 @@ class Service(BaseHTTPRequestHandler):
         pass
 
     def answer(self):
+        if self.path == "/hangup":
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.close_connection = True
+            return
         if self.path == "/full":
             self.send_response(429)
             self.send_header("Retry-After", "60")
@@ -412,6 +416,10 @@ class VaultTests(unittest.TestCase):
             with patch.object(vault, "connect", there):
                 reply = self.ask(Authorization=TICKET)
             self.assertEqual((reply.status, b"took too long" in reply.read()), (504, True))
+
+    def test_a_service_that_hangs_up_without_an_answer_is_not_called_unreachable(self):
+        reply = self.ask(f"/{self.host}/hangup", "POST", b"work", Authorization=TICKET)
+        self.assertEqual((reply.status, b"may still have acted" in reply.read()), (502, True))
 
     def test_an_unknown_host_names_the_hosts_that_are_allowed(self):
         reply = self.ask("/evil.example/", Authorization=TICKET)
