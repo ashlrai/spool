@@ -279,16 +279,6 @@ fn worker_authored_replies_imported_agents_and_acknowledged_requests_never_start
         vec!["work", "--live", "--agent", "a", "--jobs", "9"],
         vec!["work", "--live", "--agent", "a", "--limit", "0"],
         vec!["work", "--live", "--agent", "a", "--limit", "33"],
-        vec!["work", "--live", "--agent", "a", "--rolling-return", "week"],
-        vec![
-            "work",
-            "--live",
-            "--agent",
-            "a",
-            "--all-in",
-            "--rolling-return",
-            "absent",
-        ],
         vec!["--expect-pool", "stale", "work", "--live", "--agent", "a"],
     ] {
         f.error(&args);
@@ -361,15 +351,7 @@ fn access_and_meter_gates_apply_before_any_private_request_can_leave() {
             && f.events("probes").is_empty()
             && f.events("polls").is_empty()
     );
-    let paid = f.ok(&[
-        "work",
-        "--agent",
-        "cash,plan",
-        "--live",
-        "--all-in",
-        "--rolling-return",
-        "week",
-    ]);
+    let paid = f.ok(&["work", "--agent", "cash,plan", "--live", "--all-in"]);
     assert_eq!(paid["held"], 1);
     assert_eq!(paid["verified"], 1);
     assert_eq!(f.events("calls"), ["plan"]);

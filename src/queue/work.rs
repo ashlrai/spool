@@ -77,12 +77,6 @@ pub struct Options {
     /// would still be first and, in all-in mode, give the best one what failed its check.
     #[arg(long)]
     learn: bool,
-    /// Confirm one return per subscription period across two fresh polls. Repeat per window.
-    #[arg(long, requires = "all_in", value_name = "ID", value_delimiter = ',')]
-    recover_window: Vec<String>,
-    /// Confirm each return after exhaustion in the same subscription period. Repeat per window.
-    #[arg(long, requires = "all_in", value_name = "ID", value_delimiter = ',')]
-    rolling_return: Vec<String>,
     /// Run this trusted discovery profile alongside the whole queue.
     #[arg(long, requires = "campaign", value_name = "PROFILE")]
     discover: Option<PathBuf>,
@@ -909,7 +903,6 @@ impl Drop for Cancel<'_> {
 pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) -> Result<Value> {
     let profiles = opts.profiles()?;
     let source = Source::new(pool_path, opts, pool)?;
-    let meters = meter::QueueMeters::new(pool, &opts.recover_window, &opts.rolling_return)?;
     fs::create_dir_all(&queue.dir)?;
     let (consumer, stops) = {
         // Clear a past stop only after we hold exclusive ownership. A stop
@@ -983,7 +976,7 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
                 .spawn(|| inbox::follow(&signals.pool, queue.state, pool_path, &signals.cancelled));
         }
         let cancel = Cancel(&signals.cancelled);
-        let report = consume(queue, source, opts, end, &signals, meters, beside);
+        let report = consume(queue, source, opts, end, &signals, beside);
         if opts.for_seconds == 0 {
             // Questions asked in this pass are answered before the command returns.
             // Held jobs stay as consume left them; the next pass retries those.
@@ -1177,7 +1170,6 @@ fn consume(
     opts: &Options,
     end: Instant,
     signals: &Signals,
-    mut meters: meter::QueueMeters,
     mut beside: Beside,
 ) -> Result<Drain> {
     let cancelled = &signals.cancelled;
@@ -1190,6 +1182,7 @@ fn consume(
     let mut digest = hash(pool)?;
     let timed = opts.for_seconds != 0;
     let watching = timed && (opts.discover.is_some() || !opts.feed.is_empty());
+    let mut meters = meter::QueueMeters::default();
     let mut meter_keys = Map::new();
     let mut cache = Checks::default();
     let mut timeouts = outcomes::History::default();
@@ -1354,8 +1347,7 @@ fn consume(
                         pool = Box::leak(Box::new(next));
                         digest = hash(pool)?;
                         *signals.pool.lock().expect("pool of the shift") = pool;
-                        let (once, always) = (&opts.recover_window, &opts.rolling_return);
-                        meters = meter::QueueMeters::new(pool, once, always)?;
+                        meters = Default::default();
                         readers.clear();
                         beside.awake = Awake::default();
                         beside = Beside::new(queue, pool, opts);

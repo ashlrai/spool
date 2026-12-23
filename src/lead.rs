@@ -71,7 +71,7 @@ impl Options {
 #[derive(clap::Args)]
 pub struct Options {
     /// List recent turns in this pool without contacting workers or collectors.
-    #[arg(long, conflicts_with_all = ["id", "resource", "model", "budget", "resume", "all_in", "allow", "live", "recover_window", "rolling_return"])]
+    #[arg(long, conflicts_with_all = ["id", "resource", "model", "budget", "resume", "all_in", "allow", "live"])]
     pub history: bool,
     /// Maximum history rows, 1–100. Defaults to 25.
     #[arg(long, requires = "history", value_parser = clap::value_parser!(u8).range(1..=100))]
@@ -90,12 +90,6 @@ pub struct Options {
     /// Total unit ceiling with handoffs and look-ups. Defaults to one call per writer plus four.
     #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
     budget: Option<u32>,
-    /// Confirm one return per subscription period across two fresh polls. Repeat per window.
-    #[arg(long, requires = "all_in", value_name = "ID", value_delimiter = ',')]
-    recover_window: Vec<String>,
-    /// Confirm each return after exhaustion in the same subscription period. Repeat per window.
-    #[arg(long, requires = "all_in", value_name = "ID", value_delimiter = ',')]
-    rolling_return: Vec<String>,
     /// Continue the original private snapshot without reading stdin.
     #[arg(long)]
     resume: bool,
@@ -661,10 +655,6 @@ impl Snapshot {
         if !p.all_in {
             return Ok(());
         }
-        // An unrelated plain poll would invalidate an in-progress pair of
-        // subscription return checks. Share the queue's collector selection
-        // and confirmation policy, including atomic multi-window snapshots.
-        let mut meters = meter::QueueMeters::new(pool, &opts.recover_window, &opts.rolling_return)?;
         let left = u64::from(self.budget).saturating_sub(spent);
         if pool.collectors.is_empty() || left == 0 {
             return Ok(());
@@ -683,7 +673,7 @@ impl Snapshot {
                 })
             })
             .collect();
-        meters.refresh(pool, state, &mut Ledger::load(state)?, &keys)
+        meter::QueueMeters::default().refresh(pool, state, &mut Ledger::load(state)?, &keys)
     }
 
     fn binding(&self, id: &str, all_in: bool, live: bool) -> Result<String> {
@@ -895,7 +885,6 @@ pub(crate) struct Assignment {
     pub resume: bool,
     pub message: String,
     pub permissions: Permissions,
-    pub rolling_return: Vec<String>,
 }
 
 const MAP_REPLY: &str = "lead-map.json";
@@ -943,12 +932,10 @@ pub(crate) fn respond(pool: &Pool, state: &Path, job: Assignment) -> Result<Valu
         resource: job.resources,
         budget: None,
         permissions: job.permissions,
-        rolling_return: job.rolling_return,
         resume: job.resume,
         history: false,
         limit: None,
         include_text: false,
-        recover_window: vec![],
         act: false,
         step: None,
         undo: None,

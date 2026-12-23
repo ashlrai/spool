@@ -23,7 +23,7 @@ export function Mode({app}:{app:App}){
     if(how!=='share')setOpen(false)
     const allIn=how!=='local'
     if(allIn&&use&&how!==use.how)await app.mayUse([],how==='share'?'80':how)
-    if(allIn!==access.allIn)await app.settings(allIn?{...access,allIn}:{...access,allIn,redeemFree:false,rolling:[]})
+    if(allIn!==access.allIn)await app.settings(allIn?{...access,allIn}:{...access,allIn,redeemFree:false})
   }
   const mode=access.allIn?use?.how??'all':'local',barred=(how:string)=>(how!=='local')!==access.allIn&&busy
   const label=app.readError?'Disconnected':mode==='local'?'Local only':mode==='all'?'All-in':amount(use)

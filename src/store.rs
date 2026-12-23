@@ -1658,7 +1658,7 @@ mod tests {
             let sessions = json!({"job":["account", until]});
             save(&path, &json!({"spent":{},"pending":{},"sessions":sessions}))?;
             let mut ledger = Ledger::load(state.path())?;
-            let report = crate::meter::usage(&p, state.path(), false, &[], &[], &[])?;
+            let report = crate::meter::usage(&p, state.path(), false, &[])?;
             assert_eq!(report["groups"]["account"]["active"], u8::from(!free));
             let mut fits = |id: &str| ledger.stage_at(&p, &[id.into()], now()).is_ok();
             assert_eq!((fits("alias"), fits("backup")), (free, true));
@@ -1951,7 +1951,7 @@ mod tests {
         l.pause_group(&p, "alias", None, at);
         let dir = tempfile::tempdir()?;
         save(&dir.path().join("capacity.json"), &l)?;
-        let report = crate::meter::usage(&p, dir.path(), false, &[], &[], &[])?;
+        let report = crate::meter::usage(&p, dir.path(), false, &[])?;
         assert_eq!(report["groups"]["account"]["paused_until"], at + 300);
         assert_eq!(report["groups"]["account"]["remaining"], 8);
         assert!(report["groups"]["other"]["paused_until"].is_null());

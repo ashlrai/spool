@@ -406,7 +406,6 @@ spool queue advance plan.json --id bounds --enqueue
 spool queue discover profile.json --id checks --plan
 spool queue repair --write app.py --pin test.py --resource codex --goal "Fix it" --budget 2 --failure-line FAILED -- python3 test.py
 spool queue describe first
-spool queue reconcile google-week
 spool queue pause
 spool queue stop
 spool queue resume
