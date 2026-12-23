@@ -259,9 +259,14 @@ pub(in crate::queue) fn run(
             check_errors: Default::default(),
             added: vec![],
         };
-        let item = scanner.inspect(&campaign, 0, &mut Capacity::default())?;
-        // Refuse inputs that changed while the checks ran.
-        scanner.reload()?;
+        let item = scanner
+            .inspect(&campaign, 0, &mut Capacity::default())
+            .and_then(|item| {
+                // Refuse inputs that changed while the checks ran.
+                scanner.reload()?;
+                Ok(item)
+            })
+            .map_err(|e| anyhow::anyhow!("repair stopped during preview, nothing queued: {e:#}"))?;
         json!({"items":[item],"granted_units":0})
     } else {
         super::run(q, pool, pool_path, opts)?

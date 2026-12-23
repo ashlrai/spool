@@ -611,6 +611,32 @@ fn stale_submit_tells_caller_to_preview_again() {
 }
 
 #[test]
+fn source_edited_during_preview_says_nothing_was_queued() {
+    let r = Repo::new();
+    r.write(
+        "check script.py",
+        r#"
+import pathlib, sys
+root = pathlib.Path(__file__).parent
+mark = root / "mark"
+print("PRIVATE_FAILURE")
+if mark.exists():
+    (root / "src/quota.py").write_text("changed during checking\n")
+else:
+    mark.touch()
+sys.exit(1)
+"#,
+    );
+    let refused = r.repair(&[], 2);
+    let error = refused["error"].as_str().unwrap();
+    assert!(
+        error.contains("during preview, nothing queued"),
+        "{error}"
+    );
+    assert!(!r.root().join(".spool").exists());
+}
+
+#[test]
 fn repair_pin_outside_root_is_refused_before_checking() {
     let r = Repo::new();
     let outside = r.0.path().join("outside.txt");
