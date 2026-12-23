@@ -1309,9 +1309,7 @@ def apply_package(install, target, cwd):
 
 
 def supported(install):
-    if native_package(install):
-        return True
-    if install.manager == "npm":
+    if native_package(install) or install.manager == "npm":
         return True
     if install.manager in ("homebrew-cask", "homebrew-formula"):
         return install.tool != "grok" and not (install.app and install.tool in {"chrome", "ollama"})
