@@ -290,17 +290,16 @@ def reconcile(local, token, msg, digest, stamp, sender):
     fields = {"channel": packet["target"], "latest": stamp,
               "oldest": stamp, "inclusive": "true", "limit": 1}
     root = packet.get("thread")
-    if root is None:
-        rows = api(token, "conversations.history", fields).get("messages")
-    else:
+    if root is not None:
         # Thread replies normally do not appear on a channel's timeline.
         check(re.fullmatch(STAMP, root) and stamp != root)
         fields.update(ts=root, limit=2)
-        rows = api(token, "conversations.replies", fields).get("messages")
-        check(isinstance(rows, list) and len(rows) <= 2 and all(isinstance(row, dict) for row in rows))
-        rows = [row for row in rows if row.get("ts") != root]
-    check(isinstance(rows, list) and len(rows) == 1 and isinstance(rows[0], dict)
-          and rows[0].get("ts") == stamp and rows[0].get("user") == user)
+    method = "conversations.history" if root is None else "conversations.replies"
+    rows = api(token, method, fields).get("messages")
+    check(isinstance(rows, list) and len(rows) <= fields["limit"]
+          and all(isinstance(row, dict) for row in rows))
+    rows = [row for row in rows if row.get("ts") != root]
+    check(len(rows) == 1 and rows[0].get("ts") == stamp and rows[0].get("user") == user)
     return local.call("deliver", msg, digest, proof(packet, rows[0]))
 
 

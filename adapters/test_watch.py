@@ -269,6 +269,26 @@ class WatchTests(unittest.TestCase):
         self.assertEqual(self.calls.read_text().count("inspect"), 2)
         self.assertEqual(self.calls.read_text().count("add"), 1)
 
+    def test_reverted_source_is_not_submitted_again(self):
+        edits = {2: "changed", 4: "PRIVATE text"}
+        ticks = iter(range(1, 6))
+
+        def edit(_):
+            count = next(ticks)
+            if count in edits:
+                self.source.write_text(edits[count])
+
+        output = io.StringIO()
+        with patch.object(sys, "argv", self.command()), contextlib.redirect_stdout(output):
+            with patch.object(watch, "time", SimpleNamespace(sleep=edit)):
+                with self.assertRaises(StopIteration):
+                    watch.main()
+        self.assertEqual(self.calls.read_text().count("inspect"), 2)
+        self.assertEqual(self.calls.read_text().count("add"), 2)
+        self.assertEqual(
+            [json.loads(x)["event"] for x in output.getvalue().splitlines()], ["queued"] * 2
+        )
+
     def test_process_limit_is_retried(self):
         real = subprocess.run
         # Fail the first inspect, then the first add.

@@ -157,7 +157,6 @@ impl<'a> Report<'a> {
     fn plan(pool: &'a Pool, opts: &'a Options) -> Result<Self> {
         ssh_alias(&opts.host)?;
         ensure!(opts.host.len() <= 255, "expected a short SSH alias");
-        fleet::allowed(pool, &opts.host)?;
         let pool_sha256 = hash(pool)?;
         ensure!(
             opts.expect_pool.as_deref().is_none_or(valid),
@@ -167,6 +166,8 @@ impl<'a> Report<'a> {
             opts.expect_pool.as_ref().is_none_or(|v| *v == pool_sha256),
             "pool changed"
         );
+        // A changed pool may no longer list the host, so compare it first.
+        fleet::allowed(pool, &opts.host)?;
         ensure!(
             opts.expect.as_deref().is_none_or(valid),
             "invalid peer review"

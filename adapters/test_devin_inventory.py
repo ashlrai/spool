@@ -142,6 +142,10 @@ class DevinCatalogTests(unittest.TestCase):
             "Logged in\nPlan: Team\nSigned out",
             "Status: Logged in\nPlan: Max\nUnauthenticated",
             "Message: Logged in\nPlan: Max",
+            "Logged in\nPlan: Max\n\x1b[KPlan: Free",
+            "Logged in\nPlan: Max\n\x1b[2KNot authenticated",
+            "Logged in\nPlan: Max\n\x1b[2KExpired",
+            "Logged in\nPlan: Max\n\x1b[?25hSigned out",
         ):
             self.assertEqual(devin.parse_plan(text), "unknown", text)
 

@@ -833,3 +833,19 @@ fn a_reading_with_an_uppercase_web_link_is_refused() {
         (&json!(1), &json!([]))
     );
 }
+
+#[test]
+fn two_long_entries_share_one_reading() {
+    // Each note is longer than half a reading. They still take one worker call.
+    let f = Factory::new();
+    let long = "x".repeat(20_000);
+    let text = long.as_str();
+    f.arrive(&[("ollama", "v2", text), ("ollama", "v1", text)]);
+    f.answer(json!([]));
+    let before = f.asked().len();
+    let read = f.json(&["news", "read", "--resource", "solo", "--live"]);
+    assert_eq!(read["status"], "read", "{read}");
+    assert_eq!(read["read"]["entries"], json!(2), "{read}");
+    assert_eq!(read["unread"], json!(0), "{read}");
+    assert_eq!(f.asked().len() - before, 1);
+}

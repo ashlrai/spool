@@ -412,6 +412,22 @@ fn the_summary_says_where_time_went_and_what_was_done_again() {
 }
 
 #[test]
+fn a_read_after_an_edit_without_a_name_is_not_a_reread() {
+    let f = Factory::new();
+    let read = |n, at| step(n, "reading", at, at + 100, json!({"target":"src/a.rs"}));
+    f.steps(&[
+        read(1, 0),
+        read(2, 100),
+        step(3, "editing", 200, 300, json!({})),
+        read(4, 300),
+        read(5, 400),
+    ]);
+    f.work("app", "one");
+    assert_eq!(f.call("one")["steps"].as_array().unwrap().len(), 5);
+    assert_eq!(f.summary()["waste"], json!([]));
+}
+
+#[test]
 fn a_trace_without_a_run_sums_up_recent_ones() {
     let f = Factory::new();
     f.steps(&[json!("stop")]);

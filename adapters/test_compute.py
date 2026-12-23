@@ -87,6 +87,16 @@ class ComputeTests(unittest.TestCase):
         self.assertIsNone(row["disk_free_bytes"])
         self.assertEqual(row["pressure"], "normal")
 
+    def test_a_relative_home_never_measures_the_current_directory(self):
+        for folder in ("", "work", "../work"):
+            with patch.object(m.Path, "home", return_value=Path(folder)):
+                row = sample(Fixture())
+            m.shutil.disk_usage.assert_not_called()
+            self.assertEqual(row["disk_pressure"], "unknown")
+            self.assertIsNone(row["disk_total_bytes"])
+            self.assertIsNone(row["disk_free_bytes"])
+            self.assertEqual(row["pressure"], "normal")
+
     def test_a_mac_reports_the_room_it_would_give_back(self):
         usage = m.shutil.disk_usage("/")._replace(total=1000 * m.GIB, free=40 * m.GIB)
 

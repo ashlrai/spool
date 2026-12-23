@@ -967,7 +967,9 @@ class Installer:
             require(not active, "already_managed")
         else:
             require(active and active.get("adopted"), "not_adopted")
-            require(not self.state["staged"], "update_staged")
+            # An older staged release can no longer be installed, so it must not block this.
+            staged = self.state["staged"]
+            require(not staged or tag_version(tag) > tag_version(staged["tag"]), "update_staged")
             require(self.managed and active["payload"] == replace, "destination_changed")
             require(tag_version(tag) > tag_version(active["tag"]), "version_not_newer")
             if app:

@@ -22,16 +22,17 @@ const PROVED_FOR: Duration = Duration::from_secs(60);
 static PROVED: Mutex<Option<(Vec<String>, Instant)>> = Mutex::new(None);
 
 /// Each ends with code 7, which no check may end with, if it can see the file
-/// that `prove` puts in its folder. With sh it also needs a temp folder that it
-/// can write in, or checks would fail for the lack of one. Unix and nearly every
-/// container image have sh. Windows has cmd, but its container may run Linux.
+/// that `prove` puts in its folder. With sh it also needs that folder and a
+/// temp folder that it can write in, or checks would fail for the lack of them.
+/// Unix and nearly every container image have sh. Windows has cmd, but its
+/// container may run Linux.
 const HARMLESS: &[&[&str]] = &[
     #[cfg(windows)]
     &["cmd", "/d", "/c", "if exist probe exit 7"],
     &[
         "sh",
         "-c",
-        r#"test -w "${TMPDIR:-/tmp}" && test -r probe && exit 7"#,
+        r#"test -w . && test -w "${TMPDIR:-/tmp}" && test -r probe && exit 7"#,
     ],
 ];
 
@@ -98,6 +99,7 @@ pub(crate) fn prove(pool: &Pool) -> Result<()> {
     bail!(
         "the sandbox in check_inside does not work, so nothing was checked: \
          a test program should read a file in the check's folder, \
+         write in that folder, \
          have a temp folder it can write in and \
          end with code 7, but got: {ended}"
     )

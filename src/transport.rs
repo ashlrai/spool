@@ -355,6 +355,10 @@ pub(crate) fn command(argv: &[String], cwd: &Path, pass_env: &[String]) -> Resul
         }
     }
     for key in pass_env {
+        // Already set above, without the entries that mean the current folder.
+        if key == "PATH" {
+            continue;
+        }
         // Reserved for the dedicated, pinned Slack bridge. A pool or a
         // worker cannot opt into receiving it, even on case-insensitive hosts.
         if key.eq_ignore_ascii_case("SPOOL_SLACK_TOKEN") {

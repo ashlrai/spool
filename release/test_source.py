@@ -178,6 +178,27 @@ class SourceTests(unittest.TestCase):
         with self.assertRaisesRegex(Stop, "unsupported_lockfile"):
             Builder.npm_cache(lock, home, self.output)
 
+    def test_npm_content_that_several_folders_share_is_copied_once(self):
+        home, packages, paths = self.root / "operator", {}, {}
+        for name in ("x", "y"):
+            data = name.encode("ascii")
+            checksum = hashlib.sha512(data).digest()
+            key = checksum.hex()
+            path = Path(".npm/_cacache/content-v2/sha512") / key[:2] / key[2:4] / key[4:]
+            (home / path).parent.mkdir(parents=True)
+            (home / path).write_bytes(data)
+            paths[path] = data
+            spec = {"resolved": f"https://registry.npmjs.org/{name}/-/{name}.tgz",
+                    "integrity": "sha512-" + base64.b64encode(checksum).decode()}
+            packages[f"node_modules/{name}"] = packages[f"node_modules/z/node_modules/{name}"] = spec
+        lock = self.root / "package-lock.json"
+        lock.write_text(json.dumps({"packages": packages}))
+        with patch.object(Builder, "copy_cache", wraps=Builder.copy_cache) as copy:
+            Builder.npm_cache(lock, home, self.output)
+        self.assertEqual(copy.call_count, 2)
+        for path, data in paths.items():
+            self.assertEqual((self.output / path).read_bytes(), data)
+
     def test_npm_packages_cannot_be_placed_outside_node_modules(self):
         spec = {"resolved": "https://registry.npmjs.org/x/-/x.tgz",
                 "integrity": "sha512-" + base64.b64encode(hashlib.sha512(b"pinned").digest()).decode()}

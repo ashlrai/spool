@@ -230,14 +230,14 @@ def cli(source):
     # environment as the installed usage collectors. Never launch a shell.
     home = os.environ.get("HOME") or (os.environ.get("USERPROFILE") if WINDOWS else None)
     require(home and os.path.isabs(home))
-    path = os.pathsep.join(
-        entry for entry in os.environ["PATH"].split(os.pathsep) if os.path.isabs(entry)
-    )
-    env = {"HOME": home, "PATH": path}
+    entries = [entry for entry in os.environ["PATH"].split(os.pathsep) if os.path.isabs(entry)]
+    env = {"HOME": home, "PATH": os.pathsep.join(entries)}
     if WINDOWS:
         env.update(USERPROFILE=home, SYSTEMROOT=os.environ["SYSTEMROOT"])
     tool = source + (".exe" if WINDOWS else "")
-    binary = shutil.which(tool, path=path)
+    # Given a bare name, Windows looks in the current directory before PATH.
+    found = (shutil.which(os.path.join(entry, tool)) for entry in entries)
+    binary = next(filter(None, found), None)
     if not binary:
         raise FileNotFoundError(tool)
     require(os.path.isabs(binary))
