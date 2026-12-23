@@ -23,7 +23,7 @@ await page.goto(process.argv[2])
 await page.addStyleTag({ content: '.top, .step > :not(h1, h2) {display: none !important} h1 {font-size: 74px !important}' })
 await page.waitForTimeout(600)
 const { tools, shapes, hub, night, ring } = await page.evaluate(({ TURN, AT }) => {
-  const { tools, hub, time: { lanes, runs, kept, step, x0, base, start, stop, x, y }, ring, shapes } = window.film
+  const { tools, hub, time: { lanes, runs, kept, hours, step, x0, base, x, y }, ring, shapes } = window.film
   return {
     tools, hub, shapes: shapes.map(s => ({ at: s.at, line: s.line.map(l => [...l]) })),
     ring: { behind: ring.behind, size: ring.size, band: ring.band, cross: ring.cross,
@@ -33,8 +33,7 @@ const { tools, shapes, hub, night, ring } = await page.evaluate(({ TURN, AT }) =
     night: { x0, base, step, lanes: lanes.map(l => ({ name: l.name, y: l.y, middle: l.middle, tool: l.tool })),
       runs: runs.map(r => ({ u: x(r.from), w: x(r.to), v: y(r), judged: r.judged, froze: r.froze, landed: r.landed })),
       kept: kept.map(c => ({ at: x(c.at), runs: c.runs.map(r => ({ from: x(r.from), to: x(r.to), v: y(r) })) })),
-      hours: Array.from({ length: 40 }, (_, i) => (Math.ceil(start / 18e5) + i) * 18e5).filter(h => h < stop)
-        .map(h => [x(h), new Date(h).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', timeZone: 'America/New_York' })]) },
+      hours },
   }
 }, { TURN, AT })
 
@@ -159,7 +158,7 @@ ${threads.filter(t => t[0]).map(t => t[1]).join('')}
 ${shown(0, 0, `<g fill="none" stroke="${c.paper}" stroke-width="${r1(ring.band * 4 / 3)}">${gaps.join('')}</g>`, [[0, 0], [AT.loop[0] + .1, 0], [AT.loop[0] + .4, 1], [AT.loop[1] - .1, 1], [AT.loop[1] + .1, 0], [AT.end, 0]])}
 ${threads.filter(t => !t[0]).map(t => t[1]).join('')}
 ${shown(...AT.map, jobs.join('') + logo + hub.labels.map(([words, x, y]) => text(x, y, words, 15, 600, c.ink)).join(''))}
-${shown(...AT.night, `<g clip-path="url(#so-far)"><path d="${hand}" fill="none" stroke="${c.behind}" stroke-width="1.5"/>${bars}<g fill="${c.ink}">${merged}</g></g>${twin}<g paint-order="stroke" stroke="${c.paper}" stroke-width="5">${night.lanes.map(l => text(night.x0, l.y - 5, l.name, 14)).join('')}${text(night.x0, night.base - 12, night.kept.length + ' merged', 14)}</g>${night.hours.map(([x, words]) => text(x, night.base + 30, words, 14, 500, c.soft, ' text-anchor="middle"')).join('')}`)}
+${shown(...AT.night, `<g clip-path="url(#so-far)"><path d="${hand}" fill="none" stroke="${c.behind}" stroke-width="1.5"/>${bars}<g fill="${c.ink}">${merged}</g></g>${twin}<g paint-order="stroke" stroke="${c.paper}" stroke-width="5">${night.lanes.map(l => text(night.x0, l.y - 5, l.name, 14)).join('')}${text(night.x0, night.base - 12, night.kept.length + ' merged', 14)}</g>${night.hours.map(([words, x]) => text(x, night.base + 30, words, 14, 500, c.soft, ' text-anchor="middle"')).join('')}`)}
 ${beads.join('')}
 <g class="head">${heads}</g>
 </svg>
