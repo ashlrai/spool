@@ -999,6 +999,7 @@ pub(crate) fn repeats(pool: &Pool, state: &Path, facts: &Facts, job: &Mission) -
         last_time: String::new(),
         limits: Map::new(),
         revision: None,
+        source: Default::default(),
     };
     let engine = Engine {
         pool,
