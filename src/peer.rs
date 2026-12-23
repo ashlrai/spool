@@ -19,6 +19,7 @@ const PATH: &str = "spool-home/worker.py";
 // `python3 tests/last_worker.py` tells which one is missing.
 // Locally modified, unrecognized and custom-path adapters remain untouched.
 const PREVIOUS: &[&str] = &[
+    "902526892298dcf50da6e9e1e811bc88a6c5610ff511778eed5624e088dd9db8", // ac6110f
     "30008043e7c252302ffd47e08e77fd3b9fb93b1090749821905a7b26f990d4c2", // 04c76f6
     "550d050db29520da9b6189e6a23fdba740cb76300c4c40edd926d3cd8ac612be", // e070d07
     "0da45a439cd0abdd16cee780a1856d928f59ba7e2e6641cf2148c96cb4dda068", // 3b4cb0e
@@ -59,8 +60,6 @@ const PREVIOUS: &[&str] = &[
     "5775a538e8b69957ce78f99879f09a3ab77e69a938862cbf031c92c13979bfeb", // bfa4bcd
     "66447bfefb6cdf1b017e2b7fe1cd9c5d4a13ae456624b4f51ae8b0240dc985bf", // 0730387
     "2740a738b18a5dc0e7b0f988581e2274d9ce91ba39e08ab17982133974a78861", // 0b5f981
-    "c2c79246bb39bc136c34a01e2837407f868b6d97c0431b2572c1f2880b752731", // 1139665
-    "93c7e87a5b82f5a322c47ad7d51392c40c0ec5d47a1041e299f9574ccc18fdcc", // 525ec0a
 ];
 
 #[derive(clap::Args)]

@@ -380,9 +380,9 @@ struct Change {
     issue: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     judge: Option<String>,
-    /// The first review ended without a verdict, and this is the second.
-    #[serde(default, skip_serializing_if = "crate::spec::is_false")]
-    again: bool,
+    /// The first review, if that ended without a verdict and `judge` is the second.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    first_judge: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -772,7 +772,7 @@ impl Round<'_> {
             state: State::Writing,
             issue,
             judge: None,
-            again: false,
+            first_judge: None,
             title: None,
             why: None,
             by: None,
@@ -983,9 +983,9 @@ impl Round<'_> {
                 (State::Judging, Some(entry)) => self.hear(index, &entry)?,
                 // A review changes nothing, so it does no harm to ask once more.
                 (State::Judging, None)
-                    if !change.again && self.affords(2) && self.has(&change.by) =>
+                    if change.first_judge.is_none() && self.affords(2) && self.has(&change.by) =>
                 {
-                    self.progress.log[index].again = true;
+                    self.progress.log[index].first_judge = change.judge;
                     let entry = self.q.get(&change.job)?;
                     self.judge(index, &entry)?;
                 }
@@ -1299,6 +1299,19 @@ pub(crate) fn origin(loops: &[Value], job: &str) -> Option<(String, String)> {
         .iter()
         .filter_map(part)
         .max_by_key(|(name, _)| name.len())
+}
+
+/// Every change that is over: whether it landed, and its jobs, the writer's first.
+pub(crate) fn closed(state: &Path) -> Vec<(bool, Vec<String>)> {
+    let dirs = fs::read_dir(state.join("improve")).into_iter().flatten();
+    let logs = dirs.filter_map(|dir| Some(load(&dir.ok()?.path()).ok()?.log));
+    let over = logs.flatten().filter(|c| !c.state.open());
+    over.map(|c| {
+        let jobs = [Some(c.job), c.first_judge, c.judge];
+        let jobs = jobs.into_iter().flatten().collect();
+        (c.state == State::Landed, jobs)
+    })
+    .collect()
 }
 
 pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
