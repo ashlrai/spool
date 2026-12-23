@@ -37,6 +37,7 @@ func only<T>(_ items: [T]) throws -> T {
     guard items.count == 1, let first = items.first else { throw PanelError.unavailable }
     return first
 }
+func matches(_ value: String, _ pattern: String) -> Bool { value.range(of:pattern,options:.regularExpression) != nil }
 func children(_ n: AXUIElement) throws -> [AXUIElement] {
     let nodes = attr(n, "AXChildren") as? [AXUIElement] ?? []
     try check(nodes.count <= 512)
@@ -156,7 +157,7 @@ func meter(_ bar: AXUIElement, _ panel: AXUIElement, _ grouped: [AXUIElement:[AX
     let keys = ["This week","Claude Duet credit","24-hour limit","Fable","Claude Fable"]
     guard let label = keys.first(where:{named(bar,$0)}) else {return nil}
     let value = text(bar,"AXValueDescription")
-    let readable = value.count <= 80 && value.range(of:#"^([0-9.]+%|\$[0-9.,]+ / \$[0-9.,]+ USD) used$"#, options:.regularExpression) != nil
+    let readable = value.count <= 80 && matches(value,#"^([0-9.]+%|\$[0-9.,]+ / \$[0-9.,]+ USD) used$"#)
     var reset = "", p = bar
     for _ in 0..<6 where reset.isEmpty {
         let seen = p
@@ -166,7 +167,7 @@ func meter(_ bar: AXUIElement, _ panel: AXUIElement, _ grouped: [AXUIElement:[AX
         // Past its own card, a reset can belong to another meter.
         if scope.contains(where:{role($0)=="AXLevelIndicator"}) {break}
         let resets=scope.filter{role($0)=="AXStaticText"}.map{text($0,"AXValue")}.filter{
-            $0.range(of:#"^Resets (?:at|[A-Za-z]{3,9}) [0-9]{1,2}:[0-9]{2} [AP]M$"#, options:.regularExpression) != nil
+            matches($0,#"^Resets (?:at|[A-Za-z]{3,9}) [0-9]{1,2}:[0-9]{2} [AP]M$"#)
         }
         if !resets.isEmpty {reset=try only(resets)}
     }
@@ -215,7 +216,7 @@ struct View {
             let items=try inside(try only(groups),grouped)
             let labels=items.filter{role($0)=="AXStaticText"}.map{text($0,"AXValue")}
             let expires=labels.filter{
-                $0.range(of:#"^Expires [A-Za-z]{3} [0-9]{1,2}, [0-9]{1,2}:[0-9]{2} [AP]M [A-Z]{2,6}(?:[+-][0-9:]{1,5})?$"#, options:.regularExpression) != nil
+                matches($0,#"^Expires [A-Za-z]{3} [0-9]{1,2}, [0-9]{1,2}:[0-9]{2} [AP]M [A-Z]{2,6}(?:[+-][0-9:]{1,5})?$"#)
             }
             if expires.count==1 {
                 controls=items.filter{role($0)=="AXButton" && named($0,"Reset for free Weekly reset") && attr($0,"AXEnabled") as? Bool==true}
@@ -253,7 +254,7 @@ struct View {
 // rejecting duplicate JSON keys before Foundation can collapse them.
 func panelAccount(_ data: Data) throws -> String {
     guard data.count <= 2048, let raw = String(data:data,encoding:.utf8),
-          raw.range(of:#"\A\s*\{\s*"account"\s*:\s*"(?:[^"\\]|\\.)*"\s*\}\s*\z"#,options:.regularExpression) != nil,
+          matches(raw,#"\A\s*\{\s*"account"\s*:\s*"(?:[^"\\]|\\.)*"\s*\}\s*\z"#),
           let object = try? JSONDecoder().decode([String:String].self, from:data),
           let label = object["account"],
           (1...128).contains(label.utf8.count),
@@ -346,8 +347,8 @@ func grokRows<Element>(
     guard field(bar,"AXRole") == "AXLevelIndicator", field(bar,"AXSubrole") == "AXMeter",
           field(bar,kAXElementBusyAttribute) == nil, hasName(bar,label), let used = field(bar,"AXValue"),
           used == field(bar,"AXValueDescription"),
-          used.range(of:#"\A(?:0|[1-9][0-9]?|100)% used\z"#,options:.regularExpression) != nil,
-          reset.range(of:#"\AResets (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (?:0?[1-9]|[12][0-9]|3[01]), [0-9]{4} \(UTC\)\z"#,options:.regularExpression) != nil
+          matches(used,#"\A(?:0|[1-9][0-9]?|100)% used\z"#),
+          matches(reset,#"\AResets (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (?:0?[1-9]|[12][0-9]|3[01]), [0-9]{4} \(UTC\)\z"#)
     else { throw PanelError.unavailable }
     // dashboard.normalize validates the UTC calendar date and seven-day horizon.
     return (panel,[["weekly",used,reset]])
@@ -379,9 +380,6 @@ func grantRows<Element: Equatable>(
         try count(cell,"AXRowIndexRange",row)
         try count(cell,"AXColumnIndexRange",column)
         try count(cell,"AXARIAColumnIndex",column+1)
-    }
-    func matches(_ value: String, _ pattern: String) -> Bool {
-        value.range(of:pattern,options:.regularExpression) != nil
     }
     var accounts = 0, tables = [Element]()
     var pending = try items(area)
