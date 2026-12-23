@@ -156,11 +156,6 @@ enum Receipt {
         more: bool,
         after: Value,
     },
-    Delivered {
-        version: u8,
-        pool_sha256: String,
-        id: String,
-    },
 }
 
 fn delivered(pool: &Pool, state: &Path, scope: &str, id: &str) -> bool {
@@ -259,14 +254,6 @@ fn accepted(
                             && s.chars().all(|c| c.is_alphanumeric() || " ._-".contains(c))
                     })
         }
-        (
-            Action::Post(_) | Action::Reconcile { .. },
-            Receipt::Delivered {
-                version: 1,
-                pool_sha256,
-                id,
-            },
-        ) => pool_sha256 == scope && *id == opts.id && delivered(pool, state, scope, id),
         (
             Action::Replies {
                 after: prior,
@@ -371,18 +358,18 @@ pub(super) fn run(pool: &Pool, path: &Path, scope: Option<&str>, opts: Options) 
     let result = invoke(path, scope, &opts.id, &args, &token)
         .and_then(|out| accepted(pool, &state, &opts, scope, out))
         .unwrap_or_else(|| hold("unavailable"));
-    // The adapter can stop or report unavailable after recording the receipt
-    // but before printing it. The ledger, not the lost output, proves this
-    // delivery.
+    // The ledger, not the adapter's output, proves a new delivery, even if the
+    // adapter stops or reports unavailable after recording it.
     if result["state"] == "unavailable"
         && matches!(opts.action, Action::Post(_) | Action::Reconcile { .. })
         && !was_delivered
         && delivered(pool, &state, scope, &opts.id)
     {
-        return Ok(json!(Receipt::Delivered {
-            version: 1,
-            pool_sha256: scope.to_owned(),
-            id: opts.id,
+        return Ok(json!({
+            "state": "delivered",
+            "version": 1,
+            "pool_sha256": scope,
+            "id": opts.id,
         }));
     }
     Ok(result)

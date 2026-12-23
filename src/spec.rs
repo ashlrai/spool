@@ -615,8 +615,8 @@ impl Mission {
             );
             let path = root.join(name);
             ensure!(
-                path.canonicalize()? == path && path.is_file(),
-                "input must be a regular file without symlinks"
+                find(&path)? == path && path.is_file(),
+                "input file {name} must be a regular file without symlinks. Replace it or remove it from files"
             );
             bytes += fs::metadata(&path)?.len();
             ensure!(bytes <= MAX as u64, "mission exceeds 2 MiB");
