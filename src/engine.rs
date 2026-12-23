@@ -674,7 +674,7 @@ impl Engine<'_> {
         let planned = self.planned(excluded);
         let free = self.pool.actions.iter();
         let free = free
-            .filter(|(id, a)| !excluded.contains_key(*id) && !(planned && self.spare(a)))
+            .filter(|(id, a)| !(excluded.contains_key(*id) || planned && self.spare(a)))
             .min_by_key(|(id, _)| self.order(id, ledger, at));
         free.map(|(id, _)| id)
     }
