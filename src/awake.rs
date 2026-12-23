@@ -90,6 +90,9 @@ fn advice(state: &str) -> Option<&'static str> {
         "killed" => Some(
             "Check what ended the sleep lock, or turn off automatic sleep on each such computer.",
         ),
+        "lost" => Some(
+            "Spool keeps trying. Check what ended the sleep lock, or turn off automatic sleep on this computer.",
+        ),
         "unreachable" => Some("Spool keeps trying. Check its power and ssh login."),
         _ => None,
     }
@@ -243,6 +246,7 @@ fn watch(
         // Those can clear, and so can a lock that was held and then lost. Any
         // other end is an answer.
         let state = match first {
+            Ok("held") | Err(RecvTimeoutError::Timeout) if host.is_none() => "lost",
             Ok("held") | Err(RecvTimeoutError::Timeout) => "unreachable",
             Err(_) if host.is_some() && matches!(code, None | Some(255)) => "unreachable",
             Err(_) if host.is_none() => "refused",
@@ -250,7 +254,7 @@ fn watch(
             Ok(word) => word,
         };
         report.set(host, state);
-        if state != "unreachable" {
+        if !matches!(state, "unreachable" | "lost") {
             return;
         }
         if asleep.recv_timeout(RETRY) != Err(RecvTimeoutError::Timeout) {
