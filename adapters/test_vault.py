@@ -534,7 +534,7 @@ class VaultTests(unittest.TestCase):
 
     def test_malformed_startup_config_exits_with_a_clear_message(self):
         path = Path(vault.__file__)
-        for bad in ("", "not json\n", "{}\n", '{"keys": "bad"}\n'):
+        for bad in ("", "not json\n", "{}\n", '{"keys": "bad"}\n', '{"keys": [{}]}\n'):
             with self.subTest(bad=bad):
                 result = subprocess.run(
                     [sys.executable, "-I", "-S", "-B", path],
