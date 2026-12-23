@@ -17,7 +17,9 @@ export function characters(scene:Scene,now:number,wide:number,high:number):(Cell
   }
   const work=scene.threads.filter(t=>t.passed===null),over=scene.threads.filter(t=>t.passed!==null).reverse()
   const middle=Math.round(wide*.54),half=wide*.17,rim=wide*.29,lift=high*.1
-  const top=lift+1.4,foot=high-lift-2.6,tall=foot-top
+  const top=lift+1.4,foot=high-lift-2.6
+  // Where the upper disc ends in front of the thread.
+  const seen=top+lift+1
   const turn=work.length?now*.16:0
   // Its bands are what is on it: the jobs at work, or else what came out last.
   const on=work.length?work:over.slice(0,3)
@@ -42,7 +44,7 @@ export function characters(scene:Scene,now:number,wide:number,high:number):(Cell
     // Each turn of the thread lies a little lower than the last.
     const lies=y+lift*.8*depth,groove=.5+.5*Math.cos((lies/1.9-around)*TURN)
     const light=between(0,(.18+.82*Math.max(0,depth*.8-u*.55))*(.45+.55*groove),1)
-    const band=on[between(0,Math.floor((y-top)/tall*on.length),on.length-1)]
+    const band=on[between(0,Math.floor((y-seen)/(foot-seen)*on.length),on.length-1)]
     put(x,y,RAMP[Math.round(light*(RAMP.length-1))],band?dye(band.mark):'#aab2cc',.35+.65*light)
   }
   // Threads that run in. Each has its own height at the left and its band on the spool.
@@ -56,7 +58,7 @@ export function characters(scene:Scene,now:number,wide:number,high:number):(Cell
   }
   const room=Math.max(1,Math.floor(high-4))
   work.slice(0,room).forEach((t,i,all)=>{
-    const from=2+(i+.5)*(high-4)/all.length,to=top+lift+(i+.5)*(tall-lift)/all.length
+    const from=2+(i+.5)*(high-4)/all.length,to=seen+(i+.5)*(foot-seen)/all.length
     // What it brings runs along it, for as long as its agent works.
     const beads=(x:number)=>((x/9-now*.55+i*.37)%1+1)%1<.22?1:.55
     line([0,from],[Math.ceil(middle-half),to],dye(t.mark),1,beads)
@@ -75,16 +77,17 @@ export function characters(scene:Scene,now:number,wide:number,high:number):(Cell
   return rows
 }
 
-const WIDE=6.6,HIGH=12
+// Whole numbers, so that the ground below the signs has no seams.
+const WIDE=7,HIGH=12
 /** The spool of the terminal, small: `spool activity` draws the large one. */
 export const draw:Look=(to,scene,now,w,h,still)=>{
-  const wide=Math.floor(w/WIDE),high=Math.floor(h/HIGH),x0=(w-wide*WIDE)/2,y0=(h-high*HIGH)/2
+  const wide=Math.floor(w/WIDE),high=Math.floor(h/HIGH),x0=Math.floor((w-wide*WIDE)/2),y0=Math.floor((h-high*HIGH)/2)
   to.clearRect(0,0,w,h)
   to.font='600 11px ui-monospace,Menlo,Consolas,monospace';to.textAlign='center';to.textBaseline='middle'
   const rows=characters(scene,still?Math.max(0,...scene.threads.map(t=>t.at))+ARRIVES:now,wide,high)
   // A dark ground below each sign, as a wallpaper can have any color.
   to.globalAlpha=1;to.fillStyle='rgba(18,20,34,.86)'
-  rows.forEach((row,y)=>row.forEach((cell,x)=>{if(cell)to.fillRect(x0+x*WIDE-.5,y0+y*HIGH-.5,WIDE+1,HIGH+1)}))
+  rows.forEach((row,y)=>row.forEach((cell,x)=>{if(cell)to.fillRect(x0+x*WIDE,y0+y*HIGH,WIDE,HIGH)}))
   rows.forEach((row,y)=>row.forEach((cell,x)=>{
     if(!cell)return
     to.globalAlpha=cell.light;to.fillStyle=cell.color;to.fillText(cell.sign,x0+(x+.5)*WIDE,y0+(y+.5)*HIGH)
