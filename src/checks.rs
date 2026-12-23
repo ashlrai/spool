@@ -968,9 +968,13 @@ pub(crate) fn run_all(
     let plan = Plan::parse(match plan {
         Some(plan) => plan,
         None => {
+            let how = match commit {
+                Some(_) => "Write one with `spool check --write`, then commit it",
+                None => "Write one with `spool check --write`",
+            };
             let id = &files
                 .get(FILE)
-                .context("this repository has no checks.json")?
+                .with_context(|| format!("this repository has no checks.json. {how}"))?
                 .0;
             own = source.contents(BTreeSet::from([id.as_str()]))?;
             &own[id]

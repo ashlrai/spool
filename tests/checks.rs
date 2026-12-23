@@ -98,6 +98,24 @@ const FILES: &[(&str, &str)] = &[
 ];
 
 #[test]
+fn without_a_plan_it_says_how_to_get_one() {
+    let repo = Repo::plain(FILES);
+    for (args, how) in [
+        (&["check"][..], "Write one with `spool check --write`"),
+        (&["check", "--commit", "HEAD"][..], "`, then commit it"),
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .args(args)
+            .current_dir(repo.root())
+            .env("XDG_CACHE_HOME", repo.0.path().join("cache"))
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && said.contains(how), "{said}");
+    }
+}
+
+#[test]
 fn only_what_a_change_touches_runs_again() {
     let repo = Repo::new(each(), FILES);
     let (ok, first) = repo.check(&[]);
