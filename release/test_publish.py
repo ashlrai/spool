@@ -34,6 +34,10 @@ class PublishTests(unittest.TestCase):
         (self.root / publish.SITE).parent.mkdir()
         (self.root / publish.SITE).write_text("{}", encoding="utf-8")
         self.now = publish.version(self.root)
+        # What somebody wrote ahead for the next version is not there yet.
+        path = self.root / publish.CHANGELOG
+        head, _, versions = path.read_text(encoding="utf-8").partition("\n## v")
+        path.write_text(f"{head}\n## v{self.now} ({versions.partition(f'{self.now} (')[2]}", encoding="utf-8")
         self.did, self.tags, self.head = [], {}, NEW
         self.local_tags = {}
         self.rows, self.merges, self.out, self.building = [], [], [], None
