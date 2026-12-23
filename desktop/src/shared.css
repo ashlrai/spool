@@ -2,13 +2,13 @@
 .panelBackdrop,.disclosure summary::-webkit-details-marker,.events summary::-webkit-details-marker,.anCoverage summary::-webkit-details-marker,.modelsView summary::-webkit-details-marker,.awake summary::-webkit-details-marker,.rsGrid .rsLeft:empty,.rsSlim .rsList .rsBar,.traceCall>summary::-webkit-details-marker,.record>summary::-webkit-details-marker,.spentPanel summary::-webkit-details-marker,.cnUnread summary::-webkit-details-marker{display:none}
 .speaker b,.customizeBody h3,.rsGroup h2,.tpSpot b,.traceTotal p{font-size:13px}
 .turnMeta svg,.goodText{color:var(--good)}
-.turnMeta .spin,.pick>i .lucide-check,.amRoute:hover b,.amRoute:hover>svg,.anCompare th[aria-sort] button svg,.anName:hover,.modelWorker button:hover,.modelEvidence summary:hover,.modeMenu button[aria-pressed=true] svg,.md .mdTask>svg[aria-label=Done],.brandText,.account.later>small,.rsLeft>button:not(.link):hover>span{color:var(--brand)}
+.turnMeta .spin,.pick>i .lucide-check,.amRoute:hover b,.amRoute:hover>svg,.anCompare th[aria-sort] button svg,.anName:hover,.modelWorker button:hover,.modelEvidence summary:hover,.modeMenu button[aria-pressed=true] svg,.md .mdTask>svg[aria-label=Done],.brandText,.rsLeft>button:not(.link):hover>span{color:var(--brand)}
 .held .link,.body>.checkRow+.checkRow,.amRoute:first-of-type,.amSteps,.modelEvidence>div:first-of-type,.md+.link,.noteBar .caption,.phone p+p,.unreadNote+.unreadNote{margin-top:8px}
 .held p,.picks header small,.pick small,.account>small,.tpSpool small{font-size:12px}
 .suggestions,dialog.picker[open],.bsStream,.ties{display:flex;flex-direction:column}
 .suggestions button:hover,.anCoverage summary:hover,.tmTabs button:hover,.nowCall:hover .jobName,.reading>nav button:hover,.tpSpool:hover small,.splitList b,.traceCall>summary:hover,.record>summary:hover{color:var(--ink)}
 .composer:focus-within,.tpSpot[aria-pressed=true]{border-color:var(--brand);box-shadow:0 0 0 3px var(--tint)}
-.whoButton:hover,.whoButton[aria-expanded=true],.pick:hover,.pick.on,.orderRow.clickable:not(:disabled):hover,.amCell:hover,.barsDraw>.on,.modeMenu button:not(.link):hover:not(:disabled),.story button:hover,.awake summary:hover,.chatRow:hover,.poolFirst button:hover,.account:hover,.poolList .moving,.rsStates button:hover,.steps li[aria-selected=true],.spentPanel summary:hover{background:var(--hover)}
+.whoButton:hover,.whoButton[aria-expanded=true],.pick:hover,.pick.on,.orderRow.clickable:not(:disabled):hover,.amCell:hover,.barsDraw>.on,.modeMenu button:not(.link):hover:not(:disabled),.story button:hover,.awake summary:hover,.chatRow:hover,.account:hover,.poolList .moving,.rsStates button:hover,.steps li[aria-selected=true],.spentPanel summary:hover{background:var(--hover)}
 .whoButton span,.speaker span:not(.workerMark),.checkRow:has(input:disabled) b,.detail>span,.routeSummary>span,.commands button svg,.amCell.dim,.anCompare .anCol-rate span,.anDetails dt,.md h6,.chatSteps li::marker,.cnEntry>svg,.cnOrigin,.cnLocation,.amPeerHead h3 svg,.modelSources summary>svg{color:var(--soft)}
 .whoButton>.lucide,.modelWorker button>svg,.tpSpot.tp-off b{color:var(--quiet)}
 [data-theme] .picker::backdrop,.pool .ring:hover{background:none}
@@ -25,7 +25,7 @@ dialog[open]:focus-visible,.leaderSize:focus-visible,.customize:focus-visible{ou
 .events details,.customize>header,.rsList .rsGroup>header{border-bottom:1px solid var(--rule)}
 .events details[open] summary>svg,.anCompare .anOpen .anExpand svg,.traceCall[open]>summary>svg,.record[open]>summary>svg,.spentPanel details[open]>summary>svg{transform:rotate(90deg)}
 .amCell[aria-pressed=true],.bsCount:hover,.bsCount[aria-expanded=true],.modeMenu button[aria-pressed=true],.arrange li.dragging{background:var(--tint)}
-.amCell:focus-visible,.bsRows:focus-visible,.reading>nav button:focus-visible,.poolFirst button:focus-visible,.account:focus-visible,.rsGrip:focus-visible,.cnEntry:focus-visible{outline-offset:-2px}
+.amCell:focus-visible,.bsRows:focus-visible,.reading>nav button:focus-visible,.account:focus-visible,.rsGrip:focus-visible,.cnEntry:focus-visible{outline-offset:-2px}
 .amDetails p,.rsGroup>.link{margin:8px 0}
 .amRoute span,.factoryName .field,.nowJob>.jobName{flex:1}
 .amSteps [aria-expanded=true] svg:last-child,.modelsView details[open]>summary>svg:last-child,.cnUnread[open] summary svg:last-child{transform:rotate(180deg)}
@@ -39,13 +39,13 @@ dialog[open]:focus-visible,.leaderSize:focus-visible,.customize:focus-visible{ou
 .tmWork .tmBody{font-size:13px}
 .anCompare tbody tr:hover:not(:has(.anMore)),.anCompare .anOpen,.bsEvent:hover,.modelSources summary:hover,.modelSources details[open]>summary,.rsList .rsRow:hover{background:var(--float)}
 .anIdentity .anExpand:hover,.modeButton:hover,.modeButton[aria-expanded=true]{background:var(--hover);color:var(--ink)}
-.anBreakdown span,.limit>:nth-child(n+2){text-align:right}
+.anBreakdown span{text-align:right}
 .cnEntry:hover,.cnRelated>button:hover{background:var(--haze)}
 .tmTitle b,.tmTitle small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .bsPerson:hover,.rsStates button[aria-pressed=true]{background:var(--tint);color:var(--brand)}
 .modelEvidence[open],.chats>.chatList,.chats>form,.chats>.phonePair,.chats>.phoneStep{width:100%}
 .modelEvidence>div time{font-size:11.5px;color:var(--soft)}
-.limit>.strand,.rsState>span:not(.status){grid-column:1/-1}
+.rsState>span:not(.status){grid-column:1/-1}
 .bsNone,.modelRoute+.modelRoute,.modelSources details+details,.modelEntry+.modelEntry,.proposalRow+.proposalRow,.proposalFiles details+details,.tmRow+.tmRow,.tmRequest+.tmRequest,.arrange li+li,.chatList li+li,.rsList .rsRow+.rsRow,.traceCall,.record{border-top:1px solid var(--rule)}
 .factoryRow,.factoryRow .iconButton,.shell .leader,.rsGroup{position:relative}
 .modelChoice .status,.modelChoice .secondary{font-size:11.5px}
@@ -60,20 +60,20 @@ dialog[open]:focus-visible,.leaderSize:focus-visible,.customize:focus-visible{ou
 .pvRows button:not(:first-child),.pvLine + .pvLine,.pvLines > .caption{border-top: 1px solid var(--rule)}
 .tmTabs{display:flex;align-items:center;gap:9px}
 .md li+li,.md li>:is(ul,ol),.md :is(h3,h4,h5,h6)+*,.phoneStep p,.mini .poolList section+section{margin-top:4px}
-.tmRow>svg:last-child,.poolFirst button>:first-child{justify-self:center}
+.tmRow>svg:last-child{justify-self:center}
 .arrange .iconButton svg{width:15px;height:15px}
 .barsSay span,.phoneTabs button{display:inline-flex;align-items:center;gap:8px}
 .barsTicks span,.stepAxis time{position:absolute;transform:translateX(-50%);white-space:nowrap}
 .modeMenu b,.modeMenu small,.phoneList b,.phoneList small{display:block}
 .grantCard h2,.phoneTabs{display:flex}
-.md>*+*,.md li>*+*,.md blockquote>*+*,.poolList section+section{margin-top:12px}
+.md>*+*,.md li>*+*,.md blockquote>*+*{margin-top:12px}
 .md figcaption span,.tpSpot b,.tpSpot small{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .noteTo .good,.chatBack{display:inline-flex;align-items:center;gap:4px}
 .chatHead,.accountTip header{display:flex;align-items:center;gap:12px}
-.account>small::first-letter,.ksName:not(:placeholder-shown){text-transform:uppercase}
+.ksName:not(:placeholder-shown){text-transform:uppercase}
 .account.resting>:first-child:not(.ring),.rsBar.old,.rs-off .rsWho>.spoolBrand,.rs-off .rsBar,.rs-off .spoolGauge,.spoolGauge.old{opacity:.45}
-.limit>:first-child,.mixList .rowButton span,.target span{overflow:hidden;text-overflow:ellipsis}
-.old .strand i,.pool .ring.old .left{opacity:.5}
+.mixList .rowButton span,.target span{overflow:hidden;text-overflow:ellipsis}
+.strand.old i,.pool .ring.old .left{opacity:.5}
 .accountTip ul,.rsGroup ul,.rack ul{list-style:none;margin:0;padding:0}
 @container(max-width:440px){
   .anCompare td.anCol-rate span,.barsTicks span:nth-last-child(even){display:none}

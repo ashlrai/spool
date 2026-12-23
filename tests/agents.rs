@@ -98,7 +98,8 @@ fn every_agent_of_the_table_is_connected_with_one_command() {
         // Every view calls it by its own name, with its own mark.
         let (_, said) = desk.spool("--pool new/pool.json status --json");
         let status: Value = serde_json::from_str(&said).expect(&said);
-        let account = &status["accounts"][0];
+        let mut accounts = status["accounts"].as_array().unwrap().iter();
+        let account = accounts.find(|a| a["workers"] == json!([id])).expect(&said);
         for part in ["name", "mark"] {
             assert_eq!(account[part], agent[part], "{id}");
         }

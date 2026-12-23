@@ -72,6 +72,13 @@ Both end after six hours. Spool can also [keep them running](queue.md#keep-it-ru
 aside one for each of its `attempts`, usually two, and a call that judges sets aside
 two. When none are left, the loop asks for nothing new until you raise it.
 
+Three changes are under way at once. While places of your plans stay empty, more start.
+They come from your ideas and issues first, then from areas where at least half of the
+last changes landed. Nothing is made up to fill a place. The places of a plan that is
+[used up before its reset](usage.md#what-will-be-left) at this pace do not count, and
+nothing more starts while a check waits for a free core on this computer. For a fixed
+number, set for example `"backlog": 6`.
+
 `--plan` shows the first requests and starts no agent. Changes land on the branch
 `spool/improve`. Your own checkout is never touched. Read them in the project
 with `git log main..spool/improve`, or see what was refused and why with
@@ -111,11 +118,17 @@ the code now breaks a promise. Each fault becomes the next request for that part
 before any other idea, with the judge's words as information. If two tries bring no
 repair that passes, Spool takes the change back with a commit of its own. If that no
 longer fits either, the change stays, and its row in `spool improve status` says what
-is wrong with it.
+is wrong with it. A job that nobody had begun when the pool changed is no try. It counts
+as overtaken, and the repair or the issue goes out again.
 
-There, `unread` counts the landed changes that nobody has judged yet, and `since` is
-when the first of them landed. `faults` says how many were found, repaired or taken
-back, and are still open.
+A judge that says nothing about a change is followed by one more, and then by nobody. It
+does not count if its calls ended within five seconds, its limit was used up or nobody is
+signed in to it. Then another account is asked.
+
+In `spool improve status`, `unread` counts the landed changes that nobody has judged yet,
+and `since` is when the first of them landed. `unheard` of them had a judge that did not
+count. `given_up` counts those that nobody will judge any more. `faults` says how many
+were found, repaired or taken back, and are still open.
 
 Where one fault would cost more than a slower start, have each change judged before it
 may land:
@@ -222,6 +235,22 @@ changes. Nothing is written to an issue.
 In a worker's own words `#12` becomes `# 12`, so that it closes no issue.
 
 `spool improve status` shows each issue and what it waits for.
+
+## Find out what helps a second try
+
+A change whose test failed gets a second try. That goes to the agent that does best at
+this kind of work, and it sees what the first one changed. Whether this helps in your
+project, a trial can tell:
+
+```json
+"trial": true
+```
+
+By lot, half of the jobs then have a second try as it was before: with the names of the
+changed files only, and mostly by the same agent. Under **Trial**, `spool improve status`
+says how many passed in each half. The trial ends by itself once the difference is clear,
+or after 150 second tries in each half, and all go on with what was better. If you take the
+setting out, there is no second half anymore.
 
 ## Checks
 

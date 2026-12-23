@@ -233,7 +233,7 @@ test('a shared computer appears once and every member can find the same measurem
     report.devices[1],
   ]
   await button('Refresh network').click()
-  const linux=directory.getByRole('group',{name:'Hosted session · Grok',exact:true})
+  const linux=directory.getByRole('group',{name:'Hosted session, Grok',exact:true})
   const shared=linux.getByRole('button',{name:/^6 agents/})
   await expect(linux).toHaveCount(1)
   await expect(shared).toHaveAttribute('aria-expanded','false')
@@ -242,7 +242,7 @@ test('a shared computer appears once and every member can find the same measurem
   await expect(linux).toContainText('Memory pressureNormal')
   await expect(linux).toContainText('512 MiB / 4 GiB')
   await expect(directory.getByText('Hosted session',{exact:true})).toHaveCount(1)
-  const mac=directory.getByRole('group',{name:'Cedar · Claude',exact:true})
+  const mac=directory.getByRole('group',{name:'Cedar, Claude',exact:true})
   await expect(mac).toContainText('2 agents')
   await expect(mac).not.toContainText('Owner')
   await shared.press('Enter')
@@ -329,7 +329,7 @@ test('large sharing lists stay bounded and narrow views distinguish unavailable,
     swap_used_bytes:0,swap_total_bytes:0}
   report.devices=[device]
   await button('Refresh network').click()
-  const hosted=directory.getByRole('group',{name:/Hosted session · Devin/})
+  const hosted=directory.getByRole('group',{name:/Hosted session, Devin/})
   await expect(hosted).toContainText('CPU busy0%')
   await expect(hosted).toContainText('RAM available0 B')
   await expect(hosted).toContainText('Critical')
@@ -411,7 +411,7 @@ test('a late poll for a different factory cannot restore paused activity or old 
 test('pausing activity does not extend the lifetime of a device measurement',async({page})=>{
   await page.clock.install()
   const {directory,button,errors}=await mailbox(page)
-  const hosted=directory.getByRole('group',{name:/Hosted session · Devin/})
+  const hosted=directory.getByRole('group',{name:/Hosted session, Devin/})
   await expect(hosted).toContainText('32 GiB RAM')
   await button('Pause view').click()
   await page.clock.fastForward(46000)

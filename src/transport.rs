@@ -3,8 +3,12 @@
 
 use crate::storage::Folder;
 use anyhow::{Context, Result, ensure};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{
+    OnceLock,
+    atomic::{AtomicBool, Ordering},
+};
 
 #[cfg(unix)]
 mod unix;
@@ -86,24 +90,22 @@ pub(crate) fn with_runtime_bytes(script: &[u8]) -> Vec<u8> {
 
 // Do not look in the caller's working directory, honor shell aliases, or
 // resolve an implicit Windows command extension such as .cmd or .bat.
-pub(crate) fn isolated_python(script: &str) -> Option<Command> {
+pub(crate) fn program(name: &str) -> Option<std::path::PathBuf> {
     use std::env;
-    let name = format!("{}{}", PYTHON, env::consts::EXE_SUFFIX);
-    for dir in env::split_paths(&env::var_os("PATH")?).filter(|d| d.is_absolute()) {
-        let Ok(bin) = dir.join(&name).canonicalize() else {
-            continue;
-        };
-        if !runs(&bin) {
-            continue;
-        }
-        let mut cmd = Command::new(bin);
-        cmd.args(["-I", "-S", "-B", "-X", "utf8", "-c", script])
-            .env_clear();
-        #[cfg(windows)]
-        cmd.env("SystemRoot", env::var_os("SystemRoot")?);
-        return Some(cmd);
-    }
-    None
+    let name = format!("{name}{}", env::consts::EXE_SUFFIX);
+    env::split_paths(&env::var_os("PATH")?)
+        .filter(|dir| dir.is_absolute())
+        .filter_map(|dir| dir.join(&name).canonicalize().ok())
+        .find(|file| runs(file))
+}
+
+pub(crate) fn isolated_python(script: &str) -> Option<Command> {
+    let mut cmd = Command::new(program(PYTHON)?);
+    cmd.args(["-I", "-S", "-B", "-X", "utf8", "-c", script])
+        .env_clear();
+    #[cfg(windows)]
+    cmd.env("SystemRoot", std::env::var_os("SystemRoot")?);
+    Some(cmd)
 }
 
 pub(crate) fn runs(file: &Path) -> bool {
@@ -185,6 +187,25 @@ impl Output {
         let (_, what) = CRASHES.iter().find(|(end, _)| Some(*end) == by)?;
         Some(what)
     }
+}
+
+/// Set once, in a Spool that works for another computer.
+static STOPPED: AtomicBool = AtomicBool::new(false);
+static LENT: OnceLock<Vec<(&str, PathBuf)>> = OnceLock::new();
+
+/// End every program that this one runs, and start none after them. Each leaves
+/// the way it does when its time is up.
+pub(crate) fn stop() {
+    STOPPED.store(true, Ordering::Relaxed);
+}
+
+fn stopped() -> bool {
+    STOPPED.load(Ordering::Relaxed)
+}
+
+/// Give all programs from now on these variables, such as another home folder.
+pub(crate) fn lend(variables: Vec<(&'static str, PathBuf)>) {
+    let _ = LENT.set(variables);
 }
 
 pub(crate) const SSH_ENV: [&str; 2] = ["HOME", "SSH_AUTH_SOCK"];
@@ -564,6 +585,7 @@ pub(crate) fn command(argv: &[String], cwd: &Path, pass_env: &[String]) -> Resul
             command.env(key, value);
         }
     }
+    command.envs(LENT.get().into_iter().flatten().map(|(k, v)| (k, v)));
     Ok(command)
 }
 
