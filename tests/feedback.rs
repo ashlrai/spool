@@ -669,3 +669,28 @@ fn tight_writer_context_drops_optional_edits_but_keeps_complete_hints() {
         assert_eq!(writer["briefs"], json!(["reviewed"]));
     }
 }
+
+#[test]
+fn an_earlier_edit_that_does_not_fit_is_named_so_it_is_not_repeated() {
+    let mut p = Project::new();
+    p.mission["attempts"] = json!(3);
+    p.mission["budget"] = json!(6);
+    p.pool["groups"]["machine"]["limit"] = json!(6);
+    // Seen only as a file name, this edit would be repeated.
+    let worker = WORKER.replace(
+        r#""intermediate""#,
+        r#""fixed" if "earlier_edits_omitted" in feedback else ("second" if "previous_edits_omitted" in feedback else "x" * 5000)"#,
+    );
+    p.write("worker.py", &worker);
+    assert_eq!(p.call(RUN, 0)["status"], "verified");
+    assert!(p.read("checks").ends_with("second\nfixed\n"));
+    p.charges(6);
+    let third = parse(p.requests()[5]["feedback"].as_str().unwrap());
+    assert!(third.get("earlier_edits").is_none());
+    assert_eq!(third["previous_edits"], json!({"code":"second"}));
+    assert_eq!(third["earlier_edits_omitted"], json!([["code"]]));
+    assert_eq!(
+        third["message"],
+        "Earlier edits were too long to include. Try a different edit."
+    );
+}
