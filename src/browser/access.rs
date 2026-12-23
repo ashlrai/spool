@@ -147,9 +147,9 @@ fn check(
         "{} is not a regular file. Pass the pool file with --pool",
         path.display()
     );
-    fs::File::open(path).with_context(cannot_open)?;
+    let raw = fs::read(path).with_context(cannot_open)?;
     ensure!(
-        meta.len() > 0,
+        !raw.iter().all(u8::is_ascii_whitespace),
         "{} is empty. Write a pool file or pass one with --pool",
         path.display()
     );
