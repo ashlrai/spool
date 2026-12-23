@@ -306,7 +306,7 @@ footer .small {max-width: 52em; margin: 24px 0 40px}
   .turns .gap {stroke-width: 25}
   .turns img {left: 14px; top: 14px; width: 48px; height: 48px; padding: 9px}
   .app, .any, .pool, .pair, .get, .help {padding-top: 80px}
-  .any ul {grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 18px 12px; margin-top: 36px; font-size: 16px}
+  .any ul {grid-template-columns: repeat(auto-fill, minmax(126px, 1fr)); gap: 18px 12px; margin-top: 36px; font-size: 16px}
   .any li {gap: 10px}
   .any .beside {gap: 20px}
   .any .small + .beside {margin-top: 56px}

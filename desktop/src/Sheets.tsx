@@ -24,7 +24,7 @@ function Ties({app,id,report}:{app:App;id:string;report?:TopologyReport|null}){
   return links.length>0&&<div className="formSection"><h3>Tied to</h3><div className="ties">{links.map(({node,relation,out},i)=>{
     const worker=node.kind==='worker'?node.id.slice(7):'',w=s.workers[worker],state=w?workerState(s,worker,w):nodeStates[node.state]?.[1]
     return <button key={i} onClick={()=>app.open(worker?{type:'agent',id:worker,report}:{type:'node',id:node.id,report:report!})}>
-      <span>{ties[relation]?.[out?0:1]??pretty(relation)}</span><b>{worker?<><WorkerMark id={worker} size={15}/>{workerName(worker)}</>:node.label}</b>{state&&<small>{state}</small>}</button>})}</div></div>
+      <span>{ties[relation]?.[out?0:1]??pretty(relation)}</span><b>{worker?<><WorkerMark id={worker} of="model" size={16}/>{workerName(worker)}</>:node.label}</b>{state&&<small>{state}</small>}</button>})}</div></div>
 }
 function NodeDetail({app,id,report}:{app:App;id:string;report:TopologyReport}){
   const node=report.nodes.find(n=>n.id===id),row=inventory(app.snapshot!,report).find(r=>r.node?.id===id)
@@ -62,7 +62,7 @@ function AgentDetail({app,id,report}:{app:App;id:string;report?:TopologyReport|n
   const capabilities=otherCapabilities(w),[reason,help]=why(s,id,w),own=ownLimit(g),now=jobsOf(s,id)
   return <Modal app={app} own title={workerName(id)}>
     <div className="body">
-      <div className="between"><span className="inlineName"><WorkerMark id={id} size={22}/>{kinds[row.kind]} on {hostIn(row.host!)}</span><span className="inlineName"><State id={id} s={s}/><Switch name={workerName(id)} on={!w.off} run={on=>void app.turn(id,on)}/></span></div>
+      <div className="between"><span className="inlineName"><WorkerMark id={id} of="account" size={22}/>{kinds[row.kind]} on {hostIn(row.host!)}</span><span className="inlineName"><State id={id} s={s}/><Switch name={workerName(id)} on={!w.off} run={on=>void app.turn(id,on)}/></span></div>
       {w.off?<p className="hint">Turned off on this computer. It finishes what it is doing and gets no new work.</p>:
         row.mode==='signin'?<SignIn app={app} provider={w.provider} host={w.peer}/>:reason&&<p className="hint">{reason}. {help}</p>}
       {now.length>0&&<Detail label="Works on"><span className="resourceNames">{now.map(j=><button className="link" key={j.id} title={j.id} onClick={()=>{if(app.requireTrust())app.open({type:'job',id:j.id})}}><JobName id={j.id}/></button>)}</span></Detail>}
@@ -274,7 +274,7 @@ function CommandMenu({app}:{app:App}){
           }
         }}/></label>
       <div className="commands" id="commands" role="listbox" aria-label="Results">{list.map((item,i)=><button type="button" role="option" aria-selected={index===i} tabIndex={-1} key={i} id={'option-'+i} className={index===i?'focused':''} onMouseMove={()=>setIndex(i)} onClick={item.run}>
-        {item.worker?<WorkerMark id={item.worker} size={20}/>:item.name==='Settings'?<Settings2 size={16}/>:item.job?<ListTodo size={16}/>:<ArrowRight size={16}/>}<span title={item.name}>{item.name}</span>{item.note&&<small>{item.note}</small>}
+        {item.worker?<WorkerMark id={item.worker} of="model" size={20}/>:item.name==='Settings'?<Settings2 size={16}/>:item.job?<ListTodo size={16}/>:<ArrowRight size={16}/>}<span title={item.name}>{item.name}</span>{item.note&&<small>{item.note}</small>}
         {item.key&&<Kbd command>{item.key}</Kbd>}</button>)}</div>
       {!list.length&&<Empty title="No matches" body="Try a worker name or job ID."/>}
     </div>
