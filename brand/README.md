@@ -27,7 +27,7 @@ Avoid outlines, shadows, gradients and tilting it.
 | Script | What it makes |
 | --- | --- |
 | `draw.py` | The mark and the name |
-| `type.py` | Spool's letters, for headings. Two o's in a row become the thread |
+| `type.py` | Spool's letters, for headings and for the picture beside a link to a page, which `site/card.mjs` draws. Two o's in a row become the thread |
 | `logos.py` | The marks of other tools on the website, in one file |
 | `film.mjs` | The film at the top of the README, its still, and the picture for shared links |
 
