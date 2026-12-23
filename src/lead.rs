@@ -1244,6 +1244,7 @@ pub(crate) fn ask_agents(pool: &Pool, state: &Path, path: &Path) -> Result<Value
         last_time: String::new(),
         limits: Map::new(),
         revision: None,
+        source: Default::default(),
     };
     let engine = Engine {
         pool,
