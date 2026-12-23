@@ -1974,6 +1974,9 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     let mut build = newest::Watch::default();
     let mut requests = None;
     let mut found = issues::Watch::default();
+    let interval = Duration::from_secs(opts.interval_seconds);
+    let mut next_repair = repairs::enabled(&p.program).then(Instant::now);
+    let mut repair_report = None;
     let end = Instant::now() + Duration::from_secs(opts.for_seconds);
     crate::store::patient(opts.for_seconds);
     let stops = queue.stop_generation()?;
@@ -2047,6 +2050,27 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         moved |= p.repeats()?;
         // A pause finishes what is already out and asks for nothing new.
         let held = p.paused()?;
+        let repair_active = !stopped && !held && next_repair.is_some() && !queue.paused()?;
+        let start = Instant::now();
+        if repair_active
+            && next_repair.is_some_and(|due| start >= due)
+            && (repair_report.is_none() || start < end)
+        {
+            next_repair = Some(start + interval);
+            let report = repairs::pass(&p.program, &repo, crate::news::repair_batch)
+                .unwrap_or_else(|error| json!({"status":"error","reason":format!("{error:#}")}));
+            if report["status"] == "error" {
+                eprintln!("dependency repair pass: {report}");
+            }
+            let bound = interval + start.elapsed();
+            if bound >= Duration::from_secs(3600) {
+                eprintln!(
+                    "dependency repair interval plus this pass took {:.1} s; the one-hour target is not guaranteed",
+                    bound.as_secs_f64()
+                );
+            }
+            repair_report = Some(report);
+        }
         moved |= issues::step(&mut p, &mut found, held || queue.paused()?)?;
         if let Some(ship) = p.program.ship.as_ref().filter(|_| !held) {
             p.others.look(&p.tree, ship);
@@ -2117,15 +2141,19 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
             || p.progress.log.iter().any(|c| c.state.open())
             || look::waits(&p);
         // With nothing left to do, the next issue can still come in.
-        if !moved && !busy && !held && (time_is_up || p.program.issues.is_none()) {
+        if !moved && !busy && !held && (time_is_up || p.program.issues.is_none() && !repair_active)
+        {
             break "resting";
         }
         if time_is_up {
             break if held && !busy { "paused" } else { "working" };
         }
         if !moved {
-            let rest = Duration::from_secs(opts.interval_seconds);
-            p.rest(rest.min(end.saturating_duration_since(Instant::now())));
+            let now = Instant::now();
+            let wake = next_repair
+                .filter(|_| repair_active)
+                .map_or(end, |due| end.min(due));
+            p.rest(interval.min(wake.saturating_duration_since(now)));
         }
     };
     if p.flight.is_some() {
@@ -2139,6 +2167,9 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         p.save()?;
     }
     let mut out = p.view()?;
+    if let Some(report) = repair_report {
+        out["repairs"] = report;
+    }
     out["status"] = json!(status);
     if status == "changes" {
         let left = end.saturating_duration_since(Instant::now()).as_secs();

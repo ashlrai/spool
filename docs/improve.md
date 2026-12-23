@@ -131,9 +131,21 @@ Every branch starts from the same tested commit and contains only its own
 repair. A repeat does not overwrite an existing proposal. Pins without a
 tested repair still appear in the report, including mitigation when available.
 
-The command does not need workers or run the improvement loop. By default it
-only creates local branches, even when the program sets `ship`. To also push
-each proposal to GitHub and open a separate pull request, add:
+When any ecosystem's `*_repairs` key is set, `spool improve run improve.json`
+also runs a repair pass. It checks immediately and then at
+`--interval-seconds` (15 seconds by default) while the loop is running. Use
+`--for-seconds` to keep checking for new advisories; without it, the command
+makes one pass. A paused loop or a plan does not start repairs.
+
+Budget at least the poll interval plus the time a full repair pass takes.
+The loop warns if their sum reaches an hour. The interval is not a deadline:
+repairs run in sequence, and a slow pass or other loop work can delay the
+next check. A stopped loop picks up nothing until it runs again.
+
+The standalone repair command does not need workers or run the improvement
+loop. Both commands only create local branches by default, even when the
+program sets `ship`. To also push each repair proposal to GitHub and open a
+separate pull request, add:
 
 ```json
 "npm_repair_prs": "main"
