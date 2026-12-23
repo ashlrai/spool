@@ -875,6 +875,16 @@ def claude_error(events):
     return error, until
 
 
+def shows_only(event):
+    """Whether a line of Claude Code is only for a display, such as "redraw" or an
+    estimate. New versions add such lines anywhere, even before the first event.
+    All that can be an answer, a cost or a refusal has one of the names below."""
+    kind = event.get("type")
+    if kind == "system":
+        return event.get("subtype") not in ("init", "api_retry", None)
+    return isinstance(kind, str) and kind not in ("assistant", "user", "result", "rate_limit_event")
+
+
 def claude_result(text, code, *, reading=None, expected_model=None):
     """Validate one complete Claude Code stream. Never search generated text for errors."""
     reading = reading or Reading()
@@ -882,14 +892,18 @@ def claude_result(text, code, *, reading=None, expected_model=None):
     require(code in (0, 1))
     reading.stage = "stream_decode"
     # Split on LF only. Unicode line separators may occur inside JSON strings.
-    require(2 <= text.count("\n") <= 256)
-    events = [
+    lines = [
         decode(line, parse_constant=lambda _: require(False))
         for line in text.removesuffix("\n").split("\n")
     ]
     reading.stage = "event_shape"
-    require(all(isinstance(event, dict) for event in events))
+    require(all(isinstance(line, dict) for line in lines))
+    events = [line for line in lines if not shows_only(line)]
+    reading.stage = "stream_decode"
+    require(2 <= len(events) <= 256)
     init, result = events[0], events[-1]
+    # Before the first event nothing was asked yet, and a status says only that it is now.
+    shown = [line for line in lines[lines.index(init):] if shows_only(line) and line.get("subtype") != "status"]
     reading.stage = "session"
     session = init["session_id"]
     require(
@@ -913,7 +927,6 @@ def claude_result(text, code, *, reading=None, expected_model=None):
     texts = []
     retries = []
     status = None
-    thought = False
     for event in events[1:-1]:
         # Only fixed labels reach the controller. Select before indexing so
         # missing fields have the same privacy boundary as unexpected values.
@@ -924,10 +937,7 @@ def claude_result(text, code, *, reading=None, expected_model=None):
             status = event["rate_limit_info"]["status"]
             require(status in ("allowed", "allowed_warning", "rejected"))
         elif kind == "system":
-            reading.stage = "event_system_status" if event.get("subtype") == "status" else "event_system_other"
-            if event["subtype"] == "thinking_tokens":
-                thought = True  # An estimate for a display. It is no answer and counts nothing.
-                continue
+            reading.stage = "event_system_other"
             require(event["subtype"] == "api_retry")
             reading.stage = "event_retry"
             # A retry is not a terminal refusal. Earlier ambiguous failures
@@ -956,7 +966,9 @@ def claude_result(text, code, *, reading=None, expected_model=None):
     # SDKResultMessage keeps subtype=success even for a terminal API error.
     # https://code.claude.com/docs/en/agent-sdk/typescript#sdkresultmessage
     if result["is_error"] is True:
-        require(not thought)
+        _, until = claude_error(events)
+        # The model may have begun, or something new happened. Only a refusal without that is a pause.
+        require(not shown)
         require(code == 1 and status in (None, "rejected"))
         require(
             all(
@@ -977,7 +989,7 @@ def claude_result(text, code, *, reading=None, expected_model=None):
         require(result["modelUsage"] == {})
         require_zero_usage(result["usage"])
         require_zero_usage(message["usage"])
-        raise QuotaPaused("the rate limit of the provider is reached")
+        raise QuotaPaused(until)
 
     require(code == 0 and result["is_error"] is False)
     require(result["num_turns"] == 1 and result["stop_reason"] == "end_turn")
@@ -1008,6 +1020,10 @@ def claude_result(text, code, *, reading=None, expected_model=None):
     for used in (result.get("modelUsage") or {}).values():
         require(not (used or {}).get("webSearchRequests"))
     return result["result"], claude_tokens(result.get("usage") or {})
+
+
+# A line with any other name is for a display that a new version added.
+AGY_EVENTS = ("init", "step_update", "result", "error", None)
 
 
 def agy_command(model):
@@ -1065,6 +1081,8 @@ def agy_result(stream, session, *, strict=False, steps=None):
             result = item.get("result")
             require(complete and isinstance(result, dict))
             continue
+        if item.get("event") not in AGY_EVENTS:
+            continue
         step = item.get("step_update")
         require(item.get("event") == "step_update" and isinstance(step, dict))
         require(step.get("conversation_id") == session and step.get("state") in ("ACTIVE", "DONE"))
@@ -1102,9 +1120,13 @@ def agy_request(args, tmp, env, prompt, *, strict=False):
             timer = threading.Timer(args.timeout, expire)
             timer.start()
         try:
-            line = cli.stdout.readline(LIMIT + 1)
-            require(len(line) <= LIMIT)
-            session = agy_session(decode(line.decode()), args.model, tmp)
+            start = None
+            for line in iter(lambda: cli.stdout.readline(LIMIT + 1), b""):
+                require(len(line) <= LIMIT)
+                start = decode(line.decode())
+                if not isinstance(start, dict) or start.get("event") in AGY_EVENTS:
+                    break
+            session = agy_session(start, args.model, tmp)
             message = {"event": "user", "message": {"content": prompt.decode()}}
             cli.stdin.write((json.dumps(message, ensure_ascii=False) + "\n").encode())
             cli.stdin.close()
