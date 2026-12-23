@@ -525,6 +525,13 @@ impl Hands {
 
     fn perform(&mut self, verb: &Verb) -> Result<Answer> {
         self.running()?;
+        // Only the command line checks the schema. MCP and a folder do not.
+        if let Verb::Wait { seconds, .. } = verb {
+            ensure!(
+                (1..=LONGEST_WAIT).contains(seconds),
+                "Wait 1 to {LONGEST_WAIT} seconds, not {seconds}."
+            );
+        }
         let (what, asked) = verb.parts();
         let app = self.app(asked)?;
         let open = self.desk()?.attach(&app.path, app.built)?;

@@ -4,7 +4,7 @@
 use serde_json::{Value, json};
 use std::{
     fs,
-    io::Write,
+    io::{BufRead, BufReader, Write},
     path::Path,
     process::{Command, Stdio},
 };
@@ -264,6 +264,35 @@ fn a_request_that_was_cancelled_before_its_turn_costs_nothing() {
         .output()
         .unwrap();
     assert_eq!(String::from_utf8(found.stdout).unwrap(), "");
+}
+
+#[test]
+fn a_wait_outside_the_schema_is_refused_before_any_app_is_touched() {
+    let project = Project::new();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_spool"));
+    let mut server = command
+        .current_dir(project.path())
+        .env("XDG_CONFIG_HOME", project.path().join("config"))
+        .args(["hands", "--worker", "maker", "serve"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // The command line refuses these lengths. MCP has only the schema, which says 1 to 45.
+    let mut input = server.stdin.take().unwrap();
+    let mut out = BufReader::new(server.stdout.take().unwrap());
+    for (id, seconds) in [(1, 0), (2, 46), (3, u64::MAX)] {
+        let call = json!({"jsonrpc":"2.0","id":id,"method":"tools/call",
+            "params":{"name":"wait","arguments":{"app":"Demo","text":"x","seconds":seconds}}});
+        writeln!(input, "{call}").unwrap();
+        let mut line = String::new();
+        out.read_line(&mut line).unwrap();
+        let reply: Value = serde_json::from_str(&line).unwrap();
+        let said = &reply["result"]["content"][0]["text"];
+        assert_eq!(*said, format!("Wait 1 to 45 seconds, not {seconds}."), "{reply}");
+    }
+    drop(input);
+    assert!(server.wait().unwrap().success());
 }
 
 #[test]
