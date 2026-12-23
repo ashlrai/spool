@@ -8,8 +8,8 @@ test('Offers names what fits the accounts, says when a page has changed, and ope
   createFleet(native.root)
   const {token}=await native.trust(),name='API credits with a Claude plan'
   await native.load(page)
-  await visit(page,'Usage')
-  await page.getByRole('button',{name:'Offers',exact:true}).click()
+  const go=async()=>{await visit(page,'Usage');await page.getByRole('button',{name:'Offers',exact:true}).click()}
+  await go()
   const plans=page.getByRole('region',{name:'You have a plan'}),offer=plans.getByRole('listitem').filter({hasText:name}),dialog=page.getByRole('dialog',{name})
   await expect(offer).toContainText('You give: No data')
   await expect(offer).not.toContainText('Page has changed')
@@ -27,6 +27,7 @@ test('Offers names what fits the accounts, says when a page has changed, and ope
   mkdirSync(join(native.root,'.spool'),{recursive:true})
   writeFileSync(join(native.root,'.spool','offer-pages.json'),JSON.stringify({[address]:{looked_at:at,read_at:at,gone:['$100']}}))
   await page.reload()
+  await go()
   await expect(offer).toContainText('Page has changed')
   await offer.click()
   await expect(dialog).toContainText('The page no longer shows $100. Look there before you count on it.')
